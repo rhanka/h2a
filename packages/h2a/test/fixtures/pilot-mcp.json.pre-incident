@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "graphify-ts": {
+      "command": "npx.cmd",
+      "args": [
+        "--yes",
+        "@mohammednagy/graphify-ts@0.23.1",
+        "serve",
+        "--stdio",
+        "C:\\work\\pilot-repo\\.engram\\graph.json"
+      ],
+      "env": {
+        "ENGRAM_TOOL_PROFILE": "core"
+      }
+    }
+  }
+}
