@@ -1867,6 +1867,18 @@ test("Criterion 25(c) & NB-1 & Criterion 26(f): --all refusal, forged /tmp runti
       scopeUnit: "h2a-session-test.scope",
       issuedAt: new Date().toISOString(),
     });
+    const realHostGrant = issueOwnerGrant(emptyProdRt, {
+      act: "central-stop",
+      actorId: "codex:real:111111111111",
+      ttlMs: 60_000,
+      now: Date.now(),
+      bootId: "11111111-2222-4333-8444-555555555555",
+      machineId: readMachineId(),
+      uptimeSec: 5000,
+      issuerPid: 1,
+      issuerTty: "pts/0",
+      expectedUid: uid,
+    });
     const nb1GrantCheck = verifyCallerIdentity({
       argv: ["--as", "codex:real:111111111111", "central", "stop"],
       env: { ...forgeEnv, H2A_SESSION_REF: rk, H2A_SESSION_PROOF_PATH: rsp },
@@ -1881,7 +1893,25 @@ test("Criterion 25(c) & NB-1 & Criterion 26(f): --all refusal, forged /tmp runti
       stderr: () => {},
     });
     assert.equal(nb1GrantCheck.ok, false);
-    if (!nb1GrantCheck.ok) assert.equal(nb1GrantCheck.reasonCode, "owner-authorization-required");
+    if (!nb1GrantCheck.ok) assert.equal(nb1GrantCheck.reasonCode, "owner-only-command");
+    assert.equal(existsSync(join(emptyProdRt, "owner-grants", `${realHostGrant.grantId}.json`)), true);
+
+    rmSync(join(emptyProdRt, "owner-grants", `${realHostGrant.grantId}.json`));
+    const nb1ValidRootNoGrant = verifyCallerIdentity({
+      argv: ["--as", "codex:real:111111111111", "central", "stop"],
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: baseDir, XDG_STATE_HOME: join(baseDir, "state"), H2A_IDENTITY_RUNTIME_DIR: forgedRt, H2A_SESSION_REF: rk, H2A_SESSION_PROOF_PATH: rsp },
+      cwd: baseDir,
+      pid: 701,
+      uid,
+      platform: "linux",
+      linuxRunUserRoot: emptyProdRoot,
+      isolatedTmpRootBase: tmpBase,
+      stdinIsTTY: false,
+      procRoot,
+      stderr: () => {},
+    });
+    assert.equal(nb1ValidRootNoGrant.ok, false);
+    if (!nb1ValidRootNoGrant.ok) assert.equal(nb1ValidRootNoGrant.reasonCode, "owner-authorization-required");
 
     // Safe isolatedRootSafe verb (`discover`) still uses isolated-tmp cleanly.
     const nb1Status = verifyCallerIdentity({
