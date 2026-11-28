@@ -12,12 +12,13 @@ import { createRequire } from 'node:module'
 // The expected train follows the script's pinned literal: no hard-coded
 // version here, so the next `release.mjs` bump cannot desynchronize the lab.
 export async function observeSmoke(source, scriptPath, options = {}) {
+  const releaseTrainRe = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-rc\.(0|[1-9]\d*))?$/
   const pinned = /^const PINNED_RUNTIME_VERSION = '([^']+)'$/m.exec(source)?.[1]
   assert.ok(pinned, 'the smoke must declare exactly one `const PINNED_RUNTIME_VERSION = X.Y.Z` literal')
-  assert.match(pinned, /^\d+\.\d+\.\d+$/, 'the pinned literal must be a strict X.Y.Z train')
+  assert.match(pinned, releaseTrainRe, 'the pinned literal must be a strict X.Y.Z or X.Y.Z-rc.N train')
   const focusPinned = /^const PINNED_FOCUS_VERSION = '([^']+)'$/m.exec(source)?.[1]
   assert.ok(focusPinned, 'the smoke must declare exactly one `const PINNED_FOCUS_VERSION = X.Y.Z` literal')
-  assert.match(focusPinned, /^\d+\.\d+\.\d+$/, 'the focus pinned literal must be a strict X.Y.Z train')
+  assert.match(focusPinned, releaseTrainRe, 'the focus pinned literal must be a strict X.Y.Z or X.Y.Z-rc.N train')
   const tarballVersion = (pkg) => pkg === '@sentropic/focus' ? focusPinned : pinned
   const root = fs.mkdtempSync(join(tmpdir(), 'smoke-observation-'))
   const observations = { packed: [], installed: [], seeded: false, faults: [], closed: false, ptys: [], pruned: false, pings: [], versions: [] }
