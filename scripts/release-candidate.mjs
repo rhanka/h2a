@@ -44,8 +44,37 @@ const versionedAllowlist = new Set([
   'packages/h2a/registry/entries.v1.json',
   'packages/track/registry/entries.v1.json',
   'packages/h2a/src/registry/shipped-entry-digests.ts',
+  'packages/h2a/src/registry/bridge-lock.ts',
+  'packages/h2a/src/runtime/mcp-central-descriptor.js',
   'scripts/smoke-artifact.mjs'
 ])
+
+function appendPriorShippedDigestsContent(tsContent, records) {
+  if (!Array.isArray(records) || records.length === 0) return tsContent
+  const mapHeader = 'export const PRIOR_SHIPPED_ENTRY_DIGESTS: ReadonlyMap<string, PriorShippedEntryDescriptor> = new Map(['
+  const startIdx = tsContent.indexOf(mapHeader)
+  if (startIdx === -1) return null
+  const bodyStart = startIdx + mapHeader.length
+  const endMarker = '\n]);'
+  const endIdx = tsContent.indexOf(endMarker, bodyStart)
+  if (endIdx === -1) return null
+  let body = tsContent.slice(bodyStart, endIdx)
+  for (const rec of records) {
+    if (body.includes(JSON.stringify(rec.digest))) continue
+    const entryLine = `  [${JSON.stringify(rec.digest)}, { id: ${JSON.stringify(rec.id)}, packageName: ${JSON.stringify(rec.packageName)}, packageVersion: ${JSON.stringify(rec.packageVersion)} }]`
+    const sectionMatch = new RegExp(`^([ \\t]*// ${rec.id.replace('.', '\\.')}\\b[^\\n]*)$`, 'm').exec(body)
+    if (sectionMatch) {
+      const insertAt = sectionMatch.index + sectionMatch[0].length
+      const after = body.slice(insertAt)
+      const needsComma = /\n\s*\[/.test(after)
+      body = `${body.slice(0, insertAt)}\n${entryLine}${needsComma ? ',' : ''}${after}`
+    } else {
+      const hasEntries = /^\s*\[/m.test(body)
+      body = `\n${entryLine}${hasEntries ? ',' : ''}${body}`
+    }
+  }
+  return `${tsContent.slice(0, bodyStart)}${body}${tsContent.slice(endIdx)}`
+}
 
 function canonicalJson(value) {
   if (value === null || typeof value === 'boolean' || typeof value === 'string') return JSON.stringify(value)
@@ -118,16 +147,16 @@ function updateShippedEntriesForVersion(releaseVersion) {
 
 function prepare() {
   const currentLockstep = checkLockstepVersions(process.cwd())
-  if (currentLockstep !== base && !(rc && currentLockstep === version)) {
+  const validLockstepRc = new RegExp(`^${triple}-rc\\.(0|[1-9]\\d*)$`).test(currentLockstep)
+  if (currentLockstep !== base && !(rc && validLockstepRc && currentLockstep.split('-')[0] === base)) {
     throw new Error('tag base must match the lockstep release train')
   }
   const smokePath = 'scripts/smoke-artifact.mjs'
   const smoke = readFileSync(smokePath, 'utf8')
-  const basePin = `const PINNED_RUNTIME_VERSION = '${base}'`
+  const lockstepPin = `const PINNED_RUNTIME_VERSION = '${currentLockstep}'`
   const versionPin = `const PINNED_RUNTIME_VERSION = '${version}'`
-  const hasBasePin = smoke.split(basePin).length === 2
-  const hasVersionPin = rc && smoke.split(versionPin).length === 2
-  if (!hasBasePin && !hasVersionPin) {
+  const hasLockstepPin = smoke.split(lockstepPin).length === 2
+  if (!hasLockstepPin) {
     throw new Error('smoke pin must match the release train exactly once')
   }
   const focusPin = `const PINNED_FOCUS_VERSION = '${focusBase}'`
@@ -162,8 +191,20 @@ function prepare() {
       }
     }
     updateShippedEntriesForVersion(version)
+    for (const descriptorPath of [
+      'packages/h2a/src/runtime/mcp-central-descriptor.js',
+      'packages/h2a/dist/runtime/mcp-central-descriptor.js'
+    ]) {
+      if (!existsSync(descriptorPath)) continue
+      const raw = readFileSync(descriptorPath, 'utf8')
+      const updated = raw.replace(
+        /^export const embeddedPackageVersion = ["'][^"']*["'];$/m,
+        `export const embeddedPackageVersion = ${JSON.stringify(version)};`
+      )
+      if (updated !== raw) writeFileSync(descriptorPath, updated)
+    }
     let nextSmoke = smoke
-    if (hasBasePin) nextSmoke = nextSmoke.replace(basePin, versionPin)
+    if (lockstepPin !== versionPin) nextSmoke = nextSmoke.replace(lockstepPin, versionPin)
     if (nextSmoke.includes(focusPin)) nextSmoke = nextSmoke.replace(focusPin, focusRcPin)
     writeFileSync(smokePath, nextSmoke)
   }
@@ -250,6 +291,32 @@ function applyVersionOnlyDelta(rel, rcBytes, candidateVer, targetVer) {
         .join(',\n') +
       '\n]);\n'
     )
+  }
+  if (rel === 'packages/h2a/src/runtime/mcp-central-descriptor.js') {
+    const re = /^export const embeddedPackageVersion = "[^"]*";$/gm
+    const matches = rcBytes.match(re)
+    if (!matches || matches.length !== 1) return null
+    if (matches[0] !== `export const embeddedPackageVersion = ${JSON.stringify(candidateVer)};`) return null
+    return rcBytes.replace(
+      /^export const embeddedPackageVersion = "[^"]*";$/m,
+      `export const embeddedPackageVersion = ${JSON.stringify(targetVer)};`
+    )
+  }
+  if (rel === 'packages/h2a/src/registry/bridge-lock.ts') {
+    const priorRecords = []
+    for (const entryRel of ['packages/h2a/registry/entries.v1.json', 'packages/track/registry/entries.v1.json']) {
+      if (!existsSync(entryRel)) return null
+      const entry = JSON.parse(readFileSync(entryRel, 'utf8'))?.entries?.[0]
+      if (!entry?.publisher) return null
+      entry.publisher.packageVersion = candidateVer
+      priorRecords.push({
+        id: entry.id,
+        packageName: entry.publisher.packageName,
+        packageVersion: candidateVer,
+        digest: createHash('sha256').update(canonicalJson(entry), 'utf8').digest('hex')
+      })
+    }
+    return appendPriorShippedDigestsContent(rcBytes, priorRecords)
   }
   if (rel.endsWith('package.json')) {
     const parsed = JSON.parse(rcBytes)

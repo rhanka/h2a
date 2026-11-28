@@ -66,6 +66,8 @@ const REPO_ROOT = resolve(HERE, "..");
  * on the next release train.
  */
 const SMOKE_PIN_FILE = "scripts/smoke-artifact.mjs";
+const MCP_CENTRAL_DESCRIPTOR_FILE = "packages/h2a/src/runtime/mcp-central-descriptor.js";
+const BRIDGE_LOCK_FILE = "packages/h2a/src/registry/bridge-lock.ts";
 const SHIPPED_ENTRY_DIGESTS_FILE = "packages/h2a/src/registry/shipped-entry-digests.ts";
 const REGISTRY_ENTRY_FILES = [
   "packages/h2a/registry/entries.v1.json",
@@ -275,9 +277,78 @@ export function bumpSmokeArtifactPinContent(jsContent, newVersion) {
   );
 }
 
+/**
+ * Rewrite `embeddedPackageVersion` in `packages/h2a/src/runtime/mcp-central-descriptor.js`
+ * to `newVersion`, leaving `embeddedTools` and every other byte untouched.
+ *
+ * @param {string} jsContent - Raw `mcp-central-descriptor.js` content.
+ * @param {string} newVersion - Target version, validated by `parseReleaseVersion`.
+ * @returns {string} The updated script source.
+ */
+export function bumpMcpCentralDescriptorContent(jsContent, newVersion) {
+  parseReleaseVersion(newVersion);
+  const matches = jsContent.match(/^export const embeddedPackageVersion = "[^"]*";$/gm);
+  const count = matches ? matches.length : 0;
+  if (count !== 1) {
+    throw new Error(
+      `bumpMcpCentralDescriptorContent: expected exactly one \`export const embeddedPackageVersion = "...";\` declaration, found ${count}.`
+    );
+  }
+  return jsContent.replace(
+    /^export const embeddedPackageVersion = "[^"]*";$/m,
+    `export const embeddedPackageVersion = ${JSON.stringify(newVersion)};`
+  );
+}
+
+/**
+ * Insert prior shipped entry digest records into `PRIOR_SHIPPED_ENTRY_DIGESTS`
+ * inside `packages/h2a/src/registry/bridge-lock.ts` when absent.
+ *
+ * @param {string} tsContent - Raw `bridge-lock.ts` content.
+ * @param {Array<{ id: string, packageName: string, packageVersion: string, digest: string }>} records
+ * @returns {string} Updated `bridge-lock.ts` source.
+ */
+export function appendPriorShippedDigestsContent(tsContent, records) {
+  if (!Array.isArray(records) || records.length === 0) return tsContent;
+  const mapHeader = "export const PRIOR_SHIPPED_ENTRY_DIGESTS: ReadonlyMap<string, PriorShippedEntryDescriptor> = new Map([";
+  const startIdx = tsContent.indexOf(mapHeader);
+  if (startIdx === -1) {
+    throw new Error("appendPriorShippedDigestsContent: PRIOR_SHIPPED_ENTRY_DIGESTS declaration not found");
+  }
+  const bodyStart = startIdx + mapHeader.length;
+  const endMarker = "\n]);";
+  const endIdx = tsContent.indexOf(endMarker, bodyStart);
+  if (endIdx === -1) {
+    throw new Error("appendPriorShippedDigestsContent: PRIOR_SHIPPED_ENTRY_DIGESTS closing delimiter not found");
+  }
+  let body = tsContent.slice(bodyStart, endIdx);
+  for (const rec of records) {
+    if (body.includes(JSON.stringify(rec.digest))) continue;
+    const entryLine = `  [${JSON.stringify(rec.digest)}, { id: ${JSON.stringify(rec.id)}, packageName: ${JSON.stringify(rec.packageName)}, packageVersion: ${JSON.stringify(rec.packageVersion)} }]`;
+    const sectionMatch = new RegExp(`^([ \\t]*// ${rec.id.replace(".", "\\.")}\\b[^\\n]*)$`, "m").exec(body);
+    if (sectionMatch) {
+      const insertAt = sectionMatch.index + sectionMatch[0].length;
+      const after = body.slice(insertAt);
+      const needsComma = /\n\s*\[/.test(after);
+      body = `${body.slice(0, insertAt)}\n${entryLine}${needsComma ? "," : ""}${after}`;
+    } else {
+      const hasEntries = /^\s*\[/m.test(body);
+      body = `\n${entryLine}${hasEntries ? "," : ""}${body}`;
+    }
+  }
+  return `${tsContent.slice(0, bodyStart)}${body}${tsContent.slice(endIdx)}`;
+}
+
+const IGNORED_UNTRACKED_FILES = new Set([".h2a-lane.json"]);
+
 /** @param {string} porcelainOutput */
 export function gitStatusIsClean(porcelainOutput) {
-  return porcelainOutput.trim().length === 0;
+  const lines = porcelainOutput
+    .split("\n")
+    .map((line) => line.replace(/\r$/, ""))
+    .filter((line) => line.length > 0)
+    .filter((line) => !(line.startsWith("?? ") && IGNORED_UNTRACKED_FILES.has(line.slice(3))));
+  return lines.length === 0;
 }
 
 const MAIN_BRANCH = "main";
@@ -326,8 +397,10 @@ export function planReleaseGitSteps({ version, currentBranch }) {
   }
   const stageFiles = [
     ...PACKAGE_FILES,
+    ...(existsSync(join(REPO_ROOT, MCP_CENTRAL_DESCRIPTOR_FILE)) ? [MCP_CENTRAL_DESCRIPTOR_FILE] : []),
     ...REGISTRY_ENTRY_FILES.filter((rel) => existsSync(join(REPO_ROOT, rel))),
-    ...(existsSync(join(REPO_ROOT, SHIPPED_ENTRY_DIGESTS_FILE)) ? [SHIPPED_ENTRY_DIGESTS_FILE] : [])
+    ...(existsSync(join(REPO_ROOT, SHIPPED_ENTRY_DIGESTS_FILE)) ? [SHIPPED_ENTRY_DIGESTS_FILE] : []),
+    ...(existsSync(join(REPO_ROOT, BRIDGE_LOCK_FILE)) ? [BRIDGE_LOCK_FILE] : [])
   ];
   steps.push({ label: "Stage version bumps", command: "git", args: ["add", ...stageFiles] });
   steps.push({
@@ -474,6 +547,7 @@ function canonicalJsonValue(value) {
 }
 
 function bumpRegistryAndDigestFiles(newVersion, options = {}) {
+  const priorRecords = [];
   const records = [];
   for (const rel of REGISTRY_ENTRY_FILES) {
     const abs = join(REPO_ROOT, rel);
@@ -482,6 +556,15 @@ function bumpRegistryAndDigestFiles(newVersion, options = {}) {
     const parsed = JSON.parse(raw);
     const entry = parsed?.entries?.[0];
     if (!entry?.publisher) continue;
+    const currentVersion = entry.publisher.packageVersion;
+    if (typeof currentVersion === "string" && currentVersion !== newVersion) {
+      priorRecords.push({
+        id: entry.id,
+        packageName: entry.publisher.packageName,
+        packageVersion: currentVersion,
+        digest: createHash("sha256").update(canonicalJsonValue(entry), "utf8").digest("hex")
+      });
+    }
     entry.publisher.packageVersion = newVersion;
     const next = `${JSON.stringify(parsed, null, 2)}\n`;
     if (raw === next) {
@@ -498,6 +581,19 @@ function bumpRegistryAndDigestFiles(newVersion, options = {}) {
       packageVersion: newVersion,
       digest: createHash("sha256").update(canonicalJsonValue(entry), "utf8").digest("hex")
     });
+  }
+  const bridgeLockAbs = join(REPO_ROOT, BRIDGE_LOCK_FILE);
+  if (priorRecords.length > 0 && existsSync(bridgeLockAbs)) {
+    const raw = readFileSync(bridgeLockAbs, "utf8");
+    const next = appendPriorShippedDigestsContent(raw, priorRecords);
+    if (raw === next) {
+      process.stdout.write(`  ${BRIDGE_LOCK_FILE}: prior digests already recorded\n`);
+    } else if (options.dryRun) {
+      process.stdout.write(`  ${BRIDGE_LOCK_FILE}: would add ${priorRecords.length} prior digest(s)\n`);
+    } else {
+      writeFileSync(bridgeLockAbs, next, "utf8");
+      process.stdout.write(`  ${BRIDGE_LOCK_FILE}: added ${priorRecords.length} prior digest(s)\n`);
+    }
   }
   const digestsAbs = join(REPO_ROOT, SHIPPED_ENTRY_DIGESTS_FILE);
   if (records.length === 2 && existsSync(digestsAbs)) {
@@ -530,7 +626,11 @@ function bumpRegistryAndDigestFiles(newVersion, options = {}) {
 }
 
 function bumpAllPackages(newVersion, options = {}) {
-  for (const rel of PACKAGE_FILES) {
+  const versionedFiles = [
+    ...PACKAGE_FILES,
+    ...(existsSync(join(REPO_ROOT, MCP_CENTRAL_DESCRIPTOR_FILE)) ? [MCP_CENTRAL_DESCRIPTOR_FILE] : [])
+  ];
+  for (const rel of versionedFiles) {
     const absolute = join(REPO_ROOT, rel);
     const raw = readFileSync(absolute, "utf8");
     const next =
@@ -538,7 +638,9 @@ function bumpAllPackages(newVersion, options = {}) {
         ? bumpPackageLockContent(raw, newVersion)
         : rel === SMOKE_PIN_FILE
           ? bumpSmokeArtifactPinContent(raw, newVersion)
-          : bumpPackageJsonContent(raw, newVersion);
+          : rel === MCP_CENTRAL_DESCRIPTOR_FILE
+            ? bumpMcpCentralDescriptorContent(raw, newVersion)
+            : bumpPackageJsonContent(raw, newVersion);
     if (raw === next) {
       process.stdout.write(`  ${rel}: already at ${newVersion}\n`);
       continue;

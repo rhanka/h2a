@@ -23,6 +23,8 @@ const SMOKE_SCRIPT = resolve(HERE, "..", "..", "..", "scripts", "smoke-artifact.
 // loader rejects it as an unsupported protocol; the import must be a
 // file:// URL.
 const {
+  appendPriorShippedDigestsContent,
+  bumpMcpCentralDescriptorContent,
   bumpPackageJsonContent,
   bumpPackageLockContent,
   bumpSmokeArtifactPinContent,
@@ -486,4 +488,47 @@ test('release instructions include independent focus RC and stable qualification
   assert.match(text, /@sentropic\/focus@0\.5\.0(?:\s|$)/);
   assert.match(text, /--merge/);
   assert.ok(!text.includes('--squash'));
+});
+
+test("bumpMcpCentralDescriptorContent updates embeddedPackageVersion for X.Y.Z and X.Y.Z-rc.N without altering tools", () => {
+  const input = '// header\nexport const embeddedTools = [\n  { "name": "h2a_send" }\n];\nexport const embeddedPackageVersion = "0.98.11";\n';
+  const rcOut = bumpMcpCentralDescriptorContent(input, "0.98.12-rc.1");
+  assert.equal(rcOut, '// header\nexport const embeddedTools = [\n  { "name": "h2a_send" }\n];\nexport const embeddedPackageVersion = "0.98.12-rc.1";\n');
+  const stableOut = bumpMcpCentralDescriptorContent(rcOut, "0.98.12");
+  assert.equal(stableOut, '// header\nexport const embeddedTools = [\n  { "name": "h2a_send" }\n];\nexport const embeddedPackageVersion = "0.98.12";\n');
+  assert.throws(() => bumpMcpCentralDescriptorContent("export const embeddedTools = [];\n", "0.98.12"));
+  assert.throws(() => bumpMcpCentralDescriptorContent(input, "v0.98.12"));
+});
+
+test("appendPriorShippedDigestsContent inserts current digests into PRIOR_SHIPPED_ENTRY_DIGESTS idempotently", () => {
+  const input = [
+    "export const PRIOR_SHIPPED_ENTRY_DIGESTS: ReadonlyMap<string, PriorShippedEntryDescriptor> = new Map([",
+    "  // sentropic.h2a (@sentropic/h2a) historical published digests (< 0.98.11)",
+    '  ["aaaa", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.10" }],',
+    "  // sentropic.track (@sentropic/track) historical published digests (< 0.98.11)",
+    '  ["bbbb", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.10" }]',
+    "]);",
+    ""
+  ].join("\n");
+  const records = [
+    { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.11", digest: "1111" },
+    { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.11", digest: "2222" }
+  ];
+  const updated = appendPriorShippedDigestsContent(input, records);
+  assert.match(updated, /"1111".*"0\.98\.11"/);
+  assert.match(updated, /"2222".*"0\.98\.11"/);
+  assert.equal(appendPriorShippedDigestsContent(updated, records), updated, "idempotent on re-run");
+});
+
+test("gitStatusIsClean ignores untracked .h2a-lane.json while still rejecting other dirty entries", () => {
+  assert.equal(gitStatusIsClean("?? .h2a-lane.json\n"), true);
+  assert.equal(gitStatusIsClean("?? .h2a-lane.json\n M package.json\n"), false);
+  assert.equal(gitStatusIsClean(" M .h2a-lane.json\n"), false);
+});
+
+test("planReleaseGitSteps stages mcp-central-descriptor.js and bridge-lock.ts", () => {
+  const plan = planReleaseGitSteps({ version: "0.98.12-rc.1", currentBranch: "main" });
+  const addArgs = plan.steps[1].args;
+  assert.ok(addArgs.includes("packages/h2a/src/runtime/mcp-central-descriptor.js"));
+  assert.ok(addArgs.includes("packages/h2a/src/registry/bridge-lock.ts"));
 });
