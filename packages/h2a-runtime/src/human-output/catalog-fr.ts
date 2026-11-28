@@ -45,6 +45,8 @@ export const strings: Record<string, string> = {
   "station.dossiers.view": "Dossiers",
   "station.dossiers.summary": "{awaiting} en attente / {total} dossiers",
   "station.dossiers.group": "{awaiting} en attente / {total}",
+  "station.dossiers.restricted": "Fichiers restreints · {count}",
+  "station.dossiers.unreadable": "Journaux illisibles · {count}",
   "station.dossiers.decided": "{count} tranché(s)",
   "station.dossiers.loading": "Dossiers : lecture…",
   "station.dossiers.unavailable": "Dossiers : indisponibles ({reason})",

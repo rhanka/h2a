@@ -99,6 +99,21 @@ function clickFooter(panel: RightPanelController, out: FakeOut, token: string) {
 }
 
 describe("station panel: the Dossiers view", () => {
+  it("keeps a workspace visible when all its dossier files are restricted or its journal is unreadable", () => {
+    const out = new FakeOut();
+    const panel = stationPanel(out);
+    clickFooter(panel, out, "Dossiers");
+    const mark = out.chunks.length;
+    panel.setDossiers({
+      state: "ready", awaiting: 0, total: 0,
+      groups: [{ name: "acme", awaiting: 0, total: 0, restrictedFiles: 3, unreadableJournals: 1, dossiers: [] }],
+    });
+    const visible = screen(out, mark);
+    expect(visible).toContain("acme");
+    expect(visible).toContain("Restricted files · 3");
+    expect(visible).toContain("Unreadable journals · 1");
+  });
+
   it("offers a clickable Dossiers label in the station footer only", () => {
     const out = new FakeOut();
     const panel = stationPanel(out);

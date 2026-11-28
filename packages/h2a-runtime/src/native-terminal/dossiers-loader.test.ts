@@ -82,6 +82,11 @@ function deferredExec() {
 }
 
 describe("dossiersFromIndexJson", () => {
+  it("retains counts for a workspace with no readable rows", () => {
+    const model = dossiersFromIndexJson(JSON.parse(indexJson([{ name: "acme", dossiers: [], restrictedFiles: 3, degraded: [{ path: "journal" }] }])));
+    expect(model.groups).toEqual([{ name: "acme", awaiting: 0, total: 0, dossiers: [], restrictedFiles: 3, unreadableJournals: 1 }]);
+  });
+
   it("maps the track index to panel groups, dropping malformed rows and empty workspaces", () => {
     const model = dossiersFromIndexJson(JSON.parse(SAMPLE));
     expect(model.state).toBe("ready");
