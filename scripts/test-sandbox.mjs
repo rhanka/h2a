@@ -406,7 +406,7 @@ function validateCiImports(roleInfo, env, workspace, controlDir) {
   if (role === "aggregator") {
     const ciAggregateJob =
       isCi &&
-      ["build-and-test", "npm-test-trust-root", "verify"].includes(env.GITHUB_JOB ?? "");
+      ["build-and-test", "npm-test-trust-root", "verify", "prepare"].includes(env.GITHUB_JOB ?? "");
     if (ciAggregateJob || anyImportSet) {
       if (!m17Var || !bulkVar || !shardDirVar) {
         failContract(
