@@ -2110,6 +2110,25 @@ export function verifyCallerIdentity(
         grantAct: act,
       });
     }
+    if (
+      resolvedRoot &&
+      fixedTmpRoot &&
+      isWithinDir(resolve(resolvedRoot), fixedTmpRoot) &&
+      !d16CoversExplicitPaths &&
+      !options.sessionRuntimeDir
+    ) {
+      return fail({
+        reasonCode: "owner-only-command",
+        message: `H2A_ROOT under temporary directory is forbidden on owner-authorized \`${effectivePolicy.commandVerb}\` in agent context`,
+        alert: true,
+        policyVerb: effectivePolicy.commandVerb,
+        verificationMode,
+        claimedLogin: asParse.asLogin,
+        fiche: validFiche,
+        codexThreadAudit,
+        grantAct: act,
+      });
+    }
 
     if (!runtimeDir) {
       return fail({
