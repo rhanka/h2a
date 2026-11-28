@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync, readdirSync, mkdtempSync, rmSync } from 'n
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { buildSharedRenderer, checkSharedRenderer } from '../packages/h2a/focus-kit/build/artifact-shared.mjs';
 
 const kit = fileURLToPath(new URL('../packages/h2a/focus-kit/', import.meta.url));
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -49,7 +50,10 @@ if (process.argv.includes('--check')) {
     digest(readFileSync(join(kit, 'dossier.v2.schema.json'))) !== digest(readFileSync(join(kit, '../../focus/schemas/decision-dossier-document.v2.schema.json')))) {
     throw new Error('Focus dossier renderer is stale: npm --prefix packages/h2a/focus-kit ci && node scripts/build-focus-dossier.mjs');
   }
-  console.log('Focus dossier renderer sources and portable asset: verified');
+  checkSharedRenderer(kit);
+  console.log('Focus dossier renderer sources, portable asset and shared artifact chunks: verified');
+} else if (process.argv.includes('--artifact-shared')) {
+  await buildSharedRenderer(kit, noticesOf);
 } else {
   const { build } = await import(pathToFileURL(join(kit, 'node_modules/vite/dist/node/index.js')).href);
   const { svelte } = await import(pathToFileURL(join(kit, 'node_modules/@sveltejs/vite-plugin-svelte/src/index.js')).href);
@@ -100,5 +104,6 @@ if (process.argv.includes('--check')) {
       sources: sources(), html: digest(html), validator: digest(readFileSync(join(kit, 'validator.mjs'))),
       diagramViews: digest(readFileSync(join(kit, 'diagram-views.mjs'))) }, null, 2) + '\n');
     console.log(`Portable Focus renderer: ${html.length} bytes`);
+    await buildSharedRenderer(kit, noticesOf);
   } finally { rmSync(staging, { recursive: true, force: true }); }
 }

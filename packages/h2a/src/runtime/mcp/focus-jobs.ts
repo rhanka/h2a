@@ -12,6 +12,7 @@ import {
 import { join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
+import type { FocusBuildTarget } from "../../focus-build.js";
 
 export const FOCUS_BUILD_RESULT_DEFAULT_WAIT_MS = 15_000;
 export const FOCUS_BUILD_RESULT_MAX_WAIT_MS = 20_000;
@@ -66,7 +67,7 @@ export interface FocusPublishOutcomeSummary {
 export interface FocusBuildWorkerOptions {
   readonly renderer?: "svelte" | "vue";
   readonly mode?: "decision" | "report";
-  readonly target?: "document" | "artifact";
+  readonly target?: FocusBuildTarget;
   readonly themeCss?: string;
   readonly themeId?: string;
 }

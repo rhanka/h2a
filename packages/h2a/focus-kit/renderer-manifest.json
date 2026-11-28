@@ -15,8 +15,8 @@
   "rendererVersion": "0.98.11",
   "validatorVersion": "0.6.1",
   "sources": {
-    "package.json": "bc77de2a660c03e283072c47e9196d44897dabf63bb016f54c3f0c07b5e29997",
-    "package-lock.json": "73d491e723cd3d8b39c71fc00a5ba90f432d48a3f6d7c88c639eb242eb092845",
+    "package.json": "6f2af2e1ff2958b398c46f370279abefc0eaec689537caadb41885f6335d378d",
+    "package-lock.json": "42b5527593c09255eb9ed3cdc1a178089dc5edfb54afeb9f52d71453b36798f2",
     "dossier.template.json": "04cdc8953a58210243b2b64f186f572fe77f783f02b15ac9cffd2f0bf20df72f",
     "ecosystem.json": "f28ebf603131cbb0388dfb04f09db4991110af5e40c18873056aad9bd974f2df",
     "dossier.evidence.template.json": "0b344d21a7ef4340dfd57f712233be31c2331c67c2a5756b0ea2b8ec89ae038c",
@@ -27,7 +27,7 @@
     "../../focus/src/validation/evidence.ts": "4ed0466516ff36fa237fefcd93a3d3612b34da512ecd8d0761571991646c69ab",
     "../../focus/src/render/evidence.ts": "c6a7aed19c0f2db66381eb29665f8fbc0492d1b6ab47e02d878395651a541535",
     "../../focus/schemas/report-document.v1.schema.json": "2e7e51ea589ae06c5aa65b1de7a8b889d82e129e88b4106cec8e04af0f5cee36",
-    "../../../scripts/build-focus-dossier.mjs": "f009dd2dcfbeb218c4be5724b1b67af473eca7a040782f7c04c0fc34d9b92c89",
+    "../../../scripts/build-focus-dossier.mjs": "028d4178f0b0e8308766f71e495a0fafc545165fea4ca769ba4a3f3875c1cba4",
     "../../focus/schemas/decision-dossier-document.v1.schema.json": "3cd38dafe839a71f5f4b2d6e29008d884612580039f032e1e6b56e6d76d3eb60",
     "../../focus/src/validation/index.ts": "82f4cf473ae981bdbf4e7e19eec306b5dc3ded0b380d75fa5a31ec7d6beb7b45",
     "../../focus/src/validation/readability.ts": "87712c140b6c11dcbf113ca7866d9f4ba615a82286e59985558d7445ae69616e",
@@ -42,8 +42,9 @@
     "src/Evidence.svelte": "3e59bea69b52f9a149f6fd46768e869408489a49222984106525b33fb04a8e07",
     "src/ReportProse.svelte": "a9d9894a5a9728178ddcf854d0cbc9f2486807b29fdb433516b0d65c1e6f8380",
     "src/SourceViewer.svelte": "5fe70fb84056aa5782c04fcab7b0c11cb0e44e75bec80f2df85157e14287e229",
+    "src/artifact-shared.js": "0d249767c5ef379eb70ed9bc97afb57cec03c995dee52e57ed17c56b11b78e2f",
     "src/diagram-fit.js": "35473acb5d06d6d28f425d665b245a9d2f2053e3145a15065bc5d55d552c0840",
-    "src/diagram-model.js": "cea3eba4e8d2526f1a8235372ca528facbb68e7654c399a5a43b1baf7f9186bc",
+    "src/diagram-model.js": "f2bcaaec48f050a2740d88a314abc071fe6e6129676ed8ba6b570b559cdcfffe",
     "src/evidence-search.js": "ba531b0680e85c2fcac108de34ccce8d1638bf3a89650804fd716cda9e31f2ff",
     "src/main.js": "063a974c2976843388d221e6a539f229a16426f34dc298ab1f2a9e6f2cb2542a",
     "src/style.css": "46a0a102aadb4037b6595917272f92b619fddb1543079ef100eb4fe72617beed",
@@ -52,5 +53,5 @@
   },
   "html": "593a2a51f9fbcae50e1c282ece4e6911ec06069c4ab0d10265bdadc32c7dbec6",
   "validator": "9c0c27c5f7cb6bbee1d5a3145b2c09eb18a52251b1de898cc4fc3b4c28a7c8d6",
-  "diagramViews": "c91ead013d52047fae7053ad4d9ef0c15a37296a9279bb4eae776f9662f3d4fa"
+  "diagramViews": "36a1c5b832d4cb97b90792e24d3bc7bea9e02fc461a48aa6cd3bcf43a8d46c70"
 }

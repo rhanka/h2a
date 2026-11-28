@@ -1,7 +1,8 @@
 # Portable Focus decision dossiers
 
-Every full decision dossier defaults to a Focus design-system HTML file. Deliver the file, not
-a claude.ai artifact. The file runs directly from `file://`, without a server or network access.
+The default build produces a Focus design-system HTML file that runs directly from `file://`.
+For delivery as a Claude Code artifact, use the shared renderer and publish the dossier URL.
+See [Publish a Focus dossier with Claude Code Artifact](../focus-artifact-publishing.md).
 
 ```sh
 h2a focus template -o dossier.json

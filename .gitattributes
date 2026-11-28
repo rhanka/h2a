@@ -33,3 +33,8 @@ packages/h2a/src/*.ts diff
 .track/events.jsonl merge=union
 # Generated descriptor checks compare canonical bytes on every checkout.
 packages/h2a/src/runtime/mcp-central-descriptor.js text eol=lf
+# The shared renderer manifest fingerprints the published bytes.
+packages/h2a/focus-kit/artifact-shared/** -text
+# Generated template literals can contain significant trailing whitespace.
+packages/h2a/focus-kit/artifact-shared/*.js whitespace=-blank-at-eol
+packages/h2a/focus-kit/build/*.mjs text eol=lf
