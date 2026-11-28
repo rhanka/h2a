@@ -277,7 +277,44 @@ export type RightPanelSnapshot = Readonly<{
   footerRows?: readonly string[];
 }>;
 
-export type RightPanelView = "sessions" | "decisions" | "track";
+/** Status of one decision dossier: `awaiting` = the owner still has to answer. */
+export type RightPanelDossierStatus = "awaiting" | "deferred" | "decided" | "unknown";
+
+/** One decision dossier of the station "Dossiers" view (a row of `track dossiers`). */
+export type RightPanelDossier = Readonly<{
+  key: string;
+  title: string;
+  status: RightPanelDossierStatus;
+  /** ISO timestamp of the last recorded change. */
+  date: string;
+  /** `null` when the source cannot tell. */
+  openQuestions: number | null;
+  /** What a click opens: a local file, a URL, or a page rendered from Track. */
+  open:
+    | Readonly<{ kind: "file"; path: string }>
+    | Readonly<{ kind: "url"; url: string }>
+    | Readonly<{ kind: "track-focus"; trackDir: string; decisionId: string; workspace: string }>;
+}>;
+
+/** The dossiers of one workspace (git project). */
+export type RightPanelDossierGroup = Readonly<{
+  name: string;
+  awaiting: number;
+  total: number;
+  dossiers: readonly RightPanelDossier[];
+}>;
+
+/** Every dossier, by workspace. Loaded apart from the snapshot: the scan is slow. */
+export type RightPanelDossiers = Readonly<{
+  state: "loading" | "ready" | "unavailable";
+  /** Why the list is unavailable (shown as is). */
+  reason?: string | undefined;
+  awaiting: number;
+  total: number;
+  groups: readonly RightPanelDossierGroup[];
+}>;
+
+export type RightPanelView = "sessions" | "decisions" | "track" | "dossiers";
 
 /**
  * Selection and activation remain two distinct actions (`02-L0.5a` Step 5).
@@ -298,6 +335,9 @@ export type RightPanelAction =
   | { type: "activate-restorable-row"; key: string }
   | { type: "select-decision"; index: number; decisionId?: string }
   | { type: "activate-decision"; index: number; decisionId?: string }
+  | { type: "toggle-dossier-group"; group: string; expanded: boolean }
+  | { type: "toggle-dossier-decided"; group: string; expanded: boolean }
+  | { type: "open-dossier"; key: string }
   | { type: "open-link"; target: string }
   | { type: "scroll"; offset: number; delta: number };
 
@@ -1065,7 +1105,58 @@ export type RightPanelLabels = Readonly<{
   hints?: readonly string[];
   /** Line that unfolds the gesture-less scans of a tab. */
   archivedHeader?: (count: number, groups: number) => string;
+  /** Texts of the "Dossiers" view (the renderer falls back to English). */
+  dossiers?: Readonly<{
+    view?: string;
+    summary?: (awaiting: number, total: number) => string;
+    group?: (awaiting: number, total: number) => string;
+    decided?: (count: number) => string;
+    loading?: string;
+    unavailable?: (reason: string) => string;
+    empty?: string;
+  }>;
 }>;
+
+const DOSSIER_GLYPHS: Record<RightPanelDossierStatus, string> = {
+  awaiting: "?",
+  deferred: "~",
+  decided: "✓",
+  unknown: "·",
+};
+
+type DossierRowModel =
+  | Readonly<{ id: string; kind: "group"; group: RightPanelDossierGroup; expanded: boolean }>
+  | Readonly<{ id: string; kind: "dossier"; dossier: RightPanelDossier }>
+  | Readonly<{ id: string; kind: "decided"; group: string; count: number; expanded: boolean }>;
+
+/** `2026-11-27T…` → `27/11` (day first, as the owner reads dates). */
+function dossierDay(iso: string): string {
+  const match = /^\d{4}-(\d{2})-(\d{2})/.exec(iso);
+  return match ? `${match[2]}/${match[1]}` : "--/--";
+}
+
+/** What a dossier opens, as one printable string. */
+export function dossierTargetText(dossier: Pick<RightPanelDossier, "open">): string {
+  if (dossier.open.kind === "file") return dossier.open.path;
+  if (dossier.open.kind === "url") return dossier.open.url;
+  return `track focus ${dossier.open.decisionId}`;
+}
+
+/** Wrap plain text on display columns, at most `maxLines` lines. */
+function wrapPlain(text: string, width: number, maxLines: number): string[] {
+  const lines: string[] = [];
+  let current = "";
+  for (const ch of text) {
+    if (panelDisplayColumns(current + ch) > width) {
+      lines.push(current);
+      current = "";
+      if (lines.length === maxLines) return lines;
+    }
+    current += ch;
+  }
+  if (current !== "") lines.push(current);
+  return lines;
+}
 
 type TabHitSpan = Readonly<{ index: number; startCol: number; endCol: number }>;
 type ResizeHitSpan = Readonly<{ delta: number; startCol: number; endCol: number }>;
@@ -1128,6 +1219,16 @@ export class RightPanelController {
   #tabHitSpans: TabHitSpan[] = [];
   #viewHitSpans: ViewHitSpan[] = [];
   #viewFooterRow: number | undefined;
+  /** Station: offer the "Dossiers" view (every decision dossier, by workspace). */
+  readonly #dossiersView: boolean;
+  #dossiers: RightPanelDossiers | undefined;
+  /** Cursor of the dossiers view: the id of a group, dossier or fold line. */
+  #selectedDossierRow: string | undefined;
+  #dossierScrollOffset = 0;
+  /** Groups whose fold differs from the default (open when a dossier awaits an answer). */
+  #toggledDossierGroups = new Set<string>();
+  /** Groups whose decided dossiers are unfolded (folded by default). */
+  #expandedDossierDecided = new Set<string>();
 
   constructor(opts: {
     stdout: PanelStdout;
@@ -1140,6 +1241,8 @@ export class RightPanelController {
     resizable?: boolean;
     clickActivates?: boolean;
     groupRestorable?: boolean;
+    /** Offer the "Dossiers" view in the footer (station only). */
+    dossiersView?: boolean;
     labels?: RightPanelLabels;
     onOpen?: () => void;
     onSelectionChange?: () => void;
@@ -1156,6 +1259,7 @@ export class RightPanelController {
       opts.userWidth !== undefined ? clampRightPanelUserWidth(opts.userWidth) : undefined;
     this.#clickActivates = opts.clickActivates === true;
     this.#groupRestorable = opts.groupRestorable === true;
+    this.#dossiersView = opts.dossiersView === true;
     this.#labels = opts.labels ?? {};
     this.#onOpen = opts.onOpen;
     this.#onSelectionChange = opts.onSelectionChange;
@@ -1300,6 +1404,7 @@ export class RightPanelController {
   scrollOffset(): number {
     if (this.view === "sessions") return this.#sessionScrollOffset;
     if (this.view === "decisions") return this.#decisionScrollOffset;
+    if (this.view === "dossiers") return this.#dossierScrollOffset;
     return 0;
   }
 
@@ -1367,6 +1472,22 @@ export class RightPanelController {
     this.#clampSelection();
     this.paint();
     this.#onSelectionChange?.();
+  }
+
+  /** Station: the decision dossiers of every workspace (loaded apart from the snapshot). */
+  setDossiers(dossiers: RightPanelDossiers | undefined): void {
+    this.#dossiers = dossiers;
+    if (this.view === "dossiers") this.paint();
+  }
+
+  dossiers(): RightPanelDossiers | undefined {
+    return this.#dossiers;
+  }
+
+  /** One-line message in place of the tab header, until the next key. */
+  setNotice(notice: string | undefined): void {
+    this.#notice = notice;
+    this.paint();
   }
 
   /** S2: restorable rows of the active tab, whether or not they are shown. */
@@ -1570,6 +1691,10 @@ export class RightPanelController {
       { view: "decisions", token: "/d" },
       { view: "track", token: "/t" },
     ];
+    // Station: the dossiers view is named in full — it is opened by a click.
+    if (this.#dossiersView) {
+      entries.push({ view: "dossiers", token: this.#labels.dossiers?.view ?? "Dossiers" });
+    }
     const spans: ViewHitSpan[] = [];
     const parts: string[] = [];
     let colOffset = 0;
@@ -1838,6 +1963,8 @@ export class RightPanelController {
       return rows;
     }
 
+    if (this.view === "dossiers") return this.#buildDossierRows(width);
+
     rows.push({ text: truncate("track: not in L0", width) });
     return rows;
   }
@@ -1845,12 +1972,121 @@ export class RightPanelController {
   #getCurrentScrollOffset(): number {
     if (this.view === "sessions") return this.#sessionScrollOffset;
     if (this.view === "decisions") return this.#decisionScrollOffset;
+    if (this.view === "dossiers") return this.#dossierScrollOffset;
     return 0;
   }
 
   #setCurrentScrollOffset(next: number): void {
     if (this.view === "sessions") this.#sessionScrollOffset = next;
     else if (this.view === "decisions") this.#decisionScrollOffset = next;
+    else if (this.view === "dossiers") this.#dossierScrollOffset = next;
+  }
+
+  /** Rows of the dossiers view the cursor can stand on, in painted order. */
+  #dossierModel(): DossierRowModel[] {
+    const rows: DossierRowModel[] = [];
+    for (const group of this.#dossiers?.groups ?? []) {
+      const expanded = (group.awaiting > 0) !== this.#toggledDossierGroups.has(group.name);
+      rows.push({ id: `g:${group.name}`, kind: "group", group, expanded });
+      if (!expanded) continue;
+      const decided = group.dossiers.filter((dossier) => dossier.status === "decided");
+      for (const dossier of group.dossiers) {
+        if (dossier.status !== "decided") rows.push({ id: `d:${dossier.key}`, kind: "dossier", dossier });
+      }
+      if (decided.length === 0) continue;
+      const unfolded = this.#expandedDossierDecided.has(group.name);
+      rows.push({ id: `x:${group.name}`, kind: "decided", group: group.name, count: decided.length, expanded: unfolded });
+      if (unfolded) for (const dossier of decided) rows.push({ id: `d:${dossier.key}`, kind: "dossier", dossier });
+    }
+    return rows;
+  }
+
+  #selectedDossierModel(): DossierRowModel | undefined {
+    const rows = this.#dossierModel();
+    return rows.find((row) => row.id === this.#selectedDossierRow) ?? rows[0];
+  }
+
+  #toggleDossierRow(row: DossierRowModel): { dirty: boolean; selectionChanged?: boolean; actions: RightPanelAction[] } {
+    this.#selectedDossierRow = row.id;
+    if (row.kind === "group") {
+      if (this.#toggledDossierGroups.has(row.group.name)) this.#toggledDossierGroups.delete(row.group.name);
+      else this.#toggledDossierGroups.add(row.group.name);
+      return {
+        dirty: true,
+        actions: [{ type: "toggle-dossier-group", group: row.group.name, expanded: !row.expanded }],
+      };
+    }
+    if (row.kind === "decided") {
+      if (row.expanded) this.#expandedDossierDecided.delete(row.group);
+      else this.#expandedDossierDecided.add(row.group);
+      return {
+        dirty: true,
+        actions: [{ type: "toggle-dossier-decided", group: row.group, expanded: !row.expanded }],
+      };
+    }
+    return { dirty: true, actions: [{ type: "open-dossier", key: row.dossier.key }] };
+  }
+
+  #buildDossierRows(width: number): RenderedListRow[] {
+    const labels = this.#labels.dossiers ?? {};
+    const data = this.#dossiers;
+    const rows: RenderedListRow[] = [];
+    if (data === undefined || data.state === "loading") {
+      rows.push({ text: truncate(labels.loading ?? "Dossiers: reading…", width) });
+      if (data === undefined || data.groups.length === 0) return rows;
+    } else if (data.state === "unavailable") {
+      const reason = data.reason ?? "unknown";
+      rows.push({ text: truncate(labels.unavailable?.(reason) ?? `Dossiers: unavailable (${reason})`, width) });
+      if (data.groups.length === 0) return rows;
+    }
+    if (data.groups.length === 0) {
+      rows.push({ text: truncate(labels.empty ?? "(no decision dossier)", width) });
+      return rows;
+    }
+    rows.push({
+      text: truncate(
+        labels.summary?.(data.awaiting, data.total) ?? `${data.awaiting} awaiting / ${data.total} dossiers`,
+        width,
+      ),
+    });
+    const selected = this.#selectedDossierModel()?.id;
+    for (const row of this.#dossierModel()) {
+      const isSelected = row.id === selected;
+      const paint = (body: string): string => (isSelected ? `\x1b[7m${body}\x1b[0m` : body);
+      if (row.kind === "group") {
+        const count = labels.group?.(row.group.awaiting, row.group.total) ?? `${row.group.awaiting} awaiting / ${row.group.total}`;
+        rows.push({
+          text: paint(truncate(`${row.expanded ? "▾" : "▸"} ${row.group.name} · ${count}`, width)),
+          hit: { type: "toggle-dossier-group", group: row.group.name, expanded: !row.expanded },
+          isSelected,
+        });
+        continue;
+      }
+      if (row.kind === "decided") {
+        const label = labels.decided?.(row.count) ?? `${row.count} decided`;
+        rows.push({
+          text: paint(truncate(`  ${row.expanded ? "▾" : "▸"} ${label}`, width)),
+          hit: { type: "toggle-dossier-decided", group: row.group, expanded: !row.expanded },
+          isSelected,
+        });
+        continue;
+      }
+      const { dossier } = row;
+      const questions = dossier.openQuestions === null ? "" : ` ${dossier.openQuestions}q`;
+      const head = `  ${DOSSIER_GLYPHS[dossier.status]} ${dossierDay(dossier.date)}${questions} `;
+      const hit: RightPanelAction = { type: "open-dossier", key: dossier.key };
+      rows.push({ text: paint(truncate(`${head}${dossier.title}`, width)), hit, isSelected });
+      if (!isSelected) continue;
+      // The selected dossier says its whole title and what a click opens.
+      const inner = Math.max(1, width - 4);
+      if (panelDisplayColumns(`${head}${dossier.title}`) > width) {
+        for (const line of wrapPlain(dossier.title, inner, 3)) {
+          rows.push({ text: `\x1b[2m${truncate(`    ${line}`, width)}\x1b[0m`, hit });
+        }
+      }
+      rows.push({ text: `\x1b[2m${truncate(`    → ${dossierTargetText(dossier)}`, width)}\x1b[0m`, hit });
+    }
+    return rows;
   }
 
   #renderLines(childCols: number, panelRows: number): string[] {
@@ -2144,6 +2380,16 @@ export class RightPanelController {
             actions: [{ type: "select-view", view: "track" }],
           };
         }
+        if (next === "/o" && this.#dossiersView) {
+          this.#slashPrompt = undefined;
+          this.#notice = undefined;
+          this.view = "dossiers";
+          return {
+            dirty: true,
+            selectionChanged: true,
+            actions: [{ type: "select-view", view: "dossiers" }],
+          };
+        }
         if (next === "/a") {
           this.#slashPrompt = undefined;
           this.#notice = "/a: not in L0.5 (lot L5)";
@@ -2184,6 +2430,10 @@ export class RightPanelController {
         return this.#toggleRestorableArchive();
       }
       if (event.char === " ") {
+        if (this.view === "dossiers") {
+          const row = this.#selectedDossierModel();
+          return row && row.kind !== "dossier" ? this.#toggleDossierRow(row) : { dirty: false, actions: [] };
+        }
         if (this.#selectedRestorable !== undefined) return this.#toggleRestorableExpander("toggle");
         return this.#toggleSelectedDelegatedExpander("toggle");
       }
@@ -2228,6 +2478,12 @@ export class RightPanelController {
     if (event.type === "nav") {
       if (event.direction === "up") return this.#moveSelection(-1);
       if (event.direction === "down") return this.#moveSelection(1);
+      if (this.view === "dossiers") {
+        const row = this.#selectedDossierModel();
+        if (!row || row.kind === "dossier") return { dirty: false, actions: [] };
+        const wantExpanded = event.direction === "right";
+        return row.expanded === wantExpanded ? { dirty: false, actions: [] } : this.#toggleDossierRow(row);
+      }
       if (this.#selectedRestorable !== undefined) {
         if (event.direction === "right") return this.#toggleRestorableExpander("expand");
         if (event.direction === "left") return this.#toggleRestorableExpander("collapse");
@@ -2422,6 +2678,15 @@ export class RightPanelController {
         actions: [{ type: "select-decision", index: next, decisionId: target.id }],
       };
     }
+    if (this.view === "dossiers") {
+      const rows = this.#dossierModel();
+      if (rows.length === 0) return { dirty: false, actions: [] };
+      const current = Math.max(0, rows.findIndex((row) => row.id === this.#selectedDossierRow));
+      const next = Math.max(0, Math.min(rows.length - 1, current + delta));
+      this.#selectedDossierRow = rows[next]!.id;
+      this.#ensureSelectedRowVisible();
+      return { dirty: true, actions: [] };
+    }
     return { dirty: false, actions: [] };
   }
 
@@ -2482,6 +2747,10 @@ export class RightPanelController {
           },
         ],
       };
+    }
+    if (this.view === "dossiers") {
+      const row = this.#selectedDossierModel();
+      return row ? this.#toggleDossierRow(row) : { dirty: false, actions: [] };
     }
     return { dirty: false, actions: [] };
   }
@@ -2663,6 +2932,26 @@ export class RightPanelController {
             return { dirty: true, selectionChanged: true, actions: [] };
           }
           return { dirty: true, selectionChanged: true, actions: [hit] };
+        }
+        if (
+          hit.type === "toggle-dossier-group" ||
+          hit.type === "toggle-dossier-decided" ||
+          hit.type === "open-dossier"
+        ) {
+          const id =
+            hit.type === "open-dossier"
+              ? `d:${hit.key}`
+              : `${hit.type === "toggle-dossier-group" ? "g" : "x"}:${hit.group}`;
+          const row = this.#dossierModel().find((candidate) => candidate.id === id);
+          if (!row) return { dirty: false, actions: [] };
+          // A fold line toggles at once. A dossier opens on the first click in
+          // the station, on the second one elsewhere (first click selects).
+          const alreadySelected = this.#selectedDossierRow === id;
+          if (row.kind === "dossier" && !alreadySelected && !this.#clickActivates) {
+            this.#selectedDossierRow = id;
+            return { dirty: true, actions: [] };
+          }
+          return this.#toggleDossierRow(row);
         }
         if (hit.type === "select-decision") {
           const alreadySelected = this.#selectedDecision === hit.index;
