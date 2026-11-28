@@ -1401,10 +1401,9 @@ export const embeddedTools = [
           "type": "string",
           "enum": [
             "document",
-            "artifact",
-            "artifact-shared"
+            "artifact"
           ],
-          "description": "HTML output for a standalone document (default), an inline artifact fragment, or a Claude artifact with shared Svelte renderer files."
+          "description": "Optional HTML shell target ('document' standalone offline default, or 'artifact' shell fragment)."
         },
         "renderer": {
           "type": "string",

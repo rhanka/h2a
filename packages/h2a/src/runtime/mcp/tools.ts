@@ -899,8 +899,8 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
         },
         target: {
           type: "string",
-          enum: ["document", "artifact", "artifact-shared"],
-          description: "HTML output for a standalone document (default), an inline artifact fragment, or a Claude artifact with shared Svelte renderer files."
+          enum: ["document", "artifact"],
+          description: "Optional HTML shell target ('document' standalone offline default, or 'artifact' shell fragment)."
         },
         renderer: {
           type: "string",
