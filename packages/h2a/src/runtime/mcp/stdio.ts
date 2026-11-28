@@ -566,6 +566,9 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
       return identityController;
     },
     delegationContext: () => delegation,
+    ...(options.autoOpen || options.identityRequest || options.centralAttachment || !options.runExecutor
+      ? { requireVerifiedDelegation: true }
+      : {}),
     sessions: {
       autoHeartbeat: true,
       onHeartbeatError: (error) => stderr.write(`h2a mcp-serve: presence heartbeat failed; retrying next tick: ${error instanceof Error ? error.message : String(error)}\n`),
@@ -823,13 +826,13 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
       server.sessions.setDisplayNameResolver(opened.sessionId, cfg.refreshDisplayName);
     }
     const delegatorTmuxSession = currentTmuxSessionForSidecar(sessionEnv);
-    if (delegatorTmuxSession && cfg.delegationEligible === true) {
+    if (cfg.delegationEligible === true) {
       delegation = {
         origin: "mcp:h2a_run",
         delegatorInstance: cfg.instance,
-        delegatorTmuxSession
+        ...(delegatorTmuxSession ? { delegatorTmuxSession } : {}),
       };
-      if (!sessionEnv.H2A_NATIVE_PTY_SESSION?.trim() && sessionEnv.TMUX_PANE) {
+      if (delegatorTmuxSession && !sessionEnv.H2A_NATIVE_PTY_SESSION?.trim() && sessionEnv.TMUX_PANE) {
         recordTmuxOwner(delegatorTmuxSession, cfg.instance);
       }
     }
@@ -876,13 +879,13 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
       server.sessions.setDisplayNameResolver(opened.sessionId, cfg.refreshDisplayName);
     }
     const delegatorTmuxSession = await currentTmuxSessionForSidecarAsync(sessionEnv);
-    if (delegatorTmuxSession && cfg.delegationEligible === true) {
+    if (cfg.delegationEligible === true) {
       delegation = {
         origin: "mcp:h2a_run",
         delegatorInstance: cfg.instance,
-        delegatorTmuxSession
+        ...(delegatorTmuxSession ? { delegatorTmuxSession } : {}),
       };
-      if (!sessionEnv.H2A_NATIVE_PTY_SESSION?.trim() && sessionEnv.TMUX_PANE) {
+      if (delegatorTmuxSession && !sessionEnv.H2A_NATIVE_PTY_SESSION?.trim() && sessionEnv.TMUX_PANE) {
         await recordTmuxOwnerAsync(delegatorTmuxSession, cfg.instance);
       }
     }

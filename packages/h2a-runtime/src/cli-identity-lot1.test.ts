@@ -1,10 +1,11 @@
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import {
   chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -30,6 +31,7 @@ import {
   readMachineId,
   readPidNamespaceId,
   readProcStat,
+  resolveSessionRuntimeDir,
   SESSION_IDENTITY_SCRUB_KEYS,
   scrubSessionIdentityEnv,
   verifySessionSecretFile,
@@ -46,12 +48,19 @@ import {
 } from "./authorize-cli.js";
 import {
   LOCAL_WRAPPER,
+  localRelaunchCommand,
+  tmuxEnvironmentArgs,
   tmuxPaneEnvPrefix,
 } from "./tmux.js";
 import { buildSessionExecWrapperCommandLine } from "./session-exec-wrapper.js";
 import {
   checkCallerOwnsTargetSession,
+  lookupBoundResumeIdentity,
+  prepareSessionIdentityLaunch,
+  resolveLaunchSessionIdentity,
+  resolveRuntimeDirForLauncher,
 } from "./launch-identity.js";
+import { prepareStationCliAuth } from "./native-terminal/op.js";
 
 const SCRATCH = mkdtempSync(join(tmpdir(), "h2a-cli-identity-lot1-"));
 
@@ -273,10 +282,16 @@ describe("CLI identity lot 1.1+1.2 runtime primitives", () => {
     writeFileSync(join(busRoot, "registry", "instances.jsonl"), "");
     const cliOut: string[] = [];
     const cliErr: string[] = [];
+    const cleanCliEnv: Record<string, string | undefined> = {
+      PATH: process.env["PATH"] ?? "/usr/bin:/bin",
+      HOME: SCRATCH,
+      XDG_STATE_HOME: join(SCRATCH, "state"),
+      H2A_ROOT: busRoot,
+    };
     const cliDeps = {
       stdinIsTTY: true,
       stdoutIsTTY: true,
-      env: { ...process.env, HOME: SCRATCH, XDG_STATE_HOME: join(SCRATCH, "state"), H2A_ROOT: busRoot },
+      env: cleanCliEnv,
       sessionRuntimeDir: rt,
       promptLine: async () => "central-stop",
       stdout: (s: string) => { cliOut.push(s); },
@@ -378,5 +393,244 @@ describe("CLI identity lot 1.1+1.2 runtime primitives", () => {
     });
     expect(wrapper.some((t) => t.includes("sess_wrap"))).toBe(true);
     expect(lstatSync(rt).isDirectory()).toBe(true);
+  });
+
+  it("B-1 clean reboot: launchers idempotently create 0700 runtime dir without D16/injected dir and validate owner/mode", () => {
+    const uid = typeof process.getuid === "function" ? process.getuid() : 1000;
+    const storeRoot = mkdtempSync(join(SCRATCH, "clean-reboot-store-"));
+    const baseCleanEnv: Record<string, string | undefined> = {
+      PATH: process.env["PATH"] ?? "/usr/bin:/bin",
+      HOME: SCRATCH,
+      H2A_ROOT: storeRoot,
+      // Intentionally set XDG_RUNTIME_DIR on Linux test to verify Linux prod ignores env XDG_RUNTIME_DIR.
+      XDG_RUNTIME_DIR: join(SCRATCH, "xdg-ignored-on-linux"),
+    };
+
+    const pathsToCover = ["run", "delegate", "jobs", "restart", "relaunch", "resume", "restore"] as const;
+    for (const label of pathsToCover) {
+      const linuxRoot = mkdtempSync(join(SCRATCH, `rb-linux-${label}-`));
+      const uidParent = join(linuxRoot, String(uid));
+      mkdirSync(uidParent, { mode: 0o700 });
+      const expectedLinuxRt = join(uidParent, "h2a");
+      expect(existsSync(expectedLinuxRt)).toBe(false);
+
+      const identity =
+        label === "delegate" || label === "jobs"
+          ? ({
+              kind: "mint" as const,
+              host: "codex",
+              label,
+              sessionClass: "background" as const,
+              invocationMode: "interactive" as const,
+              delegatorInstance: "codex:lead:111111111111",
+            })
+          : resolveLaunchSessionIdentity({
+              host: "claude",
+              label,
+              sessionClass: label === "run" ? "human" : "background",
+              invocationMode: "interactive",
+              caller: { actorId: null, sessionKey: null },
+              storeRoot,
+              env: baseCleanEnv,
+            });
+      const prepared = prepareSessionIdentityLaunch(identity, {
+        ...(label === "delegate" || label === "jobs" ? { jobId: `job-${label}` } : {}),
+        storeRoot,
+        env: baseCleanEnv,
+        uid,
+        platform: "linux",
+        linuxRunUserRoot: linuxRoot,
+      });
+      expect(prepared.kind).toBe("verified");
+      if (prepared.kind === "verified") {
+        expect(prepared.runtimeDir).toBe(expectedLinuxRt);
+        const st = lstatSync(expectedLinuxRt);
+        expect(st.isDirectory()).toBe(true);
+        expect(st.isSymbolicLink()).toBe(false);
+        expect(st.uid).toBe(uid);
+        expect(st.mode & 0o777).toBe(0o700);
+        // Linux prod must NOT create under XDG_RUNTIME_DIR env.
+        expect(existsSync(join(baseCleanEnv.XDG_RUNTIME_DIR!, "h2a"))).toBe(false);
+      }
+      // Second call must be idempotent on existing 0700 dir.
+      const rt2 = resolveRuntimeDirForLauncher({
+        env: baseCleanEnv,
+        uid,
+        platform: "linux",
+        linuxRunUserRoot: linuxRoot,
+      });
+      expect(rt2).toBe(expectedLinuxRt);
+    }
+
+    // Non-Linux clean reboot creates <XDG_RUNTIME_DIR>/h2a in 0700 idempotently (no D16 / injected dir).
+    const darwinXdg = join(mkdtempSync(join(SCRATCH, "rb-darwin-")), "xdg");
+    const darwinEnv: Record<string, string | undefined> = {
+      ...baseCleanEnv,
+      XDG_RUNTIME_DIR: darwinXdg,
+    };
+    const darwinRt = resolveRuntimeDirForLauncher({
+      env: darwinEnv,
+      uid,
+      platform: "darwin",
+    });
+    expect(darwinRt).toBe(join(darwinXdg, "h2a"));
+    expect(lstatSync(darwinRt).mode & 0o777).toBe(0o700);
+
+    // Station launcher helper (`prepareStationCliAuth`) creates 0700 runtime dir & issues receipt on clean reboot.
+    const stationLinuxRoot = mkdtempSync(join(SCRATCH, "rb-station-"));
+    mkdirSync(join(stationLinuxRoot, String(uid)), { mode: 0o700 });
+    const stationAuth = prepareStationCliAuth(
+      { args: ["relaunch", "sess-1"], env: { H2A_SESSION_CLASS: "human" } },
+      { baseEnv: baseCleanEnv, uid, platform: "linux", linuxRunUserRoot: stationLinuxRoot },
+    );
+    try {
+      expect(stationAuth.runtimeDir).toBe(join(stationLinuxRoot, String(uid), "h2a"));
+      expect(lstatSync(stationAuth.runtimeDir!).mode & 0o777).toBe(0o700);
+      expect(stationAuth.launchId).toBeTruthy();
+      expect(stationAuth.env["H2A_RUN_LAUNCH_ID"]).toBe(stationAuth.launchId);
+    } finally {
+      stationAuth.cleanup();
+    }
+
+    // Concurrent idempotent creation & rejection of symlink / 0755 pre-existing runtime dirs.
+    const badModeRoot = mkdtempSync(join(SCRATCH, "rb-badmode-"));
+    const badUidDir = join(badModeRoot, String(uid));
+    mkdirSync(join(badUidDir, "h2a"), { recursive: true, mode: 0o755 });
+    chmodSync(join(badUidDir, "h2a"), 0o755);
+    expect(() =>
+      resolveSessionRuntimeDir({
+        env: baseCleanEnv,
+        uid,
+        platform: "linux",
+        linuxRunUserRoot: badModeRoot,
+        createIfMissing: true,
+      }),
+    ).toThrow(/0700|unsafe|permissions/i);
+
+    const symlinkRoot = mkdtempSync(join(SCRATCH, "rb-symlink-"));
+    const symUidDir = join(symlinkRoot, String(uid));
+    mkdirSync(symUidDir, { mode: 0o700 });
+    const realTarget = mkdtempSync(join(SCRATCH, "rb-target-"));
+    chmodSync(realTarget, 0o700);
+    symlinkSync(realTarget, join(symUidDir, "h2a"));
+    expect(() =>
+      resolveSessionRuntimeDir({
+        env: baseCleanEnv,
+        uid,
+        platform: "linux",
+        linuxRunUserRoot: symlinkRoot,
+        createIfMissing: true,
+      }),
+    ).toThrow(/non-symlink|unsafe/i);
+
+    const raceRoot = mkdtempSync(join(SCRATCH, "rb-race-"));
+    mkdirSync(join(raceRoot, String(uid)), { mode: 0o700 });
+    const firstRace = resolveSessionRuntimeDir({
+      env: baseCleanEnv,
+      uid,
+      platform: "linux",
+      linuxRunUserRoot: raceRoot,
+      createIfMissing: true,
+    });
+    const secondRace = resolveSessionRuntimeDir({
+      env: baseCleanEnv,
+      uid,
+      platform: "linux",
+      linuxRunUserRoot: raceRoot,
+      createIfMissing: true,
+    });
+    expect(secondRace.dir).toBe(firstRace.dir);
+    expect(lstatSync(firstRace.dir).mode & 0o777).toBe(0o700);
+  });
+
+  it("Criterion (2) partial: resume falls back to bindings.jsonl + local key proof and mints new login if unbacked", () => {
+    const storeRoot = mkdtempSync(join(SCRATCH, "resume-fallback-store-"));
+    mkdirSync(join(storeRoot, "identity"), { recursive: true, mode: 0o700 });
+    mkdirSync(join(storeRoot, "keys"), { recursive: true, mode: 0o700 });
+    mkdirSync(join(storeRoot, "registry"), { recursive: true, mode: 0o700 });
+    const agentUuid = randomUUID();
+    const actorId = `claude:legacy:${agentUuid.replace(/-/g, "").slice(0, 12)}`;
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const privPem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+    const pubPem = publicKey.export({ format: "pem", type: "spki" }).toString();
+    const safeKey = actorId.replace(/[:/]/g, "-");
+    writeFileSync(join(storeRoot, "keys", `${safeKey}.key.pem`), privPem, { mode: 0o600 });
+    writeFileSync(join(storeRoot, "keys", `${safeKey}.pub.pem`), pubPem, { mode: 0o600 });
+    writeFileSync(
+      join(storeRoot, "registry", "instances.jsonl"),
+      `${JSON.stringify({ id: actorId, instance: actorId, agentUuid, publicKeys: [pubPem] })}\n`,
+    );
+    writeFileSync(
+      join(storeRoot, "identity", "bindings.jsonl"),
+      `${JSON.stringify({
+        host: "claude",
+        providerSessionId: "legacy-conv-1",
+        workspaceId: "ws-1",
+        instance: actorId,
+        agentUuid,
+        at: new Date().toISOString(),
+      })}\n`,
+    );
+
+    const lookedUp = lookupBoundResumeIdentity({
+      host: "claude",
+      hostSessionId: "legacy-conv-1",
+      storeRoot,
+    });
+    expect(lookedUp).toEqual({ actorId, agentUuid });
+
+    const preLot1EntryResolved = resolveLaunchSessionIdentity({
+      host: "claude",
+      label: "legacy-sess",
+      sessionClass: "human",
+      invocationMode: "interactive",
+      hostSessionId: "legacy-conv-1",
+      caller: { actorId: null, sessionKey: null },
+      storeRoot,
+    });
+    expect(preLot1EntryResolved.kind).toBe("reuse");
+    if (preLot1EntryResolved.kind === "reuse") {
+      expect(preLot1EntryResolved.actorId).toBe(actorId);
+      expect(preLot1EntryResolved.agentUuid).toBe(agentUuid);
+    }
+
+    // Mismatched / missing key proof forces minting a fresh login instead of claiming an unproven binding.
+    const wrongKeys = generateKeyPairSync("ed25519");
+    writeFileSync(
+      join(storeRoot, "keys", `${safeKey}.key.pem`),
+      wrongKeys.privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
+      { mode: 0o600 },
+    );
+    const unbacked = resolveLaunchSessionIdentity({
+      host: "claude",
+      label: "legacy-sess",
+      sessionClass: "human",
+      invocationMode: "interactive",
+      hostSessionId: "legacy-conv-1",
+      caller: { actorId: null, sessionKey: null },
+      storeRoot,
+    });
+    expect(unbacked.kind).toBe("mint");
+  });
+
+  it("B-2 & NB-3: localRelaunchCommand shape matches h2a-shell and startLocalSession prefix preserves tmux -e vars", () => {
+    const cmd = localRelaunchCommand("claude", "/tmp/work", "alpha", ["--resume", "conv-7"]);
+    expect(cmd).toContain("h2a run claude");
+    expect(cmd).toContain("--name");
+    expect(cmd).toContain("alpha");
+    expect(cmd).toContain("--resume");
+
+    const envArgs = tmuxEnvironmentArgs("human");
+    expect(envArgs).toContain("H2A_SESSION_CLASS=human");
+    expect(envArgs.some((a) => a.startsWith("H2A_DIRECT_ROUTING_SCRUB="))).toBe(true);
+
+    const prefix = tmuxPaneEnvPrefix({
+      excludeUnset: new Set(["H2A_DIRECT_ROUTING_SCRUB", "H2A_SESSION_CLASS"]),
+      setVars: { H2A_SESSION_CLASS: "human" },
+    });
+    const joined = prefix.join(" ");
+    expect(joined).not.toContain("-u H2A_DIRECT_ROUTING_SCRUB");
+    expect(joined).not.toContain("-u H2A_SESSION_CLASS");
+    expect(prefix).toContain("H2A_SESSION_CLASS=human");
   });
 });

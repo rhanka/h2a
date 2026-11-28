@@ -308,6 +308,7 @@ let text=''; process.stdin.on('data', bytes=>{
     prompt: "one qualification brief", background: true, gateway: "off", headless: false, h2aSidecar: false };
   const source = `import {runMcpStdio} from ${JSON.stringify(pathToFileURL(join(repo, "packages/h2a/dist/index.js")).href)};
     await runMcpStdio({root:${JSON.stringify(fixture.env.H2A_ROOT)},workspaceRoot:${JSON.stringify(fixture.workspace)},
+      autoOpen:{instance:"codex:native-qual:000000000001",host:"codex",delegationEligible:true},
       stdin:process.stdin,stdout:process.stdout,stderr:process.stderr});`;
   const mcp = start(process.execPath, ["--input-type=module", "-e", source], { ...fixture.env, PATH: `${bin}:/usr/bin:/bin`, H2A_NATIVE_SOCKET: "" });
   fixture.children.push(mcp);

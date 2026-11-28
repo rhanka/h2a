@@ -12,14 +12,15 @@
  *    the host CLI (failing closed without dropping to an interactive login shell).
  */
 
-import { generateKeyPairSync, randomUUID } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, sign, verify } from "node:crypto";
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { withFileLock } from "./file-lock.js";
 import {
   CANONICAL_LOGIN_RE,
+  ensureSessionRuntimeDirForLauncher,
   mintSessionKeyAndSecret,
   purgeSessionArtifacts,
   readBootId,
@@ -259,23 +260,198 @@ export type PreparedSessionIdentity =
       readonly jobId?: string | undefined;
     };
 
+function readVerifiedGlobalCallerContext(): StoredVerifiedCallerContext | undefined {
+  return (globalThis as Record<symbol, StoredVerifiedCallerContext | undefined>)[
+    VERIFIED_CALLER_CONTEXT_SYMBOL
+  ];
+}
+
 export function resolveRuntimeDirForLauncher(options: {
   readonly env?: Readonly<Record<string, string | undefined>> | undefined;
   readonly sessionRuntimeDir?: string | undefined;
   readonly isolatedTmpRoot?: string | undefined;
+  readonly uid?: number | undefined;
+  readonly platform?: NodeJS.Platform | undefined;
+  readonly procRoot?: string | undefined;
+  readonly linuxRunUserRoot?: string | undefined;
 } = {}): string {
   const env = options.env ?? process.env;
-  const allowCreate = Boolean(
-    options.sessionRuntimeDir ||
-      options.isolatedTmpRoot ||
-      hasSandboxOrQualificationRuntime(env),
+  const globalCtx = env === process.env ? readVerifiedGlobalCallerContext() : undefined;
+  const allowCreate = !(
+    globalCtx?.isForeignPidNamespace &&
+    !options.sessionRuntimeDir &&
+    !options.isolatedTmpRoot &&
+    !hasSandboxOrQualificationRuntime(env, { uid: options.uid, platform: options.platform, procRoot: options.procRoot })
   );
-  return resolveSessionRuntimeDir({
+  return ensureSessionRuntimeDirForLauncher({
     env,
     sessionRuntimeDir: options.sessionRuntimeDir,
     isolatedTmpRoot: options.isolatedTmpRoot,
     createIfMissing: allowCreate,
-  }).dir;
+    uid: options.uid,
+    platform: options.platform,
+    procRoot: options.procRoot,
+    linuxRunUserRoot: options.linuxRunUserRoot,
+  });
+}
+
+/**
+ * Resolve an existing `(actorId, agentUuid)` pair from `identity/bindings.jsonl`
+ * when resuming a pre-Lot-1 session whose `registry.json` row lacks identity
+ * fields, only after proving local Ed25519 private-key possession (`keys/` and
+ * active registration in `registry/instances.jsonl`). Returns `undefined` when
+ * unbacked so callers fall back cleanly to minting a fresh canonical login.
+ */
+export function lookupBoundResumeIdentity(input: {
+  readonly host: string;
+  readonly hostSessionId?: string | undefined;
+  readonly storeRoot?: string | undefined;
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+}): { readonly actorId: string; readonly agentUuid: string } | undefined {
+  const convId = input.hostSessionId?.trim();
+  if (!convId || input.host === "shell") return undefined;
+  const storeRoot = resolveIdentityStoreRoot(input.storeRoot, input.env);
+  const bindingsPath = join(storeRoot, "identity", "bindings.jsonl");
+  if (!existsSync(bindingsPath)) return undefined;
+  let matched: { readonly instance: string; readonly agentUuid: string } | undefined;
+  try {
+    const raw = readFileSync(bindingsPath, "utf8");
+    for (const line of raw.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const row = JSON.parse(trimmed) as {
+          host?: unknown;
+          providerSessionId?: unknown;
+          instance?: unknown;
+          agentUuid?: unknown;
+        };
+        if (
+          row.host === input.host &&
+          row.providerSessionId === convId &&
+          typeof row.instance === "string" &&
+          CANONICAL_LOGIN_RE.test(row.instance) &&
+          typeof row.agentUuid === "string" &&
+          UUID_V4_RE.test(row.agentUuid)
+        ) {
+          matched = { instance: row.instance, agentUuid: row.agentUuid };
+        }
+      } catch {
+        /* ignore torn lines */
+      }
+    }
+  } catch {
+    return undefined;
+  }
+  if (!matched) return undefined;
+
+  const keyBase = matched.instance.replace(/[:/]/g, "-");
+  const privPath = join(storeRoot, "keys", `${keyBase}.key.pem`);
+  const pubPath = join(storeRoot, "keys", `${keyBase}.pub.pem`);
+  try {
+    const privStat = lstatSync(privPath);
+    const pubStat = lstatSync(pubPath);
+    if (!privStat.isFile() || privStat.isSymbolicLink() || !pubStat.isFile() || pubStat.isSymbolicLink()) {
+      return undefined;
+    }
+    const privPem = readFileSync(privPath, "utf8");
+    const pubPem = readFileSync(pubPath, "utf8");
+    const instancesPath = join(storeRoot, "registry", "instances.jsonl");
+    if (existsSync(instancesPath)) {
+      const registeredKeys: string[] = [];
+      for (const line of readFileSync(instancesPath, "utf8").split("\n")) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          const rec = JSON.parse(trimmed) as {
+            id?: unknown;
+            instance?: unknown;
+            publicKeys?: unknown;
+            revoked?: unknown;
+          };
+          if (
+            (rec.instance === matched.instance || rec.id === matched.instance) &&
+            rec.revoked !== true &&
+            Array.isArray(rec.publicKeys)
+          ) {
+            for (const pk of rec.publicKeys) {
+              if (typeof pk === "string") registeredKeys.push(pk);
+            }
+          }
+        } catch {
+          /* ignore malformed legacy lines */
+        }
+      }
+      if (registeredKeys.length === 0 || !registeredKeys.some((pk) => pk.trim() === pubPem.trim())) {
+        return undefined;
+      }
+    }
+    const nonce = Buffer.from(`resume-key-proof:${matched.instance}:${convId}`, "utf8");
+    const sig = sign(null, nonce, createPrivateKey(privPem));
+    if (!verify(null, nonce, createPublicKey(pubPem), sig)) {
+      return undefined;
+    }
+    return { actorId: matched.instance, agentUuid: matched.agentUuid };
+  } catch {
+    return undefined;
+  }
+}
+
+export function resolveLaunchSessionIdentity(input: {
+  readonly host: string;
+  readonly label: string;
+  readonly sessionClass: SessionClass;
+  readonly invocationMode: InvocationMode;
+  readonly hostSessionId?: string | null | undefined;
+  readonly actorId?: string | undefined;
+  readonly agentUuid?: string | undefined;
+  readonly delegatorInstance?: string | undefined;
+  readonly delegatorSessionKey?: string | undefined;
+  readonly caller?: { readonly actorId: string | null; readonly sessionKey: string | null } | undefined;
+  readonly storeRoot?: string | undefined;
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+}): LaunchSessionIdentity {
+  if (input.host === "shell") {
+    return { kind: "none-shell", sessionClass: input.sessionClass };
+  }
+  const host = input.host;
+  const caller = input.caller ?? resolveCurrentCallerSessionContext(input.env);
+  const resolved =
+    input.actorId && input.agentUuid
+      ? { actorId: input.actorId, agentUuid: input.agentUuid }
+      : input.hostSessionId
+        ? lookupBoundResumeIdentity({
+            host,
+            hostSessionId: input.hostSessionId,
+            storeRoot: input.storeRoot,
+            env: input.env,
+          })
+        : undefined;
+  const delegatorInstance = input.delegatorInstance ?? caller.actorId ?? undefined;
+  const delegatorSessionKey = input.delegatorSessionKey ?? caller.sessionKey ?? undefined;
+  if (resolved) {
+    return {
+      kind: "reuse",
+      host,
+      actorId: resolved.actorId,
+      agentUuid: resolved.agentUuid,
+      sessionClass: input.sessionClass,
+      invocationMode: input.invocationMode,
+      ...(input.hostSessionId ? { hostSessionId: input.hostSessionId } : {}),
+      ...(delegatorInstance ? { delegatorInstance } : {}),
+      ...(delegatorSessionKey ? { delegatorSessionKey } : {}),
+    };
+  }
+  return {
+    kind: "mint",
+    host,
+    label: input.label,
+    sessionClass: input.sessionClass,
+    invocationMode: input.invocationMode,
+    ...(input.hostSessionId ? { hostSessionId: input.hostSessionId } : {}),
+    ...(delegatorInstance ? { delegatorInstance } : {}),
+    ...(delegatorSessionKey ? { delegatorSessionKey } : {}),
+  };
 }
 
 /**
@@ -293,6 +469,10 @@ export function prepareSessionIdentityLaunch(
     readonly isolatedTmpRoot?: string | undefined;
     readonly storeRoot?: string | undefined;
     readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+    readonly uid?: number | undefined;
+    readonly platform?: NodeJS.Platform | undefined;
+    readonly procRoot?: string | undefined;
+    readonly linuxRunUserRoot?: string | undefined;
   } = {},
 ): PreparedSessionIdentity {
   if (!identity || identity.kind === "none-shell") {
@@ -306,6 +486,10 @@ export function prepareSessionIdentityLaunch(
     env: options.env,
     sessionRuntimeDir: options.sessionRuntimeDir,
     isolatedTmpRoot: options.isolatedTmpRoot,
+    uid: options.uid,
+    platform: options.platform,
+    procRoot: options.procRoot,
+    linuxRunUserRoot: options.linuxRunUserRoot,
   });
 
   sweepOrphanSessionFiches(runtimeDir);
@@ -499,6 +683,7 @@ const VERIFIED_CALLER_CONTEXT_SYMBOL = Symbol.for("h2a.verifiedCallerContext");
 interface StoredVerifiedCallerContext {
   readonly verified?: boolean;
   readonly isAgent?: boolean;
+  readonly isForeignPidNamespace?: boolean;
   readonly actorId?: string | null;
   readonly sessionKey?: string | null;
 }

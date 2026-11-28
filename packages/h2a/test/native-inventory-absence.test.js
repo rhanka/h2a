@@ -195,7 +195,7 @@ let text='';process.stdin.on('data',bytes=>{for(const c of bytes.toString().repl
   async function mcpLaunch(name) {
     assertIsolatedNativeOperation(env, qualRoot);
     const source = `import {runMcpStdio} from ${JSON.stringify(pathToFileURL(join(repo, "packages/h2a/dist/index.js")).href)};
-      await runMcpStdio({root:${JSON.stringify(env.H2A_ROOT)},workspaceRoot:${JSON.stringify(workspace)},stdin:process.stdin,stdout:process.stdout,stderr:process.stderr});`;
+      await runMcpStdio({root:${JSON.stringify(env.H2A_ROOT)},workspaceRoot:${JSON.stringify(workspace)},autoOpen:{instance:"codex:native-qual:000000000002",host:"codex",delegationEligible:true},stdin:process.stdin,stdout:process.stdout,stderr:process.stderr});`;
     const child = spawn(process.execPath, ["--input-type=module", "-e", source], { env, cwd: workspace, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "", stderr = "";
     child.stderr.on("data", data => { stderr += data; });

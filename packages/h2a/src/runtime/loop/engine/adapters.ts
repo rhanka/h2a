@@ -19,9 +19,8 @@ import type { H2ADriveRequest, H2ADriver } from "../../drive/index.js";
 import { listDrumbeat, type H2ADrumbeatEntry } from "../../drumbeat/registry.js";
 import {
   deleteDaemonLaunchReceipt,
-  hasSandboxOrQualificationRuntime,
+  ensureSessionRuntimeDirForLauncher,
   issueDaemonLaunchReceipt,
-  resolveSessionRuntimeDir,
   RUN_LAUNCH_ID_ENV,
   RUN_LAUNCH_TOKEN_ENV,
   scrubSessionIdentityEnv,
@@ -647,8 +646,15 @@ export function prepareLoopLaunchAuth(
   spec: H2ALoopLaunchSpec,
   invocation: ReturnType<typeof buildLoopLaunchInvocation>,
   isDefaultSpawn: boolean,
-  options: { readonly sessionRuntimeDir?: string } = {},
+  options: {
+    readonly sessionRuntimeDir?: string | undefined;
+    readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+    readonly uid?: number | undefined;
+    readonly platform?: NodeJS.Platform | undefined;
+    readonly linuxRunUserRoot?: string | undefined;
+  } = {},
 ): { readonly args: readonly string[]; readonly env: NodeJS.ProcessEnv; readonly cleanup: () => void } {
+  const baseEnv = options.env ?? process.env;
   // Insert `--as` immediately before the `"run"` subcommand so `bin.js` stays at `args[0]`
   // when `invocation.command === process.execPath` (`[binPath, "run", ...]`).
   const runIdx = invocation.args.indexOf("run");
@@ -657,7 +663,7 @@ export function prepareLoopLaunchAuth(
   if (caller?.isAgent && caller.actorId) {
     // Preserve H2A_SESSION_REF only when child inside foreign pidns needs it; otherwise scrub cleanly.
     const env = scrubSessionIdentityEnv(
-      process.env,
+      baseEnv,
       caller.isForeignPidNamespace ? { exclude: new Set(["H2A_SESSION_REF"]) } : {},
     );
     const args = [
@@ -672,13 +678,17 @@ export function prepareLoopLaunchAuth(
       cleanup: () => {},
     };
   }
-  const env: NodeJS.ProcessEnv = scrubSessionIdentityEnv(process.env);
+  const env: NodeJS.ProcessEnv = scrubSessionIdentityEnv(baseEnv);
   let runtimeDir: string | undefined = options.sessionRuntimeDir;
   let launchId: string | undefined;
   if (!runtimeDir) {
     try {
-      const allowD16 = hasSandboxOrQualificationRuntime();
-      runtimeDir = resolveSessionRuntimeDir({ createIfMissing: allowD16 }).dir;
+      runtimeDir = ensureSessionRuntimeDirForLauncher({
+        env: baseEnv,
+        uid: options.uid,
+        platform: options.platform,
+        linuxRunUserRoot: options.linuxRunUserRoot,
+      });
     } catch (err) {
       if (isDefaultSpawn) throw err;
     }

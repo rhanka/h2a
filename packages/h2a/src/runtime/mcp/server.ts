@@ -122,6 +122,8 @@ export interface CreateMcpServerOptions {
   runExecutor?: H2aRunExecutor;
   /** Trusted context of this MCP sidecar, read only when a launch occurs. */
   delegationContext?: () => H2aRunDelegation | undefined;
+  /** Refuse h2a_run when the caller login is unknown / unverified (`--instance`, pending identity, etc.). */
+  requireVerifiedDelegation?: boolean;
   /**
    * Optional pre-built store. If omitted, the server creates one with
    * `createLocalStore({ root })`. Useful for tests that want to share state
@@ -592,10 +594,16 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       case "h2a_run":
         {
           const delegation = options.delegationContext?.();
+          if (options.requireVerifiedDelegation && !delegation?.delegatorInstance?.trim()) {
+            return {
+              error:
+                "h2a_run requires a verified MCP caller login (delegatorInstance is unknown)",
+            };
+          }
           const result = handleH2aRun(
-          args,
-          options.workspaceRoot ?? process.cwd(),
-          launch,
+            args,
+            options.workspaceRoot ?? process.cwd(),
+            launch,
             delegation,
           );
           return result;

@@ -19,9 +19,8 @@ import { assertAgyClaudeBuildAllowed, isAgyClaudeModel, normalizeAgyEffort, reso
 import { MCP_AGY_LAUNCH_BUDGET_MS } from "../onboarding-core.js";
 import {
   deleteDaemonLaunchReceipt,
-  hasSandboxOrQualificationRuntime,
+  ensureSessionRuntimeDirForLauncher,
   issueDaemonLaunchReceipt,
-  resolveSessionRuntimeDir,
   RUN_LAUNCH_ID_ENV,
   RUN_LAUNCH_TOKEN_ENV,
   scrubSessionIdentityEnv,
@@ -93,7 +92,7 @@ export type H2aRunRequest = {
 export type H2aRunDelegation = {
   origin: "mcp:h2a_run";
   delegatorInstance: string;
-  delegatorTmuxSession: string;
+  delegatorTmuxSession?: string;
 };
 
 export type H2aRunExecutor = (request: H2aRunRequest) => unknown;
@@ -570,6 +569,11 @@ export function prepareH2aRunAuth(
   invocation: ReturnType<typeof buildH2aRunInvocation>,
   isDefaultSpawn: boolean,
   sessionRuntimeDir?: string,
+  runtimeOptions?: {
+    readonly uid?: number | undefined;
+    readonly platform?: NodeJS.Platform | undefined;
+    readonly linuxRunUserRoot?: string | undefined;
+  },
 ): { readonly env: NodeJS.ProcessEnv; readonly launchToken: string; readonly cleanup: () => void } {
   const cleanedBase = scrubSessionIdentityEnv(baseEnv);
   const spawnEnv = ensureH2aRunEnvPath(cleanedBase, invocation.args[0] ?? "");
@@ -578,13 +582,27 @@ export function prepareH2aRunAuth(
     ...spawnEnv,
     [RUN_LAUNCH_TOKEN_ENV]: launchToken,
   };
+  const delegatorInstance = request.delegation?.delegatorInstance?.trim();
+  if (!delegatorInstance) {
+    if (isDefaultSpawn || sessionRuntimeDir !== undefined) {
+      throw new Error(
+        "h2a_run requires a verified MCP caller login (delegatorInstance is unknown)",
+      );
+    }
+    return { env, launchToken, cleanup: () => {} };
+  }
   let runtimeDir: string | undefined;
   let launchId: string | undefined;
   try {
-    const allowD16 = hasSandboxOrQualificationRuntime(baseEnv);
-    runtimeDir = resolveSessionRuntimeDir({ env: baseEnv, sessionRuntimeDir, createIfMissing: allowD16 }).dir;
+    runtimeDir = ensureSessionRuntimeDirForLauncher({
+      env: baseEnv,
+      sessionRuntimeDir,
+      uid: runtimeOptions?.uid,
+      platform: runtimeOptions?.platform,
+      linuxRunUserRoot: runtimeOptions?.linuxRunUserRoot,
+    });
   } catch (err) {
-    if (isDefaultSpawn) throw err;
+    if (isDefaultSpawn || sessionRuntimeDir !== undefined) throw err;
   }
   if (runtimeDir) {
     const daemonKind = request.launchAuthority ? "mcp-central" : "mcp-stdio";
@@ -593,7 +611,7 @@ export function prepareH2aRunAuth(
     const issued = issueDaemonLaunchReceipt(runtimeDir, {
       daemonKind,
       allowedVerb,
-      delegatorInstance: daemonKind,
+      delegatorInstance,
       delegationOrigin: daemonKind,
       sessionClass: "background",
       targetProfile: request.profile,
@@ -895,7 +913,7 @@ function parseMcpDelegationSession(
   result: Record<string, unknown>,
   delegation: H2aRunDelegation | undefined,
 ): { readonly tmuxSession: string; readonly workerPid: number } | undefined {
-  if (!delegation || result.ok !== true || result.state !== "started") return undefined;
+  if (!delegation?.delegatorTmuxSession || result.ok !== true || result.state !== "started") return undefined;
   const session = result.session;
   if (!session || typeof session !== "object") return undefined;
   const tmuxSession = (session as { tmuxSession?: unknown }).tmuxSession;

@@ -28,7 +28,7 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
-import { hostname } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 export const SESSION_REF_ENV = "H2A_SESSION_REF";
@@ -677,40 +677,135 @@ export function hasSandboxOrQualificationRuntime(
   );
 }
 
+function runtimeErrorCodeFromErrno(code: string | undefined): SessionRuntimeError["code"] {
+  return code === "EROFS" || code === "EACCES" || code === "EPERM"
+    ? "session-runtime-dir-unwritable"
+    : "session-runtime-dir-unavailable";
+}
+
+function validateSafeRuntimeParentDir(
+  parent: string,
+  expectedUid: number,
+  createIfMissingParent: boolean,
+): void {
+  let info;
+  try {
+    info = lstatSync(parent);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" || !createIfMissingParent) {
+      throw new SessionRuntimeError(
+        runtimeErrorCodeFromErrno(code),
+        `runtime parent directory unavailable: ${parent}`,
+        error,
+      );
+    }
+    const grandParent = dirname(parent);
+    let gpInfo;
+    try {
+      gpInfo = lstatSync(grandParent);
+    } catch (gpErr) {
+      const gpCode = (gpErr as NodeJS.ErrnoException).code;
+      throw new SessionRuntimeError(
+        runtimeErrorCodeFromErrno(gpCode),
+        `runtime grandparent directory unavailable: ${grandParent}`,
+        gpErr,
+      );
+    }
+    if (
+      !gpInfo.isDirectory() ||
+      gpInfo.isSymbolicLink() ||
+      (gpInfo.uid !== expectedUid && gpInfo.uid !== 0) ||
+      ((gpInfo.mode & 0o022) !== 0 && (gpInfo.mode & 0o1000) === 0)
+    ) {
+      throw new SessionRuntimeError(
+        "session-runtime-dir-unsafe",
+        `runtime grandparent directory unsafe: ${grandParent}`,
+      );
+    }
+    try {
+      mkdirSync(parent, { recursive: false, mode: 0o700 });
+    } catch (mkErr) {
+      const mkCode = (mkErr as NodeJS.ErrnoException).code;
+      if (mkCode !== "EEXIST") {
+        throw new SessionRuntimeError(
+          runtimeErrorCodeFromErrno(mkCode),
+          `cannot initialize runtime parent directory ${parent}`,
+          mkErr,
+        );
+      }
+    }
+    info = lstatSync(parent);
+  }
+  if (
+    !info.isDirectory() ||
+    info.isSymbolicLink() ||
+    (info.uid !== expectedUid && info.uid !== 0) ||
+    ((info.mode & 0o022) !== 0 && (info.mode & 0o1000) === 0)
+  ) {
+    throw new SessionRuntimeError(
+      "session-runtime-dir-unsafe",
+      `runtime parent directory unsafe: ${parent}`,
+    );
+  }
+}
+
 export function verifyOrCreatePrivateDir(
   dir: string,
   expectedUid: number,
-  options: { readonly createIfMissing?: boolean | undefined; readonly strictMode0700?: boolean | undefined } = {},
+  options: {
+    readonly createIfMissing?: boolean | undefined;
+    readonly strictMode0700?: boolean | undefined;
+    readonly verifyParent?: boolean | undefined;
+  } = {},
 ): void {
   let info;
+  let createdByUs = false;
   try {
     info = lstatSync(dir);
   } catch (error) {
     const err = error as NodeJS.ErrnoException;
     if (err.code !== "ENOENT" || !options.createIfMissing) {
       throw new SessionRuntimeError(
-        err.code === "EROFS" || err.code === "EACCES"
-          ? "session-runtime-dir-unwritable"
-          : "session-runtime-dir-unavailable",
+        runtimeErrorCodeFromErrno(err.code),
         `runtime directory unavailable: ${dir}`,
         error,
       );
     }
+    if (options.verifyParent) {
+      validateSafeRuntimeParentDir(dirname(dir), expectedUid, true);
+    }
     try {
-      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      mkdirSync(dir, { recursive: !options.verifyParent, mode: 0o700 });
+      createdByUs = true;
+    } catch (mkErr) {
+      const code = (mkErr as NodeJS.ErrnoException).code;
+      if (code !== "EEXIST") {
+        throw new SessionRuntimeError(
+          runtimeErrorCodeFromErrno(code),
+          `cannot initialize runtime directory ${dir}`,
+          mkErr,
+        );
+      }
+    }
+    try {
       info = lstatSync(dir);
-      if (info.isDirectory() && !info.isSymbolicLink() && info.uid === expectedUid && (info.mode & 0o777) !== 0o700) {
+      if (
+        createdByUs &&
+        info.isDirectory() &&
+        !info.isSymbolicLink() &&
+        info.uid === expectedUid &&
+        (info.mode & 0o777) !== 0o700
+      ) {
         chmodSync(dir, 0o700);
         info = lstatSync(dir);
       }
-    } catch (mkErr) {
-      const code = (mkErr as NodeJS.ErrnoException).code;
+    } catch (statErr) {
+      const code = (statErr as NodeJS.ErrnoException).code;
       throw new SessionRuntimeError(
-        code === "EROFS" || code === "EACCES"
-          ? "session-runtime-dir-unwritable"
-          : "session-runtime-dir-unavailable",
-        `cannot initialize runtime directory ${dir}`,
-        mkErr,
+        runtimeErrorCodeFromErrno(code),
+        `cannot inspect runtime directory ${dir}`,
+        statErr,
       );
     }
   }
@@ -769,18 +864,22 @@ function resolveConfinedRuntimeSubdir(rootDir: string, requested: string | undef
  *  - Valid D16 receipt -> `<d16.root>/runtime/h2a` (never touches `/run/user/<uid>/h2a`)
  *  - Valid root-owned host-qualification reservation -> `<stageRoot>/runtime/h2a`
  *  - Verified isolated `/tmp` root -> optional `H2A_IDENTITY_RUNTIME_DIR` inside `/tmp`
- *  - Production -> fixed `/run/user/<uid>/h2a` (NEVER honors `XDG_RUNTIME_DIR` or
- *    `H2A_IDENTITY_RUNTIME_DIR`).
+ *  - Production (Linux) -> `/run/user/<uid>/h2a` (NEVER honors `XDG_RUNTIME_DIR` or
+ *    `H2A_IDENTITY_RUNTIME_DIR`; in-process `linuxRunUserRoot` overrides `/run/user`
+ *    strictly for clean-reboot tests).
+ *  - Production (non-Linux) -> `<XDG_RUNTIME_DIR>/h2a` or `<tmpdir>/h2a-run-<uid>/h2a`.
  */
 export function resolveSessionRuntimeDir(
   options: {
     readonly env?: Readonly<Record<string, string | undefined>> | undefined;
     readonly sessionRuntimeDir?: string | undefined;
     readonly isolatedTmpRoot?: string | undefined;
+    readonly isolatedTmpRootBase?: string | undefined;
     readonly createIfMissing?: boolean | undefined;
     readonly uid?: number | undefined;
     readonly platform?: NodeJS.Platform | undefined;
     readonly procRoot?: string | undefined;
+    readonly linuxRunUserRoot?: string | undefined;
   } = {},
 ): SessionRuntimeResolution {
   const uid = options.uid ?? (typeof process.getuid === "function" ? process.getuid() : 0);
@@ -821,7 +920,7 @@ export function resolveSessionRuntimeDir(
   if (options.isolatedTmpRoot) {
     let fixedTmp: string;
     try {
-      fixedTmp = realpathSync("/tmp");
+      fixedTmp = realpathSync(options.isolatedTmpRootBase ?? "/tmp");
     } catch {
       throw new SessionRuntimeError("session-runtime-dir-unavailable", "cannot resolve /tmp");
     }
@@ -848,9 +947,56 @@ export function resolveSessionRuntimeDir(
     return { dir: effTarget, mode: "isolated-tmp", uid };
   }
 
-  const prodDir = `/run/user/${uid}/h2a`;
-  verifyOrCreatePrivateDir(prodDir, uid, { createIfMissing, strictMode0700: true });
+  const platform = options.platform ?? process.platform;
+  let prodDir: string;
+  if (platform === "linux") {
+    const runUserRoot = options.linuxRunUserRoot ?? "/run/user";
+    if (!isAbsolute(runUserRoot)) {
+      throw new SessionRuntimeError(
+        "session-runtime-dir-unsafe",
+        `linuxRunUserRoot must be absolute: ${runUserRoot}`,
+      );
+    }
+    prodDir = join(runUserRoot, String(uid), "h2a");
+  } else {
+    const xdg = env["XDG_RUNTIME_DIR"]?.trim();
+    const xdgBase = xdg && isAbsolute(xdg) ? xdg : join(tmpdir(), `h2a-run-${uid}`);
+    prodDir = join(xdgBase, "h2a");
+  }
+  verifyOrCreatePrivateDir(prodDir, uid, {
+    createIfMissing,
+    strictMode0700: true,
+    verifyParent: true,
+  });
   return { dir: prodDir, mode: "production", uid };
+}
+
+/**
+ * Shared launcher runtime-directory resolver (B-1): idempotently creates and
+ * verifies the 0700 session runtime dir under `/run/user/<uid>/h2a` (Linux) or
+ * `<XDG_RUNTIME_DIR>/h2a` (non-Linux) when invoked by a launcher on a clean
+ * reboot, unless `createIfMissing` is explicitly disabled.
+ */
+export function ensureSessionRuntimeDirForLauncher(options: {
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+  readonly sessionRuntimeDir?: string | undefined;
+  readonly isolatedTmpRoot?: string | undefined;
+  readonly createIfMissing?: boolean | undefined;
+  readonly uid?: number | undefined;
+  readonly platform?: NodeJS.Platform | undefined;
+  readonly procRoot?: string | undefined;
+  readonly linuxRunUserRoot?: string | undefined;
+} = {}): string {
+  return resolveSessionRuntimeDir({
+    env: options.env ?? process.env,
+    sessionRuntimeDir: options.sessionRuntimeDir,
+    isolatedTmpRoot: options.isolatedTmpRoot,
+    createIfMissing: options.createIfMissing ?? true,
+    uid: options.uid,
+    platform: options.platform,
+    procRoot: options.procRoot,
+    linuxRunUserRoot: options.linuxRunUserRoot,
+  }).dir;
 }
 
 export function writeBufferAtomic0600(filePath: string, data: Buffer | string): void {

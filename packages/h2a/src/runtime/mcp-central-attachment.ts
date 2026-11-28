@@ -89,7 +89,7 @@ export function openCentralAttachment(
       workspaceRoot: workspace,
       store,
       ...(participant ? { participant } : {}),
-      ...(runExecutor ? { runExecutor } : {}),
+      ...(runExecutor ? { runExecutor } : { requireVerifiedDelegation: true }),
       ...(uiRender ? { uiRender } : {}),
       ...(attachmentOptions?.env !== undefined ? { focusEnv: attachmentOptions.env } : {}),
       ...(attachmentOptions?.focusBuildManager ? { focusBuildManager: attachmentOptions.focusBuildManager } : {})
