@@ -325,7 +325,7 @@ export function appendPriorShippedDigestsContent(tsContent, records) {
   for (const rec of records) {
     if (body.includes(JSON.stringify(rec.digest))) continue;
     const entryLine = `  [${JSON.stringify(rec.digest)}, { id: ${JSON.stringify(rec.id)}, packageName: ${JSON.stringify(rec.packageName)}, packageVersion: ${JSON.stringify(rec.packageVersion)} }]`;
-    const sectionMatch = new RegExp(`^([ \\t]*// ${rec.id.replace(".", "\\.")}\\b[^\\n]*)$`, "m").exec(body);
+    const sectionMatch = new RegExp(`^([ \\t]*// ${rec.id.replaceAll(".", "\\.")}\\b[^\\n]*)$`, "m").exec(body);
     if (sectionMatch) {
       const insertAt = sectionMatch.index + sectionMatch[0].length;
       const after = body.slice(insertAt);
@@ -546,35 +546,80 @@ function canonicalJsonValue(value) {
   throw new Error(`release: non-JSON value of type ${typeof value}`);
 }
 
-function bumpRegistryAndDigestFiles(newVersion, options = {}) {
+function readPriorRecordFromTag(repoRoot, rel, workingEntry) {
+  const currentVersion = workingEntry.publisher.packageVersion;
+  parseReleaseVersion(currentVersion);
+  const tag = `v${currentVersion}`;
+  const result = spawnSync("git", ["show", `refs/tags/${tag}:${rel}`], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    maxBuffer: 32 * 1024 * 1024
+  });
+  if (result.error || result.status !== 0) {
+    const detail = (result.stderr || result.error?.message || `exit ${result.status}`).trim();
+    throw new Error(
+      `bumpRegistryAndDigestFiles: published tag ${tag} is missing or unreadable for ${rel} (${detail}); cannot derive PRIOR_SHIPPED_ENTRY_DIGESTS without the published tag.`
+    );
+  }
+  let tagParsed;
+  try {
+    tagParsed = JSON.parse(result.stdout);
+  } catch (err) {
+    throw new Error(`bumpRegistryAndDigestFiles: invalid JSON in ${tag}:${rel}: ${(err && err.message) || err}`);
+  }
+  const tagEntry = tagParsed?.entries?.[0];
+  if (
+    !tagEntry?.publisher ||
+    typeof tagEntry.id !== "string" ||
+    typeof tagEntry.publisher.packageName !== "string" ||
+    typeof tagEntry.publisher.packageVersion !== "string"
+  ) {
+    throw new Error(`bumpRegistryAndDigestFiles: malformed descriptor entry in ${tag}:${rel}`);
+  }
+  if (tagEntry.publisher.packageVersion !== currentVersion) {
+    throw new Error(
+      `bumpRegistryAndDigestFiles: ${tag}:${rel} has packageVersion ${JSON.stringify(tagEntry.publisher.packageVersion)}, expected ${JSON.stringify(currentVersion)}`
+    );
+  }
+  if (
+    tagEntry.id !== workingEntry.id ||
+    tagEntry.publisher.packageName !== workingEntry.publisher.packageName
+  ) {
+    throw new Error(
+      `bumpRegistryAndDigestFiles: ${tag}:${rel} identity (${tagEntry.id}/${tagEntry.publisher.packageName}) mismatches working tree (${workingEntry.id}/${workingEntry.publisher.packageName})`
+    );
+  }
+  return {
+    id: tagEntry.id,
+    packageName: tagEntry.publisher.packageName,
+    packageVersion: currentVersion,
+    digest: createHash("sha256").update(canonicalJsonValue(tagEntry), "utf8").digest("hex")
+  };
+}
+
+function planRegistryAndDigestUpdates(newVersion, options = {}) {
+  parseReleaseVersion(newVersion);
+  const repoRoot = options.repoRoot ? resolve(options.repoRoot) : REPO_ROOT;
   const priorRecords = [];
   const records = [];
+  const entryWrites = [];
   for (const rel of REGISTRY_ENTRY_FILES) {
-    const abs = join(REPO_ROOT, rel);
+    const abs = join(repoRoot, rel);
     if (!existsSync(abs)) continue;
     const raw = readFileSync(abs, "utf8");
     const parsed = JSON.parse(raw);
     const entry = parsed?.entries?.[0];
     if (!entry?.publisher) continue;
     const currentVersion = entry.publisher.packageVersion;
-    if (typeof currentVersion === "string" && currentVersion !== newVersion) {
-      priorRecords.push({
-        id: entry.id,
-        packageName: entry.publisher.packageName,
-        packageVersion: currentVersion,
-        digest: createHash("sha256").update(canonicalJsonValue(entry), "utf8").digest("hex")
-      });
+    if (typeof currentVersion !== "string" || currentVersion.length === 0) {
+      throw new Error(`bumpRegistryAndDigestFiles: missing publisher.packageVersion in ${rel}`);
+    }
+    if (currentVersion !== newVersion) {
+      priorRecords.push(readPriorRecordFromTag(repoRoot, rel, entry));
     }
     entry.publisher.packageVersion = newVersion;
     const next = `${JSON.stringify(parsed, null, 2)}\n`;
-    if (raw === next) {
-      process.stdout.write(`  ${rel}: already at ${newVersion}\n`);
-    } else if (options.dryRun) {
-      process.stdout.write(`  ${rel}: would bump to ${newVersion}\n`);
-    } else {
-      writeFileSync(abs, next, "utf8");
-      process.stdout.write(`  ${rel}: bumped to ${newVersion}\n`);
-    }
+    entryWrites.push({ rel, abs, raw, next });
     records.push({
       id: entry.id,
       packageName: entry.publisher.packageName,
@@ -582,20 +627,15 @@ function bumpRegistryAndDigestFiles(newVersion, options = {}) {
       digest: createHash("sha256").update(canonicalJsonValue(entry), "utf8").digest("hex")
     });
   }
-  const bridgeLockAbs = join(REPO_ROOT, BRIDGE_LOCK_FILE);
+  let bridgeLockWrite = null;
+  const bridgeLockAbs = join(repoRoot, BRIDGE_LOCK_FILE);
   if (priorRecords.length > 0 && existsSync(bridgeLockAbs)) {
     const raw = readFileSync(bridgeLockAbs, "utf8");
     const next = appendPriorShippedDigestsContent(raw, priorRecords);
-    if (raw === next) {
-      process.stdout.write(`  ${BRIDGE_LOCK_FILE}: prior digests already recorded\n`);
-    } else if (options.dryRun) {
-      process.stdout.write(`  ${BRIDGE_LOCK_FILE}: would add ${priorRecords.length} prior digest(s)\n`);
-    } else {
-      writeFileSync(bridgeLockAbs, next, "utf8");
-      process.stdout.write(`  ${BRIDGE_LOCK_FILE}: added ${priorRecords.length} prior digest(s)\n`);
-    }
+    bridgeLockWrite = { rel: BRIDGE_LOCK_FILE, abs: bridgeLockAbs, raw, next, priorCount: priorRecords.length };
   }
-  const digestsAbs = join(REPO_ROOT, SHIPPED_ENTRY_DIGESTS_FILE);
+  let digestsWrite = null;
+  const digestsAbs = join(repoRoot, SHIPPED_ENTRY_DIGESTS_FILE);
   if (records.length === 2 && existsSync(digestsAbs)) {
     const raw = readFileSync(digestsAbs, "utf8");
     const next =
@@ -614,24 +654,62 @@ function bumpRegistryAndDigestFiles(newVersion, options = {}) {
         )
         .join(",\n") +
       "\n]);\n";
-    if (raw === next) {
-      process.stdout.write(`  ${SHIPPED_ENTRY_DIGESTS_FILE}: already at ${newVersion}\n`);
+    digestsWrite = { rel: SHIPPED_ENTRY_DIGESTS_FILE, abs: digestsAbs, raw, next };
+  }
+  return { entryWrites, bridgeLockWrite, digestsWrite, priorRecords, records };
+}
+
+function applyRegistryAndDigestPlan(plan, newVersion, options = {}) {
+  for (const item of plan.entryWrites) {
+    if (item.raw === item.next) {
+      process.stdout.write(`  ${item.rel}: already at ${newVersion}\n`);
     } else if (options.dryRun) {
-      process.stdout.write(`  ${SHIPPED_ENTRY_DIGESTS_FILE}: would bump to ${newVersion}\n`);
+      process.stdout.write(`  ${item.rel}: would bump to ${newVersion}\n`);
     } else {
-      writeFileSync(digestsAbs, next, "utf8");
-      process.stdout.write(`  ${SHIPPED_ENTRY_DIGESTS_FILE}: bumped to ${newVersion}\n`);
+      writeFileSync(item.abs, item.next, "utf8");
+      process.stdout.write(`  ${item.rel}: bumped to ${newVersion}\n`);
+    }
+  }
+  if (plan.bridgeLockWrite) {
+    const { rel, abs, raw, next, priorCount } = plan.bridgeLockWrite;
+    if (raw === next) {
+      process.stdout.write(`  ${rel}: prior digests already recorded\n`);
+    } else if (options.dryRun) {
+      process.stdout.write(`  ${rel}: would add ${priorCount} prior digest(s)\n`);
+    } else {
+      writeFileSync(abs, next, "utf8");
+      process.stdout.write(`  ${rel}: added ${priorCount} prior digest(s)\n`);
+    }
+  }
+  if (plan.digestsWrite) {
+    const { rel, abs, raw, next } = plan.digestsWrite;
+    if (raw === next) {
+      process.stdout.write(`  ${rel}: already at ${newVersion}\n`);
+    } else if (options.dryRun) {
+      process.stdout.write(`  ${rel}: would bump to ${newVersion}\n`);
+    } else {
+      writeFileSync(abs, next, "utf8");
+      process.stdout.write(`  ${rel}: bumped to ${newVersion}\n`);
     }
   }
 }
 
+export function bumpRegistryAndDigestFiles(newVersion, options = {}) {
+  const plan = planRegistryAndDigestUpdates(newVersion, options);
+  applyRegistryAndDigestPlan(plan, newVersion, options);
+  return { priorRecords: plan.priorRecords, records: plan.records };
+}
+
 function bumpAllPackages(newVersion, options = {}) {
+  const repoRoot = options.repoRoot ? resolve(options.repoRoot) : REPO_ROOT;
+  const registryPlan = planRegistryAndDigestUpdates(newVersion, { ...options, repoRoot });
   const versionedFiles = [
     ...PACKAGE_FILES,
-    ...(existsSync(join(REPO_ROOT, MCP_CENTRAL_DESCRIPTOR_FILE)) ? [MCP_CENTRAL_DESCRIPTOR_FILE] : [])
+    ...(existsSync(join(repoRoot, MCP_CENTRAL_DESCRIPTOR_FILE)) ? [MCP_CENTRAL_DESCRIPTOR_FILE] : [])
   ];
+  const fileWrites = [];
   for (const rel of versionedFiles) {
-    const absolute = join(REPO_ROOT, rel);
+    const absolute = join(repoRoot, rel);
     const raw = readFileSync(absolute, "utf8");
     const next =
       rel === "package-lock.json"
@@ -641,6 +719,9 @@ function bumpAllPackages(newVersion, options = {}) {
           : rel === MCP_CENTRAL_DESCRIPTOR_FILE
             ? bumpMcpCentralDescriptorContent(raw, newVersion)
             : bumpPackageJsonContent(raw, newVersion);
+    fileWrites.push({ rel, absolute, raw, next });
+  }
+  for (const { rel, absolute, raw, next } of fileWrites) {
     if (raw === next) {
       process.stdout.write(`  ${rel}: already at ${newVersion}\n`);
       continue;
@@ -652,7 +733,7 @@ function bumpAllPackages(newVersion, options = {}) {
     writeFileSync(absolute, next, "utf8");
     process.stdout.write(`  ${rel}: bumped to ${newVersion}\n`);
   }
-  bumpRegistryAndDigestFiles(newVersion, options);
+  applyRegistryAndDigestPlan(registryPlan, newVersion, options);
 }
 
 function assertCleanWorktree() {

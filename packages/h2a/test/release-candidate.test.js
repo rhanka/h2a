@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 import { createHash } from 'node:crypto'
 import YAML from 'yaml'
@@ -19,6 +19,7 @@ function execAsync(file, args, options) {
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url))
 const script = join(repo, 'scripts/release-candidate.mjs')
+const { validateLockstepForTag } = await import(pathToFileURL(script).href)
 const workflow = YAML.parse(readFileSync(join(repo, '.github/workflows/release.yml'), 'utf8'))
 const names = ['track', 'h2a-runtime', 'h2a', 'h2a-cli', 'focus']
 const packageVersion = name => name === 'focus' ? '0.5.0-rc.1' : version
@@ -515,7 +516,7 @@ test('prepare accepts a committed X.Y.Z-rc.N lockstep train for same-base RC tag
     const result = f.invoke('prepare', { GITHUB_REF: 'refs/tags/v' + tagVersion })
     assert.equal(result.status, 0, `${tagVersion}: ${result.stdout}\n${result.stderr}`)
     assert.equal(JSON.parse(readFileSync(join(f.root, 'packages/h2a/package.json'), 'utf8')).version, tagVersion)
-    assert.match(readFileSync(join(f.root, 'scripts/smoke-artifact.mjs'), 'utf8'), new RegExp(`const PINNED_RUNTIME_VERSION = '${tagVersion.replace('.', '\\.')}'`))
+    assert.match(readFileSync(join(f.root, 'scripts/smoke-artifact.mjs'), 'utf8'), new RegExp(`const PINNED_RUNTIME_VERSION = '${tagVersion.replaceAll('.', '\\.')}'`))
   }
   const f = fixture(t)
   for (const name of ['track', 'h2a-runtime', 'h2a', 'h2a-cli']) {
@@ -530,6 +531,38 @@ test('prepare accepts a committed X.Y.Z-rc.N lockstep train for same-base RC tag
   writeFileSync(join(f.root, 'scripts/smoke-artifact.mjs'), "const PINNED_RUNTIME_VERSION = '0.98.6-rc.1'\nconst PINNED_FOCUS_VERSION = '0.5.0'\n")
   assert.notEqual(f.invoke('prepare', { GITHUB_REF: 'refs/tags/v0.98.6' }).status, 0, 'stable tag must be refused while manifests remain -rc.1')
   assert.notEqual(f.invoke('prepare', { GITHUB_REF: 'refs/tags/v0.98.7-rc.1' }).status, 0, 'different base RC tag must be refused')
+})
+
+test('prepare refuses an rc.M tag lower than lockstep rc.N (numeric) before writing any manifest', t => {
+  assert.doesNotThrow(() => validateLockstepForTag('0.98.6-rc.5', '0.98.6-rc.5'))
+  assert.doesNotThrow(() => validateLockstepForTag('0.98.6-rc.2', '0.98.6-rc.10'))
+  assert.doesNotThrow(() => validateLockstepForTag('0.98.6-rc.12', '0.98.6-rc.999'))
+  assert.throws(() => validateLockstepForTag('0.98.6-rc.5', '0.98.6-rc.3'), /cannot precede lockstep/)
+  assert.throws(() => validateLockstepForTag('0.98.6-rc.10', '0.98.6-rc.2'), /cannot precede lockstep/)
+
+  for (const [lockstepVer, lowerTag] of [
+    ['0.98.6-rc.5', '0.98.6-rc.3'],
+    ['0.98.6-rc.5', '0.98.6-rc.1'],
+    ['0.98.6-rc.10', '0.98.6-rc.2']
+  ]) {
+    const f = fixture(t)
+    for (const name of ['track', 'h2a-runtime', 'h2a', 'h2a-cli']) {
+      const p = join(f.root, 'packages', name, 'package.json')
+      const pkg = JSON.parse(readFileSync(p, 'utf8'))
+      pkg.version = lockstepVer
+      for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies', 'devDependencies']) {
+        for (const dep of Object.keys(pkg[field] ?? {})) if (dep !== 'external') pkg[field][dep] = lockstepVer
+      }
+      writeFileSync(p, JSON.stringify(pkg))
+    }
+    writeFileSync(join(f.root, 'scripts/smoke-artifact.mjs'), `const PINNED_RUNTIME_VERSION = '${lockstepVer}'\nconst PINNED_FOCUS_VERSION = '0.5.0'\n`)
+    const manifestPath = join(f.root, 'packages/h2a/package.json')
+    const before = readFileSync(manifestPath, 'utf8')
+    const res = f.invoke('prepare', { GITHUB_REF: 'refs/tags/v' + lowerTag })
+    assert.notEqual(res.status, 0, `${lowerTag} must fail on lockstep ${lockstepVer}`)
+    assert.match(res.stderr, /cannot precede lockstep/)
+    assert.equal(readFileSync(manifestPath, 'utf8'), before, 'manifest must stay untouched on fail-closed refusal')
+  }
 })
 
 test('require-rc version-manifest-only promotion accepts mcp-central-descriptor.js and bridge-lock.ts additions while rejecting code tampers', t => {
@@ -560,10 +593,10 @@ test('require-rc version-manifest-only promotion accepts mcp-central-descriptor.
     'packages/h2a/src/runtime/mcp-central-descriptor.js': `export const embeddedTools = [];\nexport const embeddedPackageVersion = "${rcVer}";\n`,
     'packages/h2a/src/registry/bridge-lock.ts': [
       'export const PRIOR_SHIPPED_ENTRY_DIGESTS: ReadonlyMap<string, PriorShippedEntryDescriptor> = new Map([',
-      '  // sentropic.h2a (@sentropic/h2a) historical published digests (< 0.98.11)',
-      '  ["a".repeat(64), { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.5" }],',
-      '  // sentropic.track (@sentropic/track) historical published digests (< 0.98.11)',
-      '  ["b".repeat(64), { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.5" }]',
+      '  // sentropic.h2a (@sentropic/h2a) historical published digests',
+      `  ["${'a'.repeat(64)}", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.5" }],`,
+      '  // sentropic.track (@sentropic/track) historical published digests',
+      `  ["${'b'.repeat(64)}", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.5" }]`,
       ']);',
       ''
     ].join('\n'),
@@ -580,12 +613,12 @@ test('require-rc version-manifest-only promotion accepts mcp-central-descriptor.
     'packages/h2a/src/runtime/mcp-central-descriptor.js': `export const embeddedTools = [];\nexport const embeddedPackageVersion = "${stableVer}";\n`,
     'packages/h2a/src/registry/bridge-lock.ts': [
       'export const PRIOR_SHIPPED_ENTRY_DIGESTS: ReadonlyMap<string, PriorShippedEntryDescriptor> = new Map([',
-      '  // sentropic.h2a (@sentropic/h2a) historical published digests (< 0.98.11)',
+      '  // sentropic.h2a (@sentropic/h2a) historical published digests',
       `  ["${h2aDigest}", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "${rcVer}" }],`,
-      '  ["a".repeat(64), { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.5" }],',
-      '  // sentropic.track (@sentropic/track) historical published digests (< 0.98.11)',
+      `  ["${'a'.repeat(64)}", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.5" }],`,
+      '  // sentropic.track (@sentropic/track) historical published digests',
       `  ["${trackDigest}", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "${rcVer}" }],`,
-      '  ["b".repeat(64), { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.5" }]',
+      `  ["${'b'.repeat(64)}", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.5" }]`,
       ']);',
       ''
     ].join('\n'),

@@ -2,35 +2,59 @@
 // CI-only release preparation and promotion proof. No registry writes here.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { checkLockstepVersions } from './check-lockstep-versions.mjs'
 import { checkPluginContentVersionBump, checkPluginManifestSync } from './check-plugin-version.mjs'
 
 const names = ['track', 'h2a-runtime', 'h2a', 'h2a-cli']
 const triple = '(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)'
-const tag = process.env.BACKFILL_VERSION ? `v${process.env.BACKFILL_VERSION}` : process.env.GITHUB_REF?.replace(/^refs\/tags\//, '')
-if (process.env.GITHUB_ACTIONS !== 'true' || !new RegExp(`^v${triple}(-rc\\.(0|[1-9]\\d*))?$`).test(tag ?? '')) {
-  throw new Error('release-candidate requires GitHub Actions and a vX.Y.Z or vX.Y.Z-rc.N tag')
-}
-const version = tag.slice(1), base = version.split('-')[0], rc = version !== base
 const command = (bin, args) => execFileSync(bin, args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }).trim()
 const tree = () => command('git', ['rev-parse', 'HEAD^{tree}'])
-const repository = process.env.GITHUB_REPOSITORY
-// Focus joins the release wave, but keeps its own stable version in Git.
-const focusPath = 'packages/focus/package.json'
-const focus = JSON.parse(readFileSync(focusPath, 'utf8'))
-if (focus.name !== '@sentropic/focus' || !new RegExp(`^${triple}(-rc\\.(0|[1-9]\\d*))?$`).test(focus.version)) {
-  throw new Error('focus must have its own valid release version')
+
+export function packageVersionsFor(releaseVersion, focusBase) {
+  return {
+    ...Object.fromEntries(names.map(name => ['@sentropic/' + name, releaseVersion])),
+    '@sentropic/focus': focusBase + releaseVersion.slice(releaseVersion.split('-')[0].length),
+  }
 }
-const focusBase = focus.version.split('-')[0]
-const packageVersions = releaseVersion => ({
-  ...Object.fromEntries(names.map(name => ['@sentropic/' + name, releaseVersion])),
-  '@sentropic/focus': focusBase + releaseVersion.slice(releaseVersion.split('-')[0].length),
-})
-const packages = packageVersions(version)
+
+export function validateLockstepForTag(currentLockstep, targetVersion) {
+  const targetBase = targetVersion.split('-')[0]
+  const targetIsRc = targetVersion !== targetBase
+  const validLockstepRc = new RegExp(`^${triple}-rc\\.(0|[1-9]\\d*)$`).test(currentLockstep)
+  if (currentLockstep !== targetBase && !(targetIsRc && validLockstepRc && currentLockstep.split('-')[0] === targetBase)) {
+    throw new Error('tag base must match the lockstep release train')
+  }
+  if (targetIsRc && validLockstepRc) {
+    const lockstepRc = Number(currentLockstep.slice(targetBase.length + 4))
+    const tagRc = Number(targetVersion.slice(targetBase.length + 4))
+    if (tagRc < lockstepRc) {
+      throw new Error(`RC tag ${targetVersion} cannot precede lockstep release train ${currentLockstep}`)
+    }
+  }
+}
+
+function initReleaseContext() {
+  const tag = process.env.BACKFILL_VERSION ? `v${process.env.BACKFILL_VERSION}` : process.env.GITHUB_REF?.replace(/^refs\/tags\//, '')
+  if (process.env.GITHUB_ACTIONS !== 'true' || !new RegExp(`^v${triple}(-rc\\.(0|[1-9]\\d*))?$`).test(tag ?? '')) {
+    throw new Error('release-candidate requires GitHub Actions and a vX.Y.Z or vX.Y.Z-rc.N tag')
+  }
+  const version = tag.slice(1), base = version.split('-')[0], rc = version !== base
+  const repository = process.env.GITHUB_REPOSITORY
+  // Focus joins the release wave, but keeps its own stable version in Git.
+  const focusPath = 'packages/focus/package.json'
+  const focus = JSON.parse(readFileSync(focusPath, 'utf8'))
+  if (focus.name !== '@sentropic/focus' || !new RegExp(`^${triple}(-rc\\.(0|[1-9]\\d*))?$`).test(focus.version)) {
+    throw new Error('focus must have its own valid release version')
+  }
+  const focusBase = focus.version.split('-')[0]
+  const packages = packageVersionsFor(version, focusBase)
+  return { tag, version, base, rc, repository, focus, focusBase, packages }
+}
 
 const versionedAllowlist = new Set([
   'package.json',
@@ -49,7 +73,7 @@ const versionedAllowlist = new Set([
   'scripts/smoke-artifact.mjs'
 ])
 
-function appendPriorShippedDigestsContent(tsContent, records) {
+export function appendPriorShippedDigestsContent(tsContent, records) {
   if (!Array.isArray(records) || records.length === 0) return tsContent
   const mapHeader = 'export const PRIOR_SHIPPED_ENTRY_DIGESTS: ReadonlyMap<string, PriorShippedEntryDescriptor> = new Map(['
   const startIdx = tsContent.indexOf(mapHeader)
@@ -62,7 +86,7 @@ function appendPriorShippedDigestsContent(tsContent, records) {
   for (const rec of records) {
     if (body.includes(JSON.stringify(rec.digest))) continue
     const entryLine = `  [${JSON.stringify(rec.digest)}, { id: ${JSON.stringify(rec.id)}, packageName: ${JSON.stringify(rec.packageName)}, packageVersion: ${JSON.stringify(rec.packageVersion)} }]`
-    const sectionMatch = new RegExp(`^([ \\t]*// ${rec.id.replace('.', '\\.')}\\b[^\\n]*)$`, 'm').exec(body)
+    const sectionMatch = new RegExp(`^([ \\t]*// ${rec.id.replaceAll('.', '\\.')}\\b[^\\n]*)$`, 'm').exec(body)
     if (sectionMatch) {
       const insertAt = sectionMatch.index + sectionMatch[0].length
       const after = body.slice(insertAt)
@@ -76,7 +100,7 @@ function appendPriorShippedDigestsContent(tsContent, records) {
   return `${tsContent.slice(0, bodyStart)}${body}${tsContent.slice(endIdx)}`
 }
 
-function canonicalJson(value) {
+export function canonicalJson(value) {
   if (value === null || typeof value === 'boolean' || typeof value === 'string') return JSON.stringify(value)
   if (typeof value === 'number') return Object.is(value, -0) ? '0' : JSON.stringify(value)
   if (Array.isArray(value)) return `[${value.map((item) => canonicalJson(item)).join(',')}]`
@@ -145,12 +169,10 @@ function updateShippedEntriesForVersion(releaseVersion) {
   }
 }
 
-function prepare() {
+function prepare(ctx) {
+  const { tag, version, rc, focus, focusBase, packages } = ctx
   const currentLockstep = checkLockstepVersions(process.cwd())
-  const validLockstepRc = new RegExp(`^${triple}-rc\\.(0|[1-9]\\d*)$`).test(currentLockstep)
-  if (currentLockstep !== base && !(rc && validLockstepRc && currentLockstep.split('-')[0] === base)) {
-    throw new Error('tag base must match the lockstep release train')
-  }
+  validateLockstepForTag(currentLockstep, version)
   const smokePath = 'scripts/smoke-artifact.mjs'
   const smoke = readFileSync(smokePath, 'utf8')
   const lockstepPin = `const PINNED_RUNTIME_VERSION = '${currentLockstep}'`
@@ -212,14 +234,15 @@ function prepare() {
   console.log(`Prepared ${version}; registry tag: ${rc ? 'next' : 'latest/backfill'}`)
 }
 
-function context() {
-  if (!/^[\w.-]+\/[\w.-]+$/.test(repository ?? '') ||
+function context(ctx) {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(ctx.repository ?? '') ||
       !/^[1-9]\d*$/.test(process.env.GITHUB_RUN_ID ?? '') ||
       !/^[1-9]\d*$/.test(process.env.GITHUB_RUN_ATTEMPT ?? '')) throw new Error('missing CI repository/run identity')
 }
 
-function attest() {
-  context()
+function attest(ctx) {
+  const { version, rc, repository, packages } = ctx
+  context(ctx)
   if (rc) {
     if (process.env.RC_SMOKE_PASSED !== 'true') throw new Error('RC post-publish install smoke must actually pass before attestation')
     for (const [name, packageVersion] of Object.entries(packages)) {
@@ -243,10 +266,12 @@ function attest() {
   console.log(`Recorded ${record.kind} attestation for run ${record.runId}, tree ${record.sourceTree}`)
 }
 
-function applyVersionOnlyDelta(rel, rcBytes, candidateVer, targetVer) {
+export function applyVersionOnlyDelta(rel, rcBytes, candidateVer, targetVer, options = {}) {
+  const cwd = options.cwd ?? process.cwd()
+  const resolvedFocusBase = options.focusBase ?? JSON.parse(readFileSync(join(cwd, 'packages/focus/package.json'), 'utf8')).version.split('-')[0]
   if (rel === 'scripts/smoke-artifact.mjs') {
-    const candidateFocus = packageVersions(candidateVer)['@sentropic/focus']
-    const targetFocus = packageVersions(targetVer)['@sentropic/focus']
+    const candidateFocus = packageVersionsFor(candidateVer, resolvedFocusBase)['@sentropic/focus']
+    const targetFocus = packageVersionsFor(targetVer, resolvedFocusBase)['@sentropic/focus']
     return rcBytes
       .replace(`const PINNED_RUNTIME_VERSION = '${candidateVer}'`, `const PINNED_RUNTIME_VERSION = '${targetVer}'`)
       .replace(`const PINNED_FOCUS_VERSION = '${candidateFocus}'`, `const PINNED_FOCUS_VERSION = '${targetFocus}'`)
@@ -264,8 +289,9 @@ function applyVersionOnlyDelta(rel, rcBytes, candidateVer, targetVer) {
   if (rel === 'packages/h2a/src/registry/shipped-entry-digests.ts') {
     const records = []
     for (const entryRel of ['packages/h2a/registry/entries.v1.json', 'packages/track/registry/entries.v1.json']) {
-      if (!existsSync(entryRel)) return null
-      const entry = JSON.parse(readFileSync(entryRel, 'utf8'))?.entries?.[0]
+      const abs = join(cwd, entryRel)
+      if (!existsSync(abs)) return null
+      const entry = JSON.parse(readFileSync(abs, 'utf8'))?.entries?.[0]
       if (!entry?.publisher) return null
       records.push({
         id: entry.id,
@@ -305,8 +331,9 @@ function applyVersionOnlyDelta(rel, rcBytes, candidateVer, targetVer) {
   if (rel === 'packages/h2a/src/registry/bridge-lock.ts') {
     const priorRecords = []
     for (const entryRel of ['packages/h2a/registry/entries.v1.json', 'packages/track/registry/entries.v1.json']) {
-      if (!existsSync(entryRel)) return null
-      const entry = JSON.parse(readFileSync(entryRel, 'utf8'))?.entries?.[0]
+      const abs = join(cwd, entryRel)
+      if (!existsSync(abs)) return null
+      const entry = JSON.parse(readFileSync(abs, 'utf8'))?.entries?.[0]
       if (!entry?.publisher) return null
       entry.publisher.packageVersion = candidateVer
       priorRecords.push({
@@ -346,17 +373,17 @@ function applyVersionOnlyDelta(rel, rcBytes, candidateVer, targetVer) {
   return null
 }
 
-function isVersionManifestOnlyPromotion(api, runHeadSha, headSha, candidateVer, targetVer) {
+function isVersionManifestOnlyPromotion(api, runHeadSha, headSha, candidateVer, targetVer, ctx) {
   try {
-    const cmp = api(`repos/${repository}/compare/${runHeadSha}...${headSha}`)
+    const cmp = api(`repos/${ctx.repository}/compare/${runHeadSha}...${headSha}`)
     if (!cmp || (cmp.status !== 'ahead' && cmp.status !== 'identical')) return false
     if (!Array.isArray(cmp.files) || cmp.files.length === 0) return false
     for (const file of cmp.files) {
       if (file.status !== 'modified' || !versionedAllowlist.has(file.filename)) return false
-      const rcBlob = api(`repos/${repository}/contents/${file.filename}?ref=${runHeadSha}`)
+      const rcBlob = api(`repos/${ctx.repository}/contents/${file.filename}?ref=${runHeadSha}`)
       if (!rcBlob || typeof rcBlob.content !== 'string') return false
       const rcText = Buffer.from(rcBlob.content, 'base64').toString('utf8')
-      const transformed = applyVersionOnlyDelta(file.filename, rcText, candidateVer, targetVer)
+      const transformed = applyVersionOnlyDelta(file.filename, rcText, candidateVer, targetVer, { focusBase: ctx.focusBase })
       if (transformed === null || !existsSync(file.filename) || readFileSync(file.filename, 'utf8') !== transformed) {
         return false
       }
@@ -367,9 +394,10 @@ function isVersionManifestOnlyPromotion(api, runHeadSha, headSha, candidateVer, 
   }
 }
 
-function requireRc() {
+function requireRc(ctx) {
+  const { base, rc, repository, focusBase } = ctx
   if (rc) { console.log('RC publication does not require an earlier candidate'); return }
-  context()
+  context(ctx)
   const sourceTree = tree()
   const headSha = command('git', ['rev-parse', 'HEAD'])
   // Repository-scoped workflow API, not caller-supplied files or PR artifacts.
@@ -396,10 +424,10 @@ function requireRc() {
       const record = JSON.parse(readFileSync(join(dir, 'attestation.json'), 'utf8'))
       const rcTreeSha = api(`repos/${repository}/git/commits/${run.head_sha}`).tree?.sha
       const treeMatched = rcTreeSha === sourceTree ||
-        isVersionManifestOnlyPromotion(api, run.head_sha, headSha, candidate, base)
+        isVersionManifestOnlyPromotion(api, run.head_sha, headSha, candidate, base, ctx)
       const expected = { schema: 1, kind: 'rc', repository, runId: String(run.id), runAttempt: String(run.run_attempt),
         version: candidate, sourceSha: run.head_sha, sourceTree: record?.sourceTree, registryTag: 'next', smokePassed: true,
-        packages: packageVersions(candidate) }
+        packages: packageVersionsFor(candidate, focusBase) }
       if (!treeMatched || !rcTreeSha || record?.sourceTree !== rcTreeSha || !isDeepStrictEqual(record, expected)) continue
       console.log(`Accepted RC run ${run.id}: ${candidate}, RC tree ${rcTreeSha}${rcTreeSha === sourceTree ? '' : ` -> stable ${sourceTree} (version-manifest-only promotion)`}`)
       return
@@ -408,9 +436,25 @@ function requireRc() {
   throw new Error(`No successful RC attestation for ${base} with source tree ${sourceTree}; refusing stable publication (including backfills)`)
 }
 
-switch (process.argv[2]) {
-  case 'prepare': prepare(); break
-  case 'attest': attest(); break
-  case 'require-rc': requireRc(); break
-  default: throw new Error('expected prepare, require-rc or attest')
+function main(subcommand) {
+  const ctx = initReleaseContext()
+  switch (subcommand) {
+    case 'prepare': prepare(ctx); break
+    case 'attest': attest(ctx); break
+    case 'require-rc': requireRc(ctx); break
+    default: throw new Error('expected prepare, require-rc or attest')
+  }
+}
+
+function isInvokedAsScript() {
+  if (!process.argv[1]) return false
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+  } catch {
+    return resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))
+  }
+}
+
+if (isInvokedAsScript()) {
+  main(process.argv[2])
 }
