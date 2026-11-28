@@ -5384,21 +5384,24 @@ describe("Dossiers view: every decision dossier by workspace, one click opens it
       ],
     });
     let mark = 0;
-    let typedAt = 0;
     h.step(
       (x) => {
         x.focusPanel();
         mark = x.stdout.mark();
-        typedAt = x.now;
         x.stdin.type("/o");
       },
       (x) => {
         // The view answered at once: the scan is still running.
-        expect(x.now - typedAt).toBe(0);
         expect(pending).toHaveLength(1);
         expect(pending[0]!.args).toEqual(["dossiers", "--format", "json", "--root", "/fake/src"]);
         expect(squashed(x.stdout.since(mark))).toContain("Dossiers: reading");
+        // Change views with the same read still held. The fake station clock
+        // advances on every idle poll, independently of keyboard service.
         mark = x.stdout.mark();
+        x.stdin.type("/s");
+        x.stdin.type("/o");
+        expect(squashed(x.stdout.since(mark))).toContain("Dossiers: reading");
+        expect(pending).toHaveLength(1);
         pending[0]!.settle(index);
       },
       tick,

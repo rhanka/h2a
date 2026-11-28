@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   DossiersLoader,
   dossierOpenCommand,
-  dossierRootsFor,
   dossiersFromIndexJson,
   launchDossierTarget,
   resolveDossierTarget,
@@ -108,26 +107,22 @@ describe("dossiersFromIndexJson", () => {
   });
 });
 
-describe("dossierRootsFor", () => {
-  it("prefers H2A_DOSSIER_ROOTS, then the configured roots, then the parents of the known projects", () => {
-    const src = tempDir("dossier-roots-");
-    const main = join(src, "h2a");
-    mkdirSync(join(main, ".git", "worktrees", "wt"), { recursive: true });
-    // A linked worktree far from its main checkout: the main checkout's parent is scanned.
-    const wt = join(tempDir("dossier-wt-"), "wt");
-    mkdirSync(wt, { recursive: true });
-    writeFileSync(join(wt, ".git"), `gitdir: ${join(main, ".git", "worktrees", "wt")}\n`);
-    writeFileSync(join(main, ".git", "worktrees", "wt", "commondir"), "../..\n");
-
-    expect(dossierRootsFor({ projectDirs: [wt, "relative/dir"] })).toEqual([src]);
-    expect(dossierRootsFor({ projectDirs: [wt], configured: ["/configured", "relative"] })).toEqual(["/configured"]);
-    expect(
-      dossierRootsFor({ projectDirs: [wt], configured: ["/configured"], env: { H2A_DOSSIER_ROOTS: "/a:/b:/a:rel" } }),
-    ).toEqual(["/a", "/b"]);
-  });
-});
-
 describe("DossiersLoader", () => {
+  it.each([
+    [{ H2A_DOSSIER_ROOTS: "/a:/b:/a:rel" }, ["/configured"], ["--root", "/a", "--root", "/b"]],
+    [{}, ["/configured", "relative"], ["--root", "/configured"]],
+    [{}, [], ["--project-dir", "/src/project/worktree"]],
+  ] as const)("leaves project discovery to Track and respects explicit roots", async (env, configuredRoots, expected) => {
+    const { exec, calls } = deferredExec();
+    const loader = new DossiersLoader({ exec, target: TARGET, env, configuredRoots });
+    const work = loader.maybeRefresh(["/src/project/worktree", "relative"]);
+    expect(calls).toHaveLength(0);
+    await Promise.resolve();
+    expect(calls[0]?.args.slice(4)).toEqual(expected);
+    calls[0]!.settle({ ok: true, stdout: SAMPLE, stderr: "" });
+    await work;
+  });
+
   it("reads off the caller's turn: one exec, coalesced, the list unchanged until it answers", async () => {
     const { exec, calls } = deferredExec();
     const updates: string[] = [];
@@ -160,7 +155,7 @@ describe("DossiersLoader", () => {
       "--restricted",
       "client-c",
     ]);
-    expect(calls[0]!.cwd).toBe("/src");
+    expect(calls[0]!.cwd).toBeUndefined();
     calls[0]!.settle({ ok: true, stdout: SAMPLE, stderr: "" });
     const loaded = await first;
     expect(loaded?.state).toBe("ready");
@@ -191,12 +186,13 @@ describe("DossiersLoader", () => {
       { ok: true, stdout: SAMPLE, stderr: "" },
       { ok: false, reason: "timeout", message: "killed" },
       { ok: true, stdout: "not json", stderr: "" },
+      { ok: true, stdout: "{}", stderr: "" },
       { ok: false, reason: "enoent", message: "ENOENT" },
     ];
     const exec: SiblingExecFn = async () => outcomes.shift()!;
     const loader = new DossiersLoader({ exec, target: TARGET, env: { H2A_DOSSIER_ROOTS: "/src" } });
     await loader.maybeRefresh([], true);
-    for (const reason of ["track dossiers: timeout", "track dossiers: invalid JSON", "track not found"]) {
+    for (const reason of ["track dossiers: timeout", "track dossiers: invalid JSON", "unexpected output of track dossiers", "track not found"]) {
       const next = await loader.maybeRefresh([], true);
       expect(next?.state).toBe("unavailable");
       expect(next?.reason).toBe(reason);
@@ -221,29 +217,29 @@ describe("DossiersLoader", () => {
 });
 
 describe("opening a dossier", () => {
-  it("hands only https links and existing absolute files to the opener, never through a shell", () => {
+  it("hands only https links and existing absolute files to the opener, never through a shell", async () => {
     const dir = tempDir("dossier-open-");
     const file = join(dir, "dossier.html");
     writeFileSync(file, "<title>x</title>");
-    expect(dossierOpenCommand("https://claude.ai/artifact/abc", "linux")).toEqual({
+    expect(await dossierOpenCommand("https://claude.ai/artifact/abc", "linux")).toEqual({
       command: "xdg-open",
       args: ["https://claude.ai/artifact/abc"],
     });
-    expect(dossierOpenCommand("http://example.com/x", "linux")).toBeUndefined();
-    expect(dossierOpenCommand("https://user:pw@example.com/x", "linux")).toBeUndefined();
-    expect(dossierOpenCommand("docs/dossier.md", "linux")).toBeUndefined();
-    expect(dossierOpenCommand(join(dir, "missing.html"), "linux")).toBeUndefined();
-    expect(dossierOpenCommand(file, "linux")).toEqual({ command: "xdg-open", args: [file] });
-    expect(dossierOpenCommand(file, "darwin")).toEqual({ command: "open", args: [file] });
-    expect(dossierOpenCommand(file, "win32")).toBeUndefined();
+    expect(await dossierOpenCommand("http://example.com/x", "linux")).toBeUndefined();
+    expect(await dossierOpenCommand("https://user:pw@example.com/x", "linux")).toBeUndefined();
+    expect(await dossierOpenCommand("docs/dossier.md", "linux")).toBeUndefined();
+    expect(await dossierOpenCommand(join(dir, "missing.html"), "linux")).toBeUndefined();
+    expect(await dossierOpenCommand(file, "linux")).toEqual({ command: "xdg-open", args: [file] });
+    expect(await dossierOpenCommand(file, "darwin")).toEqual({ command: "open", args: [file] });
+    expect(await dossierOpenCommand(file, "win32")).toBeUndefined();
 
     const spawned: Array<{ command: string; args: readonly string[]; shell: unknown; detached: unknown }> = [];
     const spawn = (command: string, args: readonly string[], options: { shell?: unknown; detached?: unknown }) => {
       spawned.push({ command, args, shell: options.shell, detached: options.detached });
-      return { on: () => undefined, unref: () => undefined } as never;
+      return { once: (event: string, fn: () => void) => { if (event === "spawn") queueMicrotask(fn); }, unref: () => undefined } as never;
     };
-    expect(launchDossierTarget(file, { platform: "linux", spawn })).toBe(true);
-    expect(launchDossierTarget("chat:thread-1", { platform: "linux", spawn })).toBe(false);
+    expect(await launchDossierTarget(file, { platform: "linux", spawn })).toBe(true);
+    expect(await launchDossierTarget("chat:thread-1", { platform: "linux", spawn })).toBe(false);
     expect(spawned).toEqual([{ command: "xdg-open", args: [file], shell: false, detached: true }]);
   });
 

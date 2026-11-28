@@ -7,7 +7,7 @@
  */
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
-import { delimiter, dirname, join, resolve, win32 } from 'node:path'
+import { delimiter, dirname, isAbsolute, join, resolve, win32 } from 'node:path'
 
 import {
   buildDossierIndex,
@@ -20,7 +20,9 @@ import {
   type DossierOpenTarget,
   type DossierStatus,
 } from '../dossiers/index.js'
-import { gitProjectRoot } from '../journal/identity.js'
+import { gitProjectRoot, identityDigest, isJournalIdentity } from '../journal/identity.js'
+import { readJournalIndex } from '../journal/index-store.js'
+import { ensurePrivateDirHardened, writeFileAtomicPrivate } from '../fs-private.js'
 import { DomainError } from '../model/item.js'
 import { trackStateHome } from '../state-home.js'
 
@@ -28,11 +30,12 @@ export const DOSSIERS_USAGE = `usage: track dossiers [--root <dir>]... [--worksp
        track dossiers open <key> [--root <dir>]... [--restricted <text>]... [--print]
 
 Lists every decision dossier, grouped by workspace (git project): Track decisions, Focus dossier
-files (dossier*.json / dossier*.html) and published artifact links recorded in Track. Dossiers that
+files (dossier*.json, *.dossier.json and their HTML builds) and published artifact links recorded in Track. Dossiers that
 await an answer come first. Read-only: no journal is written.
 
 --root        directory to scan: itself and its direct children that are git checkouts (repeatable).
               Default: TRACK_DOSSIER_ROOTS, else the parent directory of the current project.
+--project-dir infer a scan root from this project's main checkout (repeatable, used by the station).
 --restricted  path fragment whose dossier files are counted and never opened (repeatable;
               TRACK_DOSSIERS_RESTRICTED holds a comma-separated default).
 --all         list decided dossiers too (they are only counted by default).
@@ -56,7 +59,7 @@ export interface DossiersCliDeps {
   /** Clock at the CLI boundary. */
   now?: () => string
   /** Launch the system opener (injectable for tests). */
-  launch?: (target: string) => boolean
+  launch?: (target: string) => boolean | Promise<boolean>
 }
 
 const STATUSES: readonly DossierStatus[] = ['awaiting', 'deferred', 'decided', 'unknown']
@@ -89,14 +92,28 @@ function takeBoolean(args: string[], key: string): { present: boolean; rest: str
   return { present: rest.length !== args.length, rest }
 }
 
-function defaultRoots(io: DossiersCliIO): string[] {
-  const fromEnv = (io.env ?? process.env)['TRACK_DOSSIER_ROOTS']
-    ?.split(delimiter)
-    .map((entry) => entry.trim())
-    .filter(Boolean)
-  if (fromEnv !== undefined && fromEnv.length > 0) return fromEnv
-  const project = gitProjectRoot(io.cwd)
-  return [project !== undefined ? dirname(project) : resolve(io.cwd)]
+function discoveryScope(io: DossiersCliIO, roots: string[], projectDirs: string[]) {
+  const env = io.env ?? process.env
+  const configured = roots.length ? roots : (env['TRACK_DOSSIER_ROOTS'] ?? '').split(delimiter).map(s => s.trim()).filter(Boolean)
+  if (configured.length) return { roots: configured.map(dir => resolve(io.cwd, dir)) }
+
+  const projects = projectDirs.length ? projectDirs : [io.cwd]
+  const parents = new Set<string>()
+  for (const dir of projects) {
+    const project = gitProjectRoot(resolve(io.cwd, dir))
+    if (project !== undefined) parents.add(dirname(project))
+  }
+  if (!parents.size && !projectDirs.length) parents.add(io.cwd)
+
+  const knownJournals = new Map<string, string[]>()
+  for (const [id, entry] of Object.entries(readJournalIndex(env).identities)) {
+    if (!id.startsWith('ws:') || !isJournalIdentity(id) || !entry || typeof entry.root !== 'string' || !isAbsolute(entry.root)) continue
+    const paths = [join(trackStateHome(env), 'journals', identityDigest(id), '.track')]
+    if (entry.reference?.path) paths.push(entry.reference.path)
+    for (const copy of entry.copies ?? []) if (copy.path) paths.push(copy.path)
+    knownJournals.set(entry.root, paths.filter(isAbsolute))
+  }
+  return { roots: [...parents], knownJournals }
 }
 
 function defaultRestricted(io: DossiersCliIO): string[] {
@@ -107,16 +124,18 @@ function defaultRestricted(io: DossiersCliIO): string[] {
 }
 
 /** The opener and its single argument; no shell ever parses the target. */
-export function launchSystemOpener(target: string, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): boolean {
+async function launchSystemOpener(target: string, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  if (platform === 'win32' && !/^https:\/\//i.test(target)) return false
   const command =
     platform === 'win32'
       ? { bin: win32.join(env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'rundll32.exe'), args: ['url.dll,FileProtocolHandler', target] }
       : { bin: platform === 'darwin' ? 'open' : 'xdg-open', args: [target] }
   try {
     const child = spawn(command.bin, command.args, { detached: true, stdio: 'ignore', windowsHide: true, shell: false })
-    child.on('error', () => {})
-    child.unref()
-    return true
+    return await new Promise<boolean>((done) => {
+      child.once('error', () => done(false))
+      child.once('spawn', () => { child.unref(); done(true) })
+    })
   } catch {
     return false
   }
@@ -124,8 +143,9 @@ export function launchSystemOpener(target: string, platform: NodeJS.Platform = p
 
 async function resolveOpenTarget(target: DossierOpenTarget, io: DossiersCliIO, deps: DossiersCliDeps): Promise<string> {
   if (target.kind === 'url') {
-    if (!/^https:\/\//i.test(target.url)) throw new DomainError(`refusing to open a non-https link: ${target.url}`)
-    return target.url
+    const url = new URL(target.url)
+    if (url.protocol !== 'https:' || url.username || url.password) throw new DomainError('a dossier URL must use https and contain no credentials')
+    return url.href
   }
   if (target.kind === 'file') {
     if (!existsSync(target.path)) throw new DomainError(`dossier file is missing: ${target.path}`)
@@ -134,9 +154,9 @@ async function resolveOpenTarget(target: DossierOpenTarget, io: DossiersCliIO, d
   const rendered = await deps.renderFocusHtml(target)
   if (rendered.code !== 0) throw new DomainError(`track focus could not render ${target.decisionId}: ${rendered.err.trim() || `exit ${rendered.code}`}`)
   const dir = join(trackStateHome(io.env ?? process.env), 'dossiers')
-  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  ensurePrivateDirHardened(dir)
   const file = join(dir, `${target.decisionId.replace(/[^A-Za-z0-9._-]/g, '_')}.html`)
-  writeFileSync(file, rendered.html, { mode: 0o600 })
+  writeFileAtomicPrivate(file, rendered.html)
   return file
 }
 
@@ -148,12 +168,14 @@ export function cmdDossiers(rawArgs: string[], io: DossiersCliIO, deps: Dossiers
   let args = rawArgs
   const roots = takeRepeatable(args, 'root')
   args = roots.rest
+  const projects = takeRepeatable(args, 'project-dir')
+  args = projects.rest
   const restricted = takeRepeatable(args, 'restricted')
   args = restricted.rest
   const build = () =>
     buildDossierIndex({
-      roots: roots.values.length > 0 ? roots.values.map((root) => resolve(io.cwd, root)) : defaultRoots(io),
-      restricted: restricted.values.length > 0 ? restricted.values : defaultRestricted(io),
+      ...discoveryScope(io, roots.values, projects.values),
+      restricted: [...defaultRestricted(io), ...restricted.values],
       now: (deps.now ?? (() => new Date().toISOString()))(),
     })
 
@@ -169,9 +191,9 @@ export function cmdDossiers(rawArgs: string[], io: DossiersCliIO, deps: Dossiers
     const found = findDossier(build(), handle)
     if (found === undefined) throw new DomainError(`unknown dossier "${handle}" (list the keys with: track dossiers --all)`)
     return resolveOpenTarget(found.dossier.open, io, deps).then(
-      (target) => {
+      async (target) => {
         io.out(`${target}\n`)
-        if (!print.present && !(deps.launch ?? launchSystemOpener)(target)) {
+        if (!print.present && !(await (deps.launch ?? launchSystemOpener)(target))) {
           io.err('track: no system opener could be started; open the target above by hand\n')
         }
         return 0

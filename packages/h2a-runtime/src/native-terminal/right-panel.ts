@@ -164,6 +164,7 @@ export type RightPanelSession = Readonly<{
   /** True when delegated provenance is degraded/unverifiable (`PANEL §4.2` => `deleg ?`). */
   delegatedDegraded?: boolean;
   project?: string;
+  cwd?: string;
   tool?: string;
   /**
    * S2: the registry `convId` equals the conversation id the plan resolved
@@ -1142,6 +1143,11 @@ export function dossierTargetText(dossier: Pick<RightPanelDossier, "open">): str
   return `track focus ${dossier.open.decisionId}`;
 }
 
+/** Dossier metadata is supplied by other repositories and printed in a terminal. */
+function dossierLine(value: string): string {
+  return value.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, " ");
+}
+
 /** Wrap plain text on display columns, at most `maxLines` lines. */
 function wrapPlain(text: string, width: number, maxLines: number): string[] {
   const lines: string[] = [];
@@ -1486,7 +1492,7 @@ export class RightPanelController {
 
   /** One-line message in place of the tab header, until the next key. */
   setNotice(notice: string | undefined): void {
-    this.#notice = notice;
+    this.#notice = notice === undefined ? undefined : dossierLine(notice);
     this.paint();
   }
 
@@ -2056,7 +2062,7 @@ export class RightPanelController {
       if (row.kind === "group") {
         const count = labels.group?.(row.group.awaiting, row.group.total) ?? `${row.group.awaiting} awaiting / ${row.group.total}`;
         rows.push({
-          text: paint(truncate(`${row.expanded ? "▾" : "▸"} ${row.group.name} · ${count}`, width)),
+          text: paint(truncate(`${row.expanded ? "▾" : "▸"} ${dossierLine(row.group.name)} · ${count}`, width)),
           hit: { type: "toggle-dossier-group", group: row.group.name, expanded: !row.expanded },
           isSelected,
         });
@@ -2075,16 +2081,17 @@ export class RightPanelController {
       const questions = dossier.openQuestions === null ? "" : ` ${dossier.openQuestions}q`;
       const head = `  ${DOSSIER_GLYPHS[dossier.status]} ${dossierDay(dossier.date)}${questions} `;
       const hit: RightPanelAction = { type: "open-dossier", key: dossier.key };
-      rows.push({ text: paint(truncate(`${head}${dossier.title}`, width)), hit, isSelected });
+      const title = dossierLine(dossier.title);
+      rows.push({ text: paint(truncate(`${head}${title}`, width)), hit, isSelected });
       if (!isSelected) continue;
       // The selected dossier says its whole title and what a click opens.
       const inner = Math.max(1, width - 4);
-      if (panelDisplayColumns(`${head}${dossier.title}`) > width) {
-        for (const line of wrapPlain(dossier.title, inner, 3)) {
+      if (panelDisplayColumns(`${head}${title}`) > width) {
+        for (const line of wrapPlain(title, inner, 3)) {
           rows.push({ text: `\x1b[2m${truncate(`    ${line}`, width)}\x1b[0m`, hit });
         }
       }
-      rows.push({ text: `\x1b[2m${truncate(`    → ${dossierTargetText(dossier)}`, width)}\x1b[0m`, hit });
+      rows.push({ text: `\x1b[2m${truncate(`    → ${dossierLine(dossierTargetText(dossier))}`, width)}\x1b[0m`, hit });
     }
     return rows;
   }

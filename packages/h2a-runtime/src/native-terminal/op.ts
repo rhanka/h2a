@@ -2144,8 +2144,9 @@ export async function runAttach(
     // A dossier link of the /d view: the system opener, the target named in the notice line.
     for (const action of handled.actions) {
       if (action.type !== "open-link" || !rightPanel) continue;
-      const opened = launchDossierTarget(action.target);
-      rightPanel.setNotice(`${opened ? "opened" : "open by hand"}: ${action.target}`);
+      void launchDossierTarget(action.target).then((opened) => {
+        rightPanel?.setNotice(`${opened ? "opened" : "open by hand"}: ${action.target}`);
+      });
     }
     if (handled.forwardBytes && handled.forwardBytes.length > 0) {
       enqueueChildBytes(handled.forwardBytes);

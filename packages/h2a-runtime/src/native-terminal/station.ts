@@ -358,7 +358,7 @@ export type StationPanelOptions = {
    */
   readonly dossiers?: Omit<DossiersLoaderOptions, "onUpdate"> | false;
   /** Opens a dossier file or URL (default: the system opener). */
-  readonly openTarget?: (target: string) => boolean;
+  readonly openTarget?: (target: string) => boolean | Promise<boolean>;
 };
 
 export type StationOptions = {
@@ -1298,7 +1298,7 @@ class Station {
     const decorated = this.#decorate(snapshot);
     this.#panel.setSnapshot(decorated);
     // The dossier list ages while it is shown: re-read it past its TTL.
-    if (this.#panel.view === "dossiers") this.#refreshDossiers();
+    if (this.#panel.isOpen() && this.#panel.view === "dossiers") this.#refreshDossiers();
     this.#bar?.paint(false);
     this.#emit({ type: "snapshot", snapshot: decorated });
     // S2: a watched relaunch target switches at its first running observation.
@@ -1319,6 +1319,9 @@ class Station {
       if (decision.journalOfRecord !== undefined) dirs.add(dirname(decision.journalOfRecord));
     }
     for (const workspace of this.#rawSnapshot?.workspaces ?? []) {
+      for (const session of workspace.sessions) {
+        if (session.cwd !== undefined) dirs.add(session.cwd);
+      }
       for (const row of workspace.restorable ?? []) {
         if (row.relaunch?.cwd !== undefined) dirs.add(row.relaunch.cwd);
       }
@@ -1357,18 +1360,19 @@ class Station {
       this.#panel.setNotice(this.#t("station.dossiers.openFailed", { reason: singleLine(resolved.reason) }));
       return;
     }
-    this.#openTarget(resolved.target);
+    await this.#openTarget(resolved.target);
   }
 
   /** Open a file or an https link; the notice line always names the target. */
-  #openTarget(target: string): void {
+  async #openTarget(target: string): Promise<void> {
     const open = this.#options.panel?.openTarget ?? ((value: string) => launchDossierTarget(value));
     let opened = false;
     try {
-      opened = open(target);
+      opened = await open(target);
     } catch {
       opened = false;
     }
+    if (this.#ended) return;
     this.#panel.setNotice(
       this.#t(opened ? "station.dossiers.opened" : "station.dossiers.openByHand", { target: singleLine(target) }),
     );
@@ -1827,7 +1831,7 @@ class Station {
       } else if (action.type === "open-dossier") {
         void this.#openDossier(action.key);
       } else if (action.type === "open-link") {
-        this.#openTarget(action.target);
+        void this.#openTarget(action.target);
       }
     }
     for (const mouse of handled.forwardedMouse ?? []) {

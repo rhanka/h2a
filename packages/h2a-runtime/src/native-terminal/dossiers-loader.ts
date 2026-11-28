@@ -7,10 +7,11 @@
  * journal: `track dossiers` and `track focus` are read commands.
  */
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { lstat } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 
 import { browserCommand } from "../sentropic/browser-open.js";
+import { writeFileAtomicPrivate } from "../onboarding-core.js";
 import type {
   RightPanelDossier,
   RightPanelDossierGroup,
@@ -19,7 +20,6 @@ import type {
 } from "./right-panel.js";
 import {
   defaultSiblingExec,
-  resolveJournalOfRecord,
   resolveTrackBinaryTarget,
   type SiblingBinaryTarget,
   type SiblingExecFn,
@@ -47,27 +47,19 @@ function splitList(raw: string | undefined, separator: string): string[] {
 }
 
 /**
- * Directories whose git checkouts are scanned. An explicit list
- * (`H2A_DOSSIER_ROOTS`, then the `configured` option) wins; otherwise the
- * parent directory of every project the station knows a session of.
+ * Build arguments from the in-memory snapshot. Only the Track child may
+ * touch the filesystem to resolve a project or its main worktree.
  */
-export function dossierRootsFor(args: {
+function dossierScopeArgs(args: {
   projectDirs: readonly string[];
   env?: NodeJS.ProcessEnv | undefined;
   configured?: readonly string[] | undefined;
 }): string[] {
   const fromEnv = splitList(args.env?.H2A_DOSSIER_ROOTS, delimiter).filter(isAbsolute);
-  if (fromEnv.length > 0) return [...new Set(fromEnv)];
   const configured = (args.configured ?? []).filter((dir) => isAbsolute(dir));
-  if (configured.length > 0) return [...new Set(configured)];
-  const roots = new Set<string>();
-  for (const dir of args.projectDirs) {
-    if (!isAbsolute(dir)) continue;
-    // The main checkout, even from a linked worktree: its siblings are the other projects.
-    const { repoRoot } = resolveJournalOfRecord("", dir);
-    if (existsSync(join(repoRoot, ".git"))) roots.add(dirname(repoRoot));
-  }
-  return [...roots].sort();
+  const roots = fromEnv.length > 0 ? fromEnv : configured;
+  const paths = roots.length > 0 ? roots : args.projectDirs.filter(isAbsolute);
+  return [...new Set(paths)].flatMap((dir) => [roots.length > 0 ? "--root" : "--project-dir", dir]);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -196,7 +188,7 @@ export class DossiersLoader {
     if (this.#disposed) return undefined;
     if (this.#inFlight) return this.#inFlight;
     if (!force && this.#loadedAt !== undefined && this.#now() - this.#loadedAt < this.#ttlMs) return undefined;
-    const work = this.#load(projectDirs)
+    const work = Promise.resolve().then(() => this.#load(projectDirs))
       .catch(
         (error: unknown): RightPanelDossiers => ({
           ...this.#current,
@@ -217,16 +209,14 @@ export class DossiersLoader {
   }
 
   async #load(projectDirs: readonly string[]): Promise<RightPanelDossiers> {
-    const roots = dossierRootsFor({ projectDirs, env: this.#env ?? process.env, configured: this.#configuredRoots });
-    if (roots.length === 0) {
+    const scope = dossierScopeArgs({ projectDirs, env: this.#env ?? process.env, configured: this.#configuredRoots });
+    if (scope.length === 0) {
       return { ...this.#current, state: "unavailable", reason: "no project directory known" };
     }
-    const args = [...this.#target.prefixArgs, "dossiers", "--format", "json"];
-    for (const root of roots) args.push("--root", root);
+    const args = [...this.#target.prefixArgs, "dossiers", "--format", "json", ...scope];
     for (const fragment of this.#restricted) args.push("--restricted", fragment);
     const result = await this.#exec(this.#target.command, args, {
       timeoutMs: this.#timeoutMs,
-      cwd: roots[0]!,
       ...(this.#env ? { env: this.#env } : {}),
     });
     if (!result.ok) {
@@ -240,7 +230,8 @@ export class DossiersLoader {
     } catch {
       return { ...this.#current, state: "unavailable", reason: "track dossiers: invalid JSON" };
     }
-    return dossiersFromIndexJson(parsed);
+    const next = dossiersFromIndexJson(parsed);
+    return next.state === "unavailable" ? { ...this.#current, state: next.state, reason: next.reason } : next;
   }
 }
 
@@ -248,32 +239,34 @@ export type SpawnLike = (
   command: string,
   args: readonly string[],
   options: SpawnOptions,
-) => Pick<ChildProcess, "on" | "unref">;
+) => Pick<ChildProcess, "once" | "unref">;
 
 /** The opener and its single argument for a local file or an https URL. */
-export function dossierOpenCommand(
+export async function dossierOpenCommand(
   target: string,
   platform: NodeJS.Platform = process.platform,
   env: Readonly<Record<string, string | undefined>> = process.env,
-): { command: string; args: readonly string[] } | undefined {
+): Promise<{ command: string; args: readonly string[] } | undefined> {
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(target)) {
+    if (!/^https:\/\//i.test(target)) return undefined;
     try {
       return browserCommand(platform, target, env);
     } catch {
       return undefined; // not https, or carrying credentials: never handed to an opener
     }
   }
-  if (!isAbsolute(target) || !existsSync(target)) return undefined;
   if (platform === "win32") return undefined; // local files are opened on POSIX desktops only
+  if (!isAbsolute(target) || !/\.(?:html?|json|md|markdown|pdf)$/i.test(target)) return undefined;
+  if (!(await lstat(target).catch(() => undefined))?.isFile()) return undefined;
   return { command: platform === "darwin" ? "open" : "xdg-open", args: [target] };
 }
 
 /** Launch the system opener, detached and without a shell. False when nothing was started. */
-export function launchDossierTarget(
+export async function launchDossierTarget(
   target: string,
   opts: { platform?: NodeJS.Platform; spawn?: SpawnLike; env?: Readonly<Record<string, string | undefined>> } = {},
-): boolean {
-  const command = dossierOpenCommand(target, opts.platform, opts.env);
+): Promise<boolean> {
+  const command = await dossierOpenCommand(target, opts.platform, opts.env);
   if (!command) return false;
   try {
     const child = (opts.spawn ?? nodeSpawn)(command.command, [...command.args], {
@@ -282,9 +275,10 @@ export function launchDossierTarget(
       windowsHide: true,
       shell: false,
     });
-    child.on("error", () => {});
-    child.unref();
-    return true;
+    return await new Promise<boolean>((done) => {
+      child.once("error", () => done(false));
+      child.once("spawn", () => { child.unref(); done(true); });
+    });
   } catch {
     return false;
   }
@@ -311,7 +305,8 @@ export async function resolveDossierTarget(
   const { open } = dossier;
   if (open.kind === "url") return { ok: true, target: open.url };
   if (open.kind === "file") {
-    return existsSync(open.path) ? { ok: true, target: open.path } : { ok: false, reason: `missing file ${open.path}` };
+    return (await lstat(open.path).catch(() => undefined))?.isFile()
+      ? { ok: true, target: open.path } : { ok: false, reason: `missing file ${open.path}` };
   }
   if (opts.renderDir === undefined) return { ok: false, reason: "no directory to render the dossier into" };
   const target = opts.target ?? resolveTrackBinaryTarget(opts.env ?? process.env);
@@ -336,9 +331,8 @@ export async function resolveDossierTarget(
   );
   if (!result.ok) return { ok: false, reason: `track focus: ${result.reason}` };
   try {
-    mkdirSync(opts.renderDir, { recursive: true, mode: 0o700 });
     const file = join(opts.renderDir, `${open.decisionId.replace(/[^A-Za-z0-9._-]/g, "_")}.html`);
-    writeFileSync(file, result.stdout, { mode: 0o600 });
+    writeFileAtomicPrivate(file, result.stdout);
     return { ok: true, target: file };
   } catch (error) {
     return { ok: false, reason: error instanceof Error ? error.message : String(error) };

@@ -66,16 +66,25 @@ track branch import <plan/NN-BRANCH_*.md> [--commit <sha>]
 ### Decision dossiers across projects (`track dossiers`)
 
 ```bash
-track dossiers [--root <dir>]... [--workspace <name>] [--status awaiting|deferred|decided|unknown] [--all] [--format text|json|decision-index/v1 [--out-dir <dir>]]
+track dossiers [--root <dir>]... [--workspace <name>] [--status awaiting|deferred|decided|unknown] [--all] [--format text|json|decision-index/v1] [--out-dir <dir>]
 track dossiers open <key> [--print]
 ```
 
 Lists every decision dossier of every git project under the scanned roots, grouped by project:
-Track decisions (each `.track` journal), Focus dossier files (`dossier*.json` / `dossier*.html`) and
+Track decisions (each `.track` journal), Focus sources and HTML builds named `dossier*` or `*.dossier` before the extension, and
 published artifact links recorded in Track. Dossiers that await an answer come first. Clones and linked
 worktrees of one project are one workspace. The command is read-only: it never writes a journal.
 `--restricted <text>` counts the dossier files under a matching path without opening them. The station
 panel shows the same index in its "Dossiers" view.
+
+With the default scope, Track scans sibling projects of the main checkout and includes Git projects
+registered in its journal index. The station passes its known project directories to the Track process.
+A rendered-view artifact's `sourceDossierHash` can identify the exact bytes of a Focus source. The
+linked row uses the Track outcome, shows the file's open questions and opens its matching HTML or JSON.
+
+`track dossiers --format decision-index/v1 --out-dir <dir>` writes one
+`<workspace>.decision-index.json` per workspace with the local path, file SHA-256 and linked Track
+decision IDs. Omit `--out-dir` to read the documents as a JSON array on stdout.
 
 ## Integrity
 

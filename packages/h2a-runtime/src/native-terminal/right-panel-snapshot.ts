@@ -847,6 +847,7 @@ export function groupPanelSessions(
     ...(s.delegatedChildren !== undefined ? { delegatedChildren: s.delegatedChildren } : {}),
     ...(s.delegatedDegraded !== undefined ? { delegatedDegraded: s.delegatedDegraded } : {}),
     project: s.project,
+    cwd: s.cwd,
     tool: s.tool,
   });
 

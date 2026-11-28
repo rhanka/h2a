@@ -1,4 +1,5 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -237,6 +238,24 @@ describe('dossier index — files', () => {
 
     expect(index().workspaces[0]!.dossiers).toMatchObject([
       { key: 'track:D1', title: 'Recorded choice', status: 'decided', open: { kind: 'file', path: join(dir, 'tmp', 't', 'dossier.html') } },
+    ])
+  })
+
+  it('links a named Focus source by its exact bytes and opens the matching HTML', () => {
+    const dir = checkout('proj', { rootCommits: ['c1'] })
+    const source = focus('decision:layout', 'Layout dossier', ['open', 'open'], 'draft:layout')
+    const build = join(dir, 'docs', 'layout.dossier.html')
+    put(join(dir, 'docs', 'layout.dossier.json'), source)
+    put(build, '<title>Layout</title>')
+    put(join(dir, 'docs', 'other.dossier.html'), '<title>A separate dossier</title>', 10)
+    decision(dir, 'D1', 'Choose the layout', '2026-11-01T00:00:00.000Z')
+    event(dir, 'decision.artifact-added', 'decision', 'D1', '2026-11-02T00:00:00.000Z', {
+      artifact: { kind: 'rendered-view', viewRef: 'docs/layout.dossier.html', sourceDossierHash: `sha256:${createHash('sha256').update(source).digest('hex')}` },
+    })
+
+    expect(index().workspaces[0]!.dossiers).toMatchObject([
+      { key: 'track:D1', openQuestions: 2, revisions: 1, open: { kind: 'file', path: build } },
+      { title: 'A separate dossier', source: 'html-file' },
     ])
   })
 })
