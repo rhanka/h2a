@@ -15,8 +15,8 @@ const manifests = names.map((name) => {
   return { path, manifest: JSON.parse(readFileSync(path, 'utf8')) }
 })
 const base = manifests[0].manifest.version
-if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(base)) {
-  throw new Error(`expected a stable release train, got ${base}`)
+if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-rc\.(0|[1-9]\d*))?$/.test(base)) {
+  throw new Error(`expected an X.Y.Z or X.Y.Z-rc.N release train, got ${base}`)
 }
 for (const [i, { manifest }] of manifests.entries()) {
   if (manifest.name !== `@sentropic/${names[i]}` || manifest.version !== base) {
