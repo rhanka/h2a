@@ -652,12 +652,17 @@ export function runCli(rawArgv: string[], io: CliIO): number | Promise<number> {
         // alongside `init`/`install-skills`, before store resolution.
         return cmdWorkspaceId(rest, io)
       case 'dossiers':
-        // Every decision dossier of every git project under the scanned roots. A PURE read across
-        // several journals and dossier files: it resolves no single `.track` store and creates none, so
-        // it dispatches here, before store resolution. A Track decision with no stored view is rendered
-        // through the existing `focus` command, against that decision's own journal.
+        // The panel already knows the selected decision's journal. Render it without another scan.
+        if (rest[0] === 'render' && !rest.includes('--help')) {
+          const trackDir = resolveTrackDirOrNull(resolveOpts)
+          if (trackDir === null) {
+            io.err('error: no Track journal for the selected decision\n')
+            return 3
+          }
+          return cmdFocus([...rest.slice(1), '--format', 'html'], { io, eventsPath: eventsPathOf(trackDir) }, 'track-record')
+        }
         return cmdDossiers(rest, io, {
-          renderFocusHtml: async (target) => {
+          renderDecisionHtml: async (target) => {
             const out: string[] = []
             const err: string[] = []
             const code = await cmdFocus(
@@ -666,7 +671,7 @@ export function runCli(rawArgv: string[], io: CliIO): number | Promise<number> {
                 io: { cwd: dirname(target.trackDir), out: (s) => out.push(s), err: (s) => err.push(s), ...(io.env !== undefined ? { env: io.env } : {}) },
                 eventsPath: eventsPathOf(target.trackDir),
               },
-              false,
+              'track-record',
             )
             return { code, html: out.join(''), err: err.join('') }
           },
@@ -743,7 +748,7 @@ export function runCli(rawArgv: string[], io: CliIO): number | Promise<number> {
             // The ONLY async command (dynamic `import('../focus-vendor/index.js')`); it returns a Promise<number>
             // and OWNS its full error→rc map internally (the outer sync try/catch can't see async
             // rejections). `runCli` returns `number | Promise<number>`; `bin.ts` awaits it.
-            return cmdFocus(rest, ctx, trackDir === null)
+            return cmdFocus(rest, ctx)
           case 'workspace-activity':
             return cmdWorkspaceActivity(rest, ctx)
           case 'audit':
@@ -2039,7 +2044,7 @@ const HTML_HOOKS = {
  * Error map (preserves focus's scriptable exit codes): missing decision-id/--workspace → 2 + usage;
  * `DecisionNotFoundError` → 3; `TrackContractMismatchError` → 4; focus-not-installed → 1 + hint; other → 1.
  */
-async function cmdFocus(args: string[], ctx: Ctx, _noStore: boolean): Promise<number> {
+async function cmdFocus(args: string[], ctx: Ctx, fallback?: 'track-record'): Promise<number> {
   const { io } = ctx
   const FOCUS_USAGE = 'usage: track focus <decision-id> --workspace <w> [--format terminal|md|html|json] [--baseline-commit <sha>]\n'
   const { positional, flags } = parseFlags(args)
@@ -2071,9 +2076,8 @@ async function cmdFocus(args: string[], ctx: Ctx, _noStore: boolean): Promise<nu
 
   const baselineCommit = resolveCommit(io.cwd, opt(flags, 'baseline-commit'))
   const decision = new TrackReader(ctx.eventsPath)
-    .report({ baselineCommit, decisions: true })
-    .decisions
-    ?.find((candidate) => candidate.id === decisionId)
+    .decisionDossiers({ baselineCommit })
+    .find((candidate) => candidate.id === decisionId)
   if (decision !== undefined && decision.workspace !== workspace) {
     io.err(`error: decision ${decisionId} belongs to workspace ${decision.workspace}, not ${workspace}\n`)
     return 3
@@ -2120,8 +2124,16 @@ async function cmdFocus(args: string[], ctx: Ctx, _noStore: boolean): Promise<nu
     io.out(rendered.endsWith('\n') ? rendered : `${rendered}\n`)
     return 0
   } catch (error) {
-    // Preserve focus's scriptable exit codes: a missing decision is rc=3, an incompatible read contract
-    // is rc=4 (both detected via `instanceof` from the focus/track import — same module, real classes).
+    if (fallback === 'track-record' && decision !== undefined && error instanceof validation.DecisionDossierValidationError) {
+      const title = htmlEscape(decision.title)
+      const record = htmlEscape(JSON.stringify({
+        id: decision.id, workspace: decision.workspace, title: decision.title, outcome: decision.outcome, dossier: decision.dossier,
+      }, null, 2))
+      io.out(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title></head>\n` +
+        `<body><h1>${title}</h1><p>Track decision record</p><pre style="white-space:pre-wrap">${record}</pre></body></html>\n`)
+      return 0
+    }
+    // Preserve focus's scriptable exit codes for a missing decision or an incompatible read contract.
     if (error instanceof focusTrack.DecisionNotFoundError) {
       io.err(`error: ${error.message}\n`)
       return 3

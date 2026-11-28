@@ -311,13 +311,17 @@ describe('dossier index — order, text and CLI', () => {
     const file = await cli(['dossiers', 'open', 'focus:waiting:decision:t', '--root', root, '--print'])
     expect(file).toMatchObject({ code: 0, out: `${join(waiting, 'tmp', 't', 'dossier.json')}\n` })
 
-    // A Track decision with no stored view is rendered by the existing `focus` command.
+    // Historical records still open even when Focus requires fields they did not record.
     const rendered = await cli(['dossiers', 'open', 'W1', '--root', root, '--print'])
     expect(rendered.err).toBe('')
     expect(rendered.code).toBe(0)
     const page = rendered.out.trim()
     expect(page).toBe(join(root, '.state', 'dossiers', 'W1.html'))
     expect(readFileSync(page, 'utf8')).toContain('Needs the owner')
+    expect(readFileSync(page, 'utf8')).toContain('Track decision record')
+    const wrongWorkspace = await cli(['dossiers', 'render', 'W1', '--workspace', 'another', '--track-dir', join(waiting, '.track')])
+    expect(wrongWorkspace.code).toBe(3)
+    expect(wrongWorkspace.out).toBe('')
 
     expect((await cli(['dossiers', 'open', 'nope', '--root', root, '--print'])).code).toBe(1)
     expect((await cli(['dossiers', '--status', 'bogus', '--root', root])).code).toBe(1)
