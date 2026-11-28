@@ -1,12 +1,13 @@
 ---
 name: brainstorm
-description: Use before any creative/design work (a feature, a package, an evolution) — explores intent and design via the spec-ladder with multi-peer adversarial review BEFORE implementation.
+description: Use before any creative/design work (a feature, a package, an evolution) — explores intent and design via the spec-ladder with an independent max-model adversarial review BEFORE implementation.
 ---
 
 # harness/brainstorm
 
 Native sentropic ideation. Stronger than a single-pass brainstorm: it climbs the **spec-ladder** and
-gates each design step with **≥2 independent adversarial peers** and **batched** owner decisions.
+gates each design step with **one independent adversarial review by a max model** and **batched** owner
+decisions.
 
 Open the act: `harness brainstorm "<topic>" [--peers <n>] [--ladder study|vol|evol]` (records a WorkEvent).
 
@@ -20,12 +21,14 @@ Pick the rung that matches the uncertainty, write the artifact under `spec/`:
 
 Don't skip rungs for a genuinely open problem; don't over-ceremony a reversible one.
 
-## Multi-peer adversarial review (the differentiator)
+## Max-model adversarial review (the differentiator)
 
-Before presenting decisions, get **≥2 independent reviews from distinct angles** (e.g. Opus 4.8 + Codex
-5.5-xhigh, or distinct lenses: correctness / risk / user-value). Reconcile divergences explicitly — a
-lone reviewer rationalises; a panel surfaces failure modes. Reversible calls: decide solo. Blocking /
-irreversible calls: escalate.
+Before presenting decisions, get **one independent adversarial review by a max model**: the most capable
+model reachable now, at its profile's maximum effort, on another model than the author's, and never the
+author itself (e.g. a design written by Fable 5.2 is reviewed by Carbon or Astra 6.2). Ask it to cover
+correctness, risk and user value. A second review is added only when someone explicitly asks for it (the
+owner, a named security review); then reconcile divergences explicitly. Selection, dispatch and the
+dossier follow `harness/review`. Reversible calls: decide solo. Blocking / irreversible calls: escalate.
 
 ## Batched decisions
 

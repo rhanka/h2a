@@ -51,7 +51,7 @@ function build(verb, positionals, flags) {
                 input: { verb, status: 'opened', subject, skill: 'harness/brainstorm', detail },
                 lines: [
                     header('brainstorm', 'opened', 'harness/brainstorm'),
-                    '  load harness/brainstorm: spec-ladder STUDY→VOL→EVOL, ≥2-peer adversarial review, batched decisions.',
+                    '  load harness/brainstorm: spec-ladder STUDY→VOL→EVOL, one independent max-model adversarial review, batched decisions.',
                 ],
                 code: 0,
             };
@@ -68,14 +68,14 @@ function build(verb, positionals, flags) {
         }
         case 'review': {
             const consensus = flags.consensus === true;
-            const detail = prune({ consensus, peers: num(flags.peers) ?? (consensus ? 2 : undefined) });
+            const detail = prune({ consensus, peers: num(flags.peers) ?? (consensus ? 2 : 1) });
             return {
                 input: { verb, status: 'requested', subject, skill: 'harness/review', detail },
                 lines: [
                     header('review', 'requested', 'harness/review'),
                     consensus
-                        ? '  load harness/review: ≥2 independent peers, distinct lenses, reconcile findings.'
-                        : '  load harness/review (single pass; add --consensus for ≥2-peer reconciliation).',
+                        ? '  load harness/review: explicitly requested second leg — 2 independent peers, distinct lenses, reconcile findings.'
+                        : '  load harness/review: one independent leg on another model than the author (max model for a design); --consensus only when a second leg is explicitly requested.',
                 ],
                 code: 0,
             };

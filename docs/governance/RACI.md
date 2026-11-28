@@ -39,8 +39,10 @@ Two rules override the tables when they collide:
 1. **The owner alone accepts.** No actor may declare an item `done` on a green suite.
    A closure without owner UAT is the defect this repo repeats — six items were closed
    on a claim the owner then observed to be false (`REF-01`).
-2. **The builder is never a review leg.** Any merge needs a test *and* two review legs,
-   neither of them the author.
+2. **The builder is never a review leg.** Any merge needs a test *and* one independent
+   review leg — never the author, on another model than the author's; a design needs a
+   max-model leg (owner, 2026-11-28; see `harness/review`). A second leg is required only
+   when it is explicitly requested, such as the named legs of the gate exclusion below.
 
 ---
 
@@ -106,7 +108,7 @@ actor named here wins.
 | Ratify the org manifest / provision it | owner | `cond` (proposes) | `arch` | all |
 | Arbitrate a package or WP boundary, split a WP | `arch` | `arch` | affected lanes | `cond`, owner |
 | Resolve two lanes that contradict each other | `arch` | affected lanes | `cond` | owner |
-| Merge a branch | owning lane | owning lane | `harness` (gate), 2 review legs ≠ author | `cond` |
+| Merge a branch | owning lane | owning lane | `harness` (gate), 1 review leg ≠ author (a second only on explicit request) | `cond` |
 | Cut and publish a release | `plugins` | `plugins` | `cond` (tempo), `harness` (gate) | all |
 | Change what the required test gate covers | `harness` | `harness` | `cyber` **and** `arch` — two named independent legs, see the exclusion below | all |
 | Command a remote session: back-channel, lifecycle, launch option | `runtime` | `runtime` | `portal` | `cond` |
@@ -151,7 +153,9 @@ the two review legs nor the verifier** of that change. The two named independent
 `cyber` (CONTROL, `gate-audit`) and `arch`, and a green suite produced by `harness` is not
 the evidence. This is rule 2 of this document — the builder is never a review leg — applied
 to the gate itself. Naming *two* legs rather than one is `harness`'s own request: a single
-named leg makes the exclusion unenforceable the day that leg is unavailable.
+named leg makes the exclusion unenforceable the day that leg is unavailable. This is an
+explicit, named second-leg request; it does not make two legs the default for any other
+merge.
 
 It is not hypothetical: item `01KYPZA14CRATVDSSZ6V6HDPCZ` measured the required gate blind
 to the `h2a-runtime` tests — `harness` owns the gate *and* has to deliver its own repair,
