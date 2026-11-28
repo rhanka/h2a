@@ -3541,6 +3541,8 @@ class Station {
           view: this.#t("station.dossiers.view"),
           summary: (awaiting, total) => this.#t("station.dossiers.summary", { awaiting, total }),
           group: (awaiting, total) => this.#t("station.dossiers.group", { awaiting, total }),
+          restricted: (count) => this.#t("station.dossiers.restricted", { count }),
+          unreadable: (count) => this.#t("station.dossiers.unreadable", { count }),
           decided: (count) => this.#t("station.dossiers.decided", { count }),
           loading: this.#t("station.dossiers.loading"),
           unavailable: (reason) => this.#t("station.dossiers.unavailable", { reason }),

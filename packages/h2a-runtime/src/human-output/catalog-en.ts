@@ -46,6 +46,8 @@ export const strings: Record<string, string> = {
   "station.dossiers.view": "Dossiers",
   "station.dossiers.summary": "{awaiting} awaiting / {total} dossiers",
   "station.dossiers.group": "{awaiting} awaiting / {total}",
+  "station.dossiers.restricted": "Restricted files · {count}",
+  "station.dossiers.unreadable": "Unreadable journals · {count}",
   "station.dossiers.decided": "{count} decided",
   "station.dossiers.loading": "Dossiers: reading…",
   "station.dossiers.unavailable": "Dossiers: unavailable ({reason})",

@@ -111,11 +111,15 @@ export function dossiersFromIndexJson(raw: unknown): RightPanelDossiers {
     const dossiers = workspace.dossiers
       .map(dossierOf)
       .filter((dossier): dossier is RightPanelDossier => dossier !== undefined);
-    if (dossiers.length === 0) continue;
+    const restrictedFiles = typeof workspace.restrictedFiles === "number" && workspace.restrictedFiles > 0 ? workspace.restrictedFiles : 0;
+    const unreadableJournals = Array.isArray(workspace.degraded) ? workspace.degraded.length : 0;
+    if (dossiers.length === 0 && restrictedFiles === 0 && unreadableJournals === 0) continue;
     groups.push({
       name: workspace.name,
       awaiting: dossiers.filter((dossier) => dossier.status === "awaiting").length,
       total: dossiers.length,
+      ...(restrictedFiles ? { restrictedFiles } : {}),
+      ...(unreadableJournals ? { unreadableJournals } : {}),
       dossiers,
     });
   }

@@ -302,6 +302,8 @@ export type RightPanelDossierGroup = Readonly<{
   name: string;
   awaiting: number;
   total: number;
+  restrictedFiles?: number;
+  unreadableJournals?: number;
   dossiers: readonly RightPanelDossier[];
 }>;
 
@@ -1111,6 +1113,8 @@ export type RightPanelLabels = Readonly<{
     view?: string;
     summary?: (awaiting: number, total: number) => string;
     group?: (awaiting: number, total: number) => string;
+    restricted?: (count: number) => string;
+    unreadable?: (count: number) => string;
     decided?: (count: number) => string;
     loading?: string;
     unavailable?: (reason: string) => string;
@@ -2061,11 +2065,22 @@ export class RightPanelController {
       const paint = (body: string): string => (isSelected ? `\x1b[7m${body}\x1b[0m` : body);
       if (row.kind === "group") {
         const count = labels.group?.(row.group.awaiting, row.group.total) ?? `${row.group.awaiting} awaiting / ${row.group.total}`;
+        const hit = { type: "toggle-dossier-group", group: row.group.name, expanded: !row.expanded } as const;
         rows.push({
           text: paint(truncate(`${row.expanded ? "▾" : "▸"} ${dossierLine(row.group.name)} · ${count}`, width)),
-          hit: { type: "toggle-dossier-group", group: row.group.name, expanded: !row.expanded },
+          hit,
           isSelected,
         });
+        if (row.expanded || row.group.total === 0) {
+          if (row.group.restrictedFiles) {
+            const value = row.group.restrictedFiles;
+            rows.push({ text: truncate(`  ${labels.restricted?.(value) ?? `Restricted files · ${value}`}`, width), hit });
+          }
+          if (row.group.unreadableJournals) {
+            const value = row.group.unreadableJournals;
+            rows.push({ text: truncate(`  ${labels.unreadable?.(value) ?? `Unreadable journals · ${value}`}`, width), hit });
+          }
+        }
         continue;
       }
       if (row.kind === "decided") {
