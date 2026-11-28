@@ -577,6 +577,24 @@ test('artifact fragment offers an open-in-new-tab alternative where download is 
   assert.ok(payload.document.sources.length > 0)
 }))
 
+test('artifact-shared CLI writes only the dossier and relative Focus engine references', () => isolated((root) => {
+  const doc = fixture()
+  doc.provenance.source += ' <review> & notes\u2028  continued'
+  const input = join(root, 'dossier.json'), output = join(root, 'shared.html')
+  writeFileSync(input, JSON.stringify(doc))
+  const built = run(root, 'build', input, '--target', 'artifact-shared', '-o', output)
+  assert.equal(built.status, 0, built.stderr)
+  const html = readFileSync(output, 'utf8')
+  assert.deepEqual(JSON.parse(html.match(/data-focus-document[^>]*>([\s\S]*?)<\/script>/)[1]), doc)
+  assert.match(html, /data-focus-renderer-sha256="[a-f0-9]{64}"/)
+  assert.match(html, /type="module" src="\.\/focus-engine\/start\.js"/)
+  assert.doesNotMatch(html, /<style>|<svg\b|<script>/i)
+  const incompatible = run(root, 'build', input, '-o', output, '--target', 'artifact-shared', '--renderer', 'vue')
+  assert.equal(incompatible.status, 1)
+  assert.match(incompatible.stderr, /Svelte/)
+  assert.equal(readFileSync(output, 'utf8'), html)
+}))
+
 test('kit CSS keeps diagrams at natural size, DS container width, measured per-diagram variant and semantic fallbacks', () => {
   const css = readFileSync(join(kit, 'src/style.css'), 'utf8')
   const diagramRule = css.match(/\.ds-diagram-svg\s*\{([\s\S]*?)\}/)

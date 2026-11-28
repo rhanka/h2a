@@ -400,7 +400,7 @@ export function validateCheckedFocusScene(scene, errorPrefix = '') {
 }
 
 /** Parse bounded Mermaid `flowchart LR|TB|TD` into `process@1` (default) or `generic@1` (opt-out). */
-export function parseFlowchartToScene(source, id, profile = 'process@1') {
+export function parseFlowchartToScene(source, id, profile = 'process@1', allowUnlabeledEdges = false) {
   const lines = String(source ?? '')
     .trim()
     .split(/\r?\n/)
@@ -419,7 +419,7 @@ export function parseFlowchartToScene(source, id, profile = 'process@1') {
 
   for (const line of lines) {
     const node = /^([a-z][a-z0-9_-]*)\["([^"<>\n]+)"\]$/.exec(line);
-    const edge = /^([a-z][a-z0-9_-]*) -->\|([^|<>\n]+)\| ([a-z][a-z0-9_-]*)$/.exec(line);
+    const edge = /^([a-z][a-z0-9_-]*) -->(?:\|([^|<>\n]+)\|)? ([a-z][a-z0-9_-]*)$/.exec(line);
     if (node !== null) {
       const entityId = `entity:${node[1]}`;
       if (Object.hasOwn(entities, entityId)) {
@@ -431,7 +431,7 @@ export function parseFlowchartToScene(source, id, profile = 'process@1') {
         type: isProcess ? 'step' : 'node',
         attributes: { name: { kind: 'text', value: node[2] } },
       };
-    } else if (edge !== null) {
+    } else if (edge !== null && (edge[2] !== undefined || allowUnlabeledEdges)) {
       edgeCount += 1;
       const pairKey = `${edge[1]}.${edge[3]}`;
       const ordinal = (pairCounts.get(pairKey) ?? 0) + 1;
@@ -445,7 +445,7 @@ export function parseFlowchartToScene(source, id, profile = 'process@1') {
           { role: 'source', target: `entity:${edge[1]}` },
           { role: 'target', target: `entity:${edge[3]}` },
         ],
-        attributes: { label: { kind: 'text', value: edge[2] } },
+        attributes: edge[2] === undefined ? {} : { label: { kind: 'text', value: edge[2] } },
       };
     } else {
       throw new Error(`Unsupported flowchart line: ${line}`);
@@ -584,12 +584,22 @@ export function resolveDossierDiagramScene(section, options = {}) {
 
   // Raw Mermaid flowchart: default to workflow (process@1) unless diagramType === "architecture" opts out.
   const targetProfile = diagramType === 'architecture' ? 'generic@1' : 'process@1';
-  const { scene, direction } = parseFlowchartToScene(section.source, section.id, targetProfile);
+  const { scene, direction } = parseFlowchartToScene(section.source, section.id, targetProfile, options.allowUnlabeledEdges);
   return {
     scene,
     source: section.source,
     renderedAsArchitecture: targetProfile === 'generic@1',
     direction,
+  };
+}
+
+/** Use the same scene, DS title, icons and layout inputs at build time and in a shared artifact. */
+export function prepareDossierDiagram(section, options) {
+  const { scene, source, renderedAsArchitecture, direction, enrichment } = resolveDossierDiagramScene(section, options);
+  return {
+    section: section.scene === undefined ? { ...section, scene, source } : { ...section, syntax: 'mermaid', source },
+    renderedAsArchitecture,
+    renderOptions: { id: section.id, alt: section.alt, title: enrichment?.title ?? section.alt, direction, enrichment },
   };
 }
 

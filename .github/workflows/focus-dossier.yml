@@ -41,6 +41,8 @@ jobs:
         run: node scripts/test-sandbox.mjs -- node --import ./packages/h2a/test/helpers/native-isolation.js --test packages/h2a/focus-kit/test/browser.test.mjs packages/h2a/focus-kit/test/report-browser.test.mjs
       - name: Frozen Svelte baseline at desktop and phone widths
         run: node scripts/test-sandbox.mjs -- node --import ./packages/h2a/test/helpers/native-isolation.js --test packages/h2a/focus-kit/test/renderer-parity.test.mjs
+      - name: Shared artifact and standalone DOM parity
+        run: node scripts/test-sandbox.mjs -- node --import ./packages/h2a/test/helpers/native-isolation.js --test packages/h2a/focus-kit/test/artifact-shared.test.mjs
       - name: Renderer opt-in and unavailable candidate refusal
         run: node scripts/test-sandbox.mjs -- node --import ./packages/h2a/test/helpers/native-isolation.js --test packages/h2a/test/focus-vue.test.js
       - name: H1 evidence tasks and fresh installed-package opening
