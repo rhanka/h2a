@@ -12,6 +12,7 @@ import { cmdCapture } from '../capture/cli.js'
 import { readCaptureViewForIdentity } from '../capture/reader.js'
 import { maskSecrets } from '../capture/secrets.js'
 import { cmdInstallSkills } from './install-skills.js'
+import { cmdDossiers } from './dossiers.js'
 import { initTrackDir, resolveTrackDir, resolveTrackDirOrNull } from './resolve.js'
 import { resolveJournalOfReference, type JournalReferenceResult } from './journal-reference.js'
 import { cmdJournal } from './journal.js'
@@ -146,6 +147,7 @@ const USAGE = `usage: track <command>
   ingest <file.jsonl> --workspace <w>
   install-skills --host <claude|codex|gemini|agy|all> [--scope user|project] [--force]
   workspace-id [--cwd <path>]
+  dossiers [--root <dir>]... [--workspace <name>] [--status awaiting|deferred|decided|unknown] [--restricted <text>]... [--all] [--format text|json] | open <key> [--print] (every decision dossier, grouped by git project; read-only; dossiers --help for details)
 `
 
 // Write enums (ITEM_KINDS, SPEC_TARGETS, REALIZE_TARGETS, DECISION_KINDS, GATES, DISPOSITIONS,
@@ -649,6 +651,26 @@ export function runCli(rawArgv: string[], io: CliIO): number | Promise<number> {
         // io.cwd). A PURE read of git metadata — touches no `.track` store, so it dispatches here
         // alongside `init`/`install-skills`, before store resolution.
         return cmdWorkspaceId(rest, io)
+      case 'dossiers':
+        // Every decision dossier of every git project under the scanned roots. A PURE read across
+        // several journals and dossier files: it resolves no single `.track` store and creates none, so
+        // it dispatches here, before store resolution. A Track decision with no stored view is rendered
+        // through the existing `focus` command, against that decision's own journal.
+        return cmdDossiers(rest, io, {
+          renderFocusHtml: async (target) => {
+            const out: string[] = []
+            const err: string[] = []
+            const code = await cmdFocus(
+              [target.decisionId, '--workspace', target.workspace, '--format', 'html'],
+              {
+                io: { cwd: dirname(target.trackDir), out: (s) => out.push(s), err: (s) => err.push(s), ...(io.env !== undefined ? { env: io.env } : {}) },
+                eventsPath: eventsPathOf(target.trackDir),
+              },
+              false,
+            )
+            return { code, html: out.join(''), err: err.join('') }
+          },
+        })
       case 'events-contains':
         // PURE record-only event-id containment (DESIGN Lot B, B0b) over two EXPLICIT `.track` log
         // PATHS. Git-free AND store-free: it never resolves a `.track` dir (the paths are supplied),

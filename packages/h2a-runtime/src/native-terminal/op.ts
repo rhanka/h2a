@@ -53,6 +53,7 @@ import {
   type NativeSessionClass,
 } from "../onboarding-core.js";
 import { NativeTerminalClient, NativeTerminalRequestTimeoutError } from "./client.js";
+import { launchDossierTarget } from "./dossiers-loader.js";
 import { coreSpawnTarget } from "../identity-operator-break.js";
 import { loadRegistry, registryEntriesForNativeTarget } from "../registry.js";
 import {
@@ -2139,6 +2140,12 @@ export async function runAttach(
     if (handled.actions.some((a) => a.type === "toggle")) {
       statusBar.onRightPanelGeometryChange();
       view.sendChildResize();
+    }
+    // A dossier link of the /d view: the system opener, the target named in the notice line.
+    for (const action of handled.actions) {
+      if (action.type !== "open-link" || !rightPanel) continue;
+      const opened = launchDossierTarget(action.target);
+      rightPanel.setNotice(`${opened ? "opened" : "open by hand"}: ${action.target}`);
     }
     if (handled.forwardBytes && handled.forwardBytes.length > 0) {
       enqueueChildBytes(handled.forwardBytes);

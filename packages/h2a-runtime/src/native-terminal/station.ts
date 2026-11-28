@@ -62,6 +62,12 @@ import {
 } from "./right-panel.js";
 import { resumeArgvVerified, titleMatches } from "../restore-plan.js";
 import {
+  DossiersLoader,
+  launchDossierTarget,
+  resolveDossierTarget,
+  type DossiersLoaderOptions,
+} from "./dossiers-loader.js";
+import {
   RightPanelSnapshotRefresher,
   TrackJournalCache,
   TranscriptScanCache,
@@ -345,6 +351,14 @@ export type StationPanelOptions = {
     "currentSessionId" | "seenDecisionKeys" | "nowMs" | "collectNative"
   >;
   readonly refreshIntervalMs?: number;
+  /**
+   * "Dossiers" view: options of its loader (tests inject the exec), or
+   * `false` to hide the view. The list is read by `track dossiers`, off
+   * the render path.
+   */
+  readonly dossiers?: Omit<DossiersLoaderOptions, "onUpdate"> | false;
+  /** Opens a dossier file or URL (default: the system opener). */
+  readonly openTarget?: (target: string) => boolean;
 };
 
 export type StationOptions = {
@@ -638,6 +652,8 @@ class Station {
   #titlePushed = false;
   #recoveryView: { view: DraftRecoveryView; ref: StationDraftRef } | undefined;
   #trackCache: TrackJournalCache | undefined;
+  /** "Dossiers" view: every decision dossier, read off the render path. */
+  #dossiers: DossiersLoader | undefined;
   /** S2: the station provides the transcript-scan cache (single 60 s slot). */
   #scanCache = new TranscriptScanCache();
   /** S2 relaunch file: one call in flight for the whole station. */
@@ -1281,6 +1297,8 @@ class Station {
     this.#rawSnapshot = snapshot;
     const decorated = this.#decorate(snapshot);
     this.#panel.setSnapshot(decorated);
+    // The dossier list ages while it is shown: re-read it past its TTL.
+    if (this.#panel.view === "dossiers") this.#refreshDossiers();
     this.#bar?.paint(false);
     this.#emit({ type: "snapshot", snapshot: decorated });
     // S2: a watched relaunch target switches at its first running observation.
@@ -1290,6 +1308,70 @@ class Station {
   /** Re-derive the station marks (displayed, guards, drafts) without a reload. */
   #redecorate(): void {
     if (this.#rawSnapshot) this.#applySnapshot(this.#rawSnapshot);
+  }
+
+  // --- "Dossiers" view ---------------------------------------------------------
+
+  /** Project directories the station knows of: their parents are scanned. */
+  #dossierProjectDirs(): string[] {
+    const dirs = new Set<string>();
+    for (const decision of this.#rawSnapshot?.decisions ?? []) {
+      if (decision.journalOfRecord !== undefined) dirs.add(dirname(decision.journalOfRecord));
+    }
+    for (const workspace of this.#rawSnapshot?.workspaces ?? []) {
+      for (const row of workspace.restorable ?? []) {
+        if (row.relaunch?.cwd !== undefined) dirs.add(row.relaunch.cwd);
+      }
+    }
+    dirs.add(process.cwd());
+    return [...dirs];
+  }
+
+  /** Show the last list at once, and re-read it in the background past its TTL. */
+  #refreshDossiers(force = false): void {
+    const loader = this.#dossiers;
+    if (!loader) return;
+    if (this.#panel.dossiers() === undefined) this.#panel.setDossiers(loader.current());
+    void loader.maybeRefresh(this.#dossierProjectDirs(), force);
+  }
+
+  /** One click on a dossier: resolve what it opens, hand it to the opener. */
+  async #openDossier(key: string): Promise<void> {
+    const dossier = this.#dossiers
+      ?.current()
+      .groups.flatMap((group) => group.dossiers)
+      .find((entry) => entry.key === key);
+    if (!dossier) return;
+    const renderDir =
+      this.#options.statePath !== undefined
+        ? join(dirname(this.#options.statePath), "dossiers")
+        : undefined;
+    const env = this.#options.panel?.env;
+    const resolved = await resolveDossierTarget(dossier, {
+      ...(renderDir !== undefined ? { renderDir } : {}),
+      ...(env !== undefined ? { env } : {}),
+      ...(this.#options.panel?.dossiers ? { exec: this.#options.panel.dossiers.exec, target: this.#options.panel.dossiers.target } : {}),
+    });
+    if (this.#ended) return;
+    if (!resolved.ok) {
+      this.#panel.setNotice(this.#t("station.dossiers.openFailed", { reason: singleLine(resolved.reason) }));
+      return;
+    }
+    this.#openTarget(resolved.target);
+  }
+
+  /** Open a file or an https link; the notice line always names the target. */
+  #openTarget(target: string): void {
+    const open = this.#options.panel?.openTarget ?? ((value: string) => launchDossierTarget(value));
+    let opened = false;
+    try {
+      opened = open(target);
+    } catch {
+      opened = false;
+    }
+    this.#panel.setNotice(
+      this.#t(opened ? "station.dossiers.opened" : "station.dossiers.openByHand", { target: singleLine(target) }),
+    );
   }
 
   // --- S2 relaunch file -------------------------------------------------------
@@ -1740,6 +1822,12 @@ class Station {
       } else if (action.type === "activate-restorable-row") {
         this.#humanActivatedLine = true;
         this.#relaunchFromRow(action.key);
+      } else if (action.type === "select-view") {
+        if (action.view === "dossiers") this.#refreshDossiers();
+      } else if (action.type === "open-dossier") {
+        void this.#openDossier(action.key);
+      } else if (action.type === "open-link") {
+        this.#openTarget(action.target);
       }
     }
     for (const mouse of handled.forwardedMouse ?? []) {
@@ -3445,7 +3533,17 @@ class Station {
         ],
         archivedHeader: (count, groups) =>
           this.#t("station.restorable.archivedHeader", { count, groups }),
+        dossiers: {
+          view: this.#t("station.dossiers.view"),
+          summary: (awaiting, total) => this.#t("station.dossiers.summary", { awaiting, total }),
+          group: (awaiting, total) => this.#t("station.dossiers.group", { awaiting, total }),
+          decided: (count) => this.#t("station.dossiers.decided", { count }),
+          loading: this.#t("station.dossiers.loading"),
+          unavailable: (reason) => this.#t("station.dossiers.unavailable", { reason }),
+          empty: this.#t("station.dossiers.empty"),
+        },
       },
+      dossiersView: options?.dossiers !== false,
       onOpen: () => {
         const updated = this.#refresher?.markCurrentDecisionsSeen();
         if (updated) this.#applySnapshot(updated);
@@ -3456,6 +3554,13 @@ class Station {
         this.#bar?.paint(false);
       },
     });
+    if (options?.dossiers !== false) {
+      this.#dossiers = new DossiersLoader({
+        env,
+        ...(options?.dossiers ?? {}),
+        onUpdate: (next) => this.#panel.setDossiers(next),
+      });
+    }
     this.#trackCache =
       options?.snapshotOptions?.trackCache ?? new TrackJournalCache({ env });
     this.#refresher = new RightPanelSnapshotRefresher({
@@ -3506,6 +3611,7 @@ class Station {
       this.#stdout.write(`[h2a] ${this.#t(key, { reason: singleLine(reason) })}\r\n`);
       this.#closing = true;
       this.#refresher.dispose();
+      this.#dossiers?.dispose();
       for (const socketPath of [...this.#links.keys()]) this.#dropLink(socketPath);
       return 1;
     }
@@ -3730,6 +3836,7 @@ class Station {
           await view.drainInputPump();
         }
         this.#refresher.dispose();
+        this.#dossiers?.dispose();
         this.#panel.dispose();
         if (view) {
           await view.releaseActive();

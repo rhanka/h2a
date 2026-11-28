@@ -63,6 +63,20 @@ track branch import <plan/NN-BRANCH_*.md> [--commit <sha>]
 
 `report --owner-table` serves the owner-validated 8-column status table (12 link-proven stages `brainstorm..done`, 8 statuses, target-stage ETAs, `Décisions qui t'attendent` `D1…Dn` + `Réponse :`, and blocking gates). Bare `report` / `--flat` buckets (first match wins): **AWAITED** (any open blocker) › **DROPPED** (cancelled/rejected) › **DONE** (done, and `pass` if `--require-accepted`) › **TO-DO**. `--commit` defaults to the repo git HEAD.
 
+### Decision dossiers across projects (`track dossiers`)
+
+```bash
+track dossiers [--root <dir>]... [--workspace <name>] [--status awaiting|deferred|decided|unknown] [--all] [--format text|json]
+track dossiers open <key> [--print]
+```
+
+Lists every decision dossier of every git project under the scanned roots, grouped by project:
+Track decisions (each `.track` journal), Focus dossier files (`dossier*.json` / `dossier*.html`) and
+published artifact links recorded in Track. Dossiers that await an answer come first. Clones and linked
+worktrees of one project are one workspace. The command is read-only: it never writes a journal.
+`--restricted <text>` counts the dossier files under a matching path without opening them. The station
+panel shows the same index in its "Dossiers" view.
+
 ## Integrity
 
 The event log is **append-only**; each event carries `contentHash = sha256(canonicalize(core))` and a positional `prevHash` chain + per-aggregate `seq` (faithful to the h2a journal). `track validate` recomputes the chain, the per-aggregate sequence, atomic-batch completeness, and a `head.json` truncation anchor. The contract was frozen after multi-round adversarial review — see [`docs/reviews/lot1-FROZEN.md`](./docs/reviews/lot1-FROZEN.md).
