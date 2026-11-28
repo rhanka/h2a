@@ -96,3 +96,29 @@ test('refuses drift in package versions or the smoke pin before writing any mani
     assert.equal(readFileSync(join(root, 'packages/track/package.json'), 'utf8'), before)
   }
 })
+
+test('accepts an X.Y.Z-rc.N train committed on main and stamps its matching smoke pin', (t) => {
+  const { root, run } = fixture(t, '0.98.12-rc.1')
+  const result = run()
+  assert.equal(result.status, 0, result.stderr)
+  const expected = '0.98.12-rc.1-rehearsal.38901487200.2'
+  const focusExpected = '0.5.0-rehearsal.38901487200.2'
+  assert.equal(checkLockstepVersions(root), expected)
+  for (const pkg of packages) {
+    const manifest = JSON.parse(readFileSync(join(root, 'packages', pkg, 'package.json')))
+    assert.equal(manifest.version, pkg === 'focus' ? focusExpected : expected)
+  }
+  assert.equal(readFileSync(join(root, 'scripts/smoke-artifact.mjs'), 'utf8'),
+    `const PINNED_RUNTIME_VERSION = '${expected}'\nconst PINNED_FOCUS_VERSION = '${focusExpected}'\n`)
+})
+
+test('refuses an X.Y.Z-rc.N train when the smoke pin stayed on bare X.Y.Z', (t) => {
+  const { root, run } = fixture(t, '0.98.12-rc.1')
+  writeFileSync(join(root, 'scripts/smoke-artifact.mjs'),
+    "const PINNED_RUNTIME_VERSION = '0.98.12'\nconst PINNED_FOCUS_VERSION = '0.5.0'\n")
+  const before = readFileSync(join(root, 'packages/track/package.json'), 'utf8')
+  const result = run()
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /smoke pin/)
+  assert.equal(readFileSync(join(root, 'packages/track/package.json'), 'utf8'), before)
+})
