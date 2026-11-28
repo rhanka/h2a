@@ -8,15 +8,17 @@
 // / `npm` invocations, so unit-testing them directly is what matters.
 
 import assert from "node:assert/strict";
-import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const RELEASE_SCRIPT = resolve(HERE, "..", "..", "..", "scripts", "release.mjs");
+const RELEASE_CANDIDATE_SCRIPT = resolve(HERE, "..", "..", "..", "scripts", "release-candidate.mjs");
 const SMOKE_SCRIPT = resolve(HERE, "..", "..", "..", "scripts", "smoke-artifact.mjs");
 
 // DEC-062: on Windows the absolute path starts with `D:\` and Node's ESM
@@ -27,6 +29,7 @@ const {
   bumpMcpCentralDescriptorContent,
   bumpPackageJsonContent,
   bumpPackageLockContent,
+  bumpRegistryAndDigestFiles,
   bumpSmokeArtifactPinContent,
   formatNextSteps,
   gitStatusIsClean,
@@ -35,6 +38,11 @@ const {
   planReleaseGitSteps,
   resolveReleaseBranch
 } = await import(pathToFileURL(RELEASE_SCRIPT).href);
+const {
+  appendPriorShippedDigestsContent: rcAppendPriorShippedDigestsContent,
+  applyVersionOnlyDelta: rcApplyVersionOnlyDelta,
+  canonicalJson: rcCanonicalJson
+} = await import(pathToFileURL(RELEASE_CANDIDATE_SCRIPT).href);
 
 test("parseVersion accepts strict X.Y.Z and returns numeric components", () => {
   assert.deepEqual(parseVersion("0.0.0"), { major: 0, minor: 0, patch: 0 });
@@ -503,9 +511,9 @@ test("bumpMcpCentralDescriptorContent updates embeddedPackageVersion for X.Y.Z a
 test("appendPriorShippedDigestsContent inserts current digests into PRIOR_SHIPPED_ENTRY_DIGESTS idempotently", () => {
   const input = [
     "export const PRIOR_SHIPPED_ENTRY_DIGESTS: ReadonlyMap<string, PriorShippedEntryDescriptor> = new Map([",
-    "  // sentropic.h2a (@sentropic/h2a) historical published digests (< 0.98.11)",
+    "  // sentropic.h2a (@sentropic/h2a) historical published digests",
     '  ["aaaa", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.10" }],',
-    "  // sentropic.track (@sentropic/track) historical published digests (< 0.98.11)",
+    "  // sentropic.track (@sentropic/track) historical published digests",
     '  ["bbbb", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.10" }]',
     "]);",
     ""
@@ -531,4 +539,610 @@ test("planReleaseGitSteps stages mcp-central-descriptor.js and bridge-lock.ts", 
   const addArgs = plan.steps[1].args;
   assert.ok(addArgs.includes("packages/h2a/src/runtime/mcp-central-descriptor.js"));
   assert.ok(addArgs.includes("packages/h2a/src/registry/bridge-lock.ts"));
+});
+
+function createIsolatedGitEnv(root) {
+  const cacheDir = join(root, "npm-cache");
+  mkdirSync(cacheDir, { recursive: true });
+  const userNpmrc = join(root, "npmrc");
+  const globalNpmrc = join(root, "global-npmrc");
+  writeFileSync(userNpmrc, "");
+  writeFileSync(globalNpmrc, "");
+  return {
+    ...process.env,
+    HOME: root,
+    TMPDIR: root,
+    TMP: root,
+    TEMP: root,
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_AUTHOR_NAME: "Fabien Antoine",
+    GIT_AUTHOR_EMAIL: "fabien.antoine@m4x.org",
+    GIT_COMMITTER_NAME: "Fabien Antoine",
+    GIT_COMMITTER_EMAIL: "fabien.antoine@m4x.org",
+    npm_config_cache: cacheDir,
+    npm_config_userconfig: userNpmrc,
+    npm_config_globalconfig: globalNpmrc,
+    npm_config_update_notifier: "false"
+  };
+}
+
+function runGit(cwd, env, ...args) {
+  const res = spawnSync("git", args, { cwd, env, encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
+  assert.equal(res.error, undefined, `git ${args.join(" ")}: ${res.error?.message}`);
+  assert.equal(res.status, 0, `git ${args.join(" ")} failed:\n${res.stdout}\n${res.stderr}`);
+  return res.stdout.trim();
+}
+
+function sha256Canonical(entry) {
+  return createHash("sha256").update(rcCanonicalJson(entry), "utf8").digest("hex");
+}
+
+function createRegistryLab(t, version, options = {}) {
+  const root = mkdtempSync(join(tmpdir(), "bump-registry-lab-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, "repo");
+  const env = createIsolatedGitEnv(root);
+  mkdirSync(join(repo, "packages/h2a/registry"), { recursive: true });
+  mkdirSync(join(repo, "packages/track/registry"), { recursive: true });
+  mkdirSync(join(repo, "packages/h2a/src/registry"), { recursive: true });
+
+  const h2aEntry = {
+    format: "sentropic.registry-entry/v1",
+    id: "sentropic.h2a",
+    description: options.h2aDescription ?? "published h2a descriptor",
+    publisher: { packageName: "@sentropic/h2a", packageVersion: version }
+  };
+  const trackEntry = {
+    format: "sentropic.registry-entry/v1",
+    id: "sentropic.track",
+    description: options.trackDescription ?? "published track descriptor",
+    publisher: { packageName: "@sentropic/track", packageVersion: version }
+  };
+  const bridgeLock = [
+    "export const PRIOR_SHIPPED_ENTRY_DIGESTS: ReadonlyMap<string, PriorShippedEntryDescriptor> = new Map([",
+    "  // sentropic.h2a (@sentropic/h2a) historical published digests",
+    `  ["${"0".repeat(64)}", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.10" }],`,
+    "  // sentropic.track (@sentropic/track) historical published digests",
+    `  ["${"1".repeat(64)}", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.10" }]`,
+    "]);",
+    ""
+  ].join("\n");
+  const shippedDigests = [
+    "// Generated by scripts/generate-registry-entries.mjs — do not edit by hand.",
+    "export const CURRENT_SHIPPED_ENTRY_DIGESTS = new Map([]);",
+    ""
+  ].join("\n");
+
+  writeFileSync(join(repo, "packages/h2a/registry/entries.v1.json"), JSON.stringify({ entries: [h2aEntry] }, null, 2) + "\n");
+  writeFileSync(join(repo, "packages/track/registry/entries.v1.json"), JSON.stringify({ entries: [trackEntry] }, null, 2) + "\n");
+  writeFileSync(join(repo, "packages/h2a/src/registry/bridge-lock.ts"), bridgeLock);
+  writeFileSync(join(repo, "packages/h2a/src/registry/shipped-entry-digests.ts"), shippedDigests);
+
+  runGit(repo, env, "init", "-q", "-b", "main");
+  runGit(repo, env, "config", "commit.gpgsign", "false");
+  runGit(repo, env, "add", ".");
+  runGit(repo, env, "commit", "-q", "-m", `release: v${version}`);
+  if (options.tag !== false) {
+    runGit(repo, env, "tag", "-a", `v${version}`, "-m", `v${version}`);
+  }
+  return { root, repo, env, h2aEntry, trackEntry };
+}
+
+test("bumpRegistryAndDigestFiles derives PRIOR digests from the published tag when tag is present", (t) => {
+  const { repo, h2aEntry, trackEntry } = createRegistryLab(t, "0.98.11");
+  const expectedH2aPrior = sha256Canonical(h2aEntry);
+  const expectedTrackPrior = sha256Canonical(trackEntry);
+
+  const result = bumpRegistryAndDigestFiles("0.98.12-rc.1", { repoRoot: repo });
+  assert.equal(result.priorRecords.length, 2);
+  assert.equal(result.priorRecords[0].digest, expectedH2aPrior);
+  assert.equal(result.priorRecords[1].digest, expectedTrackPrior);
+
+  const bridgeLock = readFileSync(join(repo, "packages/h2a/src/registry/bridge-lock.ts"), "utf8");
+  assert.ok(bridgeLock.includes(`"${expectedH2aPrior}"`));
+  assert.ok(bridgeLock.includes(`"${expectedTrackPrior}"`));
+  assert.equal(JSON.parse(readFileSync(join(repo, "packages/h2a/registry/entries.v1.json"), "utf8")).entries[0].publisher.packageVersion, "0.98.12-rc.1");
+
+  const nextH2a = structuredClone(h2aEntry);
+  nextH2a.publisher.packageVersion = "0.98.12-rc.1";
+  const digestsTs = readFileSync(join(repo, "packages/h2a/src/registry/shipped-entry-digests.ts"), "utf8");
+  assert.ok(digestsTs.includes(sha256Canonical(nextH2a)));
+});
+
+test("bumpRegistryAndDigestFiles fails closed without modifying files when published tag is missing or mismatched", (t) => {
+  const missingTagLab = createRegistryLab(t, "0.98.11", { tag: false });
+  const files = [
+    "packages/h2a/registry/entries.v1.json",
+    "packages/track/registry/entries.v1.json",
+    "packages/h2a/src/registry/bridge-lock.ts",
+    "packages/h2a/src/registry/shipped-entry-digests.ts"
+  ];
+  const beforeMissing = Object.fromEntries(files.map((rel) => [rel, readFileSync(join(missingTagLab.repo, rel), "utf8")]));
+  assert.throws(
+    () => bumpRegistryAndDigestFiles("0.98.12-rc.1", { repoRoot: missingTagLab.repo }),
+    /published tag v0\.98\.11 is missing or unreadable/
+  );
+  assert.throws(
+    () => bumpRegistryAndDigestFiles("0.98.12-rc.1", { repoRoot: missingTagLab.repo, dryRun: true }),
+    /published tag v0\.98\.11 is missing or unreadable/
+  );
+  for (const rel of files) {
+    assert.equal(readFileSync(join(missingTagLab.repo, rel), "utf8"), beforeMissing[rel], `${rel} must remain untouched on missing tag`);
+  }
+
+  // Tag exists, but its entries.v1.json carries a different packageVersion -> fail closed.
+  const mismatchLab = createRegistryLab(t, "0.98.10");
+  const bumpedH2a = structuredClone(mismatchLab.h2aEntry);
+  bumpedH2a.publisher.packageVersion = "0.98.11";
+  const bumpedTrack = structuredClone(mismatchLab.trackEntry);
+  bumpedTrack.publisher.packageVersion = "0.98.11";
+  writeFileSync(join(mismatchLab.repo, "packages/h2a/registry/entries.v1.json"), JSON.stringify({ entries: [bumpedH2a] }, null, 2) + "\n");
+  writeFileSync(join(mismatchLab.repo, "packages/track/registry/entries.v1.json"), JSON.stringify({ entries: [bumpedTrack] }, null, 2) + "\n");
+  runGit(mismatchLab.repo, mismatchLab.env, "add", ".");
+  runGit(mismatchLab.repo, mismatchLab.env, "commit", "-q", "-m", "untagged 0.98.11");
+  runGit(mismatchLab.repo, mismatchLab.env, "tag", "-f", "v0.98.11", "HEAD~1");
+
+  const beforeMismatch = Object.fromEntries(files.map((rel) => [rel, readFileSync(join(mismatchLab.repo, rel), "utf8")]));
+  assert.throws(
+    () => bumpRegistryAndDigestFiles("0.98.12-rc.1", { repoRoot: mismatchLab.repo }),
+    /has packageVersion "0\.98\.10", expected "0\.98\.11"/
+  );
+  for (const rel of files) {
+    assert.equal(readFileSync(join(mismatchLab.repo, rel), "utf8"), beforeMismatch[rel], `${rel} must remain untouched on tag version mismatch`);
+  }
+});
+
+test("bumpRegistryAndDigestFiles records tag digest (not drifted working tree digest) when working tree differs from tag (B1)", (t) => {
+  const { repo, env, h2aEntry } = createRegistryLab(t, "0.98.11", { h2aDescription: "real npm-published 0.98.11" });
+  const tagDigest = sha256Canonical(h2aEntry);
+
+  // Mid-cycle feature commit on main edits entries.v1.json without changing packageVersion.
+  const driftedEntry = structuredClone(h2aEntry);
+  driftedEntry.description = "unreleased main edit before bump";
+  const driftedOldVersionDigest = sha256Canonical(driftedEntry);
+  writeFileSync(join(repo, "packages/h2a/registry/entries.v1.json"), JSON.stringify({ entries: [driftedEntry] }, null, 2) + "\n");
+  runGit(repo, env, "add", "packages/h2a/registry/entries.v1.json");
+  runGit(repo, env, "commit", "-q", "-m", "feat: mid-cycle descriptor update");
+
+  bumpRegistryAndDigestFiles("0.98.12-rc.1", { repoRoot: repo });
+
+  const bridgeLock = readFileSync(join(repo, "packages/h2a/src/registry/bridge-lock.ts"), "utf8");
+  assert.ok(bridgeLock.includes(`"${tagDigest}"`), "PRIOR_SHIPPED_ENTRY_DIGESTS must include the published tag digest");
+  assert.equal(bridgeLock.includes(driftedOldVersionDigest), false, "PRIOR_SHIPPED_ENTRY_DIGESTS must NEVER include the unpublished working-tree digest");
+
+  const expectedNewCurrent = structuredClone(driftedEntry);
+  expectedNewCurrent.publisher.packageVersion = "0.98.12-rc.1";
+  const digestsTs = readFileSync(join(repo, "packages/h2a/src/registry/shipped-entry-digests.ts"), "utf8");
+  assert.ok(digestsTs.includes(sha256Canonical(expectedNewCurrent)), "CURRENT_SHIPPED_ENTRY_DIGESTS must reflect the working tree bumped to newVersion");
+});
+
+test("bumpRegistryAndDigestFiles deduplicates already-recorded prior digests and is idempotent on re-run", (t) => {
+  const { repo, h2aEntry, trackEntry } = createRegistryLab(t, "0.98.11");
+  const h2aDigest = sha256Canonical(h2aEntry);
+  const trackDigest = sha256Canonical(trackEntry);
+
+  // Pre-seed h2aDigest in PRIOR_SHIPPED_ENTRY_DIGESTS; trackDigest is still missing.
+  const seeded = appendPriorShippedDigestsContent(
+    readFileSync(join(repo, "packages/h2a/src/registry/bridge-lock.ts"), "utf8"),
+    [{ id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.11", digest: h2aDigest }]
+  );
+  writeFileSync(join(repo, "packages/h2a/src/registry/bridge-lock.ts"), seeded);
+
+  bumpRegistryAndDigestFiles("0.98.12-rc.1", { repoRoot: repo });
+  const afterFirst = readFileSync(join(repo, "packages/h2a/src/registry/bridge-lock.ts"), "utf8");
+  assert.equal(afterFirst.split(h2aDigest).length - 1, 1, "existing prior digest must not be duplicated");
+  assert.equal(afterFirst.split(trackDigest).length - 1, 1, "missing prior digest must be inserted once");
+
+  // Re-running on an already-bumped working tree (0.98.12-rc.1 -> 0.98.12-rc.1) is a clean no-op without needing tag v0.98.12-rc.1.
+  const entriesBefore = readFileSync(join(repo, "packages/h2a/registry/entries.v1.json"), "utf8");
+  const digestsBefore = readFileSync(join(repo, "packages/h2a/src/registry/shipped-entry-digests.ts"), "utf8");
+  bumpRegistryAndDigestFiles("0.98.12-rc.1", { repoRoot: repo });
+  assert.equal(readFileSync(join(repo, "packages/h2a/src/registry/bridge-lock.ts"), "utf8"), afterFirst);
+  assert.equal(readFileSync(join(repo, "packages/h2a/registry/entries.v1.json"), "utf8"), entriesBefore);
+  assert.equal(readFileSync(join(repo, "packages/h2a/src/registry/shipped-entry-digests.ts"), "utf8"), digestsBefore);
+});
+
+test("release.mjs and release-candidate.mjs produce byte-identical PRIOR_SHIPPED_ENTRY_DIGESTS and promotion files", (t) => {
+  const realBridgeLock = readFileSync(resolve(ROOT, "packages/h2a/src/registry/bridge-lock.ts"), "utf8");
+  const cycle1 = [
+    { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.11", digest: "c".repeat(64) },
+    { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.11", digest: "d".repeat(64) }
+  ];
+  const cycle2 = [
+    { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.12-rc.1", digest: "e".repeat(64) },
+    { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.12-rc.1", digest: "f".repeat(64) }
+  ];
+  const outRel1 = appendPriorShippedDigestsContent(realBridgeLock, cycle1);
+  const outRc1 = rcAppendPriorShippedDigestsContent(realBridgeLock, cycle1);
+  assert.equal(outRel1, outRc1, "first append on real bridge-lock.ts must be byte-identical");
+
+  const outRel2 = appendPriorShippedDigestsContent(outRel1, cycle2);
+  const outRc2 = rcAppendPriorShippedDigestsContent(outRc1, cycle2);
+  assert.equal(outRel2, outRc2, "consecutive append on real bridge-lock.ts must be byte-identical");
+  assert.equal(appendPriorShippedDigestsContent(outRel2, cycle2), rcAppendPriorShippedDigestsContent(outRc2, cycle2), "deduped re-run must be byte-identical");
+
+  // Also test edge-case map structures (empty map, missing comments, trailing comma vs last entry).
+  const edgeFixtures = [
+    "export const PRIOR_SHIPPED_ENTRY_DIGESTS: ReadonlyMap<string, PriorShippedEntryDescriptor> = new Map([\n]);\n",
+    [
+      "export const PRIOR_SHIPPED_ENTRY_DIGESTS: ReadonlyMap<string, PriorShippedEntryDescriptor> = new Map([",
+      `  ["${"a".repeat(64)}", { id: "sentropic.other", packageName: "@sentropic/other", packageVersion: "0.1.0" }]`,
+      "]);",
+      ""
+    ].join("\n"),
+    [
+      "export const PRIOR_SHIPPED_ENTRY_DIGESTS: ReadonlyMap<string, PriorShippedEntryDescriptor> = new Map([",
+      "  // sentropic.h2a",
+      "  // sentropic.track",
+      "]);",
+      ""
+    ].join("\n")
+  ];
+  for (const fixtureText of edgeFixtures) {
+    assert.equal(
+      appendPriorShippedDigestsContent(fixtureText, cycle1),
+      rcAppendPriorShippedDigestsContent(fixtureText, cycle1),
+      "edge fixture byte parity"
+    );
+  }
+
+  // Full RC -> stable cross-check: release.mjs bump output equals release-candidate.mjs applyVersionOnlyDelta byte-for-byte.
+  const { repo } = createRegistryLab(t, "0.98.12-rc.1");
+  mkdirSync(join(repo, "packages/h2a/src/runtime"), { recursive: true });
+  mkdirSync(join(repo, "packages/focus"), { recursive: true });
+  writeFileSync(join(repo, "packages/focus/package.json"), JSON.stringify({ name: "@sentropic/focus", version: "0.6.1" }, null, 2) + "\n");
+  writeFileSync(join(repo, "packages/h2a/src/runtime/mcp-central-descriptor.js"), 'export const embeddedTools = [];\nexport const embeddedPackageVersion = "0.98.12-rc.1";\n');
+
+  const rcBridgeLock = readFileSync(join(repo, "packages/h2a/src/registry/bridge-lock.ts"), "utf8");
+  const rcDescriptor = readFileSync(join(repo, "packages/h2a/src/runtime/mcp-central-descriptor.js"), "utf8");
+  const rcH2aEntries = readFileSync(join(repo, "packages/h2a/registry/entries.v1.json"), "utf8");
+  const rcShipped = readFileSync(join(repo, "packages/h2a/src/registry/shipped-entry-digests.ts"), "utf8");
+
+  bumpRegistryAndDigestFiles("0.98.12", { repoRoot: repo });
+  const bumpedDescriptor = bumpMcpCentralDescriptorContent(rcDescriptor, "0.98.12");
+
+  assert.equal(
+    readFileSync(join(repo, "packages/h2a/registry/entries.v1.json"), "utf8"),
+    rcApplyVersionOnlyDelta("packages/h2a/registry/entries.v1.json", rcH2aEntries, "0.98.12-rc.1", "0.98.12", { cwd: repo, focusBase: "0.6.1" })
+  );
+  assert.equal(
+    readFileSync(join(repo, "packages/h2a/src/registry/bridge-lock.ts"), "utf8"),
+    rcApplyVersionOnlyDelta("packages/h2a/src/registry/bridge-lock.ts", rcBridgeLock, "0.98.12-rc.1", "0.98.12", { cwd: repo, focusBase: "0.6.1" })
+  );
+  assert.equal(
+    readFileSync(join(repo, "packages/h2a/src/registry/shipped-entry-digests.ts"), "utf8"),
+    rcApplyVersionOnlyDelta("packages/h2a/src/registry/shipped-entry-digests.ts", rcShipped, "0.98.12-rc.1", "0.98.12", { cwd: repo, focusBase: "0.6.1" })
+  );
+  assert.equal(
+    bumpedDescriptor,
+    rcApplyVersionOnlyDelta("packages/h2a/src/runtime/mcp-central-descriptor.js", rcDescriptor, "0.98.12-rc.1", "0.98.12", { cwd: repo, focusBase: "0.6.1" })
+  );
+});
+
+test("end-to-end 0.98.11 -> 0.98.12-rc.1 -> 0.98.12 release train simulation on a throwaway git repo", async (t) => {
+  const { checkLockstepVersions } = await import(pathToFileURL(resolve(ROOT, "scripts/check-lockstep-versions.mjs")).href);
+  const { checkPluginContentVersionBump } = await import(pathToFileURL(resolve(ROOT, "scripts/check-plugin-version.mjs")).href);
+
+  const root = mkdtempSync(join(tmpdir(), "release-rc-train-e2e-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const env = createIsolatedGitEnv(root);
+  const origin = join(root, "origin.git");
+  const repo = join(root, "repo");
+  mkdirSync(origin, { recursive: true });
+  runGit(origin, env, "init", "--bare", "-q");
+
+  mkdirSync(join(repo, "scripts"), { recursive: true });
+  mkdirSync(join(repo, "packages/h2a/.claude-plugin"), { recursive: true });
+  mkdirSync(join(repo, "packages/h2a/.codex-plugin"), { recursive: true });
+  mkdirSync(join(repo, "packages/h2a/skills/h2a"), { recursive: true });
+  mkdirSync(join(repo, "packages/h2a/registry"), { recursive: true });
+  mkdirSync(join(repo, "packages/track/registry"), { recursive: true });
+  mkdirSync(join(repo, "packages/h2a/src/registry"), { recursive: true });
+  mkdirSync(join(repo, "packages/h2a/src/runtime"), { recursive: true });
+  for (const pkgName of ["h2a", "h2a-cli", "h2a-runtime", "track", "focus"]) {
+    mkdirSync(join(repo, "packages", pkgName), { recursive: true });
+  }
+
+  for (const scriptRel of [
+    "scripts/release.mjs",
+    "scripts/release-candidate.mjs",
+    "scripts/rehearsal-version.mjs",
+    "scripts/check-lockstep-versions.mjs",
+    "scripts/check-plugin-version.mjs"
+  ]) {
+    cpSync(join(ROOT, scriptRel), join(repo, scriptRel));
+  }
+
+  const initVer = "0.98.11";
+  const focusVer = "0.6.1";
+  writeFileSync(join(repo, ".gitignore"), "/.h2a-lane.json\n");
+  writeFileSync(
+    join(repo, "package.json"),
+    JSON.stringify({
+      name: "h2a",
+      private: true,
+      version: initVer,
+      type: "module",
+      scripts: {
+        typecheck: "node scripts/check-lockstep-versions.mjs",
+        test: "node scripts/check-lockstep-versions.mjs"
+      }
+    }, null, 2) + "\n"
+  );
+  writeFileSync(
+    join(repo, "package-lock.json"),
+    JSON.stringify({
+      name: "h2a",
+      version: initVer,
+      lockfileVersion: 3,
+      packages: {
+        "": { name: "h2a", version: initVer },
+        "packages/h2a": { name: "@sentropic/h2a", version: initVer, dependencies: { "@sentropic/track": initVer, "@sentropic/focus": focusVer }, peerDependencies: { "@sentropic/h2a-runtime": initVer } },
+        "packages/h2a-cli": { name: "@sentropic/h2a-cli", version: initVer, dependencies: { "@sentropic/h2a": initVer } },
+        "packages/h2a-runtime": { name: "@sentropic/h2a-runtime", version: initVer },
+        "packages/track": { name: "@sentropic/track", version: initVer }
+      }
+    }, null, 2) + "\n"
+  );
+  writeFileSync(join(repo, "packages/h2a/package.json"), JSON.stringify({ name: "@sentropic/h2a", version: initVer, dependencies: { "@sentropic/track": initVer, "@sentropic/focus": focusVer }, peerDependencies: { "@sentropic/h2a-runtime": initVer } }, null, 2) + "\n");
+  writeFileSync(join(repo, "packages/h2a-cli/package.json"), JSON.stringify({ name: "@sentropic/h2a-cli", version: initVer, dependencies: { "@sentropic/h2a": initVer } }, null, 2) + "\n");
+  writeFileSync(join(repo, "packages/h2a-runtime/package.json"), JSON.stringify({ name: "@sentropic/h2a-runtime", version: initVer }, null, 2) + "\n");
+  writeFileSync(join(repo, "packages/track/package.json"), JSON.stringify({ name: "@sentropic/track", version: initVer }, null, 2) + "\n");
+  writeFileSync(join(repo, "packages/focus/package.json"), JSON.stringify({ name: "@sentropic/focus", version: focusVer }, null, 2) + "\n");
+  writeFileSync(join(repo, "packages/h2a/.claude-plugin/plugin.json"), JSON.stringify({ name: "h2a", version: initVer }, null, 2) + "\n");
+  writeFileSync(join(repo, "packages/h2a/.codex-plugin/plugin.json"), JSON.stringify({ name: "h2a", version: initVer }, null, 2) + "\n");
+  writeFileSync(join(repo, "packages/h2a/skills/h2a/SKILL.md"), "# initial skill\n");
+  writeFileSync(join(repo, "scripts/smoke-artifact.mjs"), `const PINNED_RUNTIME_VERSION = '${initVer}'\nconst PINNED_FOCUS_VERSION = '${focusVer}'\n`);
+  writeFileSync(join(repo, "packages/h2a/src/runtime/mcp-central-descriptor.js"), `export const embeddedTools = [{ name: "h2a_send" }];\nexport const embeddedPackageVersion = "${initVer}";\n`);
+
+  const h2aEntry0 = { format: "sentropic.registry-entry/v1", id: "sentropic.h2a", description: "shipped 0.98.11", publisher: { packageName: "@sentropic/h2a", packageVersion: initVer } };
+  const trackEntry0 = { format: "sentropic.registry-entry/v1", id: "sentropic.track", description: "shipped track 0.98.11", publisher: { packageName: "@sentropic/track", packageVersion: initVer } };
+  writeFileSync(join(repo, "packages/h2a/registry/entries.v1.json"), JSON.stringify({ entries: [h2aEntry0] }, null, 2) + "\n");
+  writeFileSync(join(repo, "packages/track/registry/entries.v1.json"), JSON.stringify({ entries: [trackEntry0] }, null, 2) + "\n");
+  writeFileSync(
+    join(repo, "packages/h2a/src/registry/bridge-lock.ts"),
+    [
+      "export const PRIOR_SHIPPED_ENTRY_DIGESTS: ReadonlyMap<string, PriorShippedEntryDescriptor> = new Map([",
+      "  // sentropic.h2a (@sentropic/h2a) historical published digests",
+      `  ["${"0".repeat(64)}", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.10" }],`,
+      "  // sentropic.track (@sentropic/track) historical published digests",
+      `  ["${"1".repeat(64)}", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.10" }]`,
+      "]);",
+      ""
+    ].join("\n")
+  );
+  writeFileSync(
+    join(repo, "packages/h2a/src/registry/shipped-entry-digests.ts"),
+    `export const CURRENT_SHIPPED_ENTRY_DIGESTS = new Map([\n  ["sentropic.h2a", { digest: "${sha256Canonical(h2aEntry0)}" }],\n  ["sentropic.track", { digest: "${sha256Canonical(trackEntry0)}" }]\n]);\n`
+  );
+
+  runGit(repo, env, "init", "-q", "-b", "main");
+  runGit(repo, env, "config", "commit.gpgsign", "false");
+  runGit(repo, env, "remote", "add", "origin", origin);
+  runGit(repo, env, "add", ".");
+  runGit(repo, env, "commit", "-q", "-m", "release: v0.98.11");
+  runGit(repo, env, "tag", "-a", "v0.98.11", "-m", "v0.98.11");
+  runGit(repo, env, "push", "-q", "origin", "main", "v0.98.11");
+
+  // Mid-cycle feature commit on main alters entries.v1.json + plugin skill while version stays 0.98.11 (B1 guard).
+  const h2aEntryMid = structuredClone(h2aEntry0);
+  h2aEntryMid.description = "mid-cycle 0.98.12 feature";
+  writeFileSync(join(repo, "packages/h2a/registry/entries.v1.json"), JSON.stringify({ entries: [h2aEntryMid] }, null, 2) + "\n");
+  writeFileSync(join(repo, "packages/h2a/skills/h2a/SKILL.md"), "# updated skill for 0.98.12\n");
+  runGit(repo, env, "add", "packages/h2a/registry/entries.v1.json", "packages/h2a/skills/h2a/SKILL.md");
+  runGit(repo, env, "commit", "-q", "-m", "feat: mid-cycle update");
+  runGit(repo, env, "push", "-q", "origin", "main");
+
+  // Presence of untracked .h2a-lane.json must be tolerated by assertCleanWorktree.
+  writeFileSync(join(repo, ".h2a-lane.json"), JSON.stringify({ lane: "sim" }) + "\n");
+
+  const shippedDigest09811H2a = sha256Canonical(h2aEntry0);
+  const unpublishedMidDigestH2a = sha256Canonical(h2aEntryMid);
+  const shippedDigest09811Track = sha256Canonical(trackEntry0);
+
+  // --- Step A: 0.98.11 -> 0.98.12-rc.1 ---
+  const bumpRc1 = spawnSync(process.execPath, [join(repo, "scripts/release.mjs"), "--version", "0.98.12-rc.1"], { cwd: repo, env, encoding: "utf8" });
+  assert.equal(bumpRc1.status, 0, bumpRc1.stdout + bumpRc1.stderr);
+  assert.equal(runGit(repo, env, "rev-parse", "--abbrev-ref", "HEAD"), "release/v0.98.12-rc.1");
+  assert.equal(runGit(repo, env, "tag", "--list", "v0.98.12-rc.1"), "", "release.mjs must never create tags");
+
+  const bridgeAfterRc1 = readFileSync(join(repo, "packages/h2a/src/registry/bridge-lock.ts"), "utf8");
+  assert.ok(bridgeAfterRc1.includes(shippedDigest09811H2a), "PRIOR must record tagged v0.98.11 digest");
+  assert.ok(bridgeAfterRc1.includes(shippedDigest09811Track), "PRIOR must record tagged v0.98.11 track digest");
+  assert.equal(bridgeAfterRc1.includes(unpublishedMidDigestH2a), false, "PRIOR must exclude unpublished mid-cycle digest");
+  assert.match(readFileSync(join(repo, "packages/h2a/src/runtime/mcp-central-descriptor.js"), "utf8"), /embeddedPackageVersion = "0\.98\.12-rc\.1";/);
+  assert.match(readFileSync(join(repo, "scripts/smoke-artifact.mjs"), "utf8"), /const PINNED_RUNTIME_VERSION = '0\.98\.12-rc\.1'/);
+  assert.equal(checkLockstepVersions(repo), "0.98.12-rc.1");
+
+  runGit(repo, env, "checkout", "-q", "main");
+  runGit(repo, env, "merge", "-q", "--no-ff", "release/v0.98.12-rc.1", "-m", "Merge PR: release 0.98.12-rc.1");
+  runGit(repo, env, "tag", "-a", "v0.98.12-rc.1", "-m", "release: v0.98.12-rc.1");
+  runGit(repo, env, "push", "-q", "origin", "main", "v0.98.12-rc.1");
+  const rc1Sha = runGit(repo, env, "rev-parse", "HEAD");
+  const rc1Tree = runGit(repo, env, "rev-parse", "HEAD^{tree}");
+  assert.equal(checkPluginContentVersionBump(repo).baseRef, "v0.98.11");
+
+  // Rehearsal & release-candidate prepare/attest checks on disposable copies of rc.1 checkout.
+  const copyAndRun = (tagName, fn) => {
+    const copy = mkdtempSync(join(root, "ci-copy-"));
+    cpSync(repo, copy, { recursive: true });
+    return fn(copy);
+  };
+  copyAndRun("rehearsal-rc1", (copy) => {
+    const r = spawnSync(process.execPath, [join(copy, "scripts/rehearsal-version.mjs")], {
+      cwd: copy, encoding: "utf8", env: { ...env, GITHUB_ACTIONS: "true", GITHUB_RUN_ID: "77", GITHUB_RUN_ATTEMPT: "1" }
+    });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(checkLockstepVersions(copy), "0.98.12-rc.1-rehearsal.77.1");
+  });
+  for (const tagRef of ["v0.98.12-rc.1", "v0.98.12-rc.999"]) {
+    copyAndRun(`prep-${tagRef}`, (copy) => {
+      const ghEnvFile = join(copy, "gh-env");
+      const r = spawnSync(process.execPath, [join(copy, "scripts/release-candidate.mjs"), "prepare"], {
+        cwd: copy, encoding: "utf8", env: { ...env, GITHUB_ACTIONS: "true", GITHUB_RUN_ID: "77", GITHUB_REF: `refs/tags/${tagRef}`, GITHUB_ENV: ghEnvFile }
+      });
+      assert.equal(r.status, 0, `${tagRef}: ${r.stdout}\n${r.stderr}`);
+      assert.equal(JSON.parse(readFileSync(join(copy, "packages/focus/package.json"), "utf8")).version, `${focusVer}-${tagRef.split("-")[1]}`);
+    });
+  }
+  copyAndRun("refuse-unpromoted-stable", (copy) => {
+    for (const badTag of ["v0.98.12", "v0.98.12-rc.0"]) {
+      const r = spawnSync(process.execPath, [join(copy, "scripts/release-candidate.mjs"), "prepare"], {
+        cwd: copy, encoding: "utf8", env: { ...env, GITHUB_ACTIONS: "true", GITHUB_RUN_ID: "77", GITHUB_REF: `refs/tags/${badTag}`, GITHUB_ENV: join(copy, "gh-env") }
+      });
+      assert.notEqual(r.status, 0, `${badTag} must be refused on 0.98.12-rc.1`);
+    }
+  });
+
+  // Generate real RC attestation via release-candidate.mjs attest + stub npm.
+  const stubBin = join(root, "stub-bin");
+  mkdirSync(stubBin, { recursive: true });
+  writeFileSync(join(stubBin, "package.json"), '{"type":"module"}\n');
+  const distTarballs = join(repo, "dist-tarballs");
+  mkdirSync(distTarballs, { recursive: true });
+  for (const [pkgShort, pkgVer] of [["track", "0.98.12-rc.1"], ["h2a-runtime", "0.98.12-rc.1"], ["h2a", "0.98.12-rc.1"], ["h2a-cli", "0.98.12-rc.1"], ["focus", "0.6.1-rc.1"]]) {
+    writeFileSync(join(distTarballs, `sentropic-${pkgShort}-${pkgVer}.tgz`), `tarball-${pkgShort}-${pkgVer}`);
+  }
+  writeFileSync(
+    join(stubBin, "npm"),
+    `#!${process.execPath}
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+const args = process.argv.slice(2);
+if (args[0] === "view" && args[2] === "dist-tags.next") {
+  console.log(JSON.stringify(args[1] === "@sentropic/focus" ? "0.6.1-rc.1" : "0.98.12-rc.1"));
+} else if (args[0] === "view" && args[2] === "dist.integrity") {
+  const short = args[1].slice("@sentropic/".length).split("@")[0];
+  const ver = args[1].slice(args[1].lastIndexOf("@") + 1);
+  const bytes = readFileSync(${JSON.stringify(distTarballs)} + "/sentropic-" + short + "-" + ver + ".tgz");
+  console.log(JSON.stringify("sha512-" + createHash("sha512").update(bytes).digest("base64")));
+} else { process.exit(99); }
+`,
+    { mode: 0o700 }
+  );
+  const attestRc1 = spawnSync(process.execPath, [join(repo, "scripts/release-candidate.mjs"), "attest"], {
+    cwd: repo, encoding: "utf8",
+    env: {
+      ...env,
+      PATH: `${stubBin}:${env.PATH}`,
+      GITHUB_ACTIONS: "true",
+      GITHUB_REPOSITORY: "rhanka/h2a",
+      GITHUB_RUN_ID: "501",
+      GITHUB_RUN_ATTEMPT: "1",
+      GITHUB_REF: "refs/tags/v0.98.12-rc.1",
+      RC_SMOKE_PASSED: "true"
+    }
+  });
+  assert.equal(attestRc1.status, 0, attestRc1.stdout + attestRc1.stderr);
+  const attestationPath = join(root, "rc1-attestation.json");
+  writeFileSync(attestationPath, readFileSync(join(repo, "release-attestation/attestation.json"), "utf8"));
+  rmSync(distTarballs, { recursive: true, force: true });
+  rmSync(join(repo, "release-attestation"), { recursive: true, force: true });
+
+  // --- Step B: 0.98.12-rc.1 -> 0.98.12 ---
+  const bumpStable = spawnSync(process.execPath, [join(repo, "scripts/release.mjs"), "--version", "0.98.12"], { cwd: repo, env, encoding: "utf8" });
+  assert.equal(bumpStable.status, 0, bumpStable.stdout + bumpStable.stderr);
+  assert.equal(runGit(repo, env, "rev-parse", "--abbrev-ref", "HEAD"), "release/v0.98.12");
+
+  const rc1H2aEntry = structuredClone(h2aEntryMid);
+  rc1H2aEntry.publisher.packageVersion = "0.98.12-rc.1";
+  const rc1TrackEntry = structuredClone(trackEntry0);
+  rc1TrackEntry.publisher.packageVersion = "0.98.12-rc.1";
+  const bridgeAfterStable = readFileSync(join(repo, "packages/h2a/src/registry/bridge-lock.ts"), "utf8");
+  assert.ok(bridgeAfterStable.includes(shippedDigest09811H2a));
+  assert.ok(bridgeAfterStable.includes(sha256Canonical(rc1H2aEntry)), "PRIOR must now also carry tagged 0.98.12-rc.1 h2a digest");
+  assert.ok(bridgeAfterStable.includes(sha256Canonical(rc1TrackEntry)), "PRIOR must now also carry tagged 0.98.12-rc.1 track digest");
+  assert.match(readFileSync(join(repo, "packages/h2a/src/runtime/mcp-central-descriptor.js"), "utf8"), /embeddedPackageVersion = "0\.98\.12";/);
+  assert.equal(checkLockstepVersions(repo), "0.98.12");
+
+  runGit(repo, env, "checkout", "-q", "main");
+  runGit(repo, env, "merge", "-q", "--no-ff", "release/v0.98.12", "-m", "Merge PR: release 0.98.12");
+  runGit(repo, env, "tag", "-a", "v0.98.12", "-m", "release: v0.98.12");
+  runGit(repo, env, "push", "-q", "origin", "main", "v0.98.12");
+  const stableSha = runGit(repo, env, "rev-parse", "HEAD");
+  assert.equal(checkPluginContentVersionBump(repo).baseRef, "v0.98.12-rc.1");
+
+  copyAndRun("rehearsal-stable", (copy) => {
+    const r = spawnSync(process.execPath, [join(copy, "scripts/rehearsal-version.mjs")], {
+      cwd: copy, encoding: "utf8", env: { ...env, GITHUB_ACTIONS: "true", GITHUB_RUN_ID: "78", GITHUB_RUN_ATTEMPT: "1" }
+    });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(checkLockstepVersions(copy), "0.98.12-rehearsal.78.1");
+  });
+  for (const tagRef of ["v0.98.12", "v0.98.12-rc.999"]) {
+    copyAndRun(`prep-stable-${tagRef}`, (copy) => {
+      const r = spawnSync(process.execPath, [join(copy, "scripts/release-candidate.mjs"), "prepare"], {
+        cwd: copy, encoding: "utf8", env: { ...env, GITHUB_ACTIONS: "true", GITHUB_RUN_ID: "78", GITHUB_REF: `refs/tags/${tagRef}`, GITHUB_ENV: join(copy, "gh-env") }
+      });
+      assert.equal(r.status, 0, `${tagRef}: ${r.stdout}\n${r.stderr}`);
+    });
+  }
+
+  // Real require-rc using stub `gh` backed by actual git blobs/diff between v0.98.12-rc.1 and v0.98.12.
+  writeFileSync(
+    join(stubBin, "gh"),
+    `#!${process.execPath}
+import { execFileSync } from "node:child_process";
+import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+const args = process.argv.slice(2);
+const repoDir = ${JSON.stringify(repo)};
+const rcSha = ${JSON.stringify(rc1Sha)};
+const stableSha = ${JSON.stringify(stableSha)};
+if (args[0] === "api") {
+  const endpoint = args.find((a) => a.startsWith("repos/"));
+  if (endpoint.includes("/runs?")) {
+    console.log(JSON.stringify([{ workflow_runs: [{
+      id: 501, run_attempt: 1, event: "push", status: "completed", conclusion: "success",
+      path: ".github/workflows/release.yml", head_branch: "v0.98.12-rc.1", head_sha: rcSha,
+      head_repository: { full_name: "rhanka/h2a" }
+    }] }]));
+  } else if (endpoint.includes("/artifacts")) {
+    console.log(JSON.stringify([{ artifacts: [{
+      id: 901, name: "release-attestation-1", expired: false,
+      workflow_run: { id: 501, head_sha: rcSha }
+    }] }]));
+  } else if (endpoint.includes("/git/commits/")) {
+    console.log(JSON.stringify({ tree: { sha: ${JSON.stringify(rc1Tree)} } }));
+  } else if (endpoint.includes("/compare/")) {
+    const diff = execFileSync("git", ["diff-tree", "--no-commit-id", "-r", "--name-status", rcSha, stableSha], { cwd: repoDir, encoding: "utf8" }).trim();
+    const files = diff.split("\\n").filter(Boolean).map((line) => {
+      const [status, filename] = line.split("\\t");
+      return { status: status === "M" ? "modified" : status, filename };
+    });
+    console.log(JSON.stringify({ status: "ahead", files }));
+  } else if (endpoint.includes("/contents/")) {
+    const rel = endpoint.split("/contents/")[1].split("?")[0];
+    const ref = endpoint.split("ref=")[1];
+    const raw = execFileSync("git", ["show", ref + ":" + rel], { cwd: repoDir });
+    console.log(JSON.stringify({ content: raw.toString("base64") }));
+  } else {
+    process.exit(77);
+  }
+} else if (args[0] === "run" && args[1] === "download") {
+  const dir = args[args.indexOf("--dir") + 1];
+  mkdirSync(dir, { recursive: true });
+  copyFileSync(${JSON.stringify(attestationPath)}, join(dir, "attestation.json"));
+} else {
+  process.exit(78);
+}
+`,
+    { mode: 0o700 }
+  );
+
+  const requireRc = spawnSync(process.execPath, [join(repo, "scripts/release-candidate.mjs"), "require-rc"], {
+    cwd: repo, encoding: "utf8",
+    env: {
+      ...env,
+      PATH: `${stubBin}:${env.PATH}`,
+      GITHUB_ACTIONS: "true",
+      GITHUB_REPOSITORY: "rhanka/h2a",
+      GITHUB_RUN_ID: "502",
+      GITHUB_RUN_ATTEMPT: "1",
+      GITHUB_REF: "refs/tags/v0.98.12"
+    }
+  });
+  assert.equal(requireRc.status, 0, requireRc.stdout + requireRc.stderr);
+  assert.match(requireRc.stdout, /version-manifest-only promotion/);
 });

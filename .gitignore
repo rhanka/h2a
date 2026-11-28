@@ -27,4 +27,4 @@ apps/*/*.tsbuildinfo
 .track/write-policy.json
 
 # Conductor lane ownership metadata (untracked local file)
-.h2a-lane.json
+/.h2a-lane.json
