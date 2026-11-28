@@ -11,6 +11,7 @@
  * checkout. It never appends to a journal, never creates a `.track`, never writes a file.
  */
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync, type Dirent } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 
@@ -750,4 +751,70 @@ export function dossierIndexText(index: DossierIndex, options: DossierTextOption
     for (const entry of workspace.degraded) lines.push(`  unreadable journal ${entry.path}: ${entry.reason}`)
   }
   return `${lines.join('\n')}\n`
+}
+
+export const DECISION_INDEX_SCHEMA = 'decision-index/v1' as const
+
+/** `archived` is reserved for a dossier withdrawn from the index; this producer does not emit it yet. */
+export type DecisionIndexStatus = 'pending' | 'decided' | 'archived'
+
+export interface DecisionIndexEntry {
+  dossierId: string
+  title: string
+  status: DecisionIndexStatus
+  /** Track decisions this dossier settles (empty for a file with no Track record). */
+  trackDecisionIds: string[]
+  /** `sha256:<hex>` of the local file, or `null` when the dossier has no local file. */
+  sha256: string | null
+  localPath: string | null
+  /** Published pages URL; `null` until pages publication exists. */
+  pagesUrl: string | null
+  updatedAt: string
+}
+
+/** The shared per-workspace index (`decision-index/v1`), the common source of the local hub and of pages. */
+export interface DecisionIndexV1 {
+  schema: typeof DECISION_INDEX_SCHEMA
+  workspace: string
+  generatedAt: string
+  entries: DecisionIndexEntry[]
+}
+
+function fileSha256(path: string): string | null {
+  try {
+    return `sha256:${createHash('sha256').update(readFileSync(path)).digest('hex')}`
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Project the dossier index to one `decision-index/v1` document per workspace. `decided` stays
+ * `decided`; every other status (`awaiting`, `deferred`, `unknown`) is `pending`: nothing records a
+ * settlement. `pagesUrl` is always `null`: this producer publishes nothing.
+ */
+export function toDecisionIndexes(index: DossierIndex): DecisionIndexV1[] {
+  return index.workspaces.map((workspace) => ({
+    schema: DECISION_INDEX_SCHEMA,
+    workspace: workspace.name,
+    generatedAt: index.generatedAt,
+    entries: workspace.dossiers.map((dossier) => {
+      const localPath = dossier.open.kind === 'file' ? dossier.open.path : null
+      return {
+        dossierId: dossier.key,
+        title: dossier.title,
+        status: dossier.status === 'decided' ? 'decided' : 'pending',
+        trackDecisionIds: dossier.source === 'track' ? [dossier.key.slice('track:'.length)] : [],
+        sha256: localPath !== null ? fileSha256(localPath) : null,
+        localPath,
+        pagesUrl: null,
+        updatedAt: dossier.date,
+      }
+    }),
+  }))
+}
+
+/** File name of one workspace index: the workspace name, reduced to a safe file stem. */
+export function decisionIndexFileName(workspace: string): string {
+  return `${workspace.replace(/[^A-Za-z0-9._-]+/g, '_') || 'workspace'}.decision-index.json`
 }

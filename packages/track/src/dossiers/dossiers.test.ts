@@ -305,3 +305,71 @@ describe('dossier index — order, text and CLI', () => {
     expect(journals.map((path) => readFileSync(path, 'utf8'))).toEqual(before)
   })
 })
+
+describe('decision-index/v1 export', () => {
+  const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/
+
+  /** Hand-written check of the shared schema: exact keys, types and enums. */
+  function assertDecisionIndexV1(doc: unknown): void {
+    const d = doc as { schema: unknown; workspace: unknown; generatedAt: unknown; entries: unknown }
+    expect(Object.keys(d).sort()).toEqual(['entries', 'generatedAt', 'schema', 'workspace'])
+    expect(d.schema).toBe('decision-index/v1')
+    expect(typeof d.workspace).toBe('string')
+    expect(d.generatedAt).toMatch(ISO)
+    expect(Array.isArray(d.entries)).toBe(true)
+    type Entry = Record<'dossierId' | 'title' | 'status' | 'trackDecisionIds' | 'sha256' | 'localPath' | 'pagesUrl' | 'updatedAt', unknown>
+    for (const entry of d.entries as Entry[]) {
+      expect(Object.keys(entry).sort()).toEqual(['dossierId', 'localPath', 'pagesUrl', 'sha256', 'status', 'title', 'trackDecisionIds', 'updatedAt'])
+      expect(typeof entry.dossierId).toBe('string')
+      expect(typeof entry.title).toBe('string')
+      expect(['pending', 'decided', 'archived']).toContain(entry.status)
+      expect(Array.isArray(entry.trackDecisionIds)).toBe(true)
+      for (const id of entry.trackDecisionIds as unknown[]) expect(typeof id).toBe('string')
+      if (entry.sha256 !== null) expect(entry.sha256).toMatch(/^sha256:[0-9a-f]{64}$/)
+      if (entry.localPath !== null) expect(typeof entry.localPath).toBe('string')
+      expect(entry.pagesUrl).toBeNull()
+      expect(entry.updatedAt).toMatch(ISO)
+    }
+  }
+
+  it('writes one schema-valid file per workspace and publishes nothing', async () => {
+    const a = checkout('alpha', { rootCommits: ['a1'] })
+    decision(a, 'A1', 'Open choice', '2026-11-10T00:00:00.000Z')
+    decision(a, 'A2', 'Closed choice', '2026-11-11T00:00:00.000Z')
+    event(a, 'decision.outcome', 'decision', 'A2', '2026-11-12T00:00:00.000Z', { to: 'go' })
+    put(join(a, 'tmp', 't', 'dossier.json'), focus('decision:t', 'File dossier', ['open']), 20)
+    put(join(a, 'tmp', 't', 'dossier.html'), '<title>build</title>', 20)
+    const b = checkout('beta', { rootCommits: ['b1'] })
+    put(join(b, 'docs', 'dossier.html'), '<title>Beta dossier</title>', 5)
+
+    const out: string[] = []
+    const io: CliIO = { cwd: root, out: (s) => out.push(s), err: () => {} }
+    const outDir = join(root, 'export')
+    expect(await runCli(['dossiers', '--root', root, '--format', 'decision-index/v1', '--out-dir', outDir], io)).toBe(0)
+    const files = out.join('').trim().split('\n')
+    expect(files.sort()).toEqual([join(outDir, 'alpha.decision-index.json'), join(outDir, 'beta.decision-index.json')])
+
+    const alpha = JSON.parse(readFileSync(join(outDir, 'alpha.decision-index.json'), 'utf8'))
+    const beta = JSON.parse(readFileSync(join(outDir, 'beta.decision-index.json'), 'utf8'))
+    assertDecisionIndexV1(alpha)
+    assertDecisionIndexV1(beta)
+    expect(alpha.workspace).toBe('alpha')
+    expect(alpha.entries.map((e: { dossierId: string; status: string; trackDecisionIds: string[] }) => [e.dossierId, e.status, e.trackDecisionIds])).toEqual([
+      ['focus:alpha:decision:t', 'pending', []],
+      ['track:A1', 'pending', ['A1']],
+      ['track:A2', 'decided', ['A2']],
+    ])
+    const fileEntry = alpha.entries[0]
+    expect(fileEntry.localPath).toBe(join(a, 'tmp', 't', 'dossier.html'))
+    expect(fileEntry.sha256).toMatch(/^sha256:[0-9a-f]{64}$/)
+    expect(alpha.entries[1]).toMatchObject({ localPath: null, sha256: null })
+
+    // Without --out-dir the same documents go to stdout; --out-dir needs the format.
+    out.length = 0
+    expect(await runCli(['dossiers', '--root', root, '--format', 'decision-index/v1'], io)).toBe(0)
+    const printed = JSON.parse(out.join('')) as unknown[]
+    expect(printed).toHaveLength(2)
+    printed.forEach(assertDecisionIndexV1)
+    expect(await runCli(['dossiers', '--root', root, '--out-dir', outDir], io)).toBe(1)
+  })
+})

@@ -147,7 +147,7 @@ const USAGE = `usage: track <command>
   ingest <file.jsonl> --workspace <w>
   install-skills --host <claude|codex|gemini|agy|all> [--scope user|project] [--force]
   workspace-id [--cwd <path>]
-  dossiers [--root <dir>]... [--workspace <name>] [--status awaiting|deferred|decided|unknown] [--restricted <text>]... [--all] [--format text|json] | open <key> [--print] (every decision dossier, grouped by git project; read-only; dossiers --help for details)
+  dossiers [--root <dir>]... [--workspace <name>] [--status awaiting|deferred|decided|unknown] [--restricted <text>]... [--all] [--format text|json|decision-index/v1 [--out-dir <dir>]] | open <key> [--print] (every decision dossier, grouped by git project; read-only; dossiers --help for details)
 `
 
 // Write enums (ITEM_KINDS, SPEC_TARGETS, REALIZE_TARGETS, DECISION_KINDS, GATES, DISPOSITIONS,
