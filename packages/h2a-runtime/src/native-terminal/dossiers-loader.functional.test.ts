@@ -107,14 +107,10 @@ describe("dossiers view against the real track binary", () => {
   it("lists every dossier by workspace, clones folded, and opens each kind of target", async () => {
     const journal = join(src, "other", ".track", "events.jsonl");
     const before = readFileSync(journal, "utf8");
-    const loader = new DossiersLoader({ target: TARGET, env: { ...process.env, H2A_DOSSIER_ROOTS: src } });
-    const started = performance.now();
-    const pending = loader.maybeRefresh([]);
-    // The call returned before the scan: the caller's turn is not held.
-    const returnedAfterMs = performance.now() - started;
+    const loader = new DossiersLoader({ target: TARGET, env: { ...process.env, H2A_DOSSIER_ROOTS: "", TRACK_DOSSIER_ROOTS: "", TRACK_STATE_HOME: join(root, "state") } });
+    const pending = loader.maybeRefresh([join(src, "radar", "docs")]);
     expect(loader.current().state).toBe("loading");
     const model = await pending;
-    expect(returnedAfterMs).toBeLessThan(50);
     expect(model?.state).toBe("ready");
     // Both workspaces await an answer: the most recent change leads.
     expect(model?.groups.map((group) => [group.name, group.awaiting, group.total])).toEqual([

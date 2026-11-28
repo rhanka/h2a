@@ -12,7 +12,7 @@
  */
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync, type Dirent } from 'node:fs'
+import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync, type Dirent } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 
 import { EventStore } from '../events/store.js'
@@ -97,6 +97,8 @@ export interface CheckoutFacts {
 export interface DossierIndexOptions {
   /** Directories to scan: each one, and its direct children, when they hold a `.git` entry. */
   roots: readonly string[]
+  /** Registered project checkouts and their known journals, including off-repository stores. */
+  knownJournals?: ReadonlyMap<string, readonly string[]>
   /** Case-insensitive path fragments: matching dossier files are counted and never opened. */
   restricted?: readonly string[]
   /** Clock injected at the boundary (the library stays clockless). */
@@ -113,6 +115,7 @@ const HTML_HEAD_BYTES = 64 * 1024
 const PRUNED_DIRS = new Set([
   'node_modules',
   '.git',
+  '.track',
   '.cache',
   '.venv',
   '.next',
@@ -123,7 +126,7 @@ const PRUNED_DIRS = new Set([
   '__fixtures__',
   'packages',
 ])
-const DOSSIER_FILE_RE = /^dossier.*\.(json|html)$/i
+const DOSSIER_FILE_RE = /^(?:dossier.*|.+\.dossier)\.(json|html)$/i
 const TEMPLATE_RE = /\.(template|orig)\./i
 /** Trailing revision marker of a Focus ref or a file stem: `-r14`, `.v6`, `-rev3`, `-r5g`, `-v0.9.1`. */
 const REVISION_SUFFIX_RE = /[-.:_](?:rev|r|v)\d+(?:\.\d+)*[a-z]?$/i
@@ -215,12 +218,12 @@ function groupCheckouts(checkouts: readonly string[], factsOf: (dir: string) => 
   const origins = new Map<string, string>()
   for (const dir of checkouts) {
     const node = `dir:${dir}`
-    parent.set(node, node)
+    if (!parent.has(node)) parent.set(node, node)
     const facts = factsOf(dir)
     for (const commit of facts.rootCommits) union(node, `commit:${commit}`)
     if (facts.origin === undefined) continue
     const origin = normalizeOrigin(facts.origin)
-    const local = origin.startsWith('/') ? resolve(origin) : undefined
+    const local = /^(?:\/|\.\.?\/)/.test(origin) ? resolve(dir, origin) : undefined
     if (local !== undefined && known.has(local)) {
       union(node, `dir:${local}`)
     } else {
@@ -335,6 +338,7 @@ interface FocusFacts {
   ref: string
   title: string
   hash?: string
+  sourceHash: string
   questions: number
   open: number
   decisionShaped: boolean
@@ -344,8 +348,10 @@ interface FocusFacts {
 function readFocusFacts(file: FoundFile): FocusFacts | undefined {
   if (file.size > MAX_JSON_BYTES) return undefined
   let doc: unknown
+  let bytes: Buffer
   try {
-    doc = JSON.parse(readFileSync(file.path, 'utf8'))
+    bytes = readFileSync(file.path)
+    doc = JSON.parse(bytes.toString('utf8'))
   } catch {
     return undefined
   }
@@ -360,35 +366,34 @@ function readFocusFacts(file: FoundFile): FocusFacts | undefined {
     ref,
     title: cleanTitle(typeof title === 'string' && title.trim() !== '' ? title : ref),
     ...(typeof hash === 'string' && hash !== '' ? { hash } : {}),
+    sourceHash: `sha256:${createHash('sha256').update(bytes).digest('hex')}`,
     questions: questions.length,
     open: questions.filter((section) => section.state === 'open').length,
     decisionShaped: kinds.some((section) => section.kind === 'question' || section.kind === 'optionSet' || section.kind === 'outcome'),
   }
 }
 
-/** The HTML build to open for a Focus source: same stem, else the newest build beside or just below it. */
-function focusBuildFor(jsonPath: string): string {
+/** Apply restrictions to recorded views and derived builds as well as discovered sources. */
+function readableDossierFile(path: string, restricted: readonly string[]): boolean {
+  if (isRestricted(path, restricted)) return false
+  try {
+    return lstatSync(path).isFile() && !isRestricted(realpathSync(path), restricted)
+  } catch {
+    return false
+  }
+}
+
+/** Prefer the matching HTML build. A different dossier in the same directory keeps its own row. */
+function focusBuildFor(jsonPath: string, restricted: readonly string[]): string {
   const dir = dirname(jsonPath)
-  const sameStem = jsonPath.replace(/\.json$/i, '.html')
-  if (existsSync(sameStem)) return sameStem
-  let best: { path: string; mtimeMs: number } | undefined
+  const htmlName = basename(jsonPath).replace(/\.json$/i, '.html')
   for (const candidateDir of [dir, join(dir, 'dist'), join(dir, 'html'), join(dir, 'build')]) {
-    let names: string[]
-    try {
-      names = readdirSync(candidateDir)
-    } catch {
-      continue
-    }
+    const names = [htmlName]
+    if (candidateDir !== dir && htmlName.toLowerCase() === 'dossier.html') names.push('index.html', 'page.html')
     for (const name of names) {
-      if (!/\.html$/i.test(name) || TEMPLATE_RE.test(name)) continue
-      try {
-        const st = statSync(join(candidateDir, name))
-        if (st.isFile() && (best === undefined || st.mtimeMs > best.mtimeMs)) best = { path: join(candidateDir, name), mtimeMs: st.mtimeMs }
-      } catch {
-        // Unreadable candidate: skip it.
-      }
+      const path = join(candidateDir, name)
+      if (readableDossierFile(path, restricted)) return path
     }
-    if (best !== undefined) return best.path
   }
   return jsonPath
 }
@@ -416,7 +421,7 @@ function artifactUrlsOf(event: TrackEvent): string[] {
 }
 
 /** Fold one journal into dossier rows. Throws on an unreadable journal (the caller records it). */
-function readTrackJournal(trackDir: string): TrackRead {
+function readTrackJournal(trackDir: string, checkout: string, restricted: readonly string[]): TrackRead {
   const events = new EventStore(join(trackDir, 'events.jsonl')).readAll()
   const state = fold(events)
   const first = new Map<string, string>()
@@ -450,12 +455,14 @@ function readTrackJournal(trackDir: string): TrackRead {
     }
     view ??= decisionUrls.get(decision.id)?.at(-1)
     for (const url of decisionUrls.get(decision.id) ?? []) attached.add(url)
-    const open: DossierOpenTarget =
-      view === undefined
-        ? { kind: 'track-focus', trackDir, decisionId: decision.id, workspace: decision.workspace }
-        : /^https?:\/\//i.test(view)
-          ? { kind: 'url', url: view }
-          : { kind: 'file', path: resolve(dirname(trackDir), view) }
+    let open: DossierOpenTarget = { kind: 'track-focus', trackDir, decisionId: decision.id, workspace: decision.workspace }
+    if (view !== undefined) {
+      if (/^https?:\/\//i.test(view)) open = { kind: 'url', url: view }
+      else {
+        const path = resolve(checkout, view)
+        if (/\.(?:html?|json|md|markdown|pdf)$/i.test(path) && readableDossierFile(path, restricted)) open = { kind: 'file', path }
+      }
+    }
     const status: DossierStatus = decision.outcome === 'pending' ? 'awaiting' : decision.outcome === 'deferred' ? 'deferred' : 'decided'
     entries.push({
       key: `track:${decision.id}`,
@@ -501,19 +508,25 @@ function titleKey(title: string): string {
   return title.toLowerCase().replace(/\s+/g, ' ').trim()
 }
 
-function buildWorkspace(group: Group, restricted: readonly string[], maxDepth: number): DossierWorkspace {
+function buildWorkspace(group: Group, restricted: readonly string[], maxDepth: number, knownJournals?: DossierIndexOptions['knownJournals']): DossierWorkspace {
   const degraded: DossierDegraded[] = []
   const byKey = new Map<string, { entry: DossierEntry; weight: number }>()
   const hashToDecision = new Map<string, string>()
   let journals = 0
 
+  const journalCheckouts = new Map<string, string>()
+  for (const checkout of group.checkouts) journalCheckouts.set(join(checkout, '.track'), checkout)
   for (const checkout of group.checkouts) {
-    const trackDir = join(checkout, '.track')
+    for (const path of knownJournals?.get(checkout) ?? []) {
+      if (!journalCheckouts.has(path)) journalCheckouts.set(path, checkout)
+    }
+  }
+  for (const [trackDir, checkout] of journalCheckouts) {
     if (!existsSync(join(trackDir, 'events.jsonl'))) continue
     journals += 1
     let read: TrackRead
     try {
-      read = readTrackJournal(trackDir)
+      read = readTrackJournal(trackDir, checkout, restricted)
     } catch (error) {
       degraded.push({ path: trackDir, reason: error instanceof Error ? error.message : String(error) })
       continue
@@ -535,7 +548,7 @@ function buildWorkspace(group: Group, restricted: readonly string[], maxDepth: n
   const files = new Map<string, FoundFile>()
   for (const checkout of group.checkouts) {
     for (const file of walkDossierFiles(checkout, maxDepth)) {
-      if (isRestricted(file.path, restricted)) {
+      if (isRestricted(file.path, restricted) || !readableDossierFile(file.path, restricted)) {
         restrictedFiles += 1
         continue
       }
@@ -544,13 +557,13 @@ function buildWorkspace(group: Group, restricted: readonly string[], maxDepth: n
     }
   }
 
-  const focusDirs = new Set<string>()
+  const focusStems = new Set<string>()
   const focusFamilies = new Map<string, Array<{ file: FoundFile; facts: FocusFacts }>>()
   for (const file of files.values()) {
     if (!/\.json$/i.test(file.path)) continue
     const facts = readFocusFacts(file)
     if (facts === undefined) continue
-    focusDirs.add(dirname(file.rel))
+    focusStems.add(stripRevision(file.rel.replace(/\.json$/i, '')))
     if (!facts.decisionShaped) continue
     const family = stripRevision(facts.ref)
     focusFamilies.set(family, [...(focusFamilies.get(family) ?? []), { file, facts }])
@@ -560,11 +573,11 @@ function buildWorkspace(group: Group, restricted: readonly string[], maxDepth: n
   for (const [family, members] of focusFamilies) {
     members.sort((a, b) => b.file.mtimeMs - a.file.mtimeMs)
     const { file, facts } = members[0]!
-    const linked = facts.hash !== undefined ? hashToDecision.get(facts.hash) : undefined
+    const linked = hashToDecision.get(facts.sourceHash) ?? (facts.hash !== undefined ? hashToDecision.get(facts.hash) : undefined)
     const decision = linked !== undefined ? byKey.get(`track:${linked}`) : undefined
     if (decision !== undefined) {
       // Track recorded this very build: the row is the Track decision, opened on the local file.
-      decision.entry = { ...decision.entry, open: { kind: 'file', path: focusBuildFor(file.path) }, revisions: members.length }
+      decision.entry = { ...decision.entry, open: { kind: 'file', path: focusBuildFor(file.path, restricted) }, openQuestions: facts.open, revisions: members.length }
       continue
     }
     fileEntries.push({
@@ -574,28 +587,19 @@ function buildWorkspace(group: Group, restricted: readonly string[], maxDepth: n
       status: facts.open > 0 ? 'awaiting' : facts.questions > 0 ? 'decided' : 'unknown',
       date: new Date(file.mtimeMs).toISOString(),
       openQuestions: facts.open,
-      open: { kind: 'file', path: focusBuildFor(file.path) },
+      open: { kind: 'file', path: focusBuildFor(file.path, restricted) },
       revisions: members.length,
       origin: file.path,
     })
   }
 
-  const coveredByFocus = (relDir: string): boolean => {
-    let dir = relDir
-    for (let hop = 0; hop < 3; hop += 1) {
-      if (focusDirs.has(dir)) return true
-      const up = dirname(dir)
-      if (up === dir || up === '.') break
-      dir = up
-    }
-    return false
-  }
   const htmlFamilies = new Map<string, FoundFile[]>()
   for (const file of files.values()) {
     if (!/\.html$/i.test(file.path)) continue
     const relDir = dirname(file.rel)
-    if (coveredByFocus(relDir)) continue
     const stem = stripRevision(basename(file.rel).replace(/\.html$/i, '').replace(/[-.](?:fr|en)$/i, ''))
+    if (focusStems.has(join(relDir, stem))) continue
+    if (/^(?:dist|html|build)(?:[-.].*)?$/i.test(basename(relDir)) && focusStems.has(join(dirname(relDir), stem))) continue
     const family = `${stripRevision(relDir)}${sep}${stem}`
     htmlFamilies.set(family, [...(htmlFamilies.get(family) ?? []), file])
   }
@@ -654,9 +658,15 @@ export function buildDossierIndex(options: DossierIndexOptions): DossierIndex {
     }
     return value
   }
-  const groups = groupCheckouts(discoverCheckouts(roots), factsOf)
+  const checkouts = new Set(discoverCheckouts(roots))
+  for (const [root, journals] of options.knownJournals ?? []) {
+    for (const dir of [root, ...journals.map(path => dirname(path))]) {
+      if (hasGitEntry(dir)) checkouts.add(dir)
+    }
+  }
+  const groups = groupCheckouts([...checkouts].sort(), factsOf)
   const workspaces = groups
-    .map((group) => buildWorkspace(group, restricted, options.maxDepth ?? DEFAULT_MAX_DEPTH))
+    .map((group) => buildWorkspace(group, restricted, options.maxDepth ?? DEFAULT_MAX_DEPTH, options.knownJournals))
     .filter((workspace) => workspace.dossiers.length > 0 || workspace.restrictedFiles > 0 || workspace.degraded.length > 0)
     .sort(
       (a, b) =>
