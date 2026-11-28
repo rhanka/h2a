@@ -294,7 +294,7 @@ export type DossierTargetResult =
 
 /**
  * What to hand to the opener for one dossier. A Track decision with no stored
- * view is rendered by `track focus` into `renderDir` (station state, private).
+ * view uses the same HTML renderer as the CLI, in private station state.
  */
 export async function resolveDossierTarget(
   dossier: Pick<RightPanelDossier, "open">,
@@ -318,12 +318,11 @@ export async function resolveDossierTarget(
     target.command,
     [
       ...target.prefixArgs,
-      "focus",
+      "dossiers",
+      "render",
       open.decisionId,
       "--workspace",
       open.workspace,
-      "--format",
-      "html",
       "--track-dir",
       open.trackDir,
     ],
@@ -333,7 +332,7 @@ export async function resolveDossierTarget(
       ...(opts.env ? { env: opts.env } : {}),
     },
   );
-  if (!result.ok) return { ok: false, reason: `track focus: ${result.reason}` };
+  if (!result.ok) return { ok: false, reason: `track dossiers render: ${result.reason}` };
   try {
     const file = join(opts.renderDir, `${open.decisionId.replace(/[^A-Za-z0-9._-]/g, "_")}.html`);
     writeFileAtomicPrivate(file, result.stdout);

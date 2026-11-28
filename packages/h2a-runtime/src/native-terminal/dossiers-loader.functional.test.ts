@@ -127,7 +127,7 @@ describe("dossiers view against the real track binary", () => {
     // The Focus build opens as the file itself (newest of the two clones).
     const file = await resolveDossierTarget(zoning);
     expect(file.ok && file.target.endsWith(join("docs", "zoning", "dossier.html"))).toBe(true);
-    // The Track decision with no stored view is rendered by `track focus`.
+    // A historical Track decision with no stored view opens its recorded fields.
     const renderDir = join(root, "station", "dossiers");
     const page = await resolveDossierTarget(queue, { renderDir, target: TARGET, env: process.env });
     expect(page).toEqual({ ok: true, target: join(renderDir, `${decisionId}.html`) });

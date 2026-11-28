@@ -248,7 +248,7 @@ describe("opening a dossier", () => {
     expect(spawned).toEqual([{ command: "xdg-open", args: [file], shell: false, detached: true }]);
   });
 
-  it("renders a Track decision with no stored view through `track focus`, into a private file", async () => {
+  it("renders a Track decision with no stored view into a private file", async () => {
     const renderDir = join(tempDir("dossier-render-"), "dossiers");
     const seen: Array<{ args: readonly string[]; cwd: string | undefined }> = [];
     const exec: SiblingExecFn = async (_command, args, options) => {
@@ -263,7 +263,7 @@ describe("opening a dossier", () => {
     expect(readFileSync(join(renderDir, "D9_.._x.html"), "utf8")).toBe("<html>D9</html>");
     expect(seen).toEqual([
       {
-        args: ["entry.js", "focus", "D9/../x", "--workspace", "ws:radar", "--format", "html", "--track-dir", "/src/radar/.track"],
+        args: ["entry.js", "dossiers", "render", "D9/../x", "--workspace", "ws:radar", "--track-dir", "/src/radar/.track"],
         cwd: "/src/radar",
       },
     ]);

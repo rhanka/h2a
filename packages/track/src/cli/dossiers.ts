@@ -28,6 +28,7 @@ import { trackStateHome } from '../state-home.js'
 
 export const DOSSIERS_USAGE = `usage: track dossiers [--root <dir>]... [--workspace <name>] [--status awaiting|deferred|decided|unknown] [--restricted <text>]... [--all] [--format text|json|decision-index/v1 [--out-dir <dir>]]
        track dossiers open <key> [--root <dir>]... [--restricted <text>]... [--print]
+       track dossiers render <decision-id> --workspace <id> [--track-dir <dir>]
 
 Lists every decision dossier, grouped by workspace (git project): Track decisions, Focus dossier
 files (dossier*.json, *.dossier.json and their HTML builds) and published artifact links recorded in Track. Dossiers that
@@ -42,8 +43,10 @@ await an answer come first. Read-only: no journal is written.
 --format decision-index/v1
               the shared per-workspace index; with --out-dir, one file per workspace
               (<workspace>.decision-index.json), else a JSON array on stdout. pagesUrl is null.
-open <key>    open one dossier (file, artifact URL, or a Focus page rendered from Track);
+open <key>    open one dossier (file, artifact URL, or a page rendered from Track);
               --print prints the target and launches nothing.
+render        print HTML for a Track decision. Historical decisions without a presentable Focus
+              dossier display the recorded Track fields.
 `
 
 export interface DossiersCliIO {
@@ -54,8 +57,7 @@ export interface DossiersCliIO {
 }
 
 export interface DossiersCliDeps {
-  /** Render one Track decision as a Focus HTML page (bound to the existing `track focus` command). */
-  renderFocusHtml: (target: Extract<DossierOpenTarget, { kind: 'track-focus' }>) => Promise<{ code: number; html: string; err: string }>
+  renderDecisionHtml: (target: Extract<DossierOpenTarget, { kind: 'track-focus' }>) => Promise<{ code: number; html: string; err: string }>
   /** Clock at the CLI boundary. */
   now?: () => string
   /** Launch the system opener (injectable for tests). */
@@ -151,8 +153,8 @@ async function resolveOpenTarget(target: DossierOpenTarget, io: DossiersCliIO, d
     if (!existsSync(target.path)) throw new DomainError(`dossier file is missing: ${target.path}`)
     return target.path
   }
-  const rendered = await deps.renderFocusHtml(target)
-  if (rendered.code !== 0) throw new DomainError(`track focus could not render ${target.decisionId}: ${rendered.err.trim() || `exit ${rendered.code}`}`)
+  const rendered = await deps.renderDecisionHtml(target)
+  if (rendered.code !== 0) throw new DomainError(`could not render decision ${target.decisionId}: ${rendered.err.trim() || `exit ${rendered.code}`}`)
   const dir = join(trackStateHome(io.env ?? process.env), 'dossiers')
   ensurePrivateDirHardened(dir)
   const file = join(dir, `${target.decisionId.replace(/[^A-Za-z0-9._-]/g, '_')}.html`)
