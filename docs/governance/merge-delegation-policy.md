@@ -16,11 +16,13 @@ conductor must not cross.
    (`build-and-test` on the supported Node matrix, `security-debt`, and the `smoke`
    set). The required gate — not a local run — is the authority
    (a local `npm test` can be host-dependent; the CI on the exact SHA is the gate).
-2. **Two independent review legs, neither the author.** At least two review legs
-   reviewed the change, and **none of them is the constructor** of the change — including
+2. **One independent review leg, not the author.** At least one review leg, on another
+   model than the constructor's (a max model for a design — owner, 2026-11-28), reviewed
+   the change, and **no leg is the constructor** of the change — including
    when the constructor is a delegated sub-agent. The constructor's own leg (jambe-1)
    **never counts**. A review leg reports the **artifact** (the failing/passing
-   evidence), not a verdict word.
+   evidence), not a verdict word. A second leg is needed only when someone explicitly
+   requests it (the owner, a named security review).
 3. **No owner-facing change.** The change alters nothing the owner sees or relies on as a
    surface: no user-visible behavior change, no published-package contract change, no
    destructive default, no irreversible action (publish, mass-restart, data deletion).
@@ -39,8 +41,8 @@ lock. Points (1) is structural (the branch-protection required checks). Points (
 are **procedural**: nothing in the repository mechanically refuses a merge that skipped an
 independent leg or that touches an owner-facing surface. The honest ladder
 (structural > test > spec > habit) places (2)/(3) at the **spec/habit** rung. Raising them
-to structural would require a merge-time check (e.g. a required job asserting two distinct
-non-author review artifacts, and a labeled `owner-facing` path that forces the owner gate).
+to structural would require a merge-time check (e.g. a required job asserting a non-author
+review artifact from another model, and a labeled `owner-facing` path that forces the owner gate).
 Until then, the conductor is the enforcer, and this document is the opposable record of the
 standard the conductor is held to.
 

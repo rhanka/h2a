@@ -32,19 +32,29 @@ Priority is prime → fallback: reach for `sol xhigh` first; use `fable-5` when 
 unavailable; use `gemini-3.7` when neither is. Availability means *reachable now*, not
 *preferred* — a fallback taken for convenience is a fallback taken wrongly.
 
-**Consensus is two legs, on two DIFFERENT models drawn from the three permitted above**,
-and three rules bound it:
+**One independent review leg is enough** (owner, 2026-11-28: requiring two legs by default
+slowed the work too much). A second leg runs only when someone explicitly asks for it — the
+owner, a named security review, or a policy that names its own legs. Four rules bound it:
 
 1. **The builder is never a reviewer.** Whoever produced the artefact cannot be a leg on it.
-2. **The two legs must be different models from each other.** Not "at least one differs
-   from the producer" — that wording permitted exactly what this section condemns: two
-   legs both on `gemini-3.7` reviewing a `terra` build would satisfy it while returning
-   two signatures and one verification.
+2. **A leg runs on a different model from the builder, and two legs — when a second one was
+   requested — run on different models from each other.** Not "at least one differs from the
+   producer" — that wording permitted exactly what this section condemns: two legs both on
+   `gemini-3.7` reviewing a `terra` build would satisfy it while returning two signatures
+   and one verification.
 3. **Every leg must be drawn from the permitted list.** Being different from the producer
    is not enough on its own: a model that is outside the pool but happens to differ from
    the producer would otherwise pass the filter — which is precisely the `gpt-5.5` vector.
+4. **A design leg is a max model.** For a spec, a framing or a decision dossier, the leg is
+   the most capable model reachable now, at its profile's maximum effort, and different from
+   the author's model. The owner's example: work written by Fable 5.2 is reviewed by Carbon
+   (`gemini-4-carbon`) or Astra 6.2 (`gpt-6.2-astra`). The table above dates from
+   2026-08-20 and names neither; until it is refreshed, those two owner-named models count as
+   permitted for this purpose. Ranking among reachable models is the `model-eval` skill's
+   job, not this file's.
 
-Read together: two legs, both in the pool, different from each other and from the builder.
+Read together: one leg in the pool, different from the builder — a max model for a design —
+and a second, different leg only on explicit request.
 
 ### Why rule 2 exists, and why it is not about any model being weak
 
@@ -105,7 +115,8 @@ Therefore:
 - a leg declares its model; it does **not** claim to have observed it;
 - a declaration is usable only when it establishes **both** things at once:
   **membership** — every candidate the declaration leaves open is inside the permitted
-  list — **and distinctness** from the other leg and from the builder. Distinctness alone
+  list — **and distinctness** from the builder (and from the other leg, when a second one
+  was requested). Distinctness alone
   is not enough. A model outside the pool is trivially distinct from the producer, and
   admitting it on that basis is exactly how a `gpt-5.5` leg gets accepted;
 - an ambiguous declaration is therefore usable only if **every** model it could mean is
