@@ -114,10 +114,10 @@ describe("dossiersFromIndexJson", () => {
 
 describe("DossiersLoader", () => {
   it.each([
-    [{ H2A_DOSSIER_ROOTS: "/a:/b:/a:rel" }, ["/configured"], ["--root", "/a", "--root", "/b"]],
-    [{}, ["/configured", "relative"], ["--root", "/configured"]],
-    [{}, [], ["--project-dir", "/src/project/worktree"]],
-  ] as const)("leaves project discovery to Track and respects explicit roots", async (env, configuredRoots, expected) => {
+    ["environment roots", { H2A_DOSSIER_ROOTS: "/a:/b:/a:rel" }, ["/configured"], ["--root", "/a", "--root", "/b"]],
+    ["configured roots", {}, ["/configured", "relative"], ["--root", "/configured"]],
+    ["station projects", {}, [], ["--project-dir", "/src/project/worktree"]],
+  ] as const)("passes the discovery scope from %s to Track", async (_source, env, configuredRoots, expected) => {
     const { exec, calls } = deferredExec();
     const loader = new DossiersLoader({ exec, target: TARGET, env, configuredRoots });
     const work = loader.maybeRefresh(["/src/project/worktree", "relative"]);

@@ -5409,9 +5409,16 @@ describe("Dossiers view: every decision dossier by workspace, one click opens it
         const painted = squashed(x.stdout.since(mark));
         expect(painted).toContain("h2a · 1 awaiting / 1");
         mark = x.stdout.mark();
+        // The real file lookup completes on the I/O thread pool. Resume the
+        // fake clock when the station actually paints the opener's result.
+        const waiting = x.holdDelays(() => true);
+        x.stdout.onWrite = (chunk) => {
+          if (!chunk.includes("opened:")) return;
+          x.stdout.onWrite = undefined;
+          waiting.release();
+        };
         x.stdin.type(pressAt(x.stdout.columns - 2, panelRowOf(x, 129, "Pick a transport")));
       },
-      tick,
       (x) => {
         expect(opened).toEqual([file]);
         expect(squashed(x.stdout.since(mark))).toContain("opened:");
