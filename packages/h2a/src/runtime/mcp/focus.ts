@@ -589,11 +589,8 @@ export async function validateFocusSubmitBuildRequest(
     );
   }
   const target = args.target as unknown;
-  if (target !== undefined && target !== "document" && target !== "artifact" && target !== "artifact-shared") {
-    throw new FocusGuardError("invalid_arguments", `${toolName}: unknown Focus build target`);
-  }
-  if (target === "artifact-shared" && renderer === "vue") {
-    throw new FocusGuardError("invalid_arguments", `${toolName}: the shared artifact uses the Svelte Focus renderer`);
+  if (target !== undefined && target !== "document" && target !== "artifact") {
+    throw new FocusGuardError("invalid_arguments", `${toolName}: 'target' must be 'document' or 'artifact'`);
   }
 
   if (args.themeId !== undefined && (typeof args.themeId !== "string" || args.themeId.length === 0)) {
