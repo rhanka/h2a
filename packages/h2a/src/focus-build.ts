@@ -67,7 +67,7 @@ export class DiagramViewRefusalError extends Error {
 }
 const {
   renderR7Diagram,
-  resolveDossierDiagramScene,
+  prepareDossierDiagram,
   findLinearChainArchitectureWarning,
 } = await import(new URL('../focus-kit/diagram-views.mjs', import.meta.url).href) as {
   renderR7Diagram: (
@@ -82,15 +82,13 @@ const {
   ) =>
     | ({ kind: 'rendered' } & R7RenderedDiagram)
     | { kind: 'refused'; diagnostics: readonly DiagramViewRefusal[] };
-  resolveDossierDiagramScene: (
+  prepareDossierDiagram: (
     section: Record<string, unknown>,
-    options?: { ecosystemCatalog?: Record<string, unknown> },
+    options?: { ecosystemCatalog?: Record<string, unknown>; allowUnlabeledEdges?: boolean },
   ) => {
-    scene: Record<string, unknown>;
-    source: string;
+    section: Record<string, unknown>;
     renderedAsArchitecture: boolean;
-    direction: 'LR' | 'TB' | 'TD';
-    enrichment?: { title?: string; description?: string; ecosystemIcons?: boolean };
+    renderOptions: { id: string; alt: string; title: string; direction: 'LR' | 'TB' | 'TD'; enrichment?: { description?: string; ecosystemIcons?: boolean } };
   };
   findLinearChainArchitectureWarning: (
     sectionId: string,
@@ -104,8 +102,11 @@ export function readFocusTemplateJson(kind: 'dossier' | 'evidence'): unknown {
   return JSON.parse(readAsset(kind === 'evidence' ? 'dossier.evidence.template.json' : 'dossier.template.json')) as unknown;
 }
 const digest = (text: string): string => createHash('sha256').update(text).digest('hex');
-const jsonForHtml = (value: unknown): string => JSON.stringify(value).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+const escapeJsonForHtml = (json: string): string => json.replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+const jsonForHtml = (value: unknown): string => escapeJsonForHtml(JSON.stringify(value));
 const escapeHtml = (value: string): string => value.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+
+export type FocusBuildTarget = 'document' | 'artifact' | 'artifact-shared';
 
 export interface FocusBuildOptions {
   /** Host-owned opt-in. Dossier fields cannot select executable code. */
@@ -120,11 +121,40 @@ export interface FocusBuildOptions {
    * where a nested document shell breaks rendering and the CSP meta in `<body>`
    * is ignored. The artifact host owns the CSP; see docs/focus/portable-dossiers.md.
    */
-  readonly target?: 'document' | 'artifact';
+  readonly target?: FocusBuildTarget;
+  /** @internal Allow bare Mermaid edges for the external STE100 parity fixture. */
+  readonly allowUnlabeledEdges?: boolean;
   /** Validated theme CSS text inlined into `<style data-focus-theme>` after base styles. */
   readonly themeCss?: string;
   /** Optional theme identifier set as `data-theme="<id>"` on the document root. */
   readonly themeId?: string;
+}
+
+function themeStyleBlocks(themeCss?: string, themeId?: string): string {
+  if (themeCss === undefined) return '';
+  const rootProps = extractRootThemeCustomProperties(themeCss, themeId);
+  const selector = themeId !== undefined ? `[data-theme="${themeId}"] [data-st-theme]` : ':root [data-st-theme]';
+  const bridge = rootProps.length ? `<style data-focus-theme-bridge>${selector}{${rootProps.map(prop => `${prop}:inherit`).join(';')}}</style>` : '';
+  return `${bridge}<style data-focus-theme>${themeCss}</style>`;
+}
+
+function sharedArtifactPage(doc: FocusDocument, styles: string, themeId?: string, allowUnlabeledEdges?: boolean): string {
+  const manifest = readAsset('artifact-shared/manifest.json');
+  const { entry, files } = JSON.parse(manifest) as { entry: string; files: { path: string; sha256: string }[] };
+  const integrity = (hex: string) => `integrity="sha256-${Buffer.from(hex, 'hex').toString('base64')}"`;
+  const script = files.find(file => file.path === entry);
+  if (!script) throw new Error('Missing shared Focus renderer entry');
+  const links = files.filter(file => file.path.endsWith('.css')).map(file =>
+    `<link rel="stylesheet" data-focus-stylesheet href="./focus-engine/${file.path}" ${integrity(file.sha256)}>`);
+  // Structural newlines allow the complete document to be read in successive line ranges.
+  const json = escapeJsonForHtml(JSON.stringify(doc, null, 1).replace(/\n +/g, '\n'));
+  const mount = '<div id="app"></div>';
+  return [
+    `<title>${escapeHtml(doc.title)}</title>`, ...links, styles,
+    `<script type="application/json" data-focus-document data-focus-renderer-sha256="${digest(manifest)}"${allowUnlabeledEdges ? ' data-unlabeled-edges' : ''}>\n${json}\n</script>`,
+    themeId === undefined ? mount : `<div data-theme="${escapeHtml(themeId)}">${mount}</div>`,
+    `<script type="module" src="./focus-engine/${script.path}" ${integrity(script.sha256)}></script>`,
+  ].filter(Boolean).join('\n') + '\n';
 }
 
 /** Shell-safe fragment for artifact publishing: `<title>` + `<style>` + body content. */
@@ -197,7 +227,8 @@ export function buildFocusReleaseBundle(
   if (options.mode !== undefined && !['decision', 'report'].includes(options.mode)) throw new Error('Unknown Focus presentation mode');
   if (backend !== 'vue' && options.mode === 'report') throw new Error('Report presentation requires the opt-in Vue renderer');
   const target = options.target ?? 'document';
-  if (!['document', 'artifact'].includes(target)) throw new Error('Unknown Focus build target');
+  if (!['document', 'artifact', 'artifact-shared'].includes(target)) throw new Error('Unknown Focus build target');
+  if (target === 'artifact-shared' && backend !== 'svelte') throw new Error('The shared artifact uses the Svelte Focus renderer');
   const themeId = options.themeId !== undefined ? validateThemeId(options.themeId) : undefined;
   const themeCss = options.themeCss !== undefined ? validateThemeCss(options.themeCss) : undefined;
 
@@ -236,23 +267,19 @@ export function buildFocusReleaseBundle(
   }
 
   const catalog = JSON.parse(readAsset('ecosystem.json'));
-  const diagramDirections = new Map<string, 'LR' | 'TB' | 'TD'>();
-  const diagramEnrichments = new Map<string, { title?: string; description?: string; ecosystemIcons?: boolean }>();
+  const diagramOptions = new Map<string, ReturnType<typeof prepareDossierDiagram>['renderOptions']>();
   const architectureRenderedIds = new Set<string>();
   let diagramCount = 0;
   const sections = inputDocument.sections.map(section => {
     if (section.kind !== 'diagram') return section;
     diagramCount++;
-    const resolved = resolveDossierDiagramScene(section as unknown as Record<string, unknown>, {
+    const resolved = prepareDossierDiagram(section as unknown as Record<string, unknown>, {
       ecosystemCatalog: catalog,
+      allowUnlabeledEdges: options.allowUnlabeledEdges,
     });
-    diagramDirections.set(section.id, resolved.direction);
-    if (resolved.enrichment) diagramEnrichments.set(section.id, resolved.enrichment);
+    diagramOptions.set(section.id, resolved.renderOptions);
     if (resolved.renderedAsArchitecture) architectureRenderedIds.add(section.id);
-    if (section.scene !== undefined) {
-      return { ...section, syntax: 'mermaid' as const, source: resolved.source };
-    }
-    return { ...section, scene: resolved.scene, source: resolved.source };
+    return resolved.section;
   });
   const validated: FocusDocument = assertFocusForPresentation({ ...inputDocument, sections });
   if (!diagramCount && !('kind' in validated && validated.kind === 'report')) throw new Error('A Focus dossier needs an ecosystem diagram; add a diagram section with source ecosystem:overview');
@@ -269,14 +296,7 @@ export function buildFocusReleaseBundle(
   for (const section of validated.sections) {
     if (backend === 'vue') break;
     if (section.kind !== 'diagram' || section.scene === undefined) continue;
-    const enrichment = diagramEnrichments.get(section.id);
-    const outcome = renderR7Diagram(section.scene as Record<string, unknown>, {
-      id: section.id,
-      title: enrichment?.title ?? section.alt,
-      alt: section.alt,
-      direction: diagramDirections.get(section.id) ?? 'LR',
-      ...(enrichment ? { enrichment: { description: enrichment.description, ecosystemIcons: enrichment.ecosystemIcons } } : {}),
-    });
+    const outcome = renderR7Diagram(section.scene as Record<string, unknown>, diagramOptions.get(section.id));
     if (outcome.kind !== 'rendered') throw new DiagramViewRefusalError(section.id, outcome.diagnostics);
     diagrams[section.id] = {
       renderer: outcome.renderer,
@@ -297,13 +317,15 @@ export function buildFocusReleaseBundle(
     if (manifest.backend !== 'vue' || manifest.html !== digest(renderer) || manifest.validator !== digest(validatorText)) {
       throw new Error('Vue renderer integrity mismatch');
     }
-  } else if (includeHtml || includeArtifact) {
+  } else if ((includeHtml && target !== 'artifact-shared') || includeArtifact) {
     manifest = JSON.parse(readAsset('renderer-manifest.json'));
-    if (includeHtml) renderer = readAsset('renderer.html');
+    if (includeHtml && target !== 'artifact-shared') renderer = readAsset('renderer.html');
   }
 
   let finalHtml: string | undefined;
-  if (includeHtml) {
+  if (includeHtml && target === 'artifact-shared') {
+    finalHtml = sharedArtifactPage(inputDocument, themeStyleBlocks(themeCss, themeId), themeId, options.allowUnlabeledEdges);
+  } else if (includeHtml) {
     if (!renderer.includes('<!--FOCUS_PAYLOAD-->') || !renderer.includes('<!--FOCUS_TITLE-->')) throw new Error('Invalid Focus renderer asset; rebuild the kit');
     const build = {
       increment: manifest.increment,
@@ -322,27 +344,19 @@ export function buildFocusReleaseBundle(
     if (themeId !== undefined && !html.includes('<html lang="fr">')) {
       throw new Error('Invalid Focus renderer asset: missing root <html> element');
     }
-    let themeStyleBlocks = '';
-    if (themeCss !== undefined) {
-      const rootProps = extractRootThemeCustomProperties(themeCss, themeId);
-      const bridgeSelector = themeId !== undefined ? `[data-theme="${themeId}"] [data-st-theme]` : ':root [data-st-theme]';
-      const bridgeStyle = rootProps.length > 0
-        ? `<style data-focus-theme-bridge>${bridgeSelector}{${rootProps.map(prop => `${prop}:inherit`).join(';')}}</style>`
-        : '';
-      themeStyleBlocks = `${bridgeStyle}<style data-focus-theme>${themeCss}</style>`;
-    }
+    const styles = themeStyleBlocks(themeCss, themeId);
     if (target === 'artifact') {
-      finalHtml = toArtifactFragment(html, themeId, themeStyleBlocks);
+      finalHtml = toArtifactFragment(html, themeId, styles);
     } else {
       if (themeId !== undefined) {
         html = html.replace('<html lang="fr">', () => `<html lang="fr" data-theme="${escapeHtml(themeId)}">`);
       }
-      if (themeStyleBlocks !== '') {
+      if (styles !== '') {
         const headCloseIndex = html.indexOf('</head>');
         if (headCloseIndex < 0) {
           throw new Error('Invalid Focus renderer asset: missing </head>');
         }
-        html = `${html.slice(0, headCloseIndex)}${themeStyleBlocks}${html.slice(headCloseIndex)}`;
+        html = `${html.slice(0, headCloseIndex)}${styles}${html.slice(headCloseIndex)}`;
       }
       finalHtml = html;
     }
@@ -351,7 +365,7 @@ export function buildFocusReleaseBundle(
   let artifact: FocusReleaseArtifactBundle | undefined;
   if (includeArtifact) {
     const htmlAssetName = backend === 'vue' ? 'renderer-vue.html' : 'renderer.html';
-    const htmlAssetText = includeHtml ? renderer : readAsset(htmlAssetName);
+    const htmlAssetText = renderer || readAsset(htmlAssetName);
     const diagramViewsText = backend === 'vue' ? undefined : readAsset('diagram-views.mjs');
     const rendererFiles: FocusManifestFileEntry[] = [
       { path: htmlAssetName, digest: `sha256:${digest(htmlAssetText)}`, bytes: Buffer.byteLength(htmlAssetText, 'utf8') },
@@ -517,14 +531,14 @@ function runFocusCheckSubcommand(args: readonly string[], streams: { stdout: Nod
 }
 
 export function runFocusBuildCli(args: readonly string[], streams = { stdout: process.stdout, stderr: process.stderr }): number {
-  const usage = 'Usage: h2a focus build <dossier.json> -o <file.html> [--renderer svelte|vue] [--mode decision|report] [--target document|artifact] [--theme-css <path>] [--theme-id <id>]\n       h2a focus check <dossier.json> [--previous-manifest <manifest.json>]\n       h2a focus template [--evidence] -o <dossier.json>\n';
+  const usage = 'Usage: h2a focus build <dossier.json> -o <file.html> [--renderer svelte|vue] [--mode decision|report] [--target document|artifact|artifact-shared] [--theme-css <path>] [--theme-id <id>]\n       h2a focus check <dossier.json> [--previous-manifest <manifest.json>]\n       h2a focus template [--evidence] -o <dossier.json>\n';
   if (args[0] === 'check') return runFocusCheckSubcommand(args, streams);
   if (args.includes('--help') || args.includes('-h')) { streams.stdout.write(usage); return 0; }
   const template = args[0] === 'template';
-  const buildOptions: { renderer?: 'svelte' | 'vue'; mode?: 'decision' | 'report'; target?: 'document' | 'artifact'; themeId?: string; themeCss?: string } = {};
+  const buildOptions: { renderer?: 'svelte' | 'vue'; mode?: 'decision' | 'report'; target?: FocusBuildTarget; themeId?: string; themeCss?: string } = {};
   let themeCssPath: string | undefined;
   if (!template) {
-    const parsed: { renderer?: 'svelte' | 'vue'; mode?: 'decision' | 'report'; target?: 'document' | 'artifact'; themeCssPath?: string; themeId?: string } = {};
+    const parsed: { renderer?: 'svelte' | 'vue'; mode?: 'decision' | 'report'; target?: FocusBuildTarget; themeCssPath?: string; themeId?: string } = {};
     const remaining: string[] = [];
     for (let i = 0; i < args.length; i++) {
       const flag = args[i];
@@ -537,7 +551,7 @@ export function runFocusBuildCli(args: readonly string[], streams = { stdout: pr
         const value = args[++i];
         if (parsed[key] !== undefined || !value || value.startsWith('-')) { streams.stderr.write(usage); return 2; }
         if (key === 'renderer' || key === 'mode' || key === 'target') {
-          const allowed = key === 'renderer' ? ['svelte', 'vue'] : key === 'mode' ? ['decision', 'report'] : ['document', 'artifact'];
+          const allowed = key === 'renderer' ? ['svelte', 'vue'] : key === 'mode' ? ['decision', 'report'] : ['document', 'artifact', 'artifact-shared'];
           if (!allowed.includes(value)) { streams.stderr.write(usage); return 2; }
         }
         Object.assign(parsed, { [key]: value });
