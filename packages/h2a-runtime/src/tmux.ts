@@ -1261,10 +1261,12 @@ export function startLocalSession(
     metadata.resumeId ? ["--resume", metadata.resumeId] : [],
   );
   let agentCommand: string[];
+  const excludeUnset = new Set([DIRECT_ROUTING_SCRUB_ENV, IDENTITY_SESSION_CLASS_ENV]);
   if (terminateOnAgentExit) {
     const paneEnv = tmuxPaneEnvPrefix(
       prepared.kind === "verified"
         ? {
+            excludeUnset,
             setVars: {
               [IDENTITY_SESSION_CLASS_ENV]: prepared.sessionClass,
               [SESSION_REF_ENV]: prepared.sessionKey,
@@ -1272,9 +1274,10 @@ export function startLocalSession(
               ...(prepared.jobId ? { REMOTE_JOB_ID: prepared.jobId } : {}),
             },
           }
-        : sessionClass
-          ? { setVars: { [IDENTITY_SESSION_CLASS_ENV]: sessionClass } }
-          : {},
+        : {
+            excludeUnset,
+            ...(sessionClass ? { setVars: { [IDENTITY_SESSION_CLASS_ENV]: sessionClass } } : {}),
+          },
     );
     agentCommand = [
       ...paneEnv,
@@ -1287,6 +1290,7 @@ export function startLocalSession(
   } else if (prepared.kind === "verified") {
     writeLauncherRelaunchHandoff(prepared);
     const paneEnv = tmuxPaneEnvPrefix({
+      excludeUnset,
       setVars: { [IDENTITY_SESSION_CLASS_ENV]: prepared.sessionClass },
     });
     agentCommand = [
@@ -1304,9 +1308,10 @@ export function startLocalSession(
       }),
     ];
   } else {
-    const paneEnv = tmuxPaneEnvPrefix(
-      sessionClass ? { setVars: { [IDENTITY_SESSION_CLASS_ENV]: sessionClass } } : {},
-    );
+    const paneEnv = tmuxPaneEnvPrefix({
+      excludeUnset,
+      ...(sessionClass ? { setVars: { [IDENTITY_SESSION_CLASS_ENV]: sessionClass } } : {}),
+    });
     agentCommand = [
       ...paneEnv,
       "/bin/bash",
@@ -1514,8 +1519,9 @@ export function startHeadlessSession(
   const promptFile = promptInput === undefined ? "" : `${resultJson}.prompt`;
   const innerCmd = headlessCommand(profile, command, args, resultJson, outputLog, promptFile, outputFile);
   const wrappedCmd = isAgy ? assertAgyTmuxSliceAndWrapArgs(innerCmd, effectiveSessionClass) : innerCmd;
-  const paneEnv = tmuxPaneEnvPrefix(
-    prepared.kind === "verified"
+  const paneEnv = tmuxPaneEnvPrefix({
+    excludeUnset: new Set([DIRECT_ROUTING_SCRUB_ENV, IDENTITY_SESSION_CLASS_ENV]),
+    ...(prepared.kind === "verified"
       ? {
           setVars: {
             [IDENTITY_SESSION_CLASS_ENV]: prepared.sessionClass,
@@ -1526,8 +1532,8 @@ export function startHeadlessSession(
         }
       : effectiveSessionClass
         ? { setVars: { [IDENTITY_SESSION_CLASS_ENV]: effectiveSessionClass } }
-        : {},
-  );
+        : {}),
+  });
   const clientEnv = tmuxClientEnv();
 
   const startFn = () => {

@@ -210,6 +210,12 @@ export interface VerifyCallerIdentityOptions {
   readonly codexSessionsDir?: string | undefined;
   readonly uid?: number | undefined;
   readonly platform?: NodeJS.Platform | undefined;
+  readonly linuxRunUserRoot?: string | undefined;
+  readonly isolatedTmpRootBase?: string | undefined;
+  readonly ownerGrantFsOps?: {
+    readonly renameSync?: ((oldPath: string, newPath: string) => void) | undefined;
+    readonly unlinkSync?: ((path: string) => void) | undefined;
+  } | undefined;
   readonly now?: () => number;
   readonly stderr?: (chunk: string) => void;
 }
@@ -974,7 +980,7 @@ export function verifyCallerIdentity(
   // Safe isolated runtime dir / production runtime dir resolution.
   let fixedTmpRoot: string | undefined;
   try {
-    fixedTmpRoot = realpathSync("/tmp");
+    fixedTmpRoot = realpathSync(options.isolatedTmpRootBase ?? "/tmp");
   } catch {
     fixedTmpRoot = undefined;
   }
@@ -1006,7 +1012,12 @@ export function verifyCallerIdentity(
 
   let runtimeDir: string | null = null;
   const isolatedRootForRuntime =
+    !d16Enforced &&
     !d16Receipt &&
+    !qualReceipt &&
+    policy.isolatedRootSafe &&
+    policy.privateKeyFlags.length === 0 &&
+    computeIsolatedTmpRoot().matched &&
     resolvedRoot &&
     fixedTmpRoot &&
     isWithinDir(resolve(resolvedRoot), fixedTmpRoot)
@@ -1018,10 +1029,16 @@ export function verifyCallerIdentity(
       return resolveSessionRuntimeDir({
         env,
         sessionRuntimeDir: options.sessionRuntimeDir,
-        ...(isolatedRootForRuntime ? { isolatedTmpRoot: isolatedRootForRuntime } : {}),
+        ...(isolatedRootForRuntime
+          ? {
+              isolatedTmpRoot: isolatedRootForRuntime,
+              ...(options.isolatedTmpRootBase ? { isolatedTmpRootBase: options.isolatedTmpRootBase } : {}),
+            }
+          : {}),
         createIfMissing,
         uid,
         platform,
+        ...(options.linuxRunUserRoot ? { linuxRunUserRoot: options.linuxRunUserRoot } : {}),
       }).dir;
     } catch {
       return null;
@@ -1562,6 +1579,10 @@ export function verifyCallerIdentity(
   }
 
   // 6. Owner interactive mode & Script/service mode (outside agent context & h2a-shell).
+  // NB-11: Non-interactive owner scripts without a TTY fall into `script` mode where
+  // only read/service-allowlisted `scriptServiceAllowed` verbs (and safe `/tmp` reads)
+  // execute; owner-only/grant-bearing commands require an interactive owner TTY (or a
+  // deliberate operator PTY such as `script -q -e -c ...`).
   if (!isAgentContext) {
     if (stdinIsTTY) {
       const needsStdoutTty =
@@ -2090,6 +2111,20 @@ export function verifyCallerIdentity(
       });
     }
 
+    if (!runtimeDir) {
+      return fail({
+        reasonCode: "owner-authorization-required",
+        message: `session runtime directory unavailable for owner authorization on \`h2a ${effectivePolicy.commandVerb}\``,
+        alert: true,
+        policyVerb: effectivePolicy.commandVerb,
+        verificationMode,
+        claimedLogin: asParse.asLogin,
+        fiche: validFiche,
+        codexThreadAudit,
+        grantAct: act,
+      });
+    }
+
     const consumeRes = consumeOwnerGrantForAct(runtimeDir, {
       act,
       actorId: validFiche.actorId,
@@ -2098,6 +2133,7 @@ export function verifyCallerIdentity(
       machineId: currentMachineId,
       uptimeSec: readProcUptimeSeconds(procRoot),
       expectedUid: uid,
+      ...(options.ownerGrantFsOps ? { fsOps: options.ownerGrantFsOps } : {}),
     });
     if (!consumeRes.ok) {
       if (consumeRes.code === "owner-authorization-unconsumable") {

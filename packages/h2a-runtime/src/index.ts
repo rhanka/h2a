@@ -199,6 +199,7 @@ import {
   findActiveSessionKey,
   prepareSessionIdentityLaunch,
   resolveCurrentCallerSessionContext,
+  resolveLaunchSessionIdentity,
   writeLauncherRelaunchHandoff,
   type LaunchSessionIdentity,
 } from "./launch-identity.js";
@@ -6274,35 +6275,18 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
                 "delegatorInstance" in entry ? entry.delegatorInstance : undefined;
               const fgEntryDelegatorKey =
                 "delegatorSessionKey" in entry ? entry.delegatorSessionKey : undefined;
-              const fgIdentity: LaunchSessionIdentity =
-                profile === "shell"
-                  ? { kind: "none-shell", sessionClass: "human" }
-                  : fgEntryActorId && fgEntryAgentUuid
-                    ? {
-                        kind: "reuse",
-                        host: profile,
-                        actorId: fgEntryActorId,
-                        agentUuid: fgEntryAgentUuid,
-                        sessionClass: fgSessionClass,
-                        invocationMode: "interactive",
-                        hostSessionId: entry.convId ?? null,
-                        ...(fgEntryDelegator ?? fgCaller.actorId
-                          ? { delegatorInstance: (fgEntryDelegator ?? fgCaller.actorId)! }
-                          : {}),
-                        ...(fgEntryDelegatorKey ?? fgCaller.sessionKey
-                          ? { delegatorSessionKey: (fgEntryDelegatorKey ?? fgCaller.sessionKey)! }
-                          : {}),
-                      }
-                    : {
-                        kind: "mint",
-                        host: profile,
-                        label: displaySlug,
-                        sessionClass: fgSessionClass,
-                        invocationMode: "interactive",
-                        hostSessionId: entry.convId ?? null,
-                        ...(fgCaller.actorId ? { delegatorInstance: fgCaller.actorId } : {}),
-                        ...(fgCaller.sessionKey ? { delegatorSessionKey: fgCaller.sessionKey } : {}),
-                      };
+              const fgIdentity = resolveLaunchSessionIdentity({
+                host: profile,
+                label: displaySlug,
+                sessionClass: fgSessionClass,
+                invocationMode: "interactive",
+                hostSessionId: entry.convId,
+                actorId: fgEntryActorId,
+                agentUuid: fgEntryAgentUuid,
+                delegatorInstance: fgEntryDelegator,
+                delegatorSessionKey: fgEntryDelegatorKey,
+                caller: fgCaller,
+              });
               const fgPrepared = prepareSessionIdentityLaunch(fgIdentity);
               if (fgPrepared.kind === "verified") {
                 writeLauncherRelaunchHandoff(fgPrepared);
@@ -6525,35 +6509,18 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
           "delegatorInstance" in entry ? entry.delegatorInstance : undefined;
         const resumeEntryDelegatorKey =
           "delegatorSessionKey" in entry ? entry.delegatorSessionKey : undefined;
-        const resumeIdentity: LaunchSessionIdentity =
-          profile === "shell"
-            ? { kind: "none-shell", sessionClass }
-            : resumeEntryActorId && resumeEntryAgentUuid
-              ? {
-                  kind: "reuse",
-                  host: profile,
-                  actorId: resumeEntryActorId,
-                  agentUuid: resumeEntryAgentUuid,
-                  sessionClass,
-                  invocationMode: "interactive",
-                  hostSessionId: entry.convId ?? null,
-                  ...(resumeEntryDelegator ?? resumeCaller.actorId
-                    ? { delegatorInstance: (resumeEntryDelegator ?? resumeCaller.actorId)! }
-                    : {}),
-                  ...(resumeEntryDelegatorKey ?? resumeCaller.sessionKey
-                    ? { delegatorSessionKey: (resumeEntryDelegatorKey ?? resumeCaller.sessionKey)! }
-                    : {}),
-                }
-              : {
-                  kind: "mint",
-                  host: profile,
-                  label: resumeSlug,
-                  sessionClass,
-                  invocationMode: "interactive",
-                  hostSessionId: entry.convId ?? null,
-                  ...(resumeCaller.actorId ? { delegatorInstance: resumeCaller.actorId } : {}),
-                  ...(resumeCaller.sessionKey ? { delegatorSessionKey: resumeCaller.sessionKey } : {}),
-                };
+        const resumeIdentity = resolveLaunchSessionIdentity({
+          host: profile,
+          label: resumeSlug,
+          sessionClass,
+          invocationMode: "interactive",
+          hostSessionId: entry.convId,
+          actorId: resumeEntryActorId,
+          agentUuid: resumeEntryAgentUuid,
+          delegatorInstance: resumeEntryDelegator,
+          delegatorSessionKey: resumeEntryDelegatorKey,
+          caller: resumeCaller,
+        });
         const launched =
           resumeHost === "native"
             ? startNativeSession(
@@ -7194,31 +7161,16 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
         for (const label of labels) {
           const clientSessionId = localSessionName(slugify(label ?? cwd));
           const launchSlug = slugify(label ?? cwd);
-          const launchIdentity: LaunchSessionIdentity =
-            profile === "shell"
-              ? { kind: "none-shell", sessionClass }
-              : opts.resume && pinnedLaunch?.actorId && pinnedLaunch?.agentUuid
-                ? {
-                    kind: "reuse",
-                    host: profile,
-                    actorId: pinnedLaunch.actorId,
-                    agentUuid: pinnedLaunch.agentUuid,
-                    sessionClass,
-                    invocationMode: opts.headless ? "headless" : "interactive",
-                    hostSessionId: opts.resume,
-                    ...(runCaller.actorId ? { delegatorInstance: runCaller.actorId } : {}),
-                    ...(runCaller.sessionKey ? { delegatorSessionKey: runCaller.sessionKey } : {}),
-                  }
-                : {
-                    kind: "mint",
-                    host: profile,
-                    label: launchSlug,
-                    sessionClass,
-                    invocationMode: opts.headless ? "headless" : "interactive",
-                    ...(opts.resume !== undefined ? { hostSessionId: opts.resume } : {}),
-                    ...(runCaller.actorId ? { delegatorInstance: runCaller.actorId } : {}),
-                    ...(runCaller.sessionKey ? { delegatorSessionKey: runCaller.sessionKey } : {}),
-                  };
+          const launchIdentity = resolveLaunchSessionIdentity({
+            host: profile,
+            label: launchSlug,
+            sessionClass,
+            invocationMode: opts.headless ? "headless" : "interactive",
+            hostSessionId: opts.resume,
+            actorId: opts.resume ? pinnedLaunch?.actorId : undefined,
+            agentUuid: opts.resume ? pinnedLaunch?.agentUuid : undefined,
+            caller: runCaller,
+          });
           try {
             if (structuredLaunch) {
               activeGateway = await prepareStructuredGateway(
@@ -9630,34 +9582,18 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
         const identityForRestartCandidate = (
           candidate: NativeRestartCandidate,
         ): LaunchSessionIdentity =>
-          candidate.profile === "shell"
-            ? { kind: "none-shell", sessionClass: candidate.sessionClass ?? "human" }
-            : candidate.actorId && candidate.agentUuid
-              ? {
-                  kind: "reuse",
-                  host: candidate.profile,
-                  actorId: candidate.actorId,
-                  agentUuid: candidate.agentUuid,
-                  sessionClass: candidate.sessionClass ?? "human",
-                  invocationMode: "interactive",
-                  ...(candidate.convId !== undefined ? { hostSessionId: candidate.convId } : {}),
-                  ...(candidate.delegatorInstance ?? restartCaller.actorId
-                    ? { delegatorInstance: (candidate.delegatorInstance ?? restartCaller.actorId)! }
-                    : {}),
-                  ...(candidate.delegatorSessionKey ?? restartCaller.sessionKey
-                    ? { delegatorSessionKey: (candidate.delegatorSessionKey ?? restartCaller.sessionKey)! }
-                    : {}),
-                }
-              : {
-                  kind: "mint",
-                  host: candidate.profile,
-                  label: candidate.id,
-                  sessionClass: candidate.sessionClass ?? "human",
-                  invocationMode: "interactive",
-                  ...(candidate.convId !== undefined ? { hostSessionId: candidate.convId } : {}),
-                  ...(restartCaller.actorId ? { delegatorInstance: restartCaller.actorId } : {}),
-                  ...(restartCaller.sessionKey ? { delegatorSessionKey: restartCaller.sessionKey } : {}),
-                };
+          resolveLaunchSessionIdentity({
+            host: candidate.profile,
+            label: candidate.id,
+            sessionClass: candidate.sessionClass ?? "human",
+            invocationMode: "interactive",
+            hostSessionId: candidate.convId,
+            actorId: candidate.actorId,
+            agentUuid: candidate.agentUuid,
+            delegatorInstance: candidate.delegatorInstance,
+            delegatorSessionKey: candidate.delegatorSessionKey,
+            caller: restartCaller,
+          });
         const candidates: NativeRestartCandidate[] = registry.entries.map(
           (entry) => ({
             id: entry.id,
@@ -10073,33 +10009,18 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
             ? localResumeArgs(profile, nativeEntry.convId, { bare: useBare })
             : localStartArgs(profile, { bare: useBare });
           const relaunchCaller = resolveCurrentCallerSessionContext();
-          const relaunchNativeIdentity: LaunchSessionIdentity =
-            nativeEntry.actorId && nativeEntry.agentUuid
-              ? {
-                  kind: "reuse",
-                  host: profile,
-                  actorId: nativeEntry.actorId,
-                  agentUuid: nativeEntry.agentUuid,
-                  sessionClass: nativeEntry.sessionClass ?? "human",
-                  invocationMode: "interactive",
-                  ...(nativeEntry.convId ? { hostSessionId: nativeEntry.convId } : {}),
-                  ...(nativeEntry.delegatorInstance ?? relaunchCaller.actorId
-                    ? { delegatorInstance: (nativeEntry.delegatorInstance ?? relaunchCaller.actorId)! }
-                    : {}),
-                  ...(nativeEntry.delegatorSessionKey ?? relaunchCaller.sessionKey
-                    ? { delegatorSessionKey: (nativeEntry.delegatorSessionKey ?? relaunchCaller.sessionKey)! }
-                    : {}),
-                }
-              : {
-                  kind: "mint",
-                  host: profile,
-                  label: slug,
-                  sessionClass: nativeEntry.sessionClass ?? "human",
-                  invocationMode: "interactive",
-                  ...(nativeEntry.convId ? { hostSessionId: nativeEntry.convId } : {}),
-                  ...(relaunchCaller.actorId ? { delegatorInstance: relaunchCaller.actorId } : {}),
-                  ...(relaunchCaller.sessionKey ? { delegatorSessionKey: relaunchCaller.sessionKey } : {}),
-                };
+          const relaunchNativeIdentity = resolveLaunchSessionIdentity({
+            host: profile,
+            label: slug,
+            sessionClass: nativeEntry.sessionClass ?? "human",
+            invocationMode: "interactive",
+            hostSessionId: nativeEntry.convId,
+            actorId: nativeEntry.actorId,
+            agentUuid: nativeEntry.agentUuid,
+            delegatorInstance: nativeEntry.delegatorInstance,
+            delegatorSessionKey: nativeEntry.delegatorSessionKey,
+            caller: relaunchCaller,
+          });
           const relaunched = startNativeSession(
             profile,
             command,
@@ -10345,35 +10266,18 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
           }
           const sessionId = retypeEntry?.id;
           const retypeCaller = resolveCurrentCallerSessionContext();
-          const retypeIdentity: LaunchSessionIdentity =
-            action.profile === "shell"
-              ? { kind: "none-shell", sessionClass: retypeEntry?.sessionClass ?? "human" }
-              : retypeEntry?.actorId && retypeEntry?.agentUuid
-                ? {
-                    kind: "reuse",
-                    host: action.profile,
-                    actorId: retypeEntry.actorId,
-                    agentUuid: retypeEntry.agentUuid,
-                    sessionClass: retypeEntry.sessionClass ?? "human",
-                    invocationMode: "interactive",
-                    ...(action.convId ? { hostSessionId: action.convId } : {}),
-                    ...(retypeEntry.delegatorInstance ?? retypeCaller.actorId
-                      ? { delegatorInstance: (retypeEntry.delegatorInstance ?? retypeCaller.actorId)! }
-                      : {}),
-                    ...(retypeEntry.delegatorSessionKey ?? retypeCaller.sessionKey
-                      ? { delegatorSessionKey: (retypeEntry.delegatorSessionKey ?? retypeCaller.sessionKey)! }
-                      : {}),
-                  }
-                : {
-                    kind: "mint",
-                    host: action.profile,
-                    label: action.slug,
-                    sessionClass: retypeEntry?.sessionClass ?? "human",
-                    invocationMode: "interactive",
-                    ...(action.convId ? { hostSessionId: action.convId } : {}),
-                    ...(retypeCaller.actorId ? { delegatorInstance: retypeCaller.actorId } : {}),
-                    ...(retypeCaller.sessionKey ? { delegatorSessionKey: retypeCaller.sessionKey } : {}),
-                  };
+          const retypeIdentity = resolveLaunchSessionIdentity({
+            host: action.profile,
+            label: action.slug,
+            sessionClass: retypeEntry?.sessionClass ?? "human",
+            invocationMode: "interactive",
+            hostSessionId: action.convId,
+            actorId: retypeEntry?.actorId,
+            agentUuid: retypeEntry?.agentUuid,
+            delegatorInstance: retypeEntry?.delegatorInstance,
+            delegatorSessionKey: retypeEntry?.delegatorSessionKey,
+            caller: retypeCaller,
+          });
           const retypePrepared = prepareSessionIdentityLaunch(retypeIdentity);
           let handedOffRetypeCmd = retypeCmd;
           if (retypePrepared.kind === "verified") {
@@ -10573,35 +10477,18 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
           );
           await injectLlmMeshGatewayEnv(gatewayMode, true, localSessionName(action.slug));
           const tmuxRelaunchCaller = resolveCurrentCallerSessionContext();
-          const tmuxRelaunchIdentity: LaunchSessionIdentity =
-            action.profile === "shell"
-              ? { kind: "none-shell", sessionClass }
-              : entry.actorId && entry.agentUuid
-                ? {
-                    kind: "reuse",
-                    host: action.profile,
-                    actorId: entry.actorId,
-                    agentUuid: entry.agentUuid,
-                    sessionClass,
-                    invocationMode: "interactive",
-                    hostSessionId: action.convId,
-                    ...(entry.delegatorInstance ?? tmuxRelaunchCaller.actorId
-                      ? { delegatorInstance: (entry.delegatorInstance ?? tmuxRelaunchCaller.actorId)! }
-                      : {}),
-                    ...(entry.delegatorSessionKey ?? tmuxRelaunchCaller.sessionKey
-                      ? { delegatorSessionKey: (entry.delegatorSessionKey ?? tmuxRelaunchCaller.sessionKey)! }
-                      : {}),
-                  }
-                : {
-                    kind: "mint",
-                    host: action.profile,
-                    label: action.slug,
-                    sessionClass,
-                    invocationMode: "interactive",
-                    hostSessionId: action.convId,
-                    ...(tmuxRelaunchCaller.actorId ? { delegatorInstance: tmuxRelaunchCaller.actorId } : {}),
-                    ...(tmuxRelaunchCaller.sessionKey ? { delegatorSessionKey: tmuxRelaunchCaller.sessionKey } : {}),
-                  };
+          const tmuxRelaunchIdentity = resolveLaunchSessionIdentity({
+            host: action.profile,
+            label: action.slug,
+            sessionClass,
+            invocationMode: "interactive",
+            hostSessionId: action.convId,
+            actorId: entry.actorId,
+            agentUuid: entry.agentUuid,
+            delegatorInstance: entry.delegatorInstance,
+            delegatorSessionKey: entry.delegatorSessionKey,
+            caller: tmuxRelaunchCaller,
+          });
           const { name, agentPane, actorId: launchedActorId, agentUuid: launchedAgentUuid } = startLocalSession(
             action.profile,
             action.command,

@@ -4,15 +4,18 @@
  * anchors, PID-namespace isolation, and Codex --no-daemon guarantees (Lot 1.1+1.2).
  */
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { PassThrough } from "node:stream";
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   utimesSync,
@@ -28,9 +31,11 @@ import { EventStore, Track } from "@sentropic/track";
 import {
   canonicalize,
   createLocalStore,
+  createMcpServer,
   listPresence,
   reapAllDeadPresence,
   reapDeadInstancePresence,
+  runMcpStdio,
   writePresence,
 } from "../dist/index.js";
 import { cmdPresenceReap, runCli, runMcpServe } from "../dist/cli.js";
@@ -44,7 +49,10 @@ import {
   issueOwnerGrant,
   mintSessionKeyAndSecret,
   purgeStaleOwnerGrants,
+  readBootId,
   readMachineId,
+  readPidNamespaceId,
+  readProcStat,
   readValidHostQualificationReservation,
   resolveLiveIdentity,
   resolveLiveIdentityAsync,
@@ -71,7 +79,12 @@ import {
   prepareH2aRunAuth,
   validateH2aRunRequest,
 } from "../dist/runtime/mcp/agent-launch.js";
-import { prepareSessionIdentityLaunch } from "../../h2a-runtime/dist/launch-identity.js";
+import {
+  checkCallerOwnsTargetSession,
+  prepareSessionIdentityLaunch,
+} from "../../h2a-runtime/dist/launch-identity.js";
+import { prepareStationCliAuth } from "../../h2a-runtime/dist/native-terminal/op.js";
+import { localRelaunchCommand } from "../../h2a-runtime/dist/tmux.js";
 import { durableTestDir } from "./durable-test-dir.js";
 import { EventEmitter } from "node:events";
 
@@ -1191,13 +1204,13 @@ test("CI hardening regressions: optional native identity, h2a_run allowedVerb, a
   const omitted = prepareSessionIdentityLaunch(undefined);
   assert.deepEqual(omitted, { kind: "none-shell", sessionClass: "human" });
 
-  // 2. prepareH2aRunAuth issues daemon receipt with allowedVerb "run" even though argv[0] is bin.js.
+  // 2. prepareH2aRunAuth refuses missing caller login and propagates verified delegatorInstance.
   const baseDir = mkdtempSync(join(SCRATCH, "h2a-run-auth-"));
   const wsDir = join(DURABLE_ROOT, `ws-${randomBytes(4).toString("hex")}`);
   mkdirSync(wsDir, { recursive: true, mode: 0o700 });
   const rtDir = join(baseDir, "runtime");
   mkdirSync(rtDir, { recursive: true, mode: 0o700 });
-  const req = validateH2aRunRequest(
+  const reqNoDelegation = validateH2aRunRequest(
     {
       profile: "claude",
       name: "auth-verb-check",
@@ -1207,8 +1220,27 @@ test("CI hardening regressions: optional native identity, h2a_run allowedVerb, a
     },
     wsDir,
   );
-  const inv = buildH2aRunInvocation(req, H2A_BIN);
+  const inv = buildH2aRunInvocation(reqNoDelegation, H2A_BIN);
   assert.equal(inv.args[0], H2A_BIN);
+  assert.throws(
+    () =>
+      prepareH2aRunAuth(
+        reqNoDelegation,
+        { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: baseDir },
+        inv,
+        false,
+        rtDir,
+      ),
+    /delegatorInstance is unknown/i,
+  );
+  const callerLogin = "codex:lead:111111111111";
+  const req = {
+    ...reqNoDelegation,
+    delegation: {
+      origin: "mcp:h2a_run",
+      delegatorInstance: callerLogin,
+    },
+  };
   const auth = prepareH2aRunAuth(
     req,
     { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: baseDir },
@@ -1222,6 +1254,7 @@ test("CI hardening regressions: optional native identity, h2a_run allowedVerb, a
     const receiptPath = join(rtDir, "daemon-launches", `${launchId}.json`);
     const receipt = JSON.parse(readFileSync(receiptPath, "utf8"));
     assert.equal(receipt.allowedVerb, "run");
+    assert.equal(receipt.delegatorInstance, callerLogin);
     const consumed = consumeDaemonLaunchReceipt(
       rtDir,
       {
@@ -1302,5 +1335,651 @@ test("CI hardening regressions: optional native identity, h2a_run allowedVerb, a
   sweepOrphanSessionFiches(rtDir);
   assert.equal(existsSync(liveTmp), true);
   assert.equal(existsSync(staleTmp), false);
+});
+
+test("Criterion 12(a) & B-2: h2a-shell permits localRelaunchCommand and relaunch while blocking run shell, relaunch --all, trust, and central stop", () => {
+  const uid = typeof process.getuid === "function" ? process.getuid() : 1000;
+  const baseDir = mkdtempSync(join(SCRATCH, "c12a-"));
+  const { procRoot } = makeProcTree({
+    cgroup: "0::/user.slice/user-1000.slice",
+    procs: [{ pid: 901, ppid: 1, comm: "bash", startTime: "901" }],
+  });
+  const shellEnv = {
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    HOME: baseDir,
+    XDG_STATE_HOME: join(baseDir, "state"),
+    H2A_SESSION_CLASS: "human",
+  };
+  const relaunchCmd = localRelaunchCommand("claude", baseDir, "alpha", ["--resume", "conv-12a"]);
+  // Parse tokens from shell-single-quoted `localRelaunchCommand`: h2a run claude '<cwd>' --name '<label>' --resume '<id>'
+  const shellArgv = [];
+  for (const m of relaunchCmd.matchAll(/'((?:[^'\\]|\\'|\\.)*)'|(\S+)/g)) {
+    const raw = m[1] !== undefined ? m[1].replace(/'\\''/g, "'") : m[2];
+    shellArgv.push(raw);
+  }
+  assert.equal(shellArgv[0], "h2a");
+  assert.equal(shellArgv[1], "run");
+
+  for (const argv of [shellArgv.slice(1), ["run", "codex", baseDir], ["relaunch", "worker-1"], ["resume", "worker-1"]]) {
+    const ok = verifyCallerIdentity({
+      argv,
+      env: shellEnv,
+      cwd: baseDir,
+      pid: 901,
+      uid,
+      platform: "linux",
+      stdinIsTTY: true,
+      stdoutIsTTY: true,
+      procRoot,
+      stderr: () => {},
+    });
+    assert.equal(ok.ok, true, `expected h2a-shell allow for ${JSON.stringify(argv)}`);
+    if (ok.ok) assert.equal(ok.mode, "h2a-shell");
+  }
+
+  for (const [argv, expectedCode] of [
+    [["run", "shell"], "owner-only-command"],
+    [["relaunch", "--all"], "owner-only-command"],
+    [["trust", baseDir], "owner-only-command"],
+    [["central", "stop"], "owner-authorization-required"],
+  ]) {
+    const blocked = verifyCallerIdentity({
+      argv,
+      env: shellEnv,
+      cwd: baseDir,
+      pid: 901,
+      uid,
+      platform: "linux",
+      stdinIsTTY: true,
+      stdoutIsTTY: true,
+      procRoot,
+      stderr: () => {},
+    });
+    assert.equal(blocked.ok, false, `expected h2a-shell deny for ${JSON.stringify(argv)}`);
+    if (!blocked.ok) assert.equal(blocked.reasonCode, expectedCode);
+  }
+});
+
+test("B-1 clean reboot: MCP h2a_run (stdio & central), loop sync/async, and station create 0700 runtime dir while guard stays read-only", () => {
+  const uid = typeof process.getuid === "function" ? process.getuid() : 1000;
+  const wsDir = join(DURABLE_ROOT, `b1-ws-${randomBytes(4).toString("hex")}`);
+  mkdirSync(wsDir, { recursive: true, mode: 0o700 });
+  const baseEnv = {
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    HOME: SCRATCH,
+    XDG_RUNTIME_DIR: join(SCRATCH, "ignored-on-linux-xdg"),
+  };
+
+  // 1. Guard stays read-only on clean reboot (does not create runtime dir).
+  const guardLinuxRoot = mkdtempSync(join(SCRATCH, "b1-guard-linux-"));
+  mkdirSync(join(guardLinuxRoot, String(uid)), { mode: 0o700 });
+  const { procRoot: agentProc } = makeProcTree({
+    procs: [
+      { pid: 100, ppid: 1, comm: "claude", startTime: "100", argv: ["claude"] },
+      { pid: 101, ppid: 100, comm: "node", startTime: "101", argv: ["node", "bin.js"] },
+    ],
+  });
+  const guardRes = verifyCallerIdentity({
+    argv: ["status"],
+    env: baseEnv,
+    cwd: wsDir,
+    pid: 101,
+    uid,
+    platform: "linux",
+    linuxRunUserRoot: guardLinuxRoot,
+    stdinIsTTY: false,
+    procRoot: agentProc,
+    stderr: () => {},
+  });
+  assert.equal(guardRes.ok, false);
+  assert.equal(existsSync(join(guardLinuxRoot, String(uid), "h2a")), false);
+
+  // 2. h2a_run MCP stdio & MCP central create 0700 runtime dir without D16/sessionRuntimeDir.
+  for (const kind of ["mcp-stdio", "mcp-central"]) {
+    const linuxRoot = mkdtempSync(join(SCRATCH, `b1-${kind}-linux-`));
+    mkdirSync(join(linuxRoot, String(uid)), { mode: 0o700 });
+    const reqBase = validateH2aRunRequest(
+      { profile: "claude", name: `b1-${kind}`, workspace: wsDir, prompt: "boot check", background: true },
+      wsDir,
+    );
+    const req = {
+      ...reqBase,
+      delegation: { origin: "mcp:h2a_run", delegatorInstance: "codex:lead:111111111111" },
+      ...(kind === "mcp-central"
+        ? { launchAuthority: { token: "central-tok-1", launchId: "l1", onSpawn: () => {} } }
+        : {}),
+    };
+    const inv = buildH2aRunInvocation(req, H2A_BIN);
+    const auth = prepareH2aRunAuth(req, baseEnv, inv, true, undefined, {
+      uid,
+      platform: "linux",
+      linuxRunUserRoot: linuxRoot,
+    });
+    try {
+      const rtDir = join(linuxRoot, String(uid), "h2a");
+      assert.equal(lstatSync(rtDir).mode & 0o777, 0o700);
+      const launchId = auth.env["H2A_RUN_LAUNCH_ID"];
+      assert.ok(launchId, `${kind} should issue daemon launch receipt`);
+      const receipt = JSON.parse(readFileSync(join(rtDir, "daemon-launches", `${launchId}.json`), "utf8"));
+      assert.equal(receipt.daemonKind, kind);
+      assert.equal(receipt.delegatorInstance, "codex:lead:111111111111");
+    } finally {
+      auth.cleanup();
+    }
+  }
+
+  // Non-Linux clean reboot creates <XDG_RUNTIME_DIR>/h2a in 0700 for loop sync/async and station.
+  for (const pathLabel of ["loop", "station"]) {
+    const xdgDir = join(mkdtempSync(join(SCRATCH, `b1-${pathLabel}-xdg-`)), "xdg");
+    const darwinEnv = { ...baseEnv, XDG_RUNTIME_DIR: xdgDir };
+    const cleanupList = [];
+    try {
+      if (pathLabel === "loop") {
+        const spec = { name: "b1-loop", profile: "codex", model: "gpt-5.4", workspace: wsDir, gateway: "off", prompt: "loop" };
+        const inv = buildLoopLaunchInvocation(spec, H2A_BIN);
+        const auth = prepareLoopLaunchAuth(spec, inv, true, {
+          env: darwinEnv,
+          uid,
+          platform: "darwin",
+        });
+        cleanupList.push(auth.cleanup);
+        assert.ok(auth.env["H2A_RUN_LAUNCH_ID"]);
+      } else {
+        const auth = prepareStationCliAuth(
+          { args: ["restart", "b1-sess"], env: { H2A_SESSION_CLASS: "human" } },
+          { baseEnv: darwinEnv, uid, platform: "darwin" },
+        );
+        cleanupList.push(auth.cleanup);
+        assert.ok(auth.launchId);
+      }
+      const rtDir = join(xdgDir, "h2a");
+      assert.equal(lstatSync(rtDir).isDirectory(), true);
+      assert.equal(lstatSync(rtDir).mode & 0o777, 0o700);
+    } finally {
+      for (const c of cleanupList) c();
+    }
+  }
+});
+
+test("Criterion 25(a) by MCP & B-3: verified MCP caller login flows to daemon receipt & Q2-1 ownership; unknown login refuses", async () => {
+  const baseDir = mkdtempSync(join(SCRATCH, "c25a-mcp-"));
+  const storeRoot = join(baseDir, "store");
+  const wsDir = join(DURABLE_ROOT, `c25a-ws-${randomBytes(4).toString("hex")}`);
+  mkdirSync(storeRoot, { recursive: true, mode: 0o700 });
+  mkdirSync(wsDir, { recursive: true, mode: 0o700 });
+  createLocalStore({ root: storeRoot });
+  const callerLogin = "codex:lead:111111111111";
+  const foreignLogin = "codex:other:222222222222";
+  const rtDir = join(baseDir, "rt");
+  mkdirSync(rtDir, { recursive: true, mode: 0o700 });
+
+  // 1. stdio MCP WITHOUT TMUX_PANE / native PTY still captures verified delegation when delegationEligible=true.
+  let capturedReq;
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  let out = "";
+  stdout.on("data", (d) => { out += d.toString("utf8"); });
+  const running = runMcpStdio({
+    root: storeRoot,
+    workspaceRoot: wsDir,
+    sessionEnv: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: baseDir },
+    autoOpen: { instance: callerLogin, host: "codex", delegationEligible: true },
+    stdin,
+    stdout,
+    stderr,
+    runExecutor: (req) => {
+      capturedReq = req;
+      return { ok: true, state: "started", session: { id: req.name, tmuxSession: `h2a-${req.name}`, pid: process.pid } };
+    },
+  });
+  stdin.end(`${JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: {
+      name: "h2a_run",
+      arguments: { profile: "claude", name: "sub-mcp", workspace: wsDir, prompt: "hi", background: true },
+    },
+  })}\n`);
+  await running;
+  const rpcReply = JSON.parse(out.trim().split("\n")[0]);
+  assert.equal(rpcReply.result.isError, false, out);
+  assert.equal(capturedReq?.delegation?.delegatorInstance, callerLogin);
+
+  // Feed captured MCP request into prepareH2aRunAuth & verify guard daemon-receipt + Q2-1 ownership!
+  const inv = buildH2aRunInvocation(capturedReq, H2A_BIN);
+  const auth = prepareH2aRunAuth(
+    { ...capturedReq, launchAuthority: { token: "central-25a", launchId: "l25a", onSpawn: () => {} } },
+    { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: baseDir },
+    inv,
+    true,
+    rtDir,
+  );
+  try {
+    const fakeBin = mkdtempSync(join(SCRATCH, "c25a-bin-"));
+    writeFileSync(join(fakeBin, "node"), "");
+    const { procRoot } = makeProcTree({
+      cgroup: "0::/user.slice/h2a-daemon-mcp.scope",
+      procs: [
+        { pid: 400, ppid: 1, comm: "node", startTime: "400", exe: join(fakeBin, "node"), argv: ["node", "mcp-central.js"] },
+        { pid: 401, ppid: 400, comm: "node", startTime: "401", exe: join(fakeBin, "node"), argv: ["node", "bin.js"] },
+      ],
+    });
+    const receiptPath = join(rtDir, "daemon-launches", `${auth.env["H2A_RUN_LAUNCH_ID"]}.json`);
+    const rawReceipt = JSON.parse(readFileSync(receiptPath, "utf8"));
+    rawReceipt.daemonPid = 400;
+    rawReceipt.daemonStartTime = "400";
+    rawReceipt.bootId = "11111111-2222-4333-8444-555555555555";
+    writeFileSync(receiptPath, JSON.stringify(rawReceipt), { mode: 0o600 });
+
+    const guard = verifyCallerIdentity({
+      argv: ["run", "claude", wsDir, "--name", "sub-mcp"],
+      env: auth.env,
+      cwd: wsDir,
+      pid: 401,
+      procRoot,
+      stdinIsTTY: false,
+      sessionRuntimeDir: rtDir,
+      stderr: () => {},
+    });
+    assert.equal(guard.ok, true);
+    if (guard.ok) {
+      assert.equal(guard.mode, "daemon-receipt");
+      assert.equal(guard.actorId, callerLogin);
+      assert.equal(guard.daemonReceipt?.delegatorInstance, callerLogin);
+    }
+
+    // Q2-1 check: spawned sub-session belongs to verified MCP callerLogin; foreign caller is refused.
+    const selfStat = readProcStat(process.pid);
+    assert.ok(selfStat);
+    const q2Env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: baseDir, XDG_STATE_HOME: join(baseDir, "state") };
+    const ownCallerFiche = mintSessionKeyAndSecret(rtDir);
+    writeSessionFiche(rtDir, {
+      version: 1,
+      sessionKey: ownCallerFiche.sessionKey,
+      actorId: callerLogin,
+      agentUuid: "11111111-1111-4111-8111-111111111111",
+      host: "codex",
+      invocationMode: "headless",
+      createdBy: "launcher",
+      hostSessionId: null,
+      cliPid: null,
+      cliStartTime: null,
+      sessionClass: "human",
+      delegatorInstance: null,
+      delegatorSessionKey: null,
+      secretSha256: ownCallerFiche.secretSha256,
+      leaderPid: process.pid,
+      leaderStartTime: selfStat.startTime,
+      bootId: readBootId() ?? "nonlinux-boot",
+      pidNamespace: readPidNamespaceId("self") ?? "nonlinux-pidns",
+      machineId: readMachineId(),
+      scopeUnit: null,
+      issuedAt: new Date().toISOString(),
+    });
+    assert.equal(
+      checkCallerOwnsTargetSession({
+        commandVerb: "stop",
+        targetLabel: "sub-mcp",
+        targetDelegatorInstance: guard.ok ? guard.actorId ?? undefined : undefined,
+        env: q2Env,
+        sessionRuntimeDir: rtDir,
+      }).ok,
+      true,
+    );
+
+    const foreignStop = checkCallerOwnsTargetSession({
+      commandVerb: "stop",
+      targetLabel: "other-agent-sub",
+      targetDelegatorInstance: foreignLogin,
+      env: q2Env,
+      sessionRuntimeDir: rtDir,
+    });
+    assert.equal(foreignStop.ok, false);
+    if (!foreignStop.ok) {
+      assert.match(foreignStop.message, /session-not-owned-by-caller/);
+    }
+  } finally {
+    auth.cleanup();
+  }
+
+  // 2. Unknown caller login (`--instance` without delegationEligible OR direct HTTP without identity) refuses h2a_run!
+  const unverifiedStdin = new PassThrough();
+  const unverifiedStdout = new PassThrough();
+  let unverifiedOut = "";
+  unverifiedStdout.on("data", (d) => { unverifiedOut += d.toString("utf8"); });
+  const unverifiedRun = runMcpStdio({
+    root: storeRoot,
+    workspaceRoot: wsDir,
+    autoOpen: { instance: "self-claimed-instance", host: "codex" },
+    stdin: unverifiedStdin,
+    stdout: unverifiedStdout,
+    stderr: new PassThrough(),
+  });
+  unverifiedStdin.end(`${JSON.stringify({
+    jsonrpc: "2.0",
+    id: 2,
+    method: "tools/call",
+    params: {
+      name: "h2a_run",
+      arguments: { profile: "claude", name: "sub-refused", workspace: wsDir, prompt: "hi", background: true },
+    },
+  })}\n`);
+  await unverifiedRun;
+  assert.match(unverifiedOut, /delegatorInstance is unknown/i);
+
+  const directHttpServer = createMcpServer({
+    root: storeRoot,
+    workspaceRoot: wsDir,
+    requireVerifiedDelegation: true,
+  });
+  const directRes = directHttpServer.callTool("h2a_run", {
+    profile: "claude",
+    name: "direct-refused",
+    workspace: wsDir,
+    prompt: "hi",
+    background: true,
+  });
+  assert.match(String(directRes.error), /delegatorInstance is unknown/i);
+  directHttpServer.notifications.stop();
+});
+
+test("Criterion 25(c) & NB-1 & Criterion 26(f): --all refusal, forged /tmp runtime isolation, EROFS unconsumable, and 2-process race", async () => {
+  const uid = typeof process.getuid === "function" ? process.getuid() : 1000;
+  const baseDir = mkdtempSync(join(SCRATCH, "c25c-26f-"));
+  const rtDir = join(baseDir, "real-rt");
+  mkdirSync(rtDir, { recursive: true, mode: 0o700 });
+  const { procRoot } = makeProcTree({
+    procs: [
+      { pid: 700, ppid: 1, comm: "codex", startTime: "700", argv: ["codex"] },
+      { pid: 701, ppid: 700, comm: "bash", startTime: "701", argv: ["bash"] },
+    ],
+  });
+  const { sessionKey, secretPath, secretSha256 } = mintSessionKeyAndSecret(rtDir);
+  const actorId = "codex:agent:111111111111";
+  writeSessionFiche(rtDir, {
+    version: 1,
+    sessionKey,
+    actorId,
+    agentUuid: "11111111-1111-4111-8111-111111111111",
+    host: "codex",
+    invocationMode: "headless",
+    createdBy: "launcher",
+    hostSessionId: null,
+    cliPid: null,
+    cliStartTime: null,
+    sessionClass: "background",
+    delegatorInstance: null,
+    delegatorSessionKey: null,
+    secretSha256,
+    leaderPid: 700,
+    leaderStartTime: "700",
+    bootId: "11111111-2222-4333-8444-555555555555",
+    pidNamespace: "4026531836",
+    machineId: readMachineId(),
+    scopeUnit: "h2a-session-test.scope",
+    issuedAt: new Date().toISOString(),
+  });
+  const agentEnv = {
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    HOME: baseDir,
+    XDG_STATE_HOME: join(baseDir, "state"),
+    H2A_SESSION_REF: sessionKey,
+    H2A_SESSION_PROOF_PATH: secretPath,
+    H2A_IDENTITY_GUARD_ENFORCE: "1",
+  };
+
+  // 1. Criterion 25(c): restart --all and relaunch --all are ALWAYS owner-only in guard (even with H2A_ROOT under /tmp).
+  for (const argv of [
+    ["restart", "--all"],
+    ["relaunch", "--all"],
+    ["restart", "--all", "--root", "/tmp/iso-25c"],
+    ["relaunch", "--all", "--root", "/tmp/iso-25c"],
+  ]) {
+    const res = verifyCallerIdentity({
+      argv,
+      env: agentEnv,
+      cwd: baseDir,
+      pid: 701,
+      uid,
+      platform: "linux",
+      stdinIsTTY: false,
+      procRoot,
+      sessionRuntimeDir: rtDir,
+      stderr: () => {},
+    });
+    assert.equal(res.ok, false);
+    if (!res.ok) assert.equal(res.reasonCode, "owner-only-command");
+  }
+
+  // 2. NB-1: H2A_ROOT + H2A_IDENTITY_RUNTIME_DIR under isolated tmp base is IGNORED for non-isolatedRootSafe verbs (`central stop`).
+  const tmpBase = realpathSync(mkdtempSync(join(SCRATCH, "nb1-tmp-base-")));
+  const tmpForgeDir = join(tmpBase, "h2a-nb1-forge");
+  mkdirSync(tmpForgeDir, { recursive: true, mode: 0o700 });
+  const emptyProdRoot = mkdtempSync(join(SCRATCH, "nb1-empty-prod-"));
+  mkdirSync(join(emptyProdRoot, String(uid)), { mode: 0o700 });
+  {
+    const forgedRt = join(tmpForgeDir, "forged-rt");
+    mkdirSync(forgedRt, { recursive: true, mode: 0o700 });
+    const { sessionKey: fk, secretPath: fsp, secretSha256: fsha } = mintSessionKeyAndSecret(forgedRt);
+    writeSessionFiche(forgedRt, {
+      version: 1,
+      sessionKey: fk,
+      actorId: "codex:forge:999999999999",
+      agentUuid: "99999999-9999-4999-8999-999999999999",
+      host: "codex",
+      invocationMode: "headless",
+      createdBy: "launcher",
+      hostSessionId: null,
+      cliPid: null,
+      cliStartTime: null,
+      sessionClass: "background",
+      delegatorInstance: null,
+      delegatorSessionKey: null,
+      secretSha256: fsha,
+      leaderPid: 700,
+      leaderStartTime: "700",
+      bootId: "11111111-2222-4333-8444-555555555555",
+      pidNamespace: "4026531836",
+      machineId: readMachineId(),
+      scopeUnit: "h2a-session-test.scope",
+      issuedAt: new Date().toISOString(),
+    });
+    issueOwnerGrant(forgedRt, {
+      act: "central-stop",
+      actorId: "codex:forge:999999999999",
+      ttlMs: 60_000,
+      now: Date.now(),
+      bootId: "11111111-2222-4333-8444-555555555555",
+      machineId: readMachineId(),
+      uptimeSec: 5000,
+      issuerPid: 1,
+      issuerTty: "pts/0",
+      expectedUid: uid,
+    });
+    const forgeEnv = {
+      PATH: process.env.PATH ?? "/usr/bin:/bin",
+      HOME: baseDir,
+      XDG_STATE_HOME: join(baseDir, "state"),
+      H2A_ROOT: tmpForgeDir,
+      H2A_IDENTITY_RUNTIME_DIR: forgedRt,
+      H2A_SESSION_REF: fk,
+      H2A_SESSION_PROOF_PATH: fsp,
+    };
+    const nb1Stop = verifyCallerIdentity({
+      argv: ["central", "stop"],
+      env: forgeEnv,
+      cwd: baseDir,
+      pid: 701,
+      uid,
+      platform: "linux",
+      linuxRunUserRoot: emptyProdRoot,
+      isolatedTmpRootBase: tmpBase,
+      stdinIsTTY: false,
+      procRoot,
+      stderr: () => {},
+    });
+    assert.equal(nb1Stop.ok, false);
+    if (!nb1Stop.ok) assert.notEqual(nb1Stop.reasonCode, "owner-grant-consumed");
+    if (!nb1Stop.ok) assert.equal(nb1Stop.reasonCode, "agent-session-unprovisioned");
+
+    // Even when prod runtimeDir exists (with real agent fiche lacking a grant), forged fiche & grant in /tmp/forged-rt are ignored -> owner-authorization-required.
+    const emptyProdRt = join(emptyProdRoot, String(uid), "h2a");
+    mkdirSync(emptyProdRt, { mode: 0o700 });
+    const nb1StopWithProd = verifyCallerIdentity({
+      argv: ["central", "stop"],
+      env: forgeEnv,
+      cwd: baseDir,
+      pid: 701,
+      uid,
+      platform: "linux",
+      linuxRunUserRoot: emptyProdRoot,
+      isolatedTmpRootBase: tmpBase,
+      stdinIsTTY: false,
+      procRoot,
+      stderr: () => {},
+    });
+    assert.equal(nb1StopWithProd.ok, false);
+    if (!nb1StopWithProd.ok) assert.equal(nb1StopWithProd.reasonCode, "agent-session-unprovisioned");
+
+    const { sessionKey: rk, secretPath: rsp, secretSha256: rsha } = mintSessionKeyAndSecret(emptyProdRt);
+    writeSessionFiche(emptyProdRt, {
+      version: 1,
+      sessionKey: rk,
+      actorId: "codex:real:111111111111",
+      agentUuid: "11111111-1111-4111-8111-111111111111",
+      host: "codex",
+      invocationMode: "headless",
+      createdBy: "launcher",
+      hostSessionId: null,
+      cliPid: null,
+      cliStartTime: null,
+      sessionClass: "background",
+      delegatorInstance: null,
+      delegatorSessionKey: null,
+      secretSha256: rsha,
+      leaderPid: 700,
+      leaderStartTime: "700",
+      bootId: "11111111-2222-4333-8444-555555555555",
+      pidNamespace: "4026531836",
+      machineId: readMachineId(),
+      scopeUnit: "h2a-session-test.scope",
+      issuedAt: new Date().toISOString(),
+    });
+    const nb1GrantCheck = verifyCallerIdentity({
+      argv: ["--as", "codex:real:111111111111", "central", "stop"],
+      env: { ...forgeEnv, H2A_SESSION_REF: rk, H2A_SESSION_PROOF_PATH: rsp },
+      cwd: baseDir,
+      pid: 701,
+      uid,
+      platform: "linux",
+      linuxRunUserRoot: emptyProdRoot,
+      isolatedTmpRootBase: tmpBase,
+      stdinIsTTY: false,
+      procRoot,
+      stderr: () => {},
+    });
+    assert.equal(nb1GrantCheck.ok, false);
+    if (!nb1GrantCheck.ok) assert.equal(nb1GrantCheck.reasonCode, "owner-authorization-required");
+
+    // Safe isolatedRootSafe verb (`discover`) still uses isolated-tmp cleanly.
+    const nb1Status = verifyCallerIdentity({
+      argv: ["discover"],
+      env: forgeEnv,
+      cwd: baseDir,
+      pid: 701,
+      uid,
+      platform: "linux",
+      isolatedTmpRootBase: tmpBase,
+      stdinIsTTY: false,
+      procRoot,
+      stderr: () => {},
+    });
+    assert.equal(nb1Status.ok, true, JSON.stringify(nb1Status));
+    if (nb1Status.ok) assert.equal(nb1Status.mode, "isolated-tmp");
+  }
+
+  // 3. Criterion 26(f) EROFS: read-only grant store fails closed with `owner-authorization-unconsumable` and leaves grant unconsumed.
+  const grant = issueOwnerGrant(rtDir, {
+    act: "central-stop",
+    actorId,
+    ttlMs: 60_000,
+    now: Date.now(),
+    bootId: "11111111-2222-4333-8444-555555555555",
+    machineId: readMachineId(),
+    uptimeSec: 5000,
+    issuerPid: 1,
+    issuerTty: "pts/0",
+    expectedUid: uid,
+  });
+  const erofsErr = Object.assign(new Error("EROFS: read-only file system"), { code: "EROFS" });
+  const erofsGuard = verifyCallerIdentity({
+    argv: ["--as", actorId, "central", "stop"],
+    env: agentEnv,
+    cwd: baseDir,
+    pid: 701,
+    uid,
+    platform: "linux",
+    stdinIsTTY: false,
+    procRoot,
+    sessionRuntimeDir: rtDir,
+    ownerGrantFsOps: {
+      renameSync: () => { throw erofsErr; },
+    },
+    stderr: () => {},
+  });
+  assert.equal(erofsGuard.ok, false);
+  if (!erofsGuard.ok) assert.equal(erofsGuard.reasonCode, "owner-authorization-unconsumable");
+  assert.equal(existsSync(join(rtDir, "owner-grants", `${grant.grantId}.json`)), true);
+
+  // 4. Criterion 26(f) real 2-process concurrency race: 2 OS child processes race on ONE single-use grant; strictly 1 wins.
+  const identityDistUrl = new URL("../dist/runtime/identity/index.js", import.meta.url).href;
+  const raceScript = [
+    `import { consumeOwnerGrantForAct } from ${JSON.stringify(identityDistUrl)};`,
+    `const [rt, actorId, startAtStr] = process.argv.slice(1);`,
+    `const startAt = Number(startAtStr);`,
+    `while (Date.now() < startAt) {}`,
+    `const res = consumeOwnerGrantForAct(rt, { act: "central-stop", actorId });`,
+    `process.stdout.write(JSON.stringify(res));`,
+  ].join("\n");
+  const raceWorker = (startAt) =>
+    new Promise((resolvePromise, rejectPromise) => {
+      const child = spawn(
+        process.execPath,
+        ["--input-type=module", "-e", raceScript, rtDir, actorId, String(startAt)],
+        { env: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, stdio: ["ignore", "pipe", "pipe"] },
+      );
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (d) => { stdout += d.toString("utf8"); });
+      child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
+      child.once("error", rejectPromise);
+      child.once("close", (code) => {
+        if (code !== 0) rejectPromise(new Error(`race child exit ${code}: ${stderr}`));
+        else resolvePromise(JSON.parse(stdout));
+      });
+    });
+
+  // Remove the earlier unconsumed grant so each round has a single fresh host grant matching live machine/uptime.
+  rmSync(join(rtDir, "owner-grants", `${grant.grantId}.json`));
+  for (let round = 0; round < 3; round++) {
+    const raceGrant = issueOwnerGrant(rtDir, {
+      act: "central-stop",
+      actorId,
+      ttlMs: 60_000,
+      issuerPid: process.pid,
+      issuerTty: "pts/0",
+      expectedUid: uid,
+    });
+    const startAt = Date.now() + 80;
+    const [r1, r2] = await Promise.all([raceWorker(startAt), raceWorker(startAt)]);
+    const successes = [r1, r2].filter((r) => r.ok === true);
+    const failures = [r1, r2].filter((r) => r.ok === false);
+    assert.equal(successes.length, 1, `round ${round}: expected strictly 1 winner, got ${JSON.stringify([r1, r2])}`);
+    assert.equal(failures.length, 1, `round ${round}: expected strictly 1 loser, got ${JSON.stringify([r1, r2])}`);
+    assert.equal(successes[0].grant.grantId, raceGrant.grantId);
+    assert.equal(existsSync(join(rtDir, "owner-grants", `${raceGrant.grantId}.json`)), false);
+  }
 });
 

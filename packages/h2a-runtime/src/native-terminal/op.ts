@@ -57,9 +57,8 @@ import { coreSpawnTarget } from "../identity-operator-break.js";
 import { loadRegistry, registryEntriesForNativeTarget } from "../registry.js";
 import {
   deleteDaemonLaunchReceipt,
-  hasSandboxOrQualificationRuntime,
+  ensureSessionRuntimeDirForLauncher,
   issueDaemonLaunchReceipt,
-  resolveSessionRuntimeDir,
   RUN_LAUNCH_ID_ENV,
   RUN_LAUNCH_TOKEN_ENV,
   scrubSessionIdentityEnv,
@@ -504,19 +503,32 @@ function stationExecTimeoutMs(args: ReadonlyArray<string>): number {
  * captured outputs: it neither reads nor writes the station terminal, and
  * closing the station never cuts a relaunch in flight. Never throws.
  */
-function stationExecH2a(request: StationCliRequest): Promise<StationCliResult> {
-  const target = coreSpawnTarget(process.env);
-  const timeoutMs = stationExecTimeoutMs(request.args);
+export function prepareStationCliAuth(
+  request: { readonly args: ReadonlyArray<string>; readonly env?: Readonly<Record<string, string | undefined>> },
+  options: {
+    readonly baseEnv?: Readonly<Record<string, string | undefined>> | undefined;
+    readonly sessionRuntimeDir?: string | undefined;
+    readonly uid?: number | undefined;
+    readonly platform?: NodeJS.Platform | undefined;
+    readonly linuxRunUserRoot?: string | undefined;
+  } = {},
+): { readonly env: NodeJS.ProcessEnv; readonly runtimeDir?: string | undefined; readonly launchId?: string | undefined; readonly cleanup: () => void } {
+  const baseEnv = options.baseEnv ?? process.env;
   const env: NodeJS.ProcessEnv = {
-    ...scrubSessionIdentityEnv(process.env),
+    ...scrubSessionIdentityEnv(baseEnv),
     ...scrubSessionIdentityEnv(request.env ?? {}),
   };
   let runtimeDir: string | undefined;
   let issuedLaunchId: string | undefined;
   const allowedVerb = request.args[0] ?? "run";
   try {
-    const allowD16 = hasSandboxOrQualificationRuntime();
-    runtimeDir = resolveSessionRuntimeDir({ createIfMissing: allowD16 }).dir;
+    runtimeDir = ensureSessionRuntimeDirForLauncher({
+      env: baseEnv,
+      sessionRuntimeDir: options.sessionRuntimeDir,
+      uid: options.uid,
+      platform: options.platform,
+      linuxRunUserRoot: options.linuxRunUserRoot,
+    });
   } catch {
     /* non-privileged or uninitialized runtime dir falls back to bin.ts guard */
   }
@@ -536,6 +548,21 @@ function stationExecH2a(request: StationCliRequest): Promise<StationCliResult> {
       /* ignore receipt creation errors here; guard fails closed if required */
     }
   }
+  return {
+    env,
+    runtimeDir,
+    launchId: issuedLaunchId,
+    cleanup: () => {
+      if (runtimeDir && issuedLaunchId) deleteDaemonLaunchReceipt(runtimeDir, issuedLaunchId);
+    },
+  };
+}
+
+function stationExecH2a(request: StationCliRequest): Promise<StationCliResult> {
+  const target = coreSpawnTarget(process.env);
+  const timeoutMs = stationExecTimeoutMs(request.args);
+  const auth = prepareStationCliAuth(request);
+  const env = auth.env;
   return new Promise((resolve) => {
     let settled = false;
     let killedByTimeout = false;
@@ -544,9 +571,7 @@ function stationExecH2a(request: StationCliRequest): Promise<StationCliResult> {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (runtimeDir && issuedLaunchId) {
-        deleteDaemonLaunchReceipt(runtimeDir, issuedLaunchId);
-      }
+      auth.cleanup();
       resolve(result);
     };
     const timer = setTimeout(() => {

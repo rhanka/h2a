@@ -387,8 +387,14 @@ export function consumeOwnerGrantForAct(
     readonly machineId?: string | undefined;
     readonly uptimeSec?: number | undefined;
     readonly expectedUid?: number | undefined;
+    readonly fsOps?: {
+      readonly renameSync?: ((oldPath: string, newPath: string) => void) | undefined;
+      readonly unlinkSync?: ((path: string) => void) | undefined;
+    } | undefined;
   },
 ): ConsumeOwnerGrantResult {
+  const renameGrantSync = input.fsOps?.renameSync ?? renameSync;
+  const unlinkGrantSync = input.fsOps?.unlinkSync ?? unlinkSync;
   const uid = input.expectedUid ?? (typeof process.getuid === "function" ? process.getuid() : 0);
   const dir = ownerGrantsDir(runtimeDir);
   try {
@@ -445,7 +451,7 @@ export function consumeOwnerGrantForAct(
     const srcPath = ownerGrantPath(runtimeDir, candidate.grantId);
     const claimPath = `${srcPath}.claiming.${process.pid}.${randomBytes(4).toString("hex")}`;
     try {
-      renameSync(srcPath, claimPath);
+      renameGrantSync(srcPath, claimPath);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code === "ENOENT") {
@@ -489,7 +495,7 @@ export function consumeOwnerGrantForAct(
     }
 
     try {
-      unlinkSync(claimPath);
+      unlinkGrantSync(claimPath);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code === "EROFS" || code === "EACCES" || code === "EPERM") {

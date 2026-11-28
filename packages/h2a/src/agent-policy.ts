@@ -434,7 +434,7 @@ export const H2A_TRACK_VERB_POLICIES: Readonly<Record<string, H2AAgentVerbPolicy
  * `H2A_COMMAND_MAP_RUNTIME_VERBS` (subcommand overrides handled in resolver).
  */
 export const H2A_RUNTIME_AGENT_POLICIES: Readonly<Record<string, H2AAgentVerbPolicy>> = {
-  run: { agentPolicy: "allow", isolatedRootSafe: false },
+  run: { agentPolicy: "allow", isolatedRootSafe: false, h2aShellAllowed: true },
   codex: { ...OWNER_ONLY },
   claude: { ...OWNER_ONLY },
   agy: { ...OWNER_ONLY },
@@ -504,6 +504,7 @@ export const H2A_RUNTIME_AGENT_POLICIES: Readonly<Record<string, H2AAgentVerbPol
     ownOnlyKind: "target-session",
     isolatedRootSafe: false,
     ownerOnlyFlags: ["--all"],
+    h2aShellAllowed: true,
   },
   "resume-throttled": { ...OWNER_ONLY },
   layout: { ...OWNER_ONLY },
