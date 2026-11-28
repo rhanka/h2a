@@ -618,7 +618,7 @@ describe("CLI identity lot 1.1+1.2 runtime primitives", () => {
     expect(cmd).toContain("h2a run claude");
     expect(cmd).toContain("--name");
     expect(cmd).toContain("alpha");
-    expect(cmd).toContain("--resume");
+    expect(cmd).toContain("-r conv-7");
 
     const envArgs = tmuxEnvironmentArgs("human");
     expect(envArgs).toContain("H2A_SESSION_CLASS=human");
