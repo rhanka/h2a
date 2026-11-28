@@ -21,8 +21,8 @@ export function m17Context(root, env = process.env) {
   assert.equal(env.GITHUB_ACTIONS, 'true', 'M17 imported proof is GitHub-only');
   assert.equal(process.platform, 'linux');
   assert.equal(env.GITHUB_REPOSITORY, 'rhanka/h2a');
-  assert.ok(['ci', 'release'].includes(env.GITHUB_WORKFLOW),
-    'imported companion proofs are sealed and consumed inside the ci and release workflows only');
+  assert.ok(['ci', 'release', 'release-prepare'].includes(env.GITHUB_WORKFLOW),
+    'imported companion proofs are sealed and consumed inside the ci, release, and release-prepare workflows only');
   assert.match(env.GITHUB_RUN_ID ?? '', /^[1-9]\d*$/);
   assert.match(env.GITHUB_RUN_ATTEMPT ?? '', /^[1-9]\d*$/);
   // ci checks out the PR merge commit, so GITHUB_SHA == HEAD. The release
