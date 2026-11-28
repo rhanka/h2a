@@ -34,7 +34,7 @@ the essential point first stays author guidance, never an imposed opening label;
 each prose cell or lead-and-bullet block, question block and option block stays
 within 60 words; each sentence stays within 22 words and expresses a single idea
 (no semicolons, no parentheses, at most one colon, no inline enumerations); and
-prose excludes ULIDs, SHA hashes, internal lot/AC IDs and raw digit counts, even
+prose excludes ULIDs, SHA hashes and internal lot/AC IDs, even
 when listed in `glossary` (`ownerRequestQuote` is exempt as a literal quotation).
 Optional `inputs[]` (`{ ref, kind, label? }`) labels and `completionCriterion` on
 `prose` and `question` sections are scanned for undefined codes, capped at 12 words

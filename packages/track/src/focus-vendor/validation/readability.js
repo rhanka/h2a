@@ -35,7 +35,6 @@ const LINE_BREAK = /[\n\r\u2028\u2029]/;
 const ULID_RE = /\b01[0-9A-HJKMNP-TV-Z]{24}\b/;
 const HASH_RE = /\b(?:sha256:)?[0-9a-f]{7,64}\b/i;
 const INTERNAL_ID_RE = /\b(?:WP\d+(?:\.\d+)?|D-\d+|O\d{3,4}|A\d{2}|T\d{2}|r\d+-D\d+|J\d+|M\d+|Q\d+|Q-[A-Z]|F\d+|LOT-\d+|AC-\d+|rel-\d+|PR\s*#?\d+|hrpn\/#\d+)\b/;
-const RAW_DIGIT_RE = /\b(?!h2a\b)\S*\d\S*\b/gi;
 // Owner 24/11: no imposed takeaway label. Putting the essential point first
 // stays guidance for authors, never a refusal and never a required label.
 const blank = (text) => !text?.trim();
@@ -347,11 +346,6 @@ export const validateDecisionDossierReadability = (doc, options) => {
         }
         if (INTERNAL_ID_RE.test(text)) {
             refuse(path, "no_internal_id_or_lot_code_in_prose", "Do not embed internal IDs or lot codes in prose, even if listed in the glossary; describe the subject in plain words.");
-        }
-        const rawDigitTokens = (text.match(RAW_DIGIT_RE) ?? []).map((tok) => tok.replace(/^[.,!?:;"'`]+|[.,!?:;"'`]+$/g, ""));
-        const hasDisallowedDigitToken = rawDigitTokens.some((tok) => tok.length > 0 && !PLAIN_TOKENS.has(tok.toUpperCase()));
-        if (hasDisallowedDigitToken) {
-            refuse(path, "no_raw_count_or_number_in_prose", "Do not embed raw counts or numbers in prose, even if listed in the glossary; write out plain qualitative words.");
         }
         for (const s of sents) {
             const sw = wordsOf(s).length;

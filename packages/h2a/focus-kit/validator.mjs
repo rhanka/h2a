@@ -77,7 +77,6 @@ var LINE_BREAK = /[\n\r\u2028\u2029]/;
 var ULID_RE = /\b01[0-9A-HJKMNP-TV-Z]{24}\b/;
 var HASH_RE = /\b(?:sha256:)?[0-9a-f]{7,64}\b/i;
 var INTERNAL_ID_RE = /\b(?:WP\d+(?:\.\d+)?|D-\d+|O\d{3,4}|A\d{2}|T\d{2}|r\d+-D\d+|J\d+|M\d+|Q\d+|Q-[A-Z]|F\d+|LOT-\d+|AC-\d+|rel-\d+|PR\s*#?\d+|hrpn\/#\d+)\b/;
-var RAW_DIGIT_RE = /\b(?!h2a\b)\S*\d\S*\b/gi;
 var blank = (text2) => !text2?.trim();
 var asRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
 var minutesFor = (texts) => (texts.join(" ").match(/\S+/gu)?.length ?? 0) / READABILITY_LIMITS.wordsPerMinute;
@@ -393,19 +392,6 @@ var validateDecisionDossierReadability = (doc, options) => {
         path,
         "no_internal_id_or_lot_code_in_prose",
         "Do not embed internal IDs or lot codes in prose, even if listed in the glossary; describe the subject in plain words."
-      );
-    }
-    const rawDigitTokens = (text2.match(RAW_DIGIT_RE) ?? []).map(
-      (tok) => tok.replace(/^[.,!?:;"'`]+|[.,!?:;"'`]+$/g, "")
-    );
-    const hasDisallowedDigitToken = rawDigitTokens.some(
-      (tok) => tok.length > 0 && !PLAIN_TOKENS.has(tok.toUpperCase())
-    );
-    if (hasDisallowedDigitToken) {
-      refuse(
-        path,
-        "no_raw_count_or_number_in_prose",
-        "Do not embed raw counts or numbers in prose, even if listed in the glossary; write out plain qualitative words."
       );
     }
     for (const s of sents) {
