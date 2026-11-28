@@ -74,7 +74,11 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           GITHUB_ACTOR: ${{ github.actor }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          REPOSITORY_FULL_NAME: ${{ github.repository }}
           PR_AUTHOR_LOGIN: ${{ github.event.pull_request.user.login }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          PR_HEAD_REF: ${{ github.head_ref }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_TITLE: ${{ github.event.pull_request.title }}
@@ -505,9 +509,21 @@ jobs:
 
           let fail = 0;
 
+          const prHeadRef = (process.env.PR_HEAD_REF || '').trim();
+          const prBaseRef = (process.env.PR_BASE_REF || '').trim();
+          const prHeadRepo = (process.env.PR_HEAD_REPO || '').trim().toLowerCase();
+          const repoFullName = (process.env.REPOSITORY_FULL_NAME || '').trim().toLowerCase();
+          const isReleasePrepPr =
+            eventName === 'pull_request' &&
+            repoFullName === 'rhanka/h2a' &&
+            prHeadRepo === 'rhanka/h2a' &&
+            prBaseRef === defaultBranch.toLowerCase() &&
+            /^release\/v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-rc\.(0|[1-9]\d*))?$/.test(prHeadRef);
+
           if (prAuthorLogin) {
             const lowerPrAuthor = prAuthorLogin.toLowerCase();
-            if (lowerPrAuthor !== OWNER_LOGIN && !allowedBots.includes(lowerPrAuthor)) {
+            const allowReleasePrepBotPr = isReleasePrepPr && lowerPrAuthor === 'github-actions[bot]';
+            if (lowerPrAuthor !== OWNER_LOGIN && !allowedBots.includes(lowerPrAuthor) && !allowReleasePrepBotPr) {
               const botNote = isBotLogin(prAuthorLogin) ? ' is a bot account and' : '';
               emitError(
                 `PR author "${prAuthorLogin}"${botNote} violates the owner-only identity policy (only ${OWNER_LOGIN} is allowed)`,

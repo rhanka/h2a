@@ -62,7 +62,9 @@ export function candidate(t) {
   symlinkSync(join(repo, 'node_modules'), join(source, 'node_modules'), 'dir');
   // npm test builds first; targeted execution has the same prerequisite.
   for (const name of names) assert.ok(existsSync(join(source, 'packages', name, 'dist/index.js')), `${name}: build first`);
-  const stable = json(join(source, 'packages/h2a/package.json')).version.split('-')[0];
+  const rawVersion = json(join(source, 'packages/h2a/package.json')).version;
+  const stable = rawVersion.split('-')[0];
+  assert.match(stable, /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/, `expected SemVer base without RC suffix, got ${rawVersion}`);
   const version = `${stable}-rc.999`;
   const prepared = run(process.execPath, ['scripts/release-candidate.mjs', 'prepare'], source,
     { ...env, GITHUB_ACTIONS: 'true', GITHUB_REF: `refs/tags/v${version}`, GITHUB_ENV: join(root, 'github-env') });

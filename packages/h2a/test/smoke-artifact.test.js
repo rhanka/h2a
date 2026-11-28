@@ -46,14 +46,15 @@ try {
 // version below, so the next `release.mjs` bump cannot desynchronize the
 // gate. Strength is kept by anchoring the pin to the workspace manifests
 // (pin === train) instead of to a literal in this file.
+const RELEASE_TRAIN_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-rc\.(0|[1-9]\d*))?$/;
 const PINNED = /^const PINNED_RUNTIME_VERSION = '([^']+)'$/m.exec(SMOKE_SOURCE)?.[1];
 assert.ok(PINNED, "the smoke must declare exactly one `const PINNED_RUNTIME_VERSION = 'X.Y.Z'` literal");
-assert.match(PINNED, /^\d+\.\d+\.\d+$/, "the pinned literal must be a strict X.Y.Z train");
+assert.match(PINNED, RELEASE_TRAIN_RE, "the pinned literal must be a strict X.Y.Z or X.Y.Z-rc.N train");
 const PINNED_DECL_COUNT = (SMOKE_SOURCE.match(/^const PINNED_RUNTIME_VERSION = '[^']*'$/gm) ?? []).length;
 assert.equal(PINNED_DECL_COUNT, 1, "the smoke must declare the pin exactly once");
 const PINNED_FOCUS = /^const PINNED_FOCUS_VERSION = '([^']+)'$/m.exec(SMOKE_SOURCE)?.[1];
 assert.ok(PINNED_FOCUS, "the smoke must declare exactly one `const PINNED_FOCUS_VERSION = 'X.Y.Z'` literal");
-assert.match(PINNED_FOCUS, /^\d+\.\d+\.\d+$/, "the focus pinned literal must be a strict X.Y.Z train");
+assert.match(PINNED_FOCUS, RELEASE_TRAIN_RE, "the focus pinned literal must be a strict X.Y.Z or X.Y.Z-rc.N train");
 const PINNED_FOCUS_DECL_COUNT = (SMOKE_SOURCE.match(/^const PINNED_FOCUS_VERSION = '[^']*'$/gm) ?? []).length;
 assert.equal(PINNED_FOCUS_DECL_COUNT, 1, "the smoke must declare the focus pin exactly once");
 
@@ -187,7 +188,7 @@ test("R8.3: the smoke stores the pid namespace as the production reader does â€”
 });
 
 test("R8.3: the smoke proves the pinned literal version 0.98.6, never 'whatever the candidate is'", () => {
-  const escaped = PINNED.replace(/\./g, "\\.");
+  const escaped = PINNED.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   assert.match(
     SMOKE_SOURCE,
     new RegExp(`^const PINNED_RUNTIME_VERSION = '${escaped}'$`, "m"),
@@ -544,6 +545,23 @@ test("R8.3: the prune proof observes the row PRESENT before its disappearance â€
     ]);
     await wait.outcome; // must resolve: degraded presence, then disappearance
     assert.ok(wait.polls() >= 2, "the disappearance must be a second observation");
+  }
+});
+
+test("R8.3: observation lab accepts an X.Y.Z-rc.N pinned literal as well as X.Y.Z", async () => {
+  const rcTrain = "0.98.12-rc.1";
+  const rcSource = SMOKE_SOURCE.replace(
+    /^const PINNED_RUNTIME_VERSION = '[^']*'$/m,
+    `const PINNED_RUNTIME_VERSION = '${rcTrain}'`,
+  );
+  const observations = await observeSmoke(rcSource, SMOKE_PATH);
+  assert.ok(observations.installed.some((path) => path.endsWith(`sentropic-h2a-${rcTrain}.tgz`)));
+  for (const badTrain of ["0.98.12-beta.1", "0.98.12-rc.01"]) {
+    const badSource = SMOKE_SOURCE.replace(
+      /^const PINNED_RUNTIME_VERSION = '[^']*'$/m,
+      `const PINNED_RUNTIME_VERSION = '${badTrain}'`,
+    );
+    await assert.rejects(observeSmoke(badSource, SMOKE_PATH), /X\.Y\.Z/);
   }
 });
 

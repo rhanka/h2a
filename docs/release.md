@@ -1,9 +1,13 @@
 # Release procedure (V1)
 
-> Local prep is done by `npm run release`. Every stable release requires a
-> successful `vX.Y.Z-rc.N` publication on npm `next` from the same source tree,
-> followed by the owner's installation and real reboot test. Publication is
-> an owner GO; agents must not push release tags or publish packages.
+> Standard release prep runs on a GitHub-hosted runner via
+> `gh workflow run release-prepare.yml -f version=X`. Local prep via
+> `npm run release -- --version X` remains supported on machines whose
+> environment permits it (unisolated test network / sufficient CPU capacity).
+> Every stable release requires a successful `vX.Y.Z-rc.N` publication on npm
+> `next` from the same source tree, followed by the owner's installation and
+> real reboot test. Publication is an owner GO; agents must not push release
+> tags or publish packages.
 
 ## Release Flow
 
@@ -25,10 +29,6 @@ keeps the declared compatible Track range. No focus-specific Git tag is needed.
 The version commit therefore goes through a PR, and the tag is created only
 after the merge, on the merged commit.
 
-From a clean `main` checkout aligned with `origin/main` (the script switches to
-a new `release/vX.Y.Z` branch), or from the feature branch that carries the
-bump (see `docs/governance/agent-release-policy.md`):
-
 > **Git marketplace plugin manifest rule:** Claude Code and Codex install the
 > `h2a` plugin from the Git repository branch (`rhanka/h2a` `main`,
 > `./packages/h2a`), **not** from npm tarballs. Every publication — including
@@ -37,18 +37,60 @@ bump (see `docs/governance/agent-release-policy.md`):
 > `packages/h2a/.codex-plugin/plugin.json`, lockstep manifests, and compiled
 > shipped digests (`packages/h2a/src/registry/shipped-entry-digests.ts`) on
 > `main` via PR **before** tagging:
-> `npm run release -- --version X.Y.Z-rc.1` (and `--version X.Y.Z-rc.2`, ...
-> for subsequent RCs), then `npm run release -- --version X.Y.Z` when
-> promoting stable (or tagging `vX.Y.Z` directly on the final RC tree when its
-> manifests already target `X.Y.Z`).
+> `gh workflow run release-prepare.yml -f version=X.Y.Z-rc.1` (and
+> `version=X.Y.Z-rc.2`, ... for subsequent RCs), then
+> `gh workflow run release-prepare.yml -f version=X.Y.Z` when promoting stable
+> (or tagging `vX.Y.Z` directly on the final RC tree when its manifests already
+> target `X.Y.Z`).
+
+### Standard path: GitHub-hosted preparation (`release-prepare.yml`)
+
+On developer workstations, `scripts/test-sandbox.mjs` isolates the network
+(`--unshare-net` outside GitHub-hosted VMs), which fails registry-backed test
+fixtures, and heavy local load can trigger suite timeouts. Running preparation on
+GitHub Actions keeps the full `test-sandbox.mjs` barrier active on a clean
+hosted runner with shared network.
+
+`.github/workflows/release-prepare.yml` runs on `workflow_dispatch` with
+`version` (`X.Y.Z` or `X.Y.Z-rc.N`, without leading `v`):
+
+1. Resolves `refs/heads/main` once (`resolve-release-sha`) and rejects invalid
+   versions or already-existing `release/v<version>` branches / `v<version>` tags.
+2. Runs `node-qualification.yml` (Node 22 `22.23.4` and Node 24 `24.22.1`
+   M17, bulk, and shard producers) on that exact `main` commit.
+3. Checks out `main` with `fetch-depth: 0` and tags, sets up pinned Node
+   `22.23.4`, installs dependencies (`npm ci`) and mandatory configuration
+   oracles, and runs `npm run release -- --version <version>` with the same-run
+   qualification evidence.
+4. Commits `release: v<version>` on `release/v<version>` with author and
+   committer `Fabien Antoine <fabien.antoine@m4x.org>` (zero trailers; no bot
+   commit identity and no GPG signing required), verifies `attribution-trailer-guard.mjs`,
+   pushes `release/v<version>`, and opens a PR towards `main` listing merged
+   PRs since the last tag. Creates **no** tag and publishes **nothing**.
+
+`GITHUB_TOKEN` receives minimal `contents: write` and `pull-requests: write`
+permissions. Because GitHub Actions suppresses automatic `pull_request` CI
+triggers for PRs opened by `GITHUB_TOKEN`, the conductor triggers checks by
+closing and reopening the generated PR from their `rhanka` account.
+`.github/workflows/no-coauthor-trailer.yml` (`scan-commits`) grants a narrow
+PR-author allowance solely for `github-actions[bot]` on same-repo
+`rhanka/h2a` `release/v*` PRs targeting `main`, while still enforcing owner-only
+`fabien.antoine@m4x.org` commit identity and zero attribution trailers across
+commits, PR title, and PR body.
 
 ```sh
-git pull --ff-only origin main
-npm run release -- --version 0.2.0          # (or 0.2.0-rc.1 for an RC bump) commits on release/v0.2.0, no tag
-git push -u origin release/v0.2.0
-gh pr create --base main --head release/v0.2.0 --fill
+# 1. Dispatch preparation on a GitHub-hosted runner (no tag, no publish)
+gh workflow run release-prepare.yml -f version=0.2.0     # or 0.2.0-rc.1 for an RC bump
+gh run list --workflow release-prepare.yml --limit 1
+gh run watch <run-id>
+
+# 2. Trigger PR checks (GITHUB_TOKEN PRs do not auto-trigger pull_request workflows), wait, and merge
+PR_NUM=$(gh pr list --base main --head release/v0.2.0 --json number --jq '.[0].number')
+gh pr close "$PR_NUM" && gh pr reopen "$PR_NUM"
 gh pr checks release/v0.2.0 --watch --required
 gh pr merge release/v0.2.0 --merge
+
+# 3. Owner GO: cut the RC on the MERGED commit (never the pre-merge local commit)
 git fetch origin main
 SHA=$(gh pr view release/v0.2.0 --json mergeCommit --jq .mergeCommit.oid)
 git merge-base --is-ancestor "$SHA" origin/main
@@ -60,13 +102,13 @@ git push origin v0.2.0-rc.1
 # and release-attestation-<run_attempt> upload, to succeed.
 gh run list --workflow release.yml --branch v0.2.0-rc.1
 
-# On the owner's machine, after checking that next is the intended RC:
+# 4. On the owner's machine, after checking that next is the intended RC:
 npm view @sentropic/h2a dist-tags.next
 npm i -g @sentropic/h2a@next
 # Perform a REAL machine reboot, then verify h2a startup, reconnection,
 # and the owner's normal workflow. Record the result and the RC run URL.
 
-# Only after owner acceptance: tag the approved commit (same tree, or version-bump PR to 0.2.0).
+# 5. Only after owner acceptance: tag the approved commit (same tree, or version-bump PR to 0.2.0).
 git tag -a v0.2.0 "$SHA" -m "release: v0.2.0"
 git push origin v0.2.0
 # Wait for the entire stable release.yml run to succeed, including publication
@@ -74,6 +116,26 @@ git push origin v0.2.0
 gh run list --workflow release.yml --branch v0.2.0
 npm i -g @sentropic/h2a@0.2.0
 ```
+
+### Local path (when the host permits it)
+
+On a machine whose environment allows the full `npm test` gate without hitting
+sandboxed offline fixture failures or load timeouts — from a clean `main`
+checkout aligned with `origin/main` (the script switches to a new
+`release/vX.Y.Z` branch), or from the feature branch that carries the bump
+(see `docs/governance/agent-release-policy.md`):
+
+```sh
+git pull --ff-only origin main
+npm run release -- --version 0.2.0          # (or 0.2.0-rc.1 for an RC bump) commits on release/v0.2.0, no tag
+git push -u origin release/v0.2.0
+gh pr create --base main --head release/v0.2.0 --fill
+gh pr checks release/v0.2.0 --watch --required
+gh pr merge release/v0.2.0 --merge
+```
+
+Then continue from step 3 above (`git fetch origin main`, verify `$SHA`, tag on
+the merged commit).
 
 Install the exact stable version explicitly after successful publication.
 `h2a upgrade` and automatic upgrade reject prerelease versions, so they cannot
