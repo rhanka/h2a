@@ -11,6 +11,9 @@ import { delimiter, dirname, join, resolve, win32 } from 'node:path'
 
 import {
   buildDossierIndex,
+  DECISION_INDEX_SCHEMA,
+  decisionIndexFileName,
+  toDecisionIndexes,
   dossierIndexText,
   filterDossierIndex,
   findDossier,
@@ -21,7 +24,7 @@ import { gitProjectRoot } from '../journal/identity.js'
 import { DomainError } from '../model/item.js'
 import { trackStateHome } from '../state-home.js'
 
-export const DOSSIERS_USAGE = `usage: track dossiers [--root <dir>]... [--workspace <name>] [--status awaiting|deferred|decided|unknown] [--restricted <text>]... [--all] [--format text|json]
+export const DOSSIERS_USAGE = `usage: track dossiers [--root <dir>]... [--workspace <name>] [--status awaiting|deferred|decided|unknown] [--restricted <text>]... [--all] [--format text|json|decision-index/v1 [--out-dir <dir>]]
        track dossiers open <key> [--root <dir>]... [--restricted <text>]... [--print]
 
 Lists every decision dossier, grouped by workspace (git project): Track decisions, Focus dossier
@@ -33,6 +36,9 @@ await an answer come first. Read-only: no journal is written.
 --restricted  path fragment whose dossier files are counted and never opened (repeatable;
               TRACK_DOSSIERS_RESTRICTED holds a comma-separated default).
 --all         list decided dossiers too (they are only counted by default).
+--format decision-index/v1
+              the shared per-workspace index; with --out-dir, one file per workspace
+              (<workspace>.decision-index.json), else a JSON array on stdout. pagesUrl is null.
 open <key>    open one dossier (file, artifact URL, or a Focus page rendered from Track);
               --print prints the target and launches nothing.
 `
@@ -183,6 +189,8 @@ export function cmdDossiers(rawArgs: string[], io: DossiersCliIO, deps: Dossiers
   args = status.rest
   const format = takeValue(args, 'format')
   args = format.rest
+  const outDir = takeValue(args, 'out-dir')
+  args = outDir.rest
   const all = takeBoolean(args, 'all')
   args = all.rest
   if (args.length > 0) throw new DomainError(`unexpected dossiers argument(s): ${args.join(' ')}`)
@@ -190,12 +198,30 @@ export function cmdDossiers(rawArgs: string[], io: DossiersCliIO, deps: Dossiers
     throw new DomainError(`--status must be one of: ${STATUSES.join('|')} (got "${status.value}")`)
   }
   const outputFormat = format.value ?? 'text'
-  if (outputFormat !== 'text' && outputFormat !== 'json') throw new DomainError(`--format must be one of: text|json (got "${outputFormat}")`)
+  if (outputFormat !== 'text' && outputFormat !== 'json' && outputFormat !== DECISION_INDEX_SCHEMA) {
+    throw new DomainError(`--format must be one of: text|json|${DECISION_INDEX_SCHEMA} (got "${outputFormat}")`)
+  }
+  if (outDir.value !== undefined && outputFormat !== DECISION_INDEX_SCHEMA) throw new DomainError(`--out-dir requires --format ${DECISION_INDEX_SCHEMA}`)
   const filter = {
     ...(workspace.value !== undefined ? { workspace: workspace.value } : {}),
     ...(status.value !== undefined ? { status: status.value as DossierStatus } : {}),
   }
   const index = build()
+  if (outputFormat === DECISION_INDEX_SCHEMA) {
+    const documents = toDecisionIndexes(filterDossierIndex(index, filter))
+    if (outDir.value === undefined) {
+      io.out(`${JSON.stringify(documents, null, 2)}\n`)
+      return 0
+    }
+    const dir = resolve(io.cwd, outDir.value)
+    mkdirSync(dir, { recursive: true })
+    for (const document of documents) {
+      const file = join(dir, decisionIndexFileName(document.workspace))
+      writeFileSync(file, `${JSON.stringify(document, null, 2)}\n`)
+      io.out(`${file}\n`)
+    }
+    return 0
+  }
   if (outputFormat === 'json') {
     io.out(`${JSON.stringify(filterDossierIndex(index, filter), null, 2)}\n`)
     return 0

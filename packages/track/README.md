@@ -66,7 +66,7 @@ track branch import <plan/NN-BRANCH_*.md> [--commit <sha>]
 ### Decision dossiers across projects (`track dossiers`)
 
 ```bash
-track dossiers [--root <dir>]... [--workspace <name>] [--status awaiting|deferred|decided|unknown] [--all] [--format text|json]
+track dossiers [--root <dir>]... [--workspace <name>] [--status awaiting|deferred|decided|unknown] [--all] [--format text|json|decision-index/v1 [--out-dir <dir>]]
 track dossiers open <key> [--print]
 ```
 
