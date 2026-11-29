@@ -23,6 +23,7 @@
  * (`nt/op.ts`), one call at a time, as detached `h2a` tokens.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { NativeTerminalRequestTimeoutError } from "./client.js";
@@ -59,8 +60,10 @@ import {
   type RightPanelRestorableRow,
   type RightPanelSession,
   type RightPanelSnapshot,
+  type RightPanelWorkspace,
 } from "./right-panel.js";
-import { resumeArgvVerified, titleMatches } from "../restore-plan.js";
+import { projectForCwd, resumeArgvVerified, titleMatches } from "../restore-plan.js";
+import { isManagedLocalKind, loadRegistry } from "../registry.js";
 import {
   RightPanelSnapshotRefresher,
   TrackJournalCache,
@@ -108,7 +111,7 @@ import {
   type TtyStdout,
 } from "../terminal-reset.js";
 import { appendCrashLog, type CrashLogEntry } from "../crash-log.js";
-import { readRemoteConfig, setLayoutGroupOpen } from "../config.js";
+import { isLayoutGroupOpen, readRemoteConfig, setLayoutGroupOpen, type RemoteCliConfig } from "../config.js";
 import { humanOutputText, resolveHumanOutputLocale } from "../human-output.js";
 
 const ESC = "\x1b";
@@ -347,6 +350,8 @@ export type StationPanelOptions = {
     "currentSessionId" | "seenDecisionKeys" | "nowMs" | "collectNative"
   >;
   readonly refreshIntervalMs?: number;
+  /** Hydrate active portfolio immediately and remaining open portfolios lazily one at a time. */
+  readonly progressive?: boolean;
 };
 
 export type StationOptions = {
@@ -423,6 +428,7 @@ const RESTORABLE_REASON_TEXT_KEYS: Readonly<Record<string, string>> = {
   "dual-host": "station.restorable.reason.dualHost",
   "unknown-view": "station.restorable.reason.unknownView",
   "portfolio-closed": "station.restorable.reason.portfolioClosed",
+  "stopped-by-owner": "station.restorable.reason.stoppedByOwner",
 };
 
 /** S2 D-guard bound: terminal draft state waited at most this long. */
@@ -680,6 +686,14 @@ class Station {
   #portfolioOverrides = new Map<string, boolean>();
   /** Tracks previous portfolio open state per workspace title to launch on external open. */
   #previousWorkspaceOpen = new Map<string, boolean>();
+  /** Tracks whether each workspace finished lazy hydration (queued once per portfolio). */
+  #previousWorkspaceLoaded = new Map<string, boolean>();
+  /** Generation counter for progressive lazy portfolio hydration. */
+  #hydrationGen = 0;
+  /** Becomes true after the first full lazy hydration pass completes. */
+  #hydratedOnce = false;
+  /** Resolve waiters notified immediately when `#end(...)` runs (e.g. `readOutput`). */
+  #endWaiters = new Set<() => void>();
 
   constructor(runtime: StationRuntime, options: StationOptions) {
     this.#runtime = runtime;
@@ -976,6 +990,111 @@ class Station {
 
   // --- snapshot -------------------------------------------------------------
 
+  #effectiveSnapshotConfig(): RemoteCliConfig | undefined {
+    const baseConfig = this.#options.panel?.snapshotOptions?.config;
+    if (baseConfig === undefined || this.#portfolioOverrides.size === 0) {
+      return baseConfig;
+    }
+    return {
+      ...baseConfig,
+      ...(baseConfig.layout
+        ? {
+            layout: {
+              ...baseConfig.layout,
+              ...(baseConfig.layout.groups
+                ? {
+                    groups: baseConfig.layout.groups.map((g) => {
+                      const override = this.#portfolioOverrides.get(g.title);
+                      return override !== undefined ? { ...g, open: override } : g;
+                    }),
+                  }
+                : {}),
+            },
+          }
+        : {}),
+    };
+  }
+
+  #applyPortfolioOverridesToSnapshot(snapshot: RightPanelSnapshot): RightPanelSnapshot {
+    const hasExplicitConfig = this.#options.panel?.snapshotOptions?.config !== undefined;
+    let changed = false;
+    const workspaces = snapshot.workspaces.map((ws) => {
+      const override = this.#portfolioOverrides.get(ws.title);
+      if (override === undefined) return ws;
+      if ((ws.open !== false) === override && !hasExplicitConfig) {
+        this.#portfolioOverrides.delete(ws.title);
+        return ws;
+      }
+      changed = true;
+      return { ...ws, open: override };
+    });
+    return changed ? { ...snapshot, workspaces } : snapshot;
+  }
+
+  #quickInitialPortfolioSnapshot(): RightPanelSnapshot | undefined {
+    const snapshotOpts = this.#options.panel?.snapshotOptions;
+    let config = this.#effectiveSnapshotConfig();
+    if (config === undefined) {
+      try {
+        config = readRemoteConfig();
+      } catch {
+        config = undefined;
+      }
+    }
+    const rawGroups = config?.layout?.groups?.filter((g) => !g.remote) ?? [];
+    if (rawGroups.length === 0) return undefined;
+
+    const home = snapshotOpts?.home ?? homedir();
+    const src = join(home, "src");
+    const registryRead = loadRegistry(snapshotOpts?.registryPath);
+    const countsByProject = new Map<string, number>();
+    if (registryRead.state === "ok") {
+      const seenManaged = new Set<string>();
+      for (const e of registryRead.entries) {
+        if (!isManagedLocalKind(e.kind) || e.source !== "run") continue;
+        if (e.endedAt !== undefined || e.sessionClass !== "human") continue;
+        if (
+          e.delegationOrigin !== undefined ||
+          e.delegatorInstance !== undefined ||
+          e.delegatorTmuxSession !== undefined ||
+          e.parent !== undefined
+        ) {
+          continue;
+        }
+        const project = projectForCwd(src, e.cwd);
+        if (!project) continue;
+        const managedKey = e.tmuxSession ?? `h2a-${e.id}`;
+        if (seenManaged.has(managedKey)) continue;
+        seenManaged.add(managedKey);
+        countsByProject.set(project, (countsByProject.get(project) ?? 0) + 1);
+      }
+    }
+
+    const workspaces: RightPanelWorkspace[] = rawGroups.map((g, idx) => {
+      const isOpen = isLayoutGroupOpen(g);
+      let count = 0;
+      for (const project of g.projects ?? []) {
+        count += countsByProject.get(project) ?? 0;
+      }
+      const firstOpenIdx = rawGroups.findIndex((candidate) => isLayoutGroupOpen(candidate));
+      const initialLoaded = !isOpen || idx === firstOpenIdx;
+      return {
+        title: g.title,
+        ...(g.open !== undefined ? { open: g.open } : {}),
+        loaded: initialLoaded,
+        sessionCount: count,
+        sessions: [],
+      };
+    });
+
+    return buildRightPanelSnapshot({
+      currentSessionId: this.#displayed?.id ?? "",
+      groups: workspaces,
+      decisions: [],
+      degraded: false,
+    });
+  }
+
   async #loadSnapshot(seenDecisionKeys: ReadonlySet<string>): Promise<RightPanelSnapshot> {
     const panel = this.#options.panel;
     let snapshot: RightPanelSnapshot;
@@ -987,28 +1106,14 @@ class Station {
       await this.#freshInventory().catch(() => {});
     } else {
       const env = panel?.snapshotOptions?.env ?? panel?.env;
-      const baseConfig = panel?.snapshotOptions?.config;
-      const effectiveConfig =
-        baseConfig !== undefined && this.#portfolioOverrides.size > 0
-          ? {
-              ...baseConfig,
-              ...(baseConfig.layout
-                ? {
-                    layout: {
-                      ...baseConfig.layout,
-                      ...(baseConfig.layout.groups
-                        ? {
-                            groups: baseConfig.layout.groups.map((g) => {
-                              const override = this.#portfolioOverrides.get(g.title);
-                              return override !== undefined ? { ...g, open: override } : g;
-                            }),
-                          }
-                        : {}),
-                    },
-                  }
-                : {}),
-            }
-          : baseConfig;
+      const effectiveConfig = this.#effectiveSnapshotConfig();
+      const useProgressive =
+        !this.#hydratedOnce &&
+        (panel?.progressive === true ||
+          (panel?.progressive !== false &&
+            panel?.snapshotOptions?.trackSources === undefined &&
+            panel?.snapshotOptions?.scanReader === undefined));
+      const gen = ++this.#hydrationGen;
       snapshot = await buildLiveRightPanelSnapshot({
         ...panel?.snapshotOptions,
         ...(effectiveConfig !== undefined ? { config: effectiveConfig } : {}),
@@ -1024,27 +1129,35 @@ class Station {
         // S2: the station always provides the scan cache and the gateway
         // posture; the loader computes the restore plan from its own photo.
         scanCache: this.#scanCache,
+        ...(useProgressive
+          ? {
+              progressivePortfolios: {
+                ...(this.#options.group ?? this.#state.activeTab
+                  ? { initialTab: this.#options.group ?? this.#state.activeTab }
+                  : {}),
+                isAborted: () => this.#ended !== undefined || gen !== this.#hydrationGen,
+                onPortfolioHydrated: (partial) => {
+                  if (this.#ended !== undefined || gen !== this.#hydrationGen) return;
+                  if (partial.workspaces.every((w) => w.loaded !== false)) {
+                    this.#hydratedOnce = true;
+                  }
+                  this.#applySnapshot(this.#applyPortfolioOverridesToSnapshot(partial));
+                },
+              },
+            }
+          : {}),
         ...(this.#options.forceGateway !== undefined
           ? { forceGateway: this.#options.forceGateway }
           : {}),
         // One inventory feeds the panel rows, the owners and the guard checks.
         collectNative: () => this.#collectInventory(),
       });
+      if (!useProgressive || snapshot.workspaces.every((w) => w.loaded !== false)) {
+        this.#hydratedOnce = true;
+      }
     }
     if (this.#portfolioOverrides.size > 0) {
-      snapshot = {
-        ...snapshot,
-        workspaces: snapshot.workspaces.map((ws) => {
-          const override = this.#portfolioOverrides.get(ws.title);
-          if (override === undefined) return ws;
-          // Once disk config matches, drop the temporary override so external CLI toggles apply cleanly.
-          if ((ws.open !== false) === override && panel?.snapshotOptions?.config === undefined) {
-            this.#portfolioOverrides.delete(ws.title);
-            return ws;
-          }
-          return { ...ws, open: override };
-        }),
-      };
+      snapshot = this.#applyPortfolioOverridesToSnapshot(snapshot);
     }
     if (this.#inventory) this.#reconcileGuards(this.#inventory);
     await this.#refreshDraftStatus(snapshot).catch(() => {});
@@ -1336,13 +1449,22 @@ class Station {
     this.#panel.setSnapshot(decorated);
     this.#bar?.paint(false);
     this.#emit({ type: "snapshot", snapshot: decorated });
-    // Detect portfolios opened externally (e.g. `h2a layout open <portfolio>`)
-    // after initial startup and queue their restorable sessions lazily.
+    // Detect portfolios opened externally or newly hydrated lazily and queue
+    // their restorable sessions one-at-a-time cleanly.
     for (const workspace of snapshot.workspaces) {
       const wasOpen = this.#previousWorkspaceOpen.get(workspace.title);
       const isOpen = workspace.open !== false;
+      const wasLoaded = this.#previousWorkspaceLoaded.get(workspace.title);
+      const isLoaded = workspace.loaded !== false;
       this.#previousWorkspaceOpen.set(workspace.title, isOpen);
-      if (this.#started && wasOpen === false && isOpen && workspace.restorable !== undefined) {
+      this.#previousWorkspaceLoaded.set(workspace.title, isLoaded);
+      if (
+        this.#started &&
+        isOpen &&
+        isLoaded &&
+        workspace.restorable !== undefined &&
+        (wasOpen === false || wasLoaded === false)
+      ) {
         this.#startRelaunchFile(workspace.restorable, workspace.title);
       }
     }
@@ -3304,12 +3426,18 @@ class Station {
     const current = view.active;
     if (current === undefined) return;
     try {
-      const replay = await current.client.readOutput(
-        view.sessionId,
-        view.seq,
-        NATIVE_TERMINAL_INTERACTIVE_READ_TIMEOUT_MS,
-      );
-      if (this.#ended || this.#view !== view) return;
+      const readRace = await Promise.race([
+        current.client
+          .readOutput(
+            view.sessionId,
+            view.seq,
+            NATIVE_TERMINAL_INTERACTIVE_READ_TIMEOUT_MS,
+          )
+          .then((replay) => ({ aborted: false as const, replay })),
+        this.#waitForEnd().then(() => ({ aborted: true as const })),
+      ]);
+      if (readRace.aborted || this.#ended || this.#view !== view) return;
+      const replay = readRace.replay;
       // Retained bytes repainted at a switch (or after a gap) are a catch-up:
       // queries and one-shot side effects are filtered. Live output never is.
       const catchUp = this.#catchUpPending || (replay.gap !== null && replay.gap !== undefined);
@@ -3485,9 +3613,22 @@ class Station {
 
   // --- lifecycle ----------------------------------------------------------------
 
+  #waitForEnd(): Promise<void> {
+    if (this.#ended) return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = (): void => {
+        this.#endWaiters.delete(done);
+        resolve();
+      };
+      this.#endWaiters.add(done);
+    });
+  }
+
   #end(reason: "detach" | "stdin-end" | "terminate"): void {
     if (this.#ended) return;
     this.#ended = reason;
+    for (const waiter of [...this.#endWaiters]) waiter();
+    this.#endWaiters.clear();
     this.#sentinelWaiter?.();
     this.#wakeLoop();
   }
@@ -3622,47 +3763,72 @@ class Station {
       this.#state = readStationState(this.#options.statePath).state;
     }
     this.#buildPanel();
-    // One inventory, one plan, before the terminal is touched.
-    await this.#refresher.maybeRefresh(true);
-    const snapshot = this.#rawSnapshot;
-    // S2: the bridge group becomes the initial tab; without a matching tab
-    // the station warns and opens on the remembered tab instead.
-    let preferredTab: string | undefined;
-    if (this.#options.group !== undefined && snapshot) {
-      const titles = snapshot.workspaces.map((workspace) => workspace.title);
-      const initial = titles.find((title) =>
-        titleMatches(title, this.#options.group as string),
-      );
-      if (initial !== undefined) {
-        this.#persist(withActiveTab(this.#state, initial));
-        preferredTab = initial;
-      } else {
-        this.#emit({ type: "notice", key: "station.notice.groupUnknown" });
-        this.#stdout.write(
-          `[h2a] ${this.#t("station.notice.groupUnknown", { group: this.#options.group })}\r\n`,
+
+    const shellSeed = this.#quickInitialPortfolioSnapshot();
+    const initialRefresh = this.#refresher.maybeRefresh(true) ?? Promise.resolve(this.#refresher.getSnapshot());
+    let initialDone = false;
+    void initialRefresh.finally(() => {
+      initialDone = true;
+    });
+    if (shellSeed !== undefined) {
+      await Promise.race([
+        initialRefresh.then(() => undefined, () => undefined),
+        new Promise<void>((resolve) => {
+          const t = setTimeout(resolve, 120);
+          t.unref?.();
+        }),
+      ]);
+    } else {
+      await initialRefresh;
+    }
+
+    const resolveInitialContext = () => {
+      const snapshot = this.#rawSnapshot;
+      // S2: the bridge group becomes the initial tab; without a matching tab
+      // the station warns and opens on the remembered tab instead.
+      let preferredTab: string | undefined;
+      if (this.#options.group !== undefined && snapshot) {
+        const titles = snapshot.workspaces.map((workspace) => workspace.title);
+        const initial = titles.find((title) =>
+          titleMatches(title, this.#options.group as string),
         );
+        if (initial !== undefined) {
+          this.#persist(withActiveTab(this.#state, initial));
+          preferredTab = initial;
+        } else {
+          this.#emit({ type: "notice", key: "station.notice.groupUnknown" });
+          this.#stdout.write(
+            `[h2a] ${this.#t("station.notice.groupUnknown", { group: this.#options.group })}\r\n`,
+          );
+        }
       }
+      const candidates = snapshot ? this.#initialCandidates(snapshot, preferredTab) : [];
+      const openWorkspaces =
+        snapshot?.workspaces.filter((workspace) => workspace.open !== false) ?? [];
+      const restorable = openWorkspaces.flatMap((workspace) => workspace.restorable ?? []);
+      return { snapshot, candidates, restorable };
+    };
+
+    if (initialDone) {
+      const { snapshot, candidates, restorable } = resolveInitialContext();
+      if (candidates.length === 0 && restorable.length === 0 && (snapshot?.workspaces.length ?? 0) === 0) {
+        const key =
+          this.#inventory !== undefined && !this.#inventory.complete
+            ? "station.refusal.inventoryUnknown"
+            : "station.refusal.noSession";
+        const reason = this.#inventory?.hosts.find((host) => host.reason)?.reason ?? "unknown";
+        this.#emit({ type: "notice", key });
+        this.#stdout.write(`[h2a] ${this.#t(key, { reason: singleLine(reason) })}\r\n`);
+        this.#closing = true;
+        this.#refresher.dispose();
+        for (const socketPath of [...this.#links.keys()]) this.#dropLink(socketPath);
+        return 1;
+      }
+      // S6 step 4: after the first inventory, say which other terminal holds
+      // sessions. A pure read of the published controller states: no lock,
+      // no lease, no takeover. A station holding no lease yet is not visible.
+      this.#noticeOtherControllers();
     }
-    const candidates = snapshot ? this.#initialCandidates(snapshot, preferredTab) : [];
-    const openWorkspaces = snapshot?.workspaces.filter((workspace) => workspace.open !== false) ?? [];
-    const restorable = openWorkspaces.flatMap((workspace) => workspace.restorable ?? []);
-    if (candidates.length === 0 && restorable.length === 0 && (snapshot?.workspaces.length ?? 0) === 0) {
-      const key =
-        this.#inventory !== undefined && !this.#inventory.complete
-          ? "station.refusal.inventoryUnknown"
-          : "station.refusal.noSession";
-      const reason = this.#inventory?.hosts.find((host) => host.reason)?.reason ?? "unknown";
-      this.#emit({ type: "notice", key });
-      this.#stdout.write(`[h2a] ${this.#t(key, { reason: singleLine(reason) })}\r\n`);
-      this.#closing = true;
-      this.#refresher.dispose();
-      for (const socketPath of [...this.#links.keys()]) this.#dropLink(socketPath);
-      return 1;
-    }
-    // S6 step 4: after the first inventory, say which other terminal holds
-    // sessions. A pure read of the published controller states: no lock,
-    // no lease, no takeover. A station holding no lease yet is not visible.
-    this.#noticeOtherControllers();
 
     const stdin = this.#stdin;
     let ttyState: TtyState | undefined;
@@ -3694,6 +3860,8 @@ class Station {
       if (terminated) return;
       terminated = true;
       this.#ended ??= "terminate";
+      for (const waiter of [...this.#endWaiters]) waiter();
+      this.#endWaiters.clear();
       this.#closing = true;
       try {
         restoreStationTty();
@@ -3790,10 +3958,29 @@ class Station {
         );
       }
 
+      if (!initialDone && shellSeed !== undefined && !this.#ended) {
+        // Slow hosts/scans: paint clickable initial portfolio shell right away
+        // so clicks and Ctrl-\ work within <= 1 s while inventory completes.
+        this.#applySnapshot(shellSeed);
+        if (opened) {
+          this.#stdout.write(H2A_OUTER_MOUSE_ENABLE);
+          this.#panel.paint();
+          this.#gate = "open";
+        }
+        await Promise.race([
+          initialRefresh.then(() => undefined, () => undefined),
+          this.#waitForEnd(),
+        ]);
+        if (this.#ended) return this.#exitCode;
+        this.#noticeOtherControllers();
+      }
+
+      const { snapshot, candidates } = resolveInitialContext();
+
       await this.#reacquireAllGuards();
-      // S2 launch file: only open portfolios enqueue initial launches lazily.
+      // S2 launch file: only open, hydrated portfolios enqueue initial launches lazily.
       for (const workspace of snapshot?.workspaces ?? []) {
-        if (workspace.open === false) continue;
+        if (workspace.open === false || workspace.loaded === false) continue;
         this.#startRelaunchFile(workspace.restorable ?? [], workspace.title);
       }
       let shown = false;
@@ -3884,7 +4071,13 @@ class Station {
         this.#refresher.dispose();
         this.#panel.dispose();
         if (view) {
-          await view.releaseActive();
+          await Promise.race([
+            view.releaseActive().catch(() => {}),
+            new Promise<void>((resolve) => {
+              const t = setTimeout(resolve, 500);
+              t.unref?.();
+            }),
+          ]);
           view.dispose();
         }
         // The guards are persisted: a relaunch takes them again on old hosts.

@@ -277,7 +277,17 @@ export type RegistryEntry = {
    * endedAt are retained by prune across long offline windows.
    */
   restorePinned?: boolean;
+  /**
+   * Owner-managed restore policy: `"manual"` after an explicit `h2a stop`,
+   * respected by `restore` until an explicit owner resume/launch clears it
+   * back to `"auto"`.
+   */
+  restorePolicy?: "auto" | "manual";
+  /** Timestamp when `restorePolicy` was last updated. */
+  restorePolicyUpdatedAt?: string;
 };
+
+export type RegistryRestorePolicy = "auto" | "manual";
 
 export type EnrollInput = {
   /** A fresh run reusing an id must discard that id's old conversation consent. */
@@ -318,6 +328,10 @@ export type EnrollInput = {
   bare?: boolean;
   /** Explicit override for restore pinning (internal only). */
   restorePinned?: boolean;
+  /** Owner-managed restore policy (`"manual"` blocks auto-restore). */
+  restorePolicy?: RegistryRestorePolicy;
+  /** Timestamp when `restorePolicy` was updated. */
+  restorePolicyUpdatedAt?: string;
 };
 
 /** Injectable liveness probes (tests stay deterministic, no tmux/pid needed). */
@@ -1015,7 +1029,9 @@ function isRegistryEntry(raw: unknown): raw is RegistryEntry {
     (e.pgidMachineId === undefined || typeof e.pgidMachineId === "string") &&
     (e.delegatorInstance === undefined || typeof e.delegatorInstance === "string") &&
     (e.delegatorTmuxSession === undefined || typeof e.delegatorTmuxSession === "string") &&
-    (e.restorePinned === undefined || typeof e.restorePinned === "boolean")
+    (e.restorePinned === undefined || typeof e.restorePinned === "boolean") &&
+    (e.restorePolicy === undefined || e.restorePolicy === "auto" || e.restorePolicy === "manual") &&
+    (e.restorePolicyUpdatedAt === undefined || typeof e.restorePolicyUpdatedAt === "string")
   );
 }
 
@@ -1275,6 +1291,70 @@ export function persistReconciledConvIds(
 }
 
 /**
+ * Mark an owner-stopped session (`h2a stop`) and any linked rows sharing the
+ * same conversation id or managed session name with `restorePolicy: "manual"`.
+ * `h2a restore` and station auto-launch skip these rows until an explicit owner
+ * resume/launch resets `restorePolicy` back to `"auto"`.
+ */
+export function markStoppedByOwner(
+  target: {
+    id?: string;
+    managedName?: string;
+    convId?: string;
+  },
+  opts: RegistryOpts & { now?: () => number; policy?: RegistryRestorePolicy } = {},
+): number {
+  const path = opts.path ?? resolveRegistryPath();
+  const policy: RegistryRestorePolicy = opts.policy ?? "manual";
+  const nowIso = new Date((opts.now ?? Date.now)()).toISOString();
+  const shortId =
+    target.id !== undefined
+      ? target.id
+      : target.managedName?.startsWith("h2a-")
+        ? target.managedName.slice(4)
+        : undefined;
+  return withRegistryLock(path, (entries) => {
+    const convIds = new Set<string>();
+    const sessionNames = new Set<string>();
+    if (target.convId) convIds.add(target.convId);
+    if (target.managedName) sessionNames.add(target.managedName);
+
+    const directMatches = new Set<RegistryEntry>();
+    for (const e of entries) {
+      if (
+        (target.id !== undefined && e.id === target.id) ||
+        (shortId !== undefined && e.id === shortId) ||
+        (target.managedName !== undefined && e.tmuxSession === target.managedName) ||
+        (target.id !== undefined && e.tmuxSession === target.id) ||
+        (target.convId !== undefined && e.convId === target.convId)
+      ) {
+        directMatches.add(e);
+        if (e.convId && e.convId !== e.label) convIds.add(e.convId);
+        if (e.tmuxSession) sessionNames.add(e.tmuxSession);
+      }
+    }
+    if (directMatches.size === 0) {
+      return { entries, result: 0, save: false };
+    }
+    let changed = 0;
+    for (const e of entries) {
+      const matched =
+        directMatches.has(e) ||
+        (e.convId !== undefined && convIds.has(e.convId)) ||
+        (e.tmuxSession !== undefined && sessionNames.has(e.tmuxSession));
+      if (!matched) continue;
+      if (e.restorePolicy === policy && e.restorePolicyUpdatedAt !== undefined) continue;
+      e.restorePolicy = policy;
+      e.restorePolicyUpdatedAt = nowIso;
+      changed += 1;
+    }
+    return changed === 0
+      ? { entries, result: 0, save: false }
+      : { entries, result: changed };
+  });
+}
+
+/**
  * Reject an ambiguous row at the one mutation boundary shared by `enroll` and
  * `tryClaimSlot`; JavaScript callers cannot bypass the TypeScript requirement.
  */
@@ -1377,6 +1457,37 @@ function applyEnroll(
     entry.restorePinned = prev.restorePinned;
   } else {
     entry.restorePinned = shouldPreserveByRestorePin(entry);
+  }
+  const restorePolicy = input.restorePolicy ?? prev?.restorePolicy;
+  if (restorePolicy !== undefined) {
+    entry.restorePolicy = restorePolicy;
+  }
+  const restorePolicyUpdatedAt =
+    input.restorePolicy !== undefined
+      ? (input.restorePolicyUpdatedAt ?? now)
+      : prev?.restorePolicyUpdatedAt;
+  if (restorePolicyUpdatedAt !== undefined) {
+    entry.restorePolicyUpdatedAt = restorePolicyUpdatedAt;
+  }
+  if (input.restorePolicy === "auto") {
+    // Explicit owner resume/launch clears any prior manual-stop posture on linked
+    // hook/duplicate rows carrying the same conversation or managed session.
+    for (const other of entries) {
+      if (other.id === entry.id || other.restorePolicy !== "manual") continue;
+      const sameConv =
+        entry.convId !== undefined &&
+        entry.convId.length > 0 &&
+        entry.convId !== entry.label &&
+        other.convId === entry.convId;
+      const sameSession =
+        entry.tmuxSession !== undefined &&
+        entry.tmuxSession.length > 0 &&
+        other.tmuxSession === entry.tmuxSession;
+      if (sameConv || sameSession) {
+        other.restorePolicy = "auto";
+        other.restorePolicyUpdatedAt = now;
+      }
+    }
   }
   if (idx >= 0) entries[idx] = entry;
   else entries.push(entry);
@@ -1682,6 +1793,7 @@ export function prune(maxAgeHours: number, opts: RegistryOpts = {}): number {
   return withRegistryLock(path, (entries) => {
     const kept = entries.filter((e) => {
       if (isLive(e, opts)) return true;
+      if (e.restorePolicy === "manual") return true;
       if (shouldPreserveByRestorePin(e)) return true;
       const last = Date.parse(e.endedAt ?? e.lastSeenAt);
       return Number.isFinite(last) && last >= cutoff;
@@ -1778,6 +1890,7 @@ export function enrollFromRun(args: {
         ? { gatewayProvenance: args.gatewayProvenance }
         : {}),
       ...(args.bare !== undefined ? { bare: args.bare } : {}),
+      restorePolicy: "auto",
     });
   } catch {
     // best-effort: the tmux session is up regardless

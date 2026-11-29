@@ -282,6 +282,7 @@ import {
   listLocalForLs,
   loadRegistry,
   loadRegistryWithDiagnostics,
+  markStoppedByOwner,
   probeNativeSession,
   probeTmuxSession,
   registryEntriesForNativeTarget,
@@ -10674,7 +10675,16 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
 
         if (forceGateway) restoreOpts.forceGateway = forceGateway;
 
-        const centralMcp = await prepareCentralMcpForRestore({ root: process.cwd() });
+        const centralMcp =
+          !opts.windows && !opts.dryRun
+            ? await Promise.race([
+                prepareCentralMcpForRestore({ root: process.cwd() }),
+                new Promise<undefined>((resolve) => {
+                  const timer = setTimeout(() => resolve(undefined), 350);
+                  timer.unref?.();
+                }),
+              ])
+            : await prepareCentralMcpForRestore({ root: process.cwd() });
         if (centralMcp?.status === "degraded") {
           process.stderr.write(
             `[h2a] central MCP unavailable, falling back to per-session sidecar: ${centralMcp.reason}\n`,
@@ -11482,6 +11492,16 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
             const ok = nativeTarget
               ? killNativeSessionTree(resolution.name)
               : killLocalSession(resolution.name);
+            if (ok) {
+              try {
+                markStoppedByOwner({
+                  id: localTarget.local?.slug ?? first,
+                  managedName: resolution.name,
+                });
+              } catch {
+                // Best-effort policy stamp: keep explicit stop responsive even on test mocks.
+              }
+            }
             process.stderr.write(
               `[h2a] ${nativeTarget ? "native" : "local"} session ${localTarget.local?.slug ?? first} ${ok ? "killed" : "could not be killed"}\n`,
             );

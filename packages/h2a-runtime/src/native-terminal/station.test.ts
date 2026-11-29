@@ -5546,3 +5546,75 @@ describe("L2 — sub-agents visible collapsed without launching or opening termi
     expect(h.execCalls).toEqual([]);
   });
 });
+
+describe("L3 — restore loop fix, cancelable readOutput, and stopped-by-owner posture", () => {
+  it("aborts a 30 s readOutput wait immediately on Ctrl-\\ detach without waiting for RPC timeout", async () => {
+    const h = new Harness();
+    h.autoDetach = false;
+    h.fleet.host("/fake/host-1.sock").hooks.beforeRead = async () => new Promise<never>(() => {});
+
+    const started = performance.now();
+    setTimeout(() => {
+      h.stdin.type(Buffer.from([0x1c]));
+    }, 30);
+
+    const code = await h.run();
+    const elapsed = performance.now() - started;
+    expect(code).toBe(0);
+    expect(elapsed).toBeLessThan(500);
+    expect(h.of("closed").at(-1)).toMatchObject({ reason: "detach" });
+  });
+
+  it("respects stopped-by-owner rows in the station pane without queuing or relaunching them", async () => {
+    const h = new Harness({
+      sessions: [
+        {
+          id: "h2a-api",
+          project: "h2a",
+          label: "api",
+          host: "/fake/host-1.sock",
+          mtime: 1_700_000_200_000,
+          convId: S2C1,
+        },
+      ],
+      deadSessions: [
+        {
+          id: "h2a-stopped",
+          project: "h2a",
+          label: "manual-stop",
+          host: "/fake/host-1.sock",
+          mtime: 1_700_000_100_000,
+          convId: S2C2,
+        },
+      ],
+    });
+    h.autoDetach = false;
+    const regPath = join(h.home, "registry.json");
+    const reg = JSON.parse(readFileSync(regPath, "utf8")) as {
+      version: number;
+      entries: RegistryEntry[];
+    };
+    const target = reg.entries.find((e) => e.tmuxSession === "h2a-stopped" || e.id === "h2a-stopped");
+    if (target) {
+      target.restorePolicy = "manual";
+      target.restorePolicyUpdatedAt = new Date().toISOString();
+    }
+    writeFileSync(regPath, JSON.stringify(reg, null, 2));
+
+    h.step((x) => {
+      const restorable = x.lastSnapshot().workspaces.flatMap((w) => w.restorable ?? []);
+      const row = restorable.find((r) => r.label === "manual-stop");
+      expect(row).toMatchObject({
+        reason: "stopped-by-owner",
+        state: "ended",
+        reasonText: "stopped by owner",
+      });
+      expect(row?.relaunch).toBeUndefined();
+      expect(x.execCalls).toEqual([]);
+      x.stdin.type(Buffer.from([0x1c]));
+    });
+
+    expect(await h.run()).toBe(0);
+    expect(h.execCalls).toEqual([]);
+  });
+});
