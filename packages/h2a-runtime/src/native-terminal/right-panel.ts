@@ -120,8 +120,10 @@ export type RightPanelDelegatedChild = Readonly<{
   id: string;
   label: string;
   tool: string;
-  state: "pending" | "running" | "throttled" | "failed";
-  origin: "mcp:h2a_run" | "cli:h2a-delegate";
+  state: "pending" | "running" | "throttled" | "failed" | "done";
+  origin: "mcp:h2a_run" | "cli:h2a-delegate" | "h2a-subagent";
+  /** Optional live terminal session id if this sub-agent owns an attachable terminal. */
+  sessionId?: string | undefined;
 }>;
 
 /**
@@ -297,6 +299,12 @@ export type RightPanelAction =
   | { type: "select-session"; index: number; sessionId?: string }
   | { type: "activate-session"; index: number; sessionId?: string }
   | { type: "toggle-delegated-expander"; sessionId: string; expanded: boolean }
+  | {
+      type: "activate-delegated-child";
+      parentSessionId: string;
+      childId: string;
+      sessionId?: string;
+    }
   | { type: "activate-extra-row"; sessionId: string; rowId: string }
   | { type: "toggle-restorable-expander"; tab: string; expanded: boolean }
   | { type: "toggle-restorable-archive"; tab: string; expanded: boolean }
@@ -1767,6 +1775,12 @@ export class RightPanelController {
             for (const child of children) {
               rows.push({
                 text: truncate(`    · ${child.label} (${child.tool} · ${child.state})`, width),
+                hit: {
+                  type: "activate-delegated-child",
+                  parentSessionId: s.id,
+                  childId: child.id,
+                  ...(child.sessionId !== undefined ? { sessionId: child.sessionId } : {}),
+                },
               });
             }
             if (s.delegatedDegraded) {
@@ -2819,6 +2833,9 @@ export class RightPanelController {
           if (hit.expanded) this.#expandedDelegatedSessions.add(hit.sessionId);
           else this.#expandedDelegatedSessions.delete(hit.sessionId);
           return { dirty: true, actions: [hit] };
+        }
+        if (hit.type === "activate-delegated-child") {
+          return { dirty: false, actions: [hit] };
         }
         if (hit.type === "toggle-restorable-expander") {
           if (hit.expanded) this.#expandedRestorable.add(hit.tab);

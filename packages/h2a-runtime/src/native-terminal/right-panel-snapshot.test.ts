@@ -1127,4 +1127,138 @@ describe("S2 canal des restaurables (plan 09-S2)", () => {
     expect(byTitle.get("portfolio 5")?.open).toBe(false);
     expect(byTitle.get("portfolio 5")?.sessionCount).toBe(0);
   });
+
+  it("projects parent-linked sub-agents and registered h2a subagents under their conductor without promoting them to top-level sessions (L2)", async () => {
+    const home = makeTempDir("h2a-panel-subagents-");
+    const h2aRoot = join(home, ".h2a");
+    mkdirSync(join(h2aRoot, "presence"), { recursive: true });
+    mkdirSync(join(h2aRoot, "registry"), { recursive: true });
+    const registryPath = join(home, "registry.json");
+    const nowIso = new Date().toISOString();
+
+    writeFileSync(
+      join(h2aRoot, "presence", "sess-cond.json"),
+      JSON.stringify({
+        sessionId: "sess-cond",
+        instance: "claude:swarm:01",
+        host: "claude",
+        pid: process.pid,
+        name: "swarm",
+        startedAt: nowIso,
+        heartbeatAt: nowIso,
+        state: "live",
+        launchContext: {
+          cwd: join(home, "src", "swarm"),
+          command: "h2a mcp-serve",
+          nativePty: { session: "h2a-swarm" },
+        },
+      }),
+    );
+    writeFileSync(
+      join(h2aRoot, "registry", "subagents.jsonl"),
+      [
+        JSON.stringify({
+          id: "claude:swarm:01~Planner",
+          parentInstance: "claude:swarm:01",
+          name: "Planner",
+          createdAt: nowIso,
+        }),
+        JSON.stringify({
+          id: "claude:swarm:01~Revoked",
+          parentInstance: "claude:swarm:01",
+          name: "Revoked",
+          createdAt: nowIso,
+        }),
+      ].join("\n") + "\n",
+    );
+    writeFileSync(
+      join(h2aRoot, "registry", "subagent-audit.jsonl"),
+      JSON.stringify({
+        subagent: "claude:swarm:01~Revoked",
+        type: "revoked",
+        at: nowIso,
+      }) + "\n",
+    );
+
+    const entries: RegistryEntry[] = [
+      {
+        id: "h2a-swarm",
+        tool: "claude",
+        kind: "local-native",
+        cwd: join(home, "src", "swarm"),
+        tmuxSession: "h2a-swarm",
+        label: "swarm",
+        enrolledAt: nowIso,
+        lastSeenAt: nowIso,
+        source: "run",
+        sessionClass: "human",
+      },
+      {
+        id: "sub-job-1",
+        tool: "codex",
+        kind: "local-native",
+        cwd: join(home, "src", "swarm"),
+        tmuxSession: "h2a-sub-job-1",
+        label: "builder-sub",
+        role: "job",
+        jobState: "running",
+        sessionClass: "background",
+        delegationOrigin: "cli:h2a-delegate",
+        parent: "claude:swarm:01",
+        enrolledAt: nowIso,
+        lastSeenAt: nowIso,
+        source: "run",
+      },
+    ];
+    writeRegistry(registryPath, entries);
+
+    const config: RemoteCliConfig = {
+      layout: {
+        maxAgeHours: 48,
+        maxPerWindow: 12,
+        sharedWindows: 1,
+        multiSession: {},
+        multiSessionDefault: 3,
+        groups: [{ title: "portfolio 1", projects: ["swarm"] }],
+      },
+    };
+    const snap = await buildLiveRightPanelSnapshot({
+      currentSessionId: "h2a-swarm",
+      home,
+      h2aRoot,
+      config,
+      registryPath,
+      collectNative: async () =>
+        makeInventory([
+          makeNativeState("h2a-swarm"),
+          makeNativeState("h2a-sub-job-1"),
+        ]),
+      listTmux: async () => ({ known: true, sessions: [] }),
+      trackSources: [],
+      scanCache: new TranscriptScanCache(),
+      scanReader: () => [],
+      nowMs: 1_000,
+    });
+
+    const sessions = snap.workspaces[0]!.sessions;
+    expect(sessions.map((s) => s.id)).toEqual(["h2a-swarm"]);
+    expect(sessions[0]!.delegatedChildren).toEqual([
+      {
+        id: "sub-job-1",
+        label: "builder-sub",
+        tool: "codex",
+        state: "running",
+        origin: "cli:h2a-delegate",
+        sessionId: "h2a-sub-job-1",
+      },
+      {
+        id: "claude:swarm:01~Planner",
+        label: "Planner",
+        tool: "claude",
+        state: "running",
+        origin: "h2a-subagent",
+      },
+    ]);
+    expect(snap.workspaces[0]!.restorable ?? []).toEqual([]);
+  });
 });

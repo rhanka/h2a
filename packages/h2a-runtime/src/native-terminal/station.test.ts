@@ -5438,3 +5438,111 @@ describe("L1 — portfolios open/close inside station", () => {
     expect(await h.run()).toBe(0);
   });
 });
+
+describe("L2 — sub-agents visible collapsed without launching or opening terminals", () => {
+  it("shows conductor sub-agents collapsed by default with count, never acquires/launches them until explicitly clicked", async () => {
+    const h = new Harness({
+      layoutConfig: {
+        layout: {
+          maxPerWindow: 12,
+          sharedWindows: 1,
+          groups: [{ title: "portfolio 1", projects: ["h2a"] }],
+        },
+      },
+      sessions: [
+        { id: "h2a-conductor", project: "h2a", label: "conductor", host: "/fake/host-1.sock", mtime: 1_700_000_200_000 },
+      ],
+    });
+    const host = h.fleet.host("/fake/host-1.sock");
+    host.add("h2a-sub-1").emit("SUB READY\r\n");
+
+    const h2aRoot = join(h.home, ".h2a");
+    mkdirSync(join(h2aRoot, "presence"), { recursive: true });
+    mkdirSync(join(h2aRoot, "registry"), { recursive: true });
+    const nowIso = new Date().toISOString();
+    writeFileSync(
+      join(h2aRoot, "presence", "sess-cond.json"),
+      JSON.stringify({
+        sessionId: "sess-cond",
+        instance: "claude:conductor:01",
+        host: "claude",
+        pid: process.pid,
+        name: "conductor",
+        startedAt: nowIso,
+        heartbeatAt: nowIso,
+        state: "live",
+        launchContext: {
+          cwd: join(h.home, "src", "h2a"),
+          command: "h2a mcp-serve",
+          nativePty: { session: "h2a-conductor" },
+        },
+      }),
+    );
+    writeFileSync(
+      join(h2aRoot, "registry", "subagents.jsonl"),
+      JSON.stringify({
+        id: "claude:conductor:01~Researcher",
+        parentInstance: "claude:conductor:01",
+        name: "Researcher",
+        createdAt: nowIso,
+      }) + "\n",
+    );
+    writeFileSync(join(h2aRoot, "registry", "subagent-audit.jsonl"), "");
+    const existingReg = JSON.parse(readFileSync(join(h.home, "registry.json"), "utf8")) as {
+      version: number;
+      entries: RegistryEntry[];
+    };
+    existingReg.entries.push({
+      id: "job-sub-1",
+      tool: "claude",
+      kind: "local-native",
+      cwd: join(h.home, "src", "h2a"),
+      tmuxSession: "h2a-sub-1",
+      label: "sub-1",
+      role: "job",
+      jobState: "running",
+      sessionClass: "background",
+      delegationOrigin: "cli:h2a-delegate",
+      delegatorInstance: "claude:conductor:01",
+      delegatorTmuxSession: "h2a-conductor",
+      enrolledAt: nowIso,
+      lastSeenAt: nowIso,
+      source: "run",
+    });
+    writeFileSync(join(h.home, "registry.json"), JSON.stringify(existingReg, null, 2));
+
+    let afterExpandMark = 0;
+    h.step(
+      (x) => {
+        // Conductor alone is displayed; sub-agent has ZERO leases and ZERO launches.
+        expect(x.displayed()).toEqual(["h2a-conductor"]);
+        expect(x.fleet.session("h2a-sub-1").controllerId).toBeNull();
+        expect(x.execCalls).toEqual([]);
+        const rendered = squashed(x.stdout.text());
+        expect(rendered).toContain("▸ 2 delegated");
+        expect(rendered).not.toContain("sub-1");
+        expect(rendered).not.toContain("Researcher");
+        afterExpandMark = x.stdout.mark();
+        // Click to unfold children -> still opens NO terminal!
+        x.stdin.type(pressAt(x.stdout.columns - 2, panelRowOf(x, 129, "▸ 2 delegated")));
+      },
+      (x) => {
+        const rendered = squashed(x.stdout.since(afterExpandMark));
+        expect(rendered).toContain("▾ 2 delegated");
+        expect(rendered).toContain("sub-1");
+        expect(rendered).toContain("Researcher");
+        expect(x.displayed()).toEqual(["h2a-conductor"]);
+        expect(x.fleet.session("h2a-sub-1").controllerId).toBeNull();
+        expect(x.execCalls).toEqual([]);
+        // Now click child sub-1 explicitly -> switches to it on owner click.
+        x.stdin.type(pressAt(x.stdout.columns - 2, panelRowOf(x, 129, "sub-1")));
+      },
+      tick,
+      (x) => {
+        expect(x.displayed()).toEqual(["h2a-conductor", "h2a-sub-1"]);
+      },
+    );
+    expect(await h.run()).toBe(0);
+    expect(h.execCalls).toEqual([]);
+  });
+});
