@@ -39,7 +39,12 @@ import {
   type RemoteCliConfig,
 } from "../config.js";
 import type { HostViewSnapshot } from "../launch-layout.js";
-import { loadRegistry, type RawRow, type RegistryEntry } from "../registry.js";
+import {
+  isManagedLocalKind,
+  loadRegistry,
+  type RawRow,
+  type RegistryEntry,
+} from "../registry.js";
 import {
   discoverSessions,
   discoverSessionsAsync,
@@ -57,7 +62,6 @@ import {
   planLayoutLaunch,
   projectForCwd,
   resumeArgvVerified,
-  sessionIdentitySlug,
   tabRunInvocation,
   type LayoutTab,
   type RestorePlanResult,
@@ -67,7 +71,16 @@ import {
   projectDelegatedExecutions,
   readMcpAttestationsFromStore,
 } from "../status-projection.js";
-import { localSessionAgentPanePid } from "../tmux.js";
+import {
+  localSessionAgentPanePid,
+  localSessionName,
+  slugify,
+} from "../tmux.js";
+import {
+  collectActiveWriters,
+  type ActiveWriterProbes,
+  type ExternalActiveWriter,
+} from "./active-writers.js";
 import { NativeTerminalClient } from "./client.js";
 import {
   collectNativeInventory,
@@ -931,6 +944,20 @@ function resolveLayoutFromConfig(config: RemoteCliConfig | undefined): LayoutCon
 }
 
 /**
+ * Normalize a pinned session run name so it matches `h2a run --name <slug>`
+ * (`assertSafeName`: `[A-Za-z0-9_-]`, max 64 chars) AND `localSessionName(slugify(slug))`
+ * preserving case (e.g. `K8s` -> `K8s` / `h2a-K8s`, `My App` -> `My-App` / `h2a-My-App`).
+ */
+export function safePinnedRunSlug(raw: string): string {
+  const slug = slugify(raw)
+    .replace(/[^A-Za-z0-9_-]/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64)
+    .replace(/-+$/g, "");
+  return slug || "session";
+}
+
+/**
  * Resolve the exact `group.pinned` entries (`ARCH.md §2`: `LocalPin`) into
  * panel rows. When `group.pinned` is absent, returns zero pins (never invents
  * pins from registry/history). Never substitutes another conversation by label
@@ -941,12 +968,13 @@ export function resolvePinnedRowsForGroup(args: {
   home: string;
   registryEntries: readonly RegistryEntry[];
   liveByConvId?: ReadonlyMap<string, RightPanelSession>;
+  externalByConvId?: ReadonlyMap<string, ExternalActiveWriter>;
   forceGateway?: "gateway" | "direct";
 }): {
   readonly pinned: readonly RightPanelPinnedRow[];
   readonly unsupportedSchemaVersion?: number;
 } {
-  const { group, home, registryEntries, liveByConvId, forceGateway } = args;
+  const { group, home, registryEntries, liveByConvId, externalByConvId, forceGateway } = args;
   if (isUnsupportedLayoutGroupVersion(group)) {
     const sv = typeof group.schemaVersion === "number" ? group.schemaVersion : -1;
     return { pinned: [], unsupportedSchemaVersion: sv };
@@ -986,16 +1014,34 @@ export function resolvePinnedRowsForGroup(args: {
       };
     }
 
+    const external = externalByConvId?.get(pin.convId);
+    if (external !== undefined) {
+      return {
+        convId: pin.convId,
+        label: pin.label,
+        state: "deferred",
+        reason: "active ailleurs",
+        activeElsewhere: external,
+      };
+    }
+
     const reg = latestByConvId.get(pin.convId);
     if (reg !== undefined && resumeArgvVerified(reg.tool)) {
-      const managedName =
-        reg.tmuxSession ?? (reg.id.startsWith("h2a-") ? reg.id : `h2a-${reg.id}`);
-      const runName = managedName.startsWith("h2a-")
-        ? managedName.slice(4)
-        : (reg.label ?? pin.label);
+      const rawRunName =
+        reg.tmuxSession !== undefined
+          ? reg.tmuxSession.startsWith("h2a-")
+            ? reg.tmuxSession.slice(4)
+            : (reg.label ?? pin.label)
+          : isManagedLocalKind(reg.kind)
+            ? reg.id.startsWith("h2a-")
+              ? reg.id.slice(4)
+              : reg.id
+            : (reg.label ?? pin.label);
+      const runSlug = safePinnedRunSlug(rawRunName);
+      const managedName = localSessionName(slugify(runSlug));
       const tab: LayoutTab = {
         cwd: reg.cwd,
-        label: runName,
+        label: runSlug,
         tool: reg.tool,
         sid: pin.convId,
         origin: "registry",
@@ -1035,10 +1081,11 @@ export function resolvePinnedRowsForGroup(args: {
     }
     if (candidateCwds.length === 1) {
       const cwd = candidateCwds[0]!;
-      const managedName = `h2a-${sessionIdentitySlug(pin.label)}`;
+      const runSlug = safePinnedRunSlug(pin.label);
+      const managedName = localSessionName(slugify(runSlug));
       const tab: LayoutTab = {
         cwd,
-        label: pin.label,
+        label: runSlug,
         tool: "claude",
         sid: pin.convId,
         origin: "scan",
@@ -1158,6 +1205,8 @@ export type BuildLiveRightPanelSnapshotOptions = Readonly<{
   progressivePortfolios?: ProgressivePortfolioHydrationOptions;
   /** Inc1 read-only lazy consultation mode: list layout.groups in order with pinned entries, zero cold scan. */
   consultationMode?: boolean;
+  /** Optional probes for external active-writer detection (tmux, ~/.claude/sessions, /proc, registry). */
+  activeWriterProbes?: ActiveWriterProbes;
   /** S2: gateway posture passed to the station plan decisions. */
   forceGateway?: "gateway" | "direct";
 }>;
@@ -1663,10 +1712,18 @@ export async function buildLiveRightPanelSnapshot(
     if (opts.consultationMode === true) {
       const localGroups = layoutCfg.groups.filter((g) => !g.remote);
       if (localGroups.length > 0) {
+        const pinnedConvIds = new Set<string>();
+        for (const g of localGroups) {
+          for (const pin of g.pinned ?? []) {
+            pinnedConvIds.add(pin.convId);
+          }
+        }
         const liveByConvId = new Map<string, RightPanelSession>();
         for (const entry of registryEntries) {
           if (!entry.convId) continue;
-          const managedName = entry.tmuxSession ?? `h2a-${entry.id}`;
+          const managedName =
+            entry.tmuxSession ??
+            (entry.id.startsWith("h2a-") ? entry.id : localSessionName(entry.id));
           const owner = resolveNativeOwner(managedName, nativeInventory);
           if (owner.state !== "found" || owner.session.status !== "running") continue;
           liveByConvId.set(entry.convId, {
@@ -1679,12 +1736,76 @@ export async function buildLiveRightPanelSnapshot(
             tool: entry.tool,
           });
         }
+
+        const writers = await collectActiveWriters({
+          home,
+          env,
+          registryRead,
+          nativeInventory,
+          convIds: pinnedConvIds,
+          ...(opts.activeWriterProbes !== undefined ? { probes: opts.activeWriterProbes } : {}),
+        });
+        if (!writers.tmuxKnown) degraded = true;
+
+        for (const [convId, nativeSessionId] of writers.nativeByConvId) {
+          if (liveByConvId.has(convId)) continue;
+          const nativeState = nativeInventory.sessions.find(
+            (s) => s.id === nativeSessionId && s.status === "running",
+          );
+          if (!nativeState) continue;
+          liveByConvId.set(convId, {
+            id: nativeSessionId,
+            label: nativeSessionId,
+            status: "running",
+            displayedHere: nativeSessionId === opts.currentSessionId,
+            controlledElsewhere:
+              nativeState.controlled === true && nativeSessionId !== opts.currentSessionId,
+            tool: "claude",
+          });
+        }
+
+        const externalByConvId = new Map<string, ExternalActiveWriter>();
+        for (const [convId, writer] of writers.externalByConvId) {
+          if (!liveByConvId.has(convId)) {
+            externalByConvId.set(convId, writer);
+          }
+        }
+        if (!writers.registryKnown) {
+          for (const convId of pinnedConvIds) {
+            if (!liveByConvId.has(convId) && !externalByConvId.has(convId)) {
+              externalByConvId.set(convId, {
+                source: "unknown",
+                detail: "registre illisible",
+              });
+            }
+          }
+        } else if (!writers.tmuxKnown) {
+          for (const convId of pinnedConvIds) {
+            if (!liveByConvId.has(convId) && !externalByConvId.has(convId)) {
+              externalByConvId.set(convId, {
+                source: "unknown",
+                detail: `tmux indisponible${writers.tmuxReason ? ` (${writers.tmuxReason})` : ""}`,
+              });
+            }
+          }
+        } else if (!nativeInventory.complete) {
+          for (const convId of pinnedConvIds) {
+            if (!liveByConvId.has(convId) && !externalByConvId.has(convId)) {
+              externalByConvId.set(convId, {
+                source: "unknown",
+                detail: "inventaire natif incomplet",
+              });
+            }
+          }
+        }
+
         const consultationGroups: RightPanelWorkspace[] = localGroups.map((g) => {
           const { pinned, unsupportedSchemaVersion } = resolvePinnedRowsForGroup({
             group: g,
             home,
             registryEntries,
             liveByConvId,
+            externalByConvId,
             ...(opts.forceGateway !== undefined ? { forceGateway: opts.forceGateway } : {}),
           });
           const liveSessions: RightPanelSession[] = [];

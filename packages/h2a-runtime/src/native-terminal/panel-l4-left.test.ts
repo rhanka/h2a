@@ -12,12 +12,18 @@ import {
   resolvePanelSide,
   type RemoteCliConfig,
 } from "../config.js";
+import { assertSafeName } from "../delegate.js";
 import type { RegistryEntry } from "../registry.js";
 import {
   renderNativeStatusBarLine,
   rightPanelStatusBarHitSpan,
   type NativeStatusBarSnapshot,
 } from "../status-projection.js";
+import { localSessionName, slugify } from "../tmux.js";
+import {
+  collectActiveWriters,
+  type ActiveWriterProbes,
+} from "./active-writers.js";
 import type { NativeTerminalClient } from "./client.js";
 import type {
   NativeTerminalControllerLease,
@@ -34,6 +40,11 @@ import {
   routePanelMouse,
   type RightPanelSnapshot,
 } from "./right-panel.js";
+import {
+  buildLiveRightPanelSnapshot,
+  resolvePinnedRowsForGroup,
+  safePinnedRunSlug,
+} from "./right-panel-snapshot.js";
 import { runStation, type StationHostClient } from "./station.js";
 
 const XtermTerminal = (
@@ -671,14 +682,17 @@ describe("Increment 1 — Read-only lazy consultation mode (7 groups, 23 pins, l
         if (!found) throw new Error(`missing ${id}`);
         return found;
       },
-      readOutput: async (id) => ({
-        generation: "gen-inc1",
-        incarnation: "inc-0",
-        chunks: [],
-        gap: null,
-        latestSeq: 0,
-        state: liveSessions.find((s) => s.id === id),
-      }),
+      readOutput: async (id) => {
+        const found = liveSessions.find((s) => s.id === id);
+        return {
+          generation: "gen-inc1",
+          incarnation: "inc-0",
+          chunks: [],
+          gap: null,
+          latestSeq: 0,
+          ...(found !== undefined ? { state: found } : {}),
+        };
+      },
       acquireController: async (id, controllerId) => {
         acquiredIds.push(id);
         return {
@@ -981,5 +995,967 @@ describe("Increment 1 — Read-only lazy consultation mode (7 groups, 23 pins, l
     expect(code).toBe(0);
     expect(execCalls).toEqual([]);
     expect(acquired).toEqual([livePin.managedName]);
+  }, 10_000);
+});
+
+describe("Increment 1.1 — Blocker 1: single-writer guard across tmux (h2a-*/remote-*/rc-*), ~/.claude/sessions, /proc & registry", () => {
+  it("detects active external writers from tmux, ~/.claude/sessions/*.json, /proc and registry, and marks them active ailleurs with no relaunch", async () => {
+    const root = makeScratchDir("inc11-writers-unit");
+    const home = join(root, "home");
+    const nowIso = new Date().toISOString();
+    const convTmuxH2a = "22222222-2222-4222-8222-100000000001";
+    const convTmuxRemote = "22222222-2222-4222-8222-100000000002";
+    const convTmuxRc = "22222222-2222-4222-8222-100000000003";
+    const convClaudeFile = "22222222-2222-4222-8222-100000000004";
+    const convProc = "22222222-2222-4222-8222-100000000005";
+    const convRegistryPid = "22222222-2222-4222-8222-100000000006";
+    const convDead = "22222222-2222-4222-8222-100000000007";
+
+    for (const proj of ["a", "b", "c", "d", "e", "f", "g"]) {
+      const cwd = join(home, "src", proj);
+      mkdirSync(cwd, { recursive: true });
+      const encoded = cwd.replace(/[^a-zA-Z0-9]/g, "-");
+      mkdirSync(join(home, ".claude", "projects", encoded), { recursive: true });
+    }
+    const writeTranscript = (proj: string, convId: string) => {
+      const cwd = join(home, "src", proj);
+      const encoded = cwd.replace(/[^a-zA-Z0-9]/g, "-");
+      writeFileSync(join(home, ".claude", "projects", encoded, `${convId}.jsonl`), "{}\n", "utf8");
+    };
+    writeTranscript("a", convTmuxH2a);
+    writeTranscript("b", convTmuxRemote);
+    writeTranscript("c", convTmuxRc);
+    writeTranscript("d", convClaudeFile);
+    writeTranscript("e", convProc);
+    writeTranscript("f", convRegistryPid);
+    writeTranscript("g", convDead);
+
+    // ~/.claude/sessions/<pid>.json (one live Claude PID, one stale dead PID for convDead)
+    const sessionsDir = join(home, ".claude", "sessions");
+    mkdirSync(sessionsDir, { recursive: true });
+    writeFileSync(
+      join(sessionsDir, "51004.json"),
+      JSON.stringify({ pid: 51004, sessionId: convClaudeFile, cwd: join(home, "src", "d") }),
+      "utf8",
+    );
+    writeFileSync(
+      join(sessionsDir, "51999.json"),
+      JSON.stringify({ pid: 51999, sessionId: convDead, cwd: join(home, "src", "g") }),
+      "utf8",
+    );
+
+    const registryPath = join(home, "registry.json");
+    const entries: RegistryEntry[] = [
+      {
+        id: "a",
+        tool: "claude",
+        kind: "local-tmux",
+        cwd: join(home, "src", "a"),
+        tmuxSession: "h2a-a",
+        label: "a",
+        convId: convTmuxH2a,
+        enrolledAt: nowIso,
+        lastSeenAt: nowIso,
+        source: "run",
+        sessionClass: "human",
+      },
+      {
+        id: "b",
+        tool: "claude",
+        kind: "local-tmux",
+        cwd: join(home, "src", "b"),
+        tmuxSession: "remote-b",
+        label: "b",
+        convId: convTmuxRemote,
+        enrolledAt: nowIso,
+        lastSeenAt: nowIso,
+        source: "run",
+        sessionClass: "human",
+      },
+      {
+        id: convRegistryPid,
+        tool: "claude",
+        kind: "local",
+        cwd: join(home, "src", "f"),
+        label: "f",
+        pid: 51006,
+        convId: convRegistryPid,
+        enrolledAt: nowIso,
+        lastSeenAt: nowIso,
+        source: "hook",
+        sessionClass: "human",
+      },
+    ];
+    writeFileSync(registryPath, JSON.stringify({ version: 1, entries }, null, 2), "utf8");
+
+    const probes: ActiveWriterProbes = {
+      listTmuxPanes: async () => ({
+        known: true,
+        panes: [
+          { sessionName: "h2a-a", panePid: 50001 },
+          { sessionName: "remote-b", panePid: 50002 },
+          {
+            sessionName: "rc-c",
+            panePid: 50003,
+            paneStartCommand: `claude --resume ${convTmuxRc}`,
+          },
+        ],
+      }),
+      listProcProcesses: () => [
+        { pid: 50003, ppid: 1, state: "S", argv: ["/bin/bash"] },
+        { pid: 51004, ppid: 1, state: "S", argv: ["/home/u/.local/bin/claude"] },
+        { pid: 51005, ppid: 1, state: "S", argv: ["claude", "--resume", convProc] },
+        { pid: 51006, ppid: 1, state: "S", argv: ["claude", "--model", "opus"] },
+        // Zombie for convDead must NOT block relaunch
+        { pid: 51007, ppid: 1, state: "Z", argv: ["claude", "--resume", convDead] },
+      ],
+    };
+
+    const writers = await collectActiveWriters({
+      home,
+      env: {},
+      registryPath,
+      probes,
+    });
+    expect(writers.externalByConvId.get(convTmuxH2a)).toMatchObject({
+      source: "tmux",
+      tmuxSession: "h2a-a",
+    });
+    expect(writers.externalByConvId.get(convTmuxRemote)).toMatchObject({
+      source: "tmux",
+      tmuxSession: "remote-b",
+    });
+    expect(writers.externalByConvId.get(convTmuxRc)).toMatchObject({
+      source: "tmux",
+      tmuxSession: "rc-c",
+    });
+    expect(writers.externalByConvId.get(convClaudeFile)).toMatchObject({
+      source: "claude-session",
+      pid: 51004,
+    });
+    expect(writers.externalByConvId.get(convProc)).toMatchObject({
+      source: "proc",
+      pid: 51005,
+    });
+    expect(writers.externalByConvId.get(convRegistryPid)).toMatchObject({
+      source: "registry",
+      pid: 51006,
+    });
+    expect(writers.externalByConvId.has(convDead)).toBe(false);
+
+    const config: RemoteCliConfig = {
+      layout: {
+        panelSide: "left",
+        groups: [
+          {
+            title: "P0",
+            open: true,
+            projects: ["a", "b", "c", "d", "e", "f", "g"],
+            pinned: [
+              { convId: convTmuxH2a, label: "A" },
+              { convId: convTmuxRemote, label: "B" },
+              { convId: convTmuxRc, label: "C" },
+              { convId: convClaudeFile, label: "D" },
+              { convId: convProc, label: "E" },
+              { convId: convRegistryPid, label: "F" },
+              { convId: convDead, label: "G" },
+            ],
+          },
+        ],
+      },
+    };
+    const snap = await buildLiveRightPanelSnapshot({
+      currentSessionId: "",
+      home,
+      config,
+      registryPath,
+      env: {},
+      consultationMode: true,
+      collectNative: async () => ({ complete: true, sessions: [], hosts: [] }),
+      activeWriterProbes: probes,
+    });
+    const pins = snap.workspaces[0]?.pinned ?? [];
+    for (const convId of [
+      convTmuxH2a,
+      convTmuxRemote,
+      convTmuxRc,
+      convClaudeFile,
+      convProc,
+      convRegistryPid,
+    ]) {
+      const row = pins.find((p) => p.convId === convId);
+      expect(row?.activeElsewhere).toBeDefined();
+      expect(row?.reason).toBe("active ailleurs");
+      expect(row?.relaunch).toBeUndefined();
+    }
+    const deadRow = pins.find((p) => p.convId === convDead);
+    expect(deadRow?.activeElsewhere).toBeUndefined();
+    expect(deadRow?.relaunch?.name).toBe("h2a-G");
+
+    // Verify native PID ancestry: a claude process running inside a live native
+    // session is classified as attachable native (NOT external activeElsewhere).
+    const convInNative = "22222222-2222-4222-8222-100000000099";
+    const nativeWriters = await collectActiveWriters({
+      home,
+      env: {},
+      registryPath,
+      nativeInventory: {
+        complete: true,
+        hosts: [],
+        sessions: [
+          {
+            id: "h2a-native-child",
+            socketPath: "/mock.sock",
+            pid: 70000,
+            status: "running",
+            generation: "g",
+            incarnation: "i",
+            latestSeq: 0,
+            exit: null,
+            stopSignal: null,
+            controlled: false,
+            controller: null,
+            controllerEpoch: 0,
+            cols: 80,
+            rows: 24,
+          },
+        ],
+      },
+      probes: {
+        listTmuxPanes: async () => ({ known: true, panes: [] }),
+        listProcProcesses: () => [
+          { pid: 70000, ppid: 1, state: "S", argv: ["/bin/bash"] },
+          { pid: 70001, ppid: 70000, state: "S", argv: ["claude", "--resume", convInNative] },
+        ],
+        listClaudeSessions: () => [{ pid: 70001, sessionId: convInNative }],
+      },
+    });
+    expect(nativeWriters.nativeByConvId.get(convInNative)).toBe("h2a-native-child");
+    expect(nativeWriters.externalByConvId.has(convInNative)).toBe(false);
+
+    // Verify fail-closed when registry.json is corrupt/unreadable.
+    const badReg = join(root, "corrupt-registry.json");
+    writeFileSync(badReg, "{not-json", "utf8");
+    const badSnap = await buildLiveRightPanelSnapshot({
+      currentSessionId: "",
+      home,
+      config,
+      registryPath: badReg,
+      env: {},
+      consultationMode: true,
+      collectNative: async () => ({ complete: true, sessions: [], hosts: [] }),
+      activeWriterProbes: {
+        listTmuxPanes: async () => ({ known: true, panes: [] }),
+        listProcProcesses: () => [],
+        listClaudeSessions: () => [],
+      },
+    });
+    const badDead = badSnap.workspaces[0]?.pinned?.find((p) => p.convId === convDead);
+    expect(badDead?.activeElsewhere?.source).toBe("unknown");
+    expect(badDead?.relaunch).toBeUndefined();
+  });
+
+  it("blocks click launch in runStation when an external writer is active (tmux rc-*, /proc, TOCTOU) and displays 'active ailleurs' with 0 launches", async () => {
+    const root = makeScratchDir("inc11-click-external");
+    const home = join(root, "home");
+    const h2aRoot = join(home, ".h2a");
+    mkdirSync(join(h2aRoot, "presence"), { recursive: true });
+
+    const convRc = "33333333-3333-4333-8333-100000000001";
+    const convToctou = "33333333-3333-4333-8333-100000000002";
+    for (const [proj, convId] of [
+      ["k8s", convRc],
+      ["sentropic", convToctou],
+    ] as const) {
+      const cwd = join(home, "src", proj);
+      mkdirSync(cwd, { recursive: true });
+      const encoded = cwd.replace(/[^a-zA-Z0-9]/g, "-");
+      mkdirSync(join(home, ".claude", "projects", encoded), { recursive: true });
+      writeFileSync(join(home, ".claude", "projects", encoded, `${convId}.jsonl`), "{}\n", "utf8");
+    }
+
+    const registryPath = join(home, "registry.json");
+    writeFileSync(registryPath, JSON.stringify({ version: 1, entries: [] }, null, 2), "utf8");
+    const config: RemoteCliConfig = {
+      layout: {
+        panelSide: "left",
+        groups: [
+          {
+            title: "P0",
+            open: true,
+            projects: ["k8s", "sentropic"],
+            pinned: [
+              { convId: convRc, label: "K8s" },
+              { convId: convToctou, label: "Sentropic" },
+            ],
+          },
+        ],
+      },
+    };
+
+    // Simulate TOCTOU: `convToctou` is dead during initialRefresh, then starts in /proc BEFORE click!
+    let toctouProcessRunning = false;
+    const probes: ActiveWriterProbes = {
+      listTmuxPanes: async () => ({
+        known: true,
+        panes: [
+          {
+            sessionName: "rc-k8s",
+            panePid: 62001,
+            paneStartCommand: `claude --resume ${convRc}`,
+          },
+        ],
+      }),
+      listProcProcesses: () =>
+        toctouProcessRunning
+          ? [{ pid: 62002, ppid: 1, state: "S", argv: ["claude", "--resume", convToctou] }]
+          : [],
+    };
+
+    const execCalls: string[][] = [];
+    const cards: string[] = [];
+    const stdin = new FakeInput();
+    const stdout = new FakeTtyOut(120, 40);
+    let stage = 0;
+
+    const code = await runStation(
+      {
+        stdin: stdin as unknown as NodeJS.ReadStream,
+        stdout: stdout as unknown as NodeJS.WriteStream,
+        now: () => Date.now(),
+        delay: (ms) => new Promise((r) => setTimeout(r, ms)),
+        onResize: () => {},
+        offResize: () => {},
+        endpoints: () => [],
+        connect: async () => {
+          throw new Error("no native hosts");
+        },
+        execH2a: async (req) => {
+          execCalls.push([...req.args]);
+          return { ok: true, stdout: "" };
+        },
+      },
+      {
+        locale: "fr",
+        lazy: true,
+        panel: {
+          side: "left",
+          width: 36,
+          snapshotOptions: {
+            home,
+            config,
+            registryPath,
+            h2aRoot,
+            env: {},
+            trackSources: [],
+            activeWriterProbes: probes,
+          },
+        },
+        createStatusBar: (id) =>
+          createNativeStatusBar(id, stdout as unknown as NodeJS.WriteStream, () => Date.now()),
+        onCrashLog: () => {},
+        onEvent: (ev) => {
+          if (
+            stage === 0 &&
+            ev.type === "snapshot" &&
+            ev.snapshot.workspaces[0]?.pinned?.[0]?.activeElsewhere?.tmuxSession === "rc-k8s"
+          ) {
+            stage = 1;
+            // Click K8s (row 3, col 5) — active in tmux rc-k8s!
+            setImmediate(() => {
+              stdin.emit("data", Buffer.from("\x1b[<0;5;3M\x1b[<0;5;3m"));
+            });
+          } else if (ev.type === "card") {
+            cards.push(ev.text);
+            if (stage === 1) {
+              stage = 2;
+              // Dismiss card, start external claude --resume for Sentropic (TOCTOU!), then click row 4!
+              toctouProcessRunning = true;
+              setImmediate(() => {
+                stdin.emit("data", Buffer.from("\x1b"));
+                setImmediate(() => {
+                  stdin.emit("data", Buffer.from("\x1b[<0;5;4M\x1b[<0;5;4m"));
+                });
+              });
+            } else if (stage === 2) {
+              stage = 3;
+              setImmediate(() => {
+                stdin.emit("data", Buffer.from([0x1c]));
+              });
+            }
+          }
+        },
+      },
+    );
+
+    expect(code).toBe(0);
+    expect(execCalls).toEqual([]);
+    expect(cards.some((c) => c.includes("K8s") && c.includes("active ailleurs") && c.includes("rc-k8s"))).toBe(true);
+    expect(cards.some((c) => c.includes("Sentropic") && c.includes("active ailleurs"))).toBe(true);
+    const plain = stdout.text().replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+    expect(plain).toContain("active ailleurs");
+  }, 10_000);
+});
+
+describe("Increment 1.1 — Blocker 2: case-preserving slug alignment (K8s, Sentropic, Immo, spaces & legacy prefixes)", () => {
+  it("aligns relaunch.name with localSessionName(slugify(runName)) and passes slugified safe --name", () => {
+    const root = makeScratchDir("inc11-case-unit");
+    const home = join(root, "home");
+    const nowIso = new Date().toISOString();
+
+    const makeTranscript = (proj: string, convId: string) => {
+      const cwd = join(home, "src", proj);
+      mkdirSync(cwd, { recursive: true });
+      const encoded = cwd.replace(/[^a-zA-Z0-9]/g, "-");
+      mkdirSync(join(home, ".claude", "projects", encoded), { recursive: true });
+      writeFileSync(join(home, ".claude", "projects", encoded, `${convId}.jsonl`), "{}\n", "utf8");
+      return cwd;
+    };
+
+    const convK8s = "44444444-4444-4444-8444-100000000001";
+    const convSentropic = "44444444-4444-4444-8444-100000000002";
+    const convImmo = "44444444-4444-4444-8444-100000000003";
+    const convSpace = "44444444-4444-4444-8444-100000000004";
+    const convLegacyRemote = "44444444-4444-4444-8444-100000000005";
+    const convLegacyRc = "44444444-4444-4444-8444-100000000006";
+
+    makeTranscript("k8s", convK8s);
+    makeTranscript("sentropic", convSentropic);
+    makeTranscript("immo", convImmo);
+    makeTranscript("my-app", convSpace);
+    const legacyRemoteCwd = join(home, "src", "legacy-remote");
+    const legacyRcCwd = join(home, "src", "legacy-rc");
+    mkdirSync(legacyRemoteCwd, { recursive: true });
+    mkdirSync(legacyRcCwd, { recursive: true });
+
+    const registryEntries: RegistryEntry[] = [
+      {
+        id: "remote-K8sLegacy",
+        tool: "claude",
+        kind: "local-tmux",
+        cwd: legacyRemoteCwd,
+        tmuxSession: "remote-K8sLegacy",
+        label: "K8s Legacy",
+        convId: convLegacyRemote,
+        enrolledAt: nowIso,
+        lastSeenAt: nowIso,
+        source: "run",
+        sessionClass: "human",
+      },
+      {
+        id: "rc-immo",
+        tool: "claude",
+        kind: "local-tmux",
+        cwd: legacyRcCwd,
+        tmuxSession: "rc-immo",
+        convId: convLegacyRc,
+        enrolledAt: nowIso,
+        lastSeenAt: nowIso,
+        source: "run",
+        sessionClass: "human",
+      },
+    ];
+
+    const { pinned } = resolvePinnedRowsForGroup({
+      group: {
+        title: "Mixed",
+        open: true,
+        projects: ["k8s", "sentropic", "immo", "my-app"],
+        pinned: [
+          { convId: convK8s, label: "K8s" },
+          { convId: convSentropic, label: "Sentropic" },
+          { convId: convImmo, label: "Immo" },
+          { convId: convSpace, label: "My App" },
+          { convId: convLegacyRemote, label: "K8s Legacy" },
+          { convId: convLegacyRc, label: "Immo" },
+        ],
+      },
+      home,
+      registryEntries,
+    });
+
+    const expected: ReadonlyArray<{ convId: string; expectedArgName: string; expectedSession: string }> = [
+      { convId: convK8s, expectedArgName: "K8s", expectedSession: "h2a-K8s" },
+      { convId: convSentropic, expectedArgName: "Sentropic", expectedSession: "h2a-Sentropic" },
+      { convId: convImmo, expectedArgName: "Immo", expectedSession: "h2a-Immo" },
+      { convId: convSpace, expectedArgName: "My-App", expectedSession: "h2a-My-App" },
+      { convId: convLegacyRemote, expectedArgName: "K8s-Legacy", expectedSession: "h2a-K8s-Legacy" },
+      { convId: convLegacyRc, expectedArgName: "Immo", expectedSession: "h2a-Immo" },
+    ];
+
+    for (const item of expected) {
+      const row = pinned.find((p) => p.convId === item.convId);
+      expect(row?.relaunch).toBeDefined();
+      const args = row!.relaunch!.args;
+      const nameIdx = args.indexOf("--name");
+      expect(nameIdx).toBeGreaterThan(-1);
+      const passedName = args[nameIdx + 1]!;
+      expect(passedName).toBe(item.expectedArgName);
+      expect(passedName).toBe(safePinnedRunSlug(passedName));
+      expect(() => assertSafeName(passedName)).not.toThrow();
+      expect(row!.relaunch!.name).toBe(item.expectedSession);
+      expect(row!.relaunch!.name).toBe(localSessionName(slugify(passedName)));
+    }
+  });
+
+  it("launches and immediately attaches K8s, Sentropic and Immo on click in runStation using exact h2a run naming", async () => {
+    const cases = [
+      { label: "K8s", project: "k8s", convId: "55555555-5555-4555-8555-100000000001" },
+      { label: "Sentropic", project: "sentropic", convId: "55555555-5555-4555-8555-100000000002" },
+      { label: "Immo", project: "immo", convId: "55555555-5555-4555-8555-100000000003" },
+    ] as const;
+
+    for (const testCase of cases) {
+      const root = makeScratchDir(`inc11-case-station-${testCase.project}`);
+      const home = join(root, "home");
+      const h2aRoot = join(home, ".h2a");
+      mkdirSync(join(h2aRoot, "presence"), { recursive: true });
+      const cwd = join(home, "src", testCase.project);
+      mkdirSync(cwd, { recursive: true });
+      const encoded = cwd.replace(/[^a-zA-Z0-9]/g, "-");
+      mkdirSync(join(home, ".claude", "projects", encoded), { recursive: true });
+      writeFileSync(
+        join(home, ".claude", "projects", encoded, `${testCase.convId}.jsonl`),
+        "{}\n",
+        "utf8",
+      );
+      const registryPath = join(home, "registry.json");
+      writeFileSync(registryPath, JSON.stringify({ version: 1, entries: [] }, null, 2), "utf8");
+      const config: RemoteCliConfig = {
+        layout: {
+          panelSide: "left",
+          groups: [
+            {
+              title: "P0",
+              open: true,
+              projects: [testCase.project],
+              pinned: [{ convId: testCase.convId, label: testCase.label }],
+            },
+          ],
+        },
+      };
+
+      const endpoint = join(root, "host.sock");
+      const liveSessions: NativeTerminalSessionState[] = [];
+      const displayedIds: string[] = [];
+      const execCalls: string[][] = [];
+
+      const client: StationHostClient = {
+        ping: async () => ({ generation: "gen-case", hostPid: 9991, protocolVersion: 1 }),
+        list: async () => liveSessions,
+        state: async (id) => {
+          const s = liveSessions.find((x) => x.id === id);
+          if (!s) throw new Error(`missing ${id}`);
+          return s;
+        },
+        readOutput: async (id) => {
+          const found = liveSessions.find((x) => x.id === id);
+          return {
+            generation: "gen-case",
+            incarnation: "inc-case",
+            chunks: [],
+            gap: null,
+            latestSeq: 0,
+            ...(found !== undefined ? { state: found } : {}),
+          };
+        },
+        acquireController: async (id, controllerId) => {
+          const idx = liveSessions.findIndex((x) => x.id === id);
+          if (idx >= 0) {
+            liveSessions[idx] = { ...liveSessions[idx]!, controlled: true, controllerEpoch: 1 };
+          }
+          return {
+            role: "controller",
+            id,
+            generation: "gen-case",
+            incarnation: "inc-case",
+            epoch: 1,
+            controllerId,
+          };
+        },
+        releaseController: async (lease) => ({
+          id: lease.id,
+          generation: lease.generation,
+          incarnation: lease.incarnation,
+          controllerEpoch: lease.epoch,
+        }),
+        write: async () => undefined,
+        resize: async () => undefined,
+        close: () => {},
+      };
+
+      const stdin = new FakeInput();
+      const stdout = new FakeTtyOut(120, 40);
+      let clicked = false;
+
+      const code = await runStation(
+        {
+          stdin: stdin as unknown as NodeJS.ReadStream,
+          stdout: stdout as unknown as NodeJS.WriteStream,
+          now: () => Date.now(),
+          delay: (ms) => new Promise((r) => setTimeout(r, ms)),
+          onResize: () => {},
+          offResize: () => {},
+          endpoints: () => [endpoint],
+          connect: async () => client,
+          execH2a: async (req) => {
+            execCalls.push([...req.args]);
+            // Reproduce exact `index.ts:6649` + `index.ts:6943` behavior!
+            const idx = req.args.indexOf("--name");
+            const nameArg = idx >= 0 ? req.args[idx + 1]! : req.cwd;
+            assertSafeName(nameArg);
+            const createdId = localSessionName(slugify(nameArg));
+            liveSessions.push({
+              id: createdId,
+              generation: "gen-case",
+              incarnation: "inc-case",
+              pid: 63001,
+              status: "running",
+              latestSeq: 0,
+              exit: null,
+              stopSignal: null,
+              controlled: false,
+              controller: null,
+              controllerEpoch: 0,
+              cols: 88,
+              rows: 39,
+            });
+            return { ok: true, stdout: "" };
+          },
+        },
+        {
+          locale: "en",
+          lazy: true,
+          panel: {
+            side: "left",
+            width: 32,
+            snapshotOptions: {
+              home,
+              config,
+              registryPath,
+              h2aRoot,
+              env: {},
+              trackSources: [],
+              activeWriterProbes: {
+                listTmuxPanes: async () => ({ known: true, panes: [] }),
+                listProcProcesses: () => [],
+              },
+            },
+          },
+          createStatusBar: (id) =>
+            createNativeStatusBar(id, stdout as unknown as NodeJS.WriteStream, () => Date.now()),
+          onCrashLog: () => {},
+          onEvent: (ev) => {
+            if (!clicked && ev.type === "snapshot") {
+              clicked = true;
+              setImmediate(() => {
+                stdin.emit("data", Buffer.from("\x1b[<0;5;3M\x1b[<0;5;3m"));
+              });
+            }
+            if (ev.type === "displayed") {
+              displayedIds.push(ev.sessionId);
+              setImmediate(() => {
+                stdin.emit("data", Buffer.from([0x1c]));
+              });
+            }
+          },
+        },
+      );
+
+      expect(code).toBe(0);
+      expect(execCalls).toHaveLength(1);
+      expect(execCalls[0]).toContain("--name");
+      expect(execCalls[0]).toContain(testCase.label);
+      expect(displayedIds).toEqual([`h2a-${testCase.label}`]);
+    }
+  }, 15_000);
+});
+
+describe("Increment 1.1 — Blocker 3: initial click race waits for initialRefresh / #resolveOwner before launching", () => {
+  it("attaches without launching when an already-live native pin is clicked immediately BEFORE slow initialRefresh finishes", async () => {
+    const root = makeScratchDir("inc11-initial-race");
+    const home = join(root, "home");
+    const h2aRoot = join(home, ".h2a");
+    mkdirSync(join(h2aRoot, "presence"), { recursive: true });
+    const { config, registryPath, allPins } = make7Group23PinDataset(home);
+    const livePin = allPins[0]!; // k8s in P0 (row 3)
+    const endpoint = join(root, "host-slow-race.sock");
+
+    let liveSession: NativeTerminalSessionState = {
+      id: livePin.managedName,
+      generation: "gen-race",
+      incarnation: "inc-race",
+      pid: 64_000,
+      status: "running",
+      latestSeq: 0,
+      exit: null,
+      stopSignal: null,
+      controlled: false,
+      controller: null,
+      controllerEpoch: 0,
+      cols: 88,
+      rows: 39,
+    };
+
+    const acquired: string[] = [];
+    const displayed: string[] = [];
+    const execCalls: string[][] = [];
+    let initialRefreshFinished = false;
+
+    const client: StationHostClient = {
+      ping: async () => ({ generation: "gen-race", hostPid: 9992, protocolVersion: 1 }),
+      list: async () => [liveSession],
+      state: async () => liveSession,
+      readOutput: async () => ({
+        generation: "gen-race",
+        incarnation: "inc-race",
+        chunks: [],
+        gap: null,
+        latestSeq: 0,
+        state: liveSession,
+      }),
+      acquireController: async (id, controllerId) => {
+        acquired.push(id);
+        liveSession = { ...liveSession, controlled: true, controllerEpoch: 1 };
+        return {
+          role: "controller",
+          id,
+          generation: "gen-race",
+          incarnation: "inc-race",
+          epoch: 1,
+          controllerId,
+        };
+      },
+      releaseController: async (lease) => ({
+        id: lease.id,
+        generation: lease.generation,
+        incarnation: lease.incarnation,
+        controllerEpoch: lease.epoch,
+      }),
+      write: async () => undefined,
+      resize: async () => undefined,
+      close: () => {},
+    };
+
+    const stdin = new FakeInput();
+    let clickedEarly = false;
+    const stdout = {
+      columns: 120,
+      rows: 45,
+      isTTY: false,
+      write(chunk: string) {
+        const plain = String(chunk).replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+        // Click row 3 (k8s) IMMEDIATELY on shellSeed first paint — BEFORE slow 250ms initialRefresh finishes!
+        if (!clickedEarly && plain.includes("P0 (2)") && plain.includes("k8s")) {
+          clickedEarly = true;
+          expect(initialRefreshFinished).toBe(false);
+          setImmediate(() => {
+            stdin.emit("data", Buffer.from("\x1b[<0;5;3M\x1b[<0;5;3m"));
+          });
+        }
+        return true;
+      },
+    };
+
+    const code = await runStation(
+      {
+        stdin: stdin as unknown as NodeJS.ReadStream,
+        stdout: stdout as unknown as NodeJS.WriteStream,
+        now: () => Date.now(),
+        delay: (ms) => new Promise((r) => setTimeout(r, ms)),
+        onResize: () => {},
+        offResize: () => {},
+        endpoints: () => [endpoint],
+        connect: async () => {
+          await new Promise((r) => setTimeout(r, 250));
+          initialRefreshFinished = true;
+          return client;
+        },
+        execH2a: async (req) => {
+          execCalls.push([...req.args]);
+          return { ok: true, stdout: "" };
+        },
+      },
+      {
+        locale: "en",
+        lazy: true,
+        panel: {
+          side: "left",
+          width: 32,
+          snapshotOptions: {
+            home,
+            config,
+            registryPath,
+            h2aRoot,
+            env: {},
+            trackSources: [],
+            activeWriterProbes: {
+              listTmuxPanes: async () => ({ known: true, panes: [] }),
+              listProcProcesses: () => [],
+            },
+          },
+        },
+        createStatusBar: (id) =>
+          createNativeStatusBar(id, stdout as unknown as NodeJS.WriteStream, () => Date.now()),
+        onCrashLog: () => {},
+        onEvent: (ev) => {
+          if (ev.type === "displayed") {
+            displayed.push(ev.sessionId);
+            setImmediate(() => {
+              stdin.emit("data", Buffer.from([0x1c]));
+            });
+          }
+        },
+      },
+    );
+
+    expect(code).toBe(0);
+    expect(clickedEarly).toBe(true);
+    expect(initialRefreshFinished).toBe(true);
+    expect(execCalls).toEqual([]);
+    expect(acquired).toEqual([livePin.managedName]);
+    expect(displayed).toEqual([livePin.managedName]);
+  }, 10_000);
+
+  it("probes #resolveOwner before launching even when a live native session is absent from registry.json", async () => {
+    const root = makeScratchDir("inc11-resolve-owner-unregistered");
+    const home = join(root, "home");
+    const h2aRoot = join(home, ".h2a");
+    mkdirSync(join(h2aRoot, "presence"), { recursive: true });
+    const convId = "66666666-6666-4666-8666-100000000001";
+    const cwd = join(home, "src", "k8s");
+    mkdirSync(cwd, { recursive: true });
+    const encoded = cwd.replace(/[^a-zA-Z0-9]/g, "-");
+    mkdirSync(join(home, ".claude", "projects", encoded), { recursive: true });
+    writeFileSync(join(home, ".claude", "projects", encoded, `${convId}.jsonl`), "{}\n", "utf8");
+    const registryPath = join(home, "registry.json");
+    writeFileSync(registryPath, JSON.stringify({ version: 1, entries: [] }, null, 2), "utf8");
+
+    const config: RemoteCliConfig = {
+      layout: {
+        panelSide: "left",
+        groups: [
+          {
+            title: "P0",
+            open: true,
+            projects: ["k8s"],
+            pinned: [{ convId, label: "K8s" }],
+          },
+        ],
+      },
+    };
+    const endpoint = join(root, "host-unreg.sock");
+    let liveSession: NativeTerminalSessionState = {
+      id: "h2a-K8s",
+      generation: "gen-unreg",
+      incarnation: "inc-unreg",
+      pid: 65_000,
+      status: "running",
+      latestSeq: 0,
+      exit: null,
+      stopSignal: null,
+      controlled: false,
+      controller: null,
+      controllerEpoch: 0,
+      cols: 88,
+      rows: 39,
+    };
+    const acquired: string[] = [];
+    const execCalls: string[][] = [];
+    const client: StationHostClient = {
+      ping: async () => ({ generation: "gen-unreg", hostPid: 9993, protocolVersion: 1 }),
+      list: async () => [liveSession],
+      state: async () => liveSession,
+      readOutput: async () => ({
+        generation: "gen-unreg",
+        incarnation: "inc-unreg",
+        chunks: [],
+        gap: null,
+        latestSeq: 0,
+        state: liveSession,
+      }),
+      acquireController: async (id, controllerId) => {
+        acquired.push(id);
+        liveSession = { ...liveSession, controlled: true, controllerEpoch: 1 };
+        return {
+          role: "controller",
+          id,
+          generation: "gen-unreg",
+          incarnation: "inc-unreg",
+          epoch: 1,
+          controllerId,
+        };
+      },
+      releaseController: async (lease) => ({
+        id: lease.id,
+        generation: lease.generation,
+        incarnation: lease.incarnation,
+        controllerEpoch: lease.epoch,
+      }),
+      write: async () => undefined,
+      resize: async () => undefined,
+      close: () => {},
+    };
+
+    const stdin = new FakeInput();
+    const stdout = new FakeTtyOut(120, 40);
+    let clicked = false;
+
+    const code = await runStation(
+      {
+        stdin: stdin as unknown as NodeJS.ReadStream,
+        stdout: stdout as unknown as NodeJS.WriteStream,
+        now: () => Date.now(),
+        delay: (ms) => new Promise((r) => setTimeout(r, ms)),
+        onResize: () => {},
+        offResize: () => {},
+        endpoints: () => [endpoint],
+        connect: async () => client,
+        execH2a: async (req) => {
+          execCalls.push([...req.args]);
+          return { ok: true, stdout: "" };
+        },
+      },
+      {
+        locale: "en",
+        lazy: true,
+        panel: {
+          side: "left",
+          width: 32,
+          snapshotOptions: {
+            home,
+            config,
+            registryPath,
+            h2aRoot,
+            env: {},
+            trackSources: [],
+            activeWriterProbes: {
+              listTmuxPanes: async () => ({ known: true, panes: [] }),
+              listProcProcesses: () => [],
+            },
+          },
+        },
+        createStatusBar: (id) =>
+          createNativeStatusBar(id, stdout as unknown as NodeJS.WriteStream, () => Date.now()),
+        onCrashLog: () => {},
+        onEvent: (ev) => {
+          if (!clicked && ev.type === "snapshot") {
+            clicked = true;
+            setImmediate(() => {
+              stdin.emit("data", Buffer.from("\x1b[<0;5;3M\x1b[<0;5;3m"));
+            });
+          }
+          if (ev.type === "displayed" && ev.sessionId === "h2a-K8s") {
+            setImmediate(() => {
+              stdin.emit("data", Buffer.from([0x1c]));
+            });
+          }
+        },
+      },
+    );
+
+    expect(code).toBe(0);
+    expect(execCalls).toEqual([]);
+    expect(acquired).toEqual(["h2a-K8s"]);
   }, 10_000);
 });
