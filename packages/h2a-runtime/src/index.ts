@@ -267,6 +267,8 @@ import {
 import {
   getLayoutConfig,
   isLayoutGroupOpen,
+  layoutGroupKey,
+  matchLayoutGroupsByQuery,
   setLayoutGroupOpen,
 } from "./config.js";
 import { humanOutputText } from "./human-output.js";
@@ -10659,14 +10661,12 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
           });
           return;
         }
-        const norm = (s: string) =>
-          s
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, "-")
-            .replace(/^-+|-+$/g, "");
         const cfg = getLayoutConfig();
-        const needRemote = cfg.groups.some(
-          (g) => g.remote && (!group || norm(g.title) === norm(group)),
+        // ARCH.md §1 L1.2: select requested OPEN remote groups before probing
+        // so a closed remote group never triggers a remote connection.
+        const candidateGroups = group ? matchLayoutGroupsByQuery(cfg.groups, group) : cfg.groups;
+        const needRemote = candidateGroups.some(
+          (g) => g.remote && isLayoutGroupOpen(g),
         );
 
         const restoreOpts: RestoreOptions = {};
@@ -10940,11 +10940,15 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
     .option("--json", "emit structured JSON")
     .action((opts: { json?: boolean }) => {
       const cfg = getLayoutConfig();
-      const rows = cfg.groups.map((g) => ({
+      const rows = cfg.groups.map((g, idx) => ({
+        key: layoutGroupKey(g, idx),
+        ...(g.id !== undefined ? { id: g.id } : {}),
         title: g.title,
         open: isLayoutGroupOpen(g),
+        permanent: g.permanent === true,
         remote: g.remote === true,
         projects: g.projects ?? [],
+        ...(g.readOnlyReason !== undefined ? { readOnlyReason: g.readOnlyReason } : {}),
       }));
       if (opts.json) {
         process.stdout.write(JSON.stringify({ kind: "h2a.layout.portfolios", groups: rows }, null, 2) + "\n");
@@ -10956,35 +10960,64 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
       }
       for (const row of rows) {
         const state = row.open ? "open" : "closed";
-        const kind = row.remote ? " remote" : "";
-        process.stdout.write(`${row.open ? "▾" : "▸"} ${row.title} [${state}${kind}] (${row.projects.length} project(s))\n`);
+        const flags = [
+          state,
+          ...(row.permanent ? ["permanent"] : []),
+          ...(row.remote ? ["remote"] : []),
+          ...(row.readOnlyReason ? [`read-only:${row.readOnlyReason}`] : []),
+        ].join(" ");
+        const idTag = row.id ? ` [${row.id}]` : "";
+        process.stdout.write(`${row.open ? "▾" : "▸"} ${row.title}${idTag} [${flags}] (${row.projects.length} project(s))\n`);
       }
     });
+
+  const emitPortfolioMutationResult = (
+    portfolio: string,
+    open: boolean,
+    res: ReturnType<typeof setLayoutGroupOpen>,
+  ): void => {
+    const status = res.status ?? (res.found ? "saved" : "not-found");
+    if (status === "saved") {
+      const label = res.group?.title ?? portfolio;
+      const actionWord = open ? "opened" : "closed";
+      const alreadyWord = open ? "already open" : "already closed";
+      process.stdout.write(
+        `[h2a] portfolio "${label}" ${actionWord}${res.changed ? " (saved)" : ` (${alreadyWord})`}\n`,
+      );
+      return;
+    }
+    process.exitCode = 1;
+    if (status === "not-found") {
+      process.stderr.write(`[h2a] portfolio not found: "${portfolio}"\n`);
+      return;
+    }
+    if (status === "ambiguous") {
+      const detail = res.matches && res.matches.length > 0 ? ` (${res.matches.join(", ")})` : "";
+      process.stderr.write(`[h2a] portfolio key ambiguous: "${portfolio}"${detail}\n`);
+      return;
+    }
+    if (status === "permanent") {
+      const label = res.group?.title ?? portfolio;
+      process.stderr.write(`[h2a] portfolio "${label}" is permanent and cannot be closed\n`);
+      return;
+    }
+    process.stderr.write(
+      `[h2a] failed to update portfolio "${portfolio}": ${res.reason ?? "write error"}\n`,
+    );
+  };
 
   layoutCommand
     .command("open <portfolio>")
     .description("Open a configured portfolio (`layout.groups[].open = true`) and persist to config")
     .action((portfolio: string) => {
-      const res = setLayoutGroupOpen(portfolio, true);
-      if (!res.found) {
-        process.stderr.write(`[h2a] portfolio not found: "${portfolio}"\n`);
-        process.exitCode = 1;
-        return;
-      }
-      process.stdout.write(`[h2a] portfolio "${portfolio}" opened${res.changed ? " (saved)" : " (already open)"}\n`);
+      emitPortfolioMutationResult(portfolio, true, setLayoutGroupOpen(portfolio, true));
     });
 
   layoutCommand
     .command("close <portfolio>")
     .description("Close a configured portfolio (`layout.groups[].open = false`) so restore skips it and persist to config")
     .action((portfolio: string) => {
-      const res = setLayoutGroupOpen(portfolio, false);
-      if (!res.found) {
-        process.stderr.write(`[h2a] portfolio not found: "${portfolio}"\n`);
-        process.exitCode = 1;
-        return;
-      }
-      process.stdout.write(`[h2a] portfolio "${portfolio}" closed${res.changed ? " (saved)" : " (already closed)"}\n`);
+      emitPortfolioMutationResult(portfolio, false, setLayoutGroupOpen(portfolio, false));
     });
 
   program

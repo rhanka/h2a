@@ -287,7 +287,17 @@ describe("portfolio open/closed state in layout.groups (L1)", () => {
 
     const opened = setLayoutGroupOpen("portfolio 2", true);
     expect(opened).toMatchObject({ found: true, changed: true, group: { title: "portfolio 2", open: true } });
-    expect(setLayoutGroupOpen("portfolio 2", true)).toMatchObject({ found: true, changed: false });
-    expect(setLayoutGroupOpen("missing-portfolio", false)).toEqual({ found: false, changed: false });
+    expect(setLayoutGroupOpen("portfolio 2", true)).toMatchObject({
+      ok: true,
+      status: "saved",
+      found: true,
+      changed: false,
+    });
+    expect(setLayoutGroupOpen("missing-portfolio", false)).toEqual({
+      ok: false,
+      status: "not-found",
+      found: false,
+      changed: false,
+    });
   });
 });

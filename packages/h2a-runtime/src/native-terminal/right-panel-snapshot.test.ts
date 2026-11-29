@@ -923,9 +923,11 @@ describe("S2 canal des restaurables (plan 09-S2)", () => {
     expect(scanCalls).toBe(1);
 
     const byTitle = new Map(snap.workspaces.map((w) => [w.title, w]));
-    // A tab exists only with a live line or a restorable row: config order,
-    // deduplicated, `other` last, no empty tab (NB-10: `empty` excluded).
-    expect(snap.workspaces.map((w) => w.title)).toEqual(["core", "other"]);
+    // ARCH.md §1 L1.3: every configured local portfolio stays reachable even
+    // when empty, in config order, with synthetic `other` last.
+    expect(snap.workspaces.map((w) => w.title)).toEqual(["core", "empty", "other"]);
+    expect(byTitle.get("empty")!.isConfiguredGroup).toBe(true);
+    expect(byTitle.get("other")!.isConfiguredGroup).toBe(false);
     // The live sessions stay live lines.
     expect(byTitle.get("core")!.sessions.map((s) => s.id)).toEqual(["h2a-live-one", "h2a-live-two"]);
 
@@ -1250,12 +1252,19 @@ describe("S2 canal des restaurables (plan 09-S2)", () => {
         state: "running",
         origin: "cli:h2a-delegate",
         sessionId: "h2a-sub-job-1",
+        nativeBinding: {
+          sessionId: "h2a-sub-job-1",
+          socketPath: "/fake/host-1.sock",
+          generation: "gen-1",
+          incarnation: "inc-1",
+          pid: process.pid,
+        },
       },
       {
         id: "claude:swarm:01~Planner",
         label: "Planner",
         tool: "claude",
-        state: "running",
+        state: "registered",
         origin: "h2a-subagent",
       },
     ]);

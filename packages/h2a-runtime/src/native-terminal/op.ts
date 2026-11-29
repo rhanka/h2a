@@ -593,9 +593,7 @@ function defaultStationRuntime(pinnedSocket?: string): StationRuntime {
     connect: (socketPath) => connectExisting(socketPath, false),
     proveAbsent: proveNativeTerminalEndpointAbsent,
     execH2a: stationExecH2a,
-    setPortfolioOpen: (title, open) => {
-      setLayoutGroupOpen(title, open);
-    },
+    setPortfolioOpen: (groupKey, open) => setLayoutGroupOpen(groupKey, open),
   };
 }
 

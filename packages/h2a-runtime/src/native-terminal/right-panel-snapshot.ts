@@ -32,8 +32,11 @@ import { fileURLToPath } from "node:url";
 import {
   isLayoutGroupOpen,
   isUnsupportedLayoutGroupVersion,
+  isValidUlid,
+  layoutGroupKey,
   normalizeLayoutConfig,
   readRemoteConfig,
+  SYNTHETIC_OTHER_GROUP_KEY,
   type LayoutConfig,
   type LayoutGroup,
   type RemoteCliConfig,
@@ -68,14 +71,18 @@ import {
   type TabLaunchDecision,
 } from "../restore-plan.js";
 import {
-  projectDelegatedExecutions,
   readMcpAttestationsFromStore,
 } from "../status-projection.js";
 import {
-  localSessionAgentPanePid,
   localSessionName,
   slugify,
 } from "../tmux.js";
+import {
+  projectChildrenForConductor,
+  readSubagentRegistryProjection,
+  type SubagentProjectorOptions,
+  type SubagentRegistryProjector,
+} from "./subagent-projection.js";
 import {
   collectActiveWriters,
   type ActiveWriterProbes,
@@ -829,14 +836,18 @@ export type PanelLiveSession = Readonly<{
   delegatedNames?: readonly string[];
   delegatedChildren?: readonly RightPanelDelegatedChild[];
   delegatedDegraded?: boolean;
+  delegatedDegradedReason?: string | undefined;
 }>;
 
 /**
- * De-capped, stable meta-workspace grouping (`PANEL §4.2`, `02-L0.5a` Step 1):
+ * De-capped, stable meta-workspace grouping (`PANEL §4.2`, `02-L0.5a` Step 1,
+ * `ARCH.md §1 L1.1 & L1.3`):
  * - One tab per non-remote `LayoutConfig.groups` entry in config order, UNCAPPED
- *   (no `maxPerWindow` truncation).
- * - All ungrouped projects in ONE stable `other` tab, ordered by project name
- *   (never reshuffled by recency).
+ *   and ALWAYS retained even when empty so every portfolio remains reachable.
+ * - Each configured group carries its canonical `groupKey` (`id:<ULID>` or
+ *   `title:<Title>`) and `isConfiguredGroup: true`.
+ * - All ungrouped projects land in ONE synthetic `other` tab (`view:other`,
+ *   `isConfiguredGroup: false`), ordered by project name.
  * - Each live session appears in at most one tab.
  */
 export function groupPanelSessions(
@@ -866,6 +877,9 @@ export function groupPanelSessions(
     ...(s.delegatedNames !== undefined ? { delegatedNames: s.delegatedNames } : {}),
     ...(s.delegatedChildren !== undefined ? { delegatedChildren: s.delegatedChildren } : {}),
     ...(s.delegatedDegraded !== undefined ? { delegatedDegraded: s.delegatedDegraded } : {}),
+    ...(s.delegatedDegradedReason !== undefined
+      ? { delegatedDegradedReason: s.delegatedDegradedReason }
+      : {}),
     project: s.project,
     tool: s.tool,
   });
@@ -878,7 +892,8 @@ export function groupPanelSessions(
   const groupedProjects = new Set<string>();
   const workspaces: RightPanelWorkspace[] = [];
 
-  for (const g of cfg.groups) {
+  for (let idx = 0; idx < cfg.groups.length; idx += 1) {
+    const g = cfg.groups[idx]!;
     if (g.remote) continue;
     const rows: RightPanelSession[] = [];
     for (const project of g.projects ?? []) {
@@ -889,9 +904,22 @@ export function groupPanelSessions(
         rows.push(toRow(s));
       }
     }
-    if (rows.length > 0) {
-      workspaces.push({ title: g.title, sessions: rows });
-    }
+    const unsupportedSv = isUnsupportedLayoutGroupVersion(g)
+      ? typeof g.schemaVersion === "number"
+        ? g.schemaVersion
+        : -1
+      : undefined;
+    workspaces.push({
+      title: g.title,
+      groupKey: layoutGroupKey(g, idx),
+      ...(isValidUlid(g.id) ? { groupId: g.id } : {}),
+      isConfiguredGroup: true,
+      ...(g.permanent === true ? { permanent: true } : {}),
+      ...(g.readOnlyReason !== undefined ? { readOnlyReason: g.readOnlyReason } : {}),
+      ...(unsupportedSv !== undefined ? { unsupportedSchemaVersion: unsupportedSv } : {}),
+      ...(g.open !== undefined ? { open: g.open } : {}),
+      sessions: rows,
+    });
   }
 
   const ungroupedProjects = [...byProject.keys()]
@@ -905,7 +933,12 @@ export function groupPanelSessions(
         otherRows.push(toRow(s));
       }
     }
-    workspaces.push({ title: "other", sessions: otherRows });
+    workspaces.push({
+      title: "other",
+      groupKey: SYNTHETIC_OTHER_GROUP_KEY,
+      isConfiguredGroup: false,
+      sessions: otherRows,
+    });
   }
 
   return workspaces;
@@ -1207,6 +1240,9 @@ export type BuildLiveRightPanelSnapshotOptions = Readonly<{
   consultationMode?: boolean;
   /** Optional probes for external active-writer detection (tmux, ~/.claude/sessions, /proc, registry). */
   activeWriterProbes?: ActiveWriterProbes;
+  /** Optional incremental projector & read bounds for `<h2aRoot>/registry/subagents*.jsonl` (`ARCH.md §1 L2.1`). */
+  subagentProjector?: SubagentRegistryProjector;
+  subagentProjectorOptions?: SubagentProjectorOptions;
   /** S2: gateway posture passed to the station plan decisions. */
   forceGateway?: "gateway" | "direct";
 }>;
@@ -1380,87 +1416,11 @@ function readH2aMessageQuestions(
   return { questions, degraded };
 }
 
-function delegatedLabelOf(entry: RegistryEntry | undefined, fallbackId: string): string {
-  const raw = entry?.label ?? entry?.tmuxSession ?? fallbackId;
-  return sanitizeSingleLine(raw, 64) || fallbackId;
-}
-
-type RegisteredSubagentRecord = Readonly<{
-  id: string;
-  parentInstance: string;
-  label: string;
-}>;
-
 /**
- * Read active logical sub-agents from `<h2aRoot>/registry/subagents.jsonl`
- * excluding revoked ones (`subagent-audit.jsonl`). Bounded read, best-effort.
- */
-function readActiveRegisteredSubagents(
-  h2aRoot: string | undefined,
-): Map<string, RegisteredSubagentRecord[]> {
-  const byParent = new Map<string, RegisteredSubagentRecord[]>();
-  if (!h2aRoot || !existsSync(h2aRoot)) return byParent;
-  const subagentsFile = join(h2aRoot, "registry", "subagents.jsonl");
-  if (!existsSync(subagentsFile)) return byParent;
-  const subagentsRaw = readBoundedUtf8(subagentsFile, 64 * 1024);
-  if (!subagentsRaw) return byParent;
-
-  const revoked = new Set<string>();
-  const auditFile = join(h2aRoot, "registry", "subagent-audit.jsonl");
-  if (existsSync(auditFile)) {
-    const auditRaw = readBoundedUtf8(auditFile, 64 * 1024);
-    if (auditRaw) {
-      for (const line of auditRaw.split("\n")) {
-        if (!line.trim()) continue;
-        try {
-          const row = JSON.parse(line) as { subagent?: unknown; type?: unknown };
-          if (row.type === "revoked" && typeof row.subagent === "string") {
-            revoked.add(row.subagent);
-          }
-        } catch {
-          // Ignore malformed audit line.
-        }
-      }
-    }
-  }
-
-  for (const line of subagentsRaw.split("\n")) {
-    if (!line.trim()) continue;
-    try {
-      const row = JSON.parse(line) as {
-        id?: unknown;
-        parentInstance?: unknown;
-        name?: unknown;
-      };
-      if (
-        typeof row.id !== "string" ||
-        typeof row.parentInstance !== "string" ||
-        typeof row.name !== "string" ||
-        row.parentInstance.trim().length === 0 ||
-        row.name.trim().length === 0 ||
-        revoked.has(row.id)
-      ) {
-        continue;
-      }
-      const key = row.parentInstance.trim().toLowerCase();
-      const list = byParent.get(key) ?? [];
-      list.push({
-        id: row.id,
-        parentInstance: row.parentInstance.trim(),
-        label: sanitizeSingleLine(row.name, 64) || row.name,
-      });
-      byParent.set(key, list);
-    } catch {
-      // Ignore malformed subagent line.
-    }
-  }
-  return byParent;
-}
-
-/**
- * S2 classement du plan → ligne (plan 09-S2, table fermée). Every dead
- * session of the plan lands under `restorable` with one reason each; only
- * the launch decisions the station may take carry relaunch tokens.
+ * S2 classement du plan → ligne (plan 09-S2, table fermée, `ARCH.md §1 L1.1 & L1.2`).
+ * Keyed by canonical `groupKey` (`id:<ULID>`, `title:<Title>`, or `view:other`).
+ * Every row belonging to a closed portfolio is classified deferred with ZERO
+ * relaunch tokens.
  */
 function stationRestorableFromPlan(args: {
   layoutCfg: LayoutConfig;
@@ -1472,14 +1432,25 @@ function stationRestorableFromPlan(args: {
 }): Map<string, RightPanelRestorableRow[]> {
   const { layoutCfg, plan, hostView, forceGateway, liveManagedNames } = args;
   const launchOpts = forceGateway ? { forceGateway } : {};
-  const titleOfProject = (project: string | undefined): string => {
-    if (project !== undefined) {
-      for (const group of layoutCfg.groups) {
-        if (group.remote) continue;
-        if (group.projects?.includes(project)) return group.title;
-      }
+  const closedGroupKeys = new Set<string>();
+  const groupKeyByTitle = new Map<string, string>();
+  const projectToGroupKey = new Map<string, string>();
+  for (let idx = 0; idx < layoutCfg.groups.length; idx += 1) {
+    const group = layoutCfg.groups[idx]!;
+    if (group.remote) continue;
+    const gKey = layoutGroupKey(group, idx);
+    if (!isLayoutGroupOpen(group)) closedGroupKeys.add(gKey);
+    if (!groupKeyByTitle.has(group.title)) groupKeyByTitle.set(group.title, gKey);
+    for (const p of group.projects ?? []) {
+      if (!projectToGroupKey.has(p)) projectToGroupKey.set(p, gKey);
     }
-    return "other";
+  }
+  const groupKeyOfProject = (project: string | undefined): string => {
+    if (project !== undefined) {
+      const hit = projectToGroupKey.get(project);
+      if (hit !== undefined) return hit;
+    }
+    return SYNTHETIC_OTHER_GROUP_KEY;
   };
 
   const decisionByTab = new Map<LayoutTab, TabLaunchDecision>();
@@ -1500,22 +1471,27 @@ function stationRestorableFromPlan(args: {
     };
   };
 
-  const byTitle = new Map<string, RightPanelRestorableRow[]>();
-  const push = (title: string, row: RightPanelRestorableRow): void => {
-    const list = byTitle.get(title) ?? [];
-    list.push(row);
-    byTitle.set(title, list);
+  const byGroupKey = new Map<string, RightPanelRestorableRow[]>();
+  const push = (groupKey: string, row: RightPanelRestorableRow): void => {
+    // Defense-in-depth (`ARCH.md §1 L1.2`): a closed portfolio NEVER hands out relaunch tokens.
+    const safeRow: RightPanelRestorableRow = closedGroupKeys.has(groupKey)
+      ? {
+          key: row.key,
+          label: row.label,
+          ...(row.project !== undefined ? { project: row.project } : {}),
+          reason: "portfolio-closed",
+          state: "deferred",
+        }
+      : row;
+    const list = byGroupKey.get(groupKey) ?? [];
+    list.push(safeRow);
+    byGroupKey.set(groupKey, list);
   };
 
   for (const classification of plan.classifications) {
     const key = classification.key;
     const label = classification.label;
     const project = classification.project;
-    // B-8: a live line is never a restorable row — neither the selected
-    // native `attach` under an unknown tmux view nor a live line beyond
-    // the cap. The loader passes the managed names it carries as live.
-    // Table refusals (dual-host, unknown-view…) stay listed: only rows
-    // with a launch decision or a cap carry this guard.
     if (classification.outcome !== "refused") {
       const managedName =
         classification.tab.managedName ?? classification.session?.managedName;
@@ -1525,21 +1501,19 @@ function stationRestorableFromPlan(args: {
     }
     if (classification.outcome === "selected") {
       if (classification.tab.remoteId !== undefined || classification.tab.attachLive === true) {
-        // Remote tabs open outside the station; attach-live tabs are live lines.
         continue;
       }
+      const targetKey =
+        classification.groupKey && !classification.groupKey.startsWith("view:shared:")
+          ? classification.groupKey
+          : groupKeyOfProject(classification.project);
       const decision = decisionByTab.get(classification.tab);
       if (
         decision?.kind === "attach" &&
         hostView.tmux.known === false &&
         classification.tab.hostKind !== "local-native"
       ) {
-        // Under an unknown tmux view no attach decision names a provable live
-        // line (local-tmux tabs and legacy tabs without a recorded host alike):
-        // motif, never a gesture. With a known view an attach decision names
-        // a live line, never a row. A native `attach` names a live line of
-        // the photo, kept above by the live guard: never a row.
-        push(titleOfProject(classification.project), {
+        push(targetKey, {
           key, label, project, reason: "unknown-view", state: "ended",
         });
         continue;
@@ -1549,32 +1523,29 @@ function stationRestorableFromPlan(args: {
           decision?.kind === "refuse" &&
           (decision.reason === "native-host-unknown" || decision.reason === "attach-live-gone")
         ) {
-          push(titleOfProject(classification.project), { key, label, project, reason: "unknown-view", state: "ended" });
+          push(targetKey, { key, label, project, reason: "unknown-view", state: "ended" });
         } else if (decision?.kind === "refuse" && decision.reason === "ambiguous-owner") {
-          push(titleOfProject(classification.project), { key, label, project, reason: "dual-host", state: "ended" });
+          push(targetKey, { key, label, project, reason: "dual-host", state: "ended" });
         } else if (decision?.kind === "refuse" && decision.reason === "ambiguous-slug") {
-          // Same family as a dual-host identity: no recorded host can be picked.
-          push(titleOfProject(classification.project), { key, label, project, reason: "dual-host", state: "ended" });
+          push(targetKey, { key, label, project, reason: "dual-host", state: "ended" });
         }
-        // attach, skip-live and defer decisions are live lines, never rows.
         continue;
       }
       const session = classification.session;
       if (!session?.tool || !resumeArgvVerified(session.tool)) {
-        push(titleOfProject(classification.project), {
+        push(targetKey, {
           key, label, project, reason: "resume-argv-unverified", state: "ended",
         });
         continue;
       }
       const relaunch = relaunchTokens(classification.tab);
       if (!relaunch) {
-        // A launch without a resolvable sid: motif, never a guessed identifier.
-        push(titleOfProject(classification.project), {
+        push(targetKey, {
           key, label, project, reason: "unresolved-conversation", state: "ended",
         });
         continue;
       }
-      push(titleOfProject(classification.project), {
+      push(targetKey, {
         key, label, project, reason: "launch", state: "queued", relaunch,
       });
       continue;
@@ -1583,20 +1554,20 @@ function stationRestorableFromPlan(args: {
       classification.outcome === "explicit-overflow" ||
       classification.outcome === "shared-overflow"
     ) {
-      const title =
+      const targetKey =
         classification.outcome === "explicit-overflow"
-          ? classification.groupTitle
-          : titleOfProject(classification.project);
+          ? (classification.groupKey ??
+            groupKeyByTitle.get(classification.groupTitle) ??
+            groupKeyOfProject(classification.project))
+          : groupKeyOfProject(classification.project);
       const session = classification.session;
-      // B-8, second path: beyond the cap a dead tmux (or legacy) tab under
-      // an unknown view keeps the unknown-view motif, never `launch-cap`.
       const overflowDecision = decideLayoutTab(classification.tab, hostView, launchOpts);
       if (
         overflowDecision.kind === "attach" &&
         hostView.tmux.known === false &&
         classification.tab.hostKind !== "local-native"
       ) {
-        push(title, {
+        push(targetKey, {
           key, label, project, reason: "unknown-view", state: "ended",
         });
         continue;
@@ -1609,17 +1580,13 @@ function stationRestorableFromPlan(args: {
       ) {
         relaunch = relaunchTokens(classification.tab) ?? undefined;
       }
-      // Beyond the cap the gesture stays, but the launch file takes only
-      // `launch` rows: a capped row with tokens waits for its D2 gesture
-      // (`deferred`), one without tokens is listed without a gesture (`ended`).
-      push(title, {
+      push(targetKey, {
         key, label, project, reason: "launch-cap",
         state: relaunch !== undefined ? "deferred" : "ended",
         ...(relaunch !== undefined ? { relaunch } : {}),
       });
       continue;
     }
-    // Refused rows: the seven of the last table row are never listed.
     const reason = ((): string | undefined => {
       switch (classification.reason) {
         case "unresolved-conversation":
@@ -1632,18 +1599,19 @@ function stationRestorableFromPlan(args: {
           return "unknown-view";
         case "unclassified-scan":
         case "per-project-scan-cap":
-          // The plan code is displayed as-is (`nt/station.ts:930`).
           return classification.reason;
         default:
           return undefined;
       }
     })();
     if (classification.reason === "portfolio-closed") {
-      const targetTitle =
-        typeof classification.detail === "string" && classification.detail.length > 0
-          ? classification.detail
-          : titleOfProject(classification.project);
-      push(targetTitle, {
+      const targetKey =
+        classification.groupKey ??
+        (typeof classification.detail === "string" && classification.detail.length > 0
+          ? groupKeyByTitle.get(classification.detail)
+          : undefined) ??
+        groupKeyOfProject(classification.project);
+      push(targetKey, {
         key,
         label,
         project,
@@ -1653,9 +1621,9 @@ function stationRestorableFromPlan(args: {
       continue;
     }
     if (reason === undefined) continue;
-    push(titleOfProject(classification.project), { key, label, project, reason, state: "ended" });
+    push(groupKeyOfProject(classification.project), { key, label, project, reason, state: "ended" });
   }
-  return byTitle;
+  return byGroupKey;
 }
 
 /**
@@ -1710,10 +1678,14 @@ export async function buildLiveRightPanelSnapshot(
     if (!nativeInventory.complete) degraded = true;
 
     if (opts.consultationMode === true) {
-      const localGroups = layoutCfg.groups.filter((g) => !g.remote);
-      if (localGroups.length > 0) {
+      const localIndexedGroups: Array<{ group: LayoutGroup; index: number }> = [];
+      for (let i = 0; i < layoutCfg.groups.length; i += 1) {
+        const g = layoutCfg.groups[i]!;
+        if (!g.remote) localIndexedGroups.push({ group: g, index: i });
+      }
+      if (localIndexedGroups.length > 0) {
         const pinnedConvIds = new Set<string>();
-        for (const g of localGroups) {
+        for (const { group: g } of localIndexedGroups) {
           for (const pin of g.pinned ?? []) {
             pinnedConvIds.add(pin.convId);
           }
@@ -1799,32 +1771,116 @@ export async function buildLiveRightPanelSnapshot(
           }
         }
 
-        const consultationGroups: RightPanelWorkspace[] = localGroups.map((g) => {
-          const { pinned, unsupportedSchemaVersion } = resolvePinnedRowsForGroup({
-            group: g,
-            home,
-            registryEntries,
-            liveByConvId,
-            externalByConvId,
-            ...(opts.forceGateway !== undefined ? { forceGateway: opts.forceGateway } : {}),
-          });
-          const liveSessions: RightPanelSession[] = [];
-          for (const pin of pinned) {
-            const live = liveByConvId.get(pin.convId);
-            if (live) {
-              liveSessions.push({ ...live, label: pin.label });
-            }
+        // L2 in consultation (`--lazy`) mode: read-only incremental sub-agent
+        // projection off the input thread for live conductors (0 launches).
+        const h2aRootConsult = opts.h2aRoot ?? env.H2A_ROOT;
+        const consultPresence = readPresenceWorkRecords(h2aRootConsult, nowMs, env);
+        const consultPresenceBySession = new Map<string, string[]>();
+        for (const rec of consultPresence.records) {
+          for (const sid of [rec.nativeSession, rec.tmuxSession]) {
+            if (!sid) continue;
+            const list = consultPresenceBySession.get(sid) ?? [];
+            list.push(rec.instance);
+            consultPresenceBySession.set(sid, list);
           }
-          return {
-            title: g.title,
-            ...(g.open !== undefined ? { open: g.open } : {}),
-            loaded: true,
-            sessionCount: pinned.length,
-            sessions: liveSessions,
-            pinned,
-            ...(unsupportedSchemaVersion !== undefined ? { unsupportedSchemaVersion } : {}),
-          };
-        });
+        }
+        const consultMcpAttestations = readMcpAttestationsFromStore(h2aRootConsult);
+        const consultSubagentProjection = await readSubagentRegistryProjection(
+          h2aRootConsult,
+          opts.subagentProjector,
+          opts.subagentProjectorOptions,
+        );
+        const consultRegistryById = new Map<string, RegistryEntry>(
+          registryEntries.map((e) => [e.id, e]),
+        );
+        const consultHasDelegationCandidates = registryEntries.some(
+          (e) =>
+            (e.sessionClass === "background" || e.role === "job") &&
+            e.jobState !== "done" &&
+            !(
+              e.sessionClass === "background" &&
+              e.endedAt !== undefined &&
+              e.jobState !== "failed"
+            ),
+        );
+        const consultLiveTmux = tmuxView.known ? tmuxView.sessions : [];
+        const consultDelegBySession = new Map<
+          string,
+          ReturnType<typeof projectChildrenForConductor>
+        >();
+        for (const live of liveByConvId.values()) {
+          if (consultDelegBySession.has(live.id)) continue;
+          consultDelegBySession.set(
+            live.id,
+            projectChildrenForConductor({
+              parentSessionId: live.id,
+              parentInstances: consultPresenceBySession.get(live.id) ?? [],
+              parentTool: live.tool ?? "claude",
+              registryEntries,
+              registryKnown: registryRead.state === "ok",
+              registryById: consultRegistryById,
+              nativeInventory,
+              liveTmuxSessions: consultLiveTmux,
+              mcpAttestations: consultMcpAttestations,
+              subagentProjection: consultSubagentProjection,
+              hasActiveDelegationCandidates: consultHasDelegationCandidates,
+            }),
+          );
+        }
+
+        const consultationGroups: RightPanelWorkspace[] = localIndexedGroups.map(
+          ({ group: g, index }) => {
+            const { pinned: basePinned, unsupportedSchemaVersion } = resolvePinnedRowsForGroup({
+              group: g,
+              home,
+              registryEntries,
+              liveByConvId,
+              externalByConvId,
+              ...(opts.forceGateway !== undefined ? { forceGateway: opts.forceGateway } : {}),
+            });
+            const liveSessions: RightPanelSession[] = [];
+            const pinned: RightPanelPinnedRow[] = basePinned.map((pin) => {
+              const live = liveByConvId.get(pin.convId);
+              if (!live) return pin;
+              const deleg = consultDelegBySession.get(live.id);
+              const children = deleg?.children ?? [];
+              const delegDegraded = deleg?.degraded === true;
+              const delegReason = deleg?.degradedReason;
+              liveSessions.push({
+                ...live,
+                label: pin.label,
+                ...(children.length > 0
+                  ? {
+                      delegatedNames: children.map((ch) => ch.label),
+                      delegatedChildren: children,
+                    }
+                  : {}),
+                ...(delegDegraded ? { delegatedDegraded: true } : {}),
+                ...(delegReason !== undefined ? { delegatedDegradedReason: delegReason } : {}),
+              });
+              return {
+                ...pin,
+                ...(children.length > 0 ? { delegatedChildren: children } : {}),
+                ...(delegDegraded ? { delegatedDegraded: true } : {}),
+                ...(delegReason !== undefined ? { delegatedDegradedReason: delegReason } : {}),
+              };
+            });
+            return {
+              title: g.title,
+              groupKey: layoutGroupKey(g, index),
+              ...(isValidUlid(g.id) ? { groupId: g.id } : {}),
+              isConfiguredGroup: true,
+              ...(g.permanent === true ? { permanent: true } : {}),
+              ...(g.readOnlyReason !== undefined ? { readOnlyReason: g.readOnlyReason } : {}),
+              ...(g.open !== undefined ? { open: g.open } : {}),
+              loaded: true,
+              sessionCount: pinned.length,
+              sessions: liveSessions,
+              pinned,
+              ...(unsupportedSchemaVersion !== undefined ? { unsupportedSchemaVersion } : {}),
+            };
+          },
+        );
         return buildRightPanelSnapshot({
           currentSessionId: opts.currentSessionId,
           groups: consultationGroups,
@@ -2006,14 +2062,20 @@ export async function buildLiveRightPanelSnapshot(
     // (or explicit `opts.trackSources`), deduplicated by `(project, trackDir)`.
     // Missing/unreadable stores are NEVER silently omitted (`PANEL §4.3`, L1.4):
     // they emit a per-project `decisionsDegraded` entry while other stores stay intact.
-    const portfolioTitleForProject = (project: string | undefined): string => {
+    const localConfiguredEntries: Array<{ group: LayoutGroup; key: string; index: number }> = [];
+    for (let idx = 0; idx < layoutCfg.groups.length; idx += 1) {
+      const group = layoutCfg.groups[idx]!;
+      if (group.remote) continue;
+      localConfiguredEntries.push({ group, key: layoutGroupKey(group, idx), index: idx });
+    }
+    const groupConfigByKey = new Map(localConfiguredEntries.map((e) => [e.key, e.group]));
+    const portfolioKeyForProject = (project: string | undefined): string => {
       if (project !== undefined) {
-        for (const group of layoutCfg.groups) {
-          if (group.remote) continue;
-          if (group.projects?.includes(project)) return group.title;
+        for (const { group, key } of localConfiguredEntries) {
+          if (group.projects?.includes(project)) return key;
         }
       }
-      return "other";
+      return SYNTHETIC_OTHER_GROUP_KEY;
     };
 
     const trackSources: TrackProjectSource[] = (() => {
@@ -2041,17 +2103,26 @@ export async function buildLiveRightPanelSnapshot(
       opts.trackCache ?? new TrackJournalCache({ env });
 
     const progressive = opts.progressivePortfolios;
-    const openGroupTitles = layoutCfg.groups
-      .filter((g) => !g.remote && isLayoutGroupOpen(g))
-      .map((g) => g.title);
-    const initialTitle =
+    const openConfiguredEntries = localConfiguredEntries.filter(({ group }) =>
+      isLayoutGroupOpen(group),
+    );
+    const resolveProgressiveInitialKey = (rawInitial: string | undefined): string | undefined => {
+      if (rawInitial === undefined) return undefined;
+      const byKey = openConfiguredEntries.find((e) => e.key === rawInitial);
+      if (byKey) return byKey.key;
+      const byId = openConfiguredEntries.find((e) => e.group.id === rawInitial);
+      if (byId) return byId.key;
+      const byTitle = openConfiguredEntries.find((e) => e.group.title === rawInitial);
+      if (byTitle) return byTitle.key;
+      return undefined;
+    };
+    const initialGroupKey =
       progressive !== undefined
-        ? (progressive.initialTab && openGroupTitles.includes(progressive.initialTab)
-            ? progressive.initialTab
-            : openGroupTitles[0] ??
-              portfolioTitleForProject(
-                liveCandidates.find((c) => !closedProjects.has(c.project))?.project,
-              ))
+        ? (resolveProgressiveInitialKey(progressive.initialTab) ??
+            openConfiguredEntries[0]?.key ??
+            portfolioKeyForProject(
+              liveCandidates.find((c) => !closedProjects.has(c.project))?.project,
+            ))
         : undefined;
 
     const readTrackBatch = async (sources: readonly TrackProjectSource[]) =>
@@ -2064,7 +2135,7 @@ export async function buildLiveRightPanelSnapshot(
 
     const initialTrackSources =
       progressive !== undefined && opts.trackSources === undefined
-        ? trackSources.filter((src) => portfolioTitleForProject(src.project) === initialTitle)
+        ? trackSources.filter((src) => portfolioKeyForProject(src.project) === initialGroupKey)
         : trackSources;
     const initialTrackResults = await readTrackBatch(initialTrackSources);
 
@@ -2072,34 +2143,16 @@ export async function buildLiveRightPanelSnapshot(
     const h2aQuestions = readH2aMessageQuestions(h2aRoot, liveCandidates);
     if (h2aQuestions.degraded) degraded = true;
 
-    // F9-provenanced delegated executions per live parent session (`PANEL §4.2`, §4.4, L1.2).
+    // F9-provenanced delegated executions and L2 sub-agents per live parent session.
     const mcpAttestations = readMcpAttestationsFromStore(h2aRoot);
-    const registeredSubagentsByParent = readActiveRegisteredSubagents(h2aRoot);
-    const liveNativeRunningIds = new Set(
-      nativeInventory.sessions.filter((ns) => ns.status === "running").map((ns) => ns.id),
+    const subagentProjection = await readSubagentRegistryProjection(
+      h2aRoot,
+      opts.subagentProjector,
+      opts.subagentProjectorOptions,
     );
     const registryById = new Map<string, RegistryEntry>(
       registryEntries.map((e) => [e.id, e]),
     );
-    const nativePidBySession = new Map<string, number>();
-    for (const ns of nativeInventory.sessions) {
-      if (ns.status === "running" && typeof ns.pid === "number" && ns.pid > 0) {
-        nativePidBySession.set(ns.id, ns.pid);
-      }
-    }
-    const resolveNativeWorkerPid = (workerSession: string): number | undefined => {
-      const fromHost = nativePidBySession.get(workerSession);
-      if (fromHost !== undefined) return fromHost;
-      const workerRow = registryEntries.find(
-        (e) =>
-          e.kind === "local-native" &&
-          e.endedAt === undefined &&
-          e.tmuxSession === workerSession &&
-          e.pid !== undefined &&
-          isPidAlive(e.pid),
-      );
-      return workerRow?.pid;
-    };
     const hasActiveDelegationCandidates = registryEntries.some(
       (e) =>
         (e.sessionClass === "background" || e.role === "job") &&
@@ -2111,106 +2164,37 @@ export async function buildLiveRightPanelSnapshot(
         ),
     );
     const liveTmuxSessions = tmuxView.known ? tmuxView.sessions : [];
-    let unattributedDelegatedDegraded = false;
+    let unattributedDelegatedDegraded = subagentProjection.incomplete;
     const delegatedByCandidate = new Map<
       string,
-      { children: RightPanelDelegatedChild[]; degraded: boolean }
+      { children: RightPanelDelegatedChild[]; degraded: boolean; degradedReason?: string }
     >();
     for (const c of liveCandidates) {
-      const ownerInstance = c.instances.length === 1 ? c.instances[0] : undefined;
-      let delegatedChildren: RightPanelDelegatedChild[] = [];
-      let delegatedDegraded = false;
-      if (hasActiveDelegationCandidates || !mcpAttestations.known) {
-        const projected = projectDelegatedExecutions(
-          registryEntries,
-          registryRead.state === "ok",
-          liveTmuxSessions,
-          c.id,
-          ownerInstance,
-          mcpAttestations.values,
-          mcpAttestations.known,
-          localSessionAgentPanePid,
-          resolveNativeWorkerPid,
-        );
-        delegatedChildren = projected.executions.map((exec) => {
-          const entry = registryById.get(exec.id);
-          const candidateSessionId =
-            entry?.tmuxSession && liveNativeRunningIds.has(entry.tmuxSession)
-              ? entry.tmuxSession
-              : undefined;
-          return {
-            id: exec.id,
-            label: delegatedLabelOf(entry, exec.id),
-            tool: exec.tool,
-            state: exec.state,
-            origin: exec.origin,
-            ...(candidateSessionId !== undefined ? { sessionId: candidateSessionId } : {}),
-          };
-        });
-        delegatedDegraded = projected.degraded;
-        if (delegatedDegraded) unattributedDelegatedDegraded = true;
-      }
-
-      // L2: include parent-linked non-MCP sub-agents and registered h2a logical sub-agents
-      // under this conductor (collapsed by default, zero terminals launched automatically).
-      const seenChildIds = new Set(delegatedChildren.map((ch) => ch.id));
-      const seenChildLabels = new Set(delegatedChildren.map((ch) => ch.label));
-      for (const entry of registryEntries) {
-        if (entry.role !== "job" || entry.endedAt !== undefined || entry.jobState === "done") continue;
-        if (entry.delegationOrigin === "mcp:h2a_run") continue; // Enforce F9 attestation boundary.
-        const matchesParent =
-          entry.parent !== undefined &&
-          (entry.parent === c.id || c.instances.includes(entry.parent));
-        if (!matchesParent) continue;
-        if (seenChildIds.has(entry.id)) continue;
-        const label = delegatedLabelOf(entry, entry.id);
-        const candidateSessionId =
-          entry.tmuxSession && liveNativeRunningIds.has(entry.tmuxSession)
-            ? entry.tmuxSession
-            : undefined;
-        const state: RightPanelDelegatedChild["state"] =
-          entry.jobState === "running" ||
-          entry.jobState === "throttled" ||
-          entry.jobState === "failed"
-            ? entry.jobState
-            : "pending";
-        seenChildIds.add(entry.id);
-        seenChildLabels.add(label);
-        delegatedChildren.push({
-          id: entry.id,
-          label,
-          tool: entry.tool,
-          state,
-          origin: "cli:h2a-delegate",
-          ...(candidateSessionId !== undefined ? { sessionId: candidateSessionId } : {}),
-        });
-      }
-      for (const inst of c.instances) {
-        const subRows = registeredSubagentsByParent.get(inst.trim().toLowerCase()) ?? [];
-        for (const sub of subRows) {
-          if (seenChildIds.has(sub.id) || seenChildLabels.has(sub.label)) continue;
-          seenChildIds.add(sub.id);
-          seenChildLabels.add(sub.label);
-          delegatedChildren.push({
-            id: sub.id,
-            label: sub.label,
-            tool: c.tool,
-            state: "running",
-            origin: "h2a-subagent",
-          });
-        }
-      }
-      delegatedByCandidate.set(c.id, { children: delegatedChildren, degraded: delegatedDegraded });
+      const projected = projectChildrenForConductor({
+        parentSessionId: c.id,
+        parentInstances: c.instances,
+        parentTool: c.tool,
+        registryEntries,
+        registryKnown: registryRead.state === "ok",
+        registryById,
+        nativeInventory,
+        liveTmuxSessions,
+        mcpAttestations,
+        subagentProjection,
+        hasActiveDelegationCandidates,
+      });
+      if (projected.degraded) unattributedDelegatedDegraded = true;
+      delegatedByCandidate.set(c.id, projected);
     }
 
     const computeRestorable = (
       scanned: DiscoveredSession[],
-    ): { byTitle: Map<string, RightPanelRestorableRow[]>; planRefused?: string } => {
+    ): { byGroupKey: Map<string, RightPanelRestorableRow[]>; planRefused?: string } => {
       if (opts.scanCache === undefined) {
-        return { byTitle: new Map() };
+        return { byGroupKey: new Map() };
       }
       if (registryRead.state === "unknown") {
-        return { byTitle: new Map(), planRefused: registryRead.reason };
+        return { byGroupKey: new Map(), planRefused: registryRead.reason };
       }
       const plan = buildRestorePlan(
         {
@@ -2230,11 +2214,11 @@ export async function buildLiveRightPanelSnapshot(
         {},
       );
       if (!plan.ok) {
-        return { byTitle: new Map(), planRefused: plan.refusalDetail ?? "unknown" };
+        return { byGroupKey: new Map(), planRefused: plan.refusalDetail ?? "unknown" };
       }
       const liveManagedNames = new Set(liveCandidates.map((c) => c.id));
       return {
-        byTitle: stationRestorableFromPlan({
+        byGroupKey: stationRestorableFromPlan({
           layoutCfg,
           plan,
           liveManagedNames,
@@ -2245,8 +2229,6 @@ export async function buildLiveRightPanelSnapshot(
     };
 
     const baseDegraded = degraded;
-    const hasClosedGroups = layoutCfg.groups.some((group) => !group.remote && !isLayoutGroupOpen(group));
-    const groupConfigByTitle = new Map(layoutCfg.groups.map((group) => [group.title, group]));
     const liveManagedNamesCount = (
       sessions: readonly unknown[],
       restorable: readonly { reason: string }[] | undefined,
@@ -2258,8 +2240,8 @@ export async function buildLiveRightPanelSnapshot(
 
     const assemblePassSnapshot = (
       trackResults: Awaited<ReturnType<typeof readTrackBatch>>,
-      restorableResult: { byTitle: Map<string, RightPanelRestorableRow[]>; planRefused?: string },
-      loadedTitles: ReadonlySet<string> | undefined,
+      restorableResult: { byGroupKey: Map<string, RightPanelRestorableRow[]>; planRefused?: string },
+      loadedKeys: ReadonlySet<string> | undefined,
     ): RightPanelSnapshot => {
       let localDegraded = baseDegraded;
       const allAttributions: TrackDecisionWithAttribution[] = [];
@@ -2356,22 +2338,33 @@ export async function buildLiveRightPanelSnapshot(
           delegatedNames: deleg.children.map((ch) => ch.label),
           delegatedChildren: deleg.children,
           delegatedDegraded: deleg.degraded,
+          ...(deleg.degradedReason !== undefined
+            ? { delegatedDegradedReason: deleg.degradedReason }
+            : {}),
         };
       });
 
-      const restorableByTitle = restorableResult.byTitle;
-      const groups = groupPanelSessions(liveSessions, layoutCfg);
+      const restorableByKey = restorableResult.byGroupKey;
+      // ARCH.md §1 L1.1 & L1.3: build headers from ALL configured local groups
+      // (including empty open portfolios), then join live + restorable rows by
+      // canonical `groupKey`. Synthetic `other` is appended only when non-empty.
+      const baseGroups = groupPanelSessions(liveSessions, layoutCfg);
+      const byKey = new Map<string, RightPanelWorkspace>(
+        baseGroups.map((w) => [w.groupKey ?? `title:${w.title}`, w]),
+      );
+
       const makeWorkspace = (
         workspace: RightPanelWorkspace,
         restorable: readonly RightPanelRestorableRow[] | undefined,
       ): RightPanelWorkspace => {
-        const cfgGroup = groupConfigByTitle.get(workspace.title);
+        const wKey = workspace.groupKey ?? `title:${workspace.title}`;
+        const cfgGroup = groupConfigByKey.get(wKey);
         const openFlag = cfgGroup?.open !== undefined ? { open: cfgGroup.open } : {};
         const isClosed = cfgGroup !== undefined && !isLayoutGroupOpen(cfgGroup);
         const loadedFlag =
-          loadedTitles === undefined
+          loadedKeys === undefined
             ? {}
-            : { loaded: isClosed || loadedTitles.has(workspace.title) };
+            : { loaded: isClosed || loadedKeys.has(wKey) };
         return {
           ...workspace,
           ...openFlag,
@@ -2381,48 +2374,55 @@ export async function buildLiveRightPanelSnapshot(
         };
       };
 
-      if (restorableByTitle.size > 0 || hasClosedGroups) {
-        const byTitle = new Map(groups.map((workspace) => [workspace.title, workspace]));
-        const liveTitles = new Set(byTitle.keys());
-        const configTitles = layoutCfg.groups
-          .filter((group) => !group.remote)
-          .map((group) => group.title);
-        const orderedTitles = [
-          ...configTitles.filter((title) => {
-            const cfgGroup = groupConfigByTitle.get(title);
-            return (
-              liveTitles.has(title) ||
-              restorableByTitle.has(title) ||
-              (cfgGroup !== undefined && !isLayoutGroupOpen(cfgGroup))
-            );
-          }),
-          ...[...restorableByTitle.keys()]
-            .filter((title) => !liveTitles.has(title) && !configTitles.includes(title))
-            .sort((a, b) =>
-              a === "other" ? 1 : b === "other" ? -1 : a.localeCompare(b, "en"),
-            ),
-        ];
-        const merged: RightPanelWorkspace[] = [];
-        for (const title of orderedTitles) {
-          const workspace = byTitle.get(title) ?? { title, sessions: [] };
-          merged.push(makeWorkspace(workspace, restorableByTitle.get(title)));
-          byTitle.delete(title);
-        }
-        for (const workspace of byTitle.values()) {
-          merged.push(makeWorkspace(workspace, restorableByTitle.get(workspace.title)));
-        }
-        groups.length = 0;
-        groups.push(...merged);
-      } else {
-        for (let i = 0; i < groups.length; i += 1) {
-          const w = groups[i]!;
-          groups[i] = makeWorkspace(w, w.restorable);
-        }
+      const merged: RightPanelWorkspace[] = [];
+      const emittedKeys = new Set<string>();
+      for (const { group, key } of localConfiguredEntries) {
+        const unsupportedSv = isUnsupportedLayoutGroupVersion(group)
+          ? typeof group.schemaVersion === "number"
+            ? group.schemaVersion
+            : -1
+          : undefined;
+        const workspace = byKey.get(key) ?? {
+          title: group.title,
+          groupKey: key,
+          ...(isValidUlid(group.id) ? { groupId: group.id } : {}),
+          isConfiguredGroup: true,
+          ...(group.permanent === true ? { permanent: true } : {}),
+          ...(group.readOnlyReason !== undefined ? { readOnlyReason: group.readOnlyReason } : {}),
+          ...(unsupportedSv !== undefined ? { unsupportedSchemaVersion: unsupportedSv } : {}),
+          ...(group.open !== undefined ? { open: group.open } : {}),
+          sessions: [],
+        };
+        merged.push(makeWorkspace(workspace, restorableByKey.get(key)));
+        emittedKeys.add(key);
+        byKey.delete(key);
+      }
+
+      // Append any remaining synthetic workspaces (e.g. `view:other`) that have
+      // live sessions or restorable rows.
+      const extraKeys = new Set<string>([...byKey.keys(), ...restorableByKey.keys()]);
+      const sortedExtraKeys = [...extraKeys]
+        .filter((k) => !emittedKeys.has(k))
+        .sort((a, b) =>
+          a === SYNTHETIC_OTHER_GROUP_KEY
+            ? 1
+            : b === SYNTHETIC_OTHER_GROUP_KEY
+              ? -1
+              : a.localeCompare(b, "en"),
+        );
+      for (const k of sortedExtraKeys) {
+        const workspace = byKey.get(k) ?? {
+          title: k === SYNTHETIC_OTHER_GROUP_KEY ? "other" : k,
+          groupKey: k,
+          isConfiguredGroup: false,
+          sessions: [],
+        };
+        merged.push(makeWorkspace(workspace, restorableByKey.get(k)));
       }
 
       return buildRightPanelSnapshot({
         currentSessionId: opts.currentSessionId,
-        groups,
+        groups: merged,
         decisions,
         ...(decisionsDegraded.length > 0 ? { decisionsDegraded } : {}),
         ...(unattributedDelegatedDegraded ? { unattributedDelegatedDegraded: true } : {}),
@@ -2451,14 +2451,17 @@ export async function buildLiveRightPanelSnapshot(
         ? opts.scanCache.read(nowMs, maxAgeMs, home, opts.scanReader ?? discoverSessions)
         : [];
     const pass1Restorable = computeRestorable(initialScanned);
-    const loadedTitles = new Set<string>(initialTitle !== undefined ? [initialTitle] : []);
-    const pass1Snapshot = assemblePassSnapshot(initialTrackResults, pass1Restorable, loadedTitles);
+    const loadedKeys = new Set<string>(initialGroupKey !== undefined ? [initialGroupKey] : []);
+    const pass1Snapshot = assemblePassSnapshot(initialTrackResults, pass1Restorable, loadedKeys);
 
-    const remainingTitles = pass1Snapshot.workspaces
-      .filter((w) => w.open !== false && w.title !== initialTitle)
-      .map((w) => w.title);
+    const remainingKeys = pass1Snapshot.workspaces
+      .filter((w) => {
+        const wKey = w.groupKey ?? `title:${w.title}`;
+        return w.open !== false && wKey !== initialGroupKey;
+      })
+      .map((w) => w.groupKey ?? `title:${w.title}`);
     const needsScanHydration = opts.scanCache !== undefined && !opts.scanCache.isWarm(nowMs);
-    if (remainingTitles.length > 0 || needsScanHydration) {
+    if (remainingKeys.length > 0 || needsScanHydration) {
       void (async () => {
         await new Promise<void>((resolve) => setImmediate(resolve));
         if (progressive.isAborted?.()) return;
@@ -2474,21 +2477,21 @@ export async function buildLiveRightPanelSnapshot(
         if (progressive.isAborted?.()) return;
         const fullRestorable = computeRestorable(fullScanned);
         const accumulatedTrackResults = [...initialTrackResults];
-        const hydratedTrackTitles = new Set<string>(
-          opts.trackSources !== undefined || initialTitle === undefined ? [] : [initialTitle],
+        const hydratedTrackKeys = new Set<string>(
+          opts.trackSources !== undefined || initialGroupKey === undefined ? [] : [initialGroupKey],
         );
         const hydrateQueue =
-          remainingTitles.length > 0
-            ? remainingTitles
-            : initialTitle !== undefined
-              ? [initialTitle]
+          remainingKeys.length > 0
+            ? remainingKeys
+            : initialGroupKey !== undefined
+              ? [initialGroupKey]
               : [];
-        for (const title of hydrateQueue) {
+        for (const groupKey of hydrateQueue) {
           if (progressive.isAborted?.()) return;
-          if (!hydratedTrackTitles.has(title) && opts.trackSources === undefined) {
-            hydratedTrackTitles.add(title);
+          if (!hydratedTrackKeys.has(groupKey) && opts.trackSources === undefined) {
+            hydratedTrackKeys.add(groupKey);
             const sources = trackSources.filter(
-              (src) => portfolioTitleForProject(src.project) === title,
+              (src) => portfolioKeyForProject(src.project) === groupKey,
             );
             if (sources.length > 0) {
               const batch = await readTrackBatch(sources);
@@ -2496,9 +2499,9 @@ export async function buildLiveRightPanelSnapshot(
               accumulatedTrackResults.push(...batch);
             }
           }
-          loadedTitles.add(title);
+          loadedKeys.add(groupKey);
           progressive.onPortfolioHydrated(
-            assemblePassSnapshot(accumulatedTrackResults, fullRestorable, loadedTitles),
+            assemblePassSnapshot(accumulatedTrackResults, fullRestorable, loadedKeys),
           );
           await new Promise<void>((resolve) => setImmediate(resolve));
         }

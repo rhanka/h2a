@@ -49,10 +49,13 @@ import {
   buildRightPanelSnapshot,
   explicitRightPanelWidth,
   groupRestorableRows,
+  isPersistentPortfolioWorkspace,
   panelDisplayColumns,
+  workspaceKeyOf,
   type PanelGeometry,
   type PanelSide,
   type RightPanelBarMarkerState,
+  type RightPanelDelegatedChild,
   type RightPanelDraftCapabilityState,
   type RightPanelDraftRecoveryState,
   type RightPanelExtraRow,
@@ -94,7 +97,9 @@ import {
 } from "./session-view.js";
 import {
   EMPTY_STATION_STATE,
+  matchesRememberedGroup,
   readStationState,
+  rememberedSessionForGroup,
   withActiveTab,
   withCompatGuard,
   withDisplayedSession,
@@ -103,6 +108,12 @@ import {
   writeStationState,
   type StationState,
 } from "./station-state.js";
+import {
+  PROVENANCE_INDETERMINATE_LABEL,
+  SubagentRegistryProjector,
+  checkSubagentRevocationFresh,
+} from "./subagent-projection.js";
+import { readMcpAttestationsFromStore } from "../status-projection.js";
 import {
   DraftRecoveryView,
   draftExportBytes,
@@ -123,11 +134,17 @@ import {
 import { appendCrashLog, type CrashLogEntry } from "../crash-log.js";
 import {
   isLayoutGroupOpen,
+  isRealLayoutGroupKey,
+  isUnsupportedLayoutGroupVersion,
+  isValidUlid,
+  layoutGroupKey,
+  matchLayoutGroupsByQuery,
   normalizeLayoutConfig,
   readRemoteConfig,
   resolvePanelSide,
   setLayoutGroupOpen,
   type RemoteCliConfig,
+  type SetLayoutGroupOpenResult,
 } from "../config.js";
 import { humanOutputText, resolveHumanOutputLocale } from "../human-output.js";
 
@@ -303,7 +320,7 @@ export type StationRuntime = {
    */
   execH2a?(request: StationCliRequest): Promise<StationCliResult>;
   /** Persist a portfolio group's open/closed choice (`layout.groups[].open`). */
-  setPortfolioOpen?(title: string, open: boolean): void;
+  setPortfolioOpen?(groupKey: string, open: boolean): SetLayoutGroupOpenResult | void;
 };
 
 export type StationRefusalReason =
@@ -419,7 +436,8 @@ type RelaunchEntry = {
    * entry once the current snapshot withdraws its gesture (refused plan).
    */
   restorableKey?: string | undefined;
-  /** Portfolio workspace owning this relaunch entry. */
+  /** Portfolio workspace owning this relaunch entry (canonical groupKey + display title). */
+  groupKey?: string | undefined;
   workspaceTitle?: string | undefined;
   /** Pending display to drop when this entry settles outside `running`. */
   pendingName?: string | undefined;
@@ -475,6 +493,8 @@ type Displayed = {
   socketPath: string;
   label: string;
   tab: string | undefined;
+  /** Canonical group key persisted in `station-state.json` (`ARCH.md §1 L1.1`). */
+  tabKey: string | undefined;
   generation: string;
   incarnation: string;
 };
@@ -701,12 +721,14 @@ class Station {
   #closing = false;
   /** True while the launch walks its candidates (no card per refusal). */
   #quietRefusals = false;
-  /** Optimistic/in-memory portfolio open overrides until config reload settles. */
-  #portfolioOverrides = new Map<string, boolean>();
-  /** Tracks previous portfolio open state per workspace title to launch on external open. */
+  /** Optimistic/in-memory portfolio open overrides keyed by canonical groupKey until reload settles. */
+  #portfolioOverrides = new Map<string, { open: boolean; seq: number }>();
+  /** Tracks previous portfolio open state per canonical groupKey to react to external open/close. */
   #previousWorkspaceOpen = new Map<string, boolean>();
-  /** Tracks whether each workspace finished lazy hydration (queued once per portfolio). */
+  /** Tracks whether each workspace finished lazy hydration (keyed by canonical groupKey). */
   #previousWorkspaceLoaded = new Map<string, boolean>();
+  /** Read-only incremental projector for `<h2aRoot>/registry/subagents*.jsonl` (`ARCH.md §1 L2.1`). */
+  readonly #subagentProjector = new SubagentRegistryProjector();
   /** Generation counter for progressive lazy portfolio hydration. */
   #hydrationGen = 0;
   /** Becomes true after the first full lazy hydration pass completes. */
@@ -790,6 +812,42 @@ class Station {
     return this.#rawSnapshot?.workspaces.find((workspace) =>
       workspace.sessions.some((session) => session.id === sessionId),
     )?.title;
+  }
+
+  #tabKeyOf(sessionId: string): string | undefined {
+    const ws = this.#rawSnapshot?.workspaces.find((workspace) =>
+      workspace.sessions.some((session) => session.id === sessionId),
+    );
+    return ws ? workspaceKeyOf(ws) : undefined;
+  }
+
+  #resolveScopedGroupKeys(workspaces: readonly RightPanelWorkspace[]): Set<string> | undefined {
+    const query = this.#options.group;
+    if (query === undefined) return undefined;
+    // Match exact canonical `groupKey` first.
+    const exactKeyMatches = workspaces.filter((w) => workspaceKeyOf(w) === query);
+    if (exactKeyMatches.length > 0) {
+      return new Set(exactKeyMatches.map((w) => workspaceKeyOf(w)));
+    }
+    const syntheticGroups = workspaces.map((w) => ({
+      title: w.title,
+      ...(w.groupId !== undefined ? { id: w.groupId } : {}),
+    }));
+    const matched = matchLayoutGroupsByQuery(syntheticGroups, query);
+    const keys = new Set<string>();
+    for (const m of matched) {
+      const idx = syntheticGroups.indexOf(m);
+      if (idx >= 0) keys.add(workspaceKeyOf(workspaces[idx]!));
+    }
+    return keys;
+  }
+
+  #workspaceMatchesRestoreScope(workspace: RightPanelWorkspace): boolean {
+    if (this.#options.group === undefined) return true;
+    const scoped = this.#resolveScopedGroupKeys(
+      this.#rawSnapshot?.workspaces ?? [workspace],
+    );
+    return scoped !== undefined && scoped.has(workspaceKeyOf(workspace));
   }
 
   #liveView(): NativeSessionView | undefined {
@@ -1035,9 +1093,12 @@ class Station {
               ...baseConfig.layout,
               ...(baseConfig.layout.groups
                 ? {
-                    groups: baseConfig.layout.groups.map((g) => {
-                      const override = this.#portfolioOverrides.get(g.title);
-                      return override !== undefined ? { ...g, open: override } : g;
+                    groups: baseConfig.layout.groups.map((g, idx) => {
+                      const gKey = layoutGroupKey(g, idx);
+                      const override =
+                        this.#portfolioOverrides.get(gKey) ??
+                        this.#portfolioOverrides.get(`title:${g.title}`);
+                      return override !== undefined ? { ...g, open: override.open } : g;
                     }),
                   }
                 : {}),
@@ -1047,18 +1108,29 @@ class Station {
     };
   }
 
-  #applyPortfolioOverridesToSnapshot(snapshot: RightPanelSnapshot): RightPanelSnapshot {
+  #applyPortfolioOverridesToSnapshot(
+    snapshot: RightPanelSnapshot,
+    loadSeq?: number,
+  ): RightPanelSnapshot {
     const hasExplicitConfig = this.#options.panel?.snapshotOptions?.config !== undefined;
     let changed = false;
     const workspaces = snapshot.workspaces.map((ws) => {
-      const override = this.#portfolioOverrides.get(ws.title);
+      const wKey = workspaceKeyOf(ws);
+      const override = this.#portfolioOverrides.get(wKey);
       if (override === undefined) return ws;
-      if ((ws.open !== false) === override && !hasExplicitConfig) {
-        this.#portfolioOverrides.delete(ws.title);
+      // When reading real `config.json` from disk (`!hasExplicitConfig`), any
+      // refresh started AFTER our synchronous `setLayoutGroupOpen` write has
+      // already read disk state — including external CLI open/close mutations.
+      if (!hasExplicitConfig && loadSeq !== undefined && loadSeq > override.seq) {
+        this.#portfolioOverrides.delete(wKey);
+        return ws;
+      }
+      if ((ws.open !== false) === override.open && !hasExplicitConfig) {
+        this.#portfolioOverrides.delete(wKey);
         return ws;
       }
       changed = true;
-      return { ...ws, open: override };
+      return { ...ws, open: override.open };
     });
     return changed ? { ...snapshot, workspaces } : snapshot;
   }
@@ -1074,8 +1146,12 @@ class Station {
       }
     }
     const layoutCfg = normalizeLayoutConfig(config?.layout);
-    const rawGroups = layoutCfg.groups.filter((g) => !g.remote);
-    if (rawGroups.length === 0) return undefined;
+    const localIndexed: Array<{ group: (typeof layoutCfg.groups)[number]; index: number }> = [];
+    for (let idx = 0; idx < layoutCfg.groups.length; idx += 1) {
+      const g = layoutCfg.groups[idx]!;
+      if (!g.remote) localIndexed.push({ group: g, index: idx });
+    }
+    if (localIndexed.length === 0) return undefined;
 
     const home = snapshotOpts?.home ?? homedir();
     const src = join(home, "src");
@@ -1083,7 +1159,7 @@ class Station {
 
     if (this.#consultationMode) {
       const registryEntries = registryRead.state === "ok" ? registryRead.entries : [];
-      const workspaces: RightPanelWorkspace[] = rawGroups.map((g) => {
+      const workspaces: RightPanelWorkspace[] = localIndexed.map(({ group: g, index }) => {
         const { pinned, unsupportedSchemaVersion } = resolvePinnedRowsForGroup({
           group: g,
           home,
@@ -1094,6 +1170,11 @@ class Station {
         });
         return {
           title: g.title,
+          groupKey: layoutGroupKey(g, index),
+          ...(isValidUlid(g.id) ? { groupId: g.id } : {}),
+          isConfiguredGroup: true,
+          ...(g.permanent === true ? { permanent: true } : {}),
+          ...(g.readOnlyReason !== undefined ? { readOnlyReason: g.readOnlyReason } : {}),
           ...(g.open !== undefined ? { open: g.open } : {}),
           loaded: true,
           sessionCount: pinned.length,
@@ -1133,16 +1214,27 @@ class Station {
       }
     }
 
-    const workspaces: RightPanelWorkspace[] = rawGroups.map((g, idx) => {
+    const firstOpenIdx = localIndexed.findIndex(({ group }) => isLayoutGroupOpen(group));
+    const workspaces: RightPanelWorkspace[] = localIndexed.map(({ group: g, index }, localIdx) => {
       const isOpen = isLayoutGroupOpen(g);
       let count = 0;
       for (const project of g.projects ?? []) {
         count += countsByProject.get(project) ?? 0;
       }
-      const firstOpenIdx = rawGroups.findIndex((candidate) => isLayoutGroupOpen(candidate));
-      const initialLoaded = !isOpen || idx === firstOpenIdx;
+      const initialLoaded = !isOpen || localIdx === firstOpenIdx;
+      const unsupportedSv = isUnsupportedLayoutGroupVersion(g)
+        ? typeof g.schemaVersion === "number"
+          ? g.schemaVersion
+          : -1
+        : undefined;
       return {
         title: g.title,
+        groupKey: layoutGroupKey(g, index),
+        ...(isValidUlid(g.id) ? { groupId: g.id } : {}),
+        isConfiguredGroup: true,
+        ...(g.permanent === true ? { permanent: true } : {}),
+        ...(g.readOnlyReason !== undefined ? { readOnlyReason: g.readOnlyReason } : {}),
+        ...(unsupportedSv !== undefined ? { unsupportedSchemaVersion: unsupportedSv } : {}),
         ...(g.open !== undefined ? { open: g.open } : {}),
         loaded: initialLoaded,
         sessionCount: count,
@@ -1188,6 +1280,7 @@ class Station {
         nowMs: this.#runtime.now(),
         seenDecisionKeys,
         ...(this.#trackCache !== undefined ? { trackCache: this.#trackCache } : {}),
+        subagentProjector: this.#subagentProjector,
         // S2: the station never reads tmux: the photo scope is
         // `known: false`, never "known and empty", so tmux sessions and
         // legacy tabs list under "view unknown" instead of relaunching.
@@ -1207,7 +1300,7 @@ class Station {
                   if (partial.workspaces.every((w) => w.loaded !== false)) {
                     this.#hydratedOnce = true;
                   }
-                  this.#applySnapshot(this.#applyPortfolioOverridesToSnapshot(partial));
+                  this.#applySnapshot(this.#applyPortfolioOverridesToSnapshot(partial, loadSeq));
                 },
               },
             }
@@ -1223,7 +1316,7 @@ class Station {
       }
     }
     if (this.#portfolioOverrides.size > 0) {
-      snapshot = this.#applyPortfolioOverridesToSnapshot(snapshot);
+      snapshot = this.#applyPortfolioOverridesToSnapshot(snapshot, loadSeq);
     }
     if (this.#inventory) this.#reconcileGuards(this.#inventory);
     await this.#refreshDraftStatus(snapshot).catch(() => {});
@@ -1525,6 +1618,15 @@ class Station {
       ...snapshot,
       workspaces: snapshot.workspaces.map((workspace) => ({
         title: workspace.title,
+        ...(workspace.groupKey !== undefined ? { groupKey: workspace.groupKey } : {}),
+        ...(workspace.groupId !== undefined ? { groupId: workspace.groupId } : {}),
+        ...(workspace.isConfiguredGroup !== undefined
+          ? { isConfiguredGroup: workspace.isConfiguredGroup }
+          : {}),
+        ...(workspace.permanent !== undefined ? { permanent: workspace.permanent } : {}),
+        ...(workspace.readOnlyReason !== undefined
+          ? { readOnlyReason: workspace.readOnlyReason }
+          : {}),
         ...(workspace.open !== undefined ? { open: workspace.open } : {}),
         ...(workspace.sessionCount !== undefined
           ? { sessionCount: workspace.sessionCount }
@@ -1559,30 +1661,80 @@ class Station {
     };
   }
 
+  #cancelQueuedForGroup(groupKey: string, fallbackTitle?: string): number {
+    const droppedKeys: string[] = [];
+    const droppedPendingNames = new Set<string>();
+    this.#relaunchQueue = this.#relaunchQueue.filter((entry) => {
+      const matches =
+        entry.groupKey !== undefined
+          ? entry.groupKey === groupKey
+          : fallbackTitle !== undefined && entry.workspaceTitle === fallbackTitle;
+      if (!matches) return true;
+      droppedKeys.push(entry.key);
+      if (entry.pendingName !== undefined) droppedPendingNames.add(entry.pendingName);
+      return false;
+    });
+    for (const key of droppedKeys) {
+      if (this.#relaunchStates.get(key)?.state === "queued") {
+        this.#relaunchStates.delete(key);
+      }
+      const waiter = this.#relaunchWaiters.get(key);
+      if (waiter) {
+        this.#relaunchWaiters.delete(key);
+        waiter({ ok: false, code: "portfolio-closed", stdout: "", stderr: "" });
+      }
+    }
+    if (droppedPendingNames.size > 0) {
+      this.#pendingDisplay = this.#pendingDisplay.filter(
+        (p) => p.name === undefined || !droppedPendingNames.has(p.name),
+      );
+    }
+    return droppedKeys.length;
+  }
+
   #applySnapshot(snapshot: RightPanelSnapshot): void {
     this.#rawSnapshot = snapshot;
     const decorated = this.#decorate(snapshot);
     this.#panel.setSnapshot(decorated);
     this.#bar?.paint(false);
     this.#emit({ type: "snapshot", snapshot: decorated });
-    // Detect portfolios opened externally or newly hydrated lazily and queue
-    // their restorable sessions one-at-a-time cleanly.
+    // Detect portfolios closed or opened externally (CLI / another station)
+    // or newly hydrated lazily, keyed by canonical groupKey (`ARCH.md §1 L1.1 & L1.3`).
+    let cancelledAny = false;
     for (const workspace of snapshot.workspaces) {
-      const wasOpen = this.#previousWorkspaceOpen.get(workspace.title);
+      const wKey = workspaceKeyOf(workspace);
+      const wasOpen = this.#previousWorkspaceOpen.get(wKey);
       const isOpen = workspace.open !== false;
-      const wasLoaded = this.#previousWorkspaceLoaded.get(workspace.title);
+      const wasLoaded = this.#previousWorkspaceLoaded.get(wKey);
       const isLoaded = workspace.loaded !== false;
-      this.#previousWorkspaceOpen.set(workspace.title, isOpen);
-      this.#previousWorkspaceLoaded.set(workspace.title, isLoaded);
+      this.#previousWorkspaceOpen.set(wKey, isOpen);
+      this.#previousWorkspaceLoaded.set(wKey, isLoaded);
+      if (wasOpen === true && !isOpen) {
+        // External close (e.g. `h2a layout close` or another station): cancel
+        // queued launches for this group while keeping live PTYs untouched.
+        if (this.#cancelQueuedForGroup(wKey, workspace.title) > 0) {
+          cancelledAny = true;
+        }
+        continue;
+      }
       if (
         this.#started &&
+        !this.#consultationMode &&
         isOpen &&
         isLoaded &&
-        workspace.restorable !== undefined &&
-        (wasOpen === false || wasLoaded === false)
+        workspace.restorable !== undefined
       ) {
-        this.#startRelaunchFile(workspace.restorable, workspace.title);
+        if (wasOpen === false) {
+          this.#startRelaunchFile(workspace.restorable, wKey, workspace.title);
+        } else if (wasLoaded === false && this.#workspaceMatchesRestoreScope(workspace)) {
+          this.#startRelaunchFile(workspace.restorable, wKey, workspace.title);
+        }
       }
+    }
+    if (cancelledAny && !this.#ended) {
+      const updated = this.#decorate(snapshot);
+      this.#panel.setSnapshot(updated);
+      this.#bar?.paint(false);
     }
     // S2: a watched relaunch target switches at its first running observation.
     void this.#maybePendingDisplay();
@@ -1657,7 +1809,11 @@ class Station {
    * S2 launch file at station start: exactly the `launch` decisions of the
    * plan, in plan order. Capped rows keep their D2 gesture outside the file.
    */
-  #startRelaunchFile(rows: readonly RightPanelRestorableRow[], workspaceTitle?: string): void {
+  #startRelaunchFile(
+    rows: readonly RightPanelRestorableRow[],
+    groupKey?: string,
+    workspaceTitle?: string,
+  ): void {
     for (const row of rows) {
       if (row.relaunch === undefined || row.reason !== "launch") continue;
       if (this.#options.lazy === true) {
@@ -1678,6 +1834,7 @@ class Station {
         cwd: row.relaunch.cwd,
         env,
         restorableKey: row.key,
+        ...(groupKey !== undefined ? { groupKey } : {}),
         ...(workspaceTitle !== undefined ? { workspaceTitle } : {}),
         ...(row.relaunch.name !== undefined ? { pendingName: row.relaunch.name } : {}),
       });
@@ -1693,83 +1850,145 @@ class Station {
     this.#pumpRelaunchFile();
   }
 
-  #togglePortfolio(title: string, open: boolean): void {
-    if (this.#consultationMode) {
-      // Read-only lazy consultation mode: expand/collapse stays in-memory only,
-      // with zero config.json mutations and zero automatic launches.
-      this.#portfolioOverrides.set(title, open);
-      this.#previousWorkspaceOpen.set(title, open);
+  #persistPortfolioOpen(
+    targetKey: string,
+    fallbackTitle: string,
+    open: boolean,
+  ): SetLayoutGroupOpenResult {
+    try {
+      const raw = this.#runtime.setPortfolioOpen
+        ? this.#runtime.setPortfolioOpen(targetKey, open)
+        : setLayoutGroupOpen(targetKey, open);
+      if (raw === undefined) {
+        // Legacy test double without a return value.
+        return { ok: true, status: "saved", found: true, changed: true, groupKey: targetKey };
+      }
+      return raw;
+    } catch (error) {
+      return {
+        ok: false,
+        status: "error",
+        found: false,
+        changed: false,
+        groupKey: targetKey,
+        reason: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  #togglePortfolio(tabTitle: string, open: boolean, explicitGroupKey?: string): void {
+    const ws = this.#rawSnapshot?.workspaces.find((w) =>
+      explicitGroupKey !== undefined
+        ? workspaceKeyOf(w) === explicitGroupKey
+        : w.title === tabTitle,
+    );
+    const groupKey = ws ? workspaceKeyOf(ws) : (explicitGroupKey ?? `title:${tabTitle}`);
+    const displayTitle = ws?.title ?? tabTitle;
+
+    // ARCH.md §1 L1.3: reserve persistent actions to real configured groups.
+    if ((ws && !isPersistentPortfolioWorkspace(ws)) || !isRealLayoutGroupKey(groupKey)) {
+      this.#panel.setConsultationGroupOpen(groupKey, undefined);
       this.#redecorate();
       return;
     }
-    try {
-      if (this.#runtime.setPortfolioOpen) {
-        this.#runtime.setPortfolioOpen(title, open);
-      } else {
-        setLayoutGroupOpen(title, open);
-      }
-    } catch {
-      // Best-effort config persistence: keep in-memory station state consistent.
+
+    // ARCH.md §1 L1.1 & Inc2: persist `open` to `config.json` in BOTH normal
+    // and `--lazy` (consultation) modes. Never absorb errors; cancel any
+    // optimistic display when persistence fails.
+    const persistArg =
+      this.#runtime.setPortfolioOpen && ws?.groupKey === undefined && explicitGroupKey === undefined
+        ? displayTitle
+        : groupKey;
+    const result = this.#persistPortfolioOpen(persistArg, displayTitle, open);
+    if (!result.ok) {
+      // Cancel optimistic UI immediately so display matches persisted state.
+      this.#panel.setConsultationGroupOpen(groupKey, undefined);
+      this.#redecorate();
+      const cardText =
+        result.status === "permanent"
+          ? `${displayTitle}: portfolio permanent (ne peut pas être fermé)`
+          : result.status === "ambiguous"
+            ? `${displayTitle}: clé de portfolio ambiguë${result.matches && result.matches.length > 0 ? ` (${result.matches.join(", ")})` : ""}`
+            : result.status === "not-found"
+              ? `${displayTitle}: portfolio introuvable`
+              : `${displayTitle}: échec d'enregistrement (${result.reason ?? "erreur d'écriture"})`;
+      this.#emit({ type: "card", kind: "absent", sessionId: groupKey, text: cardText });
+      this.#showCard([cardText], this.#t("station.card.dismiss"));
+      return;
     }
-    this.#portfolioOverrides.set(title, open);
+
+    const seq = ++this.#snapshotSeq;
+    this.#portfolioOverrides.set(groupKey, { open, seq });
+    this.#previousWorkspaceOpen.set(groupKey, open);
+
     if (!open) {
-      const droppedKeys: string[] = [];
-      this.#relaunchQueue = this.#relaunchQueue.filter((entry) => {
-        if (entry.workspaceTitle !== title) return true;
-        droppedKeys.push(entry.key);
-        return false;
-      });
-      for (const key of droppedKeys) {
-        if (this.#relaunchStates.get(key)?.state === "queued") {
-          this.#relaunchStates.delete(key);
-        }
-      }
+      this.#cancelQueuedForGroup(groupKey, displayTitle);
       if (this.#rawSnapshot) {
         this.#rawSnapshot = {
           ...this.#rawSnapshot,
-          workspaces: this.#rawSnapshot.workspaces.map((ws) =>
-            ws.title === title ? { ...ws, open: false } : ws,
+          workspaces: this.#rawSnapshot.workspaces.map((candidate) =>
+            workspaceKeyOf(candidate) === groupKey ? { ...candidate, open: false } : candidate,
           ),
         };
-        const currentTitle = this.#rawSnapshot.workspaces[this.#panel.activeTabIndex]?.title;
-        if (currentTitle === title) {
+        if (this.#consultationMode) {
+          this.#panel.setConsultationGroupOpen(groupKey, false);
+          this.#redecorate();
+          return;
+        }
+        const activeWs = this.#rawSnapshot.workspaces[this.#panel.activeTabIndex];
+        if (activeWs && workspaceKeyOf(activeWs) === groupKey) {
           const fallbackOpen = this.#rawSnapshot.workspaces.find(
-            (ws) => ws.title !== title && ws.open !== false,
+            (candidate) => workspaceKeyOf(candidate) !== groupKey && candidate.open !== false,
           );
           if (fallbackOpen) {
-            this.#persist(withActiveTab(this.#state, fallbackOpen.title));
-            this.#panel.selectTabByTitle(fallbackOpen.title);
+            const fallbackKey = workspaceKeyOf(fallbackOpen);
+            this.#persist(withActiveTab(this.#state, fallbackKey));
+            this.#panel.selectTabByKey(fallbackKey);
           }
         }
         this.#redecorate();
       }
-      this.#previousWorkspaceOpen.set(title, false);
       void this.#refresher.maybeRefresh(true);
       return;
     }
 
-    // Opening a closed portfolio: focus it, refresh plan/snapshot, and queue lazily.
-    this.#persist(withActiveTab(this.#state, title));
+    // Opening a closed portfolio: in `--lazy` consultation mode, persist `open: true`
+    // and update the view while launching NOTHING.
+    if (this.#consultationMode) {
+      if (this.#rawSnapshot) {
+        this.#rawSnapshot = {
+          ...this.#rawSnapshot,
+          workspaces: this.#rawSnapshot.workspaces.map((candidate) =>
+            workspaceKeyOf(candidate) === groupKey ? { ...candidate, open: true } : candidate,
+          ),
+        };
+      }
+      this.#panel.setConsultationGroupOpen(groupKey, true);
+      this.#redecorate();
+      return;
+    }
+
+    this.#persist(withActiveTab(this.#state, groupKey));
     if (this.#rawSnapshot) {
       this.#rawSnapshot = {
         ...this.#rawSnapshot,
-        workspaces: this.#rawSnapshot.workspaces.map((ws) =>
-          ws.title === title ? { ...ws, open: true } : ws,
+        workspaces: this.#rawSnapshot.workspaces.map((candidate) =>
+          workspaceKeyOf(candidate) === groupKey ? { ...candidate, open: true } : candidate,
         ),
       };
-      this.#panel.selectTabByTitle(title);
+      this.#panel.selectTabByKey(groupKey);
       this.#redecorate();
     }
-    void this.#openPortfolioAndQueue(title);
+    void this.#openPortfolioAndQueue(groupKey, displayTitle);
   }
 
-  async #openPortfolioAndQueue(title: string): Promise<void> {
+  async #openPortfolioAndQueue(groupKey: string, fallbackTitle?: string): Promise<void> {
     await this.#refresher.maybeRefresh(true)?.catch(() => {});
     if (this.#ended || this.#closing) return;
-    const ws = this.#rawSnapshot?.workspaces.find((w) => w.title === title);
+    const ws = this.#rawSnapshot?.workspaces.find((w) => workspaceKeyOf(w) === groupKey);
     if (!ws || ws.open === false) return;
     if (this.#options.lazy !== true && ws.restorable !== undefined) {
-      this.#startRelaunchFile(ws.restorable, ws.title);
+      this.#startRelaunchFile(ws.restorable, groupKey, fallbackTitle ?? ws.title);
     }
   }
 
@@ -2107,11 +2326,12 @@ class Station {
       } else if (action.type === "activate-session") {
         if (action.sessionId !== undefined) this.#requestActivation(action.sessionId, false);
       } else if (action.type === "select-tab") {
-        const title = this.#rawSnapshot?.workspaces[action.index]?.title;
-        if (title !== undefined) {
-          this.#persist(withActiveTab(this.#state, title));
-          // Each tab remembers its last displayed session (r2 §2.3).
-          const remembered = this.#state.lastSessionByTab[title];
+        const selectedWs = this.#rawSnapshot?.workspaces[action.index];
+        if (selectedWs !== undefined) {
+          const wKey = workspaceKeyOf(selectedWs);
+          this.#persist(withActiveTab(this.#state, wKey));
+          // Each tab remembers its last displayed session (r2 §2.3, ARCH.md §1 L1.1).
+          const remembered = rememberedSessionForGroup(this.#state, wKey, selectedWs.title);
           if (remembered !== undefined) this.#panel.selectSessionById(remembered);
         }
       } else if (action.type === "activate-extra-row") {
@@ -2125,20 +2345,25 @@ class Station {
         this.#panel.paint();
       } else if (
         action.type === "toggle-restorable-expander" ||
-        action.type === "toggle-restorable-archive"
+        action.type === "toggle-restorable-archive" ||
+        action.type === "toggle-delegated-expander"
       ) {
-        // Panel-internal: the controller already toggled its section.
+        // Panel-internal read-only toggles: ZERO acquisitions and ZERO launches.
       } else if (action.type === "toggle-portfolio") {
         this.#humanActivatedLine = true;
-        this.#togglePortfolio(action.tab, action.open);
+        this.#togglePortfolio(action.tab, action.open, action.groupKey);
       } else if (action.type === "activate-pinned-session") {
         this.#humanActivatedLine = true;
-        this.#activatePinnedSession(action.tab, action.convId, action.label, action.sessionId);
+        this.#activatePinnedSession(
+          action.tab,
+          action.convId,
+          action.label,
+          action.sessionId,
+          action.groupKey,
+        );
       } else if (action.type === "activate-delegated-child") {
-        if (action.sessionId !== undefined) {
-          this.#humanActivatedLine = true;
-          this.#requestActivation(action.sessionId, false);
-        }
+        this.#humanActivatedLine = true;
+        this.#activateDelegatedChild(action.parentSessionId, action.childId, action.sessionId);
       } else if (action.type === "activate-restorable-row") {
         this.#humanActivatedLine = true;
         this.#relaunchFromRow(action.key);
@@ -2886,6 +3111,240 @@ class Station {
   }
 
   /**
+   * L2.2 click-time revalidation before attaching a conductor sub-agent
+   * (`ARCH.md §1 L2.1 & L2.2`):
+   * - Suspended/degraded provenance → refuse with `"provenance indéterminée"`.
+   * - Fresh audit check → catch revocations between render and click.
+   * - Logical sub-agent (or unattachable non-native child) → read-only info
+   *   card (consultable, 0 acquisitions, 0 launches).
+   * - Native child → re-verify registry row (`kind === "local-native"`),
+   *   fresh unique host + generation + incarnation match, and MCP attestation
+   *   (for `mcp:h2a_run`) before calling `#requestActivation`.
+   */
+  #findDelegatedChild(
+    parentSessionId: string,
+    childId: string,
+  ): { child: RightPanelDelegatedChild | undefined; parentDegraded: boolean; parentReason?: string } {
+    for (const ws of this.#rawSnapshot?.workspaces ?? []) {
+      for (const s of ws.sessions) {
+        if (s.id === parentSessionId) {
+          const found = s.delegatedChildren?.find((c) => c.id === childId);
+          if (found || s.delegatedDegraded) {
+            return {
+              child: found,
+              parentDegraded: s.delegatedDegraded === true,
+              ...(s.delegatedDegradedReason !== undefined
+                ? { parentReason: s.delegatedDegradedReason }
+                : {}),
+            };
+          }
+        }
+      }
+      for (const p of ws.pinned ?? []) {
+        if (p.sessionId === parentSessionId) {
+          const found = p.delegatedChildren?.find((c) => c.id === childId);
+          if (found || p.delegatedDegraded) {
+            return {
+              child: found,
+              parentDegraded: p.delegatedDegraded === true,
+              ...(p.delegatedDegradedReason !== undefined
+                ? { parentReason: p.delegatedDegradedReason }
+                : {}),
+            };
+          }
+        }
+      }
+    }
+    return { child: undefined, parentDegraded: false };
+  }
+
+  #activateDelegatedChild(
+    parentSessionId: string,
+    childId: string,
+    hintSessionId?: string,
+  ): void {
+    const { child, parentDegraded, parentReason } = this.#findDelegatedChild(
+      parentSessionId,
+      childId,
+    );
+    void this.#activateDelegatedChildAsync(
+      parentSessionId,
+      childId,
+      child,
+      parentDegraded,
+      parentReason,
+      hintSessionId,
+    );
+  }
+
+  async #activateDelegatedChildAsync(
+    parentSessionId: string,
+    childId: string,
+    child: RightPanelDelegatedChild | undefined,
+    parentDegraded: boolean,
+    parentReason: string | undefined,
+    _hintSessionId?: string,
+  ): Promise<void> {
+    if (this.#ended) return;
+    const label = child?.label ?? childId;
+
+    if (child?.activationSuspended === true || (child === undefined && parentDegraded)) {
+      const cardText = `${label}: ${parentReason ?? PROVENANCE_INDETERMINATE_LABEL}`;
+      this.#emit({ type: "card", kind: "unknown-view", sessionId: childId, text: cardText });
+      this.#showCard([cardText], this.#t("station.card.dismiss"));
+      return;
+    }
+
+    const snapshotOpts = this.#options.panel?.snapshotOptions;
+    const h2aRoot =
+      snapshotOpts?.h2aRoot ??
+      snapshotOpts?.env?.H2A_ROOT ??
+      this.#options.panel?.env?.H2A_ROOT ??
+      process.env.H2A_ROOT;
+
+    const idsToCheck = [
+      childId,
+      ...(child?.nativeBinding?.sessionId && child.nativeBinding.sessionId !== childId
+        ? [child.nativeBinding.sessionId]
+        : []),
+    ];
+    const revCheck = await checkSubagentRevocationFresh(
+      h2aRoot,
+      idsToCheck,
+      this.#subagentProjector,
+      snapshotOpts?.subagentProjectorOptions,
+    );
+    if (this.#ended) return;
+    if (revCheck.state === "incomplete") {
+      const cardText = `${label}: ${revCheck.reason}`;
+      this.#emit({ type: "card", kind: "unknown-view", sessionId: childId, text: cardText });
+      this.#showCard([cardText], this.#t("station.card.dismiss"));
+      void this.#refresher.maybeRefresh(true);
+      return;
+    }
+    if (revCheck.state === "revoked") {
+      const cardText = `${label}: sous-agent révoqué (${revCheck.revokedId})`;
+      this.#emit({ type: "card", kind: "ended", sessionId: childId, text: cardText });
+      this.#showCard([cardText], this.#t("station.card.dismiss"));
+      void this.#refresher.maybeRefresh(true);
+      return;
+    }
+
+    // Logical sub-agent or child without a verified native binding: consultable
+    // in read-only mode with ZERO host acquisition and ZERO terminal launch.
+    if (!child || child.origin === "h2a-subagent" || child.nativeBinding === undefined) {
+      const stateLabel = child?.state ?? "registered";
+      const originLabel = child?.origin ?? "h2a-subagent";
+      const lines = [
+        `${label} (${originLabel} · ${stateLabel})`,
+        `id: ${childId}`,
+        `parent: ${parentSessionId}`,
+        "Consultation seule — aucun terminal natif attachable.",
+      ];
+      this.#emit({ type: "card", kind: "absent", sessionId: childId, text: lines.join(" | ") });
+      this.#showCard(lines, this.#t("station.card.dismiss"));
+      return;
+    }
+
+    const binding = child.nativeBinding;
+
+    // Re-check registry row before acquiring any native lease.
+    const shouldCheckRegistry =
+      this.#options.panel?.loadSnapshot === undefined || snapshotOpts?.registryPath !== undefined;
+    if (shouldCheckRegistry) {
+      const registryRead = loadRegistry(snapshotOpts?.registryPath);
+      if (registryRead.state === "unknown") {
+        const cardText = `${label}: ${PROVENANCE_INDETERMINATE_LABEL} (registre illisible)`;
+        this.#emit({ type: "card", kind: "unknown-view", sessionId: childId, text: cardText });
+        this.#showCard([cardText], this.#t("station.card.dismiss"));
+        return;
+      }
+      const regEntry = registryRead.entries.find((e) => e.id === childId);
+      if (
+        regEntry === undefined ||
+        regEntry.kind !== "local-native" ||
+        regEntry.endedAt !== undefined ||
+        regEntry.jobState === "done" ||
+        regEntry.tmuxSession !== binding.sessionId ||
+        (regEntry.ownerHostSocketPath !== undefined &&
+          regEntry.ownerHostSocketPath.length > 0 &&
+          regEntry.ownerHostSocketPath !== binding.socketPath)
+      ) {
+        const cardText = `${label}: lien natif non vérifié ou révoqué (${childId})`;
+        this.#emit({ type: "card", kind: "absent", sessionId: childId, text: cardText });
+        this.#showCard([cardText], this.#t("station.card.dismiss"));
+        void this.#refresher.maybeRefresh(true);
+        return;
+      }
+    }
+
+    // Fresh live host revalidation: require unique owner + exact host & incarnation.
+    const owner = await this.#resolveOwner(binding.sessionId, true);
+    if (this.#ended) return;
+    if (owner.state !== "found") {
+      const reason =
+        owner.state === "ambiguous-owner"
+          ? "identité ambiguë sur plusieurs hôtes"
+          : owner.state === "unknown"
+            ? PROVENANCE_INDETERMINATE_LABEL
+            : "session absente";
+      const cardText = `${label}: ${reason}`;
+      this.#emit({
+        type: "card",
+        kind: owner.state === "ambiguous-owner" ? "ambiguous-owner" : "absent",
+        sessionId: childId,
+        text: cardText,
+      });
+      this.#showCard([cardText], this.#t("station.card.dismiss"));
+      void this.#refresher.maybeRefresh(true);
+      return;
+    }
+
+    const incarnationValid =
+      owner.session.status === "running" &&
+      owner.socketPath === binding.socketPath &&
+      owner.session.generation === binding.generation &&
+      owner.session.incarnation === binding.incarnation &&
+      (binding.pid === undefined ||
+        owner.session.pid <= 0 ||
+        owner.session.pid === binding.pid);
+    if (!incarnationValid) {
+      const cardText = `${label}: hôte ou incarnation modifié depuis le rendu`;
+      this.#emit({ type: "card", kind: "ended", sessionId: childId, text: cardText });
+      this.#showCard([cardText], this.#t("station.card.dismiss"));
+      void this.#refresher.maybeRefresh(true);
+      return;
+    }
+
+    // Preserve F9 MCP attestation requirement at click time as well.
+    if (child.origin === "mcp:h2a_run") {
+      const attestations = readMcpAttestationsFromStore(h2aRoot);
+      if (!attestations.known) {
+        const cardText = `${label}: ${PROVENANCE_INDETERMINATE_LABEL} (attestation MCP illisible)`;
+        this.#emit({ type: "card", kind: "unknown-view", sessionId: childId, text: cardText });
+        this.#showCard([cardText], this.#t("station.card.dismiss"));
+        return;
+      }
+      const matching = attestations.values.filter(
+        (a) => a.workerTmuxSession === binding.sessionId,
+      );
+      const validAttestation =
+        matching.length === 1 &&
+        owner.session.pid > 0 &&
+        matching[0]!.workerPid === owner.session.pid;
+      if (!validAttestation) {
+        const cardText = `${label}: attestation MCP absente ou expirée`;
+        this.#emit({ type: "card", kind: "unknown-view", sessionId: childId, text: cardText });
+        this.#showCard([cardText], this.#t("station.card.dismiss"));
+        void this.#refresher.maybeRefresh(true);
+        return;
+      }
+    }
+
+    this.#requestActivation(binding.sessionId, false);
+  }
+
+  /**
    * Open a single pinned session clicked by the owner in lazy consultation
    * mode — and ONLY that session. Attaches directly when already live;
    * waits for `initialRefresh` and probes `#resolveOwner` plus all external
@@ -2897,8 +3356,14 @@ class Station {
     convId: string,
     label: string,
     hintSessionId?: string,
+    explicitGroupKey?: string,
   ): void {
-    const ws = this.#rawSnapshot?.workspaces.find((w) => w.title === tab);
+    const ws = this.#rawSnapshot?.workspaces.find((w) =>
+      explicitGroupKey !== undefined
+        ? workspaceKeyOf(w) === explicitGroupKey
+        : w.title === tab,
+    );
+    const groupKey = ws ? workspaceKeyOf(ws) : (explicitGroupKey ?? `title:${tab}`);
     const pin = ws?.pinned?.find((p) => p.convId === convId);
     const liveSessionId = pin?.sessionId ?? hintSessionId;
     if (liveSessionId !== undefined) {
@@ -2914,7 +3379,7 @@ class Station {
       return;
     }
     this.#pinnedActivationInFlight.add(convId);
-    void this.#activatePinnedSessionAsync(tab, convId, label).finally(() => {
+    void this.#activatePinnedSessionAsync(tab, convId, label, groupKey).finally(() => {
       this.#pinnedActivationInFlight.delete(convId);
     });
   }
@@ -2923,6 +3388,7 @@ class Station {
     tab: string,
     convId: string,
     label: string,
+    groupKey: string,
   ): Promise<void> {
     if (this.#ended) return;
 
@@ -2936,7 +3402,7 @@ class Station {
 
     const readCurrentPin = () =>
       this.#rawSnapshot?.workspaces
-        .find((w) => w.title === tab)
+        .find((w) => workspaceKeyOf(w) === groupKey || w.title === tab)
         ?.pinned?.find((p) => p.convId === convId);
 
     let pin = readCurrentPin();
@@ -3009,6 +3475,7 @@ class Station {
         args: [...relaunch.args],
         cwd: relaunch.cwd,
         env,
+        groupKey,
         workspaceTitle: tab,
         ...(relaunch.name !== undefined ? { pendingName: relaunch.name } : {}),
         ...(hasPendingAhead
@@ -3599,6 +4066,7 @@ class Station {
       socketPath: link.socketPath,
       label: this.#sessionLabel(sessionId),
       tab: this.#tabOf(sessionId),
+      tabKey: this.#tabKeyOf(sessionId),
       generation: state.generation,
       incarnation: state.incarnation,
     };
@@ -3620,8 +4088,8 @@ class Station {
       this.#panel.paint();
     });
     this.#setTitle();
-    const tab = this.#displayed.tab;
-    if (tab !== undefined) this.#persist(withDisplayedSession(this.#state, tab, sessionId));
+    const tabKey = this.#displayed.tabKey ?? this.#displayed.tab;
+    if (tabKey !== undefined) this.#persist(withDisplayedSession(this.#state, tabKey, sessionId));
     this.#redecorate();
     this.#catchUpPending = true;
     this.#idlePollMs = IDLE_POLL_MIN_MS;
@@ -4098,21 +4566,33 @@ class Station {
     }
   }
 
-  #initialCandidates(snapshot: RightPanelSnapshot, preferredTab?: string): string[] {
+  #initialCandidates(snapshot: RightPanelSnapshot, preferredTabKey?: string): string[] {
     const candidates: string[] = [];
     const openWorkspaces = snapshot.workspaces.filter((w) => w.open !== false);
     const live = new Set(openWorkspaces.flatMap((w) => w.sessions.map((s) => s.id)));
     const push = (id: string | undefined): void => {
       if (id !== undefined && live.has(id) && !candidates.includes(id)) candidates.push(id);
     };
-    const tab = this.#state.activeTab;
-    if (tab !== undefined) push(this.#state.lastSessionByTab[tab]);
+    const activeTab = this.#state.activeTab;
+    if (activeTab !== undefined) {
+      const rememberedWs = openWorkspaces.find((w) =>
+        matchesRememberedGroup(activeTab, workspaceKeyOf(w), w.title),
+      );
+      if (rememberedWs !== undefined) {
+        push(rememberedSessionForGroup(this.#state, workspaceKeyOf(rememberedWs), rememberedWs.title));
+      } else {
+        push(this.#state.lastSessionByTab[activeTab]);
+      }
+    }
     // S2: the bridge group opens on its tab: that tab's sessions lead.
+    const matchesPreferred = (workspace: RightPanelWorkspace): boolean =>
+      preferredTabKey !== undefined &&
+      matchesRememberedGroup(preferredTabKey, workspaceKeyOf(workspace), workspace.title);
     const ordered =
-      preferredTab !== undefined
+      preferredTabKey !== undefined
         ? [
-            ...openWorkspaces.filter((workspace) => workspace.title === preferredTab),
-            ...openWorkspaces.filter((workspace) => workspace.title !== preferredTab),
+            ...openWorkspaces.filter(matchesPreferred),
+            ...openWorkspaces.filter((workspace) => !matchesPreferred(workspace)),
           ]
         : openWorkspaces;
     for (const workspace of ordered) {
@@ -4237,17 +4717,22 @@ class Station {
 
     const resolveInitialContext = () => {
       const snapshot = this.#rawSnapshot;
-      // S2: the bridge group becomes the initial tab; without a matching tab
-      // the station warns and opens on the remembered tab instead.
-      let preferredTab: string | undefined;
+      // S2 & ARCH.md §1 L1.1/L1.2: the bridge group becomes the initial tab
+      // (resolved by id before title); without a matching tab the station warns
+      // and opens on the remembered tab instead.
+      let preferredTabKey: string | undefined;
       if (this.#options.group !== undefined && snapshot) {
-        const titles = snapshot.workspaces.map((workspace) => workspace.title);
-        const initial = titles.find((title) =>
-          titleMatches(title, this.#options.group as string),
-        );
-        if (initial !== undefined) {
-          this.#persist(withActiveTab(this.#state, initial));
-          preferredTab = initial;
+        const scoped = this.#resolveScopedGroupKeys(snapshot.workspaces);
+        const initialWs =
+          scoped && scoped.size > 0
+            ? snapshot.workspaces.find((w) => scoped.has(workspaceKeyOf(w)))
+            : snapshot.workspaces.find((w) =>
+                titleMatches(w.title, this.#options.group as string),
+              );
+        if (initialWs !== undefined) {
+          const initialKey = workspaceKeyOf(initialWs);
+          this.#persist(withActiveTab(this.#state, initialKey));
+          preferredTabKey = initialKey;
         } else {
           this.#emit({ type: "notice", key: "station.notice.groupUnknown" });
           this.#stdout.write(
@@ -4255,7 +4740,7 @@ class Station {
           );
         }
       }
-      const candidates = snapshot ? this.#initialCandidates(snapshot, preferredTab) : [];
+      const candidates = snapshot ? this.#initialCandidates(snapshot, preferredTabKey) : [];
       const openWorkspaces =
         snapshot?.workspaces.filter((workspace) => workspace.open !== false) ?? [];
       const restorable = openWorkspaces.flatMap((workspace) => workspace.restorable ?? []);
@@ -4406,12 +4891,15 @@ class Station {
         this.#stdout.write(`${STATION_CLEAR}${H2A_OUTER_MOUSE_ENABLE}`);
         this.#applySnapshot(shellSeed);
         if (this.#options.group !== undefined) {
-          const titles = shellSeed.workspaces.map((workspace) => workspace.title);
-          const initial = titles.find((title) =>
-            titleMatches(title, this.#options.group as string),
-          );
-          if (initial !== undefined) {
-            this.#panel.selectTabByTitle(initial);
+          const scoped = this.#resolveScopedGroupKeys(shellSeed.workspaces);
+          const initialWs =
+            scoped && scoped.size > 0
+              ? shellSeed.workspaces.find((w) => scoped.has(workspaceKeyOf(w)))
+              : shellSeed.workspaces.find((w) =>
+                  titleMatches(w.title, this.#options.group as string),
+                );
+          if (initialWs !== undefined) {
+            this.#panel.selectTabByKey(workspaceKeyOf(initialWs));
           }
         }
         const opened = this.#panel.setOpen(true, { focus: true });
@@ -4455,10 +4943,15 @@ class Station {
         const { snapshot, candidates } = resolveInitialContext();
 
         await this.#reacquireAllGuards();
-        // S2 launch file: only open, hydrated portfolios enqueue initial launches lazily.
+        // S2 & ARCH.md §1 L1.2: only open, hydrated portfolios enqueue initial
+        // launches lazily — and when `restore [group]` was passed, restrict
+        // the launch queue strictly to the requested group!
+        const scopedKeys = this.#resolveScopedGroupKeys(snapshot?.workspaces ?? []);
         for (const workspace of snapshot?.workspaces ?? []) {
           if (workspace.open === false || workspace.loaded === false) continue;
-          this.#startRelaunchFile(workspace.restorable ?? [], workspace.title);
+          const wKey = workspaceKeyOf(workspace);
+          if (scopedKeys !== undefined && !scopedKeys.has(wKey)) continue;
+          this.#startRelaunchFile(workspace.restorable ?? [], wKey, workspace.title);
         }
         let shown = false;
         this.#quietRefusals = true;
