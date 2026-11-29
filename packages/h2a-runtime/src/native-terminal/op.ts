@@ -556,13 +556,16 @@ function stationExecH2a(request: StationCliRequest): Promise<StationCliResult> {
         },
       );
       // The child never reads the station terminal; closing the station
-      // never cuts a relaunch in flight.
+      // never cuts a relaunch in flight, and unrefing child stdio pipes lets
+      // `op.js station` exit cleanly on Ctrl-\ even when a relaunch is in flight.
       try {
         child.stdin?.end();
       } catch {
         /* already closed */
       }
       child.unref();
+      (child.stdout as { unref?: () => void } | null)?.unref?.();
+      (child.stderr as { unref?: () => void } | null)?.unref?.();
     } catch (error) {
       done({
         ok: false,

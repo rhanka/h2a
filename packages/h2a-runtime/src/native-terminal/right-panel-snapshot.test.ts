@@ -1261,4 +1261,119 @@ describe("S2 canal des restaurables (plan 09-S2)", () => {
     ]);
     expect(snap.workspaces[0]!.restorable ?? []).toEqual([]);
   });
+
+  it("projects stopped-by-owner without relaunch tokens and hydrates progressive portfolios lazily (L3)", async () => {
+    const home = makeTempDir("h2a-panel-l3-");
+    const registryPath = join(home, "registry.json");
+    const nowIso = new Date().toISOString();
+    const entries: RegistryEntry[] = [
+      {
+        id: "h2a-a1",
+        tool: "claude",
+        kind: "local-native",
+        cwd: join(home, "src", "alpha"),
+        tmuxSession: "h2a-a1",
+        label: "a1",
+        enrolledAt: nowIso,
+        lastSeenAt: nowIso,
+        source: "run",
+        sessionClass: "human",
+      },
+      {
+        id: "h2a-b-stopped",
+        tool: "claude",
+        kind: "local-native",
+        cwd: join(home, "src", "beta"),
+        tmuxSession: "h2a-b-stopped",
+        label: "b-stopped",
+        convId: "11111111-1111-4111-8111-000000000099",
+        enrolledAt: nowIso,
+        lastSeenAt: nowIso,
+        source: "run",
+        sessionClass: "human",
+        restorePolicy: "manual",
+        restorePolicyUpdatedAt: nowIso,
+      },
+    ];
+    writeRegistry(registryPath, entries);
+
+    const config: RemoteCliConfig = {
+      layout: {
+        maxAgeHours: 48,
+        maxPerWindow: 12,
+        sharedWindows: 1,
+        multiSession: {},
+        multiSessionDefault: 3,
+        groups: [
+          { title: "portfolio 1", projects: ["alpha"], open: true },
+          { title: "portfolio 2", projects: ["beta"], open: true },
+          { title: "portfolio 3", projects: ["gamma"], open: false },
+        ],
+      },
+    };
+
+    const hydrated: Array<{ title: string; loaded?: boolean; rows: number }[]> = [];
+    let settleAll!: () => void;
+    const doneAll = new Promise<void>((resolve) => {
+      settleAll = resolve;
+    });
+
+    const initial = await buildLiveRightPanelSnapshot({
+      currentSessionId: "h2a-a1",
+      home,
+      config,
+      registryPath,
+      collectNative: async () => makeInventory([makeNativeState("h2a-a1")]),
+      listTmux: async () => ({ known: true, sessions: [] }),
+      trackSources: [],
+      scanCache: new TranscriptScanCache(),
+      progressivePortfolios: {
+        initialTab: "portfolio 1",
+        scanReaderAsync: async () => [],
+        onPortfolioHydrated: (partial) => {
+          hydrated.push(
+            partial.workspaces.map((w) => ({
+              title: w.title,
+              ...(w.loaded !== undefined ? { loaded: w.loaded } : {}),
+              rows: (w.restorable ?? []).length,
+            })),
+          );
+          if (partial.workspaces.every((w) => w.loaded !== false)) settleAll();
+        },
+      },
+      nowMs: 1_000,
+    });
+
+    expect(initial.workspaces.find((w) => w.title === "portfolio 1")?.loaded).toBe(true);
+    expect(initial.workspaces.find((w) => w.title === "portfolio 2")?.loaded).toBe(false);
+    expect(initial.workspaces.find((w) => w.title === "portfolio 3")?.open).toBe(false);
+    expect(initial.workspaces.find((w) => w.title === "portfolio 3")?.loaded).toBe(true);
+
+    await doneAll;
+    const last = hydrated.at(-1)!;
+    expect(last.every((w) => w.loaded === true)).toBe(true);
+
+    const fullSnap = await buildLiveRightPanelSnapshot({
+      currentSessionId: "h2a-a1",
+      home,
+      config,
+      registryPath,
+      collectNative: async () => makeInventory([makeNativeState("h2a-a1")]),
+      listTmux: async () => ({ known: true, sessions: [] }),
+      trackSources: [],
+      scanCache: new TranscriptScanCache(),
+      scanReader: () => [],
+      nowMs: 1_000,
+    });
+    const p2 = fullSnap.workspaces.find((w) => w.title === "portfolio 2");
+    expect(p2?.restorable).toEqual([
+      {
+        key: "registry:h2a-b-stopped",
+        label: "b-stopped",
+        project: "beta",
+        reason: "stopped-by-owner",
+        state: "ended",
+      },
+    ]);
+  });
 });

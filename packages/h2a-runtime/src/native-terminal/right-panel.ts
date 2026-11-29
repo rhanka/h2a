@@ -999,6 +999,7 @@ const RESTORABLE_CANONICAL_REASONS: ReadonlySet<string> = new Set([
   "unresolved-conversation",
   "dual-host",
   "unknown-view",
+  "stopped-by-owner",
 ]);
 
 /**

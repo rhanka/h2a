@@ -1121,6 +1121,11 @@ describe("main", () => {
       expect(exitCode).toBe(0);
       expect(killLocalSession).toHaveBeenCalledWith("h2a-registry-only");
       expect(stopRemoteSession).not.toHaveBeenCalled();
+      const updated = JSON.parse(readFileSync(regPath, "utf8")) as {
+        entries: Array<{ id: string; restorePolicy?: string; restorePolicyUpdatedAt?: string }>;
+      };
+      expect(updated.entries[0]?.restorePolicy).toBe("manual");
+      expect(typeof updated.entries[0]?.restorePolicyUpdatedAt).toBe("string");
     } finally {
       rmSync(regPath, { force: true });
     }

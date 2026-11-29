@@ -196,6 +196,7 @@ const defaultSttySpawn: SttySpawn = (args, { stdinFd, capture }) => {
   const result = spawnSync("stty", [...args], {
     stdio: [stdinFd, capture ? "pipe" : "ignore", "ignore"],
     encoding: "utf8",
+    timeout: 1_500,
   });
   return result as SttySaveResult;
 };

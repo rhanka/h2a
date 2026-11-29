@@ -219,6 +219,97 @@ export function discoverSessions(
   return out;
 }
 
+/**
+ * Asynchronous chunked variant of `discoverSessions` for interactive paths:
+ * yields briefly every `yieldEvery` files so mouse/keyboard events in the
+ * station pane are never delayed by large transcript directories.
+ */
+export async function discoverSessionsAsync(
+  maxAgeMs = 48 * 3600 * 1000,
+  home: string = homedir(),
+  yieldEvery = 16,
+): Promise<DiscoveredSession[]> {
+  const src = join(home, "src");
+  const cutoff = Date.now() - maxAgeMs;
+  const out: DiscoveredSession[] = [];
+  let processed = 0;
+  const maybeYield = async (): Promise<void> => {
+    processed += 1;
+    if (processed % yieldEvery === 0) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  };
+
+  const claudeRoot = join(home, ".claude", "projects");
+  const claudePrefix = `${encodeCwd(src)}-`;
+  if (existsSync(claudeRoot)) {
+    for (const dirName of readdirSync(claudeRoot)) {
+      if (!dirName.startsWith(claudePrefix)) continue;
+      const encodedProject = dirName.slice(claudePrefix.length);
+      const fallbackCwd = join(src, encodedProject);
+      const dir = join(claudeRoot, dirName);
+      let entries: string[];
+      try {
+        entries = readdirSync(dir);
+      } catch {
+        continue;
+      }
+      for (const f of entries) {
+        if (!f.endsWith(".jsonl")) continue;
+        await maybeYield();
+        const file = join(dir, f);
+        const st = safeStat(file);
+        if (!st || st.mtimeMs < cutoff) continue;
+        const meta = firstLineJson(file);
+        const transcriptCwd = meta?.cwd ?? meta?.payload?.cwd;
+        const cwd =
+          typeof transcriptCwd === "string" && transcriptCwd.startsWith(`${src}/`)
+            ? transcriptCwd
+            : fallbackCwd;
+        const cst = safeStat(cwd);
+        if (!cst || !statSync(cwd).isDirectory()) continue;
+        const project = projectForCwd(src, cwd);
+        if (!project) continue;
+        out.push({
+          project,
+          mtimeMs: st.mtimeMs,
+          tool: "claude",
+          sid: f.replace(/\.jsonl$/, ""),
+          cwd: join(src, project),
+          restoreClass: "unclassified",
+        });
+      }
+    }
+  }
+
+  const codexRoot = join(home, ".codex", "sessions");
+  if (existsSync(codexRoot)) {
+    for (const file of walk(codexRoot)) {
+      const base = file.split("/").pop() ?? "";
+      if (!base.startsWith("rollout-") || !base.endsWith(".jsonl")) continue;
+      await maybeYield();
+      const st = safeStat(file);
+      if (!st || st.mtimeMs < cutoff) continue;
+      const meta = firstLineJson(file);
+      const cwd: string | undefined = meta?.payload?.cwd;
+      const id: string | undefined = meta?.payload?.id;
+      if (!cwd || !id || !cwd.startsWith(`${src}/`)) continue;
+      const project = projectForCwd(src, cwd);
+      if (!project) continue;
+      out.push({
+        project,
+        mtimeMs: st.mtimeMs,
+        tool: "codex",
+        sid: id,
+        cwd,
+        restoreClass: "unclassified",
+      });
+    }
+  }
+
+  return out;
+}
+
 /** Snapshot the external evidence once, rather than trusting a registry default. */
 export function legacySessionEvidence(
   home: string = homedir(),
@@ -416,6 +507,7 @@ function nonSelectedPrimaryOutcome(
     case "remote-backed":
     case "group-filter":
     case "portfolio-closed":
+    case "stopped-by-owner":
       return `excluded:${c.reason}`;
     default:
       return undefined;
@@ -447,6 +539,14 @@ export function restore(opts: RestoreOptions = {}): RestoreResult {
   const evidence = legacySessionEvidence(home);
   const scanned = discoverSessions(cfg.maxAgeHours * 3600 * 1000);
   const hostView = captureHostViewSnapshot();
+  const titleCache = new Map<string, string | undefined>();
+  const customTitleFor = (cwd: string, convId: string): string | undefined => {
+    const cacheKey = `${cwd}\u0000${convId}`;
+    if (titleCache.has(cacheKey)) return titleCache.get(cacheKey);
+    const title = readConversationCustomTitle(home, cwd, convId);
+    titleCache.set(cacheKey, title);
+    return title;
+  };
 
   const plan = buildRestorePlan(
     {
@@ -456,8 +556,7 @@ export function restore(opts: RestoreOptions = {}): RestoreResult {
       scanned,
       hostView,
       evidence,
-      customTitleFor: (cwd, convId) =>
-        readConversationCustomTitle(home, cwd, convId),
+      customTitleFor,
       remoteTabs,
     },
     { group: opts.group },

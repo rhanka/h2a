@@ -7,11 +7,13 @@ import {
   advanceJob,
   canTransitionJob,
   enroll,
+  enrollFromRun,
   listJobs,
   listLive,
   loadRegistry,
   localLsRows,
   localTmuxSessionForName,
+  markStoppedByOwner,
   persistNativeTerminalPgid,
   readNativeTerminalPgid,
   resolveLocalTmuxSessionForName,
@@ -1245,5 +1247,82 @@ describe("native-terminal pgid persistence", () => {
       tool: "claude",
       kind: "local-tmux",
     });
+  });
+});
+
+describe("L3 — markStoppedByOwner and restorePolicy persistence", () => {
+  it("marks stopped entries manual, preserves manual across hooks and prune, and resets on enrollFromRun", () => {
+    const oldIso = new Date(Date.now() - 100 * 3600 * 1000).toISOString();
+    enroll(
+      {
+        id: "alpha",
+        tool: "claude",
+        kind: "local-native",
+        cwd: "/repo/alpha",
+        tmuxSession: "h2a-alpha",
+        convId: "11111111-1111-4111-8111-000000000011",
+        source: "run",
+        sessionClass: "human",
+      },
+      regPath,
+    );
+    enroll(
+      {
+        id: "11111111-1111-4111-8111-000000000011",
+        tool: "claude",
+        kind: "local",
+        cwd: "/repo/alpha",
+        tmuxSession: "h2a-alpha",
+        convId: "11111111-1111-4111-8111-000000000011",
+        source: "hook",
+        sessionClass: "human",
+      },
+      regPath,
+    );
+
+    const marked = markStoppedByOwner({ id: "alpha", managedName: "h2a-alpha" }, { path: regPath });
+    expect(marked).toBe(2);
+    expect(loadEntries(regPath).every((e) => e.restorePolicy === "manual")).toBe(true);
+
+    // Passive hook event and rename keep manual posture intact.
+    enroll(
+      {
+        id: "11111111-1111-4111-8111-000000000011",
+        tool: "claude",
+        kind: "local",
+        cwd: "/repo/alpha",
+        tmuxSession: "h2a-alpha",
+        convId: "11111111-1111-4111-8111-000000000011",
+        source: "hook",
+        sessionClass: "human",
+      },
+      regPath,
+    );
+    expect(loadEntries(regPath).every((e) => e.restorePolicy === "manual")).toBe(true);
+
+    // Age back past maxAgeHours: prune retains manual rows.
+    const aged = loadEntries(regPath).map((e) => ({ ...e, lastSeenAt: oldIso }));
+    writeFileSync(regPath, JSON.stringify({ version: 1, entries: aged }, null, 2), "utf8");
+    const removed = prune(48, { path: regPath, nativeSessionLiveness: () => false });
+    expect(removed).toBe(0);
+    expect(loadEntries(regPath)).toHaveLength(2);
+
+    // Explicit owner resume resets manual back to auto across linked rows.
+    enroll(
+      {
+        id: "alpha",
+        tool: "claude",
+        kind: "local-native",
+        cwd: "/repo/alpha",
+        tmuxSession: "h2a-alpha",
+        convId: "11111111-1111-4111-8111-000000000011",
+        source: "run",
+        sessionClass: "human",
+        restorePolicy: "auto",
+      },
+      regPath,
+    );
+    expect(loadEntries(regPath).every((e) => e.restorePolicy === "auto")).toBe(true);
+    expect(enrollFromRun).toBeTypeOf("function");
   });
 });

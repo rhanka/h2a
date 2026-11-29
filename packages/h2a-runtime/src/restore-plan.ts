@@ -266,7 +266,8 @@ export type RestoreRefusalReason =
   | "remote-backed"
   | "per-project-scan-cap"
   | "group-filter"
-  | "portfolio-closed";
+  | "portfolio-closed"
+  | "stopped-by-owner";
 
 export type RestoreSessionClassification =
   | {
@@ -601,6 +602,34 @@ export function registrySessionsPure(
   const probes = managedHostProbes(liveView);
   const registryReadForResolve = { state: "ok" as const, entries: [...entries], unreadable };
 
+  // Collect owner-stopped identities across all rows (so an explicit `h2a stop`
+  // on a run or conversation prevents fallback hook rows from resurrecting it).
+  const manualEntryIds = new Set<string>();
+  const manualConvIds = new Set<string>();
+  const manualManagedNames = new Set<string>();
+  for (const e of entries) {
+    if (e.restorePolicy !== "manual") continue;
+    manualEntryIds.add(e.id);
+    if (looksLikeConversationUuid(e.convId)) manualConvIds.add(e.convId!);
+    const resolved = resolution?.resolvedSid.get(e.id);
+    if (looksLikeConversationUuid(resolved)) manualConvIds.add(resolved!);
+    if (isManagedLocalKind(e.kind)) {
+      manualManagedNames.add(e.tmuxSession ?? localSessionName(e.id));
+    } else if (e.tmuxSession) {
+      manualManagedNames.add(e.tmuxSession);
+    }
+  }
+  const isManualStopped = (e: RegistryEntry): boolean => {
+    if (e.restorePolicy === "manual" || manualEntryIds.has(e.id)) return true;
+    if (looksLikeConversationUuid(e.convId) && manualConvIds.has(e.convId!)) return true;
+    const resolved = resolution?.resolvedSid.get(e.id);
+    if (looksLikeConversationUuid(resolved) && manualConvIds.has(resolved!)) return true;
+    if (isManagedLocalKind(e.kind)) {
+      return manualManagedNames.has(e.tmuxSession ?? localSessionName(e.id));
+    }
+    return e.tmuxSession !== undefined && manualManagedNames.has(e.tmuxSession);
+  };
+
   // Pre-compute surviving managed run names independently of entry order so
   // `[hook, run]` and `[run, hook]` produce the exact same single session.
   const activeRunManagedNames = new Set<string>();
@@ -614,6 +643,7 @@ export function registrySessionsPure(
     ) {
       continue;
     }
+    if (isManualStopped(e)) continue;
     if (deriveLegacySessionClass(e, evidence) !== "human") continue;
     const projectMaybe = projectForCwd(src, e.cwd);
     if (!e.cwd.startsWith(`${src}/`) || !projectMaybe) continue;
@@ -675,6 +705,16 @@ export function registrySessionsPure(
         key,
         label,
         reason: "outside-src",
+      });
+      continue;
+    }
+    if (isManualStopped(e)) {
+      refusals.push({
+        outcome: "refused",
+        key,
+        label,
+        project: projectMaybe,
+        reason: "stopped-by-owner",
       });
       continue;
     }
@@ -1191,7 +1231,7 @@ export function buildRestorePlan(
   for (const id of resolution.unresolvedRunIds) {
     if (attachLiveIds.has(id)) continue;
     const e = registryEntries.find((x) => x.id === id);
-    if (!e) continue;
+    if (!e || e.restorePolicy === "manual") continue;
     unresolvedSkipEntries.push({
       id: e.id,
       label: e.label ?? e.id,

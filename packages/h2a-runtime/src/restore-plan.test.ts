@@ -1578,3 +1578,101 @@ describe("L1 — closed portfolios (open: false) stay unlaunched on restore", ()
     }
   });
 });
+
+describe("L3 — owner-stopped sessions stay unlaunched until explicit resume", () => {
+  it("refuses restorePolicy=manual run rows and their matching hook rows while keeping crashed sessions restorable", () => {
+    const cfg: LayoutConfig = {
+      maxAgeHours: 48,
+      maxPerWindow: 12,
+      sharedWindows: 1,
+      multiSession: {},
+      multiSessionDefault: 3,
+      groups: [{ title: "portfolio 1", projects: ["alpha"] }],
+    };
+    const nowIso = "2026-11-29T12:00:00.000Z";
+    const plan = buildRestorePlan({
+      home: "/home/user",
+      config: cfg,
+      registryRead: {
+        state: "ok",
+        entries: [
+          {
+            id: "alpha-stopped",
+            tool: "claude",
+            kind: "local-native",
+            cwd: "/home/user/src/alpha",
+            tmuxSession: "h2a-alpha-stopped",
+            label: "alpha-stopped",
+            convId: "11111111-1111-4111-8111-000000000001",
+            enrolledAt: nowIso,
+            lastSeenAt: nowIso,
+            source: "run",
+            sessionClass: "human",
+            restorePolicy: "manual",
+            restorePolicyUpdatedAt: nowIso,
+          },
+          {
+            id: "11111111-1111-4111-8111-000000000001",
+            tool: "claude",
+            kind: "local",
+            cwd: "/home/user/src/alpha",
+            tmuxSession: "h2a-alpha-stopped",
+            convId: "11111111-1111-4111-8111-000000000001",
+            enrolledAt: nowIso,
+            lastSeenAt: nowIso,
+            source: "hook",
+            sessionClass: "human",
+          },
+          {
+            id: "alpha-crashed",
+            tool: "claude",
+            kind: "local-native",
+            cwd: "/home/user/src/alpha",
+            tmuxSession: "h2a-alpha-crashed",
+            label: "alpha-crashed",
+            convId: "11111111-1111-4111-8111-000000000002",
+            enrolledAt: nowIso,
+            lastSeenAt: nowIso,
+            source: "run",
+            sessionClass: "human",
+          },
+        ],
+      },
+      scanned: [
+        {
+          project: "alpha",
+          mtimeMs: Date.now(),
+          tool: "claude",
+          sid: "11111111-1111-4111-8111-000000000001",
+          cwd: "/home/user/src/alpha",
+          restoreClass: "unclassified",
+        },
+      ],
+      hostView: {
+        tmux: { known: true, sessions: [] },
+        native: { known: true, complete: true, sessions: [] },
+      },
+      evidence: { home: "/home/user", liveTmuxSessions: [] },
+    });
+
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.windows.flatMap((w) => w.tabs.map((t) => t.label))).toEqual([
+      "alpha-crashed",
+    ]);
+    const stoppedRun = plan.classifications.find(
+      (c) => c.key === "registry:alpha-stopped",
+    );
+    const stoppedHook = plan.classifications.find(
+      (c) => c.key === "registry:11111111-1111-4111-8111-000000000001",
+    );
+    expect(stoppedRun).toMatchObject({
+      outcome: "refused",
+      reason: "stopped-by-owner",
+    });
+    expect(stoppedHook).toMatchObject({
+      outcome: "refused",
+      reason: "stopped-by-owner",
+    });
+  });
+});
