@@ -1174,6 +1174,78 @@ function delegatedLabelOf(entry: RegistryEntry | undefined, fallbackId: string):
   return sanitizeSingleLine(raw, 64) || fallbackId;
 }
 
+type RegisteredSubagentRecord = Readonly<{
+  id: string;
+  parentInstance: string;
+  label: string;
+}>;
+
+/**
+ * Read active logical sub-agents from `<h2aRoot>/registry/subagents.jsonl`
+ * excluding revoked ones (`subagent-audit.jsonl`). Bounded read, best-effort.
+ */
+function readActiveRegisteredSubagents(
+  h2aRoot: string | undefined,
+): Map<string, RegisteredSubagentRecord[]> {
+  const byParent = new Map<string, RegisteredSubagentRecord[]>();
+  if (!h2aRoot || !existsSync(h2aRoot)) return byParent;
+  const subagentsFile = join(h2aRoot, "registry", "subagents.jsonl");
+  if (!existsSync(subagentsFile)) return byParent;
+  const subagentsRaw = readBoundedUtf8(subagentsFile, 64 * 1024);
+  if (!subagentsRaw) return byParent;
+
+  const revoked = new Set<string>();
+  const auditFile = join(h2aRoot, "registry", "subagent-audit.jsonl");
+  if (existsSync(auditFile)) {
+    const auditRaw = readBoundedUtf8(auditFile, 64 * 1024);
+    if (auditRaw) {
+      for (const line of auditRaw.split("\n")) {
+        if (!line.trim()) continue;
+        try {
+          const row = JSON.parse(line) as { subagent?: unknown; type?: unknown };
+          if (row.type === "revoked" && typeof row.subagent === "string") {
+            revoked.add(row.subagent);
+          }
+        } catch {
+          // Ignore malformed audit line.
+        }
+      }
+    }
+  }
+
+  for (const line of subagentsRaw.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const row = JSON.parse(line) as {
+        id?: unknown;
+        parentInstance?: unknown;
+        name?: unknown;
+      };
+      if (
+        typeof row.id !== "string" ||
+        typeof row.parentInstance !== "string" ||
+        typeof row.name !== "string" ||
+        row.parentInstance.trim().length === 0 ||
+        row.name.trim().length === 0 ||
+        revoked.has(row.id)
+      ) {
+        continue;
+      }
+      const key = row.parentInstance.trim().toLowerCase();
+      const list = byParent.get(key) ?? [];
+      list.push({
+        id: row.id,
+        parentInstance: row.parentInstance.trim(),
+        label: sanitizeSingleLine(row.name, 64) || row.name,
+      });
+      byParent.set(key, list);
+    } catch {
+      // Ignore malformed subagent line.
+    }
+  }
+  return byParent;
+}
+
 /**
  * S2 classement du plan → ligne (plan 09-S2, table fermée). Every dead
  * session of the plan lands under `restorable` with one reason each; only
@@ -1684,6 +1756,10 @@ export async function buildLiveRightPanelSnapshot(
 
     // F9-provenanced delegated executions per live parent session (`PANEL §4.2`, §4.4, L1.2).
     const mcpAttestations = readMcpAttestationsFromStore(h2aRoot);
+    const registeredSubagentsByParent = readActiveRegisteredSubagents(h2aRoot);
+    const liveNativeRunningIds = new Set(
+      nativeInventory.sessions.filter((ns) => ns.status === "running").map((ns) => ns.id),
+    );
     const registryById = new Map<string, RegistryEntry>(
       registryEntries.map((e) => [e.id, e]),
     );
@@ -1755,15 +1831,73 @@ export async function buildLiveRightPanelSnapshot(
           localSessionAgentPanePid,
           resolveNativeWorkerPid,
         );
-        delegatedChildren = projected.executions.map((exec) => ({
-          id: exec.id,
-          label: delegatedLabelOf(registryById.get(exec.id), exec.id),
-          tool: exec.tool,
-          state: exec.state,
-          origin: exec.origin,
-        }));
+        delegatedChildren = projected.executions.map((exec) => {
+          const entry = registryById.get(exec.id);
+          const candidateSessionId =
+            entry?.tmuxSession && liveNativeRunningIds.has(entry.tmuxSession)
+              ? entry.tmuxSession
+              : undefined;
+          return {
+            id: exec.id,
+            label: delegatedLabelOf(entry, exec.id),
+            tool: exec.tool,
+            state: exec.state,
+            origin: exec.origin,
+            ...(candidateSessionId !== undefined ? { sessionId: candidateSessionId } : {}),
+          };
+        });
         delegatedDegraded = projected.degraded;
         if (delegatedDegraded) unattributedDelegatedDegraded = true;
+      }
+
+      // L2: include parent-linked non-MCP sub-agents and registered h2a logical sub-agents
+      // under this conductor (collapsed by default, zero terminals launched automatically).
+      const seenChildIds = new Set(delegatedChildren.map((ch) => ch.id));
+      const seenChildLabels = new Set(delegatedChildren.map((ch) => ch.label));
+      for (const entry of registryEntries) {
+        if (entry.role !== "job" || entry.endedAt !== undefined || entry.jobState === "done") continue;
+        if (entry.delegationOrigin === "mcp:h2a_run") continue; // Enforce F9 attestation boundary.
+        const matchesParent =
+          entry.parent !== undefined &&
+          (entry.parent === c.id || c.instances.includes(entry.parent));
+        if (!matchesParent) continue;
+        if (seenChildIds.has(entry.id)) continue;
+        const label = delegatedLabelOf(entry, entry.id);
+        const candidateSessionId =
+          entry.tmuxSession && liveNativeRunningIds.has(entry.tmuxSession)
+            ? entry.tmuxSession
+            : undefined;
+        const state: RightPanelDelegatedChild["state"] =
+          entry.jobState === "running" ||
+          entry.jobState === "throttled" ||
+          entry.jobState === "failed"
+            ? entry.jobState
+            : "pending";
+        seenChildIds.add(entry.id);
+        seenChildLabels.add(label);
+        delegatedChildren.push({
+          id: entry.id,
+          label,
+          tool: entry.tool,
+          state,
+          origin: "cli:h2a-delegate",
+          ...(candidateSessionId !== undefined ? { sessionId: candidateSessionId } : {}),
+        });
+      }
+      for (const inst of c.instances) {
+        const subRows = registeredSubagentsByParent.get(inst.trim().toLowerCase()) ?? [];
+        for (const sub of subRows) {
+          if (seenChildIds.has(sub.id) || seenChildLabels.has(sub.label)) continue;
+          seenChildIds.add(sub.id);
+          seenChildLabels.add(sub.label);
+          delegatedChildren.push({
+            id: sub.id,
+            label: sub.label,
+            tool: c.tool,
+            state: "running",
+            origin: "h2a-subagent",
+          });
+        }
       }
 
       return {

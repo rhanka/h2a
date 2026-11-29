@@ -1278,3 +1278,83 @@ describe("L1 — collapsible portfolios (open: true|false)", () => {
     expect(closeRes.actions).toEqual([{ type: "toggle-portfolio", tab: "portfolio 1", open: false }]);
   });
 });
+
+describe("L2 — collapsed sub-agents under conductors", () => {
+  it("shows conductor sub-agents collapsed with count by default and activates only when an expanded child is clicked", () => {
+    const out = new FakeOut();
+    out.columns = 180;
+    out.rows = 30;
+    const snap = buildRightPanelSnapshot({
+      currentSessionId: "h2a-swarm",
+      groups: [
+        {
+          title: "portfolio 1",
+          sessions: [
+            {
+              id: "h2a-swarm",
+              label: "swarm",
+              status: "running",
+              delegatedNames: ["worker-1", "researcher"],
+              delegatedChildren: [
+                {
+                  id: "job-1",
+                  label: "worker-1",
+                  tool: "claude",
+                  state: "running",
+                  origin: "cli:h2a-delegate",
+                  sessionId: "h2a-worker-1",
+                },
+                {
+                  id: "sub-2",
+                  label: "researcher",
+                  tool: "claude",
+                  state: "running",
+                  origin: "h2a-subagent",
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      decisions: [],
+      degraded: false,
+    });
+
+    const panel = new RightPanelController({
+      stdout: out,
+      snapshot: snap,
+      width: 48,
+      clickActivates: true,
+      isStatusBarActive: () => false,
+    });
+    panel.setOpen(true, { focus: true });
+    panel.paint();
+    const collapsedLines = [...paintedRows(out, 0).values()].map((l) => l.trimEnd());
+    expect(collapsedLines.some((l) => l.includes("▸ 2 delegated"))).toBe(true);
+    expect(collapsedLines.some((l) => l.includes("worker-1"))).toBe(false);
+    expect(collapsedLines.some((l) => l.includes("researcher"))).toBe(false);
+
+    // Click collapsed line -> expands child list without activating any child terminal.
+    const expandMark = out.chunks.length;
+    const expandRes = panel.handleInput(click(150, rowOf(out, "▸ 2 delegated")), INPUT);
+    expect(expandRes.actions).toEqual([
+      { type: "toggle-delegated-expander", sessionId: "h2a-swarm", expanded: true },
+    ]);
+    panel.paint();
+    const expandedLines = [...paintedRows(out, expandMark).values()].map((l) => l.trimEnd());
+    expect(expandedLines.some((l) => l.includes("▾ 2 delegated"))).toBe(true);
+    expect(expandedLines.some((l) => l.includes("worker-1"))).toBe(true);
+    expect(expandedLines.some((l) => l.includes("researcher"))).toBe(true);
+
+    // Explicit click on child emits activate-delegated-child.
+    const clickChild = panel.handleInput(click(150, rowOf(out, "worker-1")), INPUT);
+    expect(clickChild.actions).toEqual([
+      {
+        type: "activate-delegated-child",
+        parentSessionId: "h2a-swarm",
+        childId: "job-1",
+        sessionId: "h2a-worker-1",
+      },
+    ]);
+  });
+});

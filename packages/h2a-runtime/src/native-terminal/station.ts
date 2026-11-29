@@ -1878,6 +1878,11 @@ class Station {
       } else if (action.type === "toggle-portfolio") {
         this.#humanActivatedLine = true;
         this.#togglePortfolio(action.tab, action.open);
+      } else if (action.type === "activate-delegated-child") {
+        if (action.sessionId !== undefined) {
+          this.#humanActivatedLine = true;
+          this.#requestActivation(action.sessionId, false);
+        }
       } else if (action.type === "activate-restorable-row") {
         this.#humanActivatedLine = true;
         this.#relaunchFromRow(action.key);
