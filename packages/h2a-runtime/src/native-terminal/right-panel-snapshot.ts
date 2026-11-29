@@ -30,10 +30,12 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  DEFAULT_LAYOUT,
   isLayoutGroupOpen,
+  isUnsupportedLayoutGroupVersion,
+  normalizeLayoutConfig,
   readRemoteConfig,
   type LayoutConfig,
+  type LayoutGroup,
   type RemoteCliConfig,
 } from "../config.js";
 import type { HostViewSnapshot } from "../launch-layout.js";
@@ -55,6 +57,7 @@ import {
   planLayoutLaunch,
   projectForCwd,
   resumeArgvVerified,
+  sessionIdentitySlug,
   tabRunInvocation,
   type LayoutTab,
   type RestorePlanResult,
@@ -83,6 +86,7 @@ import {
   type RightPanelDossierLinkClass,
   type RightPanelDraftCapabilityState,
   type RightPanelDraftRecoveryState,
+  type RightPanelPinnedRow,
   type RightPanelProjectDecisionsDegraded,
   type RightPanelRestorableRow,
   type RightPanelSession,
@@ -923,30 +927,148 @@ async function collectDefaultNativeInventory(): Promise<NativeInventory> {
 }
 
 function resolveLayoutFromConfig(config: RemoteCliConfig | undefined): LayoutConfig {
-  const raw = config?.layout ?? {};
-  return {
-    maxAgeHours:
-      typeof raw.maxAgeHours === "number" && Number.isFinite(raw.maxAgeHours)
-        ? raw.maxAgeHours
-        : DEFAULT_LAYOUT.maxAgeHours,
-    maxPerWindow:
-      typeof raw.maxPerWindow === "number"
-        ? raw.maxPerWindow
-        : DEFAULT_LAYOUT.maxPerWindow,
-    sharedWindows:
-      typeof raw.sharedWindows === "number"
-        ? raw.sharedWindows
-        : DEFAULT_LAYOUT.sharedWindows,
-    multiSession:
-      raw.multiSession && typeof raw.multiSession === "object"
-        ? raw.multiSession
-        : DEFAULT_LAYOUT.multiSession,
-    multiSessionDefault:
-      typeof raw.multiSessionDefault === "number"
-        ? raw.multiSessionDefault
-        : DEFAULT_LAYOUT.multiSessionDefault,
-    groups: Array.isArray(raw.groups) ? raw.groups : DEFAULT_LAYOUT.groups,
-  };
+  return normalizeLayoutConfig(config?.layout);
+}
+
+/**
+ * Resolve the exact `group.pinned` entries (`ARCH.md §2`: `LocalPin`) into
+ * panel rows. When `group.pinned` is absent, returns zero pins (never invents
+ * pins from registry/history). Never substitutes another conversation by label
+ * or position.
+ */
+export function resolvePinnedRowsForGroup(args: {
+  group: LayoutGroup;
+  home: string;
+  registryEntries: readonly RegistryEntry[];
+  liveByConvId?: ReadonlyMap<string, RightPanelSession>;
+  forceGateway?: "gateway" | "direct";
+}): {
+  readonly pinned: readonly RightPanelPinnedRow[];
+  readonly unsupportedSchemaVersion?: number;
+} {
+  const { group, home, registryEntries, liveByConvId, forceGateway } = args;
+  if (isUnsupportedLayoutGroupVersion(group)) {
+    const sv = typeof group.schemaVersion === "number" ? group.schemaVersion : -1;
+    return { pinned: [], unsupportedSchemaVersion: sv };
+  }
+  if (!Array.isArray(group.pinned) || group.pinned.length === 0) {
+    return { pinned: [] };
+  }
+
+  // Index most-recent registry entry per exact convId (local entries).
+  const latestByConvId = new Map<string, RegistryEntry>();
+  const rankMs = (e: RegistryEntry): number =>
+    Date.parse(e.lastSeenAt ?? e.enrolledAt ?? "") || 0;
+  for (const entry of registryEntries) {
+    if (!entry.convId) continue;
+    const prev = latestByConvId.get(entry.convId);
+    if (!prev || rankMs(entry) >= rankMs(prev)) {
+      latestByConvId.set(entry.convId, entry);
+    }
+  }
+
+  const launchOpts = forceGateway ? { forceGateway } : {};
+  const srcRoot = join(home, "src");
+  const claudeProjectsDir = join(home, ".claude", "projects");
+
+  const pinned: RightPanelPinnedRow[] = group.pinned.map((pin) => {
+    const live = liveByConvId?.get(pin.convId);
+    if (live !== undefined) {
+      return {
+        convId: pin.convId,
+        label: pin.label,
+        sessionId: live.id,
+        status: live.status,
+        ...(live.displayedHere !== undefined ? { displayedHere: live.displayedHere } : {}),
+        ...(live.controlledElsewhere !== undefined
+          ? { controlledElsewhere: live.controlledElsewhere }
+          : {}),
+      };
+    }
+
+    const reg = latestByConvId.get(pin.convId);
+    if (reg !== undefined && resumeArgvVerified(reg.tool)) {
+      const managedName =
+        reg.tmuxSession ?? (reg.id.startsWith("h2a-") ? reg.id : `h2a-${reg.id}`);
+      const runName = managedName.startsWith("h2a-")
+        ? managedName.slice(4)
+        : (reg.label ?? pin.label);
+      const tab: LayoutTab = {
+        cwd: reg.cwd,
+        label: runName,
+        tool: reg.tool,
+        sid: pin.convId,
+        origin: "registry",
+        hostKind: "local-native",
+        managedName,
+        ...(reg.gatewayMode === "gateway" || reg.gatewayMode === "direct"
+          ? { gatewayMode: reg.gatewayMode }
+          : {}),
+        ...(reg.gatewayProvenance === "explicit" ? { gatewayProvenance: "explicit" } : {}),
+        ...(typeof reg.bare === "boolean" ? { bare: reg.bare } : {}),
+      };
+      const tokens = tabRunInvocation(tab, launchOpts);
+      if (tokens) {
+        return {
+          convId: pin.convId,
+          label: pin.label,
+          state: "deferred",
+          relaunch: {
+            args: [...tokens.args, "--no-attach"],
+            env: [...tokens.env],
+            cwd: tokens.cwd,
+            name: managedName,
+          },
+        };
+      }
+    }
+
+    // Fast bounded lookup under group.projects only (no full-disk scan).
+    const candidateCwds: string[] = [];
+    for (const proj of group.projects ?? []) {
+      const cwd = join(srcRoot, proj);
+      const encoded = cwd.replace(/[^a-zA-Z0-9]/g, "-");
+      const transcript = join(claudeProjectsDir, encoded, `${pin.convId}.jsonl`);
+      if (existsSync(transcript)) {
+        candidateCwds.push(cwd);
+      }
+    }
+    if (candidateCwds.length === 1) {
+      const cwd = candidateCwds[0]!;
+      const managedName = `h2a-${sessionIdentitySlug(pin.label)}`;
+      const tab: LayoutTab = {
+        cwd,
+        label: pin.label,
+        tool: "claude",
+        sid: pin.convId,
+        origin: "scan",
+        hostKind: "local-native",
+        managedName,
+      };
+      const tokens = tabRunInvocation(tab, launchOpts);
+      if (tokens) {
+        return {
+          convId: pin.convId,
+          label: pin.label,
+          state: "deferred",
+          relaunch: {
+            args: [...tokens.args, "--no-attach"],
+            env: [...tokens.env],
+            cwd: tokens.cwd,
+            name: managedName,
+          },
+        };
+      }
+    }
+
+    return {
+      convId: pin.convId,
+      label: pin.label,
+      reason: "unresolved-conversation",
+    };
+  });
+
+  return { pinned };
 }
 
 export type RightPanelDraftDoubles = Readonly<{
@@ -1034,6 +1156,8 @@ export type BuildLiveRightPanelSnapshotOptions = Readonly<{
   scanReader?: (maxAgeMs: number, home: string) => DiscoveredSession[];
   /** L3: hydrate active portfolio immediately and remaining open portfolios lazily one at a time. */
   progressivePortfolios?: ProgressivePortfolioHydrationOptions;
+  /** Inc1 read-only lazy consultation mode: list layout.groups in order with pinned entries, zero cold scan. */
+  consultationMode?: boolean;
   /** S2: gateway posture passed to the station plan decisions. */
   forceGateway?: "gateway" | "direct";
 }>;
@@ -1535,6 +1659,60 @@ export async function buildLiveRightPanelSnapshot(
 
   try {
     if (!nativeInventory.complete) degraded = true;
+
+    if (opts.consultationMode === true) {
+      const localGroups = layoutCfg.groups.filter((g) => !g.remote);
+      if (localGroups.length > 0) {
+        const liveByConvId = new Map<string, RightPanelSession>();
+        for (const entry of registryEntries) {
+          if (!entry.convId) continue;
+          const managedName = entry.tmuxSession ?? `h2a-${entry.id}`;
+          const owner = resolveNativeOwner(managedName, nativeInventory);
+          if (owner.state !== "found" || owner.session.status !== "running") continue;
+          liveByConvId.set(entry.convId, {
+            id: managedName,
+            label: entry.label ?? managedName,
+            status: "running",
+            displayedHere: managedName === opts.currentSessionId,
+            controlledElsewhere:
+              owner.session.controlled === true && managedName !== opts.currentSessionId,
+            tool: entry.tool,
+          });
+        }
+        const consultationGroups: RightPanelWorkspace[] = localGroups.map((g) => {
+          const { pinned, unsupportedSchemaVersion } = resolvePinnedRowsForGroup({
+            group: g,
+            home,
+            registryEntries,
+            liveByConvId,
+            ...(opts.forceGateway !== undefined ? { forceGateway: opts.forceGateway } : {}),
+          });
+          const liveSessions: RightPanelSession[] = [];
+          for (const pin of pinned) {
+            const live = liveByConvId.get(pin.convId);
+            if (live) {
+              liveSessions.push({ ...live, label: pin.label });
+            }
+          }
+          return {
+            title: g.title,
+            ...(g.open !== undefined ? { open: g.open } : {}),
+            loaded: true,
+            sessionCount: pinned.length,
+            sessions: liveSessions,
+            pinned,
+            ...(unsupportedSchemaVersion !== undefined ? { unsupportedSchemaVersion } : {}),
+          };
+        });
+        return buildRightPanelSnapshot({
+          currentSessionId: opts.currentSessionId,
+          groups: consultationGroups,
+          decisions: [],
+          ...(opts.seenDecisionKeys ? { seenDecisionKeys: opts.seenDecisionKeys } : {}),
+          degraded,
+        });
+      }
+    }
 
     const hostView: HostViewSnapshot = {
       tmux: tmuxView,

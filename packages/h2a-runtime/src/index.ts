@@ -10676,15 +10676,17 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
         if (forceGateway) restoreOpts.forceGateway = forceGateway;
 
         const centralMcp =
-          !opts.windows && !opts.dryRun
-            ? await Promise.race([
-                prepareCentralMcpForRestore({ root: process.cwd() }),
-                new Promise<undefined>((resolve) => {
-                  const timer = setTimeout(() => resolve(undefined), 350);
-                  timer.unref?.();
-                }),
-              ])
-            : await prepareCentralMcpForRestore({ root: process.cwd() });
+          opts.lazy && !opts.windows && !opts.dryRun
+            ? undefined
+            : !opts.windows && !opts.dryRun
+              ? await Promise.race([
+                  prepareCentralMcpForRestore({ root: process.cwd() }),
+                  new Promise<undefined>((resolve) => {
+                    const timer = setTimeout(() => resolve(undefined), 350);
+                    timer.unref?.();
+                  }),
+                ])
+              : await prepareCentralMcpForRestore({ root: process.cwd() });
         if (centralMcp?.status === "degraded") {
           process.stderr.write(
             `[h2a] central MCP unavailable, falling back to per-session sidecar: ${centralMcp.reason}\n`,

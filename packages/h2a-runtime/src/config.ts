@@ -35,17 +35,36 @@ export type TunnelConfig = {
   remotePort: number;
 };
 
+/** Dock side of the station/attach panel (`ARCH.md §2`, default `"left"`). */
+export type PanelSide = "left" | "right";
+
+export const DEFAULT_PANEL_SIDE: PanelSide = "left";
+
+/** Exact local pinned conversation entry (`ARCH.md §2`: `LocalPin`). */
+export type LocalPin = {
+  convId: string;
+  label: string;
+};
+
 /**
  * A named terminal window in `remote restore`. A LOCAL group lists `projects`
- * (resumed as local tmux sessions). A REMOTE group (`remote: true`) has its tabs
- * filled from the SCW control-plane's live sessions (attached via `--exec`).
+ * (resumed as local native/tmux sessions) and optional `pinned` conversations.
+ * A REMOTE group (`remote: true`) has its tabs filled from the SCW
+ * control-plane's live sessions (attached via `--exec`).
  */
 export type LayoutGroup = {
   title: string;
+  id?: string;
   projects?: string[];
   remote?: boolean;
   /** Portfolio state (`true`/absent = open, `false` = closed). */
   open?: boolean;
+  permanent?: boolean;
+  /** Exact local pinned conversations (`ARCH.md §2`). Absent means no pins. */
+  pinned?: LocalPin[];
+  managerConvId?: string;
+  /** Schema version (`1` for PaneV1; absent for unversioned groups). */
+  schemaVersion?: number;
 };
 
 /** Return true when a portfolio group is open (`open !== false`, backward-compatible default). */
@@ -53,8 +72,59 @@ export function isLayoutGroupOpen(group: Pick<LayoutGroup, "open"> | undefined):
   return group?.open !== false;
 }
 
+/** Return true when a group carries a `schemaVersion` other than v1 (`ARCH.md §2`). */
+export function isUnsupportedLayoutGroupVersion(group: unknown): boolean {
+  if (!group || typeof group !== "object") return false;
+  const sv = (group as { schemaVersion?: unknown }).schemaVersion;
+  return sv !== undefined && sv !== 1;
+}
+
+const REF_RE = /^\S+$/;
+const LABEL_RE = /\S/;
+
+/**
+ * Parse `layout.panelSide` per `ARCH.md §2`: `"right"` when explicitly set,
+ * otherwise `"left"` (default).
+ */
+export function parsePanelSide(raw: unknown): PanelSide {
+  return raw === "right" ? "right" : DEFAULT_PANEL_SIDE;
+}
+
+/** Resolve the effective panel side from a loaded config (`"left"` default). */
+export function resolvePanelSide(config?: Pick<RemoteCliConfig, "layout">): PanelSide {
+  return parsePanelSide(config?.layout?.panelSide);
+}
+
+/**
+ * Parse an explicit `group.pinned` array (`ARCH.md §2`). Returns `undefined`
+ * when the field is absent so callers distinguish absent from explicit `[]`.
+ * Preserves exact spelling of `convId` and `label`.
+ */
+export function parseLocalPins(raw: unknown): LocalPin[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const pins: LocalPin[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    if (
+      typeof rec.convId === "string" &&
+      rec.convId.length > 0 &&
+      REF_RE.test(rec.convId) &&
+      typeof rec.label === "string" &&
+      LABEL_RE.test(rec.label)
+    ) {
+      pins.push({ convId: rec.convId, label: rec.label });
+    }
+  }
+  return pins;
+}
+
 /** Layout for `remote restore`: how recent local sessions map to windows/tabs. */
 export type LayoutConfig = {
+  /** Dock side of the panel (`"left"` | `"right"`, default `"left"`). */
+  panelSide?: PanelSide;
+  /** Parked/inactive project paths (`ARCH.md §2`, default `[]`). */
+  inactiveProjects?: string[];
   /** Only resume sessions touched within this many hours. */
   maxAgeHours: number;
   /** Max tabs per terminal window. */
@@ -73,7 +143,14 @@ export type LayoutConfig = {
   groups: LayoutGroup[];
 };
 
-export const DEFAULT_LAYOUT: LayoutConfig = {
+export type NormalizedLayoutConfig = LayoutConfig & {
+  panelSide: PanelSide;
+  inactiveProjects: string[];
+};
+
+export const DEFAULT_LAYOUT: NormalizedLayoutConfig = {
+  panelSide: DEFAULT_PANEL_SIDE,
+  inactiveProjects: [],
   maxAgeHours: 48,
   maxPerWindow: 12,
   sharedWindows: 2,
@@ -702,29 +779,85 @@ export function clearTunnel(): void {
   writeRemoteConfig(rest);
 }
 
-/** Layout config merged with defaults (used by `remote restore`). */
-export function getLayoutConfig(): LayoutConfig {
-  const raw = readRemoteConfig().layout ?? {};
+function normalizeLayoutGroup(raw: unknown): LayoutGroup | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const rec = raw as Record<string, unknown>;
+  if (isUnsupportedLayoutGroupVersion(rec)) {
+    // ARCH.md §2: never fall back from an unsupported schemaVersion to the
+    // unversioned decoder; preserve the group verbatim for read-only display.
+    return {
+      ...(rec as LayoutGroup),
+      title: typeof rec.title === "string" && LABEL_RE.test(rec.title) ? rec.title : "(unsupported group)",
+    };
+  }
+  if (typeof rec.title !== "string" || !LABEL_RE.test(rec.title)) return undefined;
+  const pinned = Object.prototype.hasOwnProperty.call(rec, "pinned")
+    ? parseLocalPins(rec.pinned)
+    : undefined;
+  const projects = Array.isArray(rec.projects)
+    ? rec.projects.filter((p): p is string => typeof p === "string" && LABEL_RE.test(p))
+    : undefined;
+  const group: LayoutGroup = {
+    ...(rec as LayoutGroup),
+    title: rec.title,
+    ...(projects !== undefined ? { projects } : {}),
+    ...(typeof rec.remote === "boolean" ? { remote: rec.remote } : {}),
+    ...(typeof rec.open === "boolean" ? { open: rec.open } : {}),
+    ...(typeof rec.permanent === "boolean" ? { permanent: rec.permanent } : {}),
+    ...(pinned !== undefined ? { pinned } : {}),
+    ...(typeof rec.managerConvId === "string" && REF_RE.test(rec.managerConvId)
+      ? { managerConvId: rec.managerConvId }
+      : {}),
+  };
+  if (pinned === undefined) {
+    delete group.pinned;
+  }
+  return group;
+}
+
+/**
+ * Single layout normalizer for CLI, station, native attach, and dry-run
+ * (`ARCH.md §2`). Preserves all existing defaults and group ordering.
+ */
+export function normalizeLayoutConfig(
+  rawLayout?: Partial<LayoutConfig> | Record<string, unknown>,
+): NormalizedLayoutConfig {
+  const raw = (rawLayout ?? {}) as Record<string, unknown>;
+  const inactiveProjects = Array.isArray(raw.inactiveProjects)
+    ? raw.inactiveProjects.filter((p): p is string => typeof p === "string" && LABEL_RE.test(p))
+    : DEFAULT_LAYOUT.inactiveProjects;
+  const groups = Array.isArray(raw.groups)
+    ? raw.groups
+        .map(normalizeLayoutGroup)
+        .filter((g): g is LayoutGroup => g !== undefined)
+    : DEFAULT_LAYOUT.groups;
   return {
+    panelSide: parsePanelSide(raw.panelSide),
+    inactiveProjects,
     maxAgeHours: parseLayoutMaxAgeHours(raw.maxAgeHours),
     maxPerWindow:
-      typeof raw.maxPerWindow === "number"
+      typeof raw.maxPerWindow === "number" && Number.isFinite(raw.maxPerWindow)
         ? raw.maxPerWindow
         : DEFAULT_LAYOUT.maxPerWindow,
     sharedWindows:
-      typeof raw.sharedWindows === "number"
+      typeof raw.sharedWindows === "number" && Number.isFinite(raw.sharedWindows)
         ? raw.sharedWindows
         : DEFAULT_LAYOUT.sharedWindows,
     multiSession:
-      raw.multiSession && typeof raw.multiSession === "object"
-        ? raw.multiSession
+      raw.multiSession && typeof raw.multiSession === "object" && !Array.isArray(raw.multiSession)
+        ? (raw.multiSession as Record<string, number>)
         : DEFAULT_LAYOUT.multiSession,
     multiSessionDefault:
-      typeof raw.multiSessionDefault === "number"
+      typeof raw.multiSessionDefault === "number" && Number.isFinite(raw.multiSessionDefault)
         ? raw.multiSessionDefault
         : DEFAULT_LAYOUT.multiSessionDefault,
-    groups: Array.isArray(raw.groups) ? raw.groups : DEFAULT_LAYOUT.groups,
+    groups,
   };
+}
+
+/** Layout config merged with defaults (used by `remote restore`). */
+export function getLayoutConfig(): NormalizedLayoutConfig {
+  return normalizeLayoutConfig(readRemoteConfig().layout);
 }
 
 /**

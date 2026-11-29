@@ -1558,7 +1558,6 @@ export function renderNativeStatusBarLine(
   const safeCols = Math.max(1, Math.trunc(cols));
   const cliToken = snapshot.cli === "unknown" ? "?" : cleanDisplay(snapshot.cli, 24);
   const sessionToken = cleanDisplay(snapshot.sessionName, 48) || "?";
-  const left = ` ${cliToken} · ${sessionToken} · ${snapshot.linkState}`;
 
   const workloadToken = [
     formatCounter(
@@ -1603,8 +1602,15 @@ export function renderNativeStatusBarLine(
   }
 
   const markerToken = formatRightPanelBarMarker(snapshot.rightPanelMarker);
-  const markerSuffix = markerToken ? ` ${markerToken} ` : " ";
-  const markerSep = markerToken ? ` ·${markerSuffix}` : markerSuffix;
+  const markerSide = snapshot.rightPanelMarker?.side ?? "left";
+  const markerEdgeToken = markerToken ? ` ${markerToken} ` : undefined;
+  const left =
+    markerEdgeToken !== undefined && markerSide === "left"
+      ? `${markerEdgeToken}· ${cliToken} · ${sessionToken} · ${snapshot.linkState}`
+      : ` ${cliToken} · ${sessionToken} · ${snapshot.linkState}`;
+  const markerSuffix = markerEdgeToken !== undefined && markerSide === "right" ? markerEdgeToken : " ";
+  const markerSep =
+    markerEdgeToken !== undefined && markerSide === "right" ? ` ·${markerSuffix}` : markerSuffix;
   const leftCols = terminalDisplayColumns(left);
 
   const selectedCleanNames = Array.isArray(snapshot.selectedDelegatedNames)
@@ -1682,8 +1688,8 @@ export function renderNativeStatusBarLine(
     }
   }
 
-  if (markerToken) {
-    const markerCols = terminalDisplayColumns(markerSuffix);
+  if (markerEdgeToken && markerSide === "right") {
+    const markerCols = terminalDisplayColumns(markerEdgeToken);
     if (markerCols <= safeCols) {
       const budget = safeCols - markerCols;
       const prefix = `${left}  ${candidates[0]!.trimEnd()}`;
@@ -1695,7 +1701,22 @@ export function renderNativeStatusBarLine(
         out += scalar;
         used += w;
       }
-      return `${out}${" ".repeat(Math.max(0, budget - used))}${markerSuffix}`;
+      return `${out}${" ".repeat(Math.max(0, budget - used))}${markerEdgeToken}`;
+    }
+  } else if (markerEdgeToken && markerSide === "left") {
+    const markerCols = terminalDisplayColumns(markerEdgeToken);
+    if (markerCols <= safeCols) {
+      const budget = safeCols - markerCols;
+      const rest = `${left.slice(markerEdgeToken.length)}  ${candidates[0]!.trimEnd()}`;
+      let out = "";
+      let used = 0;
+      for (const scalar of rest) {
+        const w = terminalDisplayColumns(scalar);
+        if (used + w > budget) break;
+        out += scalar;
+        used += w;
+      }
+      return `${markerEdgeToken}${out}${" ".repeat(Math.max(0, budget - used))}`;
     }
   }
 
