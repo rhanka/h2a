@@ -16,16 +16,22 @@
  */
 
 import { execFile as execFileCb } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import {
   closeSync,
   existsSync,
+  lstatSync,
+  mkdirSync,
   openSync,
   readdirSync,
   readFileSync,
   readSync,
+  renameSync,
+  rmSync,
   statSync,
+  writeSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -43,6 +49,8 @@ import {
 } from "../config.js";
 import type { HostViewSnapshot } from "../launch-layout.js";
 import {
+  isConversationStoppedByOwner,
+  isEntryStoppedByOwner,
   isManagedLocalKind,
   loadRegistry,
   type RawRow,
@@ -51,6 +59,7 @@ import {
 import {
   discoverSessions,
   discoverSessionsAsync,
+  discoverSessionsForProjectsAsync,
   isRestorableDiscoveredSession,
   managedLiveLookupFromSnapshot,
   readConversationCustomTitle,
@@ -112,7 +121,9 @@ import {
   type RightPanelSession,
   type RightPanelSessionStatus,
   type RightPanelSnapshot,
+  type RightPanelSnapshotPartition,
   type RightPanelWorkspace,
+  type RightPanelWorkspaceHydrationState,
   type TrackDecisionRow,
 } from "./right-panel.js";
 import {
@@ -990,11 +1001,14 @@ export function safePinnedRunSlug(raw: string): string {
   return slug || "session";
 }
 
+/** Synthetic view key for the transversal `Inactifs` filter (`ARCH.md §1 L3.5 & §2`). */
+export const SYNTHETIC_INACTIFS_GROUP_KEY = "view:inactifs";
+
 /**
  * Resolve the exact `group.pinned` entries (`ARCH.md §2`: `LocalPin`) into
  * panel rows. When `group.pinned` is absent, returns zero pins (never invents
  * pins from registry/history). Never substitutes another conversation by label
- * or position.
+ * or position. Honors `stopped-by-owner` even on `P0` (`ARCH.md §1 L3.1`).
  */
 export function resolvePinnedRowsForGroup(args: {
   group: LayoutGroup;
@@ -1003,11 +1017,13 @@ export function resolvePinnedRowsForGroup(args: {
   liveByConvId?: ReadonlyMap<string, RightPanelSession>;
   externalByConvId?: ReadonlyMap<string, ExternalActiveWriter>;
   forceGateway?: "gateway" | "direct";
+  /** True when projecting from a local seed/cache (marks rows non-authorizing). */
+  cached?: boolean;
 }): {
   readonly pinned: readonly RightPanelPinnedRow[];
   readonly unsupportedSchemaVersion?: number;
 } {
-  const { group, home, registryEntries, liveByConvId, externalByConvId, forceGateway } = args;
+  const { group, home, registryEntries, liveByConvId, externalByConvId, forceGateway, cached } = args;
   if (isUnsupportedLayoutGroupVersion(group)) {
     const sv = typeof group.schemaVersion === "number" ? group.schemaVersion : -1;
     return { pinned: [], unsupportedSchemaVersion: sv };
@@ -1033,6 +1049,7 @@ export function resolvePinnedRowsForGroup(args: {
   const claudeProjectsDir = join(home, ".claude", "projects");
 
   const pinned: RightPanelPinnedRow[] = group.pinned.map((pin) => {
+    const ownerStop = isConversationStoppedByOwner(registryEntries, { convId: pin.convId });
     const live = liveByConvId?.get(pin.convId);
     if (live !== undefined) {
       return {
@@ -1044,6 +1061,27 @@ export function resolvePinnedRowsForGroup(args: {
         ...(live.controlledElsewhere !== undefined
           ? { controlledElsewhere: live.controlledElsewhere }
           : {}),
+        ...(ownerStop.stopIntentState === "effect.unknown"
+          ? { stopOutcome: "effect.unknown" }
+          : {}),
+        ...(cached === true ? { cached: true } : {}),
+      };
+    }
+
+    // ARCH.md §1 L3.1: `stopped-by-owner` overrides even P0 (`permanent: true` /
+    // `managerConvId`) until a successful explicit named resume. Emit zero
+    // relaunch token so neither restore nor a click can relaunch it.
+    if (ownerStop.stoppedByOwner) {
+      return {
+        convId: pin.convId,
+        label: pin.label,
+        state: "ended",
+        reason: "stopped-by-owner",
+        stoppedByOwner: true,
+        ...(ownerStop.stopIntentState !== undefined
+          ? { stopOutcome: ownerStop.stopIntentState }
+          : {}),
+        ...(cached === true ? { cached: true } : {}),
       };
     }
 
@@ -1055,6 +1093,7 @@ export function resolvePinnedRowsForGroup(args: {
         state: "deferred",
         reason: "active ailleurs",
         activeElsewhere: external,
+        ...(cached === true ? { cached: true } : {}),
       };
     }
 
@@ -1092,6 +1131,7 @@ export function resolvePinnedRowsForGroup(args: {
           convId: pin.convId,
           label: pin.label,
           state: "deferred",
+          ...(cached === true ? { cached: true } : {}),
           relaunch: {
             args: [...tokens.args, "--no-attach"],
             env: [...tokens.env],
@@ -1131,6 +1171,7 @@ export function resolvePinnedRowsForGroup(args: {
           convId: pin.convId,
           label: pin.label,
           state: "deferred",
+          ...(cached === true ? { cached: true } : {}),
           relaunch: {
             args: [...tokens.args, "--no-attach"],
             env: [...tokens.env],
@@ -1145,6 +1186,7 @@ export function resolvePinnedRowsForGroup(args: {
       convId: pin.convId,
       label: pin.label,
       reason: "unresolved-conversation",
+      ...(cached === true ? { cached: true } : {}),
     };
   });
 
@@ -1158,17 +1200,172 @@ export type RightPanelDraftDoubles = Readonly<{
 }>;
 
 /**
- * S2 transcript-scan cache (plan 09-S2): the `discoverSessions` transcript
- * scan serves the single « restaurable » expander, at most once per 60 s of
- * injected clock. The station provides it; `h2a attach` does not, and its
- * panel stays unchanged (S1.9).
+ * Derive the local `(owner, nodeId)` snapshot partition key with zero network
+ * calls (`ARCH.md §1 L3.3`). Changes to login/owner, node, visibility, or local
+ * layout/stop revision produce a distinct key or revision so stale cached views
+ * are invalidated immediately.
+ */
+export function resolveLocalSnapshotPartition(args: {
+  env?: NodeJS.ProcessEnv;
+  partition?: Partial<RightPanelSnapshotPartition>;
+  layoutCfg?: LayoutConfig;
+  registryEntries?: readonly RegistryEntry[];
+}): RightPanelSnapshotPartition {
+  const env = args.env ?? process.env;
+  const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+  const ownerKey =
+    args.partition?.ownerKey?.trim() ||
+    env.H2A_OWNER_KEY?.trim() ||
+    env.H2A_LOGIN?.trim() ||
+    `local:${uid}:${env.USER?.trim() || env.LOGNAME?.trim() || "owner"}`;
+  const nodeId =
+    args.partition?.nodeId?.trim() ||
+    env.H2A_NODE_ID?.trim() ||
+    hostname();
+  const visibilityKey =
+    args.partition?.visibilityKey?.trim() ||
+    env.H2A_VISIBILITY?.trim() ||
+    "owner-local";
+
+  let revisionKey = args.partition?.revisionKey;
+  if (revisionKey === undefined && (args.layoutCfg !== undefined || args.registryEntries !== undefined)) {
+    const h = createHash("sha256");
+    if (args.layoutCfg !== undefined) {
+      h.update(JSON.stringify({
+        panelSide: args.layoutCfg.panelSide,
+        inactiveProjects: args.layoutCfg.inactiveProjects,
+        groups: args.layoutCfg.groups.map((g, i) => ({
+          k: layoutGroupKey(g, i),
+          o: g.open !== false,
+          p: g.permanent === true,
+          r: g.readOnlyReason ?? "",
+          sv: g.schemaVersion ?? 0,
+          pins: (g.pinned ?? []).map((p) => p.convId),
+          projs: g.projects ?? [],
+        })),
+      }));
+    }
+    if (args.registryEntries !== undefined) {
+      const stopSummary = args.registryEntries
+        .filter((e) => isEntryStoppedByOwner(e) || e.restorePolicyRevision !== undefined)
+        .map((e) => `${e.id}:${e.convId ?? ""}:${e.restorePolicy ?? ""}:${e.restorePolicyRevision ?? 0}:${e.stopIntent?.state ?? ""}`)
+        .sort();
+      h.update(JSON.stringify(stopSummary));
+    }
+    revisionKey = h.digest("hex").slice(0, 16);
+  }
+  return {
+    ownerKey,
+    nodeId,
+    visibilityKey,
+    ...(revisionKey !== undefined ? { revisionKey } : {}),
+  };
+}
+
+export const SNAPSHOT_CACHE_TTL_MS = 60_000;
+
+type ScanCacheSlot = {
+  completedAtMs: number;
+  visibilityKey: string;
+  revisionKey: string;
+  scanned: DiscoveredSession[];
+};
+
+const DEFAULT_PARTITION: RightPanelSnapshotPartition = {
+  ownerKey: "default",
+  nodeId: "local",
+  visibilityKey: "owner-local",
+  revisionKey: "",
+};
+
+/**
+ * Partitioned transcript-scan cache (`ARCH.md §1 L3.3`):
+ * - Partitioned by `(ownerKey, nodeId)` (+ `home`, `maxAgeMs`, optional project scope).
+ * - Invalidated on 60 s TTL expiry (`>= 60_000 ms` or clock rollback) OR on
+ *   login/owner, node, visibility, or revision change.
+ * - Single-flight promise sharing per key (`#inFlightByKey`).
+ * - NEVER marks warm before the read finishes (`completedAtMs` stamped only
+ *   after the read resolves).
  */
 export class TranscriptScanCache {
-  #lastAtMs: number | undefined;
-  #lastScanned: DiscoveredSession[] = [];
+  readonly #slots = new Map<string, ScanCacheSlot>();
+  readonly #inFlightByKey = new Map<string, Promise<DiscoveredSession[]>>();
+  readonly #ttlMs: number;
 
-  isWarm(nowMs: number): boolean {
-    return this.#lastAtMs !== undefined && nowMs - this.#lastAtMs < 60_000;
+  constructor(ttlMs = SNAPSHOT_CACHE_TTL_MS) {
+    this.#ttlMs = ttlMs;
+  }
+
+  #slotKey(
+    partition: RightPanelSnapshotPartition | undefined,
+    home: string,
+    maxAgeMs: number,
+    scopeKey = "*",
+  ): string {
+    const p = partition ?? DEFAULT_PARTITION;
+    return `${p.ownerKey}\u0000${p.nodeId}\u0000${home}\u0000${maxAgeMs}\u0000${scopeKey}`;
+  }
+
+  #slotMatches(
+    slot: ScanCacheSlot | undefined,
+    nowMs: number,
+    partition?: RightPanelSnapshotPartition,
+  ): slot is ScanCacheSlot {
+    if (!slot) return false;
+    if (nowMs < slot.completedAtMs || nowMs - slot.completedAtMs >= this.#ttlMs) {
+      return false;
+    }
+    const p = partition ?? DEFAULT_PARTITION;
+    if (slot.visibilityKey !== (p.visibilityKey ?? "owner-local")) return false;
+    if (slot.revisionKey !== (p.revisionKey ?? "")) return false;
+    return true;
+  }
+
+  invalidate(partition?: Partial<RightPanelSnapshotPartition>): void {
+    if (!partition) {
+      this.#slots.clear();
+      return;
+    }
+    for (const [key, slot] of [...this.#slots.entries()]) {
+      const [ownerKey, nodeId] = key.split("\u0000");
+      const ownerMatch = partition.ownerKey === undefined || ownerKey === partition.ownerKey;
+      const nodeMatch = partition.nodeId === undefined || nodeId === partition.nodeId;
+      const visMatch =
+        partition.visibilityKey === undefined || slot.visibilityKey === partition.visibilityKey;
+      const revMatch =
+        partition.revisionKey === undefined || slot.revisionKey === partition.revisionKey;
+      if (ownerMatch && nodeMatch && visMatch && revMatch) {
+        this.#slots.delete(key);
+      }
+    }
+  }
+
+  isWarm(
+    nowMs: number,
+    partition?: RightPanelSnapshotPartition,
+    home?: string,
+    maxAgeMs?: number,
+    scopeKey = "*",
+  ): boolean {
+    if (home !== undefined && maxAgeMs !== undefined) {
+      const key = this.#slotKey(partition, home, maxAgeMs, scopeKey);
+      const slot = this.#slots.get(key);
+      if (!this.#slotMatches(slot, nowMs, partition)) {
+        if (slot !== undefined) this.#slots.delete(key);
+        return false;
+      }
+      return true;
+    }
+    // Legacy/compact signature: warm iff any matching slot for this partition+scope is fresh.
+    const p = partition ?? DEFAULT_PARTITION;
+    const prefix = `${p.ownerKey}\u0000${p.nodeId}\u0000`;
+    const suffix = `\u0000${scopeKey}`;
+    for (const [key, slot] of [...this.#slots.entries()]) {
+      if (!key.startsWith(prefix) || !key.endsWith(suffix)) continue;
+      if (this.#slotMatches(slot, nowMs, p)) return true;
+      this.#slots.delete(key);
+    }
+    return false;
   }
 
   read(
@@ -1176,13 +1373,23 @@ export class TranscriptScanCache {
     maxAgeMs: number,
     home: string,
     reader: (maxAgeMs: number, home: string) => DiscoveredSession[],
+    partition?: RightPanelSnapshotPartition,
   ): DiscoveredSession[] {
-    if (this.isWarm(nowMs)) {
-      return this.#lastScanned;
+    const p = partition ?? DEFAULT_PARTITION;
+    const key = this.#slotKey(p, home, maxAgeMs, "*");
+    const existing = this.#slots.get(key);
+    if (this.#slotMatches(existing, nowMs, p)) {
+      return existing.scanned;
     }
-    this.#lastAtMs = nowMs;
-    this.#lastScanned = reader(maxAgeMs, home);
-    return this.#lastScanned;
+    if (existing !== undefined) this.#slots.delete(key);
+    const scanned = reader(maxAgeMs, home);
+    this.#slots.set(key, {
+      completedAtMs: nowMs,
+      visibilityKey: p.visibilityKey ?? "owner-local",
+      revisionKey: p.revisionKey ?? "",
+      scanned,
+    });
+    return scanned;
   }
 
   async readAsync(
@@ -1193,27 +1400,297 @@ export class TranscriptScanCache {
       maxAgeMs: number,
       home: string,
     ) => Promise<DiscoveredSession[]> | DiscoveredSession[],
+    partition?: RightPanelSnapshotPartition,
   ): Promise<DiscoveredSession[]> {
-    if (this.isWarm(nowMs)) {
-      return this.#lastScanned;
+    const p = partition ?? DEFAULT_PARTITION;
+    const key = this.#slotKey(p, home, maxAgeMs, "*");
+    const existing = this.#slots.get(key);
+    if (this.#slotMatches(existing, nowMs, p)) {
+      return existing.scanned;
     }
-    this.#lastAtMs = nowMs;
-    this.#lastScanned = await (reader
-      ? reader(maxAgeMs, home)
-      : discoverSessionsAsync(maxAgeMs, home));
-    return this.#lastScanned;
+    if (existing !== undefined) this.#slots.delete(key);
+    const inFlightKey = `${key}\u0000${p.visibilityKey ?? "owner-local"}\u0000${p.revisionKey ?? ""}`;
+    const pending = this.#inFlightByKey.get(inFlightKey);
+    if (pending) return pending;
+
+    const work = (async (): Promise<DiscoveredSession[]> => {
+      const scanned = await (reader
+        ? reader(maxAgeMs, home)
+        : discoverSessionsAsync(maxAgeMs, home));
+      // Mark warm ONLY AFTER the read has completed (`ARCH.md §1 L3.3`).
+      this.#slots.set(key, {
+        completedAtMs: nowMs,
+        visibilityKey: p.visibilityKey ?? "owner-local",
+        revisionKey: p.revisionKey ?? "",
+        scanned,
+      });
+      return scanned;
+    })().finally(() => {
+      if (this.#inFlightByKey.get(inFlightKey) === work) {
+        this.#inFlightByKey.delete(inFlightKey);
+      }
+    });
+    this.#inFlightByKey.set(inFlightKey, work);
+    return work;
+  }
+
+  /**
+   * Scoped single-flight per-portfolio transcript read (`ARCH.md §1 L3.3`):
+   * if the full scan slot for this partition is already warm, filters it in
+   * memory; otherwise reads ONLY `projects` with single-flight sharing per key.
+   */
+  async readForProjectsAsync(
+    nowMs: number,
+    maxAgeMs: number,
+    home: string,
+    projects: readonly string[],
+    partition?: RightPanelSnapshotPartition,
+    isAborted?: () => boolean,
+  ): Promise<DiscoveredSession[]> {
+    if (projects.length === 0) return [];
+    const p = partition ?? DEFAULT_PARTITION;
+    const projectSet = new Set(projects);
+    const fullKey = this.#slotKey(p, home, maxAgeMs, "*");
+    const fullSlot = this.#slots.get(fullKey);
+    if (this.#slotMatches(fullSlot, nowMs, p)) {
+      return fullSlot.scanned.filter((s) => projectSet.has(s.project));
+    }
+    const scopeKey = `projects:${[...projectSet].sort().join(",")}`;
+    const key = this.#slotKey(p, home, maxAgeMs, scopeKey);
+    const existing = this.#slots.get(key);
+    if (this.#slotMatches(existing, nowMs, p)) {
+      return existing.scanned;
+    }
+    if (existing !== undefined) this.#slots.delete(key);
+    const inFlightKey = `${key}\u0000${p.visibilityKey ?? "owner-local"}\u0000${p.revisionKey ?? ""}`;
+    const pending = this.#inFlightByKey.get(inFlightKey);
+    if (pending) return pending;
+
+    const work = (async (): Promise<DiscoveredSession[]> => {
+      const scanned = await discoverSessionsForProjectsAsync(
+        maxAgeMs,
+        home,
+        projectSet,
+        16,
+        isAborted,
+      );
+      if (!isAborted?.()) {
+        this.#slots.set(key, {
+          completedAtMs: nowMs,
+          visibilityKey: p.visibilityKey ?? "owner-local",
+          revisionKey: p.revisionKey ?? "",
+          scanned,
+        });
+      }
+      return scanned;
+    })().finally(() => {
+      if (this.#inFlightByKey.get(inFlightKey) === work) {
+        this.#inFlightByKey.delete(inFlightKey);
+      }
+    });
+    this.#inFlightByKey.set(inFlightKey, work);
+    return work;
+  }
+}
+
+type PersistedPartitionEntry = {
+  ownerKey: string;
+  nodeId: string;
+  visibilityKey: string;
+  revisionKey: string;
+  savedAtMs: number;
+  snapshot: RightPanelSnapshot;
+};
+
+/**
+ * Strip execution tokens and mark every workspace/row as non-authorizing cache
+ * (`ARCH.md §1 L3.3`: cached rows NEVER authorize execution and NEVER satisfy
+ * live readiness).
+ */
+export function sanitizeCachedSnapshot(snapshot: RightPanelSnapshot): RightPanelSnapshot {
+  return {
+    ...snapshot,
+    cached: true,
+    workspaces: snapshot.workspaces.map((w) => {
+      const isClosed = w.open === false;
+      const isQuarantined =
+        w.unsupportedSchemaVersion !== undefined || w.readOnlyReason !== undefined;
+      return {
+        ...w,
+        cached: true,
+        loaded: isClosed || isQuarantined ? true : false,
+        hydrationState: isQuarantined
+          ? "quarantined"
+          : isClosed
+            ? "closed"
+            : "loading",
+        ...(w.restorable !== undefined
+          ? {
+              restorable: w.restorable.map((row) => {
+                const { relaunch: _stripped, ...rest } = row;
+                return { ...rest, cached: true };
+              }),
+            }
+          : {}),
+        ...(w.pinned !== undefined
+          ? {
+              pinned: w.pinned.map((pin) => {
+                const { relaunch: _stripped, ...rest } = pin;
+                return { ...rest, cached: true };
+              }),
+            }
+          : {}),
+      };
+    }),
+  };
+}
+
+/**
+ * Local `(owner, nodeId)` partitioned snapshot cache (`ARCH.md §1 L3.3`).
+ * Invalidates automatically on 60 s expiry, login/owner change, node change,
+ * visibility change, or revision change. Returned rows are always sanitized
+ * with `cached: true`, `loaded: false` (on open groups), and zero `relaunch`
+ * authorization tokens.
+ */
+export class PartitionedSnapshotCache {
+  readonly #entries = new Map<string, PersistedPartitionEntry>();
+  readonly #filePath: string | undefined;
+  readonly #ttlMs: number;
+
+  constructor(opts: { filePath?: string; ttlMs?: number } = {}) {
+    this.#filePath = opts.filePath;
+    this.#ttlMs = opts.ttlMs ?? SNAPSHOT_CACHE_TTL_MS;
+    if (this.#filePath) {
+      this.#loadFromDisk(this.#filePath);
+    }
+  }
+
+  #key(partition: RightPanelSnapshotPartition): string {
+    return `${partition.ownerKey}\u0000${partition.nodeId}`;
+  }
+
+  #loadFromDisk(filePath: string): void {
+    try {
+      const st = lstatSync(filePath);
+      if (!st.isFile() || st.isSymbolicLink() || st.size > 4 * 1024 * 1024) return;
+      const parsed = JSON.parse(readFileSync(filePath, "utf8")) as {
+        version?: unknown;
+        partitions?: Record<string, PersistedPartitionEntry>;
+      };
+      if (parsed?.version !== 1 || !parsed.partitions || typeof parsed.partitions !== "object") {
+        return;
+      }
+      for (const [k, entry] of Object.entries(parsed.partitions)) {
+        if (
+          entry &&
+          typeof entry.ownerKey === "string" &&
+          typeof entry.nodeId === "string" &&
+          typeof entry.savedAtMs === "number" &&
+          entry.snapshot &&
+          Array.isArray(entry.snapshot.workspaces)
+        ) {
+          this.#entries.set(k, entry);
+        }
+      }
+    } catch {
+      // Best-effort read-only cache load.
+    }
+  }
+
+  #persistToDisk(): void {
+    if (!this.#filePath) return;
+    const dir = dirname(this.#filePath);
+    const tmp = `${this.#filePath}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
+    let fd: number | undefined;
+    try {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const payload = JSON.stringify({
+        version: 1,
+        partitions: Object.fromEntries(this.#entries.entries()),
+      });
+      fd = openSync(tmp, "wx", 0o600);
+      writeSync(fd, payload, null, "utf8");
+      closeSync(fd);
+      fd = undefined;
+      renameSync(tmp, this.#filePath);
+    } catch {
+      if (fd !== undefined) {
+        try { closeSync(fd); } catch { /* ignore */ }
+      }
+      try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
+    }
+  }
+
+  get(
+    partition: RightPanelSnapshotPartition,
+    nowMs: number,
+  ): RightPanelSnapshot | undefined {
+    const key = this.#key(partition);
+    const entry = this.#entries.get(key);
+    if (!entry) return undefined;
+    if (
+      nowMs < entry.savedAtMs ||
+      nowMs - entry.savedAtMs >= this.#ttlMs ||
+      entry.visibilityKey !== (partition.visibilityKey ?? "owner-local") ||
+      entry.revisionKey !== (partition.revisionKey ?? "")
+    ) {
+      this.#entries.delete(key);
+      return undefined;
+    }
+    return sanitizeCachedSnapshot(entry.snapshot);
+  }
+
+  set(
+    partition: RightPanelSnapshotPartition,
+    nowMs: number,
+    snapshot: RightPanelSnapshot,
+  ): void {
+    const sanitized = sanitizeCachedSnapshot(snapshot);
+    this.#entries.set(this.#key(partition), {
+      ownerKey: partition.ownerKey,
+      nodeId: partition.nodeId,
+      visibilityKey: partition.visibilityKey ?? "owner-local",
+      revisionKey: partition.revisionKey ?? "",
+      savedAtMs: nowMs,
+      snapshot: sanitized,
+    });
+    this.#persistToDisk();
+  }
+
+  invalidate(partition?: Partial<RightPanelSnapshotPartition>): void {
+    if (!partition) {
+      this.#entries.clear();
+      this.#persistToDisk();
+      return;
+    }
+    for (const [key, entry] of [...this.#entries.entries()]) {
+      const ownerMatch = partition.ownerKey === undefined || entry.ownerKey === partition.ownerKey;
+      const nodeMatch = partition.nodeId === undefined || entry.nodeId === partition.nodeId;
+      const visMatch =
+        partition.visibilityKey === undefined || entry.visibilityKey === partition.visibilityKey;
+      const revMatch =
+        partition.revisionKey === undefined || entry.revisionKey === partition.revisionKey;
+      if (ownerMatch && nodeMatch && visMatch && revMatch) {
+        this.#entries.delete(key);
+      }
+    }
+    this.#persistToDisk();
   }
 }
 
 export type ProgressivePortfolioHydrationOptions = Readonly<{
-  /** Preferred open portfolio title to hydrate first. */
+  /** Preferred open portfolio title or groupKey to hydrate first. */
   initialTab?: string;
   /** Emitted lazily after each remaining portfolio finishes hydrating. */
   onPortfolioHydrated: (snapshot: RightPanelSnapshot) => void;
-  /** Async transcript scan reader override (defaults to `discoverSessionsAsync`). */
+  /** Async transcript scan reader override (defaults to scoped `discoverSessionsForProjectsAsync`). */
   scanReaderAsync?: (maxAgeMs: number, home: string) => Promise<DiscoveredSession[]>;
   /** Stops background portfolio hydration once station exits or supersedes. */
   isAborted?: () => boolean;
+  /** Pulls the next user-clicked portfolio key so clicked portfolios jump to the front (`ARCH.md §1 L3.3`). */
+  popNextPriorityGroup?: () => string | undefined;
+  /** Subscribe to wake the hydrator immediately when the owner clicks an unhydrated portfolio. */
+  subscribePriority?: (wake: () => void) => () => void;
 }>;
 
 export type BuildLiveRightPanelSnapshotOptions = Readonly<{
@@ -1236,6 +1713,10 @@ export type BuildLiveRightPanelSnapshotOptions = Readonly<{
   scanReader?: (maxAgeMs: number, home: string) => DiscoveredSession[];
   /** L3: hydrate active portfolio immediately and remaining open portfolios lazily one at a time. */
   progressivePortfolios?: ProgressivePortfolioHydrationOptions;
+  /** L3.3: explicit `(owner, nodeId)` partition overrides (visibility / login / revision). */
+  partition?: Partial<RightPanelSnapshotPartition>;
+  /** L3.3: optional local `(owner, nodeId)` partitioned snapshot cache to update on hydration. */
+  snapshotCache?: PartitionedSnapshotCache;
   /** Inc1 read-only lazy consultation mode: list layout.groups in order with pinned entries, zero cold scan. */
   consultationMode?: boolean;
   /** Optional probes for external active-writer detection (tmux, ~/.claude/sessions, /proc, registry). */
@@ -1429,8 +1910,10 @@ function stationRestorableFromPlan(args: {
   forceGateway?: "gateway" | "direct";
   /** Managed names carried as live lines: never listed as restorable (B-8). */
   liveManagedNames?: ReadonlySet<string>;
+  /** Registry entries used to surface `effect.unknown` stop outcomes (`ARCH.md §1 L3.1`). */
+  registryEntries?: readonly RegistryEntry[];
 }): Map<string, RightPanelRestorableRow[]> {
-  const { layoutCfg, plan, hostView, forceGateway, liveManagedNames } = args;
+  const { layoutCfg, plan, hostView, forceGateway, liveManagedNames, registryEntries } = args;
   const launchOpts = forceGateway ? { forceGateway } : {};
   const closedGroupKeys = new Set<string>();
   const groupKeyByTitle = new Map<string, string>();
@@ -1621,7 +2104,27 @@ function stationRestorableFromPlan(args: {
       continue;
     }
     if (reason === undefined) continue;
-    push(groupKeyOfProject(classification.project), { key, label, project, reason, state: "ended" });
+    let stopOutcome: "effect.unknown" | undefined;
+    if (reason === "stopped-by-owner" && registryEntries !== undefined) {
+      const convId = classification.session?.sid;
+      const registryId = classification.session?.registryId;
+      const stopMatch = isConversationStoppedByOwner(registryEntries, {
+        ...(convId !== undefined ? { convId } : {}),
+        ...(registryId !== undefined ? { id: registryId } : {}),
+        ...(classification.session?.managedName !== undefined
+          ? { managedName: classification.session.managedName }
+          : {}),
+      });
+      if (stopMatch.stopIntentState === "effect.unknown") stopOutcome = "effect.unknown";
+    }
+    push(groupKeyOfProject(classification.project), {
+      key,
+      label,
+      project,
+      reason,
+      state: "ended",
+      ...(stopOutcome !== undefined ? { stopOutcome } : {}),
+    });
   }
   return byGroupKey;
 }
@@ -1655,6 +2158,12 @@ export async function buildLiveRightPanelSnapshot(
   }
   const registryEntries = registryRead.state === "ok" ? registryRead.entries : [];
   const registryUnreadable = registryRead.state === "ok" ? registryRead.unreadable : [];
+  const partition = resolveLocalSnapshotPartition({
+    env,
+    ...(opts.partition !== undefined ? { partition: opts.partition } : {}),
+    layoutCfg,
+    registryEntries,
+  });
 
   let nativeInventory: NativeInventory<NativeInventoryClient>;
   try {
@@ -1865,6 +2374,28 @@ export async function buildLiveRightPanelSnapshot(
                 ...(delegReason !== undefined ? { delegatedDegradedReason: delegReason } : {}),
               };
             });
+            const isQuarantined =
+              unsupportedSchemaVersion !== undefined || g.readOnlyReason !== undefined;
+            const isClosed = !isLayoutGroupOpen(g);
+            const stoppedCount = pinned.filter((p) => p.stoppedByOwner === true).length;
+            const activeCount = pinned.filter(
+              (p) => p.sessionId !== undefined || p.activeElsewhere !== undefined,
+            ).length;
+            const unavailableReason =
+              !writers.registryKnown
+                ? "registry unreadable"
+                : !nativeInventory.complete && liveSessions.length === 0 && pinned.length === 0
+                  ? (nativeInventory.hosts.find((h) => h.reason)?.reason ?? "native host unavailable")
+                  : undefined;
+            const hydrationState: RightPanelWorkspaceHydrationState = isQuarantined
+              ? "quarantined"
+              : isClosed
+                ? "closed"
+                : unavailableReason !== undefined
+                  ? "unavailable"
+                  : pinned.length > 0 || liveSessions.length > 0
+                    ? "ready"
+                    : "empty";
             return {
               title: g.title,
               groupKey: layoutGroupKey(g, index),
@@ -1874,6 +2405,12 @@ export async function buildLiveRightPanelSnapshot(
               ...(g.readOnlyReason !== undefined ? { readOnlyReason: g.readOnlyReason } : {}),
               ...(g.open !== undefined ? { open: g.open } : {}),
               loaded: true,
+              hydrationState,
+              ...(unavailableReason !== undefined ? { unavailableReason } : {}),
+              ...(Array.isArray(g.projects) ? { members: [...g.projects] } : {}),
+              ...(pinned.length > 0
+                ? { pinSummary: { total: pinned.length, stoppedByOwner: stoppedCount, active: activeCount } }
+                : {}),
               sessionCount: pinned.length,
               sessions: liveSessions,
               pinned,
@@ -1881,13 +2418,36 @@ export async function buildLiveRightPanelSnapshot(
             };
           },
         );
-        return buildRightPanelSnapshot({
+        // Synthetic `Inactifs` filter view when `layout.inactiveProjects` is configured
+        // and no configured `Inactifs` group already exists (`ARCH.md §1 L3.5 & §2`).
+        const consultInactive = layoutCfg.inactiveProjects ?? [];
+        if (
+          consultInactive.length > 0 &&
+          !consultationGroups.some((w) => w.title === "Inactifs")
+        ) {
+          consultationGroups.push({
+            title: "Inactifs",
+            groupKey: SYNTHETIC_INACTIFS_GROUP_KEY,
+            isConfiguredGroup: false,
+            open: false,
+            loaded: true,
+            hydrationState: "closed",
+            members: [...consultInactive],
+            sessionCount: 0,
+            sessions: [],
+            pinned: [],
+          });
+        }
+        const consultSnapshot = buildRightPanelSnapshot({
           currentSessionId: opts.currentSessionId,
           groups: consultationGroups,
           decisions: [],
           ...(opts.seenDecisionKeys ? { seenDecisionKeys: opts.seenDecisionKeys } : {}),
           degraded,
+          partition,
         });
+        opts.snapshotCache?.set(partition, nowMs, consultSnapshot);
+        return consultSnapshot;
       }
     }
 
@@ -1922,15 +2482,54 @@ export async function buildLiveRightPanelSnapshot(
     };
     const srcRoot = join(home, "src");
     const closedProjects = new Set<string>();
-    for (const g of layoutCfg.groups) {
-      if (!g.remote && !isLayoutGroupOpen(g) && Array.isArray(g.projects)) {
-        for (const p of g.projects) closedProjects.add(p);
+    const localConfiguredEntries: Array<{ group: LayoutGroup; key: string; index: number }> = [];
+    for (let idx = 0; idx < layoutCfg.groups.length; idx += 1) {
+      const group = layoutCfg.groups[idx]!;
+      if (group.remote) continue;
+      localConfiguredEntries.push({ group, key: layoutGroupKey(group, idx), index: idx });
+      if (!isLayoutGroupOpen(group) && Array.isArray(group.projects)) {
+        for (const p of group.projects) closedProjects.add(p);
       }
     }
+    const groupConfigByKey = new Map(localConfiguredEntries.map((e) => [e.key, e.group]));
+    const openConfiguredEntries = localConfiguredEntries.filter(({ group }) =>
+      isLayoutGroupOpen(group),
+    );
+    const progressive = opts.progressivePortfolios;
+    const resolveProgressiveInitialKey = (rawInitial: string | undefined): string | undefined => {
+      if (rawInitial === undefined) return undefined;
+      const byKey = openConfiguredEntries.find((e) => e.key === rawInitial);
+      if (byKey) return byKey.key;
+      const byId = openConfiguredEntries.find((e) => e.group.id === rawInitial);
+      if (byId) return byId.key;
+      const byTitle = openConfiguredEntries.find((e) => e.group.title === rawInitial);
+      if (byTitle) return byTitle.key;
+      return undefined;
+    };
+    const earlyInitialGroupKey =
+      progressive !== undefined
+        ? (resolveProgressiveInitialKey(progressive.initialTab) ?? openConfiguredEntries[0]?.key)
+        : undefined;
+
+    // ARCH.md §1 L3.3: in progressive mode, NEVER resolve custom titles across
+    // ALL open groups before pass 1. Restrict pass 1 title reads strictly to
+    // the initial group's projects and expand lazily as each portfolio hydrates.
+    const allowedTitleProjects: Set<string> | undefined =
+      progressive !== undefined && earlyInitialGroupKey !== undefined
+        ? new Set(groupConfigByKey.get(earlyInitialGroupKey)?.projects ?? [])
+        : undefined;
+
     const titleMemo = new Map<string, string | undefined>();
     const customTitleFor = (cwd: string, convId: string): string | undefined => {
       const proj = projectForCwd(srcRoot, cwd);
       if (proj !== undefined && closedProjects.has(proj)) return undefined;
+      if (
+        allowedTitleProjects !== undefined &&
+        proj !== undefined &&
+        !allowedTitleProjects.has(proj)
+      ) {
+        return undefined;
+      }
       const memoKey = `${cwd}\u0000${convId}`;
       if (titleMemo.has(memoKey)) return titleMemo.get(memoKey);
       const title = readConversationCustomTitle(home, cwd, convId);
@@ -2062,13 +2661,6 @@ export async function buildLiveRightPanelSnapshot(
     // (or explicit `opts.trackSources`), deduplicated by `(project, trackDir)`.
     // Missing/unreadable stores are NEVER silently omitted (`PANEL §4.3`, L1.4):
     // they emit a per-project `decisionsDegraded` entry while other stores stay intact.
-    const localConfiguredEntries: Array<{ group: LayoutGroup; key: string; index: number }> = [];
-    for (let idx = 0; idx < layoutCfg.groups.length; idx += 1) {
-      const group = layoutCfg.groups[idx]!;
-      if (group.remote) continue;
-      localConfiguredEntries.push({ group, key: layoutGroupKey(group, idx), index: idx });
-    }
-    const groupConfigByKey = new Map(localConfiguredEntries.map((e) => [e.key, e.group]));
     const portfolioKeyForProject = (project: string | undefined): string => {
       if (project !== undefined) {
         for (const { group, key } of localConfiguredEntries) {
@@ -2102,24 +2694,9 @@ export async function buildLiveRightPanelSnapshot(
     const trackCache =
       opts.trackCache ?? new TrackJournalCache({ env });
 
-    const progressive = opts.progressivePortfolios;
-    const openConfiguredEntries = localConfiguredEntries.filter(({ group }) =>
-      isLayoutGroupOpen(group),
-    );
-    const resolveProgressiveInitialKey = (rawInitial: string | undefined): string | undefined => {
-      if (rawInitial === undefined) return undefined;
-      const byKey = openConfiguredEntries.find((e) => e.key === rawInitial);
-      if (byKey) return byKey.key;
-      const byId = openConfiguredEntries.find((e) => e.group.id === rawInitial);
-      if (byId) return byId.key;
-      const byTitle = openConfiguredEntries.find((e) => e.group.title === rawInitial);
-      if (byTitle) return byTitle.key;
-      return undefined;
-    };
     const initialGroupKey =
       progressive !== undefined
-        ? (resolveProgressiveInitialKey(progressive.initialTab) ??
-            openConfiguredEntries[0]?.key ??
+        ? (earlyInitialGroupKey ??
             portfolioKeyForProject(
               liveCandidates.find((c) => !closedProjects.has(c.project))?.project,
             ))
@@ -2133,11 +2710,13 @@ export async function buildLiveRightPanelSnapshot(
         })),
       );
 
-    const initialTrackSources =
-      progressive !== undefined && opts.trackSources === undefined
-        ? trackSources.filter((src) => portfolioKeyForProject(src.project) === initialGroupKey)
-        : trackSources;
-    const initialTrackResults = await readTrackBatch(initialTrackSources);
+    // ARCH.md §1 L3.2 & L3.5: in progressive interactive startup, make ZERO
+    // Track calls during pass 1 startup; defer Track reads to background
+    // hydration after portfolio rows are interactive.
+    const initialTrackResults =
+      progressive !== undefined
+        ? []
+        : await readTrackBatch(trackSources);
 
     // h2a-message question sources (`PANEL §4.3`, `PANEL:451`, L1 Étape 3).
     const h2aQuestions = readH2aMessageQuestions(h2aRoot, liveCandidates);
@@ -2223,6 +2802,7 @@ export async function buildLiveRightPanelSnapshot(
           plan,
           liveManagedNames,
           hostView,
+          registryEntries,
           ...(opts.forceGateway !== undefined ? { forceGateway: opts.forceGateway } : {}),
         }),
       };
@@ -2237,6 +2817,15 @@ export async function buildLiveRightPanelSnapshot(
       (restorable ?? []).filter(
         (row) => row.reason !== "unclassified-scan" && row.reason !== "per-project-scan-cap",
       ).length;
+
+    const liveConvIdSet = new Set<string>();
+    for (const entry of registryEntries) {
+      if (!entry.convId) continue;
+      const managedName =
+        entry.tmuxSession ??
+        (entry.id.startsWith("h2a-") ? entry.id : localSessionName(entry.id));
+      if (seenSessionIds.has(managedName)) liveConvIdSet.add(entry.convId);
+    }
 
     const assemblePassSnapshot = (
       trackResults: Awaited<ReturnType<typeof readTrackBatch>>,
@@ -2360,15 +2949,62 @@ export async function buildLiveRightPanelSnapshot(
         const wKey = workspace.groupKey ?? `title:${workspace.title}`;
         const cfgGroup = groupConfigByKey.get(wKey);
         const openFlag = cfgGroup?.open !== undefined ? { open: cfgGroup.open } : {};
+        const isQuarantined =
+          workspace.unsupportedSchemaVersion !== undefined ||
+          workspace.readOnlyReason !== undefined ||
+          cfgGroup?.readOnlyReason !== undefined;
         const isClosed = cfgGroup !== undefined && !isLayoutGroupOpen(cfgGroup);
-        const loadedFlag =
-          loadedKeys === undefined
-            ? {}
-            : { loaded: isClosed || loadedKeys.has(wKey) };
+        const isLoaded =
+          loadedKeys === undefined ? true : isQuarantined || isClosed || loadedKeys.has(wKey);
+        const loadedFlag = loadedKeys === undefined ? {} : { loaded: isLoaded };
+        const unavailableReason =
+          registryRead.state === "unknown"
+            ? "registry unreadable"
+            : !nativeInventory.complete &&
+                isLoaded &&
+                workspace.sessions.length === 0 &&
+                (restorable?.length ?? 0) === 0
+              ? (nativeInventory.hosts.find((h) => h.reason)?.reason ??
+                  "native host unavailable")
+              : undefined;
+        const hydrationState: RightPanelWorkspaceHydrationState = isQuarantined
+          ? "quarantined"
+          : isClosed
+            ? "closed"
+            : !isLoaded
+              ? "loading"
+              : unavailableReason !== undefined
+                ? "unavailable"
+                : workspace.sessions.length > 0 || (restorable?.length ?? 0) > 0
+                  ? "ready"
+                  : "empty";
+        const pins = Array.isArray(cfgGroup?.pinned) ? cfgGroup.pinned : [];
+        let stoppedPins = 0;
+        let activePins = 0;
+        for (const pin of pins) {
+          if (isConversationStoppedByOwner(registryEntries, { convId: pin.convId }).stoppedByOwner) {
+            stoppedPins += 1;
+          }
+          if (liveConvIdSet.has(pin.convId)) {
+            activePins += 1;
+          }
+        }
         return {
           ...workspace,
           ...openFlag,
           ...loadedFlag,
+          hydrationState,
+          ...(unavailableReason !== undefined ? { unavailableReason } : {}),
+          ...(Array.isArray(cfgGroup?.projects) ? { members: [...cfgGroup.projects] } : {}),
+          ...(pins.length > 0
+            ? {
+                pinSummary: {
+                  total: pins.length,
+                  stoppedByOwner: stoppedPins,
+                  active: activePins,
+                },
+              }
+            : {}),
           sessionCount: liveManagedNamesCount(workspace.sessions, restorable),
           ...(restorable !== undefined ? { restorable } : {}),
         };
@@ -2420,6 +3056,26 @@ export async function buildLiveRightPanelSnapshot(
         merged.push(makeWorkspace(workspace, restorableByKey.get(k)));
       }
 
+      // Synthetic `Inactifs` filter view when `layout.inactiveProjects` is configured
+      // and no configured `Inactifs` group already exists (`ARCH.md §1 L3.5 & §2`).
+      const inactiveProjects = layoutCfg.inactiveProjects ?? [];
+      if (
+        inactiveProjects.length > 0 &&
+        !merged.some((w) => w.title === "Inactifs")
+      ) {
+        merged.push({
+          title: "Inactifs",
+          groupKey: SYNTHETIC_INACTIFS_GROUP_KEY,
+          isConfiguredGroup: false,
+          open: false,
+          loaded: true,
+          hydrationState: "closed",
+          members: [...inactiveProjects],
+          sessionCount: 0,
+          sessions: [],
+        });
+      }
+
       return buildRightPanelSnapshot({
         currentSessionId: opts.currentSessionId,
         groups: merged,
@@ -2431,6 +3087,7 @@ export async function buildLiveRightPanelSnapshot(
           : {}),
         ...(opts.seenDecisionKeys ? { seenDecisionKeys: opts.seenDecisionKeys } : {}),
         degraded: localDegraded,
+        partition,
       });
     };
 
@@ -2438,72 +3095,209 @@ export async function buildLiveRightPanelSnapshot(
     if (progressive === undefined) {
       const scanned =
         opts.scanCache !== undefined
-          ? opts.scanCache.read(nowMs, maxAgeMs, home, opts.scanReader ?? discoverSessions)
+          ? opts.scanCache.read(
+              nowMs,
+              maxAgeMs,
+              home,
+              opts.scanReader ?? discoverSessions,
+              partition,
+            )
           : [];
       const restorableResult = computeRestorable(scanned);
-      return assemblePassSnapshot(initialTrackResults, restorableResult, undefined);
+      const snap = assemblePassSnapshot(initialTrackResults, restorableResult, undefined);
+      opts.snapshotCache?.set(partition, nowMs, snap);
+      return snap;
     }
 
-    // Progressive mode: return fast first-pass snapshot right away (zero cold transcript
-    // walk, only initial portfolio Track), then lazily hydrate each remaining portfolio.
+    // Progressive mode (`ARCH.md §1 L3.2 & L3.3`):
+    // - Pass 1 returns immediately with zero cold transcript walk and zero Track calls.
+    // - Never mark `loaded: true` with `sessions: []` as a placeholder on an
+    //   unhydrated open portfolio whose scan is still pending.
+    // - Hydrate the selected/clicked portfolio FIRST (`popNextPriorityGroup`),
+    //   scanning ONLY that portfolio's projects on the real FS path, then the
+    //   remaining open portfolios, then deferred Track decisions in background.
+    const scanWarm =
+      opts.scanCache !== undefined &&
+      opts.scanCache.isWarm(nowMs, partition, home, maxAgeMs);
     const initialScanned =
-      opts.scanCache !== undefined && opts.scanCache.isWarm(nowMs)
-        ? opts.scanCache.read(nowMs, maxAgeMs, home, opts.scanReader ?? discoverSessions)
+      scanWarm && opts.scanCache !== undefined
+        ? opts.scanCache.read(
+            nowMs,
+            maxAgeMs,
+            home,
+            opts.scanReader ?? discoverSessions,
+            partition,
+          )
         : [];
     const pass1Restorable = computeRestorable(initialScanned);
-    const loadedKeys = new Set<string>(initialGroupKey !== undefined ? [initialGroupKey] : []);
+    const loadedKeys = new Set<string>();
+    if (initialGroupKey !== undefined) {
+      const initialCfg = groupConfigByKey.get(initialGroupKey);
+      const hasLiveInInitial = liveCandidates.some(
+        (c) => portfolioKeyForProject(c.project) === initialGroupKey,
+      );
+      const hasRestorableInInitial =
+        (pass1Restorable.byGroupKey.get(initialGroupKey)?.length ?? 0) > 0;
+      const hasNoProjectsToScan = (initialCfg?.projects?.length ?? 0) === 0;
+      const canMarkInitialLoaded =
+        opts.scanCache === undefined ||
+        scanWarm ||
+        registryRead.state === "unknown" ||
+        hasLiveInInitial ||
+        hasRestorableInInitial ||
+        hasNoProjectsToScan;
+      if (canMarkInitialLoaded) {
+        loadedKeys.add(initialGroupKey);
+      }
+    }
     const pass1Snapshot = assemblePassSnapshot(initialTrackResults, pass1Restorable, loadedKeys);
 
-    const remainingKeys = pass1Snapshot.workspaces
+    const openHydratableKeys = pass1Snapshot.workspaces
       .filter((w) => {
-        const wKey = w.groupKey ?? `title:${w.title}`;
-        return w.open !== false && wKey !== initialGroupKey;
+        const isQuarantined =
+          w.unsupportedSchemaVersion !== undefined || w.readOnlyReason !== undefined;
+        return w.open !== false && !isQuarantined;
       })
       .map((w) => w.groupKey ?? `title:${w.title}`);
-    const needsScanHydration = opts.scanCache !== undefined && !opts.scanCache.isWarm(nowMs);
-    if (remainingKeys.length > 0 || needsScanHydration) {
+
+    const needsScanHydration = opts.scanCache !== undefined && !scanWarm;
+    const pendingHydrateList: string[] = [];
+    if (
+      initialGroupKey !== undefined &&
+      openHydratableKeys.includes(initialGroupKey) &&
+      (!loadedKeys.has(initialGroupKey) || needsScanHydration)
+    ) {
+      pendingHydrateList.push(initialGroupKey);
+    }
+    for (const k of openHydratableKeys) {
+      if (k !== initialGroupKey && (!loadedKeys.has(k) || needsScanHydration)) {
+        pendingHydrateList.push(k);
+      }
+    }
+    const hasDeferredTrack = trackSources.length > 0;
+
+    if (pendingHydrateList.length > 0 || hasDeferredTrack) {
       void (async () => {
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        if (progressive.isAborted?.()) return;
-        const fullScanned =
-          opts.scanCache !== undefined
-            ? await opts.scanCache.readAsync(
-                nowMs,
-                maxAgeMs,
-                home,
-                progressive.scanReaderAsync ?? opts.scanReader,
-              )
-            : [];
-        if (progressive.isAborted?.()) return;
-        const fullRestorable = computeRestorable(fullScanned);
-        const accumulatedTrackResults = [...initialTrackResults];
-        const hydratedTrackKeys = new Set<string>(
-          opts.trackSources !== undefined || initialGroupKey === undefined ? [] : [initialGroupKey],
-        );
-        const hydrateQueue =
-          remainingKeys.length > 0
-            ? remainingKeys
-            : initialGroupKey !== undefined
-              ? [initialGroupKey]
-              : [];
-        for (const groupKey of hydrateQueue) {
+        const pendingSet = new Set<string>(pendingHydrateList);
+        const unsubscribePriority = progressive.subscribePriority?.(() => {
+          // Priority changes are consumed at the top of every loop iteration.
+        });
+        try {
+          await new Promise<void>((resolve) => setImmediate(resolve));
           if (progressive.isAborted?.()) return;
-          if (!hydratedTrackKeys.has(groupKey) && opts.trackSources === undefined) {
-            hydratedTrackKeys.add(groupKey);
-            const sources = trackSources.filter(
-              (src) => portfolioKeyForProject(src.project) === groupKey,
+
+          const accumulatedScannedByKey = new Map<string, DiscoveredSession>();
+          for (const s of initialScanned) {
+            accumulatedScannedByKey.set(`${s.tool}\u0000${s.sid}\u0000${s.cwd}`, s);
+          }
+          let currentRestorable = pass1Restorable;
+          let fullScannedPromise: Promise<DiscoveredSession[]> | undefined;
+          const useCustomScanReader =
+            progressive.scanReaderAsync !== undefined || opts.scanReader !== undefined;
+          const accumulatedTrackResults = [...initialTrackResults];
+
+          const pickNextGroup = (): string | undefined => {
+            while (progressive.popNextPriorityGroup !== undefined) {
+              const prio = progressive.popNextPriorityGroup();
+              if (prio === undefined) break;
+              if (pendingSet.has(prio)) {
+                pendingSet.delete(prio);
+                return prio;
+              }
+            }
+            const first = pendingSet.values().next();
+            if (first.done) return undefined;
+            pendingSet.delete(first.value);
+            return first.value;
+          };
+
+          while (pendingSet.size > 0) {
+            if (progressive.isAborted?.()) return;
+            const groupKey = pickNextGroup();
+            if (groupKey === undefined) break;
+
+            const cfgGroup = groupConfigByKey.get(groupKey);
+            const groupProjects = cfgGroup?.projects ?? [];
+            if (allowedTitleProjects !== undefined) {
+              for (const p of groupProjects) allowedTitleProjects.add(p);
+            }
+
+            if (opts.scanCache !== undefined && needsScanHydration) {
+              if (!useCustomScanReader) {
+                if (groupProjects.length > 0) {
+                  const scoped = await opts.scanCache.readForProjectsAsync(
+                    nowMs,
+                    maxAgeMs,
+                    home,
+                    groupProjects,
+                    partition,
+                    progressive.isAborted,
+                  );
+                  if (progressive.isAborted?.()) return;
+                  for (const s of scoped) {
+                    accumulatedScannedByKey.set(
+                      `${s.tool}\u0000${s.sid}\u0000${s.cwd}`,
+                      s,
+                    );
+                  }
+                  currentRestorable = computeRestorable([...accumulatedScannedByKey.values()]);
+                }
+              } else {
+                fullScannedPromise ??= opts.scanCache.readAsync(
+                  nowMs,
+                  maxAgeMs,
+                  home,
+                  progressive.scanReaderAsync ?? opts.scanReader,
+                  partition,
+                );
+                const fullScanned = await fullScannedPromise;
+                if (progressive.isAborted?.()) return;
+                currentRestorable = computeRestorable(fullScanned);
+              }
+            }
+
+            loadedKeys.add(groupKey);
+            const hydratedSnap = assemblePassSnapshot(
+              accumulatedTrackResults,
+              currentRestorable,
+              loadedKeys,
             );
-            if (sources.length > 0) {
+            opts.snapshotCache?.set(partition, nowMs, hydratedSnap);
+            progressive.onPortfolioHydrated(hydratedSnap);
+            await new Promise<void>((resolve) => setImmediate(resolve));
+          }
+
+          // Deferred Track hydration AFTER portfolio rows are ready (`ARCH.md §1 L3.2`).
+          if (!progressive.isAborted?.() && hasDeferredTrack) {
+            const hydratedTrackKeys = new Set<string>();
+            const orderedTrackGroups = [
+              ...(initialGroupKey !== undefined ? [initialGroupKey] : []),
+              ...openHydratableKeys.filter((k) => k !== initialGroupKey),
+              SYNTHETIC_OTHER_GROUP_KEY,
+            ];
+            for (const gKey of orderedTrackGroups) {
+              if (progressive.isAborted?.()) return;
+              if (hydratedTrackKeys.has(gKey)) continue;
+              hydratedTrackKeys.add(gKey);
+              const sources = trackSources.filter(
+                (src) => portfolioKeyForProject(src.project) === gKey,
+              );
+              if (sources.length === 0) continue;
               const batch = await readTrackBatch(sources);
               if (progressive.isAborted?.()) return;
               accumulatedTrackResults.push(...batch);
+              const trackSnap = assemblePassSnapshot(
+                accumulatedTrackResults,
+                currentRestorable,
+                loadedKeys,
+              );
+              opts.snapshotCache?.set(partition, nowMs, trackSnap);
+              progressive.onPortfolioHydrated(trackSnap);
+              await new Promise<void>((resolve) => setImmediate(resolve));
             }
           }
-          loadedKeys.add(groupKey);
-          progressive.onPortfolioHydrated(
-            assemblePassSnapshot(accumulatedTrackResults, fullRestorable, loadedKeys),
-          );
-          await new Promise<void>((resolve) => setImmediate(resolve));
+        } finally {
+          unsubscribePriority?.();
         }
       })();
     }
@@ -2585,6 +3379,8 @@ export class RightPanelSnapshotRefresher {
         : {}),
       seenDecisionKeys: this.#seenDecisionKeys,
       degraded: this.#snapshot.degraded,
+      ...(this.#snapshot.cached === true ? { cached: true } : {}),
+      ...(this.#snapshot.partition !== undefined ? { partition: this.#snapshot.partition } : {}),
     });
     return this.#snapshot;
   }

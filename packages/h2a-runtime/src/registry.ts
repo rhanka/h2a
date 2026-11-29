@@ -14,15 +14,21 @@
  */
 
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import {
   closeSync,
   fstatSync,
+  fsyncSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
+  rmSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
+import { homedir } from "node:os";
 
 import { dirname, join } from "node:path";
 
@@ -279,15 +285,37 @@ export type RegistryEntry = {
   restorePinned?: boolean;
   /**
    * Owner-managed restore policy: `"manual"` after an explicit `h2a stop`,
-   * respected by `restore` until an explicit owner resume/launch clears it
-   * back to `"auto"`.
+   * respected by `restore` and pane clicks (even on P0) until an explicit
+   * human named resume clears it back to `"auto"` (`ARCH.md §1 L3.1`).
    */
   restorePolicy?: "auto" | "manual";
   /** Timestamp when `restorePolicy` was last updated. */
   restorePolicyUpdatedAt?: string;
+  /** Monotone revision incremented on every stop/resume policy transition (`ARCH.md §1 L3.1`). */
+  restorePolicyRevision?: number;
+  /** Durable versioned stop intent and external effect state (`ARCH.md §1 L3.1`). */
+  stopIntent?: OwnerStopIntent;
 };
 
 export type RegistryRestorePolicy = "auto" | "manual";
+
+export type OwnerStopEffectState =
+  | "pending"
+  | "effect.succeeded"
+  | "effect.failed"
+  | "effect.unknown"
+  | "effect.reconciled";
+
+export type OwnerStopIntent = {
+  opId: string;
+  revision: number;
+  state: OwnerStopEffectState;
+  requestedAt: string;
+  updatedAt: string;
+  convId?: string;
+  reason?: string;
+  detail?: string;
+};
 
 export type EnrollInput = {
   /** A fresh run reusing an id must discard that id's old conversation consent. */
@@ -332,6 +360,10 @@ export type EnrollInput = {
   restorePolicy?: RegistryRestorePolicy;
   /** Timestamp when `restorePolicy` was updated. */
   restorePolicyUpdatedAt?: string;
+  /** Monotone policy revision (internal). */
+  restorePolicyRevision?: number;
+  /** Durable versioned stop intent (internal). */
+  stopIntent?: OwnerStopIntent;
 };
 
 /** Injectable liveness probes (tests stay deterministic, no tmux/pid needed). */
@@ -986,6 +1018,54 @@ export function pruneNativeTerminalPgidEntry(
   return withRegistryLock(path, prune);
 }
 
+const VALID_STOP_EFFECT_STATES: ReadonlySet<string> = new Set([
+  "pending",
+  "effect.succeeded",
+  "effect.failed",
+  "effect.unknown",
+  "effect.reconciled",
+]);
+
+function isOwnerStopIntent(raw: unknown): raw is OwnerStopIntent {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  const s = raw as Record<string, unknown>;
+  return (
+    typeof s.opId === "string" &&
+    s.opId.length > 0 &&
+    typeof s.revision === "number" &&
+    Number.isInteger(s.revision) &&
+    s.revision >= 0 &&
+    typeof s.state === "string" &&
+    VALID_STOP_EFFECT_STATES.has(s.state) &&
+    typeof s.requestedAt === "string" &&
+    typeof s.updatedAt === "string" &&
+    (s.convId === undefined || typeof s.convId === "string") &&
+    (s.reason === undefined || typeof s.reason === "string") &&
+    (s.detail === undefined || typeof s.detail === "string")
+  );
+}
+
+/** Exact conversation id guard: never treats a bare label or empty string as a conversation identity. */
+export function isExactConversationId(
+  convId: string | undefined,
+  label?: string,
+): convId is string {
+  return typeof convId === "string" && convId.length > 0 && convId !== label;
+}
+
+/**
+ * True while an entry carries a durable owner-stop posture (`restorePolicy: "manual"`,
+ * or an in-flight `pending` / unresolved `effect.unknown` stop intent).
+ */
+export function isEntryStoppedByOwner(
+  entry: Pick<RegistryEntry, "restorePolicy" | "stopIntent"> | undefined,
+): boolean {
+  if (!entry) return false;
+  if (entry.restorePolicy === "manual") return true;
+  const st = entry.stopIntent?.state;
+  return st === "pending" || st === "effect.unknown";
+}
+
 function isRegistryEntry(raw: unknown): raw is RegistryEntry {
   if (!raw || typeof raw !== "object") return false;
   const e = raw as Record<string, unknown>;
@@ -1031,7 +1111,12 @@ function isRegistryEntry(raw: unknown): raw is RegistryEntry {
     (e.delegatorTmuxSession === undefined || typeof e.delegatorTmuxSession === "string") &&
     (e.restorePinned === undefined || typeof e.restorePinned === "boolean") &&
     (e.restorePolicy === undefined || e.restorePolicy === "auto" || e.restorePolicy === "manual") &&
-    (e.restorePolicyUpdatedAt === undefined || typeof e.restorePolicyUpdatedAt === "string")
+    (e.restorePolicyUpdatedAt === undefined || typeof e.restorePolicyUpdatedAt === "string") &&
+    (e.restorePolicyRevision === undefined ||
+      (typeof e.restorePolicyRevision === "number" &&
+        Number.isInteger(e.restorePolicyRevision) &&
+        e.restorePolicyRevision >= 0)) &&
+    (e.stopIntent === undefined || isOwnerStopIntent(e.stopIntent))
   );
 }
 
@@ -1053,12 +1138,14 @@ function saveRegistry(
   path: string,
   preserved: unknown[] = [],
   rebuiltFromCorruptAt?: string,
+  durable = false,
 ): void {
-  const tmp = `${path}.tmp.${process.pid}`;
-  guardTestStateWrite(dirname(path));
+  const dir = dirname(path);
+  const tmp = `${path}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
+  guardTestStateWrite(dir);
   guardTestStateWrite(path);
   guardTestStateWrite(tmp);
-  mkdirSync(dirname(path), { recursive: true });
+  mkdirSync(dir, { recursive: true });
   const body: { version: 1; entries: unknown[]; rebuiltFromCorruptAt?: string } = {
     version: 1,
     entries: [...entries, ...preserved],
@@ -1066,9 +1153,45 @@ function saveRegistry(
   if (rebuiltFromCorruptAt !== undefined) {
     body.rebuiltFromCorruptAt = rebuiltFromCorruptAt;
   }
-  writeFileSync(tmp, JSON.stringify(body, null, 2), "utf8");
-  guardTestStateMove(tmp, path);
-  renameSync(tmp, path);
+  const payload = JSON.stringify(body, null, 2);
+  let fd: number | undefined;
+  try {
+    fd = openSync(tmp, "wx", 0o600);
+    writeSync(fd, payload, null, "utf8");
+    if (durable) {
+      fsyncSync(fd);
+    }
+    closeSync(fd);
+    fd = undefined;
+    guardTestStateMove(tmp, path);
+    renameSync(tmp, path);
+    if (durable) {
+      try {
+        const dirFd = openSync(dir, "r");
+        try {
+          fsyncSync(dirFd);
+        } finally {
+          closeSync(dirFd);
+        }
+      } catch {
+        // Directory fsync is best-effort on filesystems that disallow O_RDONLY dir sync.
+      }
+    }
+  } catch (error) {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        /* ignore */
+      }
+    }
+    try {
+      rmSync(tmp, { force: true });
+    } catch {
+      /* ignore */
+    }
+    throw error;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1291,61 +1414,493 @@ export function persistReconciledConvIds(
 }
 
 /**
- * Mark an owner-stopped session (`h2a stop`) and any linked rows sharing the
- * same conversation id or managed session name with `restorePolicy: "manual"`.
- * `h2a restore` and station auto-launch skip these rows until an explicit owner
- * resume/launch resets `restorePolicy` back to `"auto"`.
+ * Strict locked mutation boundary for durable owner intents (`ARCH.md §1 L3.1`):
+ * unlike best-effort `withRegistryLock`, this NEVER proceeds without holding the
+ * lock and NEVER silently ignores a corrupt registry or write error.
  */
-export function markStoppedByOwner(
-  target: {
-    id?: string;
-    managedName?: string;
-    convId?: string;
+function withStrictRegistryLock<T>(
+  path: string,
+  fn: (entries: RegistryEntry[]) => {
+    entries: RegistryEntry[];
+    result: T;
+    save?: boolean;
   },
-  opts: RegistryOpts & { now?: () => number; policy?: RegistryRestorePolicy } = {},
-): number {
-  const path = opts.path ?? resolveRegistryPath();
-  const policy: RegistryRestorePolicy = opts.policy ?? "manual";
-  const nowIso = new Date((opts.now ?? Date.now)()).toISOString();
+): T {
+  guardRegistryLockPaths(path);
+  const alreadyHeld = nativeCreationTurns.has(path);
+  const fd = alreadyHeld ? undefined : acquireFileLock(path);
+  if (!alreadyHeld && fd === undefined) {
+    throw new Error(`failed to acquire registry lock for ${path}`);
+  }
+  try {
+    const raw = rawRegistryRead(path);
+    if (raw.state === "unknown") {
+      throw new Error(raw.reason);
+    }
+    const { entries, result, save } = fn(raw.rows.filter(isRegistryEntry));
+    if (save !== false) {
+      // ARCH.md §1 L3.1: strict stop-intent mutations always fsync file + dir
+      // before returning so the durable intent precedes any stop signal.
+      saveRegistry(
+        entries,
+        path,
+        raw.rows.filter((row) => !isRegistryEntry(row)),
+        undefined,
+        true,
+      );
+    }
+    return result;
+  } finally {
+    if (fd !== undefined) releaseRegistryLockSafely(fd, path);
+  }
+}
+
+export type OwnerStopTarget = {
+  id?: string;
+  managedName?: string;
+  convId?: string;
+  tool?: RegistryTool;
+  kind?: "local-native" | "local-tmux" | "local";
+  cwd?: string;
+  label?: string;
+  reason?: string;
+};
+
+export type RecordOwnerStopIntentResult = Readonly<{
+  opId: string;
+  revision: number;
+  matchedIds: readonly string[];
+  convIds: readonly string[];
+  created: boolean;
+}>;
+
+export type OwnerStopCheckResult =
+  | Readonly<{
+      state: "ok";
+      stoppedByOwner: boolean;
+      revision: number;
+      stopIntentState?: OwnerStopEffectState;
+      matchedEntryIds: readonly string[];
+    }>
+  | Readonly<{
+      state: "unknown";
+      reason: string;
+    }>;
+
+function exactStopTargets(
+  entries: readonly RegistryEntry[],
+  target: Pick<OwnerStopTarget, "id" | "managedName" | "convId">,
+): {
+  readonly matched: Set<RegistryEntry>;
+  readonly convIds: Set<string>;
+} {
+  const matched = new Set<RegistryEntry>();
+  const convIds = new Set<string>();
+  const explicitConvId =
+    typeof target.convId === "string" && target.convId.length > 0 ? target.convId : undefined;
+  if (explicitConvId !== undefined) convIds.add(explicitConvId);
+
   const shortId =
     target.id !== undefined
       ? target.id
       : target.managedName?.startsWith("h2a-")
         ? target.managedName.slice(4)
         : undefined;
-  return withRegistryLock(path, (entries) => {
-    const convIds = new Set<string>();
-    const sessionNames = new Set<string>();
-    if (target.convId) convIds.add(target.convId);
-    if (target.managedName) sessionNames.add(target.managedName);
 
-    const directMatches = new Set<RegistryEntry>();
-    for (const e of entries) {
-      if (
-        (target.id !== undefined && e.id === target.id) ||
-        (shortId !== undefined && e.id === shortId) ||
-        (target.managedName !== undefined && e.tmuxSession === target.managedName) ||
-        (target.id !== undefined && e.tmuxSession === target.id) ||
-        (target.convId !== undefined && e.convId === target.convId)
-      ) {
-        directMatches.add(e);
-        if (e.convId && e.convId !== e.label) convIds.add(e.convId);
-        if (e.tmuxSession) sessionNames.add(e.tmuxSession);
+  // Step 1: exact identity match — never match a row belonging to a different convId.
+  for (const e of entries) {
+    const rowConv = isExactConversationId(e.convId, e.label) ? e.convId : undefined;
+    if (explicitConvId !== undefined) {
+      if (e.convId === explicitConvId || e.id === explicitConvId) {
+        matched.add(e);
+        if (rowConv !== undefined) convIds.add(rowConv);
+        continue;
+      }
+      if (rowConv !== undefined && rowConv !== explicitConvId) {
+        // Different conversation sharing a terminal slug/name: NEVER match.
+        continue;
       }
     }
-    if (directMatches.size === 0) {
+    const exactManaged =
+      target.managedName !== undefined && e.tmuxSession === target.managedName;
+    const exactId =
+      target.id !== undefined &&
+      (e.id === target.id || (target.managedName === undefined && e.tmuxSession === target.id));
+    const exactShortId =
+      shortId !== undefined &&
+      target.managedName !== undefined &&
+      e.id === shortId &&
+      (e.tmuxSession === undefined || e.tmuxSession === target.managedName);
+    if (exactManaged || exactId || exactShortId) {
+      matched.add(e);
+      if (rowConv !== undefined) convIds.add(rowConv);
+    }
+  }
+
+  // Step 2: link companion rows ONLY by exact conversation id (never by homonymous tmuxSession).
+  if (convIds.size > 0) {
+    for (const e of entries) {
+      if (
+        (e.convId !== undefined && convIds.has(e.convId)) ||
+        convIds.has(e.id)
+      ) {
+        matched.add(e);
+      }
+    }
+  }
+  return { matched, convIds };
+}
+
+function nextPolicyRevision(entries: readonly RegistryEntry[]): number {
+  let maxRev = 0;
+  for (const e of entries) {
+    if (typeof e.restorePolicyRevision === "number" && e.restorePolicyRevision > maxRev) {
+      maxRev = e.restorePolicyRevision;
+    }
+    if (typeof e.stopIntent?.revision === "number" && e.stopIntent.revision > maxRev) {
+      maxRev = e.stopIntent.revision;
+    }
+  }
+  return maxRev + 1;
+}
+
+/**
+ * Durably record a versioned `stopped-by-owner` intent under strict lock BEFORE
+ * sending any stop signal (`ARCH.md §1 L3.1`). Creates a durable entry when the
+ * target has no existing registry row. Throws on lock, read, or write failure so
+ * the caller aborts the stop before signalling.
+ */
+export function recordOwnerStopIntent(
+  target: OwnerStopTarget,
+  opts: RegistryOpts & { now?: () => number; opId?: string } = {},
+): RecordOwnerStopIntentResult {
+  const path = opts.path ?? resolveRegistryPath();
+  const nowIso = new Date((opts.now ?? Date.now)()).toISOString();
+  const opId = opts.opId ?? `stop-${randomBytes(8).toString("hex")}`;
+  return withStrictRegistryLock(path, (entries) => {
+    const { matched, convIds } = exactStopTargets(entries, target);
+    const revision = nextPolicyRevision(entries);
+    const primaryConvId =
+      (typeof target.convId === "string" && target.convId.length > 0 ? target.convId : undefined) ??
+      [...convIds][0];
+    const intent: OwnerStopIntent = {
+      opId,
+      revision,
+      state: "pending",
+      requestedAt: nowIso,
+      updatedAt: nowIso,
+      ...(primaryConvId !== undefined ? { convId: primaryConvId } : {}),
+      ...(target.reason !== undefined ? { reason: target.reason } : {}),
+    };
+    let created = false;
+    const matchedIds: string[] = [];
+    if (matched.size === 0) {
+      const entryId =
+        target.id ??
+        (target.managedName?.startsWith("h2a-")
+          ? target.managedName.slice(4)
+          : target.managedName) ??
+        primaryConvId;
+      if (!entryId) {
+        throw new Error("cannot persist owner stop intent without an exact session or conversation identity");
+      }
+      const synthetic: RegistryEntry = {
+        id: entryId,
+        tool: target.tool ?? "claude",
+        kind: target.kind ?? (primaryConvId && !target.managedName ? "local" : "local-native"),
+        cwd: target.cwd ?? homedir(),
+        enrolledAt: nowIso,
+        lastSeenAt: nowIso,
+        source: "run",
+        sessionClass: "human",
+        label: target.label ?? entryId,
+        ...(target.managedName !== undefined ? { tmuxSession: target.managedName } : {}),
+        ...(primaryConvId !== undefined ? { convId: primaryConvId } : {}),
+        restorePolicy: "manual",
+        restorePolicyUpdatedAt: nowIso,
+        restorePolicyRevision: revision,
+        stopIntent: intent,
+      };
+      entries.push(synthetic);
+      matchedIds.push(synthetic.id);
+      created = true;
+    } else {
+      for (const e of matched) {
+        e.restorePolicy = "manual";
+        e.restorePolicyUpdatedAt = nowIso;
+        e.restorePolicyRevision = revision;
+        e.stopIntent = {
+          ...intent,
+          ...(isExactConversationId(e.convId, e.label) ? { convId: e.convId } : {}),
+        };
+        matchedIds.push(e.id);
+      }
+    }
+    return {
+      entries,
+      result: {
+        opId,
+        revision,
+        matchedIds,
+        convIds: [...convIds],
+        created,
+      },
+    };
+  });
+}
+
+/**
+ * Record the external outcome (`effect.succeeded`, `effect.failed`, `effect.unknown`,
+ * or `effect.reconciled`) for an owner stop intent under strict lock (`ARCH.md §1 L3.1`).
+ * Preserves `restorePolicy: "manual"` on succeeded, failed, and unknown outcomes so
+ * automatic restore and clicks remain suspended until an explicit named resume succeeds.
+ */
+export function finalizeOwnerStopIntent(
+  target: Pick<OwnerStopTarget, "id" | "managedName" | "convId">,
+  outcome: {
+    opId: string;
+    state: Exclude<OwnerStopEffectState, "pending">;
+    detail?: string;
+    rearmAuto?: boolean;
+  },
+  opts: RegistryOpts & { now?: () => number } = {},
+): number {
+  const path = opts.path ?? resolveRegistryPath();
+  const nowIso = new Date((opts.now ?? Date.now)()).toISOString();
+  return withStrictRegistryLock(path, (entries) => {
+    const { matched } = exactStopTargets(entries, target);
+    for (const e of entries) {
+      if (e.stopIntent?.opId === outcome.opId) {
+        matched.add(e);
+      }
+    }
+    if (matched.size === 0) {
       return { entries, result: 0, save: false };
     }
+    const revision = nextPolicyRevision(entries);
+    let updated = 0;
+    for (const e of matched) {
+      const prevIntent = e.stopIntent;
+      const nextPolicy: RegistryRestorePolicy =
+        outcome.state === "effect.reconciled" && outcome.rearmAuto === true ? "auto" : "manual";
+      e.restorePolicy = nextPolicy;
+      e.restorePolicyUpdatedAt = nowIso;
+      e.restorePolicyRevision = revision;
+      e.stopIntent = {
+        opId: prevIntent?.opId ?? outcome.opId,
+        revision,
+        state: outcome.state,
+        requestedAt: prevIntent?.requestedAt ?? nowIso,
+        updatedAt: nowIso,
+        ...(prevIntent?.convId !== undefined
+          ? { convId: prevIntent.convId }
+          : isExactConversationId(e.convId, e.label)
+            ? { convId: e.convId }
+            : {}),
+        ...(prevIntent?.reason !== undefined ? { reason: prevIntent.reason } : {}),
+        ...(outcome.detail !== undefined ? { detail: outcome.detail } : {}),
+      };
+      updated += 1;
+    }
+    return { entries, result: updated };
+  });
+}
+
+/**
+ * Pure exact-identity check over an already-loaded registry entry list: returns
+ * true when the exact conversation (or exact managed identity when convId is absent)
+ * is currently stopped by the owner.
+ */
+export function isConversationStoppedByOwner(
+  entries: readonly RegistryEntry[],
+  target: { convId?: string; id?: string; managedName?: string },
+): { stoppedByOwner: boolean; revision: number; stopIntentState?: OwnerStopEffectState } {
+  const { matched } = exactStopTargets(entries, target);
+  let stoppedByOwner = false;
+  let revision = 0;
+  let stopIntentState: OwnerStopEffectState | undefined;
+  for (const e of matched) {
+    if (typeof e.restorePolicyRevision === "number" && e.restorePolicyRevision > revision) {
+      revision = e.restorePolicyRevision;
+    }
+    if (typeof e.stopIntent?.revision === "number" && e.stopIntent.revision > revision) {
+      revision = e.stopIntent.revision;
+    }
+    if (isEntryStoppedByOwner(e)) {
+      stoppedByOwner = true;
+      if (e.stopIntent?.state !== undefined) {
+        if (stopIntentState !== "effect.unknown") {
+          stopIntentState = e.stopIntent.state;
+        }
+      }
+    }
+  }
+  return {
+    stoppedByOwner,
+    revision,
+    ...(stopIntentState !== undefined ? { stopIntentState } : {}),
+  };
+}
+
+/**
+ * Recheck the owner-stop posture and stop revision UNDER THE REGISTRY LOCK
+ * immediately before creating a PTY (`ARCH.md §1 L3.1`). Fails closed
+ * (`state: "unknown"`) if the lock cannot be taken or the registry is unreadable.
+ */
+export function checkOwnerStopUnderLock(
+  target: {
+    convId?: string;
+    id?: string;
+    managedName?: string;
+    expectedRevision?: number;
+  },
+  opts: RegistryOpts & { readonly waitForLock?: boolean } = {},
+): OwnerStopCheckResult {
+  const path = opts.path ?? resolveRegistryPath();
+  guardRegistryLockPaths(path);
+  const alreadyHeld = nativeCreationTurns.has(path);
+  const fd = alreadyHeld
+    ? undefined
+    : opts.waitForLock === false
+      ? tryAcquireFileLock(path)
+      : acquireFileLock(path);
+  if (!alreadyHeld && fd === undefined) {
+    return { state: "unknown", reason: "registry-lock-unavailable" };
+  }
+  try {
+    const raw = rawRegistryRead(path);
+    if (raw.state === "unknown") {
+      return { state: "unknown", reason: raw.reason };
+    }
+    const entries = raw.rows.filter(isRegistryEntry);
+    const { matched } = exactStopTargets(entries, target);
+    let stoppedByOwner = false;
+    let revision = 0;
+    let stopIntentState: OwnerStopEffectState | undefined;
+    const matchedEntryIds: string[] = [];
+    for (const e of matched) {
+      matchedEntryIds.push(e.id);
+      if (typeof e.restorePolicyRevision === "number" && e.restorePolicyRevision > revision) {
+        revision = e.restorePolicyRevision;
+      }
+      if (typeof e.stopIntent?.revision === "number" && e.stopIntent.revision > revision) {
+        revision = e.stopIntent.revision;
+      }
+      if (isEntryStoppedByOwner(e)) {
+        stoppedByOwner = true;
+        if (e.stopIntent?.state !== undefined && stopIntentState !== "effect.unknown") {
+          stopIntentState = e.stopIntent.state;
+        }
+      }
+    }
+    if (target.expectedRevision !== undefined && revision > target.expectedRevision) {
+      // Stop revision advanced since the launch was planned: treat as stale/stopped.
+      stoppedByOwner = true;
+    }
+    return {
+      state: "ok",
+      stoppedByOwner,
+      revision,
+      ...(stopIntentState !== undefined ? { stopIntentState } : {}),
+      matchedEntryIds,
+    };
+  } finally {
+    if (fd !== undefined) releaseRegistryLockSafely(fd, path);
+  }
+}
+
+/**
+ * Mark an owner-stopped session (`h2a stop`) and any linked rows sharing the
+ * exact conversation identity with `restorePolicy: "manual"` (`ARCH.md §1 L3.1`).
+ * Creates a durable entry if absent so an unregistered live session cannot be
+ * resurrected by restore or clicks. Never spreads across homonymous terminal names
+ * belonging to a different conversation.
+ */
+export function markStoppedByOwner(
+  target: OwnerStopTarget,
+  opts: RegistryOpts & { now?: () => number; policy?: RegistryRestorePolicy } = {},
+): number {
+  const path = opts.path ?? resolveRegistryPath();
+  const policy: RegistryRestorePolicy = opts.policy ?? "manual";
+  const nowIso = new Date((opts.now ?? Date.now)()).toISOString();
+  return withStrictRegistryLock(path, (entries) => {
+    const { matched, convIds } = exactStopTargets(entries, target);
+    const revision = nextPolicyRevision(entries);
+    if (matched.size === 0) {
+      if (policy !== "manual") {
+        return { entries, result: 0, save: false };
+      }
+      const primaryConvId =
+        (typeof target.convId === "string" && target.convId.length > 0 ? target.convId : undefined) ??
+        [...convIds][0];
+      const entryId =
+        target.id ??
+        (target.managedName?.startsWith("h2a-")
+          ? target.managedName.slice(4)
+          : target.managedName) ??
+        primaryConvId;
+      if (!entryId) {
+        return { entries, result: 0, save: false };
+      }
+      const opId = `stop-${randomBytes(8).toString("hex")}`;
+      entries.push({
+        id: entryId,
+        tool: target.tool ?? "claude",
+        kind: target.kind ?? (primaryConvId && !target.managedName ? "local" : "local-native"),
+        cwd: target.cwd ?? homedir(),
+        enrolledAt: nowIso,
+        lastSeenAt: nowIso,
+        source: "run",
+        sessionClass: "human",
+        label: target.label ?? entryId,
+        ...(target.managedName !== undefined ? { tmuxSession: target.managedName } : {}),
+        ...(primaryConvId !== undefined ? { convId: primaryConvId } : {}),
+        restorePolicy: "manual",
+        restorePolicyUpdatedAt: nowIso,
+        restorePolicyRevision: revision,
+        stopIntent: {
+          opId,
+          revision,
+          state: "effect.succeeded",
+          requestedAt: nowIso,
+          updatedAt: nowIso,
+          ...(primaryConvId !== undefined ? { convId: primaryConvId } : {}),
+          ...(target.reason !== undefined ? { reason: target.reason } : {}),
+        },
+      });
+      return { entries, result: 1 };
+    }
     let changed = 0;
-    for (const e of entries) {
-      const matched =
-        directMatches.has(e) ||
-        (e.convId !== undefined && convIds.has(e.convId)) ||
-        (e.tmuxSession !== undefined && sessionNames.has(e.tmuxSession));
-      if (!matched) continue;
-      if (e.restorePolicy === policy && e.restorePolicyUpdatedAt !== undefined) continue;
+    const opId = `stop-${randomBytes(8).toString("hex")}`;
+    for (const e of matched) {
+      if (
+        e.restorePolicy === policy &&
+        e.restorePolicyUpdatedAt !== undefined &&
+        (policy === "auto" || e.stopIntent !== undefined)
+      ) {
+        continue;
+      }
       e.restorePolicy = policy;
       e.restorePolicyUpdatedAt = nowIso;
+      e.restorePolicyRevision = revision;
+      if (policy === "manual") {
+        e.stopIntent = {
+          opId: e.stopIntent?.opId ?? opId,
+          revision,
+          state: "effect.succeeded",
+          requestedAt: e.stopIntent?.requestedAt ?? nowIso,
+          updatedAt: nowIso,
+          ...(isExactConversationId(e.convId, e.label) ? { convId: e.convId } : {}),
+          ...(target.reason !== undefined ? { reason: target.reason } : {}),
+        };
+      } else if (e.stopIntent !== undefined) {
+        e.stopIntent = {
+          ...e.stopIntent,
+          revision,
+          state: "effect.reconciled",
+          updatedAt: nowIso,
+        };
+      }
       changed += 1;
     }
     return changed === 0
@@ -1458,34 +2013,93 @@ function applyEnroll(
   } else {
     entry.restorePinned = shouldPreserveByRestorePin(entry);
   }
-  const restorePolicy = input.restorePolicy ?? prev?.restorePolicy;
+  // ARCH.md §1 L3.1: if a new/different conversation reuses the same terminal
+  // slug `id`, preserve the previous conversation's durable `stopped-by-owner`
+  // posture on a conversation-keyed row so a terminal homonym can NEVER erase
+  // or inherit another conversation's owner stop.
+  const prevConv = prev && isExactConversationId(prev.convId, prev.label) ? prev.convId : undefined;
+  const nextConv = isExactConversationId(entry.convId, entry.label) ? entry.convId : undefined;
+  const distinctConversationOverwritesStoppedPrev =
+    prev !== undefined &&
+    isEntryStoppedByOwner(prev) &&
+    conversationChanged &&
+    (prevConv !== undefined ? prevConv !== nextConv : input.freshConversation === true);
+
+  if (distinctConversationOverwritesStoppedPrev && prev !== undefined && prevConv !== undefined) {
+    const alreadyPreserved = entries.some(
+      (other) => other.id !== prev.id && other.convId === prevConv && isEntryStoppedByOwner(other),
+    );
+    if (!alreadyPreserved) {
+      const tombstone: RegistryEntry = {
+        ...prev,
+        id: prevConv,
+        kind: "local",
+        endedAt: prev.endedAt ?? now,
+      };
+      delete tombstone.tmuxSession;
+      delete tombstone.pid;
+      entries.push(tombstone);
+    }
+  }
+
+  const inheritPrevPolicy = !distinctConversationOverwritesStoppedPrev;
+  const restorePolicy =
+    input.restorePolicy ?? (inheritPrevPolicy ? prev?.restorePolicy : undefined);
   if (restorePolicy !== undefined) {
     entry.restorePolicy = restorePolicy;
   }
   const restorePolicyUpdatedAt =
     input.restorePolicy !== undefined
       ? (input.restorePolicyUpdatedAt ?? now)
-      : prev?.restorePolicyUpdatedAt;
+      : inheritPrevPolicy
+        ? prev?.restorePolicyUpdatedAt
+        : undefined;
   if (restorePolicyUpdatedAt !== undefined) {
     entry.restorePolicyUpdatedAt = restorePolicyUpdatedAt;
   }
+  const prevRevision = inheritPrevPolicy ? prev?.restorePolicyRevision : undefined;
+  if (input.restorePolicyRevision !== undefined) {
+    entry.restorePolicyRevision = input.restorePolicyRevision;
+  } else if (input.restorePolicy !== undefined) {
+    entry.restorePolicyRevision = nextPolicyRevision(entries);
+  } else if (prevRevision !== undefined) {
+    entry.restorePolicyRevision = prevRevision;
+  }
+  if (input.stopIntent !== undefined) {
+    entry.stopIntent = input.stopIntent;
+  } else if (input.restorePolicy === "auto" && inheritPrevPolicy && prev?.stopIntent !== undefined) {
+    entry.stopIntent = {
+      ...prev.stopIntent,
+      revision: entry.restorePolicyRevision ?? nextPolicyRevision(entries),
+      state: "effect.reconciled",
+      updatedAt: now,
+    };
+  } else if (inheritPrevPolicy && prev?.stopIntent !== undefined) {
+    entry.stopIntent = prev.stopIntent;
+  }
+
   if (input.restorePolicy === "auto") {
-    // Explicit owner resume/launch clears any prior manual-stop posture on linked
-    // hook/duplicate rows carrying the same conversation or managed session.
+    // ARCH.md §1 L3.1: explicit named human resume clears prior manual-stop
+    // posture ONLY on rows matching the EXACT conversation identity — NEVER on
+    // a homonymous terminal/tmuxSession belonging to another conversation.
+    const rearmRevision = entry.restorePolicyRevision ?? nextPolicyRevision(entries);
     for (const other of entries) {
-      if (other.id === entry.id || other.restorePolicy !== "manual") continue;
+      if (other.id === entry.id || !isEntryStoppedByOwner(other)) continue;
       const sameConv =
-        entry.convId !== undefined &&
-        entry.convId.length > 0 &&
-        entry.convId !== entry.label &&
-        other.convId === entry.convId;
-      const sameSession =
-        entry.tmuxSession !== undefined &&
-        entry.tmuxSession.length > 0 &&
-        other.tmuxSession === entry.tmuxSession;
-      if (sameConv || sameSession) {
+        nextConv !== undefined &&
+        (other.convId === nextConv || other.id === nextConv);
+      if (sameConv) {
         other.restorePolicy = "auto";
         other.restorePolicyUpdatedAt = now;
+        other.restorePolicyRevision = rearmRevision;
+        if (other.stopIntent !== undefined) {
+          other.stopIntent = {
+            ...other.stopIntent,
+            revision: rearmRevision,
+            state: "effect.reconciled",
+            updatedAt: now,
+          };
+        }
       }
     }
   }
@@ -1793,7 +2407,7 @@ export function prune(maxAgeHours: number, opts: RegistryOpts = {}): number {
   return withRegistryLock(path, (entries) => {
     const kept = entries.filter((e) => {
       if (isLive(e, opts)) return true;
-      if (e.restorePolicy === "manual") return true;
+      if (isEntryStoppedByOwner(e)) return true;
       if (shouldPreserveByRestorePin(e)) return true;
       const last = Date.parse(e.endedAt ?? e.lastSeenAt);
       return Number.isFinite(last) && last >= cutoff;
@@ -1852,6 +2466,14 @@ export function enrollFromRun(args: {
   delegationOrigin?: DelegationOrigin;
   delegatorInstance?: string;
   delegatorTmuxSession?: string;
+  /**
+   * ARCH.md §1 L3.1: ONLY an explicit human named Resume after successful
+   * admission may rearm `restorePolicy: "auto"`. Ordinary `enrollFromRun` calls
+   * NEVER clear a durable `stopped-by-owner` posture.
+   */
+  rearmRestorePolicy?: boolean;
+  /** Optional explicit registry file path (primarily for isolated tests). */
+  registryPath?: string;
 }): void {
   const tool = coerceRegistryTool(args.profile);
   if (!tool) return; // shell/opencode/… sessions stay tmux-only
@@ -1890,8 +2512,8 @@ export function enrollFromRun(args: {
         ? { gatewayProvenance: args.gatewayProvenance }
         : {}),
       ...(args.bare !== undefined ? { bare: args.bare } : {}),
-      restorePolicy: "auto",
-    });
+      ...(args.rearmRestorePolicy === true ? { restorePolicy: "auto" as const } : {}),
+    }, args.registryPath);
   } catch {
     // best-effort: the tmux session is up regardless
   }

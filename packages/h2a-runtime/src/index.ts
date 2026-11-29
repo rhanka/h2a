@@ -276,17 +276,20 @@ import { resolvePinnedLaunchEntries } from "./resume-launch-options.js";
 import {
   isManagedLocalKind,
   advanceJob,
+  checkOwnerStopUnderLock,
   coerceRegistryTool,
   enroll,
   enrollFromRun,
+  finalizeOwnerStopIntent,
+  isExactConversationId,
   isLive,
   listJobs,
   listLocalForLs,
   loadRegistry,
   loadRegistryWithDiagnostics,
-  markStoppedByOwner,
   probeNativeSession,
   probeTmuxSession,
+  recordOwnerStopIntent,
   registryEntriesForNativeTarget,
   type ManagedHostProbeResult,
   resolveLocalTmuxSessionForName,
@@ -6348,6 +6351,8 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
             ? { gatewayMode, gatewayProvenance: "explicit" as const }
             : {}),
           bare: useBare,
+          // ARCH.md §1 L3.1: ONLY a successful explicit human named Resume rearms `auto`.
+          rearmRestorePolicy: sessionClass === "human",
         });
         process.stderr.write(
           `[h2a] resumed local session ${resumeSlug} (${profile} resume${entry.convId ? ` ${entry.convId}` : ""} in ${entry.cwd})\n`,
@@ -7017,6 +7022,29 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
             );
             process.exitCode = 1;
             return;
+          }
+          // ARCH.md §1 L3.1: recheck durable `stopped-by-owner` under registry lock
+          // immediately before creating any PTY. Only explicit `h2a resume <name>`
+          // lifts an owner stop (including on P0).
+          if (opts.resume !== undefined) {
+            const stopCheck = checkOwnerStopUnderLock({
+              convId: opts.resume,
+              ...(label !== undefined ? { id: slugify(label), managedName: clientSessionId } : {}),
+            });
+            if (stopCheck.state === "unknown") {
+              process.stderr.write(
+                `[h2a] cannot launch ${label ?? opts.resume}: local registry state is unknown (${stopCheck.reason}); refusing resume (fail closed).\n`,
+              );
+              process.exitCode = 1;
+              return;
+            }
+            if (stopCheck.stoppedByOwner) {
+              process.stderr.write(
+                `[h2a] cannot launch ${label ?? opts.resume}: conversation ${opts.resume} is stopped-by-owner (use \`h2a resume <name>\` to explicitly resume it).\n`,
+              );
+              process.exitCode = 1;
+              return;
+            }
           }
           let name: string;
           let slug: string;
@@ -10643,17 +10671,11 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
           process.exitCode = 1;
           return;
         }
-        // S6 amendment (B-1): off a TTY (stdin or stdout not a TTY) and
-        // without --windows or --dry-run, reach the station BEFORE
-        // getLayoutConfig, the central MCP preparation and the --gw prewarm.
-        // The no-display refusal is then free of any effect, and the window
-        // process runs its own preparation with its own TTY. The TTY path
-        // below keeps the S2 order.
-        if (
-          !opts.windows &&
-          !opts.dryRun &&
-          (process.stdin.isTTY !== true || process.stdout.isTTY !== true)
-        ) {
+        // ARCH.md §1 L3.2: interactive `h2a` / `h2a restore` (without --windows
+        // or --dry-run) MUST reach the station IMMEDIATELY with ZERO startup
+        // network, MCP, gateway prewarm, remote probe, or Track calls. MCP and
+        // gateway preparation stay strictly deferred to actual session launch.
+        if (!opts.windows && !opts.dryRun) {
           process.exitCode = restoreStation({
             ...(group ? { group } : {}),
             ...(opts.lazy ? { lazy: true } : {}),
@@ -10675,18 +10697,7 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
 
         if (forceGateway) restoreOpts.forceGateway = forceGateway;
 
-        const centralMcp =
-          opts.lazy && !opts.windows && !opts.dryRun
-            ? undefined
-            : !opts.windows && !opts.dryRun
-              ? await Promise.race([
-                  prepareCentralMcpForRestore({ root: process.cwd() }),
-                  new Promise<undefined>((resolve) => {
-                    const timer = setTimeout(() => resolve(undefined), 350);
-                    timer.unref?.();
-                  }),
-                ])
-              : await prepareCentralMcpForRestore({ root: process.cwd() });
+        const centralMcp = await prepareCentralMcpForRestore({ root: process.cwd() });
         if (centralMcp?.status === "degraded") {
           process.stderr.write(
             `[h2a] central MCP unavailable, falling back to per-session sidecar: ${centralMcp.reason}\n`,
@@ -10726,21 +10737,6 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
             process.exitCode = 1;
             return;
           }
-        }
-        // S6 default: on a TTY the station opens after the central MCP
-        // preparation and the gateway prewarm (a station relaunch may carry
-        // a gateway pin), at the place of the window-layout call. Off a TTY
-        // the station was already reached above, before any effect.
-        // --station stays accepted without effect; --windows keeps the
-        // historical mode below. With --dry-run the usual plan preview is
-        // printed instead (same plan).
-        if (!opts.windows && !opts.dryRun) {
-          process.exitCode = restoreStation({
-            ...(group ? { group } : {}),
-            ...(opts.lazy ? { lazy: true } : {}),
-            ...(forceGateway ? { forceGateway } : {}),
-          });
-          return;
         }
         const restoreResult = restoreLayout(restoreOpts);
         const { total } = restoreResult;
@@ -11496,9 +11492,10 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
             // process swallow the kill: F2), probes only DISCOVER a session
             // with no registry row, and dual rows / probe failures FAIL
             // CLOSED — stop is destructive, so it never guesses a host.
+            const stopRegistryRead = loadRegistry();
             const resolution = resolveManagedHost(
               localTarget.name,
-              loadRegistry(),
+              stopRegistryRead,
             );
             if (resolution.state === "ambiguous") {
               process.stderr.write(
@@ -11521,24 +11518,98 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
               process.exitCode = 1;
               return;
             }
+            // ARCH.md §1 L3.1: durably persist versioned `stopped-by-owner`
+            // intent under strict lock BEFORE sending the stop signal (creating
+            // the entry if absent). A write failure MUST fail the stop before
+            // signalling.
+            const nativeTarget = resolution.kind === "local-native";
+            const targetSlug = localTarget.local?.slug ?? first;
+            const matchedRow =
+              stopRegistryRead.state === "ok"
+                ? stopRegistryRead.entries.find(
+                    (e) =>
+                      e.tmuxSession === resolution.name ||
+                      e.id === targetSlug ||
+                      e.id === first,
+                  )
+                : undefined;
+            const exactConvId =
+              matchedRow && isExactConversationId(matchedRow.convId, matchedRow.label)
+                ? matchedRow.convId
+                : undefined;
+            let stopIntentReceipt: ReturnType<typeof recordOwnerStopIntent>;
+            try {
+              stopIntentReceipt = recordOwnerStopIntent({
+                id: matchedRow?.id ?? targetSlug,
+                managedName: resolution.name,
+                ...(exactConvId !== undefined ? { convId: exactConvId } : {}),
+                ...(matchedRow?.tool !== undefined ? { tool: matchedRow.tool } : {}),
+                kind: resolution.kind,
+                ...(matchedRow?.cwd !== undefined ? { cwd: matchedRow.cwd } : {}),
+                ...(matchedRow?.label !== undefined ? { label: matchedRow.label } : {}),
+                ...(opts.reason !== undefined ? { reason: opts.reason } : {}),
+              });
+            } catch (error) {
+              const reason = error instanceof Error ? error.message : String(error);
+              process.stderr.write(
+                `[h2a] cannot stop ${first}: failed to durably record stopped-by-owner intent (${reason}); stop aborted before sending signal.\n`,
+              );
+              process.exitCode = 1;
+              return;
+            }
+
             // The kill derives from the RESOLVED kind + name only (F1) —
             // never the pre-resolution lookup's name.
-            const nativeTarget = resolution.kind === "local-native";
-            const ok = nativeTarget
-              ? killNativeSessionTree(resolution.name)
-              : killLocalSession(resolution.name);
-            if (ok) {
-              try {
-                markStoppedByOwner({
-                  id: localTarget.local?.slug ?? first,
-                  managedName: resolution.name,
+            let ok = false;
+            let unknownError: string | undefined;
+            try {
+              ok = nativeTarget
+                ? killNativeSessionTree(resolution.name)
+                : killLocalSession(resolution.name);
+            } catch (error) {
+              unknownError = error instanceof Error ? error.message : String(error);
+            }
+
+            const finalizeTarget = {
+              id: matchedRow?.id ?? targetSlug,
+              managedName: resolution.name,
+              ...(exactConvId !== undefined ? { convId: exactConvId } : {}),
+            };
+            try {
+              if (unknownError !== undefined) {
+                finalizeOwnerStopIntent(finalizeTarget, {
+                  opId: stopIntentReceipt.opId,
+                  state: "effect.unknown",
+                  detail: unknownError,
                 });
-              } catch {
-                // Best-effort policy stamp: keep explicit stop responsive even on test mocks.
+              } else if (ok) {
+                finalizeOwnerStopIntent(finalizeTarget, {
+                  opId: stopIntentReceipt.opId,
+                  state: "effect.succeeded",
+                });
+              } else {
+                finalizeOwnerStopIntent(finalizeTarget, {
+                  opId: stopIntentReceipt.opId,
+                  state: "effect.failed",
+                  detail: "stop signal returned false",
+                });
               }
+            } catch (error) {
+              // Durable `pending` + `manual` intent is already on disk from before the signal.
+              process.stderr.write(
+                `[h2a] warning: stopped-by-owner intent recorded (op=${stopIntentReceipt.opId}) but outcome finalization failed: ${error instanceof Error ? error.message : String(error)}\n`,
+              );
+            }
+
+            if (unknownError !== undefined) {
+              process.stderr.write(
+                `[h2a] ${nativeTarget ? "native" : "local"} session ${targetSlug} stop outcome unknown (${unknownError}); suspension remains active (op=${stopIntentReceipt.opId})\n`,
+              );
+              process.exitCode = 1;
+              return;
             }
             process.stderr.write(
-              `[h2a] ${nativeTarget ? "native" : "local"} session ${localTarget.local?.slug ?? first} ${ok ? "killed" : "could not be killed"}\n`,
+              `[h2a] ${nativeTarget ? "native" : "local"} session ${targetSlug} ${ok ? "killed" : "could not be killed"}\n`,
             );
             if (!ok) process.exitCode = 1;
             return;

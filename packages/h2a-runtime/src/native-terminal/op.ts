@@ -3361,5 +3361,11 @@ if (isEntryPoint()) {
     )
     .finally(() => {
       closeAllNativeTerminalOpClients();
+      // ARCH.md §1 L3.4: after station teardown finishes (TTY restored, active
+      // leases released, links closed), do not let detached background refresh
+      // probes keep the exiting station process alive past the <= 500 ms budget.
+      if (process.argv[2] === "station") {
+        setImmediate(() => process.exit(typeof process.exitCode === "number" ? process.exitCode : 0));
+      }
     });
 }

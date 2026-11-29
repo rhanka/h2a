@@ -22,6 +22,8 @@ import {
   type ApplicationForeground,
 } from "./native-terminal/protocol.js";
 import {
+  isEntryStoppedByOwner,
+  isExactConversationId,
   isManagedLocalKind,
   looksLikeConversationUuid,
   resolveManagedHost,
@@ -608,32 +610,51 @@ export function registrySessionsPure(
   const probes = managedHostProbes(liveView);
   const registryReadForResolve = { state: "ok" as const, entries: [...entries], unreadable };
 
-  // Collect owner-stopped identities across all rows (so an explicit `h2a stop`
-  // on a run or conversation prevents fallback hook rows from resurrecting it).
+  // Collect owner-stopped exact conversation identities across all rows (`ARCH.md §1 L3.1`).
+  // Overrides even P0; never matches a different conversation by homonymous tmuxSession.
   const manualEntryIds = new Set<string>();
   const manualConvIds = new Set<string>();
-  const manualManagedNames = new Set<string>();
+  const manualManagedNamesWithoutConv = new Set<string>();
   for (const e of entries) {
-    if (e.restorePolicy !== "manual") continue;
+    if (!isEntryStoppedByOwner(e)) continue;
     manualEntryIds.add(e.id);
-    if (looksLikeConversationUuid(e.convId)) manualConvIds.add(e.convId!);
     const resolved = resolution?.resolvedSid.get(e.id);
-    if (looksLikeConversationUuid(resolved)) manualConvIds.add(resolved!);
-    if (isManagedLocalKind(e.kind)) {
-      manualManagedNames.add(e.tmuxSession ?? localSessionName(e.id));
-    } else if (e.tmuxSession) {
-      manualManagedNames.add(e.tmuxSession);
+    let hasExactConv = false;
+    if (isExactConversationId(e.convId, e.label)) {
+      manualConvIds.add(e.convId);
+      hasExactConv = true;
+    }
+    if (isExactConversationId(resolved, e.label)) {
+      manualConvIds.add(resolved);
+      hasExactConv = true;
+    }
+    if (typeof e.stopIntent?.convId === "string" && e.stopIntent.convId.length > 0) {
+      manualConvIds.add(e.stopIntent.convId);
+      hasExactConv = true;
+    }
+    if (!hasExactConv) {
+      if (isManagedLocalKind(e.kind)) {
+        manualManagedNamesWithoutConv.add(e.tmuxSession ?? localSessionName(e.id));
+      } else if (e.tmuxSession) {
+        manualManagedNamesWithoutConv.add(e.tmuxSession);
+      }
     }
   }
   const isManualStopped = (e: RegistryEntry): boolean => {
-    if (e.restorePolicy === "manual" || manualEntryIds.has(e.id)) return true;
-    if (looksLikeConversationUuid(e.convId) && manualConvIds.has(e.convId!)) return true;
+    if (isEntryStoppedByOwner(e) || manualEntryIds.has(e.id)) return true;
+    const rowConv = isExactConversationId(e.convId, e.label) ? e.convId : undefined;
     const resolved = resolution?.resolvedSid.get(e.id);
-    if (looksLikeConversationUuid(resolved) && manualConvIds.has(resolved!)) return true;
-    if (isManagedLocalKind(e.kind)) {
-      return manualManagedNames.has(e.tmuxSession ?? localSessionName(e.id));
+    const resolvedConv = isExactConversationId(resolved, e.label) ? resolved : undefined;
+    if (rowConv !== undefined && manualConvIds.has(rowConv)) return true;
+    if (resolvedConv !== undefined && manualConvIds.has(resolvedConv)) return true;
+    if (rowConv !== undefined || resolvedConv !== undefined) {
+      // Exact conversation is known and NOT in manualConvIds: never block by homonymous terminal name.
+      return false;
     }
-    return e.tmuxSession !== undefined && manualManagedNames.has(e.tmuxSession);
+    if (isManagedLocalKind(e.kind)) {
+      return manualManagedNamesWithoutConv.has(e.tmuxSession ?? localSessionName(e.id));
+    }
+    return e.tmuxSession !== undefined && manualManagedNamesWithoutConv.has(e.tmuxSession);
   };
 
   // Pre-compute surviving managed run names independently of entry order so
@@ -1228,12 +1249,44 @@ export function buildRestorePlan(
       unreadable,
     );
 
+  // ARCH.md §1 L3.1: raw transcript scans must never resurrect a conversation
+  // that was durably stopped by the owner.
+  const stoppedScanConvIds = new Set<string>();
+  for (const e of registryEntries) {
+    if (!isEntryStoppedByOwner(e)) continue;
+    if (isExactConversationId(e.convId, e.label)) stoppedScanConvIds.add(e.convId);
+    const resolved = resolution.resolvedSid.get(e.id);
+    if (isExactConversationId(resolved, e.label)) stoppedScanConvIds.add(resolved);
+    if (typeof e.stopIntent?.convId === "string" && e.stopIntent.convId.length > 0) {
+      stoppedScanConvIds.add(e.stopIntent.convId);
+    }
+  }
+  const scannedNotStopped: DiscoveredSession[] = [];
+  const scannedStopRefusals: RestoreSessionClassification[] = [];
+  for (const s of snapshot.scanned) {
+    if (s.sid && stoppedScanConvIds.has(s.sid)) {
+      scannedStopRefusals.push({
+        outcome: "refused",
+        key: discoveredKey(s),
+        label: s.label ?? s.project,
+        project: s.project,
+        reason: "stopped-by-owner",
+        session: s,
+      });
+    } else {
+      scannedNotStopped.push(s);
+    }
+  }
+
   const { merged: allDiscovered, duplicates } = mergeDiscoveredDetailed(
     fromRegistry,
-    snapshot.scanned,
+    scannedNotStopped,
   );
 
-  const classifications: RestoreSessionClassification[] = [...registryRefusals];
+  const classifications: RestoreSessionClassification[] = [
+    ...registryRefusals,
+    ...scannedStopRefusals,
+  ];
   for (const dup of duplicates) {
     classifications.push({
       outcome: "refused",
@@ -1260,7 +1313,7 @@ export function buildRestorePlan(
   for (const id of resolution.unresolvedRunIds) {
     if (attachLiveIds.has(id)) continue;
     const e = registryEntries.find((x) => x.id === id);
-    if (!e || e.restorePolicy === "manual") continue;
+    if (!e || isEntryStoppedByOwner(e)) continue;
     unresolvedSkipEntries.push({
       id: e.id,
       label: e.label ?? e.id,

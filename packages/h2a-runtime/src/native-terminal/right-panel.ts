@@ -257,6 +257,10 @@ export type RightPanelRestorableRow = Readonly<{
   stateText?: string | undefined;
   /** Issue code of a failed relaunch. */
   code?: string | undefined;
+  /** True when sourced from a local snapshot cache (non-authorizing until freshly revalidated; `ARCH.md §1 L3.3`). */
+  cached?: boolean | undefined;
+  /** Durable owner-stop effect state when relevant (e.g. `effect.unknown`). */
+  stopOutcome?: string | undefined;
   /** Relaunch tokens (`h2a run … --no-attach`); absent ⇒ no gesture, ever. */
   relaunch?:
     | Readonly<{
@@ -279,6 +283,12 @@ export type RightPanelPinnedRow = Readonly<{
   status?: RightPanelSessionStatus | undefined;
   displayedHere?: boolean | undefined;
   controlledElsewhere?: boolean | undefined;
+  /** True when durably stopped by the owner (`ARCH.md §1 L3.1`); blocks restore and clicks even on P0. */
+  stoppedByOwner?: boolean | undefined;
+  /** External stop effect state when recorded (e.g. `effect.unknown`). */
+  stopOutcome?: string | undefined;
+  /** True when seeded from local snapshot cache (non-authorizing until freshly revalidated; `ARCH.md §1 L3.3`). */
+  cached?: boolean | undefined;
   /** Active writer detected outside the native host (tmux, ~/.claude/sessions, /proc, registry). */
   activeElsewhere?:
     | Readonly<{
@@ -302,6 +312,21 @@ export type RightPanelPinnedRow = Readonly<{
   delegatedDegradedReason?: string | undefined;
 }>;
 
+export type RightPanelWorkspaceHydrationState =
+  | "loading"
+  | "ready"
+  | "empty"
+  | "unavailable"
+  | "quarantined"
+  | "closed";
+
+export type RightPanelSnapshotPartition = Readonly<{
+  ownerKey: string;
+  nodeId: string;
+  visibilityKey?: string | undefined;
+  revisionKey?: string | undefined;
+}>;
+
 export type RightPanelWorkspace = Readonly<{
   title: string;
   /** Canonical group key (`id:<ULID>`, `title:<Title>`, or synthetic `view:other`) (`ARCH.md §1 L1.1`, `§2`). */
@@ -320,6 +345,16 @@ export type RightPanelWorkspace = Readonly<{
   sessionCount?: number | undefined;
   /** Lazy loading marker (`false` while sessions are still arriving). */
   loaded?: boolean | undefined;
+  /** Explicit visibly distinguishable readiness/availability state (`ARCH.md §1 L3.3 & L3.5`). */
+  hydrationState?: RightPanelWorkspaceHydrationState | undefined;
+  /** Reason shown when `hydrationState === "unavailable"`. */
+  unavailableReason?: string | undefined;
+  /** True when rows come from a local snapshot cache (never authorizes execution; `ARCH.md §1 L3.3`). */
+  cached?: boolean | undefined;
+  /** Locally indexed workspace member paths (`ARCH.md §1 L3.3`). */
+  members?: readonly string[] | undefined;
+  /** Local pin/stop summary seeded from owner/node index (`ARCH.md §1 L3.3`). */
+  pinSummary?: Readonly<{ total: number; stoppedByOwner: number; active: number }> | undefined;
   sessions: readonly RightPanelSession[];
   /** Pinned conversations read from `layout.groups[i].pinned` (`ARCH.md §2`). */
   pinned?: readonly RightPanelPinnedRow[] | undefined;
@@ -384,6 +419,10 @@ export type RightPanelSnapshot = Readonly<{
   /** True when another session or an unseen pending decision needs owner attention (`PANEL §4.5`). */
   collapsedLit: boolean;
   degraded: boolean;
+  /** Owner/node partition key for local snapshot caching and invalidation (`ARCH.md §1 L3.3`). */
+  partition?: RightPanelSnapshotPartition | undefined;
+  /** True when this snapshot is a cached/seeded local view (never authorizes execution). */
+  cached?: boolean | undefined;
   /** Non-interactive lines closing the session list (station dead count, S1.1). */
   footerRows?: readonly string[];
 }>;
@@ -596,6 +635,11 @@ export function buildRightPanelSnapshot(args: {
     open?: boolean | undefined;
     sessionCount?: number | undefined;
     loaded?: boolean | undefined;
+    hydrationState?: RightPanelWorkspaceHydrationState | undefined;
+    unavailableReason?: string | undefined;
+    cached?: boolean | undefined;
+    members?: readonly string[] | undefined;
+    pinSummary?: Readonly<{ total: number; stoppedByOwner: number; active: number }> | undefined;
     sessions: readonly RightPanelSession[];
     pinned?: readonly RightPanelPinnedRow[] | undefined;
     unsupportedSchemaVersion?: number | undefined;
@@ -608,6 +652,8 @@ export function buildRightPanelSnapshot(args: {
   restorablePlanRefused?: string | undefined;
   seenDecisionKeys?: ReadonlySet<string>;
   degraded?: boolean;
+  partition?: RightPanelSnapshotPartition | undefined;
+  cached?: boolean | undefined;
 }): RightPanelSnapshot {
   const workspaces: RightPanelWorkspace[] = args.groups.map((g) => ({
     title: g.title,
@@ -619,6 +665,11 @@ export function buildRightPanelSnapshot(args: {
     ...(g.open !== undefined ? { open: g.open } : {}),
     ...(g.sessionCount !== undefined ? { sessionCount: g.sessionCount } : {}),
     ...(g.loaded !== undefined ? { loaded: g.loaded } : {}),
+    ...(g.hydrationState !== undefined ? { hydrationState: g.hydrationState } : {}),
+    ...(g.unavailableReason !== undefined ? { unavailableReason: g.unavailableReason } : {}),
+    ...(g.cached !== undefined ? { cached: g.cached } : {}),
+    ...(g.members !== undefined ? { members: g.members } : {}),
+    ...(g.pinSummary !== undefined ? { pinSummary: g.pinSummary } : {}),
     // Delegated sub-sessions stay hidden from the human list by default.
     sessions: g.sessions.filter((s) => s.delegated !== true),
     ...(g.pinned !== undefined ? { pinned: g.pinned } : {}),
@@ -718,6 +769,8 @@ export function buildRightPanelSnapshot(args: {
     attentionCount: countedSessionIds.size + unattributedUnseenCount,
     collapsedLit,
     degraded: args.degraded === true || (decisionsDegraded?.length ?? 0) > 0,
+    ...(args.partition !== undefined ? { partition: args.partition } : {}),
+    ...(args.cached !== undefined ? { cached: args.cached } : {}),
   };
 }
 
@@ -1203,7 +1256,13 @@ export function isUsefulRestorableRow(row: RightPanelRestorableRow): boolean {
 function restorableRowDetail(row: RightPanelRestorableRow): string {
   // A launch row carries no motif: its state is the detail. Every other row
   // shows its motif with its file state.
-  const motif = row.reason === "launch" ? undefined : (row.reasonText ?? row.reason);
+  const rawMotif = row.reason === "launch" ? undefined : (row.reasonText ?? row.reason);
+  const motif =
+    row.stopOutcome === "effect.unknown"
+      ? rawMotif !== undefined
+        ? `${rawMotif} · effect.unknown`
+        : "effect.unknown"
+      : rawMotif;
   const state = row.stateText ?? row.state;
   // NB-14: an empty state text paints the motif alone (a capped row outside
   // --lazy never claims to be deferred while it waits; B-10: the file states
@@ -2211,7 +2270,8 @@ export class RightPanelController {
         const pinCount = (ws.pinned ?? []).length;
         const arrow = entry.expanded ? "▾" : "▸";
         const active = entry.wsIndex === this.activeTabIndex ? " *" : "";
-        const body = truncate(`${arrow} ${entry.title} (${pinCount})${active}`, width);
+        const loadingTag = ws.loaded === false || ws.hydrationState === "loading" ? " …" : "";
+        const body = truncate(`${arrow} ${entry.title} (${pinCount})${loadingTag}${active}`, width);
         rows.push({
           text: isSelected ? `\x1b[7m${body}\x1b[0m` : body,
           ...(entry.isPersistent
@@ -2228,6 +2288,21 @@ export class RightPanelController {
             : {}),
           isSelected,
         });
+        if (entry.expanded && pinCount === 0) {
+          if (ws.hydrationState === "unavailable") {
+            rows.push({
+              text: `\x1b[33m${truncate(`  ! unavailable (${ws.unavailableReason ?? "unknown"})`, width)}\x1b[0m`,
+            });
+          } else if (ws.loaded === false || ws.hydrationState === "loading") {
+            rows.push({
+              text: `\x1b[2m${truncate("  … loading", width)}\x1b[0m`,
+            });
+          } else if (ws.hydrationState === "empty") {
+            rows.push({
+              text: `\x1b[2m${truncate("  (empty)", width)}\x1b[0m`,
+            });
+          }
+        }
         return;
       }
       if (entry.kind === "delegated-expander") {
@@ -2279,25 +2354,39 @@ export class RightPanelController {
         return;
       }
       const pin = entry.pin;
+      const isOwnerStopped =
+        pin.stoppedByOwner === true || pin.reason === "stopped-by-owner";
       const g =
         pin.sessionId !== undefined
           ? resolveStatusGlyph(pin.status ?? "running", this.#glyphWidthOracle)
           : pin.activeElsewhere !== undefined
             ? resolveStatusGlyph("running", this.#glyphWidthOracle)
-            : pin.state === "launching"
-              ? resolveStatusGlyph("waiting", this.#glyphWidthOracle)
-              : pin.state === "failed"
-                ? resolveStatusGlyph("failed", this.#glyphWidthOracle)
-                : resolveStatusGlyph("idle", this.#glyphWidthOracle);
+            : isOwnerStopped
+              ? resolveStatusGlyph("paused", this.#glyphWidthOracle)
+              : pin.state === "launching"
+                ? resolveStatusGlyph("waiting", this.#glyphWidthOracle)
+                : pin.state === "failed"
+                  ? resolveStatusGlyph("failed", this.#glyphWidthOracle)
+                  : resolveStatusGlyph("idle", this.#glyphWidthOracle);
       const tags: string[] = [];
       if (pin.displayedHere) tags.push("ici");
       if (pin.controlledElsewhere) tags.push("ailleurs");
       if (pin.activeElsewhere !== undefined && pin.sessionId === undefined) {
         tags.push("active ailleurs");
       }
+      if (isOwnerStopped) {
+        tags.push(
+          pin.stopOutcome === "effect.unknown"
+            ? "stopped-by-owner · effect.unknown"
+            : "stopped-by-owner",
+        );
+      } else if (pin.stopOutcome === "effect.unknown") {
+        tags.push("effect.unknown");
+      }
       if (pin.state === "launching") tags.push(pin.stateText ?? "launching");
       else if (pin.state === "failed") tags.push(pin.stateText ?? pin.code ?? "failed");
       else if (
+        !isOwnerStopped &&
         pin.reason &&
         pin.sessionId === undefined &&
         pin.activeElsewhere === undefined &&
@@ -2431,6 +2520,34 @@ export class RightPanelController {
 
       // S2: one restorable expander per tab, uncapped, one motif a row (open portfolios only).
       const restorable = wsIsOpen ? (ws?.restorable ?? []) : [];
+      if (ws && sessions.length === 0 && restorable.length === 0) {
+        if (ws.unsupportedSchemaVersion !== undefined || ws.readOnlyReason !== undefined) {
+          const reason =
+            ws.unsupportedSchemaVersion !== undefined
+              ? `schemaVersion ${ws.unsupportedSchemaVersion} unsupported`
+              : ws.readOnlyReason!;
+          rows.push({
+            text: `\x1b[33m${truncate(`! quarantined (${reason})`, width)}\x1b[0m`,
+          });
+        } else if (ws.hydrationState === "unavailable") {
+          rows.push({
+            text: `\x1b[33m${truncate(`! unavailable (${ws.unavailableReason ?? "unknown"})`, width)}\x1b[0m`,
+          });
+        } else if (wsIsOpen && (ws.loaded === false || ws.hydrationState === "loading")) {
+          rows.push({
+            text: `\x1b[2m${truncate(`… loading ${ws.title}`, width)}\x1b[0m`,
+          });
+        } else if (!wsIsOpen) {
+          const closedCount = portfolioSessionCount(ws);
+          rows.push({
+            text: `\x1b[2m${truncate(`(closed · ${closedCount})`, width)}\x1b[0m`,
+          });
+        } else if (ws.hydrationState === "empty") {
+          rows.push({
+            text: `\x1b[2m${truncate("(empty)", width)}\x1b[0m`,
+          });
+        }
+      }
       if (restorable.length > 0 && ws) {
         const title = ws.title;
         const wsKey = workspaceKeyOf(ws);
@@ -2457,7 +2574,9 @@ export class RightPanelController {
             const body = truncate(`${indent}· ${row.label} (${restorableRowDetail(row)})`, width);
             rows.push({
               text: rowSelected ? `\x1b[7m${body}\x1b[0m` : body,
-              ...(row.relaunch !== undefined
+              ...(row.relaunch !== undefined &&
+              row.cached !== true &&
+              row.reason !== "stopped-by-owner"
                 ? { hit: { type: "activate-restorable-row" as const, key: row.key } }
                 : {}),
               isSelected: rowSelected,
