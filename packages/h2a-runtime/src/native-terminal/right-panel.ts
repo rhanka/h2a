@@ -262,6 +262,15 @@ export type RightPanelPinnedRow = Readonly<{
   status?: RightPanelSessionStatus | undefined;
   displayedHere?: boolean | undefined;
   controlledElsewhere?: boolean | undefined;
+  /** Active writer detected outside the native host (tmux, ~/.claude/sessions, /proc, registry). */
+  activeElsewhere?:
+    | Readonly<{
+        source: "tmux" | "claude-session" | "proc" | "registry" | "unknown";
+        detail: string;
+        tmuxSession?: string | undefined;
+        pid?: number | undefined;
+      }>
+    | undefined;
   /** Exact relaunch tokens when stopped and resolvable; absent if unresolved. */
   relaunch?: RightPanelRestorableRow["relaunch"] | undefined;
   /** Transient launch state after the owner clicks to open this session. */
@@ -1985,17 +1994,27 @@ export class RightPanelController {
       const g =
         pin.sessionId !== undefined
           ? resolveStatusGlyph(pin.status ?? "running", this.#glyphWidthOracle)
-          : pin.state === "launching"
-            ? resolveStatusGlyph("waiting", this.#glyphWidthOracle)
-            : pin.state === "failed"
-              ? resolveStatusGlyph("failed", this.#glyphWidthOracle)
-              : resolveStatusGlyph("idle", this.#glyphWidthOracle);
+          : pin.activeElsewhere !== undefined
+            ? resolveStatusGlyph("running", this.#glyphWidthOracle)
+            : pin.state === "launching"
+              ? resolveStatusGlyph("waiting", this.#glyphWidthOracle)
+              : pin.state === "failed"
+                ? resolveStatusGlyph("failed", this.#glyphWidthOracle)
+                : resolveStatusGlyph("idle", this.#glyphWidthOracle);
       const tags: string[] = [];
       if (pin.displayedHere) tags.push("ici");
       if (pin.controlledElsewhere) tags.push("ailleurs");
+      if (pin.activeElsewhere !== undefined && pin.sessionId === undefined) {
+        tags.push("active ailleurs");
+      }
       if (pin.state === "launching") tags.push(pin.stateText ?? "launching");
       else if (pin.state === "failed") tags.push(pin.stateText ?? pin.code ?? "failed");
-      else if (pin.reason && pin.sessionId === undefined && pin.relaunch === undefined) {
+      else if (
+        pin.reason &&
+        pin.sessionId === undefined &&
+        pin.activeElsewhere === undefined &&
+        pin.relaunch === undefined
+      ) {
         tags.push(pin.reason);
       }
       const badge = tags.length > 0 ? ` [${tags.join(",")}]` : "";

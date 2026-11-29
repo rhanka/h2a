@@ -67,6 +67,12 @@ import {
 } from "./right-panel.js";
 import { projectForCwd, resumeArgvVerified, titleMatches } from "../restore-plan.js";
 import { isManagedLocalKind, loadRegistry } from "../registry.js";
+import { localSessionName } from "../tmux.js";
+import {
+  collectActiveWriters,
+  extractResumedConvIdFromArgv,
+  type ExternalActiveWriter,
+} from "./active-writers.js";
 import {
   RightPanelSnapshotRefresher,
   TrackJournalCache,
@@ -707,6 +713,16 @@ class Station {
   #hydratedOnce = false;
   /** Read-only lazy consultation mode (`--lazy` with configured `layout.groups`). */
   #consultationMode = false;
+  /** Initial snapshot refresh promise awaited before click-triggered launches. */
+  #initialRefreshPromise: Promise<unknown> | undefined;
+  /** True once the initial snapshot refresh has settled. */
+  #initialRefreshDone = false;
+  /** Deduplicates concurrent click probes per `convId`. */
+  #pinnedActivationInFlight = new Set<string>();
+  /** Monotonic sequence counter coordinating snapshot refreshes and click-time external detections. */
+  #snapshotSeq = 0;
+  /** Click-time detected external active writers keyed by `convId`. */
+  #externalActivePinned = new Map<string, { writer: ExternalActiveWriter; seq: number }>();
   /** Resolve waiters notified immediately when `#end(...)` runs (e.g. `readOutput`). */
   #endWaiters = new Set<() => void>();
 
@@ -1143,6 +1159,7 @@ class Station {
   }
 
   async #loadSnapshot(seenDecisionKeys: ReadonlySet<string>): Promise<RightPanelSnapshot> {
+    const loadSeq = ++this.#snapshotSeq;
     const panel = this.#options.panel;
     let snapshot: RightPanelSnapshot;
     if (panel?.loadSnapshot) {
@@ -1210,6 +1227,11 @@ class Station {
     }
     if (this.#inventory) this.#reconcileGuards(this.#inventory);
     await this.#refreshDraftStatus(snapshot).catch(() => {});
+    for (const [convId, entry] of this.#externalActivePinned) {
+      if (entry.seq <= loadSeq) {
+        this.#externalActivePinned.delete(convId);
+      }
+    }
     return snapshot;
   }
 
@@ -1467,6 +1489,20 @@ class Station {
     const ours =
       (pin.sessionId !== undefined && this.#guards.has(pin.sessionId)) ||
       (displayedHere && this.#liveView()?.active !== undefined);
+    const externalOverride =
+      pin.sessionId === undefined ? this.#externalActivePinned.get(pin.convId)?.writer : undefined;
+    const activeElsewhere = pin.activeElsewhere ?? externalOverride;
+    if (activeElsewhere !== undefined && pin.sessionId === undefined) {
+      return {
+        ...pin,
+        displayedHere: false,
+        controlledElsewhere: false,
+        activeElsewhere,
+        state: "deferred",
+        reason: "active ailleurs",
+        relaunch: undefined,
+      };
+    }
     const state = progress?.state ?? pin.state;
     const code = progress?.code ?? pin.code;
     return {
@@ -1814,7 +1850,11 @@ class Station {
               gate = { ok: false, code: "spawn-error" };
             }
             if (!gate.ok) {
-              this.#relaunchStates.set(next.key, { state: "failed", code: gate.code });
+              if (gate.code === "active-elsewhere") {
+                this.#relaunchStates.set(next.key, { state: "deferred", code: gate.code });
+              } else {
+                this.#relaunchStates.set(next.key, { state: "failed", code: gate.code });
+              }
               this.#emit({ type: "relaunch", key: next.key, phase: "failed", code: gate.code });
               this.#dropPendingDisplay(next);
               if (!this.#ended) this.#redecorate();
@@ -2731,9 +2771,126 @@ class Station {
   }
 
   /**
+   * Probe both native hosts (`#resolveOwner`) and external active-writer
+   * sources (`tmux` `h2a-*`/`remote-*`/`rc-*`, `~/.claude/sessions/*.json`,
+   * `/proc`, `registry.json`) for a single `convId` before queuing any launch.
+   */
+  async #probeActiveWriterForConvId(
+    convId: string,
+    candidateNativeName?: string,
+  ): Promise<
+    | { readonly kind: "native"; readonly sessionId: string }
+    | { readonly kind: "external"; readonly writer: ExternalActiveWriter }
+    | { readonly kind: "none" }
+  > {
+    const snapshotOpts = this.#options.panel?.snapshotOptions;
+    const home = snapshotOpts?.home ?? homedir();
+    const env = snapshotOpts?.env ?? this.#options.panel?.env ?? process.env;
+    const registryRead = loadRegistry(snapshotOpts?.registryPath);
+    const probes = snapshotOpts?.activeWriterProbes;
+
+    const nativeCandidates: string[] = [];
+    let candidateAssignedElsewhere = false;
+    if (registryRead.state === "ok") {
+      for (const entry of registryRead.entries) {
+        if (entry.kind === "remote") continue;
+        const managedName =
+          entry.tmuxSession ??
+          (entry.id.startsWith("h2a-") ? entry.id : localSessionName(entry.id));
+        if (entry.convId === convId) {
+          if (
+            (entry.kind === "local-native" || managedName.startsWith("h2a-")) &&
+            !nativeCandidates.includes(managedName)
+          ) {
+            nativeCandidates.push(managedName);
+          }
+        } else if (
+          candidateNativeName !== undefined &&
+          managedName === candidateNativeName &&
+          entry.convId !== undefined
+        ) {
+          candidateAssignedElsewhere = true;
+        }
+      }
+    }
+    if (
+      candidateNativeName !== undefined &&
+      !candidateAssignedElsewhere &&
+      !nativeCandidates.includes(candidateNativeName)
+    ) {
+      nativeCandidates.push(candidateNativeName);
+    }
+
+    for (const candidate of nativeCandidates) {
+      if (this.#ended) return { kind: "none" };
+      const owner = await this.#resolveOwner(candidate);
+      if (owner.state === "found" && owner.session.status === "running") {
+        return { kind: "native", sessionId: owner.session.id };
+      }
+      if (owner.state === "ambiguous-owner") {
+        return {
+          kind: "external",
+          writer: { source: "unknown", detail: `hôte natif ambigu (${candidate})` },
+        };
+      }
+      if (owner.state === "unknown") {
+        return {
+          kind: "external",
+          writer: { source: "unknown", detail: `inventaire natif incomplet (${candidate})` },
+        };
+      }
+    }
+
+    if (this.#inventory === undefined) {
+      await this.#freshInventory().catch(() => undefined);
+    }
+    if (this.#inventory !== undefined && !this.#inventory.complete) {
+      return {
+        kind: "external",
+        writer: { source: "unknown", detail: "inventaire natif incomplet" },
+      };
+    }
+
+    const writers = await collectActiveWriters({
+      home,
+      env,
+      registryRead,
+      ...(this.#inventory !== undefined ? { nativeInventory: this.#inventory } : {}),
+      convIds: new Set([convId]),
+      ...(probes !== undefined ? { probes } : {}),
+    });
+    const nativeByPid = writers.nativeByConvId.get(convId);
+    if (nativeByPid !== undefined) {
+      return { kind: "native", sessionId: nativeByPid };
+    }
+    const external = writers.externalByConvId.get(convId);
+    if (external !== undefined) {
+      return { kind: "external", writer: external };
+    }
+    if (!writers.registryKnown) {
+      return {
+        kind: "external",
+        writer: { source: "unknown", detail: "registre illisible" },
+      };
+    }
+    if (!writers.tmuxKnown) {
+      return {
+        kind: "external",
+        writer: {
+          source: "unknown",
+          detail: `tmux indisponible${writers.tmuxReason ? ` (${writers.tmuxReason})` : ""}`,
+        },
+      };
+    }
+    return { kind: "none" };
+  }
+
+  /**
    * Open a single pinned session clicked by the owner in lazy consultation
    * mode — and ONLY that session. Attaches directly when already live;
-   * otherwise launches only that exact `convId` and displays it when running.
+   * waits for `initialRefresh` and probes `#resolveOwner` plus all external
+   * active-writer sources before queuing any relaunch, and displays externally
+   * active sessions as "active ailleurs" without launching a second writer.
    */
   #activatePinnedSession(
     tab: string,
@@ -2748,6 +2905,87 @@ class Station {
       this.#requestActivation(liveSessionId, false);
       return;
     }
+    const key = `pinned:${convId}`;
+    if (
+      this.#pinnedActivationInFlight.has(convId) ||
+      this.#relaunchInFlight === key ||
+      this.#relaunchQueue.some((queued) => queued.key === key)
+    ) {
+      return;
+    }
+    this.#pinnedActivationInFlight.add(convId);
+    void this.#activatePinnedSessionAsync(tab, convId, label).finally(() => {
+      this.#pinnedActivationInFlight.delete(convId);
+    });
+  }
+
+  async #activatePinnedSessionAsync(
+    tab: string,
+    convId: string,
+    label: string,
+  ): Promise<void> {
+    if (this.#ended) return;
+
+    if (!this.#initialRefreshDone && this.#initialRefreshPromise !== undefined) {
+      await Promise.race([
+        this.#initialRefreshPromise.then(() => undefined, () => undefined),
+        this.#waitForEnd(),
+      ]);
+      if (this.#ended) return;
+    }
+
+    const readCurrentPin = () =>
+      this.#rawSnapshot?.workspaces
+        .find((w) => w.title === tab)
+        ?.pinned?.find((p) => p.convId === convId);
+
+    let pin = readCurrentPin();
+    if (pin?.sessionId !== undefined) {
+      this.#requestActivation(pin.sessionId, false);
+      return;
+    }
+
+    const probe = await this.#probeActiveWriterForConvId(convId, pin?.relaunch?.name);
+    if (this.#ended) return;
+
+    if (probe.kind === "native") {
+      this.#requestActivation(probe.sessionId, false);
+      return;
+    }
+
+    if (probe.kind === "external") {
+      this.#externalActivePinned.set(convId, {
+        writer: probe.writer,
+        seq: ++this.#snapshotSeq,
+      });
+      this.#redecorate();
+      const cardText = `${label}: active ailleurs (${probe.writer.detail})`;
+      this.#emit({ type: "card", kind: "controlled-elsewhere", sessionId: convId, text: cardText });
+      this.#showCard([cardText], this.#t("station.card.dismiss"));
+      return;
+    }
+
+    pin = readCurrentPin();
+    if (pin?.sessionId !== undefined) {
+      this.#requestActivation(pin.sessionId, false);
+      return;
+    }
+    if (pin?.relaunch === undefined && pin?.activeElsewhere !== undefined) {
+      await this.#refresher.maybeRefresh(true)?.catch(() => {});
+      if (this.#ended) return;
+      pin = readCurrentPin();
+      if (pin?.sessionId !== undefined) {
+        this.#requestActivation(pin.sessionId, false);
+        return;
+      }
+      if (pin?.activeElsewhere !== undefined) {
+        const cardText = `${label}: active ailleurs (${pin.activeElsewhere.detail})`;
+        this.#emit({ type: "card", kind: "controlled-elsewhere", sessionId: convId, text: cardText });
+        this.#showCard([cardText], this.#t("station.card.dismiss"));
+        return;
+      }
+    }
+
     const relaunch = pin?.relaunch;
     if (relaunch === undefined) {
       this.#showCard(
@@ -2756,13 +2994,16 @@ class Station {
       );
       return;
     }
+
     const env: Record<string, string> = {};
     for (const entry of relaunch.env) {
       const at = entry.indexOf("=");
       if (at > 0) env[entry.slice(0, at)] = entry.slice(at + 1);
     }
     const key = `pinned:${convId}`;
-    this.#enqueueRelaunch(
+    const hasPendingAhead =
+      this.#relaunchInFlight !== undefined || this.#relaunchQueue.length > 0;
+    const enqueued = this.#enqueueRelaunch(
       {
         key,
         args: [...relaunch.args],
@@ -2770,10 +3011,38 @@ class Station {
         env,
         workspaceTitle: tab,
         ...(relaunch.name !== undefined ? { pendingName: relaunch.name } : {}),
+        ...(hasPendingAhead
+          ? {
+              beforeRun: async () => {
+                const recheck = await this.#probeActiveWriterForConvId(convId, relaunch.name);
+                if (recheck.kind === "native") {
+                  this.#requestActivation(recheck.sessionId, false);
+                  return { ok: false, code: "active-elsewhere" };
+                }
+                if (recheck.kind === "external") {
+                  this.#externalActivePinned.set(convId, {
+                    writer: recheck.writer,
+                    seq: ++this.#snapshotSeq,
+                  });
+                  this.#redecorate();
+                  const cardText = `${label}: active ailleurs (${recheck.writer.detail})`;
+                  this.#emit({
+                    type: "card",
+                    kind: "controlled-elsewhere",
+                    sessionId: convId,
+                    text: cardText,
+                  });
+                  this.#showCard([cardText], this.#t("station.card.dismiss"));
+                  return { ok: false, code: "active-elsewhere" };
+                }
+                return { ok: true };
+              },
+            }
+          : {}),
       },
       true,
     );
-    if (relaunch.name !== undefined) {
+    if (enqueued && relaunch.name !== undefined) {
       this.#pendingDisplay.push({ name: relaunch.name, onlyIfIdle: false });
     }
   }
@@ -2822,7 +3091,8 @@ class Station {
       const at = pin.indexOf("=");
       if (at > 0) env[pin.slice(0, at)] = pin.slice(at + 1);
     }
-    this.#enqueueRelaunch(
+    const convId = extractResumedConvIdFromArgv(relaunch.args);
+    const enqueued = this.#enqueueRelaunch(
       {
         key: row.key,
         args: [...relaunch.args],
@@ -2830,10 +3100,33 @@ class Station {
         env,
         restorableKey: row.key,
         ...(relaunch.name !== undefined ? { pendingName: relaunch.name } : {}),
+        ...(convId !== undefined
+          ? {
+              beforeRun: async () => {
+                const check = await this.#probeActiveWriterForConvId(convId, relaunch.name);
+                if (check.kind === "native") {
+                  this.#requestActivation(check.sessionId, false);
+                  return { ok: false, code: "active-elsewhere" };
+                }
+                if (check.kind === "external") {
+                  const cardText = `${row.label}: active ailleurs (${check.writer.detail})`;
+                  this.#emit({
+                    type: "card",
+                    kind: "controlled-elsewhere",
+                    sessionId: convId,
+                    text: cardText,
+                  });
+                  this.#showCard([cardText], this.#t("station.card.dismiss"));
+                  return { ok: false, code: "active-elsewhere" };
+                }
+                return { ok: true };
+              },
+            }
+          : {}),
       },
       true,
     );
-    if (relaunch.name !== undefined) {
+    if (enqueued && relaunch.name !== undefined) {
       this.#pendingDisplay.push({ name: relaunch.name, onlyIfIdle: false });
     }
   }
@@ -3918,10 +4211,13 @@ class Station {
     this.#buildPanel();
 
     const shellSeed = this.#quickInitialPortfolioSnapshot();
+    this.#initialRefreshDone = false;
     const initialRefresh = this.#refresher.maybeRefresh(true) ?? Promise.resolve(this.#refresher.getSnapshot());
+    this.#initialRefreshPromise = initialRefresh;
     let initialDone = false;
     void initialRefresh.finally(() => {
       initialDone = true;
+      this.#initialRefreshDone = true;
     });
     if (this.#consultationMode && shellSeed !== undefined) {
       // Read-only lazy consultation mode: never stall startup waiting for slow
