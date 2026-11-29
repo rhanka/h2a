@@ -12,6 +12,7 @@ import { cmdCapture } from '../capture/cli.js'
 import { readCaptureViewForIdentity } from '../capture/reader.js'
 import { maskSecrets } from '../capture/secrets.js'
 import { cmdInstallSkills } from './install-skills.js'
+import { cmdDossiers } from './dossiers.js'
 import { initTrackDir, resolveTrackDir, resolveTrackDirOrNull } from './resolve.js'
 import { resolveJournalOfReference, type JournalReferenceResult } from './journal-reference.js'
 import { cmdJournal } from './journal.js'
@@ -146,6 +147,7 @@ const USAGE = `usage: track <command>
   ingest <file.jsonl> --workspace <w>
   install-skills --host <claude|codex|gemini|agy|all> [--scope user|project] [--force]
   workspace-id [--cwd <path>]
+  dossiers [--root <dir>]... [--workspace <name>] [--status awaiting|deferred|decided|unknown] [--restricted <text>]... [--all] [--format text|json|decision-index/v1 [--out-dir <dir>]] | open <key> [--print] (every decision dossier, grouped by git project; read-only; dossiers --help for details)
 `
 
 // Write enums (ITEM_KINDS, SPEC_TARGETS, REALIZE_TARGETS, DECISION_KINDS, GATES, DISPOSITIONS,
@@ -649,6 +651,31 @@ export function runCli(rawArgv: string[], io: CliIO): number | Promise<number> {
         // io.cwd). A PURE read of git metadata — touches no `.track` store, so it dispatches here
         // alongside `init`/`install-skills`, before store resolution.
         return cmdWorkspaceId(rest, io)
+      case 'dossiers':
+        // The panel already knows the selected decision's journal. Render it without another scan.
+        if (rest[0] === 'render' && !rest.includes('--help')) {
+          const trackDir = resolveTrackDirOrNull(resolveOpts)
+          if (trackDir === null) {
+            io.err('error: no Track journal for the selected decision\n')
+            return 3
+          }
+          return cmdFocus([...rest.slice(1), '--format', 'html'], { io, eventsPath: eventsPathOf(trackDir) }, 'track-record')
+        }
+        return cmdDossiers(rest, io, {
+          renderDecisionHtml: async (target) => {
+            const out: string[] = []
+            const err: string[] = []
+            const code = await cmdFocus(
+              [target.decisionId, '--workspace', target.workspace, '--format', 'html'],
+              {
+                io: { cwd: dirname(target.trackDir), out: (s) => out.push(s), err: (s) => err.push(s), ...(io.env !== undefined ? { env: io.env } : {}) },
+                eventsPath: eventsPathOf(target.trackDir),
+              },
+              'track-record',
+            )
+            return { code, html: out.join(''), err: err.join('') }
+          },
+        })
       case 'events-contains':
         // PURE record-only event-id containment (DESIGN Lot B, B0b) over two EXPLICIT `.track` log
         // PATHS. Git-free AND store-free: it never resolves a `.track` dir (the paths are supplied),
@@ -721,7 +748,7 @@ export function runCli(rawArgv: string[], io: CliIO): number | Promise<number> {
             // The ONLY async command (dynamic `import('../focus-vendor/index.js')`); it returns a Promise<number>
             // and OWNS its full error→rc map internally (the outer sync try/catch can't see async
             // rejections). `runCli` returns `number | Promise<number>`; `bin.ts` awaits it.
-            return cmdFocus(rest, ctx, trackDir === null)
+            return cmdFocus(rest, ctx)
           case 'workspace-activity':
             return cmdWorkspaceActivity(rest, ctx)
           case 'audit':
@@ -2017,7 +2044,7 @@ const HTML_HOOKS = {
  * Error map (preserves focus's scriptable exit codes): missing decision-id/--workspace → 2 + usage;
  * `DecisionNotFoundError` → 3; `TrackContractMismatchError` → 4; focus-not-installed → 1 + hint; other → 1.
  */
-async function cmdFocus(args: string[], ctx: Ctx, _noStore: boolean): Promise<number> {
+async function cmdFocus(args: string[], ctx: Ctx, fallback?: 'track-record'): Promise<number> {
   const { io } = ctx
   const FOCUS_USAGE = 'usage: track focus <decision-id> --workspace <w> [--format terminal|md|html|json] [--baseline-commit <sha>]\n'
   const { positional, flags } = parseFlags(args)
@@ -2049,9 +2076,8 @@ async function cmdFocus(args: string[], ctx: Ctx, _noStore: boolean): Promise<nu
 
   const baselineCommit = resolveCommit(io.cwd, opt(flags, 'baseline-commit'))
   const decision = new TrackReader(ctx.eventsPath)
-    .report({ baselineCommit, decisions: true })
-    .decisions
-    ?.find((candidate) => candidate.id === decisionId)
+    .decisionDossiers({ baselineCommit })
+    .find((candidate) => candidate.id === decisionId)
   if (decision !== undefined && decision.workspace !== workspace) {
     io.err(`error: decision ${decisionId} belongs to workspace ${decision.workspace}, not ${workspace}\n`)
     return 3
@@ -2098,8 +2124,16 @@ async function cmdFocus(args: string[], ctx: Ctx, _noStore: boolean): Promise<nu
     io.out(rendered.endsWith('\n') ? rendered : `${rendered}\n`)
     return 0
   } catch (error) {
-    // Preserve focus's scriptable exit codes: a missing decision is rc=3, an incompatible read contract
-    // is rc=4 (both detected via `instanceof` from the focus/track import — same module, real classes).
+    if (fallback === 'track-record' && decision !== undefined && error instanceof validation.DecisionDossierValidationError) {
+      const title = htmlEscape(decision.title)
+      const record = htmlEscape(JSON.stringify({
+        id: decision.id, workspace: decision.workspace, title: decision.title, outcome: decision.outcome, dossier: decision.dossier,
+      }, null, 2))
+      io.out(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title></head>\n` +
+        `<body><h1>${title}</h1><p>Track decision record</p><pre style="white-space:pre-wrap">${record}</pre></body></html>\n`)
+      return 0
+    }
+    // Preserve focus's scriptable exit codes for a missing decision or an incompatible read contract.
     if (error instanceof focusTrack.DecisionNotFoundError) {
       io.err(`error: ${error.message}\n`)
       return 3

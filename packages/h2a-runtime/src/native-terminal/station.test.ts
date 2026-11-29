@@ -695,6 +695,9 @@ type HarnessOptions = {
   station?: Partial<StationOptions>;
   /** Panel width option; `"auto"` passes none (the station sizes the panel). */
   panelWidth?: number | "auto";
+  /** "Dossiers" view: loader options (the exec is injected) and the opener. */
+  dossiers?: NonNullable<StationOptions["panel"]>["dossiers"];
+  openTarget?: (target: string) => boolean;
 };
 
 type Step = (h: Harness) => void;
@@ -862,6 +865,8 @@ class Harness {
           ? {}
           : { width: this.#options.panelWidth ?? 32 }),
         refreshIntervalMs: 1_000,
+        ...(this.#options.dossiers !== undefined ? { dossiers: this.#options.dossiers } : {}),
+        ...(this.#options.openTarget !== undefined ? { openTarget: this.#options.openTarget } : {}),
         snapshotOptions: {
           home: this.home,
           config: this.#options.layoutConfig ?? FIXTURE_CONFIG,
@@ -5330,5 +5335,102 @@ describe("restorable section: scans folded, relaunch progress readable", () => {
     );
     h.afterStation = waitForExecCalls(h, 2);
     expect(await h.run()).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// "Dossiers" view (Track request #21): every decision dossier, by workspace
+// ---------------------------------------------------------------------------
+
+describe("Dossiers view: every decision dossier by workspace, one click opens it", () => {
+  it("should read the list off the input path and open the clicked dossier", async () => {
+    const pending: Array<{ args: readonly string[]; settle: (stdout: string) => void }> = [];
+    const opened: string[] = [];
+    let file = "";
+    const h = new Harness({
+      dossiers: {
+        env: { H2A_DOSSIER_ROOTS: "/fake/src" },
+        target: { command: "track-test", prefixArgs: [] },
+        exec: (_command, args) =>
+          new Promise((resolve) => {
+            pending.push({ args, settle: (stdout) => resolve({ ok: true, stdout, stderr: "" }) });
+          }),
+      },
+      openTarget: (target) => {
+        opened.push(target);
+        return true;
+      },
+    });
+    file = join(h.home, "dossier-transport.html");
+    writeFileSync(file, "<title>Pick a transport</title>");
+    const index = JSON.stringify({
+      schema: "track.dossiers.v1",
+      generatedAt: "",
+      roots: ["/fake/src"],
+      workspaces: [
+        {
+          name: "h2a",
+          dossiers: [
+            {
+              key: "focus:h2a:transport",
+              title: "Pick a transport",
+              status: "awaiting",
+              date: "2026-11-27T10:00:00.000Z",
+              openQuestions: 1,
+              open: { kind: "file", path: file },
+            },
+          ],
+        },
+      ],
+    });
+    let mark = 0;
+    h.step(
+      (x) => {
+        x.focusPanel();
+        mark = x.stdout.mark();
+        x.stdin.type("/o");
+      },
+      (x) => {
+        // The view answered at once: the scan is still running.
+        expect(pending).toHaveLength(1);
+        expect(pending[0]!.args).toEqual(["dossiers", "--format", "json", "--root", "/fake/src"]);
+        expect(squashed(x.stdout.since(mark))).toContain("Dossiers: reading");
+        // Change views with the same read still held. The fake station clock
+        // advances on every idle poll, independently of keyboard service.
+        mark = x.stdout.mark();
+        x.stdin.type("/s");
+        x.stdin.type("/o");
+        expect(squashed(x.stdout.since(mark))).toContain("Dossiers: reading");
+        expect(pending).toHaveLength(1);
+        pending[0]!.settle(index);
+      },
+      tick,
+      (x) => {
+        const painted = squashed(x.stdout.since(mark));
+        expect(painted).toContain("h2a · 1 awaiting / 1");
+        mark = x.stdout.mark();
+        // The real file lookup completes on the I/O thread pool. Resume the
+        // fake clock when the station actually paints the opener's result.
+        const waiting = x.holdDelays(() => true);
+        x.stdout.onWrite = (chunk) => {
+          if (!chunk.includes("opened:")) return;
+          x.stdout.onWrite = undefined;
+          waiting.release();
+        };
+        x.stdin.type(pressAt(x.stdout.columns - 2, panelRowOf(x, 129, "Pick a transport")));
+      },
+      (x) => {
+        expect(opened).toEqual([file]);
+        expect(squashed(x.stdout.since(mark))).toContain("opened:");
+        x.stdin.type("/s");
+        x.stdin.type("/o");
+      },
+      tick,
+    );
+    expect(await h.run()).toBe(0);
+    // A second visit within the TTL reuses the list: one scan in all.
+    expect(pending).toHaveLength(1);
+    // Opening a dossier never goes through an `h2a` call.
+    expect(h.execCalls).toEqual([]);
   });
 });
