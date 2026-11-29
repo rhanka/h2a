@@ -40,10 +40,18 @@ export function ensureHistoricalGitRef(repo, ref) {
   // .git/shallow.lock and the loser fails while the sibling fetch runs.
   // Retry: the lock is transient and presence is rechecked first so a
   // sibling that already provided the ref ends the loop immediately.
+  // A --depth fetch turns a full clone into a shallow one (.git/shallow), which
+  // later makes the release plugin-version check refuse with
+  // plugin_version_check_incomplete. Keep full clones full: only deepen-limit
+  // when the checkout is already shallow.
+  const shallow = spawnSync("git", ["rev-parse", "--is-shallow-repository"], { cwd: repo, encoding: "utf8" });
+  const fetchArgs = shallow.stdout?.trim() === "false"
+    ? ["fetch", "origin", sha]
+    : ["fetch", `--depth=${depth}`, "origin", sha];
   const sleeper = new Int32Array(new SharedArrayBuffer(4));
   for (let attempt = 0; attempt < 12; attempt++) {
     if (present()) return;
-    const fetched = spawnSync("git", ["fetch", `--depth=${depth}`, "origin", sha], { cwd: repo, stdio: "inherit" });
+    const fetched = spawnSync("git", fetchArgs, { cwd: repo, stdio: "inherit" });
     if (fetched.status === 0 && present()) return;
     Atomics.wait(sleeper, 0, 0, 500);
   }
