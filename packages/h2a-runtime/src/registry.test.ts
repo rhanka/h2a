@@ -6,8 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   advanceJob,
   canTransitionJob,
+  checkOwnerStopUnderLock,
   enroll,
   enrollFromRun,
+  finalizeOwnerStopIntent,
+  isConversationStoppedByOwner,
   listJobs,
   listLive,
   loadRegistry,
@@ -16,6 +19,7 @@ import {
   markStoppedByOwner,
   persistNativeTerminalPgid,
   readNativeTerminalPgid,
+  recordOwnerStopIntent,
   resolveLocalTmuxSessionForName,
   markEnded,
   occupiesSlot,
@@ -1324,5 +1328,121 @@ describe("L3 — markStoppedByOwner and restorePolicy persistence", () => {
     );
     expect(loadEntries(regPath).every((e) => e.restorePolicy === "auto")).toBe(true);
     expect(enrollFromRun).toBeTypeOf("function");
+  });
+
+  it("enforces ARCH.md §1 L3.1 exact conversation identity, missing-row creation, effect.unknown, passive enrollFromRun preservation, and locked pre-PTY recheck", () => {
+    const convA = "aaaaaaaa-aaaa-4aaa-8aaa-000000000101";
+    const convB = "bbbbbbbb-bbbb-4bbb-8bbb-000000000102";
+    const convUnreg = "cccccccc-cccc-4ccc-8ccc-000000000103";
+
+    // Two distinct conversations sharing a homonymous tmuxSession (`h2a-shared`).
+    enroll(
+      {
+        id: "shared-a",
+        tool: "claude",
+        kind: "local-native",
+        cwd: "/repo/alpha",
+        tmuxSession: "h2a-shared",
+        convId: convA,
+        source: "run",
+        sessionClass: "human",
+      },
+      regPath,
+    );
+    enroll(
+      {
+        id: "shared-b",
+        tool: "claude",
+        kind: "local-native",
+        cwd: "/repo/alpha",
+        tmuxSession: "h2a-shared",
+        convId: convB,
+        source: "run",
+        sessionClass: "human",
+      },
+      regPath,
+    );
+
+    // Durable intent BEFORE stop signal matches ONLY exact convA (never homonymous convB).
+    const intent = recordOwnerStopIntent(
+      { id: "shared-a", managedName: "h2a-shared", convId: convA },
+      { path: regPath },
+    );
+    expect(intent.created).toBe(false);
+    expect(intent.matchedIds).toHaveLength(1);
+    expect(isConversationStoppedByOwner(loadEntries(regPath), { convId: convA }).stoppedByOwner).toBe(true);
+    expect(isConversationStoppedByOwner(loadEntries(regPath), { convId: convB }).stoppedByOwner).toBe(false);
+
+    // `effect.unknown` keeps suspension visible and preserves manual policy.
+    finalizeOwnerStopIntent(
+      { convId: convA },
+      { opId: intent.opId, state: "effect.unknown", detail: "signal-uncertain" },
+      { path: regPath },
+    );
+    const unknownStatus = isConversationStoppedByOwner(loadEntries(regPath), { convId: convA });
+    expect(unknownStatus.stoppedByOwner).toBe(true);
+    expect(unknownStatus.stopIntentState).toBe("effect.unknown");
+
+    // Stopping an unregistered conversation creates a durable row.
+    const created = recordOwnerStopIntent(
+      { managedName: "h2a-unreg", convId: convUnreg, cwd: "/repo/unreg" },
+      { path: regPath },
+    );
+    expect(created.created).toBe(true);
+    expect(isConversationStoppedByOwner(loadEntries(regPath), { convId: convUnreg }).stoppedByOwner).toBe(true);
+
+    // Passive `enrollFromRun` without `rearmRestorePolicy: true` MUST NOT clear `stopped-by-owner`.
+    enrollFromRun({
+      profile: "claude",
+      slug: "shared-a",
+      hostKind: "local-native",
+      cwd: "/repo/alpha",
+      tmuxSession: "h2a-shared",
+      convId: convA,
+      sessionClass: "human",
+      registryPath: regPath,
+    });
+    expect(isConversationStoppedByOwner(loadEntries(regPath), { convId: convA }).stoppedByOwner).toBe(true);
+
+    // Explicit named human Resume on homonymous convB MUST NOT clear convA.
+    enrollFromRun({
+      profile: "claude",
+      slug: "shared-b",
+      hostKind: "local-native",
+      cwd: "/repo/alpha",
+      tmuxSession: "h2a-shared",
+      convId: convB,
+      sessionClass: "human",
+      rearmRestorePolicy: true,
+      registryPath: regPath,
+    });
+    expect(isConversationStoppedByOwner(loadEntries(regPath), { convId: convA }).stoppedByOwner).toBe(true);
+
+    // Locked pre-PTY recheck reports stoppedByOwner for convA and fails closed when lock is held.
+    const lockedStop = checkOwnerStopUnderLock({ convId: convA }, { path: regPath, waitForLock: false });
+    expect(lockedStop).toMatchObject({ state: "ok", stoppedByOwner: true });
+
+    const lockPath = `${regPath}.lock`;
+    writeFileSync(lockPath, JSON.stringify({ pid: process.pid, createdAt: Date.now() }), "utf8");
+    try {
+      const heldLock = checkOwnerStopUnderLock({ convId: convB }, { path: regPath, waitForLock: false });
+      expect(heldLock.state).toBe("unknown");
+    } finally {
+      rmSync(lockPath, { force: true });
+    }
+
+    // Explicit named human Resume on exact convA clears `stopped-by-owner`.
+    enrollFromRun({
+      profile: "claude",
+      slug: "shared-a",
+      hostKind: "local-native",
+      cwd: "/repo/alpha",
+      tmuxSession: "h2a-shared",
+      convId: convA,
+      sessionClass: "human",
+      rearmRestorePolicy: true,
+      registryPath: regPath,
+    });
+    expect(isConversationStoppedByOwner(loadEntries(regPath), { convId: convA }).stoppedByOwner).toBe(false);
   });
 });

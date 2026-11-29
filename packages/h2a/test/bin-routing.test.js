@@ -6,7 +6,9 @@ import { join } from "node:path";
 import {
   H2A_NATIVE_VERBS,
   H2A_RUNTIME_CLI_API_VERSION,
+  evaluateInteractiveOwnerBareContext,
   resolveH2aRuntimeDispatch,
+  shouldDispatchBareInteractiveRestore,
   shouldDispatchRuntime
 } from "../dist/bin-routing.js";
 import { H2A_CLI_VERB_CONTRACTS } from "../dist/cli-contract.js";
@@ -128,4 +130,114 @@ test("chaque 1er mot branché dans bin.ts est routable (natif, ou version servie
   for (const v of ["--version", "-v", "version"]) {
     assert.ok(branched.has(v), `bin.ts doit brancher \`${v}\``);
   }
+});
+
+test("L3.2: bare interactive owner TTY routes to restore iff stdin+stdout TTY and P1..P4=0", () => {
+  const cleanCtx = {
+    stdinIsTTY: true,
+    stdoutIsTTY: true,
+    env: { TERM: "xterm-256color", H2A_SESSION_TOKEN: "kept-not-p4" },
+    cgroupText: "0::/user.slice/user-1000.slice/session-1.scope\n",
+    procChain: [
+      { pid: 300, ppid: 200, startTime: 3000, exe: "/usr/bin/node", argv: ["node", "h2a"] },
+      { pid: 200, ppid: 100, startTime: 2000, exe: "/bin/bash", argv: ["-bash"] },
+      { pid: 100, ppid: 1, startTime: 1000, exe: "/usr/bin/gnome-terminal-server", argv: ["gnome-terminal-server", "--title", "claude codex"] },
+    ],
+    bootId: "boot-1",
+    sessionFiches: [],
+  };
+  assert.deepEqual(evaluateInteractiveOwnerBareContext(cleanCtx), { allowed: true });
+  assert.equal(shouldDispatchBareInteractiveRestore([], cleanCtx), true);
+  // Explicit flags/verbs never trigger bare restore.
+  assert.equal(shouldDispatchBareInteractiveRestore(["--help"], cleanCtx), false);
+  assert.equal(shouldDispatchBareInteractiveRestore(["status"], cleanCtx), false);
+
+  // Non-TTY / pipe / redirect -> help
+  assert.deepEqual(
+    evaluateInteractiveOwnerBareContext({ ...cleanCtx, stdinIsTTY: false }),
+    { allowed: false, reason: "non-tty" },
+  );
+  assert.deepEqual(
+    evaluateInteractiveOwnerBareContext({ ...cleanCtx, stdoutIsTTY: false }),
+    { allowed: false, reason: "non-tty" },
+  );
+
+  // h2a-shell / daemon -> help
+  assert.equal(
+    evaluateInteractiveOwnerBareContext({ ...cleanCtx, env: { H2A_NATIVE_TERMINAL: "1" } }).allowed,
+    false,
+  );
+  assert.equal(
+    evaluateInteractiveOwnerBareContext({ ...cleanCtx, env: { H2A_SHELL: "1" } }).allowed,
+    false,
+  );
+  assert.equal(
+    evaluateInteractiveOwnerBareContext({ ...cleanCtx, env: { H2A_DAEMON: "1" } }).allowed,
+    false,
+  );
+
+  // P4 env markers (exact DESIGN-r18.md:254 table; H2A_SESSION_TOKEN stayed allowed above)
+  for (const key of [
+    "H2A_SESSION_CLASS",
+    "H2A_SESSION_REF",
+    "H2A_SESSION_PROOF_PATH",
+    "H2A_NATIVE_PTY_SESSION",
+    "REMOTE_JOB_ID",
+    "CLAUDE_CODE_SESSION_ID",
+    "CODEX_THREAD_ID",
+    "CODEX_SANDBOX",
+    "CODEX_SANDBOX_NETWORK_DISABLED",
+  ]) {
+    const verdict = evaluateInteractiveOwnerBareContext({ ...cleanCtx, env: { [key]: "1" } });
+    assert.equal(verdict.allowed, false, `P4 ${key} must refuse bare pane`);
+  }
+
+  // P3 cgroup -> help
+  for (const cg of [
+    "0::/user.slice/h2a-session-abc.scope\n",
+    "0::/user.slice/h2a-lane-pane-inc3.scope\n",
+    "0::/user.slice/h2a-agents.slice/foo.scope\n",
+  ]) {
+    const verdict = evaluateInteractiveOwnerBareContext({ ...cleanCtx, cgroupText: cg });
+    assert.deepEqual(verdict, { allowed: false, reason: "p3:cgroup" });
+  }
+
+  // P2 ancestor host CLI -> help (exe, argv[0], or interpreter argv[1]; argv[2..] already ignored above)
+  assert.deepEqual(
+    evaluateInteractiveOwnerBareContext({
+      ...cleanCtx,
+      procChain: [
+        { pid: 300, ppid: 200, startTime: 3000, exe: "/usr/bin/node", argv: ["node", "h2a"] },
+        { pid: 200, ppid: 1, startTime: 2000, exe: "/usr/local/bin/claude", argv: ["claude"] },
+      ],
+    }),
+    { allowed: false, reason: "p2:claude" },
+  );
+  assert.deepEqual(
+    evaluateInteractiveOwnerBareContext({
+      ...cleanCtx,
+      procChain: [
+        { pid: 300, ppid: 200, startTime: 3000, exe: "/usr/bin/node", argv: ["node", "h2a"] },
+        { pid: 200, ppid: 1, startTime: 2000, exe: "/usr/bin/node", argv: ["node", "/opt/bin/codex.js"] },
+      ],
+    }),
+    { allowed: false, reason: "p2:codex" },
+  );
+
+  // P1 active session fiche -> help
+  assert.deepEqual(
+    evaluateInteractiveOwnerBareContext({
+      ...cleanCtx,
+      sessionFiches: [{ leaderPid: 200, leaderStartTime: 2000, bootId: "boot-1" }],
+    }),
+    { allowed: false, reason: "p1:fiche-leader" },
+  );
+  // Stale fiche from previous bootId -> ignored
+  assert.deepEqual(
+    evaluateInteractiveOwnerBareContext({
+      ...cleanCtx,
+      sessionFiches: [{ leaderPid: 200, leaderStartTime: 2000, bootId: "old-boot" }],
+    }),
+    { allowed: true },
+  );
 });

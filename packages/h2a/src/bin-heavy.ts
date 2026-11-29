@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   dispatchRuntime,
+  shouldDispatchBareInteractiveRestore,
   shouldDispatchRuntime
 } from "./bin-routing.js";
 // R3 P1: the heavy CLI monolith (`./cli.js`, 7884 lines) plus focus serve
@@ -87,7 +88,9 @@ function runAsync(label: string, promise: Promise<number>): void {
 //
 // Heavy native handlers load ONLY for native verbs (top-level await on a
 // conditional: runtime verbs and --version never start these imports).
+const __bareInteractiveRestore = shouldDispatchBareInteractiveRestore(argv);
 const __needsNativeHandlers =
+  !__bareInteractiveRestore &&
   !shouldDispatchRuntime(argv) && argv[0] !== "--version" && argv[0] !== "-v" && argv[0] !== "version" &&
   argv[0] !== "__operator-break";
 const [__cliMod, __focusMod, __ptMod] = __needsNativeHandlers
@@ -390,6 +393,17 @@ if (argv[0] === "__operator-break") {
     }
     return rc;
   })());
+} else if (__bareInteractiveRestore) {
+  // ARCH.md §1 L3.2 (DEC-034 evolution): bare `h2a` in an interactive owner
+  // TTY routes straight to the pane launcher (`restore`) without loading the
+  // native CLI monolith or making any network/MCP calls.
+  runAsync(
+    "runtime:restore",
+    dispatchRuntime({
+      verb: "restore",
+      argv: [process.argv[0] ?? "node", process.argv[1] ?? "h2a", "restore"],
+    }),
+  );
 } else if (shouldDispatchRuntime(argv)) {
   runAsync(`runtime:${argv[0]}`, dispatchRuntime());
 } else {

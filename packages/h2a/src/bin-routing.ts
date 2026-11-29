@@ -6,9 +6,9 @@
 // La RÈGLE D'OR est préservée : le fallback route toujours vers `dispatchRuntime()`,
 // dont l'import dynamique à spécifieur-string reste la seule frontière runtime.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { H2A_CLI_VERB_CONTRACTS } from "./cli-contract.js";
@@ -67,6 +67,295 @@ export const H2A_NATIVE_VERBS: ReadonlySet<string> = new Set<string>([
 export function shouldDispatchRuntime(argv: readonly string[]): boolean {
   const first = argv[0];
   return first !== undefined && !H2A_NATIVE_VERBS.has(first);
+}
+
+// ---------------------------------------------------------------------------
+// ARCH.md §1 L3.2 / STUDY.md:598 (amendement DEC-034 pour `h2a` nu interactif) :
+//
+// `h2a` sans argument ouvre le panneau du poste (`restore`) UNIQUEMENT dans un
+// terminal TTY interactif appartenant à l'owner (`stdin.isTTY && stdout.isTTY`,
+// preuves agent P1..P4 toutes à 0, hors `h2a-shell`, hors mode démon/interne).
+// Les appels agent, `h2a-shell`, pipes/scripts non-TTY et l'API bibliothèque
+// `runCli([])` conservent l'aide DEC-034 inchangée.
+// ---------------------------------------------------------------------------
+
+const P2_CLOSED_HOST_CLIS: ReadonlySet<string> = new Set([
+  "claude",
+  "codex",
+  "codex-linux-sandbox",
+  "gemini",
+  "agy",
+  "antigravity",
+  "vibe",
+  "mistral-vibe",
+  "opencode",
+  "hermes",
+  "muse",
+  "muse-code",
+]);
+
+const P2_INTERPRETER_RE = /^(?:node|bun|deno|python\d*(?:\.\d+)*)$/i;
+
+/** P4 agent env markers (`DESIGN-r18.md:254`; `H2A_SESSION_TOKEN` intentionally excluded). */
+const P4_AGENT_ENV_KEYS: readonly string[] = [
+  "H2A_SESSION_CLASS",
+  "H2A_SESSION_REF",
+  "H2A_SESSION_PROOF_PATH",
+  "H2A_NATIVE_PTY_SESSION",
+  "REMOTE_JOB_ID",
+  "H2A_JOB_ID",
+  "CLAUDE_CODE_SESSION_ID",
+  "CODEX_THREAD_ID",
+  "CODEX_SANDBOX",
+  "CODEX_SANDBOX_NETWORK_DISABLED",
+];
+
+/** Non-owner shell / daemon / internal mode env markers. */
+const NON_OWNER_MODE_ENV_KEYS: readonly string[] = [
+  "H2A_SHELL",
+  "H2A_DAEMON",
+  "H2A_DAEMON_MODE",
+  "H2A_INTERNAL",
+  "H2A_STATION_WINDOW",
+  "H2A_MCP_READY_FILE",
+  "H2A_MCP_READY_NONCE",
+  "H2A_HEADLESS_TARGET",
+  "H2A_AGENT_SESSION_ID",
+];
+
+const P3_AGENT_CGROUP_RE = /(?:^|\/)(?:h2a-session-[^/\n]+\.scope|h2a-lane-[^/\n]+\.scope|h2a-agents\.slice)(?:$|\/|\s)/;
+
+export interface ProcLineageFrame {
+  readonly pid: number;
+  readonly ppid: number;
+  readonly startTime?: number;
+  readonly exe?: string;
+  readonly argv?: readonly string[];
+}
+
+export interface InteractiveOwnerContext {
+  readonly stdinIsTTY?: boolean;
+  readonly stdoutIsTTY?: boolean;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly cgroupText?: string;
+  readonly procChain?: readonly ProcLineageFrame[];
+  readonly bootId?: string;
+  readonly sessionFiches?: readonly {
+    readonly leaderPid?: number;
+    readonly leaderStartTime?: number;
+    readonly cliPid?: number;
+    readonly bootId?: string;
+  }[];
+}
+
+export type InteractiveOwnerVerdict =
+  | { readonly allowed: true }
+  | { readonly allowed: false; readonly reason: string };
+
+function readProcStatFrame(pid: number): { ppid: number; startTime: number } | undefined {
+  try {
+    const raw = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const closeParen = raw.lastIndexOf(")");
+    if (closeParen < 0) return undefined;
+    const fields = raw.slice(closeParen + 2).trim().split(/\s+/);
+    // After `comm)`: [0]=state, [1]=ppid, ..., [19]=starttime
+    const ppid = Number(fields[1]);
+    const startTime = Number(fields[19]);
+    if (!Number.isInteger(ppid) || ppid < 0 || !Number.isFinite(startTime)) return undefined;
+    return { ppid, startTime };
+  } catch {
+    return undefined;
+  }
+}
+
+function readLocalProcChain(startPid = process.pid, maxHops = 64): ProcLineageFrame[] {
+  const chain: ProcLineageFrame[] = [];
+  const seen = new Set<number>();
+  let pid = startPid;
+  for (let hop = 0; hop < maxHops && pid > 0 && !seen.has(pid); hop += 1) {
+    seen.add(pid);
+    const stat = readProcStatFrame(pid);
+    if (!stat) break;
+    let exe: string | undefined;
+    try {
+      exe = readlinkSync(`/proc/${pid}/exe`);
+    } catch {
+      exe = undefined;
+    }
+    let argv: readonly string[] | undefined;
+    try {
+      const cmdRaw = readFileSync(`/proc/${pid}/cmdline`);
+      if (cmdRaw.length > 0) {
+        const parts = cmdRaw.toString("utf8").split("\0");
+        if (parts[parts.length - 1] === "") parts.pop();
+        argv = parts;
+      }
+    } catch {
+      argv = undefined;
+    }
+    chain.push({
+      pid,
+      ppid: stat.ppid,
+      startTime: stat.startTime,
+      ...(exe !== undefined ? { exe } : {}),
+      ...(argv !== undefined ? { argv } : {}),
+    });
+    if (stat.ppid <= 0 || stat.ppid === pid) break;
+    pid = stat.ppid;
+  }
+  return chain;
+}
+
+function matchesP2HostCli(frame: ProcLineageFrame): string | undefined {
+  const exeBase = frame.exe ? basename(frame.exe).toLowerCase() : "";
+  if (exeBase && P2_CLOSED_HOST_CLIS.has(exeBase)) return exeBase;
+  const argv0 = frame.argv?.[0];
+  const argv0Base = argv0 ? basename(argv0).toLowerCase() : "";
+  if (argv0Base && P2_CLOSED_HOST_CLIS.has(argv0Base)) return argv0Base;
+  if (P2_INTERPRETER_RE.test(exeBase) || P2_INTERPRETER_RE.test(argv0Base)) {
+    const argv1 = frame.argv?.[1];
+    if (argv1) {
+      const stripped = basename(argv1).replace(/\.(?:js|mjs|cjs|ts)$/i, "").toLowerCase();
+      if (P2_CLOSED_HOST_CLIS.has(stripped)) return stripped;
+    }
+  }
+  return undefined;
+}
+
+function readLocalSessionFiches(env: Readonly<Record<string, string | undefined>>): readonly {
+  readonly leaderPid?: number;
+  readonly leaderStartTime?: number;
+  readonly cliPid?: number;
+  readonly bootId?: string;
+}[] {
+  const runtimeBase = env.XDG_RUNTIME_DIR?.trim();
+  if (!runtimeBase) return [];
+  const sessionsDir = join(runtimeBase, "h2a", "sessions");
+  if (!existsSync(sessionsDir)) return [];
+  const out: Array<{
+    leaderPid?: number;
+    leaderStartTime?: number;
+    cliPid?: number;
+    bootId?: string;
+  }> = [];
+  try {
+    for (const file of readdirSync(sessionsDir)) {
+      if (!file.endsWith(".json") || file.endsWith(".sidecar.json")) continue;
+      try {
+        const parsed = JSON.parse(readFileSync(join(sessionsDir, file), "utf8")) as Record<string, unknown>;
+        out.push({
+          ...(typeof parsed.leaderPid === "number" ? { leaderPid: parsed.leaderPid } : {}),
+          ...(typeof parsed.leaderStartTime === "number" ? { leaderStartTime: parsed.leaderStartTime } : {}),
+          ...(typeof parsed.cliPid === "number" ? { cliPid: parsed.cliPid } : {}),
+          ...(typeof parsed.bootId === "string" ? { bootId: parsed.bootId } : {}),
+        });
+      } catch {
+        // Unreadable fiche ignored here (only P1 match check).
+      }
+    }
+  } catch {
+    return [];
+  }
+  return out;
+}
+
+/**
+ * Local owner-context guard for bare `h2a` (`ARCH.md §1 L3.2`, `STUDY.md:598`).
+ * Pure local reads (< 2 ms, zero network, zero subprocess spawns).
+ * Requires TTY stdin+stdout, zero P1..P4 agent proofs, and outside `h2a-shell` /
+ * daemon / internal modes.
+ */
+export function evaluateInteractiveOwnerBareContext(
+  ctx: InteractiveOwnerContext = {},
+): InteractiveOwnerVerdict {
+  const stdinIsTTY = ctx.stdinIsTTY ?? process.stdin.isTTY === true;
+  const stdoutIsTTY = ctx.stdoutIsTTY ?? process.stdout.isTTY === true;
+  if (!stdinIsTTY || !stdoutIsTTY) {
+    return { allowed: false, reason: "non-tty" };
+  }
+
+  const env = ctx.env ?? process.env;
+  if (env.H2A_NATIVE_TERMINAL === "1") {
+    return { allowed: false, reason: "h2a-shell" };
+  }
+  for (const key of NON_OWNER_MODE_ENV_KEYS) {
+    if (env[key]?.trim()) {
+      return { allowed: false, reason: `mode-env:${key}` };
+    }
+  }
+  // P4: agent environment markers (`H2A_SESSION_TOKEN` excluded per DESIGN-r18.md:254).
+  for (const key of P4_AGENT_ENV_KEYS) {
+    if (env[key]?.trim()) {
+      return { allowed: false, reason: `p4:${key}` };
+    }
+  }
+
+  // P3: cgroup containment inside `h2a-session-*.scope`, `h2a-lane-*.scope`, or `h2a-agents.slice`.
+  let cgroupText = ctx.cgroupText;
+  if (cgroupText === undefined && process.platform === "linux") {
+    try {
+      cgroupText = readFileSync("/proc/self/cgroup", "utf8");
+    } catch {
+      cgroupText = "";
+    }
+  }
+  if (cgroupText && P3_AGENT_CGROUP_RE.test(cgroupText)) {
+    return { allowed: false, reason: "p3:cgroup" };
+  }
+
+  // P2 + P1: `/proc` ancestor chain (<= 64 hops, zero subprocess spawns).
+  const chain = ctx.procChain ?? (process.platform === "linux" ? readLocalProcChain() : []);
+  // Skip self (index 0) when checking P2 ancestor CLIs, check ancestors [1..].
+  for (let i = 1; i < chain.length; i += 1) {
+    const hostCli = matchesP2HostCli(chain[i]!);
+    if (hostCli !== undefined) {
+      return { allowed: false, reason: `p2:${hostCli}` };
+    }
+  }
+
+  // P1: active session fiche matching an ancestor in `/proc` lineage.
+  const fiches = ctx.sessionFiches ?? (process.platform === "linux" ? readLocalSessionFiches(env) : []);
+  if (fiches.length > 0 && chain.length > 0) {
+    let bootId = ctx.bootId;
+    if (bootId === undefined && process.platform === "linux") {
+      try {
+        bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+      } catch {
+        bootId = undefined;
+      }
+    }
+    for (const fiche of fiches) {
+      if (fiche.bootId && bootId && fiche.bootId !== bootId) continue;
+      for (const frame of chain) {
+        if (
+          fiche.leaderPid !== undefined &&
+          frame.pid === fiche.leaderPid &&
+          (fiche.leaderStartTime === undefined ||
+            frame.startTime === undefined ||
+            fiche.leaderStartTime === frame.startTime)
+        ) {
+          return { allowed: false, reason: "p1:fiche-leader" };
+        }
+        if (fiche.cliPid !== undefined && frame.pid === fiche.cliPid) {
+          return { allowed: false, reason: "p1:fiche-cli" };
+        }
+      }
+    }
+  }
+
+  return { allowed: true };
+}
+
+/**
+ * True when bare `h2a` (`argv.length === 0`) should route directly to the
+ * interactive owner pane launcher (`restore`) per `ARCH.md §1 L3.2`.
+ */
+export function shouldDispatchBareInteractiveRestore(
+  argv: readonly string[],
+  ctx?: InteractiveOwnerContext,
+): boolean {
+  if (argv.length !== 0) return false;
+  return evaluateInteractiveOwnerBareContext(ctx).allowed;
 }
 
 /** @deprecated Internal compatibility alias; use shouldDispatchRuntime. */
@@ -274,6 +563,7 @@ export function runtimeVersionMismatchMessage(
 /** Seams injectables du pré-vol + du dispatch (tests sans npm/réseau/lancement). */
 export interface RuntimeDispatchDeps {
   readonly verb?: string;
+  readonly argv?: readonly string[];
   readonly importRuntime?: () => Promise<unknown>;
   readonly expectedRange?: string;
   readonly runtimeVersion?: string;
@@ -340,5 +630,5 @@ export async function dispatchRuntime(
   // falls back to `h2a` on PATH when unset: standalone runtime + separately
   // installed core, or a clean refusal without core).
   process.env.H2A_CORE_ENTRY = fileURLToPath(new URL("./bin.js", import.meta.url));
-  return dispatch(process.argv);
+  return dispatch(deps.argv ?? process.argv);
 }

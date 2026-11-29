@@ -67,9 +67,15 @@ import {
   type RightPanelSession,
   type RightPanelSnapshot,
   type RightPanelWorkspace,
+  type RightPanelWorkspaceHydrationState,
 } from "./right-panel.js";
 import { projectForCwd, resumeArgvVerified, titleMatches } from "../restore-plan.js";
-import { isManagedLocalKind, loadRegistry } from "../registry.js";
+import {
+  checkOwnerStopUnderLock,
+  isConversationStoppedByOwner,
+  isManagedLocalKind,
+  loadRegistry,
+} from "../registry.js";
 import { localSessionName } from "../tmux.js";
 import {
   collectActiveWriters,
@@ -77,10 +83,13 @@ import {
   type ExternalActiveWriter,
 } from "./active-writers.js";
 import {
+  PartitionedSnapshotCache,
   RightPanelSnapshotRefresher,
+  SYNTHETIC_INACTIFS_GROUP_KEY,
   TrackJournalCache,
   TranscriptScanCache,
   buildLiveRightPanelSnapshot,
+  resolveLocalSnapshotPartition,
   resolvePinnedRowsForGroup,
   type BuildLiveRightPanelSnapshotOptions,
 } from "./right-panel-snapshot.js";
@@ -125,6 +134,7 @@ import {
 import { H2A_OUTER_MOUSE_ENABLE, H2A_OUTER_MOUSE_RESET } from "./terminal-modes.js";
 import { TerminalUndoRegistry } from "./attach-recovery.js";
 import {
+  createBoundedSttySpawn,
   enterRawOutputTty,
   installTtySuspendHandlers,
   restoreTtyState,
@@ -688,8 +698,13 @@ class Station {
   #titlePushed = false;
   #recoveryView: { view: DraftRecoveryView; ref: StationDraftRef } | undefined;
   #trackCache: TrackJournalCache | undefined;
-  /** S2: the station provides the transcript-scan cache (single 60 s slot). */
+  /** S2: the station provides the transcript-scan cache (partitioned, 60 s TTL). */
   #scanCache = new TranscriptScanCache();
+  /** L3.3: local `(owner, nodeId)` partitioned snapshot cache (non-authorizing). */
+  #snapshotCache!: PartitionedSnapshotCache;
+  /** L3.3: clicked/selected portfolios prioritized for hydration ahead of others. */
+  readonly #hydrationPriorityQueue: string[] = [];
+  readonly #hydrationPriorityListeners = new Set<() => void>();
   /** S2 relaunch file: one call in flight for the whole station. */
   #relaunchQueue: RelaunchEntry[] = [];
   #relaunchStates = new Map<
@@ -943,7 +958,16 @@ class Station {
     const inventory = await collectNativeInventory<StationHostClient>(
       this.#runtime.endpoints(),
       async (socketPath) => {
+        if (this.#closing) throw new Error("station closing");
         const client = await this.#runtime.connect(socketPath);
+        if (this.#closing) {
+          try {
+            client.close();
+          } catch {
+            /* ignore */
+          }
+          throw new Error("station closing");
+        }
         // A host answers there now: any earlier absence proof is void.
         this.#absence.delete(socketPath);
         return client;
@@ -1135,8 +1159,55 @@ class Station {
     return changed ? { ...snapshot, workspaces } : snapshot;
   }
 
+  #prioritizePortfolioHydration(groupKey: string | undefined): void {
+    if (!groupKey) return;
+    const idx = this.#hydrationPriorityQueue.indexOf(groupKey);
+    if (idx >= 0) this.#hydrationPriorityQueue.splice(idx, 1);
+    this.#hydrationPriorityQueue.unshift(groupKey);
+    for (const listener of [...this.#hydrationPriorityListeners]) listener();
+  }
+
+  /**
+   * ARCH.md §1 L3.1: recheck `stopped-by-owner` under the registry lock
+   * immediately before any PTY launch (non-blocking lock probe in the station
+   * UI loop; fails closed if the lock is held or the registry is unreadable).
+   */
+  #checkOwnerStopUnderLockIfLive(target: {
+    convId?: string;
+    id?: string;
+    managedName?: string;
+  }): { ok: true } | { ok: false; code: string; detail?: string } {
+    const snapshotOpts = this.#options.panel?.snapshotOptions;
+    const hasLiveRegistry =
+      this.#options.panel?.loadSnapshot === undefined || snapshotOpts?.registryPath !== undefined;
+    if (!hasLiveRegistry) return { ok: true };
+    if (
+      target.convId === undefined &&
+      target.id === undefined &&
+      target.managedName === undefined
+    ) {
+      return { ok: true };
+    }
+    const check = checkOwnerStopUnderLock(target, {
+      ...(snapshotOpts?.registryPath !== undefined ? { path: snapshotOpts.registryPath } : {}),
+      waitForLock: false,
+    });
+    if (check.state === "unknown") {
+      return { ok: false, code: "registry-unknown", detail: check.reason };
+    }
+    if (check.stoppedByOwner) {
+      return {
+        ok: false,
+        code: "stopped-by-owner",
+        ...(check.stopIntentState !== undefined ? { detail: check.stopIntentState } : {}),
+      };
+    }
+    return { ok: true };
+  }
+
   #quickInitialPortfolioSnapshot(): RightPanelSnapshot | undefined {
     const snapshotOpts = this.#options.panel?.snapshotOptions;
+    const env = snapshotOpts?.env ?? this.#options.panel?.env ?? process.env;
     let config = this.#effectiveSnapshotConfig();
     if (config === undefined) {
       try {
@@ -1156,18 +1227,51 @@ class Station {
     const home = snapshotOpts?.home ?? homedir();
     const src = join(home, "src");
     const registryRead = loadRegistry(snapshotOpts?.registryPath);
+    const registryEntries = registryRead.state === "ok" ? registryRead.entries : [];
+    const partition = resolveLocalSnapshotPartition({
+      env,
+      ...(snapshotOpts?.partition !== undefined ? { partition: snapshotOpts.partition } : {}),
+      layoutCfg,
+      registryEntries,
+    });
+
+    // ARCH.md §1 L3.3: reuse a valid `(owner, nodeId)` partitioned snapshot seed
+    // when fresh (< 60 s) and matching visibility & revision. Returned rows are
+    // strictly sanitized (`cached: true`, `loaded: false` on open groups, zero
+    // relaunch tokens).
+    const cachedSeed = this.#snapshotCache.get(partition, this.#runtime.now());
+    if (
+      cachedSeed !== undefined &&
+      (!this.#consultationMode || cachedSeed.workspaces.some((w) => (w.pinned?.length ?? 0) > 0))
+    ) {
+      return cachedSeed;
+    }
 
     if (this.#consultationMode) {
-      const registryEntries = registryRead.state === "ok" ? registryRead.entries : [];
       const workspaces: RightPanelWorkspace[] = localIndexed.map(({ group: g, index }) => {
-        const { pinned, unsupportedSchemaVersion } = resolvePinnedRowsForGroup({
+        const { pinned: rawPinned, unsupportedSchemaVersion } = resolvePinnedRowsForGroup({
           group: g,
           home,
           registryEntries,
+          cached: true,
           ...(this.#options.forceGateway !== undefined
             ? { forceGateway: this.#options.forceGateway }
             : {}),
         });
+        // Cached seed rows NEVER carry execution authorization tokens (`ARCH.md §1 L3.3`).
+        const pinned: RightPanelPinnedRow[] = rawPinned.map((pin) => {
+          const { relaunch: _stripped, ...rest } = pin;
+          return { ...rest, cached: true };
+        });
+        const isOpen = isLayoutGroupOpen(g);
+        const isQuarantined =
+          unsupportedSchemaVersion !== undefined || g.readOnlyReason !== undefined;
+        const stoppedCount = pinned.filter((p) => p.stoppedByOwner === true).length;
+        const hydrationState: RightPanelWorkspaceHydrationState = isQuarantined
+          ? "quarantined"
+          : !isOpen
+            ? "closed"
+            : "loading";
         return {
           title: g.title,
           groupKey: layoutGroupKey(g, index),
@@ -1176,18 +1280,44 @@ class Station {
           ...(g.permanent === true ? { permanent: true } : {}),
           ...(g.readOnlyReason !== undefined ? { readOnlyReason: g.readOnlyReason } : {}),
           ...(g.open !== undefined ? { open: g.open } : {}),
-          loaded: true,
+          loaded: isQuarantined || !isOpen,
+          cached: true,
+          hydrationState,
+          ...(Array.isArray(g.projects) ? { members: [...g.projects] } : {}),
+          ...(pinned.length > 0
+            ? { pinSummary: { total: pinned.length, stoppedByOwner: stoppedCount, active: 0 } }
+            : {}),
           sessionCount: pinned.length,
           sessions: [],
           pinned,
           ...(unsupportedSchemaVersion !== undefined ? { unsupportedSchemaVersion } : {}),
         };
       });
+      if (
+        layoutCfg.inactiveProjects.length > 0 &&
+        !workspaces.some((w) => w.title === "Inactifs")
+      ) {
+        workspaces.push({
+          title: "Inactifs",
+          groupKey: SYNTHETIC_INACTIFS_GROUP_KEY,
+          isConfiguredGroup: false,
+          open: false,
+          loaded: true,
+          cached: true,
+          hydrationState: "closed",
+          members: [...layoutCfg.inactiveProjects],
+          sessionCount: 0,
+          sessions: [],
+          pinned: [],
+        });
+      }
       return buildRightPanelSnapshot({
         currentSessionId: this.#displayed?.id ?? "",
         groups: workspaces,
         decisions: [],
         degraded: registryRead.state === "unknown",
+        cached: true,
+        partition,
       });
     }
 
@@ -1214,19 +1344,30 @@ class Station {
       }
     }
 
-    const firstOpenIdx = localIndexed.findIndex(({ group }) => isLayoutGroupOpen(group));
-    const workspaces: RightPanelWorkspace[] = localIndexed.map(({ group: g, index }, localIdx) => {
+    // ARCH.md §1 L3.3: NEVER mark `loaded: true` with `sessions: []` placeholder
+    // on an open non-quarantined portfolio! Open groups stay `loaded: false`,
+    // `hydrationState: "loading"`, `cached: true` until real hydration completes.
+    const workspaces: RightPanelWorkspace[] = localIndexed.map(({ group: g, index }) => {
       const isOpen = isLayoutGroupOpen(g);
       let count = 0;
       for (const project of g.projects ?? []) {
         count += countsByProject.get(project) ?? 0;
       }
-      const initialLoaded = !isOpen || localIdx === firstOpenIdx;
       const unsupportedSv = isUnsupportedLayoutGroupVersion(g)
         ? typeof g.schemaVersion === "number"
           ? g.schemaVersion
           : -1
         : undefined;
+      const isQuarantined = unsupportedSv !== undefined || g.readOnlyReason !== undefined;
+      const hydrationState: RightPanelWorkspaceHydrationState = isQuarantined
+        ? "quarantined"
+        : !isOpen
+          ? "closed"
+          : "loading";
+      const pins = Array.isArray(g.pinned) ? g.pinned : [];
+      const stoppedPins = pins.filter(
+        (p) => isConversationStoppedByOwner(registryEntries, { convId: p.convId }).stoppedByOwner,
+      ).length;
       return {
         title: g.title,
         groupKey: layoutGroupKey(g, index),
@@ -1236,17 +1377,42 @@ class Station {
         ...(g.readOnlyReason !== undefined ? { readOnlyReason: g.readOnlyReason } : {}),
         ...(unsupportedSv !== undefined ? { unsupportedSchemaVersion: unsupportedSv } : {}),
         ...(g.open !== undefined ? { open: g.open } : {}),
-        loaded: initialLoaded,
+        loaded: isQuarantined || !isOpen,
+        cached: true,
+        hydrationState,
+        ...(Array.isArray(g.projects) ? { members: [...g.projects] } : {}),
+        ...(pins.length > 0
+          ? { pinSummary: { total: pins.length, stoppedByOwner: stoppedPins, active: 0 } }
+          : {}),
         sessionCount: count,
         sessions: [],
       };
     });
+    if (
+      layoutCfg.inactiveProjects.length > 0 &&
+      !workspaces.some((w) => w.title === "Inactifs")
+    ) {
+      workspaces.push({
+        title: "Inactifs",
+        groupKey: SYNTHETIC_INACTIFS_GROUP_KEY,
+        isConfiguredGroup: false,
+        open: false,
+        loaded: true,
+        cached: true,
+        hydrationState: "closed",
+        members: [...layoutCfg.inactiveProjects],
+        sessionCount: 0,
+        sessions: [],
+      });
+    }
 
     return buildRightPanelSnapshot({
       currentSessionId: this.#displayed?.id ?? "",
       groups: workspaces,
       decisions: [],
-      degraded: false,
+      degraded: registryRead.state === "unknown",
+      cached: true,
+      partition,
     });
   }
 
@@ -1285,9 +1451,10 @@ class Station {
         // `known: false`, never "known and empty", so tmux sessions and
         // legacy tabs list under "view unknown" instead of relaunching.
         listTmux: async () => ({ known: false as const }),
-        // S2: the station always provides the scan cache and the gateway
+        // S2: the station always provides the scan cache, snapshot cache and gateway
         // posture; the loader computes the restore plan from its own photo.
         scanCache: this.#scanCache,
+        snapshotCache: this.#snapshotCache,
         ...(useProgressive
           ? {
               progressivePortfolios: {
@@ -1295,6 +1462,13 @@ class Station {
                   ? { initialTab: this.#options.group ?? this.#state.activeTab }
                   : {}),
                 isAborted: () => this.#ended !== undefined || gen !== this.#hydrationGen,
+                popNextPriorityGroup: () => this.#hydrationPriorityQueue.shift(),
+                subscribePriority: (listener) => {
+                  this.#hydrationPriorityListeners.add(listener);
+                  return () => {
+                    this.#hydrationPriorityListeners.delete(listener);
+                  };
+                },
                 onPortfolioHydrated: (partial) => {
                   if (this.#ended !== undefined || gen !== this.#hydrationGen) return;
                   if (partial.workspaces.every((w) => w.loaded !== false)) {
@@ -1720,6 +1894,8 @@ class Station {
       if (
         this.#started &&
         !this.#consultationMode &&
+        snapshot.cached !== true &&
+        workspace.cached !== true &&
         isOpen &&
         isLoaded &&
         workspace.restorable !== undefined
@@ -1815,6 +1991,8 @@ class Station {
     workspaceTitle?: string,
   ): void {
     for (const row of rows) {
+      // ARCH.md §1 L3.1 & L3.3: cached rows and owner-stopped rows NEVER authorize launches.
+      if (row.cached === true || row.reason === "stopped-by-owner") continue;
       if (row.relaunch === undefined || row.reason !== "launch") continue;
       if (this.#options.lazy === true) {
         this.#relaunchStates.set(row.key, { state: "deferred" });
@@ -2048,9 +2226,18 @@ class Station {
             const fresh = this.#rawSnapshot?.workspaces
               .flatMap((workspace) => workspace.restorable ?? [])
               .find((row) => row.key === next.restorableKey);
-            if (fresh?.relaunch === undefined) {
-              this.#relaunchStates.set(next.key, { state: "failed", code: "plan-refused" });
-              this.#emit({ type: "relaunch", key: next.key, phase: "failed", code: "plan-refused" });
+            if (
+              fresh?.relaunch === undefined ||
+              fresh.cached === true ||
+              fresh.reason === "stopped-by-owner"
+            ) {
+              const refuseCode =
+                fresh?.reason === "stopped-by-owner" ? "stopped-by-owner" : "plan-refused";
+              this.#relaunchStates.set(next.key, {
+                state: refuseCode === "stopped-by-owner" ? "ended" : "failed",
+                code: refuseCode,
+              });
+              this.#emit({ type: "relaunch", key: next.key, phase: "failed", code: refuseCode });
               this.#dropPendingDisplay(next);
               if (!this.#ended) this.#redecorate();
               continue;
@@ -2058,6 +2245,31 @@ class Station {
           }
           const waiter = this.#relaunchWaiters.get(next.key);
           this.#relaunchWaiters.delete(next.key);
+          // ARCH.md §1 L3.1: recheck `stopped-by-owner` under the registry lock
+          // immediately before any PTY launch (overrides even P0).
+          const targetConvId =
+            extractResumedConvIdFromArgv(next.args) ??
+            (next.key.startsWith("pinned:") ? next.key.slice("pinned:".length) : undefined);
+          const ownerStopGate = this.#checkOwnerStopUnderLockIfLive({
+            ...(targetConvId !== undefined ? { convId: targetConvId } : {}),
+            ...(next.pendingName !== undefined ? { managedName: next.pendingName } : {}),
+          });
+          if (!ownerStopGate.ok) {
+            this.#relaunchStates.set(next.key, {
+              state: ownerStopGate.code === "stopped-by-owner" ? "ended" : "failed",
+              code: ownerStopGate.code,
+            });
+            this.#emit({
+              type: "relaunch",
+              key: next.key,
+              phase: "failed",
+              code: ownerStopGate.code,
+            });
+            this.#dropPendingDisplay(next);
+            if (!this.#ended) this.#redecorate();
+            waiter?.({ ok: false, code: ownerStopGate.code, stdout: "", stderr: "" });
+            continue;
+          }
           // NB-16: the guard is re-read when the entry reaches the head of
           // the file. A refusal fails the entry with its code before any
           // port call; the waiter maps it to its card below.
@@ -2329,6 +2541,7 @@ class Station {
         const selectedWs = this.#rawSnapshot?.workspaces[action.index];
         if (selectedWs !== undefined) {
           const wKey = workspaceKeyOf(selectedWs);
+          this.#prioritizePortfolioHydration(wKey);
           this.#persist(withActiveTab(this.#state, wKey));
           // Each tab remembers its last displayed session (r2 §2.3, ARCH.md §1 L1.1).
           const remembered = rememberedSessionForGroup(this.#state, wKey, selectedWs.title);
@@ -2351,9 +2564,20 @@ class Station {
         // Panel-internal read-only toggles: ZERO acquisitions and ZERO launches.
       } else if (action.type === "toggle-portfolio") {
         this.#humanActivatedLine = true;
+        if (action.open) {
+          const matchedWs = this.#rawSnapshot?.workspaces.find((w) =>
+            action.groupKey !== undefined
+              ? workspaceKeyOf(w) === action.groupKey
+              : w.title === action.tab,
+          );
+          this.#prioritizePortfolioHydration(
+            matchedWs ? workspaceKeyOf(matchedWs) : action.groupKey,
+          );
+        }
         this.#togglePortfolio(action.tab, action.open, action.groupKey);
       } else if (action.type === "activate-pinned-session") {
         this.#humanActivatedLine = true;
+        this.#prioritizePortfolioHydration(action.groupKey);
         this.#activatePinnedSession(
           action.tab,
           action.convId,
@@ -3393,10 +3617,15 @@ class Station {
     if (this.#ended) return;
 
     if (!this.#initialRefreshDone && this.#initialRefreshPromise !== undefined) {
-      await Promise.race([
-        this.#initialRefreshPromise.then(() => undefined, () => undefined),
-        this.#waitForEnd(),
-      ]);
+      const endSub = this.#subscribeEnd();
+      try {
+        await Promise.race([
+          this.#initialRefreshPromise.then(() => undefined, () => undefined),
+          endSub.promise,
+        ]);
+      } finally {
+        endSub.unsubscribe();
+      }
       if (this.#ended) return;
     }
 
@@ -3408,6 +3637,16 @@ class Station {
     let pin = readCurrentPin();
     if (pin?.sessionId !== undefined) {
       this.#requestActivation(pin.sessionId, false);
+      return;
+    }
+
+    // ARCH.md §1 L3.1: neither restore nor a click relaunches a conversation
+    // stopped by the owner (even in P0), until a named human Resume succeeds.
+    if (pin?.stoppedByOwner === true || pin?.reason === "stopped-by-owner") {
+      const outcomeNote = pin.stopOutcome === "effect.unknown" ? " (effect.unknown)" : "";
+      const cardText = `${label}: stopped-by-owner${outcomeNote} — reprendre via h2a resume ${label}`;
+      this.#emit({ type: "card", kind: "ended", sessionId: convId, text: cardText });
+      this.#showCard([cardText], this.#t("station.card.dismiss"));
       return;
     }
 
@@ -3436,6 +3675,27 @@ class Station {
       this.#requestActivation(pin.sessionId, false);
       return;
     }
+    if (pin?.stoppedByOwner === true || pin?.reason === "stopped-by-owner") {
+      const outcomeNote = pin.stopOutcome === "effect.unknown" ? " (effect.unknown)" : "";
+      const cardText = `${label}: stopped-by-owner${outcomeNote} — reprendre via h2a resume ${label}`;
+      this.#emit({ type: "card", kind: "ended", sessionId: convId, text: cardText });
+      this.#showCard([cardText], this.#t("station.card.dismiss"));
+      return;
+    }
+    const stopGate = this.#checkOwnerStopUnderLockIfLive({
+      convId,
+      ...(pin?.relaunch?.name !== undefined ? { managedName: pin.relaunch.name } : {}),
+    });
+    if (!stopGate.ok) {
+      const outcomeNote = stopGate.detail !== undefined ? ` (${stopGate.detail})` : "";
+      const cardText =
+        stopGate.code === "stopped-by-owner"
+          ? `${label}: stopped-by-owner${outcomeNote} — reprendre via h2a resume ${label}`
+          : `${label}: registre indisponible${outcomeNote}`;
+      this.#emit({ type: "card", kind: "ended", sessionId: convId, text: cardText });
+      this.#showCard([cardText], this.#t("station.card.dismiss"));
+      return;
+    }
     if (pin?.relaunch === undefined && pin?.activeElsewhere !== undefined) {
       await this.#refresher.maybeRefresh(true)?.catch(() => {});
       if (this.#ended) return;
@@ -3452,7 +3712,7 @@ class Station {
       }
     }
 
-    const relaunch = pin?.relaunch;
+    const relaunch = pin?.cached === true ? undefined : pin?.relaunch;
     if (relaunch === undefined) {
       this.#showCard(
         [`${label}: ${pin?.reason ?? "unresolved-conversation"} (${convId})`],
@@ -3478,34 +3738,38 @@ class Station {
         groupKey,
         workspaceTitle: tab,
         ...(relaunch.name !== undefined ? { pendingName: relaunch.name } : {}),
-        ...(hasPendingAhead
-          ? {
-              beforeRun: async () => {
-                const recheck = await this.#probeActiveWriterForConvId(convId, relaunch.name);
-                if (recheck.kind === "native") {
-                  this.#requestActivation(recheck.sessionId, false);
-                  return { ok: false, code: "active-elsewhere" };
-                }
-                if (recheck.kind === "external") {
-                  this.#externalActivePinned.set(convId, {
-                    writer: recheck.writer,
-                    seq: ++this.#snapshotSeq,
-                  });
-                  this.#redecorate();
-                  const cardText = `${label}: active ailleurs (${recheck.writer.detail})`;
-                  this.#emit({
-                    type: "card",
-                    kind: "controlled-elsewhere",
-                    sessionId: convId,
-                    text: cardText,
-                  });
-                  this.#showCard([cardText], this.#t("station.card.dismiss"));
-                  return { ok: false, code: "active-elsewhere" };
-                }
-                return { ok: true };
-              },
-            }
-          : {}),
+        beforeRun: async () => {
+          const lockedStop = this.#checkOwnerStopUnderLockIfLive({
+            convId,
+            ...(relaunch.name !== undefined ? { managedName: relaunch.name } : {}),
+          });
+          if (!lockedStop.ok) {
+            return { ok: false, code: lockedStop.code };
+          }
+          if (!hasPendingAhead) return { ok: true };
+          const recheck = await this.#probeActiveWriterForConvId(convId, relaunch.name);
+          if (recheck.kind === "native") {
+            this.#requestActivation(recheck.sessionId, false);
+            return { ok: false, code: "active-elsewhere" };
+          }
+          if (recheck.kind === "external") {
+            this.#externalActivePinned.set(convId, {
+              writer: recheck.writer,
+              seq: ++this.#snapshotSeq,
+            });
+            this.#redecorate();
+            const cardText = `${label}: active ailleurs (${recheck.writer.detail})`;
+            this.#emit({
+              type: "card",
+              kind: "controlled-elsewhere",
+              sessionId: convId,
+              text: cardText,
+            });
+            this.#showCard([cardText], this.#t("station.card.dismiss"));
+            return { ok: false, code: "active-elsewhere" };
+          }
+          return { ok: true };
+        },
       },
       true,
     );
@@ -3524,8 +3788,8 @@ class Station {
   /** S2 D2 from a restorable row: confirmed relaunch of the dead session. */
   #relaunchFromRow(key: string): void {
     const row = this.#readRelaunchRow(key);
-    // A line without tokens offers nothing: zero calls, never a guessed name.
-    if (!row?.relaunch) return;
+    // A line without tokens, cached, or stopped-by-owner offers nothing: zero calls.
+    if (!row?.relaunch || row.cached === true || row.reason === "stopped-by-owner") return;
     this.#humanActivatedLine = true;
     this.#showCard(
       [this.#t("station.confirm.relaunch", { session: row.label })],
@@ -3539,7 +3803,9 @@ class Station {
             await this.#refresher.maybeRefresh(true)?.catch(() => {});
             const fresh = this.#readRelaunchRow(key);
             this.#uncertainSince = undefined;
-            if (!fresh?.relaunch) return;
+            if (!fresh?.relaunch || fresh.cached === true || fresh.reason === "stopped-by-owner") {
+              return;
+            }
             this.#enqueueRowRelaunch(fresh);
           })();
           return;
@@ -3552,7 +3818,7 @@ class Station {
   /** S2: confirmed D2 effect shared by the row gesture and the end card. */
   #enqueueRowRelaunch(row: RightPanelRestorableRow): void {
     const relaunch = row.relaunch;
-    if (!relaunch) return;
+    if (!relaunch || row.cached === true || row.reason === "stopped-by-owner") return;
     const env: Record<string, string> = {};
     for (const pin of relaunch.env) {
       const at = pin.indexOf("=");
@@ -3567,29 +3833,33 @@ class Station {
         env,
         restorableKey: row.key,
         ...(relaunch.name !== undefined ? { pendingName: relaunch.name } : {}),
-        ...(convId !== undefined
-          ? {
-              beforeRun: async () => {
-                const check = await this.#probeActiveWriterForConvId(convId, relaunch.name);
-                if (check.kind === "native") {
-                  this.#requestActivation(check.sessionId, false);
-                  return { ok: false, code: "active-elsewhere" };
-                }
-                if (check.kind === "external") {
-                  const cardText = `${row.label}: active ailleurs (${check.writer.detail})`;
-                  this.#emit({
-                    type: "card",
-                    kind: "controlled-elsewhere",
-                    sessionId: convId,
-                    text: cardText,
-                  });
-                  this.#showCard([cardText], this.#t("station.card.dismiss"));
-                  return { ok: false, code: "active-elsewhere" };
-                }
-                return { ok: true };
-              },
-            }
-          : {}),
+        beforeRun: async () => {
+          const lockedStop = this.#checkOwnerStopUnderLockIfLive({
+            ...(convId !== undefined ? { convId } : {}),
+            ...(relaunch.name !== undefined ? { managedName: relaunch.name } : {}),
+          });
+          if (!lockedStop.ok) {
+            return { ok: false, code: lockedStop.code };
+          }
+          if (convId === undefined) return { ok: true };
+          const check = await this.#probeActiveWriterForConvId(convId, relaunch.name);
+          if (check.kind === "native") {
+            this.#requestActivation(check.sessionId, false);
+            return { ok: false, code: "active-elsewhere" };
+          }
+          if (check.kind === "external") {
+            const cardText = `${row.label}: active ailleurs (${check.writer.detail})`;
+            this.#emit({
+              type: "card",
+              kind: "controlled-elsewhere",
+              sessionId: convId,
+              text: cardText,
+            });
+            this.#showCard([cardText], this.#t("station.card.dismiss"));
+            return { ok: false, code: "active-elsewhere" };
+          }
+          return { ok: true };
+        },
       },
       true,
     );
@@ -4152,12 +4422,18 @@ class Station {
         return "same";
       }
     }
-    this.#freeze();
+    const deferFreeze = options.initial === true && fromLive === undefined;
+    if (!deferFreeze) {
+      this.#freeze();
+    }
     try {
       // t1 — read B at its owner.
       const owner = await this.#resolveOwner(sessionId);
       // The detach byte closes the station even in the middle of a switch.
       if (this.#ended) return "refused";
+      if (deferFreeze && (this.#humanActivatedLine || this.#request !== undefined)) {
+        return "refused";
+      }
       if (owner.state === "absent") return this.#refuse(sessionId, "absent");
       if (owner.state === "ambiguous-owner") return this.#refuse(sessionId, "ambiguous-owner");
       if (owner.state === "unknown") return this.#refuse(sessionId, "unknown-view");
@@ -4172,15 +4448,23 @@ class Station {
         return this.#refuse(sessionId, "host-silent");
       }
       if (this.#ended) return "refused";
+      if (deferFreeze && (this.#humanActivatedLine || this.#request !== undefined)) {
+        return "refused";
+      }
       if (state.status !== "running") return this.#refuse(sessionId, "ended", state);
 
       // t2 — hold B before leaving A.
       const held = await this.#hold(link, state, options.takeover === true);
-      if (this.#ended) {
+      if (this.#ended || (deferFreeze && (this.#humanActivatedLine || this.#request !== undefined))) {
         if (held.ok) await this.#giveBack(link, held);
         return "refused";
       }
       if (!held.ok) return this.#refuse(sessionId, held.reason, held.state ?? state);
+
+      // Freeze only for the brief terminal paint + sentinel when initial acquisition deferred it.
+      if (deferFreeze) {
+        this.#freeze();
+      }
 
       // t3 — leave A (or discard a view that already ended on a card).
       if (fromLive !== undefined) {
@@ -4329,16 +4613,24 @@ class Station {
     const current = view.active;
     if (current === undefined) return;
     try {
-      const readRace = await Promise.race([
-        current.client
-          .readOutput(
-            view.sessionId,
-            view.seq,
-            NATIVE_TERMINAL_INTERACTIVE_READ_TIMEOUT_MS,
-          )
-          .then((replay) => ({ aborted: false as const, replay })),
-        this.#waitForEnd().then(() => ({ aborted: true as const })),
-      ]);
+      const endSub = this.#subscribeEnd();
+      let readRace:
+        | { aborted: false; replay: Awaited<ReturnType<typeof current.client.readOutput>> }
+        | { aborted: true };
+      try {
+        readRace = await Promise.race([
+          current.client
+            .readOutput(
+              view.sessionId,
+              view.seq,
+              NATIVE_TERMINAL_INTERACTIVE_READ_TIMEOUT_MS,
+            )
+            .then((replay) => ({ aborted: false as const, replay })),
+          endSub.promise.then(() => ({ aborted: true as const })),
+        ]);
+      } finally {
+        endSub.unsubscribe();
+      }
       if (readRace.aborted || this.#ended || this.#view !== view) return;
       const replay = readRace.replay;
       // Retained bytes repainted at a switch (or after a gap) are a catch-up:
@@ -4516,15 +4808,31 @@ class Station {
 
   // --- lifecycle ----------------------------------------------------------------
 
-  #waitForEnd(): Promise<void> {
-    if (this.#ended) return Promise.resolve();
-    return new Promise((resolve) => {
-      const done = (): void => {
-        this.#endWaiters.delete(done);
+  /**
+   * ARCH.md §1 L3.4: subscribe to station end with explicit unsubscribe so
+   * repeated `readOutput` waits in `#follow` never accumulate leaked listeners.
+   */
+  #subscribeEnd(): { promise: Promise<void>; unsubscribe: () => void } {
+    if (this.#ended) {
+      return { promise: Promise.resolve(), unsubscribe: () => {} };
+    }
+    let done: (() => void) | undefined;
+    const promise = new Promise<void>((resolve) => {
+      done = (): void => {
+        if (done !== undefined) this.#endWaiters.delete(done);
         resolve();
       };
       this.#endWaiters.add(done);
     });
+    return {
+      promise,
+      unsubscribe: () => {
+        if (done !== undefined) {
+          this.#endWaiters.delete(done);
+          done = undefined;
+        }
+      },
+    };
   }
 
   #end(reason: "detach" | "stdin-end" | "terminate"): void {
@@ -4616,6 +4924,13 @@ class Station {
     const layoutCfg = normalizeLayoutConfig(config?.layout);
     const hasConfiguredLocalGroups = layoutCfg.groups.some((g) => !g.remote);
     this.#consultationMode = this.#options.lazy === true && hasConfiguredLocalGroups;
+    this.#snapshotCache =
+      options?.snapshotOptions?.snapshotCache ??
+      new PartitionedSnapshotCache(
+        this.#options.statePath !== undefined
+          ? { filePath: join(dirname(this.#options.statePath), "station-snapshot-cache.json") }
+          : {},
+      );
     const panelSide = options?.side ?? resolvePanelSide(config);
     const initial =
       (this.#consultationMode ? this.#quickInitialPortfolioSnapshot() : undefined) ??
@@ -4704,15 +5019,27 @@ class Station {
       // hosts; paint the configured groups & pinned sessions immediately and
       // let native inventory merge live status indicators asynchronously.
     } else if (shellSeed !== undefined) {
+      // ARCH.md §1 L3.2: paint clickable local shell immediately (at most 15 ms
+      // grace for instant in-memory mocks) so slow/silent hosts never stall
+      // interactive readiness beyond 1 s.
       await Promise.race([
         initialRefresh.then(() => undefined, () => undefined),
         new Promise<void>((resolve) => {
-          const t = setTimeout(resolve, 120);
+          const t = setTimeout(resolve, 15);
           t.unref?.();
         }),
       ]);
     } else {
-      await initialRefresh;
+      // 0-group config (`ARCH.md §1 L3.5`): wait up to 30 ms for fast/empty
+      // local state; if hosts are slow or silent, enter the interactive pane
+      // immediately so Ctrl-\ and panel interactions stay responsive <= 1 s.
+      await Promise.race([
+        initialRefresh.then(() => undefined, () => undefined),
+        new Promise<void>((resolve) => {
+          const t = setTimeout(resolve, 30);
+          t.unref?.();
+        }),
+      ]);
     }
 
     const resolveInitialContext = () => {
@@ -4772,7 +5099,7 @@ class Station {
     let ttyState: TtyState | undefined;
     let uninstallSuspend: (() => void) | undefined;
     let terminated = false;
-    const restoreStationTty = (onReset?: () => void): void => {
+    const restoreStationTty = (onReset?: () => void, sttyBudgetMs = 120): void => {
       const doReset = (): void => {
         try {
           const view = this.#view;
@@ -4789,7 +5116,7 @@ class Station {
         }
       };
       if (ttyState) {
-        restoreTtyState(ttyState, stdin, doReset);
+        restoreTtyState(ttyState, stdin, doReset, createBoundedSttySpawn(sttyBudgetMs));
       } else {
         doReset();
       }
@@ -4923,41 +5250,81 @@ class Station {
           );
         }
 
-        if (!initialDone && shellSeed !== undefined && !this.#ended) {
-          // Slow hosts/scans: paint clickable initial portfolio shell right away
-          // so clicks and Ctrl-\ work within <= 1 s while inventory completes.
-          this.#applySnapshot(shellSeed);
+        if (!initialDone && !this.#ended) {
+          // Slow/silent hosts (with configured groups OR 0-group config): paint
+          // clickable initial shell right away so clicks and Ctrl-\ work within
+          // <= 1 s while native inventory completes asynchronously.
+          const seedToPaint =
+            shellSeed ??
+            buildRightPanelSnapshot({
+              currentSessionId: this.#displayed?.id ?? "",
+              groups: [],
+              decisions: [],
+              degraded: false,
+              cached: true,
+            });
+          this.#applySnapshot(seedToPaint);
           if (opened) {
             this.#stdout.write(H2A_OUTER_MOUSE_ENABLE);
             this.#panel.paint();
             this.#gate = "open";
           }
-          await Promise.race([
-            initialRefresh.then(() => undefined, () => undefined),
-            this.#waitForEnd(),
-          ]);
+          const endSub = this.#subscribeEnd();
+          try {
+            await Promise.race([
+              initialRefresh.then(() => undefined, () => undefined),
+              endSub.promise,
+            ]);
+          } finally {
+            endSub.unsubscribe();
+          }
           if (this.#ended) return this.#exitCode;
+          const postInit = resolveInitialContext();
+          if (
+            postInit.candidates.length === 0 &&
+            postInit.restorable.length === 0 &&
+            (postInit.snapshot?.workspaces.length ?? 0) === 0
+          ) {
+            const key =
+              this.#inventory !== undefined && !this.#inventory.complete
+                ? "station.refusal.inventoryUnknown"
+                : "station.refusal.noSession";
+            const reason =
+              this.#inventory?.hosts.find((host) => host.reason)?.reason ?? "unknown";
+            this.#emit({ type: "notice", key });
+            this.#stdout.write(`[h2a] ${this.#t(key, { reason: singleLine(reason) })}\r\n`);
+            this.#exitCode = 1;
+            return 1;
+          }
           this.#noticeOtherControllers();
         }
 
         const { snapshot, candidates } = resolveInitialContext();
 
         await this.#reacquireAllGuards();
-        // S2 & ARCH.md §1 L1.2: only open, hydrated portfolios enqueue initial
-        // launches lazily — and when `restore [group]` was passed, restrict
-        // the launch queue strictly to the requested group!
+        // S2 & ARCH.md §1 L1.2 & L3.3: only open, hydrated, non-cached portfolios
+        // enqueue initial launches lazily — and when `restore [group]` was passed,
+        // restrict the launch queue strictly to the requested group!
         const scopedKeys = this.#resolveScopedGroupKeys(snapshot?.workspaces ?? []);
-        for (const workspace of snapshot?.workspaces ?? []) {
-          if (workspace.open === false || workspace.loaded === false) continue;
-          const wKey = workspaceKeyOf(workspace);
-          if (scopedKeys !== undefined && !scopedKeys.has(wKey)) continue;
-          this.#startRelaunchFile(workspace.restorable ?? [], wKey, workspace.title);
+        if (snapshot?.cached !== true) {
+          for (const workspace of snapshot?.workspaces ?? []) {
+            if (
+              workspace.open === false ||
+              workspace.loaded === false ||
+              workspace.cached === true
+            ) {
+              continue;
+            }
+            const wKey = workspaceKeyOf(workspace);
+            if (scopedKeys !== undefined && !scopedKeys.has(wKey)) continue;
+            this.#startRelaunchFile(workspace.restorable ?? [], wKey, workspace.title);
+          }
         }
         let shown = false;
         this.#quietRefusals = true;
         try {
           for (const candidate of candidates) {
-            if (this.#ended) break;
+            if (this.#ended || this.#humanActivatedLine || this.#request !== undefined) break;
             if ((await this.#switchTo(candidate, { initial: true })) === "displayed") {
               shown = true;
               break;
@@ -4966,7 +5333,7 @@ class Station {
         } finally {
           this.#quietRefusals = false;
         }
-        if (!shown && !this.#ended) {
+        if (!shown && !this.#ended && this.#request === undefined) {
           // Nothing could be displayed (every session is held elsewhere, as when
           // restore tabs are still open): the panel lists them all and takes the
           // keyboard, so a session can be chosen — and taken only on confirmation.
@@ -4975,6 +5342,8 @@ class Station {
           );
           this.#panel.setOpen(true, { focus: true });
           this.#panel.paint();
+          this.#gate = "open";
+        } else if (!this.#ended) {
           this.#gate = "open";
         }
       }
@@ -5012,6 +5381,11 @@ class Station {
         await this.#pause(pauseMs);
       }
     } finally {
+      // ARCH.md §1 L3.4: single global <= 500 ms shutdown budget (450 ms internal
+      // target with safety margin) covering TTY restore, input drain, active lease
+      // release, and transport close — WITHOUT killing any native PTY sessions.
+      const shutdownDeadline = Date.now() + 450;
+      const remainingShutdownMs = (): number => Math.max(0, shutdownDeadline - Date.now());
       const reason = this.#ended ?? "terminate";
       this.#closing = true;
       try {
@@ -5026,7 +5400,7 @@ class Station {
             );
             this.#runtime.saveTerminalReset?.("");
           }
-        });
+        }, Math.min(120, Math.max(20, remainingShutdownMs())));
       } finally {
         this.#runtime.offTerminate?.(terminate);
         this.#runtime.offResize(resize);
@@ -5035,23 +5409,29 @@ class Station {
         stdin.removeListener("end", onEnd);
         stdin.pause();
         const view = this.#view;
-        if (view) {
-          view.detached = true;
-          await view.drainInputPump();
-        }
         this.#refresher.dispose();
         this.#panel.dispose();
         if (view) {
-          await Promise.race([
-            view.releaseActive().catch(() => {}),
-            new Promise<void>((resolve) => {
-              const t = setTimeout(resolve, 500);
-              t.unref?.();
-            }),
-          ]);
+          view.detached = true;
+          const budgetMs = remainingShutdownMs();
+          if (budgetMs > 0) {
+            await Promise.race([
+              (async () => {
+                await view.drainInputPump().catch(() => {});
+                if (remainingShutdownMs() > 0) {
+                  await view.releaseActive().catch(() => {});
+                }
+              })(),
+              new Promise<void>((resolve) => {
+                const t = setTimeout(resolve, budgetMs);
+                t.unref?.();
+              }),
+            ]);
+          }
           view.dispose();
         }
         // The guards are persisted: a relaunch takes them again on old hosts.
+        // Closing transport links never kills child PTY sessions.
         for (const socketPath of [...this.#links.keys()]) this.#dropLink(socketPath);
         this.#emit({ type: "closed", reason });
       }

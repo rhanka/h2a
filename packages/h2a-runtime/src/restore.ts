@@ -310,6 +310,101 @@ export async function discoverSessionsAsync(
   return out;
 }
 
+/**
+ * Scoped asynchronous transcript discovery for a single portfolio's projects
+ * (`ARCH.md §1 L3.3`): stats/reads ONLY the Claude project directories belonging
+ * to `allowedProjects` so clicking any portfolio hydrates in <= 1 s without
+ * walking unrelated directories in `~/.claude/projects`.
+ */
+export async function discoverSessionsForProjectsAsync(
+  maxAgeMs = 48 * 3600 * 1000,
+  home: string = homedir(),
+  allowedProjects: ReadonlySet<string>,
+  yieldEvery = 16,
+  isAborted?: () => boolean,
+): Promise<DiscoveredSession[]> {
+  if (allowedProjects.size === 0) return [];
+  const src = join(home, "src");
+  const cutoff = Date.now() - maxAgeMs;
+  const out: DiscoveredSession[] = [];
+  let processed = 0;
+  const maybeYield = async (): Promise<void> => {
+    processed += 1;
+    if (processed % yieldEvery === 0) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  };
+
+  const claudeRoot = join(home, ".claude", "projects");
+  const claudePrefix = `${encodeCwd(src)}-`;
+  if (existsSync(claudeRoot)) {
+    const encodedTargets = new Map<string, string>();
+    for (const proj of allowedProjects) {
+      encodedTargets.set(`${claudePrefix}${encodeCwd(proj).replace(/^-+/, "")}`, proj);
+      // Also match direct encodeCwd(join(src, proj)) verbatim (handles nested paths like `matchID/matchID`).
+      encodedTargets.set(encodeCwd(join(src, proj)), proj);
+    }
+    let dirNames: string[];
+    try {
+      dirNames = readdirSync(claudeRoot);
+    } catch {
+      dirNames = [];
+    }
+    for (const dirName of dirNames) {
+      if (isAborted?.()) return out;
+      if (!dirName.startsWith(claudePrefix)) continue;
+      let matches = encodedTargets.has(dirName);
+      if (!matches) {
+        const remainder = dirName.slice(claudePrefix.length);
+        for (const proj of allowedProjects) {
+          const encProj = encodeCwd(proj).replace(/^-+/, "");
+          if (remainder === encProj || remainder.startsWith(`${encProj}-`)) {
+            matches = true;
+            break;
+          }
+        }
+      }
+      if (!matches) continue;
+      const encodedProject = dirName.slice(claudePrefix.length);
+      const fallbackCwd = join(src, encodedProject);
+      const dir = join(claudeRoot, dirName);
+      let entries: string[];
+      try {
+        entries = readdirSync(dir);
+      } catch {
+        continue;
+      }
+      for (const f of entries) {
+        if (isAborted?.()) return out;
+        if (!f.endsWith(".jsonl")) continue;
+        await maybeYield();
+        const file = join(dir, f);
+        const st = safeStat(file);
+        if (!st || st.mtimeMs < cutoff) continue;
+        const meta = firstLineJson(file);
+        const transcriptCwd = meta?.cwd ?? meta?.payload?.cwd;
+        const cwd =
+          typeof transcriptCwd === "string" && transcriptCwd.startsWith(`${src}/`)
+            ? transcriptCwd
+            : fallbackCwd;
+        const cst = safeStat(cwd);
+        if (!cst || !statSync(cwd).isDirectory()) continue;
+        const project = projectForCwd(src, cwd);
+        if (!project || !allowedProjects.has(project)) continue;
+        out.push({
+          project,
+          mtimeMs: st.mtimeMs,
+          tool: "claude",
+          sid: f.replace(/\.jsonl$/, ""),
+          cwd: join(src, project),
+          restoreClass: "unclassified",
+        });
+      }
+    }
+  }
+  return out;
+}
+
 /** Snapshot the external evidence once, rather than trusting a registry default. */
 export function legacySessionEvidence(
   home: string = homedir(),
@@ -896,15 +991,18 @@ export function restoreStation(opts: RestoreStationOptions = {}): number {
     say("station.notice.windowOpened");
     return 0;
   }
-  // S2: the parent takes no photo and computes no plan for the station. Its
-  // only read is the registry; the station process computes one plan on one
-  // photo. The group travels over the bridge and becomes the initial tab.
-  const registryRead = (opts.registry ?? (() => loadRegistry()))();
-  if (registryRead.state === "unknown") {
-    stderr.write(
-      `[h2a] restore refused: the local registry is unreadable (${registryRead.reason}); nothing was launched (fail closed).\n`,
-    );
-    return 1;
+  // ARCH.md §1 L3.2: do NOT scan/parse the registry synchronously in the parent
+  // process before spawning the station bridge — the station owns its single
+  // local read and degrades fail-closed when unreadable. Keep the injectable
+  // `opts.registry` seam for deterministic unit tests.
+  if (opts.registry !== undefined) {
+    const registryRead = opts.registry();
+    if (registryRead.state === "unknown") {
+      stderr.write(
+        `[h2a] restore refused: the local registry is unreadable (${registryRead.reason}); nothing was launched (fail closed).\n`,
+      );
+      return 1;
+    }
   }
   const bridge: string[] = ["station", "--state-file", opts.statePath ?? stationStatePath()];
   if (opts.group !== undefined) bridge.push("--group", opts.group);

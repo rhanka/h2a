@@ -192,11 +192,46 @@ export type SttySpawn = (
   options: { readonly stdinFd: number; readonly capture: boolean },
 ) => SttySaveResult;
 
+/**
+ * Bounded timeout for synchronous `stty` invocations (`ARCH.md §1 L3.2 & L3.4`):
+ * `stty` normally finishes in < 5 ms; capping at 120 ms guarantees it can never
+ * stall startup past 1 s or blow the 500 ms `Ctrl-\` exit budget.
+ */
+export const DEFAULT_STTY_TIMEOUT_MS = 120;
+
+export function createBoundedSttySpawn(
+  budgetMs = DEFAULT_STTY_TIMEOUT_MS,
+): SttySpawn {
+  const deadline = Date.now() + Math.max(10, budgetMs);
+  let timedOut = false;
+  return (args, { stdinFd, capture }) => {
+    if (timedOut) return { status: null };
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      timedOut = true;
+      return { status: null };
+    }
+    const result = spawnSync("stty", [...args], {
+      stdio: [stdinFd, capture ? "pipe" : "ignore", "ignore"],
+      encoding: "utf8",
+      timeout: Math.max(10, Math.min(budgetMs, remaining)),
+    });
+    if (
+      (result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT" ||
+      result.signal === "SIGTERM" ||
+      result.signal === "SIGKILL"
+    ) {
+      timedOut = true;
+    }
+    return result as SttySaveResult;
+  };
+}
+
 const defaultSttySpawn: SttySpawn = (args, { stdinFd, capture }) => {
   const result = spawnSync("stty", [...args], {
     stdio: [stdinFd, capture ? "pipe" : "ignore", "ignore"],
     encoding: "utf8",
-    timeout: 1_500,
+    timeout: DEFAULT_STTY_TIMEOUT_MS,
   });
   return result as SttySaveResult;
 };
@@ -998,7 +1033,7 @@ export function enterRawOutputTty(
   stdout?: TtyStdout,
   options: EnterRawOutputTtyOptions = {},
 ): TtyState {
-  const stty = options.stty ?? defaultSttySpawn;
+  const stty = options.stty ?? createBoundedSttySpawn(DEFAULT_STTY_TIMEOUT_MS);
   const platform = options.platform ?? process.platform;
   const state = saveTtyState(stdin, {
     stdout,
