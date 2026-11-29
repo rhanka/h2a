@@ -19,6 +19,10 @@ import {
   readRemoteConfig,
   writeRemoteConfig,
   DEFAULT_H2A_COMMAND,
+  getLayoutConfig,
+  isLayoutGroupOpen,
+  setLayoutConfig,
+  setLayoutGroupOpen,
   type PluginEntry,
 } from "./config.js";
 
@@ -250,5 +254,40 @@ describe("sentropic federations in user config (read-only for agents)", () => {
     setMaxConcurrent(16);
     expect(readRemoteConfig().sentropic).toEqual(rawSentropic);
     expect(readRemoteConfig().maxConcurrent).toBe(16);
+  });
+});
+
+describe("portfolio open/closed state in layout.groups (L1)", () => {
+  it("treats omitted open as true and respects explicit booleans", () => {
+    expect(isLayoutGroupOpen(undefined)).toBe(true);
+    expect(isLayoutGroupOpen({})).toBe(true);
+    expect(isLayoutGroupOpen({ open: true })).toBe(true);
+    expect(isLayoutGroupOpen({ open: false })).toBe(false);
+  });
+
+  it("persists open/false cleanly via setLayoutGroupOpen without clobbering unrelated config", () => {
+    writeRemoteConfig({
+      sentropic: { defaultFederation: "alpha", federations: [] },
+      layout: {
+        maxAgeHours: 72,
+        groups: [
+          { title: "portfolio 1", projects: ["h2a"] },
+          { title: "portfolio 2", projects: ["st-assistant"], open: false },
+        ],
+      },
+    });
+    expect(isLayoutGroupOpen(getLayoutConfig().groups[0])).toBe(true);
+    expect(isLayoutGroupOpen(getLayoutConfig().groups[1])).toBe(false);
+
+    const closed = setLayoutGroupOpen("portfolio 1", false);
+    expect(closed).toMatchObject({ found: true, changed: true, group: { title: "portfolio 1", open: false } });
+    expect(getLayoutConfig().groups[0]?.open).toBe(false);
+    expect(readRemoteConfig().layout?.maxAgeHours).toBe(72);
+    expect(readRemoteConfig().sentropic).toEqual({ defaultFederation: "alpha", federations: [] });
+
+    const opened = setLayoutGroupOpen("portfolio 2", true);
+    expect(opened).toMatchObject({ found: true, changed: true, group: { title: "portfolio 2", open: true } });
+    expect(setLayoutGroupOpen("portfolio 2", true)).toMatchObject({ found: true, changed: false });
+    expect(setLayoutGroupOpen("missing-portfolio", false)).toEqual({ found: false, changed: false });
   });
 });

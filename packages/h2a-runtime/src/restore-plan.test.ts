@@ -1478,3 +1478,103 @@ describe("S2 step 1 — relaunch tokens mirror tabCommand, profile by profile an
     }
   });
 });
+
+describe("L1 — closed portfolios (open: false) stay unlaunched on restore", () => {
+  it("excludes closed groups from windows and does not leak their projects into shared pools", () => {
+    const cfg: LayoutConfig = {
+      maxAgeHours: 48,
+      maxPerWindow: 12,
+      sharedWindows: 2,
+      multiSession: {},
+      multiSessionDefault: 3,
+      groups: [
+        { title: "portfolio 1", projects: ["alpha"] },
+        { title: "portfolio 2", projects: ["beta"], open: false },
+      ],
+    };
+    const grouped = groupSessionsWithClassification(
+      [
+        {
+          project: "alpha",
+          mtimeMs: 100,
+          tool: "claude",
+          sid: "11111111-1111-4111-8111-111111111101",
+          cwd: "/src/alpha",
+          origin: "registry",
+          label: "a1",
+          restoreClass: "human",
+        },
+        {
+          project: "beta",
+          mtimeMs: 200,
+          tool: "claude",
+          sid: "11111111-1111-4111-8111-111111111102",
+          cwd: "/src/beta",
+          origin: "registry",
+          label: "b1",
+          restoreClass: "human",
+        },
+      ],
+      cfg,
+    );
+    expect(grouped.windows.map((w) => w.title)).toEqual(["portfolio 1"]);
+    expect(grouped.classifications.find((c) => c.label === "b1")).toMatchObject({
+      outcome: "refused",
+      reason: "portfolio-closed",
+      detail: "portfolio 2",
+    });
+
+    const plan = buildRestorePlan({
+      home: "/home/user",
+      config: cfg,
+      registryRead: {
+        state: "ok",
+        entries: [
+          {
+            id: "h2a-alpha",
+            tool: "claude",
+            kind: "local-native",
+            cwd: "/src/alpha",
+            tmuxSession: "h2a-alpha",
+            label: "a1",
+            convId: "11111111-1111-4111-8111-111111111101",
+            enrolledAt: "2026-11-28T00:00:00.000Z",
+            lastSeenAt: "2026-11-28T00:00:00.000Z",
+            source: "run",
+            sessionClass: "human",
+          },
+          {
+            id: "h2a-beta",
+            tool: "claude",
+            kind: "local-native",
+            cwd: "/src/beta",
+            tmuxSession: "h2a-beta",
+            label: "b1",
+            convId: "11111111-1111-4111-8111-111111111102",
+            enrolledAt: "2026-11-28T00:00:00.000Z",
+            lastSeenAt: "2026-11-28T00:00:00.000Z",
+            source: "run",
+            sessionClass: "human",
+          },
+        ],
+      },
+      scanned: [],
+      hostView: {
+        tmux: { known: true, sessions: [] },
+        native: { known: true, complete: true, sessions: [] },
+      },
+      evidence: { home: "/home/user", liveTmuxSessions: [] },
+    });
+    expect(plan.ok).toBe(true);
+    if (plan.ok) {
+      expect(plan.windows.map((w) => w.title)).toEqual(["portfolio 1"]);
+      expect(plan.total).toBe(1);
+      const closed = plan.classifications.find((c) => c.label === "b1");
+      expect(closed).toMatchObject({
+        outcome: "refused",
+        reason: "portfolio-closed",
+        detail: "portfolio 2",
+      });
+    }
+  });
+});

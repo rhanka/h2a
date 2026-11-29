@@ -264,7 +264,11 @@ import {
   type LegacySessionEvidence,
   type RestoreOptions,
 } from "./restore.js";
-import { getLayoutConfig } from "./config.js";
+import {
+  getLayoutConfig,
+  isLayoutGroupOpen,
+  setLayoutGroupOpen,
+} from "./config.js";
 import { humanOutputText } from "./human-output.js";
 import { resolvePinnedLaunchEntries } from "./resume-launch-options.js";
 import {
@@ -10915,6 +10919,60 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
           process.stdout.write(`  - ${t.label}  ${t.cwd}\n      ${t.cmd}\n`);
         }
       }
+    });
+
+  layoutCommand
+    .command("ls")
+    .alias("portfolios")
+    .description("List configured portfolios (`layout.groups`) and their open/closed state")
+    .option("--json", "emit structured JSON")
+    .action((opts: { json?: boolean }) => {
+      const cfg = getLayoutConfig();
+      const rows = cfg.groups.map((g) => ({
+        title: g.title,
+        open: isLayoutGroupOpen(g),
+        remote: g.remote === true,
+        projects: g.projects ?? [],
+      }));
+      if (opts.json) {
+        process.stdout.write(JSON.stringify({ kind: "h2a.layout.portfolios", groups: rows }, null, 2) + "\n");
+        return;
+      }
+      if (rows.length === 0) {
+        process.stdout.write("[h2a] no portfolios configured\n");
+        return;
+      }
+      for (const row of rows) {
+        const state = row.open ? "open" : "closed";
+        const kind = row.remote ? " remote" : "";
+        process.stdout.write(`${row.open ? "▾" : "▸"} ${row.title} [${state}${kind}] (${row.projects.length} project(s))\n`);
+      }
+    });
+
+  layoutCommand
+    .command("open <portfolio>")
+    .description("Open a configured portfolio (`layout.groups[].open = true`) and persist to config")
+    .action((portfolio: string) => {
+      const res = setLayoutGroupOpen(portfolio, true);
+      if (!res.found) {
+        process.stderr.write(`[h2a] portfolio not found: "${portfolio}"\n`);
+        process.exitCode = 1;
+        return;
+      }
+      process.stdout.write(`[h2a] portfolio "${portfolio}" opened${res.changed ? " (saved)" : " (already open)"}\n`);
+    });
+
+  layoutCommand
+    .command("close <portfolio>")
+    .description("Close a configured portfolio (`layout.groups[].open = false`) so restore skips it and persist to config")
+    .action((portfolio: string) => {
+      const res = setLayoutGroupOpen(portfolio, false);
+      if (!res.found) {
+        process.stderr.write(`[h2a] portfolio not found: "${portfolio}"\n`);
+        process.exitCode = 1;
+        return;
+      }
+      process.stdout.write(`[h2a] portfolio "${portfolio}" closed${res.changed ? " (saved)" : " (already closed)"}\n`);
     });
 
   program

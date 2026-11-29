@@ -1043,4 +1043,88 @@ describe("S2 canal des restaurables (plan 09-S2)", () => {
     await buildLiveRightPanelSnapshot({ ...opts, nowMs: 61_000 });
     expect(scanCalls).toBe(2);
   });
+
+  it("keeps closed portfolios (open: false) with accurate sessionCount and non-launching restorable rows", async () => {
+    const home = makeTempDir("h2a-panel-closed-portfolio-");
+    const registryPath = join(home, "registry.json");
+    const entries: RegistryEntry[] = [
+      {
+        id: "open-1",
+        tool: "claude",
+        kind: "local-native",
+        cwd: join(home, "src", "proj-open"),
+        tmuxSession: "h2a-open-1",
+        label: "open-1",
+        convId: "11111111-1111-4111-8111-111111111101",
+        enrolledAt: "2026-11-28T10:00:00.000Z",
+        lastSeenAt: "2026-11-28T10:00:00.000Z",
+        source: "run",
+        sessionClass: "human",
+      },
+      {
+        id: "closed-dead-1",
+        tool: "claude",
+        kind: "local-native",
+        cwd: join(home, "src", "ab-assistant"),
+        tmuxSession: "h2a-closed-dead-1",
+        label: "ab-1",
+        convId: "11111111-1111-4111-8111-111111111102",
+        enrolledAt: "2026-11-28T10:00:00.000Z",
+        lastSeenAt: "2026-11-28T10:00:00.000Z",
+        source: "run",
+        sessionClass: "human",
+      },
+      {
+        id: "closed-dead-2",
+        tool: "claude",
+        kind: "local-native",
+        cwd: join(home, "src", "airbus-ops"),
+        tmuxSession: "h2a-closed-dead-2",
+        label: "ab-2",
+        convId: "11111111-1111-4111-8111-111111111103",
+        enrolledAt: "2026-11-28T09:59:00.000Z",
+        lastSeenAt: "2026-11-28T09:59:00.000Z",
+        source: "run",
+        sessionClass: "human",
+      },
+    ];
+    writeRegistry(registryPath, entries);
+
+    const config: RemoteCliConfig = {
+      layout: {
+        maxAgeHours: 48,
+        maxPerWindow: 12,
+        sharedWindows: 1,
+        multiSession: {},
+        multiSessionDefault: 2,
+        groups: [
+          { title: "portfolio 1", projects: ["proj-open"], open: true },
+          { title: "portfolio 4", projects: ["ab-assistant", "airbus-ops"], open: false },
+          { title: "portfolio 5", projects: ["empty-closed"], open: false },
+        ],
+      },
+    };
+    const scanCache = new TranscriptScanCache();
+    const snap = await buildLiveRightPanelSnapshot({
+      currentSessionId: "",
+      home,
+      config,
+      registryPath,
+      collectNative: async () => ({ complete: true, sessions: [], hosts: [] }),
+      listTmux: async () => ({ known: true, sessions: [] }),
+      trackSources: [],
+      scanCache,
+      scanReader: () => [],
+      nowMs: 1_000,
+    });
+    const byTitle = new Map(snap.workspaces.map((w) => [w.title, w]));
+    expect(snap.workspaces.map((w) => w.title)).toEqual(["portfolio 1", "portfolio 4", "portfolio 5"]);
+    expect(byTitle.get("portfolio 1")?.open).toBe(true);
+    expect(byTitle.get("portfolio 1")?.restorable?.[0]?.reason).toBe("launch");
+    expect(byTitle.get("portfolio 4")?.open).toBe(false);
+    expect(byTitle.get("portfolio 4")?.sessionCount).toBe(2);
+    expect(byTitle.get("portfolio 4")?.restorable?.every((r) => r.reason === "portfolio-closed" && r.relaunch === undefined)).toBe(true);
+    expect(byTitle.get("portfolio 5")?.open).toBe(false);
+    expect(byTitle.get("portfolio 5")?.sessionCount).toBe(0);
+  });
 });

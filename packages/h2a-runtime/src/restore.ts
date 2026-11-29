@@ -415,6 +415,7 @@ function nonSelectedPrimaryOutcome(
       return `failed:${c.reason}`;
     case "remote-backed":
     case "group-filter":
+    case "portfolio-closed":
       return `excluded:${c.reason}`;
     default:
       return undefined;

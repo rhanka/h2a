@@ -44,7 +44,14 @@ export type LayoutGroup = {
   title: string;
   projects?: string[];
   remote?: boolean;
+  /** Portfolio state (`true`/absent = open, `false` = closed). */
+  open?: boolean;
 };
+
+/** Return true when a portfolio group is open (`open !== false`, backward-compatible default). */
+export function isLayoutGroupOpen(group: Pick<LayoutGroup, "open"> | undefined): boolean {
+  return group?.open !== false;
+}
 
 /** Layout for `remote restore`: how recent local sessions map to windows/tabs. */
 export type LayoutConfig = {
@@ -718,6 +725,37 @@ export function getLayoutConfig(): LayoutConfig {
         : DEFAULT_LAYOUT.multiSessionDefault,
     groups: Array.isArray(raw.groups) ? raw.groups : DEFAULT_LAYOUT.groups,
   };
+}
+
+/**
+ * Persist the `open` state (`true` | `false`) of a portfolio group in
+ * `config.json` (`layout.groups`), preserving every other group and config field.
+ */
+export function setLayoutGroupOpen(
+  title: string,
+  open: boolean,
+): { found: boolean; changed: boolean; group?: LayoutGroup } {
+  const cfg = readRemoteConfig();
+  const rawLayout = cfg.layout ?? {};
+  const existingGroups = Array.isArray(rawLayout.groups) ? rawLayout.groups : DEFAULT_LAYOUT.groups;
+  const idx = existingGroups.findIndex((g) => g.title === title);
+  if (idx < 0) return { found: false, changed: false };
+  const currentGroup = existingGroups[idx]!;
+  const wasOpen = isLayoutGroupOpen(currentGroup);
+  const changed = wasOpen !== open || currentGroup.open !== open;
+  const nextGroup: LayoutGroup = { ...currentGroup, open };
+  if (!changed) {
+    return { found: true, changed: false, group: nextGroup };
+  }
+  const nextGroups = existingGroups.map((g, i) => (i === idx ? nextGroup : g));
+  writeRemoteConfig({
+    ...cfg,
+    layout: {
+      ...rawLayout,
+      groups: nextGroups,
+    },
+  });
+  return { found: true, changed: true, group: nextGroup };
 }
 
 export function setLayoutConfig(layout: Partial<LayoutConfig>): void {

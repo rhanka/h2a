@@ -108,7 +108,7 @@ import {
   type TtyStdout,
 } from "../terminal-reset.js";
 import { appendCrashLog, type CrashLogEntry } from "../crash-log.js";
-import { readRemoteConfig } from "../config.js";
+import { readRemoteConfig, setLayoutGroupOpen } from "../config.js";
 import { humanOutputText, resolveHumanOutputLocale } from "../human-output.js";
 
 const ESC = "\x1b";
@@ -281,6 +281,8 @@ export type StationRuntime = {
    * `relaunch-unavailable` on its line.
    */
   execH2a?(request: StationCliRequest): Promise<StationCliResult>;
+  /** Persist a portfolio group's open/closed choice (`layout.groups[].open`). */
+  setPortfolioOpen?(title: string, open: boolean): void;
 };
 
 export type StationRefusalReason =
@@ -393,6 +395,8 @@ type RelaunchEntry = {
    * entry once the current snapshot withdraws its gesture (refused plan).
    */
   restorableKey?: string | undefined;
+  /** Portfolio workspace owning this relaunch entry. */
+  workspaceTitle?: string | undefined;
   /** Pending display to drop when this entry settles outside `running`. */
   pendingName?: string | undefined;
   pendingSessionId?: string | undefined;
@@ -418,6 +422,7 @@ const RESTORABLE_REASON_TEXT_KEYS: Readonly<Record<string, string>> = {
   "unresolved-conversation": "station.restorable.reason.unresolvedConversation",
   "dual-host": "station.restorable.reason.dualHost",
   "unknown-view": "station.restorable.reason.unknownView",
+  "portfolio-closed": "station.restorable.reason.portfolioClosed",
 };
 
 /** S2 D-guard bound: terminal draft state waited at most this long. */
@@ -671,6 +676,10 @@ class Station {
   #closing = false;
   /** True while the launch walks its candidates (no card per refusal). */
   #quietRefusals = false;
+  /** Optimistic/in-memory portfolio open overrides until config reload settles. */
+  #portfolioOverrides = new Map<string, boolean>();
+  /** Tracks previous portfolio open state per workspace title to launch on external open. */
+  #previousWorkspaceOpen = new Map<string, boolean>();
 
   constructor(runtime: StationRuntime, options: StationOptions) {
     this.#runtime = runtime;
@@ -978,8 +987,31 @@ class Station {
       await this.#freshInventory().catch(() => {});
     } else {
       const env = panel?.snapshotOptions?.env ?? panel?.env;
+      const baseConfig = panel?.snapshotOptions?.config;
+      const effectiveConfig =
+        baseConfig !== undefined && this.#portfolioOverrides.size > 0
+          ? {
+              ...baseConfig,
+              ...(baseConfig.layout
+                ? {
+                    layout: {
+                      ...baseConfig.layout,
+                      ...(baseConfig.layout.groups
+                        ? {
+                            groups: baseConfig.layout.groups.map((g) => {
+                              const override = this.#portfolioOverrides.get(g.title);
+                              return override !== undefined ? { ...g, open: override } : g;
+                            }),
+                          }
+                        : {}),
+                    },
+                  }
+                : {}),
+            }
+          : baseConfig;
       snapshot = await buildLiveRightPanelSnapshot({
         ...panel?.snapshotOptions,
+        ...(effectiveConfig !== undefined ? { config: effectiveConfig } : {}),
         currentSessionId: this.#displayed?.id ?? "",
         ...(env !== undefined ? { env } : {}),
         nowMs: this.#runtime.now(),
@@ -999,6 +1031,21 @@ class Station {
         collectNative: () => this.#collectInventory(),
       });
     }
+    if (this.#portfolioOverrides.size > 0) {
+      snapshot = {
+        ...snapshot,
+        workspaces: snapshot.workspaces.map((ws) => {
+          const override = this.#portfolioOverrides.get(ws.title);
+          if (override === undefined) return ws;
+          // Once disk config matches, drop the temporary override so external CLI toggles apply cleanly.
+          if ((ws.open !== false) === override && panel?.snapshotOptions?.config === undefined) {
+            this.#portfolioOverrides.delete(ws.title);
+            return ws;
+          }
+          return { ...ws, open: override };
+        }),
+      };
+    }
     if (this.#inventory) this.#reconcileGuards(this.#inventory);
     await this.#refreshDraftStatus(snapshot).catch(() => {});
     return snapshot;
@@ -1008,6 +1055,7 @@ class Station {
   async #refreshDraftStatus(snapshot: RightPanelSnapshot): Promise<void> {
     const bySocket = new Map<string, string[]>();
     for (const workspace of snapshot.workspaces) {
+      if (workspace.open === false) continue;
       for (const row of workspace.sessions) {
         const owner = this.#inventory?.sessions.find((session) => session.id === row.id);
         if (!owner) continue;
@@ -1254,6 +1302,11 @@ class Station {
       ...snapshot,
       workspaces: snapshot.workspaces.map((workspace) => ({
         title: workspace.title,
+        ...(workspace.open !== undefined ? { open: workspace.open } : {}),
+        ...(workspace.sessionCount !== undefined
+          ? { sessionCount: workspace.sessionCount }
+          : {}),
+        ...(workspace.loaded !== undefined ? { loaded: workspace.loaded } : {}),
         sessions: workspace.sessions.map((row) => this.#decorateRow(row)),
         ...(workspace.restorable !== undefined
           ? ((): Pick<RightPanelSnapshot["workspaces"][number], "restorable" | "restorableHeader"> => {
@@ -1283,6 +1336,16 @@ class Station {
     this.#panel.setSnapshot(decorated);
     this.#bar?.paint(false);
     this.#emit({ type: "snapshot", snapshot: decorated });
+    // Detect portfolios opened externally (e.g. `h2a layout open <portfolio>`)
+    // after initial startup and queue their restorable sessions lazily.
+    for (const workspace of snapshot.workspaces) {
+      const wasOpen = this.#previousWorkspaceOpen.get(workspace.title);
+      const isOpen = workspace.open !== false;
+      this.#previousWorkspaceOpen.set(workspace.title, isOpen);
+      if (this.#started && wasOpen === false && isOpen && workspace.restorable !== undefined) {
+        this.#startRelaunchFile(workspace.restorable, workspace.title);
+      }
+    }
     // S2: a watched relaunch target switches at its first running observation.
     void this.#maybePendingDisplay();
   }
@@ -1356,13 +1419,15 @@ class Station {
    * S2 launch file at station start: exactly the `launch` decisions of the
    * plan, in plan order. Capped rows keep their D2 gesture outside the file.
    */
-  #startRelaunchFile(rows: readonly RightPanelRestorableRow[]): void {
+  #startRelaunchFile(rows: readonly RightPanelRestorableRow[], workspaceTitle?: string): void {
     for (const row of rows) {
       if (row.relaunch === undefined || row.reason !== "launch") continue;
       if (this.#options.lazy === true) {
         this.#relaunchStates.set(row.key, { state: "deferred" });
         continue;
       }
+      const prevState = this.#relaunchStates.get(row.key)?.state;
+      if (prevState === "queued" || prevState === "launching" || prevState === "ended") continue;
       const env: Record<string, string> = {};
       for (const pin of row.relaunch.env) {
         const at = pin.indexOf("=");
@@ -1375,6 +1440,7 @@ class Station {
         cwd: row.relaunch.cwd,
         env,
         restorableKey: row.key,
+        ...(workspaceTitle !== undefined ? { workspaceTitle } : {}),
         ...(row.relaunch.name !== undefined ? { pendingName: row.relaunch.name } : {}),
       });
       this.#relaunchStates.set(row.key, { state: "queued" });
@@ -1387,6 +1453,78 @@ class Station {
     }
     if (!this.#ended) this.#redecorate();
     this.#pumpRelaunchFile();
+  }
+
+  #togglePortfolio(title: string, open: boolean): void {
+    try {
+      if (this.#runtime.setPortfolioOpen) {
+        this.#runtime.setPortfolioOpen(title, open);
+      } else {
+        setLayoutGroupOpen(title, open);
+      }
+    } catch {
+      // Best-effort config persistence: keep in-memory station state consistent.
+    }
+    this.#portfolioOverrides.set(title, open);
+    if (!open) {
+      const droppedKeys: string[] = [];
+      this.#relaunchQueue = this.#relaunchQueue.filter((entry) => {
+        if (entry.workspaceTitle !== title) return true;
+        droppedKeys.push(entry.key);
+        return false;
+      });
+      for (const key of droppedKeys) {
+        if (this.#relaunchStates.get(key)?.state === "queued") {
+          this.#relaunchStates.delete(key);
+        }
+      }
+      if (this.#rawSnapshot) {
+        this.#rawSnapshot = {
+          ...this.#rawSnapshot,
+          workspaces: this.#rawSnapshot.workspaces.map((ws) =>
+            ws.title === title ? { ...ws, open: false } : ws,
+          ),
+        };
+        const currentTitle = this.#rawSnapshot.workspaces[this.#panel.activeTabIndex]?.title;
+        if (currentTitle === title) {
+          const fallbackOpen = this.#rawSnapshot.workspaces.find(
+            (ws) => ws.title !== title && ws.open !== false,
+          );
+          if (fallbackOpen) {
+            this.#persist(withActiveTab(this.#state, fallbackOpen.title));
+            this.#panel.selectTabByTitle(fallbackOpen.title);
+          }
+        }
+        this.#redecorate();
+      }
+      this.#previousWorkspaceOpen.set(title, false);
+      void this.#refresher.maybeRefresh(true);
+      return;
+    }
+
+    // Opening a closed portfolio: focus it, refresh plan/snapshot, and queue lazily.
+    this.#persist(withActiveTab(this.#state, title));
+    if (this.#rawSnapshot) {
+      this.#rawSnapshot = {
+        ...this.#rawSnapshot,
+        workspaces: this.#rawSnapshot.workspaces.map((ws) =>
+          ws.title === title ? { ...ws, open: true } : ws,
+        ),
+      };
+      this.#panel.selectTabByTitle(title);
+      this.#redecorate();
+    }
+    void this.#openPortfolioAndQueue(title);
+  }
+
+  async #openPortfolioAndQueue(title: string): Promise<void> {
+    await this.#refresher.maybeRefresh(true)?.catch(() => {});
+    if (this.#ended || this.#closing) return;
+    const ws = this.#rawSnapshot?.workspaces.find((w) => w.title === title);
+    if (!ws || ws.open === false) return;
+    if (this.#options.lazy !== true && ws.restorable !== undefined) {
+      this.#startRelaunchFile(ws.restorable, ws.title);
+    }
   }
 
   /**
@@ -1737,6 +1875,9 @@ class Station {
         action.type === "toggle-restorable-archive"
       ) {
         // Panel-internal: the controller already toggled its section.
+      } else if (action.type === "toggle-portfolio") {
+        this.#humanActivatedLine = true;
+        this.#togglePortfolio(action.tab, action.open);
       } else if (action.type === "activate-restorable-row") {
         this.#humanActivatedLine = true;
         this.#relaunchFromRow(action.key);
@@ -3378,7 +3519,8 @@ class Station {
 
   #initialCandidates(snapshot: RightPanelSnapshot, preferredTab?: string): string[] {
     const candidates: string[] = [];
-    const live = new Set(snapshot.workspaces.flatMap((w) => w.sessions.map((s) => s.id)));
+    const openWorkspaces = snapshot.workspaces.filter((w) => w.open !== false);
+    const live = new Set(openWorkspaces.flatMap((w) => w.sessions.map((s) => s.id)));
     const push = (id: string | undefined): void => {
       if (id !== undefined && live.has(id) && !candidates.includes(id)) candidates.push(id);
     };
@@ -3388,10 +3530,10 @@ class Station {
     const ordered =
       preferredTab !== undefined
         ? [
-            ...snapshot.workspaces.filter((workspace) => workspace.title === preferredTab),
-            ...snapshot.workspaces.filter((workspace) => workspace.title !== preferredTab),
+            ...openWorkspaces.filter((workspace) => workspace.title === preferredTab),
+            ...openWorkspaces.filter((workspace) => workspace.title !== preferredTab),
           ]
-        : snapshot.workspaces;
+        : openWorkspaces;
     for (const workspace of ordered) {
       const byRecency = [...workspace.sessions].sort(
         (a, b) => (b.mtimeMs ?? 0) - (a.mtimeMs ?? 0) || a.id.localeCompare(b.id, "en"),
@@ -3435,6 +3577,7 @@ class Station {
       resizable: true,
       clickActivates: true,
       groupRestorable: true,
+      showPortfolios: true,
       labels: {
         hints: [
           this.#t("station.hint.click"),
@@ -3445,6 +3588,7 @@ class Station {
         ],
         archivedHeader: (count, groups) =>
           this.#t("station.restorable.archivedHeader", { count, groups }),
+        portfoliosHeader: this.#t("station.portfolios.header"),
       },
       onOpen: () => {
         const updated = this.#refresher?.markCurrentDecisionsSeen();
@@ -3495,8 +3639,9 @@ class Station {
       }
     }
     const candidates = snapshot ? this.#initialCandidates(snapshot, preferredTab) : [];
-    const restorable = snapshot?.workspaces.flatMap((workspace) => workspace.restorable ?? []) ?? [];
-    if (candidates.length === 0 && restorable.length === 0) {
+    const openWorkspaces = snapshot?.workspaces.filter((workspace) => workspace.open !== false) ?? [];
+    const restorable = openWorkspaces.flatMap((workspace) => workspace.restorable ?? []);
+    if (candidates.length === 0 && restorable.length === 0 && (snapshot?.workspaces.length ?? 0) === 0) {
       const key =
         this.#inventory !== undefined && !this.#inventory.complete
           ? "station.refusal.inventoryUnknown"
@@ -3641,9 +3786,11 @@ class Station {
       }
 
       await this.#reacquireAllGuards();
-      // S2 launch file: the loop never awaits it; entries settle on their own
-      // while keystrokes keep flowing to the displayed session.
-      this.#startRelaunchFile(restorable);
+      // S2 launch file: only open portfolios enqueue initial launches lazily.
+      for (const workspace of snapshot?.workspaces ?? []) {
+        if (workspace.open === false) continue;
+        this.#startRelaunchFile(workspace.restorable ?? [], workspace.title);
+      }
       let shown = false;
       this.#quietRefusals = true;
       try {

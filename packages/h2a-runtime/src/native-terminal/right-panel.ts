@@ -213,6 +213,12 @@ export type RightPanelRestorableRow = Readonly<{
 
 export type RightPanelWorkspace = Readonly<{
   title: string;
+  /** Portfolio open/closed state (absent defaults to true/open). */
+  open?: boolean | undefined;
+  /** Explicit session count for portfolio rows (especially when closed). */
+  sessionCount?: number | undefined;
+  /** Lazy loading marker (`false` while sessions are still arriving). */
+  loaded?: boolean | undefined;
   sessions: readonly RightPanelSession[];
   /** Dead sessions of the restore plan under this tab (station only, S2). */
   restorable?: readonly RightPanelRestorableRow[] | undefined;
@@ -294,6 +300,7 @@ export type RightPanelAction =
   | { type: "activate-extra-row"; sessionId: string; rowId: string }
   | { type: "toggle-restorable-expander"; tab: string; expanded: boolean }
   | { type: "toggle-restorable-archive"; tab: string; expanded: boolean }
+  | { type: "toggle-portfolio"; tab: string; open: boolean }
   | { type: "resize-panel"; width: number }
   | { type: "activate-restorable-row"; key: string }
   | { type: "select-decision"; index: number; decisionId?: string }
@@ -455,6 +462,9 @@ export function buildRightPanelSnapshot(args: {
   currentSessionId?: string;
   groups: readonly {
     title: string;
+    open?: boolean | undefined;
+    sessionCount?: number | undefined;
+    loaded?: boolean | undefined;
     sessions: readonly RightPanelSession[];
     restorable?: readonly RightPanelRestorableRow[] | undefined;
     restorableHeader?: string | undefined;
@@ -468,6 +478,9 @@ export function buildRightPanelSnapshot(args: {
 }): RightPanelSnapshot {
   const workspaces: RightPanelWorkspace[] = args.groups.map((g) => ({
     title: g.title,
+    ...(g.open !== undefined ? { open: g.open } : {}),
+    ...(g.sessionCount !== undefined ? { sessionCount: g.sessionCount } : {}),
+    ...(g.loaded !== undefined ? { loaded: g.loaded } : {}),
     // Delegated sub-sessions stay hidden from the human list by default.
     sessions: g.sessions.filter((s) => s.delegated !== true),
     // S2: the restorable dead sessions of the plan travel with their tab.
@@ -1065,7 +1078,19 @@ export type RightPanelLabels = Readonly<{
   hints?: readonly string[];
   /** Line that unfolds the gesture-less scans of a tab. */
   archivedHeader?: (count: number, groups: number) => string;
+  /** Section header above the collapsible portfolio rows. */
+  portfoliosHeader?: string;
 }>;
+
+function portfolioSessionCount(ws: RightPanelWorkspace): number {
+  if (ws.sessionCount !== undefined) return ws.sessionCount;
+  return (
+    ws.sessions.length +
+    (ws.restorable ?? []).filter(
+      (r) => r.reason !== "unclassified-scan" && r.reason !== "per-project-scan-cap",
+    ).length
+  );
+}
 
 type TabHitSpan = Readonly<{ index: number; startCol: number; endCol: number }>;
 type ResizeHitSpan = Readonly<{ delta: number; startCol: number; endCol: number }>;
@@ -1089,6 +1114,8 @@ export class RightPanelController {
   readonly #clickActivates: boolean;
   /** Station: fold the gesture-less scans of the restorable section. */
   readonly #groupRestorable: boolean;
+  /** Station: show collapsible portfolio open/close rows. */
+  readonly #showPortfolios: boolean;
   readonly #labels: RightPanelLabels;
   readonly #parser = new PanelInputParser();
   readonly #onOpen: (() => void) | undefined;
@@ -1119,6 +1146,8 @@ export class RightPanelController {
    * live sessions; `-1` = on the expander; `>= 0` = on a restorable row).
    */
   #selectedRestorable: number | undefined;
+  /** Cursor index in the portfolio list section (`undefined` when elsewhere). */
+  #selectedPortfolio: number | undefined;
   #slashPrompt: string | undefined;
   #notice: string | undefined;
   #hitRows = new Map<number, RightPanelAction>();
@@ -1140,6 +1169,7 @@ export class RightPanelController {
     resizable?: boolean;
     clickActivates?: boolean;
     groupRestorable?: boolean;
+    showPortfolios?: boolean;
     labels?: RightPanelLabels;
     onOpen?: () => void;
     onSelectionChange?: () => void;
@@ -1156,6 +1186,7 @@ export class RightPanelController {
       opts.userWidth !== undefined ? clampRightPanelUserWidth(opts.userWidth) : undefined;
     this.#clickActivates = opts.clickActivates === true;
     this.#groupRestorable = opts.groupRestorable === true;
+    this.#showPortfolios = opts.showPortfolios === true;
     this.#labels = opts.labels ?? {};
     this.#onOpen = opts.onOpen;
     this.#onSelectionChange = opts.onSelectionChange;
@@ -1281,7 +1312,9 @@ export class RightPanelController {
   /** Move the cursor to a session row (and its tab) without activating it. */
   selectSessionById(sessionId: string): boolean {
     for (let tab = 0; tab < this.#snapshot.workspaces.length; tab += 1) {
-      const index = this.#snapshot.workspaces[tab]!.sessions.findIndex(
+      const ws = this.#snapshot.workspaces[tab]!;
+      if (ws.open === false) continue;
+      const index = ws.sessions.findIndex(
         (session) => session.id === sessionId,
       );
       if (index < 0) continue;
@@ -1289,12 +1322,28 @@ export class RightPanelController {
       this.#selectedSession = index;
       // S2: the cursor follows the displayed live session, out of restorable.
       this.#selectedRestorable = undefined;
+      this.#selectedPortfolio = undefined;
       this.#selectedExtra = undefined;
       this.#ensureSelectedRowVisible();
       this.paint();
       return true;
     }
     return false;
+  }
+
+  /** Switch the active tab to the named portfolio, if present. */
+  selectTabByTitle(title: string): boolean {
+    const index = this.#snapshot.workspaces.findIndex((ws) => ws.title === title);
+    if (index < 0) return false;
+    this.activeTabIndex = index;
+    this.#selectedSession = 0;
+    this.#selectedRestorable = undefined;
+    this.#selectedPortfolio = undefined;
+    this.#selectedExtra = undefined;
+    this.#sessionScrollOffset = 0;
+    this.#clampSelection();
+    this.paint();
+    return true;
   }
 
   scrollOffset(): number {
@@ -1369,10 +1418,19 @@ export class RightPanelController {
     this.#onSelectionChange?.();
   }
 
+  #hasPortfoliosSection(): boolean {
+    return (
+      this.#showPortfolios ||
+      this.#snapshot.workspaces.some((w) => w.open !== undefined || w.loaded === false)
+    );
+  }
+
   /** S2: restorable rows of the active tab, whether or not they are shown. */
   #restorableRows(): readonly RightPanelRestorableRow[] {
     if (this.view !== "sessions") return [];
-    return this.#walkableRestorable(this.#snapshot.workspaces[this.activeTabIndex]);
+    const ws = this.#snapshot.workspaces[this.activeTabIndex];
+    if (!ws || ws.open === false) return [];
+    return this.#walkableRestorable(ws);
   }
 
   /**
@@ -1412,6 +1470,12 @@ export class RightPanelController {
     }
     const dLen = this.#snapshot.decisions.length;
     this.#selectedDecision = dLen === 0 ? 0 : Math.min(this.#selectedDecision, dLen - 1);
+    const pLen = this.#snapshot.workspaces.length;
+    if (!this.#hasPortfoliosSection() || pLen === 0) {
+      this.#selectedPortfolio = undefined;
+    } else if (this.#selectedPortfolio !== undefined && this.#selectedPortfolio >= pLen) {
+      this.#selectedPortfolio = pLen - 1;
+    }
     if (
       this.#selectedExtra !== undefined &&
       !this.#focusableExtras(this.#selectedSession).some((row) => row.id === this.#selectedExtra)
@@ -1631,10 +1695,11 @@ export class RightPanelController {
     const rows: RenderedListRow[] = [];
     if (this.view === "sessions") {
       const ws = this.#snapshot.workspaces[this.activeTabIndex];
-      const sessions = ws?.sessions ?? [];
-      // S2: the cursor is either among the live sessions or in the restorable
-      // section, never both.
+      const wsIsOpen = ws?.open !== false;
+      const sessions = wsIsOpen ? (ws?.sessions ?? []) : [];
+      // S2: the cursor is either among the live sessions, in restorable, or in portfolios.
       const inRestorable = this.#selectedRestorable !== undefined;
+      const inPortfolios = this.#selectedPortfolio !== undefined;
       let sawSessionDelegDegraded = false;
       sessions.forEach((s, index) => {
         const g = resolveStatusGlyph(s.status, this.#glyphWidthOracle);
@@ -1644,7 +1709,7 @@ export class RightPanelController {
           s.status === "unknown"
             ? `${s.label} unknown${badges}`
             : `${s.label}${badges}`;
-        const isSelected = index === this.#selectedSession && !inRestorable;
+        const isSelected = index === this.#selectedSession && !inRestorable && !inPortfolios;
         const body = truncate(`${g.symbol}${star} ${rawLabel}`, width);
         const symbolCols = panelDisplayColumns(g.symbol);
         const text = isSelected
@@ -1713,13 +1778,13 @@ export class RightPanelController {
         }
       });
 
-      // S2: one restorable expander per tab, uncapped, one motif a row.
-      const restorable = ws?.restorable ?? [];
+      // S2: one restorable expander per tab, uncapped, one motif a row (open portfolios only).
+      const restorable = wsIsOpen ? (ws?.restorable ?? []) : [];
       if (restorable.length > 0 && ws) {
         const title = ws.title;
         const expanded = this.#expandedRestorable.has(title);
         const arrow = expanded ? "▾" : "▸";
-        const expanderSelected = this.#selectedRestorable === -1;
+        const expanderSelected = !inPortfolios && this.#selectedRestorable === -1;
         const header = ws.restorableHeader ?? `${restorable.length} restorable`;
         rows.push({
           text: expanderSelected
@@ -1766,7 +1831,7 @@ export class RightPanelController {
         }
       }
 
-      if (this.#snapshot.unattributedDelegatedDegraded && !sawSessionDelegDegraded) {
+      if (wsIsOpen && this.#snapshot.unattributedDelegatedDegraded && !sawSessionDelegDegraded) {
         const expanded = this.#expandedDelegatedSessions.has("__unattributed__");
         const arrow = expanded ? "▾" : "▸";
         rows.push({
@@ -1782,6 +1847,25 @@ export class RightPanelController {
             text: truncate("    · unattributed delegation", width),
           });
         }
+      }
+
+      if (this.#hasPortfoliosSection() && this.#snapshot.workspaces.length > 0) {
+        const pHeader = this.#labels.portfoliosHeader ?? "portfolios";
+        rows.push({ text: `\x1b[2m${truncate(pHeader, width)}\x1b[0m` });
+        this.#snapshot.workspaces.forEach((w, pIdx) => {
+          const isOpen = w.open !== false;
+          const count = portfolioSessionCount(w);
+          const arrow = isOpen ? "▾" : "▸";
+          const loading = w.loaded === false ? " …" : "";
+          const active = isOpen && pIdx === this.activeTabIndex ? " *" : "";
+          const pSelected = this.#selectedPortfolio === pIdx;
+          const body = truncate(`${arrow} ${w.title} (${count})${loading}${active}`, width);
+          rows.push({
+            text: pSelected ? `\x1b[7m${body}\x1b[0m` : body,
+            hit: { type: "toggle-portfolio", tab: w.title, open: !isOpen },
+            isSelected: pSelected,
+          });
+        });
       }
 
       if (sessions.length === 0 && rows.length === 0) {
@@ -2184,16 +2268,19 @@ export class RightPanelController {
         return this.#toggleRestorableArchive();
       }
       if (event.char === " ") {
+        if (this.#selectedPortfolio !== undefined) return this.#toggleSelectedPortfolio("toggle");
         if (this.#selectedRestorable !== undefined) return this.#toggleRestorableExpander("toggle");
         return this.#toggleSelectedDelegatedExpander("toggle");
       }
       if (event.char >= "1" && event.char <= "9" && this.view === "sessions") {
         // r2 §2.3: digits activate the n-th session row of the tab.
         const index = Number(event.char) - 1;
-        const target = this.#snapshot.workspaces[this.activeTabIndex]?.sessions[index];
+        const ws = this.#snapshot.workspaces[this.activeTabIndex];
+        const target = ws && ws.open !== false ? ws.sessions[index] : undefined;
         if (!target) return { dirty: false, actions: [] };
         this.#selectedSession = index;
         this.#selectedRestorable = undefined;
+        this.#selectedPortfolio = undefined;
         this.#selectedExtra = undefined;
         this.#barSelectionActive = true;
         this.#ensureSelectedRowVisible();
@@ -2214,6 +2301,7 @@ export class RightPanelController {
           : (this.activeTabIndex + 1) % n;
         this.#selectedSession = 0;
         this.#selectedRestorable = undefined;
+        this.#selectedPortfolio = undefined;
         this.#selectedExtra = undefined;
         this.#sessionScrollOffset = 0;
       }
@@ -2228,6 +2316,11 @@ export class RightPanelController {
     if (event.type === "nav") {
       if (event.direction === "up") return this.#moveSelection(-1);
       if (event.direction === "down") return this.#moveSelection(1);
+      if (this.#selectedPortfolio !== undefined) {
+        if (event.direction === "right") return this.#toggleSelectedPortfolio("expand");
+        if (event.direction === "left") return this.#toggleSelectedPortfolio("collapse");
+        return { dirty: false, actions: [] };
+      }
       if (this.#selectedRestorable !== undefined) {
         if (event.direction === "right") return this.#toggleRestorableExpander("expand");
         if (event.direction === "left") return this.#toggleRestorableExpander("collapse");
@@ -2328,6 +2421,33 @@ export class RightPanelController {
     };
   }
 
+  #toggleSelectedPortfolio(
+    mode: "toggle" | "expand" | "collapse",
+  ): { dirty: boolean; selectionChanged?: boolean; actions: RightPanelAction[] } {
+    const idx = this.#selectedPortfolio;
+    if (this.view !== "sessions" || idx === undefined) {
+      return { dirty: false, actions: [] };
+    }
+    const ws = this.#snapshot.workspaces[idx];
+    if (!ws) return { dirty: false, actions: [] };
+    const isOpen = ws.open !== false;
+    const nextOpen = mode === "toggle" ? !isOpen : mode === "expand";
+    if (nextOpen === isOpen) return { dirty: false, actions: [] };
+    if (nextOpen) {
+      this.activeTabIndex = idx;
+      this.#selectedSession = 0;
+      this.#selectedRestorable = undefined;
+      this.#selectedPortfolio = undefined;
+      this.#selectedExtra = undefined;
+      this.#sessionScrollOffset = 0;
+    }
+    return {
+      dirty: true,
+      selectionChanged: true,
+      actions: [{ type: "toggle-portfolio", tab: ws.title, open: nextOpen }],
+    };
+  }
+
   #moveSelection(delta: -1 | 1): {
     dirty: boolean;
     selectionChanged?: boolean;
@@ -2335,9 +2455,61 @@ export class RightPanelController {
   } {
     this.#notice = undefined;
     if (this.view === "sessions") {
+      const ws = this.#snapshot.workspaces[this.activeTabIndex];
+      const wsIsOpen = ws?.open !== false;
+      const sessions = wsIsOpen ? (ws?.sessions ?? []) : [];
+      const hasPortfolios = this.#hasPortfoliosSection() && this.#snapshot.workspaces.length > 0;
+
+      if (this.#selectedPortfolio !== undefined) {
+        if (!hasPortfolios) {
+          this.#selectedPortfolio = undefined;
+          return { dirty: true, actions: [] };
+        }
+        const pLen = this.#snapshot.workspaces.length;
+        if (delta === 1) {
+          const next = Math.min(pLen - 1, this.#selectedPortfolio + 1);
+          if (next === this.#selectedPortfolio) return { dirty: false, actions: [] };
+          this.#selectedPortfolio = next;
+          this.#ensureSelectedRowVisible();
+          return { dirty: true, selectionChanged: true, actions: [] };
+        }
+        if (this.#selectedPortfolio > 0) {
+          this.#selectedPortfolio -= 1;
+          this.#ensureSelectedRowVisible();
+          return { dirty: true, selectionChanged: true, actions: [] };
+        }
+        if (wsIsOpen && this.#restorableRows().length > 0) {
+          this.#selectedPortfolio = undefined;
+          const activeR = this.#activeRestorable();
+          this.#selectedRestorable = activeR.length > 0 ? activeR.length - 1 : -1;
+          this.#ensureSelectedRowVisible();
+          return { dirty: true, selectionChanged: true, actions: [] };
+        }
+        if (wsIsOpen && sessions.length > 0) {
+          this.#selectedPortfolio = undefined;
+          this.#selectedSession = sessions.length - 1;
+          this.#ensureSelectedRowVisible();
+          return { dirty: true, selectionChanged: true, actions: [] };
+        }
+        return { dirty: false, actions: [] };
+      }
+
       // S2: the restorable section is walked after the last live session.
-      if (this.#selectedRestorable !== undefined) {
+      if (wsIsOpen && this.#selectedRestorable !== undefined) {
         const rows = this.#activeRestorable();
+        if (delta === 1 && (rows.length === 0 || this.#selectedRestorable >= rows.length - 1)) {
+          if (hasPortfolios) {
+            this.#selectedRestorable = undefined;
+            this.#selectedPortfolio = 0;
+            this.#ensureSelectedRowVisible();
+            return { dirty: true, selectionChanged: true, actions: [] };
+          }
+          if (rows.length === 0) {
+            this.#selectedRestorable = undefined;
+            return { dirty: true, actions: [] };
+          }
+          return { dirty: false, actions: [] };
+        }
         if (rows.length === 0) {
           this.#selectedRestorable = undefined;
           return { dirty: true, actions: [] };
@@ -2355,12 +2527,15 @@ export class RightPanelController {
         this.#ensureSelectedRowVisible();
         return { dirty: true, selectionChanged: true, actions: [] };
       }
-      const ws = this.#snapshot.workspaces[this.activeTabIndex];
-      const sessions = ws?.sessions ?? [];
       if (sessions.length === 0) {
         // A restorable-only tab: the cursor starts in its section.
-        if (delta === 1 && this.#restorableRows().length > 0) {
+        if (delta === 1 && wsIsOpen && this.#restorableRows().length > 0) {
           this.#selectedRestorable = -1;
+          this.#ensureSelectedRowVisible();
+          return { dirty: true, selectionChanged: true, actions: [] };
+        }
+        if (delta === 1 && hasPortfolios) {
+          this.#selectedPortfolio = 0;
           this.#ensureSelectedRowVisible();
           return { dirty: true, selectionChanged: true, actions: [] };
         }
@@ -2383,18 +2558,25 @@ export class RightPanelController {
         return { dirty: true, actions: [] };
       }
       const next = Math.max(0, Math.min(sessions.length - 1, this.#selectedSession + delta));
-      // S2: past the last extra of the last session lies the restorable section.
+      // S2: past the last extra of the last session lies the restorable section (or portfolios).
       if (
         delta === 1 &&
         next === sessions.length - 1 &&
         next === this.#selectedSession &&
-        extraIndex >= extras.length - 1 &&
-        this.#restorableRows().length > 0
+        extraIndex >= extras.length - 1
       ) {
-        this.#selectedExtra = undefined;
-        this.#selectedRestorable = -1;
-        this.#ensureSelectedRowVisible();
-        return { dirty: true, selectionChanged: true, actions: [] };
+        if (this.#restorableRows().length > 0) {
+          this.#selectedExtra = undefined;
+          this.#selectedRestorable = -1;
+          this.#ensureSelectedRowVisible();
+          return { dirty: true, selectionChanged: true, actions: [] };
+        }
+        if (hasPortfolios) {
+          this.#selectedExtra = undefined;
+          this.#selectedPortfolio = 0;
+          this.#ensureSelectedRowVisible();
+          return { dirty: true, selectionChanged: true, actions: [] };
+        }
       }
       if (next === this.#selectedSession && this.#selectedExtra !== undefined) {
         return { dirty: false, actions: [] };
@@ -2427,6 +2609,9 @@ export class RightPanelController {
 
   #activateSelected(): { dirty: boolean; actions: RightPanelAction[] } {
     if (this.view === "sessions") {
+      if (this.#selectedPortfolio !== undefined) {
+        return this.#toggleSelectedPortfolio("toggle");
+      }
       // S2: Enter in the restorable section toggles the expander or offers
       // the gesture of a relaunchable row; other rows offer nothing. The
       // expander itself stays toggleable while collapsed.
@@ -2570,6 +2755,7 @@ export class RightPanelController {
         this.activeTabIndex = matchedTab.index;
         this.#selectedSession = 0;
         this.#selectedRestorable = undefined;
+        this.#selectedPortfolio = undefined;
         this.#selectedExtra = undefined;
         this.#sessionScrollOffset = 0;
         this.#notice = undefined;
@@ -2613,6 +2799,7 @@ export class RightPanelController {
             this.#selectedSession === hit.index && this.#selectedExtra === undefined;
           this.#selectedSession = hit.index;
           this.#selectedRestorable = undefined;
+          this.#selectedPortfolio = undefined;
           this.#selectedExtra = undefined;
           return {
             dirty: true,
@@ -2645,6 +2832,23 @@ export class RightPanelController {
           if (hit.expanded) this.#expandedArchive.add(hit.tab);
           else this.#expandedArchive.delete(hit.tab);
           this.#clampSelection();
+          return { dirty: true, selectionChanged: true, actions: [hit] };
+        }
+        if (hit.type === "toggle-portfolio") {
+          const idx = this.#snapshot.workspaces.findIndex((ws) => ws.title === hit.tab);
+          if (hit.open && idx >= 0) {
+            this.activeTabIndex = idx;
+            this.#selectedSession = 0;
+            this.#selectedRestorable = undefined;
+            this.#selectedPortfolio = undefined;
+            this.#selectedExtra = undefined;
+            this.#sessionScrollOffset = 0;
+          } else if (idx >= 0) {
+            this.#selectedPortfolio = idx;
+            this.#selectedRestorable = undefined;
+            this.#selectedExtra = undefined;
+          }
+          this.#notice = undefined;
           return { dirty: true, selectionChanged: true, actions: [hit] };
         }
         if (hit.type === "activate-restorable-row") {
