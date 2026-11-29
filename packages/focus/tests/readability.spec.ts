@@ -316,13 +316,13 @@ describe("reviewed presentation boundaries", () => {
   it.each(["L06B", "M1L1", "R5A", "H2A", "S3B"])("refuses unexpanded %s", (code) => {
     expect(refusalCodes(mutate((d) => { d.sections[1].context += " Ratify " + code; }))).toContain("undefined_code");
   });
-  it("accepts an alphanumeric code explained independently in plain words under the legacy profile and digit-free codes in strict mode", () => {
+  it("accepts an alphanumeric code explained independently in plain words under both legacy and strict profiles", () => {
     const doc = mutate((d) => {
       d.sections[1].context += " Permit L06B covers both spots.";
       d.readability.glossary.push({ term: "L06B", definition: "The city permit for the garden shed." });
     });
     expect(validateDecisionDossierForPresentation(doc, { profile: "legacy" }).ok).toBe(true);
-    expect(refusalCodes(doc)).toContain("no_raw_count_or_number_in_prose");
+    expect(validateDecisionDossierForPresentation(doc).ok).toBe(true);
     const strictDoc = mutate((d) => {
       d.sections[1].context += " Permit MH-L covers both spots.";
       d.readability.glossary.push({ term: "MH-L", definition: "The city permit for the garden shed." });
@@ -532,7 +532,7 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
     expect(refusalCodes(enumDoc)).toContain("no_enumeration_in_prose_sentence");
   });
 
-  it("A19: prose, completionCriterion and inputs[].label containing a ULID, SHA hash, internal lot/AC ID, or raw digit count refuse even when listed in glossary, while ownerRequestQuote and structured refs stay exempt", () => {
+  it("A19: prose, completionCriterion and inputs[].label containing a ULID, SHA hash, or internal lot/AC ID refuse even when listed in glossary, while ownerRequestQuote and structured refs stay exempt", () => {
     const ulidDoc = mutate((d) => {
       d.readability.glossary.push({
         term: "01KM92J996B2938P895G3N3K3R",
@@ -557,42 +557,21 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
     });
     expect(refusalCodes(lotDoc)).toContain("no_internal_id_or_lot_code_in_prose");
 
-    const countDoc = mutate((d) => {
-      d.readability.glossary.push({ term: "12", definition: "A dozen compared files." });
-      d.sections[0].markdown = "En bref : we compared 12 fichiers before choosing the wall.";
-    });
-    expect(refusalCodes(countDoc)).toContain("no_raw_count_or_number_in_prose");
-
-    // Uppercase alphanumeric token with digits (e.g. L06B, CI-4821) cannot bypass no_raw_count_or_number_in_prose via glossary
-    const alphaDigitGlossaryDoc = mutate((d) => {
-      d.readability.glossary.push(
-        { term: "L06B", definition: "The sixth garden shed sub-lot." },
-        { term: "CI-4821", definition: "The continuous integration build job." },
-      );
-      d.sections[0].markdown = "En bref : option L06B and job CI-4821 are ready.";
-    });
-    expect(refusalCodes(alphaDigitGlossaryDoc)).toContain("no_raw_count_or_number_in_prose");
-
-    // Same four bans apply in completionCriterion and inputs[].label even when listed in glossary
+    // Same three bans apply in completionCriterion and inputs[].label even when listed in glossary
     const criterionAndInputBans = mutate((d) => {
-      d.readability.glossary.push(
-        { term: "WP1", definition: "The first work package." },
-        { term: "L06B", definition: "The sixth garden shed sub-lot." },
-      );
+      d.readability.glossary.push({ term: "WP1", definition: "The first work package." });
       d.sections[0].inputs = [
         { ref: "in-ulid", kind: "artifact", label: "Note 01KM92J996B2938P895G3N3K3R" },
         { ref: "in-sha", kind: "artifact", label: "Commit a3f9c02d verified" },
         { ref: "in-lot", kind: "artifact", label: "Package WP1 signed" },
-        { ref: "in-count", kind: "artifact", label: "Permit L06B approved" },
       ];
-      d.sections[0].completionCriterion = "Package WP1 and 12 files approved under a3f9c02d and 01KM92J996B2938P895G3N3K3R.";
+      d.sections[0].completionCriterion = "Package WP1 approved under a3f9c02d and 01KM92J996B2938P895G3N3K3R.";
     });
     const banIssues = validateDecisionDossierReadability(criterionAndInputBans);
     for (const targetPath of [
       "$.sections[0].inputs[0].label",
       "$.sections[0].inputs[1].label",
       "$.sections[0].inputs[2].label",
-      "$.sections[0].inputs[3].label",
       "$.sections[0].completionCriterion",
     ]) {
       expect(banIssues.some((i) => i.path === targetPath), `expected refusal on ${targetPath}`).toBe(true);
@@ -615,6 +594,41 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
       });
     });
     expect(refusalCodes(quoteExemptDoc)).toEqual([]);
+  });
+
+  it("A19b: prose containing ordinary numbers and dates such as '46 %', '48 s', '25 novembre' or '3 sur 66' passes the gate", () => {
+    for (const sentence of [
+      "Le gain atteint 46 % sur le lot mesuré.",
+      "La passe termine en 48 s sans erreur.",
+      "La revue du 25 novembre confirme ce choix.",
+      "Seuls 3 sur 66 cas demandent une reprise.",
+    ]) {
+      const doc = mutate((d) => {
+        d.sections[0].markdown = sentence;
+      });
+      expect(refusalCodes(doc), sentence).toEqual([]);
+      expect(validateDecisionDossierForPresentation(doc).ok, sentence).toBe(true);
+    }
+
+    const combinedDigitsDoc = mutate((d) => {
+      d.readability.stakes =
+        "Le 25 novembre, 46 % du gain tient en 48 s avec 3 sur 66 cas retenus.";
+      d.sections[0].markdown =
+        "Le 25 novembre, 46 % du lot passe en 48 s avec 3 sur 66 cas retenus.";
+      d.sections[0].inputs = [
+        { ref: "in-digits", kind: "artifact", label: "Bilan du 25 novembre : 46 % en 48 s" },
+      ];
+      d.sections[0].completionCriterion =
+        "Valider les 3 sur 66 cas mesurés en 48 s le 25 novembre.";
+      d.readability.glossary.push(
+        { term: "L06B", definition: "The sixth garden shed sub-lot." },
+        { term: "CI-4821", definition: "The continuous integration build job." },
+      );
+      d.sections[1].context =
+        "Option L06B et job CI-4821 passent 46 % des cas en 48 s le 25 novembre.";
+    });
+    expect(refusalCodes(combinedDigitsDoc)).toEqual([]);
+    expect(validateDecisionDossierForPresentation(combinedDigitsDoc).ok).toBe(true);
   });
 
   it("A20: multi-sentence block without an imposed takeaway label passes in strict mode (essential-first stays guidance only)", () => {
