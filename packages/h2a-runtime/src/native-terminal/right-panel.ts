@@ -154,15 +154,30 @@ export type RightPanelDraftRecoveryState =
   | "saved-for-recovery"
   | "uncertain";
 
-/** Provenanced delegated execution rendered under its parent session (`PANEL §4.2`, F9). */
+/** Exact verified native host + incarnation binding for click-time revalidation (`ARCH.md §1 L2.2`). */
+export type RightPanelDelegatedChildBinding = Readonly<{
+  sessionId: string;
+  socketPath: string;
+  generation: string;
+  incarnation: string;
+  pid?: number | undefined;
+}>;
+
+/** Provenanced delegated execution rendered under its parent session (`PANEL §4.2`, F9, `ARCH.md §1 L2`). */
 export type RightPanelDelegatedChild = Readonly<{
   id: string;
   label: string;
   tool: string;
-  state: "pending" | "running" | "throttled" | "failed" | "done";
+  state: "registered" | "pending" | "running" | "throttled" | "failed" | "done";
   origin: "mcp:h2a_run" | "cli:h2a-delegate" | "h2a-subagent";
-  /** Optional live terminal session id if this sub-agent owns an attachable terminal. */
+  /** Live terminal session id ONLY when uniquely bound to a verified native row, host & incarnation. */
   sessionId?: string | undefined;
+  /** Verified native host + incarnation binding for click-time revalidation. */
+  nativeBinding?: RightPanelDelegatedChildBinding | undefined;
+  /** True when provenance/audit read was incomplete so activation is suspended (`ARCH.md §1 L2.1`). */
+  activationSuspended?: boolean | undefined;
+  /** Diagnostic detail for logical-only or suspended child inspection. */
+  detail?: string | undefined;
 }>;
 
 /**
@@ -204,6 +219,8 @@ export type RightPanelSession = Readonly<{
   delegatedChildren?: readonly RightPanelDelegatedChild[];
   /** True when delegated provenance is degraded/unverifiable (`PANEL §4.2` => `deleg ?`). */
   delegatedDegraded?: boolean;
+  /** Diagnostic reason when delegated provenance is incomplete (`ARCH.md §1 L2.1`). */
+  delegatedDegradedReason?: string | undefined;
   project?: string;
   tool?: string;
   /**
@@ -279,10 +296,24 @@ export type RightPanelPinnedRow = Readonly<{
   code?: string | undefined;
   /** Diagnostic reason when unresolved (never launches a substitute). */
   reason?: string | undefined;
+  /** L2: sub-agents collapsed under a live conductor in consultation (`--lazy`) mode. */
+  delegatedChildren?: readonly RightPanelDelegatedChild[] | undefined;
+  delegatedDegraded?: boolean | undefined;
+  delegatedDegradedReason?: string | undefined;
 }>;
 
 export type RightPanelWorkspace = Readonly<{
   title: string;
+  /** Canonical group key (`id:<ULID>`, `title:<Title>`, or synthetic `view:other`) (`ARCH.md §1 L1.1`, `§2`). */
+  groupKey?: string | undefined;
+  /** Configured ULID when present (`ARCH.md §2`). */
+  groupId?: string | undefined;
+  /** True when backed by a real `layout.groups` entry eligible for persistent actions (`ARCH.md §1 L1.3`). */
+  isConfiguredGroup?: boolean | undefined;
+  /** True when the configured portfolio is marked `permanent: true`. */
+  permanent?: boolean | undefined;
+  /** Non-empty when schema/validation keeps this group read-only (`ARCH.md §2`). */
+  readOnlyReason?: string | undefined;
   /** Portfolio open/closed state (absent defaults to true/open). */
   open?: boolean | undefined;
   /** Explicit session count for portfolio rows (especially when closed). */
@@ -378,12 +409,13 @@ export type RightPanelAction =
       sessionId?: string;
     }
   | { type: "activate-extra-row"; sessionId: string; rowId: string }
-  | { type: "toggle-restorable-expander"; tab: string; expanded: boolean }
-  | { type: "toggle-restorable-archive"; tab: string; expanded: boolean }
-  | { type: "toggle-portfolio"; tab: string; open: boolean }
+  | { type: "toggle-restorable-expander"; tab: string; groupKey?: string; expanded: boolean }
+  | { type: "toggle-restorable-archive"; tab: string; groupKey?: string; expanded: boolean }
+  | { type: "toggle-portfolio"; tab: string; groupKey?: string; open: boolean }
   | {
       type: "activate-pinned-session";
       tab: string;
+      groupKey?: string;
       convId: string;
       label: string;
       sessionId?: string;
@@ -556,6 +588,11 @@ export function buildRightPanelSnapshot(args: {
   currentSessionId?: string;
   groups: readonly {
     title: string;
+    groupKey?: string | undefined;
+    groupId?: string | undefined;
+    isConfiguredGroup?: boolean | undefined;
+    permanent?: boolean | undefined;
+    readOnlyReason?: string | undefined;
     open?: boolean | undefined;
     sessionCount?: number | undefined;
     loaded?: boolean | undefined;
@@ -574,6 +611,11 @@ export function buildRightPanelSnapshot(args: {
 }): RightPanelSnapshot {
   const workspaces: RightPanelWorkspace[] = args.groups.map((g) => ({
     title: g.title,
+    ...(g.groupKey !== undefined ? { groupKey: g.groupKey } : {}),
+    ...(g.groupId !== undefined ? { groupId: g.groupId } : {}),
+    ...(g.isConfiguredGroup !== undefined ? { isConfiguredGroup: g.isConfiguredGroup } : {}),
+    ...(g.permanent !== undefined ? { permanent: g.permanent } : {}),
+    ...(g.readOnlyReason !== undefined ? { readOnlyReason: g.readOnlyReason } : {}),
     ...(g.open !== undefined ? { open: g.open } : {}),
     ...(g.sessionCount !== undefined ? { sessionCount: g.sessionCount } : {}),
     ...(g.loaded !== undefined ? { loaded: g.loaded } : {}),
@@ -1244,6 +1286,31 @@ function portfolioSessionCount(ws: RightPanelWorkspace): number {
   );
 }
 
+/** Canonical group key for a workspace (`id:<ULID>`, `title:<Title>`, or synthetic `view:other`). */
+export function workspaceKeyOf(
+  ws: Pick<RightPanelWorkspace, "groupKey" | "groupId" | "title">,
+): string {
+  if (ws.groupKey !== undefined && ws.groupKey.length > 0) return ws.groupKey;
+  if (ws.groupId !== undefined && ws.groupId.length > 0) return `id:${ws.groupId}`;
+  return `title:${ws.title}`;
+}
+
+/**
+ * True when `ws` backs a real mutable `layout.groups` portfolio (`ARCH.md §1 L1.3`).
+ * Synthetic views (`view:other`), unsupported schema versions, and read-only
+ * invalid records never emit persistent `toggle-portfolio` actions.
+ */
+export function isPersistentPortfolioWorkspace(ws: RightPanelWorkspace): boolean {
+  if (ws.unsupportedSchemaVersion !== undefined || ws.readOnlyReason !== undefined) {
+    return false;
+  }
+  if (ws.isConfiguredGroup !== undefined) return ws.isConfiguredGroup;
+  if (ws.groupKey !== undefined) {
+    return ws.groupKey.startsWith("id:") || ws.groupKey.startsWith("title:");
+  }
+  return ws.title !== "other";
+}
+
 type TabHitSpan = Readonly<{ index: number; startCol: number; endCol: number }>;
 type ResizeHitSpan = Readonly<{ delta: number; startCol: number; endCol: number }>;
 type ViewHitSpan = Readonly<{ view: RightPanelView; startCol: number; endCol: number }>;
@@ -1257,15 +1324,45 @@ type ConsultationTreeEntry =
   | Readonly<{
       kind: "group";
       wsIndex: number;
+      groupKey: string;
+      explicitGroupKey?: string | undefined;
       title: string;
       expanded: boolean;
+      isPersistent: boolean;
+      permanent?: boolean | undefined;
       unsupportedSchemaVersion?: number | undefined;
+      readOnlyReason?: string | undefined;
     }>
   | Readonly<{
       kind: "pin";
       wsIndex: number;
+      groupKey: string;
+      explicitGroupKey?: string | undefined;
       tab: string;
       pin: RightPanelPinnedRow;
+    }>
+  | Readonly<{
+      kind: "delegated-expander";
+      wsIndex: number;
+      groupKey: string;
+      parentSessionId: string;
+      count: number;
+      expanded: boolean;
+      degraded: boolean;
+      degradedReason?: string | undefined;
+    }>
+  | Readonly<{
+      kind: "delegated-child";
+      wsIndex: number;
+      groupKey: string;
+      parentSessionId: string;
+      child: RightPanelDelegatedChild;
+    }>
+  | Readonly<{
+      kind: "delegated-degraded-note";
+      wsIndex: number;
+      groupKey: string;
+      text: string;
     }>;
 
 export class RightPanelController {
@@ -1537,9 +1634,15 @@ export class RightPanelController {
     return false;
   }
 
-  /** Switch the active tab to the named portfolio, if present. */
-  selectTabByTitle(title: string): boolean {
-    const index = this.#snapshot.workspaces.findIndex((ws) => ws.title === title);
+  /** Switch the active tab to the portfolio identified by canonical key, ULID, or title. */
+  selectTabByKey(keyOrTitle: string): boolean {
+    let index = this.#snapshot.workspaces.findIndex((ws) => workspaceKeyOf(ws) === keyOrTitle);
+    if (index < 0) {
+      index = this.#snapshot.workspaces.findIndex((ws) => ws.groupId === keyOrTitle);
+    }
+    if (index < 0) {
+      index = this.#snapshot.workspaces.findIndex((ws) => ws.title === keyOrTitle);
+    }
     if (index < 0) return false;
     this.activeTabIndex = index;
     this.#selectedSession = 0;
@@ -1554,6 +1657,26 @@ export class RightPanelController {
     this.#clampSelection();
     this.paint();
     return true;
+  }
+
+  /** Switch the active tab to the named portfolio, if present. */
+  selectTabByTitle(title: string): boolean {
+    return this.selectTabByKey(title);
+  }
+
+  /**
+   * Commit or clear an optimistic consultation-tree expand/collapse override
+   * for `groupKey` (used by Station to cancel optimistic UI on write failure,
+   * `ARCH.md §1 L1.1`).
+   */
+  setConsultationGroupOpen(groupKey: string, open: boolean | undefined): void {
+    if (open === undefined) {
+      this.#consultationExpandedGroups.delete(groupKey);
+    } else {
+      this.#consultationExpandedGroups.set(groupKey, open);
+    }
+    this.#clampSelection();
+    this.paint();
   }
 
   scrollOffset(): number {
@@ -1576,8 +1699,7 @@ export class RightPanelController {
     if (!this.isOpen() || !this.#barSelectionActive || this.view !== "sessions") {
       return undefined;
     }
-    const ws = this.#snapshot.workspaces[this.activeTabIndex];
-    const session = ws?.sessions[this.#selectedSession];
+    const session = this.#visibleActiveSessions()[this.#selectedSession];
     if (!session) return undefined;
     if (session.delegatedNames !== undefined && session.delegatedNames.length > 0) {
       return session.delegatedNames;
@@ -1620,13 +1742,49 @@ export class RightPanelController {
   }
 
   setSnapshot(snapshot: RightPanelSnapshot): void {
+    const prevWorkspaces = this.#snapshot.workspaces;
+    const prevActive = prevWorkspaces[this.activeTabIndex];
+    const prevActiveKey = prevActive ? workspaceKeyOf(prevActive) : undefined;
+    const prevOpenByKey = new Map(
+      prevWorkspaces.map((ws) => [workspaceKeyOf(ws), ws.open !== false]),
+    );
     this.#snapshot = snapshot;
-    if (this.activeTabIndex >= snapshot.workspaces.length) {
+    for (const ws of snapshot.workspaces) {
+      const key = workspaceKeyOf(ws);
+      const nextOpen = ws.open !== false;
+      const prevOpen = prevOpenByKey.get(key);
+      const override = this.#consultationExpandedGroups.get(key);
+      if (override !== undefined && (override === nextOpen || (prevOpen !== undefined && prevOpen !== nextOpen))) {
+        this.#consultationExpandedGroups.delete(key);
+      }
+    }
+    if (prevActiveKey !== undefined) {
+      const preservedIdx = snapshot.workspaces.findIndex(
+        (ws) => workspaceKeyOf(ws) === prevActiveKey,
+      );
+      if (preservedIdx >= 0) {
+        this.activeTabIndex = preservedIdx;
+      } else if (this.activeTabIndex >= snapshot.workspaces.length) {
+        this.activeTabIndex = 0;
+      }
+    } else if (this.activeTabIndex >= snapshot.workspaces.length) {
       this.activeTabIndex = 0;
     }
     this.#clampSelection();
     this.paint();
     this.#onSelectionChange?.();
+  }
+
+  /**
+   * Single source of truth for visible live sessions in the active tab
+   * (`ARCH.md §1 L1.3`): shared by painting, mouse hit-testing, and keyboard
+   * activation/navigation. A closed portfolio hides all its sessions.
+   */
+  #visibleActiveSessions(): readonly RightPanelSession[] {
+    if (this.view !== "sessions") return [];
+    const ws = this.#snapshot.workspaces[this.activeTabIndex];
+    if (!ws || ws.open === false) return [];
+    return ws.sessions;
   }
 
   #hasPortfoliosSection(): boolean {
@@ -1653,7 +1811,7 @@ export class RightPanelController {
     const rows = ws?.restorable ?? [];
     if (!ws || !this.#groupRestorable) return rows;
     const grouped = groupRestorableRows(rows);
-    return this.#expandedArchive.has(ws.title)
+    return this.#expandedArchive.has(workspaceKeyOf(ws))
       ? [...grouped.useful, ...grouped.archivedGroups]
       : grouped.useful;
   }
@@ -1665,13 +1823,20 @@ export class RightPanelController {
    */
   #activeRestorable(): readonly RightPanelRestorableRow[] {
     const ws = this.#snapshot.workspaces[this.activeTabIndex];
-    if (this.view !== "sessions" || !ws || !this.#expandedRestorable.has(ws.title)) return [];
+    if (
+      this.view !== "sessions" ||
+      !ws ||
+      ws.open === false ||
+      !this.#expandedRestorable.has(workspaceKeyOf(ws))
+    ) {
+      return [];
+    }
     return this.#walkableRestorable(ws);
   }
 
   #clampSelection(): void {
-    const ws = this.#snapshot.workspaces[this.activeTabIndex];
-    const sLen = ws?.sessions.length ?? 0;
+    const visibleSessions = this.#visibleActiveSessions();
+    const sLen = visibleSessions.length;
     this.#selectedSession = sLen === 0 ? 0 : Math.min(this.#selectedSession, sLen - 1);
     const rLen = this.#restorableRows().length;
     if (this.#selectedRestorable !== undefined && rLen === 0) {
@@ -1701,7 +1866,7 @@ export class RightPanelController {
 
   /** Activatable extra rows currently visible under a session row. */
   #focusableExtras(sessionIndex: number): RightPanelExtraRow[] {
-    const session = this.#snapshot.workspaces[this.activeTabIndex]?.sessions[sessionIndex];
+    const session = this.#visibleActiveSessions()[sessionIndex];
     return (session?.extraRows ?? []).filter(
       (row) =>
         row.activatable === true &&
@@ -1929,8 +2094,9 @@ export class RightPanelController {
   }
 
   #isConsultationGroupExpanded(ws: RightPanelWorkspace): boolean {
-    if (ws.unsupportedSchemaVersion !== undefined) return false;
-    const override = this.#consultationExpandedGroups.get(ws.title);
+    if (ws.unsupportedSchemaVersion !== undefined || ws.readOnlyReason !== undefined) return false;
+    const key = workspaceKeyOf(ws);
+    const override = this.#consultationExpandedGroups.get(key);
     if (override !== undefined) return override;
     return ws.open !== false;
   }
@@ -1938,19 +2104,71 @@ export class RightPanelController {
   #consultationEntries(): ConsultationTreeEntry[] {
     const entries: ConsultationTreeEntry[] = [];
     this.#snapshot.workspaces.forEach((ws, wsIndex) => {
+      const groupKey = workspaceKeyOf(ws);
+      const isPersistent = isPersistentPortfolioWorkspace(ws);
       const expanded = this.#isConsultationGroupExpanded(ws);
       entries.push({
         kind: "group",
         wsIndex,
+        groupKey,
+        ...(ws.groupKey !== undefined ? { explicitGroupKey: ws.groupKey } : {}),
         title: ws.title,
         expanded,
+        isPersistent,
+        ...(ws.permanent === true ? { permanent: true } : {}),
         ...(ws.unsupportedSchemaVersion !== undefined
           ? { unsupportedSchemaVersion: ws.unsupportedSchemaVersion }
           : {}),
+        ...(ws.readOnlyReason !== undefined ? { readOnlyReason: ws.readOnlyReason } : {}),
       });
-      if (expanded && ws.unsupportedSchemaVersion === undefined) {
+      if (expanded && ws.unsupportedSchemaVersion === undefined && ws.readOnlyReason === undefined) {
         for (const pin of ws.pinned ?? []) {
-          entries.push({ kind: "pin", wsIndex, tab: ws.title, pin });
+          entries.push({
+            kind: "pin",
+            wsIndex,
+            groupKey,
+            ...(ws.groupKey !== undefined ? { explicitGroupKey: ws.groupKey } : {}),
+            tab: ws.title,
+            pin,
+          });
+          // L2: show conductor sub-agents collapsed by default under live pinned conductors.
+          const children = pin.delegatedChildren ?? [];
+          const hasDelegated = children.length > 0 || pin.delegatedDegraded === true;
+          if (hasDelegated && pin.sessionId !== undefined) {
+            const parentSessionId = pin.sessionId;
+            const subExpanded = this.#expandedDelegatedSessions.has(parentSessionId);
+            entries.push({
+              kind: "delegated-expander",
+              wsIndex,
+              groupKey,
+              parentSessionId,
+              count: children.length,
+              expanded: subExpanded,
+              degraded: pin.delegatedDegraded === true,
+              ...(pin.delegatedDegradedReason !== undefined
+                ? { degradedReason: pin.delegatedDegradedReason }
+                : {}),
+            });
+            if (subExpanded) {
+              for (const child of children) {
+                entries.push({
+                  kind: "delegated-child",
+                  wsIndex,
+                  groupKey,
+                  parentSessionId,
+                  child,
+                });
+              }
+              if (pin.delegatedDegraded === true) {
+                entries.push({
+                  kind: "delegated-degraded-note",
+                  wsIndex,
+                  groupKey,
+                  text: `      · deleg ? (${pin.delegatedDegradedReason ?? "provenance indéterminée"})`,
+                });
+              }
+            }
+          }
         }
       }
     });
@@ -1978,6 +2196,17 @@ export class RightPanelController {
           });
           return;
         }
+        if (entry.readOnlyReason !== undefined) {
+          const text = truncate(
+            `! ${entry.title} (${entry.readOnlyReason})`,
+            width,
+          );
+          rows.push({
+            text: isSelected ? `\x1b[7m${text}\x1b[0m` : `\x1b[33m${text}\x1b[0m`,
+            isSelected,
+          });
+          return;
+        }
         const ws = this.#snapshot.workspaces[entry.wsIndex]!;
         const pinCount = (ws.pinned ?? []).length;
         const arrow = entry.expanded ? "▾" : "▸";
@@ -1985,7 +2214,66 @@ export class RightPanelController {
         const body = truncate(`${arrow} ${entry.title} (${pinCount})${active}`, width);
         rows.push({
           text: isSelected ? `\x1b[7m${body}\x1b[0m` : body,
-          hit: { type: "toggle-portfolio", tab: entry.title, open: !entry.expanded },
+          ...(entry.isPersistent
+            ? {
+                hit: {
+                  type: "toggle-portfolio" as const,
+                  tab: entry.title,
+                  ...(entry.explicitGroupKey !== undefined
+                    ? { groupKey: entry.explicitGroupKey }
+                    : {}),
+                  open: !entry.expanded,
+                },
+              }
+            : {}),
+          isSelected,
+        });
+        return;
+      }
+      if (entry.kind === "delegated-expander") {
+        const arrow = entry.expanded ? "▾" : "▸";
+        const degText = entry.degradedReason ?? "provenance indéterminée";
+        const raw =
+          entry.count > 0 && entry.degraded
+            ? `    ${arrow} ${entry.count} delegated · deleg ? (${degText})`
+            : entry.count > 0
+              ? `    ${arrow} ${entry.count} delegated`
+              : `    ${arrow} deleg ? (${degText})`;
+        const body = truncate(raw, width);
+        rows.push({
+          text: isSelected ? `\x1b[7m${body}\x1b[0m` : body,
+          hit: {
+            type: "toggle-delegated-expander",
+            sessionId: entry.parentSessionId,
+            expanded: !entry.expanded,
+          },
+          isSelected,
+        });
+        return;
+      }
+      if (entry.kind === "delegated-child") {
+        const child = entry.child;
+        const suspTag = child.activationSuspended ? " · suspendu" : "";
+        const body = truncate(
+          `      · ${child.label} (${child.tool} · ${child.state}${suspTag})`,
+          width,
+        );
+        rows.push({
+          text: isSelected ? `\x1b[7m${body}\x1b[0m` : body,
+          hit: {
+            type: "activate-delegated-child",
+            parentSessionId: entry.parentSessionId,
+            childId: child.id,
+            ...(child.sessionId !== undefined ? { sessionId: child.sessionId } : {}),
+          },
+          isSelected,
+        });
+        return;
+      }
+      if (entry.kind === "delegated-degraded-note") {
+        const body = truncate(entry.text, width);
+        rows.push({
+          text: isSelected ? `\x1b[7m${body}\x1b[0m` : `\x1b[33m${body}\x1b[0m`,
           isSelected,
         });
         return;
@@ -2029,6 +2317,7 @@ export class RightPanelController {
         hit: {
           type: "activate-pinned-session",
           tab: entry.tab,
+          ...(entry.explicitGroupKey !== undefined ? { groupKey: entry.explicitGroupKey } : {}),
           convId: pin.convId,
           label: pin.label,
           ...(pin.sessionId !== undefined ? { sessionId: pin.sessionId } : {}),
@@ -2050,7 +2339,7 @@ export class RightPanelController {
       }
       const ws = this.#snapshot.workspaces[this.activeTabIndex];
       const wsIsOpen = ws?.open !== false;
-      const sessions = wsIsOpen ? (ws?.sessions ?? []) : [];
+      const sessions = this.#visibleActiveSessions();
       // S2: the cursor is either among the live sessions, in restorable, or in portfolios.
       const inRestorable = this.#selectedRestorable !== undefined;
       const inPortfolios = this.#selectedPortfolio !== undefined;
@@ -2103,12 +2392,13 @@ export class RightPanelController {
         if (hasExpander) {
           const expanded = this.#expandedDelegatedSessions.has(s.id);
           const arrow = expanded ? "▾" : "▸";
+          const degReason = s.delegatedDegradedReason ?? "provenance indéterminée";
           const expLabel =
             children.length > 0 && s.delegatedDegraded
-              ? `  ${arrow} ${children.length} delegated · deleg ?`
+              ? `  ${arrow} ${children.length} delegated · deleg ? (${degReason})`
               : children.length > 0
                 ? `  ${arrow} ${children.length} delegated`
-                : `  ${arrow} deleg ?`;
+                : `  ${arrow} deleg ? (${degReason})`;
           rows.push({
             text: truncate(expLabel, width),
             hit: {
@@ -2119,8 +2409,9 @@ export class RightPanelController {
           });
           if (expanded) {
             for (const child of children) {
+              const suspTag = child.activationSuspended ? " · suspendu" : "";
               rows.push({
-                text: truncate(`    · ${child.label} (${child.tool} · ${child.state})`, width),
+                text: truncate(`    · ${child.label} (${child.tool} · ${child.state}${suspTag})`, width),
                 hit: {
                   type: "activate-delegated-child",
                   parentSessionId: s.id,
@@ -2131,7 +2422,7 @@ export class RightPanelController {
             }
             if (s.delegatedDegraded) {
               rows.push({
-                text: truncate("    · deleg ? (provenance missing)", width),
+                text: truncate(`    · deleg ? (${degReason})`, width),
               });
             }
           }
@@ -2142,7 +2433,8 @@ export class RightPanelController {
       const restorable = wsIsOpen ? (ws?.restorable ?? []) : [];
       if (restorable.length > 0 && ws) {
         const title = ws.title;
-        const expanded = this.#expandedRestorable.has(title);
+        const wsKey = workspaceKeyOf(ws);
+        const expanded = this.#expandedRestorable.has(wsKey);
         const arrow = expanded ? "▾" : "▸";
         const expanderSelected = !inPortfolios && this.#selectedRestorable === -1;
         const header = ws.restorableHeader ?? `${restorable.length} restorable`;
@@ -2150,7 +2442,12 @@ export class RightPanelController {
           text: expanderSelected
             ? `\x1b[7m${truncate(`  ${arrow} ${header}`, width)}\x1b[0m`
             : truncate(`  ${arrow} ${header}`, width),
-          hit: { type: "toggle-restorable-expander", tab: title, expanded: !expanded },
+          hit: {
+            type: "toggle-restorable-expander",
+            tab: title,
+            ...(ws.groupKey !== undefined ? { groupKey: ws.groupKey } : {}),
+            expanded: !expanded,
+          },
           isSelected: expanderSelected,
         });
         if (expanded) {
@@ -2172,14 +2469,19 @@ export class RightPanelController {
             grouped.useful.forEach((row, rowIndex) => pushRow(row, rowIndex, "    "));
             if (grouped.archivedCount > 0) {
               // The gesture-less scans stay folded behind one line.
-              const archiveOpen = this.#expandedArchive.has(title);
+              const archiveOpen = this.#expandedArchive.has(wsKey);
               const archiveArrow = archiveOpen ? "▾" : "▸";
               const archiveText =
                 this.#labels.archivedHeader?.(grouped.archivedCount, grouped.archivedGroups.length) ??
                 `${grouped.archivedCount} without a relaunch gesture`;
               rows.push({
                 text: truncate(`    ${archiveArrow} ${archiveText}`, width),
-                hit: { type: "toggle-restorable-archive", tab: title, expanded: !archiveOpen },
+                hit: {
+                  type: "toggle-restorable-archive",
+                  tab: title,
+                  ...(ws.groupKey !== undefined ? { groupKey: ws.groupKey } : {}),
+                  expanded: !archiveOpen,
+                },
               });
               if (archiveOpen) {
                 grouped.archivedGroups.forEach((row, groupIndex) =>
@@ -2195,7 +2497,7 @@ export class RightPanelController {
         const expanded = this.#expandedDelegatedSessions.has("__unattributed__");
         const arrow = expanded ? "▾" : "▸";
         rows.push({
-          text: truncate(`  ${arrow} deleg ?`, width),
+          text: truncate(`  ${arrow} deleg ? (provenance indéterminée)`, width),
           hit: {
             type: "toggle-delegated-expander",
             sessionId: "__unattributed__",
@@ -2204,7 +2506,7 @@ export class RightPanelController {
         });
         if (expanded) {
           rows.push({
-            text: truncate("    · unattributed delegation", width),
+            text: truncate("    · unattributed delegation (provenance indéterminée)", width),
           });
         }
       }
@@ -2219,10 +2521,32 @@ export class RightPanelController {
           const loading = w.loaded === false ? " …" : "";
           const active = isOpen && pIdx === this.activeTabIndex ? " *" : "";
           const pSelected = this.#selectedPortfolio === pIdx;
+          if (w.unsupportedSchemaVersion !== undefined || w.readOnlyReason !== undefined) {
+            const reason =
+              w.unsupportedSchemaVersion !== undefined
+                ? `schemaVersion ${w.unsupportedSchemaVersion} unsupported`
+                : w.readOnlyReason!;
+            const body = truncate(`! ${w.title} (${reason})`, width);
+            rows.push({
+              text: pSelected ? `\x1b[7m${body}\x1b[0m` : `\x1b[33m${body}\x1b[0m`,
+              isSelected: pSelected,
+            });
+            return;
+          }
+          const persistent = isPersistentPortfolioWorkspace(w);
           const body = truncate(`${arrow} ${w.title} (${count})${loading}${active}`, width);
           rows.push({
             text: pSelected ? `\x1b[7m${body}\x1b[0m` : body,
-            hit: { type: "toggle-portfolio", tab: w.title, open: !isOpen },
+            ...(persistent
+              ? {
+                  hit: {
+                    type: "toggle-portfolio" as const,
+                    tab: w.title,
+                    ...(w.groupKey !== undefined ? { groupKey: w.groupKey } : {}),
+                    open: !isOpen,
+                  },
+                }
+              : {}),
             isSelected: pSelected,
           });
         });
@@ -2642,10 +2966,9 @@ export class RightPanelController {
         return this.#toggleSelectedDelegatedExpander("toggle");
       }
       if (event.char >= "1" && event.char <= "9" && this.view === "sessions") {
-        // r2 §2.3: digits activate the n-th session row of the tab.
+        // r2 §2.3 & ARCH.md §1 L1.3: digits activate only from visible sessions.
         const index = Number(event.char) - 1;
-        const ws = this.#snapshot.workspaces[this.activeTabIndex];
-        const target = ws && ws.open !== false ? ws.sessions[index] : undefined;
+        const target = this.#visibleActiveSessions()[index];
         if (!target) return { dirty: false, actions: [] };
         this.#selectedSession = index;
         this.#selectedRestorable = undefined;
@@ -2720,8 +3043,7 @@ export class RightPanelController {
     mode: "toggle" | "expand" | "collapse",
   ): { dirty: boolean; actions: RightPanelAction[] } {
     if (this.view !== "sessions") return { dirty: false, actions: [] };
-    const ws = this.#snapshot.workspaces[this.activeTabIndex];
-    const target = ws?.sessions[this.#selectedSession];
+    const target = this.#visibleActiveSessions()[this.#selectedSession];
     if (!target) return { dirty: false, actions: [] };
     const hasExpander =
       (target.delegatedChildren?.length ?? 0) > 0 || target.delegatedDegraded === true;
@@ -2747,15 +3069,25 @@ export class RightPanelController {
   } {
     if (this.view !== "sessions") return { dirty: false, actions: [] };
     const ws = this.#snapshot.workspaces[this.activeTabIndex];
-    if (!ws || (ws.restorable ?? []).length === 0) return { dirty: false, actions: [] };
-    const currently = this.#expandedRestorable.has(ws.title);
+    if (!ws || ws.open === false || (ws.restorable ?? []).length === 0) {
+      return { dirty: false, actions: [] };
+    }
+    const wsKey = workspaceKeyOf(ws);
+    const currently = this.#expandedRestorable.has(wsKey);
     const next = mode === "toggle" ? !currently : mode === "expand";
     if (next === currently) return { dirty: false, actions: [] };
-    if (next) this.#expandedRestorable.add(ws.title);
-    else this.#expandedRestorable.delete(ws.title);
+    if (next) this.#expandedRestorable.add(wsKey);
+    else this.#expandedRestorable.delete(wsKey);
     return {
       dirty: true,
-      actions: [{ type: "toggle-restorable-expander", tab: ws.title, expanded: next }],
+      actions: [
+        {
+          type: "toggle-restorable-expander",
+          tab: ws.title,
+          ...(ws.groupKey !== undefined ? { groupKey: ws.groupKey } : {}),
+          expanded: next,
+        },
+      ],
     };
   }
 
@@ -2776,7 +3108,63 @@ export class RightPanelController {
     const entries = this.#consultationEntries();
     const entry = entries[this.#consultationCursor];
     if (!entry) return { dirty: false, actions: [] };
+    if (entry.kind === "delegated-expander") {
+      const nextExpanded = mode === "toggle" ? !entry.expanded : mode === "expand";
+      if (nextExpanded === entry.expanded) return { dirty: false, actions: [] };
+      if (nextExpanded) this.#expandedDelegatedSessions.add(entry.parentSessionId);
+      else this.#expandedDelegatedSessions.delete(entry.parentSessionId);
+      this.#clampSelection();
+      this.#ensureSelectedRowVisible();
+      return {
+        dirty: true,
+        actions: [
+          {
+            type: "toggle-delegated-expander",
+            sessionId: entry.parentSessionId,
+            expanded: nextExpanded,
+          },
+        ],
+      };
+    }
+    if (entry.kind === "delegated-child" || entry.kind === "delegated-degraded-note") {
+      if (mode === "collapse") {
+        const expIdx = entries.findIndex(
+          (e) =>
+            e.kind === "delegated-expander" &&
+            e.wsIndex === entry.wsIndex &&
+            (entry.kind === "delegated-child"
+              ? e.parentSessionId === entry.parentSessionId
+              : true),
+        );
+        if (expIdx >= 0 && expIdx !== this.#consultationCursor) {
+          this.#consultationCursor = expIdx;
+          this.#ensureSelectedRowVisible();
+          return { dirty: true, selectionChanged: true, actions: [] };
+        }
+      }
+      return { dirty: false, actions: [] };
+    }
     if (entry.kind === "pin") {
+      if (
+        mode === "expand" &&
+        entry.pin.sessionId !== undefined &&
+        ((entry.pin.delegatedChildren?.length ?? 0) > 0 || entry.pin.delegatedDegraded === true)
+      ) {
+        if (!this.#expandedDelegatedSessions.has(entry.pin.sessionId)) {
+          this.#expandedDelegatedSessions.add(entry.pin.sessionId);
+          this.#ensureSelectedRowVisible();
+          return {
+            dirty: true,
+            actions: [
+              {
+                type: "toggle-delegated-expander",
+                sessionId: entry.pin.sessionId,
+                expanded: true,
+              },
+            ],
+          };
+        }
+      }
       if (mode === "collapse") {
         // Left arrow on a pin jumps back to its parent group header.
         const parentIdx = entries.findIndex(
@@ -2791,19 +3179,26 @@ export class RightPanelController {
       }
       return { dirty: false, actions: [] };
     }
-    if (entry.unsupportedSchemaVersion !== undefined) {
+    if (!entry.isPersistent || entry.unsupportedSchemaVersion !== undefined || entry.readOnlyReason !== undefined) {
       return { dirty: false, actions: [] };
     }
     const nextExpanded = mode === "toggle" ? !entry.expanded : mode === "expand";
     if (nextExpanded === entry.expanded) return { dirty: false, actions: [] };
-    this.#consultationExpandedGroups.set(entry.title, nextExpanded);
+    this.#consultationExpandedGroups.set(entry.groupKey, nextExpanded);
     this.activeTabIndex = entry.wsIndex;
     this.#clampSelection();
     this.#ensureSelectedRowVisible();
     return {
       dirty: true,
       selectionChanged: true,
-      actions: [{ type: "toggle-portfolio", tab: entry.title, open: nextExpanded }],
+      actions: [
+        {
+          type: "toggle-portfolio",
+          tab: entry.title,
+          ...(entry.explicitGroupKey !== undefined ? { groupKey: entry.explicitGroupKey } : {}),
+          open: nextExpanded,
+        },
+      ],
     };
   }
 
@@ -2832,21 +3227,29 @@ export class RightPanelController {
   /** Fold or unfold the gesture-less scans of the active tab. */
   #toggleRestorableArchive(): { dirty: boolean; actions: RightPanelAction[] } {
     const ws = this.#snapshot.workspaces[this.activeTabIndex];
-    if (!ws || groupRestorableRows(ws.restorable ?? []).archivedCount === 0) {
+    if (!ws || ws.open === false || groupRestorableRows(ws.restorable ?? []).archivedCount === 0) {
       return { dirty: false, actions: [] };
     }
-    const expanded = !this.#expandedArchive.has(ws.title);
+    const wsKey = workspaceKeyOf(ws);
+    const expanded = !this.#expandedArchive.has(wsKey);
     if (expanded) {
-      this.#expandedArchive.add(ws.title);
+      this.#expandedArchive.add(wsKey);
       // Unfolding the scans also opens the section that holds them.
-      this.#expandedRestorable.add(ws.title);
+      this.#expandedRestorable.add(wsKey);
     } else {
-      this.#expandedArchive.delete(ws.title);
+      this.#expandedArchive.delete(wsKey);
     }
     this.#clampSelection();
     return {
       dirty: true,
-      actions: [{ type: "toggle-restorable-archive", tab: ws.title, expanded }],
+      actions: [
+        {
+          type: "toggle-restorable-archive",
+          tab: ws.title,
+          ...(ws.groupKey !== undefined ? { groupKey: ws.groupKey } : {}),
+          expanded,
+        },
+      ],
     };
   }
 
@@ -2858,7 +3261,7 @@ export class RightPanelController {
       return { dirty: false, actions: [] };
     }
     const ws = this.#snapshot.workspaces[idx];
-    if (!ws) return { dirty: false, actions: [] };
+    if (!ws || !isPersistentPortfolioWorkspace(ws)) return { dirty: false, actions: [] };
     const isOpen = ws.open !== false;
     const nextOpen = mode === "toggle" ? !isOpen : mode === "expand";
     if (nextOpen === isOpen) return { dirty: false, actions: [] };
@@ -2873,7 +3276,14 @@ export class RightPanelController {
     return {
       dirty: true,
       selectionChanged: true,
-      actions: [{ type: "toggle-portfolio", tab: ws.title, open: nextOpen }],
+      actions: [
+        {
+          type: "toggle-portfolio",
+          tab: ws.title,
+          ...(ws.groupKey !== undefined ? { groupKey: ws.groupKey } : {}),
+          open: nextOpen,
+        },
+      ],
     };
   }
 
@@ -2898,7 +3308,7 @@ export class RightPanelController {
       }
       const ws = this.#snapshot.workspaces[this.activeTabIndex];
       const wsIsOpen = ws?.open !== false;
-      const sessions = wsIsOpen ? (ws?.sessions ?? []) : [];
+      const sessions = this.#visibleActiveSessions();
       const hasPortfolios = this.#hasPortfoliosSection() && this.#snapshot.workspaces.length > 0;
 
       if (this.#selectedPortfolio !== undefined) {
@@ -3057,12 +3467,36 @@ export class RightPanelController {
         if (entry.kind === "group") {
           return this.#toggleConsultationSelection("toggle");
         }
+        if (entry.kind === "delegated-expander") {
+          return this.#toggleConsultationSelection("toggle");
+        }
+        if (entry.kind === "delegated-child") {
+          return {
+            dirty: false,
+            actions: [
+              {
+                type: "activate-delegated-child",
+                parentSessionId: entry.parentSessionId,
+                childId: entry.child.id,
+                ...(entry.child.sessionId !== undefined
+                  ? { sessionId: entry.child.sessionId }
+                  : {}),
+              },
+            ],
+          };
+        }
+        if (entry.kind === "delegated-degraded-note") {
+          return { dirty: false, actions: [] };
+        }
         return {
           dirty: true,
           actions: [
             {
               type: "activate-pinned-session",
               tab: entry.tab,
+              ...(entry.explicitGroupKey !== undefined
+                ? { groupKey: entry.explicitGroupKey }
+                : {}),
               convId: entry.pin.convId,
               label: entry.pin.label,
               ...(entry.pin.sessionId !== undefined ? { sessionId: entry.pin.sessionId } : {}),
@@ -3082,13 +3516,15 @@ export class RightPanelController {
         }
         const ws = this.#snapshot.workspaces[this.activeTabIndex];
         const rows = this.#activeRestorable();
-        if (!ws || rows.length === 0) return { dirty: false, actions: [] };
+        if (!ws || ws.open === false || rows.length === 0) return { dirty: false, actions: [] };
         const row = rows[this.#selectedRestorable];
         if (!row || row.relaunch === undefined) return { dirty: false, actions: [] };
         return { dirty: true, actions: [{ type: "activate-restorable-row", key: row.key }] };
       }
-      const ws = this.#snapshot.workspaces[this.activeTabIndex];
-      const target = ws?.sessions[this.#selectedSession];
+      // ARCH.md §1 L1.3: keyboard activation shares the exact visible session
+      // list with paint and mouse hit-testing — a session hidden by a closed
+      // portfolio can never emit `activate-session`.
+      const target = this.#visibleActiveSessions()[this.#selectedSession];
       if (!target) return { dirty: false, actions: [] };
       if (this.#selectedExtra !== undefined) {
         return {
@@ -3291,29 +3727,53 @@ export class RightPanelController {
         if (hit.type === "toggle-delegated-expander") {
           if (hit.expanded) this.#expandedDelegatedSessions.add(hit.sessionId);
           else this.#expandedDelegatedSessions.delete(hit.sessionId);
+          this.#clampSelection();
           return { dirty: true, actions: [hit] };
         }
         if (hit.type === "activate-delegated-child") {
           return { dirty: false, actions: [hit] };
         }
         if (hit.type === "toggle-restorable-expander") {
-          if (hit.expanded) this.#expandedRestorable.add(hit.tab);
-          else this.#expandedRestorable.delete(hit.tab);
+          const hitWs = this.#snapshot.workspaces.find(
+            (w) =>
+              (hit.groupKey !== undefined && workspaceKeyOf(w) === hit.groupKey) ||
+              w.title === hit.tab,
+          );
+          const key = hitWs ? workspaceKeyOf(hitWs) : (hit.groupKey ?? `title:${hit.tab}`);
+          if (hit.expanded) this.#expandedRestorable.add(key);
+          else this.#expandedRestorable.delete(key);
           const ws = this.#snapshot.workspaces[this.activeTabIndex];
-          this.#selectedRestorable = ws && ws.title === hit.tab ? -1 : this.#selectedRestorable;
+          this.#selectedRestorable =
+            ws && workspaceKeyOf(ws) === key ? -1 : this.#selectedRestorable;
           this.#selectedExtra = undefined;
           return { dirty: true, selectionChanged: true, actions: [hit] };
         }
         if (hit.type === "toggle-restorable-archive") {
-          if (hit.expanded) this.#expandedArchive.add(hit.tab);
-          else this.#expandedArchive.delete(hit.tab);
+          const hitWs = this.#snapshot.workspaces.find(
+            (w) =>
+              (hit.groupKey !== undefined && workspaceKeyOf(w) === hit.groupKey) ||
+              w.title === hit.tab,
+          );
+          const key = hitWs ? workspaceKeyOf(hitWs) : (hit.groupKey ?? `title:${hit.tab}`);
+          if (hit.expanded) this.#expandedArchive.add(key);
+          else this.#expandedArchive.delete(key);
           this.#clampSelection();
           return { dirty: true, selectionChanged: true, actions: [hit] };
         }
         if (hit.type === "toggle-portfolio") {
-          const idx = this.#snapshot.workspaces.findIndex((ws) => ws.title === hit.tab);
+          const idx =
+            hit.groupKey !== undefined
+              ? this.#snapshot.workspaces.findIndex(
+                  (ws) => workspaceKeyOf(ws) === hit.groupKey,
+                )
+              : this.#snapshot.workspaces.findIndex((ws) => ws.title === hit.tab);
+          const ws = idx >= 0 ? this.#snapshot.workspaces[idx] : undefined;
+          if (ws && !isPersistentPortfolioWorkspace(ws)) {
+            return { dirty: false, actions: [] };
+          }
+          const key = ws ? workspaceKeyOf(ws) : (hit.groupKey ?? `title:${hit.tab}`);
           if (this.#isConsultationActive()) {
-            this.#consultationExpandedGroups.set(hit.tab, hit.open);
+            this.#consultationExpandedGroups.set(key, hit.open);
             if (idx >= 0) {
               this.activeTabIndex = idx;
               this.#focusConsultationTab(idx);
@@ -3340,7 +3800,10 @@ export class RightPanelController {
         if (hit.type === "activate-pinned-session") {
           const entries = this.#consultationEntries();
           const rowIdx = entries.findIndex(
-            (e) => e.kind === "pin" && e.tab === hit.tab && e.pin.convId === hit.convId,
+            (e) =>
+              e.kind === "pin" &&
+              (hit.groupKey !== undefined ? e.groupKey === hit.groupKey : e.tab === hit.tab) &&
+              e.pin.convId === hit.convId,
           );
           if (rowIdx >= 0) {
             const alreadySelected = this.#consultationCursor === rowIdx;

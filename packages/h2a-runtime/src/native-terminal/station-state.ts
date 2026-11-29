@@ -164,21 +164,54 @@ export function writeStationState(path: string, state: StationState): boolean {
   }
 }
 
-/** Record the session displayed in a tab; that tab becomes the active one. */
+/** Record the session displayed in a tab (canonical group key); that tab becomes active. */
 export function withDisplayedSession(
   state: StationState,
-  tab: string,
+  tabKey: string,
   sessionId: string,
 ): StationState {
   return {
     ...state,
-    activeTab: tab,
-    lastSessionByTab: { ...state.lastSessionByTab, [tab]: sessionId },
+    activeTab: tabKey,
+    lastSessionByTab: { ...state.lastSessionByTab, [tabKey]: sessionId },
   };
 }
 
-export function withActiveTab(state: StationState, tab: string): StationState {
-  return { ...state, activeTab: tab };
+export function withActiveTab(state: StationState, tabKey: string): StationState {
+  return { ...state, activeTab: tabKey };
+}
+
+/**
+ * Look up the remembered session for a workspace using its canonical `groupKey`
+ * (`id:<ULID>`, `title:<Title>`, or `view:other`), falling back to a legacy
+ * bare-title entry written before canonical group keys (`ARCH.md §1 L1.1`).
+ */
+export function rememberedSessionForGroup(
+  state: StationState,
+  groupKey: string,
+  legacyTitle?: string,
+): string | undefined {
+  const exact = state.lastSessionByTab[groupKey];
+  if (exact !== undefined) return exact;
+  if (legacyTitle !== undefined) {
+    return state.lastSessionByTab[legacyTitle];
+  }
+  return undefined;
+}
+
+/**
+ * Return true when `rememberedTab` (`state.activeTab`) identifies this workspace,
+ * matching canonical `groupKey` first and legacy bare `title` for migration.
+ */
+export function matchesRememberedGroup(
+  rememberedTab: string | undefined,
+  groupKey: string,
+  legacyTitle?: string,
+): boolean {
+  if (rememberedTab === undefined) return false;
+  if (rememberedTab === groupKey) return true;
+  if (legacyTitle !== undefined && rememberedTab === legacyTitle) return true;
+  return false;
 }
 
 /** Remember the panel width chosen by hand (out-of-range values are ignored). */

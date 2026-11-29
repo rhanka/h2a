@@ -5355,9 +5355,10 @@ describe("L1 — portfolios open/close inside station", () => {
     };
     const h = new Harness({
       layoutConfig: persistedCfg,
-      setPortfolioOpen: (title, open) => {
-        persistedCalls.push({ title, open });
-        const g = persistedCfg.layout?.groups?.find((x) => x.title === title);
+      setPortfolioOpen: (groupKey, open) => {
+        persistedCalls.push({ title: groupKey, open });
+        const rawTitle = groupKey.startsWith("title:") ? groupKey.slice(6) : groupKey;
+        const g = persistedCfg.layout?.groups?.find((x) => x.title === rawTitle);
         if (g) g.open = open;
       },
       sessions: [
@@ -5391,7 +5392,7 @@ describe("L1 — portfolios open/close inside station", () => {
       tick,
       tick,
       (x) => {
-        expect(persistedCalls).toEqual([{ title: "portfolio 4", open: true }]);
+        expect(persistedCalls).toEqual([{ title: "title:portfolio 4", open: true }]);
         expect(x.lastSnapshot().workspaces.find((w) => w.title === "portfolio 4")?.open).toBe(true);
       },
     );
@@ -5430,7 +5431,7 @@ describe("L1 — portfolios open/close inside station", () => {
       },
       tick,
       (x) => {
-        expect(persistedCalls).toEqual([{ title: "portfolio 2", open: false }]);
+        expect(persistedCalls).toEqual([{ title: "title:portfolio 2", open: false }]);
         expect(x.lastSnapshot().workspaces.find((w) => w.title === "portfolio 2")?.open).toBe(false);
         expect(squashed(x.stdout.text())).toContain("▸ portfolio 2 (1)");
       },

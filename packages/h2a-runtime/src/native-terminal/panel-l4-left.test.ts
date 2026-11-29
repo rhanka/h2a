@@ -841,8 +841,9 @@ describe("Increment 1 — Read-only lazy consultation mode (7 groups, 23 pins, l
     expect(portfolioClickMs).toBeDefined();
     expect(portfolioClickMs!).toBeLessThanOrEqual(1_000);
 
-    // Read-only consultation: zero config writes
-    expect(setPortfolioOpenCalls).toEqual([]);
+    // Inc2: in --lazy mode, clicking a portfolio persists its `open` state (via canonical groupKey)
+    // while launching NOTHING (still zero launches for P5; only explicit click on ab-assistant launched).
+    expect(setPortfolioOpenCalls).toEqual([{ title: "title:P5", open: true }]);
     expect(readFileSync(configPath, "utf8")).toBe(configBefore);
 
     // Clicking ab-assistant launched ONLY ab-assistant (1 of 23!)

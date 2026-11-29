@@ -102,6 +102,23 @@ vi.mock("./config.js", () => ({
   setH2aConfig: () => {},
   getLayoutConfig,
   isLayoutGroupOpen: (g?: { open?: boolean }) => g?.open !== false,
+  layoutGroupKey: (g: { id?: string; title: string }) =>
+    typeof g.id === "string" && /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(g.id)
+      ? `id:${g.id}`
+      : `title:${g.title}`,
+  matchLayoutGroupsByQuery: (
+    groups: ReadonlyArray<{ id?: string; title: string }>,
+    query: string,
+  ) => {
+    const byId = groups.filter((g) => g.id === query);
+    if (byId.length > 0) return byId;
+    const norm = (s: string) =>
+      s
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "");
+    return groups.filter((g) => g.title === query || norm(g.title) === norm(query));
+  },
   setLayoutGroupOpen,
   getLlmMeshRuntimeConfig: () => ({ enabled: false }),
   setLlmMeshRuntimeConfig: () => {},
