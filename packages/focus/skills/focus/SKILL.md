@@ -85,8 +85,8 @@ questions. It is not a reason to produce a longer dossier.
   (plain guidance, never an imposed opening label); keep each prose
   cell or lead-and-bullet block, question block and option block to at most 60
   words; keep each sentence to at most 22 words and one idea (no `;`, no `(...)`,
-  at most one `:`, and no inline enumeration); never place ULIDs, SHA hashes,
-  internal lot/AC codes or raw digit counts in prose, even if listed in
+  at most one `:`, and no inline enumeration); never place ULIDs, SHA hashes
+  or internal lot/AC codes in prose, even if listed in
   `glossary` (`ownerRequestQuote` is exempt as verbatim).
 - On `prose` and `question` sections, optional `inputs[]` (`{ ref, kind, label? }`,
   non-blank strings, `label` ≤ 12 words and ≤ 100 characters) declare prerequisite

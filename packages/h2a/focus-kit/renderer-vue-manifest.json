@@ -35,8 +35,8 @@
     "../../focus/src/validation/evidence-bytes.ts": "eb3ce3007c91f5b5f0e9d1b9c9dae9d3d3fc68a3b5ec9f1b95448cd76a441f3b",
     "../../../scripts/build-focus-vue.mjs": "4bb422b9fd80e31c13f857130ad6f4363c16abd6cf6842f1ec21b2c641e3f912"
   },
-  "html": "3f490927d2cca3809b657884eef05a54a39baf4363f798e8feac17abd49e251f",
-  "validator": "9c0c27c5f7cb6bbee1d5a3145b2c09eb18a52251b1de898cc4fc3b4c28a7c8d6",
+  "html": "bf088e955702ed86b66be868c6d45c53080feb861f1bca0479d798684b6628fe",
+  "validator": "281160702f84411c133f3a1f50188726804091957adc81785b37bee401eaff30",
   "modules": [
     "App.vue",
     "Canvas.vue",
