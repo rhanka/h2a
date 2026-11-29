@@ -1,11 +1,42 @@
 import type { MouseEncoding, MouseTrackingMode } from "./terminal-modes.js";
+import { DEFAULT_PANEL_SIDE, type PanelSide } from "../config.js";
+import {
+  PANEL_MIN_CHILD_COLS,
+  PANEL_MIN_ROWS,
+  PANEL_STRIP_COLS,
+  childColToOuterCol,
+  computePanelGeometry,
+  freedPanelColumnSpan,
+  isOuterColInChild,
+  isOuterColInPanel,
+  outerColToChildCol,
+  translateCursorReportForChild,
+  type PanelGeometry,
+  type PanelGeometryInput,
+} from "./panel-geometry.js";
+
+export {
+  PANEL_MIN_CHILD_COLS,
+  PANEL_MIN_ROWS,
+  PANEL_STRIP_COLS,
+  childColToOuterCol,
+  computePanelGeometry,
+  freedPanelColumnSpan,
+  isOuterColInChild,
+  isOuterColInPanel,
+  outerColToChildCol,
+  translateCursorReportForChild,
+  type PanelGeometry,
+  type PanelGeometryInput,
+  type PanelSide,
+};
 
 /**
- * Native right panel (L0 + L0.5a live selector foundation + L0.5b containment/mouse).
+ * Native side panel (L0 + L0.5a live selector + L0.5b containment/mouse + L4 left/right geometry).
  * Reserved columns mirror the bottom status bar's reserved row: the child PTY is
  * resized to the remaining columns and the panel paints inside the reserved strip.
- * Everything here is behind a default-OFF flag; with the flag off nothing is
- * constructed and attach behaviour is byte-identical to before.
+ * Everything in `h2a attach` is behind a default-OFF flag; with the flag off
+ * nothing is constructed and attach behaviour is byte-identical to before.
  */
 
 import {
@@ -18,6 +49,8 @@ export type RightPanelBarMarkerState = Readonly<{
   enabled: boolean;
   lit: boolean;
   degraded?: boolean;
+  /** Dock side (`"left"` default per ARCH.md §2/§3 L4). */
+  side?: PanelSide;
 }>;
 
 /** Format the visible bottom-bar toggle marker (`▸▸`, `▸▸*`, or `▸▸?`) when enabled (`PANEL §4.4`, r2 :462). */
@@ -31,20 +64,26 @@ export function formatRightPanelBarMarker(
 
 /**
  * Single source of truth for the clickable hit-test span of the bottom-bar
- * panel toggle marker (`PANEL §4.4`): 1-based inclusive columns `[startCol, endCol]`
- * matching the exact rendered token ` ${token} ` at the right edge of the bar.
+ * panel toggle marker (`ARCH.md §3 L4`): 1-based inclusive columns
+ * `[startCol, endCol]` matching the exact rendered token ` ${token} ` at the
+ * configured edge (`left` or `right`).
  */
 export function rightPanelStatusBarHitSpan(
   totalCols: number,
   marker: RightPanelBarMarkerState | undefined,
+  side?: PanelSide,
 ): { readonly startCol: number; readonly endCol: number } | undefined {
   const token = formatRightPanelBarMarker(marker);
   if (!token || totalCols <= 0) return undefined;
   const safeCols = Math.max(1, Math.trunc(totalCols));
+  const effectiveSide: PanelSide = side ?? marker?.side ?? DEFAULT_PANEL_SIDE;
   // Every character in ` ▸▸ `, ` ▸▸* `, ` ▸▸? ` is 1 display column.
   const width = [...` ${token} `].length;
+  if (effectiveSide === "left") {
+    return { startCol: 1, endCol: Math.min(safeCols, width) };
+  }
   const startCol = Math.max(1, safeCols - width + 1);
-  return { startCol, endCol: totalCols };
+  return { startCol, endCol: safeCols };
 }
 
 export const RIGHT_PANEL_TOGGLE_SEQUENCE = "\x1b[24~"; // F12 as VTE sends it
@@ -213,6 +252,26 @@ export type RightPanelRestorableRow = Readonly<{
     | undefined;
 }>;
 
+/** A pinned session listed under a portfolio group (`ARCH.md §2`: `LocalPin`). */
+export type RightPanelPinnedRow = Readonly<{
+  convId: string;
+  label: string;
+  /** Live native session id if this pinned conversation is already running. */
+  sessionId?: string | undefined;
+  /** Live session status if already running. */
+  status?: RightPanelSessionStatus | undefined;
+  displayedHere?: boolean | undefined;
+  controlledElsewhere?: boolean | undefined;
+  /** Exact relaunch tokens when stopped and resolvable; absent if unresolved. */
+  relaunch?: RightPanelRestorableRow["relaunch"] | undefined;
+  /** Transient launch state after the owner clicks to open this session. */
+  state?: RightPanelRestorableState | undefined;
+  stateText?: string | undefined;
+  code?: string | undefined;
+  /** Diagnostic reason when unresolved (never launches a substitute). */
+  reason?: string | undefined;
+}>;
+
 export type RightPanelWorkspace = Readonly<{
   title: string;
   /** Portfolio open/closed state (absent defaults to true/open). */
@@ -222,6 +281,10 @@ export type RightPanelWorkspace = Readonly<{
   /** Lazy loading marker (`false` while sessions are still arriving). */
   loaded?: boolean | undefined;
   sessions: readonly RightPanelSession[];
+  /** Pinned conversations read from `layout.groups[i].pinned` (`ARCH.md §2`). */
+  pinned?: readonly RightPanelPinnedRow[] | undefined;
+  /** Non-v1 `schemaVersion` preserved verbatim and read-only (`ARCH.md §2`). */
+  unsupportedSchemaVersion?: number | undefined;
   /** Dead sessions of the restore plan under this tab (station only, S2). */
   restorable?: readonly RightPanelRestorableRow[] | undefined;
   /**
@@ -309,6 +372,13 @@ export type RightPanelAction =
   | { type: "toggle-restorable-expander"; tab: string; expanded: boolean }
   | { type: "toggle-restorable-archive"; tab: string; expanded: boolean }
   | { type: "toggle-portfolio"; tab: string; open: boolean }
+  | {
+      type: "activate-pinned-session";
+      tab: string;
+      convId: string;
+      label: string;
+      sessionId?: string;
+    }
   | { type: "resize-panel"; width: number }
   | { type: "activate-restorable-row"; key: string }
   | { type: "select-decision"; index: number; decisionId?: string }
@@ -434,20 +504,27 @@ export function resolveRightPanelWidth(
 }
 
 /**
- * Columns reserved on the right. Open reserves the panel width; collapsed
- * reserves the single marker column. Opening is refused (strip kept) when
- * the child would fall below the minimum usable width.
+ * Columns reserved for the side panel. Delegates to the single geometry
+ * function (`computePanelGeometry`, `ARCH.md §3 L4`).
  */
 export function rightPanelReservedCols(args: {
   totalCols: number;
+  totalRows?: number;
   width: number;
   open: boolean;
+  side?: PanelSide;
+  enabled?: boolean;
+  collapsedStripSupported?: boolean;
 }): number {
-  if (!args.open) return RIGHT_PANEL_STRIP_COLS;
-  if (args.totalCols - args.width < RIGHT_PANEL_MIN_CHILD_COLS) {
-    return RIGHT_PANEL_STRIP_COLS;
-  }
-  return args.width;
+  return computePanelGeometry({
+    totalCols: args.totalCols,
+    totalRows: args.totalRows,
+    panelWidth: args.width,
+    open: args.open,
+    side: args.side,
+    enabled: args.enabled,
+    collapsedStripSupported: args.collapsedStripSupported,
+  }).reservedCols;
 }
 
 export function decisionSeenKey(decision: Pick<RightPanelDecision, "id" | "revisionKey">): string {
@@ -474,6 +551,8 @@ export function buildRightPanelSnapshot(args: {
     sessionCount?: number | undefined;
     loaded?: boolean | undefined;
     sessions: readonly RightPanelSession[];
+    pinned?: readonly RightPanelPinnedRow[] | undefined;
+    unsupportedSchemaVersion?: number | undefined;
     restorable?: readonly RightPanelRestorableRow[] | undefined;
     restorableHeader?: string | undefined;
   }[];
@@ -491,6 +570,10 @@ export function buildRightPanelSnapshot(args: {
     ...(g.loaded !== undefined ? { loaded: g.loaded } : {}),
     // Delegated sub-sessions stay hidden from the human list by default.
     sessions: g.sessions.filter((s) => s.delegated !== true),
+    ...(g.pinned !== undefined ? { pinned: g.pinned } : {}),
+    ...(g.unsupportedSchemaVersion !== undefined
+      ? { unsupportedSchemaVersion: g.unsupportedSchemaVersion }
+      : {}),
     // S2: the restorable dead sessions of the plan travel with their tab.
     ...(g.restorable !== undefined ? { restorable: g.restorable } : {}),
     ...(g.restorableHeader !== undefined ? { restorableHeader: g.restorableHeader } : {}),
@@ -732,6 +815,8 @@ export function parseSgrMouse(data: string): {
 export type MouseRoute = Readonly<{
   zone: "panel" | "cli" | "native-selection" | "status-marker" | "status-bar";
   forwardToCli: boolean;
+  /** Child-local 1-based X coordinate when `zone === "cli"`. */
+  childX?: number;
 }>;
 
 export function routePanelMouse(
@@ -741,26 +826,75 @@ export function routePanelMouse(
     totalRows: number;
     childCols: number;
     open: boolean;
+    side?: PanelSide;
+    reservedCols?: number;
+    panelStartCol?: number;
+    panelEndCol?: number;
+    childColOffset?: number;
     statusBarActive?: boolean;
     statusBarMarker?: RightPanelBarMarkerState;
   },
   opts: { cliMouseEnabled: boolean },
 ): MouseRoute {
   if (event.shift) return { zone: "native-selection", forwardToCli: false };
+  const side: PanelSide = geom.side ?? geom.statusBarMarker?.side ?? DEFAULT_PANEL_SIDE;
   // When the bottom bar is active, the entire last row is reserved (PANEL:181, :385).
   const barActive = geom.statusBarActive !== false;
   if (barActive && event.y >= geom.totalRows) {
     const span = rightPanelStatusBarHitSpan(
       geom.totalCols,
-      geom.statusBarMarker ?? { enabled: true, lit: false },
+      geom.statusBarMarker ?? { enabled: true, lit: false, side },
+      side,
     );
     if (span && event.x >= span.startCol && event.x <= span.endCol) {
       return { zone: "status-marker", forwardToCli: false };
     }
     return { zone: "status-bar", forwardToCli: false };
   }
-  if (event.x > geom.childCols) return { zone: "panel", forwardToCli: false };
-  return { zone: "cli", forwardToCli: opts.cliMouseEnabled };
+  const reservedCols = geom.reservedCols ?? Math.max(0, geom.totalCols - geom.childCols);
+  const resolved: PanelGeometry =
+    geom.panelStartCol !== undefined &&
+    geom.panelEndCol !== undefined &&
+    geom.childColOffset !== undefined
+      ? {
+          totalCols: geom.totalCols,
+          totalRows: geom.totalRows,
+          side,
+          enabled: reservedCols > 0,
+          panelActive: reservedCols > 0,
+          panelOpen: geom.open && reservedCols > 1,
+          reservedCols,
+          childCols: geom.childCols,
+          childRows: barActive ? Math.max(0, geom.totalRows - 1) : geom.totalRows,
+          panelRows: barActive ? Math.max(0, geom.totalRows - 1) : geom.totalRows,
+          statusBarActive: barActive,
+          statusBarRow: barActive ? geom.totalRows : undefined,
+          panelStartCol: geom.panelStartCol,
+          panelEndCol: geom.panelEndCol,
+          childStartCol:
+            geom.childCols > 0 ? (side === "left" ? reservedCols + 1 : 1) : 0,
+          childEndCol:
+            geom.childCols > 0 ? (side === "left" ? geom.totalCols : geom.childCols) : 0,
+          childColOffset: geom.childColOffset,
+        }
+      : computePanelGeometry({
+          totalCols: geom.totalCols,
+          totalRows: geom.totalRows,
+          panelWidth: reservedCols,
+          side,
+          enabled: reservedCols > 0,
+          open: reservedCols > 0,
+          statusBarActive: barActive,
+          collapsedStripSupported: reservedCols > 0,
+        });
+  if (isOuterColInPanel(resolved, event.x)) {
+    return { zone: "panel", forwardToCli: false };
+  }
+  return {
+    zone: "cli",
+    forwardToCli: opts.cliMouseEnabled,
+    childX: outerColToChildCol(resolved, event.x),
+  };
 }
 
 /**
@@ -1110,8 +1244,24 @@ type RenderedListRow = Readonly<{
   isSelected?: boolean;
 }>;
 
+type ConsultationTreeEntry =
+  | Readonly<{
+      kind: "group";
+      wsIndex: number;
+      title: string;
+      expanded: boolean;
+      unsupportedSchemaVersion?: number | undefined;
+    }>
+  | Readonly<{
+      kind: "pin";
+      wsIndex: number;
+      tab: string;
+      pin: RightPanelPinnedRow;
+    }>;
+
 export class RightPanelController {
   readonly #stdout: PanelStdout;
+  readonly #side: PanelSide;
   readonly #fixedWidth: number;
   /** Station: proportional width while nobody chose one by hand. */
   readonly #autoWidth: boolean;
@@ -1125,6 +1275,8 @@ export class RightPanelController {
   readonly #groupRestorable: boolean;
   /** Station: show collapsible portfolio open/close rows. */
   readonly #showPortfolios: boolean;
+  /** Read-only lazy consultation mode: tree of layout.groups in order with pinned sessions. */
+  readonly #consultationMode: boolean;
   readonly #labels: RightPanelLabels;
   readonly #parser = new PanelInputParser();
   readonly #onOpen: (() => void) | undefined;
@@ -1149,6 +1301,12 @@ export class RightPanelController {
   #expandedRestorable = new Set<string>();
   /** Tabs whose gesture-less scans are unfolded (folded by default). */
   #expandedArchive = new Set<string>();
+  /** Consultation mode: in-memory expand/collapse overrides per group title (read-only). */
+  #consultationExpandedGroups = new Map<string, boolean>();
+  /** Consultation mode: cursor index in the visible group/pin tree. */
+  #consultationCursor = 0;
+  /** Last painted geometry, used to clear freed columns on shrink/collapse/hide. */
+  #lastPaintedGeometry: PanelGeometry | undefined;
   #resizeHitSpans: ResizeHitSpan[] = [];
   /**
    * S2: cursor in the restorable section of the tab (`undefined` = among the
@@ -1170,6 +1328,8 @@ export class RightPanelController {
   constructor(opts: {
     stdout: PanelStdout;
     snapshot: RightPanelSnapshot;
+    /** Dock side (`"left"` default per ARCH.md §2/§3 L4). */
+    side?: PanelSide;
     width?: number;
     /** Size the panel from the terminal width when `width` is absent. */
     autoWidth?: boolean;
@@ -1179,6 +1339,7 @@ export class RightPanelController {
     clickActivates?: boolean;
     groupRestorable?: boolean;
     showPortfolios?: boolean;
+    consultationMode?: boolean;
     labels?: RightPanelLabels;
     onOpen?: () => void;
     onSelectionChange?: () => void;
@@ -1187,6 +1348,7 @@ export class RightPanelController {
     glyphWidthOracle?: RightPanelGlyphWidthOracle;
   }) {
     this.#stdout = opts.stdout;
+    this.#side = opts.side === "right" ? "right" : DEFAULT_PANEL_SIDE;
     this.#snapshot = opts.snapshot;
     this.#fixedWidth = opts.width ?? RIGHT_PANEL_DEFAULT_WIDTH;
     this.#autoWidth = opts.width === undefined && opts.autoWidth === true;
@@ -1196,12 +1358,38 @@ export class RightPanelController {
     this.#clickActivates = opts.clickActivates === true;
     this.#groupRestorable = opts.groupRestorable === true;
     this.#showPortfolios = opts.showPortfolios === true;
+    this.#consultationMode = opts.consultationMode === true;
     this.#labels = opts.labels ?? {};
     this.#onOpen = opts.onOpen;
     this.#onSelectionChange = opts.onSelectionChange;
     this.#restoreChildState = opts.restoreChildState;
     this.#isStatusBarActive = opts.isStatusBarActive;
     this.#glyphWidthOracle = opts.glyphWidthOracle;
+  }
+
+  side(): PanelSide {
+    return this.#side;
+  }
+
+  /**
+   * Current geometry from the single geometry function (`ARCH.md §3 L4`).
+   * Supplies renderer placement, PTY size, mouse routing/encoding, CPR
+   * translation, resize, and collapsed strip.
+   */
+  geometry(
+    totalCols = this.#stdout.columns ?? 0,
+    totalRows = this.#stdout.rows,
+  ): PanelGeometry {
+    const statusBarActive = this.#isStatusBarActive ? this.#isStatusBarActive() : true;
+    return computePanelGeometry({
+      totalCols,
+      totalRows,
+      panelWidth: this.#width,
+      side: this.#side,
+      enabled: true,
+      open: this.#open,
+      statusBarActive,
+    });
   }
 
   /**
@@ -1244,16 +1432,16 @@ export class RightPanelController {
   isPaintActive(): boolean {
     const totalCols = this.#stdout.columns ?? 0;
     const totalRows = this.#stdout.rows ?? 0;
-    return totalCols > 0 && totalRows >= RIGHT_PANEL_MIN_ROWS;
+    if (totalCols <= 0 || totalRows < RIGHT_PANEL_MIN_ROWS) return false;
+    return this.geometry(totalCols, totalRows).reservedCols > 0;
   }
 
   isOpen(): boolean {
     if (!this.#open) return false;
     const totalCols = this.#stdout.columns ?? 0;
-    if (totalCols > 0 && totalCols - this.#width < RIGHT_PANEL_MIN_CHILD_COLS) {
-      return false;
-    }
-    return true;
+    const totalRows = this.#stdout.rows;
+    if (totalCols <= 0 && totalRows === undefined) return true;
+    return this.geometry(totalCols, totalRows).panelOpen;
   }
 
   hasPanelFocus(): boolean {
@@ -1349,7 +1537,11 @@ export class RightPanelController {
     this.#selectedRestorable = undefined;
     this.#selectedPortfolio = undefined;
     this.#selectedExtra = undefined;
-    this.#sessionScrollOffset = 0;
+    if (this.#isConsultationActive()) {
+      this.#focusConsultationTab(index);
+    } else {
+      this.#sessionScrollOffset = 0;
+    }
     this.#clampSelection();
     this.paint();
     return true;
@@ -1414,6 +1606,7 @@ export class RightPanelController {
       enabled: true,
       lit: this.#snapshot.collapsedLit && !this.#snapshot.degraded,
       degraded: this.#snapshot.degraded,
+      side: this.#side,
     };
   }
 
@@ -1491,6 +1684,10 @@ export class RightPanelController {
     ) {
       this.#selectedExtra = undefined;
     }
+    if (this.#isConsultationActive()) {
+      const len = this.#consultationEntries().length;
+      this.#consultationCursor = len === 0 ? 0 : Math.max(0, Math.min(len - 1, this.#consultationCursor));
+    }
   }
 
   /** Activatable extra rows currently visible under a session row. */
@@ -1504,27 +1701,11 @@ export class RightPanelController {
   }
 
   childCols(totalCols: number): number {
-    const totalRows = this.#stdout.rows ?? 0;
-    if (totalRows > 0 && totalRows < RIGHT_PANEL_MIN_ROWS) {
-      return totalCols;
-    }
-    return (
-      totalCols -
-      rightPanelReservedCols({ totalCols, width: this.#width, open: this.#open })
-    );
+    return this.geometry(totalCols, this.#stdout.rows).childCols;
   }
 
   reservedCols(): number {
-    const total = this.#stdout.columns ?? 0;
-    const totalRows = this.#stdout.rows ?? 0;
-    if (totalRows > 0 && totalRows < RIGHT_PANEL_MIN_ROWS) {
-      return 0;
-    }
-    return rightPanelReservedCols({
-      totalCols: total,
-      width: this.#width,
-      open: this.#open,
-    });
+    return this.geometry(this.#stdout.columns ?? 0, this.#stdout.rows).reservedCols;
   }
 
   toggle(): void {
@@ -1556,7 +1737,17 @@ export class RightPanelController {
 
   onResize(): void {
     const totalCols = this.#stdout.columns ?? 0;
-    if (this.#open && totalCols > 0 && totalCols - this.#width < RIGHT_PANEL_MIN_CHILD_COLS) {
+    const totalRows = this.#stdout.rows;
+    // Preserve focus state across temporary short-height shrink (< 10 rows)
+    // so resizing back restores original focus rules (ARCH.md §3 L4); drop
+    // focus only when width itself becomes too narrow for the panel.
+    const tooShort = totalRows !== undefined && totalRows < RIGHT_PANEL_MIN_ROWS;
+    if (
+      this.#open &&
+      !tooShort &&
+      totalCols > 0 &&
+      totalCols - this.#width < RIGHT_PANEL_MIN_CHILD_COLS
+    ) {
       this.#focus = false;
       this.#barSelectionActive = false;
     }
@@ -1568,35 +1759,59 @@ export class RightPanelController {
     this.#open = false;
     this.#focus = false;
     this.#barSelectionActive = false;
+    this.#lastPaintedGeometry = undefined;
     this.#parser.reset();
   }
 
-  #panelRows(totalRows: number): number {
-    const barActive = this.#isStatusBarActive ? this.#isStatusBarActive() : true;
-    return barActive ? Math.max(0, totalRows - 1) : totalRows;
-  }
-
   paint(): void {
-    if (!this.isPaintActive()) return;
     const totalCols = this.#stdout.columns ?? 0;
     const totalRows = this.#stdout.rows ?? 0;
-    const childCols = this.childCols(totalCols);
-    const width = Math.max(0, totalCols - childCols);
+    const geom = this.geometry(totalCols, this.#stdout.rows);
+    const prev = this.#lastPaintedGeometry;
+    if (!this.isPaintActive()) {
+      if (prev && prev.reservedCols > 0 && totalCols > 0 && totalRows > 0) {
+        const freed = freedPanelColumnSpan(prev, geom);
+        if (freed) {
+          const blank = " ".repeat(freed.width);
+          const clearRows = Math.min(prev.panelRows, totalRows);
+          let clearOut = "\x1b[?6l\x1b[4l\x1b[0m";
+          for (let row = 1; row <= clearRows; row += 1) {
+            clearOut += `\x1b[${row};${freed.startCol}H${blank}`;
+          }
+          clearOut += this.#restoreChildState?.() ?? "";
+          this.#stdout.write(clearOut);
+        }
+      }
+      this.#lastPaintedGeometry = undefined;
+      return;
+    }
+    const width = geom.reservedCols;
     if (width <= 0) return;
-    const panelRows = this.#panelRows(totalRows);
-    const lines = this.#renderLines(childCols, panelRows);
+    const panelRows = geom.panelRows;
+    const lines = this.#renderLines(geom.panelStartCol, width, panelRows);
     const blank = " ".repeat(width);
     // Never use DECSC/SCOSC (ESC 7/8, CSI s/u) or ?69/DECSLRM (PANEL:182-183).
     // Reset origin/insert/SGR before painting, then restore from the child-sized headless model.
     let out = "\x1b[?6l\x1b[4l\x1b[0m";
+    if (prev) {
+      const freed = freedPanelColumnSpan(prev, geom);
+      if (freed) {
+        const freedBlank = " ".repeat(freed.width);
+        const clearRows = Math.min(Math.max(prev.panelRows, panelRows), totalRows);
+        for (let row = 1; row <= clearRows; row += 1) {
+          out += `\x1b[${row};${freed.startCol}H${freedBlank}`;
+        }
+      }
+    }
     for (let row = 1; row <= panelRows; row += 1) {
-      out += `\x1b[${row};${childCols + 1}H${lines[row - 1] ?? blank}\x1b[0m`;
+      out += `\x1b[${row};${geom.panelStartCol}H${lines[row - 1] ?? blank}\x1b[0m`;
     }
     out += this.#restoreChildState?.() ?? "";
+    this.#lastPaintedGeometry = geom;
     this.#stdout.write(out);
   }
 
-  #buildTabHeaderAndSpans(childCols: number, width: number): {
+  #buildTabHeaderAndSpans(panelStartCol: number, width: number): {
     headerLine: string;
     spans: TabHitSpan[];
   } {
@@ -1620,8 +1835,8 @@ export class RightPanelController {
       const label = i === this.activeTabIndex ? `[${workspaces[i]!.title}]` : workspaces[i]!.title;
       const labelCols = panelDisplayColumns(label);
       if (colOffset < width && labelCols > 0) {
-        const startCol = childCols + 1 + colOffset;
-        const endCol = childCols + Math.min(width, colOffset + labelCols);
+        const startCol = panelStartCol + colOffset;
+        const endCol = panelStartCol - 1 + Math.min(width, colOffset + labelCols);
         if (endCol >= startCol) {
           spans.push({ index: i, startCol, endCol });
         }
@@ -1634,7 +1849,7 @@ export class RightPanelController {
     return { headerLine: truncate(full, width), spans };
   }
 
-  #buildViewFooterAndSpans(childCols: number, width: number): {
+  #buildViewFooterAndSpans(panelStartCol: number, width: number): {
     footerLine: string;
     spans: ViewHitSpan[];
   } {
@@ -1652,8 +1867,8 @@ export class RightPanelController {
       const label = entry.view === this.view ? `[${entry.token}]` : entry.token;
       const labelCols = panelDisplayColumns(label);
       if (colOffset < width && labelCols > 0) {
-        const startCol = childCols + 1 + colOffset;
-        const endCol = childCols + Math.min(width, colOffset + labelCols);
+        const startCol = panelStartCol + colOffset;
+        const endCol = panelStartCol - 1 + Math.min(width, colOffset + labelCols);
         if (endCol >= startCol) {
           spans.push({ view: entry.view, startCol, endCol });
         }
@@ -1667,7 +1882,7 @@ export class RightPanelController {
     if (this.#resizable && width >= panelDisplayColumns(views) + 2 + buttons.length) {
       // Right-aligned width buttons: `[-]` narrows, `[+]` widens.
       const pad = width - panelDisplayColumns(views) - buttons.length;
-      const firstCol = childCols + 1 + panelDisplayColumns(views) + pad;
+      const firstCol = panelStartCol + panelDisplayColumns(views) + pad;
       this.#resizeHitSpans = [
         { delta: -RIGHT_PANEL_WIDTH_STEP, startCol: firstCol, endCol: firstCol + 2 },
         { delta: RIGHT_PANEL_WIDTH_STEP, startCol: firstCol + 4, endCol: firstCol + 6 },
@@ -1700,9 +1915,120 @@ export class RightPanelController {
     return lines;
   }
 
+  #isConsultationActive(): boolean {
+    return this.#consultationMode && this.#snapshot.workspaces.length > 0;
+  }
+
+  #isConsultationGroupExpanded(ws: RightPanelWorkspace): boolean {
+    if (ws.unsupportedSchemaVersion !== undefined) return false;
+    const override = this.#consultationExpandedGroups.get(ws.title);
+    if (override !== undefined) return override;
+    return ws.open !== false;
+  }
+
+  #consultationEntries(): ConsultationTreeEntry[] {
+    const entries: ConsultationTreeEntry[] = [];
+    this.#snapshot.workspaces.forEach((ws, wsIndex) => {
+      const expanded = this.#isConsultationGroupExpanded(ws);
+      entries.push({
+        kind: "group",
+        wsIndex,
+        title: ws.title,
+        expanded,
+        ...(ws.unsupportedSchemaVersion !== undefined
+          ? { unsupportedSchemaVersion: ws.unsupportedSchemaVersion }
+          : {}),
+      });
+      if (expanded && ws.unsupportedSchemaVersion === undefined) {
+        for (const pin of ws.pinned ?? []) {
+          entries.push({ kind: "pin", wsIndex, tab: ws.title, pin });
+        }
+      }
+    });
+    return entries;
+  }
+
+  #buildConsultationListRows(width: number): RenderedListRow[] {
+    const entries = this.#consultationEntries();
+    if (entries.length === 0) {
+      return [{ text: truncate("(no groups)", width) }];
+    }
+    const cursor = Math.max(0, Math.min(entries.length - 1, this.#consultationCursor));
+    const rows: RenderedListRow[] = [];
+    entries.forEach((entry, rowIndex) => {
+      const isSelected = rowIndex === cursor;
+      if (entry.kind === "group") {
+        if (entry.unsupportedSchemaVersion !== undefined) {
+          const text = truncate(
+            `! ${entry.title} (schemaVersion ${entry.unsupportedSchemaVersion} unsupported)`,
+            width,
+          );
+          rows.push({
+            text: isSelected ? `\x1b[7m${text}\x1b[0m` : `\x1b[33m${text}\x1b[0m`,
+            isSelected,
+          });
+          return;
+        }
+        const ws = this.#snapshot.workspaces[entry.wsIndex]!;
+        const pinCount = (ws.pinned ?? []).length;
+        const arrow = entry.expanded ? "▾" : "▸";
+        const active = entry.wsIndex === this.activeTabIndex ? " *" : "";
+        const body = truncate(`${arrow} ${entry.title} (${pinCount})${active}`, width);
+        rows.push({
+          text: isSelected ? `\x1b[7m${body}\x1b[0m` : body,
+          hit: { type: "toggle-portfolio", tab: entry.title, open: !entry.expanded },
+          isSelected,
+        });
+        return;
+      }
+      const pin = entry.pin;
+      const g =
+        pin.sessionId !== undefined
+          ? resolveStatusGlyph(pin.status ?? "running", this.#glyphWidthOracle)
+          : pin.state === "launching"
+            ? resolveStatusGlyph("waiting", this.#glyphWidthOracle)
+            : pin.state === "failed"
+              ? resolveStatusGlyph("failed", this.#glyphWidthOracle)
+              : resolveStatusGlyph("idle", this.#glyphWidthOracle);
+      const tags: string[] = [];
+      if (pin.displayedHere) tags.push("ici");
+      if (pin.controlledElsewhere) tags.push("ailleurs");
+      if (pin.state === "launching") tags.push(pin.stateText ?? "launching");
+      else if (pin.state === "failed") tags.push(pin.stateText ?? pin.code ?? "failed");
+      else if (pin.reason && pin.sessionId === undefined && pin.relaunch === undefined) {
+        tags.push(pin.reason);
+      }
+      const badge = tags.length > 0 ? ` [${tags.join(",")}]` : "";
+      const rawBody = `  ${g.symbol} ${pin.label}${badge}`;
+      const body = truncate(rawBody, width);
+      const symbolCols = panelDisplayColumns(g.symbol);
+      const text = isSelected
+        ? `\x1b[7m${body}\x1b[0m`
+        : `  ${g.ansi}${g.symbol}\x1b[0m${truncate(` ${pin.label}${badge}`, Math.max(0, width - 2 - symbolCols))}`;
+      rows.push({
+        text,
+        hit: {
+          type: "activate-pinned-session",
+          tab: entry.tab,
+          convId: pin.convId,
+          label: pin.label,
+          ...(pin.sessionId !== undefined ? { sessionId: pin.sessionId } : {}),
+        },
+        isSelected,
+      });
+    });
+    for (const footer of this.#snapshot.footerRows ?? []) {
+      rows.push({ text: truncate(footer, width) });
+    }
+    return rows;
+  }
+
   #buildListRows(width: number): RenderedListRow[] {
     const rows: RenderedListRow[] = [];
     if (this.view === "sessions") {
+      if (this.#isConsultationActive()) {
+        return this.#buildConsultationListRows(width);
+      }
       const ws = this.#snapshot.workspaces[this.activeTabIndex];
       const wsIsOpen = ws?.open !== false;
       const sessions = wsIsOpen ? (ws?.sessions ?? []) : [];
@@ -1952,8 +2278,7 @@ export class RightPanelController {
     else if (this.view === "decisions") this.#decisionScrollOffset = next;
   }
 
-  #renderLines(childCols: number, panelRows: number): string[] {
-    const width = Math.max(0, (this.#stdout.columns ?? 0) - childCols);
+  #renderLines(panelStartCol: number, width: number, panelRows: number): string[] {
     const lines: string[] = [];
     this.#hitRows.clear();
     this.#tabHitSpans = [];
@@ -1974,7 +2299,7 @@ export class RightPanelController {
       return lines;
     }
 
-    const { headerLine, spans: tabSpans } = this.#buildTabHeaderAndSpans(childCols, width);
+    const { headerLine, spans: tabSpans } = this.#buildTabHeaderAndSpans(panelStartCol, width);
     this.#tabHitSpans = tabSpans;
     lines.push(headerLine);
 
@@ -1991,7 +2316,7 @@ export class RightPanelController {
       this.#lastViewportRows = viewportRows;
       this.#lastTotalListRows = viewportRows;
       if (hasFooter) {
-        const { footerLine, spans: viewSpans } = this.#buildViewFooterAndSpans(childCols, width);
+        const { footerLine, spans: viewSpans } = this.#buildViewFooterAndSpans(panelStartCol, width);
         this.#viewHitSpans = viewSpans;
         this.#viewFooterRow = panelRows;
         lines.push(footerLine);
@@ -2023,7 +2348,7 @@ export class RightPanelController {
       for (const hint of hintLines) {
         lines.push(`\x1b[2m${truncate(hint, width)}\x1b[0m`);
       }
-      const { footerLine, spans: viewSpans } = this.#buildViewFooterAndSpans(childCols, width);
+      const { footerLine, spans: viewSpans } = this.#buildViewFooterAndSpans(panelStartCol, width);
       this.#viewHitSpans = viewSpans;
       this.#viewFooterRow = panelRows;
       lines.push(footerLine);
@@ -2032,9 +2357,7 @@ export class RightPanelController {
   }
 
   #ensureSelectedRowVisible(): void {
-    const totalCols = this.#stdout.columns ?? 0;
-    const childCols = this.childCols(totalCols);
-    const width = Math.max(1, totalCols - childCols);
+    const width = Math.max(1, this.geometry().reservedCols);
     const listRows = this.#buildListRows(width);
     const selIdx = listRows.findIndex((r) => r.isSelected === true);
     if (selIdx < 0) return;
@@ -2051,10 +2374,12 @@ export class RightPanelController {
 
   /** Flush a pending bare Escape after disambiguation timeout. */
   flushPending(opts: RightPanelHandleInputOptions): RightPanelHandleResult {
+    const geom = this.geometry();
     const events = this.#parser.flushPending({
       panelFocus: this.hasPanelFocus(),
       bracketedPasteEnabled: opts.bracketedPasteEnabled === true,
       kittyKeyboardEnabled: opts.kittyKeyboardEnabled === true,
+      translateCursorReports: geom.childColOffset > 0,
     });
     return this.#applyEvents(events, opts);
   }
@@ -2076,6 +2401,7 @@ export class RightPanelController {
         panelFocus: this.hasPanelFocus(),
         bracketedPasteEnabled: opts.bracketedPasteEnabled === true,
         kittyKeyboardEnabled: opts.kittyKeyboardEnabled === true,
+        translateCursorReports: this.geometry().childColOffset > 0,
       }),
       (event) => {
         const step = this.#handleSingleEvent(event, opts);
@@ -2162,6 +2488,12 @@ export class RightPanelController {
     }
     if (event.type === "forward") {
       return { dirty: false, actions: [], forwardBytes: event.bytes };
+    }
+    if (event.type === "cpr") {
+      const geom = this.geometry();
+      const translated = translateCursorReportForChild(geom, event.row, event.col);
+      const reply = `\x1b[${event.privateFlag ? "?" : ""}${translated.row};${translated.col}R`;
+      return { dirty: false, actions: [], forwardBytes: Buffer.from(reply, "latin1") };
     }
     if (event.type === "sgr-mouse") {
       return this.#handleMouseEvent(event.event, event.raw, opts);
@@ -2283,6 +2615,9 @@ export class RightPanelController {
         return this.#toggleRestorableArchive();
       }
       if (event.char === " ") {
+        if (this.view === "sessions" && this.#isConsultationActive()) {
+          return this.#toggleConsultationSelection("toggle");
+        }
         if (this.#selectedPortfolio !== undefined) return this.#toggleSelectedPortfolio("toggle");
         if (this.#selectedRestorable !== undefined) return this.#toggleRestorableExpander("toggle");
         return this.#toggleSelectedDelegatedExpander("toggle");
@@ -2318,7 +2653,11 @@ export class RightPanelController {
         this.#selectedRestorable = undefined;
         this.#selectedPortfolio = undefined;
         this.#selectedExtra = undefined;
-        this.#sessionScrollOffset = 0;
+        if (this.#isConsultationActive()) {
+          this.#focusConsultationTab(this.activeTabIndex);
+        } else {
+          this.#sessionScrollOffset = 0;
+        }
       }
       this.#notice = undefined;
       return {
@@ -2331,6 +2670,11 @@ export class RightPanelController {
     if (event.type === "nav") {
       if (event.direction === "up") return this.#moveSelection(-1);
       if (event.direction === "down") return this.#moveSelection(1);
+      if (this.view === "sessions" && this.#isConsultationActive()) {
+        if (event.direction === "right") return this.#toggleConsultationSelection("expand");
+        if (event.direction === "left") return this.#toggleConsultationSelection("collapse");
+        return { dirty: false, actions: [] };
+      }
       if (this.#selectedPortfolio !== undefined) {
         if (event.direction === "right") return this.#toggleSelectedPortfolio("expand");
         if (event.direction === "left") return this.#toggleSelectedPortfolio("collapse");
@@ -2396,21 +2740,72 @@ export class RightPanelController {
     };
   }
 
+  #focusConsultationTab(wsIndex: number): void {
+    const entries = this.#consultationEntries();
+    const rowIdx = entries.findIndex(
+      (entry) => entry.kind === "group" && entry.wsIndex === wsIndex,
+    );
+    if (rowIdx >= 0) {
+      this.#consultationCursor = rowIdx;
+      this.#ensureSelectedRowVisible();
+    }
+  }
+
+  #toggleConsultationSelection(
+    mode: "toggle" | "expand" | "collapse",
+  ): { dirty: boolean; selectionChanged?: boolean; actions: RightPanelAction[] } {
+    const entries = this.#consultationEntries();
+    const entry = entries[this.#consultationCursor];
+    if (!entry) return { dirty: false, actions: [] };
+    if (entry.kind === "pin") {
+      if (mode === "collapse") {
+        // Left arrow on a pin jumps back to its parent group header.
+        const parentIdx = entries.findIndex(
+          (e) => e.kind === "group" && e.wsIndex === entry.wsIndex,
+        );
+        if (parentIdx >= 0 && parentIdx !== this.#consultationCursor) {
+          this.#consultationCursor = parentIdx;
+          this.activeTabIndex = entry.wsIndex;
+          this.#ensureSelectedRowVisible();
+          return { dirty: true, selectionChanged: true, actions: [] };
+        }
+      }
+      return { dirty: false, actions: [] };
+    }
+    if (entry.unsupportedSchemaVersion !== undefined) {
+      return { dirty: false, actions: [] };
+    }
+    const nextExpanded = mode === "toggle" ? !entry.expanded : mode === "expand";
+    if (nextExpanded === entry.expanded) return { dirty: false, actions: [] };
+    this.#consultationExpandedGroups.set(entry.title, nextExpanded);
+    this.activeTabIndex = entry.wsIndex;
+    this.#clampSelection();
+    this.#ensureSelectedRowVisible();
+    return {
+      dirty: true,
+      selectionChanged: true,
+      actions: [{ type: "toggle-portfolio", tab: entry.title, open: nextExpanded }],
+    };
+  }
+
   /** Resize by hand; the action lets the owner of the terminal follow. */
   #resizeBy(delta: number): { dirty: boolean; actions: RightPanelAction[] } {
-    const totalCols = this.#stdout.columns ?? 0;
-    const before = this.childCols(totalCols);
+    const beforeGeom = this.geometry();
     const next = this.adjustWidth(delta);
     if (next === undefined) return { dirty: false, actions: [] };
-    const after = this.childCols(totalCols);
-    if (after > before && this.isPaintActive()) {
-      // Narrowed: blank the columns handed back to the session, so no panel
-      // text lingers there until the session repaints at its new width.
-      const blank = " ".repeat(after - before);
-      const panelRows = this.#panelRows(this.#stdout.rows ?? 0);
-      let out = "\x1b[?6l\x1b[4l\x1b[0m";
-      for (let row = 1; row <= panelRows; row += 1) out += `\x1b[${row};${before + 1}H${blank}`;
-      this.#stdout.write(out);
+    const afterGeom = this.geometry();
+    if (this.isPaintActive()) {
+      const freed = freedPanelColumnSpan(beforeGeom, afterGeom);
+      if (freed) {
+        // Narrowed: blank the columns handed back to the session, so no panel
+        // text lingers there until the session repaints at its new width.
+        const blank = " ".repeat(freed.width);
+        let out = "\x1b[?6l\x1b[4l\x1b[0m";
+        for (let row = 1; row <= afterGeom.panelRows; row += 1) {
+          out += `\x1b[${row};${freed.startCol}H${blank}`;
+        }
+        this.#stdout.write(out);
+      }
     }
     return { dirty: true, actions: [{ type: "resize-panel", width: next }] };
   }
@@ -2470,6 +2865,18 @@ export class RightPanelController {
   } {
     this.#notice = undefined;
     if (this.view === "sessions") {
+      if (this.#isConsultationActive()) {
+        const entries = this.#consultationEntries();
+        if (entries.length === 0) return { dirty: false, actions: [] };
+        const next = Math.max(0, Math.min(entries.length - 1, this.#consultationCursor + delta));
+        if (next === this.#consultationCursor) return { dirty: false, actions: [] };
+        this.#consultationCursor = next;
+        const target = entries[next]!;
+        this.activeTabIndex = target.wsIndex;
+        this.#barSelectionActive = true;
+        this.#ensureSelectedRowVisible();
+        return { dirty: true, selectionChanged: true, actions: [] };
+      }
       const ws = this.#snapshot.workspaces[this.activeTabIndex];
       const wsIsOpen = ws?.open !== false;
       const sessions = wsIsOpen ? (ws?.sessions ?? []) : [];
@@ -2624,6 +3031,26 @@ export class RightPanelController {
 
   #activateSelected(): { dirty: boolean; actions: RightPanelAction[] } {
     if (this.view === "sessions") {
+      if (this.#isConsultationActive()) {
+        const entries = this.#consultationEntries();
+        const entry = entries[this.#consultationCursor];
+        if (!entry) return { dirty: false, actions: [] };
+        if (entry.kind === "group") {
+          return this.#toggleConsultationSelection("toggle");
+        }
+        return {
+          dirty: true,
+          actions: [
+            {
+              type: "activate-pinned-session",
+              tab: entry.tab,
+              convId: entry.pin.convId,
+              label: entry.pin.label,
+              ...(entry.pin.sessionId !== undefined ? { sessionId: entry.pin.sessionId } : {}),
+            },
+          ],
+        };
+      }
       if (this.#selectedPortfolio !== undefined) {
         return this.#toggleSelectedPortfolio("toggle");
       }
@@ -2712,13 +3139,21 @@ export class RightPanelController {
           : true;
     const totalCols = this.#stdout.columns ?? 0;
     const totalRows = this.#stdout.rows ?? 0;
+    const geom = computePanelGeometry({
+      totalCols,
+      totalRows: this.#stdout.rows,
+      panelWidth: this.#width,
+      side: this.#side,
+      enabled: true,
+      open: this.#open,
+      statusBarActive,
+    });
     const route = routePanelMouse(
       event,
       {
-        totalCols,
+        ...geom,
         totalRows,
-        childCols: this.childCols(totalCols),
-        open: this.isOpen(),
+        open: geom.panelOpen,
         statusBarActive,
         statusBarMarker: this.statusBarMarker(),
       },
@@ -2772,7 +3207,11 @@ export class RightPanelController {
         this.#selectedRestorable = undefined;
         this.#selectedPortfolio = undefined;
         this.#selectedExtra = undefined;
-        this.#sessionScrollOffset = 0;
+        if (this.#isConsultationActive()) {
+          this.#focusConsultationTab(this.activeTabIndex);
+        } else {
+          this.#sessionScrollOffset = 0;
+        }
         this.#notice = undefined;
         return {
           dirty: true,
@@ -2854,6 +3293,16 @@ export class RightPanelController {
         }
         if (hit.type === "toggle-portfolio") {
           const idx = this.#snapshot.workspaces.findIndex((ws) => ws.title === hit.tab);
+          if (this.#isConsultationActive()) {
+            this.#consultationExpandedGroups.set(hit.tab, hit.open);
+            if (idx >= 0) {
+              this.activeTabIndex = idx;
+              this.#focusConsultationTab(idx);
+            }
+            this.#clampSelection();
+            this.#notice = undefined;
+            return { dirty: true, selectionChanged: true, actions: [hit] };
+          }
           if (hit.open && idx >= 0) {
             this.activeTabIndex = idx;
             this.#selectedSession = 0;
@@ -2867,6 +3316,23 @@ export class RightPanelController {
             this.#selectedExtra = undefined;
           }
           this.#notice = undefined;
+          return { dirty: true, selectionChanged: true, actions: [hit] };
+        }
+        if (hit.type === "activate-pinned-session") {
+          const entries = this.#consultationEntries();
+          const rowIdx = entries.findIndex(
+            (e) => e.kind === "pin" && e.tab === hit.tab && e.pin.convId === hit.convId,
+          );
+          if (rowIdx >= 0) {
+            const alreadySelected = this.#consultationCursor === rowIdx;
+            this.#consultationCursor = rowIdx;
+            this.activeTabIndex = entries[rowIdx]!.wsIndex;
+            this.#notice = undefined;
+            if (!alreadySelected && !this.#clickActivates) {
+              return { dirty: true, selectionChanged: true, actions: [] };
+            }
+            return { dirty: true, selectionChanged: true, actions: [hit] };
+          }
           return { dirty: true, selectionChanged: true, actions: [hit] };
         }
         if (hit.type === "activate-restorable-row") {
@@ -2923,8 +3389,10 @@ export class RightPanelController {
       focusCleared = true;
     }
     if (route.forwardToCli) {
+      const childX = route.childX ?? outerColToChildCol(geom, event.x);
+      const childEvent: SgrMouseEvent = childX === event.x ? event : { ...event, x: childX };
       const encoded = transcodeSgrMouseForChild(
-        event,
+        childEvent,
         effectiveMode,
         effectiveEncoding,
       );
@@ -2938,12 +3406,12 @@ export class RightPanelController {
             effectiveEncoding === "x10" ? "latin1" : "utf8",
           ),
           forwardedMouse: {
-            button: event.button,
-            x: event.x,
-            y: event.y,
-            release: event.release,
-            wheel: event.wheel,
-            motion: (event.button & 32) !== 0,
+            button: childEvent.button,
+            x: childEvent.x,
+            y: childEvent.y,
+            release: childEvent.release,
+            wheel: childEvent.wheel,
+            motion: (childEvent.button & 32) !== 0,
             mode: effectiveMode,
             encoding: effectiveEncoding,
           },

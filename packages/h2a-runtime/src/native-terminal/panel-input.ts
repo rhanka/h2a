@@ -35,6 +35,8 @@ export type PanelInputContext = Readonly<{
   panelFocus: boolean;
   bracketedPasteEnabled: boolean;
   kittyKeyboardEnabled?: boolean;
+  /** True when the child rectangle has a non-zero left column offset and CPR must be translated. */
+  translateCursorReports?: boolean;
 }>;
 
 export type PanelInputEvent =
@@ -47,6 +49,13 @@ export type PanelInputEvent =
   | { readonly type: "backspace" }
   | { readonly type: "char"; readonly char: string }
   | {
+      readonly type: "cpr";
+      readonly privateFlag: boolean;
+      readonly row: number;
+      readonly col: number;
+      readonly raw: Buffer;
+    }
+  | {
       readonly type: "sgr-mouse";
       readonly event: ParsedSgrMouseEvent;
       readonly raw: Buffer;
@@ -54,12 +63,17 @@ export type PanelInputEvent =
   | { readonly type: "forward"; readonly bytes: Buffer };
 
 const SGR_MOUSE_EXACT_RE = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/;
+const CPR_EXACT_RE = /^\x1b\[(\??)(\d+);(\d+)R$/;
 const KITTY_F12_TILDE_RE = /^\x1b\[24(?:;(\d+)(?::(\d+))?)?~$/;
 const KITTY_F12_PUA_RE = /^\x1b\[57375(?:;(\d+)(?::(\d+))?)?u$/;
 const KITTY_ARROW_RE = /^\x1b\[1;(\d+)(?::(\d+))?([ABCD])$/;
 const KITTY_CSI_U_RE = /^\x1b\[(\d+)(?:;(\d+)(?::(\d+))?)?u$/;
 
-function isCliInterestingCsiPrefix(buf: readonly number[], pasteEnabled: boolean): boolean {
+function isCliInterestingCsiPrefix(
+  buf: readonly number[],
+  pasteEnabled: boolean,
+  translateCursorReports: boolean,
+): boolean {
   // buf starts with [0x1b, 0x5b]
   if (buf.length <= 2) return true;
   const body = String.fromCharCode(...buf.slice(2));
@@ -71,6 +85,8 @@ function isCliInterestingCsiPrefix(buf: readonly number[], pasteEnabled: boolean
   if ("57375u".startsWith(body) || /^57375(?:;[\d:]*)?$/.test(body)) return true;
   // Bracketed paste start: ESC [ 200 ~
   if (pasteEnabled && "200~".startsWith(body)) return true;
+  // Cursor Position Report: ESC [ row ; col R or ESC [ ? row ; col R
+  if (translateCursorReports && /^\??\d*(?:;\d*)?$/.test(body)) return true;
   return false;
 }
 
@@ -234,8 +250,15 @@ export class PanelInputParser {
 
         if (!isFinal) {
           // Still receiving CSI parameter bytes. In CLI focus, flush early if
-          // this prefix can no longer match F12, SGR mouse, or paste-start.
-          if (!ctx.panelFocus && !isCliInterestingCsiPrefix(this.#escBuf, ctx.bracketedPasteEnabled)) {
+          // this prefix can no longer match F12, SGR mouse, paste-start, or CPR.
+          if (
+            !ctx.panelFocus &&
+            !isCliInterestingCsiPrefix(
+              this.#escBuf,
+              ctx.bracketedPasteEnabled,
+              ctx.translateCursorReports === true,
+            )
+          ) {
             const raw = Buffer.from(this.#escBuf);
             this.#escBuf = [];
             emit({ type: "forward", bytes: raw });
@@ -296,6 +319,21 @@ export class PanelInputParser {
           }
           // Malformed ESC[< sequences are dropped cleanly, never forwarded.
           return true;
+        }
+
+        // Cursor Position Report (ESC[row;colR or ESC[?row;colR) when child column offset is active.
+        if (ctx.translateCursorReports === true) {
+          const cpr = CPR_EXACT_RE.exec(seqStr);
+          if (cpr) {
+            emit({
+              type: "cpr",
+              privateFlag: cpr[1] === "?",
+              row: Number(cpr[2]),
+              col: Number(cpr[3]),
+              raw,
+            });
+            return true;
+          }
         }
 
         // Panel-focus navigation & kitty key forms.

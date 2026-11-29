@@ -50,6 +50,8 @@ import {
   explicitRightPanelWidth,
   groupRestorableRows,
   panelDisplayColumns,
+  type PanelGeometry,
+  type PanelSide,
   type RightPanelBarMarkerState,
   type RightPanelDraftCapabilityState,
   type RightPanelDraftRecoveryState,
@@ -57,6 +59,7 @@ import {
   type RightPanelForwardedMouse,
   type RightPanelHandleResult,
   type RightPanelOverlay,
+  type RightPanelPinnedRow,
   type RightPanelRestorableRow,
   type RightPanelSession,
   type RightPanelSnapshot,
@@ -69,6 +72,7 @@ import {
   TrackJournalCache,
   TranscriptScanCache,
   buildLiveRightPanelSnapshot,
+  resolvePinnedRowsForGroup,
   type BuildLiveRightPanelSnapshotOptions,
 } from "./right-panel-snapshot.js";
 import {
@@ -111,7 +115,14 @@ import {
   type TtyStdout,
 } from "../terminal-reset.js";
 import { appendCrashLog, type CrashLogEntry } from "../crash-log.js";
-import { isLayoutGroupOpen, readRemoteConfig, setLayoutGroupOpen, type RemoteCliConfig } from "../config.js";
+import {
+  isLayoutGroupOpen,
+  normalizeLayoutConfig,
+  readRemoteConfig,
+  resolvePanelSide,
+  setLayoutGroupOpen,
+  type RemoteCliConfig,
+} from "../config.js";
 import { humanOutputText, resolveHumanOutputLocale } from "../human-output.js";
 
 const ESC = "\x1b";
@@ -225,6 +236,7 @@ export type StationStatusBar = SessionViewStatusBar & {
     panel:
       | {
           childCols(totalCols: number): number;
+          geometry?(totalCols?: number, totalRows?: number): PanelGeometry;
           isPaintActive(): boolean;
           isOpen(): boolean;
           paint(): void;
@@ -338,6 +350,7 @@ export type StationEvent =
   | { type: "closed"; reason: "detach" | "stdin-end" | "terminate" };
 
 export type StationPanelOptions = {
+  readonly side?: PanelSide;
   readonly width?: number;
   readonly env?: NodeJS.ProcessEnv;
   /** Replaces the live snapshot loader (tests and embedding). */
@@ -692,6 +705,8 @@ class Station {
   #hydrationGen = 0;
   /** Becomes true after the first full lazy hydration pass completes. */
   #hydratedOnce = false;
+  /** Read-only lazy consultation mode (`--lazy` with configured `layout.groups`). */
+  #consultationMode = false;
   /** Resolve waiters notified immediately when `#end(...)` runs (e.g. `readOutput`). */
   #endWaiters = new Set<() => void>();
 
@@ -726,6 +741,7 @@ class Station {
 
   #persist(next: StationState): void {
     this.#state = next;
+    if (this.#consultationMode) return;
     if (this.#options.statePath !== undefined) writeStationState(this.#options.statePath, next);
   }
 
@@ -1041,12 +1057,43 @@ class Station {
         config = undefined;
       }
     }
-    const rawGroups = config?.layout?.groups?.filter((g) => !g.remote) ?? [];
+    const layoutCfg = normalizeLayoutConfig(config?.layout);
+    const rawGroups = layoutCfg.groups.filter((g) => !g.remote);
     if (rawGroups.length === 0) return undefined;
 
     const home = snapshotOpts?.home ?? homedir();
     const src = join(home, "src");
     const registryRead = loadRegistry(snapshotOpts?.registryPath);
+
+    if (this.#consultationMode) {
+      const registryEntries = registryRead.state === "ok" ? registryRead.entries : [];
+      const workspaces: RightPanelWorkspace[] = rawGroups.map((g) => {
+        const { pinned, unsupportedSchemaVersion } = resolvePinnedRowsForGroup({
+          group: g,
+          home,
+          registryEntries,
+          ...(this.#options.forceGateway !== undefined
+            ? { forceGateway: this.#options.forceGateway }
+            : {}),
+        });
+        return {
+          title: g.title,
+          ...(g.open !== undefined ? { open: g.open } : {}),
+          loaded: true,
+          sessionCount: pinned.length,
+          sessions: [],
+          pinned,
+          ...(unsupportedSchemaVersion !== undefined ? { unsupportedSchemaVersion } : {}),
+        };
+      });
+      return buildRightPanelSnapshot({
+        currentSessionId: this.#displayed?.id ?? "",
+        groups: workspaces,
+        decisions: [],
+        degraded: registryRead.state === "unknown",
+      });
+    }
+
     const countsByProject = new Map<string, number>();
     if (registryRead.state === "ok") {
       const seenManaged = new Set<string>();
@@ -1108,6 +1155,7 @@ class Station {
       const env = panel?.snapshotOptions?.env ?? panel?.env;
       const effectiveConfig = this.#effectiveSnapshotConfig();
       const useProgressive =
+        !this.#consultationMode &&
         !this.#hydratedOnce &&
         (panel?.progressive === true ||
           (panel?.progressive !== false &&
@@ -1117,6 +1165,7 @@ class Station {
       snapshot = await buildLiveRightPanelSnapshot({
         ...panel?.snapshotOptions,
         ...(effectiveConfig !== undefined ? { config: effectiveConfig } : {}),
+        ...(this.#consultationMode ? { consultationMode: true } : {}),
         currentSessionId: this.#displayed?.id ?? "",
         ...(env !== undefined ? { env } : {}),
         nowMs: this.#runtime.now(),
@@ -1407,6 +1456,31 @@ class Station {
     this.#redecorate();
   }
 
+  #decoratePinnedRow(pin: RightPanelPinnedRow): RightPanelPinnedRow {
+    const key = `pinned:${pin.convId}`;
+    const progress = this.#relaunchStates.get(key);
+    const liveState =
+      pin.sessionId !== undefined
+        ? this.#inventory?.sessions.find((s) => s.id === pin.sessionId && s.status === "running")
+        : undefined;
+    const displayedHere = pin.sessionId !== undefined && pin.sessionId === this.#displayed?.id;
+    const ours =
+      (pin.sessionId !== undefined && this.#guards.has(pin.sessionId)) ||
+      (displayedHere && this.#liveView()?.active !== undefined);
+    const state = progress?.state ?? pin.state;
+    const code = progress?.code ?? pin.code;
+    return {
+      ...pin,
+      displayedHere,
+      controlledElsewhere: liveState?.controlled === true && !ours,
+      ...(state !== undefined ? { state } : {}),
+      ...(code !== undefined ? { code } : {}),
+      ...(state === "launching" || state === "failed"
+        ? { stateText: this.#restorableStateText(state, code, progress?.startedAt) }
+        : {}),
+    };
+  }
+
   #decorate(snapshot: RightPanelSnapshot): RightPanelSnapshot {
     // S2: the parent no longer counts dead sessions; the station plan lists
     // them under `restorable`, one row each. The relaunch file progress and
@@ -1421,6 +1495,12 @@ class Station {
           : {}),
         ...(workspace.loaded !== undefined ? { loaded: workspace.loaded } : {}),
         sessions: workspace.sessions.map((row) => this.#decorateRow(row)),
+        ...(workspace.pinned !== undefined
+          ? { pinned: workspace.pinned.map((pin) => this.#decoratePinnedRow(pin)) }
+          : {}),
+        ...(workspace.unsupportedSchemaVersion !== undefined
+          ? { unsupportedSchemaVersion: workspace.unsupportedSchemaVersion }
+          : {}),
         ...(workspace.restorable !== undefined
           ? ((): Pick<RightPanelSnapshot["workspaces"][number], "restorable" | "restorableHeader"> => {
               const restorable = workspace.restorable.map((row) =>
@@ -1578,6 +1658,14 @@ class Station {
   }
 
   #togglePortfolio(title: string, open: boolean): void {
+    if (this.#consultationMode) {
+      // Read-only lazy consultation mode: expand/collapse stays in-memory only,
+      // with zero config.json mutations and zero automatic launches.
+      this.#portfolioOverrides.set(title, open);
+      this.#previousWorkspaceOpen.set(title, open);
+      this.#redecorate();
+      return;
+    }
     try {
       if (this.#runtime.setPortfolioOpen) {
         this.#runtime.setPortfolioOpen(title, open);
@@ -1747,6 +1835,9 @@ class Station {
           if (result.ok) {
             this.#relaunchStates.set(next.key, { state: "ended" });
             this.#emit({ type: "relaunch", key: next.key, phase: "done" });
+            if (next.key.startsWith("pinned:") && !this.#ended) {
+              await this.#refresher.maybeRefresh(true)?.catch(() => {});
+            }
           } else {
             this.#relaunchStates.set(next.key, { state: "failed", code: result.code });
             this.#emit({ type: "relaunch", key: next.key, phase: "failed", code: result.code });
@@ -2000,6 +2091,9 @@ class Station {
       } else if (action.type === "toggle-portfolio") {
         this.#humanActivatedLine = true;
         this.#togglePortfolio(action.tab, action.open);
+      } else if (action.type === "activate-pinned-session") {
+        this.#humanActivatedLine = true;
+        this.#activatePinnedSession(action.tab, action.convId, action.label, action.sessionId);
       } else if (action.type === "activate-delegated-child") {
         if (action.sessionId !== undefined) {
           this.#humanActivatedLine = true;
@@ -2633,6 +2727,54 @@ class Station {
     if (outcome === "done") {
       await this.#refresher.maybeRefresh(true);
       this.#redecorate();
+    }
+  }
+
+  /**
+   * Open a single pinned session clicked by the owner in lazy consultation
+   * mode — and ONLY that session. Attaches directly when already live;
+   * otherwise launches only that exact `convId` and displays it when running.
+   */
+  #activatePinnedSession(
+    tab: string,
+    convId: string,
+    label: string,
+    hintSessionId?: string,
+  ): void {
+    const ws = this.#rawSnapshot?.workspaces.find((w) => w.title === tab);
+    const pin = ws?.pinned?.find((p) => p.convId === convId);
+    const liveSessionId = pin?.sessionId ?? hintSessionId;
+    if (liveSessionId !== undefined) {
+      this.#requestActivation(liveSessionId, false);
+      return;
+    }
+    const relaunch = pin?.relaunch;
+    if (relaunch === undefined) {
+      this.#showCard(
+        [`${label}: ${pin?.reason ?? "unresolved-conversation"} (${convId})`],
+        this.#t("station.card.dismiss"),
+      );
+      return;
+    }
+    const env: Record<string, string> = {};
+    for (const entry of relaunch.env) {
+      const at = entry.indexOf("=");
+      if (at > 0) env[entry.slice(0, at)] = entry.slice(at + 1);
+    }
+    const key = `pinned:${convId}`;
+    this.#enqueueRelaunch(
+      {
+        key,
+        args: [...relaunch.args],
+        cwd: relaunch.cwd,
+        env,
+        workspaceTitle: tab,
+        ...(relaunch.name !== undefined ? { pendingName: relaunch.name } : {}),
+      },
+      true,
+    );
+    if (relaunch.name !== undefined) {
+      this.#pendingDisplay.push({ name: relaunch.name, onlyIfIdle: false });
     }
   }
 
@@ -3698,7 +3840,16 @@ class Station {
     } catch {
       config = undefined;
     }
-    const initial = buildRightPanelSnapshot({ groups: [], decisions: [], degraded: true });
+    const layoutCfg = normalizeLayoutConfig(config?.layout);
+    const hasConfiguredLocalGroups = layoutCfg.groups.some((g) => !g.remote);
+    this.#consultationMode = this.#options.lazy === true && hasConfiguredLocalGroups;
+    const panelSide = options?.side ?? resolvePanelSide(config);
+    const initial =
+      (this.#consultationMode ? this.#quickInitialPortfolioSnapshot() : undefined) ??
+      buildRightPanelSnapshot({ groups: [], decisions: [], degraded: true });
+    if (this.#consultationMode) {
+      this.#rawSnapshot = initial;
+    }
     const explicitWidth = options?.width ?? explicitRightPanelWidth(env, config);
     const stdout = this.#stdout;
     const started = (): boolean => this.#started;
@@ -3713,6 +3864,7 @@ class Station {
         write: (chunk: string) => (started() ? stdout.write(chunk) : true),
       },
       snapshot: initial,
+      side: panelSide,
       // An explicit width (option, environment, configuration) is fixed.
       // Otherwise the panel takes a bounded share of the terminal, unless a
       // width was chosen by hand in an earlier run.
@@ -3724,6 +3876,7 @@ class Station {
       clickActivates: true,
       groupRestorable: true,
       showPortfolios: true,
+      consultationMode: this.#consultationMode,
       labels: {
         hints: [
           this.#t("station.hint.click"),
@@ -3770,7 +3923,11 @@ class Station {
     void initialRefresh.finally(() => {
       initialDone = true;
     });
-    if (shellSeed !== undefined) {
+    if (this.#consultationMode && shellSeed !== undefined) {
+      // Read-only lazy consultation mode: never stall startup waiting for slow
+      // hosts; paint the configured groups & pinned sessions immediately and
+      // let native inventory merge live status indicators asynchronously.
+    } else if (shellSeed !== undefined) {
       await Promise.race([
         initialRefresh.then(() => undefined, () => undefined),
         new Promise<void>((resolve) => {
@@ -3949,63 +4106,88 @@ class Station {
       this.#stdout.write(STATION_TITLE_PUSH);
       this.#titlePushed = true;
 
-      // The panel opens at launch when the width allows it, focus on the CLI.
-      const opened = this.#panel.setOpen(true, { focus: false });
-      if (!opened) {
-        this.#emit({ type: "notice", key: "station.notice.narrow" });
-        this.#stdout.write(
-          `[h2a] ${this.#t("station.notice.narrow", { cols: this.#stdout.columns ?? 0 })}\r\n`,
-        );
-      }
-
-      if (!initialDone && shellSeed !== undefined && !this.#ended) {
-        // Slow hosts/scans: paint clickable initial portfolio shell right away
-        // so clicks and Ctrl-\ work within <= 1 s while inventory completes.
+      if (this.#consultationMode && shellSeed !== undefined) {
+        this.#stdout.write(`${STATION_CLEAR}${H2A_OUTER_MOUSE_ENABLE}`);
         this.#applySnapshot(shellSeed);
-        if (opened) {
-          this.#stdout.write(H2A_OUTER_MOUSE_ENABLE);
+        if (this.#options.group !== undefined) {
+          const titles = shellSeed.workspaces.map((workspace) => workspace.title);
+          const initial = titles.find((title) =>
+            titleMatches(title, this.#options.group as string),
+          );
+          if (initial !== undefined) {
+            this.#panel.selectTabByTitle(initial);
+          }
+        }
+        const opened = this.#panel.setOpen(true, { focus: true });
+        if (!opened) {
+          this.#emit({ type: "notice", key: "station.notice.narrow" });
+          this.#stdout.write(
+            `[h2a] ${this.#t("station.notice.narrow", { cols: this.#stdout.columns ?? 0 })}\r\n`,
+          );
+        } else {
+          this.#panel.paint();
+        }
+        this.#gate = "open";
+        void initialRefresh.catch(() => {});
+      } else {
+        // The panel opens at launch when the width allows it, focus on the CLI.
+        const opened = this.#panel.setOpen(true, { focus: false });
+        if (!opened) {
+          this.#emit({ type: "notice", key: "station.notice.narrow" });
+          this.#stdout.write(
+            `[h2a] ${this.#t("station.notice.narrow", { cols: this.#stdout.columns ?? 0 })}\r\n`,
+          );
+        }
+
+        if (!initialDone && shellSeed !== undefined && !this.#ended) {
+          // Slow hosts/scans: paint clickable initial portfolio shell right away
+          // so clicks and Ctrl-\ work within <= 1 s while inventory completes.
+          this.#applySnapshot(shellSeed);
+          if (opened) {
+            this.#stdout.write(H2A_OUTER_MOUSE_ENABLE);
+            this.#panel.paint();
+            this.#gate = "open";
+          }
+          await Promise.race([
+            initialRefresh.then(() => undefined, () => undefined),
+            this.#waitForEnd(),
+          ]);
+          if (this.#ended) return this.#exitCode;
+          this.#noticeOtherControllers();
+        }
+
+        const { snapshot, candidates } = resolveInitialContext();
+
+        await this.#reacquireAllGuards();
+        // S2 launch file: only open, hydrated portfolios enqueue initial launches lazily.
+        for (const workspace of snapshot?.workspaces ?? []) {
+          if (workspace.open === false || workspace.loaded === false) continue;
+          this.#startRelaunchFile(workspace.restorable ?? [], workspace.title);
+        }
+        let shown = false;
+        this.#quietRefusals = true;
+        try {
+          for (const candidate of candidates) {
+            if (this.#ended) break;
+            if ((await this.#switchTo(candidate, { initial: true })) === "displayed") {
+              shown = true;
+              break;
+            }
+          }
+        } finally {
+          this.#quietRefusals = false;
+        }
+        if (!shown && !this.#ended) {
+          // Nothing could be displayed (every session is held elsewhere, as when
+          // restore tabs are still open): the panel lists them all and takes the
+          // keyboard, so a session can be chosen — and taken only on confirmation.
+          this.#stdout.write(
+            `[h2a] ${this.#t("station.card.selectAnother")}\r\n${H2A_OUTER_MOUSE_ENABLE}`,
+          );
+          this.#panel.setOpen(true, { focus: true });
           this.#panel.paint();
           this.#gate = "open";
         }
-        await Promise.race([
-          initialRefresh.then(() => undefined, () => undefined),
-          this.#waitForEnd(),
-        ]);
-        if (this.#ended) return this.#exitCode;
-        this.#noticeOtherControllers();
-      }
-
-      const { snapshot, candidates } = resolveInitialContext();
-
-      await this.#reacquireAllGuards();
-      // S2 launch file: only open, hydrated portfolios enqueue initial launches lazily.
-      for (const workspace of snapshot?.workspaces ?? []) {
-        if (workspace.open === false || workspace.loaded === false) continue;
-        this.#startRelaunchFile(workspace.restorable ?? [], workspace.title);
-      }
-      let shown = false;
-      this.#quietRefusals = true;
-      try {
-        for (const candidate of candidates) {
-          if (this.#ended) break;
-          if ((await this.#switchTo(candidate, { initial: true })) === "displayed") {
-            shown = true;
-            break;
-          }
-        }
-      } finally {
-        this.#quietRefusals = false;
-      }
-      if (!shown && !this.#ended) {
-        // Nothing could be displayed (every session is held elsewhere, as when
-        // restore tabs are still open): the panel lists them all and takes the
-        // keyboard, so a session can be chosen — and taken only on confirmation.
-        this.#stdout.write(
-          `[h2a] ${this.#t("station.card.selectAnother")}\r\n${H2A_OUTER_MOUSE_ENABLE}`,
-        );
-        this.#panel.setOpen(true, { focus: true });
-        this.#panel.paint();
-        this.#gate = "open";
       }
 
       while (!this.#ended) {
