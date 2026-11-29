@@ -31,6 +31,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   DEFAULT_LAYOUT,
+  isLayoutGroupOpen,
   readRemoteConfig,
   type LayoutConfig,
   type RemoteCliConfig,
@@ -1352,6 +1353,20 @@ function stationRestorableFromPlan(args: {
           return undefined;
       }
     })();
+    if (classification.reason === "portfolio-closed") {
+      const targetTitle =
+        typeof classification.detail === "string" && classification.detail.length > 0
+          ? classification.detail
+          : titleOfProject(classification.project);
+      push(targetTitle, {
+        key,
+        label,
+        project,
+        reason: "portfolio-closed",
+        state: "deferred",
+      });
+      continue;
+    }
     if (reason === undefined) continue;
     push(titleOfProject(classification.project), { key, label, project, reason, state: "ended" });
   }
@@ -1827,17 +1842,34 @@ export async function buildLiveRightPanelSnapshot(
     }
 
     const groups = groupPanelSessions(liveSessions, layoutCfg);
-    if (restorableByTitle.size > 0) {
-      // A tab exists only when it carries a live line or a restorable row:
-      // attach the station plan rows, keep config order, deduplicate titles,
-      // drop config groups with neither, and sort `other` last.
+    const hasClosedGroups = layoutCfg.groups.some((group) => !group.remote && !isLayoutGroupOpen(group));
+    const groupConfigByTitle = new Map(layoutCfg.groups.map((group) => [group.title, group]));
+    const countWorkspaceSessions = (
+      sessions: readonly unknown[],
+      restorable: readonly { reason: string }[] | undefined,
+    ): number =>
+      sessions.length +
+      (restorable ?? []).filter(
+        (row) => row.reason !== "unclassified-scan" && row.reason !== "per-project-scan-cap",
+      ).length;
+
+    if (restorableByTitle.size > 0 || hasClosedGroups) {
+      // A tab exists when it carries a live line, a restorable row, OR is explicitly
+      // configured closed (`open: false`, shown as one collapsed line with its count).
       const byTitle = new Map(groups.map((workspace) => [workspace.title, workspace]));
       const liveTitles = new Set(byTitle.keys());
       const configTitles = layoutCfg.groups
         .filter((group) => !group.remote)
         .map((group) => group.title);
       const orderedTitles = [
-        ...configTitles.filter((title) => liveTitles.has(title) || restorableByTitle.has(title)),
+        ...configTitles.filter((title) => {
+          const cfgGroup = groupConfigByTitle.get(title);
+          return (
+            liveTitles.has(title) ||
+            restorableByTitle.has(title) ||
+            (cfgGroup !== undefined && !isLayoutGroupOpen(cfgGroup))
+          );
+        }),
         ...[...restorableByTitle.keys()]
           .filter((title) => !liveTitles.has(title) && !configTitles.includes(title))
           .sort((a, b) =>
@@ -1848,19 +1880,40 @@ export async function buildLiveRightPanelSnapshot(
       for (const title of orderedTitles) {
         const workspace = byTitle.get(title) ?? { title, sessions: [] };
         const restorable = restorableByTitle.get(title);
-        merged.push(
-          restorable !== undefined ? { ...workspace, restorable } : workspace,
-        );
+        const cfgGroup = groupConfigByTitle.get(title);
+        const openFlag = cfgGroup?.open !== undefined ? { open: cfgGroup.open } : {};
+        merged.push({
+          ...workspace,
+          ...openFlag,
+          sessionCount: countWorkspaceSessions(workspace.sessions, restorable),
+          ...(restorable !== undefined ? { restorable } : {}),
+        });
         byTitle.delete(title);
       }
       for (const workspace of byTitle.values()) {
         const restorable = restorableByTitle.get(workspace.title);
-        merged.push(
-          restorable !== undefined ? { ...workspace, restorable } : workspace,
-        );
+        const cfgGroup = groupConfigByTitle.get(workspace.title);
+        const openFlag = cfgGroup?.open !== undefined ? { open: cfgGroup.open } : {};
+        merged.push({
+          ...workspace,
+          ...openFlag,
+          sessionCount: countWorkspaceSessions(workspace.sessions, restorable),
+          ...(restorable !== undefined ? { restorable } : {}),
+        });
       }
       groups.length = 0;
       groups.push(...merged);
+    } else {
+      for (let i = 0; i < groups.length; i += 1) {
+        const w = groups[i]!;
+        const cfgGroup = groupConfigByTitle.get(w.title);
+        const openFlag = cfgGroup?.open !== undefined ? { open: cfgGroup.open } : {};
+        groups[i] = {
+          ...w,
+          ...openFlag,
+          sessionCount: countWorkspaceSessions(w.sessions, w.restorable),
+        };
+      }
     }
     return buildRightPanelSnapshot({
       currentSessionId: opts.currentSessionId,

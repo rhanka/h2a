@@ -7,7 +7,11 @@
  * windows, per-session classifications, and per-tab launch decisions.
  */
 
-import type { LayoutConfig } from "./config.js";
+import {
+  isLayoutGroupOpen,
+  type LayoutConfig,
+  type LayoutGroup,
+} from "./config.js";
 import { humanOutputText } from "./human-output.js";
 import {
   applicationForeground,
@@ -261,7 +265,8 @@ export type RestoreRefusalReason =
   | "dual-host-ambiguous"
   | "remote-backed"
   | "per-project-scan-cap"
-  | "group-filter";
+  | "group-filter"
+  | "portfolio-closed";
 
 export type RestoreSessionClassification =
   | {
@@ -991,6 +996,7 @@ export function groupSessionsWithClassification(
 
   for (const g of cfg.groups) {
     if (g.remote) continue;
+    const isOpen = isLayoutGroupOpen(g);
     const tabs: LayoutTab[] = [];
     for (const project of g.projects ?? []) {
       grouped.add(project);
@@ -1009,18 +1015,30 @@ export function groupSessionsWithClassification(
           continue;
         }
         tabs.push(tab);
-        classifications.push({
-          outcome: "selected",
-          key: discoveredKey(session),
-          label: tab.label,
-          project: session.project,
-          windowTitle: g.title,
-          tab,
-          session,
-        });
+        if (isOpen) {
+          classifications.push({
+            outcome: "selected",
+            key: discoveredKey(session),
+            label: tab.label,
+            project: session.project,
+            windowTitle: g.title,
+            tab,
+            session,
+          });
+        } else {
+          classifications.push({
+            outcome: "refused",
+            key: discoveredKey(session),
+            label: tab.label,
+            project: session.project,
+            reason: "portfolio-closed",
+            detail: g.title,
+            session,
+          });
+        }
       }
     }
-    if (tabs.length > 0) windows.push({ title: g.title, tabs });
+    if (tabs.length > 0 && isOpen) windows.push({ title: g.title, tabs });
   }
 
   const remaining = [...byProject.entries()]
@@ -1239,6 +1257,7 @@ export function buildRestorePlan(
   let remoteClassified = false;
   for (const g of cfg.groups) {
     if (!g.remote) continue;
+    const isOpen = isLayoutGroupOpen(g);
     const selectedRemote = remoteTabs.slice(0, cfg.maxPerWindow);
     const overflowRemote = remoteTabs.slice(cfg.maxPerWindow);
     const tabs: LayoutTab[] = selectedRemote.map((t) => ({
@@ -1246,17 +1265,27 @@ export function buildRestorePlan(
       cwd: t.cwd,
       remoteId: t.id,
     }));
-    if (tabs.length > 0) remoteByTitle.set(g.title, { title: g.title, tabs });
+    if (tabs.length > 0 && isOpen) remoteByTitle.set(g.title, { title: g.title, tabs });
     if (!remoteClassified) {
       remoteClassified = true;
       selectedRemote.forEach((t, idx) => {
-        classifications.push({
-          outcome: "selected",
-          key: `remote:${t.id}`,
-          label: t.label,
-          windowTitle: g.title,
-          tab: tabs[idx]!,
-        });
+        if (isOpen) {
+          classifications.push({
+            outcome: "selected",
+            key: `remote:${t.id}`,
+            label: t.label,
+            windowTitle: g.title,
+            tab: tabs[idx]!,
+          });
+        } else {
+          classifications.push({
+            outcome: "refused",
+            key: `remote:${t.id}`,
+            label: t.label,
+            reason: "portfolio-closed",
+            detail: g.title,
+          });
+        }
       });
       for (const t of overflowRemote) {
         classifications.push({

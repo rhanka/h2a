@@ -695,6 +695,8 @@ type HarnessOptions = {
   station?: Partial<StationOptions>;
   /** Panel width option; `"auto"` passes none (the station sizes the panel). */
   panelWidth?: number | "auto";
+  /** L1: optional persistence hook override for portfolio open/close clicks. */
+  setPortfolioOpen?: (title: string, open: boolean) => void;
 };
 
 type Step = (h: Harness) => void;
@@ -829,6 +831,9 @@ class Harness {
         this.stdout.timeline.push({ kind: "receipt", data: sequence });
       },
       endpoints: () => [...this.fleet.hosts.keys(), ...this.absentEndpoints],
+      ...(this.#options.setPortfolioOpen !== undefined
+        ? { setPortfolioOpen: this.#options.setPortfolioOpen }
+        : {}),
       ...(this.proveAbsent ? { proveAbsent: this.proveAbsent } : {}),
       execH2a: async (request: StationCliRequest) => {
         this.execCalls.push(request);
@@ -5329,6 +5334,107 @@ describe("restorable section: scans folded, relaunch progress readable", () => {
       },
     );
     h.afterStation = waitForExecCalls(h, 2);
+    expect(await h.run()).toBe(0);
+  });
+});
+
+describe("L1 — portfolios open/close inside station", () => {
+  it("never launches closed portfolios at startup, displays them on one line with count, and lazily queues one-by-one when clicked open", async () => {
+    const persistedCalls: Array<{ title: string; open: boolean }> = [];
+    const persistedCfg: RemoteCliConfig = {
+      layout: {
+        maxPerWindow: 12,
+        sharedWindows: 1,
+        multiSession: {},
+        multiSessionDefault: 3,
+        groups: [
+          { title: "portfolio 1", projects: ["h2a"] },
+          { title: "portfolio 4", projects: ["airbus"], open: false },
+        ],
+      },
+    };
+    const h = new Harness({
+      layoutConfig: persistedCfg,
+      setPortfolioOpen: (title, open) => {
+        persistedCalls.push({ title, open });
+        const g = persistedCfg.layout?.groups?.find((x) => x.title === title);
+        if (g) g.open = open;
+      },
+      sessions: [
+        { id: "h2a-live", project: "h2a", label: "live", host: "/fake/host-1.sock", mtime: 1_700_000_100_000 },
+      ],
+      deadSessions: [
+        { id: "h2a-ab1", project: "airbus", label: "ab1", host: "", mtime: 1_700_000_060_000, convId: S2C1 },
+        { id: "h2a-ab2", project: "airbus", label: "ab2", host: "", mtime: 1_700_000_050_000, convId: S2C2 },
+      ],
+    });
+    let inFlight = 0;
+    let peak = 0;
+    h.execGate = async () => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      inFlight -= 1;
+    };
+
+    h.step(
+      (x) => {
+        // Closed portfolio sessions are NEVER launched at startup.
+        expect(x.execCalls).toEqual([]);
+        const p4 = x.lastSnapshot().workspaces.find((w) => w.title === "portfolio 4")!;
+        expect(p4.open).toBe(false);
+        expect(p4.sessionCount).toBe(2);
+        expect(squashed(x.stdout.text())).toContain("▸ portfolio 4 (2)");
+        // One click on closed portfolio 4 opens it and starts lazy 1-by-1 launches.
+        x.stdin.type(pressAt(x.stdout.columns - 2, panelRowOf(x, 129, "▸ portfolio 4 (2)")));
+      },
+      tick,
+      tick,
+      (x) => {
+        expect(persistedCalls).toEqual([{ title: "portfolio 4", open: true }]);
+        expect(x.lastSnapshot().workspaces.find((w) => w.title === "portfolio 4")?.open).toBe(true);
+      },
+    );
+    h.afterStation = waitForExecCalls(h, 2);
+    expect(await h.run()).toBe(0);
+    expect(h.execCalls).toHaveLength(2);
+    expect(h.execCalls.map((c) => c.args).every((a) => a.includes("--resume"))).toBe(true);
+    expect(peak).toBe(1);
+  });
+
+  it("persists closing an open portfolio on click without killing live view and cancels pending unstarted relaunches", async () => {
+    const persistedCalls: Array<{ title: string; open: boolean }> = [];
+    const h = new Harness({
+      layoutConfig: {
+        layout: {
+          maxPerWindow: 12,
+          sharedWindows: 1,
+          groups: [
+            { title: "portfolio 1", projects: ["h2a"], open: true },
+            { title: "portfolio 2", projects: ["site"], open: true },
+          ],
+        },
+      },
+      setPortfolioOpen: (title, open) => {
+        persistedCalls.push({ title, open });
+      },
+      sessions: [
+        { id: "h2a-live1", project: "h2a", label: "live1", host: "/fake/host-1.sock", mtime: 1_700_000_200_000 },
+        { id: "h2a-live2", project: "site", label: "live2", host: "/fake/host-1.sock", mtime: 1_700_000_100_000 },
+      ],
+    });
+    h.step(
+      (x) => {
+        expect(squashed(x.stdout.text())).toContain("▾ portfolio 2 (1)");
+        x.stdin.type(pressAt(x.stdout.columns - 2, panelRowOf(x, 129, "▾ portfolio 2 (1)")));
+      },
+      tick,
+      (x) => {
+        expect(persistedCalls).toEqual([{ title: "portfolio 2", open: false }]);
+        expect(x.lastSnapshot().workspaces.find((w) => w.title === "portfolio 2")?.open).toBe(false);
+        expect(squashed(x.stdout.text())).toContain("▸ portfolio 2 (1)");
+      },
+    );
     expect(await h.run()).toBe(0);
   });
 });

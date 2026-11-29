@@ -50,6 +50,16 @@ const prepareCentralMcpForLaunch = vi.hoisted(() => vi.fn());
 const prepareCentralMcpForRestore = vi.hoisted(() => vi.fn());
 const restoreLayout = vi.hoisted(() => vi.fn());
 const restoreStation = vi.hoisted(() => vi.fn());
+const setLayoutGroupOpen = vi.hoisted(() => vi.fn());
+const getLayoutConfig = vi.hoisted(() =>
+  vi.fn(() => ({
+    maxAgeHours: 48,
+    maxPerWindow: 12,
+    sharedWindows: 2,
+    multiSession: {},
+    groups: [],
+  })),
+);
 
 vi.mock("./attach.js", () => ({
   attach,
@@ -90,13 +100,9 @@ vi.mock("./config.js", () => ({
     command: "h2a mcp-serve --wake local-tmux",
   }),
   setH2aConfig: () => {},
-  getLayoutConfig: () => ({
-    maxAgeHours: 48,
-    maxPerWindow: 12,
-    sharedWindows: 2,
-    multiSession: {},
-    groups: [],
-  }),
+  getLayoutConfig,
+  isLayoutGroupOpen: (g?: { open?: boolean }) => g?.open !== false,
+  setLayoutGroupOpen,
   getLlmMeshRuntimeConfig: () => ({ enabled: false }),
   setLlmMeshRuntimeConfig: () => {},
   getTmuxProfileConfig: () => ({ profile: "remote" }),
@@ -1708,6 +1714,33 @@ describe("main", () => {
         "sess-abc",
         "mynewname",
       );
+    });
+  });
+
+  describe("L1 — h2a layout open / close / ls", () => {
+    it("opens and closes a portfolio via CLI and persists via setLayoutGroupOpen", async () => {
+      setLayoutGroupOpen.mockReturnValue({
+        found: true,
+        changed: true,
+        group: { title: "portfolio 4", open: false },
+      });
+      const closeCode = await main(["node", "h2a", "layout", "close", "portfolio 4"]);
+      expect(closeCode).toBe(0);
+      expect(setLayoutGroupOpen).toHaveBeenCalledWith("portfolio 4", false);
+
+      setLayoutGroupOpen.mockReturnValue({
+        found: true,
+        changed: true,
+        group: { title: "portfolio 4", open: true },
+      });
+      const openCode = await main(["node", "h2a", "layout", "open", "portfolio 4"]);
+      expect(openCode).toBe(0);
+      expect(setLayoutGroupOpen).toHaveBeenCalledWith("portfolio 4", true);
+
+      setLayoutGroupOpen.mockReturnValue({ found: false, changed: false });
+      const missingCode = await main(["node", "h2a", "layout", "open", "nope"]);
+      expect(missingCode).toBe(1);
+      process.exitCode = undefined;
     });
   });
 });

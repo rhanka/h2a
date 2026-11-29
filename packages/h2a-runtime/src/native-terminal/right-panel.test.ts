@@ -1219,3 +1219,62 @@ describe("station restorable list: useful rows first, scans folded and counted",
     expect(lines.filter((line) => line.includes("graphify"))).toHaveLength(300);
   });
 });
+
+describe("L1 — collapsible portfolios (open: true|false)", () => {
+  it("renders a closed portfolio on one line with its session count and toggles open/closed on one click", () => {
+    const out = new FakeOut();
+    out.columns = 180;
+    out.rows = 30;
+    const snap = buildRightPanelSnapshot({
+      currentSessionId: "s-live",
+      groups: [
+        {
+          title: "portfolio 1",
+          open: true,
+          sessions: [{ id: "s-live", label: "swarm", status: "running" }],
+          restorable: [
+            { key: "k-1", label: "h2a", project: "h2a", reason: "launch", state: "queued" },
+            { key: "scan-1", label: "old", project: "h2a", reason: "unclassified-scan", state: "ended" },
+          ],
+        },
+        {
+          title: "portfolio 4",
+          open: false,
+          sessionCount: 11,
+          sessions: [{ id: "hidden-live", label: "ab-assistant", status: "running" }],
+          restorable: [],
+        },
+      ],
+      decisions: [],
+      degraded: false,
+    });
+
+    const panel = new RightPanelController({
+      stdout: out,
+      snapshot: snap,
+      width: 48,
+      clickActivates: true,
+      groupRestorable: true,
+      showPortfolios: true,
+      labels: { portfoliosHeader: "portfolios" },
+      isStatusBarActive: () => false,
+    });
+    panel.setOpen(true, { focus: true });
+    panel.paint();
+    const rendered = [...paintedRows(out, 0).values()].map((l) => l.trimEnd());
+    expect(rendered.some((l) => l.includes("▾ portfolio 1 (2)"))).toBe(true);
+    expect(rendered.some((l) => l.includes("▸ portfolio 4 (11)"))).toBe(true);
+    expect(rendered.some((l) => l.includes("ab-assistant"))).toBe(false);
+
+    // One click on closed portfolio 4 opens it and selects its tab.
+    const yClosed = rowOf(out, "▸ portfolio 4 (11)");
+    const openRes = panel.handleInput(click(150, yClosed), INPUT);
+    expect(openRes.actions).toEqual([{ type: "toggle-portfolio", tab: "portfolio 4", open: true }]);
+    expect(panel.activeTabIndex).toBe(1);
+
+    // One click on open portfolio 1 closes it.
+    const yOpen = rowOf(out, "▾ portfolio 1 (2)");
+    const closeRes = panel.handleInput(click(150, yOpen), INPUT);
+    expect(closeRes.actions).toEqual([{ type: "toggle-portfolio", tab: "portfolio 1", open: false }]);
+  });
+});

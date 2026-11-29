@@ -47,6 +47,8 @@ export const strings: Record<string, string> = {
   "station.restorable.reason.unresolvedConversation": "conversation non résolue",
   "station.restorable.reason.dualHost": "identité sur deux hôtes",
   "station.restorable.reason.unknownView": "vue inconnue",
+  "station.restorable.reason.portfolioClosed": "portfolio fermé",
+  "station.portfolios.header": "portefeuilles",
   "station.restorable.state.deferred": "différée (--lazy)",
   "station.restorable.state.queued": "en file",
   "station.restorable.state.launching": "relance en cours",
