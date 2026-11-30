@@ -26,6 +26,8 @@ import {
   RightPanelSnapshotRefresher,
   TrackJournalCache,
   buildLiveRightPanelSnapshot,
+  buildManagerRoleByConvId,
+  resolvePinnedRowsForGroup,
 } from "./right-panel-snapshot.js";
 import { runStation, type StationHostClient } from "./station.js";
 import { checkSubagentRevocationFresh } from "./subagent-projection.js";
@@ -860,7 +862,7 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     let detachSentMs: number | undefined;
     const execCalls: string[][] = [];
     const cards: string[] = [];
-    const outer = new XtermTerminal({ cols: 120, rows: 45, scrollback: 0, allowProposedApi: true });
+    const outer = new XtermTerminal({ cols: 120, rows: 70, scrollback: 0, allowProposedApi: true });
     const stdin = new FakeInput();
     const t0 = performance.now();
     const chunks: string[] = [];
@@ -871,7 +873,7 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
       new Promise<string>((r) => {
         outer.write("", () => {
           r(
-            Array.from({ length: 45 }, (_, y) =>
+            Array.from({ length: 70 }, (_, y) =>
               outer.buffer.active.getLine(y)?.translateToString(false, 0, 36) ?? "",
             ).join("\n"),
           );
@@ -880,7 +882,7 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
 
     const stdout = {
       columns: 120,
-      rows: 45,
+      rows: 70,
       isTTY: true,
       write(chunk: string) {
         const str = String(chunk);
@@ -996,4 +998,166 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     expect(cards.some((c) => c.includes("K8s") && c.includes("stopped-by-owner"))).toBe(true);
     expect(checkSubagentRevocationFresh).toBeTypeOf("function");
   }, 15_000);
+
+  it("Test 6 (Neon a/b/c): hierarchy under workspace, roles from managers/portfolios.json (h2a/h-cond), no ellipsis at 120 cols", async () => {
+    const portfoliosPath = "/home/antoinefa/src/ubuntu/portfolios/portfolios.json";
+    const portfoliosRaw = readFileSync(portfoliosPath, "utf8");
+    const portfolios = JSON.parse(portfoliosRaw) as {
+      portfolios: Array<{ workspaces: Array<{ project: string; conductor: string; convId?: string }> }>;
+    };
+    let h2aConductor: string | undefined;
+    let h2aConvId: string | undefined;
+    for (const pf of portfolios.portfolios) {
+      for (const w of pf.workspaces ?? []) {
+        if (w.project === "h2a") {
+          h2aConductor = w.conductor;
+          h2aConvId = w.convId;
+        }
+      }
+    }
+    expect(h2aConductor).toBe("h-cond");
+    expect(h2aConvId).toBe("902cb8f7-eb8e-4897-9640-8b9653fc7d0e");
+
+    const root = makeScratchDir("inc4-neon-abc");
+    const home = join(root, "home");
+    mkdirSync(join(home, "src"), { recursive: true });
+
+    const group = {
+      title: "Sentropic",
+      order: 1,
+      open: true,
+      projects: ["sentropic", "sentropic-apps", "h2a", "sent-tech-design-system", "graphify", "sentbase"],
+      managers: [
+        {
+          tenantId: "t",
+          agentRef: h2aConvId,
+          roleRef: "conductor",
+          assignmentRef: "assign-h2a",
+          targetWorkspaceId: "h2a",
+          pinned: true,
+          restoreTarget: { workspaceId: "h2a", scopeRef: "scope-h2a" },
+        },
+        {
+          tenantId: "t",
+          agentRef: "builder-conv",
+          roleRef: "builder",
+          assignmentRef: "assign-builder",
+          targetWorkspaceId: "sentropic",
+          pinned: true,
+          restoreTarget: { workspaceId: "sentropic", scopeRef: "scope-sentropic" },
+        },
+      ],
+      pinned: [
+        { convId: h2aConvId, label: "h2a" },
+        { convId: "builder-conv", label: "Sentropic" },
+        { convId: "21fe3355-ad7d-4071-a387-d54f58576693", label: "Sentropic-2" },
+      ],
+    };
+
+    const roles = buildManagerRoleByConvId([group] as never);
+    expect(roles.get(h2aConvId!)).toBe("conductor");
+    expect(roles.get("builder-conv")).toBe("builder");
+
+    const { pinned } = resolvePinnedRowsForGroup({
+      group: group as never,
+      home,
+      registryEntries: [],
+      roleByConvId: roles,
+    });
+    expect(pinned.length).toBe(3);
+    const h2aPin = pinned.find((p) => p.convId === h2aConvId)!;
+    expect(h2aPin.project).toBe("h2a");
+    expect(h2aPin.workspace).toBe("h2a");
+    expect(h2aPin.role).toBe("conductor");
+    const builderPin = pinned.find((p) => p.convId === "builder-conv")!;
+    expect(builderPin.role).toBe("builder");
+    expect(builderPin.project).toBe("sentropic");
+    expect(builderPin.workspace).toBe("sentropic");
+
+    const multiGroup = {
+      title: "SENT-tech infra",
+      order: 2,
+      open: true,
+      projects: ["sent-tech-assistant", "surch", "openerp", "opendb", "graphlm", "sentech-forge", "mcp-wave"],
+      pinned: [
+        { convId: "76dac268-4ddf-4860-8069-c011808d81f8", label: "st-assistant" },
+        { convId: "d622deff-8e7a-4700-9f36-6a5101de3304", label: "surch" },
+        { convId: "6e632a98-33b8-4ba4-800f-cd73ce0c3f07", label: "openerp" },
+        { convId: "a9963a9c-1bf6-478e-a064-82b67bf0a262", label: "opendb-d1" },
+      ],
+    };
+    const { pinned: multiPinned } = resolvePinnedRowsForGroup({
+      group: multiGroup as never,
+      home,
+      registryEntries: [],
+    });
+    for (const pin of multiPinned) {
+      expect(pin.project).toBeDefined();
+      expect(pin.workspace).toBeDefined();
+      expect(pin.role).toBe("conductor");
+    }
+    expect(multiPinned.find((p) => p.label === "opendb-d1")?.project).toBe("opendb");
+    expect(multiPinned.find((p) => p.label === "opendb-d1")?.workspace).toBe("opendb");
+
+    const snap = buildRightPanelSnapshot({
+      currentSessionId: "s-opendb",
+      groups: [
+        {
+          title: "SENT-tech infra",
+          groupKey: `id:${ULID_C}`,
+          order: 0,
+          open: true,
+          members: ["opendb", "surch"],
+          sessions: [],
+          pinned: multiPinned
+            .filter((p) => p.project === "opendb" || p.project === "surch")
+            .map((p) => ({
+              convId: p.convId,
+              label: p.label,
+              ...(p.role ? { role: p.role } : {}),
+              ...(p.project ? { project: p.project } : {}),
+              ...(p.workspace ? { workspace: p.workspace } : {}),
+            })),
+        },
+      ],
+      decisions: [
+        {
+          id: "dec-block",
+          title: "Valider migration",
+          kind: "decision",
+          outcome: "pending",
+          blocking: true,
+          blockingState: "blocking",
+          project: "opendb",
+          workspace: "opendb",
+          sessionId: "a9963a9c-1bf6-478e-a064-82b67bf0a262",
+        },
+      ],
+    });
+    const out120 = new FakeTtyOut(120, 30);
+    const panel120 = new RightPanelController({
+      stdout: out120 as unknown as NodeJS.WriteStream,
+      snapshot: snap,
+      autoWidth: true,
+      side: "left",
+      consultationMode: true,
+      isStatusBarActive: () => false,
+    });
+    panel120.setOpen(true, { focus: true });
+    panel120.paint();
+    const text120 = [...paintedRows(out120).values()].join("\n");
+    expect(text120).toContain("▾ opendb");
+    expect(text120).toContain("conductor");
+    expect(text120).toContain("opendb-d1");
+    expect(text120).not.toContain("o…");
+    expect(text120).toContain("▾ surch");
+    const treeAgentLines = text120
+      .split("\n")
+      .filter((l) => l.includes("conductor") || l.includes("builder") || l.includes("agent"));
+    expect(treeAgentLines.length).toBeGreaterThan(0);
+    for (const line of treeAgentLines) {
+      expect(line.startsWith(" ") || line.startsWith("▾") || line.trimStart().startsWith("▸")).toBe(true);
+      expect(line.startsWith("[")).toBe(false);
+    }
+  });
 });
