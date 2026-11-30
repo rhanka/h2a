@@ -68,6 +68,29 @@ function makeScratchDir(prefix: string): string {
   return dir;
 }
 
+const makeTempDir = makeScratchDir;
+
+function findLeftPanelAgentRow(rawOutput: string, label: string): number {
+  const strip = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+  const re = /\x1b\[(\d+);1H([\s\S]*?)(?=\x1b\[\d+;\d+H|$)/g;
+  const rows = new Map<number, string>();
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(rawOutput)) !== null) rows.set(Number(m[1]), strip(m[2]!));
+  for (const [rowNum, text] of rows) {
+    if (
+      !text.includes("[Décisions]") &&
+      !text.includes("[Tracking]") &&
+      (text.includes(`· ${label}`) || text.includes(`·${label}`))
+    ) {
+      return rowNum;
+    }
+  }
+  for (const [rowNum, text] of rows) {
+    if (text.includes(label) && !text.includes("▾") && !text.includes("▸")) return rowNum;
+  }
+  return -1;
+}
+
 class FakeInput extends EventEmitter {
   readonly isTTY = false;
   readonly resume = vi.fn();
@@ -415,12 +438,17 @@ describe("ARCH.md §3 L4 — single geometry function, left & right sides, colla
       expect(g.childCols).toBe(88);
       expect(g.panelStartCol).toBe(side === "left" ? 1 : 89);
 
-      // Click second tab on row 1 at its rendered span
-      const p1Span = panel.tabHitSpans()[1]!;
-      expect(p1Span.startCol).toBeGreaterThanOrEqual(g.panelStartCol);
-      expect(p1Span.endCol).toBeLessThanOrEqual(g.panelEndCol);
-      const tabClick = panel.handleInput(`\x1b[<0;${p1Span.startCol};1M`, { cliMouseEnabled: true });
-      expect(tabClick.actions).toEqual([{ type: "select-tab", index: 1 }]);
+      // Click bottom view switcher ("Tracking") at its exact rendered viewHitSpan inside the panel
+      const trkSpan = panel.viewHitSpans().find((s) => s.view === "track")!;
+      expect(trkSpan.startCol).toBeGreaterThanOrEqual(g.panelStartCol);
+      expect(trkSpan.endCol).toBeLessThanOrEqual(g.panelEndCol);
+      const viewClick = panel.handleInput(`\x1b[<0;${trkSpan.startCol};${panel.viewFooterRow()!}M`, { cliMouseEnabled: true });
+      expect(viewClick.actions).toEqual([{ type: "select-view", view: "track" }]);
+      expect(panel.bottomView()).toBe("track");
+
+      // Cycle portfolio with Tab -> activeTabIndex becomes 1
+      const tabAct = panel.handleInput("\t", { cliMouseEnabled: false });
+      expect(tabAct.actions).toEqual([{ type: "select-tab", index: 1 }]);
       expect(panel.activeTabIndex).toBe(1);
 
       // Click, drag, release inside child rectangle -> child-local coords!
@@ -624,9 +652,11 @@ describe("ARCH.md §3 L4 — PTY cell-for-cell fidelity on LEFT and RIGHT in run
             }
           }
         }
-        // Verify panel header rendered inside the panel rectangle on row 1
+        // Verify panel header and portfolio rendered inside the panel rectangle
         const panelHeader = rowText(outer, 0, geom.panelStartCol - 1, geom.panelEndCol);
-        expect(panelHeader).toContain("[P0]");
+        expect(panelHeader).toContain("Portefeuilles");
+        const panelRow1 = rowText(outer, 1, geom.panelStartCol - 1, geom.panelEndCol);
+        expect(panelRow1).toContain("P0");
         expect(panelRows).toBeGreaterThanOrEqual(29);
         outer.dispose();
         ref.dispose();
@@ -716,15 +746,22 @@ describe("Increment 1 — Read-only lazy consultation mode (7 groups, 23 pins, l
     };
 
     const stdin = new FakeInput();
-    const outer = new XtermTerminal({ cols: 120, rows: 45, scrollback: 0, allowProposedApi: true });
+    const outer = new XtermTerminal({ cols: 120, rows: 72, scrollback: 0, allowProposedApi: true });
     const tStart = performance.now();
     let firstPaintMs: number | undefined;
     let portfolioClickMs: number | undefined;
     let clickPhase = 0;
 
+    const findPaintedRow = (needle: string): number => {
+      for (let y = 0; y < 72; y += 1) {
+        if (rowText(outer, y, 0, 32).includes(needle)) return y + 1;
+      }
+      return -1;
+    };
+
     const stdout = {
       columns: 120,
-      rows: 45,
+      rows: 72,
       isTTY: false,
       write(chunk: string) {
         outer.write(chunk);
@@ -734,33 +771,30 @@ describe("Increment 1 — Read-only lazy consultation mode (7 groups, 23 pins, l
           // Verify zero launches & zero acquisitions at startup!
           expect(execCalls).toEqual([]);
           expect(acquiredIds).toEqual([]);
-          // Click on tab P2 on row 1 inside the LEFT panel (columns 1..32)!
-          // Row 1 is `[P0] P1 P2 P3 P4 P5 Inactifs` -> `[P0]` = 1..4, `P1` = 6..7, `P2` = 9..10
           clickPhase = 1;
-          setImmediate(() => {
-            stdin.emit("data", Buffer.from("\x1b[<0;9;1M\x1b[<0;9;1m"));
+          setImmediate(async () => {
+            await new Promise<void>((r) => outer.write("", r));
+            // Click closed group P5 header inside LEFT panel -> read-only toggle open, ZERO launches!
+            const p5Row = findPaintedRow("▸ P5");
+            expect(p5Row).toBeGreaterThan(1);
+            stdin.emit("data", Buffer.from(`\x1b[<0;5;${p5Row}M\x1b[<0;5;${p5Row}m`));
           });
-        } else if (clickPhase === 1 && plain.includes("[P2]")) {
+        } else if (clickPhase === 1 && plain.includes("▾ P5")) {
           portfolioClickMs = performance.now() - tStart;
           clickPhase = 2;
-          // Still ZERO launches after clicking a portfolio tab!
+          // Still ZERO launches after clicking a portfolio!
           expect(execCalls).toEqual([]);
           expect(acquiredIds).toEqual([]);
-          // Click closed group P5 to toggle locally (read-only: zero writes, zero launches)
-          // Tree rows (1-based outer row):
-          // Row 1: header
-          // Row 2: P0 (2) + rows 3..4 (k8s, swarm)
-          // Row 5: P1 (6) + rows 6..11
-          // Row 12: P2 (7) + rows 13..19
-          // Row 20: P3 (7) + rows 21..27
-          // Row 28: P4 (1) + row 29 (ab-assistant)
-          // Row 30: P5 (0)
-          // Row 31: Inactifs (0)
-          setImmediate(() => {
-            // Click P5 header (col 5, row 30) -> read-only toggle
-            stdin.emit("data", Buffer.from("\x1b[<0;5;30M\x1b[<0;5;30m"));
-            // Click ONLY ab-assistant (col 5, row 29) -> launches ONLY ab-assistant!
-            stdin.emit("data", Buffer.from("\x1b[<0;5;29M\x1b[<0;5;29m"));
+          setImmediate(async () => {
+            await new Promise<void>((r) => outer.write("", r));
+            // Click ONLY ab-assistant agent row -> launches ONLY ab-assistant (1 of 23)!
+            let abRow = -1;
+            for (let y = 0; y < 72; y += 1) {
+              const txt = rowText(outer, y, 0, 32);
+              if (txt.includes("ab-assistant") && !txt.includes("▾")) abRow = y + 1;
+            }
+            expect(abRow).toBeGreaterThan(1);
+            stdin.emit("data", Buffer.from(`\x1b[<0;12;${abRow}M\x1b[<0;12;${abRow}m`));
           });
         }
         return true;
@@ -851,20 +885,20 @@ describe("Increment 1 — Read-only lazy consultation mode (7 groups, 23 pins, l
     expect(execCalls[0]!.args).toContain("--resume");
     expect(execCalls[0]!.args).toContain(deadPin.convId);
 
-    // Verify rendered left panel occupies columns 1..32 with groups in exact order P0..Inactifs
+    // Verify rendered left panel occupies columns 1..32 with groups in exact order P0..Inactifs (without (N) counts)
     await writeTerm(outer, "");
     const leftLines: string[] = [];
-    for (let y = 0; y < 32; y += 1) {
+    for (let y = 0; y < 65; y += 1) {
       leftLines.push(rowText(outer, y, 0, 32));
     }
     const leftText = leftLines.join("\n");
-    const p0Idx = leftText.indexOf("P0 (2)");
-    const p1Idx = leftText.indexOf("P1 (6)");
-    const p2Idx = leftText.indexOf("P2 (7)");
-    const p3Idx = leftText.indexOf("P3 (7)");
-    const p4Idx = leftText.indexOf("P4 (1)");
-    const p5Idx = leftText.indexOf("P5 (0)");
-    const inactifsIdx = leftText.indexOf("Inactifs (0)");
+    const p0Idx = leftText.indexOf("▾ P0");
+    const p1Idx = leftText.indexOf("▾ P1");
+    const p2Idx = leftText.indexOf("▾ P2");
+    const p3Idx = leftText.indexOf("▾ P3");
+    const p4Idx = leftText.indexOf("▾ P4");
+    const p5Idx = leftText.indexOf("▾ P5");
+    const inactifsIdx = leftText.indexOf("▸ Inactifs");
     expect(p0Idx).toBeGreaterThan(-1);
     expect(p1Idx).toBeGreaterThan(p0Idx);
     expect(p2Idx).toBeGreaterThan(p1Idx);
@@ -872,6 +906,7 @@ describe("Increment 1 — Read-only lazy consultation mode (7 groups, 23 pins, l
     expect(p4Idx).toBeGreaterThan(p3Idx);
     expect(p5Idx).toBeGreaterThan(p4Idx);
     expect(inactifsIdx).toBeGreaterThan(p5Idx);
+    expect(leftText).not.toContain("P0 (");
     expect(leftText).toContain("ab-assistant");
     expect(leftText).toContain("swarm");
     // Right columns [33..120] had NO panel text painted into them
@@ -888,7 +923,7 @@ describe("Increment 1 — Read-only lazy consultation mode (7 groups, 23 pins, l
     const { config, registryPath, allPins } = make7Group23PinDataset(home);
     const livePin = allPins[0]!; // k8s in P0 (row 3)
     const endpoint = join(root, "host-live.sock");
-    const liveSession: NativeTerminalSessionState = {
+    let liveSession: NativeTerminalSessionState = {
       id: livePin.managedName,
       generation: "gen-live",
       incarnation: "inc-live",
@@ -920,6 +955,7 @@ describe("Increment 1 — Read-only lazy consultation mode (7 groups, 23 pins, l
       }),
       acquireController: async (id, controllerId) => {
         acquired.push(id);
+        liveSession = { ...liveSession, controlled: true, controllerEpoch: 1 };
         return {
           role: "controller",
           id,
@@ -971,7 +1007,7 @@ describe("Increment 1 — Read-only lazy consultation mode (7 groups, 23 pins, l
           createNativeStatusBar(id, stdout as unknown as NodeJS.WriteStream, () => Date.now()),
         onCrashLog: () => {},
         onEvent: (ev) => {
-          // Wait until live inventory merged k8s as live, then click k8s (row 3, col 5)
+          // Wait until live inventory merged k8s as live, then click k8s agent row (row 4 under workspace k8s)
           if (
             !clicked &&
             ev.type === "snapshot" &&
@@ -981,7 +1017,9 @@ describe("Increment 1 — Read-only lazy consultation mode (7 groups, 23 pins, l
             // Zero auto-attach before click!
             expect(acquired).toEqual([]);
             setImmediate(() => {
-              stdin.emit("data", Buffer.from("\x1b[<0;5;3M\x1b[<0;5;3m"));
+              const k8sRow = findLeftPanelAgentRow(stdout.text(), livePin.label);
+              expect(k8sRow).toBeGreaterThan(1);
+              stdin.emit("data", Buffer.from(`\x1b[<0;12;${k8sRow}M\x1b[<0;12;${k8sRow}m`));
             });
           }
           if (ev.type === "displayed" && ev.sessionId === livePin.managedName) {
@@ -1362,21 +1400,27 @@ describe("Increment 1.1 — Blocker 1: single-writer guard across tmux (h2a-*/re
             ev.snapshot.workspaces[0]?.pinned?.[0]?.activeElsewhere?.tmuxSession === "rc-k8s"
           ) {
             stage = 1;
-            // Click K8s (row 3, col 5) — active in tmux rc-k8s!
+            // Click K8s agent row — active in tmux rc-k8s! (Record Sentropic row before card overlay opens.)
+            const k8sRow = findLeftPanelAgentRow(stdout.text(), "K8s");
+            const sentropicRowPre = findLeftPanelAgentRow(stdout.text(), "Sentropic");
             setImmediate(() => {
-              stdin.emit("data", Buffer.from("\x1b[<0;5;3M\x1b[<0;5;3m"));
+              expect(k8sRow).toBeGreaterThan(1);
+              expect(sentropicRowPre).toBeGreaterThan(1);
+              stdin.emit("data", Buffer.from(`\x1b[<0;12;${k8sRow}M\x1b[<0;12;${k8sRow}m`));
             });
           } else if (ev.type === "card") {
             cards.push(ev.text);
             if (stage === 1) {
               stage = 2;
-              // Dismiss card, start external claude --resume for Sentropic (TOCTOU!), then click row 4!
+              // Dismiss card, start external claude --resume for Sentropic (TOCTOU!), then click Sentropic row!
               toctouProcessRunning = true;
               setImmediate(() => {
                 stdin.emit("data", Buffer.from("\x1b"));
-                setImmediate(() => {
-                  stdin.emit("data", Buffer.from("\x1b[<0;5;4M\x1b[<0;5;4m"));
-                });
+                setTimeout(() => {
+                  const rowToClick = findLeftPanelAgentRow(stdout.text(), "Sentropic");
+                  const targetRow = rowToClick > 1 ? rowToClick : 6;
+                  stdin.emit("data", Buffer.from(`\x1b[<0;12;${targetRow}M\x1b[<0;12;${targetRow}m`));
+                }, 70);
               });
             } else if (stage === 2) {
               stage = 3;
@@ -1650,7 +1694,9 @@ describe("Increment 1.1 — Blocker 2: case-preserving slug alignment (K8s, Sent
             if (!clicked && ev.type === "snapshot") {
               clicked = true;
               setImmediate(() => {
-                stdin.emit("data", Buffer.from("\x1b[<0;5;3M\x1b[<0;5;3m"));
+                const row = findLeftPanelAgentRow(stdout.text(), testCase.label);
+                expect(row).toBeGreaterThan(1);
+                stdin.emit("data", Buffer.from(`\x1b[<0;12;${row}M\x1b[<0;12;${row}m`));
               });
             }
             if (ev.type === "displayed") {
@@ -1746,12 +1792,14 @@ describe("Increment 1.1 — Blocker 3: initial click race waits for initialRefre
       isTTY: false,
       write(chunk: string) {
         const plain = String(chunk).replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
-        // Click row 3 (k8s) IMMEDIATELY on shellSeed first paint — BEFORE slow 250ms initialRefresh finishes!
-        if (!clickedEarly && plain.includes("P0 (2)") && plain.includes("k8s")) {
+        // Click k8s agent row IMMEDIATELY on shellSeed first paint — BEFORE slow 250ms initialRefresh finishes!
+        if (!clickedEarly && plain.includes("P0") && plain.includes("k8s")) {
+          const k8sRow = findLeftPanelAgentRow(String(chunk), "k8s");
+          if (k8sRow <= 1) return true;
           clickedEarly = true;
           expect(initialRefreshFinished).toBe(false);
           setImmediate(() => {
-            stdin.emit("data", Buffer.from("\x1b[<0;5;3M\x1b[<0;5;3m"));
+            stdin.emit("data", Buffer.from(`\x1b[<0;12;${k8sRow}M\x1b[<0;12;${k8sRow}m`));
           });
         }
         return true;
@@ -1943,7 +1991,7 @@ describe("Increment 1.1 — Blocker 3: initial click race waits for initialRefre
           if (!clicked && ev.type === "snapshot") {
             clicked = true;
             setImmediate(() => {
-              stdin.emit("data", Buffer.from("\x1b[<0;5;3M\x1b[<0;5;3m"));
+              stdin.emit("data", Buffer.from("\x1b[<0;12;4M\x1b[<0;12;4m"));
             });
           }
           if (ev.type === "displayed" && ev.sessionId === "h2a-K8s") {
@@ -2234,7 +2282,7 @@ describe("Increment 1.1 — Blocker 3: initial click race waits for initialRefre
               "utf8",
             );
             setImmediate(() => {
-              stdin.emit("data", Buffer.from("\x1b[<0;5;3M\x1b[<0;5;3m"));
+              stdin.emit("data", Buffer.from("\x1b[<0;12;4M\x1b[<0;12;4m"));
             });
           }
           if (ev.type === "card") {

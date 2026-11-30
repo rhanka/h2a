@@ -1277,6 +1277,7 @@ class Station {
           title: g.title,
           groupKey: layoutGroupKey(g, index),
           ...(isValidUlid(g.id) ? { groupId: g.id } : {}),
+          ...(g.order !== undefined ? { order: g.order } : {}),
           isConfiguredGroup: true,
           ...(g.permanent === true ? { permanent: true } : {}),
           ...(g.readOnlyReason !== undefined ? { readOnlyReason: g.readOnlyReason } : {}),
@@ -1373,6 +1374,7 @@ class Station {
         title: g.title,
         groupKey: layoutGroupKey(g, index),
         ...(isValidUlid(g.id) ? { groupId: g.id } : {}),
+        ...(g.order !== undefined ? { order: g.order } : {}),
         isConfiguredGroup: true,
         ...(g.permanent === true ? { permanent: true } : {}),
         ...(g.readOnlyReason !== undefined ? { readOnlyReason: g.readOnlyReason } : {}),
@@ -1431,7 +1433,6 @@ class Station {
       const env = panel?.snapshotOptions?.env ?? panel?.env;
       const effectiveConfig = this.#effectiveSnapshotConfig();
       const useProgressive =
-        !this.#consultationMode &&
         !this.#hydratedOnce &&
         (panel?.progressive === true ||
           (panel?.progressive !== false &&
@@ -1792,27 +1793,10 @@ class Station {
     return {
       ...snapshot,
       workspaces: snapshot.workspaces.map((workspace) => ({
-        title: workspace.title,
-        ...(workspace.groupKey !== undefined ? { groupKey: workspace.groupKey } : {}),
-        ...(workspace.groupId !== undefined ? { groupId: workspace.groupId } : {}),
-        ...(workspace.isConfiguredGroup !== undefined
-          ? { isConfiguredGroup: workspace.isConfiguredGroup }
-          : {}),
-        ...(workspace.permanent !== undefined ? { permanent: workspace.permanent } : {}),
-        ...(workspace.readOnlyReason !== undefined
-          ? { readOnlyReason: workspace.readOnlyReason }
-          : {}),
-        ...(workspace.open !== undefined ? { open: workspace.open } : {}),
-        ...(workspace.sessionCount !== undefined
-          ? { sessionCount: workspace.sessionCount }
-          : {}),
-        ...(workspace.loaded !== undefined ? { loaded: workspace.loaded } : {}),
+        ...workspace,
         sessions: workspace.sessions.map((row) => this.#decorateRow(row)),
         ...(workspace.pinned !== undefined
           ? { pinned: workspace.pinned.map((pin) => this.#decoratePinnedRow(pin)) }
-          : {}),
-        ...(workspace.unsupportedSchemaVersion !== undefined
-          ? { unsupportedSchemaVersion: workspace.unsupportedSchemaVersion }
           : {}),
         ...(workspace.restorable !== undefined
           ? ((): Pick<RightPanelSnapshot["workspaces"][number], "restorable" | "restorableHeader"> => {
@@ -2574,9 +2558,14 @@ class Station {
       } else if (
         action.type === "toggle-restorable-expander" ||
         action.type === "toggle-restorable-archive" ||
-        action.type === "toggle-delegated-expander"
+        action.type === "toggle-delegated-expander" ||
+        action.type === "toggle-workspace" ||
+        action.type === "select-workspace" ||
+        action.type === "select-delegated-child" ||
+        action.type === "select-view" ||
+        action.type === "select-session"
       ) {
-        // Panel-internal read-only toggles: ZERO acquisitions and ZERO launches.
+        // Panel-internal read-only toggles and selections: ZERO acquisitions and ZERO launches.
       } else if (action.type === "toggle-portfolio") {
         this.#humanActivatedLine = true;
         if (action.open) {

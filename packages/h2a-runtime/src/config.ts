@@ -59,6 +59,26 @@ export type LocalPin = {
  * A REMOTE group (`remote: true`) has its tabs filled from the SCW
  * control-plane's live sessions (attached via `--exec`).
  */
+export type H2aGroupMember = {
+  tenantId: string;
+  workspaceId: string;
+  home: boolean;
+  status: "active" | "inactive";
+};
+
+export type H2aGroupManager = {
+  tenantId: string;
+  agentRef: string;
+  roleRef: string;
+  assignmentRef: string;
+  targetWorkspaceId: string | null;
+  pinned: boolean;
+  restoreTarget?: {
+    workspaceId: string;
+    scopeRef: string;
+  };
+};
+
 export type LayoutGroup = {
   title: string;
   id?: string;
@@ -67,14 +87,73 @@ export type LayoutGroup = {
   /** Portfolio state (`true`/absent = open, `false` = closed). */
   open?: boolean;
   permanent?: boolean;
+  /** Display order within configured portfolios (`uint`, `ARCH.md §2` / `§3`). */
+  order?: number | undefined;
   /** Exact local pinned conversations (`ARCH.md §2`). Absent means no pins. */
   pinned?: LocalPin[];
   managerConvId?: string;
+  /** Optional v1 portfolio members (`ARCH.md §2`). */
+  members?: H2aGroupMember[];
+  /** Optional v1 portfolio managers & role bindings (`ARCH.md §2`). */
+  managers?: H2aGroupManager[];
   /** Schema version (`1` for PaneV1; absent for unversioned groups). */
   schemaVersion?: number;
   /** Non-empty when validation refuses mutations on this group (`ARCH.md §2`). */
   readOnlyReason?: string;
 };
+
+const PORTFOLIO_CODE_PREFIX_RE = /^P\d+\s*·\s*/u;
+
+/**
+ * Strip legacy `P<n> · ` display code prefixes without altering prefixless titles
+ * or bare codes without a separator (`"P0"`, `ARCH.md §3`).
+ */
+export function formatPortfolioDisplayTitle(rawTitle: string): string {
+  const stripped = rawTitle.replace(PORTFOLIO_CODE_PREFIX_RE, "").trim();
+  return stripped.length > 0 ? stripped : rawTitle.trim();
+}
+
+export type SortablePortfolio = {
+  id?: string | undefined;
+  groupId?: string | undefined;
+  permanent?: boolean | undefined;
+  readOnlyReason?: string | undefined;
+  order?: number | undefined;
+};
+
+function validPortfolioOrder(order: unknown): number | undefined {
+  return typeof order === "number" && Number.isInteger(order) && order >= 0
+    ? order
+    : undefined;
+}
+
+/**
+ * Order configured portfolios deterministically (`ARCH.md §2` / `§3`):
+ * recognized permanent group first, then ascending `order`, then `id` (when both
+ * carry `order`), preserving original array order when `order` is absent.
+ */
+export function sortLayoutGroups<T extends SortablePortfolio>(groups: readonly T[]): T[] {
+  return groups
+    .map((group, index) => ({ group, index }))
+    .sort((a, b) => {
+      const aPerm = a.group.permanent === true && !a.group.readOnlyReason ? 0 : 1;
+      const bPerm = b.group.permanent === true && !b.group.readOnlyReason ? 0 : 1;
+      if (aPerm !== bPerm) return aPerm - bPerm;
+      const aOrder = validPortfolioOrder(a.group.order);
+      const bOrder = validPortfolioOrder(b.group.order);
+      if (aOrder !== undefined && bOrder !== undefined) {
+        if (aOrder !== bOrder) return aOrder - bOrder;
+        const aId = a.group.id ?? a.group.groupId ?? "";
+        const bId = b.group.id ?? b.group.groupId ?? "";
+        if (aId !== bId) return aId < bId ? -1 : 1;
+        return a.index - b.index;
+      }
+      if (aOrder !== undefined) return -1;
+      if (bOrder !== undefined) return 1;
+      return a.index - b.index;
+    })
+    .map((entry) => entry.group);
+}
 
 /** Return true when a portfolio group is open (`open !== false`, backward-compatible default). */
 export function isLayoutGroupOpen(group: Pick<LayoutGroup, "open"> | undefined): boolean {
@@ -1120,6 +1199,12 @@ function validateUnversionedGroup(rec: Record<string, unknown>): string | undefi
   if (rec.id !== undefined && !isValidUlid(rec.id)) return "malformed-id";
   if (rec.open !== undefined && typeof rec.open !== "boolean") return "invalid-open";
   if (rec.permanent !== undefined && typeof rec.permanent !== "boolean") return "invalid-permanent";
+  if (
+    rec.order !== undefined &&
+    (typeof rec.order !== "number" || !Number.isInteger(rec.order) || rec.order < 0)
+  ) {
+    return "invalid-order";
+  }
   if (rec.remote !== undefined && typeof rec.remote !== "boolean") return "invalid-remote";
   if (rec.permanent === true && rec.open === false) return "permanent-group-must-be-open";
   if (rec.permanent === true && rec.remote === true) return "permanent-group-cannot-be-remote";
@@ -1176,18 +1261,22 @@ function normalizeLayoutGroup(raw: unknown): LayoutGroup | undefined {
     ...(typeof rec.remote === "boolean" ? { remote: rec.remote } : {}),
     ...(typeof rec.open === "boolean" ? { open: rec.open } : {}),
     ...(typeof rec.permanent === "boolean" ? { permanent: rec.permanent } : {}),
+    ...(validPortfolioOrder(rec.order) !== undefined ? { order: validPortfolioOrder(rec.order) } : {}),
     ...(pinned !== undefined ? { pinned } : {}),
     ...(isRefString(rec.managerConvId) ? { managerConvId: rec.managerConvId } : {}),
   };
   if (pinned === undefined) {
     delete group.pinned;
   }
+  if (validPortfolioOrder(rec.order) === undefined) {
+    delete group.order;
+  }
   return group;
 }
 
 /**
  * Single layout normalizer for CLI, station, native attach, and dry-run
- * (`ARCH.md §2`). Preserves all existing defaults and group ordering.
+ * (`ARCH.md §2`). Preserves existing order unless `order` / `permanent` dictate otherwise.
  */
 export function normalizeLayoutConfig(
   rawLayout?: Partial<LayoutConfig> | Record<string, unknown>,
@@ -1197,9 +1286,11 @@ export function normalizeLayoutConfig(
     ? raw.inactiveProjects.filter((p): p is string => typeof p === "string" && LABEL_RE.test(p))
     : DEFAULT_LAYOUT.inactiveProjects;
   const groups = Array.isArray(raw.groups)
-    ? raw.groups
-        .map(normalizeLayoutGroup)
-        .filter((g): g is LayoutGroup => g !== undefined)
+    ? sortLayoutGroups(
+        raw.groups
+          .map(normalizeLayoutGroup)
+          .filter((g): g is LayoutGroup => g !== undefined),
+      )
     : DEFAULT_LAYOUT.groups;
   return {
     panelSide: parsePanelSide(raw.panelSide),

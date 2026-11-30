@@ -5170,7 +5170,7 @@ describe("panel width: a share of the terminal, adjustable, remembered", () => {
         expect(api.resizes).toEqual([{ cols: 140, rows: 40 }, { cols: 136, rows: 40 }]);
         expect(x.persisted().state.panelWidth).toBe(64);
         // The footer button narrows it back by one step.
-        x.stdin.type(pressAt(200 - 6, panelRowOf(x, 137, "/d /t")));
+        x.stdin.type(pressAt(200 - 6, panelRowOf(x, 137, "[-] [+]")));
       },
       (x) => {
         expect(api.resizes[api.resizes.length - 1]).toEqual({ cols: 140, rows: 40 });
@@ -5385,9 +5385,9 @@ describe("L1 — portfolios open/close inside station", () => {
         const p4 = x.lastSnapshot().workspaces.find((w) => w.title === "portfolio 4")!;
         expect(p4.open).toBe(false);
         expect(p4.sessionCount).toBe(2);
-        expect(squashed(x.stdout.text())).toContain("▸ portfolio 4 (2)");
+        expect(squashed(x.stdout.text())).toContain("▸ portfolio 4");
         // One click on closed portfolio 4 opens it and starts lazy 1-by-1 launches.
-        x.stdin.type(pressAt(x.stdout.columns - 2, panelRowOf(x, 129, "▸ portfolio 4 (2)")));
+        x.stdin.type(pressAt(x.stdout.columns - 2, panelRowOf(x, 129, "▸ portfolio 4")));
       },
       tick,
       tick,
@@ -5426,14 +5426,14 @@ describe("L1 — portfolios open/close inside station", () => {
     });
     h.step(
       (x) => {
-        expect(squashed(x.stdout.text())).toContain("▾ portfolio 2 (1)");
-        x.stdin.type(pressAt(x.stdout.columns - 2, panelRowOf(x, 129, "▾ portfolio 2 (1)")));
+        expect(squashed(x.stdout.text())).toContain("▾ portfolio 2");
+        x.stdin.type(pressAt(x.stdout.columns - 2, panelRowOf(x, 129, "▾ portfolio 2")));
       },
       tick,
       (x) => {
         expect(persistedCalls).toEqual([{ title: "title:portfolio 2", open: false }]);
         expect(x.lastSnapshot().workspaces.find((w) => w.title === "portfolio 2")?.open).toBe(false);
-        expect(squashed(x.stdout.text())).toContain("▸ portfolio 2 (1)");
+        expect(squashed(x.stdout.text())).toContain("▸ portfolio 2");
       },
     );
     expect(await h.run()).toBe(0);
@@ -5520,16 +5520,18 @@ describe("L2 — sub-agents visible collapsed without launching or opening termi
         expect(x.fleet.session("h2a-sub-1").controllerId).toBeNull();
         expect(x.execCalls).toEqual([]);
         const rendered = squashed(x.stdout.text());
-        expect(rendered).toContain("▸ 2 delegated");
+        expect(rendered).toContain("▸");
+        expect(rendered).toContain("conductor (2)");
         expect(rendered).not.toContain("sub-1");
         expect(rendered).not.toContain("Researcher");
         afterExpandMark = x.stdout.mark();
-        // Click to unfold children -> still opens NO terminal!
-        x.stdin.type(pressAt(x.stdout.columns - 2, panelRowOf(x, 129, "▸ 2 delegated")));
+        // Click fold glyph on conductor row to unfold children -> still opens NO terminal!
+        x.stdin.type(pressAt(131, panelRowOf(x, 129, "conductor (2)")));
       },
       (x) => {
         const rendered = squashed(x.stdout.since(afterExpandMark));
-        expect(rendered).toContain("▾ 2 delegated");
+        expect(rendered).toContain("▾");
+        expect(rendered).toContain("conductor (2)");
         expect(rendered).toContain("sub-1");
         expect(rendered).toContain("Researcher");
         expect(x.displayed()).toEqual(["h2a-conductor"]);
