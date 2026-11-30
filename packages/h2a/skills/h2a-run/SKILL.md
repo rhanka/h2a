@@ -76,7 +76,7 @@ New launches are **direct by default**, including named native model ids. H2A ob
 
 AGY talks to its provider directly. Use `gateway: "off"` for `profile: "agy"`; `"required"` is rejected. AGY accepts effort `low|medium|high`, not `xhigh`, and supports run-once mode through its verified `--print` stdin contract. Resolve the exact AGY model with `agy models`; for example, the displayed "Gemini 3.7 Flash (High)" id is `gemini-3.7-flash-high`.
 
-Muse talks to the Meta provider directly: always `gateway: "off"` (or `"auto"`, which resolves direct); `"required"` is rejected. Muse maps `effort` to its native `--reasoning-effort` (`low|medium|high|xhigh|max`, unchanged) and `model` to `--model`. Ember is direct-launch only on profile `muse`; on `claude --gw` it routes through the gateway mesh via the `muse-ember-1.0` catalog profile when a `muse` account is enrolled — llm-mesh 0.38.1 carries the profile but has no `DEFAULT_TARGET_MAPPINGS` entry for it, so it resolves by profile fallback. Muse supports `headless: true` via the sanctioned `muse exec --prompt-file <0600 run-state file> --json --approval-mode never` contract (verified: piped stdin reports "missing prompt", so the prompt rides a 0600 file in `.h2a/runs/<name>/`, never argv, deleted at the end; sandbox stays ON).
+Muse talks to the Meta provider directly: always `gateway: "off"` (or `"auto"`, which resolves direct); `"required"` is rejected. Muse maps `effort` to its native `--reasoning-effort` (`low|medium|high|xhigh|max`, unchanged) and `model` to `--model`. Ember is direct-launch only on profile `muse`; on `claude --gw` it routes through the gateway mesh via the `muse-ember-1.0` catalog profile when a `muse` account is enrolled — llm-mesh 0.38.1 carries the profile but has no `DEFAULT_TARGET_MAPPINGS` entry for it, so it resolves by profile fallback. Muse supports `headless: true` via the sanctioned `muse exec --prompt-file <0600 run-state file> --json --approval-mode never` contract (verified: piped stdin reports "missing prompt", so the prompt rides a 0600 file in `.h2a/runs/<name>/`, never argv, deleted at the end). The supervisor uses the Muse sandbox when its host probe passes. On Linux it otherwise verifies its own bwrap jail before starting Muse. The outer jail shares the host network and limits persistent writes to the worktree and private run state..
 
 Vibe (Mistral Vibe CLI) talks to the Mistral provider directly with its own plan-billed credential: always `gateway: "off"` (or `"auto"`, which resolves direct); `"required"` is rejected. Model and effort are NOT launch arguments on vibe — they are config concerns (`VIBE_ACTIVE_MODEL`, `/thinking`), so the `model`/`effort` parameters have no launch-argv effect for `profile: "vibe"`; resolve and record the model through the live mesh catalog instead. Vibe is interactive/background only — `headless: true` is rejected because `vibe -p` takes the prompt as an argv value and prompts are never serialized into argv (measured against `vibe --help`). Resume uses `--resume <id>` (most-recent shorthand is `vibe -c` at the CLI level).
 
@@ -84,7 +84,7 @@ Vibe (Mistral Vibe CLI) talks to the Mistral provider directly with its own plan
 
 ### `h2a_run` MCP tool (what this agent must use)
 
-Required: `profile` (`"claude"|"codex"|"agy"|"muse"|"vibe"`), `name` (`^[A-Za-z0-9_-]{1,64}$`), `workspace` (absolute path, must exist, must stay inside the MCP server's startup workspace root), `prompt` (1–65536 UTF-8 bytes — never put it in argv: stdin for Claude/Codex/AGY, 0600 run-state prompt file for Muse headless), `background` (must be literal `true`). Optional: `agent` (AGY only; for example `"stp"`), `model` (free-text, format-checked only — see Step 2 for the value), `effort` (see Step 1), `gateway` (`"auto"|"required"|"off"`, default `"auto"` resolves direct; AGY, Muse and Vibe use `"off"`, `"required"` is rejected for them), `headless` (default `false`; AGY maps `true` to stream-json stdin/output; Muse maps `true` to `exec --prompt-file <0600 file> --json --approval-mode never` with the sandbox kept ON; Vibe rejects `true`), `h2aSidecar` (default `!headless`; cannot be `true` together with `headless: true`).
+Required: `profile` (`"claude"|"codex"|"agy"|"muse"|"vibe"`), `name` (`^[A-Za-z0-9_-]{1,64}$`), `workspace` (absolute path, must exist, must stay inside the MCP server's startup workspace root), `prompt` (1–65536 UTF-8 bytes — never put it in argv: stdin for Claude/Codex/AGY, 0600 run-state prompt file for Muse headless), `background` (must be literal `true`). Optional: `agent` (AGY only; for example `"stp"`), `model` (free-text, format-checked only — see Step 2 for the value), `effort` (see Step 1), `gateway` (`"auto"|"required"|"off"`, default `"auto"` resolves direct; AGY, Muse and Vibe use `"off"`, `"required"` is rejected for them), `headless` (default `false`; AGY maps `true` to stream-json stdin/output; Muse maps `true` to `exec --prompt-file <0600 file> --json --approval-mode never` with supervisor-owned isolation; Vibe rejects `true`), `h2aSidecar` (default `!headless`; cannot be `true` together with `headless: true`).
 
 Example — "terra, xhigh, headless, on this repo":
 
@@ -139,7 +139,7 @@ Example — "muse 1.3 xhigh headless" (sanctioned Muse run-once):
 }
 ```
 
-It runs `muse exec --prompt-file <runDir>/result.json.prompt --json --approval-mode never` (prompt file 0600 in `.h2a/runs/muse-build/`, never argv, deleted at the end; sandbox kept ON). Read the durable completion by repeating `h2a_run` with the same `name`: `result.json` (`state`, `exitCode`, `durationMs`, `lastMessage`, `modifiedFiles`), `output.log` (JSONL journal), exit code.
+It runs `muse exec --prompt-file <runDir>/result.json.prompt --json --approval-mode never` (prompt file 0600 in `.h2a/runs/muse-build/`, never argv, deleted at the end). Read the durable completion by repeating `h2a_run` with the same `name`: `result.json` (`state`, `exitCode`, `durationMs`, `lastMessage`, `modifiedFiles`, `isolation`, and the outer jail trace when selected), `output.log` (JSONL journal), exit code.
 
 ### `h2a run` CLI (reference only — non-Claude-Code hosts / humans at a terminal)
 
@@ -159,13 +159,13 @@ Direct AGY run-once form (prompt delivered on stdin):
 h2a run agy . --agent stp --model gemini-3.7-flash-high --effort high --no-gw --name gemini-review --no-attach --background --json --headless --no-h2a --prompt-stdin
 ```
 
-Direct Muse run-once form ("muse 1.3 xhigh headless" — prompt file 0600, sandbox kept):
+Direct Muse run-once form ("muse 1.3 xhigh headless" with a 0600 prompt file):
 
 ```
 h2a run muse . --model muse-spark-1.3 --effort xhigh --no-gw --name muse-build --no-attach --background --json --headless --no-h2a --prompt-stdin
 ```
 
-It runs `muse exec --model muse-spark-1.3 --reasoning-effort xhigh exec --json --approval-mode never --prompt-file .h2a/runs/muse-build/result.json.prompt`. The prompt file lives in the run state dir (never `/tmp`, never argv) and is deleted at the end; `--disable-sandbox` is never passed.
+It runs `muse exec --model muse-spark-1.3 --reasoning-effort xhigh exec --json --approval-mode never --prompt-file .h2a/runs/muse-build/result.json.prompt`. The prompt file lives in the run state dir (never `/tmp`, never argv) and is deleted at the end. The supervisor adds `--disable-sandbox` only from inside the verified outer jail. Caller-supplied isolation controls are refused.
 
 Interactive AGY keeps the TUI and accepts the same prompt-over-stdin contract; resume uses AGY's native `--conversation` argv through h2a's `-r/--resume` option:
 
