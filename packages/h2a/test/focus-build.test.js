@@ -21,6 +21,25 @@ const run = (root, ...args) => spawnSync(process.execPath, [bin, 'focus', ...arg
     XDG_CONFIG_HOME: root, XDG_STATE_HOME: root, H2A_ROOT: join(root, 'store') },
 })
 
+
+test('Focus, the portable kit and the Track copy apply the same prose profiles', async () => {
+  const core = await import('@sentropic/focus/validate')
+  const track = await import('../../track/src/focus-vendor/validation/index.js')
+  const doc = fixture()
+  const gate = (input, options) => {
+    const expected = core.validateFocusForPresentation(input, options)
+    for (const copy of [portableValidator, track]) {
+      assert.deepEqual(copy.validateFocusForPresentation(input, options), expected)
+    }
+    return expected
+  }
+  doc.sections[0].markdown = '## Fiches\n\n**Observation.** Le corpus contient 1 705 fiches. Le tri en classe 126 comme vides.\n\n- Vérifier les 82 copies.\n- Estimer le coût du navigateur.'
+  assert.equal(gate(doc).ok, true)
+  doc.sections[0].markdown = Array(16).fill('mot').join(' ') + '.'
+  assert.equal(gate(doc).issues[0].code, 'sentence_word_limit')
+  assert.equal(gate(doc, { proseLimits: { body: { maxSentenceWords: 16 } } }).ok, true)
+})
+
 test('builds an explicit benchmark report and preserves output on report gate failures', () => isolated(root => {
   const doc = JSON.parse(readFileSync(new URL('../../focus/tests/fixtures/benchmark-report.json', import.meta.url), 'utf8'))
   const input = join(root, 'report.json'), output = join(root, 'report.html')
@@ -43,11 +62,11 @@ test('builds an explicit benchmark report and preserves output on report gate fa
   oversized.sections[1].markdown += `\n| Mesure | ${'Mesure stable. '.repeat(15)}\\| ${'Mesure stable. '.repeat(20)} |`
   const refused = portableValidator.validateFocusForPresentation(oversized)
   assert.equal(refused.ok, false)
-  assert.ok(refused.issues.some(issue => issue.code === 'cell_max_60_words' && issue.message.includes('found 71 words')))
+  assert.ok(refused.issues.some(issue => issue.code === 'block_word_limit' && issue.message.includes('found 70 words')))
   writeFileSync(input, JSON.stringify(oversized))
   const rejected = run(root, 'build', input, '-o', output)
   assert.equal(rejected.status, 1)
-  assert.match(rejected.stderr, /cell_max_60_words/)
+  assert.match(rejected.stderr, /block_word_limit/)
   assert.equal(readFileSync(output, 'utf8'), html)
 }))
 

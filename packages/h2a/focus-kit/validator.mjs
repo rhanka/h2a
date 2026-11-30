@@ -44,7 +44,101 @@ function splitMarkdownTableCells(line) {
   return line.trim().replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((cell) => cell.trim().replace(/\\\|/g, "|"));
 }
 
+// ../../focus/src/render/prose.ts
+var heading = /^ {0,3}(#{1,6})\s+(.+)$/;
+var bullet = /^(\s*)(?:[-*+•]|(\d{1,9})[.)])\s+(.*)$/;
+var tableStart = (lines, index) => lines[index].includes("|") && /^\s*\|?\s*:?-{3,}/.test(lines[index + 1] ?? "") && splitMarkdownTableCells(lines[index + 1]).every((cell) => /^:?-{3,}:?$/.test(cell));
+function parseProse(markdown) {
+  const lines = markdown.split(/\r\n?|\n/);
+  const blocks = [];
+  let paragraph = [];
+  let list;
+  let itemIndent = 0;
+  let paragraphBreak = false;
+  const flushParagraph = () => {
+    if (paragraph.length) blocks.push({ kind: "paragraph", text: paragraph.join(" ") });
+    paragraph = [];
+  };
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    if (!line.trim()) {
+      flushParagraph();
+      paragraphBreak = true;
+      if (list && (lines[index + 1]?.search(/\S/) ?? -1) < itemIndent && !bullet.test(lines[index + 1] ?? "")) list = void 0;
+      continue;
+    }
+    const title = heading.exec(line);
+    if (title) {
+      flushParagraph();
+      list = void 0;
+      blocks.push({ kind: "heading", level: title[1].length, text: title[2].replace(/\s+#+\s*$/, "").trim() });
+    } else if (tableStart(lines, index)) {
+      flushParagraph();
+      list = void 0;
+      const rows = [];
+      index++;
+      while (lines[index + 1]?.includes("|")) rows.push(splitMarkdownTableCells(lines[++index]));
+      blocks.push({ kind: "table", columns: splitMarkdownTableCells(line), rows });
+    } else {
+      const item = bullet.exec(line);
+      if (item) {
+        flushParagraph();
+        const ordered = item[2] !== void 0;
+        if (!list || list.ordered !== ordered) {
+          list = { kind: "list", ordered, start: Number(item[2] ?? 1), items: [] };
+          blocks.push(list);
+        }
+        itemIndent = line.length - item[3].length;
+        list.items.push([item[3].trim()]);
+      } else if (list) {
+        const parts = list.items[list.items.length - 1];
+        if (paragraphBreak) parts.push(line.trim());
+        else parts[parts.length - 1] += " " + line.trim();
+      } else {
+        paragraph.push(line.trim());
+      }
+    }
+    paragraphBreak = false;
+  }
+  flushParagraph();
+  return blocks;
+}
+function inlineParts(text2) {
+  const parts = [];
+  const marks = /\*\*([^*]+?)\*\*|__([^_]+?)__|`([^`]+)`|\[([^\]\n]+)\]\(([^\s)]+)\)/g;
+  let offset = 0;
+  for (const match of text2.matchAll(marks)) {
+    const start = match.index;
+    if (start > offset) parts.push({ kind: "text", text: text2.slice(offset, start) });
+    if (match[4] !== void 0) {
+      const href = match[5];
+      parts.push(/^(?:https?:\/\/|#)/i.test(href) ? { kind: "link", text: match[4], href } : { kind: "text", text: match[4] });
+    } else if (match[3] !== void 0) parts.push({ kind: "code", text: match[3] });
+    else parts.push({ kind: "strong", text: match[1] ?? match[2] });
+    offset = start + match[0].length;
+  }
+  if (offset < text2.length) parts.push({ kind: "text", text: text2.slice(offset) });
+  return parts;
+}
+var visibleInlineText = (s) => inlineParts(s).map((part) => part.text).join("");
+
 // ../../focus/src/validation/readability.ts
+var PROSE_LIMITS = {
+  body: { maxSentenceWords: 15, maxBlockWords: 40, maxParagraphSentences: 3 },
+  annex: { maxSentenceWords: 20, maxBlockWords: 50, maxParagraphSentences: 3 }
+};
+function lengthLimits(scope, options) {
+  const defaults = PROSE_LIMITS[scope];
+  const overrides = options?.[scope];
+  if (overrides === void 0) return defaults;
+  const limits = { ...defaults, ...overrides };
+  for (const key of Object.keys(defaults)) {
+    if (!Number.isSafeInteger(limits[key]) || limits[key] < 1) {
+      throw new RangeError(`proseLimits.${scope}.${key} must be a positive integer`);
+    }
+  }
+  return limits;
+}
 var READABILITY_BUDGETS = { low: 2, medium: 8, high: 30 };
 var READABILITY_LIMITS = {
   minOwnerRequestQuoteLength: 8,
@@ -60,13 +154,12 @@ var READABILITY_LIMITS = {
   maxOptionLabelLength: 100,
   maxConsequenceLength: 160,
   maxOptionBodyLength: 300,
-  maxCellWords: 60,
-  maxBlockCombinedWords: 60,
-  maxSentenceWords: 22,
+  maxCellWords: PROSE_LIMITS.body.maxBlockWords,
+  maxSentenceWords: PROSE_LIMITS.body.maxSentenceWords,
   maxInputLabelWords: 12,
   maxInputLabelLength: 100,
   maxCompletionCriterionSentences: 1,
-  maxCompletionCriterionWords: 22,
+  maxCompletionCriterionWords: PROSE_LIMITS.body.maxSentenceWords,
   maxCompletionCriterionLength: 160
 };
 var CODE_PATTERN = /\b(?:[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+|[A-Z][A-Z0-9]*\d[A-Z0-9]*[a-z]?|[A-Z]{2,})\b/g;
@@ -75,18 +168,19 @@ var CHOICE_PATTERN = /\beither\b[\s\S]{0,160}?\bor\b|\bsoit\b[\s\S]{0,160}?\bsoi
 var SUBOPTION_PATTERN = /(?:^|[\n\r\u2028\u2029])\s*(?:[-*+•‣>]|\d+[.)]|[a-z][.)])\s+\S|\([a-z]\)[\s\S]*\([a-z]\)|\b(?:sub[- ]?options?|sous[- ]?options?)\b/i;
 var LINE_BREAK = /[\n\r\u2028\u2029]/;
 var ULID_RE = /\b01[0-9A-HJKMNP-TV-Z]{24}\b/;
-var HASH_RE = /\b(?:sha256:)?[0-9a-f]{7,64}\b/i;
+var HASH_RE = /\b(?:sha256:[0-9a-f]{7,64}|(?!\d+\b)[0-9a-f]{7,64})\b/i;
 var INTERNAL_ID_RE = /\b(?:WP\d+(?:\.\d+)?|D-\d+|O\d{3,4}|A\d{2}|T\d{2}|r\d+-D\d+|J\d+|M\d+|Q\d+|Q-[A-Z]|F\d+|LOT-\d+|AC-\d+|rel-\d+|PR\s*#?\d+|hrpn\/#\d+)\b/;
 var blank = (text2) => !text2?.trim();
 var asRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
 var minutesFor = (texts) => (texts.join(" ").match(/\S+/gu)?.length ?? 0) / READABILITY_LIMITS.wordsPerMinute;
-var wordsOf = (text2) => String(text2 ?? "").trim().split(/\s+/).filter(Boolean);
-var sentencesOf = (text2) => String(text2 ?? "").trim().split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean);
-var stripHtmlAndLinks = (text2) => text2.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
+var wordsOf = (text2) => String(text2 ?? "").replace(/(?<=\d)[ \u00a0\u202f](?=\d{3}(?:\D|$))/gu, "").split(/\s+/u).filter((token) => /[\p{L}\p{N}]/u.test(token));
+var sentencesOf = (text2) => String(text2 ?? "").trim().split(/(?<!\b(?:M|Mme|Mlle|Dr|Pr|Mr|Mrs|Ms|e\.g|i\.e)\.)(?<=[.!?…][»”"’)\]]{0,2})\s+/u).map((s) => s.trim()).filter(Boolean);
 var validateDecisionDossierReadability = (doc, options) => {
   const report = isReportDocument(doc);
   const strict = report || (options?.profile ?? (doc.ref === "decision:s1-hello" && doc.hash.startsWith("draft:s1-hello-") ? "legacy" : "strict")) === "strict";
   const issues = [];
+  const bodyLimits = lengthLimits("body", options?.proseLimits);
+  const annexLimits = lengthLimits("annex", options?.proseLimits);
   const refuse = (path, code, message) => {
     issues.push({ path, code, message });
   };
@@ -162,24 +256,25 @@ var validateDecisionDossierReadability = (doc, options) => {
       if (c.locator.kind === "image") checkCodes(c.locator.caption, `$.citations[${i}].locator.caption`);
     });
     doc.evidenceGroups.forEach((g, i) => {
-      visible(g.summary, `$.evidenceGroups[${i}].summary`);
-      checkProseCell(g.summary, `$.evidenceGroups[${i}].summary`);
+      const path = `$.evidenceGroups[${i}].summary`;
+      visible(checkMarkdownProse(g.summary, path), path);
     });
     doc.annexes.forEach((a, i) => {
       visible(a.title, `$.annexes[${i}].title`);
-      visible(a.summary, `$.annexes[${i}].summary`);
-      checkProseCell(a.summary, `$.annexes[${i}].summary`);
+      const summary = visibleInlineText(a.summary);
+      visible(summary, `$.annexes[${i}].summary`);
+      checkProseCell(summary, `$.annexes[${i}].summary`, annexLimits);
       a.blocks.forEach((b, j) => {
         const path = `$.annexes[${i}].blocks[${j}]`;
         if (b.kind === "text") {
-          checkCodes(b.text, `${path}.text`);
-          checkProseCell(b.text, `${path}.text`);
+          checkCodes(checkMarkdownProse(b.text, `${path}.text`, annexLimits), `${path}.text`);
         }
         if (b.kind === "table") {
           [...b.columns, ...b.rows.flat()].forEach((t) => checkCodes(t, path));
+          b.columns.forEach((cell, column) => checkProseCell(cell, `${path}.columns[${column}]`, annexLimits));
           b.rows.forEach(
             (row, rIdx) => row.forEach(
-              (cell, cIdx) => checkProseCell(cell, `${path}.rows[${rIdx}][${cIdx}]`)
+              (cell, cIdx) => checkProseCell(cell, `${path}.rows[${rIdx}][${cIdx}]`, annexLimits)
             )
           );
         }
@@ -196,8 +291,7 @@ var validateDecisionDossierReadability = (doc, options) => {
     checkLine(doc[field], `$.${field}`, READABILITY_LIMITS.maxHeadingLength);
   }
   if (quote) shared.push(quote);
-  visible(r?.stakes, "$.readability.stakes");
-  checkMarkdownProse(r?.stakes, "$.readability.stakes");
+  visible(checkMarkdownProse(r?.stakes, "$.readability.stakes"), "$.readability.stakes");
   r?.glossary?.forEach((entry, i) => {
     shared.push(entry.term);
     visible(entry.definition, `$.readability.glossary[${i}].definition`);
@@ -225,17 +319,19 @@ var validateDecisionDossierReadability = (doc, options) => {
   doc.sections.forEach((section, i) => {
     const path = `$.sections[${i}]`;
     switch (section.kind) {
-      case "prose":
-        visible(section.markdown, `${path}.markdown`);
-        checkMarkdownProse(section.markdown, `${path}.markdown`);
-        checkQuestionRef(section.questionId, `${path}.questionId`, CHOICE_PATTERN.test(section.markdown));
+      case "prose": {
+        const text2 = checkMarkdownProse(section.markdown, `${path}.markdown`);
+        visible(text2, `${path}.markdown`);
+        checkQuestionRef(section.questionId, `${path}.questionId`, CHOICE_PATTERN.test(text2));
         checkInputsAndCriterion(section, path);
         break;
-      case "outcome":
-        visible(section.statement, `${path}.statement`);
-        checkMarkdownProse(section.statement, `${path}.statement`);
-        checkQuestionRef(section.questionId, `${path}.questionId`, section.modality !== "comment" || CHOICE_PATTERN.test(section.statement));
+      }
+      case "outcome": {
+        const text2 = checkMarkdownProse(section.statement, `${path}.statement`);
+        visible(text2, `${path}.statement`);
+        checkQuestionRef(section.questionId, `${path}.questionId`, section.modality !== "comment" || CHOICE_PATTERN.test(text2));
         break;
+      }
       case "diagram":
         visible(section.alt, `${path}.alt`);
         if (section.source !== void 0) {
@@ -274,6 +370,7 @@ var validateDecisionDossierReadability = (doc, options) => {
         }
         if (blank(section.recommendedAnswer)) refuse(`${path}.recommendedAnswer`, "missing_recommendation", "Recommend an option with a short reason that relates to the owner's request and stakes.");
         checkLine(section.question, `${path}.question`, READABILITY_LIMITS.maxDecisionLineLength);
+        checkProseCell(section.question, `${path}.question`);
         checkLine(section.recommendedAnswer, `${path}.recommendedAnswer`, READABILITY_LIMITS.maxDecisionLineLength);
         const linked = optionSets.filter((set) => set.questionId === section.id);
         const options2 = linked.flatMap((set) => set.options);
@@ -281,22 +378,24 @@ var validateDecisionDossierReadability = (doc, options) => {
         if (!options2.some((option) => option.id === section.recommendedOptionId)) {
           refuse(`${path}.recommendedOptionId`, "unknown_recommended_option", "Identify the recommended option by its id among this question's options, with the reason in recommendedAnswer.");
         }
+        const context = checkMarkdownProse(section.context, `${path}.context`);
+        const recommendation = visibleInlineText(section.recommendedAnswer ?? "");
+        const answer = visibleInlineText(section.answer ?? "");
         const texts = [
           section.question,
-          section.context,
-          section.recommendedAnswer,
-          section.answer,
+          context,
+          recommendation,
+          answer,
           options2.find((option) => option.id === section.recommendedOptionId)?.label,
           ...linked.map((set) => set.title),
           ...options2.flatMap((o) => [o.label, o.consequence, o.body, o.annotationComment])
         ];
         checkCodes(section.question, `${path}.question`);
-        checkCodes(section.context, `${path}.context`);
-        checkCodes(section.recommendedAnswer, `${path}.recommendedAnswer`);
-        checkCodes(section.answer, `${path}.answer`);
-        checkMarkdownProse(section.context, `${path}.context`);
-        checkProseCell(section.recommendedAnswer, `${path}.recommendedAnswer`);
-        checkProseCell(section.answer, `${path}.answer`);
+        checkCodes(context, `${path}.context`);
+        checkCodes(recommendation, `${path}.recommendedAnswer`);
+        checkCodes(answer, `${path}.answer`);
+        checkProseCell(recommendation, `${path}.recommendedAnswer`);
+        checkProseCell(answer, `${path}.answer`);
         checkInputsAndCriterion(section, path, texts);
         const minutes = section.readingTimeMinutes;
         const minimum = minutesFor(texts);
@@ -336,167 +435,84 @@ var validateDecisionDossierReadability = (doc, options) => {
       const ccPath = `${path}.completionCriterion`;
       visible(cc, ccPath);
       if (questionTexts !== void 0) questionTexts.push(cc);
-      if (strict && (sentencesOf(cc).length > READABILITY_LIMITS.maxCompletionCriterionSentences || wordsOf(cc).length > READABILITY_LIMITS.maxCompletionCriterionWords || cc.trim().length > READABILITY_LIMITS.maxCompletionCriterionLength || LINE_BREAK.test(cc))) {
+      if (strict && (sentencesOf(cc).length > READABILITY_LIMITS.maxCompletionCriterionSentences || wordsOf(cc).length > bodyLimits.maxSentenceWords || cc.trim().length > READABILITY_LIMITS.maxCompletionCriterionLength || LINE_BREAK.test(cc))) {
         refuse(
           ccPath,
           "completion_criterion_too_long",
-          `Keep completionCriterion to one sentence of at most ${READABILITY_LIMITS.maxCompletionCriterionWords} words and ${READABILITY_LIMITS.maxCompletionCriterionLength} characters.`
+          `Keep completionCriterion to one sentence of at most ${bodyLimits.maxSentenceWords} words and ${READABILITY_LIMITS.maxCompletionCriterionLength} characters.`
         );
       }
       checkProseCell(cc, ccPath);
     }
   }
-  function checkProseCell(rawText, path, opts) {
-    if (!strict || !rawText) return;
-    const text2 = (opts?.isCleaned ? rawText : stripHtmlAndLinks(rawText)).trim();
-    if (!text2) return;
-    const words = wordsOf(text2).length;
-    if (words > READABILITY_LIMITS.maxCellWords) {
-      refuse(
-        path,
-        "cell_max_60_words",
-        `Keep each prose cell or paragraph to at most ${READABILITY_LIMITS.maxCellWords} words (found ${words} words).`
-      );
+  function checkIdentifiers(text2, path) {
+    if (ULID_RE.test(text2)) refuse(path, "no_ulid_in_prose", "Keep tracking identifiers in structured references.");
+    if (HASH_RE.test(text2)) refuse(path, "no_hash_or_sha_in_prose", "Keep digests in provenance or evidence fields.");
+    if (INTERNAL_ID_RE.test(text2)) refuse(path, "no_internal_id_or_lot_code_in_prose", "Describe the subject in plain words and keep internal codes in structured references.");
+  }
+  function checkProseCell(text2, path, limits = bodyLimits) {
+    if (!strict || !text2) return;
+    checkBlockWords(text2, path, limits);
+    checkSentences(text2, path, limits);
+  }
+  function checkBlockWords(text2, path, limits) {
+    const count = wordsOf(text2).length;
+    if (count > limits.maxBlockWords) {
+      refuse(path, "block_word_limit", `Keep each paragraph, list item or table cell within ${limits.maxBlockWords} words (found ${count} words).`);
     }
-    const sents = sentencesOf(text2);
-    if (text2.includes(";")) {
-      refuse(
-        path,
-        "one_idea_per_sentence_no_semicolon",
-        "Express one idea per sentence without semicolons; split into separate sentences or use a list."
-      );
+  }
+  function checkSentences(text2, path, limits) {
+    checkIdentifiers(text2, path);
+    const sentences = sentencesOf(text2);
+    if (sentences.length > limits.maxParagraphSentences) {
+      refuse(path, "paragraph_sentence_limit", `Keep each paragraph within ${limits.maxParagraphSentences} sentences (found ${sentences.length}).`);
     }
-    if (/[()]/.test(text2)) {
-      refuse(
-        path,
-        "one_idea_per_sentence_no_parentheses",
-        "Express one idea per sentence without parenthetical asides; state the point directly or omit it."
-      );
-    }
-    if (ULID_RE.test(text2)) {
-      refuse(
-        path,
-        "no_ulid_in_prose",
-        "Do not embed ULIDs in prose; keep identifiers in structured fields and use plain words in text."
-      );
-    }
-    if (HASH_RE.test(text2)) {
-      refuse(
-        path,
-        "no_hash_or_sha_in_prose",
-        "Do not embed hashes or SHAs in prose; keep digests in provenance or evidence fields."
-      );
-    }
-    if (INTERNAL_ID_RE.test(text2)) {
-      refuse(
-        path,
-        "no_internal_id_or_lot_code_in_prose",
-        "Do not embed internal IDs or lot codes in prose, even if listed in the glossary; describe the subject in plain words."
-      );
-    }
-    for (const s of sents) {
-      const sw = wordsOf(s).length;
-      if (sw > READABILITY_LIMITS.maxSentenceWords) {
-        refuse(
-          path,
-          "sentence_max_22_words",
-          `Keep every sentence to at most ${READABILITY_LIMITS.maxSentenceWords} words (found ${sw} words).`
-        );
-      }
-      if ((s.match(/,/g) ?? []).length >= 3) {
-        refuse(
-          path,
-          "no_enumeration_in_prose_sentence",
-          "Avoid three or more commas in a single prose sentence; use a bullet list or table instead of inline enumerations."
-        );
-      }
-      if ((s.match(/:/g) ?? []).length > 1) {
-        refuse(
-          path,
-          "one_idea_per_sentence_max_one_colon",
-          "Use at most one colon per sentence so each sentence carries a single clear idea."
-        );
+    for (const sentence of sentences) {
+      const words = wordsOf(sentence).length;
+      if (words > limits.maxSentenceWords) {
+        refuse(path, "sentence_word_limit", `Keep each sentence within ${limits.maxSentenceWords} words (found ${words} words): ${sentence.slice(0, 65)}`);
       }
     }
   }
-  function checkMarkdownProse(markdown, path) {
-    if (!strict || !markdown) return;
-    const cleanedDoc = report ? markdown : stripHtmlAndLinks(markdown);
-    const rawLines = cleanedDoc.split(/\r?\n/);
-    const blocks = [];
-    let currentParagraph = [];
-    let currentBullets = [];
-    const flushParagraph = () => {
-      if (currentParagraph.length > 0) {
-        blocks.push({ kind: "paragraph", lines: currentParagraph });
-        currentParagraph = [];
-      }
+  function checkMarkdownProse(markdown, path, limits = bodyLimits) {
+    const parts = [];
+    const cell = (text2) => {
+      checkProseCell(text2, path, limits);
+      parts.push(text2);
     };
-    const flushBullets = () => {
-      if (currentBullets.length > 0) {
-        blocks.push({ kind: "bullets", lines: currentBullets });
-        currentBullets = [];
-      }
-    };
-    for (const rawLine of rawLines) {
-      const trimmed = rawLine.trim();
-      if (!trimmed) {
-        flushParagraph();
-        flushBullets();
-        continue;
-      }
-      if (/^#{1,6}\s+/.test(trimmed)) {
-        flushParagraph();
-        flushBullets();
-        blocks.push({ kind: "heading", lines: [trimmed.replace(/^#{1,6}\s+/, "")] });
-        continue;
-      }
-      if (/^\|.*\|$/.test(trimmed)) {
-        flushParagraph();
-        flushBullets();
-        blocks.push({ kind: "table", lines: [trimmed] });
-        continue;
-      }
-      const bulletMatch = trimmed.match(/^(?:[-*+•]|\d+[.)])\s+(.*)$/);
-      if (bulletMatch) {
-        flushParagraph();
-        currentBullets.push(bulletMatch[1]);
-        continue;
-      }
-      flushBullets();
-      currentParagraph.push(trimmed);
-    }
-    flushParagraph();
-    flushBullets();
-    for (let idx = 0; idx < blocks.length; idx++) {
-      const block = blocks[idx];
-      if (block.kind === "heading") {
-        checkProseCell(block.lines[0], path, { isCleaned: true });
-      } else if (block.kind === "table") {
-        const line = block.lines[0];
-        const cells = splitMarkdownTableCells(line);
-        if (cells.every((c) => /^[-:]+$/.test(c))) continue;
-        for (const cell of cells) {
-          checkProseCell(cell, path, { isCleaned: true });
+    for (const block of parseProse(markdown ?? "")) {
+      switch (block.kind) {
+        case "heading": {
+          const title = visibleInlineText(block.text);
+          parts.push(title);
+          if (strict) {
+            checkIdentifiers(title, path);
+            if (title.length > READABILITY_LIMITS.maxHeadingLength) {
+              refuse(path, "decision_line_too_long", `Keep a section heading within ${READABILITY_LIMITS.maxHeadingLength} characters.`);
+            }
+          }
+          break;
         }
-      } else if (block.kind === "bullets") {
-        const prev = idx > 0 && blocks[idx - 1].kind === "paragraph" ? blocks[idx - 1].lines.join(" ") : "";
-        const combined = [prev, ...block.lines].filter(Boolean).join(" ");
-        if (wordsOf(combined).length > READABILITY_LIMITS.maxBlockCombinedWords) {
-          refuse(
-            path,
-            "block_combined_max_60_words",
-            `Keep each lead-and-bullet block to at most ${READABILITY_LIMITS.maxBlockCombinedWords} words combined.`
-          );
-        }
-        for (const item of block.lines) {
-          checkProseCell(item, path, { isCleaned: true });
-        }
-      } else {
-        const text2 = block.lines.join(" ");
-        checkProseCell(text2, path, { isCleaned: true });
+        case "paragraph":
+          cell(visibleInlineText(block.text));
+          break;
+        case "list":
+          for (const item of block.items) {
+            const paragraphs = item.map(visibleInlineText);
+            const text2 = paragraphs.join(" ");
+            parts.push(text2);
+            if (strict) {
+              checkBlockWords(text2, path, limits);
+              for (const p of paragraphs) checkSentences(p, path, limits);
+            }
+          }
+          break;
+        case "table":
+          for (const row of [block.columns, ...block.rows]) row.forEach(cell);
+          break;
       }
     }
+    return parts.join(" ");
   }
   function checkLine(text2, path, max) {
     if (!text2) return;
@@ -522,11 +538,12 @@ var validateDecisionDossierReadability = (doc, options) => {
     if (blank(option.consequence)) refuse(`${path}.consequence`, "missing_consequence", "Add a one-line consequence: what choosing this option changes for the owner.");
     for (const { field, text: text2, max, code } of fields) {
       if (!text2) continue;
-      checkCodes(text2, `${path}.${field}`);
-      if (text2.trim().length > max || LINE_BREAK.test(text2)) refuse(`${path}.${field}`, code, `Keep this option ${field} to one short line of at most ${max} characters; move necessary context to the question.`);
-      if (SUBOPTION_PATTERN.test(text2) || CHOICE_PATTERN.test(text2)) refuse(`${path}.${field}`, "nested_suboptions", "This option hides sub-options: expose the choices as separate options or as a separate question.");
+      const shown = field === "label" ? text2 : visibleInlineText(text2);
+      checkCodes(shown, `${path}.${field}`);
+      if (shown.trim().length > max || LINE_BREAK.test(text2)) refuse(`${path}.${field}`, code, `Keep this option ${field} to one short line of at most ${max} characters; move necessary context to the question.`);
+      if (SUBOPTION_PATTERN.test(shown) || CHOICE_PATTERN.test(shown)) refuse(`${path}.${field}`, "nested_suboptions", "This option hides sub-options: expose the choices as separate options or as a separate question.");
       if (field !== "label") {
-        checkProseCell(text2, `${path}.${field}`);
+        checkProseCell(shown, `${path}.${field}`);
       }
     }
   }
@@ -1547,14 +1564,14 @@ var assertFocusDocument = (value) => {
   if (!result.ok) throw new DecisionDossierValidationError(result.issues);
   return result.value;
 };
-var validateFocusForPresentation = (value) => {
+var validateFocusForPresentation = (value, options) => {
   const result = validateFocusDocument(value);
   if (!result.ok) return result;
-  const issues = validateDecisionDossierReadability(result.value);
+  const issues = validateDecisionDossierReadability(result.value, options);
   return issues.length ? { ok: false, issues } : result;
 };
-var assertFocusForPresentation = (value) => {
-  const result = validateFocusForPresentation(value);
+var assertFocusForPresentation = (value, options) => {
+  const result = validateFocusForPresentation(value, options);
   if (!result.ok) throw new DecisionDossierValidationError(result.issues);
   return result.value;
 };
@@ -1567,6 +1584,7 @@ export {
   DOSSIER_V2_2_SCHEMA_ID,
   DOSSIER_V2_SCHEMA_ID,
   DecisionDossierValidationError,
+  PROSE_LIMITS,
   READABILITY_BUDGETS,
   READABILITY_LIMITS,
   REPORT_SCHEMA_ID,

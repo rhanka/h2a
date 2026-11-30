@@ -92,7 +92,7 @@ const renderAffordances = (affordances) => {
 };
 /** Render a decision-dossier document to a Markdown string. */
 export const renderMd = (doc, hooks = {}) => {
-    doc = preparePresentation(doc);
+    doc = preparePresentation(doc, hooks.proseLimits);
     const r = doc.readability;
     const blocks = [
         `# ${doc.title}`,

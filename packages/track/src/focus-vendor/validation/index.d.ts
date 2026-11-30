@@ -18,8 +18,8 @@
  * Every recorded issue is a refusal — the schema is closed.
  */
 import type { ReadabilityOptions } from "./readability.js";
-export { READABILITY_LIMITS, READABILITY_BUDGETS, validateDecisionDossierReadability } from "./readability.js";
-export type { ReadabilityOptions, ReadabilityProfile } from "./readability.js";
+export { PROSE_LIMITS, READABILITY_LIMITS, READABILITY_BUDGETS, validateDecisionDossierReadability } from "./readability.js";
+export type { ProseLimits, ProseLengthOptions, ReadabilityOptions, ReadabilityProfile } from "./readability.js";
 import type { DecisionDossierDocument, FocusDocument } from "../model.js";
 /** Stable schema ID of the published DecisionDossierDocument asset. */
 export declare const DOSSIER_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:1.0.0";
@@ -75,5 +75,5 @@ export declare const REPORT_SCHEMA_ID = "urn:sentropic:focus:ReportDocument:1.0.
 /** Explicit dispatch; legacy decision APIs deliberately remain decision-only (including N3). */
 export declare const validateFocusDocument: (value: unknown) => ValidationResult<FocusDocument>;
 export declare const assertFocusDocument: (value: unknown) => FocusDocument;
-export declare const validateFocusForPresentation: (value: unknown) => ValidationResult<FocusDocument>;
-export declare const assertFocusForPresentation: (value: unknown) => FocusDocument;
+export declare const validateFocusForPresentation: (value: unknown, options?: ReadabilityOptions) => ValidationResult<FocusDocument>;
+export declare const assertFocusForPresentation: (value: unknown, options?: ReadabilityOptions) => FocusDocument;
