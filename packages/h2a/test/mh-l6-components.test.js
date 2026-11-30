@@ -7,12 +7,15 @@ import { managedImage } from './helpers/mh-l5-image.js';
 import { createManifest } from '../src/runtime/handover/image.js';
 import { digest } from '../src/runtime/handover/wire.js';
 import { readState,replaceState } from '../src/runtime/handover/state.js';
+import { parseSemver } from '../dist/runtime/upgrade/index.js';
 const test=(name,body)=>{if(!process.env.MH_L6_CASE||process.env.MH_L6_CASE===name)nodeTest(name,body);};
 let shared;after(async()=>{if(shared)await shared.close();});
 async function fixture(){
  if(shared)return shared;
  const f=await managedImage();shared=f;
- const version=f.payload.coreVersion.split('.').map(Number);version[2]++;f.availableVersion=version.join('.');
+ const parsed=parseSemver(f.payload.coreVersion);
+ assert.ok(parsed,`expected SemVer coreVersion, got ${f.payload.coreVersion}`);
+ f.availableVersion=`${parsed.major}.${parsed.minor}.${parsed.patch+1}`;
  fs.copyFileSync(new URL('./helpers/mh-l6-execution-harness.mjs',import.meta.url),join(f.image,'execution-harness.mjs'));
  fs.writeFileSync(join(f.image,'unguarded-child.mjs'),"if(process.env.EXTERNAL_MODULE_URL)await import(process.env.EXTERNAL_MODULE_URL);process.stdout.write(JSON.stringify({verified:Boolean(globalThis[Symbol.for('sentropic.h2a.image-context/v1')]),nodePath:process.env.NODE_PATH??null})+'\\n');");
  const manifest=createManifest(f.image,f.payload.manifest),manifestDigest=digest(manifest),root=join(f.installation.managedRoot,'images',manifestDigest.slice(7));
