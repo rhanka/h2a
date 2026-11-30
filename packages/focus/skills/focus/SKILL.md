@@ -81,18 +81,26 @@ questions. It is not a reason to produce a longer dossier.
   `readability.glossary` with a meaning the owner understands. The renderers show
   this glossary. Each definition must stand alone in plain words, with no
   self-reference or other code, even one defined elsewhere in the glossary.
-- Enforce the 11/11 anti-wall-of-text rules: put the essential point first
-  (plain guidance, never an imposed opening label); keep each prose
-  cell or lead-and-bullet block, question block and option block to at most 60
-  words; keep each sentence to at most 22 words and one idea (no `;`, no `(...)`,
-  at most one `:`, and no inline enumeration); never place ULIDs, SHA hashes
-  or internal lot/AC codes in prose, even if listed in
-  `glossary` (`ownerRequestQuote` is exempt as verbatim).
+- Give each section a descriptive Markdown heading. Use a short subheading or
+  a bold lead when a paragraph needs a title. Develop one point across 2
+  connected sentences, with a 3rd when it adds a condition or consequence.
+  Use bullets for distinct items and bold for the fact or choice to find again.
+- Write quantities, dates, durations and percentages in digits, with units.
+  Put the essential point first in your own words. Choose headings and leads
+  for the subject. No opening label is required.
+- Focus's mobile profile C allows 15 words per sentence, 40 per paragraph
+  or individual list item and 3 sentences per paragraph. Aim for 2 sentences.
+  An introductory paragraph and each bullet have independent budgets. Use
+  profile B in explanatory annexes (20 words per sentence, 50 per block,
+  3 sentences per paragraph, aim for 15 words per sentence). Table cells
+  each have their own budget. Keep conditions that affect the choice beside it.
+- Choose punctuation for meaning. Keep opaque identifiers and hashes in
+  structured references. Preserve the owner's quotation exactly.
 - On `prose` and `question` sections, optional `inputs[]` (`{ ref, kind, label? }`,
   non-blank strings, `label` ≤ 12 words and ≤ 100 characters) declare prerequisite
   artefacts with unique `ref` values (including across a linked `prose` and
   `question` sharing `prose.questionId === question.id`), and optional
-  `completionCriterion` states a short verifiable exit condition (1 sentence, ≤ 22 words, ≤ 160 characters).
+  `completionCriterion` states a short verifiable exit condition (1 sentence within the active limit, ≤ 160 characters).
 - A `diagram` section supports either inline mode (`syntax` + `source`, optional
   `diagramType` and `scene`) or reference mode (`sourceRef` + `renderComponent`,
   mutually exclusive with `source`, `syntax` and `scene`). Reference diagrams are

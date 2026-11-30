@@ -125,7 +125,7 @@ export const accessibleDossierFixture: DecisionDossierDocument = {
     ownerRequestQuote:
       "Tell me where to put the shed: I want it handy for the mower but I do not want to see it from the terrace.",
     stakes:
-      "A wrong spot means carrying the mower across the garden weekly and looking at a metal box from the terrace for years.",
+      "A poor spot means a longer walk with the mower each week. The metal box could spoil the terrace view for years.",
     stakesLevel: "medium",
     readingBudgetMinutes: 4,
     glossary: [
@@ -149,7 +149,7 @@ export const accessibleDossierFixture: DecisionDossierDocument = {
       targetRef: "q-spot",
       question: "Which spot should we approve for the shed?",
       context:
-        "In short: Three spots are possible, and each one trades walking distance against what you see from the terrace. The permit covers all three, so only your comfort decides.",
+        "The 3 spots offer different walking distances and terrace views. The permit covers all 3, so your comfort decides.",
       recommendedAnswer: "The side wall: short walk, hidden from the terrace.",
       recommendedOptionId: "opt-side",
       state: "open",

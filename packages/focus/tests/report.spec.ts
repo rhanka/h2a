@@ -45,7 +45,7 @@ describe('explicit benchmark reports', () => {
       [(d: any) => { d.sections[0].citationRefs = ['absent']; }, 'unresolved_citation'],
       [(d: any) => { d.sections[0].markdown = 'En bref : API reste disponible.'; }, 'undefined_code'],
       [(d: any) => { d.sections[0].markdown = 'En bref : WP1 reste disponible.'; }, 'no_internal_id_or_lot_code_in_prose'],
-      [(d: any) => { d.sections[0].markdown = 'En bref : ' + 'mot '.repeat(65) + '.'; }, 'cell_max_60_words'],
+      [(d: any) => { d.sections[0].markdown = 'En bref : ' + 'mot '.repeat(65) + '.'; }, 'block_word_limit'],
     ] as const) { const d = fixture(); change(d); expect(codes(d)).toContain(code); }
   });
   it('should accept a report summary without an imposed takeaway label', () => {
@@ -60,20 +60,20 @@ describe('explicit benchmark reports', () => {
     d.annexes[0].backRefs = ['s0']; d.readability.readingBudgetMinutes = 1;
     expect(codes(d)).toContain('reading_budget_exceeded');
   });
-  it.each([60, 61, 71])('should count an escaped pipe inside a %i-word rendered cell', words => {
-    const text = (count: number) => Array.from({ length: count }, (_, i) => i % 10 === 9 ? 'stable.' : 'stable').join(' ');
-    const cell = `${text(30)} \\| ${text(words - 31)}`;
+  it.each([40, 41, 51])('should count an escaped pipe inside a %i-word rendered cell', words => {
+    const text = (count: number) => Array.from({ length: count }, (_, i) => i % 14 === 13 ? 'stable.' : 'stable').join(' ');
+    const cell = `${text(28)} \\| ${text(words - 28)}`;
     for (const header of [false, true]) {
       const d = fixture();
       d.sections[1].markdown = header
         ? `| ${cell} | Observation |\n| --- | --- |\n| Mesure | Stable |`
         : `| Mesure | Observation |\n| --- | --- |\n| ${cell} | Stable |`;
       const result = validate(d);
-      if (words <= 60) expect(result).toEqual({ ok: true, value: d });
+      if (words <= 40) expect(result).toEqual({ ok: true, value: d });
       else {
         expect(result.ok).toBe(false);
         if (!result.ok) expect(result.issues).toContainEqual(expect.objectContaining({
-          code: 'cell_max_60_words',
+          code: 'block_word_limit',
           path: '$.sections[1].markdown',
           message: expect.stringContaining(`found ${words} words`),
         }));
@@ -82,14 +82,15 @@ describe('explicit benchmark reports', () => {
   });
   it('should keep unescaped pipes as boundaries between individually bounded cells', () => {
     const d = fixture();
-    const cell = 'Mesure stable. '.repeat(20).trim();
+    const cell = 'Une mesure reste stable. '.repeat(3).trim();
     d.sections[1].markdown = `| Mesure | Observation |\n| --- | --- |\n| ${cell} | ${cell} |`;
     expect(validate(d)).toEqual({ ok: true, value: d });
   });
-  it.each([60, 61])('should count all %i literal words in HTML-like table cells', words => {
+  it.each([40, 41])('should count all %i literal words in HTML-like table cells', words => {
+    const measuredWords = (n: number) => Array.from({ length: n }, (_, i) => i === 11 || i === 25 ? 'stable.' : 'stable').join(' ');
     const cells = [
-      `<${Array(words).fill('stable.').join(' ')}>`,
-      `<span title=" ${Array(words - 3).fill('stable.').join(' ')} ">`,
+      `<${measuredWords(words)}>`,
+      `<span title=" ${measuredWords(words - 2)} ">`,
     ];
     for (const cell of cells) for (const header of [false, true]) {
       const d = fixture();
@@ -97,11 +98,11 @@ describe('explicit benchmark reports', () => {
         ? `| ${cell} | Observation |\n| --- | --- |\n| Mesure | Stable |`
         : `| Mesure | Observation |\n| --- | --- |\n| ${cell} | Stable |`;
       const result = validate(d);
-      if (words === 60) expect(result).toEqual({ ok: true, value: d });
+      if (words === 40) expect(result).toEqual({ ok: true, value: d });
       else {
         expect(result.ok).toBe(false);
         if (!result.ok) expect(result.issues).toContainEqual(expect.objectContaining({
-          code: 'cell_max_60_words', path: '$.sections[1].markdown',
+          code: 'block_word_limit', path: '$.sections[1].markdown',
           message: expect.stringContaining(`found ${words} words`),
         }));
       }
@@ -114,8 +115,30 @@ describe('explicit benchmark reports', () => {
   it('should keep reports strict even with the historical hello fixture identity', () => {
     const d = fixture(); d.ref = 'decision:s1-hello'; d.hash = 'draft:s1-hello-report';
     d.sections[0].markdown = 'En bref : ' + 'mot '.repeat(65) + '.';
-    expect(codes(d)).toContain('cell_max_60_words');
+    expect(codes(d)).toContain('block_word_limit');
   });
+  it("uses B in explanatory annexes and C in the body of the same report", () => {
+    const sentence = (n: number) => Array(n).fill("mesure").join(" ") + ".";
+    const doc = fixture();
+    const text = (counts: number[]) => counts.map(sentence).join(" ");
+    const annex = doc.annexes[0].blocks[0];
+    annex.text = text([20, 20, 10]);
+    expect(validate(doc).ok).toBe(true);
+    doc.sections[0].markdown = sentence(16);
+    expect(codes(doc)).toEqual(["sentence_word_limit"]);
+    const opts = { proseLimits: { body: { maxSentenceWords: 16 } } };
+    expect(validation.validateFocusForPresentation(doc, opts).ok).toBe(true);
+    expect(() => validation.assertFocusForPresentation(doc, { proseLimits: { annex: { maxBlockWords: 0 } } })).toThrow(RangeError);
+    annex.text = text([20, 20, 11]);
+    const result = validation.validateFocusForPresentation(doc, opts);
+    expect(result.ok ? [] : result.issues.map(i => [i.code, i.path])).toEqual([["block_word_limit", "$.annexes[0].blocks[0].text"]]);
+    doc.sections[0].markdown = "Le tri avance.";
+    annex.text = sentence(21);
+    expect(codes(doc)).toEqual(["sentence_word_limit"]);
+    annex.text = "Un. Deux. Trois. Quatre.";
+    expect(codes(doc)).toEqual(["paragraph_sentence_limit"]);
+  });
+
   it('should append a closed report schema while preserving every historical digest', () => {
     const Ajv = require('ajv/dist/2020.js').default;
     const schema = JSON.parse(readFileSync(new URL('../schemas/report-document.v1.schema.json', import.meta.url), 'utf8'));

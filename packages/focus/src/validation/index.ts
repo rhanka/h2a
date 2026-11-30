@@ -21,8 +21,8 @@
 import { validateDecisionDossierReadability } from "./readability.js";
 import type { ReadabilityOptions } from "./readability.js";
 import { checkEvidence } from './evidence.js';
-export { READABILITY_LIMITS, READABILITY_BUDGETS, validateDecisionDossierReadability } from "./readability.js";
-export type { ReadabilityOptions, ReadabilityProfile } from "./readability.js";
+export { PROSE_LIMITS, READABILITY_LIMITS, READABILITY_BUDGETS, validateDecisionDossierReadability } from "./readability.js";
+export type { ProseLimits, ProseLengthOptions, ReadabilityOptions, ReadabilityProfile } from "./readability.js";
 
 import { DIAGRAM_TYPES } from "../model.js";
 import type {
@@ -911,15 +911,15 @@ export const assertFocusDocument = (value: unknown): FocusDocument => {
   return result.value;
 };
 
-export const validateFocusForPresentation = (value: unknown): ValidationResult<FocusDocument> => {
+export const validateFocusForPresentation = (value: unknown, options?: ReadabilityOptions): ValidationResult<FocusDocument> => {
   const result = validateFocusDocument(value);
   if (!result.ok) return result;
-  const issues = validateDecisionDossierReadability(result.value);
+  const issues = validateDecisionDossierReadability(result.value, options);
   return issues.length ? { ok: false, issues } : result;
 };
 
-export const assertFocusForPresentation = (value: unknown): FocusDocument => {
-  const result = validateFocusForPresentation(value);
+export const assertFocusForPresentation = (value: unknown, options?: ReadabilityOptions): FocusDocument => {
+  const result = validateFocusForPresentation(value, options);
   if (!result.ok) throw new DecisionDossierValidationError(result.issues);
   return result.value;
 };

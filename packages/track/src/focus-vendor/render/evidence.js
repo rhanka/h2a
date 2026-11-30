@@ -1,3 +1,4 @@
+import { renderInlineProse, renderProse } from "./prose.js";
 import { isEvidenceDossier, isReportDocument } from '../model.js';
 /** Shared bibliography order and literal origin; never turn an untrusted URI into a link. */
 export function bibliography(doc) {
@@ -81,9 +82,9 @@ export function reportAnnexes(doc, format) {
                     return format === 'html' ? `<p>${escape(label)}</p>` : label;
                 }).join('\n');
             if (format === 'html')
-                return b.kind === 'code' ? `<pre><code>${escape(b.text)}</code></pre>` : `<p>${escape(b.text)}</p>`;
+                return b.kind === 'code' ? `<pre><code>${escape(b.text)}</code></pre>` : renderProse(b.text);
             return b.kind === 'code' && format === 'markdown' ? `${fence(b.text)}\n${b.text}\n${fence(b.text)}` : b.text;
         }).join('\n');
-        return format === 'html' ? `<section class="focus-annex"><h2>${escape(a.title)}</h2><p>${escape(a.summary)}</p>${blocks}</section>` : `## ${a.title}\n\n${a.summary}\n\n${blocks}`;
+        return format === 'html' ? `<section class="focus-annex"><h2>${escape(a.title)}</h2><p>${renderInlineProse(a.summary)}</p>${blocks}</section>` : `## ${a.title}\n\n${a.summary}\n\n${blocks}`;
     }).join('\n\n');
 }

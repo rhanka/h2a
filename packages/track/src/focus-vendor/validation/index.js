@@ -19,7 +19,7 @@
  */
 import { validateDecisionDossierReadability } from "./readability.js";
 import { checkEvidence } from './evidence.js';
-export { READABILITY_LIMITS, READABILITY_BUDGETS, validateDecisionDossierReadability } from "./readability.js";
+export { PROSE_LIMITS, READABILITY_LIMITS, READABILITY_BUDGETS, validateDecisionDossierReadability } from "./readability.js";
 import { DIAGRAM_TYPES } from "../model.js";
 /** Stable schema ID of the published DecisionDossierDocument asset. */
 export const DOSSIER_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:1.0.0";
@@ -695,15 +695,15 @@ export const assertFocusDocument = (value) => {
         throw new DecisionDossierValidationError(result.issues);
     return result.value;
 };
-export const validateFocusForPresentation = (value) => {
+export const validateFocusForPresentation = (value, options) => {
     const result = validateFocusDocument(value);
     if (!result.ok)
         return result;
-    const issues = validateDecisionDossierReadability(result.value);
+    const issues = validateDecisionDossierReadability(result.value, options);
     return issues.length ? { ok: false, issues } : result;
 };
-export const assertFocusForPresentation = (value) => {
-    const result = validateFocusForPresentation(value);
+export const assertFocusForPresentation = (value, options) => {
+    const result = validateFocusForPresentation(value, options);
     if (!result.ok)
         throw new DecisionDossierValidationError(result.issues);
     return result.value;
