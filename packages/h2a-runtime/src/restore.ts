@@ -564,6 +564,13 @@ export type RestoreOptions = {
    */
   forceGateway?: "gateway" | "direct";
   stderr?: NodeJS.WriteStream;
+  /**
+   * Hermetic seams (L5 tests): inject the host inventory, registry read, and
+   * transcript scan instead of live reads. Absent ⇒ live reads (production).
+   */
+  hostView?: HostViewSnapshot;
+  registryRead?: ReturnType<typeof loadRegistry>;
+  scanned?: DiscoveredSession[];
 };
 
 export type RestoreResult = {
@@ -615,7 +622,7 @@ export function restore(opts: RestoreOptions = {}): RestoreResult {
   const stderr = opts.stderr ?? process.stderr;
   const remoteTabs = opts.remoteTabs ?? [];
   const home = homedir();
-  const registryRead = loadRegistry();
+  const registryRead = opts.registryRead ?? loadRegistry();
   if (registryRead.state === "unknown") {
     stderr.write(
       `[h2a] restore refused: the local registry is unreadable (${registryRead.reason}); nothing was launched (fail closed).\n`,
@@ -632,8 +639,8 @@ export function restore(opts: RestoreOptions = {}): RestoreResult {
     };
   }
   const evidence = legacySessionEvidence(home);
-  const scanned = discoverSessions(cfg.maxAgeHours * 3600 * 1000);
-  const hostView = captureHostViewSnapshot();
+  const scanned = opts.scanned ?? discoverSessions(cfg.maxAgeHours * 3600 * 1000);
+  const hostView = opts.hostView ?? captureHostViewSnapshot();
   const titleCache = new Map<string, string | undefined>();
   const customTitleFor = (cwd: string, convId: string): string | undefined => {
     const cacheKey = `${cwd}\u0000${convId}`;
@@ -715,8 +722,15 @@ export function restore(opts: RestoreOptions = {}): RestoreResult {
     ...(opts.forceGateway ? { forceGateway: opts.forceGateway } : {}),
   };
 
+  // ARCH.md §3 L5: with pinned portfolios, the historical `--windows` path
+  // opens ZERO per-pin OS windows and creates ZERO tmux sessions. Local pins
+  // are redirected to the unique native station (`h2a restore`); this path
+  // only defers them visibly. `--dry-run` keeps the exact same plan preview
+  // without effect. Pin-less (legacy) layouts keep the historical behavior.
+  const l5PinMode = cfg.groups.some((g) => (g.pinned?.length ?? 0) > 0);
+
   let tabOutcomes: TabLaunchOutcome[] = [];
-  if (!opts.dryRun && total > 0) {
+  if (!opts.dryRun && total > 0 && !l5PinMode) {
     const launched = launchLayoutWithOutcomes(windows, hostView, stderr, launchOpts);
     tabOutcomes = launched.tabOutcomes;
     if (launched.opened > 0) {
@@ -727,6 +741,21 @@ export function restore(opts: RestoreOptions = {}): RestoreResult {
         // best-effort: the windows are open regardless
       }
     }
+  } else if (!opts.dryRun && total > 0 && l5PinMode) {
+    stderr.write(
+      `[h2a] --windows: ${String(total)} onglet(s) différé(s) vers la station native unique (L5, 0 fenêtre par épingle, 0 tmux) : lancez \`h2a restore\`\n`,
+    );
+    const dryPlan = planLayoutLaunch(windows, hostView, launchOpts);
+    tabOutcomes = dryPlan.windows.flatMap((w) =>
+      w.decisions.map((decision) => ({
+        tab: decision.tab,
+        decision,
+        outcome:
+          decision.kind === "attach" || decision.kind === "launch"
+            ? ("deferred:l5-native-station" as const)
+            : decision.ledgerOutcome,
+      })),
+    );
   } else if (total > 0) {
     const dryPlan = planLayoutLaunch(windows, hostView, launchOpts);
     for (const warning of dryPlan.warnings) {

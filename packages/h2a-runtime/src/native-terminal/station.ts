@@ -75,7 +75,19 @@ import {
   isConversationStoppedByOwner,
   isManagedLocalKind,
   loadRegistry,
+  resolveRegistryPath,
+  type RegistryEntry,
 } from "../registry.js";
+import {
+  AMBIGUOUS_PIN_REASON,
+  O2_PENDING_REASON,
+  P0_SUPERVISOR_SUSPENDED_REASON,
+  atomicClaimL5,
+  deferLegacyTmuxSessions,
+  recoveryAllowedForOriginalDelegator,
+  releaseClaimL5,
+  type L5ClaimKey,
+} from "../portfolio-l5.js";
 import { localSessionName, slugify } from "../tmux.js";
 import {
   collectActiveWriters,
@@ -416,6 +428,14 @@ export type StationOptions = {
   readonly lazy?: boolean;
   /** S2: gateway posture passed to the station plan. */
   readonly forceGateway?: "gateway" | "direct";
+  /**
+   * L5 legacy tmux probe, run once bounded AFTER the first paint (never on
+   * the critical path). Absent ⇒ no probe (S2 behavior preserved). `true`
+   * enables the default bounded `tmux` reader; a `list` override injects a
+   * simulated inventory for tests. Live legacy sessions are surfaced as
+   * deferred (zero takeover, zero creation) until explicit owner handover.
+   */
+  readonly legacyTmuxProbe?: boolean | { list: () => Promise<readonly { name: string; live: boolean }[]>; timeoutMs?: number };
   readonly locale?: string;
   readonly tty?: string;
   readonly pid?: number;
@@ -448,6 +468,17 @@ type RelaunchEntry = {
    * entry once the current snapshot withdraws its gesture (refused plan).
    */
   restorableKey?: string | undefined;
+  /**
+   * L5 pinned conversation this entry was taken from, when any: the pump
+   * revalidates it against the fresh pinned snapshot (withdrawn, cached, or
+   * owner-stopped pins never run) and releases its generation claim.
+   */
+  pinnedConvId?: string | undefined;
+  /**
+   * L5 atomic generation claim held by this entry (released when the entry
+   * is withdrawn before exec or fails after exec; kept on success).
+   */
+  l5Claim?: { key: L5ClaimKey; opId: string; h2aRoot: string } | undefined;
   /** Portfolio workspace owning this relaunch entry (canonical groupKey + display title). */
   groupKey?: string | undefined;
   workspaceTitle?: string | undefined;
@@ -758,6 +789,14 @@ class Station {
   #initialRefreshDone = false;
   /** Deduplicates concurrent click probes per `convId`. */
   #pinnedActivationInFlight = new Set<string>();
+  /** L5: pinned conversations already auto-queued once (open queues once). */
+  #l5QueuedConvIds = new Set<string>();
+  /** L5: generation claims kept after a successful exec, released once the pin is observed live. */
+  #l5KeptClaims = new Map<string, { key: L5ClaimKey; opId: string; h2aRoot: string }>();
+  /** L5: legacy tmux probe already ran once after the first paint. */
+  #legacyTmuxProbed = false;
+  /** L5: live legacy tmux sessions surfaced as deferred (zero takeover). */
+  #legacyTmuxDeferred: Array<{ name: string; state: "deferred"; reason: string }> = [];
   /** Monotonic sequence counter coordinating snapshot refreshes and click-time external detections. */
   #snapshotSeq = 0;
   /** Click-time detected external active writers keyed by `convId`. */
@@ -1283,6 +1322,7 @@ class Station {
           ...(g.order !== undefined ? { order: g.order } : {}),
           isConfiguredGroup: true,
           ...(g.permanent === true ? { permanent: true } : {}),
+          ...(typeof g.managerConvId === "string" && g.managerConvId.length > 0 ? { managerConvId: g.managerConvId } : {}),
           ...(g.readOnlyReason !== undefined ? { readOnlyReason: g.readOnlyReason } : {}),
           ...(g.open !== undefined ? { open: g.open } : {}),
           loaded: isQuarantined || !isOpen,
@@ -1380,6 +1420,7 @@ class Station {
         ...(g.order !== undefined ? { order: g.order } : {}),
         isConfiguredGroup: true,
         ...(g.permanent === true ? { permanent: true } : {}),
+        ...(typeof g.managerConvId === "string" && g.managerConvId.length > 0 ? { managerConvId: g.managerConvId } : {}),
         ...(g.readOnlyReason !== undefined ? { readOnlyReason: g.readOnlyReason } : {}),
         ...(unsupportedSv !== undefined ? { unsupportedSchemaVersion: unsupportedSv } : {}),
         ...(g.open !== undefined ? { open: g.open } : {}),
@@ -1834,6 +1875,12 @@ class Station {
       if (!matches) return true;
       droppedKeys.push(entry.key);
       if (entry.pendingName !== undefined) droppedPendingNames.add(entry.pendingName);
+      // L5: closing cancels queued starts (live PTYs untouched) and releases
+      // their generation claims so a later open may queue them once again.
+      if (entry.l5Claim !== undefined) {
+        releaseClaimL5(entry.l5Claim.h2aRoot, entry.l5Claim.key, entry.l5Claim.opId);
+      }
+      if (entry.pinnedConvId !== undefined) this.#l5QueuedConvIds.delete(entry.pinnedConvId);
       return false;
     });
     for (const key of droppedKeys) {
@@ -1863,6 +1910,10 @@ class Station {
     // Detect portfolios closed or opened externally (CLI / another station)
     // or newly hydrated lazily, keyed by canonical groupKey (`ARCH.md §1 L1.1 & L1.3`).
     let cancelledAny = false;
+    // L5 strict pinning: a snapshot carrying pins is pin-only (unpinned rows
+    // contribute zero automatic starts); pin-less snapshots keep the legacy
+    // restorable queue untouched.
+    const l5mode = this.#snapshotHasL5Pins(snapshot);
     for (const workspace of snapshot.workspaces) {
       const wKey = workspaceKeyOf(workspace);
       const wasOpen = this.#previousWorkspaceOpen.get(wKey);
@@ -1871,6 +1922,17 @@ class Station {
       const isLoaded = workspace.loaded !== false;
       this.#previousWorkspaceOpen.set(wKey, isOpen);
       this.#previousWorkspaceLoaded.set(wKey, isLoaded);
+      // L5: a pin observed live releases its kept generation claim (the live
+      // state, not the claim, now guards it; a later death claims anew).
+      for (const pin of workspace.pinned ?? []) {
+        if (pin.sessionId !== undefined) {
+          const kept = this.#l5KeptClaims.get(pin.convId);
+          if (kept !== undefined) {
+            releaseClaimL5(kept.h2aRoot, kept.key, kept.opId);
+            this.#l5KeptClaims.delete(pin.convId);
+          }
+        }
+      }
       if (wasOpen === true && !isOpen) {
         // External close (e.g. `h2a layout close` or another station): cancel
         // queued launches for this group while keeping live PTYs untouched.
@@ -1885,13 +1947,20 @@ class Station {
         snapshot.cached !== true &&
         workspace.cached !== true &&
         isOpen &&
-        isLoaded &&
-        workspace.restorable !== undefined
+        isLoaded
       ) {
-        if (wasOpen === false) {
-          this.#startRelaunchFile(workspace.restorable, wKey, workspace.title);
-        } else if (wasLoaded === false && this.#workspaceMatchesRestoreScope(workspace)) {
-          this.#startRelaunchFile(workspace.restorable, wKey, workspace.title);
+        if (l5mode) {
+          if (wasOpen === false) {
+            this.#queueL5Pins([workspace]);
+          } else if (wasLoaded === false && this.#workspaceMatchesRestoreScope(workspace)) {
+            this.#queueL5Pins([workspace]);
+          }
+        } else if (workspace.restorable !== undefined) {
+          if (wasOpen === false) {
+            this.#startRelaunchFile(workspace.restorable, wKey, workspace.title);
+          } else if (wasLoaded === false && this.#workspaceMatchesRestoreScope(workspace)) {
+            this.#startRelaunchFile(workspace.restorable, wKey, workspace.title);
+          }
         }
       }
     }
@@ -2028,6 +2097,252 @@ class Station {
     }
     if (!this.#ended) this.#redecorate();
     this.#pumpRelaunchFile();
+  }
+
+  // --- L5 strict pinning ------------------------------------------------------
+
+  /** h2a root for L5 generation claims (isolated via snapshotOptions in tests). */
+  #l5ClaimRoot(): string {
+    const opts = this.#options.panel?.snapshotOptions;
+    if (opts?.h2aRoot !== undefined && opts.h2aRoot.length > 0) return opts.h2aRoot;
+    const registryPath = opts?.registryPath ?? resolveRegistryPath();
+    return dirname(registryPath);
+  }
+
+  /** L5 mode: the snapshot carries pinned rows (pin-less layouts keep legacy behavior). */
+  #snapshotHasL5Pins(snapshot: RightPanelSnapshot): boolean {
+    return snapshot.workspaces.some((w) => (w.pinned?.length ?? 0) > 0);
+  }
+
+  /**
+   * Order snapshot pinned rows per L5 startupOrder: permanent supervisor
+   * (managerConvId) first, remaining permanent pins, then ordinary OPEN
+   * groups by (order, id). Suspends permanent pins without a verified
+   * supervisor (E5) and flags duplicate convIds (0 starts, visible reason).
+   */
+  #orderedL5Pins(
+    workspaces: readonly RightPanelWorkspace[],
+    scopedKeys?: ReadonlySet<string>,
+  ): {
+    ordered: Array<{ workspace: RightPanelWorkspace; pin: RightPanelPinnedRow; groupKey: string }>;
+    duplicates: ReadonlySet<string>;
+    p0Suspended: boolean;
+  } {
+    const counts = new Map<string, number>();
+    for (const w of workspaces) {
+      for (const p of w.pinned ?? []) {
+        counts.set(p.convId, (counts.get(p.convId) ?? 0) + 1);
+      }
+    }
+    const duplicates = new Set<string>();
+    for (const [convId, n] of counts) {
+      if (n > 1) duplicates.add(convId);
+    }
+    const eligibleWs = workspaces.filter((w) => {
+      if (w.open === false || w.loaded === false || w.cached === true) return false;
+      if (w.isConfiguredGroup === false) return false;
+      if (scopedKeys !== undefined && !scopedKeys.has(workspaceKeyOf(w))) return false;
+      return (w.pinned?.length ?? 0) > 0;
+    });
+    const permanents = eligibleWs.filter((w) => w.permanent === true);
+    const ordered: Array<{ workspace: RightPanelWorkspace; pin: RightPanelPinnedRow; groupKey: string }> = [];
+    let p0Suspended = false;
+    if (permanents.length === 1) {
+      const p0 = permanents[0]!;
+      const pins = [...(p0.pinned ?? [])];
+      const mgr = p0.managerConvId;
+      const at = mgr ? pins.findIndex((p) => p.convId === mgr) : -1;
+      if (!mgr || at < 0) {
+        p0Suspended = true;
+      } else {
+        const first = pins.splice(at, 1)[0]!;
+        for (const pin of [first, ...pins]) {
+          ordered.push({ workspace: p0, pin, groupKey: workspaceKeyOf(p0) });
+        }
+      }
+    } else if (permanents.length > 1) {
+      p0Suspended = true;
+    }
+    const ordinary = eligibleWs
+      .filter((w) => w.permanent !== true)
+      .sort((a, b) => {
+        const ao = a.order;
+        const bo = b.order;
+        if (typeof ao === "number" && typeof bo === "number" && ao !== bo) return ao - bo;
+        if (typeof ao === "number") return -1;
+        if (typeof bo === "number") return 1;
+        const aid = a.groupId ?? a.groupKey ?? a.title;
+        const bid = b.groupId ?? b.groupKey ?? b.title;
+        if (aid !== bid) return aid < bid ? -1 : 1;
+        return 0;
+      });
+    for (const w of ordinary) {
+      for (const pin of w.pinned ?? []) {
+        ordered.push({ workspace: w, pin, groupKey: workspaceKeyOf(w) });
+      }
+    }
+    return { ordered, duplicates, p0Suspended };
+  }
+
+  /**
+   * Queue eligible L5 pins in startup order (normal mode only; consultation
+   * queues zero). Each pin is queued once per open; duplicates, O2-gated
+   * third-party conductors, and unclaimable generations are skipped with a
+   * visible deferred reason and retried on later refreshes when transient.
+   */
+  #queueL5Pins(
+    workspaces: readonly RightPanelWorkspace[],
+    scopedKeys?: ReadonlySet<string>,
+  ): void {
+    if (this.#consultationMode) return;
+    const { ordered, duplicates, p0Suspended } = this.#orderedL5Pins(workspaces, scopedKeys);
+    if (ordered.length === 0 && !p0Suspended && duplicates.size === 0) return;
+    const snapshotOpts = this.#options.panel?.snapshotOptions;
+    const env = snapshotOpts?.env ?? this.#options.panel?.env ?? process.env;
+    const partition = resolveLocalSnapshotPartition({ env });
+    const h2aRoot = this.#l5ClaimRoot();
+    let registryEntries: readonly RegistryEntry[] = [];
+    let registryOk = true;
+    try {
+      const read = loadRegistry(snapshotOpts?.registryPath);
+      if (read.state === "unknown") registryOk = false;
+      else registryEntries = read.entries;
+    } catch {
+      registryOk = false;
+    }
+    // Visible suspension markers (E5 / duplicates) even when nothing queues.
+    if (p0Suspended) {
+      for (const w of workspaces) {
+        if (w.permanent !== true) continue;
+        for (const pin of w.pinned ?? []) {
+          this.#relaunchStates.set(`pinned:${pin.convId}`, {
+            state: "deferred",
+            code: P0_SUPERVISOR_SUSPENDED_REASON,
+          });
+        }
+      }
+    }
+    for (const convId of duplicates) {
+      this.#relaunchStates.set(`pinned:${convId}`, {
+        state: "deferred",
+        code: AMBIGUOUS_PIN_REASON,
+      });
+    }
+    if (!registryOk) return;
+    for (const slot of ordered) {
+      const { pin } = slot;
+      const key = `pinned:${pin.convId}`;
+      if (pin.relaunch === undefined || pin.cached === true || pin.stoppedByOwner === true) continue;
+      if (pin.sessionId !== undefined) continue;
+      if (duplicates.has(pin.convId)) continue;
+      if (this.#l5QueuedConvIds.has(pin.convId)) continue;
+      if (this.#options.lazy === true) {
+        this.#relaunchStates.set(key, { state: "deferred" });
+        continue;
+      }
+      const prevState = this.#relaunchStates.get(key)?.state;
+      if (prevState === "queued" || prevState === "launching" || prevState === "ended") continue;
+      if (this.#relaunchQueue.some((queued) => queued.key === key)) continue;
+      // O2: third-party conductors never auto-recover (visible reason).
+      const gate = recoveryAllowedForOriginalDelegator({
+        pin: { convId: pin.convId, label: pin.label },
+        heads: [],
+        registryEntries,
+      });
+      if (!gate.allowed) {
+        this.#relaunchStates.set(key, { state: "deferred", code: O2_PENDING_REASON });
+        continue;
+      }
+      const claimKey: L5ClaimKey = {
+        owner: partition.ownerKey,
+        nodeId: partition.nodeId,
+        agent: pin.label,
+        scope: pin.convId,
+        generation: "g0",
+      };
+      const claim = atomicClaimL5(h2aRoot, claimKey);
+      if (!claim.claimed) {
+        this.#relaunchStates.set(key, { state: "deferred", code: claim.reason });
+        continue;
+      }
+      const envRecord: Record<string, string> = {};
+      for (const entry of pin.relaunch.env) {
+        const at = entry.indexOf("=");
+        if (at > 0) envRecord[entry.slice(0, at)] = entry.slice(at + 1);
+      }
+      const relaunch = pin.relaunch;
+      const convId = pin.convId;
+      this.#relaunchQueue.push({
+        key,
+        args: [...relaunch.args],
+        cwd: relaunch.cwd,
+        env: envRecord,
+        pinnedConvId: convId,
+        l5Claim: { key: claimKey, opId: claim.opId, h2aRoot },
+        groupKey: slot.groupKey,
+        workspaceTitle: slot.workspace.title,
+        ...(relaunch.name !== undefined ? { pendingName: relaunch.name } : {}),
+        beforeRun: async () => {
+          const check = await this.#probeActiveWriterForConvId(convId, relaunch.name);
+          if (check.kind === "native" || check.kind === "external") {
+            return { ok: false, code: "active-elsewhere" };
+          }
+          return { ok: true };
+        },
+      });
+      this.#l5QueuedConvIds.add(convId);
+      this.#relaunchStates.set(key, { state: "queued" });
+      this.#emit({ type: "relaunch", key, phase: "queued" });
+      if (relaunch.name !== undefined) {
+        this.#pendingDisplay.push({ name: relaunch.name, onlyIfIdle: true });
+      }
+    }
+    if (!this.#ended) this.#redecorate();
+    this.#pumpRelaunchFile();
+  }
+
+  /**
+   * L5 bounded legacy-tmux probe, run once AFTER the first paint (never on
+   * the critical path). Live legacy sessions are surfaced as deferred with
+   * a visible notice; zero takeover, zero creation, zero forced handover.
+   */
+  async #probeLegacyTmuxOnce(): Promise<void> {
+    if (this.#legacyTmuxProbed) return;
+    this.#legacyTmuxProbed = true;
+    const opt = this.#options.legacyTmuxProbe;
+    if (opt === undefined || opt === false) return;
+    try {
+      const timeoutMs = typeof opt === "object" ? (opt.timeoutMs ?? 500) : 500;
+      const lister =
+        typeof opt === "object"
+          ? opt.list
+          : async (): Promise<readonly { name: string; live: boolean }[]> => {
+              const mod = (await import("../tmux.js")) as {
+                listLocalSessionsWithDiagnostics?: () => { sessions?: Array<{ name?: string }> };
+              };
+              const res = mod.listLocalSessionsWithDiagnostics?.();
+              const sessions = Array.isArray(res?.sessions) ? res.sessions : [];
+              return sessions
+                .filter((s) => typeof s.name === "string")
+                .map((s) => ({ name: s.name as string, live: true }));
+            };
+      const sessions = await Promise.race([
+        lister(),
+        new Promise<readonly { name: string; live: boolean }[]>((resolve) =>
+          setTimeout(() => resolve([]), timeoutMs),
+        ),
+      ]);
+      const deferred = deferLegacyTmuxSessions(sessions);
+      this.#legacyTmuxDeferred = [...deferred];
+      if (deferred.length > 0 && !this.#ended) {
+        this.#emit({ type: "notice", key: "station.notice.legacyTmuxDeferred" });
+        this.#stdout.write(
+          `[h2a] ${String(deferred.length)} session(s) tmux historique(s) différée(s) : passation explicite owner requise (0 reprise forcée)\r\n`,
+        );
+      }
+    } catch {
+      // A bounded probe never breaks the station.
+    }
   }
 
   #persistPortfolioOpen(
@@ -2167,7 +2482,12 @@ class Station {
     if (this.#ended || this.#closing) return;
     const ws = this.#rawSnapshot?.workspaces.find((w) => workspaceKeyOf(w) === groupKey);
     if (!ws || ws.open === false) return;
-    if (this.#options.lazy !== true && ws.restorable !== undefined) {
+    if (this.#options.lazy === true) return;
+    // L5: opening queues only this portfolio's eligible pins, once.
+    const l5mode = this.#rawSnapshot ? this.#snapshotHasL5Pins(this.#rawSnapshot) : (ws.pinned?.length ?? 0) > 0;
+    if (l5mode) {
+      this.#queueL5Pins([ws]);
+    } else if (ws.restorable !== undefined) {
       this.#startRelaunchFile(ws.restorable, groupKey, fallbackTitle ?? ws.title);
     }
   }
@@ -2245,6 +2565,33 @@ class Station {
               continue;
             }
           }
+          // L5: a snapshot taken after the pin was queued can withdraw its
+          // gesture (unpinned, cached, or owner-stopped): skip it and release
+          // its generation claim — never run a stale pin.
+          if (next.pinnedConvId !== undefined) {
+            const freshPin = this.#rawSnapshot?.workspaces
+              .flatMap((workspace) => workspace.pinned ?? [])
+              .find((pin) => pin.convId === next.pinnedConvId);
+            if (
+              freshPin?.relaunch === undefined ||
+              freshPin.cached === true ||
+              freshPin.stoppedByOwner === true
+            ) {
+              const refuseCode =
+                freshPin?.stoppedByOwner === true ? "stopped-by-owner" : "plan-refused";
+              this.#relaunchStates.set(next.key, {
+                state: refuseCode === "stopped-by-owner" ? "ended" : "failed",
+                code: refuseCode,
+              });
+              this.#emit({ type: "relaunch", key: next.key, phase: "failed", code: refuseCode });
+              this.#dropPendingDisplay(next);
+              if (next.l5Claim !== undefined) {
+                releaseClaimL5(next.l5Claim.h2aRoot, next.l5Claim.key, next.l5Claim.opId);
+              }
+              if (!this.#ended) this.#redecorate();
+              continue;
+            }
+          }
           const waiter = this.#relaunchWaiters.get(next.key);
           this.#relaunchWaiters.delete(next.key);
           // ARCH.md §1 L3.1: recheck `stopped-by-owner` under the registry lock
@@ -2268,6 +2615,9 @@ class Station {
               code: ownerStopGate.code,
             });
             this.#dropPendingDisplay(next);
+            if (next.l5Claim !== undefined) {
+              releaseClaimL5(next.l5Claim.h2aRoot, next.l5Claim.key, next.l5Claim.opId);
+            }
             if (!this.#ended) this.#redecorate();
             waiter?.({ ok: false, code: ownerStopGate.code, stdout: "", stderr: "" });
             continue;
@@ -2290,6 +2640,9 @@ class Station {
               }
               this.#emit({ type: "relaunch", key: next.key, phase: "failed", code: gate.code });
               this.#dropPendingDisplay(next);
+              if (next.l5Claim !== undefined) {
+                releaseClaimL5(next.l5Claim.h2aRoot, next.l5Claim.key, next.l5Claim.opId);
+              }
               if (!this.#ended) this.#redecorate();
               waiter?.({ ok: false, code: gate.code, stdout: "", stderr: "" });
               continue;
@@ -2308,12 +2661,22 @@ class Station {
           if (result.ok) {
             this.#relaunchStates.set(next.key, { state: "ended" });
             this.#emit({ type: "relaunch", key: next.key, phase: "done" });
+            // L5: a successful exec keeps its generation claim until the pin
+            // is observed live (released in #applySnapshot).
+            if (next.l5Claim !== undefined && next.pinnedConvId !== undefined) {
+              this.#l5KeptClaims.set(next.pinnedConvId, next.l5Claim);
+            }
             if (next.key.startsWith("pinned:") && !this.#ended) {
               await this.#refresher.maybeRefresh(true)?.catch(() => {});
             }
           } else {
             this.#relaunchStates.set(next.key, { state: "failed", code: result.code });
             this.#emit({ type: "relaunch", key: next.key, phase: "failed", code: result.code });
+            // L5: a failed exec releases its generation claim so a later
+            // refresh (or a peer after TTL) may retry.
+            if (next.l5Claim !== undefined) {
+              releaseClaimL5(next.l5Claim.h2aRoot, next.l5Claim.key, next.l5Claim.opId);
+            }
             // A failed relaunch never switches later to a same-named session.
             this.#dropPendingDisplay(next);
             if (result.code === "timeout" || result.code === "spawn-error") {
@@ -5319,17 +5682,23 @@ class Station {
         // restrict the launch queue strictly to the requested group!
         const scopedKeys = this.#resolveScopedGroupKeys(snapshot?.workspaces ?? []);
         if (snapshot?.cached !== true && !this.#consultationMode) {
-          for (const workspace of snapshot?.workspaces ?? []) {
-            if (
-              workspace.open === false ||
-              workspace.loaded === false ||
-              workspace.cached === true
-            ) {
-              continue;
+          // L5: the initial queue is the global startup order (swarm first);
+          // pin-less snapshots keep the legacy restorable queue untouched.
+          if (snapshot && this.#snapshotHasL5Pins(snapshot)) {
+            this.#queueL5Pins(snapshot.workspaces, scopedKeys);
+          } else {
+            for (const workspace of snapshot?.workspaces ?? []) {
+              if (
+                workspace.open === false ||
+                workspace.loaded === false ||
+                workspace.cached === true
+              ) {
+                continue;
+              }
+              const wKey = workspaceKeyOf(workspace);
+              if (scopedKeys !== undefined && !scopedKeys.has(wKey)) continue;
+              this.#startRelaunchFile(workspace.restorable ?? [], wKey, workspace.title);
             }
-            const wKey = workspaceKeyOf(workspace);
-            if (scopedKeys !== undefined && !scopedKeys.has(wKey)) continue;
-            this.#startRelaunchFile(workspace.restorable ?? [], wKey, workspace.title);
           }
         }
         let shown = false;
@@ -5358,6 +5727,9 @@ class Station {
         } else if (!this.#ended) {
           this.#gate = "open";
         }
+        // L5: bounded legacy-tmux probe AFTER the first paint (fire-and-forget,
+        // never on the critical path, never blocking input or detach).
+        void this.#probeLegacyTmuxOnce();
       }
 
       while (!this.#ended) {

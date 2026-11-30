@@ -3310,6 +3310,9 @@ export async function runNativeTerminalOp(
         ...(group !== undefined ? { group } : {}),
         ...(lazy ? { lazy: true as const } : {}),
         ...(forceGateway === "gateway" || forceGateway === "direct" ? { forceGateway } : {}),
+        // L5: bounded legacy-tmux probe once after the first paint (deferred
+        // display, zero takeover). Unit tests omit it (no tmux touch).
+        legacyTmuxProbe: true,
         tty,
       });
     }

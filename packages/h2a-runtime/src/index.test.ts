@@ -540,9 +540,18 @@ describe("main", () => {
     }
   });
 
-  describe("S6 — restore default is the station (plan 13-S6, step 1; pre-L5 safe consultation mode)", () => {
-    it("should open the station in safe consultation mode (lazy: true) when restore runs without a flag on a TTY", async () => {
+  describe("S6 — restore default is the station (plan 13-S6, step 1; L5 normal by default, --lazy stays consultation)", () => {
+    it("should open the station in L5 normal mode (ordered pin queue after first paint) when restore runs without a flag on a TTY", async () => {
       const exitCode = await main(["node", "h2a", "restore"]);
+
+      expect(exitCode).toBe(0);
+      expect(restoreStation).toHaveBeenCalledTimes(1);
+      expect(restoreStation).toHaveBeenCalledWith({});
+      expect(restoreLayout).not.toHaveBeenCalled();
+    });
+
+    it("should keep safe consultation mode (lazy: true) for restore --lazy", async () => {
+      const exitCode = await main(["node", "h2a", "restore", "--lazy"]);
 
       expect(exitCode).toBe(0);
       expect(restoreStation).toHaveBeenCalledTimes(1);
@@ -568,12 +577,12 @@ describe("main", () => {
       expect(process.exitCode).toBe(3);
     });
 
-    it("should accept --station as an alias keeping safe consultation mode (lazy: true) pre-L5", async () => {
+    it("should accept --station as an alias opening L5 normal mode (lazy only with --lazy)", async () => {
       const exitCode = await main(["node", "h2a", "restore", "--station"]);
 
       expect(exitCode).toBe(0);
       expect(restoreStation).toHaveBeenCalledTimes(1);
-      expect(restoreStation).toHaveBeenCalledWith({ lazy: true });
+      expect(restoreStation).toHaveBeenCalledWith({});
       expect(restoreLayout).not.toHaveBeenCalled();
     });
 
@@ -594,7 +603,7 @@ describe("main", () => {
       expect(restoreStation).not.toHaveBeenCalled();
     });
 
-    it("should reach the station in safe consultation mode without central MCP preparation when stdin is not a TTY (S6 B-1)", async () => {
+    it("should reach the station in L5 normal mode without central MCP preparation when stdin is not a TTY (S6 B-1)", async () => {
       const stdinTty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
       const stdoutTty = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
       Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: false });
@@ -604,7 +613,7 @@ describe("main", () => {
 
         expect(exitCode).toBe(0);
         expect(restoreStation).toHaveBeenCalledTimes(1);
-        expect(restoreStation).toHaveBeenCalledWith({ lazy: true });
+        expect(restoreStation).toHaveBeenCalledWith({});
         expect(prepareCentralMcpForRestore).not.toHaveBeenCalled();
       } finally {
         if (stdinTty) Object.defineProperty(process.stdin, "isTTY", stdinTty);
