@@ -44,7 +44,7 @@ const DELEGATE_BIN: Readonly<Record<DelegateType, string>> = {
 };
 
 const CLAUDE_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
-const MUSE_EFFORTS = new Set(["low", "medium", "high", "xhigh"]);
+const MUSE_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
 
 /** Refuse an effort the selected CLI cannot honor instead of dropping it. */
 export function assertDelegateEffort(
@@ -59,7 +59,7 @@ export function assertDelegateEffort(
     throw new Error("invalid Codex effort (use low|medium|high|xhigh|max)");
   }
   if (type === "muse" && !MUSE_EFFORTS.has(effort)) {
-    throw new Error("invalid Muse effort (use low|medium|high|xhigh)");
+    throw new Error("invalid Muse effort (use low|medium|high|xhigh|max)");
   }
 }
 

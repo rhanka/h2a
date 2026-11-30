@@ -148,14 +148,22 @@ export function buildAgentLaunchArgs(options: AgentLaunchArgsOptions): string[] 
 
   if (options.profile === "muse") {
     if (options.headless) {
-      // Verified against `muse exec --help`: the prompt travels as a positional
-      // argv or --prompt-file — there is NO stdin prompt contract (stdin
-      // "missing prompt" was measured), so headless would either leak the
-      // prompt into argv or need a tempfile. Refuse loudly instead of doing
-      // either silently; interactive/background launches paste via tmux.
-      throw new Error(
-        "headless muse launch is not supported: muse exec has no stdin prompt contract",
-      );
+      // Sanctioned headless contract (Track 01M8NF9RM39GEKM4VRD7YK1Z):
+      // `muse exec --prompt-file <PATH> --json` has no stdin prompt contract
+      // (verified: piped stdin reports "missing prompt"), so the prompt rides
+      // a private 0600 file in the run state dir (never /tmp, never argv).
+      // The file path is injected later by headlessCommand as
+      // `--prompt-file <runDir>/result.json.prompt`; this argv carries only
+      // the non-prompt options. Sandbox stays ON: no --disable-sandbox,
+      // no --disable-approval, no --yolo — only --approval-mode never.
+      return [
+        ...(options.model ? ["--model", options.model] : []),
+        ...(options.effort ? ["--reasoning-effort", options.effort] : []),
+        "exec",
+        "--json",
+        "--approval-mode",
+        "never",
+      ];
     }
     return [
       ...(options.model ? ["--model", options.model] : []),
