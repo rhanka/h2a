@@ -347,8 +347,18 @@ export function evaluateInteractiveOwnerBareContext(
 }
 
 /**
+ * Arguments forwarded when bare `h2a` opens the interactive owner pane.
+ *
+ * ARCH.md:5 — until L5 (pinning & native hosting) is delivered, interactive
+ * entry points stay in safe consultation mode (`restore --lazy`): zero
+ * automatic launches at startup, pinned rows + `[active ailleurs]` guard
+ * active, and click-time active-writer probe before any launch.
+ */
+export const BARE_INTERACTIVE_RESTORE_ARGS = ["restore", "--lazy"] as const;
+
+/**
  * True when bare `h2a` (`argv.length === 0`) should route directly to the
- * interactive owner pane launcher (`restore`) per `ARCH.md §1 L3.2`.
+ * interactive owner pane launcher (`restore --lazy`) per `ARCH.md §1 L3.2` & `ARCH.md:5`.
  */
 export function shouldDispatchBareInteractiveRestore(
   argv: readonly string[],

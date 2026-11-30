@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 
 import {
+  BARE_INTERACTIVE_RESTORE_ARGS,
   dispatchRuntime,
   shouldDispatchBareInteractiveRestore,
   shouldDispatchRuntime
@@ -394,14 +395,19 @@ if (argv[0] === "__operator-break") {
     return rc;
   })());
 } else if (__bareInteractiveRestore) {
-  // ARCH.md §1 L3.2 (DEC-034 evolution): bare `h2a` in an interactive owner
-  // TTY routes straight to the pane launcher (`restore`) without loading the
-  // native CLI monolith or making any network/MCP calls.
+  // ARCH.md §1 L3.2 (DEC-034 evolution) & ARCH.md:5: bare `h2a` in an
+  // interactive owner TTY routes straight to the pane launcher in safe
+  // consultation mode (`restore --lazy`) until L5 is delivered, without
+  // loading the native CLI monolith or making any network/MCP calls.
   runAsync(
     "runtime:restore",
     dispatchRuntime({
       verb: "restore",
-      argv: [process.argv[0] ?? "node", process.argv[1] ?? "h2a", "restore"],
+      argv: [
+        process.argv[0] ?? "node",
+        process.argv[1] ?? "h2a",
+        ...BARE_INTERACTIVE_RESTORE_ARGS,
+      ],
     }),
   );
 } else if (shouldDispatchRuntime(argv)) {

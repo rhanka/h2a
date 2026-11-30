@@ -1675,4 +1675,98 @@ describe("L3 — owner-stopped sessions stay unlaunched until explicit resume", 
       reason: "stopped-by-owner",
     });
   });
+
+  it("Inc3.1 Blocker 2(b): convId-less owner stop on remote-* or lowercase h2a-k8s blocks h2a-K8s rows and raw transcript scans without blocking other active runs", () => {
+    const cfg: LayoutConfig = {
+      maxAgeHours: 48,
+      maxPerWindow: 12,
+      sharedWindows: 1,
+      multiSession: {},
+      multiSessionDefault: 3,
+      groups: [{ title: "P0", open: true, permanent: true, projects: ["poc-k8s", "ubuntu"] }],
+    };
+    const nowIso = "2026-11-29T18:00:00.000Z";
+    const convK8s = "33333333-3333-4333-8333-000000000001";
+    const convSwarm = "33333333-3333-4333-8333-000000000002";
+
+    for (const stoppedManagedName of ["remote-k8s", "h2a-k8s"] as const) {
+      const plan = buildRestorePlan({
+        home: "/home/user",
+        config: cfg,
+        registryRead: {
+          state: "ok",
+          entries: [
+            {
+              id: "k8s-stopped",
+              tool: "claude",
+              kind: stoppedManagedName.startsWith("remote-") ? "local-tmux" : "local-native",
+              cwd: "/home/user/src/poc-k8s",
+              tmuxSession: stoppedManagedName,
+              label: "k8s",
+              enrolledAt: nowIso,
+              lastSeenAt: nowIso,
+              source: "run",
+              sessionClass: "human",
+              restorePolicy: "manual",
+              restorePolicyUpdatedAt: nowIso,
+            },
+            {
+              id: "K8s",
+              tool: "claude",
+              kind: "local-native",
+              cwd: "/home/user/src/poc-k8s",
+              tmuxSession: "h2a-K8s",
+              label: "K8s",
+              convId: convK8s,
+              enrolledAt: nowIso,
+              lastSeenAt: nowIso,
+              source: "run",
+              sessionClass: "human",
+            },
+            {
+              id: "swarm",
+              tool: "claude",
+              kind: "local-native",
+              cwd: "/home/user/src/ubuntu",
+              tmuxSession: "h2a-swarm",
+              label: "swarm",
+              convId: convSwarm,
+              enrolledAt: nowIso,
+              lastSeenAt: nowIso,
+              source: "run",
+              sessionClass: "human",
+            },
+          ],
+        },
+        scanned: [
+          {
+            project: "poc-k8s",
+            mtimeMs: Date.now(),
+            tool: "claude",
+            sid: convK8s,
+            cwd: "/home/user/src/poc-k8s",
+            label: "K8s",
+            restoreClass: "unclassified",
+          },
+        ],
+        hostView: {
+          tmux: { known: true, sessions: [] },
+          native: { known: true, complete: true, sessions: [] },
+        },
+        evidence: { home: "/home/user", liveTmuxSessions: [] },
+      });
+
+      expect(plan.ok).toBe(true);
+      if (!plan.ok) return;
+      // Only `swarm` survives into the restore plan; `K8s` is refused even in P0.
+      expect(plan.windows.flatMap((w) => w.tabs.map((t) => t.label))).toEqual(["swarm"]);
+      const k8sClassifications = plan.classifications.filter(
+        (c) => c.key === "registry:K8s" || c.session?.sid === convK8s,
+      );
+      expect(k8sClassifications.length).toBeGreaterThanOrEqual(1);
+      expect(
+        k8sClassifications.every((c) => c.outcome === "refused" && c.reason === "stopped-by-owner"),
+      ).toBe(true);
+    }
+  });
 });

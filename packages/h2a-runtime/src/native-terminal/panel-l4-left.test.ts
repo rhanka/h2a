@@ -1959,4 +1959,294 @@ describe("Increment 1.1 — Blocker 3: initial click race waits for initialRefre
     expect(execCalls).toEqual([]);
     expect(acquired).toEqual(["h2a-K8s"]);
   }, 10_000);
+
+  it("Inc3.1 Blocker 1: #startRelaunchFile guards against active external writers (tmux rc-* / ~/.claude/sessions) even when runStation is called with lazy: false", async () => {
+    const home = makeTempDir("inc3-1-blocker1-relaunch-guard");
+    const h2aRoot = join(home, ".h2a");
+    mkdirSync(join(h2aRoot, "presence"), { recursive: true });
+    const convActive = "44444444-4444-4444-8444-000000000001";
+    const projCwd = join(home, "src", "poc-k8s");
+    mkdirSync(projCwd, { recursive: true });
+    const nowIso = new Date().toISOString();
+    const registryPath = join(home, "registry.json");
+    writeFileSync(
+      registryPath,
+      JSON.stringify({
+        version: 1,
+        entries: [
+          {
+            id: "k8s",
+            tool: "claude",
+            kind: "local-native",
+            cwd: projCwd,
+            tmuxSession: "h2a-k8s",
+            label: "K8s",
+            convId: convActive,
+            enrolledAt: nowIso,
+            lastSeenAt: nowIso,
+            source: "run",
+            sessionClass: "human",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const config: RemoteCliConfig = {
+      layout: {
+        panelSide: "left",
+        groups: [{ title: "P0", open: true, projects: ["poc-k8s"] }],
+      },
+    };
+    const stdin = new EventEmitter() as EventEmitter & { isTTY: boolean; resume(): void; pause(): void };
+    stdin.isTTY = false;
+    stdin.resume = () => {};
+    stdin.pause = () => {};
+    const stdout = { columns: 120, rows: 30, isTTY: false, write: () => true };
+    const execCalls: string[][] = [];
+    const relaunchEvents: Array<{ key: string; phase: string; code?: string }> = [];
+
+    const code = await runStation(
+      {
+        stdin: stdin as unknown as NodeJS.ReadStream,
+        stdout: stdout as unknown as NodeJS.WriteStream,
+        now: () => Date.now(),
+        delay: (ms) => new Promise((r) => setTimeout(r, ms)),
+        onResize: () => {},
+        offResize: () => {},
+        endpoints: () => [],
+        connect: async () => {
+          throw new Error("no host");
+        },
+        execH2a: async (req) => {
+          execCalls.push([...req.args]);
+          return { ok: true, stdout: "" };
+        },
+      },
+      {
+        locale: "en",
+        lazy: false,
+        panel: {
+          side: "left",
+          width: 32,
+          snapshotOptions: {
+            home,
+            config,
+            registryPath,
+            h2aRoot,
+            env: {},
+            trackSources: [],
+            scanReader: () => [],
+            activeWriterProbes: {
+              listTmuxPanes: async () => ({
+                known: true,
+                panes: [
+                  {
+                    sessionName: "rc-k8s",
+                    panePid: 8100,
+                    paneStartCommand: `claude --resume ${convActive}`,
+                  },
+                ],
+              }),
+              listProcProcesses: () => [],
+              listClaudeSessions: () => [],
+            },
+          },
+        },
+        createStatusBar: (id) =>
+          createNativeStatusBar(id, stdout as unknown as NodeJS.WriteStream, () => Date.now()),
+        onCrashLog: () => {},
+        onEvent: (ev) => {
+          if (ev.type === "relaunch") {
+            relaunchEvents.push({ key: ev.key, phase: ev.phase, ...(ev.code ? { code: ev.code } : {}) });
+            if (ev.phase === "failed") {
+              setImmediate(() => stdin.emit("data", Buffer.from([0x1c])));
+            }
+          }
+        },
+      },
+    );
+
+    expect(code).toBe(0);
+    expect(execCalls).toEqual([]);
+    expect(relaunchEvents.some((e) => e.phase === "failed" && e.code === "active-elsewhere")).toBe(true);
+  }, 10_000);
+
+  it("Inc3.1 Blocker 2(b): convId-less stop on remote-k8s or lowercase h2a-k8s emits stopped-by-owner (zero relaunch) in resolvePinnedRowsForGroup and blocks click launch", async () => {
+    const home = makeTempDir("inc3-1-blocker2-pinned-stop");
+    const h2aRoot = join(home, ".h2a");
+    mkdirSync(join(h2aRoot, "presence"), { recursive: true });
+    const convK8s = "55555555-5555-4555-8555-000000000001";
+    const convOther = "55555555-5555-4555-8555-000000000002";
+    const projCwd = join(home, "src", "poc-k8s");
+    mkdirSync(projCwd, { recursive: true });
+    const encoded = projCwd.replace(/[^a-zA-Z0-9]/g, "-");
+    const claudeDir = join(home, ".claude", "projects", encoded);
+    mkdirSync(claudeDir, { recursive: true });
+    writeFileSync(join(claudeDir, `${convK8s}.jsonl`), `{"type":"summary","cwd":${JSON.stringify(projCwd)}}\n`, "utf8");
+
+    const nowIso = new Date().toISOString();
+    const p0Group = {
+      title: "P0",
+      open: true,
+      permanent: true,
+      projects: ["poc-k8s"],
+      pinned: [{ convId: convK8s, label: "K8s" }],
+    };
+
+    for (const stoppedName of ["remote-k8s", "h2a-k8s"] as const) {
+      const entries: RegistryEntry[] = [
+        {
+          id: "k8s",
+          tool: "claude",
+          kind: stoppedName.startsWith("remote-") ? "local-tmux" : "local-native",
+          cwd: projCwd,
+          tmuxSession: stoppedName,
+          label: "k8s",
+          enrolledAt: nowIso,
+          lastSeenAt: nowIso,
+          source: "run",
+          sessionClass: "human",
+          restorePolicy: "manual",
+          restorePolicyUpdatedAt: nowIso,
+        },
+      ];
+      const resolved = resolvePinnedRowsForGroup({
+        group: p0Group,
+        home,
+        registryEntries: entries,
+      });
+      expect(resolved.pinned[0]).toMatchObject({
+        convId: convK8s,
+        label: "K8s",
+        stoppedByOwner: true,
+        reason: "stopped-by-owner",
+      });
+      expect(resolved.pinned[0]?.relaunch).toBeUndefined();
+    }
+
+    // A stop on a DIFFERENT exact convId sharing `h2a-k8s` must NOT block `convK8s`.
+    const otherEntries: RegistryEntry[] = [
+      {
+        id: "k8s-other",
+        tool: "claude",
+        kind: "local-native",
+        cwd: projCwd,
+        tmuxSession: "h2a-k8s",
+        label: "k8s",
+        convId: convOther,
+        enrolledAt: nowIso,
+        lastSeenAt: nowIso,
+        source: "run",
+        sessionClass: "human",
+        restorePolicy: "manual",
+        restorePolicyUpdatedAt: nowIso,
+      },
+    ];
+    const resolvedOther = resolvePinnedRowsForGroup({
+      group: p0Group,
+      home,
+      registryEntries: otherEntries,
+    });
+    expect(resolvedOther.pinned[0]?.stoppedByOwner).toBeUndefined();
+    expect(resolvedOther.pinned[0]?.relaunch?.name).toBe("h2a-K8s");
+
+    // End-to-end click guard in runStation: even if stopped on disk AFTER snapshot (TOCTOU)
+    // using `remote-k8s` without convId, clicking `K8s` is blocked under lock with 0 launches.
+    const registryPath = join(home, "registry.json");
+    writeFileSync(registryPath, JSON.stringify({ version: 1, entries: [] }), "utf8");
+    const config: RemoteCliConfig = {
+      layout: { panelSide: "left", groups: [p0Group] },
+    };
+    const stdin = new EventEmitter() as EventEmitter & { isTTY: boolean; resume(): void; pause(): void };
+    stdin.isTTY = false;
+    stdin.resume = () => {};
+    stdin.pause = () => {};
+    const stdout = { columns: 120, rows: 30, isTTY: false, write: () => true };
+    const execCalls: string[][] = [];
+    const cards: string[] = [];
+    let clicked = false;
+
+    const code = await runStation(
+      {
+        stdin: stdin as unknown as NodeJS.ReadStream,
+        stdout: stdout as unknown as NodeJS.WriteStream,
+        now: () => Date.now(),
+        delay: (ms) => new Promise((r) => setTimeout(r, ms)),
+        onResize: () => {},
+        offResize: () => {},
+        endpoints: () => [],
+        connect: async () => {
+          throw new Error("no host");
+        },
+        execH2a: async (req) => {
+          execCalls.push([...req.args]);
+          return { ok: true, stdout: "" };
+        },
+      },
+      {
+        locale: "en",
+        lazy: true,
+        panel: {
+          side: "left",
+          width: 32,
+          snapshotOptions: {
+            home,
+            config,
+            registryPath,
+            h2aRoot,
+            env: {},
+            trackSources: [],
+            activeWriterProbes: {
+              listTmuxPanes: async () => ({ known: true, panes: [] }),
+              listProcProcesses: () => [],
+              listClaudeSessions: () => [],
+            },
+          },
+        },
+        createStatusBar: (id) =>
+          createNativeStatusBar(id, stdout as unknown as NodeJS.WriteStream, () => Date.now()),
+        onCrashLog: () => {},
+        onEvent: (ev) => {
+          if (!clicked && ev.type === "snapshot" && ev.snapshot.cached !== true) {
+            clicked = true;
+            // Write convId-less `remote-k8s` stop right before click (TOCTOU test).
+            writeFileSync(
+              registryPath,
+              JSON.stringify({
+                version: 1,
+                entries: [
+                  {
+                    id: "k8s",
+                    tool: "claude",
+                    kind: "local-tmux",
+                    cwd: projCwd,
+                    tmuxSession: "remote-k8s",
+                    label: "k8s",
+                    enrolledAt: nowIso,
+                    lastSeenAt: nowIso,
+                    source: "run",
+                    sessionClass: "human",
+                    restorePolicy: "manual",
+                    restorePolicyUpdatedAt: nowIso,
+                  },
+                ],
+              }),
+              "utf8",
+            );
+            setImmediate(() => {
+              stdin.emit("data", Buffer.from("\x1b[<0;5;3M\x1b[<0;5;3m"));
+            });
+          }
+          if (ev.type === "card") {
+            cards.push(ev.text);
+            setImmediate(() => stdin.emit("data", Buffer.from([0x1c])));
+          }
+        },
+      },
+    );
+
+    expect(code).toBe(0);
+    expect(execCalls).toEqual([]);
+    expect(cards.some((text) => text.includes("stopped-by-owner"))).toBe(true);
+  }, 10_000);
 });

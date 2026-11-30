@@ -22,6 +22,7 @@ import {
   type ApplicationForeground,
 } from "./native-terminal/protocol.js";
 import {
+  canonicalStopSlug,
   isEntryStoppedByOwner,
   isExactConversationId,
   isManagedLocalKind,
@@ -615,6 +616,7 @@ export function registrySessionsPure(
   const manualEntryIds = new Set<string>();
   const manualConvIds = new Set<string>();
   const manualManagedNamesWithoutConv = new Set<string>();
+  const manualSlugsWithoutConv = new Set<string>();
   for (const e of entries) {
     if (!isEntryStoppedByOwner(e)) continue;
     manualEntryIds.add(e.id);
@@ -638,6 +640,15 @@ export function registrySessionsPure(
       } else if (e.tmuxSession) {
         manualManagedNamesWithoutConv.add(e.tmuxSession);
       }
+      for (const candidate of [
+        e.tmuxSession,
+        isManagedLocalKind(e.kind) ? localSessionName(e.id) : undefined,
+        isManagedLocalKind(e.kind) ? e.id : undefined,
+        e.label,
+      ]) {
+        const slug = canonicalStopSlug(candidate);
+        if (slug !== undefined) manualSlugsWithoutConv.add(slug);
+      }
     }
   }
   const isManualStopped = (e: RegistryEntry): boolean => {
@@ -647,6 +658,24 @@ export function registrySessionsPure(
     const resolvedConv = isExactConversationId(resolved, e.label) ? resolved : undefined;
     if (rowConv !== undefined && manualConvIds.has(rowConv)) return true;
     if (resolvedConv !== undefined && manualConvIds.has(resolvedConv)) return true;
+    // A convId-less owner stop (e.g. `h2a stop remote-k8s` or `h2a stop h2a-k8s`
+    // without a resolved convId) blocks matching managed rows across `remote-*`
+    // and case variants (`h2a-k8s` vs `h2a-K8s`), whereas stops WITH an exact
+    // convId stay strictly scoped to `manualConvIds` and never spill onto a
+    // distinct conversation sharing a terminal slug.
+    if (manualSlugsWithoutConv.size > 0) {
+      for (const candidate of [
+        e.tmuxSession,
+        isManagedLocalKind(e.kind) ? localSessionName(e.id) : undefined,
+        isManagedLocalKind(e.kind) ? e.id : undefined,
+        e.label,
+      ]) {
+        const slug = canonicalStopSlug(candidate);
+        if (slug !== undefined && manualSlugsWithoutConv.has(slug)) {
+          return true;
+        }
+      }
+    }
     if (rowConv !== undefined || resolvedConv !== undefined) {
       // Exact conversation is known and NOT in manualConvIds: never block by homonymous terminal name.
       return false;
@@ -1250,21 +1279,68 @@ export function buildRestorePlan(
     );
 
   // ARCH.md §1 L3.1: raw transcript scans must never resurrect a conversation
-  // that was durably stopped by the owner.
+  // that was durably stopped by the owner (either by exact convId, or by
+  // canonical managed slug / non-homedir project cwd for a convId-less stop).
   const stoppedScanConvIds = new Set<string>();
+  const stoppedScanSlugsWithoutConv = new Set<string>();
+  const stoppedScanCwdsWithoutConv = new Set<string>();
+  const activeNonStoppedRunConvIds = new Set<string>();
   for (const e of registryEntries) {
-    if (!isEntryStoppedByOwner(e)) continue;
-    if (isExactConversationId(e.convId, e.label)) stoppedScanConvIds.add(e.convId);
+    if (!isEntryStoppedByOwner(e)) {
+      if (isManagedLocalKind(e.kind) && e.source === "run" && e.endedAt === undefined) {
+        if (isExactConversationId(e.convId, e.label)) {
+          activeNonStoppedRunConvIds.add(e.convId);
+        }
+        const resolved = resolution.resolvedSid.get(e.id);
+        if (isExactConversationId(resolved, e.label)) {
+          activeNonStoppedRunConvIds.add(resolved);
+        }
+      }
+      continue;
+    }
+    let hasExactConv = false;
+    if (isExactConversationId(e.convId, e.label)) {
+      stoppedScanConvIds.add(e.convId);
+      hasExactConv = true;
+    }
     const resolved = resolution.resolvedSid.get(e.id);
-    if (isExactConversationId(resolved, e.label)) stoppedScanConvIds.add(resolved);
+    if (isExactConversationId(resolved, e.label)) {
+      stoppedScanConvIds.add(resolved);
+      hasExactConv = true;
+    }
     if (typeof e.stopIntent?.convId === "string" && e.stopIntent.convId.length > 0) {
       stoppedScanConvIds.add(e.stopIntent.convId);
+      hasExactConv = true;
+    }
+    if (!hasExactConv) {
+      for (const candidate of [
+        e.tmuxSession,
+        isManagedLocalKind(e.kind) ? localSessionName(e.id) : undefined,
+        isManagedLocalKind(e.kind) ? e.id : undefined,
+        e.label,
+      ]) {
+        const slug = canonicalStopSlug(candidate);
+        if (slug !== undefined) stoppedScanSlugsWithoutConv.add(slug);
+      }
+      if (e.cwd && e.cwd !== snapshot.home) {
+        stoppedScanCwdsWithoutConv.add(e.cwd);
+      }
     }
   }
   const scannedNotStopped: DiscoveredSession[] = [];
   const scannedStopRefusals: RestoreSessionClassification[] = [];
   for (const s of snapshot.scanned) {
-    if (s.sid && stoppedScanConvIds.has(s.sid)) {
+    const exactStopped = Boolean(s.sid && stoppedScanConvIds.has(s.sid));
+    const claimedByOtherActiveRun = Boolean(s.sid && activeNonStoppedRunConvIds.has(s.sid));
+    const convLessStopped =
+      !claimedByOtherActiveRun &&
+      (stoppedScanSlugsWithoutConv.size > 0 || stoppedScanCwdsWithoutConv.size > 0) &&
+      ([s.managedName, s.label, s.project].some((cand) => {
+        const slug = canonicalStopSlug(cand);
+        return slug !== undefined && stoppedScanSlugsWithoutConv.has(slug);
+      }) ||
+        Boolean(s.cwd && stoppedScanCwdsWithoutConv.has(s.cwd)));
+    if (exactStopped || convLessStopped) {
       scannedStopRefusals.push({
         outcome: "refused",
         key: discoveredKey(s),

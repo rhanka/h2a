@@ -540,13 +540,13 @@ describe("main", () => {
     }
   });
 
-  describe("S6 — restore default is the station (plan 13-S6, step 1)", () => {
-    it("should open the station when restore runs without a flag on a TTY", async () => {
+  describe("S6 — restore default is the station (plan 13-S6, step 1; pre-L5 safe consultation mode)", () => {
+    it("should open the station in safe consultation mode (lazy: true) when restore runs without a flag on a TTY", async () => {
       const exitCode = await main(["node", "h2a", "restore"]);
 
       expect(exitCode).toBe(0);
       expect(restoreStation).toHaveBeenCalledTimes(1);
-      expect(restoreStation).toHaveBeenCalledWith({});
+      expect(restoreStation).toHaveBeenCalledWith({ lazy: true });
       expect(restoreLayout).not.toHaveBeenCalled();
     });
 
@@ -568,12 +568,12 @@ describe("main", () => {
       expect(process.exitCode).toBe(3);
     });
 
-    it("should accept --station as an alias with no extra effect", async () => {
+    it("should accept --station as an alias keeping safe consultation mode (lazy: true) pre-L5", async () => {
       const exitCode = await main(["node", "h2a", "restore", "--station"]);
 
       expect(exitCode).toBe(0);
       expect(restoreStation).toHaveBeenCalledTimes(1);
-      expect(restoreStation).toHaveBeenCalledWith({});
+      expect(restoreStation).toHaveBeenCalledWith({ lazy: true });
       expect(restoreLayout).not.toHaveBeenCalled();
     });
 
@@ -594,7 +594,7 @@ describe("main", () => {
       expect(restoreStation).not.toHaveBeenCalled();
     });
 
-    it("should reach the station without central MCP preparation when stdin is not a TTY (S6 B-1)", async () => {
+    it("should reach the station in safe consultation mode without central MCP preparation when stdin is not a TTY (S6 B-1)", async () => {
       const stdinTty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
       const stdoutTty = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
       Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: false });
@@ -604,7 +604,7 @@ describe("main", () => {
 
         expect(exitCode).toBe(0);
         expect(restoreStation).toHaveBeenCalledTimes(1);
-        expect(restoreStation).toHaveBeenCalledWith({});
+        expect(restoreStation).toHaveBeenCalledWith({ lazy: true });
         expect(prepareCentralMcpForRestore).not.toHaveBeenCalled();
       } finally {
         if (stdinTty) Object.defineProperty(process.stdin, "isTTY", stdinTty);

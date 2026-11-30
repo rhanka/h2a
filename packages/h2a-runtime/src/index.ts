@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   statSync,
@@ -274,6 +275,17 @@ import {
 import { humanOutputText } from "./human-output.js";
 import { resolvePinnedLaunchEntries } from "./resume-launch-options.js";
 import {
+  defaultListClaudeSessions,
+  defaultListProcProcesses,
+  defaultListTmuxPanes,
+  extractConvIdsFromCommandString,
+  extractResumedConvIdFromArgv,
+  isClaudeProcessArgv,
+  type ClaudeSessionRecord,
+  type ProcProcessInfo,
+  type TmuxPaneProbeResult,
+} from "./native-terminal/active-writers.js";
+import {
   isManagedLocalKind,
   advanceJob,
   checkOwnerStopUnderLock,
@@ -291,6 +303,7 @@ import {
   probeTmuxSession,
   recordOwnerStopIntent,
   registryEntriesForNativeTarget,
+  selectActiveStopRow,
   type ManagedHostProbeResult,
   resolveLocalTmuxSessionForName,
   resolveManagedHost,
@@ -2819,6 +2832,289 @@ function resolveManagedLocalTarget(
     }
   }
   return { kind: "missing" };
+}
+
+export type ResolveStopTargetMetadataOptions = Readonly<{
+  resolution: {
+    readonly state: "recorded" | "discovered";
+    readonly kind: "local-native" | "local-tmux";
+    readonly name: string;
+  };
+  first: string;
+  targetSlug: string;
+  localPath?: string;
+  entries: readonly RegistryEntry[];
+  home?: string;
+  env?: NodeJS.ProcessEnv;
+  probes?: Readonly<{
+    reconcile?: (entries: readonly RegistryEntry[]) => { readonly resolvedSid: ReadonlyMap<string, string> };
+    nativeSessionPid?: (name: string) => Promise<number | undefined>;
+    listTmuxPanes?: (env: NodeJS.ProcessEnv) => Promise<TmuxPaneProbeResult>;
+    listProcProcesses?: () => readonly ProcProcessInfo[] | undefined;
+    listClaudeSessions?: (home: string, env: NodeJS.ProcessEnv) => readonly ClaudeSessionRecord[];
+    readProcCwd?: (pid: number) => string | undefined;
+    bootTimeMs?: number | undefined;
+  }>;
+}>;
+
+export type ResolvedStopTargetMetadata = Readonly<{
+  matchedRow?: RegistryEntry;
+  convId?: string;
+  cwd?: string;
+}>;
+
+function readBootTimeMsForStop(): number | undefined {
+  try {
+    const raw = readFileSync("/proc/uptime", "utf8");
+    const uptimeSec = Number.parseFloat(raw.split(/\s+/)[0] ?? "");
+    if (!Number.isFinite(uptimeSec) || uptimeSec < 0) return undefined;
+    return Date.now() - uptimeSec * 1000;
+  } catch {
+    return undefined;
+  }
+}
+
+function defaultReadProcCwd(pid: number): string | undefined {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return undefined;
+  try {
+    const target = readlinkSync(`/proc/${pid}/cwd`);
+    return target.length > 0 ? target : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Resolve the active target row, live `convId`, and real `cwd` for `h2a stop`
+ * BEFORE recording the durable `stopped-by-owner` intent and BEFORE signalling
+ * (`ARCH.md §1 L3.1`).
+ *
+ * - Filters active rows strictly by `e.kind === resolution.kind && e.endedAt === undefined`
+ *   so an old ended homonym with another `convId` can never hijack the stop.
+ * - Preserves `localTarget.local?.path` for discovered sessions instead of falling
+ *   back to `homedir()`.
+ * - When a `run` row lacks `convId` or a session was discovered outside the
+ *   registry, resolves the active `convId` via `reconcileRunConvIds`,
+ *   `~/.claude/sessions/*.json`, `/proc` argv descendants, tmux pane start
+ *   commands, and active PID-linked hook rows.
+ */
+export async function resolveStopTargetMetadata(
+  opts: ResolveStopTargetMetadataOptions,
+): Promise<ResolvedStopTargetMetadata> {
+  const home = opts.home ?? homedir();
+  const env = opts.env ?? process.env;
+  const probes = opts.probes ?? {};
+
+  const matchedRow = selectActiveStopRow(opts.entries, opts.resolution, opts.targetSlug);
+  let convId: string | undefined =
+    matchedRow && isExactConversationId(matchedRow.convId, matchedRow.label)
+      ? matchedRow.convId
+      : undefined;
+  let cwd: string | undefined = matchedRow?.cwd ?? opts.localPath;
+
+  if (convId === undefined && matchedRow !== undefined && matchedRow.source === "run") {
+    try {
+      const reconciled = (
+        probes.reconcile ??
+        ((rows: readonly RegistryEntry[]) =>
+          reconcileRunConvIds(rows, (entryCwd, cid) =>
+            readConversationCustomTitle(home, entryCwd, cid),
+          ))
+      )(opts.entries);
+      const resolved = reconciled.resolvedSid.get(matchedRow.id);
+      if (isExactConversationId(resolved, matchedRow.label)) {
+        convId = resolved;
+      }
+    } catch {
+      // Best-effort reconciliation; live process probes follow below.
+    }
+  }
+
+  if (convId === undefined || cwd === undefined) {
+    const rootPids = new Set<number>();
+    const paneStartCommands: string[] = [];
+    if (matchedRow?.pid !== undefined && Number.isSafeInteger(matchedRow.pid) && matchedRow.pid > 1) {
+      rootPids.add(matchedRow.pid);
+    }
+
+    if (opts.resolution.kind === "local-native") {
+      try {
+        const pid = await (
+          probes.nativeSessionPid ??
+          (async (name: string) => {
+            const probe = await nativeSessionStateAsync(name);
+            return probe.state === "found" && probe.session.status !== "exited"
+              ? probe.session.pid
+              : undefined;
+          })
+        )(opts.resolution.name);
+        if (pid !== undefined && Number.isSafeInteger(pid) && pid > 1) {
+          rootPids.add(pid);
+        }
+      } catch {
+        // Best-effort native PID lookup.
+      }
+    } else if (opts.resolution.kind === "local-tmux") {
+      try {
+        const tmuxResult = await (probes.listTmuxPanes ?? defaultListTmuxPanes)(env);
+        if (tmuxResult.known) {
+          for (const pane of tmuxResult.panes) {
+            if (pane.sessionName !== opts.resolution.name) continue;
+            if (pane.panePid !== undefined && Number.isSafeInteger(pane.panePid) && pane.panePid > 1) {
+              rootPids.add(pane.panePid);
+            }
+            if (cwd === undefined && pane.panePath) {
+              cwd = pane.panePath;
+            }
+            if (pane.paneStartCommand) {
+              paneStartCommands.push(pane.paneStartCommand);
+            }
+          }
+        }
+      } catch {
+        // Best-effort tmux pane lookup.
+      }
+    }
+
+    const procList =
+      probes.listProcProcesses !== undefined
+        ? probes.listProcProcesses()
+        : defaultListProcProcesses();
+    const procByPid = new Map<number, ProcProcessInfo>();
+    const childrenByPpid = new Map<number, number[]>();
+    if (procList !== undefined) {
+      for (const proc of procList) {
+        if (proc.state === "Z" || proc.state === "X") continue;
+        procByPid.set(proc.pid, proc);
+        const list = childrenByPpid.get(proc.ppid);
+        if (list) list.push(proc.pid);
+        else childrenByPpid.set(proc.ppid, [proc.pid]);
+      }
+    }
+
+    const sessionPids = new Set<number>();
+    const queue = [...rootPids];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      if (sessionPids.has(cur)) continue;
+      sessionPids.add(cur);
+      const children = childrenByPpid.get(cur);
+      if (children) {
+        for (const child of children) {
+          if (!sessionPids.has(child)) queue.push(child);
+        }
+      }
+    }
+
+    const readCwd = probes.readProcCwd ?? defaultReadProcCwd;
+    const bootTimeMs =
+      probes.bootTimeMs !== undefined ? probes.bootTimeMs : readBootTimeMsForStop();
+    const PID_REUSE_DRIFT_MS = 12 * 3600 * 1000;
+    const CLOCK_TICKS_PER_SECOND = 100;
+
+    if (sessionPids.size > 0) {
+      // Source 1: `~/.claude/sessions/*.json` matched by exact session PID ancestry.
+      const claudeSessions = (probes.listClaudeSessions ?? defaultListClaudeSessions)(home, env);
+      const matchingClaude = claudeSessions
+        .filter((rec) => {
+          if (!sessionPids.has(rec.pid)) return false;
+          if (procList !== undefined) {
+            const proc = procByPid.get(rec.pid);
+            if (proc === undefined) return false;
+            if (proc.argv.length > 0 && !isClaudeProcessArgv(proc.argv)) return false;
+            if (
+              rec.startedAt !== undefined &&
+              bootTimeMs !== undefined &&
+              proc.startTimeTicks !== undefined
+            ) {
+              const procStartMs = bootTimeMs + (proc.startTimeTicks / CLOCK_TICKS_PER_SECOND) * 1000;
+              if (Math.abs(procStartMs - rec.startedAt) > PID_REUSE_DRIFT_MS) return false;
+            }
+          }
+          return true;
+        })
+        .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
+      if (matchingClaude.length > 0) {
+        const best = matchingClaude[0]!;
+        if (convId === undefined && best.sessionId.length > 0) {
+          convId = best.sessionId;
+        }
+        if (cwd === undefined && best.cwd) {
+          cwd = best.cwd;
+        }
+      }
+
+      // Source 2: `/proc` argv of Claude processes inside this session tree.
+      if (convId === undefined) {
+        for (const pid of sessionPids) {
+          const proc = procByPid.get(pid);
+          if (!proc || !isClaudeProcessArgv(proc.argv)) continue;
+          const extracted = extractResumedConvIdFromArgv(proc.argv);
+          if (extracted !== undefined) {
+            convId = extracted;
+            if (cwd === undefined) cwd = readCwd(pid);
+            break;
+          }
+        }
+      }
+    }
+
+    // Source 3: tmux pane start command (for `local-tmux`).
+    if (convId === undefined) {
+      for (const cmd of paneStartCommands) {
+        const ids = extractConvIdsFromCommandString(cmd);
+        if (ids.length > 0) {
+          convId = ids[0];
+          break;
+        }
+      }
+    }
+
+    // Source 4: active `local` hook rows with PID inside this session tree.
+    if (convId === undefined && sessionPids.size > 0) {
+      for (const e of opts.entries) {
+        if (
+          e.endedAt === undefined &&
+          e.pid !== undefined &&
+          sessionPids.has(e.pid) &&
+          isExactConversationId(e.convId, e.label)
+        ) {
+          convId = e.convId;
+          if (cwd === undefined && e.cwd) cwd = e.cwd;
+          break;
+        }
+      }
+    }
+
+    // Source 5: real working directory from `/proc/<pid>/cwd` (prefer Claude process, then roots).
+    if (cwd === undefined && sessionPids.size > 0) {
+      for (const pid of sessionPids) {
+        const proc = procByPid.get(pid);
+        if (proc && isClaudeProcessArgv(proc.argv)) {
+          const found = readCwd(pid);
+          if (found !== undefined) {
+            cwd = found;
+            break;
+          }
+        }
+      }
+      if (cwd === undefined) {
+        for (const pid of rootPids) {
+          const found = readCwd(pid);
+          if (found !== undefined) {
+            cwd = found;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    ...(matchedRow !== undefined ? { matchedRow } : {}),
+    ...(convId !== undefined ? { convId } : {}),
+    ...(cwd !== undefined ? { cwd } : {}),
+  };
 }
 
 function reportAmbiguousLocalTarget(
@@ -10671,14 +10967,17 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
           process.exitCode = 1;
           return;
         }
-        // ARCH.md §1 L3.2: interactive `h2a` / `h2a restore` (without --windows
-        // or --dry-run) MUST reach the station IMMEDIATELY with ZERO startup
-        // network, MCP, gateway prewarm, remote probe, or Track calls. MCP and
-        // gateway preparation stay strictly deferred to actual session launch.
+        // ARCH.md §1 L3.2 & ARCH.md:5: interactive `h2a` / `h2a restore`
+        // (without --windows or --dry-run) MUST reach the station IMMEDIATELY
+        // with ZERO startup network, MCP, gateway prewarm, remote probe, or
+        // Track calls — and MUST stay in safe consultation mode (`lazy: true`)
+        // until L5 (pinning & native hosting) is delivered so zero automatic
+        // launches occur at startup and the 23 pins + `[active ailleurs]` guard
+        // remain active on every click.
         if (!opts.windows && !opts.dryRun) {
           process.exitCode = restoreStation({
             ...(group ? { group } : {}),
-            ...(opts.lazy ? { lazy: true } : {}),
+            lazy: true,
             ...(forceGateway ? { forceGateway } : {}),
           });
           return;
@@ -11520,23 +11819,25 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
             }
             // ARCH.md §1 L3.1: durably persist versioned `stopped-by-owner`
             // intent under strict lock BEFORE sending the stop signal (creating
-            // the entry if absent). A write failure MUST fail the stop before
-            // signalling.
+            // the entry if absent). Filter active rows strictly by host kind +
+            // `endedAt === undefined`, preserve `localTarget.local?.path`, and
+            // resolve active `convId` (`reconcileRunConvIds` / `~/.claude/sessions`
+            // / `/proc` / tmux start command) BEFORE recording intent and killing.
+            // A write failure MUST fail the stop before signalling.
             const nativeTarget = resolution.kind === "local-native";
             const targetSlug = localTarget.local?.slug ?? first;
-            const matchedRow =
-              stopRegistryRead.state === "ok"
-                ? stopRegistryRead.entries.find(
-                    (e) =>
-                      e.tmuxSession === resolution.name ||
-                      e.id === targetSlug ||
-                      e.id === first,
-                  )
-                : undefined;
-            const exactConvId =
-              matchedRow && isExactConversationId(matchedRow.convId, matchedRow.label)
-                ? matchedRow.convId
-                : undefined;
+            const stopMeta = await resolveStopTargetMetadata({
+              resolution,
+              first,
+              targetSlug,
+              ...(localTarget.local?.path !== undefined
+                ? { localPath: localTarget.local.path }
+                : {}),
+              entries: stopRegistryRead.state === "ok" ? stopRegistryRead.entries : [],
+            });
+            const matchedRow = stopMeta.matchedRow;
+            const exactConvId = stopMeta.convId;
+            const resolvedCwd = stopMeta.cwd;
             let stopIntentReceipt: ReturnType<typeof recordOwnerStopIntent>;
             try {
               stopIntentReceipt = recordOwnerStopIntent({
@@ -11545,8 +11846,8 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
                 ...(exactConvId !== undefined ? { convId: exactConvId } : {}),
                 ...(matchedRow?.tool !== undefined ? { tool: matchedRow.tool } : {}),
                 kind: resolution.kind,
-                ...(matchedRow?.cwd !== undefined ? { cwd: matchedRow.cwd } : {}),
-                ...(matchedRow?.label !== undefined ? { label: matchedRow.label } : {}),
+                ...(resolvedCwd !== undefined ? { cwd: resolvedCwd } : {}),
+                label: matchedRow?.label ?? targetSlug,
                 ...(opts.reason !== undefined ? { reason: opts.reason } : {}),
               });
             } catch (error) {
@@ -11573,6 +11874,7 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
             const finalizeTarget = {
               id: matchedRow?.id ?? targetSlug,
               managedName: resolution.name,
+              kind: resolution.kind,
               ...(exactConvId !== undefined ? { convId: exactConvId } : {}),
             };
             try {

@@ -76,7 +76,7 @@ import {
   isManagedLocalKind,
   loadRegistry,
 } from "../registry.js";
-import { localSessionName } from "../tmux.js";
+import { localSessionName, slugify } from "../tmux.js";
 import {
   collectActiveWriters,
   extractResumedConvIdFromArgv,
@@ -91,6 +91,7 @@ import {
   buildLiveRightPanelSnapshot,
   resolveLocalSnapshotPartition,
   resolvePinnedRowsForGroup,
+  safePinnedRunSlug,
   type BuildLiveRightPanelSnapshotOptions,
 } from "./right-panel-snapshot.js";
 import {
@@ -1990,6 +1991,7 @@ class Station {
     groupKey?: string,
     workspaceTitle?: string,
   ): void {
+    if (this.#consultationMode) return;
     for (const row of rows) {
       // ARCH.md §1 L3.1 & L3.3: cached rows and owner-stopped rows NEVER authorize launches.
       if (row.cached === true || row.reason === "stopped-by-owner") continue;
@@ -2006,22 +2008,35 @@ class Station {
         if (at > 0) env[pin.slice(0, at)] = pin.slice(at + 1);
       }
       if (this.#relaunchQueue.some((queued) => queued.key === row.key)) continue;
+      const relaunch = row.relaunch;
+      const convId = extractResumedConvIdFromArgv(relaunch.args);
       this.#relaunchQueue.push({
         key: row.key,
-        args: [...row.relaunch.args],
-        cwd: row.relaunch.cwd,
+        args: [...relaunch.args],
+        cwd: relaunch.cwd,
         env,
         restorableKey: row.key,
         ...(groupKey !== undefined ? { groupKey } : {}),
         ...(workspaceTitle !== undefined ? { workspaceTitle } : {}),
-        ...(row.relaunch.name !== undefined ? { pendingName: row.relaunch.name } : {}),
+        ...(relaunch.name !== undefined ? { pendingName: relaunch.name } : {}),
+        ...(convId !== undefined
+          ? {
+              beforeRun: async () => {
+                const check = await this.#probeActiveWriterForConvId(convId, relaunch.name);
+                if (check.kind === "native" || check.kind === "external") {
+                  return { ok: false, code: "active-elsewhere" };
+                }
+                return { ok: true };
+              },
+            }
+          : {}),
       });
       this.#relaunchStates.set(row.key, { state: "queued" });
       this.#emit({ type: "relaunch", key: row.key, phase: "queued" });
       // At launch the station shows the first relaunched session running —
       // once, only while nothing is displayed and no gesture was made.
-      if (row.relaunch.name !== undefined) {
-        this.#pendingDisplay.push({ name: row.relaunch.name, onlyIfIdle: true });
+      if (relaunch.name !== undefined) {
+        this.#pendingDisplay.push({ name: relaunch.name, onlyIfIdle: true });
       }
     }
     if (!this.#ended) this.#redecorate();
@@ -3682,9 +3697,13 @@ class Station {
       this.#showCard([cardText], this.#t("station.card.dismiss"));
       return;
     }
+    const pinStopSlug = safePinnedRunSlug(label);
+    const pinStopManagedName =
+      pin?.relaunch?.name ?? localSessionName(slugify(pinStopSlug));
     const stopGate = this.#checkOwnerStopUnderLockIfLive({
       convId,
-      ...(pin?.relaunch?.name !== undefined ? { managedName: pin.relaunch.name } : {}),
+      id: pinStopSlug,
+      managedName: pinStopManagedName,
     });
     if (!stopGate.ok) {
       const outcomeNote = stopGate.detail !== undefined ? ` (${stopGate.detail})` : "";
@@ -3741,7 +3760,8 @@ class Station {
         beforeRun: async () => {
           const lockedStop = this.#checkOwnerStopUnderLockIfLive({
             convId,
-            ...(relaunch.name !== undefined ? { managedName: relaunch.name } : {}),
+            id: pinStopSlug,
+            managedName: relaunch.name ?? pinStopManagedName,
           });
           if (!lockedStop.ok) {
             return { ok: false, code: lockedStop.code };
@@ -5306,7 +5326,7 @@ class Station {
         // enqueue initial launches lazily — and when `restore [group]` was passed,
         // restrict the launch queue strictly to the requested group!
         const scopedKeys = this.#resolveScopedGroupKeys(snapshot?.workspaces ?? []);
-        if (snapshot?.cached !== true) {
+        if (snapshot?.cached !== true && !this.#consultationMode) {
           for (const workspace of snapshot?.workspaces ?? []) {
             if (
               workspace.open === false ||
