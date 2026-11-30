@@ -17,32 +17,52 @@ import {
   closeSync,
   constants as fsConstants,
   existsSync,
+  fchmodSync,
   fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   realpathSync,
+  unlinkSync,
 } from "node:fs";
 import { createInterface } from "node:readline/promises";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { Command } from "commander";
 
 import {
   agySettingsPath,
   appendJsonlPrivate,
   canonicalizeWorkspacePath,
+  codexConfigLockPath,
+  codexConfigPath,
   collectTrustAlertsReadOnly,
+  conductorDelegationNoticeId,
+  conductorGrantNoticeId,
+  deriveTrustWorkspaceId,
+  findEnclosingGitRoot,
+  h2aOwnerAlertsPath,
   h2aTrustApprovalsPath,
   h2aTrustAuditPath,
   h2aTrustWriteLockPath,
   hasBaselineImportInAuditSync,
+  isPathUnderPrefix,
   isUnsupportedTrustRoot,
+  museTrustConfigPath,
+  museTrustLockPath,
   OnboardingLaunchError,
+  readTrustAuditEventsStrict,
+  readTrustMachineId,
   resolveAgyStartLockPath,
   resolveFlockTool,
+  resolveHomeDir,
   safeRealpath,
+  trustConductorsPath,
+  trustDeniedNoticeId,
+  TRUST_CONDUCTOR_PRESENCE_FRESHNESS_MS,
   writeFileAtomicPrivate,
+  type OnboardingFailureCode,
   type TrustAuditEvent,
   type TrustOwnerAlert,
 } from "./onboarding-core.js";
@@ -59,6 +79,17 @@ export interface TrustCliDeps {
   readonly stdout?: (chunk: string) => void;
   readonly stderr?: (chunk: string) => void;
   readonly now?: () => number;
+  /** Override for the `git worktree list` scope source (tests inject fakes; default shells out to git). */
+  readonly worktreeLister?: (workspaceRootReal: string) => readonly string[];
+  /** Override for the audit trail sink (default: append to the audit jsonl). */
+  readonly auditSink?: (auditPath: string, event: TrustAuditEvent) => void;
+  /** Override for the owner-alerts sink (default: append to owner-alerts jsonl). */
+  readonly alertSink?: (alertsPath: string, alert: TrustOwnerAlert) => void;
+  /**
+   * Machine identity override (tests only): `undefined` reads machine-id(5);
+   * `null` simulates an unreadable machine identity (fail closed).
+   */
+  readonly machineId?: string | null;
 }
 
 export function isInsideH2aSessionEnv(
@@ -303,6 +334,1122 @@ function emitAlertsHeader(deps: TrustCliDeps): readonly TrustOwnerAlert[] {
     stderr(`[h2a trust] ${formatTrustOwnerAlertLine(alert)}\n`);
   }
   return alerts;
+}
+
+// ============================================================================
+// Lot T0 — Muse/Codex writers + conductor delegation by declared roles.
+// Owner approves (TTY + basename retype, exact scope only); a verified
+// workspace conductor approves its own W_real and its REGISTERED worktrees
+// only (`--as <instance> --reason <text>` from inside its h2a session).
+// MCP h2a_trust, import-prior, status/ls banners, agy/claude and global
+// register/claim hardening are explicitly out of T0.
+// ============================================================================
+
+export type TrustConductorCli = "muse" | "codex";
+
+export interface TrustConductorGrantRecord {
+  readonly instance: string;
+  readonly role: string;
+  readonly scope: string;
+  readonly by?: string;
+  readonly at: string;
+  readonly workspaceReal: string;
+  readonly revoked?: boolean;
+}
+
+export interface TrustCliTargetOptions {
+  readonly refuse?: boolean | undefined;
+  readonly exact?: boolean | undefined;
+  readonly asInstance?: string | undefined;
+  readonly reason?: string | undefined;
+  readonly rootFlag?: string | undefined;
+}
+
+function failTrust(code: OnboardingFailureCode, message: string, hint?: string): never {
+  throw new OnboardingLaunchError({
+    code,
+    phase: "onboarding",
+    message,
+    ...(hint ? { hint } : {}),
+    retrySafe: code !== "owner-only-command",
+  });
+}
+
+function trustUid(): number {
+  return process.getuid?.() ?? 0;
+}
+
+function assertPrivateRegularFile(targetPath: string, expectedUid: number, label: string): void {
+  let info: ReturnType<typeof lstatSync>;
+  try {
+    info = lstatSync(targetPath);
+  } catch (error) {
+    failTrust(
+      "cli-trust-config-unreadable",
+      `cannot stat ${label} (${targetPath}): ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  if (info.isSymbolicLink()) {
+    failTrust("cli-trust-config-unreadable", `refusing ${label} (${targetPath}): symlinks are never trusted`);
+  }
+  if (!info.isFile() || info.uid !== expectedUid) {
+    failTrust(
+      "cli-trust-config-unreadable",
+      `refusing ${label} (${targetPath}): not a regular file owned by uid ${expectedUid}`,
+    );
+  }
+  try {
+    if (lstatSync(dirname(targetPath)).isSymbolicLink()) {
+      failTrust("cli-trust-config-unreadable", `refusing ${label} (${targetPath}): parent directory is a symlink`);
+    }
+  } catch {
+    /* parent may not exist yet for fresh files; the writer creates it */
+  }
+}
+
+function openTrustCliLockFd(lockPath: string, expectedUid: number): number {
+  const dir = dirname(lockPath);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const dirInfo = lstatSync(dir);
+  if (!dirInfo.isDirectory() || dirInfo.isSymbolicLink() || dirInfo.uid !== expectedUid) {
+    failTrust("cli-trust-config-unreadable", `unsafe trust lock parent directory: ${dir}`);
+  }
+  const fd = openSync(
+    lockPath,
+    fsConstants.O_CREAT | fsConstants.O_RDWR | fsConstants.O_NOFOLLOW,
+    0o600,
+  );
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.uid !== expectedUid) {
+      failTrust(
+        "cli-trust-config-unreadable",
+        `trust lock ${lockPath} is not a regular file owned by uid ${expectedUid}`,
+      );
+    }
+    const mode = info.mode & 0o777;
+    if (mode === 0o664 || mode === 0o640 || mode === 0o644) {
+      fchmodSync(fd, 0o600);
+    } else if (mode !== 0o600) {
+      failTrust("cli-trust-config-unreadable", `trust lock ${lockPath} has unsafe mode ${mode.toString(8)}`);
+    }
+    return fd;
+  } catch (err) {
+    closeSync(fd);
+    throw err;
+  }
+}
+
+export function withTrustFileMutationLocksSync<T>(
+  deps: TrustCliDeps,
+  cliLockPath: string,
+  fn: () => T,
+): T {
+  const env = deps.env ?? process.env;
+  const uid = trustUid();
+  const flockTool = resolveFlockTool(deps.flockCandidates, uid);
+  const writeLockPath = h2aTrustWriteLockPath(env);
+  const writeFd = openPrivateWriteLock(writeLockPath, uid);
+  let cliFd: number | undefined;
+  try {
+    acquireFlockExclusiveSync(writeFd, writeLockPath, flockTool);
+    cliFd = openTrustCliLockFd(cliLockPath, uid);
+    acquireFlockExclusiveSync(cliFd, cliLockPath, flockTool);
+    return fn();
+  } finally {
+    if (cliFd !== undefined) {
+      try {
+        closeSync(cliFd);
+      } catch {
+        /* ignore */
+      }
+    }
+    try {
+      closeSync(writeFd);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+/**
+ * R3 write probe: the audit trail and owner alerts must be provably writable
+ * BEFORE any config mutation, so a later append failure can never leave an
+ * active trust without a trace. Throws `trust-audit-unwritable` fail-closed.
+ */
+function probeTrustAuditSinksSync(
+  env: Readonly<Record<string, string | undefined>>,
+  uid: number,
+): void {
+  for (const trailPath of [h2aTrustAuditPath(env), h2aOwnerAlertsPath(env)]) {
+    try {
+      mkdirSync(dirname(trailPath), { recursive: true, mode: 0o700 });
+      const fd = openSync(
+        trailPath,
+        fsConstants.O_CREAT | fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_NOFOLLOW,
+        0o600,
+      );
+      try {
+        const info = fstatSync(fd);
+        if (!info.isFile() || info.uid !== uid) {
+          throw new Error(`not a regular file owned by uid ${uid}`);
+        }
+      } finally {
+        closeSync(fd);
+      }
+    } catch (error) {
+      failTrust(
+        "trust-audit-unwritable",
+        `trust audit trail is not writable (${trailPath}): ${error instanceof Error ? error.message : String(error)}`,
+        "repair the audit directory ownership and permissions, then retry (no trust config was modified)",
+      );
+    }
+  }
+}
+
+function defaultAuditSink(auditPath: string, event: TrustAuditEvent): void {
+  appendJsonlPrivate(auditPath, event);
+}
+
+function defaultAlertSink(alertsPath: string, alert: TrustOwnerAlert): void {
+  appendJsonlPrivate(alertsPath, alert);
+}
+
+interface MuseTrustFile {
+  readonly exists: boolean;
+  readonly obj: Record<string, unknown>;
+  readonly raw: string;
+}
+
+function readMuseTrustSync(configPath: string, uid: number): MuseTrustFile {
+  if (!existsSync(configPath)) return { exists: false, obj: {}, raw: "" };
+  assertPrivateRegularFile(configPath, uid, "muse trust config");
+  const raw = readFileSync(configPath, "utf8");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    failTrust(
+      "cli-trust-config-unreadable",
+      `${configPath} contains invalid JSON: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    failTrust("cli-trust-config-unreadable", `${configPath} must be a JSON object`);
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (obj["schema_version"] !== 1) {
+    failTrust(
+      "cli-trust-config-unreadable",
+      `${configPath} schema_version must be 1 (found ${JSON.stringify(obj["schema_version"]) ?? "absent"})`,
+    );
+  }
+  const projects = obj["projects"];
+  if (projects !== undefined && (!projects || typeof projects !== "object" || Array.isArray(projects))) {
+    failTrust("cli-trust-config-unreadable", `${configPath} projects must be an object`);
+  }
+  return { exists: true, obj, raw };
+}
+
+function museDecisionFor(obj: Record<string, unknown>, realPath: string): unknown {
+  const projects = obj["projects"] as Record<string, unknown> | undefined;
+  const entry = projects?.[realPath];
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return undefined;
+  return (entry as Record<string, unknown>)["decision"];
+}
+
+function buildMuseTrustContent(obj: Record<string, unknown>, realPath: string, decision: string): string {
+  const projects = { ...((obj["projects"] as Record<string, unknown> | undefined) ?? {}) };
+  const existing = projects[realPath];
+  const existingObj =
+    existing && typeof existing === "object" && !Array.isArray(existing)
+      ? (existing as Record<string, unknown>)
+      : {};
+  projects[realPath] = { ...existingObj, decision };
+  return `${JSON.stringify({ ...obj, schema_version: 1, projects }, null, 2)}\n`;
+}
+
+const CODEX_SECTION_HEADER_RE = /^\s*\[([^\]]*)\]\s*(?:#.*)?\r?$/;
+const CODEX_PROJECT_RE = /^projects\.(?:"((?:[^"\\\r]|\\.)*)"|'([^'\r]*)')$/;
+const CODEX_TRUST_LEVEL_RE = /^(\s*trust_level\s*=\s*)("[^"\r]*"|'[^'\r]*'|[^\s#\r]+)([ \t]*(?:#.*)?)\r?$/;
+
+function unescapeCodexProjectName(raw: string): string {
+  return raw.replace(/\\(.)/g, "$1");
+}
+
+function unquoteCodexValue(raw: string): string {
+  if (raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"')) return raw.slice(1, -1);
+  if (raw.length >= 2 && raw.startsWith("'") && raw.endsWith("'")) return raw.slice(1, -1);
+  return raw;
+}
+
+interface CodexTrustSection {
+  /** Number of `[projects."<P>"]` headers found. */
+  readonly headerCount: number;
+  /** Line indices of `trust_level` assignments inside the (single) target section. */
+  readonly trustLevelLines: readonly number[];
+  readonly value: string | undefined;
+}
+
+/**
+ * Bounded surgical analysis of a Codex `config.toml` for one project path.
+ * Ambiguity (duplicate sections, zero/multiple `trust_level` lines) is a
+ * fail-closed refusal: zero bytes written.
+ */
+function parseCodexTrustSync(raw: string, targetPath: string): CodexTrustSection {
+  if (/["\r\n]/.test(targetPath)) {
+    failTrust("cli-trust-config-unreadable", `refusing codex trust for unrepresentable path ${targetPath}`);
+  }
+  const lines = raw.split("\n");
+  let headerCount = 0;
+  let inTarget = false;
+  const trustLevelLines: number[] = [];
+  let value: string | undefined;
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index]!;
+    const header = CODEX_SECTION_HEADER_RE.exec(line);
+    if (header) {
+      inTarget = false;
+      const project = CODEX_PROJECT_RE.exec(header[1]!.trim());
+      if (project) {
+        const name = project[1] !== undefined ? unescapeCodexProjectName(project[1]) : project[2]!;
+        if (name === targetPath) {
+          headerCount += 1;
+          inTarget = true;
+        }
+      }
+      continue;
+    }
+    if (!inTarget) continue;
+    const assignment = CODEX_TRUST_LEVEL_RE.exec(line);
+    if (assignment) {
+      trustLevelLines.push(index);
+      value = unquoteCodexValue(assignment[2]!);
+    }
+  }
+  return { headerCount, trustLevelLines, value };
+}
+
+function buildCodexTrustContent(
+  raw: string,
+  exists: boolean,
+  section: CodexTrustSection,
+  targetPath: string,
+  trustLevel: string,
+): string {
+  if (!exists || section.headerCount === 0) {
+    const base =
+      raw.length === 0 ? "" : raw.endsWith("\n") ? `${raw}\n` : `${raw}\n\n`;
+    return `${base}[projects."${targetPath}"]\ntrust_level = "${trustLevel}"\n`;
+  }
+  if (section.headerCount !== 1 || section.trustLevelLines.length !== 1) {
+    failTrust(
+      "cli-trust-config-unreadable",
+      `refusing codex trust for ${targetPath}: ambiguous config (duplicate section or ambiguous trust_level); zero bytes written`,
+    );
+  }
+  const lines = raw.split("\n");
+  const at = section.trustLevelLines[0]!;
+  const match = CODEX_TRUST_LEVEL_RE.exec(lines[at]!)!;
+  lines[at] = `${match[1]}"${trustLevel}"${match[3] ?? ""}`;
+  return lines.join("\n");
+}
+
+/**
+ * Atomic verified config write (R3): backup `0600`, atomic replace,
+ * re-read verification. Returns the backup path (if any) for audit-failure
+ * restoration.
+ */
+function writeTrustConfigVerifiedSync(
+  configPath: string,
+  previousRaw: string | undefined,
+  nextContent: string,
+  nowMs: number,
+): string | undefined {
+  let backupPath: string | undefined;
+  if (previousRaw !== undefined) {
+    backupPath = `${configPath}.bak-${nowMs}`;
+    writeFileAtomicPrivate(backupPath, previousRaw);
+  }
+  writeFileAtomicPrivate(configPath, nextContent);
+  const reread = readFileSync(configPath, "utf8");
+  if (reread !== nextContent) {
+    try {
+      if (previousRaw !== undefined) writeFileAtomicPrivate(configPath, previousRaw);
+      else unlinkSync(configPath);
+    } catch {
+      /* best effort: the mismatch error below already fails closed */
+    }
+    failTrust(
+      "cli-trust-config-unreadable",
+      `trust config re-read mismatch after write (${configPath}); restored previous content`,
+    );
+  }
+  return backupPath;
+}
+
+function restoreTrustConfigSync(configPath: string, previousRaw: string | undefined): void {
+  try {
+    if (previousRaw !== undefined) writeFileAtomicPrivate(configPath, previousRaw);
+    else unlinkSync(configPath);
+  } catch {
+    /* best effort: the audit failure that triggered the restore already fails closed */
+  }
+}
+
+function defaultWorktreeLister(
+  workspaceRootReal: string,
+  env: Readonly<Record<string, string | undefined>>,
+): readonly string[] {
+  const scrubbed: Record<string, string | undefined> = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (!key.startsWith("GIT_")) scrubbed[key] = value;
+  }
+  if (!scrubbed["PATH"]) scrubbed["PATH"] = process.env.PATH;
+  const result = spawnSync("git", ["-C", workspaceRootReal, "worktree", "list", "--porcelain"], {
+    encoding: "utf8",
+    env: scrubbed,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (result.error || result.status !== 0) {
+    const detail =
+      result.error instanceof Error ? result.error.message : String(result.stderr ?? "").trim();
+    failTrust(
+      "trust-scope-foreign-repo",
+      `git worktree list failed under ${workspaceRootReal} (${detail || `exit ${String(result.status)}`}); refusing (non-git workspaces are not supported)`,
+    );
+  }
+  const roots: string[] = [];
+  for (const line of String(result.stdout ?? "").split(/\r?\n/)) {
+    const match = /^worktree (.*)$/.exec(line.trim());
+    if (match) roots.push(match[1]!);
+  }
+  return roots;
+}
+
+interface ConductorPresence {
+  readonly heartbeatMs: number;
+  readonly workspaceId: string;
+  readonly workspacePath: string;
+}
+
+function findConductorPresenceSync(root: string, instance: string, nowMs: number): ConductorPresence | undefined {
+  let entries: string[];
+  try {
+    entries = readdirSync(join(root, "presence"));
+  } catch {
+    return undefined;
+  }
+  let best: ConductorPresence | undefined;
+  for (const entry of entries) {
+    if (!entry.endsWith(".json")) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(join(root, "presence", entry), "utf8"));
+    } catch {
+      continue;
+    }
+    if (!parsed || typeof parsed !== "object") continue;
+    const record = parsed as Record<string, unknown>;
+    if (record["instance"] !== instance) continue;
+    if (typeof record["heartbeatAt"] !== "string") continue;
+    const heartbeatMs = Date.parse(record["heartbeatAt"] as string);
+    if (!Number.isFinite(heartbeatMs)) continue;
+    const ageMs = nowMs - heartbeatMs;
+    if (!(ageMs >= 0 && ageMs <= TRUST_CONDUCTOR_PRESENCE_FRESHNESS_MS)) continue;
+    const workspace = record["workspace"];
+    if (!workspace || typeof workspace !== "object") continue;
+    const workspaceRecord = workspace as Record<string, unknown>;
+    if (typeof workspaceRecord["id"] !== "string" || typeof workspaceRecord["path"] !== "string") continue;
+    if ((workspaceRecord["path"] as string).length === 0) continue;
+    if (!best || heartbeatMs > best.heartbeatMs) {
+      best = {
+        heartbeatMs,
+        workspaceId: workspaceRecord["id"] as string,
+        workspacePath: workspaceRecord["path"] as string,
+      };
+    }
+  }
+  return best;
+}
+
+function readConductorGrantsSync(grantsPath: string, uid: number): TrustConductorGrantRecord[] {
+  if (!existsSync(grantsPath)) return [];
+  assertPrivateRegularFile(grantsPath, uid, "conductor grants log");
+  const records: TrustConductorGrantRecord[] = [];
+  const raw = readFileSync(grantsPath, "utf8");
+  raw.split(/\r?\n/).forEach((line, index) => {
+    if (line.trim().length === 0) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      failTrust("cli-trust-config-unreadable", `${grantsPath} line ${index + 1} is corrupt`);
+    }
+    if (!parsed || typeof parsed !== "object") {
+      failTrust("cli-trust-config-unreadable", `${grantsPath} line ${index + 1} is not an object`);
+    }
+    const record = parsed as Record<string, unknown>;
+    if (
+      typeof record["instance"] !== "string" ||
+      typeof record["role"] !== "string" ||
+      typeof record["scope"] !== "string" ||
+      typeof record["at"] !== "string" ||
+      typeof record["workspaceReal"] !== "string" ||
+      (record["by"] !== undefined && typeof record["by"] !== "string") ||
+      (record["revoked"] !== undefined && typeof record["revoked"] !== "boolean")
+    ) {
+      failTrust("cli-trust-config-unreadable", `${grantsPath} line ${index + 1} has an invalid grant shape`);
+    }
+    records.push(record as unknown as TrustConductorGrantRecord);
+  });
+  return records;
+}
+
+export interface ConductorTrustContext {
+  readonly instance: string;
+  readonly root: string;
+  readonly workspaceReal: string;
+  readonly workspaceId: string;
+}
+
+/**
+ * T0 garde conductor (point 3): session h2a requise, instance déclarée sans
+ * `~`, présence fraîche ≤ 90 s, `workspace.id` conforme à
+ * `deriveWorkspaceId(machineId, realpath(workspace.path))` (G5, path absent =
+ * refus), et grant CONDUCTOR déclaré pour ce workspace.
+ */
+function resolveConductorTrustContextSync(
+  env: Readonly<Record<string, string | undefined>>,
+  instance: string,
+  nowMs: number,
+  rootFlag: string | undefined,
+  machineIdOverride?: string | null,
+): ConductorTrustContext {
+  const rootRaw = (rootFlag ?? env["H2A_ROOT"] ?? "").trim() || join(resolveHomeDir(env), "h2a-workspace", ".h2a");
+  const root = resolve(rootRaw);
+  if (isPathUnderPrefix(root, "/tmp")) {
+    failTrust(
+      "cli-trust-unsupported-cwd",
+      `refusing conductor trust with store root under /tmp (${root})`,
+      "point H2A_ROOT (or --root) at the shared h2a store outside /tmp",
+    );
+  }
+  const presence = findConductorPresenceSync(root, instance, nowMs);
+  if (!presence) {
+    failTrust(
+      "trust-caller-not-conductor",
+      `no fresh presence for instance ${instance} under ${root} (heartbeat ≤ 90 s required)`,
+      "open the conductor session on this machine first, then retry",
+    );
+  }
+  let workspaceReal: string;
+  try {
+    workspaceReal = realpathSync(resolve(presence.workspacePath));
+  } catch (error) {
+    failTrust(
+      "trust-caller-not-conductor",
+      `conductor workspace path does not resolve (${presence.workspacePath}): ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  const machineId = machineIdOverride === undefined ? readTrustMachineId() : machineIdOverride;
+  if (!machineId) {
+    failTrust(
+      "trust-caller-not-conductor",
+      "cannot verify conductor workspace: machine identity is unavailable (machine-id(5) unreadable)",
+    );
+  }
+  const workspaceId = deriveTrustWorkspaceId(machineId, workspaceReal);
+  if (presence.workspaceId !== workspaceId) {
+    failTrust(
+      "trust-caller-not-conductor",
+      `conductor workspace id mismatch for ${instance} (presence ${presence.workspaceId} !== derived ${workspaceId})`,
+    );
+  }
+  const grants = readConductorGrantsSync(trustConductorsPath(env), trustUid());
+  const relevant = grants.filter(
+    (grant) => grant.instance === instance && (safeRealpath(grant.workspaceReal) ?? resolve(grant.workspaceReal)) === workspaceReal,
+  );
+  const latest = relevant[relevant.length - 1];
+  if (!latest || latest.role !== "CONDUCTOR" || latest.scope !== workspaceId || latest.revoked === true) {
+    failTrust(
+      "trust-caller-not-conductor",
+      `instance ${instance} holds no active CONDUCTOR grant for ${workspaceReal}`,
+      "ask the owner to run `h2a trust grant-conductor` for this instance and workspace",
+    );
+  }
+  return { instance, root, workspaceReal, workspaceId };
+}
+
+export interface ConductorTargetScope {
+  readonly targetReal: string;
+}
+
+/**
+ * T0 portée (point 4, plus étroite que §2) + R4 : `P_real == W_real` ou worktree
+ * enregistré de W_real (`git worktree list --porcelain`, env `GIT_*` purgé,
+ * échec git = refus) ; denylist ; `lstat` anti-symlink ; premier `.git`
+ * englobant tenu vers W_real ou un worktree enregistré, partout ; submodules
+ * refusés. Exact seulement.
+ */
+function checkConductorTargetScopeSync(
+  env: Readonly<Record<string, string | undefined>>,
+  ctx: ConductorTrustContext,
+  targetDir: string,
+  lister: (workspaceRootReal: string) => readonly string[],
+): ConductorTargetScope {
+  const { workspaceReal } = ctx;
+  if (!existsSync(resolve(targetDir))) {
+    failTrust("trust-scope-foreign-workspace", `refusing conductor trust: ${targetDir} does not exist`);
+  }
+  const resolved = resolve(targetDir);
+  const parts = resolved.split("/").filter((part) => part.length > 0);
+  let cursor = "/";
+  for (const part of parts) {
+    cursor = join(cursor, part);
+    let isLink = false;
+    try {
+      isLink = lstatSync(cursor).isSymbolicLink();
+    } catch {
+      break;
+    }
+    if (!isLink) continue;
+    let escaped = true;
+    try {
+      const targetReal = realpathSync(cursor);
+      escaped = !(targetReal === workspaceReal || targetReal.startsWith(`${workspaceReal}/`));
+    } catch {
+      escaped = true;
+    }
+    if (escaped) {
+      failTrust(
+        "trust-scope-symlink-escape",
+        `refusing conductor trust: ${resolved} escapes ${workspaceReal} through symlink ${cursor}`,
+      );
+    }
+  }
+  const targetReal = realpathSync(resolved);
+  if (isUnsupportedTrustRoot(targetReal, env)) {
+    failTrust(
+      "cli-trust-unsupported-cwd",
+      `refusing to trust protected root directory ${targetReal} ($HOME and / can never be trusted)`,
+      "pass the conductor workspace or one of its registered worktrees instead",
+    );
+  }
+  let worktreeSet = new Set<string>();
+  if (targetReal !== workspaceReal) {
+    let listed: readonly string[];
+    try {
+      listed = lister(workspaceReal);
+    } catch (error) {
+      if (error instanceof OnboardingLaunchError) throw error;
+      failTrust(
+        "trust-scope-foreign-repo",
+        `cannot list worktrees under ${workspaceReal}: ${error instanceof Error ? error.message : String(error)}; refusing (non-git workspaces are not supported)`,
+      );
+    }
+    worktreeSet = new Set(
+      listed.map((entry) => {
+        try {
+          return realpathSync(resolve(entry));
+        } catch {
+          return resolve(entry);
+        }
+      }),
+    );
+    if (!worktreeSet.has(targetReal)) {
+      failTrust(
+        "trust-scope-foreign-workspace",
+        `refusing conductor trust: ${targetReal} is neither ${workspaceReal} nor a registered worktree of it`,
+      );
+    }
+  } else {
+    try {
+      for (const entry of lister(workspaceReal)) {
+        try {
+          worktreeSet.add(realpathSync(resolve(entry)));
+        } catch {
+          worktreeSet.add(resolve(entry));
+        }
+      }
+    } catch (error) {
+      if (error instanceof OnboardingLaunchError) throw error;
+      failTrust(
+        "trust-scope-foreign-repo",
+        `cannot list worktrees under ${workspaceReal}: ${error instanceof Error ? error.message : String(error)}; refusing (non-git workspaces are not supported)`,
+      );
+    }
+  }
+  const enclosing = findEnclosingGitRoot(targetReal);
+  if (!enclosing || (enclosing !== workspaceReal && !worktreeSet.has(enclosing))) {
+    failTrust(
+      "trust-scope-foreign-repo",
+      `refusing conductor trust: enclosing git root ${enclosing ?? "(none)"} of ${targetReal} is not ${workspaceReal} or a registered worktree`,
+    );
+  }
+  const dotGit = join(targetReal, ".git");
+  if (existsSync(dotGit)) {
+    try {
+      if (!lstatSync(dotGit).isDirectory()) {
+        const content = readFileSync(dotGit, "utf8");
+        const gitdir = /^gitdir:\s*(.+?)\s*$/.exec(content.trim())?.[1];
+        const resolvedGitdir = gitdir ? resolve(targetReal, gitdir) : undefined;
+        if (!gitdir || !resolvedGitdir || !existsSync(resolvedGitdir) || /[\\/]modules([\\/]|$)/.test(`${gitdir}/${resolvedGitdir}`)) {
+          failTrust(
+            "trust-scope-foreign-repo",
+            `refusing conductor trust: submodule or foreign gitdir at ${targetReal} (submodules are refused)`,
+          );
+        }
+      }
+    } catch (error) {
+      if (error instanceof OnboardingLaunchError) throw error;
+      failTrust("trust-scope-foreign-repo", `cannot inspect gitlink at ${targetReal}; refusing`);
+    }
+  }
+  return { targetReal };
+}
+
+/** Latest owner decision for (cli, path): an owner `refuse` sticks until a later owner `approve`. */
+function latestTrustDecisionSync(
+  env: Readonly<Record<string, string | undefined>>,
+  cli: TrustConductorCli,
+  targetReal: string,
+): "approve" | "refuse" | undefined {
+  const auditPath = h2aTrustAuditPath(env);
+  if (!existsSync(auditPath)) return undefined;
+  const events = readTrustAuditEventsStrict(auditPath);
+  let decision: "approve" | "refuse" | undefined;
+  for (const event of events) {
+    if (event.cli !== cli) continue;
+    if (event.action !== "approve" && event.action !== "refuse") continue;
+    if ((safeRealpath(event.path) ?? resolve(event.path)) !== targetReal) continue;
+    decision = event.action;
+  }
+  return decision;
+}
+
+/** Conductor grants never override an owner refusal: native `untrusted` or audited `refuse` sticks. */
+function assertTrustNotRefusedSync(
+  cli: TrustConductorCli,
+  targetReal: string,
+  env: Readonly<Record<string, string | undefined>>,
+  uid: number,
+): void {
+  if (cli === "muse") {
+    const parsed = readMuseTrustSync(museTrustConfigPath(env), uid);
+    if (museDecisionFor(parsed.obj, targetReal) === "untrusted") {
+      failTrust(
+        "cli-trust-refused",
+        `workspace ${targetReal} is marked as untrusted for muse (owner refusal is sticky)`,
+        "ask the owner to re-approve it explicitly",
+      );
+    }
+  } else {
+    const configPath = codexConfigPath(env);
+    if (existsSync(configPath)) {
+      assertPrivateRegularFile(configPath, uid, "codex config");
+      const section = parseCodexTrustSync(readFileSync(configPath, "utf8"), targetReal);
+      if (section.headerCount === 1 && section.trustLevelLines.length === 1 && section.value === "untrusted") {
+        failTrust(
+          "cli-trust-refused",
+          `workspace ${targetReal} is marked as untrusted for codex (owner refusal is sticky)`,
+          "ask the owner to re-approve it explicitly",
+        );
+      }
+    }
+  }
+  if (latestTrustDecisionSync(env, cli, targetReal) === "refuse") {
+    failTrust(
+      "cli-trust-refused",
+      `workspace ${targetReal} carries an audited owner refusal for ${cli} (sticky until owner re-approval)`,
+      "ask the owner to re-approve it explicitly",
+    );
+  }
+}
+
+interface CurrentTrustContent {
+  readonly configPath: string;
+  readonly previousRaw: string | undefined;
+  readonly muse: MuseTrustFile | undefined;
+  readonly codexRaw: string | undefined;
+}
+
+function readCurrentTrustContentSync(
+  cli: TrustConductorCli,
+  env: Readonly<Record<string, string | undefined>>,
+  uid: number,
+): CurrentTrustContent {
+  if (cli === "muse") {
+    const configPath = museTrustConfigPath(env);
+    const parsed = readMuseTrustSync(configPath, uid);
+    return { configPath, previousRaw: parsed.exists ? parsed.raw : undefined, muse: parsed, codexRaw: undefined };
+  }
+  const configPath = codexConfigPath(env);
+  if (!existsSync(configPath)) {
+    return { configPath, previousRaw: undefined, muse: undefined, codexRaw: "" };
+  }
+  assertPrivateRegularFile(configPath, uid, "codex config");
+  const raw = readFileSync(configPath, "utf8");
+  return { configPath, previousRaw: raw, muse: undefined, codexRaw: raw };
+}
+
+function recordTrustDeniedSync(
+  deps: TrustCliDeps,
+  env: Readonly<Record<string, string | undefined>>,
+  input: {
+    readonly cli: TrustConductorCli;
+    readonly actor: string;
+    readonly path: string;
+    readonly workspaceId?: string;
+    readonly reason: string;
+  },
+): void {
+  const auditSink = deps.auditSink ?? defaultAuditSink;
+  const alertSink = deps.alertSink ?? defaultAlertSink;
+  const ts = new Date((deps.now ?? Date.now)()).toISOString();
+  auditSink(h2aTrustAuditPath(env), {
+    id: randomUUID(),
+    timestamp: ts,
+    cli: input.cli,
+    action: "denied",
+    path: input.path,
+    ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+    actor: input.actor,
+    reason: input.reason,
+  });
+  alertSink(h2aOwnerAlertsPath(env), {
+    id: trustDeniedNoticeId(input.cli, input.actor, input.path),
+    severity: "warning",
+    kind: "trust-denied-attempt",
+    cli: input.cli,
+    path: input.path,
+    message: `denied ${input.cli} trust for ${input.path} by ${input.actor} (${input.reason}); owner command: h2a trust ${input.cli} ${input.path}`,
+  });
+}
+
+function buildNextTrustContentSync(
+  cli: TrustConductorCli,
+  current: CurrentTrustContent,
+  targetReal: string,
+  decision: "trusted" | "untrusted",
+): string {
+  if (cli === "muse") {
+    return buildMuseTrustContent(current.muse!.obj, targetReal, decision);
+  }
+  const raw = current.codexRaw ?? "";
+  const exists = current.previousRaw !== undefined;
+  const section = parseCodexTrustSync(raw, targetReal);
+  return buildCodexTrustContent(raw, exists, section, targetReal, decision);
+}
+
+function appendTrustTrailSync(
+  deps: TrustCliDeps,
+  env: Readonly<Record<string, string | undefined>>,
+  event: TrustAuditEvent,
+  alert: TrustOwnerAlert | undefined,
+  configPath: string,
+  previousRaw: string | undefined,
+): void {
+  const auditSink = deps.auditSink ?? defaultAuditSink;
+  const alertSink = deps.alertSink ?? defaultAlertSink;
+  try {
+    auditSink(h2aTrustAuditPath(env), event);
+    if (alert) alertSink(h2aOwnerAlertsPath(env), alert);
+  } catch (sinkError) {
+    restoreTrustConfigSync(configPath, previousRaw);
+    throw sinkError;
+  }
+}
+
+async function runTrustConductorCliFlow(
+  cli: TrustConductorCli,
+  targetDir: string,
+  options: TrustCliTargetOptions,
+  deps: TrustCliDeps,
+): Promise<number> {
+  const env = deps.env ?? process.env;
+  const stdout = deps.stdout ?? ((s: string) => { process.stdout.write(s); });
+  const stderr = deps.stderr ?? ((s: string) => { process.stderr.write(s); });
+  const promptLine = deps.promptLine ?? defaultPromptLine;
+  const nowMs = (deps.now ?? Date.now)();
+  const uid = trustUid();
+  const lister = deps.worktreeLister ?? ((root) => defaultWorktreeLister(root, env));
+  const lockPath = cli === "muse" ? museTrustLockPath(env) : codexConfigLockPath(env);
+
+  if ((options.asInstance ?? "") !== "") {
+    const instance = (options.asInstance ?? "").trim();
+    const displayPath = resolve(targetDir);
+    const deny = (code: OnboardingFailureCode, message: string, hint?: string, deniedPath?: string, workspaceId?: string): never => {
+      try {
+        recordTrustDeniedSync(deps, env, {
+          cli,
+          actor: instance,
+          path: deniedPath ?? displayPath,
+          ...(workspaceId ? { workspaceId } : {}),
+          reason: code,
+        });
+      } catch (trailError) {
+        throw trailError;
+      }
+      failTrust(code, message, hint);
+    };
+    if (!instance) deny("trust-caller-not-conductor", "conductor approval requires --as <instance>");
+    if (instance.includes("~")) {
+      deny(
+        "trust-caller-subagent-forbidden",
+        `refusing conductor trust for subagent address ${instance}: subagents never approve trust`,
+      );
+    }
+    if (!isInsideH2aSessionEnv(env)) {
+      deny(
+        "trust-caller-unverified",
+        "refusing conductor trust outside any h2a session (conductor approvals run inside the conductor session, never from an owner terminal)",
+      );
+    }
+    const reason = (options.reason ?? "").trim();
+    if (!reason) deny("trust-caller-unverified", "conductor approval requires --reason <text>");
+    if (options.refuse) {
+      deny(
+        "owner-only-command",
+        "refusing: conductors cannot record refusals; ask the owner to run `h2a trust --refuse`",
+      );
+    }
+    let ctx: ConductorTrustContext;
+    try {
+      ctx = resolveConductorTrustContextSync(env, instance, nowMs, options.rootFlag, deps.machineId);
+    } catch (error) {
+      if (error instanceof OnboardingLaunchError) deny(error.code as OnboardingFailureCode, error.message, error.hint);
+      throw error;
+    }
+    try {
+      probeTrustAuditSinksSync(env, uid);
+    } catch (probeError) {
+      try {
+        recordTrustDeniedSync(deps, env, { cli, actor: instance, path: displayPath, reason: "trust-audit-unwritable" });
+      } catch {
+        /* the probe error already fails closed */
+      }
+      throw probeError;
+    }
+    let scope: ConductorTargetScope;
+    try {
+      scope = checkConductorTargetScopeSync(env, ctx, targetDir, lister);
+    } catch (error) {
+      if (error instanceof OnboardingLaunchError) deny(error.code as OnboardingFailureCode, error.message, error.hint, undefined, ctx.workspaceId);
+      throw error;
+    }
+    try {
+      assertTrustNotRefusedSync(cli, scope.targetReal, env, uid);
+    } catch (error) {
+      if (error instanceof OnboardingLaunchError) deny(error.code as OnboardingFailureCode, error.message, error.hint, scope.targetReal, ctx.workspaceId);
+      throw error;
+    }
+    const ts = new Date(nowMs).toISOString();
+    withTrustFileMutationLocksSync(deps, lockPath, () => {
+      const current = readCurrentTrustContentSync(cli, env, uid);
+      assertTrustNotRefusedSync(cli, scope.targetReal, env, uid);
+      const nextContent = buildNextTrustContentSync(cli, current, scope.targetReal, "trusted");
+      writeTrustConfigVerifiedSync(current.configPath, current.previousRaw, nextContent, nowMs);
+      appendTrustTrailSync(
+        deps,
+        env,
+        {
+          id: randomUUID(),
+          timestamp: ts,
+          cli,
+          action: "approve",
+          path: scope.targetReal,
+          scope: "exact",
+          actor: instance,
+          workspaceId: ctx.workspaceId,
+          reason,
+          settingsWritten: true,
+        },
+        {
+          id: conductorGrantNoticeId(cli, instance, scope.targetReal),
+          severity: "warning",
+          kind: "conductor-grant",
+          cli,
+          path: scope.targetReal,
+          message: `conductor ${instance} granted ${cli} trust for ${scope.targetReal} (${reason}); revoke with: h2a trust ${cli} ${scope.targetReal} --refuse`,
+        },
+        current.configPath,
+        current.previousRaw,
+      );
+    });
+    stdout(`[h2a trust] approved ${cli} workspace trust: ${scope.targetReal} (conductor ${instance})\n`);
+    return 0;
+  }
+
+  emitAlertsHeader(deps);
+  assertOwnerTerminalAccess(deps);
+  const realDir = canonicalizeWorkspacePath(targetDir);
+  if (isUnsupportedTrustRoot(realDir, env)) {
+    failTrust(
+      "cli-trust-unsupported-cwd",
+      `refusing to trust protected root directory ${realDir} ($HOME and / can never be trusted)`,
+      "pass a specific project directory instead",
+    );
+  }
+  const expectedName = basename(realDir);
+  const verb = options.refuse ? "REFUSE" : "APPROVE";
+  stdout(`Target: ${realDir}\nScope:  exact directory only\n`);
+  const reply = (await promptLine(`Type folder name "${expectedName}" to ${verb} ${cli} trust: `)).trim();
+  if (reply !== expectedName) {
+    stderr(`[h2a trust] confirmation mismatch (expected "${expectedName}"); aborted with no changes.\n`);
+    return 1;
+  }
+  probeTrustAuditSinksSync(env, uid);
+  const ts = new Date(nowMs).toISOString();
+  const decision = options.refuse ? "untrusted" : "trusted";
+  withTrustFileMutationLocksSync(deps, lockPath, () => {
+    const current = readCurrentTrustContentSync(cli, env, uid);
+    const nextContent = buildNextTrustContentSync(cli, current, realDir, decision);
+    writeTrustConfigVerifiedSync(current.configPath, current.previousRaw, nextContent, nowMs);
+    appendTrustTrailSync(
+      deps,
+      env,
+      {
+        id: randomUUID(),
+        timestamp: ts,
+        cli,
+        action: options.refuse ? "refuse" : "approve",
+        path: realDir,
+        scope: "exact",
+        actor: "owner-tty",
+        ...(options.reason?.trim() ? { reason: options.reason.trim() } : {}),
+        settingsWritten: true,
+      },
+      undefined,
+      current.configPath,
+      current.previousRaw,
+    );
+  });
+  stdout(`[h2a trust] ${options.refuse ? "refused" : "approved"} ${cli} workspace trust: ${realDir}\n`);
+  return 0;
+}
+
+export async function runTrustMuseCommand(
+  targetDir: string,
+  options: TrustCliTargetOptions = {},
+  deps: TrustCliDeps = {},
+): Promise<number> {
+  return runTrustConductorCliFlow("muse", targetDir, options, deps);
+}
+
+export async function runTrustCodexCommand(
+  targetDir: string,
+  options: TrustCliTargetOptions = {},
+  deps: TrustCliDeps = {},
+): Promise<number> {
+  return runTrustConductorCliFlow("codex", targetDir, options, deps);
+}
+
+export async function runTrustGrantConductorCommand(
+  instanceArg: string,
+  workspaceDir: string,
+  options: { readonly revoke?: boolean } = {},
+  deps: TrustCliDeps = {},
+): Promise<number> {
+  const env = deps.env ?? process.env;
+  const stdout = deps.stdout ?? ((s: string) => { process.stdout.write(s); });
+  const stderr = deps.stderr ?? ((s: string) => { process.stderr.write(s); });
+  const promptLine = deps.promptLine ?? defaultPromptLine;
+  const nowMs = (deps.now ?? Date.now)();
+  const uid = trustUid();
+  const auditSink = deps.auditSink ?? defaultAuditSink;
+  const alertSink = deps.alertSink ?? defaultAlertSink;
+
+  emitAlertsHeader(deps);
+  assertOwnerTerminalAccess(deps);
+
+  const instance = (instanceArg ?? "").trim();
+  if (!instance) failTrust("trust-caller-not-conductor", "grant-conductor requires an instance id");
+  if (instance.includes("~")) {
+    failTrust(
+      "trust-caller-subagent-forbidden",
+      `refusing conductor delegation for subagent address ${instance}: subagents never hold CONDUCTOR`,
+    );
+  }
+  const workspaceReal = canonicalizeWorkspacePath(workspaceDir);
+  if (isUnsupportedTrustRoot(workspaceReal, env)) {
+    failTrust(
+      "cli-trust-unsupported-cwd",
+      `refusing conductor delegation on protected root directory ${workspaceReal} ($HOME and / can never be trusted)`,
+      "delegate a specific project workspace instead",
+    );
+  }
+  const expectedName = basename(workspaceReal);
+  const verb = options.revoke ? "REVOKE" : "GRANT";
+  stdout(`Target: ${workspaceReal}\nScope:  conductor delegation (muse, codex; exact directory only)\n`);
+  const reply = (await promptLine(`Type folder name "${expectedName}" to ${verb} CONDUCTOR delegation: `)).trim();
+  if (reply !== expectedName) {
+    stderr(`[h2a trust] confirmation mismatch (expected "${expectedName}"); aborted with no changes.\n`);
+    return 1;
+  }
+  const machineId = deps.machineId === undefined ? readTrustMachineId() : deps.machineId;
+  if (!machineId) {
+    failTrust(
+      "cli-trust-config-unreadable",
+      "cannot record conductor delegation: machine identity is unavailable (machine-id(5) unreadable)",
+    );
+  }
+  const scope = deriveTrustWorkspaceId(machineId, workspaceReal);
+  const ts = new Date(nowMs).toISOString();
+  const action = options.revoke ? "revoke-conductor" : "grant-conductor";
+
+  withTrustMutationLocksSync(deps, () => {
+    probeTrustAuditSinksSync(env, uid);
+    const grantsPath = trustConductorsPath(env);
+    readConductorGrantsSync(grantsPath, uid);
+    appendJsonlPrivate(grantsPath, {
+      instance,
+      role: "CONDUCTOR",
+      scope,
+      by: "owner-tty",
+      at: ts,
+      workspaceReal,
+      ...(options.revoke ? { revoked: true } : {}),
+    } satisfies TrustConductorGrantRecord);
+    for (const cli of ["muse", "codex"] as const) {
+      auditSink(h2aTrustAuditPath(env), {
+        id: randomUUID(),
+        timestamp: ts,
+        cli,
+        action,
+        path: workspaceReal,
+        scope: "exact",
+        actor: "owner-tty",
+        workspaceId: scope,
+        reason: `conductor delegation ${options.revoke ? "revoked" : "granted"} for ${instance}`,
+      });
+    }
+    if (options.revoke) {
+      // Same precedent as `runTrustAuditCommand --ack`: ack events always carry
+      // cli "agy" (the reader only honors acks on that cli), whatever they ack.
+      auditSink(h2aTrustAuditPath(env), {
+        id: randomUUID(),
+        timestamp: ts,
+        cli: "agy",
+        action: "ack",
+        path: workspaceReal,
+        actor: "owner-tty",
+        ackedAlertId: conductorDelegationNoticeId(instance, workspaceReal),
+      });
+    } else {
+      alertSink(h2aOwnerAlertsPath(env), {
+        id: conductorDelegationNoticeId(instance, workspaceReal),
+        severity: "warning",
+        kind: "conductor-grant",
+        cli: "muse",
+        path: workspaceReal,
+        message: `conductor delegation granted to ${instance} on ${workspaceReal} (muse, codex; exact only); revoke with: h2a trust revoke-conductor ${instance} ${workspaceReal}`,
+      });
+    }
+  });
+
+  stdout(`[h2a trust] ${options.revoke ? "revoked" : "granted"} CONDUCTOR delegation: ${instance} on ${workspaceReal}\n`);
+  return 0;
 }
 
 export async function runTrustAgyCommand(
@@ -628,7 +1775,7 @@ export function registerTrustCommand(program: Command, deps: TrustCliDeps = {}):
   const trust = program
     .command("trust")
     .description(
-      "Owner-only CLI workspace trust approvals, baseline import, and audit log (restricted to interactive owner terminals).",
+      "CLI workspace trust approvals, conductor delegations, and audit log (owner TTY, or workspace conductor via --as/--reason).",
     );
 
   trust
@@ -639,6 +1786,61 @@ export function registerTrustCommand(program: Command, deps: TrustCliDeps = {}):
     .action(async (dir: string, opts: { refuse?: boolean; exact?: boolean }) => {
       try {
         process.exitCode = await runTrustAgyCommand(dir, opts, deps);
+      } catch (err) {
+        process.stderr.write(`[h2a trust] ${err instanceof Error ? err.message : String(err)}\n`);
+        process.exitCode = 1;
+      }
+    });
+
+  for (const cli of ["muse", "codex"] as const) {
+    trust
+      .command(`${cli} <dir>`)
+      .description(
+        `Approve or refuse ${cli} workspace trust for <dir> (exact scope only; owner TTY + retype, or conductor via --as/--reason)`,
+      )
+      .option("--refuse", "explicitly refuse <dir> (owner only; sticky until owner re-approval)")
+      .option("--exact", "no-op: T0 approvals are always exact-directory scope")
+      .option("--as <instance>", "conductor instance requesting approval (conductor flow only)")
+      .option("--reason <text>", "why this workspace is trusted (conductor flow only, required)")
+      .option("--root <path>", "h2a store root override (conductor flow only; defaults to H2A_ROOT)")
+      .action(
+        async (
+          dir: string,
+          opts: { refuse?: boolean; exact?: boolean; as?: string; reason?: string; root?: string },
+        ) => {
+          try {
+            const run = cli === "muse" ? runTrustMuseCommand : runTrustCodexCommand;
+            process.exitCode = await run(
+              dir,
+              { refuse: opts.refuse, exact: opts.exact, asInstance: opts.as, reason: opts.reason, rootFlag: opts.root },
+              deps,
+            );
+          } catch (err) {
+            process.stderr.write(`[h2a trust] ${err instanceof Error ? err.message : String(err)}\n`);
+            process.exitCode = 1;
+          }
+        },
+      );
+  }
+
+  trust
+    .command("grant-conductor <instance> <workspaceDir>")
+    .description("Delegate muse/codex folder-trust approval for <workspaceDir> to conductor <instance> (owner only)")
+    .action(async (instance: string, workspaceDir: string) => {
+      try {
+        process.exitCode = await runTrustGrantConductorCommand(instance, workspaceDir, {}, deps);
+      } catch (err) {
+        process.stderr.write(`[h2a trust] ${err instanceof Error ? err.message : String(err)}\n`);
+        process.exitCode = 1;
+      }
+    });
+
+  trust
+    .command("revoke-conductor <instance> <workspaceDir>")
+    .description("Revoke the conductor delegation of <instance> on <workspaceDir> (owner only)")
+    .action(async (instance: string, workspaceDir: string) => {
+      try {
+        process.exitCode = await runTrustGrantConductorCommand(instance, workspaceDir, { revoke: true }, deps);
       } catch (err) {
         process.stderr.write(`[h2a trust] ${err instanceof Error ? err.message : String(err)}\n`);
         process.exitCode = 1;
