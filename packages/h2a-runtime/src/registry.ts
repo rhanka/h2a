@@ -1487,9 +1487,99 @@ export type OwnerStopCheckResult =
       reason: string;
     }>;
 
+/**
+ * Normalize a managed session name or short id to a case-insensitive canonical
+ * slug (`h2a-K8s`, `h2a-k8s`, `remote-k8s`, `rc-k8s`, `K8s`, `k8s` → `"k8s"`).
+ * Used ONLY for convId-less owner stops so `remote-*` and case variants cannot
+ * bypass `stopped-by-owner` at restore or click time (`ARCH.md §1 L3.1`).
+ */
+export function canonicalStopSlug(nameOrId: string | undefined): string | undefined {
+  if (typeof nameOrId !== "string") return undefined;
+  const trimmed = nameOrId.trim();
+  if (trimmed.length === 0) return undefined;
+  const parsed = parseManagedSessionName(trimmed);
+  if (parsed) return parsed.slug.toLowerCase();
+  if (trimmed.startsWith("rc-") && trimmed.length > 3) {
+    return trimmed.slice(3).toLowerCase();
+  }
+  return trimmed.toLowerCase();
+}
+
+function entryExactConvId(e: RegistryEntry): string | undefined {
+  if (isExactConversationId(e.convId, e.label)) return e.convId;
+  if (isExactConversationId(e.stopIntent?.convId, e.label)) return e.stopIntent.convId;
+  return undefined;
+}
+
+/**
+ * Select the active (`endedAt === undefined`) registry row matching the
+ * resolved host kind and managed session name for `h2a stop` (`ARCH.md §1 L3.1`).
+ * Never returns an ended row or a row from a different host kind so an old
+ * terminated homonym with another `convId` can never hijack `recordOwnerStopIntent`.
+ */
+export function selectActiveStopRow(
+  entries: readonly RegistryEntry[],
+  resolution: {
+    readonly state: "recorded" | "discovered";
+    readonly kind: "local-native" | "local-tmux";
+    readonly name: string;
+  },
+  targetSlug?: string,
+): RegistryEntry | undefined {
+  if (resolution.state === "discovered") return undefined;
+  const direct =
+    resolution.kind === "local-native"
+      ? registryEntriesForNativeTarget(resolution.name, entries)
+      : registryEntriesForLocalTmuxTarget(resolution.name, entries);
+  const candidates =
+    direct.length > 0
+      ? direct
+      : targetSlug !== undefined
+        ? entries.filter(
+            (e) =>
+              e.kind === resolution.kind &&
+              e.endedAt === undefined &&
+              (e.tmuxSession === resolution.name ||
+                (e.tmuxSession === undefined && e.id === targetSlug)),
+          )
+        : [];
+  if (candidates.length === 0) return undefined;
+  if (candidates.length === 1) return candidates[0];
+  return candidates.slice().sort((a, b) => {
+    const aExactManaged = a.tmuxSession === resolution.name ? 1 : 0;
+    const bExactManaged = b.tmuxSession === resolution.name ? 1 : 0;
+    if (aExactManaged !== bExactManaged) return bExactManaged - aExactManaged;
+    const aHasConv = isExactConversationId(a.convId, a.label) ? 1 : 0;
+    const bHasConv = isExactConversationId(b.convId, b.label) ? 1 : 0;
+    if (aHasConv !== bHasConv) return bHasConv - aHasConv;
+    const aTs = Date.parse(a.lastSeenAt ?? a.enrolledAt ?? "") || 0;
+    const bTs = Date.parse(b.lastSeenAt ?? b.enrolledAt ?? "") || 0;
+    return bTs - aTs;
+  })[0];
+}
+
+function entryMatchesCanonicalSlugs(
+  e: RegistryEntry,
+  targetSlugs: ReadonlySet<string>,
+): boolean {
+  if (targetSlugs.size === 0) return false;
+  const candidates = [
+    e.tmuxSession,
+    isManagedLocalKind(e.kind) ? localSessionName(e.id) : undefined,
+    isManagedLocalKind(e.kind) ? e.id : undefined,
+    e.label,
+  ];
+  for (const candidate of candidates) {
+    const slug = canonicalStopSlug(candidate);
+    if (slug !== undefined && targetSlugs.has(slug)) return true;
+  }
+  return false;
+}
+
 function exactStopTargets(
   entries: readonly RegistryEntry[],
-  target: Pick<OwnerStopTarget, "id" | "managedName" | "convId">,
+  target: Pick<OwnerStopTarget, "id" | "managedName" | "convId" | "kind">,
+  mode: "write" | "read" = "read",
 ): {
   readonly matched: Set<RegistryEntry>;
   readonly convIds: Set<string>;
@@ -1500,18 +1590,27 @@ function exactStopTargets(
     typeof target.convId === "string" && target.convId.length > 0 ? target.convId : undefined;
   if (explicitConvId !== undefined) convIds.add(explicitConvId);
 
-  const shortId =
-    target.id !== undefined
-      ? target.id
-      : target.managedName?.startsWith("h2a-")
-        ? target.managedName.slice(4)
-        : undefined;
+  const parsedManaged =
+    target.managedName !== undefined ? parseManagedSessionName(target.managedName) : undefined;
+  const shortId = target.id ?? parsedManaged?.slug;
+
+  const targetSlugs = new Set<string>();
+  if (mode === "read") {
+    for (const raw of [target.managedName, target.id]) {
+      const slug = canonicalStopSlug(raw);
+      if (slug !== undefined) targetSlugs.add(slug);
+    }
+  }
 
   // Step 1: exact identity match — never match a row belonging to a different convId.
   for (const e of entries) {
-    const rowConv = isExactConversationId(e.convId, e.label) ? e.convId : undefined;
+    const rowConv = entryExactConvId(e);
     if (explicitConvId !== undefined) {
-      if (e.convId === explicitConvId || e.id === explicitConvId) {
+      if (
+        e.convId === explicitConvId ||
+        e.id === explicitConvId ||
+        e.stopIntent?.convId === explicitConvId
+      ) {
         matched.add(e);
         if (rowConv !== undefined) convIds.add(rowConv);
         continue;
@@ -1520,6 +1619,12 @@ function exactStopTargets(
         // Different conversation sharing a terminal slug/name: NEVER match.
         continue;
       }
+    }
+    if (mode === "write") {
+      // On write, never match an old ended row or a row from a different host kind
+      // purely by terminal name/slug homonymy.
+      if (e.endedAt !== undefined) continue;
+      if (target.kind !== undefined && e.kind !== target.kind) continue;
     }
     const exactManaged =
       target.managedName !== undefined && e.tmuxSession === target.managedName;
@@ -1531,7 +1636,15 @@ function exactStopTargets(
       target.managedName !== undefined &&
       e.id === shortId &&
       (e.tmuxSession === undefined || e.tmuxSession === target.managedName);
-    if (exactManaged || exactId || exactShortId) {
+    // In read mode, a convId-less stopped entry blocks across `remote-*`/`h2a-*`
+    // prefixes and case variants (`h2a-k8s` vs `h2a-K8s`), while stops WITH an
+    // exact convId were already strictly filtered above.
+    const canonicalConvLessStopMatch =
+      mode === "read" &&
+      rowConv === undefined &&
+      isEntryStoppedByOwner(e) &&
+      entryMatchesCanonicalSlugs(e, targetSlugs);
+    if (exactManaged || exactId || exactShortId || canonicalConvLessStopMatch) {
       matched.add(e);
       if (rowConv !== undefined) convIds.add(rowConv);
     }
@@ -1542,7 +1655,8 @@ function exactStopTargets(
     for (const e of entries) {
       if (
         (e.convId !== undefined && convIds.has(e.convId)) ||
-        convIds.has(e.id)
+        convIds.has(e.id) ||
+        (e.stopIntent?.convId !== undefined && convIds.has(e.stopIntent.convId))
       ) {
         matched.add(e);
       }
@@ -1578,7 +1692,7 @@ export function recordOwnerStopIntent(
   const nowIso = new Date((opts.now ?? Date.now)()).toISOString();
   const opId = opts.opId ?? `stop-${randomBytes(8).toString("hex")}`;
   return withStrictRegistryLock(path, (entries) => {
-    const { matched, convIds } = exactStopTargets(entries, target);
+    const { matched, convIds } = exactStopTargets(entries, target, "write");
     const revision = nextPolicyRevision(entries);
     const primaryConvId =
       (typeof target.convId === "string" && target.convId.length > 0 ? target.convId : undefined) ??
@@ -1595,15 +1709,16 @@ export function recordOwnerStopIntent(
     let created = false;
     const matchedIds: string[] = [];
     if (matched.size === 0) {
-      const entryId =
-        target.id ??
-        (target.managedName?.startsWith("h2a-")
-          ? target.managedName.slice(4)
-          : target.managedName) ??
-        primaryConvId;
-      if (!entryId) {
+      const parsedManaged =
+        target.managedName !== undefined ? parseManagedSessionName(target.managedName) : undefined;
+      const baseEntryId =
+        target.id ?? parsedManaged?.slug ?? target.managedName ?? primaryConvId;
+      if (!baseEntryId) {
         throw new Error("cannot persist owner stop intent without an exact session or conversation identity");
       }
+      const entryId = entries.some((e) => e.id === baseEntryId)
+        ? `${baseEntryId}-stop-${opId.slice(-6)}`
+        : baseEntryId;
       const synthetic: RegistryEntry = {
         id: entryId,
         tool: target.tool ?? "claude",
@@ -1613,7 +1728,7 @@ export function recordOwnerStopIntent(
         lastSeenAt: nowIso,
         source: "run",
         sessionClass: "human",
-        label: target.label ?? entryId,
+        label: target.label ?? baseEntryId,
         ...(target.managedName !== undefined ? { tmuxSession: target.managedName } : {}),
         ...(primaryConvId !== undefined ? { convId: primaryConvId } : {}),
         restorePolicy: "manual",
@@ -1629,9 +1744,16 @@ export function recordOwnerStopIntent(
         e.restorePolicy = "manual";
         e.restorePolicyUpdatedAt = nowIso;
         e.restorePolicyRevision = revision;
+        if (primaryConvId !== undefined && !isExactConversationId(e.convId, e.label)) {
+          e.convId = primaryConvId;
+        }
+        if (target.cwd !== undefined && e.cwd === homedir() && target.cwd !== homedir()) {
+          e.cwd = target.cwd;
+        }
+        const rowConv = entryExactConvId(e) ?? primaryConvId;
         e.stopIntent = {
           ...intent,
-          ...(isExactConversationId(e.convId, e.label) ? { convId: e.convId } : {}),
+          ...(rowConv !== undefined ? { convId: rowConv } : {}),
         };
         matchedIds.push(e.id);
       }
@@ -1656,7 +1778,7 @@ export function recordOwnerStopIntent(
  * automatic restore and clicks remain suspended until an explicit named resume succeeds.
  */
 export function finalizeOwnerStopIntent(
-  target: Pick<OwnerStopTarget, "id" | "managedName" | "convId">,
+  target: Pick<OwnerStopTarget, "id" | "managedName" | "convId" | "kind">,
   outcome: {
     opId: string;
     state: Exclude<OwnerStopEffectState, "pending">;
@@ -1668,7 +1790,7 @@ export function finalizeOwnerStopIntent(
   const path = opts.path ?? resolveRegistryPath();
   const nowIso = new Date((opts.now ?? Date.now)()).toISOString();
   return withStrictRegistryLock(path, (entries) => {
-    const { matched } = exactStopTargets(entries, target);
+    const { matched } = exactStopTargets(entries, target, "write");
     for (const e of entries) {
       if (e.stopIntent?.opId === outcome.opId) {
         matched.add(e);
@@ -1824,7 +1946,11 @@ export function markStoppedByOwner(
   const policy: RegistryRestorePolicy = opts.policy ?? "manual";
   const nowIso = new Date((opts.now ?? Date.now)()).toISOString();
   return withStrictRegistryLock(path, (entries) => {
-    const { matched, convIds } = exactStopTargets(entries, target);
+    const { matched, convIds } = exactStopTargets(
+      entries,
+      target,
+      policy === "auto" ? "read" : "write",
+    );
     const revision = nextPolicyRevision(entries);
     if (matched.size === 0) {
       if (policy !== "manual") {
@@ -1833,16 +1959,17 @@ export function markStoppedByOwner(
       const primaryConvId =
         (typeof target.convId === "string" && target.convId.length > 0 ? target.convId : undefined) ??
         [...convIds][0];
-      const entryId =
-        target.id ??
-        (target.managedName?.startsWith("h2a-")
-          ? target.managedName.slice(4)
-          : target.managedName) ??
-        primaryConvId;
-      if (!entryId) {
+      const parsedManaged =
+        target.managedName !== undefined ? parseManagedSessionName(target.managedName) : undefined;
+      const baseEntryId =
+        target.id ?? parsedManaged?.slug ?? target.managedName ?? primaryConvId;
+      if (!baseEntryId) {
         return { entries, result: 0, save: false };
       }
       const opId = `stop-${randomBytes(8).toString("hex")}`;
+      const entryId = entries.some((e) => e.id === baseEntryId)
+        ? `${baseEntryId}-stop-${opId.slice(-6)}`
+        : baseEntryId;
       entries.push({
         id: entryId,
         tool: target.tool ?? "claude",
@@ -1852,7 +1979,7 @@ export function markStoppedByOwner(
         lastSeenAt: nowIso,
         source: "run",
         sessionClass: "human",
-        label: target.label ?? entryId,
+        label: target.label ?? baseEntryId,
         ...(target.managedName !== undefined ? { tmuxSession: target.managedName } : {}),
         ...(primaryConvId !== undefined ? { convId: primaryConvId } : {}),
         restorePolicy: "manual",
@@ -2080,15 +2207,28 @@ function applyEnroll(
 
   if (input.restorePolicy === "auto") {
     // ARCH.md §1 L3.1: explicit named human resume clears prior manual-stop
-    // posture ONLY on rows matching the EXACT conversation identity — NEVER on
-    // a homonymous terminal/tmuxSession belonging to another conversation.
+    // posture ONLY on rows matching the EXACT conversation identity (or a
+    // convId-less stop on the same canonical slug) — NEVER on a homonymous
+    // terminal/tmuxSession belonging to another conversation.
     const rearmRevision = entry.restorePolicyRevision ?? nextPolicyRevision(entries);
+    const entrySlugs = new Set<string>();
+    for (const candidate of [
+      entry.tmuxSession,
+      isManagedLocalKind(entry.kind) ? entry.id : undefined,
+      entry.label,
+    ]) {
+      const slug = canonicalStopSlug(candidate);
+      if (slug !== undefined) entrySlugs.add(slug);
+    }
     for (const other of entries) {
       if (other.id === entry.id || !isEntryStoppedByOwner(other)) continue;
+      const otherConv = entryExactConvId(other);
       const sameConv =
         nextConv !== undefined &&
-        (other.convId === nextConv || other.id === nextConv);
-      if (sameConv) {
+        (otherConv === nextConv || other.convId === nextConv || other.id === nextConv);
+      const sameConvLessSlug =
+        otherConv === undefined && entryMatchesCanonicalSlugs(other, entrySlugs);
+      if (sameConv || sameConvLessSlug) {
         other.restorePolicy = "auto";
         other.restorePolicyUpdatedAt = now;
         other.restorePolicyRevision = rearmRevision;

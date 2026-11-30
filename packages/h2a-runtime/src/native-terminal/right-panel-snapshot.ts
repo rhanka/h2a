@@ -1049,7 +1049,26 @@ export function resolvePinnedRowsForGroup(args: {
   const claudeProjectsDir = join(home, ".claude", "projects");
 
   const pinned: RightPanelPinnedRow[] = group.pinned.map((pin) => {
-    const ownerStop = isConversationStoppedByOwner(registryEntries, { convId: pin.convId });
+    const reg = latestByConvId.get(pin.convId);
+    const pinRawRunName =
+      reg !== undefined
+        ? reg.tmuxSession !== undefined
+          ? reg.tmuxSession.startsWith("h2a-")
+            ? reg.tmuxSession.slice(4)
+            : (reg.label ?? pin.label)
+          : isManagedLocalKind(reg.kind)
+            ? reg.id.startsWith("h2a-")
+              ? reg.id.slice(4)
+              : reg.id
+            : (reg.label ?? pin.label)
+        : pin.label;
+    const pinRunSlug = safePinnedRunSlug(pinRawRunName);
+    const pinManagedName = localSessionName(slugify(pinRunSlug));
+    const ownerStop = isConversationStoppedByOwner(registryEntries, {
+      convId: pin.convId,
+      id: pinRunSlug,
+      managedName: reg?.tmuxSession ?? pinManagedName,
+    });
     const live = liveByConvId?.get(pin.convId);
     if (live !== undefined) {
       return {
@@ -1097,20 +1116,9 @@ export function resolvePinnedRowsForGroup(args: {
       };
     }
 
-    const reg = latestByConvId.get(pin.convId);
     if (reg !== undefined && resumeArgvVerified(reg.tool)) {
-      const rawRunName =
-        reg.tmuxSession !== undefined
-          ? reg.tmuxSession.startsWith("h2a-")
-            ? reg.tmuxSession.slice(4)
-            : (reg.label ?? pin.label)
-          : isManagedLocalKind(reg.kind)
-            ? reg.id.startsWith("h2a-")
-              ? reg.id.slice(4)
-              : reg.id
-            : (reg.label ?? pin.label);
-      const runSlug = safePinnedRunSlug(rawRunName);
-      const managedName = localSessionName(slugify(runSlug));
+      const runSlug = pinRunSlug;
+      const managedName = pinManagedName;
       const tab: LayoutTab = {
         cwd: reg.cwd,
         label: runSlug,

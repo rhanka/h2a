@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import {
+  BARE_INTERACTIVE_RESTORE_ARGS,
   H2A_NATIVE_VERBS,
   H2A_RUNTIME_CLI_API_VERSION,
   evaluateInteractiveOwnerBareContext,
@@ -239,5 +240,15 @@ test("L3.2: bare interactive owner TTY routes to restore iff stdin+stdout TTY an
       sessionFiches: [{ leaderPid: 200, leaderStartTime: 2000, bootId: "old-boot" }],
     }),
     { allowed: true },
+  );
+});
+
+test("Inc3.1 Blocker 1: bare interactive h2a stays in safe consultation mode (restore --lazy) before L5", () => {
+  assert.deepEqual([...BARE_INTERACTIVE_RESTORE_ARGS], ["restore", "--lazy"]);
+  const binHeavySrc = readFileSync(join(ROOT, "packages", "h2a", "src", "bin-heavy.ts"), "utf8");
+  assert.match(
+    binHeavySrc,
+    /if\s*\(__bareInteractiveRestore\)[\s\S]*?\.\.\.BARE_INTERACTIVE_RESTORE_ARGS/,
+    "bin-heavy.ts must forward BARE_INTERACTIVE_RESTORE_ARGS (restore --lazy) for bare interactive h2a",
   );
 });
