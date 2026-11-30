@@ -1,5 +1,3 @@
-import type { DiagramViewRefusal } from "../../focus-build.js";
-
 export interface FocusExtractedRefusal {
   readonly code: string;
   readonly message: string;
@@ -37,7 +35,7 @@ export function extractFocusRefusals(error: unknown): {
         typeof (error as { sectionId?: unknown }).sectionId === "string"
           ? (error as { sectionId: string }).sectionId
           : undefined;
-      const refusals: FocusExtractedRefusal[] = (maybeDiagnostics as readonly DiagramViewRefusal[]).map((d) => ({
+      const refusals: FocusExtractedRefusal[] = (maybeDiagnostics as readonly FocusExtractedRefusal[]).map((d) => ({
         code: d.code,
         ...(sectionId !== undefined ? { sectionId } : {}),
         slot: d.slot,
@@ -45,9 +43,11 @@ export function extractFocusRefusals(error: unknown): {
         neededPx: d.neededPx,
         allocatedPx: d.allocatedPx,
         ...(d.text !== undefined ? { text: d.text } : {}),
-        message: `${d.code} ${d.slot} ${d.entityId} needed ${d.neededPx}px > ${d.allocatedPx}px${
+        message: d.message ?? (d.neededPx === undefined || d.allocatedPx === undefined
+          ? message
+          : `${d.code} ${d.slot} ${d.entityId} needed ${d.neededPx}px > ${d.allocatedPx}px${
           d.text === undefined ? "" : ` « ${d.text} »`
-        }`
+        }`)
       }));
       return { message, refusals };
     }

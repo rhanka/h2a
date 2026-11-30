@@ -83,7 +83,9 @@ test("focus/SKILL.md delimits a neutral writing block with FOCUS-WRITING-START/F
   assert.match(writingBlock, /20 words per sentence, 60 per paragraph/);
   assert.match(writingBlock, /25 words per sentence, 80 per block/);
   assert.match(writingBlock, /quantities, dates, durations and percentages in digits/);
-  assert.match(writingBlock, /diagramResolver/);
+  assert.match(writingBlock, /sourceRef.*renderComponent/);
+  assert.match(writingBlock, /buildDossierViews/);
+  assert.doesNotMatch(writingBlock, /\bdiagramType\b/);
 
   for (const pattern of FORBIDDEN_WRITING_PATTERNS) {
     assert.doesNotMatch(
