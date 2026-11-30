@@ -6,6 +6,10 @@
  * incident snapshot, one receipt per outcome. MCP stays disconnected.
  */
 export type {
+  DelegationClassDefinition,
+  DelegationClassMember,
+  DelegationClassMemberObject,
+  DelegationClassOrderEdge,
   DelegationEffort,
   DelegationExclusion,
   DelegationIncident,
@@ -17,12 +21,14 @@ export type {
   DelegationQuotaEntry,
   DelegationReceipt,
   DelegationRequest,
+  DelegationRetired,
   DelegationRule,
   DelegationSeat,
   DelegationSelected,
   DelegationSnapshot,
   DelegationStatus,
-  DelegationTarget
+  DelegationTarget,
+  DelegationTargetOrderEdge
 } from "./types.js";
 export { DelegationRouterError } from "./types.js";
 export {
@@ -30,7 +36,7 @@ export {
   DELEGATION_KINDS,
   DELEGATION_PROFILES
 } from "./types.js";
-export { loadPolicyFile, parsePolicy, resolveTargetKey, effectiveModel } from "./policy.js";
+export { isRetiredModel, loadPolicyFile, parsePolicy, resolveClassTargets, resolveTargetKey, effectiveModel } from "./policy.js";
 export { DELEGATION_POLICY_VERSION } from "./policy.js";
 export { routeDelegation } from "./selector.js";
 export type { RouteInputs } from "./selector.js";

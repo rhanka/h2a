@@ -105,16 +105,51 @@ export interface DelegationTarget {
   readonly source: string;
 }
 
-export interface DelegationOrderEdge {
+export interface DelegationTargetOrderEdge {
   readonly target: string;
   readonly after?: string;
   readonly on?: readonly string[];
 }
 
+export interface DelegationClassOrderEdge {
+  readonly class: string;
+  readonly afterClass?: string;
+  readonly on?: readonly string[];
+}
+
+export type DelegationOrderEdge = DelegationTargetOrderEdge | DelegationClassOrderEdge;
+
+/** One class member: a target key, or a (model, effort) pair with attestation. */
+export interface DelegationClassMemberObject {
+  readonly model: string;
+  readonly effort: DelegationEffort;
+  readonly attested: boolean;
+  readonly note?: string;
+}
+
+export type DelegationClassMember = string | DelegationClassMemberObject;
+
+export interface DelegationClassDefinition {
+  readonly description: string;
+  readonly members: readonly DelegationClassMember[];
+}
+
+export interface DelegationRetired {
+  readonly model: string;
+  readonly reason: string;
+  readonly since: string;
+}
+
 export interface DelegationRule {
   readonly role: string;
-  readonly allow: readonly string[];
-  readonly deny: readonly string[];
+  /** Legacy target-based allow (deprecated): absent when allowClasses is set. */
+  readonly allow?: readonly string[];
+  /** Legacy target-based deny (deprecated): absent when allowClasses is set. */
+  readonly deny?: readonly string[];
+  /** Class-based allow (default): no frozen target when set. */
+  readonly allowClasses?: readonly string[];
+  /** Class-based deny (default): no frozen target when set. */
+  readonly denyClasses?: readonly string[];
   readonly order: readonly DelegationOrderEdge[];
   readonly review?: boolean;
   readonly effort?: DelegationEffort;
@@ -135,8 +170,8 @@ export interface DelegationPolicy {
   readonly project: string;
   readonly review: { readonly count: number; readonly distinctEffectiveModel: boolean; readonly source: string };
   readonly snapshotMaxAgeH: number;
-  readonly classes: Readonly<Record<string, unknown>>;
-  readonly retired?: readonly { readonly model: string; readonly reason: string; readonly since: string }[];
+  readonly classes: Readonly<Record<string, DelegationClassDefinition>>;
+  readonly retired?: readonly DelegationRetired[];
   readonly targets: Readonly<Record<string, DelegationTarget>>;
   readonly roles: Readonly<Record<string, readonly string[]>>;
   readonly taskRules: Readonly<Record<string, string>>;

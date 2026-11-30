@@ -4,7 +4,7 @@
  * same receipt. It reads the expiring quota override and the timestamped,
  * bounded incident snapshot; it starts nothing and touches no transport.
  */
-import { effectiveModel, resolveTargetKey } from "./policy.js";
+import { effectiveModel, isRetiredModel, resolveClassTargets, resolveTargetKey } from "./policy.js";
 import { normalizeWorkspace, renderLaunch } from "./render.js";
 import { DelegationRouterError } from "./types.js";
 import type {
@@ -200,6 +200,45 @@ export function routeDelegation(inputs: RouteInputs): DelegationReceipt {
     );
   }
 
+  const isClassRule = (rule as { allowClasses?: unknown }).allowClasses !== undefined;
+  const roleMembers = policy.roles[rule.role] as readonly string[];
+
+  // Class-based allow set: resolve every allowed class to exact targets,
+  // minus denied classes, intersected with the role. Retired models never
+  // route, even when a class still names them.
+  let allowedSet: Set<string> | undefined;
+  let deniedSet: Set<string> | undefined;
+  const classTargets = new Map<string, string[]>();
+  const orderedSet = new Set<string>();
+  if (isClassRule) {
+    const allowClasses = (rule as { allowClasses: readonly string[] }).allowClasses;
+    const denyClasses = (rule as { denyClasses: readonly string[] }).denyClasses;
+    allowedSet = new Set<string>();
+    for (const c of allowClasses) {
+      for (const k of resolveClassTargets(policy, c)) allowedSet.add(k);
+    }
+    deniedSet = new Set<string>();
+    for (const c of denyClasses) {
+      for (const k of resolveClassTargets(policy, c)) deniedSet.add(k);
+    }
+    for (const k of [...allowedSet]) {
+      if (deniedSet.has(k)) allowedSet.delete(k);
+    }
+    for (const k of [...allowedSet]) {
+      const target = policy.targets[k] as { model: string | null } | undefined;
+      if (target === undefined || isRetiredModel(policy, target.model)) allowedSet.delete(k);
+    }
+    for (const edge of rule.order) {
+      if (!("class" in edge)) continue;
+      const cls = (edge as { class: string }).class;
+      const expanded = resolveClassTargets(policy, cls).filter(
+        (k) => allowedSet !== undefined && allowedSet.has(k)
+      );
+      classTargets.set(cls, expanded);
+      for (const k of expanded) orderedSet.add(k);
+    }
+  }
+
   // A pin narrows the route; it can never grant a model.
   let pinKey: string | undefined;
   if (request.onlyModel !== undefined) {
@@ -207,21 +246,41 @@ export function routeDelegation(inputs: RouteInputs): DelegationReceipt {
     if (pinKey === undefined) {
       return refused(withSources, "invalid_pin", `Unknown model pin ${JSON.stringify(request.onlyModel)}.`, []);
     }
-    const roleMembers = policy.roles[rule.role] as readonly string[];
-    if (!roleMembers.includes(pinKey) || !rule.allow.includes(pinKey) || rule.deny.includes(pinKey)) {
-      return refused(
-        withSources,
-        "policy_denied",
-        `${(policy.targets[pinKey] as { label: string }).label} is not permitted for ${request.kind} (${policy.policyRevision}).`,
-        [{ target: pinKey, cause: "policy_denied", source: rule.sources[0] }]
-      );
+    if (isClassRule) {
+      if (!roleMembers.includes(pinKey) || !(allowedSet as Set<string>).has(pinKey)) {
+        return refused(
+          withSources,
+          "policy_denied",
+          `${(policy.targets[pinKey] as { label: string }).label} is not permitted for ${request.kind} (${policy.policyRevision}).`,
+          [{ target: pinKey, cause: "policy_denied", source: rule.sources[0] }]
+        );
+      }
+      const pinned = policy.targets[pinKey] as { model: string | null };
+      if (isRetiredModel(policy, pinned.model)) {
+        return refused(
+          withSources,
+          "policy_denied",
+          `${pinned.model} is retired and cannot be routed (${policy.policyRevision}).`,
+          [{ target: pinKey, cause: "policy_denied", source: rule.sources[0] }]
+        );
+      }
+    } else {
+      if (!roleMembers.includes(pinKey) || !rule.allow!.includes(pinKey) || rule.deny!.includes(pinKey)) {
+        return refused(
+          withSources,
+          "policy_denied",
+          `${(policy.targets[pinKey] as { label: string }).label} is not permitted for ${request.kind} (${policy.policyRevision}).`,
+          [{ target: pinKey, cause: "policy_denied", source: rule.sources[0] }]
+        );
+      }
     }
   }
 
-  const allowed = (key: string): boolean =>
-    (policy.roles[rule.role] as readonly string[]).includes(key) &&
-    rule.allow.includes(key) &&
-    !rule.deny.includes(key);
+  const allowed = (key: string): boolean => {
+    if (!(policy.roles[rule.role] as readonly string[]).includes(key)) return false;
+    if (isClassRule) return (allowedSet as Set<string>).has(key);
+    return rule.allow!.includes(key) && !rule.deny!.includes(key);
+  };
 
   // Effective author for the independent-review check (aliases count as the author).
   let authorIdentity: string | undefined;
@@ -295,7 +354,9 @@ export function routeDelegation(inputs: RouteInputs): DelegationReceipt {
       }
     }
     if ((snapshot.unverified ?? []).some((u) => seatMatches(u, seatKeys))) return "availability_unknown";
-    const seat = (snapshot.seats ?? []).find((s) => seatMatches(s.target, [key]));
+    const seatKeysForSeat: string[] = [key, ...target.aliases];
+    if (target.model !== null) seatKeysForSeat.push(target.model);
+    const seat = (snapshot.seats ?? []).find((s) => seatMatches(s.target, seatKeysForSeat));
     if (seat === undefined) return "availability_unknown";
     return undefined;
   };
@@ -303,28 +364,10 @@ export function routeDelegation(inputs: RouteInputs): DelegationReceipt {
   const requested: DelegationEffort =
     rule.effort ?? request.effort ?? (request.kind === "build" ? "xhigh" : "max");
 
-  // Allowed in principle but outside this automatic sequence: pre-mark each
-  // unordered target with its own cause as an observation (never a grant), so
-  // ready and deferred receipts carry the same complete exclusion picture.
-  for (const key of rule.allow) {
-    if (rule.order.some((edge) => edge.target === key) || !allowed(key)) continue;
-    const own = providerCause(key);
-    if (own !== undefined) observations.set(key, [own]);
-    reasons.set(key, "outside_fallback_order");
-  }
-
-  for (const edge of rule.order) {
-    const key = edge.target;
-    if (!allowed(key)) continue;
-    if (edge.after !== undefined && !((edge.on ?? []).includes(reasons.get(edge.after) as string))) {
-      const own = providerCause(key);
-      if (own !== undefined) observations.set(key, [own]);
-      reasons.set(key, "outside_fallback_order");
-      continue;
-    }
+  const tryTarget = (key: string): DelegationReceipt | undefined => {
     if (pinKey !== undefined && key !== pinKey) {
       reasons.set(key, "pin_mismatch");
-      continue;
+      return undefined;
     }
     const target = policy.targets[key] as { model: string; profile: string };
     if (
@@ -334,16 +377,16 @@ export function routeDelegation(inputs: RouteInputs): DelegationReceipt {
       target.model.toLowerCase() === authorIdentity
     ) {
       reasons.set(key, "same_author");
-      continue;
+      return undefined;
     }
     const cause = providerCause(key);
     if (cause !== undefined) {
       reasons.set(key, cause);
-      continue;
+      return undefined;
     }
     if (requested !== "max" && EFFORT_RANK[requested] > capRank(policy, key)) {
       reasons.set(key, "effort_unsupported");
-      continue;
+      return undefined;
     }
     const launchEffort: DelegationEffort =
       requested === "max" ? (policy.targets[key] as { maxEffort: DelegationEffort }).maxEffort : requested;
@@ -361,6 +404,77 @@ export function routeDelegation(inputs: RouteInputs): DelegationReceipt {
       evidence,
       resets
     );
+  };
+
+  if (isClassRule) {
+    // Allowed in principle but outside this automatic sequence: pre-mark each
+    // unordered target with its own cause as an observation (never a grant).
+    for (const key of allowedSet as Set<string>) {
+      if (orderedSet.has(key) || !allowed(key)) continue;
+      const own = providerCause(key);
+      if (own !== undefined) observations.set(key, [own]);
+      reasons.set(key, "outside_fallback_order");
+    }
+    for (const edge of rule.order) {
+      if (!("class" in edge)) continue;
+      const cls = (edge as { class: string }).class;
+      const afterClass = (edge as { afterClass?: string }).afterClass;
+      const on = (edge as { on?: readonly string[] }).on ?? [];
+      const members = classTargets.get(cls) ?? [];
+      if (afterClass !== undefined) {
+        const afterMembers = classTargets.get(afterClass) ?? [];
+        if (afterMembers.length > 0) {
+          let gated = true;
+          for (const prev of afterMembers) {
+            const r = reasons.get(prev);
+            if (r === undefined || !on.includes(r)) {
+              gated = false;
+              break;
+            }
+          }
+          if (!gated) {
+            for (const key of members) {
+              if (!allowed(key) || reasons.has(key)) continue;
+              const own = providerCause(key);
+              if (own !== undefined) observations.set(key, [own]);
+              reasons.set(key, "outside_fallback_order");
+            }
+            continue;
+          }
+        }
+      }
+      for (const key of members) {
+        if (!allowed(key)) continue;
+        if (reasons.has(key) && reasons.get(key) === "outside_fallback_order") continue;
+        const receipt = tryTarget(key);
+        if (receipt !== undefined) return receipt;
+      }
+    }
+    return deferredReceipt(withSources, request, policy, ruleName, reasons, observations, evidence, resets);
+  }
+
+  // Allowed in principle but outside this automatic sequence: pre-mark each
+  // unordered target with its own cause as an observation (never a grant), so
+  // ready and deferred receipts carry the same complete exclusion picture.
+  for (const key of rule.allow!) {
+    if (rule.order.some((edge) => "target" in edge && edge.target === key) || !allowed(key)) continue;
+    const own = providerCause(key);
+    if (own !== undefined) observations.set(key, [own]);
+    reasons.set(key, "outside_fallback_order");
+  }
+
+  for (const edge of rule.order) {
+    if (!("target" in edge)) continue;
+    const key = edge.target;
+    if (!allowed(key)) continue;
+    if (edge.after !== undefined && !((edge.on ?? []).includes(reasons.get(edge.after) as string))) {
+      const own = providerCause(key);
+      if (own !== undefined) observations.set(key, [own]);
+      reasons.set(key, "outside_fallback_order");
+      continue;
+    }
+    const receipt = tryTarget(key);
+    if (receipt !== undefined) return receipt;
   }
 
   return deferredReceipt(withSources, request, policy, ruleName, reasons, observations, evidence, resets);
@@ -394,22 +508,55 @@ function buildExcluded(
   reasons: Map<string, string>,
   observations: Map<string, string[]>,
   evidence: Map<string, string>,
-  resets: Map<string, string>
+  resets: Map<string, string>,
+  selectedKey?: string
 ): { target: string; cause: string; evidence?: string; resetsAt?: string; observations?: readonly string[]; source?: string }[] {
   const { role, rule } = candidateKeys(policy, ruleName);
   const excluded: { target: string; cause: string; evidence?: string; resetsAt?: string; observations?: readonly string[]; source?: string }[] = [];
+  const isClass = (rule as { allowClasses?: unknown }).allowClasses !== undefined;
+  let allowedSet: Set<string> | undefined;
+  let deniedSet: Set<string> | undefined;
+  if (isClass) {
+    allowedSet = new Set<string>();
+    for (const c of (rule as { allowClasses: readonly string[] }).allowClasses) {
+      for (const k of resolveClassTargets(policy, c)) allowedSet.add(k);
+    }
+    deniedSet = new Set<string>();
+    for (const c of (rule as { denyClasses: readonly string[] }).denyClasses) {
+      for (const k of resolveClassTargets(policy, c)) deniedSet.add(k);
+    }
+    for (const k of [...allowedSet]) {
+      if ((deniedSet as Set<string>).has(k)) allowedSet.delete(k);
+    }
+  }
   for (const key of Object.keys(policy.targets)) {
-    if (rule.deny.includes(key)) {
-      excluded.push({ target: key, cause: "policy_denied", source: rule.sources[0] });
-      continue;
-    }
-    if (!role.includes(key)) {
-      excluded.push({ target: key, cause: "role_not_permitted" });
-      continue;
-    }
-    if (!rule.allow.includes(key)) {
-      excluded.push({ target: key, cause: "policy_denied", source: rule.sources[0] });
-      continue;
+    if (key === selectedKey) continue;
+    if (isClass) {
+      if (!role.includes(key)) {
+        excluded.push({ target: key, cause: "role_not_permitted" });
+        continue;
+      }
+      if ((deniedSet as Set<string>).has(key)) {
+        excluded.push({ target: key, cause: "policy_denied", source: rule.sources[0] });
+        continue;
+      }
+      if (!(allowedSet as Set<string>).has(key)) {
+        excluded.push({ target: key, cause: "policy_denied", source: rule.sources[0] });
+        continue;
+      }
+    } else {
+      if (rule.deny!.includes(key)) {
+        excluded.push({ target: key, cause: "policy_denied", source: rule.sources[0] });
+        continue;
+      }
+      if (!role.includes(key)) {
+        excluded.push({ target: key, cause: "role_not_permitted" });
+        continue;
+      }
+      if (!rule.allow!.includes(key)) {
+        excluded.push({ target: key, cause: "policy_denied", source: rule.sources[0] });
+        continue;
+      }
     }
     const cause = reasons.get(key) ?? "outside_fallback_order";
     const entry: { target: string; cause: string; evidence?: string; resetsAt?: string; observations?: readonly string[]; source?: string } = {
@@ -508,7 +655,7 @@ function readyReceipt(
     },
     launch,
     reason,
-    excluded: buildExcluded(policy, ruleName, reasons, observations, evidence, resets)
+    excluded: buildExcluded(policy, ruleName, reasons, observations, evidence, resets, key)
   };
 }
 
