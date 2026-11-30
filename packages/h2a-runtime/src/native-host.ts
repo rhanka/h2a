@@ -15,7 +15,7 @@
 import { spawnSync } from "node:child_process";
 import { sanitizeEnvJson, type MaterializedSeat } from "./cli-seat-materialization.js";
 import { randomUUID } from "node:crypto";
-import { accessSync, constants, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -675,6 +675,18 @@ export function startNativeSession(
   if (metadata.sessionClass !== undefined) {
     env[SESSION_CLASS_ENV] = metadata.sessionClass;
   }
+  // Interactive end-record (muse-v0-wave2-fix): muse structured launches get a
+  // durable run-state dir; the wrapper writes exit.json + exit.tail there.
+  // Best-effort: a failed mkdir means no record, never a failed launch.
+  if (profile === "muse" && metadata.terminateOnAgentExit) {
+    try {
+      const dir = join(effectiveCwd, ".h2a", "runs", slug);
+      mkdirSync(dir, { recursive: true });
+      env["H2A_EXIT_RECORD_DIR"] = dir;
+    } catch {
+      // No record; the session still starts.
+    }
+  }
   const runCreate = () => {
     const envDir = mkdtempSync(join(tmpdir(), "h2a-native-env-"));
     const envFile = join(envDir, "env.json");
@@ -778,6 +790,15 @@ export async function startNativeSessionSingleShot(
   stampDirectRoutingScrub(env);
   if (metadata.sessionClass !== undefined) {
     env[SESSION_CLASS_ENV] = metadata.sessionClass;
+  }
+  if (profile === "muse" && metadata.terminateOnAgentExit) {
+    try {
+      const dir = join(effectiveCwd, ".h2a", "runs", slug);
+      mkdirSync(dir, { recursive: true });
+      env["H2A_EXIT_RECORD_DIR"] = dir;
+    } catch {
+      // No record; the session still starts.
+    }
   }
   const runSingleShot = async () => {
     const envDir = mkdtempSync(join(tmpdir(), "h2a-native-env-"));
