@@ -6412,7 +6412,7 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
     )
     .option(
       "--headless",
-      "run once and exit (Claude -p / Codex exec / AGY stream-json), recording output under .h2a/runs/<name>",
+      "run once and exit (Claude -p / Codex exec / AGY stream-json / Muse exec --prompt-file --json), recording output under .h2a/runs/<name>",
     )
     .option(
       "--background",
@@ -7031,7 +7031,7 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
             resultJson = join(runDir, "result.json");
             // Name admission above has completed. Retire the previous result
             // before returning a path or starting the new run-once supervisor.
-            if (profile === "agy") rmSync(resultJson, { force: true });
+            if (profile === "agy" || profile === "muse") rmSync(resultJson, { force: true });
             const headlessPromptInput =
               structuredLaunch && isAgentLaunchProfile(profile)
                 ? buildAgentLaunchStdin({
@@ -7302,8 +7302,8 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
               return;
             }
           }
-          const reportAgyCompletion = (): boolean => {
-            if (!(profile === "agy" && opts.headless && resultJson)) return false;
+          const reportHeadlessCompletion = (): boolean => {
+            if (!((profile === "agy" || profile === "muse") && opts.headless && resultJson)) return false;
             try {
               const completed = JSON.parse(readFileSync(resultJson, "utf8"));
               // The previous result was removed before this supervisor started.
@@ -7311,16 +7311,16 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
               if (!["h2a.run.failure", "h2a.run.completion"].includes(completed.kind)) return false;
               launchGuard?.complete();
               if (opts.json) process.stdout.write(`${JSON.stringify({ ...completed, launchId: slug, result: { path: resultJson }, logs: { path: outputLog } })}\n`);
-              else process.stderr.write(`[h2a] ${completed.error ?? "AGY run completed"}\n`);
+              else process.stderr.write(`[h2a] ${completed.error ?? (profile === "muse" ? "Muse" : "AGY") + " run completed"}\n`);
               process.exitCode = completed.state === "done" ? 0 : 1;
               return true;
             } catch { return false; } // Still running; the durable result may appear later.
           };
-          if (profile === "agy" && opts.headless && resultJson) {
+          if ((profile === "agy" || profile === "muse") && opts.headless && resultJson) {
             // A fast provider refusal may finish before the host PID probe.
             // Return that typed completion rather than a misleading PID error.
             for (let attempt = 0; attempt < 5; attempt++) {
-              if (reportAgyCompletion()) return;
+              if (reportHeadlessCompletion()) return;
               sleepSync(50);
             }
           }
@@ -7341,7 +7341,7 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
                 : undefined;
           if (structuredLaunch && pid === undefined) {
             // The supervisor can publish and exit DURING the PID probe.
-            if (reportAgyCompletion()) return;
+            if (reportHeadlessCompletion()) return;
             cleanupHeadlessPromptFile(promptFile);
             // OWN-CLEANUP, deliberately NOT resolver-derived (F1 sorting):
             // `name`/`sessionHost` are the session and host THIS command
