@@ -56,25 +56,42 @@ export const H2A_UPGRADE_CHECK_TTL_MS = 24 * 60 * 60 * 1000;
  */
 export const H2A_AUTO_UPGRADE_CHECK_TTL_MS = 60 * 60 * 1000;
 
-const STRICT_SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const STRICT_SEMVER =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?$/;
 
-/** Parse a strict X.Y.Z triple, or undefined if it is not one. */
-export function parseSemver(
-  v: string
-): { major: number; minor: number; patch: number } | undefined {
+/** Parse a strict SemVer X.Y.Z (with optional -prerelease), or undefined if invalid. */
+export function parseSemver(v: string): {
+  major: number;
+  minor: number;
+  patch: number;
+  prerelease?: (string | number)[];
+} | undefined {
   const m = STRICT_SEMVER.exec(v.trim());
   if (!m) return undefined;
-  return { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]) };
+  const parsed: {
+    major: number;
+    minor: number;
+    patch: number;
+    prerelease?: (string | number)[];
+  } = {
+    major: Number(m[1]),
+    minor: Number(m[2]),
+    patch: Number(m[3]),
+  };
+  if (m[4]) {
+    parsed.prerelease = m[4]
+      .split(".")
+      .map((part) => (/^\d+$/.test(part) ? Number(part) : part));
+  }
+  return parsed;
 }
 
-/** True iff `latest` is a strictly higher X.Y.Z than `current`. */
+/** True iff `latest` is a strictly higher SemVer version than `current`. */
 export function isNewerVersion(latest: string, current: string): boolean {
   const a = parseSemver(latest);
   const b = parseSemver(current);
   if (!a || !b) return false;
-  if (a.major !== b.major) return a.major > b.major;
-  if (a.minor !== b.minor) return a.minor > b.minor;
-  return a.patch > b.patch;
+  return compareParsed(a, b) > 0;
 }
 
 /**
@@ -214,14 +231,48 @@ function swapMarkerPath(prefix: string): string {
   return join(prefix, "lib", "node_modules", ".h2a-upgrade-swap.json");
 }
 
+function comparePrerelease(
+  pa?: readonly (string | number)[],
+  pb?: readonly (string | number)[]
+): number {
+  const hasA = Boolean(pa?.length);
+  const hasB = Boolean(pb?.length);
+  if (!hasA && !hasB) return 0;
+  if (!hasA) return 1;
+  if (!hasB) return -1;
+  const len = Math.min(pa!.length, pb!.length);
+  for (let i = 0; i < len; i++) {
+    const ia = pa![i];
+    const ib = pb![i];
+    if (ia === ib) continue;
+    const aNum = typeof ia === "number";
+    const bNum = typeof ib === "number";
+    if (aNum && bNum) return ia > ib ? 1 : -1;
+    if (aNum !== bNum) return aNum ? -1 : 1;
+    return ia > ib ? 1 : -1;
+  }
+  if (pa!.length !== pb!.length) return pa!.length > pb!.length ? 1 : -1;
+  return 0;
+}
+
 function compareParsed(
-  a: { major: number; minor: number; patch: number },
-  b: { major: number; minor: number; patch: number }
+  a: {
+    major: number;
+    minor: number;
+    patch: number;
+    prerelease?: readonly (string | number)[];
+  },
+  b: {
+    major: number;
+    minor: number;
+    patch: number;
+    prerelease?: readonly (string | number)[];
+  }
 ): number {
   if (a.major !== b.major) return a.major > b.major ? 1 : -1;
   if (a.minor !== b.minor) return a.minor > b.minor ? 1 : -1;
   if (a.patch !== b.patch) return a.patch > b.patch ? 1 : -1;
-  return 0;
+  return comparePrerelease(a.prerelease, b.prerelease);
 }
 
 function satisfiesOneComparator(version: string, comp: string): boolean {
