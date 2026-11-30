@@ -429,7 +429,7 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
 
   it("bounds each paragraph and keeps structured inputs and completion criteria concise", () => {
     const doc = mutate(d => {
-      d.sections[0].markdown = "The side wall is close. ".repeat(10);
+      d.sections[0].markdown = "The side wall is close. ".repeat(13);
     });
     expect(refusalCodes(doc)).toContain("block_word_limit");
 
@@ -468,11 +468,11 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
     });
     expect(refusalCodes(twoSentenceCriterion)).toContain("completion_criterion_too_long");
 
-    const twentyThreeWordCriterion = mutate((d) => {
+    const twentyOneWordCriterion = mutate((d) => {
       d.sections[0].completionCriterion =
-        "The chosen garden shed location must be staked on the ground and approved by the neighbour before the builder starts pouring concrete tomorrow.";
+        "The chosen garden shed location must be staked on the ground and approved by the neighbour before the builder arrives tomorrow.";
     });
-    expect(refusalCodes(twentyThreeWordCriterion)).toContain("completion_criterion_too_long");
+    expect(refusalCodes(twentyOneWordCriterion)).toContain("completion_criterion_too_long");
 
     const over160CharCriterion = mutate((d) => {
       d.sections[0].completionCriterion =
@@ -489,18 +489,19 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
     const sentence = (n: number) => Array(n).fill("mot").join(" ") + ".";
     const check = (markdown: string) => refusalCodes(mutate(d => { d.sections[0].markdown = markdown; }));
     expect(check("### 2. Mesures\n\nVoir [le relevé](https://example.org/WP1). Il compte 12 sites.")).toEqual([]);
-    expect(check(sentence(15))).toEqual([]);
-    expect(check(Array(15).fill("mot").join(" ") + " ?")).toEqual([]);
+    expect(check(sentence(20))).toEqual([]);
+    expect(check(Array(20).fill("mot").join(" ") + " ?")).toEqual([]);
     expect(check("M. Dupont confirme. Le bureau vérifie. Le groupe conclut.")).toEqual([]);
     expect(check(Array(14).fill("mot").join(" ") + " 1 705.")).toEqual([]);
-    expect(check(sentence(16))).toEqual(["sentence_word_limit"]);
-    expect(check([15, 15, 10].map(sentence).join(" "))).toEqual([]);
-    expect(check([15, 15, 11].map(sentence).join("\n"))).toEqual(["block_word_limit"]);
+    expect(check(sentence(21))).toEqual(["sentence_word_limit"]);
+    expect(check([20, 20, 20].map(sentence).join(" "))).toEqual([]);
+    expect(check([20, 20, 20].map(sentence).join("\n"))).toEqual([]);
+    expect(check([20, 20, 20, 1].map(sentence).join(" "))).toEqual(["block_word_limit", "paragraph_sentence_limit"]);
     expect(check("- Fait. Cause.\n\n  Effet. Suite.")).toEqual([]);
-    expect(check("- " + sentence(15) + "\n\n  " + sentence(15) + " " + sentence(11))).toEqual(["block_word_limit"]);
+    expect(check("- " + sentence(20) + "\n\n  " + sentence(20) + " " + sentence(20) + " " + sentence(1))).toEqual(["block_word_limit"]);
     expect(check("Fait. Cause. Effet. Suite.")).toEqual(["paragraph_sentence_limit"]);
-    expect(check("- " + sentence(15) + "\n  " + sentence(15) + "\n  " + sentence(11))).toEqual(["block_word_limit"]);
-    expect(check("- " + sentence(15) + "\n- " + sentence(15) + "\n- " + sentence(15))).toEqual([]);
+    expect(check("- " + sentence(20) + "\n  " + sentence(20) + "\n  " + sentence(20))).toEqual([]);
+    expect(check("- " + sentence(20) + "\n- " + sentence(20) + "\n- " + sentence(20))).toEqual([]);
     expect(check("## Dossiers à vérifier\n\n**Tri local.** Sur 1 705 fiches, 126 sont classées vides. Elles représentent 82 copies distinctes.")).toEqual([]);
   });
 
@@ -725,5 +726,34 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
         path: `$.sections[${badTransitionLabel.sections.length - 1}].scene.relations.relation:a.b.attributes.label.value`,
       }),
     );
+  });
+});
+
+// Owner 30/11 length profile (body 20/60/3, annexes 25/80/3): non-regression on
+// the real engram dossier r10, stored as a byte copy in fixtures. The copy
+// does not pass the gate yet: this test pins the exact remaining refusals so
+// any prose shortening (or limit change) is visible immediately.
+describe("engram r10 copy keeps only over-length sentences under the owner profile", () => {
+  const engramR10 = (): DecisionDossierDocument =>
+    JSON.parse(readFileSync(new URL("./fixtures/engram-r10.json", import.meta.url), "utf8"));
+  it("the r10 copy is structurally valid", () => {
+    expect(validateDecisionDossierDocument(engramR10()).ok).toBe(true);
+  });
+  it("pins the exact remaining refusals: 21 sentences over 20 words plus the reading budget", () => {
+    const doc = engramR10();
+    expect(validateDecisionDossierDocument(doc).ok).toBe(true);
+    const refused = validateDecisionDossierForPresentation(doc);
+    expect(refused.ok).toBe(false);
+    if (refused.ok) return;
+    expect(refused.issues).toHaveLength(22);
+    const byCode: Record<string, number> = {};
+    for (const issue of refused.issues) byCode[issue.code] = (byCode[issue.code] ?? 0) + 1;
+    expect(byCode).toEqual({ sentence_word_limit: 21, reading_budget_exceeded: 1 });
+    expect(refused.issues.some((issue) => issue.code === "block_word_limit")).toBe(false);
+    expect(refused.issues.some((issue) => issue.code === "paragraph_sentence_limit")).toBe(false);
+    for (const issue of refused.issues) {
+      if (issue.code !== "sentence_word_limit") continue;
+      expect(issue.message).toMatch(/within 20 words/);
+    }
   });
 });

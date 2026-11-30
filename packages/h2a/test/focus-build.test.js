@@ -36,9 +36,9 @@ test('Focus, the portable kit and the Track copy apply the same prose profiles',
   }
   doc.sections[0].markdown = '## Fiches\n\n**Observation.** Le corpus contient 1 705 fiches. Le tri en classe 126 comme vides.\n\n- Vérifier les 82 copies.\n- Estimer le coût du navigateur.'
   assert.equal(gate(doc).ok, true)
-  doc.sections[0].markdown = Array(16).fill('mot').join(' ') + '.'
+  doc.sections[0].markdown = Array(21).fill('mot').join(' ') + '.'
   assert.equal(gate(doc).issues[0].code, 'sentence_word_limit')
-  assert.equal(gate(doc, { proseLimits: { body: { maxSentenceWords: 16 } } }).ok, true)
+  assert.equal(gate(doc, { proseLimits: { body: { maxSentenceWords: 21 } } }).ok, true)
 })
 
 test('builds an explicit benchmark report and preserves output on report gate failures', () => isolated(root => {
