@@ -80,8 +80,8 @@ test("focus/SKILL.md delimits a neutral writing block with FOCUS-WRITING-START/F
   assert.match(writingBlock, /ownerRequestQuote/);
   assert.match(writingBlock, /stakesLevel/);
   assert.match(writingBlock, /readingBudgetMinutes/);
-  assert.match(writingBlock, /15 words per sentence, 40 per paragraph/);
-  assert.match(writingBlock, /20 words per sentence, 50 per block/);
+  assert.match(writingBlock, /20 words per sentence, 60 per paragraph/);
+  assert.match(writingBlock, /25 words per sentence, 80 per block/);
   assert.match(writingBlock, /quantities, dates, durations and percentages in digits/);
   assert.match(writingBlock, /sourceRef.*renderComponent/);
   assert.match(writingBlock, /buildDossierViews/);

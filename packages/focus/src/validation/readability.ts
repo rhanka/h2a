@@ -28,8 +28,8 @@ export interface ReadabilityOptions {
 }
 
 export const PROSE_LIMITS = {
-  body: { maxSentenceWords: 15, maxBlockWords: 40, maxParagraphSentences: 3 },
-  annex: { maxSentenceWords: 20, maxBlockWords: 50, maxParagraphSentences: 3 },
+  body: { maxSentenceWords: 20, maxBlockWords: 60, maxParagraphSentences: 3 },
+  annex: { maxSentenceWords: 25, maxBlockWords: 80, maxParagraphSentences: 3 },
 } as const satisfies Record<"body" | "annex", ProseLimits>;
 
 function lengthLimits(scope: keyof ProseLengthOptions, options?: ProseLengthOptions): ProseLimits {

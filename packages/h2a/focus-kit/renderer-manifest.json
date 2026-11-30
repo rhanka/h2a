@@ -30,7 +30,7 @@
     "../../../scripts/build-focus-dossier.mjs": "2a671c6fbb0870363557fe1a3ae2a886cb9dcd334158d0159af00b266e1d1178",
     "../../focus/schemas/decision-dossier-document.v1.schema.json": "ce666588e36f1387818f1be6a2dd0f9b1285d6c1f7a18b695228eea8e2df2a16",
     "../../focus/src/validation/index.ts": "08e8865421218612a292e3c448565a2ffd5ff32f8850e75309e73eeb8f7fb161",
-    "../../focus/src/validation/readability.ts": "1b1f02028aaa7d241668aebe2a4343507322a4cad70744166465e0ccd013f628",
+    "../../focus/src/validation/readability.ts": "59e2ce44af621f4ba7b56e97251bba2d00eed8f3f748f23b7abf7e63b6a603ed",
     "../../focus/src/model.ts": "8d4309dbec42af5b5d2a0281d524bc0a1c81e489cb25101fdf8413552fbc5896",
     "../../focus/src/artifact/check.ts": "95e669e6180e5fed9692b3dbbf6422c70aef3dd460e84aa7f47e50c4e9bf7514",
     "../../focus/src/artifact/manifest.ts": "992c403cd76cb150a0bf6988e2e067f2f9a010961d5ede28567953673b5d596b",
@@ -57,7 +57,7 @@
     "src/themes.js": "d11b2016ea27678bfa2a35986389c189147cc86a1bb99de41d3f454e79d50caf",
     "src/validator.js": "3b6f8fcffa0e72d0e530a09438cccb54325837e9bc9dbad8a66edd7c75c3f185"
   },
-  "html": "3224e81659cc9f38745c4c2f09d2313242b96b41f56a548a2fa2db5194dffdcc",
-  "validator": "5b1ebbb74b28a297247a580d1c49a208b30553e5d0c6bbee75b31e7c4e8339f9",
+  "html": "a4016610462e8fc6efe8087a0f1c953bad05b195d4055de216e473920719da10",
+  "validator": "21c6a2e52446461405d6753d7c80536397882643f08df7e01a957e15d233b14e",
   "diagramViews": "626b5b6fef580dc0058859dcfe5e6558f32cf97e3f7563a32b663cb5de1b7689"
 }

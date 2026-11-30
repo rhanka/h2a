@@ -37,9 +37,9 @@ and digits for counts, measurements, percentages and dates. The essential point
 comes first in the author's words. Every heading and opening label is optional
 in the gate. Review their usefulness in the rendered document.
 
-The mobile profile C permits 15 words per sentence, 40 words per paragraph,
+The mobile profile C permits 20 words per sentence, 60 words per paragraph,
 list item or table cell, and 3 sentences per paragraph. Explanatory annexes use
-profile B, with limits of 20 words, 50 words and 3 sentences. Aim for 15 words
+profile B, with limits of 25 words, 80 words and 3 sentences. Aim for 20 words
 per sentence in an annex. A soft line break continues the same paragraph or
 list item. Headings have their own 100-character allowance. A paragraph that
 introduces a list and each item have independent budgets. Three commas, a

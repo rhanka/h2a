@@ -19,13 +19,13 @@ export interface ReadabilityOptions {
 }
 export declare const PROSE_LIMITS: {
     readonly body: {
-        readonly maxSentenceWords: 15;
-        readonly maxBlockWords: 40;
+        readonly maxSentenceWords: 20;
+        readonly maxBlockWords: 60;
         readonly maxParagraphSentences: 3;
     };
     readonly annex: {
-        readonly maxSentenceWords: 20;
-        readonly maxBlockWords: 50;
+        readonly maxSentenceWords: 25;
+        readonly maxBlockWords: 80;
         readonly maxParagraphSentences: 3;
     };
 };
@@ -48,12 +48,12 @@ export declare const READABILITY_LIMITS: {
     readonly maxOptionLabelLength: 100;
     readonly maxConsequenceLength: 160;
     readonly maxOptionBodyLength: 300;
-    readonly maxCellWords: 40;
-    readonly maxSentenceWords: 15;
+    readonly maxCellWords: 60;
+    readonly maxSentenceWords: 20;
     readonly maxInputLabelWords: 12;
     readonly maxInputLabelLength: 100;
     readonly maxCompletionCriterionSentences: 1;
-    readonly maxCompletionCriterionWords: 15;
+    readonly maxCompletionCriterionWords: 20;
     readonly maxCompletionCriterionLength: 160;
 };
 /** Check a structurally valid document; use ForPresentation for untrusted input. */
