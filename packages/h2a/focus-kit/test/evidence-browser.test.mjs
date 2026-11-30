@@ -65,9 +65,8 @@ test('consults complete evidence offline with bounded lines, inert text and focu
       assert.equal(await evidence.count(), 1, 'H1 must expose the evidence index');
       await page.getByRole('button', { name: /Fichier portable/ }).click();
       // DS renderSceneSvg draws the overview scene 1580 units wide: the 0.36 readability floor (569 px)
-      // fits inside the desktop DS lg container at 1440 px (`wide`) and falls back to `narrow` on mobile.
-      const variant = width < 600 ? 'narrow' : 'wide';
-      const diagramSvg = page.locator(`[data-renderer="r7"] .ds-diagram-mount[data-variant="${variant}"] .ds-diagram-svg`);
+      const diagramSvg = page.locator('.st-dossier__diagramViewport > svg');
+      await page.locator('[data-focus-diagram]').first().scrollIntoViewIfNeeded();
       await diagramSvg.waitFor({ state: 'visible' });
       const diagramViewBox = await diagramSvg.getAttribute('viewBox');
       const opener = page.getByRole('button', { name: 'Consulter Source long', exact: true });

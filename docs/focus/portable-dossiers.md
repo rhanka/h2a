@@ -35,10 +35,9 @@ permission, so the artifact rendering instead opens the original bytes in a
 new tab through a data link, with a label that says so. The present-decision
 skill requires opening the real output at 390 px and around 800 px inside the
 artifact shell before publishing, with the phone layout at 390 px and no
-sideways scroll: each diagram is picked from the room it really has (horizontal
-while it stays readable, column otherwise) and shown reduced, never upscaled,
-so an overflowing diagram is split rather than stretched. The glossary is labelled “Glossaire”, folded by
-default, and the reading column follows the design-system `lg` container.
+sideways scroll. The DS figure supplies its viewport and controls. The glossary
+is labelled “Glossaire”, folded by default, and the reading column follows the
+design-system `lg` container.
 
 ## Contract and readability
 
@@ -83,97 +82,38 @@ unused sequential codes. A question title that already starts with its code keep
 Disabled `interactions` remain source metadata. Markdown fields display as safe plain text, preserving
 line breaks; arbitrary markup, images and remote resources never execute.
 
-## Reusable ecosystem scenes
+## Diagram scenes
 
-Add at least one `diagram` section. Its `syntax` is `mermaid`, its `source` can be:
+Decision dossiers carry at least one diagram. Author a diagram-core semantic
+document in the section’s `scene` and supply `alt`, `syntax` and `source` for
+the Focus envelope. Select a profile with `scene.profileRefs`. The Focus
+schema reports a field-level error for the former `diagramType` field.
 
-| Reference | Coverage |
-| --- | --- |
-| `ecosystem:overview` | Coordination, distributed services, models, work, memory, visual components, apps and CLIs |
-| `ecosystem:models` | h2a runtime → llm-gateway → llm-mesh → Codex, Claude Code, Vibe |
-| `ecosystem:knowledge` | h2a, Track and Engram |
-| `ecosystem:interfaces` | Sentropic apps, design-system, cluster-mesh and commands |
+The DS accepts `generic@1`, `process@1`, `erd@1`, `generic@2` and `archimate@2`.
+The architecture profiles can be combined and carry the DS
+`diagram-presentation@2` and `ds-layout-hints@2` extensions.
+The Focus skill describes the section grammar. Existing ecosystem references
+such as `ecosystem:overview` and supported Mermaid inputs go through the DS
+source resolver. A supplied scene takes precedence and keeps its semantics.
 
-`packages/h2a/focus-kit/ecosystem.json` is a reusable versioned catalog with source paths. It depicts
-conceptual relationships, **not a live inventory**. Check the selected scene against the question and
-current implementation. A dossier can reference several scenes. Catalog references expand into ordinary
-Mermaid plus a diagram-core `SemanticDocument` in the embedded document; xyflow consumes that document
-with pan, pinch zoom, zoom/fit controls,
-keyboard focus and a textual relationship list. The page fits phone widths without horizontal overflow.
+## Portable and hosted rendering
 
-Custom diagrams accept this deliberately small Mermaid flowchart profile. Every declaration and edge
-occupies a separate line; direction is `LR`, `TB` or `TD`, IDs are lowercase, labels are plain text.
-Standalone `%%` comments are accepted, including those in expanded catalog documents:
+Svelte and Vue use the published `mountDossier` and stylesheet from
+`@sentropic/design-system-elements@0.6.0` for diagrams. The DS fold button
+hides descendants and internal links. External links can be routed
+to the collapsed container. The same controls work in document and artifact
+HTML and in the DS release reader.
+In the portable shell, diagram layout starts when the reader reaches the
+diagram in the viewport. Printing also renders diagrams farther down the page.
 
-```mermaid
-flowchart LR
-coordinator["h2a"]
-work["track"]
-coordinator -->|travail et décisions| work
-```
+The Node closure calls `buildDossierViews` from the same DS package. A release
+can carry the expanded and folded views in `views.json` alongside the canonical
+dossier. When labels overflow, the local preview shows the DS diagnostic and
+renders the other sections. A publication requires the DS to lay out every
+scene successfully.
 
-Unknown catalog references, unresolved edges, empty/oversized graphs, PlantUML and other Mermaid
-constructs refuse before output. Full Mermaid/PlantUML rendering is outside this adapter's profile.
-Do not quietly substitute an image for the requested interactive canvas.
-
-### diagram-core contract (design-system addendum 2)
-
-`DiagramNode.scene` is an optional plain JSON object containing the DS diagram-core
-`SemanticDocument`, profile `generic@1`. The HTML payload is `{document, views, build}`:
-`document.sections[].scene` is its only graph, with no parallel Focus node/edge model, and
-`views[<diagram section id>][<entity id>]` holds the DC-1 SVG views the build renders from that
-scene, a derived presentation rather than a second model. A supplied `scene` is
-authoritative for rendering and is preserved unchanged on rebuild. `syntax`, `source` and `alt`
-remain required for backward-compatible text fallbacks. Catalog references and supported custom
-flowcharts generate `scene` automatically.
-
-The exact envelope has `documentId: "document:<id>"`, `schemaVersion: {major:1,minor:1}`,
-`revision: 0`, `profileRefs: ["generic@1"]`, `typeDefinitions: {}`, `entities: {…}`,
-`relations: {…}`, `ports: {}`, `resources: {}` and `extensions: []`. Entity/relation records are
-keyed by their IDs. Entities have `{id:"entity:<id>", profile:"generic@1", type:"node"|"container",
-attributes:{name:{kind:"text",value:"<label>"}}}`. Links have `{id:"relation:<id>",
-profile:"generic@1", type:"link", endpoints:[{role:"source",target:"entity:a"},
-{role:"target",target:"entity:b"}], attributes:{label:{kind:"text",value:"…"}}}`; a missing label
-uses `attributes:{}`. Nesting uses `type:"contains"`, roles `parent` and `child`, with a container
-parent and at most one parent per child, without cycles. The PR description freezes a complete example.
-
-No view, geometry, position, direction or layout hint belongs in `scene`. Layout rules L-R1..L-R11
-belong to the DS engine. The build renders every entity with the DS DC-1 renderers (`renderCardSvg`
-and `renderZoneSvg` from `@sentropic/design-system-svelte/diagram-render`) and serializes the SVG
-views into `views`. Nodes and childless containers are 460×200 cards with a 2 px frame, an 8 px
-accent bar, the element kind as kicker and its name as title. Containers with children are zones
-with an expanded form and a folded 460×200 card form. A view that cannot carry its text refuses the
-build with a typed diagnostic (code, slot, entity, needed and allocated px, text), and the previous
-output stays untouched. The disposable xyflow adapter places the views on a simple in-memory grid
-(2 columns, 60 px gutter, 50 px row gap, zone content below the DS zone header); it does not
-implement the L-R rules and serializes no geometry. A payload without `views` (a store that keeps
-only the built document) is drawn by the renderer with the same bundled DS renderers; a refusal then
-shows its typed diagnostics in the figure (`role="alert"`), never an empty node. The canonical Focus
-validator checks only that `scene` is an object and preserves it. The builder bounds its interim consumer to
-1–80 entities, at most 240 relations, node/container entities, binary links and a containment tree;
-nonempty type definitions, ports, resources and extensions are outside that renderer's profile.
-No dependency on the private diagram-core package is added. Pin its authoritative JSON Schema when
-the design-system publishes it; the current consumer bounds do not claim full diagram-core validation.
-
-## Thin consumer and maintenance
-
-`h2a focus build` extends the existing native Focus namespace; serving and the Track facade keep
-their current routing. There is no additional CLI and no adoption-kit-specific document contract.
-Focus owns the schema/readability validator. The design-system lane owns the future Focus renderer;
-`src/focus-build.ts` is the adapter seam where that renderer can replace this small Svelte consumer.
-No source file in the read-only reference kit is modified.
-
-The renderer uses `@sentropic/design-system-svelte` 0.37.0, themes 0.12.0 and xyflow 1.6.5.
-Entropic supplies the light theme; the consumer derives a dark semantic palette through the DS theme
-API. Cards, badges, buttons, container and theme provider are DS components; diagram entities are DS
-DC-1 card and zone views. Page borders and diagram edges are 1 px; DC-1 cards draw their own 2 px
-frame and zones a 1 px header rule. The title remains an identical short document/visible title in a thin band.
-
-The shipped `renderer.html` contains the bundled Svelte/DS/xyflow code, CSS and third-party notices.
-`diagram-views.mjs` bundles only the pure DS DC-1 renderers (no Svelte or editor code; the build
-refuses any other module) with the DS licence in its banner. The renderer bundles the same kit pin,
-so the build and the view draw identical cards. Building a dossier needs
-no frontend installation, Docker, network or Python. A restrictive content policy blocks connections.
+The kit bundles the renderer, CSS and third-party notices. The shipped assets
+work offline and the standalone policy blocks network connections.
 Only renderer maintainers need the repo's Node 22+ toolchain:
 
 ```sh

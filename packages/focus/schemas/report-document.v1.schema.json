@@ -467,20 +467,6 @@
         "targetRef": {
           "type": "string"
         },
-        "diagramType": {
-          "enum": [
-            "architecture",
-            "workflow",
-            "sequence",
-            "dataflow",
-            "lifecycle",
-            "erd",
-            "class",
-            "tree",
-            "timeline",
-            "waterfall"
-          ]
-        },
         "syntax": {
           "enum": [
             "mermaid",
@@ -505,7 +491,7 @@
         },
         "scene": {
           "type": "object",
-          "description": "diagram-core SemanticDocument, profile generic@1, without views, geometry or layout hints. Opaque JSON until the design-system publishes its authoritative schema; no Focus-specific scene model."
+          "description": "diagram-core SemanticDocument without views or geometry. The DS validates the profile and its extensions."
         },
         "citationRefs": {
           "type": "array",
