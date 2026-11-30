@@ -44,7 +44,7 @@ const DELEGATE_BIN: Readonly<Record<DelegateType, string>> = {
 };
 
 const CLAUDE_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
-const MUSE_EFFORTS = new Set(["low", "medium", "high", "xhigh"]);
+const MUSE_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
 
 /** Refuse an effort the selected CLI cannot honor instead of dropping it. */
 export function assertDelegateEffort(
@@ -59,7 +59,7 @@ export function assertDelegateEffort(
     throw new Error("invalid Codex effort (use low|medium|high|xhigh|max)");
   }
   if (type === "muse" && !MUSE_EFFORTS.has(effort)) {
-    throw new Error("invalid Muse effort (use low|medium|high|xhigh)");
+    throw new Error("invalid Muse effort (use low|medium|high|xhigh|max)");
   }
 }
 
@@ -123,8 +123,9 @@ export function isDelegateType(value: string): value is DelegateType {
  *    initial prompt (claude/codex/agy/muse all accept a bare positional prompt —
  *    `muse [PROMPT]`);
  *  - headless: a run-once-exit print mode — claude `-p`, codex `exec`,
- *    muse `exec <task>` (positional prompt IS the documented exec contract,
- *    unlike `h2a run`'s no-prompt-in-argv rule which rejects headless muse).
+ *    muse `exec <task>` (positional prompt IS the documented exec contract
+ *    on this delegate surface; `h2a run` instead uses the sanctioned
+ *    `--prompt-file` headless contract so the prompt stays out of argv).
  *    agy has no confirmed headless mode (design R3), so headless agy throws.
  *
  * Returns `{ command, args }` where args ends with the task token.

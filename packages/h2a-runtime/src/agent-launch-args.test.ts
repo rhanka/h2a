@@ -167,14 +167,38 @@ describe("buildAgentLaunchArgs", () => {
     ).toEqual(["resume", "sess-1"]);
   });
 
-  it("rejects headless Muse launches (no stdin prompt contract)", () => {
-    expect(() =>
-      buildAgentLaunchArgs({
-        profile: "muse",
-        prompt: "challenge the plan",
-        headless: true,
-      }),
-    ).toThrow(/headless muse launch is not supported/i);
+  it("builds Muse headless argv with --prompt-file contract, sandbox kept", () => {
+    const prompt = "Review the branch; $(touch /tmp/must-not-run)";
+    const argv = buildAgentLaunchArgs({
+      profile: "muse",
+      prompt,
+      model: "muse-spark-1.3",
+      effort: "xhigh",
+      headless: true,
+    });
+    expect(argv).toEqual([
+      "--model",
+      "muse-spark-1.3",
+      "--reasoning-effort",
+      "xhigh",
+      "exec",
+      "--json",
+      "--approval-mode",
+      "never",
+    ]);
+    for (const token of argv) expect(token).not.toContain(prompt);
+    expect(argv).not.toContain("--disable-sandbox");
+    expect(argv).not.toContain("--disable-approval");
+    expect(argv).not.toContain("--yolo");
+    expect(argv).toContain("--json");
+    expect(argv).toContain("--approval-mode");
+  });
+
+  it("keeps the Muse headless prompt out of argv and on the stdin contract", () => {
+    const prompt = "challenge the plan";
+    expect(
+      buildAgentLaunchStdin({ profile: "muse", prompt, headless: true }),
+    ).toBe(prompt);
   });
 
   it("builds vibe interactive argv with no model/effort flags (config/env owns them)", () => {
