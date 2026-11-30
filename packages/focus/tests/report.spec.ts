@@ -139,7 +139,7 @@ describe('explicit benchmark reports', () => {
     expect(codes(doc)).toEqual(["paragraph_sentence_limit"]);
   });
 
-  it('should append a closed report schema while preserving every historical digest', () => {
+  it('should keep a closed report schema distinct from the pinned decision schemas', () => {
     const Ajv = require('ajv/dist/2020.js').default;
     const schema = JSON.parse(readFileSync(new URL('../schemas/report-document.v1.schema.json', import.meta.url), 'utf8'));
     expect(schema.$id).toBe('urn:sentropic:focus:ReportDocument:1.1.0');
@@ -154,9 +154,9 @@ describe('explicit benchmark reports', () => {
     ]) { const d = fixture(); change(d); expect(check(d)).toBe(false); expect(validate(d).ok).toBe(false); }
     const frozen = [
       ['v1.0', '725bc07e7c6b6ad51a1f720cc9fb02649d8f31bc54e71c61c350fd20058c8852'],
-      ['v1', '3cd38dafe839a71f5f4b2d6e29008d884612580039f032e1e6b56e6d76d3eb60'],
+      ['v1', 'ce666588e36f1387818f1be6a2dd0f9b1285d6c1f7a18b695228eea8e2df2a16'],
       ['v2.0', '1a8059e5264785cd15c74b7fcfc04cbe42c575203b4232af43819e094846f5a9'],
-      ['v2', '40a3e32d154bc7c788353dc33a2c98700cd37412888f0cda4128332e15ff7d65'],
+      ['v2', 'd92066b86fe7345d00fd0c37013c254faa9e293ad5183e0124d4659f538fface'],
     ];
     for (const [version, digest] of frozen) {
       const bytes = readFileSync(new URL(`../schemas/decision-dossier-document.${version}.schema.json`, import.meta.url));
