@@ -123,8 +123,9 @@ export function isDelegateType(value: string): value is DelegateType {
  *    initial prompt (claude/codex/agy/muse all accept a bare positional prompt —
  *    `muse [PROMPT]`);
  *  - headless: a run-once-exit print mode — claude `-p`, codex `exec`,
- *    muse `exec <task>` (positional prompt IS the documented exec contract,
- *    unlike `h2a run`'s no-prompt-in-argv rule which rejects headless muse).
+ *    muse `exec <task>` (positional prompt IS the documented exec contract
+ *    on this delegate surface; `h2a run` instead uses the sanctioned
+ *    `--prompt-file` headless contract so the prompt stays out of argv).
  *    agy has no confirmed headless mode (design R3), so headless agy throws.
  *
  * Returns `{ command, args }` where args ends with the task token.
