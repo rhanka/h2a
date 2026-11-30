@@ -11085,6 +11085,17 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
           process.stderr.write(
             `[h2a] rien à relancer${group ? ` pour le groupe "${group}"` : ""}\n`,
           );
+        } else if (
+          !opts.dryRun &&
+          ledger !== undefined &&
+          ledger.length > 0 &&
+          ledger.every((entry) => entry.outcome.startsWith("deferred:"))
+        ) {
+          // L5: pin layouts defer to the unique native station (zero OS
+          // windows here); say deferred, never "relaunched".
+          process.stderr.write(
+            `[h2a] ${total} onglet(s) différé(s) vers la station native (lancez \`h2a restore\`)\n`,
+          );
         } else {
           process.stderr.write(
             `[h2a] ${total} onglet(s)${opts.dryRun ? " (dry-run, rien ouvert)" : " relancé(s)"}\n`,
