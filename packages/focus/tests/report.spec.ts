@@ -61,8 +61,8 @@ describe('explicit benchmark reports', () => {
     expect(codes(d)).toContain('reading_budget_exceeded');
   });
   it.each([60, 61, 71])('should count an escaped pipe inside a %i-word rendered cell', words => {
-    const text = (count: number) => Array.from({ length: count }, (_, i) => i % 14 === 13 ? 'stable.' : 'stable').join(' ');
-    const cell = `${text(28)} \\| ${text(words - 28)}`;
+    const text = (count: number) => Array.from({ length: count }, (_, i) => i % 20 === 19 ? 'stable.' : 'stable').join(' ');
+    const cell = `${text(20)} \\| ${text(words - 20)}`;
     for (const header of [false, true]) {
       const d = fixture();
       d.sections[1].markdown = header
@@ -87,10 +87,10 @@ describe('explicit benchmark reports', () => {
     expect(validate(d)).toEqual({ ok: true, value: d });
   });
   it.each([60, 61])('should count all %i literal words in HTML-like table cells', words => {
-    const measuredWords = (n: number) => Array.from({ length: n }, (_, i) => i === 14 || i === 29 || i === 44 ? 'stable.' : 'stable').join(' ');
+    const measuredWords = (n: number, first: number) => Array.from({ length: n }, (_, i) => i === first || i === first + 20 ? 'stable.' : 'stable').join(' ');
     const cells = [
-      `<${measuredWords(words)}>`,
-      `<span title=" ${measuredWords(words - 2)} ">`,
+      `<${measuredWords(words, 19)}>`,
+      `<span title=" ${measuredWords(words - 2, 17)} ">`,
     ];
     for (const cell of cells) for (const header of [false, true]) {
       const d = fixture();

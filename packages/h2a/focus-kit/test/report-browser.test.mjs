@@ -82,10 +82,10 @@ test('HTML-like table text is displayed at 60 words and refused at 61 by both re
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
     page.setDefaultTimeout(2000);
     const renderer = readFileSync(new URL('../renderer.html', import.meta.url), 'utf8');
-    const measuredWords = n => Array.from({ length: n }, (_, i) => i === 14 || i === 29 || i === 44 ? 'stable.' : 'stable').join(' ');
+    const measuredWords = (n, first) => Array.from({ length: n }, (_, i) => i === first || i === first + 20 ? 'stable.' : 'stable').join(' ');
     for (const words of [60, 61]) for (const cell of [
-      `<${measuredWords(words)}>`,
-      `<span title=" ${measuredWords(words - 2)} ">`,
+      `<${measuredWords(words, 19)}>`,
+      `<span title=" ${measuredWords(words - 2, 17)} ">`,
     ]) {
       const doc = JSON.parse(readFileSync(new URL('../../../focus/tests/fixtures/benchmark-report.json', import.meta.url), 'utf8'));
       doc.sections[1].markdown = `| ${cell} | Observation |\n| --- | --- |\n| ${cell} | Stable |`;
