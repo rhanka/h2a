@@ -273,6 +273,7 @@ import {
   setLayoutGroupOpen,
 } from "./config.js";
 import { humanOutputText } from "./human-output.js";
+import { writePortfolioPin } from "./portfolio-pin-writer.js";
 import { resolvePinnedLaunchEntries } from "./resume-launch-options.js";
 import {
   defaultListClaudeSessions,
@@ -10967,17 +10968,18 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
           process.exitCode = 1;
           return;
         }
-        // ARCH.md §1 L3.2 & ARCH.md:5: interactive `h2a` / `h2a restore`
-        // (without --windows or --dry-run) MUST reach the station IMMEDIATELY
-        // with ZERO startup network, MCP, gateway prewarm, remote probe, or
-        // Track calls — and MUST stay in safe consultation mode (`lazy: true`)
-        // until L5 (pinning & native hosting) is delivered so zero automatic
-        // launches occur at startup and the 23 pins + `[active ailleurs]` guard
-        // remain active on every click.
+        // ARCH.md §1 L3.2 & §3 L5: interactive `h2a restore` (without
+        // --windows or --dry-run) MUST reach the station IMMEDIATELY with ZERO
+        // startup network, MCP, gateway prewarm, remote probe, or Track calls.
+        // L5 delivers pinning & native hosting: the default station queues
+        // eligible pins in startup order (swarm -> k8s -> portfolios) AFTER
+        // the first paint (zero launches at render, clickable in <= 1 s),
+        // while `--lazy` stays in safe consultation mode (all pins displayed,
+        // zero automatic launches, `[active ailleurs]` guard on every click).
         if (!opts.windows && !opts.dryRun) {
           process.exitCode = restoreStation({
             ...(group ? { group } : {}),
-            lazy: true,
+            ...(opts.lazy === true ? { lazy: true as const } : {}),
             ...(forceGateway ? { forceGateway } : {}),
           });
           return;
@@ -11313,6 +11315,46 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
     .description("Close a configured portfolio (`layout.groups[].open = false`) so restore skips it and persist to config")
     .action((portfolio: string) => {
       emitPortfolioMutationResult(portfolio, false, setLayoutGroupOpen(portfolio, false));
+    });
+
+  const emitPinMutationResult = (
+    action: "pin" | "unpin",
+    res: ReturnType<typeof writePortfolioPin>,
+  ): void => {
+    if (res.ok) {
+      process.stdout.write(
+        `[h2a] ${action === "pin" ? "pinned" : "unpinned"}${res.changed ? " (saved)" : " (no change)"} (op=${res.opId})\n`,
+      );
+      return;
+    }
+    process.exitCode = 1;
+    process.stderr.write(`[h2a] ${action} failed (${res.status}): ${res.reason}\n`);
+  };
+
+  layoutCommand
+    .command("pin <portfolio> <convId> [label]")
+    .description("Pin a conversation to a portfolio via the atomic L5 writer (same locked writer as the import)")
+    .action((portfolio: string, convId: string, label?: string) => {
+      emitPinMutationResult(
+        "pin",
+        writePortfolioPin({
+          configPath: resolveConfigPath(),
+          target: portfolio,
+          action: "pin",
+          convId,
+          ...(label !== undefined ? { label } : {}),
+        }),
+      );
+    });
+
+  layoutCommand
+    .command("unpin <portfolio> <convId>")
+    .description("Unpin a conversation (cancels its queued relaunch without killing its live PTY; never lifts an owner stop)")
+    .action((portfolio: string, convId: string) => {
+      emitPinMutationResult(
+        "unpin",
+        writePortfolioPin({ configPath: resolveConfigPath(), target: portfolio, action: "unpin", convId }),
+      );
     });
 
   program

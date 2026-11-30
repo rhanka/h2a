@@ -349,10 +349,11 @@ export function evaluateInteractiveOwnerBareContext(
 /**
  * Arguments forwarded when bare `h2a` opens the interactive owner pane.
  *
- * ARCH.md:5 — until L5 (pinning & native hosting) is delivered, interactive
- * entry points stay in safe consultation mode (`restore --lazy`): zero
- * automatic launches at startup, pinned rows + `[active ailleurs]` guard
- * active, and click-time active-writer probe before any launch.
+ * L5 prudent reading: bare `h2a` stays in safe consultation mode
+ * (`restore --lazy`): zero automatic launches at startup, pinned rows +
+ * `[active ailleurs]` guard active, and click-time active-writer probe before
+ * any launch. Explicit `h2a restore` (without `--lazy`) queues eligible pins
+ * in L5 startup order after the first paint.
  */
 export const BARE_INTERACTIVE_RESTORE_ARGS = ["restore", "--lazy"] as const;
 

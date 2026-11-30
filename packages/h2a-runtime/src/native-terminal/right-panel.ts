@@ -357,6 +357,8 @@ export type RightPanelWorkspace = Readonly<{
   isConfiguredGroup?: boolean | undefined;
   /** True when the configured portfolio is marked `permanent: true`. */
   permanent?: boolean | undefined;
+  /** Supervisor conversation (`P0.managerConvId`, swarm first; `ARCH.md §3 L5`). */
+  managerConvId?: string | undefined;
   /** Optional display sort order (`uint`, `ARCH.md §2` / `§3`). */
   order?: number | undefined;
   /** Non-empty when schema/validation keeps this group read-only (`ARCH.md §2`). */
@@ -756,6 +758,7 @@ export function buildRightPanelSnapshot(args: {
     groupId?: string | undefined;
     isConfiguredGroup?: boolean | undefined;
     permanent?: boolean | undefined;
+    managerConvId?: string | undefined;
     order?: number | undefined;
     readOnlyReason?: string | undefined;
     open?: boolean | undefined;
@@ -790,6 +793,7 @@ export function buildRightPanelSnapshot(args: {
     ...(g.groupId !== undefined ? { groupId: g.groupId } : {}),
     ...(g.isConfiguredGroup !== undefined ? { isConfiguredGroup: g.isConfiguredGroup } : {}),
     ...(g.permanent !== undefined ? { permanent: g.permanent } : {}),
+    ...(g.managerConvId !== undefined ? { managerConvId: g.managerConvId } : {}),
     ...(g.order !== undefined ? { order: g.order } : {}),
     ...(g.readOnlyReason !== undefined ? { readOnlyReason: g.readOnlyReason } : {}),
     ...(g.open !== undefined ? { open: g.open } : {}),

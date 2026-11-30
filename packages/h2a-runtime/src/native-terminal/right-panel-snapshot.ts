@@ -1250,6 +1250,7 @@ export function groupPanelSessions(
       ...(isValidUlid(g.id) ? { groupId: g.id } : {}),
       isConfiguredGroup: true,
       ...(g.permanent === true ? { permanent: true } : {}),
+      ...(typeof g.managerConvId === "string" && g.managerConvId.length > 0 ? { managerConvId: g.managerConvId } : {}),
       ...(g.order !== undefined ? { order: g.order } : {}),
       ...(g.readOnlyReason !== undefined ? { readOnlyReason: g.readOnlyReason } : {}),
       ...(unsupportedSv !== undefined ? { unsupportedSchemaVersion: unsupportedSv } : {}),
@@ -3166,6 +3167,7 @@ export async function buildLiveRightPanelSnapshot(
                 ...(isValidUlid(g.id) ? { groupId: g.id } : {}),
                 isConfiguredGroup: true,
                 ...(g.permanent === true ? { permanent: true } : {}),
+                ...(typeof g.managerConvId === "string" && g.managerConvId.length > 0 ? { managerConvId: g.managerConvId } : {}),
                 ...(g.order !== undefined ? { order: g.order } : {}),
                 ...(g.readOnlyReason !== undefined ? { readOnlyReason: g.readOnlyReason } : {}),
                 ...(g.open !== undefined ? { open: g.open } : {}),
@@ -3754,6 +3756,33 @@ export async function buildLiveRightPanelSnapshot(
         };
       });
 
+      // L5: live conversations by convId so pinned rows in NORMAL mode show
+      // live state (never relaunch tokens for running pins). Sync over the
+      // already-collected native inventory: zero added I/O on this path.
+      const livePinMap = new Map<string, RightPanelSession>();
+      for (const entry of registryEntries) {
+        if (!entry.convId) continue;
+        const managedName =
+          entry.tmuxSession ??
+          (entry.id.startsWith("h2a-") ? entry.id : localSessionName(entry.id));
+        const owner = resolveNativeOwner(managedName, nativeInventory);
+        if (owner.state !== "found" || owner.session.status !== "running") continue;
+        const proj =
+          entry.cwd !== undefined
+            ? (projectForCwd(srcRoot, entry.cwd) ?? formatWorkspaceRepoName(entry.cwd))
+            : undefined;
+        livePinMap.set(entry.convId, {
+          id: managedName,
+          label: entry.label ?? managedName,
+          status: "running",
+          ...(proj !== undefined ? { project: proj, workspace: formatWorkspaceRepoName(proj) } : {}),
+          displayedHere: managedName === opts.currentSessionId,
+          controlledElsewhere:
+            owner.session.controlled === true && managedName !== opts.currentSessionId,
+          tool: entry.tool,
+        });
+      }
+
       const restorableByKey = restorableResult.byGroupKey;
       // ARCH.md §1 L1.1 & L1.3: build headers from ALL configured local groups
       // (including empty open portfolios), then join live + restorable rows by
@@ -3810,6 +3839,20 @@ export async function buildLiveRightPanelSnapshot(
             activePins += 1;
           }
         }
+        // L5: resolve pinned rows in NORMAL mode too (previously only the
+        // consultation path carried them, so pins were invisible, unclickable,
+        // and unqueueable). Conditional attach keeps pin-less snapshots
+        // byte-identical.
+        const livePins =
+          cfgGroup !== undefined && pins.length > 0
+            ? resolvePinnedRowsForGroup({
+                group: cfgGroup,
+                home,
+                registryEntries,
+                liveByConvId: livePinMap,
+                ...(opts.forceGateway !== undefined ? { forceGateway: opts.forceGateway } : {}),
+              }).pinned
+            : [];
         return {
           ...workspace,
           ...openFlag,
@@ -3828,6 +3871,7 @@ export async function buildLiveRightPanelSnapshot(
             : {}),
           sessionCount: liveManagedNamesCount(workspace.sessions, restorable),
           ...(restorable !== undefined ? { restorable } : {}),
+          ...(livePins.length > 0 ? { pinned: livePins } : {}),
         };
       };
 
@@ -3845,6 +3889,7 @@ export async function buildLiveRightPanelSnapshot(
           ...(isValidUlid(group.id) ? { groupId: group.id } : {}),
           isConfiguredGroup: true,
           ...(group.permanent === true ? { permanent: true } : {}),
+          ...(typeof group.managerConvId === "string" && group.managerConvId.length > 0 ? { managerConvId: group.managerConvId } : {}),
           ...(group.order !== undefined ? { order: group.order } : {}),
           ...(group.readOnlyReason !== undefined ? { readOnlyReason: group.readOnlyReason } : {}),
           ...(unsupportedSv !== undefined ? { unsupportedSchemaVersion: unsupportedSv } : {}),
