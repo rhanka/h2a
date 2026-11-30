@@ -7,6 +7,7 @@ import test from "node:test";
 import {
   cmdUpgrade,
   checkUpgrade,
+  parseSemver,
   isNewerVersion,
   performUpgrade,
   performAutoUpgrade,
@@ -88,6 +89,139 @@ test("isNewerVersion compares strict X.Y.Z", () => {
   assert.equal(isNewerVersion("0.15.0", "0.15.0"), false);
   assert.equal(isNewerVersion("0.14.9", "0.15.0"), false);
   assert.equal(isNewerVersion("garbage", "0.15.0"), false);
+});
+
+test("parseSemver accepts valid SemVer 2.0 prereleases and rejects non-conforming inputs", () => {
+  assert.deepEqual(parseSemver("0.98.12"), { major: 0, minor: 98, patch: 12 });
+  assert.deepEqual(parseSemver("0.98.12-rc.1"), {
+    major: 0,
+    minor: 98,
+    patch: 12,
+    prerelease: ["rc", 1],
+  });
+  assert.deepEqual(parseSemver(" 1.0.0-alpha.0.01a-b "), {
+    major: 1,
+    minor: 0,
+    patch: 0,
+    prerelease: ["alpha", 0, "01a-b"],
+  });
+
+  const invalid = [
+    "",
+    "0.98",
+    "v0.98.12",
+    "v0.98.12-rc.1",
+    "01.2.3",
+    "0.08.12",
+    "0.98.01",
+    "0.98.NaN.1",
+    "0.98.12-",
+    "0.98.12-rc.",
+    "0.98.12-.rc",
+    "0.98.12-rc..1",
+    "0.98.12-rc.01",
+    "0.98.12-00",
+    "0.98.12-rc_1",
+    "0.98.12+build.1",
+    "0.98.12-rc.1+build.1",
+    "0.98.12 -rc.1",
+  ];
+  for (const input of invalid) {
+    assert.equal(parseSemver(input), undefined, `expected ${JSON.stringify(input)} to be rejected`);
+  }
+});
+
+test("isNewerVersion follows SemVer 2.0 prerelease precedence", () => {
+  const ordered = [
+    "0.98.12-alpha",
+    "0.98.12-alpha.1",
+    "0.98.12-alpha.beta",
+    "0.98.12-beta",
+    "0.98.12-beta.2",
+    "0.98.12-beta.11",
+    "0.98.12-rc.1",
+    "0.98.12-rc.2",
+    "0.98.12-rc.10",
+    "0.98.12",
+    "0.98.13-rc.1",
+    "0.98.13",
+  ];
+  for (let i = 0; i < ordered.length; i++) {
+    assert.equal(isNewerVersion(ordered[i], ordered[i]), false, `${ordered[i]} == itself`);
+    for (let j = i + 1; j < ordered.length; j++) {
+      assert.equal(
+        isNewerVersion(ordered[j], ordered[i]),
+        true,
+        `expected ${ordered[j]} > ${ordered[i]}`
+      );
+      assert.equal(
+        isNewerVersion(ordered[i], ordered[j]),
+        false,
+        `expected ${ordered[i]} !> ${ordered[j]}`
+      );
+    }
+  }
+  assert.equal(isNewerVersion("0.98.13", "0.98.NaN.1"), false);
+  assert.equal(isNewerVersion("0.98.12-rc.01", "0.98.12-rc.1"), false);
+});
+
+test("checkUpgrade and performAutoUpgrade support RC -> next RC and RC -> stable without downgrades", () => {
+  // RC -> next RC
+  const checkNextRc = checkUpgrade("0.98.12-rc.1", {
+    runtime: fakeRuntime({ latest: "0.98.12-rc.2" }).runtime,
+    force: true,
+  });
+  assert.equal(checkNextRc.upgradeAvailable, true);
+  assert.equal(checkNextRc.latest, "0.98.12-rc.2");
+
+  const nextRcRun = stagedFake({ latest: "0.98.12-rc.2", installed: "0.98.12-rc.1" });
+  const autoNextRc = performAutoUpgrade("0.98.12-rc.1", {
+    runtime: nextRcRun.runtime,
+    cachePath: "/x",
+    prefix: "/fake/prefix",
+  });
+  assert.equal(autoNextRc.outcome, "upgraded");
+  assert.equal(autoNextRc.target, "0.98.12-rc.2");
+  assert.equal(autoNextRc.verifiedVersion, "0.98.12-rc.2");
+
+  // RC -> matching stable (0.98.12) and higher stable (0.98.13)
+  for (const stableTarget of ["0.98.12", "0.98.13"]) {
+    const checkStable = checkUpgrade("0.98.12-rc.1", {
+      runtime: fakeRuntime({ latest: stableTarget }).runtime,
+      force: true,
+    });
+    assert.equal(checkStable.upgradeAvailable, true, `0.98.12-rc.1 -> ${stableTarget}`);
+
+    const stableRun = stagedFake({ latest: stableTarget, installed: "0.98.12-rc.1" });
+    const autoStable = performAutoUpgrade("0.98.12-rc.1", {
+      runtime: stableRun.runtime,
+      cachePath: "/x",
+      prefix: "/fake/prefix",
+    });
+    assert.equal(autoStable.outcome, "upgraded", `auto 0.98.12-rc.1 -> ${stableTarget}`);
+    assert.equal(autoStable.target, stableTarget);
+    assert.equal(autoStable.verifiedVersion, stableTarget);
+  }
+
+  // Same RC and stable -> prior RC must not upgrade
+  const sameRc = stagedFake({ latest: "0.98.12-rc.1", installed: "0.98.12-rc.1" });
+  const autoSameRc = performAutoUpgrade("0.98.12-rc.1", {
+    runtime: sameRc.runtime,
+    cachePath: "/x",
+    prefix: "/fake/prefix",
+  });
+  assert.equal(autoSameRc.outcome, "already-current");
+  assert.equal(sameRc.calls.swap, 0);
+
+  const stableVsRc = stagedFake({ latest: "0.98.12-rc.1", installed: "0.98.12" });
+  const autoStableVsRc = performAutoUpgrade("0.98.12", {
+    runtime: stableVsRc.runtime,
+    cachePath: "/x",
+    prefix: "/fake/prefix",
+  });
+  assert.equal(autoStableVsRc.outcome, "already-current");
+  assert.equal(stableVsRc.calls.fetch, 0);
+  assert.equal(stableVsRc.calls.swap, 0);
 });
 
 test("checkUpgrade (force) hits the network and flags an available upgrade", () => {
