@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
@@ -6,9 +7,10 @@ import { describe, expect, it } from "vitest";
 import { runMuseHeadless } from "./muse-headless.js";
 import { headlessCommand, readInteractiveExitRecord, STRUCTURED_LOCAL_WRAPPER } from "./tmux.js";
 
-// Scratch under the worktree, never /tmp: mkdtemp under ./ .tmp-muse-* in cwd.
+// Admitted-TMPDIR scratch, like every other runtime suite (the sandbox admits
+// $TMPDIR; the checkout itself is never a scratch dir).
 function scratch(prefix: string): string {
-  const dir = mkdtempSync(join(process.cwd(), `${prefix}-`));
+  const dir = mkdtempSync(join(tmpdir(), `${prefix}-`));
   return dir;
 }
 
