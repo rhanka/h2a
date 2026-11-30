@@ -8,6 +8,7 @@ import {
   validateThemeCss,
   validateThemeId,
 } from '@sentropic/focus';
+import type { ProseLengthOptions } from '@sentropic/focus/validate';
 import type { FocusDocument } from '@sentropic/focus';
 import {
   assertFocusArtifact,
@@ -108,6 +109,8 @@ const jsonForHtml = (value: unknown): string => JSON.stringify(value).replace(/<
 const escapeHtml = (value: string): string => value.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
 export interface FocusBuildOptions {
+  /** Host settings for the main text and explanatory annexes. */
+  readonly proseLimits?: ProseLengthOptions;
   /** Host-owned opt-in. Dossier fields cannot select executable code. */
   readonly renderer?: 'svelte' | 'vue';
   /** Report is a read-only presentation of the same validated dossier. */
@@ -208,9 +211,7 @@ export function buildFocusReleaseBundle(
   if (includeArtifact) {
     const checked = checkFocusArtifact(
       input,
-      options.previousManifest !== undefined
-        ? { previousManifest: options.previousManifest as FocusArtifactManifest }
-        : undefined
+      { previousManifest: options.previousManifest, readabilityOptions: { proseLimits: options.proseLimits } }
     );
     if (!checked.ok) {
       const summary = checked.issues.map((i) => `${i.path} ${i.code}: ${i.message}`).join('; ');
@@ -254,7 +255,7 @@ export function buildFocusReleaseBundle(
     }
     return { ...section, scene: resolved.scene, source: resolved.source };
   });
-  const validated: FocusDocument = assertFocusForPresentation({ ...inputDocument, sections });
+  const validated: FocusDocument = assertFocusForPresentation({ ...inputDocument, sections }, { proseLimits: options.proseLimits });
   if (!diagramCount && !('kind' in validated && validated.kind === 'report')) throw new Error('A Focus dossier needs an ecosystem diagram; add a diagram section with source ecosystem:overview');
   const warnings: string[] = [];
   for (const section of validated.sections) {
@@ -318,6 +319,7 @@ export function buildFocusReleaseBundle(
     };
     let html = renderer.replace('<!--FOCUS_TITLE-->', () => escapeHtml(validated.title))
       .replace('<!--FOCUS_PAYLOAD-->', () => `<script type="application/json" data-focus-document>${jsonForHtml({ document: validated, diagrams, build, target,
+        ...(options.proseLimits ? { proseLimits: options.proseLimits } : {}),
         ...(backend === 'vue' ? { mode: options.mode ?? 'decision' } : {}) })}</script>`);
     if (themeId !== undefined && !html.includes('<html lang="fr">')) {
       throw new Error('Invalid Focus renderer asset: missing root <html> element');
