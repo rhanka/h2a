@@ -21,6 +21,9 @@ import {
   DEFAULT_H2A_COMMAND,
   getLayoutConfig,
   isLayoutGroupOpen,
+  normalizeLayoutConfig,
+  formatPortfolioDisplayTitle,
+  sortLayoutGroups,
   setLayoutConfig,
   setLayoutGroupOpen,
   type PluginEntry,
@@ -299,5 +302,36 @@ describe("portfolio open/closed state in layout.groups (L1)", () => {
       found: false,
       changed: false,
     });
+  });
+
+  it("strips P<n> · prefix only when non-empty remainder and sorts portfolios by permanent + uint order", () => {
+    expect(formatPortfolioDisplayTitle("P0 · Transverse")).toBe("Transverse");
+    expect(formatPortfolioDisplayTitle("P2 · SENT-tech infra")).toBe("SENT-tech infra");
+    expect(formatPortfolioDisplayTitle("P0")).toBe("P0");
+    expect(formatPortfolioDisplayTitle("Transverse")).toBe("Transverse");
+
+    const normalized = normalizeLayoutConfig({
+      groups: [
+        { id: "01ARZ3NDEKTSV4RRFFQ69G5FA4", title: "Airbus", projects: ["airbus-activities"], order: 4 },
+        { id: "01ARZ3NDEKTSV4RRFFQ69G5FA1", title: "Sentropic", projects: ["h2a"], order: 1 },
+        { id: "01ARZ3NDEKTSV4RRFFQ69G5FA0", title: "Transverse", projects: ["ubuntu"], permanent: true, order: 5 },
+        { id: "01ARZ3NDEKTSV4RRFFQ69G5FA2", title: "SENT-tech infra", projects: ["opendb"], order: 2 },
+      ],
+    });
+    // Recognized permanent group comes first, followed by ascending uint `order`.
+    expect(normalized.groups.map((g) => g.title)).toEqual([
+      "Transverse",
+      "Sentropic",
+      "SENT-tech infra",
+      "Airbus",
+    ]);
+    expect(normalized.groups.map((g) => g.order)).toEqual([5, 1, 2, 4]);
+
+    const sortedTie = sortLayoutGroups([
+      { id: "01ARZ3NDEKTSV4RRFFQ69G5FB9", title: "B", order: 2 },
+      { id: "01ARZ3NDEKTSV4RRFFQ69G5FA1", title: "A", order: 2 },
+      { title: "Tail" },
+    ]);
+    expect(sortedTie.map((g) => g.title)).toEqual(["A", "B", "Tail"]);
   });
 });

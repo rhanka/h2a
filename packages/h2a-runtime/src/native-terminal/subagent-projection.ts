@@ -32,9 +32,10 @@ import {
   type NativeInventory,
   type NativeInventoryClient,
 } from "./fleet.js";
-import type {
-  RightPanelDelegatedChild,
-  RightPanelDelegatedChildBinding,
+import {
+  normalizeDisplayRole,
+  type RightPanelDelegatedChild,
+  type RightPanelDelegatedChildBinding,
 } from "./right-panel.js";
 
 export const PROVENANCE_INDETERMINATE_LABEL = "provenance indéterminée";
@@ -44,6 +45,7 @@ export type RegisteredSubagentRecord = Readonly<{
   id: string;
   parentInstance: string;
   label: string;
+  role?: string | undefined;
 }>;
 
 export type SubagentRegistryProjection = Readonly<{
@@ -333,6 +335,7 @@ export class SubagentRegistryProjector {
             id?: unknown;
             parentInstance?: unknown;
             name?: unknown;
+            role?: unknown;
           };
           if (
             typeof row.id !== "string" ||
@@ -346,10 +349,12 @@ export class SubagentRegistryProjector {
           }
           // Preserve exact case-sensitive `id` and `parentInstance` (ARCH.md §1 L2.2).
           if (!data.recordsById.has(row.id)) {
+            const role = normalizeDisplayRole(row.role);
             data.recordsById.set(row.id, {
               id: row.id,
               parentInstance: row.parentInstance,
               label: sanitizeSubagentLabel(row.name, 64) || row.name,
+              ...(role !== undefined ? { role } : {}),
             });
           }
           return true;
@@ -551,6 +556,8 @@ export function projectChildrenForConductor(args: {
   }>;
   subagentProjection: SubagentRegistryProjection;
   hasActiveDelegationCandidates: boolean;
+  /** Optional declared role lookup by session id or registry/agent id (`ARCH.md §3`). */
+  roleBySessionId?: ReadonlyMap<string, string> | undefined;
 }): {
   readonly children: RightPanelDelegatedChild[];
   readonly degraded: boolean;
@@ -568,6 +575,7 @@ export function projectChildrenForConductor(args: {
     mcpAttestations,
     subagentProjection,
     hasActiveDelegationCandidates,
+    roleBySessionId,
   } = args;
 
   const liveTmuxNames = new Set(liveTmuxSessions.map((s) => s.name));
@@ -618,10 +626,17 @@ export function projectChildrenForConductor(args: {
       const entry = registryById.get(exec.id);
       const nativeRes = resolveAttachableNativeChild(entry, nativeInventory);
       const suspended = subagentProjection.auditIncomplete;
+      const role =
+        normalizeDisplayRole(entry?.role) ??
+        (nativeRes.state === "attachable"
+          ? normalizeDisplayRole(roleBySessionId?.get(nativeRes.binding.sessionId))
+          : undefined) ??
+        normalizeDisplayRole(roleBySessionId?.get(exec.id));
       children.push({
         id: exec.id,
         label: delegatedChildLabel(entry, exec.id),
         tool: exec.tool,
+        ...(role !== undefined ? { role } : {}),
         state: exec.state,
         origin: exec.origin,
         ...(nativeRes.state === "attachable" && !suspended
@@ -667,10 +682,17 @@ export function projectChildrenForConductor(args: {
     }
 
     const suspended = subagentProjection.auditIncomplete;
+    const role =
+      normalizeDisplayRole(entry.role) ??
+      (nativeRes.state === "attachable"
+        ? normalizeDisplayRole(roleBySessionId?.get(nativeRes.binding.sessionId))
+        : undefined) ??
+      normalizeDisplayRole(roleBySessionId?.get(entry.id));
     children.push({
       id: entry.id,
       label,
       tool: entry.tool,
+      ...(role !== undefined ? { role } : {}),
       state,
       origin: "cli:h2a-delegate",
       ...(nativeRes.state === "attachable" && !suspended
@@ -691,10 +713,12 @@ export function projectChildrenForConductor(args: {
       if (seenChildIds.has(sub.id)) continue;
       seenChildIds.add(sub.id);
       const suspended = subagentProjection.incomplete || subagentProjection.auditIncomplete;
+      const role = sub.role ?? normalizeDisplayRole(roleBySessionId?.get(sub.id));
       children.push({
         id: sub.id,
         label: sub.label,
         tool: parentTool,
+        ...(role !== undefined ? { role } : {}),
         state: "registered",
         origin: "h2a-subagent",
         ...(suspended ? { activationSuspended: true } : {}),

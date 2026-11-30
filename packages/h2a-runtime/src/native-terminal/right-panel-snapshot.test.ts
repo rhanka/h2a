@@ -584,6 +584,19 @@ describe("right-panel-snapshot — Étape 1/3/4/5 live projection & Track cache 
     const customDir = join(root, "custom-track");
     const overridden = resolveJournalOfRecord("wt-1", wtRepo, { "wt-1": customDir });
     expect(overridden.trackDir).toBe(customDir);
+
+    // Boundary containment: never walk above stopAboveDir or non-existent projectCwd
+    mkdirSync(join(root, ".git"), { recursive: true });
+    const isolatedRoot = join(root, "src");
+    const bareProj = join(isolatedRoot, "bare-proj");
+    mkdirSync(bareProj, { recursive: true });
+    expect(resolveJournalOfRecord("bare-proj", bareProj, undefined, isolatedRoot).trackDir).toBe(
+      join(bareProj, ".track"),
+    );
+    const missingProj = join(isolatedRoot, "missing-proj");
+    expect(resolveJournalOfRecord("missing-proj", missingProj, undefined, isolatedRoot).trackDir).toBe(
+      join(missingProj, ".track"),
+    );
   });
 
   it("refreshes marker on source change without child output within <= 2 s and satisfies < 50 ms p95 budget on 50 sessions / 3 journals", async () => {

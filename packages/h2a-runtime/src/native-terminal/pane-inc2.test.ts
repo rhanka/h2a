@@ -448,13 +448,15 @@ describe("Increment 2 / ARCH.md §1 L1.1 & §2 — identity, raw JSON persistenc
           if (ev.type === "snapshot" && phase === 0) {
             phase = 1;
             setImmediate(() => {
-              // Row 2: ▾ P0 (1) * (permanent -> MUST refuse & revert!)
-              // Row 3:   ○ swarm
-              // Row 4: ▾ P4 (1)   (close -> persists open:false to config.json, 0 launches!)
-              stdin.emit("data", Buffer.from("\x1b[<0;5;4M\x1b[<0;5;4m"));
+              // Row 1: Portefeuilles
+              // Row 2: ▾ P0 (permanent -> MUST refuse & revert!)
+              // Row 3:   ▾ ubuntu
+              // Row 4:     conductor · swarm
+              // Row 5: ▾ P4 (close -> persists open:false to config.json, 0 launches!)
+              stdin.emit("data", Buffer.from("\x1b[<0;5;5M\x1b[<0;5;5m"));
               setTimeout(() => {
-                // Reopen P4 (still row 4) -> persists open:true, 0 launches!
-                stdin.emit("data", Buffer.from("\x1b[<0;5;4M\x1b[<0;5;4m"));
+                // Reopen P4 (still row 5) -> persists open:true, 0 launches!
+                stdin.emit("data", Buffer.from("\x1b[<0;5;5M\x1b[<0;5;5m"));
                 setTimeout(() => {
                   // Try to close permanent P0 (row 2) -> refused, optimistic UI cancelled!
                   stdin.emit("data", Buffer.from("\x1b[<0;5;2M\x1b[<0;5;2m"));
@@ -807,16 +809,12 @@ describe("Increment 2 / ARCH.md §1 L1.3 — empty portfolio, shared visible row
     panel.setOpen(true, { focus: true });
     panel.selectTabByKey(`id:${ULID_P2}`);
     panel.paint();
-    const enterRes = panel.handleInput("\r", {});
-    expect(enterRes.actions).toEqual([]);
     const digitRes = panel.handleInput("1", {});
     expect(digitRes.actions).toEqual([]);
 
-    // Trying to toggle synthetic `other` in portfolio section emits 0 toggle-portfolio actions!
-    // Move down to portfolio section -> index 0 (Empty Open), 1 (Closed), 2 (other)
-    panel.handleInput("\x1b[B", {}); // portfolio 0
-    panel.handleInput("\x1b[B", {}); // portfolio 1
-    panel.handleInput("\x1b[B", {}); // portfolio 2 (`other`, synthetic!)
+    // Trying to toggle synthetic `other` in portfolio tree emits 0 toggle-portfolio / activate-session actions!
+    // Move down from `Closed With Live` -> `other`
+    panel.handleInput("\x1b[B", {});
     const toggleOther = panel.handleInput("\r", {});
     expect(toggleOther.actions).toEqual([]);
   });
@@ -1347,18 +1345,31 @@ describe("Increment 2 / ARCH.md §1 L2.1 & L2.2 — sub-agents projection, ident
           ) {
             step = 1;
             setImmediate(() => {
-              // Row 2: ▾ P0 (1) *
-              // Row 3:   ● Swarm
-              // Row 4:     ▸ 2 delegated   (collapsed by default!)
+              // Row 1: Portefeuilles
+              // Row 2: ▾ P0
+              // Row 3:   ▾ swarm
+              // Row 4:     ▸ ... · Swarm (2)   (collapsed by default, fold glyph at col 5!)
               expect(acquiredIds).toEqual([]);
               expect(execCalls).toEqual([]);
-              // 1. Click to unfold -> ZERO acquisitions, ZERO launches!
-              stdin.emit("data", Buffer.from("\x1b[<0;8;4M\x1b[<0;8;4m"));
+              const findStdoutRow = (needle: string): number => {
+                const strip = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+                const re = /\x1b\[(\d+);1H([\s\S]*?)(?=\x1b\[\d+;\d+H|$)/g;
+                let rowFound = -1;
+                let m: RegExpExecArray | null;
+                while ((m = re.exec(stdout.chunks.join(""))) !== null) {
+                  if (strip(m[2]!).includes(needle)) rowFound = Number(m[1]);
+                }
+                if (rowFound <= 0) throw new Error(`row not found: ${needle}`);
+                return rowFound;
+              };
+              // 1. Click fold glyph (col 5, row 4) to unfold -> ZERO acquisitions, ZERO launches!
+              stdin.emit("data", Buffer.from("\x1b[<0;5;4M\x1b[<0;5;4m"));
               setTimeout(() => {
                 expect(acquiredIds).toEqual([]);
                 expect(execCalls).toEqual([]);
-                // 2. Click logical Planner (Row 6) -> read-only info card (ZERO launches/acquisitions)!
-                stdin.emit("data", Buffer.from("\x1b[<0;10;6M\x1b[<0;10;6m"));
+                // 2. Click logical Planner -> read-only info card (ZERO launches/acquisitions)!
+                const plannerRow = findStdoutRow("Planner");
+                stdin.emit("data", Buffer.from(`\x1b[<0;12;${plannerRow}M\x1b[<0;12;${plannerRow}m`));
                 setTimeout(() => {
                   // 3. Dismiss card with Enter, then revoke `job-sub-revoked-later` BETWEEN render and click!
                   stdin.emit("data", Buffer.from("\r"));
@@ -1372,8 +1383,8 @@ describe("Increment 2 / ARCH.md §1 L2.1 & L2.2 — sub-agents projection, ident
                     "utf8",
                   );
                   setTimeout(() => {
-                    // Row 5:       · sub-rev (codex · running) -> click MUST be refused!
-                    stdin.emit("data", Buffer.from("\x1b[<0;10;5M\x1b[<0;10;5m"));
+                    const subRevRow = findStdoutRow("sub-rev");
+                    stdin.emit("data", Buffer.from(`\x1b[<0;12;${subRevRow}M\x1b[<0;12;${subRevRow}m`));
                     setTimeout(() => {
                       stdin.emit("data", Buffer.from([0x1c]));
                     }, 80);
@@ -1539,22 +1550,34 @@ describe("Increment 2 / ARCH.md §1 L2.1 & L2.2 — sub-agents projection, ident
           ) {
             step = 1;
             setImmediate(() => {
-              // Unfold (Row 4)
-              stdin.emit("data", Buffer.from("\x1b[<0;8;4M\x1b[<0;8;4m"));
+              const findStdoutRow = (needle: string): number => {
+                const strip = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+                const re = /\x1b\[(\d+);1H([\s\S]*?)(?=\x1b\[\d+;\d+H|$)/g;
+                let rowFound = -1;
+                let m: RegExpExecArray | null;
+                while ((m = re.exec(stdout.chunks.join(""))) !== null) {
+                  if (strip(m[2]!).includes(needle)) rowFound = Number(m[1]);
+                }
+                if (rowFound <= 0) throw new Error(`row not found: ${needle}`);
+                return rowFound;
+              };
+              // Unfold conductor fold glyph (col 5, Row 4)
+              stdin.emit("data", Buffer.from("\x1b[<0;5;4M\x1b[<0;5;4m"));
               setTimeout(() => {
                 // Mutate incarnation of `h2a-sub-drift` BETWEEN render and click!
                 liveSessions[2] = makeNativeState("h2a-sub-drift", {
                   pid: 43002,
                   incarnation: "inc-drift-2-recycled",
                 });
-                // Click Row 6 (`sub-drift`) -> MUST refuse without acquiring!
-                stdin.emit("data", Buffer.from("\x1b[<0;10;6M\x1b[<0;10;6m"));
+                const subDriftRow = findStdoutRow("sub-drift");
+                stdin.emit("data", Buffer.from(`\x1b[<0;12;${subDriftRow}M\x1b[<0;12;${subDriftRow}m`));
                 setTimeout(() => {
                   expect(acquiredIds).toEqual([]);
-                  // Dismiss refusal card then click Row 5 (`sub-valid`) -> MUST attach!
+                  // Dismiss refusal card then click `sub-valid` -> MUST attach!
                   stdin.emit("data", Buffer.from("\r"));
                   setTimeout(() => {
-                    stdin.emit("data", Buffer.from("\x1b[<0;10;5M\x1b[<0;10;5m"));
+                    const subValidRow = findStdoutRow("sub-valid");
+                    stdin.emit("data", Buffer.from(`\x1b[<0;12;${subValidRow}M\x1b[<0;12;${subValidRow}m`));
                     setTimeout(() => {
                       stdin.emit("data", Buffer.from([0x1c]));
                     }, 120);
