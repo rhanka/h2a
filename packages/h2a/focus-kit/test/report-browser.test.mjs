@@ -74,7 +74,7 @@ test('benchmark report retains tables, charts, glossary, citations and appendix 
   } finally { await browser?.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
-test('HTML-like table text is displayed at 40 words and refused at 41 by both renderer and build', async () => {
+test('HTML-like table text is displayed at 60 words and refused at 61 by both renderer and build', async () => {
   const root = mkdtempSync(join(tmpdir(), 'focus-report-literal-'));
   let browser;
   try {
@@ -82,8 +82,8 @@ test('HTML-like table text is displayed at 40 words and refused at 41 by both re
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
     page.setDefaultTimeout(2000);
     const renderer = readFileSync(new URL('../renderer.html', import.meta.url), 'utf8');
-    const measuredWords = n => Array.from({ length: n }, (_, i) => i === 11 || i === 25 ? 'stable.' : 'stable').join(' ');
-    for (const words of [40, 41]) for (const cell of [
+    const measuredWords = n => Array.from({ length: n }, (_, i) => i === 14 || i === 29 || i === 44 ? 'stable.' : 'stable').join(' ');
+    for (const words of [60, 61]) for (const cell of [
       `<${measuredWords(words)}>`,
       `<span title=" ${measuredWords(words - 2)} ">`,
     ]) {
@@ -93,12 +93,12 @@ test('HTML-like table text is displayed at 40 words and refused at 41 by both re
       const payload = JSON.stringify({ document: doc, views: {}, build: {} }).replace(/</g, '\\u003c');
       const output = join(root, 'literal.html');
       writeFileSync(output, renderer.replace('<!--FOCUS_PAYLOAD-->', () => `<script type="application/json" data-focus-document>${payload}</script>`));
-      const refusal = words === 41 ? page.waitForEvent('pageerror') : null;
+      const refusal = words === 61 ? page.waitForEvent('pageerror') : null;
       await page.goto(pathToFileURL(output).href);
       if (refusal) {
-        assert.match((await refusal).message, /block_word_limit.*found 41 words/);
+        assert.match((await refusal).message, /block_word_limit.*found 61 words/);
         assert.equal(await page.locator('#table table').count(), 0);
-        assert.throws(() => buildFocusDossier(doc), /block_word_limit.*found 41 words/);
+        assert.throws(() => buildFocusDossier(doc), /block_word_limit.*found 61 words/);
         continue;
       }
       await page.getByRole('heading', { name: doc.title }).waitFor();
@@ -127,10 +127,10 @@ test('decision and report pages render the same titled paragraphs and list items
     for (const doc of [decision, report]) for (const renderer of ['svelte', 'vue']) {
       const section = doc.sections.find(s => s.kind === 'prose');
       section.markdown = '## Tri des fiches\n\n### Résultats\n\n**Mesure.** Sur 1 705 fiches, 126 sont classées vides.\nElles représentent 82 copies distinctes.\n\n- Vérifier les copies locales.\n- Mesurer le coût du navigateur.';
-      // This 16-word sentence verifies the host setting at build time and on reopening.
-      section.markdown += '\n\n' + Array(16).fill('mesure').join(' ') + '.';
+      // This 21-word sentence verifies the host setting at build time and on reopening.
+      section.markdown += '\n\n' + Array(21).fill('mesure').join(' ') + '.';
       assert.throws(() => buildFocusDossier(doc, { renderer }), /sentence_word_limit/);
-      const html = buildFocusDossier(doc, { renderer, proseLimits: { body: { maxSentenceWords: 16 } } });
+      const html = buildFocusDossier(doc, { renderer, proseLimits: { body: { maxSentenceWords: 21 } } });
       const file = join(root, renderer + '-' + section.id + '.html');
       writeFileSync(file, html);
       for (const width of [390, 1440]) {

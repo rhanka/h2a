@@ -88,11 +88,11 @@ questions. It is not a reason to produce a longer dossier.
 - Write quantities, dates, durations and percentages in digits, with units.
   Put the essential point first in your own words. Choose headings and leads
   for the subject. No opening label is required.
-- Focus's mobile profile C allows 15 words per sentence, 40 per paragraph
+- Focus's mobile profile C allows 20 words per sentence, 60 per paragraph
   or individual list item and 3 sentences per paragraph. Aim for 2 sentences.
   An introductory paragraph and each bullet have independent budgets. Use
-  profile B in explanatory annexes (20 words per sentence, 50 per block,
-  3 sentences per paragraph, aim for 15 words per sentence). Table cells
+  profile B in explanatory annexes (25 words per sentence, 80 per block,
+  3 sentences per paragraph, aim for 20 words per sentence). Table cells
   each have their own budget. Keep conditions that affect the choice beside it.
 - Choose punctuation for meaning. Keep opaque identifiers and hashes in
   structured references. Preserve the owner's quotation exactly.

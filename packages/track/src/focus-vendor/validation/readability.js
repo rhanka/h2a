@@ -1,8 +1,8 @@
 import { isEvidenceDossier, isReportDocument } from "../model.js";
 import { parseProse, visibleInlineText } from "../render/prose.js";
 export const PROSE_LIMITS = {
-    body: { maxSentenceWords: 15, maxBlockWords: 40, maxParagraphSentences: 3 },
-    annex: { maxSentenceWords: 20, maxBlockWords: 50, maxParagraphSentences: 3 },
+    body: { maxSentenceWords: 20, maxBlockWords: 60, maxParagraphSentences: 3 },
+    annex: { maxSentenceWords: 25, maxBlockWords: 80, maxParagraphSentences: 3 },
 };
 function lengthLimits(scope, options) {
     const defaults = PROSE_LIMITS[scope];
