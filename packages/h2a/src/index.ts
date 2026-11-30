@@ -1186,6 +1186,10 @@ export * from "./runtime/reporting/index.js";
 // Pure selection logic + dated cache — no CLI verb, no MCP surface change.
 export * from "./model-eval/index.js";
 
+// delegation-router (lot 1): local routing decision by model class and live
+// capacity. Pure selector + versioned h-cond rules — no CLI verb, no MCP.
+export * from "./delegation-router/index.js";
+
 export const H2A_CLI_HOSTS = [
   H2A_CODEX_HOST,
   H2A_CLAUDE_HOST,
