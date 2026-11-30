@@ -20,7 +20,6 @@
 import { validateDecisionDossierReadability } from "./readability.js";
 import { checkEvidence } from './evidence.js';
 export { PROSE_LIMITS, READABILITY_LIMITS, READABILITY_BUDGETS, validateDecisionDossierReadability } from "./readability.js";
-import { DIAGRAM_TYPES } from "../model.js";
 /** Stable schema ID of the published DecisionDossierDocument asset. */
 export const DOSSIER_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:1.0.0";
 /** Version of the dossier schema, independent of the package version. */
@@ -31,11 +30,11 @@ export const DOSSIER_V2_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument
 export const DOSSIER_V1_1_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:1.1.0";
 /** Additive v2.1.0 schema ID (v2 embedded evidence + 1.1.0 section/diagram extensions). */
 export const DOSSIER_V2_1_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:2.1.0";
-/** Additive v1.2.0 schema ID (closed Archify diagramType classification). */
+/** Decision dossier v1 schema ID. */
 export const DOSSIER_V1_2_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:1.2.0";
-/** Additive v2.2.0 schema ID (v2 embedded evidence + 1.2.0 diagramType extension). */
+/** Decision dossier v2 schema ID with embedded evidence. */
 export const DOSSIER_V2_2_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:2.2.0";
-/** Additive ReportDocument 1.1.0 schema ID (closed Archify diagramType classification). */
+/** Informational report schema ID. */
 export const REPORT_V1_1_SCHEMA_ID = "urn:sentropic:focus:ReportDocument:1.1.0";
 /** Thrown by {@link assertDecisionDossierDocument} on an invalid dossier. */
 export class DecisionDossierValidationError extends Error {
@@ -294,14 +293,14 @@ const checkSectionNode = (value, path, issues) => {
             };
         }
         case "diagram": {
-            const node = checkClosedObject(value, path, ["kind", "id", "targetRef", "diagramType", "syntax", "source", "sourceRef", "renderComponent", "alt", "scene"], ["kind", "id", "targetRef", "alt"], ["id", "targetRef", "source", "sourceRef", "renderComponent", "alt"], issues);
+            if (Object.hasOwn(value, "diagramType")) {
+                issues.push(issue(`${path}.diagramType`, "unknown_field", "diagramType was removed; remove the field and declare the diagram-core profile in scene.profileRefs"));
+                return undefined;
+            }
+            const node = checkClosedObject(value, path, ["kind", "id", "targetRef", "syntax", "source", "sourceRef", "renderComponent", "alt", "scene"], ["kind", "id", "targetRef", "alt"], ["id", "targetRef", "source", "sourceRef", "renderComponent", "alt"], issues);
             if (node === undefined)
                 return undefined;
             checkNonBlank(node["alt"], `${path}.alt`, issues);
-            const hasDiagramType = node["diagramType"] !== undefined;
-            if (hasDiagramType) {
-                checkEnum(node["diagramType"], `${path}.diagramType`, DIAGRAM_TYPES, issues);
-            }
             const hasSource = node["source"] !== undefined;
             const hasSourceRef = node["sourceRef"] !== undefined;
             const hasSyntax = node["syntax"] !== undefined;
@@ -319,7 +318,7 @@ const checkSectionNode = (value, path, issues) => {
             if (hasRenderComponent && typeof node["renderComponent"] === "string" && !RENDER_COMPONENT_PATTERN.test(node["renderComponent"])) {
                 issues.push(issue(`${path}.renderComponent`, "invalid_type", "expected a component identifier matching /^[A-Za-z][A-Za-z0-9-]*$/"));
             }
-            // Opaque diagram-core JSON; its authoritative schema will be pinned when published.
+            // The pinned DS renderer validates the diagram-core scene.
             if (hasScene && !isRecord(node["scene"])) {
                 issues.push(issue(`${path}.scene`, "invalid_type", "expected a diagram-core SemanticDocument object"));
             }
@@ -358,7 +357,6 @@ const checkSectionNode = (value, path, issues) => {
                     kind: "diagram",
                     id: node["id"],
                     targetRef: node["targetRef"],
-                    ...(hasDiagramType ? { diagramType: node["diagramType"] } : {}),
                     syntax: node["syntax"],
                     source: node["source"],
                     alt: node["alt"],
@@ -369,7 +367,6 @@ const checkSectionNode = (value, path, issues) => {
                 kind: "diagram",
                 id: node["id"],
                 targetRef: node["targetRef"],
-                ...(hasDiagramType ? { diagramType: node["diagramType"] } : {}),
                 sourceRef: node["sourceRef"],
                 renderComponent: node["renderComponent"],
                 alt: node["alt"],

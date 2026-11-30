@@ -76,7 +76,7 @@
           "role": "skill-instructions",
           "path": "skills/focus/SKILL.md",
           "mediaType": "text/markdown",
-          "sha256": "8fac73b83ff5026c584bd440f405024fb356802bf184a47daa6b0d28224de8d2"
+          "sha256": "609488188cfe501b873b4fe619bd763b82ae3d3cf3a61a6251b06798161d6c78"
         },
         {
           "role": "document-schema",
@@ -88,7 +88,7 @@
           "role": "document-schema",
           "path": "schemas/decision-dossier-document.v1.schema.json",
           "mediaType": "application/schema+json",
-          "sha256": "3cd38dafe839a71f5f4b2d6e29008d884612580039f032e1e6b56e6d76d3eb60"
+          "sha256": "ce666588e36f1387818f1be6a2dd0f9b1285d6c1f7a18b695228eea8e2df2a16"
         },
         {
           "role": "document-schema",
@@ -100,13 +100,13 @@
           "role": "document-schema",
           "path": "schemas/decision-dossier-document.v2.schema.json",
           "mediaType": "application/schema+json",
-          "sha256": "40a3e32d154bc7c788353dc33a2c98700cd37412888f0cda4128332e15ff7d65"
+          "sha256": "d92066b86fe7345d00fd0c37013c254faa9e293ad5183e0124d4659f538fface"
         },
         {
           "role": "document-schema",
           "path": "schemas/report-document.v1.schema.json",
           "mediaType": "application/schema+json",
-          "sha256": "2e7e51ea589ae06c5aa65b1de7a8b889d82e129e88b4106cec8e04af0f5cee36"
+          "sha256": "1ce80be5833313d9169d7eff4f11c004e07328b713daec79392d85911ec5af68"
         }
       ],
       "skill": {
@@ -148,7 +148,7 @@
             "schemaId": "urn:sentropic:focus:DecisionDossierDocument:1.2.0",
             "version": "1.2.0",
             "assetPath": "schemas/decision-dossier-document.v1.schema.json",
-            "sha256": "3cd38dafe839a71f5f4b2d6e29008d884612580039f032e1e6b56e6d76d3eb60"
+            "sha256": "ce666588e36f1387818f1be6a2dd0f9b1285d6c1f7a18b695228eea8e2df2a16"
           },
           {
             "name": "DecisionDossierDocument",
@@ -162,14 +162,14 @@
             "schemaId": "urn:sentropic:focus:DecisionDossierDocument:2.2.0",
             "version": "2.2.0",
             "assetPath": "schemas/decision-dossier-document.v2.schema.json",
-            "sha256": "40a3e32d154bc7c788353dc33a2c98700cd37412888f0cda4128332e15ff7d65"
+            "sha256": "d92066b86fe7345d00fd0c37013c254faa9e293ad5183e0124d4659f538fface"
           },
           {
             "name": "ReportDocument",
             "schemaId": "urn:sentropic:focus:ReportDocument:1.1.0",
             "version": "1.1.0",
             "assetPath": "schemas/report-document.v1.schema.json",
-            "sha256": "2e7e51ea589ae06c5aa65b1de7a8b889d82e129e88b4106cec8e04af0f5cee36"
+            "sha256": "1ce80be5833313d9169d7eff4f11c004e07328b713daec79392d85911ec5af68"
           }
         ],
         "dependencies": []
