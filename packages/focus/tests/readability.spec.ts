@@ -652,7 +652,6 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
         kind: "diagram",
         id: "workflow-diag",
         targetRef: "workflow-diag",
-        diagramType: "workflow",
         syntax: "mermaid",
         source: 'flowchart LR\na["Step one"]\nb["Step two"]\na -->|sends| b',
         alt: "Step one sends to step two.",
