@@ -199,7 +199,7 @@
     {
       "group": "Set up — connect this host, its credentials, and diagnostics:",
       "term": "trust",
-      "description": "Owner-only CLI workspace trust approvals, baseline import, and audit log (restricted to interactive owner terminals)."
+      "description": "CLI workspace trust approvals, conductor delegations, and audit log (owner TTY, or workspace conductor via --as/--reason)."
     },
     {
       "group": "Recover & supervise sessions (advanced):",
