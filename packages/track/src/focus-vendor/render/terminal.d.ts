@@ -9,7 +9,9 @@
  * this stays a pure string builder with no ANSI/color side effects.
  */
 import type { FocusDocument } from "../model.js";
+import type { ProseLengthOptions } from "../validation/index.js";
 export interface TerminalRenderOptions {
+    readonly proseLimits?: ProseLengthOptions;
     /** Column width hint for rule lines. Default 72. */
     readonly width?: number;
 }

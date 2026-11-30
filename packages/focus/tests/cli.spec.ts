@@ -153,7 +153,7 @@ describe("focus CLI — readable Track decisions", () => {
     expect(c.out).toContain("A short walk and a clear terrace view.");
     expect(c.out).toContain("préco: Along the side wall, because");
     if (format === "html") {
-      expect(c.out).toContain('&lt;script&gt;alert("shed")&lt;/script&gt; &amp; comfort');
+      expect(c.out).toContain('&lt;script&gt;alert(&quot;shed&quot;)&lt;/script&gt; &amp; comfort');
       expect(c.out).not.toContain('<script>');
     }
     expect(readFileSync(path, "utf8")).toBe(before);

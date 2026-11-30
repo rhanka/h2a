@@ -127,7 +127,7 @@ test('portable Focus works offline on desktop and phone with responsive r7 inlin
     const doc = JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url), 'utf8'));
     doc.sections.find(s => s.kind === 'question').id = '__proto__';
     for (const section of doc.sections) if (section.questionId === 'format') section.questionId = '__proto__';
-    doc.sections.find(s => s.kind === 'prose').markdown += '\n</script><img src=x onerror=alert(1)>';
+    doc.sections.find(s => s.kind === 'prose').markdown += '\n\n</script><img src=x onerror=alert(1)>';
     const input = join(root, 'dossier.json'), output = join(root, 'decision.html');
     writeFileSync(input, JSON.stringify(doc));
     const result = spawnSync(process.execPath, [fileURLToPath(new URL('../../dist/bin.js', import.meta.url)), 'focus', 'build', input, '-o', output], {

@@ -30,7 +30,6 @@ import {
   validateThemeCss,
   validateThemeId,
 } from "../index.js";
-import type { HtmlRenderHooks } from "../index.js";
 import {
   DecisionNotFoundError,
   TrackContractMismatchError,
@@ -184,21 +183,6 @@ export interface FocusCliDeps {
 }
 
 /**
- * Default render hooks for the headless CLI. The HTML surface needs a markdown converter + a
- * sanitizer; the headless dogfood does NOT bundle `marked`/DOMPurify (M0 injection rule), so the
- * default emits prose markdown inside a `<pre>` and is a no-op sanitizer — hosts that want rich
- * HTML inject their own hooks. The MD/terminal surfaces never touch these.
- */
-const defaultHtmlHooks: HtmlRenderHooks = {
-  renderMarkdown: (md) =>
-    `<pre class="focus-md-raw">${md
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")}</pre>`,
-  sanitizeHtml: (html) => html,
-};
-
-/**
  * Run the read-only Focus CLI. Returns a process exit code:
  *   0 — rendered successfully;
  *   2 — usage error (bad/missing args; also `--help`);
@@ -262,7 +246,7 @@ export const run = async (
         break;
       case "html":
         out(
-          renderHtml(doc, defaultHtmlHooks, {
+          renderHtml(doc, undefined, {
             ...(themeCss !== undefined ? { themeCss } : {}),
             ...(themeId !== undefined ? { themeId } : {}),
           }),

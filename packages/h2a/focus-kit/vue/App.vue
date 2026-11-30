@@ -1,19 +1,21 @@
 <script setup vapor>
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { ThemeProvider, Button, Badge, Card, Container } from '@sentropic/design-system-vue/vapor';
+import Prose from './Prose.vue';
+import InlineProse from './InlineProse.vue';
 import { lightTheme, darkTheme } from './themes.js';
 import Canvas from './Canvas.vue';
 import Evidence from './Evidence.vue';
 import Citation from './Citation.vue';
 import { preparePresentation } from '../../../focus/src/render/presentation.ts';
 import { decisionCodes, optionCode, responseLine } from '../../../focus-interactive/src/response-line.ts';
-const props = defineProps({ document: { type: Object, required: true }, mode: { type: String, default: 'decision' }, target: { type: String, default: 'document' } });
+const props = defineProps({ proseLimits: Object, document: { type: Object, required: true }, mode: { type: String, default: 'decision' }, target: { type: String, default: 'document' } });
 const dossier = computed(() => props.document);
 const dark = ref(matchMedia('(prefers-color-scheme: dark)').matches);
 const selections = reactive(new Map());
 const evidencePanel = ref(null), glossary = ref(null);
 const questions = computed(() => dossier.value.sections.filter(s => s.kind === 'question'));
-const sections = computed(() => preparePresentation(dossier.value).sections);
+const sections = computed(() => preparePresentation(dossier.value, props.proseLimits).sections);
 const optionSets = computed(() => sections.value.filter(s => s.kind === 'optionSet'));
 const optionLabel = (questionId, optionId) => optionSets.value.filter(s => s.questionId === questionId)
   .flatMap(s => s.options).find(o => o.id === optionId)?.label;
@@ -50,18 +52,18 @@ onUnmounted(() => window.removeEventListener('hashchange', revealTerm));
       </header>
       <Container size="lg"><main>
         <div class="reading-meta"><Badge tone="info">Focus</Badge> {{ questions.length }} question(s) · {{ dossier.readability.readingBudgetMinutes }} minutes</div>
-        <Card><h2>Votre demande</h2><blockquote>{{ dossier.readability.ownerRequestQuote }}</blockquote><p>{{ dossier.readability.stakes }}</p></Card>
+        <Card><h2>Votre demande</h2><blockquote>{{ dossier.readability.ownerRequestQuote }}</blockquote><Prose :markdown="dossier.readability.stakes" /></Card>
         <aside v-if="dossier.readability.glossary?.length" aria-label="Glossaire"><details ref="glossary" class="focus-glossary">
           <summary>Glossaire ({{ dossier.readability.glossary.length }} {{ dossier.readability.glossary.length === 1 ? 'terme' : 'termes' }})</summary>
           <dl><template v-for="entry in dossier.readability.glossary" :key="entry.term"><dt :id="`glossary-${encodeURIComponent(entry.term)}`">{{ entry.term }}</dt><dd>{{ entry.definition }}</dd></template></dl>
         </details></aside>
         <section v-for="section in sections" :id="section.id" :key="section.id" class="dossier-section">
-          <p v-if="section.kind === 'prose'" class="prose">{{ section.markdown }}</p>
+          <Prose v-if="section.kind === 'prose'" :markdown="section.markdown" />
           <template v-else-if="section.kind === 'question'">
-            <h2>{{ questionHeading(section) }}</h2><p>{{ section.context }}</p>
-            <p class="recommendation"><Badge tone="success">Recommandation</Badge> {{ section.recommendedAnswer }}</p>
+            <h2>{{ questionHeading(section) }}</h2><Prose :markdown="section.context" />
+            <p class="recommendation"><Badge tone="success">Recommandation</Badge> <InlineProse :text="section.recommendedAnswer" /></p>
             <p class="muted">{{ section.readingTimeMinutes }} minute(s) · {{ section.state === 'open' ? 'Question ouverte' : section.state === 'answered' ? 'Réponse reçue' : 'Décision validée' }}</p>
-            <p v-if="section.answer">Réponse enregistrée : {{ section.answer }}</p>
+            <p v-if="section.answer">Réponse enregistrée : <InlineProse :text="section.answer" /></p>
           </template>
           <template v-else-if="section.kind === 'optionSet'">
             <h3 v-if="section.title">{{ section.title }}</h3>
@@ -70,15 +72,15 @@ onUnmounted(() => window.removeEventListener('hashchange', revealTerm));
                 :class="{ selected: selections.get(section.questionId) === option.id }" :disabled="mode === 'report'"
                 :aria-pressed="selections.get(section.questionId) === option.id" @click="selections.set(section.questionId, option.id)">
                 <Card><strong>{{ optionCode(optionIndex(section, option)) }} · {{ option.label }}</strong><Badge v-if="recommended(section, option)" tone="success">Recommandée</Badge>
-                  <p>{{ option.consequence }}</p><p v-if="option.body">{{ option.body }}</p>
-                  <p v-if="option.annotation !== 'none'">Annotation source : {{ option.annotation }}</p><p v-if="option.annotationComment">{{ option.annotationComment }}</p>
+                  <p><InlineProse :text="option.consequence" :links="false" /></p><p v-if="option.body"><InlineProse :text="option.body" :links="false" /></p>
+                  <p v-if="option.annotation !== 'none'">Annotation source : {{ option.annotation }}</p><p v-if="option.annotationComment"><InlineProse :text="option.annotationComment" :links="false" /></p>
                 </Card>
               </button>
             </div>
             <p v-if="mode !== 'report'" class="selection" aria-live="polite">{{ selections.get(section.questionId) ? `Sélection locale : ${optionLabel(section.questionId, selections.get(section.questionId))}. Communiquez ce choix au présentateur pour l’enregistrer.` : 'Sélectionnez une option pour préparer votre réponse.' }}</p>
           </template>
           <Canvas v-else-if="section.kind === 'diagram'" :document="section.scene" :alt="section.alt" :target="props.target" />
-          <Card v-else-if="section.kind === 'outcome'"><h3>Conclusion proposée</h3><p>{{ section.statement }}</p></Card>
+          <Card v-else-if="section.kind === 'outcome'"><h3>Conclusion proposée</h3><Prose :markdown="section.statement" /></Card>
           <Citation v-for="id in section.citationRefs ?? []" :key="id" :dossier="dossier" :id="id" />
           <template v-if="section.kind === 'optionSet'"><template v-for="option in section.options" :key="option.id">
             <p v-for="id in option.citationRefs ?? []" :key="id">{{ option.label }} : <Citation :dossier="dossier" :id="id" /></p>

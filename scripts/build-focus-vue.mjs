@@ -9,7 +9,8 @@ const root = join(kit, 'vue');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const read = name => readFileSync(join(kit, name), 'utf8');
 const inputs = ['vue/package.json', 'vue/package-lock.json', ...readdirSync(root).filter(n => /\.(vue|js)$/.test(n)).sort().map(n => `vue/${n}`),
-  'src/style.css', 'src/evidence-search.js', '../../focus/src/render/presentation.ts', '../../focus-interactive/src/response-line.ts', '../../focus/src/render/evidence.ts',
+  'src/style.css', 'src/evidence-search.js', 'src/takeaway.js', '../../focus/src/render/prose.ts', '../../focus/src/render/markdown-table.ts',
+  '../../focus/src/validation/readability.ts', '../../focus/src/validation/index.ts', '../../focus/src/render/presentation.ts', '../../focus-interactive/src/response-line.ts', '../../focus/src/render/evidence.ts',
   '../../focus/src/validation/evidence-bytes.ts', '../../../scripts/build-focus-vue.mjs'];
 const sources = () => Object.fromEntries(inputs.map(n => [n, hash(read(n))]));
 if (process.argv.includes('--check')) {

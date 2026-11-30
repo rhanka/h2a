@@ -1,4 +1,6 @@
 <script setup vapor>
+import Prose from './Prose.vue';
+import InlineProse from './InlineProse.vue';
 import { computed, nextTick, reactive, ref } from 'vue';
 import SourceViewer from './SourceViewer.vue';
 import Citation from './Citation.vue';
@@ -61,15 +63,15 @@ defineExpose({ openCitation });
     </section>
     <SourceViewer v-if="active" :key="active.id" :source="active" :locator="locator" :visit="visit" :target="props.target" @back="back" />
     <details open><summary>Catalogue des sources</summary><ul><li v-for="source in dossier.sources" :key="source.id"><button @click="openSource(source.id)">Consulter {{ source.title }}</button> · {{ source.size }} octets</li></ul></details>
-    <article v-for="group in dossier.evidenceGroups" :key="group.id"><p>{{ group.summary }}</p>
+    <article v-for="group in dossier.evidenceGroups" :key="group.id"><Prose :markdown="group.summary" />
       <Citation v-for="id in group.citationRefs" :key="id" :dossier="dossier" :id="id" />
       <button v-for="id in group.sourceRefs" :key="id" @click="openSource(id)">Source : {{ dossier.sources.find(s => s.id === id).title }}</button>
     </article>
     <details v-for="annex in dossier.annexes" :key="annex.id" @toggle="e => e.currentTarget.open ? expanded.add(annex.id) : expanded.delete(annex.id)">
-      <summary><span>{{ annex.title }}</span> — {{ annex.summary }}</summary>
+      <summary><span>{{ annex.title }}</span> — <InlineProse :text="annex.summary" /></summary>
       <template v-if="expanded.has(annex.id)">
         <template v-for="(block, index) in annex.blocks" :key="index">
-          <p v-if="block.kind === 'text'">{{ block.text }}</p>
+          <Prose v-if="block.kind === 'text'" :markdown="block.text" />
           <pre v-else-if="block.kind === 'code'"><code>{{ block.text }}</code></pre>
           <div v-else-if="block.kind === 'table'" class="evidence-table"><table><thead><tr><th v-for="(column, columnIndex) in block.columns" :key="columnIndex">{{ column }}</th></tr></thead><tbody><tr v-for="(row, rowIndex) in block.rows" :key="rowIndex"><td v-for="(cell, cellIndex) in row" :key="cellIndex">{{ cell }}</td></tr></tbody></table></div>
           <template v-else-if="block.kind === 'references'"><Citation v-for="id in block.citationRefs" :key="id" :dossier="dossier" :id="id" /></template>

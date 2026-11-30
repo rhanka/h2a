@@ -74,7 +74,7 @@
       "id": "rationale",
       "targetRef": "rationale",
       "questionId": "format",
-      "markdown": "JUDGMENT — le fichier portable respecte mieux la demande. Objection : les copies vieillissent si la mise à jour instantanée devient prioritaire. Risque : des copies obsolètes circulent avec le temps. Intérêt commun : compiler reste simple et la lecture fonctionne partout. Critère attendu : ouvrir le dossier hors connexion sur téléphone."
+      "markdown": "## Partage hors connexion\n\n**Lecture sur téléphone.** Le fichier portable répond à la demande. Le lecteur peut vérifier le dossier en mode avion.\n\n**Coût des révisions.** La compilation reste simple, mais des copies obsolètes peuvent circuler. Une mise à jour instantanée favorise la page hébergée."
     }
   ],
   "interactions": [],
