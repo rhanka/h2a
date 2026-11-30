@@ -441,20 +441,25 @@ test("stale snapshot fails closed before planning", () => {
 });
 
 test("exact launch: argv matches the canonical invocation builder, payload validates", () => {
+  // Hermetic on any checkout: the workspace is the package dir itself, which
+  // exists wherever this test runs (never a machine-specific absolute path).
   const now = "2026-11-28T20:41:00Z";
+  const workspace = join(HERE, "..");
+  const root = join(HERE, "..", "..", "..");
   const receipt = routeDelegation({
-    request: req({ requestId: "lot1-dossier-01", brief: "Draft the delegation router decision dossier." }),
+    request: req({ requestId: "lot1-dossier-01", workspace, brief: "Draft the delegation router decision dossier." }),
     policy,
     snapshot: snap(now, { quota: [FABLE_QUOTA], incidents: [AGY_OUTAGE] }),
     now
   });
   assert.equal(receipt.status, "ready");
   const args = receipt.launch.arguments;
-  const validated = validateH2aRunRequest({ ...args }, "/home/antoinefa/src/h2a");
+  assert.equal(args.workspace, workspace);
+  const validated = validateH2aRunRequest({ ...args }, root);
   const invocation = buildH2aRunInvocation(validated, "h2a");
   assert.deepEqual(receipt.launch.argv.split(" "), ["h2a", ...invocation.args.slice(1)]);
   assert.equal(invocation.input, args.prompt);
-  assert.equal(invocation.cwd, WS);
+  assert.equal(invocation.cwd, workspace);
 });
 
 test("contradictory configuration returns policy_invalid before dispatch", () => {
