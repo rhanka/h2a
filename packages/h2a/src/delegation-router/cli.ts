@@ -5,7 +5,7 @@
  * and stdin only, starts zero processes, performs zero network calls.
  *
  *   node packages/h2a/dist/delegation-router/cli.js plan \
- *     --policy packages/h2a/delegation-router/h-cond-2026-11-30.1.json \
+ *     --policy packages/h2a/delegation-router/h-cond-2026-11-30.2.json \
  *     --request-stdin --snapshot '<json>' --json
  *
  * `--request-stdin` reads the routing request as UTF-8 JSON; `--snapshot`

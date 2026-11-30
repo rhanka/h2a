@@ -1,9 +1,10 @@
 // delegation-router lot 1: offline replay of the 28–30/11 incidents plus the
 // live-capacity cases (Fable exhausted, Astra exhausted until 04/12, agy auth
-// outage then recovery, Astra author reviewed by another model, Opus refused
-// for reviews, Muse Spark exhausted then back). No network, no MCP, no /tmp:
-// every fixture is in memory; the CLI case reads the committed versioned
-// policy file and takes request/snapshot inline.
+// outage then recovery, Carbon/Wonder design reviews, Neon/Hydrogen code
+// reviews with Muse fallback, Opus refused everywhere, Ember for very simple
+// builds, Muse Spark exhausted then back, 30/11 agy quota outage). No
+// network, no MCP, no /tmp: every fixture is in memory; the CLI case reads
+// the committed versioned policy file and takes request/snapshot inline.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
@@ -14,23 +15,37 @@ import {
   buildH2aRunInvocation,
   DelegationRouterError,
   effectiveModel,
+  isRetiredModel,
   loadPolicyFile,
   parsePolicy,
+  resolveClassTargets,
   resolveTargetKey,
   routeDelegation,
   validateH2aRunRequest
 } from "../dist/index.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const POLICY_PATH = join(HERE, "..", "delegation-router", "h-cond-2026-11-30.1.json");
+const POLICY_PATH = join(HERE, "..", "delegation-router", "h-cond-2026-11-30.2.json");
 const CLI_PATH = fileURLToPath(new URL("../dist/delegation-router/cli.js", import.meta.url));
 
 const WS = "/home/antoinefa/src/h2a/tmp/h-cond/delegation-router";
 const FABLE_RESET = "2026-12-03T06:00:00Z"; // 01:00 Toronto 03/12
 const ASTRA_RESET = "2026-12-04T17:00:00Z"; // noon EST 04/12
 const MUSE_RESET = "2026-11-30T00:00:00Z";
+const AGY_QUOTA_RESET = "2026-12-03T07:00:00Z"; // 02:00 EST 03/12, shared agy quota
 
-const PROFILES = { fable: "claude", astra: "codex", carbon: "agy", wonder_full: "muse", spark: "muse", opus: "claude" };
+const PROFILES = {
+  fable: "claude",
+  astra: "codex",
+  carbon: "agy",
+  wonder_full: "muse",
+  spark: "muse",
+  ember: "muse",
+  sol: "codex",
+  neon: "agy",
+  hydrogen: "agy",
+  opus: "claude"
+};
 
 const policy = loadPolicyFile(POLICY_PATH);
 
@@ -42,7 +57,7 @@ function seats(...keys) {
     observedAt: "2026-11-28T20:00:00Z"
   }));
 }
-const ALL_SEATS = seats("fable", "astra", "carbon", "wonder_full", "spark", "opus");
+const ALL_SEATS = seats("fable", "astra", "carbon", "wonder_full", "spark", "ember", "sol", "neon", "hydrogen", "opus");
 
 function snap(now, over = {}) {
   return { asOf: now, snapshotId: `snap-${now}`, seats: ALL_SEATS, ...over };
@@ -63,26 +78,88 @@ const FABLE_QUOTA = { seat: "fable", until: FABLE_RESET, note: "fable-window-095
 const ASTRA_QUOTA = { seat: "astra", until: ASTRA_RESET, note: "codex usage limit" };
 const CARBON_QUOTA = { seat: "carbon", until: FABLE_RESET, note: "carbon pool window" };
 
-test("versioned policy: classes not hardcoded defaults, Terra retired, sourced rules", () => {
-  assert.equal(policy.policyRevision, "h-cond/2026-11-30.1");
-  assert.deepEqual(policy.previousRevision.assignments, {
-    design: "Fable 5.2",
-    spec_review: "Muse Wonder",
-    build: "Muse 1.3",
-    code_review: "Opus 5.5"
-  });
+test("versioned policy: classes validated and resolved, Terra retired, no frozen target by default", () => {
+  assert.equal(policy.policyRevision, "h-cond/2026-11-30.2");
+  assert.equal(policy.previousRevision.id, "h-cond/2026-11-30.1");
   assert.deepEqual([...policy.classes.ia_max.members], ["fable", "astra", "carbon", "wonder_full"]);
-  assert.ok(policy.retired.some((r) => r.model === "gpt-5.6-terra"));
   for (const name of ["builder_very_simple", "builder_simple", "builder_complex"]) {
     assert.ok(Array.isArray(policy.classes[name].members), `${name} lists its (model, effort) members`);
+    for (const m of policy.classes[name].members) {
+      assert.equal(typeof m.attested, "boolean", `${name} member attestation is explicit`);
+      assert.equal(m.attested, true, `${name} member ${m.model} is attested`);
+    }
+  }
+  assert.ok(!policy.classes.builder_simple.members.some((m) => m.model === "claude-opus-5-5"), "Opus is not a builder");
+  assert.ok(!policy.classes.builder_complex.members.some((m) => m.model === "claude-opus-5-5"), "Opus is not a builder");
+  const sparkComplex = policy.classes.builder_complex.members.find((m) => m.model === "muse-spark-1.3");
+  assert.equal(sparkComplex.effort, "xhigh", "builder_complex spark effort matches the target cap");
+  assert.ok(policy.retired.some((r) => r.model === "gpt-5.6-terra"), "Terra is retired");
+  for (const t of Object.values(policy.targets)) {
+    assert.equal(isRetiredModel(policy, t.model), false, `${t.label} is not retired`);
   }
   for (const [name, rule] of Object.entries(policy.rules)) {
     assert.ok(rule.sources.length > 0, `${name} cites its owner decision`);
-    for (const edge of rule.order) assert.ok(policy.targets[edge.target] !== undefined);
+    assert.equal(rule.allow, undefined, `${name} has no frozen allow[] by default`);
+    assert.equal(rule.deny, undefined, `${name} has no frozen deny[] by default`);
+    assert.ok(Array.isArray(rule.allowClasses) && rule.allowClasses.length > 0, `${name} names classes`);
+    assert.ok(Array.isArray(rule.denyClasses), `${name} names denyClasses`);
+    for (const edge of rule.order) {
+      assert.ok("class" in edge, `${name} orders classes, never frozen targets`);
+      assert.equal(edge.target, undefined, `${name} order pins no target`);
+    }
   }
+  assert.deepEqual(resolveClassTargets(policy, "author_fable"), ["fable"]);
+  assert.deepEqual(resolveClassTargets(policy, "code_agy"), ["neon", "hydrogen"]);
+  assert.deepEqual(resolveClassTargets(policy, "builder_very_simple"), ["ember", "hydrogen"]);
   assert.equal(resolveTargetKey(policy, "gemini-4-carbon"), "carbon");
   assert.equal(resolveTargetKey(policy, "Astra"), "astra");
   assert.equal(effectiveModel(policy, "astra"), "gpt-6.2-astra");
+  assert.equal(isRetiredModel(policy, "gpt-5.6-terra"), true);
+  assert.equal(isRetiredModel(policy, "GPT-5.6-TERRA"), true);
+});
+
+test("classes resolve dynamically and retired models never route", () => {
+  const now = "2026-11-28T20:41:00Z";
+  const baseReq = req({ requestId: "lot1-class-01", kind: "code_review", authorModel: "muse-spark-1.3", effort: "high" });
+  const base = routeDelegation({ request: baseReq, policy, snapshot: snap(now), now });
+  assert.equal(base.status, "ready");
+  assert.equal(base.selected.target, "neon", "code_agy resolves in class order (neon first)");
+  const swapped = parsePolicy({
+    ...JSON.parse(JSON.stringify(policy)),
+    policyRevision: "h-cond/test-class-swap",
+    classes: {
+      ...JSON.parse(JSON.stringify(policy.classes)),
+      code_agy: { description: "swapped", members: ["hydrogen", "neon"] }
+    }
+  });
+  const rerouted = routeDelegation({ request: baseReq, policy: swapped, snapshot: snap(now), now });
+  assert.equal(rerouted.status, "ready");
+  assert.equal(rerouted.selected.target, "hydrogen", "swapping class members reroutes without touching rules");
+  assert.throws(
+    () =>
+      parsePolicy({
+        ...JSON.parse(JSON.stringify(policy)),
+        policyRevision: "h-cond/test-retired-attested",
+        classes: {
+          ...JSON.parse(JSON.stringify(policy.classes)),
+          code_agy: {
+            description: "retired",
+            members: [{ model: "gpt-5.6-terra", effort: "high", attested: true }]
+          }
+        }
+      }),
+    (e) => e instanceof DelegationRouterError && e.code === "policy_invalid",
+    "an attested class member cannot name a retired model"
+  );
+  const pinnedTerra = routeDelegation({
+    request: req({ requestId: "lot1-class-02", kind: "build", effort: "xhigh", onlyModel: "gpt-5.6-terra" }),
+    policy,
+    snapshot: snap(now),
+    now
+  });
+  assert.equal(pinnedTerra.status, "refused");
+  assert.equal(pinnedTerra.cause, "invalid_pin");
+  assert.equal(pinnedTerra.launch, null);
 });
 
 test("28/11 dossier: Fable exhausted, Astra fallback at requested effort", () => {
@@ -104,14 +181,13 @@ test("28/11 dossier: Fable exhausted, Astra fallback at requested effort", () =>
   assert.equal(receipt.launch.arguments.effort, "max");
   assert.equal(receipt.launch.arguments.gateway, "off");
   assert.equal(receipt.launch.arguments.background, true);
+  assert.ok(!receipt.excluded.some((e) => e.target === "astra"), "selected target is not excluded (NB1)");
   const excluded = Object.fromEntries(receipt.excluded.map((e) => [e.target, e]));
   assert.equal(excluded.fable.cause, "quota_exhausted");
   assert.equal(excluded.fable.resetsAt, FABLE_RESET);
-  assert.deepEqual(excluded.carbon.observations, ["agy_auth_required"]);
-  assert.equal(excluded.carbon.cause, "outside_fallback_order");
   assert.equal(excluded.wonder_full.cause, "outside_fallback_order");
   assert.equal(excluded.spark.cause, "role_not_permitted");
-  assert.equal(excluded.opus.cause, "policy_denied");
+  assert.equal(excluded.opus.cause, "role_not_permitted");
 });
 
 test("design preserves the requested high effort across the fallback", () => {
@@ -128,22 +204,20 @@ test("design preserves the requested high effort across the fallback", () => {
   assert.equal(receipt.launch.arguments.effort, "high");
 });
 
-test("29-30/11 author: Fable and Astra exhausted, wait for the earliest reset", () => {
+test("29-30/11 author: Fable and Astra exhausted, Carbon alternates", () => {
   const now = "2026-11-30T12:00:00Z";
   const receipt = routeDelegation({
     request: req({ requestId: "lot1-dossier-02" }),
     policy,
-    snapshot: snap(now, { quota: [FABLE_QUOTA, ASTRA_QUOTA], incidents: [AGY_OUTAGE] }),
+    snapshot: snap(now, { quota: [FABLE_QUOTA, ASTRA_QUOTA] }),
     now
   });
-  assert.equal(receipt.status, "deferred");
-  assert.equal(receipt.selected, null);
-  assert.equal(receipt.launch, null);
+  assert.equal(receipt.status, "ready");
+  assert.equal(receipt.selected.target, "carbon");
+  assert.equal(receipt.selected.launchEffort, "high");
   const excluded = Object.fromEntries(receipt.excluded.map((e) => [e.target, e]));
   assert.equal(excluded.fable.cause, "quota_exhausted");
   assert.equal(excluded.astra.cause, "quota_exhausted");
-  assert.equal(receipt.retryAt, FABLE_RESET);
-  assert.ok(receipt.reason.includes("No eligible route"));
 });
 
 test("Fable usable again after its reset (max intent maps to xhigh native)", () => {
@@ -165,7 +239,7 @@ test("reset with stale health stays unknown, never guessed", () => {
   const receipt = routeDelegation({
     request: req({ requestId: "lot1-design-03", kind: "design" }),
     policy,
-    snapshot: snap(now, { quota: [FABLE_QUOTA, ASTRA_QUOTA], unverified: ["fable"] }),
+    snapshot: snap(now, { quota: [FABLE_QUOTA, ASTRA_QUOTA], incidents: [AGY_OUTAGE], unverified: ["fable"] }),
     now
   });
   assert.equal(receipt.status, "deferred");
@@ -174,7 +248,7 @@ test("reset with stale health stays unknown, never guessed", () => {
   assert.equal(receipt.retryEvent, "evidence_refresh");
 });
 
-test("review, Fable author, Carbon blocked by the agy outage: Astra max", () => {
+test("review, Fable author, Carbon blocked by the agy outage: Wonder Full max", () => {
   const now = "2026-11-28T20:41:00Z";
   const receipt = routeDelegation({
     request: req({ requestId: "lot1-rev-01", kind: "dossier_review", authorModel: "claude-fable-5-2" }),
@@ -183,11 +257,12 @@ test("review, Fable author, Carbon blocked by the agy outage: Astra max", () => 
     now
   });
   assert.equal(receipt.status, "ready");
-  assert.equal(receipt.selected.target, "astra");
+  assert.equal(receipt.selected.target, "wonder_full");
   assert.equal(receipt.selected.launchEffort, "max");
+  assert.ok(!receipt.excluded.some((e) => e.target === "wonder_full"), "selected Wonder Full is not excluded");
 });
 
-test("review, Astra author, Carbon blocked: wait, no automatic Wonder Full grant", () => {
+test("review, Astra author, Carbon blocked: Wonder Full reviews (no wait)", () => {
   const now = "2026-11-28T20:41:00Z";
   const receipt = routeDelegation({
     request: req({ requestId: "lot1-rev-02", kind: "dossier_review", authorModel: "gpt-6.2-astra" }),
@@ -195,15 +270,14 @@ test("review, Astra author, Carbon blocked: wait, no automatic Wonder Full grant
     snapshot: snap(now, { incidents: [AGY_OUTAGE] }),
     now
   });
-  assert.equal(receipt.status, "deferred");
+  assert.equal(receipt.status, "ready");
+  assert.equal(receipt.selected.target, "wonder_full");
   const excluded = Object.fromEntries(receipt.excluded.map((e) => [e.target, e]));
   assert.equal(excluded.carbon.cause, "agy_auth_required");
-  assert.equal(excluded.astra.cause, "same_author");
-  assert.equal(excluded.wonder_full.cause, "outside_fallback_order");
-  assert.equal(receipt.retryEvent, "agy_login_restored");
+  assert.equal(excluded.astra.cause, "outside_fallback_order");
 });
 
-test("a repaired host login does not reopen the isolated lane", () => {
+test("a repaired host login does not reopen the isolated lane (review moves to Wonder Full)", () => {
   const now = "2026-11-28T21:00:00Z";
   const hostOk = { id: "agy-login-host-ok", realm: "agy-login/host", profiles: ["agy"], cause: "agy_auth_required", observedAt: "2026-11-28T15:39:00Z", clearedAt: "2026-11-28T20:55:00Z" };
   const receipt = routeDelegation({
@@ -212,11 +286,13 @@ test("a repaired host login does not reopen the isolated lane", () => {
     snapshot: snap(now, { incidents: [AGY_OUTAGE, hostOk] }),
     now
   });
-  assert.equal(receipt.status, "deferred");
-  assert.equal(receipt.retryEvent, "agy_login_restored");
+  assert.equal(receipt.status, "ready");
+  assert.equal(receipt.selected.target, "wonder_full");
+  const excluded = Object.fromEntries(receipt.excluded.map((e) => [e.target, e]));
+  assert.equal(excluded.carbon.cause, "agy_auth_required");
 });
 
-test("review, Carbon quota exhausted, Fable author: Astra max", () => {
+test("review, Carbon quota exhausted, Fable author: Wonder Full max", () => {
   const now = "2026-11-28T20:41:00Z";
   const receipt = routeDelegation({
     request: req({ requestId: "lot1-rev-04", kind: "dossier_review", authorModel: "claude-fable-5-2" }),
@@ -225,10 +301,10 @@ test("review, Carbon quota exhausted, Fable author: Astra max", () => {
     now
   });
   assert.equal(receipt.status, "ready");
-  assert.equal(receipt.selected.target, "astra");
+  assert.equal(receipt.selected.target, "wonder_full");
 });
 
-test("review, Carbon quota exhausted, Astra author: wait for Carbon", () => {
+test("review, Carbon quota exhausted, Astra author: Wonder Full (not a wait for Carbon)", () => {
   const now = "2026-11-28T20:41:00Z";
   const receipt = routeDelegation({
     request: req({ requestId: "lot1-rev-05", kind: "spec_review", authorModel: "gpt-6.2-astra" }),
@@ -236,14 +312,14 @@ test("review, Carbon quota exhausted, Astra author: wait for Carbon", () => {
     snapshot: snap(now, { quota: [CARBON_QUOTA] }),
     now
   });
-  assert.equal(receipt.status, "deferred");
+  assert.equal(receipt.status, "ready");
+  assert.equal(receipt.selected.target, "wonder_full");
   const excluded = Object.fromEntries(receipt.excluded.map((e) => [e.target, e]));
   assert.equal(excluded.carbon.cause, "quota_exhausted");
-  assert.equal(excluded.astra.cause, "same_author");
-  assert.equal(receipt.retryAt, FABLE_RESET);
+  assert.equal(excluded.astra.cause, "outside_fallback_order");
 });
 
-test("quota plus outage keeps the quota restriction until its own reset", () => {
+test("quota plus outage keeps the quota restriction, review moves to Wonder Full", () => {
   const now = "2026-11-28T20:41:00Z";
   const receipt = routeDelegation({
     request: req({ requestId: "lot1-rev-06", kind: "dossier_review", authorModel: "gpt-6.2-astra" }),
@@ -251,8 +327,8 @@ test("quota plus outage keeps the quota restriction until its own reset", () => 
     snapshot: snap(now, { quota: [CARBON_QUOTA], incidents: [AGY_OUTAGE] }),
     now
   });
-  assert.equal(receipt.status, "deferred");
-  assert.equal(receipt.retryAt, FABLE_RESET);
+  assert.equal(receipt.status, "ready");
+  assert.equal(receipt.selected.target, "wonder_full");
 });
 
 test("Carbon restored: Astra-authored spec reviewed by Carbon at high native", () => {
@@ -271,7 +347,7 @@ test("Carbon restored: Astra-authored spec reviewed by Carbon at high native", (
   assert.equal(receipt.launch.arguments.effort, "high");
 });
 
-test("author alias counts as the author: Carbon-authored dossier goes to Astra", () => {
+test("author alias counts as the author: Carbon-authored dossier goes to Wonder Full", () => {
   const now = "2026-11-29T10:00:00Z";
   const receipt = routeDelegation({
     request: req({ requestId: "lot1-rev-08", kind: "dossier_review", authorModel: "carbon" }),
@@ -280,7 +356,9 @@ test("author alias counts as the author: Carbon-authored dossier goes to Astra",
     now
   });
   assert.equal(receipt.status, "ready");
-  assert.equal(receipt.selected.target, "astra");
+  assert.equal(receipt.selected.target, "wonder_full");
+  const excluded = Object.fromEntries(receipt.excluded.map((e) => [e.target, e]));
+  assert.equal(excluded.carbon.cause, "same_author");
 });
 
 test("Opus pinned for a dossier or spec review is refused, launch empty", () => {
@@ -299,10 +377,24 @@ test("Opus pinned for a dossier or spec review is refused, launch empty", () => 
   }
 });
 
-test("a legal pin with no enabled assignment waits", () => {
+test("Opus pinned for a code review is refused: Opus never re-reads", () => {
   const now = "2026-11-28T20:41:00Z";
   const receipt = routeDelegation({
-    request: req({ requestId: "lot1-rev-11", kind: "dossier_review", authorModel: "claude-fable-5-2", onlyModel: "muse-wonder-full-1.0" }),
+    request: req({ requestId: "lot1-rev-09b", kind: "code_review", authorModel: "muse-spark-1.3", onlyModel: "opus" }),
+    policy,
+    snapshot: snap(now),
+    now
+  });
+  assert.equal(receipt.status, "refused");
+  assert.equal(receipt.cause, "policy_denied");
+  assert.equal(receipt.selected, null);
+  assert.equal(receipt.launch, null);
+});
+
+test("a legal pin with no enabled assignment waits (Fable is allowed but unordered for design review)", () => {
+  const now = "2026-11-28T20:41:00Z";
+  const receipt = routeDelegation({
+    request: req({ requestId: "lot1-rev-11", kind: "dossier_review", authorModel: "claude-fable-5-2", onlyModel: "claude-fable-5-2" }),
     policy,
     snapshot: snap(now),
     now
@@ -315,11 +407,17 @@ test("agy effort cap: a revision ordering Carbon for authorship refuses xhigh, m
   const revised = parsePolicy({
     ...JSON.parse(JSON.stringify(policy)),
     policyRevision: "h-cond/test-carbon-author",
+    classes: {
+      ...JSON.parse(JSON.stringify(policy.classes)),
+      author_carbon_first: { description: "test", members: ["carbon"] }
+    },
+    roles: { ...JSON.parse(JSON.stringify(policy.roles)) },
     rules: {
       ...JSON.parse(JSON.stringify(policy.rules)),
       author: {
         ...policy.rules.author,
-        order: [{ target: "fable" }, { target: "carbon", after: "fable", on: ["quota_exhausted"] }]
+        allowClasses: ["author_fable", "author_carbon_first"],
+        order: [{ class: "author_fable" }, { class: "author_carbon_first", afterClass: "author_fable", on: ["quota_exhausted"] }]
       }
     }
   });
@@ -357,12 +455,19 @@ test("build while agy is down: Spark at the requested effort", () => {
   assert.equal(receipt.launch.arguments.headless, false);
 });
 
-test("Muse Spark exhausted then back", () => {
+test("Muse Spark exhausted with the whole build pool: wait, then back", () => {
   const down = "2026-11-29T16:10:00Z";
+  const poolQuota = [
+    { seat: "spark", until: MUSE_RESET, note: "muse seat reset" },
+    { seat: "sol", until: MUSE_RESET, note: "muse seat reset" },
+    { seat: "neon", until: MUSE_RESET, note: "muse seat reset" },
+    { seat: "ember", until: MUSE_RESET, note: "muse seat reset" },
+    { seat: "hydrogen", until: MUSE_RESET, note: "muse seat reset" }
+  ];
   const waiting = routeDelegation({
     request: req({ requestId: "lot1-build-02", kind: "build", effort: "xhigh" }),
     policy,
-    snapshot: snap(down, { quota: [{ seat: "spark", until: MUSE_RESET, note: "muse seat reset" }] }),
+    snapshot: snap(down, { quota: poolQuota }),
     now: down
   });
   assert.equal(waiting.status, "deferred");
@@ -371,24 +476,151 @@ test("Muse Spark exhausted then back", () => {
   const ready = routeDelegation({
     request: req({ requestId: "lot1-build-03", kind: "build", effort: "xhigh" }),
     policy,
-    snapshot: snap(back, { quota: [{ seat: "spark", until: MUSE_RESET, note: "muse seat reset" }] }),
+    snapshot: snap(back, { quota: poolQuota }),
     now: back
   });
   assert.equal(ready.status, "ready");
   assert.equal(ready.selected.target, "spark");
 });
 
-test("code review of a Spark build: healthy Opus is eligible", () => {
+test("Spark exhausted alone: Sol, then Ember for a very simple parallel build", () => {
+  const now = "2026-11-29T16:10:00Z";
+  const solSelected = routeDelegation({
+    request: req({ requestId: "lot1-build-04", kind: "build", effort: "xhigh" }),
+    policy,
+    snapshot: snap(now, { quota: [{ seat: "spark", until: MUSE_RESET, note: "spark reset" }] }),
+    now
+  });
+  assert.equal(solSelected.status, "ready");
+  assert.equal(solSelected.selected.target, "sol");
+  const emberSelected = routeDelegation({
+    request: req({ requestId: "lot1-build-05", kind: "build", effort: "xhigh" }),
+    policy,
+    snapshot: snap(now, {
+      quota: [
+        { seat: "spark", until: MUSE_RESET, note: "spark reset" },
+        { seat: "sol", until: MUSE_RESET, note: "sol reset" },
+        { seat: "neon", until: MUSE_RESET, note: "neon reset" }
+      ]
+    }),
+    now
+  });
+  assert.equal(emberSelected.status, "ready");
+  assert.equal(emberSelected.selected.target, "ember");
+});
+
+test("code review of a Spark build: Neon reviews, Opus never routes", () => {
   const now = "2026-11-28T20:41:00Z";
   const receipt = routeDelegation({
     request: req({ requestId: "lot1-crew-01", kind: "code_review", authorModel: "muse-spark-1.3", effort: "high" }),
+    policy,
+    snapshot: snap(now),
+    now
+  });
+  assert.equal(receipt.status, "ready");
+  assert.equal(receipt.selected.target, "neon");
+  assert.equal(receipt.selected.launchEffort, "high");
+  const excluded = Object.fromEntries(receipt.excluded.map((e) => [e.target, e]));
+  assert.equal(excluded.opus.cause, "role_not_permitted");
+});
+
+test("code review while agy is down: Wonder Full reviews the Spark build", () => {
+  const now = "2026-11-28T20:41:00Z";
+  const receipt = routeDelegation({
+    request: req({ requestId: "lot1-crew-02", kind: "code_review", authorModel: "muse-spark-1.3", effort: "high" }),
     policy,
     snapshot: snap(now, { incidents: [AGY_OUTAGE] }),
     now
   });
   assert.equal(receipt.status, "ready");
-  assert.equal(receipt.selected.target, "opus");
-  assert.equal(receipt.selected.launchEffort, "high");
+  assert.equal(receipt.selected.target, "wonder_full");
+  const excluded = Object.fromEntries(receipt.excluded.map((e) => [e.target, e]));
+  assert.equal(excluded.neon.cause, "agy_auth_required");
+  assert.equal(excluded.hydrogen.cause, "agy_auth_required");
+  assert.equal(excluded.opus.cause, "role_not_permitted");
+});
+
+test("shared agy login blocks Carbon, Neon and Hydrogen from one incident", () => {
+  const now = "2026-11-28T20:41:00Z";
+  const design = routeDelegation({
+    request: req({ requestId: "lot1-shared-01", kind: "spec_review", authorModel: "gpt-6.2-astra" }),
+    policy,
+    snapshot: snap(now, { incidents: [AGY_OUTAGE] }),
+    now
+  });
+  const designExcluded = Object.fromEntries(design.excluded.map((e) => [e.target, e]));
+  assert.equal(designExcluded.carbon.cause, "agy_auth_required");
+  const code = routeDelegation({
+    request: req({ requestId: "lot1-shared-02", kind: "code_review", authorModel: "muse-spark-1.3", effort: "high" }),
+    policy,
+    snapshot: snap(now, { incidents: [AGY_OUTAGE] }),
+    now
+  });
+  const codeExcluded = Object.fromEntries(code.excluded.map((e) => [e.target, e]));
+  assert.equal(codeExcluded.neon.cause, "agy_auth_required");
+  assert.equal(codeExcluded.hydrogen.cause, "agy_auth_required");
+  const build = routeDelegation({
+    request: req({ requestId: "lot1-shared-03", kind: "build", effort: "xhigh" }),
+    policy,
+    snapshot: snap(now, {
+      incidents: [AGY_OUTAGE],
+      quota: [
+        { seat: "spark", until: AGY_QUOTA_RESET, note: "force agy evaluation" },
+        { seat: "sol", until: AGY_QUOTA_RESET, note: "force agy evaluation" },
+        { seat: "ember", until: AGY_QUOTA_RESET, note: "force agy evaluation" }
+      ]
+    }),
+    now
+  });
+  assert.equal(build.status, "deferred");
+  const buildExcluded = Object.fromEntries(build.excluded.map((e) => [e.target, e]));
+  assert.equal(buildExcluded.neon.cause, "agy_auth_required");
+  assert.equal(buildExcluded.hydrogen.cause, "agy_auth_required");
+});
+
+test("30/11 agy quota exhausted: builds on Muse, design on Wonder Full, code on Wonder Full, never Opus", () => {
+  const now = "2026-11-30T12:00:00Z";
+  const quota = [
+    { seat: "carbon", until: AGY_QUOTA_RESET, note: "agy quota 30/11" },
+    { seat: "neon", until: AGY_QUOTA_RESET, note: "agy quota 30/11" },
+    { seat: "hydrogen", until: AGY_QUOTA_RESET, note: "agy quota 30/11" }
+  ];
+  const build = routeDelegation({
+    request: req({ requestId: "lot1-3011-build", kind: "build", effort: "xhigh", brief: "Build the lane." }),
+    policy,
+    snapshot: snap(now, { quota }),
+    now
+  });
+  assert.equal(build.status, "ready");
+  assert.equal(build.selected.profile, "muse");
+  assert.equal(build.selected.target, "spark");
+  const design = routeDelegation({
+    request: req({ requestId: "lot1-3011-design", kind: "spec_review", authorModel: "gpt-6.2-astra" }),
+    policy,
+    snapshot: snap(now, { quota }),
+    now
+  });
+  assert.equal(design.status, "ready");
+  assert.equal(design.selected.target, "wonder_full");
+  const code = routeDelegation({
+    request: req({ requestId: "lot1-3011-code", kind: "code_review", authorModel: "muse-spark-1.3", effort: "high" }),
+    policy,
+    snapshot: snap(now, { quota }),
+    now
+  });
+  assert.equal(code.status, "ready");
+  assert.ok(["wonder_full", "spark"].includes(code.selected.target), "code review falls back to Muse");
+  for (const receipt of [build, design, code]) {
+    const excluded = Object.fromEntries(receipt.excluded.map((e) => [e.target, e]));
+    assert.equal(excluded.opus.cause, "role_not_permitted", "Opus never routes");
+    assert.ok(receipt.selected.target !== "opus");
+  }
+  const designExcluded = Object.fromEntries(design.excluded.map((e) => [e.target, e]));
+  assert.equal(designExcluded.carbon.cause, "quota_exhausted");
+  assert.equal(designExcluded.carbon.resetsAt, AGY_QUOTA_RESET);
+  const codeExcluded = Object.fromEntries(code.excluded.map((e) => [e.target, e]));
+  assert.equal(codeExcluded.neon.cause, "quota_exhausted");
+  assert.equal(codeExcluded.hydrogen.cause, "quota_exhausted");
 });
 
 test("unknown review author stays unverified", () => {
@@ -464,7 +696,10 @@ test("exact launch: argv matches the canonical invocation builder, payload valid
 
 test("contradictory configuration returns policy_invalid before dispatch", () => {
   const raw = JSON.parse(JSON.stringify({ ...policy, version: 1 }));
-  raw.rules.author.order = [{ target: "astra", after: "fable", on: ["quota_exhausted"] }, { target: "fable", after: "astra", on: ["quota_exhausted"] }];
+  raw.rules.author.order = [
+    { class: "author_astra", afterClass: "author_fable", on: ["quota_exhausted"] },
+    { class: "author_fable", afterClass: "author_astra", on: ["quota_exhausted"] }
+  ];
   assert.throws(() => parsePolicy(raw), (e) => e instanceof DelegationRouterError && e.code === "policy_invalid");
   assert.throws(() => parsePolicy({ version: 1 }), (e) => e instanceof DelegationRouterError);
 });
