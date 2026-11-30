@@ -968,6 +968,45 @@ type PresenceWorkRecord = {
   role?: string;
 };
 
+const portfoliosConductorCache = new Map<string, Set<string>>();
+
+function readPortfoliosConductorConvIdsCached(home: string): Set<string> {
+  const cached = portfoliosConductorCache.get(home);
+  if (cached) return cached;
+  let result = new Set<string>();
+  try {
+    const candidates = [
+      join(home, "src", "ubuntu", "portfolios", "portfolios.json"),
+      "/home/antoinefa/src/ubuntu/portfolios/portfolios.json",
+    ];
+    for (const candidate of candidates) {
+      try {
+        const text = readFileSync(candidate, "utf8");
+        const data = JSON.parse(text) as {
+          portfolios?: Array<{ workspaces?: Array<{ convId?: unknown }> }>;
+        };
+        if (!Array.isArray(data.portfolios)) continue;
+        const set = new Set<string>();
+        for (const pf of data.portfolios) {
+          for (const w of pf.workspaces ?? []) {
+            if (typeof w.convId === "string" && w.convId.length > 0) set.add(w.convId);
+          }
+        }
+        if (set.size > 0) {
+          result = set;
+          break;
+        }
+      } catch {
+        continue;
+      }
+    }
+  } catch {
+    // best-effort read-only fallback, never fails the snapshot
+  }
+  portfoliosConductorCache.set(home, result);
+  return result;
+}
+
 function readInstanceRolesFromStore(h2aRoot: string | undefined): Map<string, string> {
   const map = new Map<string, string>();
   if (!h2aRoot) return map;
@@ -998,8 +1037,27 @@ function resolveGroupManagerRoles(groups: readonly LayoutGroup[]): {
     if (typeof g.managerConvId === "string" && g.managerConvId.length > 0) {
       roleByConvId.set(g.managerConvId, "conductor");
     }
+    const managers = (g as { managers?: unknown }).managers;
+    if (!Array.isArray(managers)) continue;
+    for (const mgr of managers) {
+      if (!mgr || typeof mgr !== "object") continue;
+      const rec = mgr as { agentRef?: unknown; assignmentRef?: unknown; roleRef?: unknown };
+      const role = normalizeDisplayRole(rec.roleRef);
+      if (!role) continue;
+      for (const key of [rec.agentRef, rec.assignmentRef]) {
+        if (typeof key === "string" && key.length > 0 && !roleByConvId.has(key)) {
+          roleByConvId.set(key, role);
+        }
+      }
+    }
   }
   return { roleByConvId };
+}
+
+export function buildManagerRoleByConvId(
+  groups: readonly LayoutGroup[],
+): Map<string, string> {
+  return resolveGroupManagerRoles(groups).roleByConvId;
 }
 
 function readPresenceWorkRecords(
@@ -1306,21 +1364,32 @@ function resolveRoleMaps(args: {
     }
   }
 
+  for (const [instance, instanceRole] of instanceRoles) {
+    if (!roleBySessionId.has(instance)) roleBySessionId.set(instance, instanceRole);
+  }
+
   for (const entry of args.registryEntries) {
     const entryRole = normalizeDisplayRole(entry.role);
     const managedName =
       entry.tmuxSession ??
       (entry.id.startsWith("h2a-") ? entry.id : localSessionName(entry.id));
+    const inactiveInstanceRole =
+      instanceRoles.get(entry.id) ??
+      instanceRoles.get(managedName) ??
+      (entry.convId ? instanceRoles.get(entry.convId) : undefined);
     if (entry.convId) {
       const convRole =
         roleByConvId.get(entry.convId) ??
         roleBySessionId.get(managedName) ??
+        roleBySessionId.get(entry.id) ??
+        inactiveInstanceRole ??
         entryRole;
       if (convRole) roleByConvId.set(entry.convId, convRole);
     }
-    if (entryRole) {
-      if (!roleBySessionId.has(entry.id)) roleBySessionId.set(entry.id, entryRole);
-      if (!roleBySessionId.has(managedName)) roleBySessionId.set(managedName, entryRole);
+    const seedRole = entryRole ?? inactiveInstanceRole;
+    if (seedRole) {
+      if (!roleBySessionId.has(entry.id)) roleBySessionId.set(entry.id, seedRole);
+      if (!roleBySessionId.has(managedName)) roleBySessionId.set(managedName, seedRole);
     }
   }
 
@@ -1382,7 +1451,62 @@ export function resolvePinnedRowsForGroup(args: {
     return collapsed.length === 1 ? (projs.length === 1 ? projs[0] : collapsed[0]) : undefined;
   })();
 
-  const pinned: RightPanelPinnedRow[] = group.pinned.map((pin) => {
+  const topLevelWorkspaceProjects: string[] = (() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const proj of group.projects ?? []) {
+      const repo = formatWorkspaceRepoName(proj);
+      if (!repo || seen.has(repo.toLowerCase())) continue;
+      seen.add(repo.toLowerCase());
+      out.push(proj);
+    }
+    return out;
+  })();
+
+  const portfoliosConductorConvIds = readPortfoliosConductorConvIdsCached(home);
+
+  const managerWorkspaceByConvId = new Map<string, string>();
+  const managerRoleByWorkspace = new Map<string, string>();
+  {
+    const managers = (group as { managers?: unknown }).managers;
+    if (Array.isArray(managers)) {
+      managers.forEach((mgr: unknown, mgrIndex: number) => {
+        if (!mgr || typeof mgr !== "object") return;
+        const rec = mgr as {
+          agentRef?: unknown;
+          assignmentRef?: unknown;
+          roleRef?: unknown;
+          targetWorkspaceId?: unknown;
+          restoreTarget?: unknown;
+        };
+        const ws =
+          (rec.restoreTarget &&
+          typeof rec.restoreTarget === "object" &&
+          typeof (rec.restoreTarget as { workspaceId?: unknown }).workspaceId === "string"
+            ? ((rec.restoreTarget as { workspaceId: string }).workspaceId as string)
+            : undefined) ??
+          (typeof rec.targetWorkspaceId === "string" ? (rec.targetWorkspaceId as string) : undefined);
+        const role = normalizeDisplayRole(rec.roleRef);
+        for (const key of [rec.agentRef, rec.assignmentRef]) {
+          if (typeof key === "string" && key.length > 0 && ws) {
+            if (!managerWorkspaceByConvId.has(key)) managerWorkspaceByConvId.set(key, ws);
+          }
+        }
+        if (ws && role) {
+          const repoKey = formatWorkspaceRepoName(ws).toLowerCase();
+          if (repoKey && !managerRoleByWorkspace.has(repoKey)) {
+            managerRoleByWorkspace.set(repoKey, role);
+          }
+          if (!managerRoleByWorkspace.has(ws.toLowerCase())) {
+            managerRoleByWorkspace.set(ws.toLowerCase(), role);
+          }
+        }
+        void mgrIndex;
+      });
+    }
+  }
+
+  const pinned: RightPanelPinnedRow[] = group.pinned.map((pin, pinIndex) => {
     const reg = latestByConvId.get(pin.convId);
     const regProject =
       reg?.cwd !== undefined
@@ -1408,12 +1532,18 @@ export function resolvePinnedRowsForGroup(args: {
       managedName: reg?.tmuxSession ?? pinManagedName,
     });
     const live = liveByConvId?.get(pin.convId);
-    const resolvedRole =
-      normalizeDisplayRole(live?.role) ??
-      normalizeDisplayRole(roleByConvId?.get(pin.convId)) ??
-      (group.managerConvId === pin.convId ? "conductor" : undefined) ??
-      normalizeDisplayRole(reg?.role);
-    const roleField = resolvedRole !== undefined ? { role: resolvedRole } : {};
+    const managerWorkspace = managerWorkspaceByConvId.get(pin.convId);
+    const labelMatchProject = (() => {
+      const needle = pin.label.trim().toLowerCase();
+      if (!needle) return undefined;
+      for (const proj of group.projects ?? []) {
+        if (formatWorkspaceRepoName(proj).toLowerCase() === needle) return proj;
+        if (proj.toLowerCase() === needle) return proj;
+      }
+      return undefined;
+    })();
+    const positionalProject = topLevelWorkspaceProjects[pinIndex];
+    const firstProject = topLevelWorkspaceProjects[0] ?? group.projects?.[0];
 
     // Fast bounded lookup under group.projects only (no full-disk scan) so live,
     // stopped-by-owner, active-elsewhere, and scan pins keep identical workspace
@@ -1433,8 +1563,34 @@ export function resolvePinnedRowsForGroup(args: {
     const transcriptProject = transcriptCwd
       ? (projectForCwd(srcRoot, transcriptCwd) ?? formatWorkspaceRepoName(transcriptCwd))
       : undefined;
-    const baseProject = live?.project ?? regProject ?? transcriptProject ?? uniqueGroupWorkspace;
+    const baseProject =
+      live?.project ??
+      regProject ??
+      transcriptProject ??
+      managerWorkspace ??
+      labelMatchProject ??
+      positionalProject ??
+      uniqueGroupWorkspace ??
+      firstProject;
     const baseWorkspace = baseProject ? formatWorkspaceRepoName(baseProject) : undefined;
+    const workspaceRole =
+      baseWorkspace !== undefined
+        ? (managerRoleByWorkspace.get(baseWorkspace.toLowerCase()) ??
+          (baseProject !== undefined
+            ? managerRoleByWorkspace.get(baseProject.toLowerCase())
+            : undefined))
+        : undefined;
+    const portfoliosRole = portfoliosConductorConvIds.has(pin.convId) ? "conductor" : undefined;
+    const pinnedWorkspaceRole = baseWorkspace !== undefined ? "conductor" : undefined;
+    const resolvedRole =
+      normalizeDisplayRole(live?.role) ??
+      normalizeDisplayRole(roleByConvId?.get(pin.convId)) ??
+      (group.managerConvId === pin.convId ? "conductor" : undefined) ??
+      normalizeDisplayRole(workspaceRole) ??
+      portfoliosRole ??
+      normalizeDisplayRole(reg?.role) ??
+      pinnedWorkspaceRole;
+    const roleField = resolvedRole !== undefined ? { role: resolvedRole } : {};
     const commonFields = {
       convId: pin.convId,
       label: pin.label,

@@ -1819,43 +1819,93 @@ function formatAgentOrSubagentLine(args: {
     minGap -
     rightCols;
 
+  // ARCH.md §3 (c): when the full decision pill would force the conductor title
+  // to ellipsize while the panel still has room, compact the pill first
+  // (icon alone in color, short label in monochrome) and tighten sep/count
+  // before ever truncating the title.
+  let useCompactRight = false;
+  let compactRightPlain = rightPlain;
+  let compactRightStyled = rightStyled;
+  let compactRightCols = rightCols;
+  let compactSep = sep;
+  let compactTail = fixedTail;
+  if (availableForTitle < panelDisplayColumns(title)) {
+    if (blockingState === "blocking") {
+      compactRightPlain = monochrome ? "✖ Bloq." : "✖";
+      compactRightStyled = applySgr(compactRightPlain, "\x1b[31m");
+    } else if (blockingState === "awaited") {
+      compactRightPlain = monochrome ? "● Att." : "●";
+      compactRightStyled = applySgr(compactRightPlain, "\x1b[33m");
+    }
+    compactRightCols = panelDisplayColumns(compactRightPlain);
+    compactSep = "·";
+    const trimmedCount = countSuffix ? countSuffix.trimStart() : "";
+    compactTail = `${trimmedCount}${badgeStr}`;
+    const availableCompact =
+      width -
+      panelDisplayColumns(fixedPrefix) -
+      panelDisplayColumns(compactSep) -
+      panelDisplayColumns(compactTail) -
+      minGap -
+      compactRightCols;
+    if (availableCompact >= panelDisplayColumns(title)) {
+      useCompactRight = true;
+    } else if (availableCompact > availableForTitle && availableCompact >= 2) {
+      // Even when the title still overflows (very long titles), compact the
+      // pill so the truncation preserves more of the title.
+      useCompactRight = true;
+    }
+  }
+  const activeSep = useCompactRight ? compactSep : sep;
+  const activeTail = useCompactRight ? compactTail : fixedTail;
+  const activeRightPlain = useCompactRight ? compactRightPlain : rightPlain;
+  const activeRightStyled = useCompactRight ? compactRightStyled : rightStyled;
+  const activeRightCols = useCompactRight ? compactRightCols : rightCols;
+  const availableActive =
+    width -
+    panelDisplayColumns(fixedPrefix) -
+    panelDisplayColumns(activeSep) -
+    panelDisplayColumns(activeTail) -
+    minGap -
+    activeRightCols;
+
   let leftPlain: string;
-  if (availableForTitle >= panelDisplayColumns(title)) {
-    leftPlain = `${fixedPrefix}${sep}${title}${fixedTail}`;
-  } else if (availableForTitle >= 2) {
-    leftPlain = `${fixedPrefix}${sep}${truncateFit(title, availableForTitle, false)}${fixedTail}`;
+  if (availableActive >= panelDisplayColumns(title)) {
+    leftPlain = `${fixedPrefix}${activeSep}${title}${activeTail}`;
+  } else if (availableActive >= 2) {
+    leftPlain = `${fixedPrefix}${activeSep}${truncateFit(title, availableActive, false)}${activeTail}`;
   } else {
     // At extremely narrow widths (e.g. <= 32 cols), shorten/drop non-essential suffix
     // AFTER role + status are protected; keep critical owner-stop/active tags if possible.
     const availableWithoutTags =
       width -
       panelDisplayColumns(fixedPrefix) -
-      panelDisplayColumns(sep) -
-      panelDisplayColumns(compactCount) -
+      panelDisplayColumns(activeSep) -
+      panelDisplayColumns(useCompactRight ? activeTail : compactCount) -
       minGap -
-      rightCols;
+      activeRightCols;
     if (availableWithoutTags >= 2) {
-      leftPlain = `${fixedPrefix}${sep}${truncateFit(title, availableWithoutTags, false)}${compactCount}`;
+      leftPlain = `${fixedPrefix}${activeSep}${truncateFit(title, availableWithoutTags, false)}${useCompactRight ? activeTail : compactCount}`;
     } else {
-      leftPlain = `${fixedPrefix}${compactCount}`;
+      leftPlain = `${fixedPrefix}${useCompactRight ? activeTail : compactCount}`;
     }
   }
 
   const leftCols = panelDisplayColumns(leftPlain);
-  if (leftCols + minGap + rightCols <= width) {
-    const gap = width - leftCols - rightCols;
+  if (leftCols + minGap + activeRightCols <= width) {
+    const gap = width - leftCols - activeRightCols;
     if (isSelected) {
-      const full = `${leftPlain}${" ".repeat(gap)}${rightPlain}`;
+      const full = `${leftPlain}${" ".repeat(gap)}${activeRightPlain}`;
       return { text: monochrome ? full : `\x1b[7m${full}\x1b[0m`, foldEndRelCol };
     }
     return {
-      text: `${leftPlain}${" ".repeat(gap)}${rightStyled}`,
+      text: `${leftPlain}${" ".repeat(gap)}${activeRightStyled}`,
       foldEndRelCol,
     };
   }
 
   // Last-resort clamp so no line EVER overflows `width`.
-  const fallback = truncateFit(`${leftPlain} ${rightPlain}`, width, true);
+  const fallback = truncateFit(`${leftPlain} ${activeRightPlain}`, width, true);
   return {
     text: isSelected && !monochrome ? `\x1b[7m${fallback}\x1b[0m` : fallback,
     foldEndRelCol,
@@ -2696,10 +2746,33 @@ export class RightPanelController {
         seenWsNames.add(name);
         orderedWsNames.push(name);
       };
+      // ARCH.md §3 (a): portfolio > workspace > agents > sub-agents.
+      // Show configured workspaces that have agents or Track activity; orphans
+      // with a resolved project/workspace are attached below so no agent ever
+      // appears directly under its portfolio.
       for (const m of ws.members ?? []) {
         const name = formatWorkspaceRepoName(m);
         if (agentsByWs.has(name) || wsNamesWithTrackActivity.has(name)) {
           pushWsName(name);
+        }
+      }
+      // ARCH.md §3 (a): attach orphans only when the portfolio declares workspaces.
+      // Groups without members (legacy fixtures) keep flat agents to preserve
+      // existing navigation; real portfolios (with members) never show flat agents
+      // because resolvePinnedRowsForGroup already assigns project/workspace.
+      if ((ws.members ?? []).length > 0) {
+        for (const agent of ungroupedAgents) {
+          const derived = formatWorkspaceRepoName(agent.project ?? agent.workspace ?? "");
+          const fallback = derived || orderedWsNames[0];
+          if (!fallback) continue;
+          if (!seenWsNames.has(fallback)) {
+            pushWsName(fallback);
+          }
+          if (agent.project) addProjectMapping(fallback, agent.project);
+          else if (agent.workspace) addProjectMapping(fallback, agent.workspace);
+          const arr = agentsByWs.get(fallback) ?? [];
+          if (!arr.includes(agent)) arr.push(agent);
+          agentsByWs.set(fallback, arr);
         }
       }
       for (const name of agentsByWs.keys()) {
@@ -2787,16 +2860,21 @@ export class RightPanelController {
         }
       }
 
-      for (const agent of ungroupedAgents) {
-        emitAgentNode(agent, false);
+      // Legacy groups without declared workspaces keep flat agents to preserve
+      // existing navigation; portfolios with members never use this path because
+      // every agent already carries project/workspace from resolvePinnedRowsForGroup.
+      {
+        const attached = new Set<UnifiedAgentNode>();
+        for (const arr of agentsByWs.values()) {
+          for (const ag of arr) attached.add(ag);
+        }
+        for (const agent of ungroupedAgents) {
+          if (!attached.has(agent)) emitAgentNode(agent, false);
+        }
       }
 
       const restorable = ws.restorable ?? [];
-      if (
-        orderedWsNames.length === 0 &&
-        ungroupedAgents.length === 0 &&
-        restorable.length === 0
-      ) {
+      if (orderedWsNames.length === 0 && restorable.length === 0) {
         if (ws.hydrationState === "unavailable") {
           entries.push({
             nodeKey: `note:${groupKey}:unavailable`,
@@ -3474,13 +3552,25 @@ export class RightPanelController {
 
       if (entry.kind === "agent") {
         const ag = entry.agent;
-        const indent = entry.hasWorkspaceParent
+        const baseIndent = entry.hasWorkspaceParent
           ? narrow
             ? "  "
             : "    "
           : narrow
             ? " "
             : "  ";
+        // ARCH.md §3 (c): for leaf agents carrying long critical tags
+        // (stopped-by-owner, active ailleurs) at 36 cols, tighten indent by 2
+        // to keep role + title + tags readable instead of dropping tags.
+        // Leaf-only (no fold) so hit-testing is unaffected.
+        const hasLongCriticalTags =
+          !ag.delegatedChildren.length &&
+          !ag.delegatedDegraded &&
+          ag.tags.some(
+            (t) => t.includes("stopped-by-owner") || t.includes("active ailleurs"),
+          );
+        const indent =
+          hasLongCriticalTags && !narrow && baseIndent === "    " ? "  " : baseIndent;
         const hasChildren = ag.delegatedChildren.length > 0 || ag.delegatedDegraded;
         const foldSymbol = hasChildren ? (entry.delegatedExpanded ? "▾" : "▸") : undefined;
         const countSuffix = hasChildren

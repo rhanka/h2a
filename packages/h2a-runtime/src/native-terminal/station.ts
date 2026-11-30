@@ -89,6 +89,7 @@ import {
   TrackJournalCache,
   TranscriptScanCache,
   buildLiveRightPanelSnapshot,
+  buildManagerRoleByConvId,
   resolveLocalSnapshotPartition,
   resolvePinnedRowsForGroup,
   safePinnedRunSlug,
@@ -1249,11 +1250,13 @@ class Station {
     }
 
     if (this.#consultationMode) {
+      const quickRoles = buildManagerRoleByConvId(layoutCfg.groups);
       const workspaces: RightPanelWorkspace[] = localIndexed.map(({ group: g, index }) => {
         const { pinned: rawPinned, unsupportedSchemaVersion } = resolvePinnedRowsForGroup({
           group: g,
           home,
           registryEntries,
+          roleByConvId: quickRoles,
           cached: true,
           ...(this.#options.forceGateway !== undefined
             ? { forceGateway: this.#options.forceGateway }
