@@ -154,8 +154,7 @@ export function buildAgentLaunchArgs(options: AgentLaunchArgsOptions): string[] 
       // a private 0600 file in the run state dir (never /tmp, never argv).
       // The file path is injected later by headlessCommand as
       // `--prompt-file <runDir>/result.json.prompt`; this argv carries only
-      // the non-prompt options. Sandbox stays ON: no --disable-sandbox,
-      // no --disable-approval, no --yolo — only --approval-mode never.
+      // the non-prompt options. The supervisor owns isolation selection.
       return [
         ...(options.model ? ["--model", options.model] : []),
         ...(options.effort ? ["--reasoning-effort", options.effort] : []),

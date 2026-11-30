@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
   H2A_RUN_API_VERSION,
@@ -130,6 +132,36 @@ test("h2a_run descriptor is exact, background-only, and shared by the local MCP"
       /gemini-4-carbon.*refuses max/i
     );
   });
+});
+
+test("h2a_run refuses caller-owned Muse isolation controls before launching", () => {
+  withWorkspace(({ workspaceRoot, workspace, storeRoot }) => {
+    const server = createMcpServer({
+      root: storeRoot,
+      workspaceRoot,
+      runExecutor: () => assert.fail("Muse must not start"),
+    });
+    for (const override of [
+      { disableSandbox: true }, { "--disable-sandbox": true }, { outerIsolation: false },
+      { isolation: "off" }, { args: ["--disable-sandbox"] },
+    ]) {
+      const result = server.callTool("h2a_run", request(workspace, { profile: "muse", ...override }));
+      assert.equal(result.code, "muse-sandbox-violation");
+      assert.equal(result.retrySafe, false);
+    }
+  });
+});
+
+test("the shipped run CLI refuses Muse isolation overrides with a typed failure", () => {
+  const bin = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
+  for (const flag of ["--disable-sandbox", "--no-outer-isolation", "--isolation=off"]) {
+    const refused = spawnSync(process.execPath, [bin, "run", "--headless", "muse", "--json", flag], { encoding: "utf8" });
+    assert.equal(refused.status, 2, refused.stderr);
+    const result = JSON.parse(refused.stdout);
+    assert.equal(result.code, "muse-sandbox-violation");
+    assert.equal(result.state, "not-started");
+    assert.equal(result.retrySafe, false);
+  }
 });
 
 test("h2a_run validates every structured profile and returns the real launcher result", () => {

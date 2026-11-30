@@ -17,6 +17,7 @@ import { pathToFileURL } from "node:url";
 
 import { Command, Help } from "commander";
 import { resolveSeatEnrollmentProvider } from "./cli-seat-codecs.js";
+import { assertMuseRunDirectory, museIsolationOverride, MUSE_OUTER_FAILURE, MUSE_SANDBOX_VIOLATION } from "./muse-outer.js";
 import { agyClaudeQuotaError, assertAgyClaudeBuildAllowed, detectAgyClaudeQuotaExhaustion, isAgyClaudeModel, normalizeAgyEffort, readAgyClaudeQuotaStatus, resolveAgyModel, resolveLaunchModelAlias, writeAgyClaudeQuotaStatus } from "./agy-claude.js";
 
 import {
@@ -2920,6 +2921,15 @@ function isCommanderNonErrorCode(code: string): boolean {
 }
 
 export async function main(argv: ReadonlyArray<string>): Promise<number> {
+  if (argv[2] === "run" && (argv.includes("muse") || argv.includes("muse-code")) && museIsolationOverride(argv.slice(3))) {
+    const error = "Muse isolation settings are owned by the h2a supervisor";
+    process.stderr.write(`[h2a] ${MUSE_SANDBOX_VIOLATION}: ${error}\n`);
+    if (argv.includes("--json")) process.stdout.write(`${JSON.stringify({
+      kind: "h2a.run.failure", version: 1, state: "not-started",
+      code: MUSE_SANDBOX_VIOLATION, error, retrySafe: false,
+    })}\n`);
+    return 2;
+  }
   // Passive fatal-path witness on the real entry path (see
   // installCliWitnessOnce): observes via uncaughtExceptionMonitor, so the
   // default crash/exit behavior is unchanged.
@@ -7025,7 +7035,21 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
           let launchGuard: LaunchGuard | undefined;
           let launchOwnership: LaunchOwnership | undefined;
           if (opts.headless) {
+            if (profile === "muse") cwd = realpathSync(cwd);
             const runDir = join(cwd, ".h2a", "runs", label!);
+            if (profile === "muse") {
+              try {
+                assertMuseRunDirectory(cwd, runDir);
+              } catch (error) {
+                process.stderr.write(`[h2a] ${MUSE_OUTER_FAILURE}: ${(error as Error).message}\n`);
+                if (opts.json) process.stdout.write(`${JSON.stringify({
+                  kind: "h2a.run.failure", version: 1, state: "not-started",
+                  code: MUSE_OUTER_FAILURE, error: (error as Error).message, retrySafe: false,
+                })}\n`);
+                process.exitCode = 2;
+                return;
+              }
+            }
             mkdirSync(runDir, { recursive: true });
             outputLog = join(runDir, "output.log");
             resultJson = join(runDir, "result.json");

@@ -193,6 +193,13 @@ export function validateH2aRunRequest(
 ): H2aRunRequest {
   if (!args) throw new Error("h2a_run: missing arguments");
   const unknown = Object.keys(args).filter((key) => !ALLOWED_KEYS.has(key));
+  // Muse accepts no passthrough launch arguments or isolation policy.
+  const museIsolationField = /^(?:args|argv|extraargs|(?:disable|no)?(?:sandbox|(?:outer)?isolation)|sandboxnetwork|disableapproval|yolo)$/i;
+  if (args.profile === "muse" && unknown.some(key => museIsolationField.test(key.replace(/[-_]/g, "")))) {
+    throw Object.assign(new Error("h2a_run: Muse isolation settings are owned by the h2a supervisor"), {
+      code: "muse-sandbox-violation",
+    });
+  }
   if (unknown.length > 0) {
     throw new Error(`h2a_run: unknown field(s): ${unknown.join(", ")}`);
   }
@@ -629,7 +636,7 @@ export function executeH2aRunWithSpawn(
           ["agy-effort-unsupported", "agy-claude-build-requires-opt-in", "agy-claude-quota-exhausted", "agy-output-missing", "agy-model-mismatch", "agy-process-failed"].includes(failure.code)) return failure;
       if (failure.kind === "h2a.run.failure" && request.profile === "muse" &&
           failure.retrySafe === false && typeof failure.code === "string" &&
-          ["muse-process-failed", "muse-prompt-missing", "muse-model-mismatch", "muse-sandbox-violation"].includes(failure.code)) return failure;
+          ["muse-process-failed", "muse-prompt-missing", "muse-model-mismatch", "muse-sandbox-violation", "muse-outer-isolation-failed"].includes(failure.code)) return failure;
       const prompt = failure.prompt as Record<string, unknown> | undefined;
       if (failure.kind === "h2a.run.failure" && failure.version === 1 &&
           failure.state === "provider-blocked" && failure.launchId === request.name &&

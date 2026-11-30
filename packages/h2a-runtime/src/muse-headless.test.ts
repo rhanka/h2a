@@ -47,7 +47,7 @@ console.log(JSON.stringify({ type: "result", model: "muse-spark-1.3", message: "
         logPath: log,
         promptFile,
         cwd: dir,
-      });
+      }, () => undefined);
       expect(completed.state).toBe("done");
       expect(existsSync(promptFile)).toBe(false);
       const logged = readFileSync(log, "utf8");
@@ -61,28 +61,63 @@ console.log(JSON.stringify({ type: "result", model: "muse-spark-1.3", message: "
       expect(Array.isArray(stored.modifiedFiles)).toBe(true);
       expect(stored.model).toBe("muse-spark-1.3");
       expect(stored.effectiveModel).toBe("muse-spark-1.3");
+      expect(stored.isolation).toBe("muse");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it("refuses forbidden sandbox flags without spawning", async () => {
+  it.each(["--disable-sandbox", "--disable-sandbox=true", "--no-outer-isolation", "--isolation=off"])(
+    "refuses caller isolation override %s before probing",
+    async flag => {
     const dir = scratch(".tmp-muse-forbid");
     try {
       const promptFile = join(dir, "p");
       writeFileSync(promptFile, "hello", { mode: 0o600 });
       const result = await runMuseHeadless({
         command: process.execPath,
-        args: ["exec", "--json", "--disable-sandbox"],
+        args: ["exec", "--json", flag],
         model: "muse-spark-1.3",
         resultPath: join(dir, "result.json"),
         logPath: join(dir, "output.log"),
         promptFile,
         cwd: dir,
-      });
+      }, () => { throw new Error("unexpected probe"); });
       expect(result.state).toBe("failed");
       expect(result.code).toBe("muse-sandbox-violation");
       expect(existsSync(promptFile)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reports a failed outer admission without invoking Muse", async () => {
+    const dir = scratch(".tmp-muse-outer-refuse");
+    try {
+      const promptFile = join(dir, "prompt");
+      writeFileSync(promptFile, "hello", { mode: 0o600 });
+      const logPath = join(dir, "output.log");
+      const resultPath = join(dir, "result.json");
+      const result = await runMuseHeadless({
+        command: process.execPath,
+        args: ["-e", "console.log('Muse must not start')"],
+        model: "",
+        resultPath,
+        logPath,
+        promptFile,
+        cwd: dir,
+      }, () => "Muse sandbox unavailable on this host: RTM_NEWADDR");
+      expect(result).toMatchObject({
+        code: "muse-outer-isolation-failed", isolation: "h2a-outer",
+        isolationVerified: false, state: "failed", retrySafe: false,
+      });
+      expect(JSON.parse(readFileSync(resultPath, "utf8"))).toEqual(result);
+      const log = readFileSync(logPath, "utf8");
+      expect(JSON.parse(log.split("\n")[0]!)).toMatchObject({
+        type: "h2a.muse.isolation", isolation: "h2a-outer",
+        isolationReason: expect.stringContaining("RTM_NEWADDR"),
+      });
+      expect(log).not.toContain("Muse must not start");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -129,7 +164,7 @@ console.log(JSON.stringify({ type: "result", model: "muse-spark-1.3", message: "
         logPath: join(dir, "output.log"),
         promptFile,
         cwd: dir,
-      });
+      }, () => undefined);
       expect(result.state).toBe("done");
       const stored = JSON.parse(readFileSync(join(dir, "result.json"), "utf8"));
       expect(stored.modifiedFiles).toContain("tracked.txt");
