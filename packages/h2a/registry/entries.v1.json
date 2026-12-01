@@ -11,7 +11,7 @@
       "entryVersion": "1.0.0",
       "publisher": {
         "packageName": "@sentropic/h2a",
-        "packageVersion": "0.98.12-rc.5"
+        "packageVersion": "0.98.12-rc.6"
       },
       "compatibility": {
         "entryContract": "1.1.4",
@@ -83,7 +83,7 @@
           "role": "manifest",
           "path": "registry/manifest.h2a.json",
           "mediaType": "application/json",
-          "sha256": "26cf138d19f8e79d9be7ad8375a6534a974645c71c403c1d63edcca7bf5f7873"
+          "sha256": "85b6fc5a614530c1e27a6e763a491dbb1f4e66ba2bd059f3f0262409e84202e2"
         }
       ],
       "mcp": {
@@ -173,7 +173,9 @@
               "h2a_focus_template",
               "h2a_remote_status",
               "h2a_remote_off",
-              "h2a_remote_kill"
+              "h2a_remote_kill",
+              "h2a_central_status",
+              "h2a_central_handover"
             ],
             "resources": [],
             "prompts": [],

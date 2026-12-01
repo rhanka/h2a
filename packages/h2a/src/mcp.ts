@@ -54,6 +54,10 @@ export const H2A_CLI_MCP_TOOL_NAMES = [
   "h2a_remote_status",
   "h2a_remote_off",
   "h2a_remote_kill",
+  // Sanctioned unmanaged central handover: status/check are reads; execute is
+  // role-guarded (h2a.central.handoverExecute, default CONTROL only).
+  "h2a_central_status",
+  "h2a_central_handover",
   // Track's read-only tool surface is composed into the selected h2a endpoint.
   // Keep this list aligned with @sentropic/track's exported descriptors.
   "track_report",
