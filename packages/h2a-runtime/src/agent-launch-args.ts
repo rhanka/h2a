@@ -155,10 +155,12 @@ export function buildAgentLaunchArgs(options: AgentLaunchArgsOptions): string[] 
       // The file path is injected later by headlessCommand as
       // `--prompt-file <runDir>/result.json.prompt`; this argv carries only
       // the non-prompt options. The supervisor owns isolation selection.
+      // `exec` LEADS: Muse parses any option before it as a top-level TUI
+      // option and rejects `--json` there (Muse 1.4.25, exit 2).
       return [
+        "exec",
         ...(options.model ? ["--model", options.model] : []),
         ...(options.effort ? ["--reasoning-effort", options.effort] : []),
-        "exec",
         "--json",
         "--approval-mode",
         "never",
