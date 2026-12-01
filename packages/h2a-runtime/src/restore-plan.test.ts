@@ -53,7 +53,10 @@ type HostViewSnapshot = import("./launch-layout.js").HostViewSnapshot;
 type LayoutTab = import("./restore.js").LayoutTab;
 type LayoutConfig = import("./config.js").LayoutConfig;
 
-// Oracle captured on unmodified origin/main (dac65c6a3).
+// Oracle captured on unmodified origin/main (dac65c6a3). The only delta since is
+// the canonical `groupKey` every window now carries (ARCH.md §1 L1.1: a
+// portfolio is identified by `id:<ULID>`, else `title:<Title>`, and shared
+// windows by `view:shared:<n>`); stderr and every other field are unchanged.
 const EXPECTED_RESTORE_DRY_RUN_STDERR =
   '[h2a] restore skipped "broken-dead": no resolved conversation id (convId "broken-dead" is not a real conversation); attach it live with h2a attach broken-dead\n' +
   '[h2a] restore skipped "h2a-ambig": recorded on BOTH local hosts (local-tmux AND local-native); clean up the conflicting registry rows before restoring it\n' +
@@ -72,6 +75,7 @@ const EXPECTED_RESTORE_DRY_RUN_RESULT = {
   windows: [
     {
       title: "core",
+      groupKey: "title:core",
       tabs: [
         {
           cwd: "<HOME>/src/alpha",
@@ -95,6 +99,7 @@ const EXPECTED_RESTORE_DRY_RUN_RESULT = {
     },
     {
       title: "cloud",
+      groupKey: "title:cloud",
       tabs: [
         {
           label: "cloud-app",
@@ -105,6 +110,7 @@ const EXPECTED_RESTORE_DRY_RUN_RESULT = {
     },
     {
       title: "fenêtre partagée 1",
+      groupKey: "view:shared:1",
       tabs: [
         {
           cwd: "<HOME>/src/gamma",
@@ -1534,7 +1540,7 @@ describe("L1 — closed portfolios (open: false) stay unlaunched on restore", ()
             id: "h2a-alpha",
             tool: "claude",
             kind: "local-native",
-            cwd: "/src/alpha",
+            cwd: "/home/user/src/alpha",
             tmuxSession: "h2a-alpha",
             label: "a1",
             convId: "11111111-1111-4111-8111-111111111101",
@@ -1547,7 +1553,7 @@ describe("L1 — closed portfolios (open: false) stay unlaunched on restore", ()
             id: "h2a-beta",
             tool: "claude",
             kind: "local-native",
-            cwd: "/src/beta",
+            cwd: "/home/user/src/beta",
             tmuxSession: "h2a-beta",
             label: "b1",
             convId: "11111111-1111-4111-8111-111111111102",
