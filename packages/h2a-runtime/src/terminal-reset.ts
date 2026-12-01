@@ -227,11 +227,13 @@ export function createBoundedSttySpawn(
   };
 }
 
+// No timeout here: a resume in the background (`bg`) must let the kernel
+// stop this `stty` on SIGTTOU until `fg`; a timeout would kill it instead.
+// Startup bounds its own calls with `createBoundedSttySpawn`.
 const defaultSttySpawn: SttySpawn = (args, { stdinFd, capture }) => {
   const result = spawnSync("stty", [...args], {
     stdio: [stdinFd, capture ? "pipe" : "ignore", "ignore"],
     encoding: "utf8",
-    timeout: DEFAULT_STTY_TIMEOUT_MS,
   });
   return result as SttySaveResult;
 };
@@ -1059,6 +1061,10 @@ export function enterRawOutputTty(
     };
     if (rawSaved !== undefined) meta.rawSaved = rawSaved;
     if (rawStdoutSaved !== undefined) meta.rawStdoutSaved = rawStdoutSaved;
+    // The bounded spawn only covers this startup (ARCH.md §1 L3.2): its deadline
+    // is absolute, so keeping it would turn every later suspend, resume and exit
+    // restore into a no-op. Later calls use the caller's spawn or the default.
+    meta.stty = options.stty ?? defaultSttySpawn;
     ttyStateMeta.set(state, meta);
   }
   return state;
