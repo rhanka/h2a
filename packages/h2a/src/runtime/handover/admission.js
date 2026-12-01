@@ -422,7 +422,13 @@ export async function admitGeneration(authority, ready, afterPublish = (_publica
   try {
     const path = authority.domain.canonicalMarkerLocation;
     const old = readMarkerObservation(path);
-    if (old) {
+    // Unmanaged quiesce-and-swap: the live source stays alive and keeps its
+    // marker until this successor atomically replaces it. Only a source that
+    // durably declared STANDBY for this exact handover can be replaced.
+    const swap = options?.handoverFrom && old?.value.generation === options.handoverFrom.sourceGeneration
+      ? verifyHandoverStandby(authority, old, options.handoverFrom) : undefined;
+    if (options?.handoverFrom && !swap) throw new Error('handover_source_not_standby');
+    if (old && !swap) {
       if (old.value.prefixId && old.value.prefixId !== authority.domain.prefixId) throw new Error('foreign_installation_authority');
       if (options?.evictUnresponsive) {
         const probe = await probeOwnerHealth(path, old, authority, options.probeOptions);
@@ -467,8 +473,28 @@ export async function admitGeneration(authority, ready, afterPublish = (_publica
     const value = await ready({ bootId: epochs.bootId, counter: epochs.counter });
     if (value.prefixId !== authority.domain.prefixId || value.namespaceId !== authority.domain.namespaceId ||
       value.root !== authority.domain.canonicalRoot) throw new Error('authority_publication_mismatch');
-    const publication = publishState(path, value, 'marker');
+    let publication;
+    if (swap) {
+      // Same preclaim: the source can only restore or re-read under it. The
+      // compare-and-rename keeps a marker visible at every instant, so no
+      // shim observes an absent marker and races ensure() against this swap.
+      publication = replaceState(path, value, 'marker', old);
+    } else publication = publishState(path, value, 'marker');
     await afterPublish(publication);
     return publication;
   } finally { await lock.release(); }
+}
+
+/** Standby proof of a live unmanaged source; caller holds preclaim. */
+export function verifyHandoverStandby(authority, observed, handoverFrom) {
+  const current = readMarkerObservation(authority.domain.canonicalMarkerLocation);
+  if (!current || current.dev !== observed.dev || current.ino !== observed.ino || current.digest !== observed.digest ||
+      current.value.generation !== handoverFrom.sourceGeneration) throw new Error('handover_source_not_standby');
+  const control = readState(join(authority.stateDirectory, 'component-control.json'), 'componentControl')?.value;
+  const standby = readState(join(authority.stateDirectory, 'unmanaged-handover-standby.json'), 'unmanagedHandoverStandby')?.value;
+  if (!control || control.sourceGeneration !== handoverFrom.sourceGeneration || control.ownerState !== 'CLOSED' ||
+      !standby || standby.handoverId !== handoverFrom.handoverId || standby.sourceGeneration !== handoverFrom.sourceGeneration ||
+      digest(standby.sourceProcessIdentity) !== digest(current.value.processIdentity) ||
+      digest(control.ownerIdentity) !== digest(current.value.processIdentity)) throw new Error('handover_source_not_standby');
+  return true;
 }

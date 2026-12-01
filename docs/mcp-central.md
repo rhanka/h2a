@@ -143,3 +143,106 @@ principal. The central reuses stdio activation and its existing identity worker;
 it skips per-attachment auto-upgrade. Use an explicit upgrade and allow old
 daemons to exit idle. Claude `/clear`/resume must reopen the MCP attachment when
 the native conversation changes: a live attachment's context is immutable.
+
+## Sanctioned handover for unmanaged (`npm i -g`) installations
+
+`npm i -g @sentropic/h2a@<new>` replaces the files on disk, but a running
+central keeps serving the code it loaded at start, and its idle retirement
+never fires while conductors stay attached. The sanctioned way to move a live
+central onto the installed version, without closing any host stdio session, is
+the quiesce-and-swap handover:
+
+```
+h2a central handover [--runtime-base <dir>] [--drain-timeout-ms <n>] [--check] [--json]
+```
+
+or, from an attached MCP session,
+`h2a_central_handover({ mode: "check" | "execute" | "status", handoverId?, drainTimeoutMs? })`.
+`h2a central status` and `h2a_central_status` report the passive drift sensor:
+`servedVersion` (the version the central process runs), `installedVersion`
+(the version on disk, re-read only when `package.json` changes; one `lstat`
+every 30 s), `entryDigest`/`installedEntryDigest` and `driftDetected`.
+
+### Protocol
+
+1. **Precheck, source untouched.** The installed payload passes two identical
+   stat + SHA-256 passes (`nlink === 1`, SemVer, command link; group write is
+   accepted only for a proven exclusive User Private Group, the npm default
+   under `umask 0002`). A payload being rewritten is refused as
+   `legacy_installation_changed`. The installed entry then boots in a
+   disposable root (`mcp-central-precheck --unmanaged`): health, authenticated
+   catalogue and protocol 2. Any failure is `ABORTED_PRECHECK` with zero impact.
+2. **Quiesce without pause.** `POST /_h2a-central/handover {op:"begin"}`
+   (signed control request, same regime as `/_h2a-central/admin/:operation`)
+   closes an in-memory admission gate. New JSON-RPC work is *held* (not
+   admitted, not counted) while admitted calls, callbacks, `h2a_run` launch
+   memos still booting, effects, deferred finishes and in-memory Focus jobs
+   drain within `drainTimeoutMs` (default 10 s). Past it, the gate reopens and
+   the outcome is `DEFERRED_BUSY`. `operator-stop.json` is never written; an
+   active operator pause refuses with `DEFERRED_PAUSED`.
+3. **Standby.** The source writes `unmanaged-handover-standby.json` and closes
+   its own component control (`ownerState: CLOSED`, same generation), then
+   waits (default 5 s; it resolves itself if the coordinator vanishes: forward
+   when a healthy successor already published, rollback otherwise).
+4. **Swap.** The successor boots from the installed entry with
+   `--handover-from <generation>` and, under the preclaim lock, verifies the
+   standby proof and atomically *replaces* the live source's marker
+   (compare-and-rename). A marker is visible at every instant, so no shim sees
+   an absent marker and races `ensure()`.
+5. **Commit (point of no return).** After the successor's ping and
+   authenticated status (protocol 2, installed version) are verified, the
+   source writes its signed `generation-end-<G0>.json` and exits. Shims then
+   rebaseline their pinned `attachmentId` and `expectedInstance` onto the
+   successor (`generationEnded` path).
+6. **Rollback.** Any failure before commit kills an unhealthy successor
+   (verified process identity only), restores the source's marker and control
+   under preclaim and reopens the gate; held calls are then admitted on the
+   source. No generation end is written before commit.
+
+Every handover writes a trace `handover-<digest>.json` (state, drain, swap
+window, reattached count, outcome) next to the generation ends, and appends a
+terminal summary to `<root>/central-handover/history.jsonl` (survives reboot).
+Concurrent triggers converge on one `handoverId` (`handover-active.json`).
+
+### What a session observes
+
+"0 cut" means the host stdio stays open; the logical MCP session is
+re-initialized on the successor (`notifications/h2a/session_state_gap` with
+`reason: generation_replaced`). A call issued during the barrier is held; on
+commit the source refuses it with an authenticated `not_started` proof carrying
+a `handover` hint. Shims from this version re-dispatch it on the successor
+within the request deadline; older shims surface it as a retry-safe
+`admission_closed` error. Shims from this version also adopt the successor's
+catalogue (same unmanaged prefix, protocol 2, non-registry bridge) and emit
+`tools/list_changed`; older shims keep their catalogue and keep calling every
+tool whose contract is unchanged.
+
+### Day-1 bootstrap (source without the handover route)
+
+A central started before this protocol has no `/handover` route and no
+admission barrier. The coordinator then requires a quiet window (two complete
+`drain-status` samples with the same drain revision 200 ms apart), verifies the
+owner's process identity, sends `SIGTERM`, waits for its exit (the source writes
+its generation end when its final drain is empty), and starts the installed
+central (or adopts one a shim's `ensure()` already started). Residual, recorded
+as `quietToSignalMs` in the trace: a call admitted between the last quiet sample
+and the signal can end as `outcome_unknown`; once signalled, that source cannot
+be restored (precheck is its only rollback gate). The MCP tool is absent from a
+legacy central, so the Day-1 trigger is the owner CLI of the newly installed
+binary, run outside a plugin session.
+
+### Authorization and settings (`h2a.central` in the central config)
+
+- `handoverExecute` (default `"control"`): MCP `execute` is allowed only when
+  the attachment's resolved identity has, in the effective registry view
+  (registration roles plus provisioned org-membership grants), the role
+  `CONTROL`; `"conductor"` also admits `CONDUCTOR`. `check` and `status` are
+  open. `identity_pending`, `identity_failed` and `identity_disabled` callers
+  are refused. The owner CLI is always allowed.
+- `autoHandover` (default `false`) and `autoHandoverStableMs` (default 60000):
+  when enabled, a central whose drift has been stable for that long and whose
+  drain is complete spawns one detached coordinator per installed digest.
+- Under `mcp-central-serve --supervised`, a source that committed a handover
+  re-executes the installed image in place and parks in `STANDBY` behind the
+  successor (exit 1 for the supervisor to restart it when `execve` is
+  unavailable).

@@ -91,6 +91,9 @@ export async function bridgeCentralMcpStdio(options) {
   let viewOrigin = { generation: null, buildId: buildInfo.buildId, profileId: `linux-${process.arch}-node${process.versions.node.split('.')[0]}` };
   let transportState = 'CONNECTING', buffer = '', discarding = false, eventOwner;
   let leasing = false, nextRecovery = 0, failures = 0, recoveryStarted, healthySince, unavailableReason = 'central_unavailable';
+  // Set when the previous generation ended (or died) and the successor is the
+  // same unmanaged installation prefix: its catalogue is adopted as served.
+  let adoptSuccessorCatalogue = false;
   const recover = observed => {
     // Classify the replacement before arming recovery's first backoff. A
     // transient discovery failure cannot erase an already observed v1 owner.
@@ -156,7 +159,9 @@ export async function bridgeCentralMcpStdio(options) {
     if (!response.ok) { view.state = 'DEGRADED_CATALOGUE'; return; }
     const next = await response.json(), before = view.served.descriptorDigest;
     if (!Number.isSafeInteger(next.revision) || next.revision < 1) throw new Error('catalogue_revision_invalid');
-    if (view.install(next)) viewOrigin = { ...viewOrigin, generation: owner.marker.generation, buildId: owner.marker.buildId };
+    const adopted = adoptSuccessorCatalogue && !options.registryTools && view.adopt(next);
+    adoptSuccessorCatalogue = false;
+    if (adopted || view.install(next)) viewOrigin = { ...viewOrigin, generation: owner.marker.generation, buildId: owner.marker.buildId };
     if (view.served.descriptorDigest !== before) write({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
   };
   const finishAcceptance = async owner => {
@@ -390,7 +395,11 @@ export async function bridgeCentralMcpStdio(options) {
         if (!owner.sessionId) throw new Error('initialize_session_missing');
         if (options.attachment && handshake.response.headers.get('x-h2a-instance')) options.attachment.expectedInstance = handshake.response.headers.get('x-h2a-instance');
         await post(owner, { jsonrpc: '2.0', method: 'notifications/initialized' });
-        if (current) { current.events?.abort(); write({ jsonrpc: '2.0', method: 'notifications/h2a/session_state_gap', params: { reason: 'generation_replaced' } }); }
+        if (current) {
+          current.events?.abort(); write({ jsonrpc: '2.0', method: 'notifications/h2a/session_state_gap', params: { reason: 'generation_replaced' } });
+          adoptSuccessorCatalogue = marker.prefixId === current.marker.prefixId && marker.protocol === 2 &&
+            marker.handoverCapabilities?.managedImage === false && current.marker.handoverCapabilities?.managedImage === false;
+        }
         current = owner; pendingOwner = undefined; owners.add(owner);
         retireOwners();
       }
@@ -421,6 +430,19 @@ export async function bridgeCentralMcpStdio(options) {
     if (current && transportState === 'READY') return current;
     if (Date.now() < nextRecovery) throw new Error(unavailableReason);
     return connect();
+  };
+  // A not_started refusal carrying a handover hint (unmanaged quiesce-and-swap)
+  // is re-dispatched on the successor within the request deadline instead of
+  // surfacing as an error. Only provably undispatched attempts are retried.
+  const handoverRetryOpen = entry => entry.handoverRetry && (entry.handoverAttempts ?? 0) < 80 &&
+    Date.now() < entry.originalDeadline - 250 && Date.now() < entry.handoverRetryUntil;
+  const redispatch = async (message, entry, waitMs) => {
+    entry.handoverAttempts = (entry.handoverAttempts ?? 0) + 1;
+    entry.owner = undefined; entry.dispatchState = 'local';
+    entry.requestUid = randomUUID(); entry.requestNonce = randomUUID();
+    await new Promise(resolve => { const t = setTimeout(resolve, waitMs); t.unref?.(); });
+    if (entry.terminalState !== null || stopped) return;
+    return dispatch(message, entry);
   };
   const dispatch = async (message, entry) => {
     try {
@@ -456,7 +478,15 @@ export async function bridgeCentralMcpStdio(options) {
       clearTimeout(entry.waitTimer);
       if (entry.terminalState !== null || stopped) return;
       if (entry.owner && nonAdmissionMatches(e.refusal, entry, message)) {
+        if (e.refusal.handover && typeof e.refusal.handover === 'object') {
+          entry.handoverRetry = true; entry.handoverRetryUntil ??= Date.now() + 30_000;
+          if (handoverRetryOpen(entry)) return redispatch(message, entry, 150);
+        }
         if (mappings.settle(entry, 'non-admission')) error(entry.downstreamId, e.refusal.reason, e.refusal.reason, true); return;
+      }
+      if (handoverRetryOpen(entry) && (entry.dispatchState !== 'possible' || e.applicationDispatched === false)) {
+        if (entry.dispatchState === 'possible') recover();
+        return redispatch(message, entry, 250);
       }
       if (entry.dispatchState === 'possible') { recover(); if (e.applicationDispatched === false) entry.dispatchState = 'not-sent'; }
       if (mappings.settle(entry, 'error')) error(entry.downstreamId, entry.dispatchState === 'possible' ? 'outcome_unknown' : ['deadline_exceeded', 'legacy_requires_cold_upgrade'].includes(e.message) ? e.message : 'central_unavailable', e.message);

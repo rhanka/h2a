@@ -21,7 +21,7 @@ import { reserveSuccessorAttempt, recordSuccessor, failSuccessor, markSuccessorF
 import { isolateCentralSystemdScope } from './central-scope.js';
 
 /** @param {*} options */
-export async function launchCentral({ directory, root, installation, physicalPrefix, fallbackEntry, environment, kind = 'shim', onSpawn, logPath, probeOptions, evictionOptions, scopeOptions, stderr }) {
+export async function launchCentral({ directory, root, installation, physicalPrefix, fallbackEntry, environment, kind = 'shim', onSpawn, logPath, probeOptions, evictionOptions, scopeOptions, stderr, handoverFrom }) {
   const identity = currentIdentity();
   const authority = await prepareAuthority({ directory, root, physicalPrefix: installation?.canonicalPrefix ?? physicalPrefix, frame: identity });
   let plan, child, ticket;
@@ -31,7 +31,10 @@ export async function launchCentral({ directory, root, installation, physicalPre
   try {
     plan = starterPlan({ installation, directory: stateDirectory, kind, fallbackEntry });
     const marker = readMarkerObservation(authority.domain.canonicalMarkerLocation);
-    if (marker) {
+    // An unmanaged successor replaces a live source that declared STANDBY; the
+    // successor itself re-verifies that proof under preclaim before swapping.
+    if (handoverFrom && marker?.value.generation !== handoverFrom.sourceGeneration) throw new Error('handover_source_not_standby');
+    if (marker && !handoverFrom) {
       if (marker.value.prefixId && marker.value.prefixId !== authority.domain.prefixId) {
         throw new Error('foreign_installation_authority');
       }
@@ -55,6 +58,7 @@ export async function launchCentral({ directory, root, installation, physicalPre
     }
     const owner = readState(join(stateDirectory, 'component-control.json'), 'componentControl');
     if (owner?.value.ownerState === 'ACTIVE') {
+      if (handoverFrom) throw new Error('handover_source_not_standby');
       const liveness = ownerLiveness({ processIdentity: owner.value.ownerIdentity }, identity);
       if (liveness !== 'dead') throw new Error(liveness === 'alive' ? 'owner_alive' : 'owner_liveness_unknown');
     }
@@ -82,7 +86,8 @@ export async function launchCentral({ directory, root, installation, physicalPre
     try {
       child = spawn(process.execPath, ['--max-old-space-size=384', plan.entrypoint, 'mcp-central-serve', '--root', root,
         '--runtime-base', dirname(directory), '--auto-start', ...(ticket ? ['--handover-id', ticket.handoverId,
-          '--transaction-epoch', String(ticket.transactionEpoch), '--successor-attempt', String(ticket.attempt)] : [])],
+          '--transaction-epoch', String(ticket.transactionEpoch), '--successor-attempt', String(ticket.attempt)] : []),
+          ...(handoverFrom ? ['--handover-from', handoverFrom.sourceGeneration, '--unmanaged-handover-id', handoverFrom.handoverId] : [])],
         { detached: true, cwd: environment.HOME, env: environment, stdio: ['ignore', log, log] });
       await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
       const generationToken = `${ticket ? `t${ticket.transactionEpoch}-a${ticket.attempt}-` : ''}${child.pid}-${randomUUID().slice(0, 8)}`;

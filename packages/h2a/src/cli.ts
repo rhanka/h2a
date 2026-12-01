@@ -544,6 +544,7 @@ export function renderCliHelp(
     "  h2a drumbeat watch [--interval-ms <n>] [--max-relances <n>] [--relauncher logging|local-tmux|remote|headless|auto] [--instance <signer> --private-key <pem>] [--decider logging|<command>] [--decider-after <k>] [--decider-enforce] [--root <path>]",
     "  h2a central status|stop   (authenticated control; stop persists MCP pause and drains without force)",
     "                           (pause_active_stop_deferred remains armed; explicit serve resumes before commit)",
+    "  h2a central handover [--runtime-base <dir>] [--drain-timeout-ms <n>] [--check] [--json]   (sanctioned unmanaged npm -g handover: precheck, quiesce without pause, swap, rollback on failure)",
     "  h2a central residues [--workspace <repo>] [--agy-config <file>]   (report only; never rewrites or deletes residues)",
     "  h2a central compact [--root <path>] [--runtime-base <dir>] [--dry-run] [--restore] [--json]   (reversible locked compaction/restoration of central handover state)",
     "  h2a host setup --host <codex|claude|gemini|agy|hermes|opencode|muse|vibe> [--endpoint local|remote] [--url <https://…/mcp>] [--root <path>] [--print | --write <file>] [--allow-tracked] [--force] [--no-wake] [--remove]   (edits only the h2a entry, preserves surrounding bytes and creates a backup; tracked files require --allow-tracked; Muse/agy render nonrecommended historical direct paths pending registry bootstrap; Vibe --write installs the interim direct entry pending registry bootstrap (--remove clears it for migration))",
@@ -2763,6 +2764,8 @@ export async function runCentralMcpServe(
     probeOptions?: Record<string, unknown>;
     evictionOptions?: Record<string, unknown>;
     onStateChange?: (state: "ACQUIRING" | "STANDBY" | "SERVING" | "STOPPING") => void;
+    /** Test seam for the supervised re-exec after a committed unmanaged handover. */
+    reexec?: () => boolean;
   } = { stderr: process.stderr }
 ): Promise<number> {
   const cwd = io.cwd ?? (() => process.cwd());
@@ -2781,6 +2784,8 @@ export async function runCentralMcpServe(
         ...(io.evictionOptions ? { evictionOptions: io.evictionOptions } : {}),
         ...(flags["handover-id"] ? { successor: { handoverId: flags["handover-id"],
           transactionEpoch: Number(flags["transaction-epoch"]), attempt: Number(flags["successor-attempt"]) } } : {}),
+        ...(flags["handover-from"] && flags["unmanaged-handover-id"] ? { handoverFrom: { handoverId: flags["unmanaged-handover-id"],
+          sourceGeneration: flags["handover-from"] } } : {}),
         runtimeBase: runtimeBaseFlag
       });
       if (started.kind === "reused") {
@@ -2829,6 +2834,8 @@ export async function runCentralMcpServe(
           ...(io.evictionOptions ? { evictionOptions: io.evictionOptions } : {}),
           ...(flags["handover-id"] ? { successor: { handoverId: flags["handover-id"],
             transactionEpoch: Number(flags["transaction-epoch"]), attempt: Number(flags["successor-attempt"]) } } : {}),
+          ...(flags["handover-from"] && flags["unmanaged-handover-id"] ? { handoverFrom: { handoverId: flags["unmanaged-handover-id"],
+            sourceGeneration: flags["handover-from"] } } : {}),
           runtimeBase: runtimeBaseFlag
         });
         if (started.kind === "reused") {
@@ -2860,6 +2867,18 @@ export async function runCentralMcpServe(
           io.onStateChange?.("STOPPING");
           await watchdog?.stop();
           await started.stop();
+        }
+        // Unmanaged quiesce-and-swap committed to a healthy successor: this
+        // supervised process still runs the retired image. Re-exec the
+        // on-disk binary in place; it re-enters ACQUIRING, finds the live
+        // successor and parks in STANDBY. Without execve, exit 1 so the
+        // supervisor (Restart=on-failure) restarts the new image.
+        if ((started as { handoverCommitted?: () => boolean }).handoverCommitted?.() && !io.signal?.aborted) {
+          io.stderr.write("h2a mcp-central-serve: unmanaged handover committed; re-executing the installed image into STANDBY\n");
+          const { reexecSelf } = await import("./runtime/upgrade/index.js");
+          if (io.reexec ? io.reexec() : reexecSelf()) return 0;
+          io.stderr.write("h2a mcp-central-serve: handover_committed_restart_required (re-exec unavailable)\n");
+          return 1;
         }
         return 0;
       }
@@ -8542,11 +8561,22 @@ export function runCli(
       streams.stdout.write(JSON.stringify(centralResidueReport(centralFlags.workspace ?? streams.cwd?.() ?? process.cwd(), centralFlags["agy-config"]), null, 2) + "\n");
       return 0;
     }
+    if (sub === "handover") {
+      return import("./runtime/unmanaged-handover.js").then(({ runCentralHandoverCli }) => runCentralHandoverCli(centralFlags, streams))
+        .catch(error => { streams.stderr.write(`h2a central handover: ${(error as Error).message}\n`); return centralFailureExitCode(error); });
+    }
+    if (sub === "status") {
+      return import("./runtime/unmanaged-handover.js").then(async ({ centralStatusReport }) => {
+        const result = await centralStatusReport(centralFlags["runtime-base"] ? { runtimeBase: centralFlags["runtime-base"] } : {});
+        streams.stdout.write(JSON.stringify(result, null, 2) + "\n");
+        return centralOperatorExitCode(result);
+      }).catch(error => { streams.stderr.write(`h2a central status: ${(error as Error).message}\n`); return centralFailureExitCode(error); });
+    }
     if (sub === "status" || sub === "stop") return centralOperator(sub, centralFlags["runtime-base"] ? { runtimeBase: centralFlags["runtime-base"] } : {}).then(result => {
       streams.stdout.write(JSON.stringify(result, null, 2) + "\n");
       return centralOperatorExitCode(result);
     }).catch(error => { streams.stderr.write(`h2a central ${sub}: ${(error as Error).message}\n`); return centralFailureExitCode(error); });
-    streams.stderr.write("h2a central: use status, stop, residues or compact\n");
+    streams.stderr.write("h2a central: use status, stop, handover, residues or compact\n");
     return 1;
   }
   if (command === "store") return cmdStore(argv.slice(1), streams);
