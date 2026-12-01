@@ -24,6 +24,28 @@ export function museIsolationOverride(args: readonly string[]): boolean {
   return args.some(arg => forbidden.has(arg.split("=", 1)[0]!));
 }
 
+/**
+ * Muse parses every option that precedes the `exec` subcommand as a top-level
+ * TUI option: `muse --model m exec --json` exits 2 with "invalid TUI options:
+ * unexpected argument '--json'" (measured on Muse 1.4.25). A headless argv
+ * therefore leads with `exec` and carries every option after it. Refuse an
+ * argv that puts an option before `exec`, or that carries `--json` without
+ * `exec`, instead of letting Muse fall back to its interactive parser.
+ */
+export function assertMuseExecArgv(args: readonly string[]): void {
+  const execAt = args.indexOf("exec");
+  const leading = execAt < 0 ? args : args.slice(0, execAt);
+  if ((execAt < 0 && args.includes("--json")) || (execAt >= 0 && leading.some(arg => arg.startsWith("-")))) {
+    throw new Error("Muse headless options must follow the exec subcommand");
+  }
+}
+
+/** Argv of Muse inside the verified outer isolation: Muse's own sandbox is disabled, after `exec`. */
+export function museOuterChildArgv(args: readonly string[]): string[] {
+  assertMuseExecArgv(args);
+  return [...args, "--disable-sandbox"];
+}
+
 /** Validate before the launcher creates or retires files, and again in the supervisor. */
 export function assertMuseRunDirectory(workspace: string, runDir: string): void {
   if (dirname(runDir) !== join(workspace, ".h2a", "runs")) {
@@ -299,6 +321,7 @@ async function runInsideOuter(
 ): Promise<number> {
   verifyOuter(parentPidNamespace, home, binds);
   if (museIsolationOverride(args)) throw new Error("Muse isolation settings are owned by the h2a supervisor");
+  const museArgs = museOuterChildArgv(args);
   const version = spawnSync(command, ["--version"], {
     encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: PROBE_TIMEOUT_MS,
     killSignal: "SIGKILL", maxBuffer: 8_192,
@@ -307,7 +330,7 @@ async function runInsideOuter(
     state: "verified", version: version.stdout?.trim().slice(0, 200) || "unknown",
   })}\n`);
   const exitCode = await new Promise<number>(done => {
-    const muse = spawn(command, [...args, "--disable-sandbox"], { stdio: ["ignore", "inherit", "inherit"] });
+    const muse = spawn(command, museArgs, { stdio: ["ignore", "inherit", "inherit"] });
     muse.on("error", error => process.stderr.write(`${error.message}\n`));
     muse.on("close", code => done(code ?? 1));
   });
