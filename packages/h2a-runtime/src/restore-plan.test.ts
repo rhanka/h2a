@@ -53,7 +53,10 @@ type HostViewSnapshot = import("./launch-layout.js").HostViewSnapshot;
 type LayoutTab = import("./restore.js").LayoutTab;
 type LayoutConfig = import("./config.js").LayoutConfig;
 
-// Oracle captured on unmodified origin/main (dac65c6a3).
+// Oracle captured on unmodified origin/main (dac65c6a3). The only delta since is
+// the canonical `groupKey` every window now carries (ARCH.md §1 L1.1: a
+// portfolio is identified by `id:<ULID>`, else `title:<Title>`, and shared
+// windows by `view:shared:<n>`); stderr and every other field are unchanged.
 const EXPECTED_RESTORE_DRY_RUN_STDERR =
   '[h2a] restore skipped "broken-dead": no resolved conversation id (convId "broken-dead" is not a real conversation); attach it live with h2a attach broken-dead\n' +
   '[h2a] restore skipped "h2a-ambig": recorded on BOTH local hosts (local-tmux AND local-native); clean up the conflicting registry rows before restoring it\n' +
@@ -72,6 +75,7 @@ const EXPECTED_RESTORE_DRY_RUN_RESULT = {
   windows: [
     {
       title: "core",
+      groupKey: "title:core",
       tabs: [
         {
           cwd: "<HOME>/src/alpha",
@@ -95,6 +99,7 @@ const EXPECTED_RESTORE_DRY_RUN_RESULT = {
     },
     {
       title: "cloud",
+      groupKey: "title:cloud",
       tabs: [
         {
           label: "cloud-app",
@@ -105,6 +110,7 @@ const EXPECTED_RESTORE_DRY_RUN_RESULT = {
     },
     {
       title: "fenêtre partagée 1",
+      groupKey: "view:shared:1",
       tabs: [
         {
           cwd: "<HOME>/src/gamma",
@@ -1475,6 +1481,298 @@ describe("S2 step 1 — relaunch tokens mirror tabCommand, profile by profile an
     expect(resumeArgvVerified("antigravity")).toBe(false);
     for (const tool of ["claude", "codex", "muse", "vibe"]) {
       expect(resumeArgvVerified(tool)).toBe(true);
+    }
+  });
+});
+
+describe("L1 — closed portfolios (open: false) stay unlaunched on restore", () => {
+  it("excludes closed groups from windows and does not leak their projects into shared pools", () => {
+    const cfg: LayoutConfig = {
+      maxAgeHours: 48,
+      maxPerWindow: 12,
+      sharedWindows: 2,
+      multiSession: {},
+      multiSessionDefault: 3,
+      groups: [
+        { title: "portfolio 1", projects: ["alpha"] },
+        { title: "portfolio 2", projects: ["beta"], open: false },
+      ],
+    };
+    const grouped = groupSessionsWithClassification(
+      [
+        {
+          project: "alpha",
+          mtimeMs: 100,
+          tool: "claude",
+          sid: "11111111-1111-4111-8111-111111111101",
+          cwd: "/src/alpha",
+          origin: "registry",
+          label: "a1",
+          restoreClass: "human",
+        },
+        {
+          project: "beta",
+          mtimeMs: 200,
+          tool: "claude",
+          sid: "11111111-1111-4111-8111-111111111102",
+          cwd: "/src/beta",
+          origin: "registry",
+          label: "b1",
+          restoreClass: "human",
+        },
+      ],
+      cfg,
+    );
+    expect(grouped.windows.map((w) => w.title)).toEqual(["portfolio 1"]);
+    expect(grouped.classifications.find((c) => c.label === "b1")).toMatchObject({
+      outcome: "refused",
+      reason: "portfolio-closed",
+      detail: "portfolio 2",
+    });
+
+    const plan = buildRestorePlan({
+      home: "/home/user",
+      config: cfg,
+      registryRead: {
+        state: "ok",
+        entries: [
+          {
+            id: "h2a-alpha",
+            tool: "claude",
+            kind: "local-native",
+            cwd: "/home/user/src/alpha",
+            tmuxSession: "h2a-alpha",
+            label: "a1",
+            convId: "11111111-1111-4111-8111-111111111101",
+            enrolledAt: "2026-11-28T00:00:00.000Z",
+            lastSeenAt: "2026-11-28T00:00:00.000Z",
+            source: "run",
+            sessionClass: "human",
+          },
+          {
+            id: "h2a-beta",
+            tool: "claude",
+            kind: "local-native",
+            cwd: "/home/user/src/beta",
+            tmuxSession: "h2a-beta",
+            label: "b1",
+            convId: "11111111-1111-4111-8111-111111111102",
+            enrolledAt: "2026-11-28T00:00:00.000Z",
+            lastSeenAt: "2026-11-28T00:00:00.000Z",
+            source: "run",
+            sessionClass: "human",
+          },
+        ],
+      },
+      scanned: [],
+      hostView: {
+        tmux: { known: true, sessions: [] },
+        native: { known: true, complete: true, sessions: [] },
+      },
+      evidence: { home: "/home/user", liveTmuxSessions: [] },
+    });
+    expect(plan.ok).toBe(true);
+    if (plan.ok) {
+      expect(plan.windows.map((w) => w.title)).toEqual(["portfolio 1"]);
+      expect(plan.total).toBe(1);
+      const closed = plan.classifications.find((c) => c.label === "b1");
+      expect(closed).toMatchObject({
+        outcome: "refused",
+        reason: "portfolio-closed",
+        detail: "portfolio 2",
+      });
+    }
+  });
+});
+
+describe("L3 — owner-stopped sessions stay unlaunched until explicit resume", () => {
+  it("refuses restorePolicy=manual run rows and their matching hook rows while keeping crashed sessions restorable", () => {
+    const cfg: LayoutConfig = {
+      maxAgeHours: 48,
+      maxPerWindow: 12,
+      sharedWindows: 1,
+      multiSession: {},
+      multiSessionDefault: 3,
+      groups: [{ title: "portfolio 1", projects: ["alpha"] }],
+    };
+    const nowIso = "2026-11-29T12:00:00.000Z";
+    const plan = buildRestorePlan({
+      home: "/home/user",
+      config: cfg,
+      registryRead: {
+        state: "ok",
+        entries: [
+          {
+            id: "alpha-stopped",
+            tool: "claude",
+            kind: "local-native",
+            cwd: "/home/user/src/alpha",
+            tmuxSession: "h2a-alpha-stopped",
+            label: "alpha-stopped",
+            convId: "11111111-1111-4111-8111-000000000001",
+            enrolledAt: nowIso,
+            lastSeenAt: nowIso,
+            source: "run",
+            sessionClass: "human",
+            restorePolicy: "manual",
+            restorePolicyUpdatedAt: nowIso,
+          },
+          {
+            id: "11111111-1111-4111-8111-000000000001",
+            tool: "claude",
+            kind: "local",
+            cwd: "/home/user/src/alpha",
+            tmuxSession: "h2a-alpha-stopped",
+            convId: "11111111-1111-4111-8111-000000000001",
+            enrolledAt: nowIso,
+            lastSeenAt: nowIso,
+            source: "hook",
+            sessionClass: "human",
+          },
+          {
+            id: "alpha-crashed",
+            tool: "claude",
+            kind: "local-native",
+            cwd: "/home/user/src/alpha",
+            tmuxSession: "h2a-alpha-crashed",
+            label: "alpha-crashed",
+            convId: "11111111-1111-4111-8111-000000000002",
+            enrolledAt: nowIso,
+            lastSeenAt: nowIso,
+            source: "run",
+            sessionClass: "human",
+          },
+        ],
+      },
+      scanned: [
+        {
+          project: "alpha",
+          mtimeMs: Date.now(),
+          tool: "claude",
+          sid: "11111111-1111-4111-8111-000000000001",
+          cwd: "/home/user/src/alpha",
+          restoreClass: "unclassified",
+        },
+      ],
+      hostView: {
+        tmux: { known: true, sessions: [] },
+        native: { known: true, complete: true, sessions: [] },
+      },
+      evidence: { home: "/home/user", liveTmuxSessions: [] },
+    });
+
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.windows.flatMap((w) => w.tabs.map((t) => t.label))).toEqual([
+      "alpha-crashed",
+    ]);
+    const stoppedRun = plan.classifications.find(
+      (c) => c.key === "registry:alpha-stopped",
+    );
+    const stoppedHook = plan.classifications.find(
+      (c) => c.key === "registry:11111111-1111-4111-8111-000000000001",
+    );
+    expect(stoppedRun).toMatchObject({
+      outcome: "refused",
+      reason: "stopped-by-owner",
+    });
+    expect(stoppedHook).toMatchObject({
+      outcome: "refused",
+      reason: "stopped-by-owner",
+    });
+  });
+
+  it("Inc3.1 Blocker 2(b): convId-less owner stop on remote-* or lowercase h2a-k8s blocks h2a-K8s rows and raw transcript scans without blocking other active runs", () => {
+    const cfg: LayoutConfig = {
+      maxAgeHours: 48,
+      maxPerWindow: 12,
+      sharedWindows: 1,
+      multiSession: {},
+      multiSessionDefault: 3,
+      groups: [{ title: "P0", open: true, permanent: true, projects: ["p46-abc", "ubuntu"] }],
+    };
+    const nowIso = "2026-11-29T18:00:00.000Z";
+    const convK8s = "33333333-3333-4333-8333-000000000001";
+    const convSwarm = "33333333-3333-4333-8333-000000000002";
+
+    for (const stoppedManagedName of ["remote-k8s", "h2a-k8s"] as const) {
+      const plan = buildRestorePlan({
+        home: "/home/user",
+        config: cfg,
+        registryRead: {
+          state: "ok",
+          entries: [
+            {
+              id: "k8s-stopped",
+              tool: "claude",
+              kind: stoppedManagedName.startsWith("remote-") ? "local-tmux" : "local-native",
+              cwd: "/home/user/src/p46-abc",
+              tmuxSession: stoppedManagedName,
+              label: "k8s",
+              enrolledAt: nowIso,
+              lastSeenAt: nowIso,
+              source: "run",
+              sessionClass: "human",
+              restorePolicy: "manual",
+              restorePolicyUpdatedAt: nowIso,
+            },
+            {
+              id: "K8s",
+              tool: "claude",
+              kind: "local-native",
+              cwd: "/home/user/src/p46-abc",
+              tmuxSession: "h2a-K8s",
+              label: "K8s",
+              convId: convK8s,
+              enrolledAt: nowIso,
+              lastSeenAt: nowIso,
+              source: "run",
+              sessionClass: "human",
+            },
+            {
+              id: "swarm",
+              tool: "claude",
+              kind: "local-native",
+              cwd: "/home/user/src/ubuntu",
+              tmuxSession: "h2a-swarm",
+              label: "swarm",
+              convId: convSwarm,
+              enrolledAt: nowIso,
+              lastSeenAt: nowIso,
+              source: "run",
+              sessionClass: "human",
+            },
+          ],
+        },
+        scanned: [
+          {
+            project: "p46-abc",
+            mtimeMs: Date.now(),
+            tool: "claude",
+            sid: convK8s,
+            cwd: "/home/user/src/p46-abc",
+            label: "K8s",
+            restoreClass: "unclassified",
+          },
+        ],
+        hostView: {
+          tmux: { known: true, sessions: [] },
+          native: { known: true, complete: true, sessions: [] },
+        },
+        evidence: { home: "/home/user", liveTmuxSessions: [] },
+      });
+
+      expect(plan.ok).toBe(true);
+      if (!plan.ok) return;
+      // Only `swarm` survives into the restore plan; `K8s` is refused even in P0.
+      expect(plan.windows.flatMap((w) => w.tabs.map((t) => t.label))).toEqual(["swarm"]);
+      const k8sClassifications = plan.classifications.filter(
+        (c) => c.key === "registry:K8s" || c.session?.sid === convK8s,
+      );
+      expect(k8sClassifications.length).toBeGreaterThanOrEqual(1);
+      expect(
+        k8sClassifications.every((c) => c.outcome === "refused" && c.reason === "stopped-by-owner"),
+      ).toBe(true);
     }
   });
 });

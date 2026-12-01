@@ -112,6 +112,32 @@ export function assertSafeName(name: string): void {
   }
 }
 
+/**
+ * Links recorded on a delegated job (`h2a delegate`):
+ *  - `callbackTo`: the h2a instance to notify on done (`--on-done`, else `--parent`);
+ *  - `delegatorTmuxSession`: the exact session that runs the delegating process,
+ *    tmux first, else the native PTY host (`H2A_NATIVE_PTY_SESSION`); recorded
+ *    only with an explicit callback owner, never inferred from a job name or cwd;
+ *  - `parent` (inc5-5 gap 5): written in every case, inside or outside tmux:
+ *    the explicit `--parent`, else the exact delegating session. The panel
+ *    lists a job under its conductor through this link.
+ */
+export function resolveDelegateLinks(
+  opts: { parent?: string | undefined; onDone?: string | undefined },
+  current: { tmuxSession?: string | undefined; nativeSession?: string | undefined },
+): { callbackTo?: string; delegatorTmuxSession?: string; parent?: string } {
+  const callbackTo = opts.onDone ?? opts.parent;
+  const delegatorSession = current.tmuxSession ?? current.nativeSession;
+  const parent = opts.parent ?? delegatorSession;
+  return {
+    ...(callbackTo !== undefined ? { callbackTo } : {}),
+    ...(callbackTo !== undefined && delegatorSession !== undefined
+      ? { delegatorTmuxSession: delegatorSession }
+      : {}),
+    ...(parent !== undefined ? { parent } : {}),
+  };
+}
+
 export function isDelegateType(value: string): value is DelegateType {
   return value === "claude" || value === "codex" || value === "agy" || value === "muse" || value === "vibe";
 }

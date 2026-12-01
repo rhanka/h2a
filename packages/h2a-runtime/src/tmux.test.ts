@@ -363,20 +363,20 @@ describe("killLocalSession", () => {
 describe("buildSessionWindowArgs (pure)", () => {
   it("builds a detached NAMED window running the command line under the drop-to-shell wrapper", () => {
     const args = buildSessionWindowArgs(
-      "remote-surch",
+      "remote-p06-a",
       H2A_WINDOW_NAME,
-      "/home/u/src/surch",
+      "/home/u/src/p06-a",
       H2A_CMD,
     );
     expect(args.slice(0, 8)).toEqual([
       "new-window",
       "-d",
       "-t",
-      "remote-surch",
+      "remote-p06-a",
       "-n",
       "h2a",
       "-c",
-      "/home/u/src/surch",
+      "/home/u/src/p06-a",
     ]);
     expect(args[8]).toBe("/bin/bash");
     expect(args[9]).toBe("-lc");
@@ -389,9 +389,9 @@ describe("buildSessionWindowArgs (pure)", () => {
 
   it("exports the agent pane before eval when a wake target pane is provided", () => {
     const args = buildSessionWindowArgs(
-      "remote-surch",
+      "remote-p06-a",
       H2A_WINDOW_NAME,
-      "/home/u/src/surch",
+      "/home/u/src/p06-a",
       H2A_CMD,
       "%42",
     );
@@ -1182,8 +1182,8 @@ describe("startH2aWindow", () => {
     const err = fakeStderr();
 
     const ok = startH2aWindow(
-      "remote-surch",
-      "/home/u/src/surch",
+      "remote-p06-a",
+      "/home/u/src/p06-a",
       H2A_CMD,
       err,
     );
@@ -1210,8 +1210,8 @@ describe("startH2aWindow", () => {
     const err = fakeStderr();
 
     const ok = startH2aWindow(
-      "remote-surch",
-      "/home/u/src/surch",
+      "remote-p06-a",
+      "/home/u/src/p06-a",
       H2A_CMD,
       err,
     );
@@ -1222,9 +1222,9 @@ describe("startH2aWindow", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]?.[1]).toEqual(
       buildSessionWindowArgs(
-        "remote-surch",
+        "remote-p06-a",
         H2A_WINDOW_NAME,
-        "/home/u/src/surch",
+        "/home/u/src/p06-a",
         H2A_CMD,
         "%11",
       ),
@@ -1241,8 +1241,8 @@ describe("startH2aWindow", () => {
     const err = fakeStderr();
 
     const ok = startH2aWindow(
-      "remote-surch",
-      "/home/u/src/surch",
+      "remote-p06-a",
+      "/home/u/src/p06-a",
       H2A_CMD,
       err,
     );
@@ -1265,8 +1265,8 @@ describe("startH2aWindow", () => {
     const err = fakeStderr();
 
     const ok = startH2aWindow(
-      "remote-surch",
-      "/home/u/src/surch",
+      "remote-p06-a",
+      "/home/u/src/p06-a",
       H2A_CMD,
       err,
     );
@@ -1289,8 +1289,8 @@ describe("startH2aWindow", () => {
     const err = fakeStderr();
 
     const ok = startH2aWindow(
-      "remote-surch",
-      "/home/u/src/surch",
+      "remote-p06-a",
+      "/home/u/src/p06-a",
       H2A_CMD,
       err,
     );
@@ -1834,18 +1834,18 @@ describe("buildCodexImagePasteBinding", () => {
 
 describe("localRelaunchCommand", () => {
   it("includes profile, cwd and --name", () => {
-    expect(localRelaunchCommand("claude", "/home/u/src/surch", "surch")).toBe(
-      "h2a run claude /home/u/src/surch --name surch",
+    expect(localRelaunchCommand("claude", "/home/u/src/p06-a", "p06-a")).toBe(
+      "h2a run claude /home/u/src/p06-a --name p06-a",
     );
   });
 
   it("surfaces the conversation id as -r (claude resume argv)", () => {
     expect(
-      localRelaunchCommand("claude", "/home/u/src/surch", "surch", [
+      localRelaunchCommand("claude", "/home/u/src/p06-a", "p06-a", [
         "--resume",
         "conv-123",
       ]),
-    ).toBe("h2a run claude /home/u/src/surch --name surch -r conv-123");
+    ).toBe("h2a run claude /home/u/src/p06-a --name p06-a -r conv-123");
   });
 
   it("surfaces the conversation id as -r (codex resume subcommand argv)", () => {
@@ -2096,13 +2096,13 @@ describe("setLocalSessionDisplayName / getLocalSessionDisplayName (R1 — allow-
   it("stores display name via set-option @display_name WITHOUT calling rename-window", () => {
     spawnSyncMock.mockReturnValue({ status: 0, stdout: "" });
 
-    const ok = setLocalSessionDisplayName("remote-surch", "My Project");
+    const ok = setLocalSessionDisplayName("remote-p06-a", "My Project");
 
     expect(ok).toBe(true);
     // Must use set-option with the exact session target and @display_name key.
     expect(spawnSyncMock.mock.calls).toContainEqual([
       "tmux",
-      ["set-option", "-t", "=remote-surch:", "@display_name", "My Project"],
+      ["set-option", "-t", "=remote-p06-a:", "@display_name", "My Project"],
       { stdio: "ignore" },
     ]);
     // Must NEVER call rename-window (which would disable allow-rename per-window).
@@ -2121,19 +2121,19 @@ describe("setLocalSessionDisplayName / getLocalSessionDisplayName (R1 — allow-
   it("reads back the stored display name via show-options -qv @display_name", () => {
     spawnSyncMock.mockReturnValue({ status: 0, stdout: "My Project\n" });
 
-    const v = getLocalSessionDisplayName("remote-surch");
+    const v = getLocalSessionDisplayName("remote-p06-a");
 
     expect(v).toBe("My Project");
     expect(spawnSyncMock.mock.calls[0]).toEqual([
       "tmux",
-      ["show-options", "-qv", "-t", "=remote-surch:", "@display_name"],
+      ["show-options", "-qv", "-t", "=remote-p06-a:", "@display_name"],
       { encoding: "utf8" },
     ]);
   });
 
   it("returns undefined when no display name has been set (empty output)", () => {
     spawnSyncMock.mockReturnValue({ status: 0, stdout: "\n" });
-    expect(getLocalSessionDisplayName("remote-surch")).toBeUndefined();
+    expect(getLocalSessionDisplayName("remote-p06-a")).toBeUndefined();
   });
 
   it("returns undefined when show-options fails (session gone)", () => {
@@ -2143,11 +2143,11 @@ describe("setLocalSessionDisplayName / getLocalSessionDisplayName (R1 — allow-
 
   it("accepts a session name that already has the = prefix (exactSessionTarget idempotent)", () => {
     spawnSyncMock.mockReturnValue({ status: 0, stdout: "" });
-    setLocalSessionDisplayName("=remote-surch", "label");
+    setLocalSessionDisplayName("=remote-p06-a", "label");
     const call = spawnSyncMock.mock.calls[0]!;
     // exactSessionTarget must NOT double-prefix with ==
     // args: ["set-option", "-t", <target>, "@display_name", <value>]
-    expect((call[1] as string[])[2]).toBe("=remote-surch:");
+    expect((call[1] as string[])[2]).toBe("=remote-p06-a:");
   });
 });
 

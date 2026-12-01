@@ -7,7 +7,14 @@
  * windows, per-session classifications, and per-tab launch decisions.
  */
 
-import type { LayoutConfig } from "./config.js";
+import {
+  isLayoutGroupOpen,
+  layoutGroupKey,
+  matchLayoutGroupsByQuery,
+  syntheticSharedWindowKey,
+  type LayoutConfig,
+  type LayoutGroup,
+} from "./config.js";
 import { humanOutputText } from "./human-output.js";
 import {
   applicationForeground,
@@ -15,6 +22,9 @@ import {
   type ApplicationForeground,
 } from "./native-terminal/protocol.js";
 import {
+  canonicalStopSlug,
+  isEntryStoppedByOwner,
+  isExactConversationId,
   isManagedLocalKind,
   looksLikeConversationUuid,
   resolveManagedHost,
@@ -129,7 +139,7 @@ export type LayoutTab = {
   attachLive?: boolean;
 };
 
-export type LayoutWindow = { title: string; tabs: LayoutTab[] };
+export type LayoutWindow = { title: string; groupKey?: string; tabs: LayoutTab[] };
 
 /** A pre-resolved SCW tab for a remote group (built by the caller from `remote ls`). */
 export type RemoteTab = { id: string; label: string; cwd: string };
@@ -261,7 +271,9 @@ export type RestoreRefusalReason =
   | "dual-host-ambiguous"
   | "remote-backed"
   | "per-project-scan-cap"
-  | "group-filter";
+  | "group-filter"
+  | "portfolio-closed"
+  | "stopped-by-owner";
 
 export type RestoreSessionClassification =
   | {
@@ -270,6 +282,7 @@ export type RestoreSessionClassification =
       readonly label: string;
       readonly project?: string | undefined;
       readonly windowTitle: string;
+      readonly groupKey?: string | undefined;
       readonly tab: LayoutTab;
       readonly session?: DiscoveredSession | undefined;
     }
@@ -279,6 +292,7 @@ export type RestoreSessionClassification =
       readonly label: string;
       readonly project?: string | undefined;
       readonly groupTitle: string;
+      readonly groupKey?: string | undefined;
       readonly reason: "explicit-group-cap";
       readonly tab: LayoutTab;
       readonly session?: DiscoveredSession | undefined;
@@ -299,6 +313,7 @@ export type RestoreSessionClassification =
       readonly project?: string | undefined;
       readonly reason: RestoreRefusalReason;
       readonly detail?: string | undefined;
+      readonly groupKey?: string | undefined;
       readonly session?: DiscoveredSession | undefined;
     };
 
@@ -596,6 +611,81 @@ export function registrySessionsPure(
   const probes = managedHostProbes(liveView);
   const registryReadForResolve = { state: "ok" as const, entries: [...entries], unreadable };
 
+  // Collect owner-stopped exact conversation identities across all rows (`ARCH.md §1 L3.1`).
+  // Overrides even P0; never matches a different conversation by homonymous tmuxSession.
+  const manualEntryIds = new Set<string>();
+  const manualConvIds = new Set<string>();
+  const manualManagedNamesWithoutConv = new Set<string>();
+  const manualSlugsWithoutConv = new Set<string>();
+  for (const e of entries) {
+    if (!isEntryStoppedByOwner(e)) continue;
+    manualEntryIds.add(e.id);
+    const resolved = resolution?.resolvedSid.get(e.id);
+    let hasExactConv = false;
+    if (isExactConversationId(e.convId, e.label)) {
+      manualConvIds.add(e.convId);
+      hasExactConv = true;
+    }
+    if (isExactConversationId(resolved, e.label)) {
+      manualConvIds.add(resolved);
+      hasExactConv = true;
+    }
+    if (typeof e.stopIntent?.convId === "string" && e.stopIntent.convId.length > 0) {
+      manualConvIds.add(e.stopIntent.convId);
+      hasExactConv = true;
+    }
+    if (!hasExactConv) {
+      if (isManagedLocalKind(e.kind)) {
+        manualManagedNamesWithoutConv.add(e.tmuxSession ?? localSessionName(e.id));
+      } else if (e.tmuxSession) {
+        manualManagedNamesWithoutConv.add(e.tmuxSession);
+      }
+      for (const candidate of [
+        e.tmuxSession,
+        isManagedLocalKind(e.kind) ? localSessionName(e.id) : undefined,
+        isManagedLocalKind(e.kind) ? e.id : undefined,
+        e.label,
+      ]) {
+        const slug = canonicalStopSlug(candidate);
+        if (slug !== undefined) manualSlugsWithoutConv.add(slug);
+      }
+    }
+  }
+  const isManualStopped = (e: RegistryEntry): boolean => {
+    if (isEntryStoppedByOwner(e) || manualEntryIds.has(e.id)) return true;
+    const rowConv = isExactConversationId(e.convId, e.label) ? e.convId : undefined;
+    const resolved = resolution?.resolvedSid.get(e.id);
+    const resolvedConv = isExactConversationId(resolved, e.label) ? resolved : undefined;
+    if (rowConv !== undefined && manualConvIds.has(rowConv)) return true;
+    if (resolvedConv !== undefined && manualConvIds.has(resolvedConv)) return true;
+    // A convId-less owner stop (e.g. `h2a stop remote-k8s` or `h2a stop h2a-k8s`
+    // without a resolved convId) blocks matching managed rows across `remote-*`
+    // and case variants (`h2a-k8s` vs `h2a-K8s`), whereas stops WITH an exact
+    // convId stay strictly scoped to `manualConvIds` and never spill onto a
+    // distinct conversation sharing a terminal slug.
+    if (manualSlugsWithoutConv.size > 0) {
+      for (const candidate of [
+        e.tmuxSession,
+        isManagedLocalKind(e.kind) ? localSessionName(e.id) : undefined,
+        isManagedLocalKind(e.kind) ? e.id : undefined,
+        e.label,
+      ]) {
+        const slug = canonicalStopSlug(candidate);
+        if (slug !== undefined && manualSlugsWithoutConv.has(slug)) {
+          return true;
+        }
+      }
+    }
+    if (rowConv !== undefined || resolvedConv !== undefined) {
+      // Exact conversation is known and NOT in manualConvIds: never block by homonymous terminal name.
+      return false;
+    }
+    if (isManagedLocalKind(e.kind)) {
+      return manualManagedNamesWithoutConv.has(e.tmuxSession ?? localSessionName(e.id));
+    }
+    return e.tmuxSession !== undefined && manualManagedNamesWithoutConv.has(e.tmuxSession);
+  };
+
   // Pre-compute surviving managed run names independently of entry order so
   // `[hook, run]` and `[run, hook]` produce the exact same single session.
   const activeRunManagedNames = new Set<string>();
@@ -609,6 +699,7 @@ export function registrySessionsPure(
     ) {
       continue;
     }
+    if (isManualStopped(e)) continue;
     if (deriveLegacySessionClass(e, evidence) !== "human") continue;
     const projectMaybe = projectForCwd(src, e.cwd);
     if (!e.cwd.startsWith(`${src}/`) || !projectMaybe) continue;
@@ -670,6 +761,16 @@ export function registrySessionsPure(
         key,
         label,
         reason: "outside-src",
+      });
+      continue;
+    }
+    if (isManualStopped(e)) {
+      refusals.push({
+        outcome: "refused",
+        key,
+        label,
+        project: projectMaybe,
+        reason: "stopped-by-owner",
       });
       continue;
     }
@@ -989,8 +1090,36 @@ export function groupSessionsWithClassification(
   const grouped = new Set<string>();
   const windows: LayoutWindow[] = [];
 
-  for (const g of cfg.groups) {
+  for (let groupIdx = 0; groupIdx < cfg.groups.length; groupIdx += 1) {
+    const g = cfg.groups[groupIdx]!;
     if (g.remote) continue;
+    const gKey = layoutGroupKey(g, groupIdx);
+    const isOpen = isLayoutGroupOpen(g);
+    if (!isOpen) {
+      // ARCH.md §1 L1.2: a closed group retains control over ALL its rows
+      // BEFORE per-project scan caps, window caps (`maxPerWindow`), and shared
+      // pool assignment — zero windows, zero `explicit-overflow`, zero tokens.
+      for (const project of g.projects ?? []) {
+        grouped.add(project);
+        const allClosed = (byProject.get(project) ?? [])
+          .slice()
+          .sort((a, b) => b.mtimeMs - a.mtimeMs);
+        allClosed.forEach((session, i) => {
+          classifications.push({
+            outcome: "refused",
+            key: discoveredKey(session),
+            label: session.label ?? (i === 0 ? session.project : `${session.project}#${i + 1}`),
+            project: session.project,
+            reason: "portfolio-closed",
+            detail: g.title,
+            groupKey: gKey,
+            session,
+          });
+        });
+      }
+      continue;
+    }
+
     const tabs: LayoutTab[] = [];
     for (const project of g.projects ?? []) {
       grouped.add(project);
@@ -1002,6 +1131,7 @@ export function groupSessionsWithClassification(
             label: tab.label,
             project: session.project,
             groupTitle: g.title,
+            groupKey: gKey,
             reason: "explicit-group-cap",
             tab,
             session,
@@ -1015,12 +1145,13 @@ export function groupSessionsWithClassification(
           label: tab.label,
           project: session.project,
           windowTitle: g.title,
+          groupKey: gKey,
           tab,
           session,
         });
       }
     }
-    if (tabs.length > 0) windows.push({ title: g.title, tabs });
+    if (tabs.length > 0) windows.push({ title: g.title, groupKey: gKey, tabs });
   }
 
   const remaining = [...byProject.entries()]
@@ -1050,6 +1181,7 @@ export function groupSessionsWithClassification(
       continue;
     }
     const winIdx = placed % cfg.sharedWindows;
+    const sharedKey = syntheticSharedWindowKey(winIdx + 1);
     shared[winIdx]!.push(tab);
     classifications.push({
       outcome: "selected",
@@ -1057,6 +1189,7 @@ export function groupSessionsWithClassification(
       label: tab.label,
       project: session.project,
       windowTitle: `fenêtre partagée ${winIdx + 1}`,
+      groupKey: sharedKey,
       tab,
       session,
     });
@@ -1065,7 +1198,11 @@ export function groupSessionsWithClassification(
   const dropped = sharedSlots.length - placed;
   shared.forEach((tabs, i) => {
     if (tabs.length > 0)
-      windows.push({ title: `fenêtre partagée ${i + 1}`, tabs });
+      windows.push({
+        title: `fenêtre partagée ${i + 1}`,
+        groupKey: syntheticSharedWindowKey(i + 1),
+        tabs,
+      });
   });
 
   return { windows, dropped, classifications };
@@ -1141,12 +1278,99 @@ export function buildRestorePlan(
       unreadable,
     );
 
+  // ARCH.md §1 L3.1: raw transcript scans must never resurrect a conversation
+  // that was durably stopped by the owner (either by exact convId, or by
+  // canonical managed slug / non-homedir project cwd for a convId-less stop).
+  const stoppedScanConvIds = new Set<string>();
+  const stoppedScanSlugsWithoutConv = new Set<string>();
+  const stoppedScanCwdsWithoutConv = new Set<string>();
+  const activeNonStoppedRunConvIds = new Set<string>();
+  // A row the registry pass refused as `stopped-by-owner` through a convId-less
+  // stop (slug spill, e.g. `remote-k8s` blocking `h2a-K8s`) is stopped too: its
+  // conversation must not count as an active run that could re-claim the scan.
+  const ownerStoppedRegistryIds = new Set(
+    registryRefusals
+      .filter((r) => r.outcome === "refused" && r.reason === "stopped-by-owner" && r.key.startsWith("registry:"))
+      .map((r) => r.key.slice("registry:".length)),
+  );
+  for (const e of registryEntries) {
+    if (!isEntryStoppedByOwner(e) && !ownerStoppedRegistryIds.has(e.id)) {
+      if (isManagedLocalKind(e.kind) && e.source === "run" && e.endedAt === undefined) {
+        if (isExactConversationId(e.convId, e.label)) {
+          activeNonStoppedRunConvIds.add(e.convId);
+        }
+        const resolved = resolution.resolvedSid.get(e.id);
+        if (isExactConversationId(resolved, e.label)) {
+          activeNonStoppedRunConvIds.add(resolved);
+        }
+      }
+      continue;
+    }
+    let hasExactConv = false;
+    if (isExactConversationId(e.convId, e.label)) {
+      stoppedScanConvIds.add(e.convId);
+      hasExactConv = true;
+    }
+    const resolved = resolution.resolvedSid.get(e.id);
+    if (isExactConversationId(resolved, e.label)) {
+      stoppedScanConvIds.add(resolved);
+      hasExactConv = true;
+    }
+    if (typeof e.stopIntent?.convId === "string" && e.stopIntent.convId.length > 0) {
+      stoppedScanConvIds.add(e.stopIntent.convId);
+      hasExactConv = true;
+    }
+    if (!hasExactConv) {
+      for (const candidate of [
+        e.tmuxSession,
+        isManagedLocalKind(e.kind) ? localSessionName(e.id) : undefined,
+        isManagedLocalKind(e.kind) ? e.id : undefined,
+        e.label,
+      ]) {
+        const slug = canonicalStopSlug(candidate);
+        if (slug !== undefined) stoppedScanSlugsWithoutConv.add(slug);
+      }
+      if (e.cwd && e.cwd !== snapshot.home) {
+        stoppedScanCwdsWithoutConv.add(e.cwd);
+      }
+    }
+  }
+  const scannedNotStopped: DiscoveredSession[] = [];
+  const scannedStopRefusals: RestoreSessionClassification[] = [];
+  for (const s of snapshot.scanned) {
+    const exactStopped = Boolean(s.sid && stoppedScanConvIds.has(s.sid));
+    const claimedByOtherActiveRun = Boolean(s.sid && activeNonStoppedRunConvIds.has(s.sid));
+    const convLessStopped =
+      !claimedByOtherActiveRun &&
+      (stoppedScanSlugsWithoutConv.size > 0 || stoppedScanCwdsWithoutConv.size > 0) &&
+      ([s.managedName, s.label, s.project].some((cand) => {
+        const slug = canonicalStopSlug(cand);
+        return slug !== undefined && stoppedScanSlugsWithoutConv.has(slug);
+      }) ||
+        Boolean(s.cwd && stoppedScanCwdsWithoutConv.has(s.cwd)));
+    if (exactStopped || convLessStopped) {
+      scannedStopRefusals.push({
+        outcome: "refused",
+        key: discoveredKey(s),
+        label: s.label ?? s.project,
+        project: s.project,
+        reason: "stopped-by-owner",
+        session: s,
+      });
+    } else {
+      scannedNotStopped.push(s);
+    }
+  }
+
   const { merged: allDiscovered, duplicates } = mergeDiscoveredDetailed(
     fromRegistry,
-    snapshot.scanned,
+    scannedNotStopped,
   );
 
-  const classifications: RestoreSessionClassification[] = [...registryRefusals];
+  const classifications: RestoreSessionClassification[] = [
+    ...registryRefusals,
+    ...scannedStopRefusals,
+  ];
   for (const dup of duplicates) {
     classifications.push({
       outcome: "refused",
@@ -1173,7 +1397,7 @@ export function buildRestorePlan(
   for (const id of resolution.unresolvedRunIds) {
     if (attachLiveIds.has(id)) continue;
     const e = registryEntries.find((x) => x.id === id);
-    if (!e) continue;
+    if (!e || isEntryStoppedByOwner(e)) continue;
     unresolvedSkipEntries.push({
       id: e.id,
       label: e.label ?? e.id,
@@ -1212,9 +1436,42 @@ export function buildRestorePlan(
     }
   }
 
+  // ARCH.md §1 L1.1 & L1.2: select requested OPEN remote groups BEFORE
+  // label deduplication (`dropRemoteBackedLocals`) and ranking, using canonical
+  // group keys (`id` before `title`). A closed remote group must never evict a
+  // local homonym nor produce `explicit-overflow`.
+  const matchedConfiguredGroups =
+    opts.group !== undefined
+      ? matchLayoutGroupsByQuery(cfg.groups, opts.group)
+      : undefined;
+  const matchedGroupKeySet =
+    matchedConfiguredGroups !== undefined
+      ? new Set(
+          matchedConfiguredGroups.map((mg) => {
+            const idx = cfg.groups.indexOf(mg);
+            return layoutGroupKey(mg, idx >= 0 ? idx : undefined);
+          }),
+        )
+      : undefined;
+
+  const activeOpenRemoteKeys = new Set<string>();
+  const matchingClosedRemoteGroups: Array<{ group: LayoutGroup; key: string }> = [];
+  for (let i = 0; i < cfg.groups.length; i += 1) {
+    const g = cfg.groups[i]!;
+    if (!g.remote) continue;
+    const gKey = layoutGroupKey(g, i);
+    if (matchedGroupKeySet !== undefined && !matchedGroupKeySet.has(gKey)) continue;
+    if (isLayoutGroupOpen(g)) {
+      activeOpenRemoteKeys.add(gKey);
+    } else {
+      matchingClosedRemoteGroups.push({ group: g, key: gKey });
+    }
+  }
+  const effectiveRemoteTabs = activeOpenRemoteKeys.size > 0 ? remoteTabs : [];
+
   const { kept: sessions, dropped: remoteBacked } = dropRemoteBackedLocals(
     allLocal,
-    remoteTabs,
+    effectiveRemoteTabs,
   );
   for (const s of remoteBacked) {
     classifications.push({
@@ -1233,20 +1490,27 @@ export function buildRestorePlan(
     classifications: groupClassifications,
   } = groupSessionsWithClassification(sessions, cfg);
   classifications.push(...groupClassifications);
-  const localByTitle = new Map(localWindows.map((w) => [w.title, w]));
+  const localByKey = new Map(
+    localWindows.map((w) => [w.groupKey ?? `title:${w.title}`, w]),
+  );
 
-  const remoteByTitle = new Map<string, LayoutWindow>();
+  const remoteByKey = new Map<string, LayoutWindow>();
   let remoteClassified = false;
-  for (const g of cfg.groups) {
+  for (let i = 0; i < cfg.groups.length; i += 1) {
+    const g = cfg.groups[i]!;
     if (!g.remote) continue;
-    const selectedRemote = remoteTabs.slice(0, cfg.maxPerWindow);
-    const overflowRemote = remoteTabs.slice(cfg.maxPerWindow);
+    const gKey = layoutGroupKey(g, i);
+    if (!activeOpenRemoteKeys.has(gKey)) continue;
+    const selectedRemote = effectiveRemoteTabs.slice(0, cfg.maxPerWindow);
+    const overflowRemote = effectiveRemoteTabs.slice(cfg.maxPerWindow);
     const tabs: LayoutTab[] = selectedRemote.map((t) => ({
       label: t.label,
       cwd: t.cwd,
       remoteId: t.id,
     }));
-    if (tabs.length > 0) remoteByTitle.set(g.title, { title: g.title, tabs });
+    if (tabs.length > 0) {
+      remoteByKey.set(gKey, { title: g.title, groupKey: gKey, tabs });
+    }
     if (!remoteClassified) {
       remoteClassified = true;
       selectedRemote.forEach((t, idx) => {
@@ -1255,6 +1519,7 @@ export function buildRestorePlan(
           key: `remote:${t.id}`,
           label: t.label,
           windowTitle: g.title,
+          groupKey: gKey,
           tab: tabs[idx]!,
         });
       });
@@ -1264,30 +1529,59 @@ export function buildRestorePlan(
           key: `remote:${t.id}`,
           label: t.label,
           groupTitle: g.title,
+          groupKey: gKey,
           reason: "explicit-group-cap",
           tab: { label: t.label, cwd: t.cwd, remoteId: t.id },
         });
       }
     }
   }
+  if (!remoteClassified && remoteTabs.length > 0 && matchingClosedRemoteGroups.length > 0) {
+    // Closed remote group(s) only: classify EVERY supplied remote tab as
+    // `portfolio-closed` BEFORE `maxPerWindow` cap (zero `explicit-overflow`).
+    const closedRemote = matchingClosedRemoteGroups[0]!;
+    for (const t of remoteTabs) {
+      classifications.push({
+        outcome: "refused",
+        key: `remote:${t.id}`,
+        label: t.label,
+        reason: "portfolio-closed",
+        detail: closedRemote.group.title,
+        groupKey: closedRemote.key,
+      });
+    }
+  }
 
   let windows: LayoutWindow[] = [];
-  for (const g of cfg.groups) {
-    const w = g.remote ? remoteByTitle.get(g.title) : localByTitle.get(g.title);
-    if (w) windows.push(w);
+  const emittedKeys = new Set<string>();
+  for (let i = 0; i < cfg.groups.length; i += 1) {
+    const g = cfg.groups[i]!;
+    const gKey = layoutGroupKey(g, i);
+    const w = g.remote ? remoteByKey.get(gKey) : localByKey.get(gKey);
+    if (w) {
+      windows.push(w);
+      emittedKeys.add(gKey);
+    }
   }
   for (const w of localWindows) {
-    if (!cfg.groups.some((g) => g.title === w.title)) windows.push(w);
+    const wKey = w.groupKey ?? `title:${w.title}`;
+    if (!emittedKeys.has(wKey)) windows.push(w);
   }
 
   let finalClassifications = classifications;
   if (opts.group) {
     const groupQuery = opts.group;
-    windows = windows.filter((w) => titleMatches(w.title, groupQuery));
+    const matchesWindow = (w: { title: string; groupKey?: string | undefined }): boolean => {
+      if (matchedGroupKeySet && matchedGroupKeySet.size > 0) {
+        return w.groupKey !== undefined && matchedGroupKeySet.has(w.groupKey);
+      }
+      return titleMatches(w.title, groupQuery);
+    };
+    windows = windows.filter((w) => matchesWindow(w));
     finalClassifications = classifications.map((entry) => {
       if (
         entry.outcome === "selected" &&
-        !titleMatches(entry.windowTitle, groupQuery)
+        !matchesWindow({ title: entry.windowTitle, groupKey: entry.groupKey })
       ) {
         return {
           outcome: "refused" as const,
@@ -1296,6 +1590,7 @@ export function buildRestorePlan(
           ...(entry.project !== undefined ? { project: entry.project } : {}),
           reason: "group-filter" as const,
           detail: entry.windowTitle,
+          ...(entry.groupKey !== undefined ? { groupKey: entry.groupKey } : {}),
           ...(entry.session !== undefined ? { session: entry.session } : {}),
         };
       }

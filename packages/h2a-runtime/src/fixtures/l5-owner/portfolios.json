@@ -1,0 +1,482 @@
+{
+  "$comment": "Synthetic portfolio model for the L5 acceptance suites: same structure as the accepted owner dataset (48 workspaces, 23 pins, 6 portfolios), every name and id anonymized.",
+  "owner": {
+    "id": "owner",
+    "label": "Owner"
+  },
+  "portfolios": [
+    {
+      "id": "P0",
+      "title": "Transverse",
+      "scope": "Synthetic scope",
+      "manager": "owner",
+      "open": true,
+      "workspaces": [
+        {
+          "project": "p46-abc",
+          "conductor": "k8s",
+          "status": "active",
+          "pinned": true,
+          "rcName": "K8s",
+          "convId": "f0000000-0000-4000-8000-000000001074"
+        },
+        {
+          "project": "ubuntu",
+          "conductor": "swarm",
+          "status": "active",
+          "pinned": true,
+          "rcName": "swarm",
+          "convId": "f0000000-0000-4000-8000-000000000931"
+        }
+      ]
+    },
+    {
+      "id": "P1",
+      "title": "Sentropic",
+      "scope": "Synthetic scope",
+      "manager": "swarm",
+      "workspaces": [
+        {
+          "project": "sentropic",
+          "conductor": "sentropic",
+          "status": "active",
+          "pinned": true,
+          "rcName": "Sentropic",
+          "convId": "f0000000-0000-4000-8000-000000000149"
+        },
+        {
+          "project": "p01-abcdefghij",
+          "conductor": "a01-abcd",
+          "status": "active",
+          "pinned": true,
+          "rcName": "a01-abcd",
+          "convId": "f0000000-0000-4000-8000-000000000821"
+        },
+        {
+          "project": "h2a",
+          "conductor": "a02-ab",
+          "status": "active",
+          "pinned": true,
+          "rcName": "h2a",
+          "convId": "f0000000-0000-4000-8000-000000000609"
+        },
+        {
+          "project": "p02-abcdefghijklmnopqrs",
+          "conductor": "a3",
+          "status": "active",
+          "pinned": true,
+          "rcName": "a3",
+          "convId": "f0000000-0000-4000-8000-000000001077"
+        },
+        {
+          "project": "p03-abcd",
+          "conductor": "a04-ab",
+          "status": "active",
+          "pinned": true,
+          "rcName": "a04-ab",
+          "convId": "f0000000-0000-4000-8000-000000000279"
+        },
+        {
+          "project": "p04-abcd",
+          "conductor": "p04-abcd",
+          "status": "active",
+          "pinned": true,
+          "rcName": "p04-abcd",
+          "convId": "f0000000-0000-4000-8000-000000000367"
+        }
+      ],
+      "open": true
+    },
+    {
+      "id": "P2",
+      "title": "Portfolio infra",
+      "scope": "Synthetic scope",
+      "manager": "swarm",
+      "workspaces": [
+        {
+          "project": "p05-abcdefghijklmno",
+          "conductor": "a05-abcdefgh",
+          "status": "active",
+          "note": "synthetic note",
+          "pinned": true,
+          "rcName": "a05-abcdefgh",
+          "convId": "f0000000-0000-4000-8000-000000000505"
+        },
+        {
+          "project": "p06-a",
+          "conductor": "p06-a",
+          "status": "active",
+          "pinned": true,
+          "rcName": "p06-a",
+          "convId": "f0000000-0000-4000-8000-000000000937"
+        },
+        {
+          "project": "p07-abc",
+          "conductor": "p07-abc",
+          "status": "active",
+          "pinned": true,
+          "rcName": "p07-abc",
+          "convId": "f0000000-0000-4000-8000-000000000475"
+        },
+        {
+          "project": "p08-ab",
+          "conductor": "a06-abcde",
+          "status": "active",
+          "note": "synthetic note",
+          "pinned": true,
+          "rcName": "a06-abcde",
+          "convId": "f0000000-0000-4000-8000-000000000739"
+        },
+        {
+          "project": "p09-abc",
+          "conductor": "p09-abc",
+          "status": "active",
+          "pinned": true,
+          "rcName": "p09-abc",
+          "convId": "f0000000-0000-4000-8000-000000000405"
+        },
+        {
+          "project": "p10-abcdefghi",
+          "conductor": "a07-abc",
+          "status": "active",
+          "note": "synthetic note",
+          "pinned": true,
+          "rcName": "a07-abc",
+          "convId": "f0000000-0000-4000-8000-000000000208"
+        },
+        {
+          "project": "p11-abcd",
+          "conductor": "p11-abcd",
+          "status": "active",
+          "note": "synthetic note",
+          "pinned": true,
+          "rcName": "p11-abcd",
+          "convId": "f0000000-0000-4000-8000-000000001005"
+        }
+      ],
+      "open": true
+    },
+    {
+      "id": "P3",
+      "title": "Portfolio activités",
+      "scope": "Synthetic scope",
+      "manager": "swarm",
+      "workspaces": [
+        {
+          "project": "p12-abcdefghijkl",
+          "conductor": "a08-ab",
+          "status": "active",
+          "linked": [
+            "p13"
+          ],
+          "pinned": true,
+          "rcName": "a09x",
+          "convId": "f0000000-0000-4000-8000-000000000480"
+        },
+        {
+          "project": "p13",
+          "conductor": "a10-abcd",
+          "status": "active",
+          "linked": [
+            "p12-abcdefghijkl"
+          ],
+          "pinned": true,
+          "rcName": "a10-abcd",
+          "convId": "f0000000-0000-4000-8000-000000000485"
+        },
+        {
+          "project": "p14",
+          "conductor": "p14",
+          "status": "active",
+          "pinned": true,
+          "rcName": "p14",
+          "convId": "f0000000-0000-4000-8000-000000000093"
+        },
+        {
+          "project": "p15-a",
+          "conductor": "p15-a",
+          "status": "inactive",
+          "note": "synthetic note",
+          "pinned": false
+        },
+        {
+          "project": "p16-abc",
+          "conductor": "p16-abc",
+          "status": "active",
+          "pinned": true,
+          "rcName": "p16-abc",
+          "convId": "f0000000-0000-4000-8000-000000000549"
+        },
+        {
+          "project": "p17-abcde",
+          "conductor": "p17-abcde",
+          "status": "active",
+          "pinned": true,
+          "rcName": "p17-abcde",
+          "convId": "f0000000-0000-4000-8000-000000000686"
+        },
+        {
+          "project": "p18-abc/p18-abc",
+          "conductor": "a11-abc",
+          "status": "active",
+          "note": "synthetic note",
+          "pinned": true,
+          "rcName": "a11-abc",
+          "convId": "f0000000-0000-4000-8000-000000000666"
+        },
+        {
+          "project": "pj",
+          "conductor": "pj",
+          "status": "active",
+          "note": "synthetic note",
+          "pinned": true,
+          "rcName": "pj",
+          "convId": "f0000000-0000-4000-8000-000000000652"
+        }
+      ],
+      "open": true
+    },
+    {
+      "id": "P4",
+      "title": "Client",
+      "scope": "Synthetic scope",
+      "manager": "a12-abcdefgh",
+      "workspaces": [
+        {
+          "project": "p20-abcdefghijklm",
+          "conductor": "a12-abcdefgh",
+          "status": "active",
+          "pinned": true,
+          "rcName": "a12-abcdefgh",
+          "convId": "f0000000-0000-4000-8000-000000000291"
+        },
+        {
+          "project": "p21-abc",
+          "conductor": "p21-abc",
+          "status": "inactive",
+          "note": "synthetic note",
+          "pinned": false
+        },
+        {
+          "project": "p22-abcdefghi",
+          "conductor": "p22-abcdefghi",
+          "status": "inactive",
+          "note": "synthetic note",
+          "pinned": false
+        },
+        {
+          "project": "p23-abcdefghijklm",
+          "conductor": "a13-abcd",
+          "status": "inactive",
+          "pinned": false
+        },
+        {
+          "project": "p24-abcdefghijkl",
+          "conductor": "a14-abcde",
+          "status": "inactive",
+          "pinned": false
+        },
+        {
+          "project": "p25-abcdefghijklmnopqr",
+          "conductor": "a15x",
+          "status": "inactive",
+          "pinned": false
+        },
+        {
+          "project": "p26-abcdefghijklmnop",
+          "conductor": "p26-abcdefghijklmnop",
+          "status": "inactive",
+          "pinned": false
+        },
+        {
+          "project": "p27-abcdefghijklmnop",
+          "conductor": "a16-ab",
+          "status": "inactive",
+          "pinned": false
+        },
+        {
+          "project": "p28-abcdefghijk",
+          "conductor": "p28-abcdefghijk",
+          "status": "inactive",
+          "pinned": false
+        },
+        {
+          "project": "p29-abcdefghijklm",
+          "conductor": "p29-abcdefghijklm",
+          "status": "inactive",
+          "pinned": false
+        },
+        {
+          "project": "p30-abcdefghijklmnopqrstuv",
+          "conductor": "a17-abcdefgh",
+          "status": "inactive",
+          "pinned": false
+        },
+        {
+          "project": "p31-abcdefg",
+          "conductor": "p31-abcdefg",
+          "status": "inactive",
+          "pinned": false
+        },
+        {
+          "project": "p32-abcdefghijklmnopqrst",
+          "conductor": "p32-abcdefghijklmnopqrst",
+          "status": "inactive",
+          "pinned": false
+        },
+        {
+          "project": "p33-abcdefghij",
+          "conductor": "a18-abc",
+          "status": "inactive",
+          "pinned": false
+        },
+        {
+          "project": "p34",
+          "conductor": "p34",
+          "status": "inactive",
+          "pinned": false
+        },
+        {
+          "project": "p35-abcdefghijklmnop",
+          "conductor": "a19-abcdefg",
+          "status": "inactive",
+          "pinned": false
+        },
+        {
+          "project": "p23-abcdefghijklm/scratch/p36-abcdefghijkl",
+          "conductor": "a19-abcdefg",
+          "status": "inactive",
+          "pinned": false
+        }
+      ],
+      "open": true,
+      "note": "Closed except its manager: a12-abcdefgh is pinned and may launch the other P4 sessions, as swarm does for the whole workstation."
+    },
+    {
+      "id": "P5",
+      "title": "Autres",
+      "scope": "Synthetic scope",
+      "manager": "swarm",
+      "workspaces": [
+        {
+          "project": "p37-ab",
+          "conductor": "p37-ab",
+          "status": "active",
+          "pinned": false
+        },
+        {
+          "project": "p38-a",
+          "conductor": "p38-a",
+          "status": "active",
+          "pinned": false
+        },
+        {
+          "project": "p39-abcdefg",
+          "conductor": "p39-abcdefg",
+          "status": "active",
+          "pinned": false
+        },
+        {
+          "project": "p40-abc",
+          "conductor": "p40-abc",
+          "status": "active",
+          "pinned": false
+        },
+        {
+          "project": "p41-abcdefghijkl",
+          "conductor": "ak",
+          "status": "active",
+          "pinned": false
+        },
+        {
+          "project": "p42-abcdefgh",
+          "conductor": "p42-abcdefgh",
+          "status": "active",
+          "pinned": false
+        },
+        {
+          "project": "p43-abcdefghi",
+          "conductor": "a21-abc",
+          "status": "inactive",
+          "note": "synthetic note",
+          "pinned": false
+        },
+        {
+          "project": "p44-abcdefghijk",
+          "conductor": "a22-abcdefgh",
+          "status": "inactive",
+          "note": "synthetic note",
+          "pinned": false
+        }
+      ],
+      "open": false
+    }
+  ],
+  "relations": [
+    {
+      "from": "owner",
+      "to": "P0",
+      "kind": "owns",
+      "label": "transverse portfolio: swarm + k8s, restarted first"
+    },
+    {
+      "from": "swarm",
+      "to": "P1",
+      "kind": "manages"
+    },
+    {
+      "from": "owner",
+      "to": "swarm",
+      "kind": "delegates",
+      "label": "swarm manages the whole workstation swarm"
+    },
+    {
+      "from": "swarm",
+      "to": "P2",
+      "kind": "manages"
+    },
+    {
+      "from": "swarm",
+      "to": "P3",
+      "kind": "manages"
+    },
+    {
+      "from": "swarm",
+      "to": "P5",
+      "kind": "manages"
+    },
+    {
+      "from": "swarm",
+      "to": "a12-abcdefgh",
+      "kind": "oversees"
+    },
+    {
+      "from": "a12-abcdefgh",
+      "to": "P4",
+      "kind": "manages",
+      "label": "all Client activities"
+    },
+    {
+      "from": "a05-abcdefgh",
+      "to": "owner",
+      "kind": "assists",
+      "label": "administrative activities, not code projects"
+    },
+    {
+      "from": "p12-abcdefghijkl",
+      "to": "p13",
+      "kind": "linked-projects",
+      "label": "two projects of the same portfolio, relations already modelled"
+    },
+    {
+      "from": "a12-abcdefgh",
+      "to": "P4",
+      "kind": "may-launch",
+      "label": "launches P4 sessions on demand, like swarm"
+    }
+  ],
+  "externals": {
+    "$comment": "Owner's relations to other people, who may have their own agents and may not use h2a. To be modelled by h2a (owner order 2026-11-29); empty until h2a provides the model.",
+    "parties": []
+  }
+}

@@ -39,6 +39,13 @@
  *
  * DEC-034 freezes this contract. Future breaking changes require a new DEC
  * and a major version bump on `@sentropic/h2a`.
+ *
+ * DEC-034 interactive amendment (ARCH.md §1 L3.2 / STUDY.md:598): bare `h2a`
+ * (no arguments) invoked from an interactive owner TTY (`stdin.isTTY &&
+ * stdout.isTTY`, agent proofs P1..P4 = 0, outside `h2a-shell` and daemon/
+ * internal modes) routes directly to the interactive pane launcher (`restore`).
+ * Pipes, scripts, agent contexts, `h2a-shell`, daemons, `--help`/`-h`/`help`,
+ * and programmatic `runCli([])` calls retain DEC-034 help output verbatim.
  */
 
 export type H2ACliOutputShape = "resource" | "list" | "action" | "text" | "stream";

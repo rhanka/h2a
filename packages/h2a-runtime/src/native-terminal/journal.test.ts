@@ -101,11 +101,11 @@ describe("native host life journal", () => {
   it("should reject all unsafe isolation variables including symlinks", () => {
     const f = fixture();
     for (const key of ["HOME", "XDG_RUNTIME_DIR", "XDG_STATE_HOME", "XDG_CONFIG_HOME"]) {
-      for (const path of ["/home/antoinefa", "/home/antoinefa/.local/state", "/home/antoinefa/.config",
-        "/home/antoinefa/.cache-tmp/h2a-test", "/run/user/1000/h2a-nt"]) {
+      for (const path of ["/home/owner", "/home/owner/.local/state", "/home/owner/.config",
+        "/home/owner/.cache-tmp/h2a-test", "/run/user/1000/h2a-nt"]) {
         expect(() => assertIsolatedEnvironment({ ...f.env, [key]: path }, qualRoot)).toThrow(/REFUSING/);
       }
-      const link = join(f.root, key); symlinkSync("/home/antoinefa/.local/state", link);
+      const link = join(f.root, key); symlinkSync("/home/owner/.local/state", link);
       expect(() => assertIsolatedEnvironment({ ...f.env, [key]: join(link, "h2a") }, qualRoot)).toThrow(/REFUSING/);
     }
   });

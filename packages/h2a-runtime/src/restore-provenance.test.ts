@@ -31,7 +31,7 @@ describe("incident restore provenance", () => {
       { role: "job", sessionClass: "background" },
     ];
     const entries = Array.from({ length: 450 }, (_, i) => row(`agent-${i}`, {
-      cwd: `${home}/src/bpmn-moddle-py/tmp/worktrees/seal-${i}`,
+      cwd: `${home}/src/p33-abcdefghij/tmp/worktrees/seal-${i}`,
       ...provenance[i % provenance.length],
     }));
     entries.push(row("owner-wt-not-a-heuristic"));
