@@ -732,6 +732,8 @@ class Station {
    * instead of being dropped.
    */
   #typingWindow = false;
+  /** inc5-5: the permanent P0 group was queued (ordinary pins never go first). */
+  #l5P0Handled = false;
   #typingFilter = new TransitionKeystrokeFilter();
   #typingBytes = 0;
   #lateSentinels = 0;
@@ -2248,6 +2250,31 @@ class Station {
     scopedKeys?: ReadonlySet<string>,
   ): void {
     if (this.#consultationMode) return;
+    // inc5-5: swarm first, even when a portfolio hydrates before the permanent
+    // P0 group (the portfolio of the session shown last is hydrated first).
+    // Until P0 is hydrated, ordinary pins wait; once it is, P0 and every
+    // hydrated portfolio in scope are queued together, in startup order.
+    if (!this.#l5P0Handled) {
+      const all = this.#rawSnapshot?.workspaces ?? workspaces;
+      const inScope = (w: RightPanelWorkspace): boolean =>
+        scopedKeys !== undefined
+          ? scopedKeys.has(workspaceKeyOf(w))
+          : this.#workspaceMatchesRestoreScope(w);
+      const p0 = all.find(
+        (w) =>
+          w.permanent === true &&
+          w.isConfiguredGroup !== false &&
+          w.open !== false &&
+          (w.pinned?.length ?? 0) > 0 &&
+          inScope(w),
+      );
+      if (p0 !== undefined && (p0.loaded === false || p0.cached === true)) return;
+      this.#l5P0Handled = true;
+      if (p0 !== undefined) {
+        workspaces = all;
+        scopedKeys = new Set(all.filter(inScope).map((w) => workspaceKeyOf(w)));
+      }
+    }
     const { ordered, duplicates, p0Suspended } = this.#orderedL5Pins(workspaces, scopedKeys);
     if (ordered.length === 0 && !p0Suspended && duplicates.size === 0) return;
     const snapshotOpts = this.#options.panel?.snapshotOptions;
