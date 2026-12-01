@@ -21,6 +21,7 @@ import {
   condenseCatchUp,
   type CondensedCatchUp,
 } from "./catch-up-screen.js";
+import { composeScreenPaint, type ScreenFrame } from "./screen-shadow.js";
 import {
   OBSERVER_INPUT_PENDING_TIMEOUT_MS,
   ObserverInputClassifier,
@@ -356,6 +357,36 @@ export class NativeSessionView {
         ...replay.chunks.filter((chunk) => chunk.seq > untilSeq),
       ],
     };
+  }
+
+  /**
+   * Pane display: repaint the session area from a frame of its current screen
+   * (in place, one write) and resume the live stream right after it.
+   */
+  paintFrame(frame: ScreenFrame): void {
+    this.feedReplay(
+      {
+        generation: "",
+        incarnation: "",
+        gap: null,
+        latestSeq: frame.seq,
+        chunks: [{ seq: frame.seq, data: composeScreenPaint(frame) }],
+      },
+      { catchUp: true },
+    );
+    this.flushRelay();
+  }
+
+  /**
+   * Pane display: content the station draws in the session area (history
+   * viewport, launch card). Relayed like output so it lands in the session
+   * columns, never sent to the session, sequence cursor unchanged.
+   */
+  paintOverlay(data: string): void {
+    if (data.length === 0) return;
+    this.resetRelay.feed(data);
+    this.flushRelay();
+    this.statusBar.flushAfterOutputBatch();
   }
 
   /** Last retained sequence treated as catch-up (filtered, never live). */

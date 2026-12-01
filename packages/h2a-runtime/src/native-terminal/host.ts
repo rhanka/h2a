@@ -40,6 +40,16 @@ import {
 } from "./replay-buffer.js";
 import { TerminalResetRelay } from "./reset-relay.js";
 import {
+  HistoryRender,
+  SCREEN_HISTORY_IDLE_MS,
+  ScreenShadow,
+  loadHeadlessTerminal,
+  loadedHeadlessTerminal,
+  retainedText,
+  type HistoryPage,
+  type ScreenFrame,
+} from "./screen-shadow.js";
+import {
   ApplicationFacetState,
   readApplicationForeground,
   type ApplicationForegroundReader,
@@ -641,6 +651,11 @@ export type NativeTerminalSessionState = Readonly<{
    * has been observed since this host created the session.
    */
   lastHumanActivityAt?: number | null;
+  /**
+   * Epoch milliseconds at which the current CLI of the session started (create
+   * or soft respawn). Absent on hosts older than the pane launch card.
+   */
+  startedAt?: number;
 }> & Partial<ApplicationForeground>;
 
 export type NativeTerminalReplay = Readonly<{
@@ -651,6 +666,25 @@ export type NativeTerminalReplay = Readonly<{
   latestSeq: number;
   terminalModePrefix?: string;
   state?: NativeTerminalSessionState;
+}>;
+
+/**
+ * Current screen of a session (pane display): the frame of its live shadow
+ * terminal and the age of the application running in it, for the launch card.
+ */
+export type NativeTerminalScreenSnapshot = Readonly<{
+  generation: string;
+  incarnation: string;
+  /** Milliseconds since the current CLI of the session was started. */
+  ageMs: number;
+  latestSeq: number;
+  frame: ScreenFrame;
+}>;
+
+/** A page of the history above the screen of a session. */
+export type NativeTerminalHistoryPage = HistoryPage & Readonly<{
+  generation: string;
+  incarnation: string;
 }>;
 
 export type NativeTerminalObserverAttachment = Readonly<{
@@ -836,6 +870,16 @@ type SessionRecord = {
   exitSubscription?: { dispose(): void };
 };
 
+type SessionScreen = {
+  startedAt: number;
+  shadow?: ScreenShadow;
+  shadowCols: number;
+  shadowRows: number;
+  history?: HistoryRender;
+  historyQueue: Promise<unknown>;
+  historyTimer?: NodeJS.Timeout;
+};
+
 type ApplicationForegroundEvent = ApplicationForeground & Readonly<{
   id: string;
   generation: string;
@@ -850,6 +894,8 @@ export class NativeTerminalHost {
   readonly #maxSessions: number;
   readonly #spawner: PtySpawner;
   readonly #sessions = new Map<string, SessionRecord>();
+  /** Pane display: live screen, launch time and history render of each session. */
+  readonly #screens = new WeakMap<SessionRecord, SessionScreen>();
   readonly #registryPath: string | undefined;
   readonly #socketPath: string | undefined;
   readonly #reaper: NativeTerminalProcessGroupReaper;
@@ -1234,6 +1280,7 @@ export class NativeTerminalHost {
       lastHumanActivityAt: null,
     };
     this.#sessions.set(record.id, record);
+    this.#screens.set(record, { startedAt: Date.now(), shadowCols: 0, shadowRows: 0, historyQueue: Promise.resolve() });
     this.#attachPtyListeners(record, pty);
 
     return this.#snapshot(record);
@@ -1244,7 +1291,7 @@ export class NativeTerminalHost {
     // At most 3 chars: a full 4-char query can never hide entirely in it.
     let dsrTail = "";
     const resetRelay = new TerminalResetRelay(
-      (data) => { record.replay.append(data); },
+      (data) => { this.#appendOutput(record, data); },
       () => {
         this.#invalidateApplication(record);
         return record.replay.resetSequence();
@@ -1936,7 +1983,7 @@ export class NativeTerminalHost {
     // paste) cleanly without clearing scrollback.
     const modeReset = record.replay.resetSequence();
     if (modeReset.length > 0) {
-      record.replay.append(modeReset);
+      this.#appendOutput(record, modeReset);
     }
 
     const spawnCols = record.pendingRespawnSize?.cols ?? record.cols;
@@ -2023,6 +2070,8 @@ export class NativeTerminalHost {
     record.stopSignal = null;
     record.respawning = false;
     this.#clearPendingDsrQueue(record);
+    const screen = this.#screens.get(record);
+    if (screen) screen.startedAt = Date.now();
     this.#attachPtyListeners(record, newPty);
 
     return this.#snapshot(record);
@@ -2751,6 +2800,7 @@ export class NativeTerminalHost {
   }
 
   #forget(record: SessionRecord): void {
+    this.#disposeScreen(record);
     this.#clearPendingDsrQueue(record);
     record.dataSubscription?.dispose();
     record.exitSubscription?.dispose();
@@ -2986,8 +3036,143 @@ export class NativeTerminalHost {
       controllerEpoch: record.controllerEpoch,
       controller: record.controllerIdentity,
       lastHumanActivityAt: record.lastHumanActivityAt,
+      ...(this.#screens.get(record) ? { startedAt: this.#screens.get(record)!.startedAt } : {}),
       ...this.#refreshApplication(record),
     });
+  }
+
+  // --- pane display: current screen first, history on demand ------------------
+
+  /** Every output chunk goes to the replay buffer, then to the live screen. */
+  #appendOutput(record: SessionRecord, data: string): void {
+    const chunk = record.replay.append(data);
+    const screen = this.#screens.get(record);
+    if (!screen) return;
+    try {
+      if (screen.shadow === undefined || screen.shadow.broken) {
+        // Built once the engine is loaded, from the retained output.
+        this.#buildShadow(record, screen);
+        return;
+      }
+      this.#syncShadowSize(record, screen);
+      screen.shadow.feed(chunk.seq, data);
+    } catch (error) {
+      // The display mirror never costs a session its output.
+      recordHostFault(HOST_FAULT_COUNTERS.ptyDataCallbackContained);
+      this.#log(`[native-terminal] screen shadow of ${record.id} dropped: ${String(error)}`);
+      screen.shadow?.dispose();
+      delete screen.shadow;
+    }
+  }
+
+  /** The session geometry applies between the chunks fed and the next ones. */
+  #syncShadowSize(record: SessionRecord, screen: SessionScreen): void {
+    if (!screen.shadow) return;
+    if (screen.shadowCols === record.cols && screen.shadowRows === record.rows) return;
+    screen.shadow.resize(record.cols, record.rows);
+    screen.shadowCols = record.cols;
+    screen.shadowRows = record.rows;
+  }
+
+  #buildShadow(record: SessionRecord, screen: SessionScreen): ScreenShadow | undefined {
+    const Ctor = loadedHeadlessTerminal();
+    if (Ctor === undefined) {
+      void loadHeadlessTerminal().catch(() => undefined);
+      return undefined;
+    }
+    screen.shadow?.dispose();
+    const shadow = new ScreenShadow(Ctor, record.cols, record.rows);
+    screen.shadowCols = record.cols;
+    screen.shadowRows = record.rows;
+    const replay = record.replay.readAfter(0);
+    if (replay.gap && replay.terminalModePrefix) shadow.feedPrefix(replay.terminalModePrefix);
+    for (const chunk of replay.chunks) shadow.feed(chunk.seq, chunk.data);
+    shadow.feed(replay.latestSeq, "");
+    screen.shadow = shadow;
+    return shadow;
+  }
+
+  #disposeScreen(record: SessionRecord): void {
+    const screen = this.#screens.get(record);
+    if (!screen) return;
+    screen.shadow?.dispose();
+    delete screen.shadow;
+    screen.history?.dispose();
+    delete screen.history;
+    if (screen.historyTimer) clearTimeout(screen.historyTimer);
+    this.#screens.delete(record);
+  }
+
+  /**
+   * The current screen of a session: O(screen), read from its live shadow.
+   * Read only — never a write to the session, never a lease.
+   */
+  async snapshot(id: string): Promise<NativeTerminalScreenSnapshot> {
+    const record = this.#requireSession(id);
+    const screen = this.#screens.get(record);
+    if (!screen) throw new Error(`terminal session has no screen: ${id}`);
+    await loadHeadlessTerminal();
+    let shadow = screen.shadow;
+    if (shadow === undefined || shadow.broken) shadow = this.#buildShadow(record, screen);
+    if (shadow === undefined) throw new Error(`terminal session has no screen: ${id}`);
+    this.#syncShadowSize(record, screen);
+    const frame = await shadow.snapshot();
+    return Object.freeze({
+      generation: this.#generation,
+      incarnation: record.incarnation,
+      ageMs: Math.max(0, Date.now() - screen.startedAt),
+      latestSeq: record.replay.latestSeq,
+      frame,
+    });
+  }
+
+  /**
+   * A page of the history above the screen, rendered from the retained output
+   * at the session width. With `atSeq` equal to the rendering a reader is
+   * paging through, the rendering is not advanced: its lines never shift.
+   */
+  readHistory(
+    id: string,
+    options: { beforeLine?: number; count: number; atSeq?: number },
+  ): Promise<NativeTerminalHistoryPage> {
+    const record = this.#requireSession(id);
+    const screen = this.#screens.get(record);
+    if (!screen) return Promise.reject(new Error(`terminal session has no screen: ${id}`));
+    const work = screen.historyQueue.then(async () => {
+      const Ctor = await loadHeadlessTerminal();
+      let history = screen.history;
+      if (history !== undefined && history.cols !== record.cols) {
+        history.dispose();
+        history = undefined;
+      }
+      if (history === undefined || options.atSeq === undefined || history.seq !== options.atSeq) {
+        const replay = record.replay.readAfter(history?.seq ?? 0);
+        if (history === undefined || replay.gap) {
+          history?.dispose();
+          history = new HistoryRender(Ctor, record.cols, record.rows);
+          const all = record.replay.readAfter(0);
+          await history.feed(retainedText(all), all.latestSeq);
+        } else {
+          await history.feed(retainedText(replay), replay.latestSeq);
+        }
+        screen.history = history;
+      }
+      history.lastUsed = Date.now();
+      if (screen.historyTimer) clearTimeout(screen.historyTimer);
+      screen.historyTimer = setTimeout(() => {
+        screen.history?.dispose();
+        delete screen.history;
+        delete screen.historyTimer;
+      }, SCREEN_HISTORY_IDLE_MS);
+      screen.historyTimer.unref?.();
+      return Object.freeze({
+        generation: this.#generation,
+        incarnation: record.incarnation,
+        ...history.page(options.beforeLine, options.count),
+      });
+    });
+    screen.historyQueue = work.catch(() => undefined);
+    return work;
   }
 }
 
