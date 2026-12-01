@@ -614,10 +614,11 @@ describe("PANEL L1 unit helpers (hit spans, expander state, wheel step, width ac
     expect(out.text()).toContain("▾ core");
     expect(out.text()).toContain("▾ docs");
     expect(out.text()).not.toContain("core (");
-    // [Décisions] (69..79), space (80), Suivi (81..85) on panelStartCol 69
+    // Inc5-4 (B): on the right, column 69 holds the vertical separator and the
+    // content starts at 70: [Décisions] (70..80), space (81), Suivi (82..86).
     expect(panel.viewHitSpans()).toEqual([
-      { view: "decisions", startCol: 69, endCol: 79 },
-      { view: "track", startCol: 81, endCol: 85 },
+      { view: "decisions", startCol: 70, endCol: 80 },
+      { view: "track", startCol: 82, endCol: 86 },
     ]);
   });
 
@@ -1055,8 +1056,9 @@ describe("station panel click: one click switches, the help says so", () => {
     panel.paint();
     const rows = paintedRows(out);
     expect(rows.get(out.rows)!.trimEnd()).toBe("click: open the session");
-    // Every painted line holds exactly the panel width.
-    for (const [, text] of rows) expect(panelDisplayColumns(text)).toBe(60);
+    // Every painted line holds exactly the panel width, less the column of the
+    // vertical separator (inc5-4 B).
+    for (const [, text] of rows) expect(panelDisplayColumns(text)).toBe(60 - 1);
 
     // Narrow panel still holds exact width without wrapping.
     out.columns = 100;
@@ -1064,7 +1066,7 @@ describe("station panel click: one click switches, the help says so", () => {
     panel.paint();
     const narrow = paintedRows(out, mark);
     expect(narrow.get(out.rows)!.trimEnd()).toBe("click: open the session");
-    for (const [, text] of narrow) expect(panelDisplayColumns(text)).toBe(RIGHT_PANEL_AUTO_MIN_WIDTH);
+    for (const [, text] of narrow) expect(panelDisplayColumns(text)).toBe(RIGHT_PANEL_AUTO_MIN_WIDTH - 1);
 
     // Under 16 rows hints are hidden.
     out.rows = 7;
@@ -1363,7 +1365,8 @@ describe("L2 — collapsed sub-agents under conductors", () => {
     // Click fold icon (`▸`) on conductor row -> expands child list without activating any child terminal.
     const expandMark = out.chunks.length;
     const swarmRow = rowOf(out, "▸ conductor · swarm (2)");
-    const foldX = panel.geometry().panelStartCol + 2; // indent = "  " (no workspace parent)
+    // indent = "  " (no workspace parent), after the separator column (inc5-4 B).
+    const foldX = panel.geometry().panelStartCol + 1 + 2;
     const expandRes = panel.handleInput(click(foldX, swarmRow), INPUT);
     expect(expandRes.actions).toEqual([
       { type: "toggle-delegated-expander", sessionId: "h2a-swarm", expanded: true },

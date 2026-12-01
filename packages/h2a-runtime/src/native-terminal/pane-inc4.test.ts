@@ -146,7 +146,8 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     });
     panel.setOpen(true);
     panel.paint();
-    expect(paintedRows(out).get(rowOf(out, "conductor · s…"))).toContain("✖");
+    // Inc5-4 (B): the vertical separator takes one of the 20 columns.
+    expect(paintedRows(out).get(rowOf(out, "conductor · "))).toContain("✖");
   });
 
   it.each([32, 44, 60])("keeps provenance below the tree and spaces role labels at %i columns", (width) => {
@@ -1112,7 +1113,8 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
         lazy: true,
         panel: {
           side: "left",
-          width: 36,
+          // 35 columns of content plus the vertical separator (inc5-4 B).
+          width: 37,
           progressive: true,
           snapshotOptions: {
             home,

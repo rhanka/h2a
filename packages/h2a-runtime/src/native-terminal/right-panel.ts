@@ -524,6 +524,8 @@ export type RightPanelAction =
   | { type: "toggle" }
   | { type: "select-tab"; index: number }
   | { type: "select-view"; view: RightPanelView }
+  /** Suivi: show or hide the done and cancelled items (inc5-4 C). */
+  | { type: "toggle-track-closed"; shown: boolean }
   | { type: "select-workspace"; groupKey: string; workspace: string }
   | { type: "toggle-workspace"; groupKey: string; workspace: string; expanded: boolean }
   | { type: "select-session"; index: number; sessionId?: string }
@@ -553,7 +555,12 @@ export type RightPanelAction =
       label: string;
       sessionId?: string;
     }
-  | { type: "resize-panel"; width: number }
+  /**
+   * Panel width changed by hand (footer buttons, keys, drag of the vertical
+   * separator). `commit: false` is a drag preview: only the panel follows,
+   * the session is resized once, at the release.
+   */
+  | { type: "resize-panel"; width: number; commit?: boolean }
   /** Bottom-zone share changed by hand; `commit` marks the end of the gesture. */
   | { type: "resize-bottom"; percent: number; commit: boolean }
   | { type: "activate-restorable-row"; key: string }
@@ -1285,7 +1292,33 @@ export type RightPanelHandleInputOptions = Readonly<{
   statusBarActive?: boolean;
 }>;
 
+/**
+ * Emoji drawn on two columns by terminals (East Asian Width W) below the CJK
+ * block (inc5-4 B): counted wide so a panel row never spills into the session.
+ */
+const WIDE_EMOJI_BMP: ReadonlyArray<readonly [number, number]> = [
+  [0x231a, 0x231b], [0x23e9, 0x23ec], [0x23f0, 0x23f0], [0x23f3, 0x23f3],
+  [0x25fd, 0x25fe], [0x2614, 0x2615], [0x2648, 0x2653], [0x267f, 0x267f],
+  [0x2693, 0x2693], [0x26a1, 0x26a1], [0x26aa, 0x26ab], [0x26bd, 0x26be],
+  [0x26c4, 0x26c5], [0x26ce, 0x26ce], [0x26d4, 0x26d4], [0x26ea, 0x26ea],
+  [0x26f2, 0x26f3], [0x26f5, 0x26f5], [0x26fa, 0x26fa], [0x26fd, 0x26fd],
+  [0x2705, 0x2705], [0x270a, 0x270b], [0x2728, 0x2728], [0x274c, 0x274c],
+  [0x274e, 0x274e], [0x2753, 0x2755], [0x2757, 0x2757], [0x2795, 0x2797],
+  [0x27b0, 0x27b0], [0x27bf, 0x27bf], [0x2b1b, 0x2b1c], [0x2b50, 0x2b50],
+  [0x2b55, 0x2b55], [0x1f004, 0x1f004], [0x1f0cf, 0x1f0cf], [0x1f18e, 0x1f18e],
+  [0x1f191, 0x1f19a], [0x1f200, 0x1f2ff],
+];
+
+/** Emoji variation selector: the glyph before it is drawn as an emoji. */
+const EMOJI_VARIATION_SELECTOR = 0xfe0f;
+
 function isWideCodePoint(cp: number): boolean {
+  if (cp >= 0x231a && cp <= 0x2b55) {
+    for (const [lo, hi] of WIDE_EMOJI_BMP) if (cp >= lo && cp <= hi) return true;
+  }
+  if (cp >= 0x1f004 && cp < 0x1f300) {
+    for (const [lo, hi] of WIDE_EMOJI_BMP) if (cp >= lo && cp <= hi) return true;
+  }
   return (
     cp >= 0x1100 &&
     (cp <= 0x115f ||
@@ -1324,6 +1357,12 @@ export function panelDisplayColumns(text: string): number {
     const cp = text.codePointAt(i)!;
     const step = cp > 0xffff ? 2 : 1;
     const raw = text.slice(i, i + step);
+    if (cp === EMOJI_VARIATION_SELECTOR) {
+      // Counted as one more column: some terminals widen the emoji before it.
+      visible += 1;
+      i += step;
+      continue;
+    }
     if (
       cp < 0x20 ||
       (cp >= 0x7f && cp <= 0x9f) ||
@@ -1364,13 +1403,15 @@ function truncateFit(text: string, width: number, padRight: boolean): string {
     const cp = text.codePointAt(i)!;
     const step = cp > 0xffff ? 2 : 1;
     const raw = text.slice(i, i + step);
-    const isMark = /\p{Mark}/u.test(raw);
+    const isMark = cp !== EMOJI_VARIATION_SELECTOR && /\p{Mark}/u.test(raw);
     const cols =
-      cp < 0x20 || (cp >= 0x7f && cp <= 0x9f) || isMark
-        ? 0
-        : isWideCodePoint(cp)
-          ? 2
-          : 1;
+      cp === EMOJI_VARIATION_SELECTOR
+        ? 1
+        : cp < 0x20 || (cp >= 0x7f && cp <= 0x9f) || isMark
+          ? 0
+          : isWideCodePoint(cp)
+            ? 2
+            : 1;
     tokens.push({ raw, cols, isAnsi: false, isMark });
     visible += cols;
     i += step;
@@ -1405,6 +1446,24 @@ function truncateFit(text: string, width: number, padRight: boolean): string {
   }
   if (padRight && used < width) out += " ".repeat(width - used);
   return out;
+}
+
+/**
+ * Columns of the open panel (inc5-4 B): its content and the one-column
+ * vertical separator on the session side. A collapsed strip has none.
+ */
+export function panelColumns(geom: PanelGeometry): {
+  contentStart: number;
+  contentWidth: number;
+  separatorCol: number | undefined;
+} {
+  const width = geom.reservedCols;
+  if (!geom.panelOpen || width < 2) {
+    return { contentStart: geom.panelStartCol, contentWidth: width, separatorCol: undefined };
+  }
+  return geom.side === "left"
+    ? { contentStart: geom.panelStartCol, contentWidth: width - 1, separatorCol: geom.panelEndCol }
+    : { contentStart: geom.panelStartCol + 1, contentWidth: width - 1, separatorCol: geom.panelStartCol };
 }
 
 function truncate(text: string, width: number): string {
@@ -1779,9 +1838,46 @@ function subagentStatusFromState(state: RightPanelDelegatedChild["state"]): Righ
   return "idle";
 }
 
+/**
+ * Track states that close an item (inc5-4 C): done, accepted, merged… and
+ * cancelled, withdrawn… The Suivi tab lists them only behind its filter row.
+ */
+const CLOSED_TRACK_STATES: ReadonlySet<string> = new Set([
+  "done",
+  "accepted",
+  "pass",
+  "passed",
+  "merged",
+  "published",
+  "closed",
+  "completed",
+  "complete",
+  "resolved",
+  "shipped",
+  "released",
+  "cancelled",
+  "canceled",
+  "withdrawn",
+  "abandoned",
+  "superseded",
+  "obsolete",
+  "rejected",
+  "dropped",
+  "wontfix",
+]);
+
+/** True when a Track item is done or cancelled (any of its state fields). */
+export function isClosedTrackItem(item: RightPanelTrackItem): boolean {
+  return [item.realization, item.status, item.stage].some(
+    (value) => value !== undefined && CLOSED_TRACK_STATES.has(value.toLowerCase()),
+  );
+}
+
 const trackBadgesFr: Readonly<Record<string, string>> = {
   accepted: "accepté",
   active: "actif",
+  cancelled: "annulé",
+  canceled: "annulé",
   blocked: "bloqué",
   brainstorm: "exploration",
   done: "fait",
@@ -2090,6 +2186,10 @@ export class RightPanelController {
   #lastFooterRows = 0;
   /** Separator drag in progress; `motion` = button-motion reporting enabled by the panel. */
   #bottomDrag: { motion: boolean } | undefined;
+  /** Suivi: done and cancelled items listed after the others (off by default). */
+  #showClosedTrack = false;
+  /** Drag of the vertical separator (panel width) in progress (inc5-4 B). */
+  #widthDrag: { motion: boolean } | undefined;
 
   constructor(opts: {
     stdout: PanelStdout;
@@ -3241,7 +3341,7 @@ export class RightPanelController {
     const bottomCount = scopeCtx
       ? this.#bottomView === "decisions"
         ? filterScopedItems(this.#snapshot.decisions, scopeCtx).length
-        : filterScopedItems(this.#snapshot.trackItems ?? [], scopeCtx).length
+        : this.#trackList(scopeCtx).items.length
       : 0;
     this.#selectedBottomIndex =
       bottomCount === 0 ? 0 : Math.min(this.#selectedBottomIndex, bottomCount - 1);
@@ -3336,8 +3436,9 @@ export class RightPanelController {
     const width = geom.reservedCols;
     if (width <= 0) return;
     const panelRows = geom.panelRows;
-    const lines = this.#renderLines(geom.panelStartCol, width, panelRows);
-    const blank = " ".repeat(width);
+    const columns = panelColumns(geom);
+    const lines = this.#renderLines(columns.contentStart, columns.contentWidth, panelRows);
+    const blank = " ".repeat(columns.contentWidth);
     // Never use DECSC/SCOSC (ESC 7/8, CSI s/u) or ?69/DECSLRM (PANEL:182-183).
     // Reset origin/insert/SGR before painting, then restore from the child-sized headless model.
     let out = "\x1b[?6l\x1b[4l\x1b[0m";
@@ -3351,12 +3452,41 @@ export class RightPanelController {
         }
       }
     }
+    const separatorCol = columns.separatorCol;
+    if (separatorCol !== undefined) {
+      // Inc5-4 (B): the vertical separator first, at its absolute column, on
+      // every panel row: a clear border between the panel and the session.
+      for (let row = 1; row <= panelRows; row += 1) {
+        out += `\x1b[${row};${separatorCol}H${this.#separatorGlyph(row)}\x1b[0m`;
+      }
+    }
     for (let row = 1; row <= panelRows; row += 1) {
-      out += `\x1b[${row};${geom.panelStartCol}H${lines[row - 1] ?? blank}\x1b[0m`;
+      out += `\x1b[${row};${columns.contentStart}H`;
+      // Each content row is erased to its width first (ECH keeps the cursor),
+      // then written fitted to that width: stale panel text never survives
+      // and a row never reaches the separator nor the session.
+      if (separatorCol !== undefined) out += `\x1b[${columns.contentWidth}X`;
+      out += `${lines[row - 1] ?? blank}\x1b[0m`;
     }
     out += this.#restoreChildState?.() ?? "";
     this.#lastPaintedGeometry = geom;
     this.#stdout.write(out);
+  }
+
+  /**
+   * Vertical separator between the panel and the session: a light rule, with
+   * a junction on the tree/bottom separator row, bold while it is dragged.
+   */
+  #separatorGlyph(row: number): string {
+    const left = this.#side === "left";
+    const joint = row === this.#dividerRow;
+    if (this.#widthDrag) return this.#styleSgr(joint ? (left ? "┫" : "┣") : "┃", "\x1b[1m");
+    return this.#styleSgr(joint ? (left ? "┤" : "├") : "│", "\x1b[90m");
+  }
+
+  /** Outer column of the vertical separator, when the panel is open. */
+  separatorCol(): number | undefined {
+    return panelColumns(this.geometry()).separatorCol;
   }
 
   #buildHeaderLine(width: number, scrollMarker?: string): string {
@@ -3863,13 +3993,14 @@ export class RightPanelController {
       return rows;
     }
 
-    // Suivi
-    const scopedItems = filterScopedItems(this.#snapshot.trackItems ?? [], scope);
+    // Suivi: what is to do and in progress first; done and cancelled items
+    // only behind the filter row at the end of the list (inc5-4 C).
+    const { items: scopedItems, closedCount, openCount } = this.#trackList(scope);
     const scopedTrackDegraded = filterScopedDegraded(
       this.#snapshot.trackDegraded ?? this.#snapshot.decisionsDegraded ?? [],
       scope,
     );
-    if (scopedItems.length === 0) {
+    if (scopedItems.length === 0 && closedCount === 0) {
       if (scopedTrackDegraded.length > 0) {
         for (const deg of scopedTrackDegraded) {
           rows.push({
@@ -3883,6 +4014,9 @@ export class RightPanelController {
           text: this.#styleSgr(truncate("Aucun élément de suivi", width), "\x1b[2m"),
         },
       ];
+    }
+    if (openCount === 0) {
+      rows.push({ text: this.#styleSgr(truncate("Rien à faire ni en cours", width), "\x1b[2m") });
     }
 
     scopedItems.forEach((item, idx) => {
@@ -3907,17 +4041,68 @@ export class RightPanelController {
           ? ` (${formatWorkspaceRepoName(item.workspace)})`
           : "";
       const fitted = truncate(`${glyph} [${badge}] ${item.title}${wsSuffix}`, width);
+      if (idx === openCount && closedCount > 0) rows.push(this.#closedTrackRow(width, closedCount));
       rows.push({
-        text: isSelected && !this.#monochrome ? `\x1b[7m${fitted}\x1b[0m` : this.#styleSgr(fitted, ansi),
+        text: isSelected && !this.#monochrome
+          ? `\x1b[7m${fitted}\x1b[0m`
+          : this.#styleSgr(fitted, idx >= openCount ? "\x1b[2m" : ansi),
         isSelected,
       });
     });
+    if (closedCount > 0 && !this.#showClosedTrack) rows.push(this.#closedTrackRow(width, closedCount));
     for (const deg of scopedTrackDegraded) {
       rows.push({
         text: this.#styleSgr(truncate(`✖ Indisponible (${deg.project})`, width), "\x1b[33m"),
       });
     }
     return rows;
+  }
+
+  /** Suivi items of a scope: open ones, then the closed ones when shown. */
+  #trackList(scope: ResolvedScopeContext): {
+    items: RightPanelTrackItem[];
+    openCount: number;
+    closedCount: number;
+  } {
+    const scoped = filterScopedItems(this.#snapshot.trackItems ?? [], scope);
+    const open = scoped.filter((item) => !isClosedTrackItem(item));
+    const closed = scoped.filter((item) => isClosedTrackItem(item));
+    return {
+      items: this.#showClosedTrack ? [...open, ...closed] : open,
+      openCount: open.length,
+      closedCount: closed.length,
+    };
+  }
+
+  /** Filter row of the Suivi tab: folds or unfolds the done and cancelled items. */
+  #closedTrackRow(width: number, count: number): RenderedListRow {
+    const noun = count > 1 ? "faits ou annulés" : "fait ou annulé";
+    const text = `${this.#showClosedTrack ? "▾" : "▸"} ${count} ${noun} (f)`;
+    return {
+      text: this.#styleSgr(truncate(text, width), "\x1b[2m"),
+      hit: { type: "toggle-track-closed", shown: !this.#showClosedTrack },
+    };
+  }
+
+  #toggleClosedTrack(): { dirty: boolean; selectionChanged?: boolean; actions: RightPanelAction[] } {
+    this.#showClosedTrack = !this.#showClosedTrack;
+    const scope = this.#resolveSelectedScope();
+    const count = scope ? this.#trackList(scope).items.length : 0;
+    this.#selectedBottomIndex = count === 0 ? 0 : Math.min(this.#selectedBottomIndex, count - 1);
+    if (!this.#showClosedTrack) {
+      const maxScroll = Math.max(0, this.#lastTotalBottomRows - this.#lastBottomViewportRows);
+      this.#bottomScrollOffset = Math.min(this.#bottomScrollOffset, maxScroll);
+    }
+    return {
+      dirty: true,
+      selectionChanged: true,
+      actions: [{ type: "toggle-track-closed", shown: this.#showClosedTrack }],
+    };
+  }
+
+  /** True when the Suivi tab lists its done and cancelled items. */
+  showsClosedTrack(): boolean {
+    return this.#showClosedTrack;
   }
 
   #getCurrentScrollOffset(): number {
@@ -4118,7 +4303,7 @@ export class RightPanelController {
   /** Keep the selected tree row inside the tree viewport (scroll offset only). */
   #ensureTreeSelectionVisible(): void {
     const geom = this.geometry();
-    const width = Math.max(1, geom.reservedCols);
+    const width = Math.max(1, panelColumns(geom).contentWidth);
     const treeRows = this.#buildTreeRows(width, geom.panelStartCol || 1);
     const selIdx = treeRows.findIndex((r) => r.isSelected === true);
     if (selIdx < 0) return;
@@ -4131,7 +4316,7 @@ export class RightPanelController {
 
   #ensureSelectedRowVisible(): void {
     const geom = this.geometry();
-    const width = Math.max(1, geom.reservedCols);
+    const width = Math.max(1, panelColumns(geom).contentWidth);
     if (this.#focusZone === "bottom") {
       const bottomRows = this.#buildBottomRows(width, this.#resolveSelectedScope());
       const selIdx = bottomRows.findIndex((r) => r.isSelected === true);
@@ -4401,6 +4586,9 @@ export class RightPanelController {
       if (this.#resizable && (event.char === "+" || event.char === "-")) {
         return this.#resizeBy(event.char === "+" ? RIGHT_PANEL_WIDTH_STEP : -RIGHT_PANEL_WIDTH_STEP);
       }
+      if (event.char === "f" && this.#bottomView === "track") {
+        return this.#toggleClosedTrack();
+      }
       if (event.char === "K" || event.char === "J") {
         // Move the separator up (K: larger bottom zone) or down (J).
         return this.#resizeBottomBy(
@@ -4657,6 +4845,32 @@ export class RightPanelController {
     };
   }
 
+  /**
+   * Move the vertical separator to column `x` while dragging (inc5-4 B): the
+   * panel takes the columns up to it, between its minimum width and the
+   * session minimum. With `commit`, the gesture ends: the session is resized
+   * once and the width is to be remembered.
+   */
+  #dragWidthTo(x: number, commit: boolean): { dirty: boolean; actions: RightPanelAction[] } {
+    const totalCols = this.#stdout.columns ?? 0;
+    const desired = this.#side === "left" ? x : totalCols - x + 1;
+    const room = totalCols > 0 ? totalCols - RIGHT_PANEL_MIN_CHILD_COLS : RIGHT_PANEL_ADJUST_MAX_WIDTH;
+    const max = Math.max(RIGHT_PANEL_MIN_WIDTH, Math.min(RIGHT_PANEL_ADJUST_MAX_WIDTH, room));
+    const next = Math.min(max, Math.max(RIGHT_PANEL_MIN_WIDTH, Math.trunc(desired)));
+    const changed = next !== this.#width;
+    if (changed) this.#userWidth = next;
+    if (!commit) {
+      return {
+        dirty: changed,
+        actions: changed ? [{ type: "resize-panel", width: next, commit: false }] : [],
+      };
+    }
+    const drag = this.#widthDrag;
+    this.#widthDrag = undefined;
+    if (drag?.motion) this.#stdout.write("\x1b[?1002l");
+    return { dirty: true, actions: [{ type: "resize-panel", width: this.#width, commit: true }] };
+  }
+
   /** Keyboard resize of the bottom zone (`K`/`J`, Shift+↑/↓), by 5 % steps. */
   #resizeBottomBy(delta: number): { dirty: boolean; actions: RightPanelAction[] } {
     if (!this.setBottomPercent(this.#bottomPercent + delta)) return { dirty: false, actions: [] };
@@ -4773,7 +4987,7 @@ export class RightPanelController {
           actions: [{ type: "select-decision", index: next, decisionId: target.id }],
         };
       }
-      const list = filterScopedItems(this.#snapshot.trackItems ?? [], scope);
+      const list = this.#trackList(scope).items;
       if (list.length === 0) return { dirty: false, actions: [] };
       const next = Math.max(0, Math.min(list.length - 1, this.#selectedBottomIndex + delta));
       if (next === this.#selectedBottomIndex) return { dirty: false, actions: [] };
@@ -4999,6 +5213,12 @@ export class RightPanelController {
       const isMotion = (event.button & 32) !== 0;
       return this.#dragBottomTo(event.y, !isMotion);
     }
+    if (this.#widthDrag) {
+      // The vertical separator drag owns the mouse until its release too.
+      if (event.wheel) return { dirty: false, actions: [] };
+      const isMotion = (event.button & 32) !== 0;
+      return this.#dragWidthTo(event.x, !isMotion);
+    }
     if (route.zone === "native-selection" || route.zone === "status-bar") {
       return { dirty: false, actions: [] };
     }
@@ -5013,6 +5233,19 @@ export class RightPanelController {
       if (event.release) return { dirty: false, actions: [] };
       // Pointer motion over the panel is never a click.
       if ((event.button & 32) !== 0 && !event.wheel) return { dirty: false, actions: [] };
+      if (
+        !event.wheel &&
+        (event.button & 3) === 0 &&
+        this.isOpen() &&
+        event.x === panelColumns(geom).separatorCol
+      ) {
+        // Press on the vertical separator: drag it to resize the panel. The
+        // session keeps its size until the release (one resize, no storm).
+        const motionAlready = opts.cliMouseMode === 1002 || opts.cliMouseMode === 1003;
+        if (!motionAlready) this.#stdout.write("\x1b[?1002h");
+        this.#widthDrag = { motion: !motionAlready };
+        return { dirty: true, actions: [] };
+      }
       if (
         !this.#overlay &&
         !event.wheel &&
@@ -5330,6 +5563,10 @@ export class RightPanelController {
             return { dirty: true, selectionChanged: true, actions: [] };
           }
           return { dirty: true, selectionChanged: true, actions: [hit] };
+        }
+        if (hit.type === "toggle-track-closed") {
+          this.#focusZone = "bottom";
+          return this.#toggleClosedTrack();
         }
         if (hit.type === "select-decision") {
           this.#focusZone = "bottom";

@@ -2506,7 +2506,19 @@ export async function runAttach(
         if (replay.state !== undefined) {
           view.handleRemoteSwitchState(replay.state);
         }
-        view.feedReplay(replay);
+        // Inc5-4 (A): the first read of an attach repaints the current screen
+        // and a bounded history, never the whole retained byte stream.
+        const firstRead = view.seq === 0 && !view.observing;
+        const caughtUp = view.catchUpUntilSeq();
+        const painted = firstRead
+          ? await view.condenseCatchUp(
+              replay,
+              caughtUp > 0 ? caughtUp : Number.POSITIVE_INFINITY,
+              () => view.detached,
+            )
+          : replay;
+        if (view.detached) break;
+        view.feedReplay(painted);
         if (
           rightPanel &&
           pendingEscapeAt !== undefined &&

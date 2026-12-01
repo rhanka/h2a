@@ -865,6 +865,24 @@ class Station {
     writeStationState(path, withBottomPercent(onDisk.state, percent));
   }
 
+  /**
+   * Remember the panel width chosen by hand, like the bottom-zone share:
+   * atomic rename, last writer wins, no lock, silent refusal. In
+   * consultation only this field is merged into the file.
+   */
+  #persistPanelWidth(width: number): void {
+    if (!this.#consultationMode) {
+      this.#persist(withPanelWidth(this.#state, width));
+      return;
+    }
+    this.#state = withPanelWidth(this.#state, width);
+    const path = this.#options.statePath;
+    if (path === undefined) return;
+    const onDisk = readStationState(path);
+    if (onDisk.status === "unreadable") return;
+    writeStationState(path, withPanelWidth(onDisk.state, width));
+  }
+
   #wakeLoop(): void {
     const wake = this.#wake;
     this.#wake = undefined;
@@ -2942,8 +2960,10 @@ class Station {
       } else if (action.type === "resize-bottom") {
         if (action.commit) this.#persistBottomPercent(action.percent);
       } else if (action.type === "resize-panel") {
-        // The width chosen by hand is remembered; the session follows it.
-        this.#persist(withPanelWidth(this.#state, action.width));
+        // A drag preview moves the panel only; the session follows once, at
+        // the release. The width chosen by hand is remembered (inc5-4 B).
+        if (action.commit === false) continue;
+        this.#persistPanelWidth(action.width);
         this.#bar?.onRightPanelGeometryChange();
         this.#liveView()?.sendChildResize();
         this.#panel.paint();
@@ -2955,6 +2975,7 @@ class Station {
         action.type === "select-workspace" ||
         action.type === "select-delegated-child" ||
         action.type === "select-view" ||
+        action.type === "toggle-track-closed" ||
         action.type === "select-session"
       ) {
         // Panel-internal read-only toggles and selections: ZERO acquisitions and ZERO launches.
@@ -5038,8 +5059,16 @@ class Station {
       // Retained bytes repainted at a switch (or after a gap) are a catch-up:
       // queries and one-shot side effects are filtered. Live output never is.
       const catchUp = this.#catchUpPending || (replay.gap !== null && replay.gap !== undefined);
+      const firstRead = this.#catchUpPending;
       this.#catchUpPending = false;
-      view.feedReplay(replay, { catchUp });
+      // Inc5-4 (A): the first read after a switch repaints the current screen
+      // and a bounded history in one condensed write, never the whole
+      // retained byte stream (which made everything scroll by again).
+      const painted = firstRead
+        ? await view.condenseCatchUp(replay, Number.POSITIVE_INFINITY, () => Boolean(this.#ended) || this.#view !== view)
+        : replay;
+      if (this.#ended || this.#view !== view) return;
+      view.feedReplay(painted, { catchUp });
       this.#flushPanelEscape();
       void this.#refresher.maybeRefresh();
       await view.statusBar.probe(false);
