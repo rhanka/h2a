@@ -166,9 +166,9 @@ async function cleanupWorld(world) {
 
 // ---------------------------------------------------------------- shims
 
-function openShim(world, index, { ensure, fetchCatalogue } = {}) {
+function openShim(world, index, { ensure, fetchCatalogue, session } = {}) {
   const stdin = new PassThrough(), stdout = new PassThrough();
-  const attachment = captureCentralAttachment(world.root, world.repo, { host: "claude", "auto-open": "true", wake: "auto" }, { CLAUDE_CODE_SESSION_ID: `uh-${world.label}-${index}` });
+  const attachment = captureCentralAttachment(world.root, world.repo, { host: "claude", "auto-open": "true", wake: "auto" }, { CLAUDE_CODE_SESSION_ID: session ?? `uh-${world.label}-${index}` });
   const frames = [], pending = new Map();
   let nextId = 0, ended = false;
   createInterface({ input: stdout }).on("line", line => {
@@ -249,16 +249,25 @@ async function identityOf(shim, timeoutMs = 600_000) {
 }
 
 async function attach(world, count, options) {
-  const shims = [];
-  for (let i = 0; i < count; i++) shims.push(openShim(world, i, options));
   // Serial activation: each identity mint holds the registry lock; a burst of
   // twenty concurrent mints is a different (covered elsewhere) scenario.
-  const instances = [];
-  for (const shim of shims) {
-    const init = await shim.call("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "claude-code", version: "2.1.0" } });
-    assert.ok(init.result, JSON.stringify(init));
-    shim.notify("notifications/initialized");
-    instances.push(await identityOf(shim));
+  // Setup only: a host whose first activation failed on a starved store
+  // (e.g. session_open_failed: mutation_lock_unavailable) reconnects with a
+  // new conversation; the swap invariants are asserted from the baseline on.
+  const shims = [], instances = [];
+  for (let i = 0; i < count; i++) {
+    for (let attempt = 0; ; attempt++) {
+      const shim = openShim(world, i, { ...(options ?? {}), session: `uh-${world.label}-${i}${attempt ? `-r${attempt}` : ""}` });
+      const init = await shim.call("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "claude-code", version: "2.1.0" } });
+      assert.ok(init.result, JSON.stringify(init));
+      shim.notify("notifications/initialized");
+      try { instances.push(await identityOf(shim)); shims.push(shim); break; }
+      catch (error) {
+        if (attempt >= 2 || !/identity failed permanently/.test(error.message)) throw error;
+        world.shims.splice(world.shims.indexOf(shim), 1);
+        await shim.close().catch(() => {});
+      }
+    }
   }
   // The handover invariants (0 outcome_unknown, 0 refusal) apply from here:
   // a starved central during the initial attach is not part of the swap.
@@ -282,6 +291,20 @@ function assertNoCut(shims) {
     const unknown = shim.frames.slice(shim.baseline ?? 0).filter(frame => frame.error && /outcome_unknown/.test(JSON.stringify(frame.error)));
     assert.deepEqual(unknown, [], `shim ${shim.index} saw outcome_unknown`);
   }
+}
+
+// Signed generation end of a generation, wherever compaction put it (the
+// state directory or an archive/batch-* directory), checked by the verifier.
+function generationEndProved(world, sourceMarker) {
+  const archive = join(world.stateDirectory, "archive"), batches = new Map();
+  if (existsSync(archive)) for (const batch of readdirSync(archive)) {
+    if (batch.startsWith("batch-") && existsSync(join(archive, batch, `generation-end-${sourceMarker.generation}.json`))) batches.set(sourceMarker.generation, batch);
+  }
+  const key = readAuthenticationKey(world.markerPath, readMarker(world) ?? sourceMarker);
+  const proved = generationEnded(sourceMarker, key, batches);
+  const listing = () => JSON.stringify({ state: readdirSync(world.stateDirectory).filter(name => name.startsWith("generation-end-")),
+    archive: existsSync(archive) ? readdirSync(archive) : [] });
+  return { proved, listing };
 }
 
 function pauseState(world) {
@@ -390,7 +413,8 @@ test("20 attached clients move to the installed version with 0 cut, no pause, du
     assert.ok(persisted.events.some(event => event.state === "STANDBY"));
     // The signed proof may already sit in a compaction batch (archive/): read
     // it through the same verifier the shims use, wherever it lives.
-    assert.ok(generationEnded(g0.marker, readAuthenticationKey(world.markerPath, readMarker(world))), "signed generation end of G0");
+    const end = generationEndProved(world, g0.marker);
+    assert.ok(end.proved, `signed generation end of G0: ${end.listing()}`);
     assert.match(readFileSync(join(world.root, "central-handover", "history.jsonl"), "utf8"), new RegExp(result.handoverId));
 
     // Second consecutive handover: G1 now speaks the protocol itself.
@@ -496,7 +520,7 @@ test("rollback: corrupt payload aborts at precheck; successor crash before and a
     assert.equal(after.outcome.rollback.markerRestored, true);
     assert.equal(readMarker(world).generation, g0.marker.generation, "G0 marker restored");
     s = await waitStatus(world, x => x.generation === g0.marker.generation && x.attachments === 3 && x.handover?.state === "OPEN", "shims back on G0");
-    assert.equal(generationEnded(g0.marker, readAuthenticationKey(world.markerPath, readMarker(world))), false, "no generation end before commit (R1)");
+    assert.equal(generationEndProved(world, g0.marker).proved, false, "no generation end before commit (R1)");
     for (const shim of shims) await servedEventually(shim, "h2a_discover_instances");
     assertNoCut(shims);
     await assertIdentitiesKept(shims, instances);
