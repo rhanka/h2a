@@ -5,7 +5,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   MUSE_OUTER_CONTROL, MUSE_OUTER_FAILURE, MUSE_SANDBOX_VIOLATION,
-  museIsolationOverride, prepareMuseOuter, probeMuseSandbox, readMuseModifiedFiles,
+  assertMuseExecArgv, museIsolationOverride, prepareMuseOuter, probeMuseSandbox, readMuseModifiedFiles,
   type MuseIsolation,
 } from "./muse-outer.js";
 
@@ -15,9 +15,11 @@ import {
  * Contract:
  * - prompt rides a private 0600 file in the run state dir
  *   (`<runDir>/result.json.prompt`), never /tmp, never argv content;
- * - argv carries only `--prompt-file <PATH> --json --approval-mode never`
- *   (+ model/effort); the supervisor chooses between the Muse sandbox and
- *   h2a's verified outer confinement;
+ * - argv is exactly `exec --model <m> [--reasoning-effort <e>] --prompt-file
+ *   <PATH> --json --approval-mode never`: every option follows the `exec`
+ *   subcommand (Muse rejects them at top level); the supervisor chooses
+ *   between the Muse sandbox and h2a's verified outer confinement, which alone
+ *   appends `--disable-sandbox`;
  * - stdout is muse JSONL events → durable journal (`output.log`, 0600);
  * - `result.json` (0600, atomic tmp+rename) carries status, exit code,
  *   duration, last message, and `git status --porcelain` modified files;
@@ -72,6 +74,20 @@ function extractText(event: unknown): string | undefined {
   return undefined;
 }
 
+/**
+ * Final Muse argv: the prompt file rides just before `--json`, inside the
+ * `exec` options. Throws when an option would precede `exec`.
+ */
+export function museExecArgv(args: readonly string[], promptFile?: string): string[] {
+  const finalArgs = [...args];
+  if (promptFile && !finalArgs.includes("--prompt-file")) {
+    const json = finalArgs.indexOf("--json");
+    finalArgs.splice(json < 0 ? finalArgs.length : json, 0, "--prompt-file", promptFile);
+  }
+  assertMuseExecArgv(finalArgs);
+  return finalArgs;
+}
+
 /** Private run-once supervisor, shared by native and tmux launch paths. */
 export async function runMuseHeadless(
   options: MuseHeadlessOptions, probe: () => string | undefined = probeMuseSandbox,
@@ -107,9 +123,12 @@ export async function runMuseHeadless(
   const promptFile = options.promptFile || undefined;
   if (!promptFile || !existsSync(promptFile)) promptMissing = true;
 
-  const finalArgs = [...options.args];
-  if (promptFile && !finalArgs.includes("--prompt-file")) {
-    finalArgs.push("--prompt-file", promptFile);
+  let finalArgs: string[] = [];
+  let argvError: string | undefined;
+  try {
+    finalArgs = museExecArgv(options.args, promptFile);
+  } catch (error) {
+    argvError = (error as Error).message;
   }
 
   let exitCode = 1;
@@ -117,7 +136,7 @@ export async function runMuseHeadless(
   let failure: { code: string; error: string } | undefined;
   let trace: MuseIsolation | undefined;
   let modifiedFiles: string[] = [];
-  if (!forbidden && !promptMissing) {
+  if (!forbidden && !promptMissing && !argvError) {
     const reason = probe();
     let outer: ReturnType<typeof prepareMuseOuter> | undefined;
     if (reason !== undefined) {
@@ -223,6 +242,8 @@ export async function runMuseHeadless(
     failure = { code: MUSE_SANDBOX_VIOLATION, error: "Muse isolation settings are owned by the h2a supervisor" };
   } else if (promptMissing) {
     failure = { code: "muse-prompt-missing", error: "muse headless prompt file is missing" };
+  } else if (argvError) {
+    failure = { code: "muse-argv-invalid", error: argvError };
   } else if (!failure && modelMismatch) {
     failure = { code: "muse-model-mismatch", error: "muse reported a different model; no fallback permitted" };
   } else if (!failure && exitCode !== 0) {

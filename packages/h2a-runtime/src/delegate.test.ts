@@ -71,6 +71,13 @@ describe("buildDelegateArgs (pure, task is a single argv token)", () => {
     });
   });
 
+  it("headless muse: every exec option follows the exec subcommand", () => {
+    expect(buildDelegateArgs("muse", "ship it", true, "muse-ember-1.0", "high")).toEqual({
+      command: "muse",
+      args: ["exec", "--model", "muse-ember-1.0", "--reasoning-effort", "high", "ship it"],
+    });
+  });
+
   it("propagates model and xhigh effort to Claude and Codex", () => {
     expect(
       buildDelegateArgs(

@@ -179,7 +179,9 @@ export function buildDelegateArgs(
     case "codex":
       return { command, args: [...modelFlags, "exec", task] };
     case "muse":
-      return { command, args: [...modelFlags, "exec", task] };
+      // Muse parses options before `exec` as top-level TUI options and then
+      // takes `exec` as the prompt: every exec option follows the subcommand.
+      return { command, args: ["exec", ...modelFlags, task] };
     case "vibe":
       // Verified against `vibe --help`: `-p, --prompt [TEXT]` is the documented
       // one-shot programmatic mode — the same prompt-as-trailing-argv-token
