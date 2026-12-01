@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  accessSync, constants, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync,
+  accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync,
   realpathSync, rmSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -92,7 +92,7 @@ function overlaps(a: string, b: string): boolean {
   return contains(a, b) || contains(b, a);
 }
 
-function maskedDirectories(home: string, env: NodeJS.ProcessEnv): string[] {
+export function maskedDirectories(home: string, env: NodeJS.ProcessEnv): string[] {
   const config = isAbsolute(env.XDG_CONFIG_HOME ?? "") ? env.XDG_CONFIG_HOME! : join(home, ".config");
   const state = isAbsolute(env.XDG_STATE_HOME ?? "") ? env.XDG_STATE_HOME! : join(home, ".local/state");
   const paths = [
@@ -114,6 +114,63 @@ function maskedDirectories(home: string, env: NodeJS.ProcessEnv): string[] {
     !sorted.some(parent => parent !== path && contains(parent, path)));
 }
 
+/**
+ * Package root of the h2a install that is running this module (realpath of the
+ * nearest directory holding a package.json, e.g. the nested
+ * `@sentropic/h2a/node_modules/@sentropic/h2a-runtime` of an npm global
+ * install). The outer guard is this very file, so the isolation must keep it
+ * reachable even when a mask (such as the npm global `@sentropic` scope)
+ * covers it.
+ */
+export function ownInstallRoots(moduleFile: string = fileURLToPath(import.meta.url)): string[] {
+  let dir = dirname(realpathSync(moduleFile));
+  for (;;) {
+    if (existsSync(join(dir, "package.json"))) return [dir];
+    const parent = dirname(dir);
+    if (parent === dir) return [];
+    dir = parent;
+  }
+}
+
+/**
+ * Mount plan of the outer isolation. bwrap applies mounts in argv order, so an
+ * install root covered by a mask is bound read-only on top of the freshly
+ * created tmpfs and BEFORE that tmpfs is remounted read-only: everything else
+ * under the mask stays hidden, and the install stays read-only.
+ */
+export function museOuterMounts(options: {
+  workspace: string; runDir: string; privateState: string; masks: readonly string[];
+  installRoots: readonly string[]; dockerSocket: boolean;
+}): { isolationBinds: Bind[]; mounts: string[] } {
+  const { workspace, runDir, privateState, masks } = options;
+  const exposed = (mask: string) => options.installRoots.filter(root => root !== mask && contains(mask, root));
+  const isolationBinds: Bind[] = [
+    { source: "/", target: "/", mode: "ro" },
+    { target: "/dev", mode: "dev" },
+    { target: "/proc", mode: "proc" },
+    { target: "/tmp", mode: "tmpfs" },
+    { source: workspace, target: workspace, mode: "rw" },
+    { source: runDir, target: runDir, mode: "ro" },
+    { source: privateState, target: privateState, mode: "rw" },
+    ...masks.flatMap(target => [
+      { target, mode: "tmpfs" as const },
+      ...exposed(target).map(root => ({ source: root, target: root, mode: "ro" as const })),
+    ]),
+  ];
+  if (options.dockerSocket) isolationBinds.push({ source: "/dev/null", target: "/run/docker.sock", mode: "ro" });
+  const mounts = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
+    "--bind", workspace, workspace, "--ro-bind", runDir, runDir,
+    "--bind", privateState, privateState,
+    ...masks.flatMap(path => [
+      "--tmpfs", path,
+      ...exposed(path).flatMap(root => ["--ro-bind", root, root]),
+      "--remount-ro", path,
+    ]),
+    ...isolationBinds.filter(bind => bind.source === "/dev/null")
+      .flatMap(bind => ["--ro-bind", bind.source!, bind.target])];
+  return { isolationBinds, mounts };
+}
+
 export function prepareMuseOuter(
   command: string, args: string[], cwd: string, runDir: string, reason: string,
 ): OuterLaunch {
@@ -127,6 +184,8 @@ export function prepareMuseOuter(
   }
   const env = { ...process.env, MUSE_NO_AUTO_UPDATE: "1" };
   const masks = maskedDirectories(home, env);
+  const self = realpathSync(fileURLToPath(import.meta.url));
+  const installRoots = ownInstallRoots(self);
   if (masks.some(path => overlaps(path, workspace) || contains(path, home))) {
     throw new Error("Muse worktree or HOME overlaps protected state");
   }
@@ -139,25 +198,10 @@ export function prepareMuseOuter(
     const state = join(privateState, "state");
     const runtime = join(privateState, "runtime");
     for (const path of [cache, data, state, runtime]) mkdirSync(path, { mode: 0o700 });
-    const isolationBinds: Bind[] = [
-      { source: "/", target: "/", mode: "ro" },
-      { target: "/dev", mode: "dev" },
-      { target: "/proc", mode: "proc" },
-      { target: "/tmp", mode: "tmpfs" },
-      { source: workspace, target: workspace, mode: "rw" },
-      { source: runDir, target: runDir, mode: "ro" },
-      { source: privateState, target: privateState, mode: "rw" },
-      ...masks.map(target => ({ target, mode: "tmpfs" as const })),
-    ];
-    if (lstatSync("/run/docker.sock", { throwIfNoEntry: false })?.isSocket()) {
-      isolationBinds.push({ source: "/dev/null", target: "/run/docker.sock", mode: "ro" });
-    }
-    const mounts = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
-      "--bind", workspace, workspace, "--ro-bind", runDir, runDir,
-      "--bind", privateState, privateState,
-      ...masks.flatMap(path => ["--tmpfs", path, "--remount-ro", path]),
-      ...isolationBinds.filter(bind => bind.source === "/dev/null")
-        .flatMap(bind => ["--ro-bind", bind.source!, bind.target])];
+    const { isolationBinds, mounts } = museOuterMounts({
+      workspace, runDir, privateState, masks, installRoots,
+      dockerSocket: lstatSync("/run/docker.sock", { throwIfNoEntry: false })?.isSocket() ?? false,
+    });
     const bwrapArgs = [
       "--unshare-pid", "--new-session", "--die-with-parent", ...mounts,
       "--chdir", workspace,
@@ -167,7 +211,7 @@ export function prepareMuseOuter(
       "--setenv", "npm_config_cache", join(cache, "npm"),
       "--unsetenv", "NODE_COMPILE_CACHE", "--unsetenv", "NODE_OPTIONS",
       "--unsetenv", "SSH_AUTH_SOCK", "--unsetenv", "DBUS_SESSION_BUS_ADDRESS",
-      "--", process.execPath, fileURLToPath(import.meta.url), parentPidNamespace,
+      "--", process.execPath, self, parentPidNamespace,
       home, JSON.stringify(isolationBinds), command, ...args,
     ];
     return {
@@ -210,9 +254,13 @@ function verifyOuter(parentPidNamespace: string, home: string, binds: Bind[]): v
   }
   const allowedWrites = new Set(binds.filter(bind => bind.mode !== "ro").map(bind => bind.target));
   const masks = binds.filter(bind => bind.mode === "tmpfs").map(bind => bind.target);
+  // A read-only install root re-exposed under a mask is reachable again: a
+  // writable mount below it is not hidden by the mask.
+  const exposed = binds.filter(bind => bind.mode === "ro" && masks.some(mask => contains(mask, bind.target)))
+    .map(bind => bind.target);
   for (const [path, mount] of mounts) {
     if (!mount.ro && !allowedWrites.has(path) && !contains("/dev", path) && !contains("/proc", path) &&
-        !masks.some(mask => contains(mask, path))) {
+        (!masks.some(mask => contains(mask, path)) || exposed.some(root => contains(root, path)))) {
       // Some mounts under root-owned directories cannot be reached by the
       // jailed user, even when the recursive read-only bind kept their flags.
       try {
