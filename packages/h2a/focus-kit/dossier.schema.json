@@ -153,7 +153,6 @@
         "kind": { "const": "diagram" },
         "id": { "type": "string" },
         "targetRef": { "type": "string" },
-        "diagramType": { "enum": ["architecture", "workflow", "sequence", "dataflow", "lifecycle", "erd", "class", "tree", "timeline", "waterfall"] },
         "syntax": { "enum": ["mermaid", "plantuml"] },
         "source": { "type": "string", "pattern": "^[\\s\\S]*\\S[\\s\\S]*$" },
         "sourceRef": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:\\S+$" },
@@ -161,7 +160,7 @@
         "alt": { "type": "string", "pattern": "^[\\s\\S]*\\S[\\s\\S]*$" },
         "scene": {
           "type": "object",
-          "description": "diagram-core SemanticDocument, profile generic@1, without views, geometry or layout hints. Opaque JSON until the design-system publishes its authoritative schema; no Focus-specific scene model."
+          "description": "diagram-core SemanticDocument without views or geometry. The DS validates the profile and its extensions."
         }
       },
       "allOf": [

@@ -844,7 +844,8 @@ export async function handleH2aFocusCheck(
     }
   }
 
-  const { checkFocusArtifact } = await import("@sentropic/focus/artifact");
+  const { checkFocusArtifact } = await import(new URL("../../../focus-kit/validator.mjs", import.meta.url).href) as
+    Pick<typeof import("@sentropic/focus/artifact"), "checkFocusArtifact">;
   const result = checkFocusArtifact(
     document,
     previousManifest !== undefined ? { previousManifest } : undefined

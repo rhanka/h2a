@@ -18,6 +18,8 @@ import { getTmuxProfileConfig } from "./config.js";
 import { APPLICATION_ROLE_ENV } from "./native-terminal/application-facet.js";
 import { defaultLocalH2aRoot } from "./h2a-bridge.js";
 import {
+  existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -171,10 +173,32 @@ if [ -t 0 ]; then exec /bin/bash -l; else exit "$code"; fi`;
  * back to a login shell: if the agent executable is absent or exits before it
  * consumes the injected prompt, the tmux pane terminates and the prompt cannot
  * become shell input.
+ *
+ * End-record (muse-v0-wave2-fix): when `H2A_EXIT_RECORD_DIR` names an existing
+ * run-state dir, the wrapper runs the CLI (no exec), captures its exit code,
+ * best-effort captures the last 50 pane lines, writes `exit.json` + `exit.tail`
+ * there, then exits with the same code. The session still ENDS exactly as
+ * before — the only lifecycle delta is the durable record. When the variable
+ * is unset/empty the wrapper keeps the historical `exec` path byte-for-byte.
  */
 export const STRUCTURED_LOCAL_WRAPPER = `${DIRECT_ROUTING_SCRUB_PRELUDE}
 cli="$0"
 if [ "\${H2A_NATIVE_TERMINAL:-}" = 1 ]; then export ${APPLICATION_ROLE_ENV}=cli:$BASHPID; fi
+if [ -n "\${H2A_EXIT_RECORD_DIR:-}" ]; then
+  "$cli" "$@"; code=$?
+  tail=""
+  if [ -n "\${TMUX_PANE:-}" ] && command -v tmux >/dev/null 2>&1; then
+    tail="$(tmux capture-pane -p -t "$TMUX_PANE" -S -50 2>/dev/null | tail -n 50)"
+  fi
+  if [ -d "$H2A_EXIT_RECORD_DIR" ]; then
+    stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)"
+    printf '{"state":"exited","exitCode":%s,"at":"%s"}\\n' "$code" "$stamp" > "$H2A_EXIT_RECORD_DIR/exit.json.tmp" 2>/dev/null || true
+    mv -f "$H2A_EXIT_RECORD_DIR/exit.json.tmp" "$H2A_EXIT_RECORD_DIR/exit.json" 2>/dev/null || true
+    printf '%s\\n' "$tail" > "$H2A_EXIT_RECORD_DIR/exit.tail.tmp" 2>/dev/null || true
+    mv -f "$H2A_EXIT_RECORD_DIR/exit.tail.tmp" "$H2A_EXIT_RECORD_DIR/exit.tail" 2>/dev/null || true
+  fi
+  exit "$code"
+fi
 exec "$cli" "$@"`;
 
 /**
@@ -212,6 +236,19 @@ export function headlessCommand(
     // Gemini launches resolve agy through the user's login PATH and scrub
     // gateway overrides after shell initialization, just as HEADLESS_WRAPPER does.
     return model?.startsWith("claude-") ? supervisor : ["/bin/bash", "-lc", STRUCTURED_LOCAL_WRAPPER, ...supervisor];
+  }
+  if (profile === "muse") {
+    // Sanctioned Muse headless: the prompt file path is appended as
+    // `--prompt-file` by the supervisor (never prompt content in argv, never
+    // /tmp — the file lives at `<runDir>/result.json.prompt`, 0600). The
+    // supervisor selects the isolation and writes the JSONL journal + result.json.
+    // `prompt` here is the prompt FILE path ("" when no prompt); the run cwd is
+    // derived from the result path's grandparent (`.h2a/runs/<name>` → workspace).
+    const runDirIndex = result.lastIndexOf("/.h2a/runs/");
+    const cwd = runDirIndex > 0 ? result.slice(0, runDirIndex) : "";
+    const supervisor = [process.execPath, fileURLToPath(new URL("./muse-headless.js", import.meta.url)),
+      result, log, prompt, model ?? "", cwd, command, ...args];
+    return supervisor;
   }
   return ["/bin/bash", "-lc", HEADLESS_WRAPPER, result, log, prompt, command, ...args];
 }
@@ -1156,6 +1193,14 @@ export function startLocalSession(
         ]),
     ...execRest,
   ];
+  // Interactive end-record (muse-v0-wave2-fix): muse structured launches
+  // (terminateOnAgentExit) get a durable run-state dir; the wrapper writes
+  // exit.json + exit.tail there when H2A_EXIT_RECORD_DIR is set. Best-effort:
+  // a failed mkdir means no record, never a failed launch.
+  const exitRecordDir =
+    profile === "muse" && terminateOnAgentExit
+      ? ensureInteractiveExitRecordDir(effectiveCwd, slug)
+      : undefined;
   const startFn = () => {
     onCreateAttempt?.();
     const r = spawnSync(
@@ -1168,6 +1213,7 @@ export function startLocalSession(
         "#{pane_id}",
         ...(isAgy ? ["-e", `PWD=${effectiveCwd}`] : []),
         ...tmuxEnvironmentArgs(sessionClass),
+        ...(exitRecordDir ? ["-e", `H2A_EXIT_RECORD_DIR=${exitRecordDir}`] : []),
         "-s",
         name,
         // Launcher contract (a2a): the agent's window is NAMED after the profile
@@ -1391,6 +1437,61 @@ export function cleanupHeadlessPromptFile(promptFile?: string): void {
     unlinkSync(promptFile);
   } catch {
     // The wrapper normally unlinks it itself; absence is already success.
+  }
+}
+
+export type InteractiveExitRecord = {
+  exitCode: number;
+  at?: string;
+  tail?: string;
+};
+
+/**
+ * Durable end-record for interactive sessions (muse-v0-wave2-fix): the
+ * STRUCTURED wrapper writes `<runDir>/exit.json` + `<runDir>/exit.tail`
+ * when `H2A_EXIT_RECORD_DIR` is set. Read best-effort; undefined when absent
+ * or unreadable. Pure-ish (two file reads), injectable read for tests.
+ */
+export function readInteractiveExitRecord(
+  runDir: string,
+  read: (p: string) => string = (p) => readFileSync(p, "utf8"),
+): InteractiveExitRecord | undefined {
+  try {
+    const parsed = JSON.parse(read(join(runDir, "exit.json"))) as Partial<InteractiveExitRecord>;
+    if (typeof parsed.exitCode !== "number") return undefined;
+    let tail: string | undefined;
+    try {
+      tail = read(join(runDir, "exit.tail"));
+    } catch {
+      tail = undefined;
+    }
+    return {
+      exitCode: parsed.exitCode,
+      ...(typeof parsed.at === "string" ? { at: parsed.at } : {}),
+      ...(tail !== undefined ? { tail } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Run-state dir carrying an interactive end-record (`exit.json` + `exit.tail`). */
+export function interactiveExitRecordDir(cwd: string, slug: string): string {
+  return join(cwd, ".h2a", "runs", slug);
+}
+
+/**
+ * Best-effort creation of the interactive end-record dir for muse
+ * structured launches. Returns the dir, or undefined when creation fails
+ * (the launch proceeds without a record — never a hard failure).
+ */
+export function ensureInteractiveExitRecordDir(cwd: string, slug: string): string | undefined {
+  try {
+    const dir = interactiveExitRecordDir(cwd, slug);
+    mkdirSync(dir, { recursive: true });
+    return dir;
+  } catch {
+    return undefined;
   }
 }
 

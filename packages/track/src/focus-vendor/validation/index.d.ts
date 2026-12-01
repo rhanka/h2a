@@ -18,8 +18,8 @@
  * Every recorded issue is a refusal — the schema is closed.
  */
 import type { ReadabilityOptions } from "./readability.js";
-export { READABILITY_LIMITS, READABILITY_BUDGETS, validateDecisionDossierReadability } from "./readability.js";
-export type { ReadabilityOptions, ReadabilityProfile } from "./readability.js";
+export { PROSE_LIMITS, READABILITY_LIMITS, READABILITY_BUDGETS, validateDecisionDossierReadability } from "./readability.js";
+export type { ProseLimits, ProseLengthOptions, ReadabilityOptions, ReadabilityProfile } from "./readability.js";
 import type { DecisionDossierDocument, FocusDocument } from "../model.js";
 /** Stable schema ID of the published DecisionDossierDocument asset. */
 export declare const DOSSIER_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:1.0.0";
@@ -31,11 +31,11 @@ export declare const DOSSIER_V2_SCHEMA_ID = "urn:sentropic:focus:DecisionDossier
 export declare const DOSSIER_V1_1_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:1.1.0";
 /** Additive v2.1.0 schema ID (v2 embedded evidence + 1.1.0 section/diagram extensions). */
 export declare const DOSSIER_V2_1_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:2.1.0";
-/** Additive v1.2.0 schema ID (closed Archify diagramType classification). */
+/** Decision dossier v1 schema ID. */
 export declare const DOSSIER_V1_2_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:1.2.0";
-/** Additive v2.2.0 schema ID (v2 embedded evidence + 1.2.0 diagramType extension). */
+/** Decision dossier v2 schema ID with embedded evidence. */
 export declare const DOSSIER_V2_2_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:2.2.0";
-/** Additive ReportDocument 1.1.0 schema ID (closed Archify diagramType classification). */
+/** Informational report schema ID. */
 export declare const REPORT_V1_1_SCHEMA_ID = "urn:sentropic:focus:ReportDocument:1.1.0";
 /** One machine-checkable validation failure. */
 export interface ValidationIssue {
@@ -75,5 +75,5 @@ export declare const REPORT_SCHEMA_ID = "urn:sentropic:focus:ReportDocument:1.0.
 /** Explicit dispatch; legacy decision APIs deliberately remain decision-only (including N3). */
 export declare const validateFocusDocument: (value: unknown) => ValidationResult<FocusDocument>;
 export declare const assertFocusDocument: (value: unknown) => FocusDocument;
-export declare const validateFocusForPresentation: (value: unknown) => ValidationResult<FocusDocument>;
-export declare const assertFocusForPresentation: (value: unknown) => FocusDocument;
+export declare const validateFocusForPresentation: (value: unknown, options?: ReadabilityOptions) => ValidationResult<FocusDocument>;
+export declare const assertFocusForPresentation: (value: unknown, options?: ReadabilityOptions) => FocusDocument;

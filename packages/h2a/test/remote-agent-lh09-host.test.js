@@ -161,9 +161,10 @@ function writeChildScript(root, tag = "c") {
   const inputLogFile = join(root, `child-input-${tag}.txt`);
   writeFileSync(
     scriptPath,
-    `import { existsSync, readFileSync, writeFileSync, appendFileSync } from "node:fs";
+    `import { existsSync, readFileSync, writeFileSync, renameSync, appendFileSync } from "node:fs";
 const cmdFile = ${JSON.stringify(cmdFile)};
 const statusFile = ${JSON.stringify(statusFile)};
+const stagedStatusFile = statusFile + ".stage";
 const inputLogFile = ${JSON.stringify(inputLogFile)};
 let inputBytes = 0;
 let seq = 0;
@@ -181,7 +182,8 @@ process.on("SIGTERM", () => {
   process.exit(0);
 });
 function publish(extra = {}) {
-  writeFileSync(statusFile, JSON.stringify({ ready: true, seq, inputBytes, gotSigterm, at: Date.now(), ...extra }));
+  writeFileSync(stagedStatusFile, JSON.stringify({ ready: true, seq, inputBytes, gotSigterm, at: Date.now(), ...extra }));
+  renameSync(stagedStatusFile, statusFile);
 }
 publish();
 setInterval(() => {

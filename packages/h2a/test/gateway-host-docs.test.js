@@ -34,9 +34,12 @@ test("launch and review skills keep the vibe surface documented at runtime parit
   // The vibe facts mirror the measured runtime behavior (agent-launch-args.ts,
   // agent-launch.ts): direct Mistral provider, "required" rejected, headless
   // rejected, model/effort are config concerns rather than launch argv.
+  // Muse headless is sanctioned (prompt file + --json + --approval-mode never);
+  // only Vibe still rejects headless.
   assert.match(skill, /Vibe \(Mistral Vibe CLI\) talks to the Mistral provider directly/);
   assert.match(skill, /AGY, Muse and Vibe use `"off"`, `"required"` is rejected for them/);
-  assert.match(skill, /Muse and Vibe reject `true`/);
+  assert.match(skill, /Vibe rejects `true`/);
+  assert.match(skill, /Muse maps `true` to `exec --prompt-file/);
   assert.match(skill, /no launch-argv effect for `profile: "vibe"`/);
   // The harness review workflow can select and dispatch a vibe reviewer leg.
   const review = source("../skills/harness/review/SKILL.md");

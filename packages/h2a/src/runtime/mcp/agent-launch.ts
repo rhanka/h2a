@@ -193,6 +193,13 @@ export function validateH2aRunRequest(
 ): H2aRunRequest {
   if (!args) throw new Error("h2a_run: missing arguments");
   const unknown = Object.keys(args).filter((key) => !ALLOWED_KEYS.has(key));
+  // Muse accepts no passthrough launch arguments or isolation policy.
+  const museIsolationField = /^(?:args|argv|extraargs|(?:disable|no)?(?:sandbox|(?:outer)?isolation)|sandboxnetwork|disableapproval|yolo)$/i;
+  if (args.profile === "muse" && unknown.some(key => museIsolationField.test(key.replace(/[-_]/g, "")))) {
+    throw Object.assign(new Error("h2a_run: Muse isolation settings are owned by the h2a supervisor"), {
+      code: "muse-sandbox-violation",
+    });
+  }
   if (unknown.length > 0) {
     throw new Error(`h2a_run: unknown field(s): ${unknown.join(", ")}`);
   }
@@ -400,6 +407,11 @@ function contractResult(value: unknown, request: H2aRunRequest): unknown {
       result.version === 1 && result.state === "done" && result.exitCode === 0 &&
       result.modelSource === (request.model ? "launch-argument" : undefined) &&
       result.model === resolveAgyModel(request.model, request.effort) &&
+      (result.effectiveModel === "unknown" || result.effectiveModel === result.model)) return result;
+  if (result.kind === "h2a.run.completion" && request.profile === "muse" && request.headless &&
+      result.version === 1 && result.state === "done" && result.exitCode === 0 &&
+      result.modelSource === (request.model ? "launch-argument" : undefined) &&
+      result.model === request.model &&
       (result.effectiveModel === "unknown" || result.effectiveModel === result.model)) return result;
   const session = result.session as Record<string, unknown> | undefined;
   const expectedMode = request.headless ? "headless" : "interactive";
@@ -622,6 +634,9 @@ export function executeH2aRunWithSpawn(
       if (failure.kind === "h2a.run.failure" && request.profile === "agy" &&
           failure.retrySafe === false && typeof failure.code === "string" &&
           ["agy-effort-unsupported", "agy-claude-build-requires-opt-in", "agy-claude-quota-exhausted", "agy-output-missing", "agy-model-mismatch", "agy-process-failed"].includes(failure.code)) return failure;
+      if (failure.kind === "h2a.run.failure" && request.profile === "muse" &&
+          failure.retrySafe === false && typeof failure.code === "string" &&
+          ["muse-process-failed", "muse-prompt-missing", "muse-model-mismatch", "muse-sandbox-violation", "muse-outer-isolation-failed"].includes(failure.code)) return failure;
       const prompt = failure.prompt as Record<string, unknown> | undefined;
       if (failure.kind === "h2a.run.failure" && failure.version === 1 &&
           failure.state === "provider-blocked" && failure.launchId === request.name &&
@@ -718,6 +733,7 @@ export const executeH2aRun: H2aRunExecutor = executeH2aRunWithAsyncSpawn;
 
 // Older Gemini supervisors wrote only the exit state and status. Accept the
 // exact shell receipt after the existing file-generation check on a same-name poll.
+// Muse headless completions already carry kind h2a.run.* and pass through here.
 function agyRunCompletion(value: Record<string, unknown>, model?: string): Record<string, unknown> | undefined {
   if (value.kind === "h2a.run.failure" || value.kind === "h2a.run.completion") return value;
   const { exitCode } = value;
@@ -727,6 +743,11 @@ function agyRunCompletion(value: Record<string, unknown>, model?: string): Recor
   if (exitCode === 0) return { ...value, kind: "h2a.run.completion", version: 1 };
   return { ...value, kind: "h2a.run.failure", version: 1,
     code: "agy-process-failed", error: `AGY exited with code ${exitCode}`, retrySafe: false };
+}
+
+function headlessRunCompletion(value: Record<string, unknown>): Record<string, unknown> | undefined {
+  if (value.kind === "h2a.run.failure" || value.kind === "h2a.run.completion") return value;
+  return undefined;
 }
 
 /** Server lifetime registry: a caller cancellation never owns the runtime. */
@@ -740,6 +761,8 @@ export function createH2aRunLauncher(
   const argumentsByName = new Map<string, string>();
   return request => {
     const agyHeadless = request.profile === "agy" && request.headless;
+    const museHeadless = request.profile === "muse" && request.headless;
+    const runOnceHeadless = agyHeadless || museHeadless;
     const { launchAuthority: _authority, ...initialArguments } = request;
     const digest = argumentsDigest(initialArguments);
     const existing = launches.get(request.name);
@@ -747,7 +770,7 @@ export function createH2aRunLauncher(
       if (argumentsByName.get(request.name) !== digest) throw new Error("launch_arguments_conflict");
       // A run-once launch outlives the initial MCP response. Read its durable
       // completion on polling; never launch again or return stale "started".
-      if (agyHeadless && existing.state === "started") {
+      if (runOnceHeadless && existing.state === "started") {
         const resultPath = (existing.result as { path?: unknown } | undefined)?.path;
         if (typeof resultPath === "string") try {
           // Bind bytes and freshness to the same inode: a supervisor publishes
@@ -758,7 +781,9 @@ export function createH2aRunLauncher(
             const previous = previousResults.get(request.name);
             const unchanged = previous && previous.dev === current.dev && previous.ino === current.ino &&
               previous.mtimeMs === current.mtimeMs && previous.ctimeMs === current.ctimeMs && previous.size === current.size;
-            const completed = unchanged ? undefined : agyRunCompletion(JSON.parse(readFileSync(fd, "utf8")), request.model);
+            const completed = unchanged ? undefined : (museHeadless
+              ? headlessRunCompletion(JSON.parse(readFileSync(fd, "utf8")))
+              : agyRunCompletion(JSON.parse(readFileSync(fd, "utf8")), request.model));
             if (completed) {
               const final = { ...completed, launchId: request.name, result: existing.result, logs: existing.logs };
               launches.set(request.name, final);
@@ -772,7 +797,7 @@ export function createH2aRunLauncher(
     argumentsByName.set(request.name, digest);
     const launching = { state: "launching", launchId: request.name, retrySafe: false };
     const canonicalResultPath = join(request.workspace, ".h2a", "runs", request.name, "result.json");
-    if (agyHeadless) {
+    if (runOnceHeadless) {
       // Compare file generations, never filesystem timestamps with Date.now():
       // a newly written inode can legitimately lag the wall clock on Linux.
       try { previousResults.set(request.name, statSync(canonicalResultPath)); }
@@ -783,7 +808,7 @@ export function createH2aRunLauncher(
       const current = result && typeof result === "object" ? result as Record<string, unknown>
         : { error: "h2a_run: launcher returned no structured result", state: "unknown", launchId: request.name, retrySafe: false };
       const resultPath = (current.result as { path?: unknown } | undefined)?.path;
-      if (agyHeadless &&
+      if (runOnceHeadless &&
           current.state === "started" && typeof resultPath === "string" && resultPath !== canonicalResultPath) {
         // An injected executor's custom path is first known at handoff. Treat
         // any file already there as its baseline; an already finished executor
