@@ -1459,14 +1459,14 @@ describe("Increment 1.1 — Blocker 2: case-preserving slug alignment (K8s, Sent
 
     const convK8s = "44444444-4444-4444-8444-100000000001";
     const convSentropic = "44444444-4444-4444-8444-100000000002";
-    const convImmo = "44444444-4444-4444-8444-100000000003";
+    const convP47x = "44444444-4444-4444-8444-100000000003";
     const convSpace = "44444444-4444-4444-8444-100000000004";
     const convLegacyRemote = "44444444-4444-4444-8444-100000000005";
     const convLegacyRc = "44444444-4444-4444-8444-100000000006";
 
     makeTranscript("k8s", convK8s);
     makeTranscript("sentropic", convSentropic);
-    makeTranscript("immo", convImmo);
+    makeTranscript("p47x", convP47x);
     makeTranscript("my-app", convSpace);
     const legacyRemoteCwd = join(home, "src", "legacy-remote");
     const legacyRcCwd = join(home, "src", "legacy-rc");
@@ -1488,11 +1488,11 @@ describe("Increment 1.1 — Blocker 2: case-preserving slug alignment (K8s, Sent
         sessionClass: "human",
       },
       {
-        id: "rc-immo",
+        id: "rc-p47x",
         tool: "claude",
         kind: "local-tmux",
         cwd: legacyRcCwd,
-        tmuxSession: "rc-immo",
+        tmuxSession: "rc-p47x",
         convId: convLegacyRc,
         enrolledAt: nowIso,
         lastSeenAt: nowIso,
@@ -1505,11 +1505,11 @@ describe("Increment 1.1 — Blocker 2: case-preserving slug alignment (K8s, Sent
       group: {
         title: "Mixed",
         open: true,
-        projects: ["k8s", "sentropic", "immo", "my-app"],
+        projects: ["k8s", "sentropic", "p47x", "my-app"],
         pinned: [
           { convId: convK8s, label: "K8s" },
           { convId: convSentropic, label: "Sentropic" },
-          { convId: convImmo, label: "a09x" },
+          { convId: convP47x, label: "a09x" },
           { convId: convSpace, label: "My App" },
           { convId: convLegacyRemote, label: "K8s Legacy" },
           { convId: convLegacyRc, label: "a09x" },
@@ -1522,7 +1522,7 @@ describe("Increment 1.1 — Blocker 2: case-preserving slug alignment (K8s, Sent
     const expected: ReadonlyArray<{ convId: string; expectedArgName: string; expectedSession: string }> = [
       { convId: convK8s, expectedArgName: "K8s", expectedSession: "h2a-K8s" },
       { convId: convSentropic, expectedArgName: "Sentropic", expectedSession: "h2a-Sentropic" },
-      { convId: convImmo, expectedArgName: "a09x", expectedSession: "h2a-a09x" },
+      { convId: convP47x, expectedArgName: "a09x", expectedSession: "h2a-a09x" },
       { convId: convSpace, expectedArgName: "My-App", expectedSession: "h2a-My-App" },
       { convId: convLegacyRemote, expectedArgName: "K8s-Legacy", expectedSession: "h2a-K8s-Legacy" },
       { convId: convLegacyRc, expectedArgName: "a09x", expectedSession: "h2a-a09x" },
@@ -1547,7 +1547,7 @@ describe("Increment 1.1 — Blocker 2: case-preserving slug alignment (K8s, Sent
     const cases = [
       { label: "K8s", project: "k8s", convId: "55555555-5555-4555-8555-100000000001" },
       { label: "Sentropic", project: "sentropic", convId: "55555555-5555-4555-8555-100000000002" },
-      { label: "a09x", project: "immo", convId: "55555555-5555-4555-8555-100000000003" },
+      { label: "a09x", project: "p47x", convId: "55555555-5555-4555-8555-100000000003" },
     ] as const;
 
     for (const testCase of cases) {
@@ -2013,7 +2013,7 @@ describe("Increment 1.1 — Blocker 3: initial click race waits for initialRefre
     const h2aRoot = join(home, ".h2a");
     mkdirSync(join(h2aRoot, "presence"), { recursive: true });
     const convActive = "44444444-4444-4444-8444-000000000001";
-    const projCwd = join(home, "src", "poc-k8s");
+    const projCwd = join(home, "src", "p46-abc");
     mkdirSync(projCwd, { recursive: true });
     const nowIso = new Date().toISOString();
     const registryPath = join(home, "registry.json");
@@ -2042,7 +2042,7 @@ describe("Increment 1.1 — Blocker 3: initial click race waits for initialRefre
     const config: RemoteCliConfig = {
       layout: {
         panelSide: "left",
-        groups: [{ title: "P0", open: true, projects: ["poc-k8s"] }],
+        groups: [{ title: "P0", open: true, projects: ["p46-abc"] }],
       },
     };
     const stdin = new EventEmitter() as EventEmitter & { isTTY: boolean; resume(): void; pause(): void };
@@ -2125,7 +2125,7 @@ describe("Increment 1.1 — Blocker 3: initial click race waits for initialRefre
     mkdirSync(join(h2aRoot, "presence"), { recursive: true });
     const convK8s = "55555555-5555-4555-8555-000000000001";
     const convOther = "55555555-5555-4555-8555-000000000002";
-    const projCwd = join(home, "src", "poc-k8s");
+    const projCwd = join(home, "src", "p46-abc");
     mkdirSync(projCwd, { recursive: true });
     const encoded = projCwd.replace(/[^a-zA-Z0-9]/g, "-");
     const claudeDir = join(home, ".claude", "projects", encoded);
@@ -2137,7 +2137,7 @@ describe("Increment 1.1 — Blocker 3: initial click race waits for initialRefre
       title: "P0",
       open: true,
       permanent: true,
-      projects: ["poc-k8s"],
+      projects: ["p46-abc"],
       pinned: [{ convId: convK8s, label: "K8s" }],
     };
 

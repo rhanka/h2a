@@ -215,7 +215,7 @@ describe("Increment 2 / ARCH.md §1 L1.1 & §2 — identity, raw JSON persistenc
           {
             id: ULID_P0,
             title: "P0 · Transverse",
-            projects: ["poc-k8s", "ubuntu"],
+            projects: ["p46-abc", "ubuntu"],
             open: true,
             permanent: true,
             pinned: [

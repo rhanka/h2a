@@ -1462,7 +1462,7 @@ describe("L3 — markStoppedByOwner and restorePolicy persistence", () => {
         id: "k8s-old-ended",
         tool: "claude",
         kind: "local-native",
-        cwd: "/repo/poc-k8s",
+        cwd: "/repo/p46-abc",
         tmuxSession: "h2a-k8s",
         label: "k8s",
         convId: convOld,
@@ -1476,7 +1476,7 @@ describe("L3 — markStoppedByOwner and restorePolicy persistence", () => {
         id: "k8s",
         tool: "claude",
         kind: "local-tmux",
-        cwd: "/repo/poc-k8s",
+        cwd: "/repo/p46-abc",
         tmuxSession: "h2a-k8s",
         label: "k8s",
         convId: convWrongKind,
@@ -1490,7 +1490,7 @@ describe("L3 — markStoppedByOwner and restorePolicy persistence", () => {
         id: "k8s-live",
         tool: "claude",
         kind: "local-native",
-        cwd: "/repo/poc-k8s",
+        cwd: "/repo/p46-abc",
         tmuxSession: "h2a-k8s",
         label: "K8s",
         convId: convLive,
@@ -1515,7 +1515,7 @@ describe("L3 — markStoppedByOwner and restorePolicy persistence", () => {
     });
     expect(meta.matchedRow?.id).toBe("k8s-live");
     expect(meta.convId).toBe(convLive);
-    expect(meta.cwd).toBe("/repo/poc-k8s");
+    expect(meta.cwd).toBe("/repo/p46-abc");
 
     const receipt = recordOwnerStopIntent(
       {
@@ -1549,7 +1549,7 @@ describe("L3 — markStoppedByOwner and restorePolicy persistence", () => {
     const discResolution = { state: "discovered" as const, kind: "local-native" as const, name: "h2a-k8s" };
     expect(selectActiveStopRow([seeded[0]!], discResolution, "k8s")).toBeUndefined();
     const discReceipt = recordOwnerStopIntent(
-      { id: "k8s-old-ended", managedName: "h2a-k8s", kind: "local-native", cwd: "/repo/poc-k8s" },
+      { id: "k8s-old-ended", managedName: "h2a-k8s", kind: "local-native", cwd: "/repo/p46-abc" },
       { path: discoveredPath },
     );
     expect(discReceipt.created).toBe(true);
@@ -1577,7 +1577,7 @@ describe("L3 — markStoppedByOwner and restorePolicy persistence", () => {
       id: "k8s",
       tool: "claude",
       kind: "local-native",
-      cwd: "/repo/poc-k8s",
+      cwd: "/repo/p46-abc",
       tmuxSession: "h2a-k8s",
       label: "K8s",
       enrolledAt: nowIso,
@@ -1598,31 +1598,31 @@ describe("L3 — markStoppedByOwner and restorePolicy persistence", () => {
       },
     });
     expect(metaRec.convId).toBe(convReconciled);
-    expect(metaRec.cwd).toBe("/repo/poc-k8s");
+    expect(metaRec.cwd).toBe("/repo/p46-abc");
 
     // 2. Discovered tmux remote-* session without registry row -> preserves localPath & resolves convId via ~/.claude/sessions.
     const metaClaude = await resolveStopTargetMetadata({
       resolution: { state: "discovered", kind: "local-tmux", name: "remote-k8s" },
       first: "remote-k8s",
       targetSlug: "k8s",
-      localPath: "/repo/poc-k8s",
+      localPath: "/repo/p46-abc",
       entries: [],
       probes: {
         listTmuxPanes: async () => ({
           known: true,
-          panes: [{ sessionName: "remote-k8s", panePid: 4100, panePath: "/repo/poc-k8s" }],
+          panes: [{ sessionName: "remote-k8s", panePid: 4100, panePath: "/repo/p46-abc" }],
         }),
         listProcProcesses: () => [
           { pid: 4100, ppid: 1, state: "S", argv: ["-bash"] },
           { pid: 4101, ppid: 4100, state: "S", argv: ["/usr/local/bin/claude"] },
         ],
         listClaudeSessions: () => [
-          { pid: 4101, sessionId: convClaudeFile, cwd: "/repo/poc-k8s" },
+          { pid: 4101, sessionId: convClaudeFile, cwd: "/repo/p46-abc" },
         ],
       },
     });
     expect(metaClaude.convId).toBe(convClaudeFile);
-    expect(metaClaude.cwd).toBe("/repo/poc-k8s");
+    expect(metaClaude.cwd).toBe("/repo/p46-abc");
 
     // 3. Discovered native session without ~/.claude/sessions -> resolves convId via /proc argv & real cwd.
     const metaProc = await resolveStopTargetMetadata({
@@ -1637,16 +1637,16 @@ describe("L3 — markStoppedByOwner and restorePolicy persistence", () => {
           { pid: 5201, ppid: 5200, state: "S", argv: ["claude", "--resume", convProcArgv] },
         ],
         listClaudeSessions: () => [],
-        readProcCwd: (pid) => (pid === 5201 ? "/repo/poc-k8s" : undefined),
+        readProcCwd: (pid) => (pid === 5201 ? "/repo/p46-abc" : undefined),
       },
     });
     expect(metaProc.convId).toBe(convProcArgv);
-    expect(metaProc.cwd).toBe("/repo/poc-k8s");
+    expect(metaProc.cwd).toBe("/repo/p46-abc");
 
     // 4. Residual convId-less stop on `remote-k8s` or lowercase `h2a-k8s` blocks `h2a-K8s` under lock.
     const remoteRegPath = join(scratch, "remote-stop.json");
     recordOwnerStopIntent(
-      { id: "k8s", managedName: "remote-k8s", kind: "local-tmux", cwd: "/repo/poc-k8s", label: "k8s" },
+      { id: "k8s", managedName: "remote-k8s", kind: "local-tmux", cwd: "/repo/p46-abc", label: "k8s" },
       { path: remoteRegPath },
     );
     expect(
@@ -1658,7 +1658,7 @@ describe("L3 — markStoppedByOwner and restorePolicy persistence", () => {
 
     const caseRegPath = join(scratch, "case-stop.json");
     recordOwnerStopIntent(
-      { id: "k8s", managedName: "h2a-k8s", kind: "local-native", cwd: "/repo/poc-k8s", label: "k8s" },
+      { id: "k8s", managedName: "h2a-k8s", kind: "local-native", cwd: "/repo/p46-abc", label: "k8s" },
       { path: caseRegPath },
     );
     expect(
@@ -1673,7 +1673,7 @@ describe("L3 — markStoppedByOwner and restorePolicy persistence", () => {
       profile: "claude",
       slug: "K8s",
       hostKind: "local-native",
-      cwd: "/repo/poc-k8s",
+      cwd: "/repo/p46-abc",
       tmuxSession: "h2a-K8s",
       convId: convPin,
       sessionClass: "human",
@@ -1690,7 +1690,7 @@ describe("L3 — markStoppedByOwner and restorePolicy persistence", () => {
     // Meanwhile, a stop WITH a different exact convId still NEVER blocks convPin on the same slug.
     const exactOtherPath = join(scratch, "exact-other.json");
     recordOwnerStopIntent(
-      { id: "k8s-other", managedName: "h2a-k8s", convId: convOther, kind: "local-native", cwd: "/repo/poc-k8s" },
+      { id: "k8s-other", managedName: "h2a-k8s", convId: convOther, kind: "local-native", cwd: "/repo/p46-abc" },
       { path: exactOtherPath },
     );
     expect(

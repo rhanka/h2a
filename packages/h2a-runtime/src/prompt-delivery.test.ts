@@ -30,7 +30,7 @@ const COMPOSER = `╭───────────────────�
 › Explain this codebase
   gpt-5.6-terra xhigh fast · ~/src/h2a`;
 
-const TRUST_MODAL = `> You are in /home/antoinefa/.cache-tmp/claude-1000/scratchpad
+const TRUST_MODAL = `> You are in /home/owner/.cache-tmp/claude-1000/scratchpad
   Note: You're in a subdirectory of a Git project. Trusting will apply to the repository root:
   Do you trust the contents of this directory? Working with untrusted contents comes with higher risk
 › 1. Yes, continue

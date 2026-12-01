@@ -1,117 +1,142 @@
 /**
- * Privacy guard for the Portfolios pane fixtures and tests.
+ * Privacy guard for the runtime tests and fixtures.
  *
- * This repository is public: no real workstation data may enter it. The pane
- * suites run on a synthetic dataset (`fixtures/l5-owner`, same structure as
- * the accepted owner dataset: 48 workspaces, 23 pins, 6 portfolios) and on
- * synthetic names in their tests. This guard fails when any of those files
- * carries an owner home path, a client name, or a conversation id found in
- * the owner's real registry (checked by digest, see
- * `fixtures/privacy-denylist.json`: the ids themselves are never stored).
+ * This repository is public: no real workstation data may enter it. The guard
+ * walks EVERY `src/**\/*.test.ts` and every file under `src/fixtures/` and
+ * fails when one of them carries:
+ * - the owner home path;
+ * - a real project, workspace, conductor or client name of the owner dataset;
+ * - a conversation id found in the owner registry.
+ * Names and ids are checked by digest only (`fixtures/privacy-denylist.json`):
+ * neither the names nor the ids are written in this repository. Public product
+ * names and generic words listed in `publicNames` stay allowed in clear.
  */
-import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
 const SRC = dirname(fileURLToPath(import.meta.url));
-
-/** Files of the pane that carried owner data before anonymization. */
-const PANE_FILES = [
-  "config.test.ts",
-  "index.test.ts",
-  "l5-acceptance-fixtures.ts",
-  "native-terminal/op.test.ts",
-  "native-terminal/pane-bottom-zone.test.ts",
-  "native-terminal/pane-inc2.test.ts",
-  "native-terminal/pane-inc4.test.ts",
-  "native-terminal/pane-inc5-4.test.ts",
-  "native-terminal/pane-inc5-5.test.ts",
-  "native-terminal/pane-inc5.test.ts",
-  "native-terminal/panel-containment.test.ts",
-  "native-terminal/panel-l4-left.test.ts",
-  "native-terminal/right-panel-navigation.test.ts",
-  "native-terminal/right-panel-snapshot.test.ts",
-  "native-terminal/right-panel.functional.test.ts",
-  "native-terminal/right-panel.test.ts",
-  "native-terminal/right-panel.ts",
-  "native-terminal/session-view.test.ts",
-  "native-terminal/station.functional.test.ts",
-  "native-terminal/station.test.ts",
-  "p0-supervisor.test.ts",
-  "portfolio-l5-migrate.test.ts",
-  "portfolio-l5.test.ts",
-  "portfolio-l5.ts",
-  "portfolio-migrate.ts",
-  "portfolio-pin-writer.test.ts",
-  "registry.test.ts",
-  "restore-pane-perf.test.ts",
-  "restore-plan.test.ts",
-  "restore.ts",
-];
-
-const OWNER_HOME = ["", "home", "antoinefa"].join("/");
+const OWNER_HOME = ["", "home", ["antoine", "fa"].join("")].join("/");
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 
-type Finding = { file: string; kind: "owner-home" | "client-name" | "real-conv-id"; sample: string };
+/**
+ * Sealed contract fixture inherited from main: its MANIFEST.sha256 binds the
+ * bytes, and the owner path is a documentation reference inside it. Only the
+ * owner-home check skips it; names and ids are still checked.
+ */
+const SEALED_OWNER_PATH_REFERENCE = "fixtures/session-content/v3/policy-proof/remote-session-contract-manifest.v1.json";
 
-function loadDenylist(): ReadonlySet<string> {
+type Denylist = {
+  readonly names: ReadonlySet<string>;
+  readonly convIds: ReadonlySet<string>;
+  readonly publicNames: ReadonlySet<string>;
+};
+type Finding = { file: string; kind: "owner-home" | "real-name" | "real-conv-id"; sample: string };
+
+const digest = (value: string): string => createHash("sha256").update(value).digest("hex").slice(0, 16);
+
+function loadDenylist(): Denylist {
   const raw = JSON.parse(readFileSync(join(SRC, "fixtures", "privacy-denylist.json"), "utf8")) as {
     algorithm: string;
-    digests: string[];
+    publicNames: { names: string[] };
+    nameDigests: string[];
+    convIdDigests: string[];
   };
   expect(raw.algorithm).toBe("sha256-hex16");
-  return new Set(raw.digests);
+  return {
+    names: new Set(raw.nameDigests),
+    convIds: new Set(raw.convIdDigests),
+    publicNames: new Set(raw.publicNames.names),
+  };
 }
 
-const digest = (id: string): string => createHash("sha256").update(id.toLowerCase()).digest("hex").slice(0, 16);
+/**
+ * Normalized lower-case words of a text: camelCase and snake_case are split,
+ * and every contiguous run of a hyphenated word is a candidate (`h2a-x-y`
+ * yields `h2a`, `x`, `y`, `h2a-x`, `x-y`, `h2a-x-y`), as are its dotted parts.
+ */
+export function candidateWords(text: string): Set<string> {
+  const normalized = text
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/_/g, " ")
+    .toLowerCase();
+  const words = new Set<string>();
+  for (const match of normalized.matchAll(/[a-z0-9à-ÿ]+(?:[-.][a-z0-9à-ÿ]+)*/g)) {
+    const parts = match[0].split("-");
+    for (let i = 0; i < parts.length; i += 1) {
+      for (let j = i + 1; j <= parts.length; j += 1) {
+        const word = parts.slice(i, j).join("-");
+        words.add(word);
+        for (const dotted of word.split(".")) words.add(dotted);
+      }
+    }
+  }
+  return words;
+}
 
-export function findPrivacyLeaks(file: string, text: string, denylist: ReadonlySet<string>): Finding[] {
+export function findPrivacyLeaks(
+  file: string,
+  text: string,
+  denylist: Denylist,
+  options: { readonly checkOwnerHome?: boolean } = {},
+): Finding[] {
   const findings: Finding[] = [];
-  if (text.includes(OWNER_HOME)) findings.push({ file, kind: "owner-home", sample: OWNER_HOME });
-  const client = /airbus/i.exec(text);
-  if (client) findings.push({ file, kind: "client-name", sample: client[0] });
+  if (options.checkOwnerHome !== false && text.includes(OWNER_HOME)) {
+    findings.push({ file, kind: "owner-home", sample: "<owner home>" });
+  }
+  for (const word of candidateWords(text)) {
+    if (!denylist.publicNames.has(word) && denylist.names.has(digest(word))) {
+      findings.push({ file, kind: "real-name", sample: `sha256:${digest(word)}` });
+    }
+  }
   for (const match of text.matchAll(UUID_RE)) {
-    if (denylist.has(digest(match[0]))) {
-      findings.push({ file, kind: "real-conv-id", sample: `${match[0].slice(0, 8)}…` });
+    if (denylist.convIds.has(digest(match[0].toLowerCase()))) {
+      findings.push({ file, kind: "real-conv-id", sample: `sha256:${digest(match[0].toLowerCase())}` });
     }
   }
   return findings;
 }
 
 function listFiles(dir: string): string[] {
-  return readdirSync(dir).flatMap((name) => {
-    const path = join(dir, name);
-    return statSync(path).isDirectory() ? listFiles(path) : [path];
-  });
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
+    entry.isDirectory() ? listFiles(join(dir, entry.name)) : [join(dir, entry.name)],
+  );
 }
 
-describe("fixture privacy guard (public repository)", () => {
+describe("privacy guard (public repository): runtime tests and fixtures", () => {
   const denylist = loadDenylist();
 
-  it("detects an owner home path, a client name and a denylisted conversation id", () => {
-    const fake = "f0000000-0000-4000-8000-00000000abcd";
-    const probe = new Set([...denylist, digest(fake)]);
-    const sample = `cwd: "${OWNER_HOME}/src/x", title: "AIRBUS", convId: "${fake}"`;
-    expect(findPrivacyLeaks("sample", sample, probe).map((f) => f.kind).sort()).toEqual([
-      "client-name",
-      "owner-home",
-      "real-conv-id",
-    ]);
-    expect(findPrivacyLeaks("clean", 'title: "Client", convId: "f0000000-0000-4000-8000-000000000001"', denylist)).toEqual([]);
+  it("detects an owner home path, a denylisted name and a denylisted conversation id built at run time", () => {
+    // Fabricated at run time: a random name and a random id, denylisted by digest.
+    const name = `n${randomBytes(4).toString("hex")}`;
+    const convId = `f0000000-0000-4000-8000-${randomBytes(6).toString("hex")}`;
+    const probe: Denylist = {
+      names: new Set([...denylist.names, digest(name)]),
+      convIds: new Set([...denylist.convIds, digest(convId)]),
+      publicNames: denylist.publicNames,
+    };
+    const sample = `cwd: "${OWNER_HOME}/src/x", label: "h2a-${name}-worker", const ${name.toUpperCase()}_CONV = "${convId}"`;
+    expect(new Set(findPrivacyLeaks("sample", sample, probe).map((f) => f.kind))).toEqual(
+      new Set(["owner-home", "real-name", "real-conv-id"]),
+    );
+    expect(findPrivacyLeaks("clean", `label: "h2a-p06-a", convId: "${convId}"`, denylist)).toEqual([]);
   });
 
-  it("keeps the synthetic L5 dataset and the pane files free of real workstation data", () => {
-    const files = [
-      ...listFiles(join(SRC, "fixtures", "l5-owner")),
-      ...PANE_FILES.map((file) => join(SRC, file)),
-    ];
-    expect(files.length).toBeGreaterThan(PANE_FILES.length);
-    const findings = files.flatMap((path) =>
-      findPrivacyLeaks(relative(SRC, path), readFileSync(path, "utf8"), denylist),
+  it("finds no real workstation data in any src/**/*.test.ts or src/fixtures/** file", () => {
+    const all = listFiles(SRC);
+    const files = all.filter(
+      (path) => path.endsWith(".test.ts") || relative(SRC, path).startsWith(`fixtures/`),
     );
+    expect(files.length).toBeGreaterThan(200);
+    const findings = files.flatMap((path) => {
+      const rel = relative(SRC, path);
+      return findPrivacyLeaks(rel, readFileSync(path, "utf8"), denylist, {
+        checkOwnerHome: rel !== SEALED_OWNER_PATH_REFERENCE,
+      });
+    });
     expect(findings).toEqual([]);
   });
 });

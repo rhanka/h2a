@@ -319,8 +319,8 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
           order: 0,
           isConfiguredGroup: true,
           open: true,
-          members: ["poc-k8s"],
-          sessions: [{ id: "s-k8s", label: "K8s", role: "agent", project: "poc-k8s", workspace: "poc-k8s", status: "running" }],
+          members: ["p46-abc"],
+          sessions: [{ id: "s-k8s", label: "K8s", role: "agent", project: "p46-abc", workspace: "p46-abc", status: "running" }],
         },
         {
           title: "Empty Open Portfolio",
@@ -666,10 +666,10 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     expect(firstPlain).not.toContain("Indisponible (broken-repo)"); // belongs to neither Portfolio infra nor p08-ab!
 
     // Failed agent WITHOUT decision (`p06-a-worker`) must NOT be decorated as Bloquante/Attendue
-    const surchRow = [...paintedRows(out).values()].find((r) => r.includes("p06-a-worker")) ?? "";
-    expect(surchRow).toContain("archi · p06-a-worker");
-    expect(surchRow).not.toContain("Bloquante");
-    expect(surchRow).not.toContain("Attendue");
+    const p06Row = [...paintedRows(out).values()].find((r) => r.includes("p06-a-worker")) ?? "";
+    expect(p06Row).toContain("archi · p06-a-worker");
+    expect(p06Row).not.toContain("Bloquante");
+    expect(p06Row).not.toContain("Attendue");
 
     // Workspace WITH Track item and 0 agents (`ws-only-track`) appears under Portfolio infra!
     expect(firstPlain).toContain("▾ ws-only-track");
@@ -702,12 +702,12 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     expect(wsOnlyDecText).not.toContain("Indisponible");
 
     // Click `p06-a` workspace -> trackDegraded says `Indisponible (p06-a)` on Tracking!
-    const surchWsRow = rowOf(out, "▾ p06-a");
-    panel.handleInput(`\x1b[<0;12;${surchWsRow}M`, { cliMouseEnabled: false });
+    const p06WsRow = rowOf(out, "▾ p06-a");
+    panel.handleInput(`\x1b[<0;12;${p06WsRow}M`, { cliMouseEnabled: false });
     mark = out.chunks.length;
     panel.handleInput("/t", { cliMouseEnabled: false });
-    const surchTrackText = [...paintedRows(out, mark).values()].join("\n");
-    expect(surchTrackText).toContain("Indisponible (p06-a)");
+    const p06TrackText = [...paintedRows(out, mark).values()].join("\n");
+    expect(p06TrackText).toContain("Indisponible (p06-a)");
 
     // Monochrome mode preserves text distinction (`✖ Bloquante` vs `● Attendue`) with zero red/yellow SGR!
     const monoOut = new FakeTtyOut(120, 32);
@@ -901,7 +901,7 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
         order: 0,
         permanent: true,
         open: true,
-        projects: ["poc-k8s", "ubuntu"],
+        projects: ["p46-abc", "ubuntu"],
         managerConvId: "f0000000-0000-4000-8000-000000000931",
         pinned: [
           { convId: "f0000000-0000-4000-8000-000000001074", label: "K8s" },
@@ -974,7 +974,7 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     const nowIso = new Date().toISOString();
     const k8sConvId = "f0000000-0000-4000-8000-000000001074";
     const swarmConvId = "f0000000-0000-4000-8000-000000000931";
-    mkdirSync(join(home, "src", "poc-k8s"), { recursive: true });
+    mkdirSync(join(home, "src", "p46-abc"), { recursive: true });
     mkdirSync(join(home, "src", "ubuntu"), { recursive: true });
     writeFileSync(join(h2aRoot, "presence", "swarm.json"), JSON.stringify({
       sessionId: "swarm-live",
@@ -992,7 +992,7 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
         id: "h2a-K8s",
         tool: "claude",
         kind: "local-native",
-        cwd: join(home, "src", "poc-k8s"),
+        cwd: join(home, "src", "p46-abc"),
         tmuxSession: "h2a-K8s",
         label: "K8s",
         convId: k8sConvId,
@@ -1165,7 +1165,7 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     expect(renderedLive).toContain("Inactifs");
     expect(renderedLive).not.toContain("P0 ·");
     expect(renderedLive).not.toContain("P1 ·");
-    expect(renderedLive).toContain("poc-k8s");
+    expect(renderedLive).toContain("p46-abc");
     expect(renderedLive).toContain("arrêt manuel");
     expect(renderedLive).toContain("ubuntu");
     expect(renderedLive).toContain("conductor");

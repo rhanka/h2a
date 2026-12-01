@@ -16,7 +16,7 @@
       {
         "title": "P0 · Transverse",
         "projects": [
-          "poc-k8s",
+          "p46-abc",
           "ubuntu"
         ],
         "open": true,

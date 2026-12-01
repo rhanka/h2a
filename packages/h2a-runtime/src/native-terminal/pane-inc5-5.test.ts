@@ -58,8 +58,8 @@ function scratchDir(prefix: string): string {
 
 const STP_CONV = "f0000000-0000-4000-8000-000000000821";
 const SENTROPIC_CONV = "f0000000-0000-4000-8000-000000000149";
-const SURCH_CONV = "f0000000-0000-4000-8000-000000000937";
-const GRAPHLM_CONV = "f0000000-0000-4000-8000-000000000405";
+const P06_CONV = "f0000000-0000-4000-8000-000000000937";
+const P09_CONV = "f0000000-0000-4000-8000-000000000405";
 
 const SENTROPIC_GROUP = {
   title: "Sentropic",
@@ -363,9 +363,9 @@ describe("inc5-5 gap 3 — an owner-stopped pin stays visible, paused, next to l
             },
           ],
           pinned: [
-            { convId: SURCH_CONV, label: "p06-a", role: "conductor", project: "p06-a", workspace: "p06-a", sessionId: "h2a-p06-a", status: "running" },
+            { convId: P06_CONV, label: "p06-a", role: "conductor", project: "p06-a", workspace: "p06-a", sessionId: "h2a-p06-a", status: "running" },
             {
-              convId: GRAPHLM_CONV,
+              convId: P09_CONV,
               label: "p09-abc",
               role: "conductor",
               project: "p09-abc",

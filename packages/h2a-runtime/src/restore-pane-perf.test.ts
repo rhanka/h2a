@@ -57,7 +57,7 @@ function build48Workspace23PinDataset(home: string) {
       title: "P0",
       open: true,
       permanent: true,
-      projects: ["poc-k8s", "ubuntu"],
+      projects: ["p46-abc", "ubuntu"],
       pinned: [
         { convId: "00000000-0000-4000-8000-000000000001", label: "K8s" },
         { convId: "00000000-0000-4000-8000-000000000002", label: "swarm" },
@@ -104,7 +104,7 @@ function build48Workspace23PinDataset(home: string) {
       title: "P3",
       open: true,
       projects: [
-        "immo", "p14", "p15-a", "alpha-ops", "beta-ops",
+        "p47x", "p14", "p15-a", "alpha-ops", "beta-ops",
         "gamma-ops", "delta-ops", "epsilon-ops", "zeta-ops",
       ],
       pinned: [
