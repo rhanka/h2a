@@ -32,6 +32,7 @@ import {
 } from "./right-panel-snapshot.js";
 import { runStation, type StationHostClient } from "./station.js";
 import { checkSubagentRevocationFresh } from "./subagent-projection.js";
+import { OWNER_PORTFOLIOS_JSON } from "../l5-acceptance-fixtures.js";
 
 const execFile = promisify(execFileCb);
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -1174,7 +1175,8 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
   }, 15_000);
 
   it("Test 6 (Neon a/b/c): hierarchy under workspace, roles from managers/portfolios.json (h2a/h-cond), no ellipsis at 120 cols", async () => {
-    const portfoliosPath = "/home/antoinefa/src/ubuntu/portfolios/portfolios.json";
+    // Frozen in-repo snapshot of the owner portfolios.json (never the live file).
+    const portfoliosPath = OWNER_PORTFOLIOS_JSON;
     const portfoliosRaw = readFileSync(portfoliosPath, "utf8");
     const portfolios = JSON.parse(portfoliosRaw) as {
       portfolios: Array<{ workspaces: Array<{ project: string; conductor: string; convId?: string }> }>;
@@ -1195,6 +1197,9 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     const root = makeScratchDir("inc4-neon-abc");
     const home = join(root, "home");
     mkdirSync(join(home, "src"), { recursive: true });
+    // The conductor roles come from <home>/src/ubuntu/portfolios/portfolios.json.
+    mkdirSync(join(home, "src", "ubuntu", "portfolios"), { recursive: true });
+    writeFileSync(join(home, "src", "ubuntu", "portfolios", "portfolios.json"), portfoliosRaw);
 
     const group = {
       title: "Sentropic",

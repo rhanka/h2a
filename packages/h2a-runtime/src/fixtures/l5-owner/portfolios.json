@@ -1,0 +1,482 @@
+{
+  "$comment": "Workstation portfolio model (owner order 2026-11-29, verbatim in ../owner-verbatim/2026-11-29-portfolios-pane.md). Swarm owns this file. A portfolio is a workspace of workspaces (formerly a terminal window). gen-layout.mjs derives the h2a restore layout from it. Pinned = restarted by swarm (keepalive-rc.sh reads pinned.tsv): swarm managers + one conductor per workspace of the open portfolios. Status: active = restored in its portfolio window; inactive = kept visible but parked in the last window until h2a can keep a portfolio closed.",
+  "owner": {
+    "id": "owner",
+    "label": "Owner"
+  },
+  "portfolios": [
+    {
+      "id": "P0",
+      "title": "Transverse",
+      "scope": "Swarm management and cross-cutting cloud-native infrastructure",
+      "manager": "owner",
+      "open": true,
+      "workspaces": [
+        {
+          "project": "poc-k8s",
+          "conductor": "k8s",
+          "status": "active",
+          "pinned": true,
+          "rcName": "K8s",
+          "convId": "fc703350-bfba-4a32-97bf-ce7041335aba"
+        },
+        {
+          "project": "ubuntu",
+          "conductor": "swarm",
+          "status": "active",
+          "pinned": true,
+          "rcName": "swarm",
+          "convId": "d57bbc1e-26bc-4d40-b785-41d5d425db8b"
+        }
+      ]
+    },
+    {
+      "id": "P1",
+      "title": "Sentropic",
+      "scope": "Sentropic applications and main management",
+      "manager": "swarm",
+      "workspaces": [
+        {
+          "project": "sentropic",
+          "conductor": "sentropic",
+          "status": "active",
+          "pinned": true,
+          "rcName": "Sentropic",
+          "convId": "21fe3355-ad7d-4071-a387-d54f58576693"
+        },
+        {
+          "project": "sentropic-apps",
+          "conductor": "stp-apps",
+          "status": "active",
+          "pinned": true,
+          "rcName": "stp-apps",
+          "convId": "bca01214-55f4-4ac1-912c-b5e57e389145"
+        },
+        {
+          "project": "h2a",
+          "conductor": "h-cond",
+          "status": "active",
+          "pinned": true,
+          "rcName": "h2a",
+          "convId": "902cb8f7-eb8e-4897-9640-8b9653fc7d0e"
+        },
+        {
+          "project": "sent-tech-design-system",
+          "conductor": "ds",
+          "status": "active",
+          "pinned": true,
+          "rcName": "ds",
+          "convId": "fe9b0873-fc2a-40be-844a-6728d7f3f06f"
+        },
+        {
+          "project": "graphify",
+          "conductor": "engram",
+          "status": "active",
+          "pinned": true,
+          "rcName": "engram",
+          "convId": "4261c758-ac4a-4087-a849-6c270cd7870c"
+        },
+        {
+          "project": "sentbase",
+          "conductor": "sentbase",
+          "status": "active",
+          "pinned": true,
+          "rcName": "sentbase",
+          "convId": "554a8f05-ba98-4adf-b37d-806b300675fb"
+        }
+      ],
+      "open": true
+    },
+    {
+      "id": "P2",
+      "title": "SENT-tech infra",
+      "scope": "SENT-tech infrastructure and secondary projects",
+      "manager": "swarm",
+      "workspaces": [
+        {
+          "project": "sent-tech-assistant",
+          "conductor": "st-assistant",
+          "status": "active",
+          "note": "administrative activities, not code projects",
+          "pinned": true,
+          "rcName": "st-assistant",
+          "convId": "76dac268-4ddf-4860-8069-c011808d81f8"
+        },
+        {
+          "project": "surch",
+          "conductor": "surch",
+          "status": "active",
+          "pinned": true,
+          "rcName": "surch",
+          "convId": "d622deff-8e7a-4700-9f36-6a5101de3304"
+        },
+        {
+          "project": "openerp",
+          "conductor": "openerp",
+          "status": "active",
+          "pinned": true,
+          "rcName": "openerp",
+          "convId": "6e632a98-33b8-4ba4-800f-cd73ce0c3f07"
+        },
+        {
+          "project": "opendb",
+          "conductor": "opendb-d1",
+          "status": "active",
+          "note": "CloudNativePG work done here instead of sentbase; transfer pending owner decision",
+          "pinned": true,
+          "rcName": "opendb-d1",
+          "convId": "a9963a9c-1bf6-478e-a064-82b67bf0a262"
+        },
+        {
+          "project": "graphlm",
+          "conductor": "graphlm",
+          "status": "active",
+          "pinned": true,
+          "rcName": "graphlm",
+          "convId": "5ce42021-f912-4764-9551-94cbb18f816f"
+        },
+        {
+          "project": "sentech-forge",
+          "conductor": "website",
+          "status": "active",
+          "note": "placed by swarm (SENT-tech website), owner to confirm",
+          "pinned": true,
+          "rcName": "website",
+          "convId": "334f095e-0b0b-4b98-b7d8-d6018e3c5eb6"
+        },
+        {
+          "project": "mcp-wave",
+          "conductor": "mcp-wave",
+          "status": "active",
+          "note": "placed by swarm (accounting connector used by admin work), owner to confirm",
+          "pinned": true,
+          "rcName": "mcp-wave",
+          "convId": "e7731dc5-26b8-4fce-b137-874d4caad387"
+        }
+      ],
+      "open": true
+    },
+    {
+      "id": "P3",
+      "title": "SENT-tech activités",
+      "scope": "SENT-tech client and business activities",
+      "manager": "swarm",
+      "workspaces": [
+        {
+          "project": "radar-immobilier",
+          "conductor": "i-cond",
+          "status": "active",
+          "linked": [
+            "geo"
+          ],
+          "pinned": true,
+          "rcName": "Immo",
+          "convId": "6f96395b-9d47-4d92-bd2f-314d91f89e6f"
+        },
+        {
+          "project": "geo",
+          "conductor": "geo-cond",
+          "status": "active",
+          "linked": [
+            "radar-immobilier"
+          ],
+          "pinned": true,
+          "rcName": "geo-cond",
+          "convId": "70bd4185-531d-4669-b520-30a2a7c6270a"
+        },
+        {
+          "project": "tkm",
+          "conductor": "tkm",
+          "status": "active",
+          "pinned": true,
+          "rcName": "tkm",
+          "convId": "14b95704-e508-426c-a8fe-b6bd698635af"
+        },
+        {
+          "project": "ellio",
+          "conductor": "ellio",
+          "status": "inactive",
+          "note": "client paused until 2027",
+          "pinned": false
+        },
+        {
+          "project": "dev-mtl",
+          "conductor": "dev-mtl",
+          "status": "active",
+          "pinned": true,
+          "rcName": "dev-mtl",
+          "convId": "84280617-f879-4254-adc8-7cb799b0cc15"
+        },
+        {
+          "project": "influence",
+          "conductor": "influence",
+          "status": "active",
+          "pinned": true,
+          "rcName": "influence",
+          "convId": "9f7dc0e3-5a26-4e95-ac09-cff8a5c4aca2"
+        },
+        {
+          "project": "matchID/matchID",
+          "conductor": "matchid",
+          "status": "active",
+          "note": "special case, same rank",
+          "pinned": true,
+          "rcName": "matchid",
+          "convId": "9a321807-6a6e-4bd7-979f-9e5259d5ef5b"
+        },
+        {
+          "project": "ax",
+          "conductor": "ax",
+          "status": "active",
+          "note": "placed by swarm (was grouped with influence and ellio), owner to confirm",
+          "pinned": true,
+          "rcName": "ax",
+          "convId": "96f36cb6-589e-4aea-8c54-ed0dc8345368"
+        }
+      ],
+      "open": true
+    },
+    {
+      "id": "P4",
+      "title": "Airbus",
+      "scope": "All Airbus activities",
+      "manager": "ab-assistant",
+      "workspaces": [
+        {
+          "project": "airbus-activities",
+          "conductor": "ab-assistant",
+          "status": "active",
+          "pinned": true,
+          "rcName": "ab-assistant",
+          "convId": "44e0aefe-2e66-4b60-b066-b7d4733ff35a"
+        },
+        {
+          "project": "aclp-am",
+          "conductor": "aclp-am",
+          "status": "inactive",
+          "note": "ab-assistant may relaunch it",
+          "pinned": false
+        },
+        {
+          "project": "airbus-laptop",
+          "conductor": "airbus-laptop",
+          "status": "inactive",
+          "note": "ab-assistant may relaunch it",
+          "pinned": false
+        },
+        {
+          "project": "airbus-genair-d2d",
+          "conductor": "d2d-cond",
+          "status": "inactive",
+          "pinned": false
+        },
+        {
+          "project": "airbus-genair-nc",
+          "conductor": "genair-nc",
+          "status": "inactive",
+          "pinned": false
+        },
+        {
+          "project": "airbus-genair-hrpolnav",
+          "conductor": "hrpn",
+          "status": "inactive",
+          "pinned": false
+        },
+        {
+          "project": "airbus-genair-robert",
+          "conductor": "airbus-genair-robert",
+          "status": "inactive",
+          "pinned": false
+        },
+        {
+          "project": "airbus-genair-cutter",
+          "conductor": "GenAiR",
+          "status": "inactive",
+          "pinned": false
+        },
+        {
+          "project": "airbus-ai-roles",
+          "conductor": "airbus-ai-roles",
+          "status": "inactive",
+          "pinned": false
+        },
+        {
+          "project": "airbus-ontologies",
+          "conductor": "airbus-ontologies",
+          "status": "inactive",
+          "pinned": false
+        },
+        {
+          "project": "airbus-appscript-sentropic",
+          "conductor": "ab-appscript",
+          "status": "inactive",
+          "pinned": false
+        },
+        {
+          "project": "bpmn-canvas",
+          "conductor": "bpmn-canvas",
+          "status": "inactive",
+          "pinned": false
+        },
+        {
+          "project": "bpmn-canvas-wt-b2-replay",
+          "conductor": "bpmn-canvas-wt-b2-replay",
+          "status": "inactive",
+          "pinned": false
+        },
+        {
+          "project": "bpmn-moddle-py",
+          "conductor": "bpmn-py",
+          "status": "inactive",
+          "pinned": false
+        },
+        {
+          "project": "kvm",
+          "conductor": "kvm",
+          "status": "inactive",
+          "pinned": false
+        },
+        {
+          "project": "d2d-kalisto-ssm-main",
+          "conductor": "d2d-kalisto",
+          "status": "inactive",
+          "pinned": false
+        },
+        {
+          "project": "airbus-genair-d2d/scratch/kalisto-20261111",
+          "conductor": "d2d-kalisto",
+          "status": "inactive",
+          "pinned": false
+        }
+      ],
+      "open": true,
+      "note": "Closed except its manager: ab-assistant is pinned and may launch the other P4 sessions, as swarm does for the whole workstation."
+    },
+    {
+      "id": "P5",
+      "title": "Autres",
+      "scope": "Other secondary projects",
+      "manager": "swarm",
+      "workspaces": [
+        {
+          "project": "cam-ai",
+          "conductor": "cam-ai",
+          "status": "active",
+          "pinned": false
+        },
+        {
+          "project": "ia-iq",
+          "conductor": "ia-iq",
+          "status": "active",
+          "pinned": false
+        },
+        {
+          "project": "agent-stats",
+          "conductor": "agent-stats",
+          "status": "active",
+          "pinned": false
+        },
+        {
+          "project": "monitor",
+          "conductor": "monitor",
+          "status": "active",
+          "pinned": false
+        },
+        {
+          "project": "spa-transpose-cv",
+          "conductor": "cv",
+          "status": "active",
+          "pinned": false
+        },
+        {
+          "project": "nc-fullstack",
+          "conductor": "nc-fullstack",
+          "status": "active",
+          "pinned": false
+        },
+        {
+          "project": "pokemon-cards",
+          "conductor": "pokemon",
+          "status": "inactive",
+          "note": "stopped by the owner",
+          "pinned": false
+        },
+        {
+          "project": "previsecours.fr",
+          "conductor": "previsecours",
+          "status": "inactive",
+          "note": "no activity for 16 days",
+          "pinned": false
+        }
+      ],
+      "open": false
+    }
+  ],
+  "relations": [
+    {
+      "from": "owner",
+      "to": "P0",
+      "kind": "owns",
+      "label": "transverse portfolio: swarm + k8s, restarted first"
+    },
+    {
+      "from": "swarm",
+      "to": "P1",
+      "kind": "manages"
+    },
+    {
+      "from": "owner",
+      "to": "swarm",
+      "kind": "delegates",
+      "label": "swarm manages the whole workstation swarm"
+    },
+    {
+      "from": "swarm",
+      "to": "P2",
+      "kind": "manages"
+    },
+    {
+      "from": "swarm",
+      "to": "P3",
+      "kind": "manages"
+    },
+    {
+      "from": "swarm",
+      "to": "P5",
+      "kind": "manages"
+    },
+    {
+      "from": "swarm",
+      "to": "ab-assistant",
+      "kind": "oversees"
+    },
+    {
+      "from": "ab-assistant",
+      "to": "P4",
+      "kind": "manages",
+      "label": "all Airbus activities"
+    },
+    {
+      "from": "st-assistant",
+      "to": "owner",
+      "kind": "assists",
+      "label": "administrative activities, not code projects"
+    },
+    {
+      "from": "radar-immobilier",
+      "to": "geo",
+      "kind": "linked-projects",
+      "label": "two projects of the same portfolio, relations already modelled"
+    },
+    {
+      "from": "ab-assistant",
+      "to": "P4",
+      "kind": "may-launch",
+      "label": "launches P4 sessions on demand, like swarm"
+    }
+  ],
+  "externals": {
+    "$comment": "Owner's relations to other people, who may have their own agents and may not use h2a. To be modelled by h2a (owner order 2026-11-29); empty until h2a provides the model.",
+    "parties": []
+  }
+}

@@ -1,0 +1,240 @@
+{
+  "defaultRemote": "http://localhost:8080",
+  "tunnel": {
+    "namespace": "sentropic-remote",
+    "service": "sentropic-remote-control-plane",
+    "localPort": 8080,
+    "remotePort": 8080,
+    "kubeconfig": "~/.kube/poc.yaml"
+  },
+  "layout": {
+    "maxAgeHours": 240,
+    "maxPerWindow": 30,
+    "sharedWindows": 2,
+    "multiSessionDefault": 1,
+    "groups": [
+      {
+        "title": "P0 · Transverse",
+        "projects": [
+          "poc-k8s",
+          "ubuntu"
+        ],
+        "open": true,
+        "pinned": [
+          {
+            "convId": "fc703350-bfba-4a32-97bf-ce7041335aba",
+            "label": "K8s"
+          },
+          {
+            "convId": "d57bbc1e-26bc-4d40-b785-41d5d425db8b",
+            "label": "swarm"
+          }
+        ],
+        "permanent": true,
+        "managerConvId": "d57bbc1e-26bc-4d40-b785-41d5d425db8b"
+      },
+      {
+        "title": "P1 · Sentropic",
+        "projects": [
+          "sentropic",
+          "sentropic-apps",
+          "h2a",
+          "sent-tech-design-system",
+          "graphify",
+          "sentbase"
+        ],
+        "open": true,
+        "pinned": [
+          {
+            "convId": "21fe3355-ad7d-4071-a387-d54f58576693",
+            "label": "Sentropic"
+          },
+          {
+            "convId": "bca01214-55f4-4ac1-912c-b5e57e389145",
+            "label": "stp-apps"
+          },
+          {
+            "convId": "902cb8f7-eb8e-4897-9640-8b9653fc7d0e",
+            "label": "h2a"
+          },
+          {
+            "convId": "fe9b0873-fc2a-40be-844a-6728d7f3f06f",
+            "label": "ds"
+          },
+          {
+            "convId": "4261c758-ac4a-4087-a849-6c270cd7870c",
+            "label": "engram"
+          },
+          {
+            "convId": "554a8f05-ba98-4adf-b37d-806b300675fb",
+            "label": "sentbase"
+          }
+        ]
+      },
+      {
+        "title": "P2 · SENT-tech infra",
+        "projects": [
+          "sent-tech-assistant",
+          "surch",
+          "openerp",
+          "opendb",
+          "graphlm",
+          "sentech-forge",
+          "mcp-wave"
+        ],
+        "open": true,
+        "pinned": [
+          {
+            "convId": "76dac268-4ddf-4860-8069-c011808d81f8",
+            "label": "st-assistant"
+          },
+          {
+            "convId": "d622deff-8e7a-4700-9f36-6a5101de3304",
+            "label": "surch"
+          },
+          {
+            "convId": "6e632a98-33b8-4ba4-800f-cd73ce0c3f07",
+            "label": "openerp"
+          },
+          {
+            "convId": "a9963a9c-1bf6-478e-a064-82b67bf0a262",
+            "label": "opendb-d1"
+          },
+          {
+            "convId": "5ce42021-f912-4764-9551-94cbb18f816f",
+            "label": "graphlm"
+          },
+          {
+            "convId": "334f095e-0b0b-4b98-b7d8-d6018e3c5eb6",
+            "label": "website"
+          },
+          {
+            "convId": "e7731dc5-26b8-4fce-b137-874d4caad387",
+            "label": "mcp-wave"
+          }
+        ]
+      },
+      {
+        "title": "P3 · SENT-tech activités",
+        "projects": [
+          "radar-immobilier",
+          "radar-immobilier/.lanes/architect",
+          "radar-immobilier/.lanes/conductor",
+          "radar-immobilier/.lanes/extraction",
+          "radar-immobilier/.lanes/infra",
+          "radar-immobilier/.lanes/infra-cdsha",
+          "radar-immobilier/.lanes/infra-job38",
+          "radar-immobilier/.lanes/infra-runjobfix",
+          "radar-immobilier/.lanes/infra-tls",
+          "radar-immobilier/.lanes/infra-uisha",
+          "radar-immobilier/.lanes/recette",
+          "radar-immobilier/.lanes/vues",
+          "geo",
+          "geo/.lanes/archi",
+          "geo/.lanes/jointures",
+          "geo/.lanes/lot",
+          "geo/.lanes/pv",
+          "geo/.lanes/qa",
+          "geo/.lanes/reglement",
+          "geo/.lanes/socle",
+          "geo/.lanes/zones",
+          "tkm",
+          "dev-mtl",
+          "influence",
+          "matchID/matchID",
+          "ax"
+        ],
+        "open": true,
+        "pinned": [
+          {
+            "convId": "6f96395b-9d47-4d92-bd2f-314d91f89e6f",
+            "label": "Immo"
+          },
+          {
+            "convId": "70bd4185-531d-4669-b520-30a2a7c6270a",
+            "label": "geo-cond"
+          },
+          {
+            "convId": "14b95704-e508-426c-a8fe-b6bd698635af",
+            "label": "tkm"
+          },
+          {
+            "convId": "84280617-f879-4254-adc8-7cb799b0cc15",
+            "label": "dev-mtl"
+          },
+          {
+            "convId": "9f7dc0e3-5a26-4e95-ac09-cff8a5c4aca2",
+            "label": "influence"
+          },
+          {
+            "convId": "9a321807-6a6e-4bd7-979f-9e5259d5ef5b",
+            "label": "matchid"
+          },
+          {
+            "convId": "96f36cb6-589e-4aea-8c54-ed0dc8345368",
+            "label": "ax"
+          }
+        ]
+      },
+      {
+        "title": "P4 · Airbus",
+        "projects": [
+          "airbus-activities"
+        ],
+        "open": true,
+        "pinned": [
+          {
+            "convId": "44e0aefe-2e66-4b60-b066-b7d4733ff35a",
+            "label": "ab-assistant"
+          }
+        ]
+      },
+      {
+        "title": "P5 · Autres",
+        "projects": [
+          "cam-ai",
+          "ia-iq",
+          "agent-stats",
+          "monitor",
+          "spa-transpose-cv",
+          "nc-fullstack"
+        ],
+        "open": false,
+        "pinned": []
+      },
+      {
+        "title": "Inactifs",
+        "projects": [
+          "ellio",
+          "aclp-am",
+          "airbus-laptop",
+          "airbus-genair-d2d",
+          "airbus-genair-nc",
+          "airbus-genair-hrpolnav",
+          "airbus-genair-robert",
+          "airbus-genair-cutter",
+          "airbus-ai-roles",
+          "airbus-ontologies",
+          "airbus-appscript-sentropic",
+          "bpmn-canvas",
+          "bpmn-canvas-wt-b2-replay",
+          "bpmn-moddle-py",
+          "kvm",
+          "d2d-kalisto-ssm-main",
+          "airbus-genair-d2d/scratch/kalisto-20261111",
+          "pokemon-cards",
+          "previsecours.fr"
+        ],
+        "open": false
+      }
+    ],
+    "panelSide": "left"
+  },
+  "h2a": {
+    "enabled": false,
+    "command": "h2a mcp-serve --auto-open --auto-upgrade --wake auto"
+  },
+  "llmMesh": {
+    "enabled": false
+  }
+}
