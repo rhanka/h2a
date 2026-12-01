@@ -219,10 +219,10 @@ describe("Increment 2 / ARCH.md §1 L1.1 & §2 — identity, raw JSON persistenc
             open: true,
             permanent: true,
             pinned: [
-              { convId: "fc703350-bfba-4a32-97bf-ce7041335aba", label: "K8s" },
-              { convId: "d57bbc1e-26bc-4d40-b785-41d5d425db8b", label: "swarm" },
+              { convId: "f0000000-0000-4000-8000-000000001074", label: "K8s" },
+              { convId: "f0000000-0000-4000-8000-000000000931", label: "swarm" },
             ],
-            managerConvId: "d57bbc1e-26bc-4d40-b785-41d5d425db8b",
+            managerConvId: "f0000000-0000-4000-8000-000000000931",
             customGroupMeta: { swarmManaged: true },
           },
           {
@@ -230,7 +230,7 @@ describe("Increment 2 / ARCH.md §1 L1.1 & §2 — identity, raw JSON persistenc
             title: "P1 · Sentropic",
             projects: ["sentropic", "h2a"],
             open: true,
-            pinned: [{ convId: "21fe3355-ad7d-4071-a387-d54f58576693", label: "Sentropic" }],
+            pinned: [{ convId: "f0000000-0000-4000-8000-000000000149", label: "Sentropic" }],
           },
           {
             // A second group whose title literally equals ULID_P1 -> id MUST win before title!
@@ -388,15 +388,15 @@ describe("Increment 2 / ARCH.md §1 L1.1 & §2 — identity, raw JSON persistenc
             projects: ["ubuntu"],
             open: true,
             permanent: true,
-            pinned: [{ convId: "d57bbc1e-26bc-4d40-b785-41d5d425db8b", label: "swarm" }],
-            managerConvId: "d57bbc1e-26bc-4d40-b785-41d5d425db8b",
+            pinned: [{ convId: "f0000000-0000-4000-8000-000000000931", label: "swarm" }],
+            managerConvId: "f0000000-0000-4000-8000-000000000931",
           },
           {
             id: ULID_P4,
             title: "P4",
-            projects: ["ab-assistant"],
+            projects: ["a12-abcdefgh"],
             open: true,
-            pinned: [{ convId: "44444444-4444-4444-8444-444444444444", label: "ab-assistant" }],
+            pinned: [{ convId: "44444444-4444-4444-8444-444444444444", label: "a12-abcdefgh" }],
           },
         ],
       },
@@ -498,17 +498,17 @@ describe("Increment 2 / ARCH.md §1 L1.2 — closed group control, remote closed
       multiSession: {},
       multiSessionDefault: 1,
       groups: [
-        { id: ULID_P4, title: "P4 · Closed", projects: ["airbus"], open: false },
+        { id: ULID_P4, title: "P4 · Closed", projects: ["client"], open: false },
       ],
     };
 
     const sessions = [
       {
-        project: "airbus",
+        project: "client",
         mtimeMs: 2_000,
         tool: "claude" as const,
         sid: "11111111-1111-4111-8111-111111111101",
-        cwd: join(home, "src", "airbus"),
+        cwd: join(home, "src", "client"),
         origin: "registry" as const,
         label: "ab-1",
         hostKind: "local-native" as const,
@@ -516,11 +516,11 @@ describe("Increment 2 / ARCH.md §1 L1.2 — closed group control, remote closed
         restoreClass: "human" as const,
       },
       {
-        project: "airbus",
+        project: "client",
         mtimeMs: 1_000,
         tool: "claude" as const,
         sid: "11111111-1111-4111-8111-111111111102",
-        cwd: join(home, "src", "airbus"),
+        cwd: join(home, "src", "client"),
         origin: "registry" as const,
         label: "ab-2",
         hostKind: "local-native" as const,
@@ -1251,7 +1251,7 @@ describe("Increment 2 / ARCH.md §1 L2.1 & L2.2 — sub-agents projection, ident
         cwd: join(home, "src", "swarm"),
         tmuxSession: "h2a-Swarm",
         label: "Swarm",
-        convId: "d57bbc1e-26bc-4d40-b785-41d5d425db8b",
+        convId: "f0000000-0000-4000-8000-000000000931",
         enrolledAt: nowIso,
         lastSeenAt: nowIso,
         source: "run",
@@ -1325,7 +1325,7 @@ describe("Increment 2 / ARCH.md §1 L2.1 & L2.2 — sub-agents projection, ident
                     title: "P0",
                     projects: ["swarm"],
                     open: true,
-                    pinned: [{ convId: "d57bbc1e-26bc-4d40-b785-41d5d425db8b", label: "Swarm" }],
+                    pinned: [{ convId: "f0000000-0000-4000-8000-000000000931", label: "Swarm" }],
                   },
                 ],
               },
@@ -1438,7 +1438,7 @@ describe("Increment 2 / ARCH.md §1 L2.1 & L2.2 — sub-agents projection, ident
         cwd: join(home, "src", "swarm"),
         tmuxSession: "h2a-Swarm",
         label: "Swarm",
-        convId: "d57bbc1e-26bc-4d40-b785-41d5d425db8b",
+        convId: "f0000000-0000-4000-8000-000000000931",
         enrolledAt: nowIso,
         lastSeenAt: nowIso,
         source: "run",
@@ -1530,7 +1530,7 @@ describe("Increment 2 / ARCH.md §1 L2.1 & L2.2 — sub-agents projection, ident
                     title: "P0",
                     projects: ["swarm"],
                     open: true,
-                    pinned: [{ convId: "d57bbc1e-26bc-4d40-b785-41d5d425db8b", label: "Swarm" }],
+                    pinned: [{ convId: "f0000000-0000-4000-8000-000000000931", label: "Swarm" }],
                   },
                 ],
               },
@@ -1640,7 +1640,7 @@ describe("Increment 2 / ARCH.md §1 L2.1 & L2.2 — sub-agents projection, ident
         cwd: join(home, "src", "swarm"),
         tmuxSession: "h2a-Swarm",
         label: "Swarm",
-        convId: "d57bbc1e-26bc-4d40-b785-41d5d425db8b",
+        convId: "f0000000-0000-4000-8000-000000000931",
         enrolledAt: nowIso,
         lastSeenAt: nowIso,
         source: "run",
@@ -1722,10 +1722,10 @@ describe("Increment 2 / ARCH.md §1 L2.1 & L2.2 — sub-agents projection, ident
     mkdirSync(store, { recursive: true });
     const convId = "44444444-4444-4444-8444-444444444444";
     const now = new Date().toISOString();
-    const common = { kind: "local-native", cwd: join(home, "src", "airbus"), tool: "codex",
+    const common = { kind: "local-native", cwd: join(home, "src", "client"), tool: "codex",
       enrolledAt: now, lastSeenAt: now, source: "run" };
     writeFileSync(registryPath, JSON.stringify({ version: 1, entries: [
-      { ...common, id: "airbus", convId, tmuxSession: "h2a-airbus", sessionClass: "human" },
+      { ...common, id: "client", convId, tmuxSession: "h2a-client", sessionClass: "human" },
       { ...common, id: "proof", tmuxSession: "h2a-proof", pid: 44007, sessionClass: "background" },
       { ...common, id: "unlinked", tmuxSession: "h2a-unlinked", pid: 44008, sessionClass: "background" },
     ] }));
@@ -1734,12 +1734,12 @@ describe("Increment 2 / ARCH.md §1 L2.1 & L2.2 — sub-agents projection, ident
     }) + "\n");
     writeFileSync(join(store, "mcp-delegations.jsonl"), JSON.stringify({
       version: 1, origin: "mcp:h2a_run", workerTmuxSession: "h2a-proof", workerPid: 44007,
-      delegatorTmuxSession: "h2a-airbus", delegatorInstance: "claude:Airbus:01", recordedAt: now,
+      delegatorTmuxSession: "h2a-client", delegatorInstance: "claude:Client:01", recordedAt: now,
     }) + "\n");
     const snapshot = await buildLiveRightPanelSnapshot({
       home, env: {}, registryPath, currentSessionId: "", consultationMode: true,
       config: { layout: { groups: [{
-        title: "Airbus", open: true, projects: ["airbus"], pinned: [{ convId, label: "ab-assistant" }],
+        title: "Client", open: true, projects: ["client"], pinned: [{ convId, label: "a12-abcdefgh" }],
       }] } },
       collectNative: async () => makeInventory([]),
       trackSources: [],
@@ -1802,12 +1802,12 @@ describe("Increment 2 / ARCH.md §1 L2.1 & L2.2 — sub-agents projection, ident
                   {
                     id: ULID_P4,
                     title: "P4",
-                    projects: ["ab-assistant"],
+                    projects: ["a12-abcdefgh"],
                     open: true,
                     pinned: [
                       {
                         convId: "44444444-4444-4444-8444-444444444444",
-                        label: "ab-assistant",
+                        label: "a12-abcdefgh",
                       },
                     ],
                   },

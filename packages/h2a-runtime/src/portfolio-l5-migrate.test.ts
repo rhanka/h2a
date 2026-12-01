@@ -64,9 +64,9 @@ describe("L5 migration: four steps on the owner dataset", () => {
     expect(titles).toEqual([
       "Transverse",
       "Sentropic",
-      "SENT-tech infra",
-      "SENT-tech activités",
-      "Airbus",
+      "Portfolio infra",
+      "Portfolio activités",
+      "Client",
       "Autres",
     ]);
     expect(groups.map((g) => g.order)).toEqual([0, 1, 2, 3, 4, 5]);
@@ -83,12 +83,12 @@ describe("L5 migration: four steps on the owner dataset", () => {
     const { result } = migrateFresh();
     const { groups } = layoutOf(result);
     expect(groups.find((g) => g.title === "Autres")).toMatchObject({ open: false });
-    expect(groups.find((g) => g.title === "Airbus")).toMatchObject({ open: true });
+    expect(groups.find((g) => g.title === "Client")).toMatchObject({ open: true });
     const p0 = groups.find((g) => g.title === "Transverse")!;
     expect(p0).toMatchObject({
       permanent: true,
       open: true,
-      managerConvId: "d57bbc1e-26bc-4d40-b785-41d5d425db8b",
+      managerConvId: "f0000000-0000-4000-8000-000000000931",
     });
     expect((p0.pinned ?? []).map((p) => p.label)).toEqual(["K8s", "swarm"]);
   });
@@ -96,44 +96,44 @@ describe("L5 migration: four steps on the owner dataset", () => {
   it("reintegrates the 19 inactive projects into their homes (O1 provisional, nothing frozen)", () => {
     const { result } = migrateFresh();
     const { groups, inactiveProjects } = layoutOf(result);
-    const p3 = groups.find((g) => g.title === "SENT-tech activités")!;
-    const p4 = groups.find((g) => g.title === "Airbus")!;
+    const p3 = groups.find((g) => g.title === "Portfolio activités")!;
+    const p4 = groups.find((g) => g.title === "Client")!;
     const p5 = groups.find((g) => g.title === "Autres")!;
-    // ellio back in P3 (26 legacy paths + ellio = 27 with lanes).
-    expect(p3.projects).toContain("ellio");
+    // p15-a back in P3 (26 legacy paths + p15-a = 27 with lanes).
+    expect(p3.projects).toContain("p15-a");
     expect(p3.projects).toHaveLength(27);
-    // 16 Airbus workspaces back in P4 (1 active + 16 inactive = 17).
+    // 16 Client workspaces back in P4 (1 active + 16 inactive = 17).
     expect(p4.projects).toHaveLength(17);
-    expect(p4.projects).toContain("airbus-activities");
-    expect(p4.projects).toContain("aclp-am");
-    expect(p4.projects).toContain("airbus-genair-d2d/scratch/kalisto-20261111");
-    // pokemon + previsecours back in P5 (6 active + 2 inactive = 8).
+    expect(p4.projects).toContain("p20-abcdefghijklm");
+    expect(p4.projects).toContain("p21-abc");
+    expect(p4.projects).toContain("p23-abcdefghijklm/scratch/p36-abcdefghijkl");
+    // a21-abc + a22-abcdefgh back in P5 (6 active + 2 inactive = 8).
     expect(p5.projects).toHaveLength(8);
-    expect(p5.projects).toContain("pokemon-cards");
-    expect(p5.projects).toContain("previsecours.fr");
+    expect(p5.projects).toContain("p43-abcdefghi");
+    expect(p5.projects).toContain("p44-abcdefghijk");
     // All 19 inscribed in the transversal filter; no Inactifs group.
     expect(inactiveProjects).toHaveLength(19);
-    expect(inactiveProjects).toContain("ellio");
-    expect(inactiveProjects).toContain("pokemon-cards");
+    expect(inactiveProjects).toContain("p15-a");
+    expect(inactiveProjects).toContain("p43-abcdefghi");
     expect(result.stats.inactifsGroupDropped).toBe(true);
     expect(groups.some((g) => g.title === "Inactifs")).toBe(false);
-    // O1 provisional: website/mcp-wave/ax keep current homes P2/P2/P3.
-    const p2 = groups.find((g) => g.title === "SENT-tech infra")!;
-    expect(p2.projects).toContain("sentech-forge");
-    expect(p2.projects).toContain("mcp-wave");
-    expect(p3.projects).toContain("ax");
-    expect((p2.pinned ?? []).map((p) => p.label)).toContain("website");
-    expect((p2.pinned ?? []).map((p) => p.label)).toContain("mcp-wave");
-    expect((p3.pinned ?? []).map((p) => p.label)).toContain("ax");
+    // O1 provisional: a07-abc/p11-abcd/pj keep current homes P2/P2/P3.
+    const p2 = groups.find((g) => g.title === "Portfolio infra")!;
+    expect(p2.projects).toContain("p10-abcdefghi");
+    expect(p2.projects).toContain("p11-abcd");
+    expect(p3.projects).toContain("pj");
+    expect((p2.pinned ?? []).map((p) => p.label)).toContain("a07-abc");
+    expect((p2.pinned ?? []).map((p) => p.label)).toContain("p11-abcd");
+    expect((p3.pinned ?? []).map((p) => p.label)).toContain("pj");
   });
 
   it("preserves nested paths, lanes, and worktrees", () => {
     const { result } = migrateFresh();
     const { groups } = layoutOf(result);
-    const p3 = groups.find((g) => g.title === "SENT-tech activités")!;
-    expect(p3.projects).toContain("matchID/matchID");
+    const p3 = groups.find((g) => g.title === "Portfolio activités")!;
+    expect(p3.projects).toContain("p18-abc/p18-abc");
     expect(p3.projects.filter((p) => p.includes("/.lanes/")).length).toBeGreaterThan(0);
-    expect(p3.projects).toContain("radar-immobilier/.lanes/architect");
+    expect(p3.projects).toContain("p12-abcdefghijkl/.lanes/architect");
   });
 
   it("is idempotent: a second run on the migrated output is byte-stable", () => {
@@ -197,7 +197,7 @@ describe("L5 migration: four steps on the owner dataset", () => {
       title: "Swarm",
       projects: ["ubuntu"],
       open: true,
-      pinned: [{ convId: "d57bbc1e-26bc-4d40-b785-41d5d425db8b", label: "swarm" }],
+      pinned: [{ convId: "f0000000-0000-4000-8000-000000000931", label: "swarm" }],
     });
     let at = 0;
     const result = migratePortfolios({
@@ -247,7 +247,7 @@ describe("L5 migration: four steps on the owner dataset", () => {
 describe("L5 secondary links: home elsewhere launches zero here", () => {
   it("opening B launches zero sessions for W homed in closed A", () => {
     const elig = eligiblePin(
-      { convId: "21fe3355-ad7d-4071-a387-d54f58576693", label: "w" },
+      { convId: "f0000000-0000-4000-8000-000000000149", label: "w" },
       {
         envelopeOk: true,
         group: { title: "B", projects: ["w"], open: true, pinned: [] },

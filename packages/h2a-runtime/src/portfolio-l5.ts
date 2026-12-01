@@ -439,8 +439,8 @@ function isActiveHomeMember(
     (p) => p === workspace || p.toLowerCase() === workspace.toLowerCase(),
   );
   if (!inProjects) {
-    // Also accept repo-segment match (e.g. pin workspace `opendb` for
-    // project path `opendb` or nested `matchID/matchID`).
+    // Also accept repo-segment match (e.g. pin workspace `p08-ab` for
+    // project path `p08-ab` or nested `p18-abc/p18-abc`).
     const seg = workspace.split("/").pop()?.toLowerCase() ?? "";
     const hit = projects.some((p) => {
       const pSeg = p.split("/").pop()?.toLowerCase() ?? "";

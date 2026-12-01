@@ -494,12 +494,12 @@ class FakeInput extends EventEmitter {
 function stationConfig(): RemoteCliConfig {
   const groups = [
     { title: "Transverse", order: 0, open: true, projects: ["poc-k8s", "ubuntu"], pinned: [
-      { convId: "fc703350-bfba-4a32-97bf-ce7041335aba", label: "K8s" },
+      { convId: "f0000000-0000-4000-8000-000000001074", label: "K8s" },
     ] },
     { title: "Sentropic", order: 1, open: true, projects: ["sentropic", "h2a"], pinned: [
-      { convId: "21fe3355-ad7d-4071-a387-d54f58576693", label: "Sentropic" },
+      { convId: "f0000000-0000-4000-8000-000000000149", label: "Sentropic" },
     ] },
-    { title: "Inactifs", order: 5, open: false, projects: ["ellio", "kvm"] },
+    { title: "Inactifs", order: 5, open: false, projects: ["p15-a", "p34"] },
   ];
   const layout = normalizeLayoutConfig({ panelSide: "left", groups: groups as never });
   return { layout: layout as never };

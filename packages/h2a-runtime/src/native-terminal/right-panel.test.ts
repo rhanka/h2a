@@ -1265,7 +1265,7 @@ describe("L1 — collapsible portfolios (open: true|false)", () => {
           title: "portfolio 4",
           open: false,
           sessionCount: 11,
-          sessions: [{ id: "hidden-live", label: "ab-assistant", status: "running" }],
+          sessions: [{ id: "hidden-live", label: "a12-abcdefgh", status: "running" }],
           restorable: [],
         },
       ],
@@ -1290,7 +1290,7 @@ describe("L1 — collapsible portfolios (open: true|false)", () => {
     expect(rendered.some((l) => l.includes("▾ portfolio 1"))).toBe(true);
     expect(rendered.some((l) => l.includes("▸ portfolio 4"))).toBe(true);
     expect(rendered.some((l) => l.includes("portfolio 1 ("))).toBe(false);
-    expect(rendered.some((l) => l.includes("ab-assistant"))).toBe(false);
+    expect(rendered.some((l) => l.includes("a12-abcdefgh"))).toBe(false);
 
     // One click on closed portfolio 4 opens it and selects its tab.
     const yClosed = rowOf(out, "▸ portfolio 4");
