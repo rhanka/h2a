@@ -106,6 +106,37 @@ export const RIGHT_PANEL_AUTO_MAX_WIDTH = 64;
 /** Upper bound of a width chosen by hand (keys, footer buttons, state file). */
 export const RIGHT_PANEL_ADJUST_MAX_WIDTH = 120;
 export const RIGHT_PANEL_WIDTH_STEP = 4;
+/**
+ * Share of the panel height taken by the bottom zone (Décisions/Suivi tab bar
+ * and its rows), in percent: 30 % by default, adjustable by hand from 20 % to
+ * 50 % (drag of the separator, `K`/`J` or Shift+↑/↓). The tree keeps the rest.
+ */
+export const RIGHT_PANEL_BOTTOM_DEFAULT_PERCENT = 30;
+export const RIGHT_PANEL_BOTTOM_MIN_PERCENT = 20;
+export const RIGHT_PANEL_BOTTOM_MAX_PERCENT = 50;
+export const RIGHT_PANEL_BOTTOM_STEP_PERCENT = 5;
+
+/** Keep a bottom-zone share inside 20–50 %, with one decimal. */
+export function clampBottomPercent(percent: number): number {
+  if (!Number.isFinite(percent)) return RIGHT_PANEL_BOTTOM_DEFAULT_PERCENT;
+  const bounded = Math.min(
+    RIGHT_PANEL_BOTTOM_MAX_PERCENT,
+    Math.max(RIGHT_PANEL_BOTTOM_MIN_PERCENT, percent),
+  );
+  return Math.round(bounded * 10) / 10;
+}
+
+/**
+ * Rows of the bottom zone (tab bar included) for a panel of `panelRows` rows,
+ * never under 20 % nor over 50 % of the panel height.
+ */
+export function bottomZoneRows(panelRows: number, percent: number): number {
+  if (!(panelRows > 0)) return 0;
+  const low = Math.ceil((panelRows * RIGHT_PANEL_BOTTOM_MIN_PERCENT) / 100);
+  const high = Math.max(low, Math.floor((panelRows * RIGHT_PANEL_BOTTOM_MAX_PERCENT) / 100));
+  const wanted = Math.round((panelRows * clampBottomPercent(percent)) / 100);
+  return Math.min(high, Math.max(low, wanted));
+}
 
 /**
  * Proportional panel width for a terminal of `totalCols` columns: 30 % of the
@@ -523,6 +554,8 @@ export type RightPanelAction =
       sessionId?: string;
     }
   | { type: "resize-panel"; width: number }
+  /** Bottom-zone share changed by hand; `commit` marks the end of the gesture. */
+  | { type: "resize-bottom"; percent: number; commit: boolean }
   | { type: "activate-restorable-row"; key: string }
   | { type: "select-decision"; index: number; decisionId?: string }
   | { type: "activate-decision"; index: number; decisionId?: string }
@@ -2049,6 +2082,14 @@ export class RightPanelController {
   #viewFooterRow: number | undefined;
   #modeBarRow: number | undefined;
   #resizeFooterRow: number | undefined;
+  /** Share of the panel height given to the bottom zone (20–50 %). */
+  #bottomPercent: number = RIGHT_PANEL_BOTTOM_DEFAULT_PERCENT;
+  /** Row of the draggable separator between the tree and the bottom zone. */
+  #dividerRow: number | undefined;
+  #lastPanelRows = 0;
+  #lastFooterRows = 0;
+  /** Separator drag in progress; `motion` = button-motion reporting enabled by the panel. */
+  #bottomDrag: { motion: boolean } | undefined;
 
   constructor(opts: {
     stdout: PanelStdout;
@@ -2060,6 +2101,8 @@ export class RightPanelController {
     autoWidth?: boolean;
     /** Width chosen by hand in an earlier run (wins over the automatic one). */
     userWidth?: number;
+    /** Bottom-zone share chosen by hand in an earlier run (20–50 %). */
+    bottomPercent?: number;
     resizable?: boolean;
     clickActivates?: boolean;
     groupRestorable?: boolean;
@@ -2082,6 +2125,9 @@ export class RightPanelController {
     this.#resizable = opts.resizable === true;
     this.#userWidth =
       opts.userWidth !== undefined ? clampRightPanelUserWidth(opts.userWidth) : undefined;
+    if (opts.bottomPercent !== undefined) {
+      this.#bottomPercent = clampBottomPercent(opts.bottomPercent);
+    }
     this.#clickActivates = opts.clickActivates === true;
     this.#groupRestorable = opts.groupRestorable === true;
     this.#showPortfolios = opts.showPortfolios === true;
@@ -2144,6 +2190,27 @@ export class RightPanelController {
   /** Width the panel takes when open, in columns. */
   width(): number {
     return this.#width;
+  }
+
+  /** Share of the panel height given to the Décisions/Suivi zone, in percent. */
+  bottomPercent(): number {
+    return this.#bottomPercent;
+  }
+
+  /**
+   * Set the bottom-zone share (clamped to 20–50 %). The tree keeps its scroll
+   * offset and its selected row stays visible. Returns whether it changed.
+   */
+  setBottomPercent(percent: number): boolean {
+    const next = clampBottomPercent(percent);
+    if (next === this.#bottomPercent) return false;
+    this.#bottomPercent = next;
+    const panelRows = this.#lastPanelRows > 0 ? this.#lastPanelRows : this.geometry().panelRows;
+    if (panelRows > 0) {
+      this.#lastTopViewportRows = this.#layoutRows(panelRows).topViewportRows;
+      this.#ensureTreeSelectionVisible();
+    }
+    return true;
   }
 
   /**
@@ -3292,7 +3359,7 @@ export class RightPanelController {
     this.#stdout.write(out);
   }
 
-  #buildHeaderLine(width: number): string {
+  #buildHeaderLine(width: number, scrollMarker?: string): string {
     if (this.#slashPrompt !== undefined) {
       return truncate(`${this.#slashPrompt}_`, width);
     }
@@ -3307,7 +3374,26 @@ export class RightPanelController {
       baseHeader === "portefeuilles" || baseHeader === "portfolios"
         ? "Portefeuilles"
         : baseHeader;
+    if (scrollMarker !== undefined && width >= 8) {
+      return `${truncateFit(formattedHeader, width - 2, true)}${this.#styleSgr(scrollMarker, "\x1b[2m")}`;
+    }
     return truncate(formattedHeader, width);
+  }
+
+  /**
+   * Separator between the tree and the bottom zone: a dim rule with a small
+   * grip in the middle (drag it to resize the bottom zone) and a ▼ near its
+   * right end while tree rows remain below the viewport.
+   */
+  #buildDividerLine(width: number, treeBelow: boolean): string {
+    const chars = Array.from("─".repeat(width));
+    if (width >= 12) {
+      const mid = Math.floor((width - 3) / 2);
+      for (let i = 0; i < 3; i += 1) chars[mid + i] = "═";
+    }
+    if (treeBelow && width >= 4) chars[width - 2] = "▼";
+    const text = chars.join("");
+    return this.#bottomDrag ? this.#styleSgr(text, "\x1b[1m") : this.#styleSgr(text, "\x1b[2m");
   }
 
   #buildModeBarAndSpans(
@@ -3315,6 +3401,7 @@ export class RightPanelController {
     width: number,
     scope: ResolvedScopeContext | undefined,
     compactResize: boolean,
+    scrollMarker?: string,
   ): {
     modeLine: string;
     spans: ViewHitSpan[];
@@ -3347,21 +3434,35 @@ export class RightPanelController {
     const leftText = `${modePrefix}${scopeSuffix}`;
     const resizeSpans: ResizeHitSpan[] = [];
     const buttons = "[-] [+]";
+    // Discreet ▲/▼ markers of the bottom zone, right-aligned (2 columns).
+    const marker =
+      scrollMarker !== undefined && width >= panelDisplayColumns(modePrefix) + 3
+        ? scrollMarker
+        : undefined;
+    const markerCols = marker !== undefined ? 2 : 0;
+    const styledMarker = marker !== undefined ? this.#styleSgr(marker, "\x1b[2m") : "";
     if (
       compactResize &&
       this.#resizable &&
-      width >= panelDisplayColumns(modePrefix) + 2 + buttons.length
+      width >= panelDisplayColumns(modePrefix) + 2 + buttons.length + markerCols
     ) {
-      const availForLeft = width - buttons.length - 1;
+      const availForLeft = width - buttons.length - 1 - markerCols;
       const fittedLeft = truncateFit(leftText, availForLeft, false);
-      const pad = Math.max(1, width - panelDisplayColumns(fittedLeft) - buttons.length);
+      const pad = Math.max(1, width - panelDisplayColumns(fittedLeft) - buttons.length - markerCols);
       const btnCol = panelStartCol + panelDisplayColumns(fittedLeft) + pad;
       resizeSpans.push(
         { delta: -RIGHT_PANEL_WIDTH_STEP, startCol: btnCol, endCol: btnCol + 2 },
         { delta: RIGHT_PANEL_WIDTH_STEP, startCol: btnCol + 4, endCol: btnCol + 6 },
       );
       return {
-        modeLine: truncate(`${fittedLeft}${" ".repeat(pad)}${buttons}`, width),
+        modeLine: `${truncate(`${fittedLeft}${" ".repeat(pad)}${buttons}`, width - markerCols)}${styledMarker}`,
+        spans,
+        resizeSpans,
+      };
+    }
+    if (marker !== undefined) {
+      return {
+        modeLine: `${truncate(leftText, width - markerCols)}${styledMarker}`,
         spans,
         resizeSpans,
       };
@@ -3842,6 +3943,7 @@ export class RightPanelController {
     this.#viewFooterRow = undefined;
     this.#modeBarRow = undefined;
     this.#resizeFooterRow = undefined;
+    this.#dividerRow = undefined;
 
     if (!this.isOpen()) {
       const marker = this.#snapshot.degraded
@@ -3884,26 +3986,13 @@ export class RightPanelController {
     const treeRows = this.#buildTreeRows(width, panelStartCol);
     const bottomRows = this.#buildBottomRows(width, scope);
 
-    const hasFooterRow = panelRows >= 15;
+    const { hasFooterRow, hasDivider, bottomHeight, topViewportRows } = this.#layoutRows(panelRows);
     const hintLines = hasFooterRow ? this.#hintLines(width, panelRows) : [];
-    const hasDivider = panelRows >= 11;
-    const overheadRows =
-      1 + // header "Portefeuilles"
-      (hasDivider ? 1 : 0) +
-      1 + // mode bar "[Décisions] Suivi · <scope>"
-      (hasFooterRow ? 1 : 0);
-    const availContent = Math.max(2, panelRows - overheadRows);
-
-    const minBottom = availContent >= 5 ? 2 : 1;
-    const desiredBottom = Math.max(
-      minBottom,
-      Math.min(bottomRows.length + 1, Math.floor(availContent * 0.38)),
-    );
-    const bottomHeight = Math.min(availContent - 1, desiredBottom);
     const delegationNote = bottomHeight >= 2 ? scope?.delegationNote : undefined;
     const bottomViewportRows = bottomHeight - (delegationNote ? 1 : 0);
-    const topViewportRows = Math.max(1, availContent - bottomHeight);
 
+    this.#lastPanelRows = panelRows;
+    this.#lastFooterRows = hasFooterRow ? 1 : 0;
     this.#lastTopViewportRows = topViewportRows;
     this.#lastBottomViewportRows = bottomViewportRows;
     this.#lastViewportRows = topViewportRows;
@@ -3914,6 +4003,12 @@ export class RightPanelController {
     const topOffset = Math.max(0, Math.min(maxTopScroll, this.#sessionScrollOffset));
     this.#sessionScrollOffset = topOffset;
     const visibleTop = treeRows.slice(topOffset, topOffset + topViewportRows);
+    const treeAbove = topOffset > 0;
+    const treeBelow = topOffset + topViewportRows < treeRows.length;
+    // Discreet scroll markers: ▲ on the title row, ▼ on the separator.
+    if (treeAbove || (treeBelow && !hasDivider)) {
+      lines[0] = this.#buildHeaderLine(width, `${treeAbove ? "▲" : " "}${treeBelow && !hasDivider ? "▼" : " "}`);
+    }
     const blank = " ".repeat(width);
     for (let i = 0; i < topViewportRows; i += 1) {
       const item = visibleTop[i];
@@ -3934,9 +4029,14 @@ export class RightPanelController {
     }
 
     if (hasDivider) {
-      lines.push(this.#styleSgr("─".repeat(width), "\x1b[2m"));
+      this.#dividerRow = lines.length + 1;
+      lines.push(this.#buildDividerLine(width, treeBelow));
     }
 
+    const maxBottomScroll = Math.max(0, bottomRows.length - bottomViewportRows);
+    const bottomOffset = Math.max(0, Math.min(maxBottomScroll, this.#bottomScrollOffset));
+    const bottomAbove = bottomOffset > 0;
+    const bottomBelow = bottomOffset + bottomViewportRows < bottomRows.length;
     const modeBarRow = lines.length + 1;
     this.#modeBarRow = modeBarRow;
     const { modeLine, spans: viewSpans, resizeSpans: compactResize } = this.#buildModeBarAndSpans(
@@ -3944,6 +4044,7 @@ export class RightPanelController {
       width,
       scope,
       !hasFooterRow,
+      bottomAbove || bottomBelow ? `${bottomAbove ? "▲" : " "}${bottomBelow ? "▼" : " "}` : undefined,
     );
     this.#viewHitSpans = viewSpans;
     this.#viewFooterRow = modeBarRow;
@@ -3953,8 +4054,6 @@ export class RightPanelController {
       this.#resizeFooterRow = modeBarRow;
     }
 
-    const maxBottomScroll = Math.max(0, bottomRows.length - bottomViewportRows);
-    const bottomOffset = Math.max(0, Math.min(maxBottomScroll, this.#bottomScrollOffset));
     this.#bottomScrollOffset = bottomOffset;
     this.#decisionScrollOffset = bottomOffset;
     const visibleBottom = bottomRows.slice(bottomOffset, bottomOffset + bottomViewportRows);
@@ -3987,6 +4086,47 @@ export class RightPanelController {
     }
 
     return lines;
+  }
+
+  /**
+   * Vertical layout of the open panel: title row, tree viewport, separator,
+   * bottom zone (tab bar + rows, 30 % of the panel by default, 20–50 %), and
+   * the footer row. The tree keeps every remaining row.
+   */
+  #layoutRows(panelRows: number): {
+    hasFooterRow: boolean;
+    hasDivider: boolean;
+    bottomHeight: number;
+    topViewportRows: number;
+  } {
+    const hasFooterRow = panelRows >= 15;
+    const hasDivider = panelRows >= 11;
+    const overheadRows =
+      1 + // header "Portefeuilles"
+      (hasDivider ? 1 : 0) +
+      1 + // mode bar "[Décisions] Suivi · <scope>"
+      (hasFooterRow ? 1 : 0);
+    const availContent = Math.max(2, panelRows - overheadRows);
+    const minBottom = availContent >= 5 ? 2 : 1;
+    // The zone counts its tab bar: its rows below the tab bar are one less.
+    const zoneRows = bottomZoneRows(panelRows, this.#bottomPercent);
+    const bottomHeight = Math.max(1, Math.min(availContent - 1, Math.max(minBottom, zoneRows - 1)));
+    const topViewportRows = Math.max(1, availContent - bottomHeight);
+    return { hasFooterRow, hasDivider, bottomHeight, topViewportRows };
+  }
+
+  /** Keep the selected tree row inside the tree viewport (scroll offset only). */
+  #ensureTreeSelectionVisible(): void {
+    const geom = this.geometry();
+    const width = Math.max(1, geom.reservedCols);
+    const treeRows = this.#buildTreeRows(width, geom.panelStartCol || 1);
+    const selIdx = treeRows.findIndex((r) => r.isSelected === true);
+    if (selIdx < 0) return;
+    const vp = Math.max(1, this.#lastTopViewportRows);
+    let off = this.#sessionScrollOffset;
+    if (selIdx < off) off = selIdx;
+    else if (selIdx >= off + vp) off = selIdx - vp + 1;
+    this.#sessionScrollOffset = Math.max(0, Math.min(Math.max(0, treeRows.length - vp), off));
   }
 
   #ensureSelectedRowVisible(): void {
@@ -4261,6 +4401,12 @@ export class RightPanelController {
       if (this.#resizable && (event.char === "+" || event.char === "-")) {
         return this.#resizeBy(event.char === "+" ? RIGHT_PANEL_WIDTH_STEP : -RIGHT_PANEL_WIDTH_STEP);
       }
+      if (event.char === "K" || event.char === "J") {
+        // Move the separator up (K: larger bottom zone) or down (J).
+        return this.#resizeBottomBy(
+          event.char === "K" ? RIGHT_PANEL_BOTTOM_STEP_PERCENT : -RIGHT_PANEL_BOTTOM_STEP_PERCENT,
+        );
+      }
       if (event.char === "a" && this.#groupRestorable && this.#focusZone === "tree") {
         const cur = this.#treeEntries()[this.#treeCursor];
         const curTab =
@@ -4334,7 +4480,16 @@ export class RightPanelController {
       };
     }
 
+    if (event.type === "page") {
+      return this.#pageFocusedZone(event.direction);
+    }
+
     if (event.type === "nav") {
+      if (event.shift === true && (event.direction === "up" || event.direction === "down")) {
+        return this.#resizeBottomBy(
+          event.direction === "up" ? RIGHT_PANEL_BOTTOM_STEP_PERCENT : -RIGHT_PANEL_BOTTOM_STEP_PERCENT,
+        );
+      }
       if (event.direction === "up") return this.#moveSelection(-1);
       if (event.direction === "down") return this.#moveSelection(1);
       if (this.#focusZone === "tree") {
@@ -4470,6 +4625,74 @@ export class RightPanelController {
     }
 
     return { dirty: false, actions: [] };
+  }
+
+  /**
+   * Move the separator to row `y` while dragging: the bottom zone takes the
+   * rows from the separator to its last row (20–50 % of the panel). With
+   * `commit`, the gesture ends and the share is to be remembered.
+   */
+  #dragBottomTo(y: number, commit: boolean): { dirty: boolean; actions: RightPanelAction[] } {
+    const panelRows = this.#lastPanelRows;
+    let changed = false;
+    if (panelRows > 0) {
+      const lastContentRow = panelRows - this.#lastFooterRows;
+      const zoneRows = lastContentRow - y;
+      changed = this.setBottomPercent((zoneRows * 100) / panelRows);
+    }
+    if (!commit) {
+      return {
+        dirty: changed,
+        actions: changed
+          ? [{ type: "resize-bottom", percent: this.#bottomPercent, commit: false }]
+          : [],
+      };
+    }
+    const drag = this.#bottomDrag;
+    this.#bottomDrag = undefined;
+    if (drag?.motion) this.#stdout.write("\x1b[?1002l");
+    return {
+      dirty: true,
+      actions: [{ type: "resize-bottom", percent: this.#bottomPercent, commit: true }],
+    };
+  }
+
+  /** Keyboard resize of the bottom zone (`K`/`J`, Shift+↑/↓), by 5 % steps. */
+  #resizeBottomBy(delta: number): { dirty: boolean; actions: RightPanelAction[] } {
+    if (!this.setBottomPercent(this.#bottomPercent + delta)) return { dirty: false, actions: [] };
+    return {
+      dirty: true,
+      actions: [{ type: "resize-bottom", percent: this.#bottomPercent, commit: true }],
+    };
+  }
+
+  /** PgUp/PgDn: scroll the focused zone by one viewport, selection unchanged. */
+  #pageFocusedZone(direction: "up" | "down"): {
+    dirty: boolean;
+    actions: RightPanelAction[];
+  } {
+    const sign = direction === "up" ? -1 : 1;
+    if (this.#focusZone === "bottom") {
+      const page = Math.max(1, this.#lastBottomViewportRows - 1);
+      const maxScroll = Math.max(0, this.#lastTotalBottomRows - this.#lastBottomViewportRows);
+      const prev = this.#bottomScrollOffset;
+      const next = Math.max(0, Math.min(maxScroll, prev + sign * page));
+      this.#bottomScrollOffset = next;
+      this.#decisionScrollOffset = next;
+      return {
+        dirty: next !== prev,
+        actions: next !== prev ? [{ type: "scroll", offset: next, delta: next - prev }] : [],
+      };
+    }
+    const page = Math.max(1, this.#lastTopViewportRows - 1);
+    const maxScroll = Math.max(0, this.#lastTotalListRows - this.#lastTopViewportRows);
+    const prev = this.#sessionScrollOffset;
+    const next = Math.max(0, Math.min(maxScroll, prev + sign * page));
+    this.#sessionScrollOffset = next;
+    return {
+      dirty: next !== prev,
+      actions: next !== prev ? [{ type: "scroll", offset: next, delta: next - prev }] : [],
+    };
   }
 
   /** Resize by hand; the action lets the owner of the terminal follow. */
@@ -4770,6 +4993,12 @@ export class RightPanelController {
       },
       { cliMouseEnabled: effectiveMode !== null },
     );
+    if (this.#bottomDrag) {
+      // A separator drag owns the mouse until its release, wherever it goes.
+      if (event.wheel) return { dirty: false, actions: [] };
+      const isMotion = (event.button & 32) !== 0;
+      return this.#dragBottomTo(event.y, !isMotion);
+    }
     if (route.zone === "native-selection" || route.zone === "status-bar") {
       return { dirty: false, actions: [] };
     }
@@ -4782,6 +5011,25 @@ export class RightPanelController {
     }
     if (route.zone === "panel") {
       if (event.release) return { dirty: false, actions: [] };
+      // Pointer motion over the panel is never a click.
+      if ((event.button & 32) !== 0 && !event.wheel) return { dirty: false, actions: [] };
+      if (
+        !this.#overlay &&
+        !event.wheel &&
+        (event.button & 3) === 0 &&
+        this.#dividerRow !== undefined &&
+        event.y === this.#dividerRow
+      ) {
+        // Press on the separator: drag it to resize the bottom zone. Button
+        // motion reporting (?1002) is enabled for the gesture unless the
+        // session already asked for it; the release alone also suffices.
+        const motionAlready = opts.cliMouseMode === 1002 || opts.cliMouseMode === 1003;
+        if (!motionAlready) this.#stdout.write("\x1b[?1002h");
+        this.#bottomDrag = { motion: !motionAlready };
+        this.#focus = true;
+        this.#barSelectionActive = true;
+        return { dirty: true, actions: [] };
+      }
       if (this.#overlay) {
         if (event.wheel) {
           const delta = (event.button & 1) === 0 ? -RIGHT_PANEL_WHEEL_STEP : RIGHT_PANEL_WHEEL_STEP;
@@ -5112,6 +5360,12 @@ export class RightPanelController {
           return { dirty: true, actions: [hit] };
         }
         return { dirty: true, actions: [hit] };
+      }
+      // A click on a row without action gives the keyboard to its zone.
+      if (this.#modeBarRow !== undefined && event.y > this.#modeBarRow) {
+        this.#focusZone = "bottom";
+      } else if (this.#dividerRow !== undefined && event.y > 1 && event.y < this.#dividerRow) {
+        this.#focusZone = "tree";
       }
       return { dirty: true, actions: [] };
     }

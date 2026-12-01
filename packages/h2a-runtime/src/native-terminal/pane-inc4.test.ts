@@ -1034,7 +1034,7 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     let detachSentMs: number | undefined;
     const execCalls: string[][] = [];
     const cards: string[] = [];
-    const outer = new XtermTerminal({ cols: 120, rows: 70, scrollback: 0, allowProposedApi: true });
+    const outer = new XtermTerminal({ cols: 120, rows: 90, scrollback: 0, allowProposedApi: true });
     const stdin = new FakeInput();
     const t0 = performance.now();
     const chunks: string[] = [];
@@ -1045,7 +1045,7 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
       new Promise<string>((r) => {
         outer.write("", () => {
           r(
-            Array.from({ length: 70 }, (_, y) =>
+            Array.from({ length: 90 }, (_, y) =>
               outer.buffer.active.getLine(y)?.translateToString(false, 0, 36) ?? "",
             ).join("\n"),
           );
@@ -1054,7 +1054,7 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
 
     const stdout = {
       columns: 120,
-      rows: 70,
+      rows: 90,
       isTTY: true,
       write(chunk: string) {
         const str = String(chunk);

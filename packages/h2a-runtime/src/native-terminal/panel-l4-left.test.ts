@@ -746,14 +746,14 @@ describe("Increment 1 — Read-only lazy consultation mode (7 groups, 23 pins, l
     };
 
     const stdin = new FakeInput();
-    const outer = new XtermTerminal({ cols: 120, rows: 72, scrollback: 0, allowProposedApi: true });
+    const outer = new XtermTerminal({ cols: 120, rows: 100, scrollback: 0, allowProposedApi: true });
     const tStart = performance.now();
     let firstPaintMs: number | undefined;
     let portfolioClickMs: number | undefined;
     let clickPhase = 0;
 
     const findPaintedRow = (needle: string): number => {
-      for (let y = 0; y < 72; y += 1) {
+      for (let y = 0; y < 100; y += 1) {
         if (rowText(outer, y, 0, 32).includes(needle)) return y + 1;
       }
       return -1;
@@ -761,7 +761,7 @@ describe("Increment 1 — Read-only lazy consultation mode (7 groups, 23 pins, l
 
     const stdout = {
       columns: 120,
-      rows: 72,
+      rows: 100,
       isTTY: false,
       write(chunk: string) {
         outer.write(chunk);
@@ -789,7 +789,7 @@ describe("Increment 1 — Read-only lazy consultation mode (7 groups, 23 pins, l
             await new Promise<void>((r) => outer.write("", r));
             // Click ONLY ab-assistant agent row -> launches ONLY ab-assistant (1 of 23)!
             let abRow = -1;
-            for (let y = 0; y < 72; y += 1) {
+            for (let y = 0; y < 100; y += 1) {
               const txt = rowText(outer, y, 0, 32);
               if (txt.includes("ab-assistant") && !txt.includes("▾")) abRow = y + 1;
             }

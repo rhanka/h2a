@@ -27,6 +27,18 @@ const STATION_STATE_MAX_BYTES = 1024 * 1024;
 /** Accepted range of a remembered panel width, in columns. */
 const STATION_PANEL_WIDTH_MIN = 20;
 const STATION_PANEL_WIDTH_MAX = 120;
+/** Accepted range of the remembered Décisions/Suivi share of the panel height, in percent. */
+export const STATION_BOTTOM_PERCENT_MIN = 20;
+export const STATION_BOTTOM_PERCENT_MAX = 50;
+
+function validBottomPercent(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    value >= STATION_BOTTOM_PERCENT_MIN &&
+    value <= STATION_BOTTOM_PERCENT_MAX
+  );
+}
 
 /** Identity of the lease a local compatibility guard was taken under. */
 export type StationCompatGuard = Readonly<{
@@ -38,6 +50,8 @@ export type StationState = Readonly<{
   activeTab?: string;
   /** Panel width chosen by hand; absent ⇒ the station sizes the panel itself. */
   panelWidth?: number;
+  /** Share of the panel height given to the Décisions/Suivi zone, chosen by hand. */
+  bottomPercent?: number;
   lastSessionByTab: Readonly<Record<string, string>>;
   compatGuards: Readonly<Record<string, StationCompatGuard>>;
 }>;
@@ -94,6 +108,7 @@ function normalize(raw: unknown): StationState | undefined {
   return {
     ...(nonEmptyString(raw.activeTab) ? { activeTab: raw.activeTab } : {}),
     ...(panelWidth !== undefined ? { panelWidth } : {}),
+    ...(validBottomPercent(raw.bottomPercent) ? { bottomPercent: raw.bottomPercent } : {}),
     lastSessionByTab,
     compatGuards,
   };
@@ -134,6 +149,7 @@ export function writeStationState(path: string, state: StationState): boolean {
       version: STATION_STATE_VERSION,
       ...(state.activeTab !== undefined ? { activeTab: state.activeTab } : {}),
       ...(state.panelWidth !== undefined ? { panelWidth: state.panelWidth } : {}),
+      ...(state.bottomPercent !== undefined ? { bottomPercent: state.bottomPercent } : {}),
       lastSessionByTab: state.lastSessionByTab,
       compatGuards: Object.fromEntries(
         Object.entries(state.compatGuards).map(([session, guard]) => [
@@ -224,6 +240,12 @@ export function withPanelWidth(state: StationState, width: number): StationState
     return state;
   }
   return { ...state, panelWidth: width };
+}
+
+/** Remember the Décisions/Suivi share chosen by hand (out-of-range values are ignored). */
+export function withBottomPercent(state: StationState, percent: number): StationState {
+  if (!validBottomPercent(percent)) return state;
+  return { ...state, bottomPercent: percent };
 }
 
 export function withCompatGuard(

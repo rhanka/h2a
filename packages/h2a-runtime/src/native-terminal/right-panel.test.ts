@@ -1231,7 +1231,7 @@ describe("station restorable list: useful rows first, scans folded and counted",
   it("should keep the plain uncapped list without the option (attach panel unchanged)", () => {
     const out = new FakeOut();
     out.columns = 200;
-    out.rows = 400;
+    out.rows = 520;
     const panel = new RightPanelController({ stdout: out, snapshot: noisySnapshot(), width: 60, side: "right", isStatusBarActive: () => false });
     panel.setOpen(true, { focus: true });
     panel.paint();

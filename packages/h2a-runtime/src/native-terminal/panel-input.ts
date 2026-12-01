@@ -44,7 +44,13 @@ export type PanelInputEvent =
   | { readonly type: "toggle" }
   | { readonly type: "escape" }
   | { readonly type: "tab"; readonly shift: boolean }
-  | { readonly type: "nav"; readonly direction: "up" | "down" | "left" | "right" }
+  | {
+      readonly type: "nav";
+      readonly direction: "up" | "down" | "left" | "right";
+      /** Shift held (xterm `ESC[1;2A` / kitty modifier 2). */
+      readonly shift?: boolean;
+    }
+  | { readonly type: "page"; readonly direction: "up" | "down" }
   | { readonly type: "enter" }
   | { readonly type: "backspace" }
   | { readonly type: "char"; readonly char: string }
@@ -67,6 +73,7 @@ const CPR_EXACT_RE = /^\x1b\[(\??)(\d+);(\d+)R$/;
 const KITTY_F12_TILDE_RE = /^\x1b\[24(?:;(\d+)(?::(\d+))?)?~$/;
 const KITTY_F12_PUA_RE = /^\x1b\[57375(?:;(\d+)(?::(\d+))?)?u$/;
 const KITTY_ARROW_RE = /^\x1b\[1;(\d+)(?::(\d+))?([ABCD])$/;
+const PAGE_KEY_RE = /^\x1b\[([56])(?:;1(?::([123]))?)?~$/;
 const KITTY_CSI_U_RE = /^\x1b\[(\d+)(?:;(\d+)(?::(\d+))?)?u$/;
 
 function isCliInterestingCsiPrefix(
@@ -356,7 +363,14 @@ export class PanelInputParser {
             const dir = directionFromCode(kArrow[3]!);
             if (mod === 1 && evType !== 3 && dir) {
               emit({ type: "nav", direction: dir });
+            } else if (mod === 2 && evType !== 3 && (dir === "up" || dir === "down")) {
+              emit({ type: "nav", direction: dir, shift: true });
             }
+            return true;
+          }
+          const page = PAGE_KEY_RE.exec(seqStr);
+          if (page) {
+            if (page[2] !== "3") emit({ type: "page", direction: page[1] === "5" ? "up" : "down" });
             return true;
           }
           const kCsiU = KITTY_CSI_U_RE.exec(seqStr);
