@@ -34,7 +34,13 @@ try {
   const { readCentralMcpMarker } = await import("./runtime/mcp-central-discovery.js");
   const { inspectFirstInitialize } = await import("./runtime/mcp-central-initialize.js");
   const { isSupportedCentralHost, qualifiedHostInitialize } = await import("./runtime/mcp-central-qualification.js");
-  if (argv[0] === "mcp-central-precheck") {
+  if (argv[0] === "mcp-central-precheck" && flags.unmanaged === "true") {
+    // Isolated trial of an unmanaged (npm -g) payload: disposable root and
+    // runtime base, admissions closed, health + catalogue + protocol checked.
+    const { runUnmanagedPrecheckTrial } = await import("./runtime/unmanaged-handover.js");
+    const result = await runUnmanagedPrecheckTrial({ root: flags.root, runtimeBase: flags["runtime-base"], prefix: flags.prefix });
+    process.stdout.write(JSON.stringify(result) + "\n");
+  } else if (argv[0] === "mcp-central-precheck") {
     const { readPrecheckManifest } = await import("./runtime/handover/precheck.js");
     const trial = readPrecheckManifest(flags["image-root"], flags["manifest-digest"]);
     const { startCentralMcpServer } = await import("./runtime/mcp-central.js");
@@ -97,6 +103,17 @@ try {
         }
       }
     }
+  } else if (argv[0] === "central" && argv[1] === "handover") {
+    // Sanctioned unmanaged handover (owner CLI trigger; the Day-1 trigger).
+    const { runCentralHandoverCli } = await import("./runtime/unmanaged-handover.js");
+    process.exitCode = await runCentralHandoverCli(flags, { stdout: process.stdout, stderr: process.stderr });
+  } else if (argv[0] === "central" && argv[1] === "status") {
+    // Status plus the passive drift view (servedVersion / installedVersion).
+    const { centralStatusReport } = await import("./runtime/unmanaged-handover.js");
+    const { centralOperatorExitCode } = await import("./runtime/mcp-central-operator.js");
+    const result = await centralStatusReport(flags["runtime-base"] ? { runtimeBase: flags["runtime-base"] } : {});
+    process.stdout.write(JSON.stringify(result, null, 2) + "\n");
+    process.exitCode = centralOperatorExitCode(result);
   } else if (argv[0] === "central" && ["status", "stop", "residues", "compact"].includes(argv[1])) {
     if (argv[1] === "stop" && flags.force !== undefined) throw new Error("central stop has no force mode");
     const { centralCompact, centralOperator, centralOperatorExitCode, centralResidueReport, parseCentralCompactArgs } = await import("./runtime/mcp-central-operator.js");
