@@ -1172,6 +1172,16 @@ export async function startCentralMcpServer(
     const snap = () => ({ handoverId, generation: marker.generation, gate: gate.snapshot(), attachments: app.attachments() });
     if (op === "status") return respond(200, { ...snap(), last: lastHandover ?? null });
     if (op === "begin") {
+      if (gate.state !== "OPEN" && gate.handoverId === handoverId) {
+        // Replayed begin (the first answer was lost): report the settled
+        // outcome of the same handover, never an intermediate QUIESCING.
+        const settleBy = Date.now() + 130_000;
+        while (gate.state === "QUIESCING" && gate.handoverId === handoverId && Date.now() < settleBy) await sleep(25);
+        if (gate.handoverId === handoverId && gate.state !== "OPEN") return respond(200, { ...snap(), state: gate.state });
+      }
+      if (gate.state === "OPEN" && lastHandover?.handoverId === handoverId && lastHandover.state === "DEFERRED_BUSY") {
+        return respond(200, { ...snap(), state: "deferred_busy" });
+      }
       if (gate.state !== "OPEN") {
         return gate.handoverId === handoverId ? respond(200, { ...snap(), state: gate.state })
           : respond(409, { error: "handover_conflict", activeHandoverId: gate.handoverId });
