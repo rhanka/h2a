@@ -1290,7 +1290,7 @@ export function buildRestorePlan(
   // conversation must not count as an active run that could re-claim the scan.
   const ownerStoppedRegistryIds = new Set(
     registryRefusals
-      .filter((r) => r.reason === "stopped-by-owner" && r.key.startsWith("registry:"))
+      .filter((r) => r.outcome === "refused" && r.reason === "stopped-by-owner" && r.key.startsWith("registry:"))
       .map((r) => r.key.slice("registry:".length)),
   );
   for (const e of registryEntries) {
