@@ -1437,6 +1437,37 @@ function resolveRoleMaps(args: {
   return { roleBySessionId, roleByConvId, instancesBySessionId };
 }
 
+/**
+ * inc5-5 (gap 1): a live session that runs a pinned conversation takes the
+ * placement of its pin: the pin project (so it is grouped under the pin
+ * portfolio and workspace, never under `other`) and the pin role when the
+ * session declares none. Sessions without a pin are returned unchanged.
+ */
+export function placeLiveSessionsUnderPins(
+  sessions: readonly PanelLiveSession[],
+  pinnedRows: ReadonlyArray<readonly RightPanelPinnedRow[]>,
+): PanelLiveSession[] {
+  const bySessionId = new Map<string, RightPanelPinnedRow>();
+  for (const rows of pinnedRows) {
+    for (const pin of rows) {
+      if (pin.sessionId !== undefined && !bySessionId.has(pin.sessionId)) {
+        bySessionId.set(pin.sessionId, pin);
+      }
+    }
+  }
+  if (bySessionId.size === 0) return [...sessions];
+  return sessions.map((s) => {
+    const pin = bySessionId.get(s.id);
+    if (pin === undefined) return s;
+    const role = s.role ?? pin.role;
+    return {
+      ...s,
+      ...(pin.project !== undefined ? { project: pin.project } : {}),
+      ...(role !== undefined ? { role } : {}),
+    };
+  });
+}
+
 export function resolvePinnedRowsForGroup(args: {
   group: LayoutGroup;
   home: string;
@@ -1484,6 +1515,51 @@ export function resolvePinnedRowsForGroup(args: {
   const launchOpts = forceGateway ? { forceGateway } : {};
   const srcRoot = join(home, "src");
   const claudeProjectsDir = join(home, ".claude", "projects");
+
+  // inc5-5 (gap 1): a pin belongs to its portfolio. When the latest registry row
+  // of a conversation drifted outside the portfolio projects (the agent moved
+  // into a scratch worktree and a hook row recorded that cwd), the pin keeps
+  // the most recent row whose cwd IS a project of the portfolio, or else the
+  // portfolio project that encloses the drifted cwd. Placement (portfolio,
+  // workspace, role) and the relaunch cwd follow that pin cwd.
+  const groupProjectSet = new Set(
+    (group.projects ?? []).map((p) => p.replace(/\/+$/, "")).filter((p) => p.length > 0),
+  );
+  const groupRepoSet = new Set(
+    [...groupProjectSet].map((p) => formatWorkspaceRepoName(p).toLowerCase()).filter(Boolean),
+  );
+  const projectInGroup = (project: string | undefined): boolean =>
+    project !== undefined &&
+    (groupProjectSet.has(project) ||
+      groupRepoSet.has(formatWorkspaceRepoName(project).toLowerCase()));
+  const homeRowByConvId = new Map<string, RegistryEntry>();
+  if (groupProjectSet.size > 0) {
+    for (const entry of registryEntries) {
+      if (!entry.convId || typeof entry.cwd !== "string") continue;
+      if (!projectInGroup(projectForCwd(srcRoot, entry.cwd))) continue;
+      const prev = homeRowByConvId.get(entry.convId);
+      if (!prev || rankMs(entry) >= rankMs(prev)) homeRowByConvId.set(entry.convId, entry);
+    }
+  }
+  const enclosingGroupProject = (cwd: string): string | undefined => {
+    const proj = projectForCwd(srcRoot, cwd);
+    if (proj === undefined) return undefined;
+    let best: string | undefined;
+    for (const p of groupProjectSet) {
+      if (proj.startsWith(`${p}/`) && (best === undefined || p.length > best.length)) best = p;
+    }
+    return best;
+  };
+  /** Pin cwd: the latest row cwd, unless it drifted outside the portfolio. */
+  const pinCwdFor = (convId: string, latest: RegistryEntry | undefined): string | undefined => {
+    const cwd = latest?.cwd;
+    if (cwd === undefined || groupProjectSet.size === 0) return cwd;
+    if (projectInGroup(projectForCwd(srcRoot, cwd))) return cwd;
+    const homeRow = homeRowByConvId.get(convId);
+    if (homeRow !== undefined) return homeRow.cwd;
+    const enclosing = enclosingGroupProject(cwd);
+    return enclosing !== undefined ? join(srcRoot, enclosing) : cwd;
+  };
 
   const uniqueGroupWorkspace = (() => {
     const projs = group.projects ?? [];
@@ -1549,9 +1625,10 @@ export function resolvePinnedRowsForGroup(args: {
 
   const pinned: RightPanelPinnedRow[] = group.pinned.map((pin, pinIndex) => {
     const reg = latestByConvId.get(pin.convId);
+    const pinCwd = pinCwdFor(pin.convId, reg);
     const regProject =
-      reg?.cwd !== undefined
-        ? (projectForCwd(srcRoot, reg.cwd) ?? formatWorkspaceRepoName(reg.cwd))
+      pinCwd !== undefined
+        ? (projectForCwd(srcRoot, pinCwd) ?? formatWorkspaceRepoName(pinCwd))
         : undefined;
     const pinRawRunName =
       reg !== undefined
@@ -1604,15 +1681,22 @@ export function resolvePinnedRowsForGroup(args: {
     const transcriptProject = transcriptCwd
       ? (projectForCwd(srcRoot, transcriptCwd) ?? formatWorkspaceRepoName(transcriptCwd))
       : undefined;
+    // A live session started outside the portfolio (older relaunch in a
+    // drifted cwd) does not move the pin out of its portfolio either.
+    const liveProject =
+      live?.project !== undefined && (groupProjectSet.size === 0 || projectInGroup(live.project))
+        ? live.project
+        : undefined;
     const baseProject =
-      live?.project ??
+      liveProject ??
       regProject ??
       transcriptProject ??
       managerWorkspace ??
       labelMatchProject ??
       positionalProject ??
       uniqueGroupWorkspace ??
-      firstProject;
+      firstProject ??
+      live?.project;
     const baseWorkspace = baseProject ? formatWorkspaceRepoName(baseProject) : undefined;
     const workspaceRole =
       baseWorkspace !== undefined
@@ -1685,7 +1769,7 @@ export function resolvePinnedRowsForGroup(args: {
       const runSlug = pinRunSlug;
       const managedName = pinManagedName;
       const tab: LayoutTab = {
-        cwd: reg.cwd,
+        cwd: pinCwd ?? reg.cwd,
         label: runSlug,
         tool: reg.tool,
         sid: pin.convId,
@@ -3837,10 +3921,30 @@ export async function buildLiveRightPanelSnapshot(
       }
 
       const restorableByKey = restorableResult.byGroupKey;
+      // inc5-5 (gap 1): pinned rows are resolved once per configured group; a
+      // live session that runs a pinned conversation is placed under the pin
+      // (its portfolio, its workspace, its role), never under `other`.
+      const pinnedByGroupKey = new Map<string, readonly RightPanelPinnedRow[]>();
+      for (const { group, key } of localConfiguredEntries) {
+        if (!Array.isArray(group.pinned) || group.pinned.length === 0) continue;
+        pinnedByGroupKey.set(
+          key,
+          resolvePinnedRowsForGroup({
+            group,
+            home,
+            registryEntries,
+            liveByConvId: livePinMap,
+            ...(opts.forceGateway !== undefined ? { forceGateway: opts.forceGateway } : {}),
+          }).pinned,
+        );
+      }
+      const placedLiveSessions = placeLiveSessionsUnderPins(liveSessions, [
+        ...pinnedByGroupKey.values(),
+      ]);
       // ARCH.md §1 L1.1 & L1.3: build headers from ALL configured local groups
       // (including empty open portfolios), then join live + restorable rows by
       // canonical `groupKey`. Synthetic `other` is appended only when non-empty.
-      const baseGroups = groupPanelSessions(liveSessions, layoutCfg);
+      const baseGroups = groupPanelSessions(placedLiveSessions, layoutCfg);
       const byKey = new Map<string, RightPanelWorkspace>(
         baseGroups.map((w) => [w.groupKey ?? `title:${w.title}`, w]),
       );
@@ -3898,13 +4002,14 @@ export async function buildLiveRightPanelSnapshot(
         // byte-identical.
         const livePins =
           cfgGroup !== undefined && pins.length > 0
-            ? resolvePinnedRowsForGroup({
+            ? (pinnedByGroupKey.get(wKey) ??
+              resolvePinnedRowsForGroup({
                 group: cfgGroup,
                 home,
                 registryEntries,
                 liveByConvId: livePinMap,
                 ...(opts.forceGateway !== undefined ? { forceGateway: opts.forceGateway } : {}),
-              }).pinned
+              }).pinned)
             : [];
         return {
           ...workspace,

@@ -136,6 +136,7 @@ import {
   clearPaneComposer,
   conductorRunning,
   currentTmuxSessionName,
+  currentNativePtySessionName,
   currentTmuxSessionIs,
   ensureManagedTmuxProfile,
   ensureHeadlessTerminal,
@@ -364,6 +365,7 @@ import {
   trackItemNewArgs,
   trackItemRealizeArgs,
   type DelegateType,
+  resolveDelegateLinks,
 } from "./delegate.js";
 import { detectThrottle, THROTTLE_TAIL_LINES } from "./throttle-signatures.js";
 import {
@@ -7929,14 +7931,18 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
         }
         const jobId =
           opts.name ?? `${jobType}-${Math.random().toString(36).slice(2, 8)}`;
-        // Parent h2a instance to notify on done + answer decisions (best-effort).
-        const callbackTo = opts.onDone ?? opts.parent;
-        // A CLI delegation is attributable only when the caller explicitly
-        // names its callback owner AND tmux can identify the exact delegating
-        // session.  Do not infer either value from a job name or cwd.
-        const delegatorTmuxSession = callbackTo
-          ? currentTmuxSessionName()
-          : undefined;
+        // Parent h2a instance to notify on done + answer decisions (best-effort),
+        // exact delegating session (tmux, or the native PTY host running this
+        // process) and the parent link, written inside or outside tmux
+        // (inc5-5 gap 5). See resolveDelegateLinks.
+        const {
+          callbackTo,
+          delegatorTmuxSession,
+          parent: parentLink,
+        } = resolveDelegateLinks(opts, {
+          tmuxSession: currentTmuxSessionName(),
+          nativeSession: currentNativePtySessionName(),
+        });
         try {
           assertSafeName(jobId);
         } catch (err) {
@@ -8022,6 +8028,7 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
             ...(remoteTarget !== undefined ? { remoteTarget } : {}),
             ...(explicitCwd !== undefined ? { explicitCwd } : {}),
             ...(callbackTo !== undefined ? { callbackTo } : {}),
+            ...(parentLink !== undefined ? { parent: parentLink } : {}),
             ...(callbackTo !== undefined && delegatorTmuxSession !== undefined
               ? {
                   delegationOrigin: "cli:h2a-delegate" as const,
@@ -8057,6 +8064,7 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
           ...(remoteTarget !== undefined ? { remoteTarget } : {}),
           ...(explicitCwd !== undefined ? { explicitCwd } : {}),
           ...(callbackTo !== undefined ? { callbackTo } : {}),
+          ...(parentLink !== undefined ? { parent: parentLink } : {}),
           ...(callbackTo !== undefined && delegatorTmuxSession !== undefined
             ? {
                 delegationOrigin: "cli:h2a-delegate" as const,
@@ -8110,6 +8118,7 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
             ...(remoteTarget !== undefined ? { remoteTarget } : {}),
             ...(explicitCwd !== undefined ? { explicitCwd } : {}),
             ...(callbackTo !== undefined ? { callbackTo } : {}),
+            ...(parentLink !== undefined ? { parent: parentLink } : {}),
             ...(callbackTo !== undefined && delegatorTmuxSession !== undefined
               ? {
                   delegationOrigin: "cli:h2a-delegate" as const,
