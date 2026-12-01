@@ -45,7 +45,7 @@
     "commander": "^15.0.0",
     "hono": "^4.13.16",
     "node-pty": "^1.1.0",
-    "ws": "^8.20.1"
+    "ws": "^8.23.0"
   },
   "devDependencies": {
     "@types/node": "^22.19.18",
