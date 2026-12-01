@@ -91,6 +91,13 @@ export function rightPanelStatusBarHitSpan(
   return { startCol, endCol: safeCols };
 }
 
+/**
+ * End of a drag gesture that enabled button-motion reporting: terminals keep
+ * ONE mouse tracking mode (VTE, xterm.js, xterm), so `?1002l` alone turns all
+ * reporting off; the h2a-owned click reporting (?1000h) is put back at once.
+ */
+export const GESTURE_MOTION_END = "\x1b[?1002l\x1b[?1000h";
+
 export const RIGHT_PANEL_TOGGLE_SEQUENCE = "\x1b[24~"; // F12 as VTE sends it
 export const RIGHT_PANEL_DEFAULT_WIDTH = 32;
 export const RIGHT_PANEL_MIN_WIDTH = 20;
@@ -575,7 +582,14 @@ export type RightPanelAction =
   | { type: "open-link"; target: string }
   | { type: "scroll"; offset: number; delta: number }
   /** Pane display: a wheel notch over a session that does not read the mouse. */
-  | { type: "cli-wheel"; up: boolean };
+  | { type: "cli-wheel"; up: boolean }
+  /**
+   * Drag in the session zone of a session that did not ask for the mouse:
+   * pane selection, 0-based cell of the session zone. `end` copies.
+   */
+  | { type: "session-select"; phase: "start" | "extend" | "end"; row: number; col: number }
+  /** Middle click in the session zone: paste the primary selection. */
+  | { type: "session-paste" };
 
 export type RightPanelGlyphWidthOracle = (glyph: string) => number;
 
@@ -2381,6 +2395,8 @@ export class RightPanelController {
   #showClosedTrack = false;
   /** Drag of the vertical separator (panel width) in progress (inc5-4 B). */
   #widthDrag: { motion: boolean } | undefined;
+  /** Selection drag in the session zone; `motion` as for the separators. */
+  #sessionDrag: { motion: boolean } | undefined;
 
   constructor(opts: {
     stdout: PanelStdout;
@@ -3866,7 +3882,11 @@ export class RightPanelController {
     if (hints.length === 0 || panelRows < 16 || width <= 0) return [];
     const first = hints[0];
     if (!first) return [];
-    return [truncateFit(first, width, false)];
+    // The first hint that fits next to the width buttons wins (most useful
+    // first, shorter variants after); otherwise the first one, cut.
+    const room = this.#resizable ? width - "[-] [+]".length - 1 : width;
+    const fitting = hints.find((hint) => panelDisplayColumns(hint) <= room);
+    return [truncateFit(fitting ?? first, width, false)];
   }
 
   /**
@@ -5121,7 +5141,7 @@ export class RightPanelController {
     }
     const drag = this.#bottomDrag;
     this.#bottomDrag = undefined;
-    if (drag?.motion) this.#stdout.write("\x1b[?1002l");
+    if (drag?.motion) this.#stdout.write(GESTURE_MOTION_END);
     return {
       dirty: true,
       actions: [{ type: "resize-bottom", percent: this.#bottomPercent, commit: true }],
@@ -5150,7 +5170,7 @@ export class RightPanelController {
     }
     const drag = this.#widthDrag;
     this.#widthDrag = undefined;
-    if (drag?.motion) this.#stdout.write("\x1b[?1002l");
+    if (drag?.motion) this.#stdout.write(GESTURE_MOTION_END);
     return { dirty: true, actions: [{ type: "resize-panel", width: this.#width, commit: true }] };
   }
 
@@ -5444,6 +5464,21 @@ export class RightPanelController {
     return { dirty: false, actions: [] };
   }
 
+  /** 0-based session cell under `event`, clamped to the session zone. */
+  #sessionCell(
+    event: SgrMouseEvent,
+    geom: PanelGeometry,
+    statusBarActive: boolean,
+  ): { row: number; col: number } {
+    const totalRows = this.#stdout.rows ?? 0;
+    const childRows = Math.max(1, statusBarActive ? totalRows - 1 : totalRows);
+    const childX = geom.childCols > 0 ? outerColToChildCol(geom, event.x) : event.x;
+    return {
+      row: Math.max(0, Math.min(childRows - 1, event.y - 1)),
+      col: Math.max(0, childX - 1),
+    };
+  }
+
   #handleMouseEvent(
     event: SgrMouseEvent,
     _raw: Buffer,
@@ -5501,6 +5536,23 @@ export class RightPanelController {
       if (event.wheel) return { dirty: false, actions: [] };
       const isMotion = (event.button & 32) !== 0;
       return this.#dragWidthTo(event.x, !isMotion);
+    }
+    if (this.#sessionDrag) {
+      // A session selection owns the mouse until its release, wherever it goes.
+      if (event.wheel) return { dirty: false, actions: [] };
+      const isMotion = (event.button & 32) !== 0;
+      const cell = this.#sessionCell(event, geom, statusBarActive);
+      if (isMotion) {
+        return { dirty: false, actions: [{ type: "session-select", phase: "extend", ...cell }] };
+      }
+      const drag = this.#sessionDrag;
+      this.#sessionDrag = undefined;
+      if (drag.motion) this.#stdout.write(GESTURE_MOTION_END);
+      if (event.release) {
+        return { dirty: false, actions: [{ type: "session-select", phase: "end", ...cell }] };
+      }
+      // A new press means the release was lost: the selection is dropped and
+      // the press is routed as usual (panel, marker, session).
     }
     if (route.zone === "native-selection" || route.zone === "status-bar") {
       return { dirty: false, actions: [] };
@@ -5899,6 +5951,29 @@ export class RightPanelController {
     }
     if (event.wheel && !route.forwardToCli && (event.button & 32) === 0) {
       return { dirty: focusCleared, selectionChanged: focusCleared, actions: [{ type: "cli-wheel", up: (event.button & 1) === 0 }] };
+    }
+    if (!route.forwardToCli && !event.wheel) {
+      // The session did not ask for the mouse: the pane serves the drag
+      // (selection, copied) and the middle click (paste).
+      const isMotion = (event.button & 32) !== 0;
+      if (!event.release && !isMotion && (event.button & 3) === 0) {
+        const motionAlready = opts.cliMouseMode === 1002 || opts.cliMouseMode === 1003;
+        if (!motionAlready) this.#stdout.write("\x1b[?1002h");
+        this.#sessionDrag = { motion: !motionAlready };
+        const cell = this.#sessionCell(event, geom, statusBarActive);
+        return {
+          dirty: focusCleared,
+          selectionChanged: focusCleared,
+          actions: [{ type: "session-select", phase: "start", ...cell }],
+        };
+      }
+      if (!event.release && !isMotion && (event.button & 3) === 1) {
+        return {
+          dirty: focusCleared,
+          selectionChanged: focusCleared,
+          actions: [{ type: "session-paste" }],
+        };
+      }
     }
     if (route.forwardToCli) {
       const childX = route.childX ?? outerColToChildCol(geom, event.x);

@@ -728,6 +728,10 @@ class Harness {
   readonly listeners: Array<(event: StationEvent) => void> = [];
   /** Tab the panel cursor is on, as the harness drives it. */
   panelTab = 0;
+  /** Copy fix: texts handed to the local clipboard port. */
+  readonly copied: string[] = [];
+  /** Copy fix: primary selection returned to a middle click. */
+  primary: string | undefined;
   /** S2: every `execH2a` call the station made, in order. */
   readonly execCalls: StationCliRequest[] = [];
   /** S2: issue of the next `execH2a` calls (settled per call, in order). */
@@ -864,6 +868,10 @@ class Harness {
         ? { setPortfolioOpen: this.#options.setPortfolioOpen }
         : {}),
       ...(this.proveAbsent ? { proveAbsent: this.proveAbsent } : {}),
+      copyToClipboard: (text) => {
+        this.copied.push(text);
+      },
+      readPrimarySelection: async () => this.primary,
       execH2a: async (request: StationCliRequest) => {
         this.execCalls.push(request);
         await this.execGate?.(request);
@@ -5441,8 +5449,8 @@ describe("panel click: one click on a line switches to that session", () => {
     h.step(
       (x) => {
         expect(x.displayed()).toEqual(["h2a-api"]);
-        // The help is on screen before anything is clicked.
-        expect(squashed(x.stdout.text())).toContain("click: open the session");
+        // The help (session gestures first) is on screen before anything is clicked.
+        expect(squashed(x.stdout.text())).toMatch(/drag: copy · wheel/);
         clickedAt = x.now;
         delaysAtClick = x.delays.length;
         x.stdin.type(clickPanel(x, "tracker"));
@@ -5936,3 +5944,61 @@ describe("inc5-5 — clean screen at close, first keystroke kept (functional dem
   });
 });
 
+
+describe("pane copy fix: the session zone gestures, end to end in the station", () => {
+  const SGRM = (button: number, x: number, y: number, release = false): string =>
+    `\x1b[<${button};${x};${y}${release ? "m" : "M"}`;
+  // Panel on the left, 32 columns: the session zone starts at column 33.
+  const X0 = 33;
+
+  it("copies a drag, pastes a middle click and a terminal paste, never leaking to the session", async () => {
+    const h = new Harness({
+      tty: true,
+      columns: 120,
+      rows: 30,
+      statusBar: (stdout, id) =>
+        createNativeStatusBar(id, stdout as unknown as NodeJS.WriteStream, () => 0, { enabled: false }),
+    });
+    const api = h.fleet.session("h2a-api");
+    let lines = "";
+    for (let i = 1; i <= 80; i += 1) lines += `api ligne ${String(i).padStart(3, "0")}\r\n`;
+    h.primary = "depuis la sélection primaire";
+    let mark = 0;
+    h.step(
+      (x) => {
+        expect(x.displayed()).toEqual(["h2a-api"]);
+        api.emit(`\x1b[?2004h${lines}COPIE: Bonjour 日本\r\napi> `);
+      },
+      tick,
+      tick,
+      (x) => {
+        expect(api.writes).toEqual([]);
+        mark = x.stdout.mark();
+        // Drag over "Bonjour 日本" on row 29 (cells 7..17 of the session).
+        x.stdin.type(SGRM(0, X0 + 7, 29) + SGRM(32, X0 + 12, 29) + SGRM(0, X0 + 17, 29, true));
+      },
+      tick,
+      (x) => {
+        const b64 = Buffer.from("Bonjour 日本", "utf8").toString("base64");
+        expect(x.stdout.since(mark)).toContain(`\x1b]52;c;${b64}\x07\x1b]52;p;${b64}\x07`);
+        expect(x.stdout.since(mark)).toContain("\x1b[?1002h");
+        expect(x.stdout.since(mark)).toContain("\x1b[?1002l\x1b[?1000h");
+        expect(h.copied).toEqual(["Bonjour 日本"]);
+        expect(api.writes).toEqual([]);
+        x.stdin.type(SGRM(1, X0 + 5, 5));
+      },
+      tick,
+      tick,
+      (x) => {
+        expect(api.writes.join("")).toBe("\x1b[200~depuis la sélection primaire\x1b[201~");
+        // A paste through the terminal (bracketed) reaches the session unchanged.
+        x.stdin.type("\x1b[200~collé\rligne 2\x1b[201~");
+      },
+      tick,
+    );
+    await h.run();
+    expect(api.writes.join("")).toBe(
+      "\x1b[200~depuis la sélection primaire\x1b[201~\x1b[200~collé\rligne 2\x1b[201~",
+    );
+  });
+});
