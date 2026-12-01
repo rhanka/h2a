@@ -1141,7 +1141,10 @@ function saveRegistry(
   durable = false,
 ): void {
   const dir = dirname(path);
-  const tmp = `${path}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
+  // One temp name per process, as before the durable write (L3.1): saveRegistry
+  // is synchronous, so two saves of one process never interleave, and a stale
+  // temp left by a crashed process of the same pid is truncated, not fatal.
+  const tmp = `${path}.tmp.${process.pid}`;
   guardTestStateWrite(dir);
   guardTestStateWrite(path);
   guardTestStateWrite(tmp);
@@ -1156,7 +1159,7 @@ function saveRegistry(
   const payload = JSON.stringify(body, null, 2);
   let fd: number | undefined;
   try {
-    fd = openSync(tmp, "wx", 0o600);
+    fd = openSync(tmp, "w", 0o600);
     writeSync(fd, payload, null, "utf8");
     if (durable) {
       fsyncSync(fd);
