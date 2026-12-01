@@ -50,6 +50,16 @@ const prepareCentralMcpForLaunch = vi.hoisted(() => vi.fn());
 const prepareCentralMcpForRestore = vi.hoisted(() => vi.fn());
 const restoreLayout = vi.hoisted(() => vi.fn());
 const restoreStation = vi.hoisted(() => vi.fn());
+const setLayoutGroupOpen = vi.hoisted(() => vi.fn());
+const getLayoutConfig = vi.hoisted(() =>
+  vi.fn(() => ({
+    maxAgeHours: 48,
+    maxPerWindow: 12,
+    sharedWindows: 2,
+    multiSession: {},
+    groups: [],
+  })),
+);
 
 vi.mock("./attach.js", () => ({
   attach,
@@ -90,13 +100,26 @@ vi.mock("./config.js", () => ({
     command: "h2a mcp-serve --wake local-tmux",
   }),
   setH2aConfig: () => {},
-  getLayoutConfig: () => ({
-    maxAgeHours: 48,
-    maxPerWindow: 12,
-    sharedWindows: 2,
-    multiSession: {},
-    groups: [],
-  }),
+  getLayoutConfig,
+  isLayoutGroupOpen: (g?: { open?: boolean }) => g?.open !== false,
+  layoutGroupKey: (g: { id?: string; title: string }) =>
+    typeof g.id === "string" && /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(g.id)
+      ? `id:${g.id}`
+      : `title:${g.title}`,
+  matchLayoutGroupsByQuery: (
+    groups: ReadonlyArray<{ id?: string; title: string }>,
+    query: string,
+  ) => {
+    const byId = groups.filter((g) => g.id === query);
+    if (byId.length > 0) return byId;
+    const norm = (s: string) =>
+      s
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "");
+    return groups.filter((g) => g.title === query || norm(g.title) === norm(query));
+  },
+  setLayoutGroupOpen,
   getLlmMeshRuntimeConfig: () => ({ enabled: false }),
   setLlmMeshRuntimeConfig: () => {},
   getTmuxProfileConfig: () => ({ profile: "remote" }),
@@ -517,13 +540,22 @@ describe("main", () => {
     }
   });
 
-  describe("S6 — restore default is the station (plan 13-S6, step 1)", () => {
-    it("should open the station when restore runs without a flag on a TTY", async () => {
+  describe("S6 — restore default is the station (plan 13-S6, step 1; L5 normal by default, --lazy stays consultation)", () => {
+    it("should open the station in L5 normal mode (ordered pin queue after first paint) when restore runs without a flag on a TTY", async () => {
       const exitCode = await main(["node", "h2a", "restore"]);
 
       expect(exitCode).toBe(0);
       expect(restoreStation).toHaveBeenCalledTimes(1);
       expect(restoreStation).toHaveBeenCalledWith({});
+      expect(restoreLayout).not.toHaveBeenCalled();
+    });
+
+    it("should keep safe consultation mode (lazy: true) for restore --lazy", async () => {
+      const exitCode = await main(["node", "h2a", "restore", "--lazy"]);
+
+      expect(exitCode).toBe(0);
+      expect(restoreStation).toHaveBeenCalledTimes(1);
+      expect(restoreStation).toHaveBeenCalledWith({ lazy: true });
       expect(restoreLayout).not.toHaveBeenCalled();
     });
 
@@ -545,7 +577,7 @@ describe("main", () => {
       expect(process.exitCode).toBe(3);
     });
 
-    it("should accept --station as an alias with no extra effect", async () => {
+    it("should accept --station as an alias opening L5 normal mode (lazy only with --lazy)", async () => {
       const exitCode = await main(["node", "h2a", "restore", "--station"]);
 
       expect(exitCode).toBe(0);
@@ -571,7 +603,7 @@ describe("main", () => {
       expect(restoreStation).not.toHaveBeenCalled();
     });
 
-    it("should reach the station without central MCP preparation when stdin is not a TTY (S6 B-1)", async () => {
+    it("should reach the station in L5 normal mode without central MCP preparation when stdin is not a TTY (S6 B-1)", async () => {
       const stdinTty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
       const stdoutTty = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
       Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: false });
@@ -1115,6 +1147,11 @@ describe("main", () => {
       expect(exitCode).toBe(0);
       expect(killLocalSession).toHaveBeenCalledWith("h2a-registry-only");
       expect(stopRemoteSession).not.toHaveBeenCalled();
+      const updated = JSON.parse(readFileSync(regPath, "utf8")) as {
+        entries: Array<{ id: string; restorePolicy?: string; restorePolicyUpdatedAt?: string }>;
+      };
+      expect(updated.entries[0]?.restorePolicy).toBe("manual");
+      expect(typeof updated.entries[0]?.restorePolicyUpdatedAt).toBe("string");
     } finally {
       rmSync(regPath, { force: true });
     }
@@ -1708,6 +1745,33 @@ describe("main", () => {
         "sess-abc",
         "mynewname",
       );
+    });
+  });
+
+  describe("L1 — h2a layout open / close / ls", () => {
+    it("opens and closes a portfolio via CLI and persists via setLayoutGroupOpen", async () => {
+      setLayoutGroupOpen.mockReturnValue({
+        found: true,
+        changed: true,
+        group: { title: "portfolio 4", open: false },
+      });
+      const closeCode = await main(["node", "h2a", "layout", "close", "portfolio 4"]);
+      expect(closeCode).toBe(0);
+      expect(setLayoutGroupOpen).toHaveBeenCalledWith("portfolio 4", false);
+
+      setLayoutGroupOpen.mockReturnValue({
+        found: true,
+        changed: true,
+        group: { title: "portfolio 4", open: true },
+      });
+      const openCode = await main(["node", "h2a", "layout", "open", "portfolio 4"]);
+      expect(openCode).toBe(0);
+      expect(setLayoutGroupOpen).toHaveBeenCalledWith("portfolio 4", true);
+
+      setLayoutGroupOpen.mockReturnValue({ found: false, changed: false });
+      const missingCode = await main(["node", "h2a", "layout", "open", "nope"]);
+      expect(missingCode).toBe(1);
+      process.exitCode = undefined;
     });
   });
 });

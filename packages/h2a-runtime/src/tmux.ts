@@ -456,6 +456,19 @@ function shellSingleQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
+/**
+ * True when a tmux client error only says that no server is running. tmux 3.6
+ * reports a missing (or stale) socket as `error connecting to <socket> (No such
+ * file or directory)` / `(Connection refused)` instead of `no server running`.
+ * Any other connection error (permission denied…) stays an unknown state.
+ */
+export function isTmuxNoServerDetail(detail: string): boolean {
+  return (
+    /no server running|failed to connect to server/i.test(detail) ||
+    /error connecting to .*\((?:No such file or directory|Connection refused)\)/i.test(detail)
+  );
+}
+
 /** List h2a-managed local tmux sessions (best-effort; [] if no server). */
 export function listLocalSessionsWithDiagnostics(): {
   readonly sessions: LocalSession[];
@@ -476,7 +489,7 @@ export function listLocalSessionsWithDiagnostics(): {
   );
   if (r.status !== 0) {
     const detail = `${r.stderr ?? ""}`.trim();
-    if (/no server running|failed to connect to server/i.test(detail)) {
+    if (isTmuxNoServerDetail(detail)) {
       return { sessions: [], known: true };
     }
     return {
@@ -2015,6 +2028,18 @@ export function openH2aStatusWindow(
     cwd,
     h2aStatusWindowCommand(session, owner),
   );
+}
+
+/**
+ * Exact native PTY session that runs this process (`H2A_NATIVE_PTY_SESSION`,
+ * set by the native host on every child it spawns), or undefined outside one.
+ */
+export function currentNativePtySessionName(
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  const name = env["H2A_NATIVE_PTY_SESSION"]?.trim();
+  if (!name || !/^[A-Za-z0-9][A-Za-z0-9._:~-]{0,255}$/.test(name)) return undefined;
+  return name;
 }
 
 /** Exact current tmux session, only when this process is itself inside tmux. */

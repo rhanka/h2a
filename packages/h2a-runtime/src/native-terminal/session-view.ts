@@ -17,6 +17,11 @@ import {
 import { TerminalResetRelay } from "./reset-relay.js";
 import { ReplayFilter } from "./replay-filter.js";
 import {
+  catchUpWouldScroll,
+  condenseCatchUp,
+  type CondensedCatchUp,
+} from "./catch-up-screen.js";
+import {
   OBSERVER_INPUT_PENDING_TIMEOUT_MS,
   ObserverInputClassifier,
 } from "./observer-input.js";
@@ -311,6 +316,51 @@ export class NativeSessionView {
     if (Number.isSafeInteger(seq) && seq > this.#catchUpUntilSeq) {
       this.#catchUpUntilSeq = seq;
     }
+  }
+
+  /**
+   * Inc5-4 (A): the first read of a view carries every retained byte of the
+   * session (up to the replay buffer). Relayed raw, the outer terminal
+   * re-executes the whole history and visibly scrolls through it. When those
+   * bytes would scroll the session area, they are played into a headless
+   * terminal and replaced by one condensed chunk: bounded history, current
+   * screen, modes and cursor (`catch-up-screen.ts`). Chunks after `untilSeq`
+   * stay raw (live output). A failure keeps the raw replay.
+   */
+  async condenseCatchUp(
+    replay: NativeTerminalReplay,
+    untilSeq: number = Number.POSITIVE_INFINITY,
+    isAborted?: () => boolean,
+  ): Promise<NativeTerminalReplay> {
+    const head = replay.chunks.filter((chunk) => chunk.seq <= untilSeq);
+    if (head.length === 0) return replay;
+    const prefix = replay.gap ? (replay.terminalModePrefix ?? "") : "";
+    const raw = prefix + head.map((chunk) => chunk.data).join("");
+    const rows = this.statusBar.childRows() ?? this.stdout.rows ?? 24;
+    if (!catchUpWouldScroll(raw, rows)) return replay;
+    const cols = this.#getChildCols() ?? this.stdout.columns ?? 80;
+    let condensed: CondensedCatchUp | undefined;
+    try {
+      condensed = await condenseCatchUp(raw, cols, rows, isAborted ? { isAborted } : {});
+    } catch {
+      return replay;
+    }
+    if (condensed === undefined) return replay;
+    const last = head[head.length - 1]!.seq;
+    const { terminalModePrefix: _prefix, ...rest } = replay;
+    return {
+      ...rest,
+      ...(replay.gap ? {} : _prefix !== undefined ? { terminalModePrefix: _prefix } : {}),
+      chunks: [
+        { seq: last, data: condensed.data },
+        ...replay.chunks.filter((chunk) => chunk.seq > untilSeq),
+      ],
+    };
+  }
+
+  /** Last retained sequence treated as catch-up (filtered, never live). */
+  catchUpUntilSeq(): number {
+    return this.#catchUpUntilSeq;
   }
 
   /**

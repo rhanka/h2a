@@ -45,41 +45,55 @@ export async function collectNativeInventory<C extends NativeInventoryClient = N
   connect: (socketPath: string) => Promise<C>,
   proveAbsent?: (socketPath: string, failure: unknown) => Promise<boolean>,
 ): Promise<NativeInventory<C>> {
-  const inventory: NativeInventory<C> = { complete: true, sessions: [], hosts: [] };
-  for (const socketPath of endpoints) {
-    try {
-      const client = await connect(socketPath);
-      let sessions;
-      try { sessions = await client.list(); }
-      catch (error) { client.close(); throw error; }
-      inventory.hosts.push({ socketPath, client });
-      inventory.sessions.push(...sessions.map(session => ({ ...session, socketPath })));
-    } catch (error) {
-      let publisherObserved = false;
+  const results = await Promise.all(
+    endpoints.map(async (socketPath) => {
       try {
-        if (await proveAbsent?.(socketPath, error)) {
-          inventory.hosts.push({ socketPath, absent: true });
-          continue;
+        const client = await connect(socketPath);
+        let sessions;
+        try { sessions = await client.list(); }
+        catch (error) { client.close(); throw error; }
+        return {
+          ok: true as const,
+          host: { socketPath, client },
+          sessions: sessions.map((session) => ({ ...session, socketPath })),
+        };
+      } catch (error) {
+        let publisherObserved = false;
+        try {
+          if (await proveAbsent?.(socketPath, error)) {
+            return { ok: true as const, host: { socketPath, absent: true as const }, sessions: [] };
+          }
+        } catch (proofError) {
+          publisherObserved = publicationContenderObserved(proofError);
+          error = new Error(`${error instanceof Error ? error.message : String(error)}; absence proof failed: ${proofError instanceof Error ? proofError.message : String(proofError)}`);
         }
-      } catch (proofError) {
-        publisherObserved = publicationContenderObserved(proofError);
-        error = new Error(`${error instanceof Error ? error.message : String(error)}; absence proof failed: ${proofError instanceof Error ? proofError.message : String(proofError)}`);
+        // A successor can publish while the serialized absence proof waits.
+        // Reconnect once before treating that earlier connect failure as unknown.
+        try {
+          const { client, sessions } = await readNativeTerminalSuccessor(async () => {
+            const client = await connect(socketPath);
+            try { return { client, sessions: await client.list() }; }
+            catch (failure) { client.close(); throw failure; }
+          }, publisherObserved);
+          return {
+            ok: true as const,
+            host: { socketPath, client },
+            sessions: sessions.map((session) => ({ ...session, socketPath })),
+          };
+        } catch { /* No healthy successor: preserve the proof's fail-closed diagnostic. */ }
+        return {
+          ok: false as const,
+          host: { socketPath, reason: error instanceof Error ? error.message : String(error) },
+          sessions: [],
+        };
       }
-      // A successor can publish while the serialized absence proof waits.
-      // Reconnect once before treating that earlier connect failure as unknown.
-      try {
-        const { client, sessions } = await readNativeTerminalSuccessor(async () => {
-          const client = await connect(socketPath);
-          try { return { client, sessions: await client.list() }; }
-          catch (failure) { client.close(); throw failure; }
-        }, publisherObserved);
-        inventory.hosts.push({ socketPath, client });
-        inventory.sessions.push(...sessions.map(session => ({ ...session, socketPath })));
-        continue;
-      } catch { /* No healthy successor: preserve the proof's fail-closed diagnostic. */ }
-      inventory.complete = false;
-      inventory.hosts.push({ socketPath, reason: error instanceof Error ? error.message : String(error) });
-    }
+    }),
+  );
+  const inventory: NativeInventory<C> = { complete: true, sessions: [], hosts: [] };
+  for (const r of results) {
+    inventory.hosts.push(r.host);
+    inventory.sessions.push(...r.sessions);
+    if (!r.ok) inventory.complete = false;
   }
   return inventory;
 }

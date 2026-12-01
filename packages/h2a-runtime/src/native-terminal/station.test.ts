@@ -264,6 +264,7 @@ class FakeHost {
     }
     this.connects += 1;
     const client = new FakeClient(this);
+    (client as any).zzStack = new Error('zz').stack;
 
     this.clients.add(client);
     return client;
@@ -695,9 +696,16 @@ type HarnessOptions = {
   station?: Partial<StationOptions>;
   /** Panel width option; `"auto"` passes none (the station sizes the panel). */
   panelWidth?: number | "auto";
+  /** L1: optional persistence hook override for portfolio open/close clicks. */
+  setPortfolioOpen?: (title: string, open: boolean) => void;
 };
 
 type Step = (h: Harness) => void;
+
+/** True while a file-system request of this process is still in flight. */
+function fileReadsInFlight(): boolean {
+  return process.getActiveResourcesInfo().some((resource) => resource.startsWith("FSReq"));
+}
 
 class Harness {
   readonly fleet = new FakeFleet();
@@ -782,6 +790,23 @@ class Harness {
     return this;
   }
 
+  /**
+   * A step that waits, one idle tick at a time (bounded), until `ready` holds.
+   * The panel now hydrates its portfolios asynchronously (ARCH §1 L3.2,
+   * progressive and non-blocking reads): a fixed count of ticks no longer
+   * says when a fresh snapshot is in. The wait never relaxes what follows.
+   */
+  waitUntil(ready: (h: Harness) => boolean, what: string, maxTicks = 400): Step {
+    let left = maxTicks;
+    const step: Step = (h) => {
+      if (ready(h)) return;
+      left -= 1;
+      if (left <= 0) throw new Error(`station harness: still waiting for ${what}`);
+      this.#steps.unshift(step);
+    };
+    return step;
+  }
+
   /** Hold every `delay(ms)` matching the predicate until `releaseHeld()`. */
   holdDelays(match: (ms: number) => boolean): { release(): void; waiting(): number } {
     const entry = { match, waiters: [] as Array<() => void> };
@@ -811,6 +836,12 @@ class Harness {
         // A real delay is a timer: everything already queued (input pump,
         // pending writes) settles before the station resumes.
         await new Promise<void>((resolve) => setImmediate(resolve));
+        // The panel now hydrates with asynchronous file reads (ARCH §1 L3.2,
+        // non-blocking reads): like a real timer, the delay lets the reads
+        // already in flight land first (bounded).
+        for (let i = 0; i < 2_000 && fileReadsInFlight(); i += 1) {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }
       },
       onResize: (listener) => {
         this.resizeListener = listener;
@@ -829,6 +860,9 @@ class Harness {
         this.stdout.timeline.push({ kind: "receipt", data: sequence });
       },
       endpoints: () => [...this.fleet.hosts.keys(), ...this.absentEndpoints],
+      ...(this.#options.setPortfolioOpen !== undefined
+        ? { setPortfolioOpen: this.#options.setPortfolioOpen }
+        : {}),
       ...(this.proveAbsent ? { proveAbsent: this.proveAbsent } : {}),
       execH2a: async (request: StationCliRequest) => {
         this.execCalls.push(request);
@@ -935,6 +969,7 @@ class Harness {
     // invariant of a clean exit: no host connection stays open.
     for (let i = 0; i < 5; i += 1) await new Promise<void>((resolve) => setImmediate(resolve));
 
+    for (const host of this.fleet.hosts.values()) for (const c of host.clients) if (!c.closed) console.log("ZZOPEN", (c as any).zzStack);
     expect(this.openConnections(), "host connections left open by the station").toBe(0);
     return code;
   }
@@ -943,8 +978,10 @@ class Harness {
 
   /** Click an empty panel cell: the panel takes the keyboard, nothing else. */
   focusPanel(): void {
-    const x = this.stdout.columns;
-    const y = this.stdout.rows - 3;
+    // The panel sits on the left by default (ARCH r4 §3 L4): its title row
+    // (« Portefeuilles ») carries no action, whatever the tree holds.
+    const x = 1;
+    const y = 1;
     this.stdin.type(`\x1b[<0;${x};${y}M`);
     this.stdin.type(`\x1b[<0;${x};${y}m`);
   }
@@ -964,24 +1001,65 @@ class Harness {
     this.stdin.type(String(row + 1));
   }
 
-  /** Put the panel cursor on a session row (keyboard only). */
+  /**
+   * Put the panel cursor on a session row (keyboard only).
+   *
+   * The panel is a tree (ARCH r4 §3 L4, owner decision on the hierarchy):
+   * portfolio > workspace > agent > extra rows, and every row except a
+   * portfolio note is a cursor stop. The cursor goes up to the first row, then
+   * down through the painted tree to the session's agent row. A selected agent
+   * shows its `whenSelected` rows, and the cursor walks through them too.
+   */
   selectRow(sessionId: string): void {
-    const workspaces = this.lastSnapshot().workspaces;
-    const tab = workspaces.findIndex((workspace) =>
-      workspace.sessions.some((session) => session.id === sessionId),
-    );
-    const row = workspaces[tab]!.sessions.findIndex((session) => session.id === sessionId);
-    this.focusPanel();
-    const count = workspaces.length;
-    for (let i = 0; i < (tab - this.panelTab + count) % count; i += 1) this.stdin.type("\t");
-    this.panelTab = tab;
-    // Up to the first row, then down: a selected row shows its activatable
-    // extra rows, and the cursor walks through them before the next session.
-    for (let i = 0; i < 40; i += 1) this.stdin.type("k");
-    for (const before of workspaces[tab]!.sessions.slice(0, row)) {
-      const extras = (before.extraRows ?? []).filter((extra) => extra.activatable === true);
-      for (let i = 0; i <= extras.length; i += 1) this.stdin.type("j");
+    const target = this.row(sessionId);
+    this.walkTo((_text, agent) => agent?.id === target.id, `session ${sessionId}`);
+  }
+
+  /**
+   * Put the panel cursor on the first tree row matched (keyboard only): up to
+   * the first row, then down one stop per row, `whenSelected` rows of each
+   * agent passed included (they open under it as the cursor goes by).
+   */
+  walkTo(
+    match: (text: string, agent: RightPanelSnapshot["workspaces"][number]["sessions"][number] | undefined) => boolean,
+    what: string,
+  ): void {
+    const sessions = this.lastSnapshot().workspaces.flatMap((workspace) => workspace.sessions);
+    const agentOf = (text: string) =>
+      sessions.find((session) =>
+        new RegExp(`^\\s*\\S+\\s?·\\s?${escapeRegExp(session.label)}(?=\\s|$|\\[|…)`).test(text),
+      );
+    const sameExtra = (text: string, extraText: string): boolean => {
+      const shown = text.trim();
+      if (shown === extraText.trim()) return true;
+      return shown.endsWith("…") && extraText.trim().startsWith(shown.slice(0, -1));
+    };
+    const tree = panelTreeRows(this);
+    let stops = 0;
+    let reached = false;
+    for (let i = 0; i < tree.length && !reached; i += 1) {
+      const text = tree[i]!;
+      if (/^\s*(…|\(vide\)|! indisponible)/.test(text)) continue; // portfolio notes
+      const agent = agentOf(text);
+      if (match(text, agent)) {
+        reached = true;
+        break;
+      }
+      stops += 1;
+      if (agent) {
+        // Its `whenSelected` rows open under it when the cursor passes; the
+        // ones painted now (it is the selected row) are not counted twice.
+        const extras = (agent.extraRows ?? []).filter((extra) => extra.whenSelected === true);
+        stops += extras.length;
+        let next = i + 1;
+        while (next < tree.length && extras.some((extra) => sameExtra(tree[next]!, extra.text))) next += 1;
+        i = next - 1;
+      }
     }
+    if (!reached) throw new Error(`${what} is not painted in the panel tree: ${JSON.stringify(tree)}`);
+    this.focusPanel();
+    for (let i = 0; i < tree.length + 40; i += 1) this.stdin.type("k");
+    for (let i = 0; i < stops; i += 1) this.stdin.type("j");
   }
 
   /** Rows listed under a session whatever the cursor (states, not gestures). */
@@ -989,17 +1067,21 @@ class Harness {
     return (this.row(sessionId).extraRows ?? []).filter((extra) => extra.whenSelected !== true);
   }
 
-  /** Select a row, walk down to one of its activatable extra rows, press Enter. */
+  /**
+   * Select a row, walk down to one of its activatable extra rows, press Enter.
+   * In the tree every extra row of the selected agent is a cursor stop
+   * (ARCH r4 §3 L4), state rows included: the walk counts them all.
+   */
   gesture(sessionId: string, rowId: string): void {
     this.selectRow(sessionId);
-    const position = (this.row(sessionId).extraRows ?? [])
-      .filter((extra) => extra.activatable === true)
-      .findIndex((extra) => extra.id === rowId);
-    if (position < 0) {
+    const extras = this.row(sessionId).extraRows ?? [];
+    const target = extras.find((extra) => extra.id === rowId);
+    if (target?.activatable !== true) {
       throw new Error(
         `no activatable row ${rowId} under ${sessionId}: ${JSON.stringify(this.row(sessionId).extraRows)}`,
       );
     }
+    const position = extras.indexOf(target);
     for (let i = 0; i <= position; i += 1) this.stdin.type("j");
     this.stdin.type("\r");
   }
@@ -1067,9 +1149,14 @@ function plain(text: string): string {
   return text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
 }
 
-/** Collapse all whitespace: wrapped card lines read as one sentence. */
+/**
+ * Collapse all whitespace: wrapped card lines read as one sentence. A cursor
+ * move starts a new painted line, so it reads as a space too: with the
+ * separator column of the left panel (inc5-4) a card line is no longer padded
+ * up to the next one.
+ */
 function squashed(text: string): string {
-  return plain(text).replace(/\s+/g, " ");
+  return plain(text.replace(/\x1b\[\d+;\d+H/g, " ")).replace(/\s+/g, " ");
 }
 
 // ---------------------------------------------------------------------------
@@ -1186,10 +1273,12 @@ describe("S1.1 launch: one window, every live session, no PTY started or stopped
     // First group = core; its most recent session is `api`.
     expect(h.displayed()).toEqual(["h2a-api"]);
     expect(h.of("displayed")[0]).toMatchObject({ tab: "core", panelOpen: true });
-    // The station rewrites a clean state: tab and last session per tab only.
+    // The station rewrites a clean state: tab and last session per tab only,
+    // under the canonical group key `title:<Title>` (ARCH §1 L1.1; legacy
+    // bare-title entries are still read and kept).
     expect(h.persisted()).toEqual({
       status: "ok",
-      state: { activeTab: "core", lastSessionByTab: { ...remembered, core: "h2a-api" }, compatGuards: {} },
+      state: { activeTab: "title:core", lastSessionByTab: { ...remembered, "title:core": "h2a-api" }, compatGuards: {} },
     });
   });
 
@@ -1209,7 +1298,13 @@ describe("S1.1 launch: one window, every live session, no PTY started or stopped
   });
 
   it("should refuse to open without any live session and report it, with no effect", async () => {
-    const h = new Harness({ sessions: [] });
+    // A configured portfolio keeps its header even when empty (ARCH r4 §3 L4,
+    // « Un portefeuille vide garde son titre »), so the station opens on it.
+    // Nothing at all to show — no live session, no portfolio — still refuses.
+    const h = new Harness({
+      sessions: [],
+      layoutConfig: { layout: { ...FIXTURE_CONFIG.layout!, groups: [] } },
+    });
     const code = await h.run();
     expect(code).toBe(1);
     expect(h.displayed()).toEqual([]);
@@ -1221,6 +1316,21 @@ describe("S1.1 launch: one window, every live session, no PTY started or stopped
 // ---------------------------------------------------------------------------
 // Step 3 — S1.2 leases, A→A, refusals
 // ---------------------------------------------------------------------------
+
+/**
+ * A click on an empty panel cell (same cell as `Harness.focusPanel`): the
+ * panel sits on the left (ARCH r4 §3 L4) and its title row has no action.
+ */
+const PANEL_FOCUS_CLICK = "\x1b[<0;1;1M\x1b[<0;1;1m";
+
+/**
+ * `--lazy` with a configured local portfolio is the read-only consultation
+ * (inc1, ARCH r4 §3 L4: zero launch, no auto-attach, pins only). Without one,
+ * `--lazy` keeps the S2 listing: deferred rows, relaunched on a gesture.
+ */
+const LAZY_LISTING_CONFIG: RemoteCliConfig = {
+  layout: { ...FIXTURE_CONFIG.layout!, groups: [] },
+};
 
 /** Wait one idle tick without doing anything. */
 const tick: Step = () => {};
@@ -1251,9 +1361,10 @@ describe("S1.2 lease: hold B before leaving A, one active lease, A→A is a no-o
     expect(h.of("lease-released").map((e) => e.sessionId)).toEqual(["h2a-api"]);
     expect(h.of("guard")).toEqual([]);
     expect(h.persisted().state.compatGuards).toEqual({});
+    // Canonical group key `title:<Title>` (ARCH §1 L1.1).
     expect(h.persisted().state).toMatchObject({
-      activeTab: "core",
-      lastSessionByTab: { core: "h2a-tracker" },
+      activeTab: "title:core",
+      lastSessionByTab: { "title:core": "h2a-tracker" },
     });
   });
 
@@ -1850,15 +1961,18 @@ describe("S1.5 replay: no terminal request, no reply, no side effect is replayed
     const h = new Harness({ tty: true });
     const tracker = h.fleet.session("h2a-tracker");
     h.stdout.onWrite = (chunk) => {
-      // Garbage that precedes the reply is dropped with it.
+      // inc5-5 (gap 6, owner demo): bytes typed once the session is painted,
+      // before the reply, are kept for it; only the reply itself is dropped.
       if (chunk.includes(`${ESC}[5n`)) h.stdin.type(`junk${ESC}[0n`);
     };
     h.step((x) => x.activate("h2a-tracker"), (x) => x.stdin.type("after"), tick);
     await h.run();
     expect(h.of("sentinel").map((event) => event.outcome)).toEqual(["answered", "answered"]);
     expect(h.delays).toContain(150);
-    expect(tracker.writes.join("")).toBe("after");
-    expect(h.fleet.session("h2a-api").writes).toEqual([]);
+    expect(tracker.writes.join("")).toBe("junkafter");
+    // Same rule at the first display: api keeps what was typed for it, and
+    // no byte typed for one session ever reaches the other (I4).
+    expect(h.fleet.session("h2a-api").writes).toEqual(["junk"]);
   });
 
   it("should preserve input coalesced behind or split across the sentinel reply", async () => {
@@ -1871,7 +1985,7 @@ describe("S1.5 replay: no terminal request, no reply, no side effect is replayed
       sentinels += 1;
       if (sentinels === 1) {
         // Coalesced in one read: garbage + ESC[0n + panel click + digit to switch.
-        h.stdin.type(`junk${ESC}[0n${ESC}[<0;160;37M${ESC}[<0;160;37m3`);
+        h.stdin.type(`junk${ESC}[0n${PANEL_FOCUS_CLICK}3`);
       } else {
         // Split ESC[0n across two chunks, with keystrokes right after `n`.
         h.stdin.type(`early${ESC}[0`);
@@ -1882,11 +1996,12 @@ describe("S1.5 replay: no terminal request, no reply, no side effect is replayed
     await h.run();
     expect(h.of("sentinel").map((event) => event.outcome)).toEqual(["answered", "answered"]);
     expect(h.displayed()).toEqual(["h2a-api", "h2a-tracker"]);
-    expect(api.writes).toEqual([]);
-    expect(tracker.writes.join("")).toBe("after-split");
-    // Only bytes up to and including ESC[0n were dropped as transition input.
+    // inc5-5 (gap 6): keystrokes typed once the session is painted, before
+    // the reply, are kept for it; only the reply itself is dropped.
+    expect(api.writes.join("")).toBe("junk");
+    expect(tracker.writes.join("")).toBe("earlyafter-split");
     const dropped = h.of("input-dropped").reduce((sum, event) => sum + event.bytes, 0);
-    expect(dropped).toBe(`junk${ESC}[0n`.length + `early${ESC}[0n`.length);
+    expect(dropped).toBe(`${ESC}[0n`.length * 2);
   });
 
   it("should preserve input arriving after the sentinel reply while focus-in is in flight", async () => {
@@ -1910,7 +2025,7 @@ describe("S1.5 replay: no terminal request, no reply, no side effect is replayed
       if (sentinels === 2) {
         // Arrives in a separate chunk after ESC[0n while FOCUS_IN is still pending.
         setTimeout(() => {
-          h.stdin.type(`${ESC}[<0;160;37M${ESC}[<0;160;37m`);
+          h.stdin.type(`${PANEL_FOCUS_CLICK}`);
           h.stdin.type("1");
           releaseFocusIn?.();
         }, 0);
@@ -1963,8 +2078,9 @@ describe("S1.5 replay: no terminal request, no reply, no side effect is replayed
       "late-swallowed",
       "late-swallowed",
     ]);
-    // Nothing typed before the delay reached B; the late replies never did.
-    expect(tracker.writes.join("")).toBe(`abcdxy${ESC}[0n`);
+    // inc5-5 (gap 6, owner demo): what is typed once B is painted reaches B,
+    // even while the sentinel waits; the late replies never do.
+    expect(tracker.writes.join("")).toBe(`typed-too-earlyabcdxy${ESC}[0n`);
   });
 
   it("should deliver a lone Esc typed while a late reply is still owed", async () => {
@@ -2166,7 +2282,10 @@ describe("S1.4 modes: A→B→A leaves the terminal as a fresh attach on A would
 
 describe("S1.10 containment during the replay (PANEL §4.1 (i) and (ii))", () => {
   it("should hold after the catch-up and after every live batch, panel open", async () => {
-    const childCols = 160 - 32;
+    // The panel holds the 32 columns on the left (ARCH r4 §3 L4): the child
+    // area starts right after it.
+    const panelCols = 32;
+    const childCols = 160 - panelCols;
     const childRows = 40;
     const near = childCols - 2;
     // Corpus of PANEL L0.5.5: overlong lines, wide glyphs at the boundary,
@@ -2208,12 +2327,12 @@ describe("S1.10 containment during the replay (PANEL §4.1 (i) and (ii))", () =>
       );
       // (ii) child cells equal the child-sized model.
       expect(outer.buffer.active.type, point.label).toBe(reference.buffer.active.type);
-      expect(screenSignature(outer, 0, childCols), `${point.label}: child area`).toEqual(
+      expect(screenSignature(outer, panelCols, 160), `${point.label}: child area`).toEqual(
         screenSignature(reference),
       );
-      expect(outer.buffer.active.cursorX, `${point.label}: cursor stays in the child area`).toBeLessThan(childCols);
+      expect(outer.buffer.active.cursorX, `${point.label}: cursor stays in the child area`).toBeGreaterThanOrEqual(panelCols);
       // (i) reserved cells equal the panel render: stable across every batch.
-      const reserved = screenSignature(outer, childCols, 160);
+      const reserved = screenSignature(outer, 0, panelCols);
       baseline ??= reserved;
       expect(reserved, `${point.label}: reserved area`).toEqual(baseline);
       outer.dispose();
@@ -2222,8 +2341,9 @@ describe("S1.10 containment during the replay (PANEL §4.1 (i) and (ii))", () =>
     // The reserved area really is the panel, not blank cells.
     const final = await outerAfter(h.stdout.chunks.slice(0, checkpoints.at(-1)!.mark).join(""));
     let header = "";
-    for (let x = childCols; x < 160; x += 1) header += final.buffer.active.getLine(0)?.getCell(x)?.getChars() || " ";
-    expect(header).toContain("[core] docs lab other");
+    for (let x = 0; x < panelCols; x += 1) header += final.buffer.active.getLine(0)?.getCell(x)?.getChars() || " ";
+    // The panel title (French labels, inc5-2; one tree instead of tabs, ARCH r4 §3 L4).
+    expect(header).toContain("Portefeuilles");
     final.dispose();
   });
 });
@@ -2242,7 +2362,9 @@ describe("Step 5 — synthetic focus and mouse release, receipt before mode", ()
     h.step(
       (x) => {
         // A press in the CLI zone is forwarded to A; its release never comes.
-        x.stdin.type(`${E}[<0;10;5M`);
+        // The panel holds columns 1-32 on the left (ARCH r4 §3 L4): outer
+        // column 42 is child column 10 (childX = outerX - R).
+        x.stdin.type(`${E}[<0;${32 + 10};5M`);
       },
       (x) => {
         // t6 of the first display already told A that the terminal has the focus.
@@ -2733,7 +2855,8 @@ describe("Step 6 — automatic message on the session that was left (INJ doubles
         x.gesture("h2a-api", "guard-release");
       },
       (x) => {
-        expect(plain(x.stdout.text())).toContain("Release api? A draft left there may then");
+        // The card wraps in the panel: its lines read as one sentence.
+        expect(squashed(x.stdout.text())).toContain("Release api? A draft left there may then");
         expect(api.controllerId).toBe(x.stationController);
         x.stdin.type("\r");
       },
@@ -2837,7 +2960,8 @@ describe("Step 7 — recovery states, inert view and confirmed gestures (INJ dou
       { id: "draft:app-1:req-9", text: "restoring-on-ready", activatable: true },
     ]);
     expect(plain(h.stdout.text())).toContain("3 dropped-on-app-exit");
-    expect(plain(h.stdout.text())).toContain("Draft kept — restitution to");
+    // Inc5-4 (B): the vertical separator takes one column of the panel.
+    expect(plain(h.stdout.text())).toContain("Draft kept — restitution");
   });
 
   it("should show the complete draft inert, export the exact bytes and stay navigable", async () => {
@@ -3182,26 +3306,34 @@ const S2C3 = "33333333-3333-4333-8333-333333333333";
 /** Walk the panel to a restorable row and press Enter on it. */
 function walkToRestorableRow(h: Harness, tabTitle: string, key: string): void {
   const snapshot = h.lastSnapshot();
-  const tab = snapshot.workspaces.findIndex((w) => w.title === tabTitle);
-  if (tab < 0) throw new Error(`no tab ${tabTitle}`);
-  h.focusPanel();
-  const count = snapshot.workspaces.length;
-  for (let i = 0; i < (tab - h.panelTab + count) % count; i += 1) h.stdin.type("\t");
-  h.panelTab = tab;
-  const ws = snapshot.workspaces[tab]!;
-  // From session 0, one step per session plus one per activatable extra row
-  // of each visited session (only activatable rows stop the cursor).
-  let presses = 0;
-  for (const session of ws.sessions) {
-    presses += 1 + (session.extraRows ?? []).filter((row) => row.activatable === true).length;
-  }
-  for (let i = 0; i < presses; i += 1) h.stdin.type("j");
+  const ws = snapshot.workspaces.find((w) => w.title === tabTitle);
+  if (!ws) throw new Error(`no tab ${tabTitle}`);
+  // The restorable section folds under its portfolio in the tree (ARCH r4
+  // §3 L4): walk to the tab's section header, unfold it, then step down to
+  // the row and press Enter.
+  const header = ws.restorableHeader ?? `${(ws.restorable ?? []).length} restorable`;
+  const portfolioRow = panelTreeRows(h).findIndex((text) => new RegExp(`^[▾▸] ${escapeRegExp(tabTitle)}\\b`).test(text));
+  let seenPortfolio = false;
+  h.walkTo((text) => {
+    if (!seenPortfolio) {
+      seenPortfolio = new RegExp(`^[▾▸] ${escapeRegExp(tabTitle)}\\b`).test(text);
+      return false;
+    }
+    // The header row may be cut to the panel width (ending with "…").
+    const shown = text.trim().replace(/^[▸▾] /, "").replace(/…$/, "");
+    return /^\s*[▸▾] /.test(text) && shown.length > 0 && header.startsWith(shown);
+  }, `restorable section of ${tabTitle} (portfolio row ${portfolioRow})`);
   h.stdin.type("\r");
   const rows = ws.restorable ?? [];
   const rowIndex = rows.findIndex((r) => r.key === key);
   if (rowIndex < 0) throw new Error(`no restorable row ${key}`);
   for (let i = 0; i <= rowIndex; i += 1) h.stdin.type("j");
   h.stdin.type("\r");
+}
+
+/** The restorable row `key` of the last snapshot, whatever its portfolio. */
+function restorableRow(h: Harness, key: string) {
+  return h.lastSnapshot().workspaces.flatMap((w) => w.restorable ?? []).find((r) => r.key === key);
 }
 
 /** Wait (bounded) for the launch file to settle its calls after the run. */
@@ -3314,6 +3446,7 @@ describe("S2 launch file: detached, one at a time, in plan order, never ahead of
   it("should relaunch nothing at launch with --lazy and list the selected sessions as deferred", async () => {
     const h = new Harness({
       station: { lazy: true },
+      layoutConfig: LAZY_LISTING_CONFIG,
       sessions: [
         { id: "h2a-live", project: "h2a", label: "live", host: "/fake/host-1.sock", mtime: 1_700_000_100_000 },
       ],
@@ -3321,6 +3454,9 @@ describe("S2 launch file: detached, one at a time, in plan order, never ahead of
         { id: "h2a-k1", project: "h2a", label: "k1", host: "", mtime: 1_700_000_050_000, convId: S2C1 },
       ],
     });
+    // --lazy with configured portfolios is the read-only consultation (inc1,
+    // ARCH r4 §3 L4): it opens at once and hydrates its rows asynchronously.
+    h.step(h.waitUntil((x) => restorableRow(x, "registry:h2a-k1") !== undefined, "the hydrated registry:h2a-k1 row"));
     const code = await h.run();
     expect(code).toBe(0);
     expect(h.execCalls).toEqual([]);
@@ -3343,9 +3479,10 @@ describe("S2 launch file: detached, one at a time, in plan order, never ahead of
     expect(code).toBe(0);
     expect(h.displayed()).toEqual([]);
     expect(h.execCalls).toEqual([]);
-    // NB-10: the all-dead fixture still opens one tab per carrier group,
-    // config order, `other` last, never an empty group.
-    expect(h.lastSnapshot().workspaces.map((w) => w.title)).toEqual(["core"]);
+    // NB-10: the all-dead fixture opens one tab per group, config order,
+    // `other` last. A configured portfolio keeps its header even when empty
+    // (ARCH r4 §3 L4, « Un portefeuille vide garde son titre »).
+    expect(h.lastSnapshot().workspaces.map((w) => w.title)).toEqual(["core", "docs", "lab"]);
   });
 
   it("should open on the tab of the group argument", async () => {
@@ -3421,6 +3558,7 @@ describe("S2 launch file: detached, one at a time, in plan order, never ahead of
   it("should list a dead tmux session and a legacy row under view unknown with zero port calls", async () => {
     const h = new Harness({
       station: { lazy: true },
+      layoutConfig: LAZY_LISTING_CONFIG,
       sessions: [
         { id: "h2a-live", project: "h2a", label: "live", host: "/fake/host-1.sock", mtime: 1_700_000_100_000 },
       ],
@@ -3429,6 +3567,9 @@ describe("S2 launch file: detached, one at a time, in plan order, never ahead of
         { id: "h2a-g1", project: "h2a", label: "g1", host: "", mtime: 1_700_000_040_000, convId: S2C2, kind: "local" },
       ],
     });
+    // --lazy with configured portfolios is the read-only consultation (inc1,
+    // ARCH r4 §3 L4): it opens at once and hydrates its rows asynchronously.
+    h.step(h.waitUntil((x) => restorableRow(x, "registry:h2a-g1") !== undefined, "the hydrated registry:h2a-g1 row"));
     const code = await h.run();
 
     expect(code).toBe(0);
@@ -3472,7 +3613,16 @@ describe("S2 launch file: detached, one at a time, in plan order, never ahead of
       stateText: "",
     });
 
-    const lazy = new Harness({ layoutConfig, station: { lazy: true }, sessions: [live], deadSessions: dead });
+    // Same plan without a configured portfolio: --lazy then lists (no consultation).
+    const lazy = new Harness({
+      layoutConfig: { layout: { ...layoutConfig.layout, groups: [] } },
+      station: { lazy: true },
+      sessions: [live],
+      deadSessions: dead,
+    });
+    // --lazy with configured portfolios is the read-only consultation (inc1,
+    // ARCH r4 §3 L4): it opens at once and hydrates its rows asynchronously.
+    lazy.step(lazy.waitUntil((x) => restorableRow(x, "registry:h2a-k2") !== undefined, "the hydrated registry:h2a-k2 row"));
     expect(await lazy.run()).toBe(0);
     // Under --lazy the same row keeps the deferred state text.
     const lazyRows = lazy.lastSnapshot().workspaces.flatMap((w) => w.restorable ?? []);
@@ -3636,6 +3786,7 @@ describe("S2 launch file: detached, one at a time, in plan order, never ahead of
   it("should never list a live session as restorable, even with a resolved conversation (B-8)", async () => {
     const h = new Harness({
       station: { lazy: true },
+      layoutConfig: LAZY_LISTING_CONFIG,
       sessions: [
         { id: "h2a-live", project: "h2a", label: "live", host: "/fake/host-1.sock", mtime: 1_700_000_100_000, convId: S2C1 },
       ],
@@ -3643,6 +3794,9 @@ describe("S2 launch file: detached, one at a time, in plan order, never ahead of
         { id: "h2a-k1", project: "h2a", label: "k1", host: "", mtime: 1_700_000_050_000, convId: S2C2 },
       ],
     });
+    // --lazy with configured portfolios is the read-only consultation (inc1,
+    // ARCH r4 §3 L4): it opens at once and hydrates its rows asynchronously.
+    h.step(h.waitUntil((x) => restorableRow(x, "registry:h2a-k1") !== undefined, "the hydrated registry:h2a-k1 row"));
     const code = await h.run();
     expect(code).toBe(0);
     // The live session stays a live line: no restorable row names it, even
@@ -3695,7 +3849,8 @@ describe("S2 D1: in-place relaunch of the process in place", () => {
         x.gesture("h2a-ops", "respawn-in-place");
       },
       (x) => {
-        expect(plain(x.stdout.text())).toContain(
+        // The card wraps in the panel: its lines read as one sentence.
+        expect(squashed(x.stdout.text())).toContain(
           "fallback shell (pid 4242, group 123) and everything it runs are terminated",
         );
         x.stdin.type("\r");
@@ -3895,12 +4050,14 @@ describe("S2 D1: in-place relaunch of the process in place", () => {
         x.fleet.session("h2a-ops").end(0);
       },
       tick, tick, tick, tick,
+      h.waitUntil((x) => x.of("card").some((e) => e.kind === "ended"), "the end card"),
       (x) => {
         expect(x.of("card").map((e) => e.kind)).toContain("ended");
         x.focusPanel();
         x.stdin.type("\r");
       },
       tick, tick, tick,
+      h.waitUntil((x) => x.execCalls.length >= 2, "the end-card relaunch"),
       (x) => {
         // The end-card relaunch ran without dropping the shared host's guard.
         expect(x.row("h2a-both").compatGuard).toBe(true);
@@ -4504,6 +4661,7 @@ describe("S2 D guards, D2 rows and mixed fleet (plan 09-S2 steps 5-6)", () => {
   it("should relaunch a resolved dead session from its row and switch at the first running observation", async () => {
     const h = new Harness({
       station: { lazy: true },
+      layoutConfig: LAZY_LISTING_CONFIG,
       sessions: [
         { id: "h2a-live", project: "h2a", label: "live", host: "/fake/host-1.sock", mtime: 1_700_000_100_000 },
       ],
@@ -4515,7 +4673,7 @@ describe("S2 D guards, D2 rows and mixed fleet (plan 09-S2 steps 5-6)", () => {
       (x) => {
         // Lazy lists without launching; the live session still displays.
         expect(x.displayed()).toEqual(["h2a-live"]);
-        walkToRestorableRow(x, "core", "registry:h2a-k1");
+        walkToRestorableRow(x, "other", "registry:h2a-k1");
       },
       (x) => {
         expect(squashed(x.stdout.text())).toContain(
@@ -4544,6 +4702,7 @@ describe("S2 D guards, D2 rows and mixed fleet (plan 09-S2 steps 5-6)", () => {
   it("should serialize two pending automatic switches, holding a single lease (B-9)", async () => {
     const h = new Harness({
       station: { lazy: true },
+      layoutConfig: LAZY_LISTING_CONFIG,
       brokerProtected: true,
       sessions: [
         { id: "h2a-live", project: "h2a", label: "live", host: "/fake/host-1.sock", mtime: 1_700_000_100_000 },
@@ -4557,7 +4716,7 @@ describe("S2 D guards, D2 rows and mixed fleet (plan 09-S2 steps 5-6)", () => {
       (x) => {
         // Lazy lists without launching; the live session still displays.
         expect(x.displayed()).toEqual(["h2a-live"]);
-        walkToRestorableRow(x, "core", "registry:h2a-k1");
+        walkToRestorableRow(x, "other", "registry:h2a-k1");
       },
       (x) => {
         expect(squashed(x.stdout.text())).toContain("Relaunch k1?");
@@ -4598,6 +4757,7 @@ describe("S2 D guards, D2 rows and mixed fleet (plan 09-S2 steps 5-6)", () => {
   it("should keep the other watches when one relaunch entry fails (NB-13)", async () => {
     const h = new Harness({
       station: { lazy: true },
+      layoutConfig: LAZY_LISTING_CONFIG,
       brokerProtected: true,
       sessions: [
         { id: "h2a-live", project: "h2a", label: "live", host: "/fake/host-1.sock", mtime: 1_700_000_100_000 },
@@ -4620,7 +4780,7 @@ describe("S2 D guards, D2 rows and mixed fleet (plan 09-S2 steps 5-6)", () => {
     h.step(
       (x) => {
         expect(x.displayed()).toEqual(["h2a-live"]);
-        walkToRestorableRow(x, "core", "registry:h2a-k1");
+        walkToRestorableRow(x, "other", "registry:h2a-k1");
       },
       (x) => {
         expect(squashed(x.stdout.text())).toContain("Relaunch k1?");
@@ -4659,6 +4819,7 @@ describe("S2 D guards, D2 rows and mixed fleet (plan 09-S2 steps 5-6)", () => {
   it("should skip a queued entry whose gesture the fresh plan withdrew (NB-9)", async () => {
     const h = new Harness({
       station: { lazy: true },
+      layoutConfig: LAZY_LISTING_CONFIG,
       sessions: [
         { id: "h2a-live", project: "h2a", label: "live", host: "/fake/host-1.sock", mtime: 1_700_000_100_000 },
       ],
@@ -4689,7 +4850,7 @@ describe("S2 D guards, D2 rows and mixed fleet (plan 09-S2 steps 5-6)", () => {
     h.step(
       (x) => {
         expect(x.displayed()).toEqual(["h2a-live"]);
-        walkToRestorableRow(x, "core", "registry:h2a-k1");
+        walkToRestorableRow(x, "other", "registry:h2a-k1");
       },
       (x) => {
         expect(squashed(x.stdout.text())).toContain("Relaunch k1?");
@@ -4732,6 +4893,7 @@ describe("S2 D guards, D2 rows and mixed fleet (plan 09-S2 steps 5-6)", () => {
   it("should re-read the effect on an uncertain plan and launch nothing withdrawn (NB-9)", async () => {
     const h = new Harness({
       station: { lazy: true },
+      layoutConfig: LAZY_LISTING_CONFIG,
       sessions: [
         { id: "h2a-live", project: "h2a", label: "live", host: "/fake/host-1.sock", mtime: 1_700_000_100_000 },
       ],
@@ -4744,7 +4906,7 @@ describe("S2 D guards, D2 rows and mixed fleet (plan 09-S2 steps 5-6)", () => {
     h.step(
       (x) => {
         expect(x.displayed()).toEqual(["h2a-live"]);
-        walkToRestorableRow(x, "core", "registry:h2a-k1");
+        walkToRestorableRow(x, "other", "registry:h2a-k1");
       },
       (x) => {
         x.stdin.type("\r");
@@ -4779,6 +4941,7 @@ describe("S2 D guards, D2 rows and mixed fleet (plan 09-S2 steps 5-6)", () => {
   it("should launch nothing for an unresolved, ambiguous or unknown row", async () => {
     const h = new Harness({
       station: { lazy: true },
+      layoutConfig: LAZY_LISTING_CONFIG,
       sessions: [
         { id: "h2a-live", project: "h2a", label: "live", host: "/fake/host-1.sock", mtime: 1_700_000_100_000 },
       ],
@@ -4792,7 +4955,7 @@ describe("S2 D guards, D2 rows and mixed fleet (plan 09-S2 steps 5-6)", () => {
     h.step((x) => {
       // Lazy lists without launching; the live session still displays.
       expect(x.displayed()).toEqual(["h2a-live"]);
-      walkToRestorableRow(x, "core", "registry:h2a-k1");
+      walkToRestorableRow(x, "other", "registry:h2a-k1");
     }, tick);
     await h.run();
     // No gesture on the row: zero calls, never a guessed identifier.
@@ -4839,6 +5002,7 @@ describe("S2 D guards, D2 rows and mixed fleet (plan 09-S2 steps 5-6)", () => {
   it("should open a relaunched session without adapter and keep its deposit visible with refused-no-draft-adapter", async () => {
     const h = new Harness({
       station: { lazy: true },
+      layoutConfig: LAZY_LISTING_CONFIG,
       brokerProtected: true,
       sessions: [
         { id: "h2a-live", project: "h2a", label: "live", host: "/fake/host-1.sock", mtime: 1_700_000_100_000 },
@@ -4851,7 +5015,7 @@ describe("S2 D guards, D2 rows and mixed fleet (plan 09-S2 steps 5-6)", () => {
       (x) => {
         // Lazy lists without launching; the live session still displays.
         expect(x.displayed()).toEqual(["h2a-live"]);
-        walkToRestorableRow(x, "core", "registry:h2a-k1");
+        walkToRestorableRow(x, "other", "registry:h2a-k1");
       },
       (x) => {
         x.stdin.type("\r");
@@ -5129,6 +5293,33 @@ describe("Rule 2 & 3 — Station terminalResponder promotion/demotion and catch-
 // relaunch progress
 // ---------------------------------------------------------------------------
 
+/** Escape a literal for a regular expression. */
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * The tree rows as last painted (left panel, column 1): from the row under the
+ * title down to the Décisions/Suivi separator (ARCH r4 §3 L4, 30 % zone).
+ */
+function panelTreeRows(h: Harness): string[] {
+  const rows = new Map<number, string>();
+  const re = /\x1b\[(\d+);(\d+)H([\s\S]*?)(?=\x1b\[\d+;\d+H|$)/g;
+  let match: RegExpExecArray | null;
+  const text = h.stdout.text();
+  while ((match = re.exec(text)) !== null) {
+    if (Number(match[2]) === 1) rows.set(Number(match[1]), plain(match[3]!).replace(/│$/, ""));
+  }
+  const tree: string[] = [];
+  for (let row = 2; rows.has(row); row += 1) {
+    const line = rows.get(row)!;
+    if (/^─+/.test(line.trim()) || /═══/.test(line)) break;
+    tree.push(line.replace(/\s+$/, ""));
+  }
+  while (tree.length > 0 && tree[tree.length - 1] === "") tree.pop();
+  return tree;
+}
+
 /** Last painted screen row of the panel (starting at `panelCol`) that holds `needle`. */
 function panelRowOf(h: Harness, panelCol: number, needle: string, since = 0): number {
   const rows = new Map<number, string>();
@@ -5143,6 +5334,33 @@ function panelRowOf(h: Harness, panelCol: number, needle: string, since = 0): nu
 }
 
 const pressAt = (x: number, y: number): string => `\x1b[<0;${x};${y}M\x1b[<0;${x};${y}m`;
+
+/**
+ * The panel sits on the left by default (ARCH r4 §3 L4): its rows are painted
+ * from column 1 and the session starts right after the panel.
+ */
+const PANEL_COL = 1;
+
+/** Last painted panel row text that holds `needle` (see `panelRowOf`). */
+function panelTextOf(h: Harness, needle: string, since = 0): string {
+  const row = panelRowOf(h, PANEL_COL, needle, since);
+  const re = /\x1b\[(\d+);(\d+)H([\s\S]*?)(?=\x1b\[\d+;\d+H|$)/g;
+  let match: RegExpExecArray | null;
+  let last = "";
+  const text = h.stdout.since(since);
+  while ((match = re.exec(text)) !== null) {
+    if (Number(match[1]) === row && Number(match[2]) === PANEL_COL) last = plain(match[3]!);
+  }
+  return last;
+}
+
+/** Click on the panel row that holds `needle`, at the column of `target` (default: the needle). */
+function clickPanel(h: Harness, needle: string, target = needle): string {
+  const y = panelRowOf(h, PANEL_COL, needle);
+  const index = panelTextOf(h, needle).indexOf(target);
+  if (index < 0) throw new Error(`no ${JSON.stringify(target)} on the panel row of ${JSON.stringify(needle)}`);
+  return pressAt(PANEL_COL + index, y);
+}
 
 describe("panel width: a share of the terminal, adjustable, remembered", () => {
   it("should size the panel from the terminal when no width is configured", async () => {
@@ -5165,7 +5383,7 @@ describe("panel width: a share of the terminal, adjustable, remembered", () => {
         expect(api.resizes).toEqual([{ cols: 140, rows: 40 }, { cols: 136, rows: 40 }]);
         expect(x.persisted().state.panelWidth).toBe(64);
         // The footer button narrows it back by one step.
-        x.stdin.type(pressAt(200 - 6, panelRowOf(x, 137, "/d /t")));
+        x.stdin.type(clickPanel(x, "[-] [+]", "[-]"));
       },
       (x) => {
         expect(api.resizes[api.resizes.length - 1]).toEqual({ cols: 140, rows: 40 });
@@ -5222,7 +5440,7 @@ describe("panel click: one click on a line switches to that session", () => {
         expect(squashed(x.stdout.text())).toContain("click: open the session");
         clickedAt = x.now;
         delaysAtClick = x.delays.length;
-        x.stdin.type(pressAt(x.stdout.columns - 2, panelRowOf(x, 129, "tracker")));
+        x.stdin.type(clickPanel(x, "tracker"));
       },
       (x) => {
         expect(x.displayed()).toEqual(["h2a-api", "h2a-tracker"]);
@@ -5260,15 +5478,17 @@ describe("restorable section: scans folded, relaunch progress readable", () => {
       ],
       scanReader: (_maxAgeMs, home) => scans(home, 25),
       station: { lazy: true },
+      layoutConfig: LAZY_LISTING_CONFIG,
     });
-    const core = () => h.lastSnapshot().workspaces.find((w) => w.title === "core")!;
+    // Without a configured portfolio the rows list under `other`.
+    const core = () => h.lastSnapshot().workspaces.find((w) => w.title === "other")!;
     let mark = 0;
     h.step(
       (x) => {
         expect(core().restorable).toHaveLength(26);
         expect(core().restorableHeader).toBe("1 restorable + 25 scans");
         mark = x.stdout.mark();
-        x.stdin.type(pressAt(x.stdout.columns - 2, panelRowOf(x, 129, "1 restorable")));
+        x.stdin.type(clickPanel(x, "1 restorable"));
       },
       (x) => {
         const painted = squashed(x.stdout.since(mark));
@@ -5332,3 +5552,380 @@ describe("restorable section: scans folded, relaunch progress readable", () => {
     expect(await h.run()).toBe(0);
   });
 });
+
+describe("L1 — portfolios open/close inside station", () => {
+  it("never launches closed portfolios at startup, displays them on one line with count, and lazily queues one-by-one when clicked open", async () => {
+    const persistedCalls: Array<{ title: string; open: boolean }> = [];
+    const persistedCfg: RemoteCliConfig = {
+      layout: {
+        maxPerWindow: 12,
+        sharedWindows: 1,
+        multiSession: {},
+        multiSessionDefault: 3,
+        groups: [
+          { title: "portfolio 1", projects: ["h2a"] },
+          { title: "portfolio 4", projects: ["client"], open: false },
+        ],
+      },
+    };
+    const h = new Harness({
+      layoutConfig: persistedCfg,
+      setPortfolioOpen: (groupKey, open) => {
+        persistedCalls.push({ title: groupKey, open });
+        const rawTitle = groupKey.startsWith("title:") ? groupKey.slice(6) : groupKey;
+        const g = persistedCfg.layout?.groups?.find((x) => x.title === rawTitle);
+        if (g) g.open = open;
+      },
+      sessions: [
+        { id: "h2a-live", project: "h2a", label: "live", host: "/fake/host-1.sock", mtime: 1_700_000_100_000 },
+      ],
+      deadSessions: [
+        { id: "h2a-ab1", project: "client", label: "ab1", host: "", mtime: 1_700_000_060_000, convId: S2C1 },
+        { id: "h2a-ab2", project: "client", label: "ab2", host: "", mtime: 1_700_000_050_000, convId: S2C2 },
+      ],
+    });
+    let inFlight = 0;
+    let peak = 0;
+    h.execGate = async () => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      inFlight -= 1;
+    };
+
+    h.step(
+      (x) => {
+        // Closed portfolio sessions are NEVER launched at startup.
+        expect(x.execCalls).toEqual([]);
+        const p4 = x.lastSnapshot().workspaces.find((w) => w.title === "portfolio 4")!;
+        expect(p4.open).toBe(false);
+        expect(p4.sessionCount).toBe(2);
+        expect(squashed(x.stdout.text())).toContain("▸ portfolio 4");
+        // One click on closed portfolio 4 opens it and starts lazy 1-by-1 launches.
+        x.stdin.type(clickPanel(x, "▸ portfolio 4"));
+      },
+      tick,
+      tick,
+      (x) => {
+        expect(persistedCalls).toEqual([{ title: "title:portfolio 4", open: true }]);
+        expect(x.lastSnapshot().workspaces.find((w) => w.title === "portfolio 4")?.open).toBe(true);
+      },
+      // Closing the station cancels the starts still queued (L5, inc5): stay
+      // open until the second one-by-one launch went out.
+      h.waitUntil((x) => x.execCalls.length >= 2, "the second lazy launch", 3_000),
+    );
+    h.afterStation = waitForExecCalls(h, 2);
+    expect(await h.run()).toBe(0);
+    expect(h.execCalls).toHaveLength(2);
+    expect(h.execCalls.map((c) => c.args).every((a) => a.includes("--resume"))).toBe(true);
+    expect(peak).toBe(1);
+  });
+
+  it("persists closing an open portfolio on click without killing live view and cancels pending unstarted relaunches", async () => {
+    const persistedCalls: Array<{ title: string; open: boolean }> = [];
+    const h = new Harness({
+      layoutConfig: {
+        layout: {
+          maxPerWindow: 12,
+          sharedWindows: 1,
+          groups: [
+            { title: "portfolio 1", projects: ["h2a"], open: true },
+            { title: "portfolio 2", projects: ["site"], open: true },
+          ],
+        },
+      },
+      setPortfolioOpen: (title, open) => {
+        persistedCalls.push({ title, open });
+      },
+      sessions: [
+        { id: "h2a-live1", project: "h2a", label: "live1", host: "/fake/host-1.sock", mtime: 1_700_000_200_000 },
+        { id: "h2a-live2", project: "site", label: "live2", host: "/fake/host-1.sock", mtime: 1_700_000_100_000 },
+      ],
+    });
+    h.step(
+      (x) => {
+        expect(squashed(x.stdout.text())).toContain("▾ portfolio 2");
+        x.stdin.type(clickPanel(x, "▾ portfolio 2"));
+      },
+      tick,
+      (x) => {
+        expect(persistedCalls).toEqual([{ title: "title:portfolio 2", open: false }]);
+        expect(x.lastSnapshot().workspaces.find((w) => w.title === "portfolio 2")?.open).toBe(false);
+        expect(squashed(x.stdout.text())).toContain("▸ portfolio 2");
+      },
+    );
+    expect(await h.run()).toBe(0);
+  });
+});
+
+describe("L2 — sub-agents visible collapsed without launching or opening terminals", () => {
+  it("shows conductor sub-agents collapsed by default with count, never acquires/launches them until explicitly clicked", async () => {
+    const h = new Harness({
+      layoutConfig: {
+        layout: {
+          maxPerWindow: 12,
+          sharedWindows: 1,
+          groups: [{ title: "portfolio 1", projects: ["h2a"] }],
+        },
+      },
+      sessions: [
+        { id: "h2a-conductor", project: "h2a", label: "conductor", host: "/fake/host-1.sock", mtime: 1_700_000_200_000 },
+      ],
+    });
+    const host = h.fleet.host("/fake/host-1.sock");
+    host.add("h2a-sub-1").emit("SUB READY\r\n");
+
+    const h2aRoot = join(h.home, ".h2a");
+    mkdirSync(join(h2aRoot, "presence"), { recursive: true });
+    mkdirSync(join(h2aRoot, "registry"), { recursive: true });
+    const nowIso = new Date().toISOString();
+    writeFileSync(
+      join(h2aRoot, "presence", "sess-cond.json"),
+      JSON.stringify({
+        sessionId: "sess-cond",
+        instance: "claude:conductor:01",
+        host: "claude",
+        pid: process.pid,
+        name: "conductor",
+        startedAt: nowIso,
+        heartbeatAt: nowIso,
+        state: "live",
+        launchContext: {
+          cwd: join(h.home, "src", "h2a"),
+          command: "h2a mcp-serve",
+          nativePty: { session: "h2a-conductor" },
+        },
+      }),
+    );
+    writeFileSync(
+      join(h2aRoot, "registry", "subagents.jsonl"),
+      JSON.stringify({
+        id: "claude:conductor:01~Researcher",
+        parentInstance: "claude:conductor:01",
+        name: "Researcher",
+        createdAt: nowIso,
+      }) + "\n",
+    );
+    writeFileSync(join(h2aRoot, "registry", "subagent-audit.jsonl"), "");
+    const existingReg = JSON.parse(readFileSync(join(h.home, "registry.json"), "utf8")) as {
+      version: number;
+      entries: RegistryEntry[];
+    };
+    existingReg.entries.push({
+      id: "job-sub-1",
+      tool: "claude",
+      kind: "local-native",
+      cwd: join(h.home, "src", "h2a"),
+      tmuxSession: "h2a-sub-1",
+      label: "sub-1",
+      role: "job",
+      jobState: "running",
+      sessionClass: "background",
+      delegationOrigin: "cli:h2a-delegate",
+      delegatorInstance: "claude:conductor:01",
+      delegatorTmuxSession: "h2a-conductor",
+      // The recorded launch pid of the worker: a live delegated execution is
+      // claimed only when it is the pid the host reports for that session
+      // (status-projection, recorded agent pane pid). The fake host runs 4242.
+      pid: 4242,
+      enrolledAt: nowIso,
+      lastSeenAt: nowIso,
+      source: "run",
+    });
+    writeFileSync(join(h.home, "registry.json"), JSON.stringify(existingReg, null, 2));
+
+    let afterExpandMark = 0;
+    h.step(
+      (x) => {
+        // Conductor alone is displayed; sub-agent has ZERO leases and ZERO launches.
+        expect(x.displayed()).toEqual(["h2a-conductor"]);
+        expect(x.fleet.session("h2a-sub-1").controllerId).toBeNull();
+        expect(x.execCalls).toEqual([]);
+        const rendered = squashed(x.stdout.text());
+        expect(rendered).toContain("▸");
+        expect(rendered).toContain("conductor (2)");
+        expect(rendered).not.toContain("sub-1");
+        expect(rendered).not.toContain("Researcher");
+        afterExpandMark = x.stdout.mark();
+        // Click fold glyph on conductor row to unfold children -> still opens NO terminal!
+        // Once displayed, the row carries [ici] and its title gives way first
+        // (owner decision: role kept, session title ellipsized): find it by its count.
+        x.stdin.type(clickPanel(x, "(2)", "▸"));
+      },
+      (x) => {
+        const rendered = squashed(x.stdout.since(afterExpandMark));
+        expect(rendered).toContain("▾");
+        // [ici] takes room: the title gives way before the role and the count
+        // (owner decision on roles and ellipsis, ARCH r4 §3 L4).
+        expect(rendered).toContain("agent · conduc… (2) [ici]");
+        expect(rendered).toContain("sub-1");
+        expect(rendered).toContain("Researcher");
+        expect(x.displayed()).toEqual(["h2a-conductor"]);
+        expect(x.fleet.session("h2a-sub-1").controllerId).toBeNull();
+        expect(x.execCalls).toEqual([]);
+        // Now click child sub-1 explicitly -> switches to it on owner click.
+        x.stdin.type(clickPanel(x, "sub-1"));
+      },
+      tick,
+      (x) => {
+        expect(x.displayed()).toEqual(["h2a-conductor", "h2a-sub-1"]);
+      },
+    );
+    expect(await h.run()).toBe(0);
+    expect(h.execCalls).toEqual([]);
+  });
+});
+
+describe("L3 — restore loop fix, cancelable readOutput, and stopped-by-owner posture", () => {
+  it("aborts a 30 s readOutput wait immediately on Ctrl-\\ detach without waiting for RPC timeout", async () => {
+    const h = new Harness();
+    h.autoDetach = false;
+    h.fleet.host("/fake/host-1.sock").hooks.beforeRead = async () => new Promise<never>(() => {});
+
+    const started = performance.now();
+    setTimeout(() => {
+      h.stdin.type(Buffer.from([0x1c]));
+    }, 30);
+
+    const code = await h.run();
+    const elapsed = performance.now() - started;
+    expect(code).toBe(0);
+    expect(elapsed).toBeLessThan(500);
+    expect(h.of("closed").at(-1)).toMatchObject({ reason: "detach" });
+  });
+
+  it("respects stopped-by-owner rows in the station pane without queuing or relaunching them", async () => {
+    const h = new Harness({
+      sessions: [
+        {
+          id: "h2a-api",
+          project: "h2a",
+          label: "api",
+          host: "/fake/host-1.sock",
+          mtime: 1_700_000_200_000,
+          convId: S2C1,
+        },
+      ],
+      deadSessions: [
+        {
+          id: "h2a-stopped",
+          project: "h2a",
+          label: "manual-stop",
+          host: "/fake/host-1.sock",
+          mtime: 1_700_000_100_000,
+          convId: S2C2,
+        },
+      ],
+    });
+    h.autoDetach = false;
+    const regPath = join(h.home, "registry.json");
+    const reg = JSON.parse(readFileSync(regPath, "utf8")) as {
+      version: number;
+      entries: RegistryEntry[];
+    };
+    const target = reg.entries.find((e) => e.tmuxSession === "h2a-stopped" || e.id === "h2a-stopped");
+    if (target) {
+      target.restorePolicy = "manual";
+      target.restorePolicyUpdatedAt = new Date().toISOString();
+    }
+    writeFileSync(regPath, JSON.stringify(reg, null, 2));
+
+    h.step((x) => {
+      const restorable = x.lastSnapshot().workspaces.flatMap((w) => w.restorable ?? []);
+      const row = restorable.find((r) => r.label === "manual-stop");
+      expect(row).toMatchObject({
+        reason: "stopped-by-owner",
+        state: "ended",
+        reasonText: "stopped by owner",
+      });
+      expect(row?.relaunch).toBeUndefined();
+      expect(x.execCalls).toEqual([]);
+      x.stdin.type(Buffer.from([0x1c]));
+    });
+
+    expect(await h.run()).toBe(0);
+    expect(h.execCalls).toEqual([]);
+  });
+});
+
+describe("inc5-5 — clean screen at close, first keystroke kept (functional demo gaps 2 and 6)", () => {
+  const renderScreen = async (data: string, cols = 160, rows = 40): Promise<{ lines: string[]; cursor: [number, number] }> => {
+    const term = new XtermTerminal({ cols, rows, allowProposedApi: true });
+    await new Promise<void>((resolve) => term.write(data, resolve));
+    const b = term.buffer.active;
+    const lines = Array.from({ length: rows }, (_, y) => b.getLine(b.viewportY + y)?.translateToString(true) ?? "");
+    const cursor: [number, number] = [b.cursorY, b.cursorX];
+    term.dispose();
+    return { lines, cursor };
+  };
+
+  it("gap 2: Ctrl-\\ undoes the terminal first, then clears the screen and writes the notice on row 1", async () => {
+    const h = new Harness();
+    h.autoDetach = false;
+    let mark = -1;
+    h.step(tick, (x) => {
+      mark = x.stdout.mark();
+      x.stdin.type(DETACH);
+    });
+    expect(await h.run()).toBe(0);
+    expect(h.of("closed")).toEqual([{ type: "closed", reason: "detach" }]);
+    const closing = h.stdout.since(mark);
+    const clearAt = closing.lastIndexOf(`${E}[2J`);
+    expect(clearAt).toBeGreaterThan(-1);
+    // Nothing that moves the cursor home (DECSTBM) comes after the clear.
+    const after = closing.slice(clearAt);
+    expect(after).not.toContain(`${E}[r`);
+    expect(after).toMatch(/^\x1b\[2J\[h2a\] [^\r\n]+\r\n$/);
+    // As the shell sees it: the notice alone on row 1, the cursor at the start of row 2.
+    const screen = await renderScreen(h.stdout.text());
+    expect(screen.lines[0]).toMatch(/^\[h2a\] /);
+    expect(screen.lines.slice(1).every((line) => line.trim() === "")).toBe(true);
+    expect(screen.cursor).toEqual([1, 0]);
+    // Then the shell prompt lands right below the notice.
+    const withPrompt = await renderScreen(`${h.stdout.text()}shell$ `);
+    expect(withPrompt.lines[1]!.trimEnd()).toBe("shell$");
+  });
+
+  it("gap 6: a keystroke typed once the session is painted, before the sentinel reply, reaches it", async () => {
+    const h = new Harness({ tty: true });
+    const api = h.fleet.session("h2a-api");
+    let sentinels = 0;
+    h.stdout.onWrite = (chunk) => {
+      if (!chunk.includes(`${E}[5n`)) return;
+      sentinels += 1;
+      if (sentinels !== 1) return;
+      // The owner types right after the session appeared, before the terminal
+      // answered the sentinel; a terminal reply (DA) is interleaved and split.
+      h.stdin.type("b");
+      h.stdin.type(`${E}[?6`);
+      h.stdin.type(`2;22c${E}]11;rgb:0000/0000/0000${E}\\o`);
+      h.stdin.type(`n${E}[0n`);
+      h.stdin.type("jour\r");
+    };
+    h.step(tick, tick);
+    expect(await h.run()).toBe(0);
+    expect(h.displayed()).toEqual(["h2a-api"]);
+    expect(h.of("sentinel").map((event) => event.outcome)).toEqual(["answered"]);
+    // Every keystroke reached the session, in order; no terminal reply did.
+    expect(api.writes.join("")).toBe("bonjour\r");
+    // Only the terminal replies and the sentinel reply were dropped.
+    const dropped = h.of("input-dropped").reduce((sum, event) => sum + event.bytes, 0);
+    expect(dropped).toBe(`${E}[?62;22c${E}]11;rgb:0000/0000/0000${E}\\${E}[0n`.length);
+  });
+
+  it("gap 6: keystrokes typed when the sentinel goes unanswered still reach the session", async () => {
+    const h = new Harness({ tty: true });
+    const api = h.fleet.session("h2a-api");
+    let sentinels = 0;
+    h.stdout.onWrite = (chunk) => {
+      if (!chunk.includes(`${E}[5n`)) return;
+      sentinels += 1;
+      if (sentinels === 1) h.stdin.type("salut");
+    };
+    h.step(tick, tick);
+    expect(await h.run()).toBe(0);
+    expect(h.of("sentinel").map((event) => event.outcome)).toEqual(["timeout"]);
+    expect(api.writes.join("")).toBe("salut");
+  });
+});
+

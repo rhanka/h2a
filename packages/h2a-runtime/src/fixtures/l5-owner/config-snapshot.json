@@ -1,0 +1,240 @@
+{
+  "defaultRemote": "http://localhost:8080",
+  "tunnel": {
+    "namespace": "sentropic-remote",
+    "service": "sentropic-remote-control-plane",
+    "localPort": 8080,
+    "remotePort": 8080,
+    "kubeconfig": "~/.kube/poc.yaml"
+  },
+  "layout": {
+    "maxAgeHours": 240,
+    "maxPerWindow": 30,
+    "sharedWindows": 2,
+    "multiSessionDefault": 1,
+    "groups": [
+      {
+        "title": "P0 · Transverse",
+        "projects": [
+          "p46-abc",
+          "ubuntu"
+        ],
+        "open": true,
+        "pinned": [
+          {
+            "convId": "f0000000-0000-4000-8000-000000001074",
+            "label": "K8s"
+          },
+          {
+            "convId": "f0000000-0000-4000-8000-000000000931",
+            "label": "swarm"
+          }
+        ],
+        "permanent": true,
+        "managerConvId": "f0000000-0000-4000-8000-000000000931"
+      },
+      {
+        "title": "P1 · Sentropic",
+        "projects": [
+          "sentropic",
+          "p01-abcdefghij",
+          "h2a",
+          "p02-abcdefghijklmnopqrs",
+          "p03-abcd",
+          "p04-abcd"
+        ],
+        "open": true,
+        "pinned": [
+          {
+            "convId": "f0000000-0000-4000-8000-000000000149",
+            "label": "Sentropic"
+          },
+          {
+            "convId": "f0000000-0000-4000-8000-000000000821",
+            "label": "a01-abcd"
+          },
+          {
+            "convId": "f0000000-0000-4000-8000-000000000609",
+            "label": "h2a"
+          },
+          {
+            "convId": "f0000000-0000-4000-8000-000000001077",
+            "label": "a3"
+          },
+          {
+            "convId": "f0000000-0000-4000-8000-000000000279",
+            "label": "a04-ab"
+          },
+          {
+            "convId": "f0000000-0000-4000-8000-000000000367",
+            "label": "p04-abcd"
+          }
+        ]
+      },
+      {
+        "title": "P2 · Portfolio infra",
+        "projects": [
+          "p05-abcdefghijklmno",
+          "p06-a",
+          "p07-abc",
+          "p08-ab",
+          "p09-abc",
+          "p10-abcdefghi",
+          "p11-abcd"
+        ],
+        "open": true,
+        "pinned": [
+          {
+            "convId": "f0000000-0000-4000-8000-000000000505",
+            "label": "a05-abcdefgh"
+          },
+          {
+            "convId": "f0000000-0000-4000-8000-000000000937",
+            "label": "p06-a"
+          },
+          {
+            "convId": "f0000000-0000-4000-8000-000000000475",
+            "label": "p07-abc"
+          },
+          {
+            "convId": "f0000000-0000-4000-8000-000000000739",
+            "label": "a06-abcde"
+          },
+          {
+            "convId": "f0000000-0000-4000-8000-000000000405",
+            "label": "p09-abc"
+          },
+          {
+            "convId": "f0000000-0000-4000-8000-000000000208",
+            "label": "a07-abc"
+          },
+          {
+            "convId": "f0000000-0000-4000-8000-000000001005",
+            "label": "p11-abcd"
+          }
+        ]
+      },
+      {
+        "title": "P3 · Portfolio activités",
+        "projects": [
+          "p12-abcdefghijkl",
+          "p12-abcdefghijkl/.lanes/architect",
+          "p12-abcdefghijkl/.lanes/conductor",
+          "p12-abcdefghijkl/.lanes/extraction",
+          "p12-abcdefghijkl/.lanes/infra",
+          "p12-abcdefghijkl/.lanes/infra-cdsha",
+          "p12-abcdefghijkl/.lanes/infra-job38",
+          "p12-abcdefghijkl/.lanes/infra-runjobfix",
+          "p12-abcdefghijkl/.lanes/infra-tls",
+          "p12-abcdefghijkl/.lanes/infra-uisha",
+          "p12-abcdefghijkl/.lanes/recette",
+          "p12-abcdefghijkl/.lanes/vues",
+          "p13",
+          "p13/.lanes/archi",
+          "p13/.lanes/jointures",
+          "p13/.lanes/lot",
+          "p13/.lanes/pv",
+          "p13/.lanes/qa",
+          "p13/.lanes/reglement",
+          "p13/.lanes/socle",
+          "p13/.lanes/zones",
+          "p14",
+          "p16-abc",
+          "p17-abcde",
+          "p18-abc/p18-abc",
+          "pj"
+        ],
+        "open": true,
+        "pinned": [
+          {
+            "convId": "f0000000-0000-4000-8000-000000000480",
+            "label": "a09x"
+          },
+          {
+            "convId": "f0000000-0000-4000-8000-000000000485",
+            "label": "a10-abcd"
+          },
+          {
+            "convId": "f0000000-0000-4000-8000-000000000093",
+            "label": "p14"
+          },
+          {
+            "convId": "f0000000-0000-4000-8000-000000000549",
+            "label": "p16-abc"
+          },
+          {
+            "convId": "f0000000-0000-4000-8000-000000000686",
+            "label": "p17-abcde"
+          },
+          {
+            "convId": "f0000000-0000-4000-8000-000000000666",
+            "label": "a11-abc"
+          },
+          {
+            "convId": "f0000000-0000-4000-8000-000000000652",
+            "label": "pj"
+          }
+        ]
+      },
+      {
+        "title": "P4 · Client",
+        "projects": [
+          "p20-abcdefghijklm"
+        ],
+        "open": true,
+        "pinned": [
+          {
+            "convId": "f0000000-0000-4000-8000-000000000291",
+            "label": "a12-abcdefgh"
+          }
+        ]
+      },
+      {
+        "title": "P5 · Autres",
+        "projects": [
+          "p37-ab",
+          "p38-a",
+          "p39-abcdefg",
+          "p40-abc",
+          "p41-abcdefghijkl",
+          "p42-abcdefgh"
+        ],
+        "open": false,
+        "pinned": []
+      },
+      {
+        "title": "Inactifs",
+        "projects": [
+          "p15-a",
+          "p21-abc",
+          "p22-abcdefghi",
+          "p23-abcdefghijklm",
+          "p24-abcdefghijkl",
+          "p25-abcdefghijklmnopqr",
+          "p26-abcdefghijklmnop",
+          "p27-abcdefghijklmnop",
+          "p28-abcdefghijk",
+          "p29-abcdefghijklm",
+          "p30-abcdefghijklmnopqrstuv",
+          "p31-abcdefg",
+          "p32-abcdefghijklmnopqrst",
+          "p33-abcdefghij",
+          "p34",
+          "p35-abcdefghijklmnop",
+          "p23-abcdefghijklm/scratch/p36-abcdefghijkl",
+          "p43-abcdefghi",
+          "p44-abcdefghijk"
+        ],
+        "open": false
+      }
+    ],
+    "panelSide": "left"
+  },
+  "h2a": {
+    "enabled": false,
+    "command": "h2a mcp-serve --auto-open --auto-upgrade --wake auto"
+  },
+  "llmMesh": {
+    "enabled": false
+  }
+}

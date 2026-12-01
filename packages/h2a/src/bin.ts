@@ -19,6 +19,15 @@ try {
   else if (argv[0] === "--version" || argv[0] === "-v" || argv[0] === "version") {
     process.stdout.write(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version + "\n");
     process.exitCode = 0;
+  } else if (
+    argv[0] !== "mcp-central-precheck" &&
+    argv[0] !== "mcp-serve" &&
+    argv[0] !== "mcp-central-connect" &&
+    !(argv[0] === "central" && ["status", "stop", "residues", "compact"].includes(argv[1]))
+  ) {
+    // ARCH.md §1 L3.2: non-MCP entrypoints (including bare `h2a` and `h2a restore`)
+    // skip loading MCP shim/discovery modules at startup (zero startup MCP overhead).
+    await import("./bin-heavy.js");
   } else {
   const { canonicalCentralRoot, centralRoutingEnabled, shouldUseCentralMcp } = await import("./runtime/mcp-central-policy.js");
   const { runCentralShim } = await import("./runtime/mcp-central-shim.js");
