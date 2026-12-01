@@ -56,18 +56,18 @@ function scratchDir(prefix: string): string {
   return dir;
 }
 
-const STP_CONV = "bca01214-55f4-4ac1-912c-b5e57e389145";
-const SENTROPIC_CONV = "21fe3355-ad7d-4071-a387-d54f58576693";
-const SURCH_CONV = "d622deff-8e7a-4700-9f36-6a5101de3304";
-const GRAPHLM_CONV = "5ce42021-f912-4764-9551-94cbb18f816f";
+const STP_CONV = "f0000000-0000-4000-8000-000000000821";
+const SENTROPIC_CONV = "f0000000-0000-4000-8000-000000000149";
+const SURCH_CONV = "f0000000-0000-4000-8000-000000000937";
+const GRAPHLM_CONV = "f0000000-0000-4000-8000-000000000405";
 
 const SENTROPIC_GROUP = {
   title: "Sentropic",
   open: true,
-  projects: ["sentropic", "sentropic-apps", "h2a"],
+  projects: ["sentropic", "p01-abcdefghij", "h2a"],
   pinned: [
     { convId: SENTROPIC_CONV, label: "Sentropic" },
-    { convId: STP_CONV, label: "stp-apps" },
+    { convId: STP_CONV, label: "a01-abcd" },
   ],
 };
 
@@ -99,7 +99,7 @@ function driftedRegistry(home: string, withProjectRow = true): RegistryEntry[] {
       id: STP_CONV,
       kind: "local",
       source: "hook",
-      cwd: join(src, "sentropic-apps", ".tmp", "wt-w0"),
+      cwd: join(src, "p01-abcdefghij", ".tmp", "wt-w0"),
       convId: STP_CONV,
       lastSeenAt: "2026-12-01T03:01:28.590Z",
     }),
@@ -107,11 +107,11 @@ function driftedRegistry(home: string, withProjectRow = true): RegistryEntry[] {
   if (withProjectRow) {
     rows.unshift(
       row({
-        id: "stp-apps",
-        cwd: join(src, "sentropic-apps"),
+        id: "a01-abcd",
+        cwd: join(src, "p01-abcdefghij"),
         convId: STP_CONV,
-        label: "stp-apps",
-        tmuxSession: "h2a-stp-apps",
+        label: "a01-abcd",
+        tmuxSession: "h2a-a01-abcd",
         lastSeenAt: "2026-11-21T12:41:11.805Z",
       }),
     );
@@ -121,7 +121,7 @@ function driftedRegistry(home: string, withProjectRow = true): RegistryEntry[] {
 
 function homeWithProjects(): string {
   const home = scratchDir("h2a-inc5-5-home");
-  for (const p of ["sentropic", "sentropic-apps/.tmp/wt-w0", "h2a", "surch", "graphlm"]) {
+  for (const p of ["sentropic", "p01-abcdefghij/.tmp/wt-w0", "h2a", "p06-a", "p09-abc"]) {
     mkdirSync(join(home, "src", p), { recursive: true });
   }
   return home;
@@ -184,12 +184,12 @@ describe("inc5-5 gap 1 — a relaunched pin keeps its portfolio, workspace, role
       registryEntries: driftedRegistry(home),
     });
     const stp = pinned.find((p) => p.convId === STP_CONV)!;
-    expect(stp.project).toBe("sentropic-apps");
-    expect(stp.workspace).toBe("sentropic-apps");
+    expect(stp.project).toBe("p01-abcdefghij");
+    expect(stp.workspace).toBe("p01-abcdefghij");
     expect(stp.role).toBe("conductor");
-    expect(stp.relaunch?.cwd).toBe(join(home, "src", "sentropic-apps"));
+    expect(stp.relaunch?.cwd).toBe(join(home, "src", "p01-abcdefghij"));
     // The session name still comes from the newest row (unchanged behaviour).
-    expect(stp.relaunch?.name).toBe("h2a-stp-apps");
+    expect(stp.relaunch?.name).toBe("h2a-a01-abcd");
   });
 
   it("falls back to the portfolio project that encloses the drifted cwd when no row is in the portfolio", () => {
@@ -200,8 +200,8 @@ describe("inc5-5 gap 1 — a relaunched pin keeps its portfolio, workspace, role
       registryEntries: driftedRegistry(home, false),
     });
     const stp = pinned.find((p) => p.convId === STP_CONV)!;
-    expect(stp.project).toBe("sentropic-apps");
-    expect(stp.relaunch?.cwd).toBe(join(home, "src", "sentropic-apps"));
+    expect(stp.project).toBe("p01-abcdefghij");
+    expect(stp.relaunch?.cwd).toBe(join(home, "src", "p01-abcdefghij"));
   });
 
   it("keeps the cwd of a row already inside the portfolio untouched", () => {
@@ -219,11 +219,11 @@ describe("inc5-5 gap 1 — a relaunched pin keeps its portfolio, workspace, role
   it("keeps the pin placement while an older session still runs in the drifted cwd", () => {
     const home = homeWithProjects();
     const live: RightPanelSession = {
-      id: "h2a-stp-apps",
-      label: "stp-apps",
+      id: "h2a-a01-abcd",
+      label: "a01-abcd",
       status: "running",
-      project: "sentropic-apps/.tmp/wt-w0",
-      workspace: "sentropic-apps/.tmp/wt-w0",
+      project: "p01-abcdefghij/.tmp/wt-w0",
+      workspace: "p01-abcdefghij/.tmp/wt-w0",
       displayedHere: false,
       controlledElsewhere: false,
       tool: "claude",
@@ -235,18 +235,18 @@ describe("inc5-5 gap 1 — a relaunched pin keeps its portfolio, workspace, role
       liveByConvId: new Map([[STP_CONV, live]]),
     });
     const stp = pinned.find((p) => p.convId === STP_CONV)!;
-    expect(stp.sessionId).toBe("h2a-stp-apps");
-    expect(stp.project).toBe("sentropic-apps");
+    expect(stp.sessionId).toBe("h2a-a01-abcd");
+    expect(stp.project).toBe("p01-abcdefghij");
     expect(stp.role).toBe("conductor");
   });
 
   it("groups the live session of a pin under the pin portfolio, with the pin role, never under other", () => {
     const sessions: PanelLiveSession[] = [
       {
-        id: "h2a-stp-apps",
-        label: "stp-apps",
-        project: "sentropic-apps/.tmp/wt-w0",
-        cwd: "/scratch/src/sentropic-apps/.tmp/wt-w0",
+        id: "h2a-a01-abcd",
+        label: "a01-abcd",
+        project: "p01-abcdefghij/.tmp/wt-w0",
+        cwd: "/scratch/src/p01-abcdefghij/.tmp/wt-w0",
         tool: "claude",
         mtimeMs: 1,
         status: "idle",
@@ -274,27 +274,27 @@ describe("inc5-5 gap 1 — a relaunched pin keeps its portfolio, workspace, role
     const pins: RightPanelPinnedRow[] = [
       {
         convId: STP_CONV,
-        label: "stp-apps",
+        label: "a01-abcd",
         role: "conductor",
-        project: "sentropic-apps",
-        workspace: "sentropic-apps",
-        sessionId: "h2a-stp-apps",
+        project: "p01-abcdefghij",
+        workspace: "p01-abcdefghij",
+        sessionId: "h2a-a01-abcd",
         status: "running",
       },
     ];
     const placed = placeLiveSessionsUnderPins(sessions, [pins]);
-    expect(placed[0]).toMatchObject({ project: "sentropic-apps", role: "conductor" });
+    expect(placed[0]).toMatchObject({ project: "p01-abcdefghij", role: "conductor" });
     expect(placed[1]).toBe(sessions[1]);
     const groups = groupPanelSessions(placed, {
       groups: [SENTROPIC_GROUP],
     } as never);
     const sentropic = groups.find((g) => g.title === "Sentropic")!;
-    expect(sentropic.sessions.map((s) => s.id)).toEqual(["h2a-stp-apps"]);
+    expect(sentropic.sessions.map((s) => s.id)).toEqual(["h2a-a01-abcd"]);
     const other = groups.find((g) => g.title === "other");
     expect(other?.sessions.map((s) => s.id) ?? []).toEqual(["h2a-loose"]);
   });
 
-  it("draws a live pin once, as conductor under Sentropic / sentropic-apps, even if the session sits under other", async () => {
+  it("draws a live pin once, as conductor under Sentropic / p01-abcdefghij, even if the session sits under other", async () => {
     const live = (id: string, label: string, project: string): RightPanelSession => ({
       id,
       label,
@@ -312,11 +312,11 @@ describe("inc5-5 gap 1 — a relaunched pin keeps its portfolio, workspace, role
           groupKey: "title:Sentropic",
           isConfiguredGroup: true,
           open: true,
-          members: ["sentropic", "sentropic-apps", "h2a"],
+          members: ["sentropic", "p01-abcdefghij", "h2a"],
           sessions: [live("h2a-sentropic", "Sentropic", "sentropic")],
           pinned: [
             { convId: SENTROPIC_CONV, label: "Sentropic", role: "conductor", project: "sentropic", workspace: "sentropic", sessionId: "h2a-sentropic", status: "running" },
-            { convId: STP_CONV, label: "stp-apps", role: "conductor", project: "sentropic-apps", workspace: "sentropic-apps", sessionId: "h2a-stp-apps", status: "running" },
+            { convId: STP_CONV, label: "a01-abcd", role: "conductor", project: "p01-abcdefghij", workspace: "p01-abcdefghij", sessionId: "h2a-a01-abcd", status: "running" },
           ],
         },
         {
@@ -324,18 +324,18 @@ describe("inc5-5 gap 1 — a relaunched pin keeps its portfolio, workspace, role
           groupKey: "view:other",
           isConfiguredGroup: false,
           open: true,
-          sessions: [live("h2a-stp-apps", "stp-apps", "sentropic-apps/.tmp/wt-w0")],
+          sessions: [live("h2a-a01-abcd", "a01-abcd", "p01-abcdefghij/.tmp/wt-w0")],
         },
       ],
       decisions: [],
     });
     const lines = await paintPanel(snapshot);
-    const stpRows = lines.map((l, i) => ({ l, i })).filter(({ l }) => /(conductor|agent) · stp-apps\b/.test(l));
+    const stpRows = lines.map((l, i) => ({ l, i })).filter(({ l }) => /(conductor|agent) · a01-abcd\b/.test(l));
     expect(stpRows).toHaveLength(1);
     const { l, i } = stpRows[0]!;
-    expect(l).toMatch(/conductor · stp-apps/);
+    expect(l).toMatch(/conductor · a01-abcd/);
     expect(portfolioAbove(lines, i)).toMatch(/^▾ Sentropic/);
-    expect(workspaceAbove(lines, i)).toBe("▾ sentropic-apps");
+    expect(workspaceAbove(lines, i)).toBe("▾ p01-abcdefghij");
     expect(lines.some((line) => /conductor · Sentropic/.test(line))).toBe(true);
   });
 });
@@ -345,31 +345,31 @@ describe("inc5-5 gap 3 — an owner-stopped pin stays visible, paused, next to l
     const snapshot = buildRightPanelSnapshot({
       groups: [
         {
-          title: "SENT-tech infra",
-          groupKey: "title:SENT-tech infra",
+          title: "Portfolio infra",
+          groupKey: "title:Portfolio infra",
           isConfiguredGroup: true,
           open: true,
-          members: ["surch", "graphlm"],
+          members: ["p06-a", "p09-abc"],
           sessions: [
             {
-              id: "h2a-surch",
-              label: "surch",
+              id: "h2a-p06-a",
+              label: "p06-a",
               status: "idle",
-              project: "surch",
-              workspace: "surch",
+              project: "p06-a",
+              workspace: "p06-a",
               displayedHere: false,
               controlledElsewhere: false,
               tool: "claude",
             },
           ],
           pinned: [
-            { convId: SURCH_CONV, label: "surch", role: "conductor", project: "surch", workspace: "surch", sessionId: "h2a-surch", status: "running" },
+            { convId: SURCH_CONV, label: "p06-a", role: "conductor", project: "p06-a", workspace: "p06-a", sessionId: "h2a-p06-a", status: "running" },
             {
               convId: GRAPHLM_CONV,
-              label: "graphlm",
+              label: "p09-abc",
               role: "conductor",
-              project: "graphlm",
-              workspace: "graphlm",
+              project: "p09-abc",
+              workspace: "p09-abc",
               state: "ended",
               reason: "stopped-by-owner",
               stoppedByOwner: true,
@@ -381,13 +381,13 @@ describe("inc5-5 gap 3 — an owner-stopped pin stays visible, paused, next to l
       decisions: [],
     });
     const lines = await paintPanel(snapshot);
-    const index = lines.findIndex((l) => /conductor · graphlm/.test(l));
+    const index = lines.findIndex((l) => /conductor · p09-abc/.test(l));
     expect(index).toBeGreaterThan(-1);
     expect(lines[index]).toContain("⏸");
-    expect(workspaceAbove(lines, index)).toBe("▾ graphlm");
-    expect(portfolioAbove(lines, index)).toMatch(/^▾ SENT-tech infra/);
+    expect(workspaceAbove(lines, index)).toBe("▾ p09-abc");
+    expect(portfolioAbove(lines, index)).toMatch(/^▾ Portfolio infra/);
     // The live session of the portfolio is still listed once.
-    expect(lines.filter((l) => /(conductor|agent) · surch\b/.test(l))).toHaveLength(1);
+    expect(lines.filter((l) => /(conductor|agent) · p06-a\b/.test(l))).toHaveLength(1);
   });
 });
 
@@ -421,18 +421,18 @@ describe("inc5-5 gap 4 — tmux 3.6 without a server", () => {
 
 describe("inc5-5 gap 5 — h2a delegate writes the parent link outside tmux", () => {
   it("writes the explicit --parent outside tmux and outside a native session", () => {
-    expect(resolveDelegateLinks({ parent: "h2a-stp-apps" }, {})).toEqual({
-      callbackTo: "h2a-stp-apps",
-      parent: "h2a-stp-apps",
+    expect(resolveDelegateLinks({ parent: "h2a-a01-abcd" }, {})).toEqual({
+      callbackTo: "h2a-a01-abcd",
+      parent: "h2a-a01-abcd",
     });
   });
 
   it("links a delegation made from a native session to that session", () => {
-    expect(resolveDelegateLinks({}, { nativeSession: "h2a-stp-apps" })).toEqual({ parent: "h2a-stp-apps" });
-    expect(resolveDelegateLinks({ onDone: "host:stp-apps:1" }, { nativeSession: "h2a-stp-apps" })).toEqual({
-      callbackTo: "host:stp-apps:1",
-      delegatorTmuxSession: "h2a-stp-apps",
-      parent: "h2a-stp-apps",
+    expect(resolveDelegateLinks({}, { nativeSession: "h2a-a01-abcd" })).toEqual({ parent: "h2a-a01-abcd" });
+    expect(resolveDelegateLinks({ onDone: "host:a01-abcd:1" }, { nativeSession: "h2a-a01-abcd" })).toEqual({
+      callbackTo: "host:a01-abcd:1",
+      delegatorTmuxSession: "h2a-a01-abcd",
+      parent: "h2a-a01-abcd",
     });
   });
 
@@ -444,7 +444,7 @@ describe("inc5-5 gap 5 — h2a delegate writes the parent link outside tmux", ()
   });
 
   it("reads the native session name set by the native host, and only a safe one", () => {
-    expect(currentNativePtySessionName({ H2A_NATIVE_PTY_SESSION: "h2a-stp-apps" })).toBe("h2a-stp-apps");
+    expect(currentNativePtySessionName({ H2A_NATIVE_PTY_SESSION: "h2a-a01-abcd" })).toBe("h2a-a01-abcd");
     expect(currentNativePtySessionName({})).toBeUndefined();
     expect(currentNativePtySessionName({ H2A_NATIVE_PTY_SESSION: "a b;rm" })).toBeUndefined();
   });

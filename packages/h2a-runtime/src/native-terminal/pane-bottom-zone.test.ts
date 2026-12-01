@@ -371,19 +371,19 @@ class FakeInput extends EventEmitter {
 function stationConfig(): RemoteCliConfig {
   const groups = [
     { title: "Transverse", order: 0, open: true, projects: ["poc-k8s", "ubuntu"], pinned: [
-      { convId: "fc703350-bfba-4a32-97bf-ce7041335aba", label: "K8s" },
-      { convId: "d57bbc1e-26bc-4d40-b785-41d5d425db8b", label: "swarm" },
+      { convId: "f0000000-0000-4000-8000-000000001074", label: "K8s" },
+      { convId: "f0000000-0000-4000-8000-000000000931", label: "swarm" },
     ] },
-    { title: "Sentropic", order: 1, open: true, projects: ["sentropic", "sentropic-apps", "h2a", "graphify", "sentbase"], pinned: [
-      { convId: "21fe3355-ad7d-4071-a387-d54f58576693", label: "Sentropic" },
-      { convId: "bca01214-55f4-4ac1-912c-b5e57e389145", label: "stp-apps" },
+    { title: "Sentropic", order: 1, open: true, projects: ["sentropic", "p01-abcdefghij", "h2a", "p03-abcd", "p04-abcd"], pinned: [
+      { convId: "f0000000-0000-4000-8000-000000000149", label: "Sentropic" },
+      { convId: "f0000000-0000-4000-8000-000000000821", label: "a01-abcd" },
     ] },
-    { title: "SENT-tech infra", order: 2, open: true, projects: ["surch", "openerp", "opendb", "graphlm", "mcp-wave"], pinned: [] },
-    { title: "Airbus", order: 3, open: true, projects: ["airbus-activities"], pinned: [
-      { convId: "44e0aefe-2e66-4b60-b066-b7d4733ff35a", label: "ab-assistant" },
+    { title: "Portfolio infra", order: 2, open: true, projects: ["p06-a", "p07-abc", "p08-ab", "p09-abc", "p11-abcd"], pinned: [] },
+    { title: "Client", order: 3, open: true, projects: ["p20-abcdefghijklm"], pinned: [
+      { convId: "f0000000-0000-4000-8000-000000000291", label: "a12-abcdefgh" },
     ] },
-    { title: "Autres", order: 4, open: false, projects: ["cam-ai", "ia-iq", "monitor"], pinned: [] },
-    { title: "Inactifs", order: 5, open: false, projects: ["ellio", "kvm"] },
+    { title: "Autres", order: 4, open: false, projects: ["p37-ab", "p38-a", "p40-abc"], pinned: [] },
+    { title: "Inactifs", order: 5, open: false, projects: ["p15-a", "p34"] },
   ];
   const layout = normalizeLayoutConfig({ panelSide: "left", groups: groups as never });
   return { layout: layout as never };
@@ -514,7 +514,7 @@ describe("inc5-3 — station consultation keeps its budgets and remembers the sh
     const statePath = join(home, ".config", "h2a", "station-state.json");
     mkdirSync(join(home, ".config", "h2a"), { recursive: true });
     writeFileSync(statePath, JSON.stringify({
-      version: 1, activeTab: "title:Airbus", lastSessionByTab: { "title:Airbus": "keep" }, compatGuards: {},
+      version: 1, activeTab: "title:Client", lastSessionByTab: { "title:Client": "keep" }, compatGuards: {},
     }));
 
     const first = await runConsultation(cols, rows, statePath, home, true);
@@ -530,8 +530,8 @@ describe("inc5-3 — station consultation keeps its budgets and remembers the sh
     // Only the share was merged into the file: the tab choices stay as they were.
     const saved = JSON.parse(readFileSync(statePath, "utf8"));
     expect(saved.bottomPercent).toBe(50);
-    expect(saved.activeTab).toBe("title:Airbus");
-    expect(saved.lastSessionByTab).toEqual({ "title:Airbus": "keep" });
+    expect(saved.activeTab).toBe("title:Client");
+    expect(saved.lastSessionByTab).toEqual({ "title:Client": "keep" });
 
     const second = await runConsultation(cols, rows, statePath, home, false);
     expect(second.execCalls).toEqual([]);

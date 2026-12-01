@@ -170,24 +170,24 @@ function make7Group23PinDataset(home: string): {
     {
       title: "P1",
       open: true,
-      pinLabels: ["sentropic", "stp-apps", "h2a", "design-system", "engram", "sentbase"],
-      projects: ["sentropic", "stp-apps", "h2a", "design-system", "engram", "sentbase"],
+      pinLabels: ["sentropic", "a01-abcd", "h2a", "design-system", "a04-ab", "p04-abcd"],
+      projects: ["sentropic", "a01-abcd", "h2a", "design-system", "a04-ab", "p04-abcd"],
     },
     {
       title: "P2",
       open: true,
-      pinLabels: ["st-assistant", "surch", "openerp", "opendb", "graphlm", "website", "mcp-wave"],
-      projects: ["st-assistant", "surch", "openerp", "opendb", "graphlm", "website", "mcp-wave"],
+      pinLabels: ["a05-abcdefgh", "p06-a", "p07-abc", "p08-ab", "p09-abc", "a07-abc", "p11-abcd"],
+      projects: ["a05-abcdefgh", "p06-a", "p07-abc", "p08-ab", "p09-abc", "a07-abc", "p11-abcd"],
     },
     {
       title: "P3",
       open: true,
-      pinLabels: ["i-cond", "geo-cond", "tkm", "dev-mtl", "influence", "matchid", "ax"],
-      projects: ["i-cond", "geo-cond", "tkm", "dev-mtl", "influence", "matchid", "ax"],
+      pinLabels: ["a08-ab", "a10-abcd", "p14", "p16-abc", "p17-abcde", "a11-abc", "pj"],
+      projects: ["a08-ab", "a10-abcd", "p14", "p16-abc", "p17-abcde", "a11-abc", "pj"],
     },
-    { title: "P4", open: true, pinLabels: ["ab-assistant"], projects: ["ab-assistant", "airbus-sim"] },
-    { title: "P5", open: false, pinLabels: [], projects: ["cam-ai", "pokemon"] },
-    { title: "Inactifs", open: false, projects: ["ellio", "legacy-a"] }, // pinned intentionally absent
+    { title: "P4", open: true, pinLabels: ["a12-abcdefgh"], projects: ["a12-abcdefgh", "client-sim"] },
+    { title: "P5", open: false, pinLabels: [], projects: ["p37-ab", "a21-abc"] },
+    { title: "Inactifs", open: false, projects: ["p15-a", "legacy-a"] }, // pinned intentionally absent
   ];
 
   const allPins: Array<{ group: string; convId: string; label: string; project: string; managedName: string }> = [];
@@ -259,9 +259,9 @@ describe("ARCH.md §2 schema & single layout normalizer", () => {
           projects: ["k8s", "swarm"],
           pinned: [
             { convId: "conv-k8s", label: "k8s" },
-            { convId: "d57bbc1e-26bc-4d40-b785-41d5d425db8b", label: "swarm" },
+            { convId: "f0000000-0000-4000-8000-000000000931", label: "swarm" },
           ],
-          managerConvId: "d57bbc1e-26bc-4d40-b785-41d5d425db8b",
+          managerConvId: "f0000000-0000-4000-8000-000000000931",
         },
         { title: "P5", open: false, pinned: [] },
         { title: "Inactifs", open: false },
@@ -273,7 +273,7 @@ describe("ARCH.md §2 schema & single layout normalizer", () => {
     expect(normalized.groups.map((g) => g.title)).toEqual(["P0", "P5", "Inactifs", "FutureV9"]);
     expect(normalized.groups[0]?.pinned).toEqual([
       { convId: "conv-k8s", label: "k8s" },
-      { convId: "d57bbc1e-26bc-4d40-b785-41d5d425db8b", label: "swarm" },
+      { convId: "f0000000-0000-4000-8000-000000000931", label: "swarm" },
     ]);
     expect(normalized.groups[1]?.pinned).toEqual([]);
     expect(normalized.groups[2]?.pinned).toBeUndefined();
@@ -681,7 +681,7 @@ describe("Increment 1 — Read-only lazy consultation mode (7 groups, 23 pins, l
 
     // Simulate 1 already-live session (k8s in P0) and 22 dead pinned sessions, behind a SLOW 400ms host!
     const livePin = allPins[0]!; // k8s in P0
-    const deadPin = allPins.find((p) => p.label === "ab-assistant")!; // P4
+    const deadPin = allPins.find((p) => p.label === "a12-abcdefgh")!; // P4
     const endpoint = join(root, "host-0.sock");
     const liveSessions: NativeTerminalSessionState[] = [
       {
@@ -787,11 +787,11 @@ describe("Increment 1 — Read-only lazy consultation mode (7 groups, 23 pins, l
           expect(acquiredIds).toEqual([]);
           setImmediate(async () => {
             await new Promise<void>((r) => outer.write("", r));
-            // Click ONLY ab-assistant agent row -> launches ONLY ab-assistant (1 of 23)!
+            // Click ONLY a12-abcdefgh agent row -> launches ONLY a12-abcdefgh (1 of 23)!
             let abRow = -1;
             for (let y = 0; y < 100; y += 1) {
               const txt = rowText(outer, y, 0, 32);
-              if (txt.includes("ab-assistant") && !txt.includes("▾")) abRow = y + 1;
+              if (txt.includes("a12-abcdefgh") && !txt.includes("▾")) abRow = y + 1;
             }
             expect(abRow).toBeGreaterThan(1);
             stdin.emit("data", Buffer.from(`\x1b[<0;12;${abRow}M\x1b[<0;12;${abRow}m`));
@@ -876,11 +876,11 @@ describe("Increment 1 — Read-only lazy consultation mode (7 groups, 23 pins, l
     expect(portfolioClickMs!).toBeLessThanOrEqual(1_000);
 
     // Inc2: in --lazy mode, clicking a portfolio persists its `open` state (via canonical groupKey)
-    // while launching NOTHING (still zero launches for P5; only explicit click on ab-assistant launched).
+    // while launching NOTHING (still zero launches for P5; only explicit click on a12-abcdefgh launched).
     expect(setPortfolioOpenCalls).toEqual([{ title: "title:P5", open: true }]);
     expect(readFileSync(configPath, "utf8")).toBe(configBefore);
 
-    // Clicking ab-assistant launched ONLY ab-assistant (1 of 23!)
+    // Clicking a12-abcdefgh launched ONLY a12-abcdefgh (1 of 23!)
     expect(execCalls).toHaveLength(1);
     expect(execCalls[0]!.args).toContain("--resume");
     expect(execCalls[0]!.args).toContain(deadPin.convId);
@@ -907,7 +907,7 @@ describe("Increment 1 — Read-only lazy consultation mode (7 groups, 23 pins, l
     expect(p5Idx).toBeGreaterThan(p4Idx);
     expect(inactifsIdx).toBeGreaterThan(p5Idx);
     expect(leftText).not.toContain("P0 (");
-    expect(leftText).toContain("ab-assistant");
+    expect(leftText).toContain("a12-abcdefgh");
     expect(leftText).toContain("swarm");
     // Right columns [33..120] had NO panel text painted into them
     const rightHeader = rowText(outer, 0, 32, 120).trim();
@@ -1442,7 +1442,7 @@ describe("Increment 1.1 — Blocker 1: single-writer guard across tmux (h2a-*/re
   }, 10_000);
 });
 
-describe("Increment 1.1 — Blocker 2: case-preserving slug alignment (K8s, Sentropic, Immo, spaces & legacy prefixes)", () => {
+describe("Increment 1.1 — Blocker 2: case-preserving slug alignment (K8s, Sentropic, a09x, spaces & legacy prefixes)", () => {
   it("aligns relaunch.name with localSessionName(slugify(runName)) and passes slugified safe --name", () => {
     const root = makeScratchDir("inc11-case-unit");
     const home = join(root, "home");
@@ -1509,10 +1509,10 @@ describe("Increment 1.1 — Blocker 2: case-preserving slug alignment (K8s, Sent
         pinned: [
           { convId: convK8s, label: "K8s" },
           { convId: convSentropic, label: "Sentropic" },
-          { convId: convImmo, label: "Immo" },
+          { convId: convImmo, label: "a09x" },
           { convId: convSpace, label: "My App" },
           { convId: convLegacyRemote, label: "K8s Legacy" },
-          { convId: convLegacyRc, label: "Immo" },
+          { convId: convLegacyRc, label: "a09x" },
         ],
       },
       home,
@@ -1522,10 +1522,10 @@ describe("Increment 1.1 — Blocker 2: case-preserving slug alignment (K8s, Sent
     const expected: ReadonlyArray<{ convId: string; expectedArgName: string; expectedSession: string }> = [
       { convId: convK8s, expectedArgName: "K8s", expectedSession: "h2a-K8s" },
       { convId: convSentropic, expectedArgName: "Sentropic", expectedSession: "h2a-Sentropic" },
-      { convId: convImmo, expectedArgName: "Immo", expectedSession: "h2a-Immo" },
+      { convId: convImmo, expectedArgName: "a09x", expectedSession: "h2a-a09x" },
       { convId: convSpace, expectedArgName: "My-App", expectedSession: "h2a-My-App" },
       { convId: convLegacyRemote, expectedArgName: "K8s-Legacy", expectedSession: "h2a-K8s-Legacy" },
-      { convId: convLegacyRc, expectedArgName: "Immo", expectedSession: "h2a-Immo" },
+      { convId: convLegacyRc, expectedArgName: "a09x", expectedSession: "h2a-a09x" },
     ];
 
     for (const item of expected) {
@@ -1543,11 +1543,11 @@ describe("Increment 1.1 — Blocker 2: case-preserving slug alignment (K8s, Sent
     }
   });
 
-  it("launches and immediately attaches K8s, Sentropic and Immo on click in runStation using exact h2a run naming", async () => {
+  it("launches and immediately attaches K8s, Sentropic and a09x on click in runStation using exact h2a run naming", async () => {
     const cases = [
       { label: "K8s", project: "k8s", convId: "55555555-5555-4555-8555-100000000001" },
       { label: "Sentropic", project: "sentropic", convId: "55555555-5555-4555-8555-100000000002" },
-      { label: "Immo", project: "immo", convId: "55555555-5555-4555-8555-100000000003" },
+      { label: "a09x", project: "immo", convId: "55555555-5555-4555-8555-100000000003" },
     ] as const;
 
     for (const testCase of cases) {

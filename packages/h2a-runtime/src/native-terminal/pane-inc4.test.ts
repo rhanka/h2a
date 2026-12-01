@@ -136,7 +136,7 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
       snapshot: buildRightPanelSnapshot({
         currentSessionId: "",
         groups: [{ title: "Sentropic", open: true, sessions: [{
-          id: "agent-id", label: "sentropic-apps", project: "sentropic-apps",
+          id: "agent-id", label: "p01-abcdefghij", project: "p01-abcdefghij",
           role: "conductor", status: "running",
         }] }],
         decisions: [{
@@ -168,8 +168,8 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
             open: true,
             sessions: [{
               id: "parent",
-              label: "stp-apps",
-              project: "sentropic-apps",
+              label: "a01-abcd",
+              project: "p01-abcdefghij",
               role: "conductor",
               status: "running",
               controlledElsewhere: true,
@@ -192,14 +192,14 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     panel.paint();
     const start = out.chunks.length;
     panel.handleInput("\x1b[<0;9;3M", { cliMouseEnabled: false });
-    const foldRow = rowOf(out, "conductor · stp-apps");
+    const foldRow = rowOf(out, "conductor · a01-abcd");
     expect(paintedRows(out).get(1)?.trim()).toBe("Portefeuilles");
     expect(out.chunks.slice(start).join("")).not.toContain(reason);
-    expect(out.text()).toContain("\x1b[2m" + (width <= 34 ? "  " : "    ") + "▸ conductor · stp-apps");
+    expect(out.text()).toContain("\x1b[2m" + (width <= 34 ? "  " : "    ") + "▸ conductor · a01-abcd");
 
     panel.handleInput(`\x1b[<0;${width <= 34 ? 3 : 5};${foldRow}M`, { cliMouseEnabled: false });
     const rows = paintedRows(out);
-    expect(rows.get(foldRow)).toMatch(/▾ conductor · stp-apps\s+●/);
+    expect(rows.get(foldRow)).toMatch(/▾ conductor · a01-abcd\s+●/);
     const modeRow = panel.viewFooterRow()!;
     expect([...rows].find(([, line]) => line.includes(reason))?.[0]).toBeGreaterThan(modeRow);
     expect(rows.get(foldRow + 1)).toContain("reviewer · fable");
@@ -215,7 +215,7 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
       open: true,
       sessions: [{
         id: `s${index}`,
-        label: index === 14 ? "Sentropic" : index === 15 ? "stp-apps" : `s${index}`,
+        label: index === 14 ? "Sentropic" : index === 15 ? "a01-abcd" : `s${index}`,
         workspace: `workspace-${index}`,
         role: "conductor",
         status: "running" as const,
@@ -243,17 +243,17 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     panel.paint();
     for (let index = 0; index < 20; index++) panel.handleInput("\x1b[<65;4;6M", { cliMouseEnabled: false });
     expect(panel.reservedCols()).toBe(44);
-    const row = rowOf(out, "conductor · stp-apps");
+    const row = rowOf(out, "conductor · a01-abcd");
     const folded = paintedRows(out).get(row)!;
     const leaf = paintedRows(out).get(rowOf(out, "conductor · Sentropic"))!;
     expect(leaf.indexOf("conductor")).toBe(folded.indexOf("conductor"));
-    expect(folded).toContain("stp-apps (1)");
+    expect(folded).toContain("a01-abcd (1)");
     expect(folded).not.toContain("ailleurs");
     expect(leaf).not.toContain("ailleurs");
     expect(out.text()).not.toContain("worker-from-MCP");
     const click = panel.handleInput(`\x1b[<0;5;${row}M\x1b[<0;5;${row}m`, { cliMouseEnabled: false });
     expect(click.actions).toEqual([expect.objectContaining({ type: "toggle-delegated-expander" })]);
-    expect(paintedRows(out).get(rowOf(out, "conductor · stp-apps"))).toContain("▾");
+    expect(paintedRows(out).get(rowOf(out, "conductor · a01-abcd"))).toContain("▾");
     for (let index = 0; index < 2; index++) panel.handleInput("\x1b[<65;4;6M", { cliMouseEnabled: false });
     expect(paintedRows(out).get(rowOf(out, "worker-from-MCP"))).toContain("builder");
   });
@@ -302,14 +302,14 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
       currentSessionId: "s-k8s",
       groups: [
         {
-          title: "P2 · SENT-tech infra",
+          title: "P2 · Portfolio infra",
           groupKey: `id:${ULID_C}`,
           groupId: ULID_C,
           order: 2,
           isConfiguredGroup: true,
           open: true,
-          members: ["opendb"],
-          sessions: [{ id: "s-opendb", label: "opendb-d1", role: "conductor", project: "opendb", workspace: "opendb", status: "running" }],
+          members: ["p08-ab"],
+          sessions: [{ id: "s-p08-ab", label: "a06-abcde", role: "conductor", project: "p08-ab", workspace: "p08-ab", status: "running" }],
         },
         {
           title: "P0 · Transverse",
@@ -380,7 +380,7 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     expect(joined).toContain("▾ Transverse");
     expect(joined).toContain("▾ Empty Open Portfolio");
     expect(joined).toContain("(vide)");
-    expect(joined).toContain("▾ SENT-tech infra");
+    expect(joined).toContain("▾ Portfolio infra");
     expect(joined).toContain("▸ Inactifs");
     expect(joined).not.toContain("P0 ·");
     expect(joined).not.toContain("P2 ·");
@@ -388,9 +388,9 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     expect(joined).not.toContain("hidden-inactifs");
     expect(joined).not.toContain("hidden-homonym");
 
-    // Verify ascending `order`: Transverse (0) < Empty Open Portfolio (1) < SENT-tech infra (2) < infra (3) < infra (4) < Inactifs (5)
+    // Verify ascending `order`: Transverse (0) < Empty Open Portfolio (1) < Portfolio infra (2) < infra (3) < infra (4) < Inactifs (5)
     expect(joined.indexOf("▾ Transverse")).toBeLessThan(joined.indexOf("▾ Empty Open Portfolio"));
-    expect(joined.indexOf("▾ Empty Open Portfolio")).toBeLessThan(joined.indexOf("▾ SENT-tech infra"));
+    expect(joined.indexOf("▾ Empty Open Portfolio")).toBeLessThan(joined.indexOf("▾ Portfolio infra"));
 
     // Toggle closed ULID homonym independently without disturbing open homonym `id:ULID_H1`.
     const yClosedHomonym = rowOf(out, "▸ infra");
@@ -404,10 +404,10 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     expect(afterToggle).toContain("api-1");
   });
 
-  it("Test 2: renders 4-level hierarchy, role next to agent/subagent (default 'agent'), workspace normalization (.lanes/*, matchID/matchID, repo-less), folded subagents (0 launch), and ellipsizes long 80-char titles at <=32 cols", async () => {
-    expect(formatWorkspaceRepoName("radar-immobilier/.lanes/architect")).toBe("radar-immobilier");
-    expect(formatWorkspaceRepoName("/home/owner/src/geo/.worktrees/feature-1")).toBe("geo");
-    expect(formatWorkspaceRepoName("matchID/matchID")).toBe("matchID");
+  it("Test 2: renders 4-level hierarchy, role next to agent/subagent (default 'agent'), workspace normalization (.lanes/*, p18-abc/p18-abc, repo-less), folded subagents (0 launch), and ellipsizes long 80-char titles at <=32 cols", async () => {
+    expect(formatWorkspaceRepoName("p12-abcdefghijkl/.lanes/architect")).toBe("p12-abcdefghijkl");
+    expect(formatWorkspaceRepoName("/home/owner/src/p13/.worktrees/feature-1")).toBe("p13");
+    expect(formatWorkspaceRepoName("p18-abc/p18-abc")).toBe("p18-abc");
     expect(formatWorkspaceRepoName("notes-perso")).toBe("notes-perso");
 
     const longTitle = "Refactor-authentication-session-pipeline-with-extended-diagnostic-metrics-v99-long";
@@ -417,18 +417,18 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
       currentSessionId: "s-cond",
       groups: [
         {
-          title: "SENT-tech infra",
+          title: "Portfolio infra",
           groupKey: `id:${ULID_C}`,
           order: 0,
           open: true,
-          members: ["opendb", "notes-perso"],
+          members: ["p08-ab", "notes-perso"],
           sessions: [
             {
               id: "s-cond",
               label: longTitle,
               role: "conductor",
-              project: "opendb",
-              workspace: formatWorkspaceRepoName("opendb/.lanes/conductor"),
+              project: "p08-ab",
+              workspace: formatWorkspaceRepoName("p08-ab/.lanes/conductor"),
               status: "running",
               delegatedNames: ["b1", "a1"],
               delegatedChildren: [
@@ -488,8 +488,8 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
 
       const panelText = xLines.join("\n");
       // 4 levels visible cleanly (subagents folded initially)
-      expect(panelText).toContain("▾ SENT-tech infra");
-      expect(panelText).toContain("▾ opendb");
+      expect(panelText).toContain("▾ Portfolio infra");
+      expect(panelText).toContain("▾ p08-ab");
       expect(panelText).toContain("▸ conductor");
       expect(panelText).toContain("▾ notes-perso");
       expect(panelText).toContain("agent");
@@ -514,8 +514,8 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
         expect(panelDisplayColumns(line)).toBeLessThanOrEqual(expectedPanelWidth);
       }
       if (totalCols === 80) {
-        // Role ("conductor", "builder") and workspace ("opendb") stay readable even at 32 cols!
-        expect(expandedText).toContain("opendb");
+        // Role ("conductor", "builder") and workspace ("p08-ab") stay readable even at 32 cols!
+        expect(expandedText).toContain("p08-ab");
         expect(expandedText).toContain("conductor");
         expect(expandedText).toContain("builder");
         expect(expandedText).toContain("…");
@@ -528,46 +528,46 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
       currentSessionId: "s-cond",
       groups: [
         {
-          title: "SENT-tech infra",
+          title: "Portfolio infra",
           groupKey: `id:${ULID_C}`,
           order: 0,
           open: true,
-          members: ["opendb", "surch", "ws-only-track"],
+          members: ["p08-ab", "p06-a", "ws-only-track"],
           sessions: [
             {
               id: "s-cond",
-              label: "opendb-d1",
+              label: "a06-abcde",
               role: "conductor",
-              project: "opendb",
-              workspace: "opendb",
+              project: "p08-ab",
+              workspace: "p08-ab",
               status: "blocked",
               delegatedChildren: [
                 { id: "sub-1", label: "schema-migrator", role: "builder", state: "running", origin: "cli:h2a-delegate" },
               ],
             },
             {
-              id: "s-surch",
-              label: "surch-worker",
+              id: "s-p06-a",
+              label: "p06-a-worker",
               role: "archi",
-              project: "surch",
-              workspace: "surch",
+              project: "p06-a",
+              workspace: "p06-a",
               status: "failed", // failed agent WITHOUT open decision -> no Bloquante/Attendue pill!
             },
           ],
         },
         {
-          title: "Airbus",
+          title: "Client",
           groupKey: `id:${ULID_A}`,
           order: 1,
           open: true,
-          members: ["airbus-activities"],
+          members: ["p20-abcdefghijklm"],
           sessions: [
             {
-              id: "s-airbus",
-              label: "ab-assistant",
+              id: "s-client",
+              label: "a12-abcdefgh",
               role: "agent",
-              project: "airbus-activities",
-              workspace: "airbus-activities",
+              project: "p20-abcdefghijklm",
+              workspace: "p20-abcdefghijklm",
               status: "running",
             },
           ],
@@ -581,8 +581,8 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
           outcome: "pending",
           blocking: true,
           blockingState: "blocking",
-          project: "opendb",
-          workspace: "opendb",
+          project: "p08-ab",
+          workspace: "p08-ab",
           sessionId: "s-cond",
         },
         {
@@ -592,32 +592,32 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
           outcome: "pending",
           blocking: false,
           blockingState: "awaited",
-          project: "opendb",
-          workspace: "opendb",
+          project: "p08-ab",
+          workspace: "p08-ab",
           sessionId: "sub-1",
         },
         {
           id: "dec-other-tenant",
-          title: "Secret Airbus Decision",
+          title: "Secret Client Decision",
           kind: "decision",
           outcome: "pending",
           blocking: true,
           blockingState: "blocking",
-          project: "airbus-activities",
-          workspace: "airbus-activities",
-          sessionId: "s-airbus",
+          project: "p20-abcdefghijklm",
+          workspace: "p20-abcdefghijklm",
+          sessionId: "s-client",
         },
       ],
       decisionsDegraded: [{ project: "broken-repo", trackDir: "/nonexistent/.track", reason: "ENOENT" }],
       trackItems: [
         {
-          id: "itm-opendb",
+          id: "itm-p08-ab",
           title: "Migration SQL v2",
           status: "active",
           realization: "in-progress",
           stage: "L1",
-          project: "opendb",
-          workspace: "opendb",
+          project: "p08-ab",
+          workspace: "p08-ab",
           actorIds: ["s-cond"],
         },
         {
@@ -630,17 +630,17 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
           workspace: "ws-only-track",
         },
         {
-          id: "itm-airbus",
-          title: "Airbus Secret Item",
+          id: "itm-client",
+          title: "Client Secret Item",
           status: "blocked",
           realization: "blocked",
           stage: "L3",
-          project: "airbus-activities",
-          workspace: "airbus-activities",
-          actorIds: ["s-airbus"],
+          project: "p20-abcdefghijklm",
+          workspace: "p20-abcdefghijklm",
+          actorIds: ["s-client"],
         },
       ],
-      trackDegraded: [{ project: "surch", trackDir: "/broken/.track", reason: "corrupt" }],
+      trackDegraded: [{ project: "p06-a", trackDir: "/broken/.track", reason: "corrupt" }],
     });
 
     const out = new FakeTtyOut(120, 32);
@@ -658,32 +658,32 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     const firstRaw = out.text();
     const firstPlain = [...paintedRows(out).values()].join("\n");
 
-    // Color ANSI present: red for blocking, yellow for awaited; Airbus decision strictly excluded by tenant scope!
+    // Color ANSI present: red for blocking, yellow for awaited; Client decision strictly excluded by tenant scope!
     expect(firstRaw).toContain("\x1b[31m✖ Bloquante");
     expect(firstRaw).toContain("\x1b[33m● Attendue");
     expect(firstPlain).toContain("Valider schéma Postgres");
-    expect(firstPlain).not.toContain("Secret Airbus Decision");
-    expect(firstPlain).not.toContain("Indisponible (broken-repo)"); // belongs to neither SENT-tech infra nor opendb!
+    expect(firstPlain).not.toContain("Secret Client Decision");
+    expect(firstPlain).not.toContain("Indisponible (broken-repo)"); // belongs to neither Portfolio infra nor p08-ab!
 
-    // Failed agent WITHOUT decision (`surch-worker`) must NOT be decorated as Bloquante/Attendue
-    const surchRow = [...paintedRows(out).values()].find((r) => r.includes("surch-worker")) ?? "";
-    expect(surchRow).toContain("archi · surch-worker");
+    // Failed agent WITHOUT decision (`p06-a-worker`) must NOT be decorated as Bloquante/Attendue
+    const surchRow = [...paintedRows(out).values()].find((r) => r.includes("p06-a-worker")) ?? "";
+    expect(surchRow).toContain("archi · p06-a-worker");
     expect(surchRow).not.toContain("Bloquante");
     expect(surchRow).not.toContain("Attendue");
 
-    // Workspace WITH Track item and 0 agents (`ws-only-track`) appears under SENT-tech infra!
+    // Workspace WITH Track item and 0 agents (`ws-only-track`) appears under Portfolio infra!
     expect(firstPlain).toContain("▾ ws-only-track");
 
-    // Toggle /d <-> /t via keyboard AND click while preserving tree selection on `opendb-d1` (`s-cond`).
+    // Toggle /d <-> /t via keyboard AND click while preserving tree selection on `a06-abcde` (`s-cond`).
     expect(panel.selectedScope()?.id).toBe("s-cond");
     let mark = out.chunks.length;
     panel.handleInput("/t", { cliMouseEnabled: false });
     expect(panel.selectedScope()?.id).toBe("s-cond");
     const trkAgentText = [...paintedRows(out, mark).values()].join("\n");
     expect(trkAgentText).toContain("Migration SQL v2");
-    expect(trkAgentText).not.toContain("Airbus Secret Item");
+    expect(trkAgentText).not.toContain("Client Secret Item");
 
-    // Click workspace `ws-only-track` -> Tracking shows its Track item & 0 Airbus leakage!
+    // Click workspace `ws-only-track` -> Tracking shows its Track item & 0 Client leakage!
     const wsOnlyRow = rowOf(out, "▾ ws-only-track");
     mark = out.chunks.length;
     panel.handleInput(`\x1b[<0;12;${wsOnlyRow}M`, { cliMouseEnabled: false });
@@ -701,13 +701,13 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     expect(wsOnlyDecText).toContain("Aucune décision");
     expect(wsOnlyDecText).not.toContain("Indisponible");
 
-    // Click `surch` workspace -> trackDegraded says `Indisponible (surch)` on Tracking!
-    const surchWsRow = rowOf(out, "▾ surch");
+    // Click `p06-a` workspace -> trackDegraded says `Indisponible (p06-a)` on Tracking!
+    const surchWsRow = rowOf(out, "▾ p06-a");
     panel.handleInput(`\x1b[<0;12;${surchWsRow}M`, { cliMouseEnabled: false });
     mark = out.chunks.length;
     panel.handleInput("/t", { cliMouseEnabled: false });
     const surchTrackText = [...paintedRows(out, mark).values()].join("\n");
-    expect(surchTrackText).toContain("Indisponible (surch)");
+    expect(surchTrackText).toContain("Indisponible (p06-a)");
 
     // Monochrome mode preserves text distinction (`✖ Bloquante` vs `● Attendue`) with zero red/yellow SGR!
     const monoOut = new FakeTtyOut(120, 32);
@@ -876,24 +876,24 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     // Adapted from real config-snapshot.json: strip P<n> · prefixes and add `order` fields (input shuffled to verify `order` sort).
     const benchGroups = [
       {
-        title: formatPortfolioDisplayTitle("P3 · SENT-tech activités"),
+        title: formatPortfolioDisplayTitle("P3 · Portfolio activités"),
         order: 3,
         open: true,
         projects: [
-          "radar-immobilier",
-          ...["architect", "conductor", "extraction", "infra", "infra-cdsha", "infra-job38", "infra-runjobfix", "infra-tls", "infra-uisha", "recette", "vues"].map((l) => `radar-immobilier/.lanes/${l}`),
-          "geo",
-          ...["archi", "jointures", "lot", "pv", "qa", "reglement", "socle", "zones"].map((l) => `geo/.lanes/${l}`),
-          "tkm", "dev-mtl", "influence", "matchID/matchID", "ax",
+          "p12-abcdefghijkl",
+          ...["architect", "conductor", "extraction", "infra", "infra-cdsha", "infra-job38", "infra-runjobfix", "infra-tls", "infra-uisha", "recette", "vues"].map((l) => `p12-abcdefghijkl/.lanes/${l}`),
+          "p13",
+          ...["archi", "jointures", "lot", "pv", "qa", "reglement", "socle", "zones"].map((l) => `p13/.lanes/${l}`),
+          "p14", "p16-abc", "p17-abcde", "p18-abc/p18-abc", "pj",
         ],
         pinned: [
-          { convId: "6f96395b-9d47-4d92-bd2f-314d91f89e6f", label: "Immo" },
-          { convId: "70bd4185-531d-4669-b520-30a2a7c6270a", label: "geo-cond" },
-          { convId: "14b95704-e508-426c-a8fe-b6bd698635af", label: "tkm" },
-          { convId: "84280617-f879-4254-adc8-7cb799b0cc15", label: "dev-mtl" },
-          { convId: "9f7dc0e3-5a26-4e95-ac09-cff8a5c4aca2", label: "influence" },
-          { convId: "9a321807-6a6e-4bd7-979f-9e5259d5ef5b", label: "matchid" },
-          { convId: "96f36cb6-589e-4aea-8c54-ed0dc8345368", label: "ax" },
+          { convId: "f0000000-0000-4000-8000-000000000480", label: "a09x" },
+          { convId: "f0000000-0000-4000-8000-000000000485", label: "a10-abcd" },
+          { convId: "f0000000-0000-4000-8000-000000000093", label: "p14" },
+          { convId: "f0000000-0000-4000-8000-000000000549", label: "p16-abc" },
+          { convId: "f0000000-0000-4000-8000-000000000686", label: "p17-abcde" },
+          { convId: "f0000000-0000-4000-8000-000000000666", label: "a11-abc" },
+          { convId: "f0000000-0000-4000-8000-000000000652", label: "pj" },
         ],
       },
       {
@@ -902,60 +902,60 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
         permanent: true,
         open: true,
         projects: ["poc-k8s", "ubuntu"],
-        managerConvId: "d57bbc1e-26bc-4d40-b785-41d5d425db8b",
+        managerConvId: "f0000000-0000-4000-8000-000000000931",
         pinned: [
-          { convId: "fc703350-bfba-4a32-97bf-ce7041335aba", label: "K8s" },
-          { convId: "d57bbc1e-26bc-4d40-b785-41d5d425db8b", label: "swarm" },
+          { convId: "f0000000-0000-4000-8000-000000001074", label: "K8s" },
+          { convId: "f0000000-0000-4000-8000-000000000931", label: "swarm" },
         ],
       },
       {
-        title: formatPortfolioDisplayTitle("P4 · Airbus"),
+        title: formatPortfolioDisplayTitle("P4 · Client"),
         order: 4,
         open: true,
-        projects: ["airbus-activities"],
-        pinned: [{ convId: "44e0aefe-2e66-4b60-b066-b7d4733ff35a", label: "ab-assistant" }],
+        projects: ["p20-abcdefghijklm"],
+        pinned: [{ convId: "f0000000-0000-4000-8000-000000000291", label: "a12-abcdefgh" }],
       },
       {
         title: formatPortfolioDisplayTitle("P1 · Sentropic"),
         order: 1,
         open: true,
-        projects: ["sentropic", "sentropic-apps", "h2a", "sent-tech-design-system", "graphify", "sentbase"],
+        projects: ["sentropic", "p01-abcdefghij", "h2a", "p02-abcdefghijklmnopqrs", "p03-abcd", "p04-abcd"],
         pinned: [
-          { convId: "21fe3355-ad7d-4071-a387-d54f58576693", label: "Sentropic" },
-          { convId: "bca01214-55f4-4ac1-912c-b5e57e389145", label: "stp-apps" },
-          { convId: "902cb8f7-eb8e-4897-9640-8b9653fc7d0e", label: "h2a" },
-          { convId: "fe9b0873-fc2a-40be-844a-6728d7f3f06f", label: "ds" },
-          { convId: "4261c758-ac4a-4087-a849-6c270cd7870c", label: "engram" },
-          { convId: "554a8f05-ba98-4adf-b37d-806b300675fb", label: "sentbase" },
+          { convId: "f0000000-0000-4000-8000-000000000149", label: "Sentropic" },
+          { convId: "f0000000-0000-4000-8000-000000000821", label: "a01-abcd" },
+          { convId: "f0000000-0000-4000-8000-000000000609", label: "h2a" },
+          { convId: "f0000000-0000-4000-8000-000000001077", label: "a3" },
+          { convId: "f0000000-0000-4000-8000-000000000279", label: "a04-ab" },
+          { convId: "f0000000-0000-4000-8000-000000000367", label: "p04-abcd" },
         ],
       },
       {
-        title: formatPortfolioDisplayTitle("P2 · SENT-tech infra"),
+        title: formatPortfolioDisplayTitle("P2 · Portfolio infra"),
         order: 2,
         open: true,
-        projects: ["sent-tech-assistant", "surch", "openerp", "opendb", "graphlm", "sentech-forge", "mcp-wave"],
+        projects: ["p05-abcdefghijklmno", "p06-a", "p07-abc", "p08-ab", "p09-abc", "p10-abcdefghi", "p11-abcd"],
         pinned: [
-          { convId: "76dac268-4ddf-4860-8069-c011808d81f8", label: "st-assistant" },
-          { convId: "d622deff-8e7a-4700-9f36-6a5101de3304", label: "surch" },
-          { convId: "6e632a98-33b8-4ba4-800f-cd73ce0c3f07", label: "openerp" },
-          { convId: "a9963a9c-1bf6-478e-a064-82b67bf0a262", label: "opendb-d1" },
-          { convId: "5ce42021-f912-4764-9551-94cbb18f816f", label: "graphlm" },
-          { convId: "334f095e-0b0b-4b98-b7d8-d6018e3c5eb6", label: "website" },
-          { convId: "e7731dc5-26b8-4fce-b137-874d4caad387", label: "mcp-wave" },
+          { convId: "f0000000-0000-4000-8000-000000000505", label: "a05-abcdefgh" },
+          { convId: "f0000000-0000-4000-8000-000000000937", label: "p06-a" },
+          { convId: "f0000000-0000-4000-8000-000000000475", label: "p07-abc" },
+          { convId: "f0000000-0000-4000-8000-000000000739", label: "a06-abcde" },
+          { convId: "f0000000-0000-4000-8000-000000000405", label: "p09-abc" },
+          { convId: "f0000000-0000-4000-8000-000000000208", label: "a07-abc" },
+          { convId: "f0000000-0000-4000-8000-000000001005", label: "p11-abcd" },
         ],
       },
       {
         title: "Autres",
         order: 5,
         open: false,
-        projects: ["cam-ai", "ia-iq", "agent-stats", "monitor", "spa-transpose-cv", "nc-fullstack"],
+        projects: ["p37-ab", "p38-a", "p39-abcdefg", "p40-abc", "p41-abcdefghijkl", "p42-abcdefgh"],
         pinned: [],
       },
       {
         title: "Inactifs",
         order: 6,
         open: false,
-        projects: ["ellio", "aclp-am", "airbus-laptop", "airbus-genair-d2d", "bpmn-canvas", "kvm", "pokemon-cards", "previsecours.fr"],
+        projects: ["p15-a", "p21-abc", "p22-abcdefghi", "p23-abcdefghijklm", "p31-abcdefg", "p34", "p43-abcdefghi", "p44-abcdefghijk"],
       },
     ];
 
@@ -972,8 +972,8 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
       createdAt: new Date().toISOString(),
     }) + "\n");
     const nowIso = new Date().toISOString();
-    const k8sConvId = "fc703350-bfba-4a32-97bf-ce7041335aba";
-    const swarmConvId = "d57bbc1e-26bc-4d40-b785-41d5d425db8b";
+    const k8sConvId = "f0000000-0000-4000-8000-000000001074";
+    const swarmConvId = "f0000000-0000-4000-8000-000000000931";
     mkdirSync(join(home, "src", "poc-k8s"), { recursive: true });
     mkdirSync(join(home, "src", "ubuntu"), { recursive: true });
     writeFileSync(join(h2aRoot, "presence", "swarm.json"), JSON.stringify({
@@ -1161,7 +1161,7 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
 
     expect(renderedLive).toContain("Transverse");
     expect(renderedLive).toContain("Sentropic");
-    expect(renderedLive).toContain("SENT-tech infra");
+    expect(renderedLive).toContain("Portfolio infra");
     expect(renderedLive).toContain("Inactifs");
     expect(renderedLive).not.toContain("P0 ·");
     expect(renderedLive).not.toContain("P1 ·");
@@ -1174,7 +1174,7 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     expect(checkSubagentRevocationFresh).toBeTypeOf("function");
   }, 15_000);
 
-  it("Test 6 (Neon a/b/c): hierarchy under workspace, roles from managers/portfolios.json (h2a/h-cond), no ellipsis at 120 cols", async () => {
+  it("Test 6 (Neon a/b/c): hierarchy under workspace, roles from managers/portfolios.json (h2a/a02-ab), no ellipsis at 120 cols", async () => {
     // Frozen in-repo snapshot of the owner portfolios.json (never the live file).
     const portfoliosPath = OWNER_PORTFOLIOS_JSON;
     const portfoliosRaw = readFileSync(portfoliosPath, "utf8");
@@ -1191,8 +1191,8 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
         }
       }
     }
-    expect(h2aConductor).toBe("h-cond");
-    expect(h2aConvId).toBe("902cb8f7-eb8e-4897-9640-8b9653fc7d0e");
+    expect(h2aConductor).toBe("a02-ab");
+    expect(h2aConvId).toBe("f0000000-0000-4000-8000-000000000609");
 
     const root = makeScratchDir("inc4-neon-abc");
     const home = join(root, "home");
@@ -1205,7 +1205,7 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
       title: "Sentropic",
       order: 1,
       open: true,
-      projects: ["sentropic", "sentropic-apps", "h2a", "sent-tech-design-system", "graphify", "sentbase"],
+      projects: ["sentropic", "p01-abcdefghij", "h2a", "p02-abcdefghijklmnopqrs", "p03-abcd", "p04-abcd"],
       managers: [
         {
           tenantId: "t",
@@ -1229,7 +1229,7 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
       pinned: [
         { convId: h2aConvId, label: "h2a" },
         { convId: "builder-conv", label: "Sentropic" },
-        { convId: "21fe3355-ad7d-4071-a387-d54f58576693", label: "Sentropic-2" },
+        { convId: "f0000000-0000-4000-8000-000000000149", label: "Sentropic-2" },
       ],
     };
 
@@ -1254,15 +1254,15 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     expect(builderPin.workspace).toBe("sentropic");
 
     const multiGroup = {
-      title: "SENT-tech infra",
+      title: "Portfolio infra",
       order: 2,
       open: true,
-      projects: ["sent-tech-assistant", "surch", "openerp", "opendb", "graphlm", "sentech-forge", "mcp-wave"],
+      projects: ["p05-abcdefghijklmno", "p06-a", "p07-abc", "p08-ab", "p09-abc", "p10-abcdefghi", "p11-abcd"],
       pinned: [
-        { convId: "76dac268-4ddf-4860-8069-c011808d81f8", label: "st-assistant" },
-        { convId: "d622deff-8e7a-4700-9f36-6a5101de3304", label: "surch" },
-        { convId: "6e632a98-33b8-4ba4-800f-cd73ce0c3f07", label: "openerp" },
-        { convId: "a9963a9c-1bf6-478e-a064-82b67bf0a262", label: "opendb-d1" },
+        { convId: "f0000000-0000-4000-8000-000000000505", label: "a05-abcdefgh" },
+        { convId: "f0000000-0000-4000-8000-000000000937", label: "p06-a" },
+        { convId: "f0000000-0000-4000-8000-000000000475", label: "p07-abc" },
+        { convId: "f0000000-0000-4000-8000-000000000739", label: "a06-abcde" },
       ],
     };
     const { pinned: multiPinned } = resolvePinnedRowsForGroup({
@@ -1275,21 +1275,21 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
       expect(pin.workspace).toBeDefined();
       expect(pin.role).toBe("conductor");
     }
-    expect(multiPinned.find((p) => p.label === "opendb-d1")?.project).toBe("opendb");
-    expect(multiPinned.find((p) => p.label === "opendb-d1")?.workspace).toBe("opendb");
+    expect(multiPinned.find((p) => p.label === "a06-abcde")?.project).toBe("p08-ab");
+    expect(multiPinned.find((p) => p.label === "a06-abcde")?.workspace).toBe("p08-ab");
 
     const snap = buildRightPanelSnapshot({
-      currentSessionId: "s-opendb",
+      currentSessionId: "s-p08-ab",
       groups: [
         {
-          title: "SENT-tech infra",
+          title: "Portfolio infra",
           groupKey: `id:${ULID_C}`,
           order: 0,
           open: true,
-          members: ["opendb", "surch"],
+          members: ["p08-ab", "p06-a"],
           sessions: [],
           pinned: multiPinned
-            .filter((p) => p.project === "opendb" || p.project === "surch")
+            .filter((p) => p.project === "p08-ab" || p.project === "p06-a")
             .map((p) => ({
               convId: p.convId,
               label: p.label,
@@ -1307,9 +1307,9 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
           outcome: "pending",
           blocking: true,
           blockingState: "blocking",
-          project: "opendb",
-          workspace: "opendb",
-          sessionId: "a9963a9c-1bf6-478e-a064-82b67bf0a262",
+          project: "p08-ab",
+          workspace: "p08-ab",
+          sessionId: "f0000000-0000-4000-8000-000000000739",
         },
       ],
     });
@@ -1325,11 +1325,11 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     panel120.setOpen(true, { focus: true });
     panel120.paint();
     const text120 = [...paintedRows(out120).values()].join("\n");
-    expect(text120).toContain("▾ opendb");
+    expect(text120).toContain("▾ p08-ab");
     expect(text120).toContain("conductor");
-    expect(text120).toContain("opendb-d1");
+    expect(text120).toContain("a06-abcde");
     expect(text120).not.toContain("o…");
-    expect(text120).toContain("▾ surch");
+    expect(text120).toContain("▾ p06-a");
     const treeAgentLines = text120
       .split("\n")
       .filter((l) => l.includes("conductor") || l.includes("builder") || l.includes("agent"));

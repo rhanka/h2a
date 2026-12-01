@@ -9,7 +9,7 @@
  * their home portfolios, inscribe `layout.inactiveProjects`, drop the
  * generated `Inactifs` group on provenance proof, single atomic writer).
  *
- * O1 (provisional rc.2): `website` (sentech-forge), `mcp-wave` and `ax` keep
+ * O1 (provisional rc.2): `a07-abc` (p10-abcdefghi), `p11-abcd` and `pj` keep
  * their current homes (`P2`, `P2`, `P3`). Nothing definitive is frozen.
  *
  * Pure apart from the alias-table + config atomic writes (`migrateAndWrite`
@@ -234,7 +234,7 @@ export function migratePortfolios(args: {
       warnings.push(`pin-count-${pid}: expected ${String(n)}, got ${String(got)}`);
     }
   }
-  // O1 provisional: keep website/mcp-wave/ax homes, never freeze.
+  // O1 provisional: keep a07-abc/p11-abcd/pj homes, never freeze.
   // (No catalog write happens here; homes come from portfolios.json as-is.)
 
   // Inactive set per portfolio + global inactive paths.

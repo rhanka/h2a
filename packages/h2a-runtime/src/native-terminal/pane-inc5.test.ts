@@ -350,9 +350,9 @@ describe("L5 acceptance row 4: one creation per generation under a two-station r
 });
 
 describe("L5 acceptance row 4: owner stops are never relaunched (even swarm)", () => {
-  const SWARM = "d57bbc1e-26bc-4d40-b785-41d5d425db8b";
-  const K8S = "fc703350-bfba-4a32-97bf-ce7041335aba";
-  const SENTROPIC = "21fe3355-ad7d-4071-a387-d54f58576693";
+  const SWARM = "f0000000-0000-4000-8000-000000000931";
+  const K8S = "f0000000-0000-4000-8000-000000001074";
+  const SENTROPIC = "f0000000-0000-4000-8000-000000000149";
 
   function stoppedEntry(convId: string, id: string): RegistryEntry {
     return {
@@ -442,7 +442,7 @@ describe("L5 acceptance row 4: owner stops are never relaunched (even swarm)", (
             cwd: "/home/test/src/old",
             source: "run",
             sessionClass: "human",
-            convId: "bca01214-55f4-4ac1-912c-b5e57e389145",
+            convId: "f0000000-0000-4000-8000-000000000821",
             label: "ancient",
             lastSeenAt: old,
             enrolledAt: old,
@@ -461,11 +461,11 @@ describe("L5 acceptance row 4: owner stops are never relaunched (even swarm)", (
     const migrated = migratedOwnerLayout();
     scratchRoots.push(migrated.copies.root);
     const closed = migrated.decoded.map((d) =>
-      d.group.title === "SENT-tech activités"
+      d.group.title === "Portfolio activités"
         ? { ...d, group: { ...d.group, open: false } }
         : d,
     );
-    const entries = [stoppedEntry("6f96395b-9d47-4d92-bd2f-314d91f89e6f", "immo")];
+    const entries = [stoppedEntry("f0000000-0000-4000-8000-000000000480", "immo")];
     const resolveWorkspace = (_group: LayoutGroup, pin: LocalPin): string | undefined =>
       migrated.copies.byConvId.get(pin.convId)?.project;
     const base = {
@@ -485,7 +485,7 @@ describe("L5 acceptance row 4: owner stops are never relaunched (even swarm)", (
     // Reopen with the stop still durable: the stopped pin stays at zero.
     const reopened = migrated.decoded;
     const afterReopen = planL5Launches({ ...base, decoded: reopened, h2aRoot: isoRoot("l5-reopen2") });
-    expect(afterReopen.launchLog).not.toContain("6f96395b-9d47-4d92-bd2f-314d91f89e6f");
+    expect(afterReopen.launchLog).not.toContain("f0000000-0000-4000-8000-000000000480");
     expect(afterReopen.launches).toHaveLength(22);
     // Named Resume re-arms auto: the pin launches again.
     const resumed = planL5Launches({
@@ -499,8 +499,8 @@ describe("L5 acceptance row 4: owner stops are never relaunched (even swarm)", (
 });
 
 describe("L5 acceptance row 5: station ordered queue, zero launch in consultation", () => {
-  const SWARM = "d57bbc1e-26bc-4d40-b785-41d5d425db8b";
-  const K8S = "fc703350-bfba-4a32-97bf-ce7041335aba";
+  const SWARM = "f0000000-0000-4000-8000-000000000931";
+  const K8S = "f0000000-0000-4000-8000-000000001074";
 
   function ownerStation(): { station: MiniStation; expected: string[] } {
     const migrated = migratedOwnerLayout();
@@ -700,7 +700,7 @@ describe("L5 acceptance row 5: hermetic --windows redirect (zero OS windows, zer
             title: "Sentropic",
             projects: ["myproj"],
             open: true,
-            pinned: [{ convId: "21fe3355-ad7d-4071-a387-d54f58576693", label: "s" }],
+            pinned: [{ convId: "f0000000-0000-4000-8000-000000000149", label: "s" }],
           },
         ],
       },
@@ -724,7 +724,7 @@ describe("L5 acceptance row 5: hermetic --windows redirect (zero OS windows, zer
       tmuxSession: "h2a-l5-s",
       source: "run",
       sessionClass: "human",
-      convId: "21fe3355-ad7d-4071-a387-d54f58576693",
+      convId: "f0000000-0000-4000-8000-000000000149",
       lastSeenAt: new Date().toISOString(),
       enrolledAt: new Date().toISOString(),
     } as RegistryEntry;

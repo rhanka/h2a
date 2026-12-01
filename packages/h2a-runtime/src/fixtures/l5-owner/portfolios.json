@@ -1,5 +1,5 @@
 {
-  "$comment": "Workstation portfolio model (owner order 2026-11-29, verbatim in ../owner-verbatim/2026-11-29-portfolios-pane.md). Swarm owns this file. A portfolio is a workspace of workspaces (formerly a terminal window). gen-layout.mjs derives the h2a restore layout from it. Pinned = restarted by swarm (keepalive-rc.sh reads pinned.tsv): swarm managers + one conductor per workspace of the open portfolios. Status: active = restored in its portfolio window; inactive = kept visible but parked in the last window until h2a can keep a portfolio closed.",
+  "$comment": "Synthetic portfolio model for the L5 acceptance suites: same structure as the accepted owner dataset (48 workspaces, 23 pins, 6 portfolios), every name and id anonymized.",
   "owner": {
     "id": "owner",
     "label": "Owner"
@@ -8,7 +8,7 @@
     {
       "id": "P0",
       "title": "Transverse",
-      "scope": "Swarm management and cross-cutting cloud-native infrastructure",
+      "scope": "Synthetic scope",
       "manager": "owner",
       "open": true,
       "workspaces": [
@@ -18,7 +18,7 @@
           "status": "active",
           "pinned": true,
           "rcName": "K8s",
-          "convId": "fc703350-bfba-4a32-97bf-ce7041335aba"
+          "convId": "f0000000-0000-4000-8000-000000001074"
         },
         {
           "project": "ubuntu",
@@ -26,14 +26,14 @@
           "status": "active",
           "pinned": true,
           "rcName": "swarm",
-          "convId": "d57bbc1e-26bc-4d40-b785-41d5d425db8b"
+          "convId": "f0000000-0000-4000-8000-000000000931"
         }
       ]
     },
     {
       "id": "P1",
       "title": "Sentropic",
-      "scope": "Sentropic applications and main management",
+      "scope": "Synthetic scope",
       "manager": "swarm",
       "workspaces": [
         {
@@ -42,370 +42,370 @@
           "status": "active",
           "pinned": true,
           "rcName": "Sentropic",
-          "convId": "21fe3355-ad7d-4071-a387-d54f58576693"
+          "convId": "f0000000-0000-4000-8000-000000000149"
         },
         {
-          "project": "sentropic-apps",
-          "conductor": "stp-apps",
+          "project": "p01-abcdefghij",
+          "conductor": "a01-abcd",
           "status": "active",
           "pinned": true,
-          "rcName": "stp-apps",
-          "convId": "bca01214-55f4-4ac1-912c-b5e57e389145"
+          "rcName": "a01-abcd",
+          "convId": "f0000000-0000-4000-8000-000000000821"
         },
         {
           "project": "h2a",
-          "conductor": "h-cond",
+          "conductor": "a02-ab",
           "status": "active",
           "pinned": true,
           "rcName": "h2a",
-          "convId": "902cb8f7-eb8e-4897-9640-8b9653fc7d0e"
+          "convId": "f0000000-0000-4000-8000-000000000609"
         },
         {
-          "project": "sent-tech-design-system",
-          "conductor": "ds",
+          "project": "p02-abcdefghijklmnopqrs",
+          "conductor": "a3",
           "status": "active",
           "pinned": true,
-          "rcName": "ds",
-          "convId": "fe9b0873-fc2a-40be-844a-6728d7f3f06f"
+          "rcName": "a3",
+          "convId": "f0000000-0000-4000-8000-000000001077"
         },
         {
-          "project": "graphify",
-          "conductor": "engram",
+          "project": "p03-abcd",
+          "conductor": "a04-ab",
           "status": "active",
           "pinned": true,
-          "rcName": "engram",
-          "convId": "4261c758-ac4a-4087-a849-6c270cd7870c"
+          "rcName": "a04-ab",
+          "convId": "f0000000-0000-4000-8000-000000000279"
         },
         {
-          "project": "sentbase",
-          "conductor": "sentbase",
+          "project": "p04-abcd",
+          "conductor": "p04-abcd",
           "status": "active",
           "pinned": true,
-          "rcName": "sentbase",
-          "convId": "554a8f05-ba98-4adf-b37d-806b300675fb"
+          "rcName": "p04-abcd",
+          "convId": "f0000000-0000-4000-8000-000000000367"
         }
       ],
       "open": true
     },
     {
       "id": "P2",
-      "title": "SENT-tech infra",
-      "scope": "SENT-tech infrastructure and secondary projects",
+      "title": "Portfolio infra",
+      "scope": "Synthetic scope",
       "manager": "swarm",
       "workspaces": [
         {
-          "project": "sent-tech-assistant",
-          "conductor": "st-assistant",
+          "project": "p05-abcdefghijklmno",
+          "conductor": "a05-abcdefgh",
           "status": "active",
-          "note": "administrative activities, not code projects",
+          "note": "synthetic note",
           "pinned": true,
-          "rcName": "st-assistant",
-          "convId": "76dac268-4ddf-4860-8069-c011808d81f8"
+          "rcName": "a05-abcdefgh",
+          "convId": "f0000000-0000-4000-8000-000000000505"
         },
         {
-          "project": "surch",
-          "conductor": "surch",
+          "project": "p06-a",
+          "conductor": "p06-a",
           "status": "active",
           "pinned": true,
-          "rcName": "surch",
-          "convId": "d622deff-8e7a-4700-9f36-6a5101de3304"
+          "rcName": "p06-a",
+          "convId": "f0000000-0000-4000-8000-000000000937"
         },
         {
-          "project": "openerp",
-          "conductor": "openerp",
+          "project": "p07-abc",
+          "conductor": "p07-abc",
           "status": "active",
           "pinned": true,
-          "rcName": "openerp",
-          "convId": "6e632a98-33b8-4ba4-800f-cd73ce0c3f07"
+          "rcName": "p07-abc",
+          "convId": "f0000000-0000-4000-8000-000000000475"
         },
         {
-          "project": "opendb",
-          "conductor": "opendb-d1",
+          "project": "p08-ab",
+          "conductor": "a06-abcde",
           "status": "active",
-          "note": "CloudNativePG work done here instead of sentbase; transfer pending owner decision",
+          "note": "synthetic note",
           "pinned": true,
-          "rcName": "opendb-d1",
-          "convId": "a9963a9c-1bf6-478e-a064-82b67bf0a262"
+          "rcName": "a06-abcde",
+          "convId": "f0000000-0000-4000-8000-000000000739"
         },
         {
-          "project": "graphlm",
-          "conductor": "graphlm",
+          "project": "p09-abc",
+          "conductor": "p09-abc",
           "status": "active",
           "pinned": true,
-          "rcName": "graphlm",
-          "convId": "5ce42021-f912-4764-9551-94cbb18f816f"
+          "rcName": "p09-abc",
+          "convId": "f0000000-0000-4000-8000-000000000405"
         },
         {
-          "project": "sentech-forge",
-          "conductor": "website",
+          "project": "p10-abcdefghi",
+          "conductor": "a07-abc",
           "status": "active",
-          "note": "placed by swarm (SENT-tech website), owner to confirm",
+          "note": "synthetic note",
           "pinned": true,
-          "rcName": "website",
-          "convId": "334f095e-0b0b-4b98-b7d8-d6018e3c5eb6"
+          "rcName": "a07-abc",
+          "convId": "f0000000-0000-4000-8000-000000000208"
         },
         {
-          "project": "mcp-wave",
-          "conductor": "mcp-wave",
+          "project": "p11-abcd",
+          "conductor": "p11-abcd",
           "status": "active",
-          "note": "placed by swarm (accounting connector used by admin work), owner to confirm",
+          "note": "synthetic note",
           "pinned": true,
-          "rcName": "mcp-wave",
-          "convId": "e7731dc5-26b8-4fce-b137-874d4caad387"
+          "rcName": "p11-abcd",
+          "convId": "f0000000-0000-4000-8000-000000001005"
         }
       ],
       "open": true
     },
     {
       "id": "P3",
-      "title": "SENT-tech activités",
-      "scope": "SENT-tech client and business activities",
+      "title": "Portfolio activités",
+      "scope": "Synthetic scope",
       "manager": "swarm",
       "workspaces": [
         {
-          "project": "radar-immobilier",
-          "conductor": "i-cond",
+          "project": "p12-abcdefghijkl",
+          "conductor": "a08-ab",
           "status": "active",
           "linked": [
-            "geo"
+            "p13"
           ],
           "pinned": true,
-          "rcName": "Immo",
-          "convId": "6f96395b-9d47-4d92-bd2f-314d91f89e6f"
+          "rcName": "a09x",
+          "convId": "f0000000-0000-4000-8000-000000000480"
         },
         {
-          "project": "geo",
-          "conductor": "geo-cond",
+          "project": "p13",
+          "conductor": "a10-abcd",
           "status": "active",
           "linked": [
-            "radar-immobilier"
+            "p12-abcdefghijkl"
           ],
           "pinned": true,
-          "rcName": "geo-cond",
-          "convId": "70bd4185-531d-4669-b520-30a2a7c6270a"
+          "rcName": "a10-abcd",
+          "convId": "f0000000-0000-4000-8000-000000000485"
         },
         {
-          "project": "tkm",
-          "conductor": "tkm",
+          "project": "p14",
+          "conductor": "p14",
           "status": "active",
           "pinned": true,
-          "rcName": "tkm",
-          "convId": "14b95704-e508-426c-a8fe-b6bd698635af"
+          "rcName": "p14",
+          "convId": "f0000000-0000-4000-8000-000000000093"
         },
         {
-          "project": "ellio",
-          "conductor": "ellio",
+          "project": "p15-a",
+          "conductor": "p15-a",
           "status": "inactive",
-          "note": "client paused until 2027",
+          "note": "synthetic note",
           "pinned": false
         },
         {
-          "project": "dev-mtl",
-          "conductor": "dev-mtl",
+          "project": "p16-abc",
+          "conductor": "p16-abc",
           "status": "active",
           "pinned": true,
-          "rcName": "dev-mtl",
-          "convId": "84280617-f879-4254-adc8-7cb799b0cc15"
+          "rcName": "p16-abc",
+          "convId": "f0000000-0000-4000-8000-000000000549"
         },
         {
-          "project": "influence",
-          "conductor": "influence",
+          "project": "p17-abcde",
+          "conductor": "p17-abcde",
           "status": "active",
           "pinned": true,
-          "rcName": "influence",
-          "convId": "9f7dc0e3-5a26-4e95-ac09-cff8a5c4aca2"
+          "rcName": "p17-abcde",
+          "convId": "f0000000-0000-4000-8000-000000000686"
         },
         {
-          "project": "matchID/matchID",
-          "conductor": "matchid",
+          "project": "p18-abc/p18-abc",
+          "conductor": "a11-abc",
           "status": "active",
-          "note": "special case, same rank",
+          "note": "synthetic note",
           "pinned": true,
-          "rcName": "matchid",
-          "convId": "9a321807-6a6e-4bd7-979f-9e5259d5ef5b"
+          "rcName": "a11-abc",
+          "convId": "f0000000-0000-4000-8000-000000000666"
         },
         {
-          "project": "ax",
-          "conductor": "ax",
+          "project": "pj",
+          "conductor": "pj",
           "status": "active",
-          "note": "placed by swarm (was grouped with influence and ellio), owner to confirm",
+          "note": "synthetic note",
           "pinned": true,
-          "rcName": "ax",
-          "convId": "96f36cb6-589e-4aea-8c54-ed0dc8345368"
+          "rcName": "pj",
+          "convId": "f0000000-0000-4000-8000-000000000652"
         }
       ],
       "open": true
     },
     {
       "id": "P4",
-      "title": "Airbus",
-      "scope": "All Airbus activities",
-      "manager": "ab-assistant",
+      "title": "Client",
+      "scope": "Synthetic scope",
+      "manager": "a12-abcdefgh",
       "workspaces": [
         {
-          "project": "airbus-activities",
-          "conductor": "ab-assistant",
+          "project": "p20-abcdefghijklm",
+          "conductor": "a12-abcdefgh",
           "status": "active",
           "pinned": true,
-          "rcName": "ab-assistant",
-          "convId": "44e0aefe-2e66-4b60-b066-b7d4733ff35a"
+          "rcName": "a12-abcdefgh",
+          "convId": "f0000000-0000-4000-8000-000000000291"
         },
         {
-          "project": "aclp-am",
-          "conductor": "aclp-am",
+          "project": "p21-abc",
+          "conductor": "p21-abc",
           "status": "inactive",
-          "note": "ab-assistant may relaunch it",
+          "note": "synthetic note",
           "pinned": false
         },
         {
-          "project": "airbus-laptop",
-          "conductor": "airbus-laptop",
+          "project": "p22-abcdefghi",
+          "conductor": "p22-abcdefghi",
           "status": "inactive",
-          "note": "ab-assistant may relaunch it",
+          "note": "synthetic note",
           "pinned": false
         },
         {
-          "project": "airbus-genair-d2d",
-          "conductor": "d2d-cond",
-          "status": "inactive",
-          "pinned": false
-        },
-        {
-          "project": "airbus-genair-nc",
-          "conductor": "genair-nc",
+          "project": "p23-abcdefghijklm",
+          "conductor": "a13-abcd",
           "status": "inactive",
           "pinned": false
         },
         {
-          "project": "airbus-genair-hrpolnav",
-          "conductor": "hrpn",
+          "project": "p24-abcdefghijkl",
+          "conductor": "a14-abcde",
           "status": "inactive",
           "pinned": false
         },
         {
-          "project": "airbus-genair-robert",
-          "conductor": "airbus-genair-robert",
+          "project": "p25-abcdefghijklmnopqr",
+          "conductor": "a15x",
           "status": "inactive",
           "pinned": false
         },
         {
-          "project": "airbus-genair-cutter",
-          "conductor": "GenAiR",
+          "project": "p26-abcdefghijklmnop",
+          "conductor": "p26-abcdefghijklmnop",
           "status": "inactive",
           "pinned": false
         },
         {
-          "project": "airbus-ai-roles",
-          "conductor": "airbus-ai-roles",
+          "project": "p27-abcdefghijklmnop",
+          "conductor": "a16-ab",
           "status": "inactive",
           "pinned": false
         },
         {
-          "project": "airbus-ontologies",
-          "conductor": "airbus-ontologies",
+          "project": "p28-abcdefghijk",
+          "conductor": "p28-abcdefghijk",
           "status": "inactive",
           "pinned": false
         },
         {
-          "project": "airbus-appscript-sentropic",
-          "conductor": "ab-appscript",
+          "project": "p29-abcdefghijklm",
+          "conductor": "p29-abcdefghijklm",
           "status": "inactive",
           "pinned": false
         },
         {
-          "project": "bpmn-canvas",
-          "conductor": "bpmn-canvas",
+          "project": "p30-abcdefghijklmnopqrstuv",
+          "conductor": "a17-abcdefgh",
           "status": "inactive",
           "pinned": false
         },
         {
-          "project": "bpmn-canvas-wt-b2-replay",
-          "conductor": "bpmn-canvas-wt-b2-replay",
+          "project": "p31-abcdefg",
+          "conductor": "p31-abcdefg",
           "status": "inactive",
           "pinned": false
         },
         {
-          "project": "bpmn-moddle-py",
-          "conductor": "bpmn-py",
+          "project": "p32-abcdefghijklmnopqrst",
+          "conductor": "p32-abcdefghijklmnopqrst",
           "status": "inactive",
           "pinned": false
         },
         {
-          "project": "kvm",
-          "conductor": "kvm",
+          "project": "p33-abcdefghij",
+          "conductor": "a18-abc",
           "status": "inactive",
           "pinned": false
         },
         {
-          "project": "d2d-kalisto-ssm-main",
-          "conductor": "d2d-kalisto",
+          "project": "p34",
+          "conductor": "p34",
           "status": "inactive",
           "pinned": false
         },
         {
-          "project": "airbus-genair-d2d/scratch/kalisto-20261111",
-          "conductor": "d2d-kalisto",
+          "project": "p35-abcdefghijklmnop",
+          "conductor": "a19-abcdefg",
+          "status": "inactive",
+          "pinned": false
+        },
+        {
+          "project": "p23-abcdefghijklm/scratch/p36-abcdefghijkl",
+          "conductor": "a19-abcdefg",
           "status": "inactive",
           "pinned": false
         }
       ],
       "open": true,
-      "note": "Closed except its manager: ab-assistant is pinned and may launch the other P4 sessions, as swarm does for the whole workstation."
+      "note": "Closed except its manager: a12-abcdefgh is pinned and may launch the other P4 sessions, as swarm does for the whole workstation."
     },
     {
       "id": "P5",
       "title": "Autres",
-      "scope": "Other secondary projects",
+      "scope": "Synthetic scope",
       "manager": "swarm",
       "workspaces": [
         {
-          "project": "cam-ai",
-          "conductor": "cam-ai",
+          "project": "p37-ab",
+          "conductor": "p37-ab",
           "status": "active",
           "pinned": false
         },
         {
-          "project": "ia-iq",
-          "conductor": "ia-iq",
+          "project": "p38-a",
+          "conductor": "p38-a",
           "status": "active",
           "pinned": false
         },
         {
-          "project": "agent-stats",
-          "conductor": "agent-stats",
+          "project": "p39-abcdefg",
+          "conductor": "p39-abcdefg",
           "status": "active",
           "pinned": false
         },
         {
-          "project": "monitor",
-          "conductor": "monitor",
+          "project": "p40-abc",
+          "conductor": "p40-abc",
           "status": "active",
           "pinned": false
         },
         {
-          "project": "spa-transpose-cv",
-          "conductor": "cv",
+          "project": "p41-abcdefghijkl",
+          "conductor": "ak",
           "status": "active",
           "pinned": false
         },
         {
-          "project": "nc-fullstack",
-          "conductor": "nc-fullstack",
+          "project": "p42-abcdefgh",
+          "conductor": "p42-abcdefgh",
           "status": "active",
           "pinned": false
         },
         {
-          "project": "pokemon-cards",
-          "conductor": "pokemon",
+          "project": "p43-abcdefghi",
+          "conductor": "a21-abc",
           "status": "inactive",
-          "note": "stopped by the owner",
+          "note": "synthetic note",
           "pinned": false
         },
         {
-          "project": "previsecours.fr",
-          "conductor": "previsecours",
+          "project": "p44-abcdefghijk",
+          "conductor": "a22-abcdefgh",
           "status": "inactive",
-          "note": "no activity for 16 days",
+          "note": "synthetic note",
           "pinned": false
         }
       ],
@@ -447,29 +447,29 @@
     },
     {
       "from": "swarm",
-      "to": "ab-assistant",
+      "to": "a12-abcdefgh",
       "kind": "oversees"
     },
     {
-      "from": "ab-assistant",
+      "from": "a12-abcdefgh",
       "to": "P4",
       "kind": "manages",
-      "label": "all Airbus activities"
+      "label": "all Client activities"
     },
     {
-      "from": "st-assistant",
+      "from": "a05-abcdefgh",
       "to": "owner",
       "kind": "assists",
       "label": "administrative activities, not code projects"
     },
     {
-      "from": "radar-immobilier",
-      "to": "geo",
+      "from": "p12-abcdefghijkl",
+      "to": "p13",
       "kind": "linked-projects",
       "label": "two projects of the same portfolio, relations already modelled"
     },
     {
-      "from": "ab-assistant",
+      "from": "a12-abcdefgh",
       "to": "P4",
       "kind": "may-launch",
       "label": "launches P4 sessions on demand, like swarm"

@@ -122,7 +122,7 @@ describe("L5 §2 envelope decoding", () => {
   it("quarantines a malformed group beside P0 without breaking the envelope", () => {
     const env = decodeL5Layout({
       groups: [
-        { title: "Transverse", permanent: true, managerConvId: "d57bbc1e-26bc-4d40-b785-41d5d425db8b", pinned: [] },
+        { title: "Transverse", permanent: true, managerConvId: "f0000000-0000-4000-8000-000000000931", pinned: [] },
         42,
         { title: "Broken", schemaVersion: "v9" },
       ],
@@ -143,8 +143,8 @@ describe("L5 §2 envelope decoding", () => {
           title: "Transverse",
           projects: ["ubuntu"],
           permanent: true,
-          managerConvId: "d57bbc1e-26bc-4d40-b785-41d5d425db8b",
-          pinned: [{ convId: "d57bbc1e-26bc-4d40-b785-41d5d425db8b", label: "swarm" }],
+          managerConvId: "f0000000-0000-4000-8000-000000000931",
+          pinned: [{ convId: "f0000000-0000-4000-8000-000000000931", label: "swarm" }],
         },
         { schemaVersion: 2, permanent: true, title: "Future" },
       ],
@@ -159,7 +159,7 @@ describe("L5 §2 envelope decoding", () => {
       decoded: env.decoded,
       envelopeOk: env.ok,
       registryEntries: [],
-      heads: [deadHead("d57bbc1e-26bc-4d40-b785-41d5d425db8b")],
+      heads: [deadHead("f0000000-0000-4000-8000-000000000931")],
       owner: "owner",
       nodeId: "node",
       h2aRoot: isoRoot("l5-unknown"),
@@ -167,7 +167,7 @@ describe("L5 §2 envelope decoding", () => {
       resolveWorkspace: () => "ubuntu",
     });
     expect(plan.launches.map((l) => l.pin.convId)).toEqual([
-      "d57bbc1e-26bc-4d40-b785-41d5d425db8b",
+      "f0000000-0000-4000-8000-000000000931",
     ]);
   });
 
@@ -191,12 +191,12 @@ describe("L5 §2 keyed uniqueness", () => {
         {
           title: "A",
           id: FIXED_ULIDS[0],
-          pinned: [pin("21fe3355-ad7d-4071-a387-d54f58576693", "Sentropic")],
+          pinned: [pin("f0000000-0000-4000-8000-000000000149", "Sentropic")],
         },
         {
           title: "B",
           id: FIXED_ULIDS[0],
-          pinned: [pin("21fe3355-ad7d-4071-a387-d54f58576693", "Sentropic-2")],
+          pinned: [pin("f0000000-0000-4000-8000-000000000149", "Sentropic-2")],
         },
       ]),
     );
@@ -215,7 +215,7 @@ describe("L5 §2 keyed uniqueness", () => {
     const errors = checkL5Uniqueness([
       {
         index: 0,
-        group: { title: "Q", id: FIXED_ULIDS[1], pinned: [pin("21fe3355-ad7d-4071-a387-d54f58576693", "x")] },
+        group: { title: "Q", id: FIXED_ULIDS[1], pinned: [pin("f0000000-0000-4000-8000-000000000149", "x")] },
         kind: "quarantined",
         reason: "malformed-group-object",
       },
@@ -251,7 +251,7 @@ describe("L5 eligible(pin)", () => {
     title: "Sentropic",
     projects: ["sentropic", "h2a"],
     open: true,
-    pinned: [pin("21fe3355-ad7d-4071-a387-d54f58576693", "Sentropic")],
+    pinned: [pin("f0000000-0000-4000-8000-000000000149", "Sentropic")],
   };
 
   function ctx(over: Record<string, unknown> = {}) {
@@ -267,33 +267,33 @@ describe("L5 eligible(pin)", () => {
   }
 
   it("accepts an eligible owner pin on its active home", () => {
-    const elig = eligiblePin(pin("21fe3355-ad7d-4071-a387-d54f58576693", "Sentropic"), ctx());
+    const elig = eligiblePin(pin("f0000000-0000-4000-8000-000000000149", "Sentropic"), ctx());
     expect(elig).toEqual({ eligible: true, reasons: [] });
   });
 
   it("refuses closed portfolios, inactive homes, and non-homes", () => {
     expect(
-      eligiblePin(pin("21fe3355-ad7d-4071-a387-d54f58576693", "Sentropic"), ctx({ group: { ...group, open: false } })).eligible,
+      eligiblePin(pin("f0000000-0000-4000-8000-000000000149", "Sentropic"), ctx({ group: { ...group, open: false } })).eligible,
     ).toBe(false);
     expect(
       eligiblePin(
-        pin("21fe3355-ad7d-4071-a387-d54f58576693", "Sentropic"),
+        pin("f0000000-0000-4000-8000-000000000149", "Sentropic"),
         ctx({ inactiveProjects: ["sentropic"] }),
       ).reasons,
     ).toContain("not-active-home-member");
     expect(
-      eligiblePin(pin("21fe3355-ad7d-4071-a387-d54f58576693", "Sentropic"), ctx({ workspace: "elsewhere" })).eligible,
+      eligiblePin(pin("f0000000-0000-4000-8000-000000000149", "Sentropic"), ctx({ workspace: "elsewhere" })).eligible,
     ).toBe(false);
   });
 
   it("refuses lane sub-agents, delegated children, and inexact conversations", () => {
     expect(
-      eligiblePin(pin("21fe3355-ad7d-4071-a387-d54f58576693", "Sentropic"), ctx({ workspace: "sentropic/.lanes/x" })).reasons,
+      eligiblePin(pin("f0000000-0000-4000-8000-000000000149", "Sentropic"), ctx({ workspace: "sentropic/.lanes/x" })).reasons,
     ).toContain("not-top-level-conductor-or-manager");
     expect(
       eligiblePin(
-        pin("21fe3355-ad7d-4071-a387-d54f58576693", "Sentropic"),
-        ctx({ registryEntries: [reg({ id: "c1", convId: "21fe3355-ad7d-4071-a387-d54f58576693", parent: "p" })] }),
+        pin("f0000000-0000-4000-8000-000000000149", "Sentropic"),
+        ctx({ registryEntries: [reg({ id: "c1", convId: "f0000000-0000-4000-8000-000000000149", parent: "p" })] }),
       ).reasons,
     ).toContain("not-top-level-conductor-or-manager");
     expect(
@@ -303,13 +303,13 @@ describe("L5 eligible(pin)", () => {
 
   it("requires admission or verified local owner mode", () => {
     const elig = eligiblePin(
-      pin("21fe3355-ad7d-4071-a387-d54f58576693", "Sentropic"),
+      pin("f0000000-0000-4000-8000-000000000149", "Sentropic"),
       ctx({ verifiedLocalOwner: false }),
     );
     expect(elig.reasons).toContain("admission-required");
     const admitted = eligiblePin(
-      pin("21fe3355-ad7d-4071-a387-d54f58576693", "Sentropic"),
-      ctx({ verifiedLocalOwner: false, admittedConvIds: new Set(["21fe3355-ad7d-4071-a387-d54f58576693"]) }),
+      pin("f0000000-0000-4000-8000-000000000149", "Sentropic"),
+      ctx({ verifiedLocalOwner: false, admittedConvIds: new Set(["f0000000-0000-4000-8000-000000000149"]) }),
     );
     expect(admitted.eligible).toBe(true);
   });
@@ -318,18 +318,18 @@ describe("L5 eligible(pin)", () => {
     const p0: LayoutGroup = {
       title: "Transverse",
       permanent: true,
-      managerConvId: "d57bbc1e-26bc-4d40-b785-41d5d425db8b",
+      managerConvId: "f0000000-0000-4000-8000-000000000931",
       projects: ["ubuntu"],
       open: true,
-      pinned: [pin("d57bbc1e-26bc-4d40-b785-41d5d425db8b", "swarm")],
+      pinned: [pin("f0000000-0000-4000-8000-000000000931", "swarm")],
     };
     const stopped = reg({
       id: "swarm",
-      convId: "d57bbc1e-26bc-4d40-b785-41d5d425db8b",
+      convId: "f0000000-0000-4000-8000-000000000931",
       restorePolicy: "manual",
-      stopIntent: { opId: "op1", revision: 1, state: "effect.succeeded", convId: "d57bbc1e-26bc-4d40-b785-41d5d425db8b" },
+      stopIntent: { opId: "op1", revision: 1, state: "effect.succeeded", convId: "f0000000-0000-4000-8000-000000000931" },
     });
-    const elig = eligiblePin(pin("d57bbc1e-26bc-4d40-b785-41d5d425db8b", "swarm"), {
+    const elig = eligiblePin(pin("f0000000-0000-4000-8000-000000000931", "swarm"), {
       envelopeOk: true,
       group: p0,
       groupKind: "unversionedGroup" as const,
@@ -342,7 +342,7 @@ describe("L5 eligible(pin)", () => {
   });
 
   it("honors secondary links: home elsewhere means no launch here", () => {
-    const elig = eligiblePin(pin("21fe3355-ad7d-4071-a387-d54f58576693", "Sentropic"), ctx({
+    const elig = eligiblePin(pin("f0000000-0000-4000-8000-000000000149", "Sentropic"), ctx({
       homeIndex: new Map([
         ["sentropic", { homePortfolioTitle: "Autres", status: "active" as const, secondaryTitles: ["Sentropic"] }],
       ]),
@@ -352,7 +352,7 @@ describe("L5 eligible(pin)", () => {
 });
 
 describe("L5 head selector", () => {
-  const conv = "21fe3355-ad7d-4071-a387-d54f58576693";
+  const conv = "f0000000-0000-4000-8000-000000000149";
 
   it("accepts only the newest admitted head proven dead (delegator preserved)", () => {
     const verdict = newestAdmittedHeadIsProvenDead(conv, [
@@ -403,8 +403,8 @@ describe("L5 head selector", () => {
 describe("L5 O2 gate (owner decision OPEN: zero third-party recoveries)", () => {
   it("refuses a third-party conductor with the visible O2 reason and preserves the delegation", () => {
     const gate = recoveryAllowedForOriginalDelegator({
-      pin: pin("44e0aefe-2e66-4b60-b066-b7d4733ff35a", "ab-assistant"),
-      heads: [deadHead("44e0aefe-2e66-4b60-b066-b7d4733ff35a", 2, { delegator: "external-agent" })],
+      pin: pin("f0000000-0000-4000-8000-000000000291", "a12-abcdefgh"),
+      heads: [deadHead("f0000000-0000-4000-8000-000000000291", 2, { delegator: "external-agent" })],
       registryEntries: [],
     });
     expect(gate).toEqual({ allowed: false, reason: O2_PENDING_REASON, delegator: "external-agent" });
@@ -413,10 +413,10 @@ describe("L5 O2 gate (owner decision OPEN: zero third-party recoveries)", () => 
 
   it("detects third-party delegation from registry rows too", () => {
     const gate = recoveryAllowedForOriginalDelegator({
-      pin: pin("44e0aefe-2e66-4b60-b066-b7d4733ff35a", "ab-assistant"),
-      heads: [deadHead("44e0aefe-2e66-4b60-b066-b7d4733ff35a")],
+      pin: pin("f0000000-0000-4000-8000-000000000291", "a12-abcdefgh"),
+      heads: [deadHead("f0000000-0000-4000-8000-000000000291")],
       registryEntries: [
-        reg({ id: "ab", convId: "44e0aefe-2e66-4b60-b066-b7d4733ff35a", delegatorInstance: "third-party" }),
+        reg({ id: "ab", convId: "f0000000-0000-4000-8000-000000000291", delegatorInstance: "third-party" }),
       ],
     });
     expect(gate.allowed).toBe(false);
@@ -426,8 +426,8 @@ describe("L5 O2 gate (owner decision OPEN: zero third-party recoveries)", () => 
   it("allows owner and swarm conductors (a pin alone is never a confirmation path)", () => {
     for (const delegator of [undefined, "owner", "swarm", "Owner", "SWARM"]) {
       const gate = recoveryAllowedForOriginalDelegator({
-        pin: pin("d57bbc1e-26bc-4d40-b785-41d5d425db8b", "swarm"),
-        heads: [deadHead("d57bbc1e-26bc-4d40-b785-41d5d425db8b", 1, delegator ? { delegator } : {})],
+        pin: pin("f0000000-0000-4000-8000-000000000931", "swarm"),
+        heads: [deadHead("f0000000-0000-4000-8000-000000000931", 1, delegator ? { delegator } : {})],
         registryEntries: [],
       });
       expect(gate.allowed).toBe(true);
@@ -529,12 +529,12 @@ describe("L5 P0 backoff and recovery decisions", () => {
   it("suspends on manual stops and fails observably after max attempts", () => {
     const stopped = reg({
       id: "swarm",
-      convId: "d57bbc1e-26bc-4d40-b785-41d5d425db8b",
+      convId: "f0000000-0000-4000-8000-000000000931",
       restorePolicy: "manual",
-      stopIntent: { opId: "o", revision: 1, state: "effect.succeeded", convId: "d57bbc1e-26bc-4d40-b785-41d5d425db8b" },
+      stopIntent: { opId: "o", revision: 1, state: "effect.succeeded", convId: "f0000000-0000-4000-8000-000000000931" },
     });
     expect(
-      decideP0Recovery({ pin: pin("d57bbc1e-26bc-4d40-b785-41d5d425db8b", "swarm"), registryEntries: [stopped], attempt: 0 }),
+      decideP0Recovery({ pin: pin("f0000000-0000-4000-8000-000000000931", "swarm"), registryEntries: [stopped], attempt: 0 }),
     ).toEqual({ action: "suspended-manual", reason: "stopped-by-owner" });
     expect(
       decideP0Recovery({ pin: pin("x", "x"), registryEntries: [], attempt: 2 }),
@@ -604,8 +604,8 @@ describe("L5 acceptance row 1: owner dataset order (swarm, K8s, P1..P4)", () => 
     const { migrated, plan } = planOwner();
     const byPortfolio = migrated.copies.byPortfolio;
     const expected = [
-      "d57bbc1e-26bc-4d40-b785-41d5d425db8b",
-      "fc703350-bfba-4a32-97bf-ce7041335aba",
+      "f0000000-0000-4000-8000-000000000931",
+      "f0000000-0000-4000-8000-000000001074",
       ...(byPortfolio.get("P1") ?? []).map((r) => r.convId),
       ...(byPortfolio.get("P2") ?? []).map((r) => r.convId),
       ...(byPortfolio.get("P3") ?? []).map((r) => r.convId),
@@ -633,8 +633,8 @@ describe("L5 acceptance row 1: owner dataset order (swarm, K8s, P1..P4)", () => 
   it("keeps swarm first when P0.pinned is reordered", () => {
     const { plan } = planOwner({ reorderP0: true });
     expect(plan.launchLog.slice(0, 2)).toEqual([
-      "d57bbc1e-26bc-4d40-b785-41d5d425db8b",
-      "fc703350-bfba-4a32-97bf-ce7041335aba",
+      "f0000000-0000-4000-8000-000000000931",
+      "f0000000-0000-4000-8000-000000001074",
     ]);
     expect(plan.launches).toHaveLength(23);
   });
@@ -720,7 +720,7 @@ describe("L5 acceptance row 2: missing, empty, and legacy pin flags", () => {
       decoded: [{ index: 0, group, kind: "unversionedGroup" }],
       envelopeOk: true,
       registryEntries: [
-        reg({ id: "a", convId: "21fe3355-ad7d-4071-a387-d54f58576693", kind: "local-tmux", restorePinned: true }),
+        reg({ id: "a", convId: "f0000000-0000-4000-8000-000000000149", kind: "local-tmux", restorePinned: true }),
       ],
       heads: [],
       owner: "owner",
@@ -734,13 +734,13 @@ describe("L5 acceptance row 2: missing, empty, and legacy pin flags", () => {
   it("treats pinned: [] as zero starts and never falls back to pinned.tsv", () => {
     const root = isoRoot("l5-row2-empty");
     // Decoy TSV that must never be consulted (the planner takes no TSV path).
-    writeFileSync(join(root, "pinned.tsv"), "P0\ta\tX\t21fe3355-ad7d-4071-a387-d54f58576693\n");
+    writeFileSync(join(root, "pinned.tsv"), "P0\ta\tX\tf0000000-0000-4000-8000-000000000149\n");
     const group: LayoutGroup = { title: "G", projects: ["a"], open: true, pinned: [] };
     const plan = planL5Launches({
       decoded: [{ index: 0, group, kind: "unversionedGroup" }],
       envelopeOk: true,
       registryEntries: [],
-      heads: [deadHead("21fe3355-ad7d-4071-a387-d54f58576693")],
+      heads: [deadHead("f0000000-0000-4000-8000-000000000149")],
       owner: "owner",
       nodeId: "node",
       h2aRoot: root,
@@ -751,23 +751,23 @@ describe("L5 acceptance row 2: missing, empty, and legacy pin flags", () => {
   });
 
   it("flags duplicate convIds with zero autonomous starts for the ambiguous target", () => {
-    const dup = "21fe3355-ad7d-4071-a387-d54f58576693";
+    const dup = "f0000000-0000-4000-8000-000000000149";
     const decoded: L5DecodedGroup[] = [
       { index: 0, kind: "unversionedGroup", group: { title: "A", projects: ["a"], open: true, pinned: [pin(dup, "a")] } },
-      { index: 1, kind: "unversionedGroup", group: { title: "B", projects: ["b"], open: true, pinned: [pin(dup, "b"), pin("bca01214-55f4-4ac1-912c-b5e57e389145", "ok")] } },
+      { index: 1, kind: "unversionedGroup", group: { title: "B", projects: ["b"], open: true, pinned: [pin(dup, "b"), pin("f0000000-0000-4000-8000-000000000821", "ok")] } },
     ];
     const plan = planL5Launches({
       decoded,
       envelopeOk: true,
       registryEntries: [],
-      heads: [deadHead(dup), deadHead("bca01214-55f4-4ac1-912c-b5e57e389145")],
+      heads: [deadHead(dup), deadHead("f0000000-0000-4000-8000-000000000821")],
       owner: "owner",
       nodeId: "node",
       h2aRoot: isoRoot("l5-row2-dup"),
       verifiedLocalOwner: true,
       resolveWorkspace: (group, pinLocal) => (pinLocal.convId === dup ? (group.title === "A" ? "a" : "b") : "b"),
     });
-    expect(plan.launchLog).toEqual(["bca01214-55f4-4ac1-912c-b5e57e389145"]);
+    expect(plan.launchLog).toEqual(["f0000000-0000-4000-8000-000000000821"]);
     expect(plan.blocked.filter((b) => b.pin.convId === dup)).toHaveLength(2);
     for (const b of plan.blocked.filter((x) => x.pin.convId === dup)) {
       expect(b.reason).toBe(AMBIGUOUS_PIN_REASON);
@@ -785,7 +785,7 @@ describe("L5 acceptance row 2: missing, empty, and legacy pin flags", () => {
           order: 0,
           projects: ["poc-k8s"],
           open: true,
-          pinned: [pin("fc703350-bfba-4a32-97bf-ce7041335aba", "K8s")],
+          pinned: [pin("f0000000-0000-4000-8000-000000001074", "K8s")],
         },
       },
       {
@@ -796,7 +796,7 @@ describe("L5 acceptance row 2: missing, empty, and legacy pin flags", () => {
           order: 1,
           projects: ["sentropic"],
           open: true,
-          pinned: [pin("21fe3355-ad7d-4071-a387-d54f58576693", "Sentropic")],
+          pinned: [pin("f0000000-0000-4000-8000-000000000149", "Sentropic")],
         },
       },
     ];
@@ -805,19 +805,19 @@ describe("L5 acceptance row 2: missing, empty, and legacy pin flags", () => {
       envelopeOk: true,
       registryEntries: [],
       heads: [
-        deadHead("fc703350-bfba-4a32-97bf-ce7041335aba"),
-        deadHead("21fe3355-ad7d-4071-a387-d54f58576693"),
+        deadHead("f0000000-0000-4000-8000-000000001074"),
+        deadHead("f0000000-0000-4000-8000-000000000149"),
       ],
       owner: "owner",
       nodeId: "node",
       h2aRoot: isoRoot("l5-row2-sup"),
       verifiedLocalOwner: true,
       resolveWorkspace: (_group, pinLocal) =>
-        pinLocal.convId === "fc703350-bfba-4a32-97bf-ce7041335aba" ? "poc-k8s" : "sentropic",
+        pinLocal.convId === "f0000000-0000-4000-8000-000000001074" ? "poc-k8s" : "sentropic",
     });
     expect(plan.p0Suspended).toBe(true);
     expect(plan.p0SuspendedReason).toBe(P0_SUPERVISOR_SUSPENDED_REASON);
-    expect(plan.launchLog).toEqual(["21fe3355-ad7d-4071-a387-d54f58576693"]);
+    expect(plan.launchLog).toEqual(["f0000000-0000-4000-8000-000000000149"]);
   });
 });
 
@@ -825,7 +825,7 @@ describe("L5 acceptance row 3: third-party conductors stay at zero (O2 open)", (
   it("blocks a named dead third-party conductor with the visible O2 reason", () => {
     const migrated = migratedOwnerLayout();
     scratchRoots.push(migrated.copies.root);
-    const third = "44e0aefe-2e66-4b60-b066-b7d4733ff35a";
+    const third = "f0000000-0000-4000-8000-000000000291";
     const heads = migrated.copies.rows.map((r) =>
       r.convId === third ? deadHead(r.convId, 3, { delegator: "third-party" }) : deadHead(r.convId, 3),
     );
@@ -851,10 +851,10 @@ describe("L5 acceptance row 3: third-party conductors stay at zero (O2 open)", (
     // There is deliberately no confirmation path while O2 is open: even a
     // presented request artifact changes nothing (zero recoveries).
     const gate = recoveryAllowedForOriginalDelegator({
-      pin: pin("44e0aefe-2e66-4b60-b066-b7d4733ff35a", "ab-assistant"),
-      heads: [deadHead("44e0aefe-2e66-4b60-b066-b7d4733ff35a", 1, { delegator: "third-party" })],
+      pin: pin("f0000000-0000-4000-8000-000000000291", "a12-abcdefgh"),
+      heads: [deadHead("f0000000-0000-4000-8000-000000000291", 1, { delegator: "third-party" })],
       registryEntries: [
-        reg({ id: "req", convId: "44e0aefe-2e66-4b60-b066-b7d4733ff35a", label: "swarm-request-outside-branch" }),
+        reg({ id: "req", convId: "f0000000-0000-4000-8000-000000000291", label: "swarm-request-outside-branch" }),
       ],
     });
     expect(gate.allowed).toBe(false);

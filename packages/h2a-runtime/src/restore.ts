@@ -341,7 +341,7 @@ export async function discoverSessionsForProjectsAsync(
     const encodedTargets = new Map<string, string>();
     for (const proj of allowedProjects) {
       encodedTargets.set(`${claudePrefix}${encodeCwd(proj).replace(/^-+/, "")}`, proj);
-      // Also match direct encodeCwd(join(src, proj)) verbatim (handles nested paths like `matchID/matchID`).
+      // Also match direct encodeCwd(join(src, proj)) verbatim (handles nested paths like `p18-abc/p18-abc`).
       encodedTargets.set(encodeCwd(join(src, proj)), proj);
     }
     let dirNames: string[];

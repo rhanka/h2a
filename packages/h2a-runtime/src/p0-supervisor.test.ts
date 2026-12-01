@@ -24,8 +24,8 @@ function isoRoot(prefix: string): string {
   return root;
 }
 
-const SWARM = "d57bbc1e-26bc-4d40-b785-41d5d425db8b";
-const K8S = "fc703350-bfba-4a32-97bf-ce7041335aba";
+const SWARM = "f0000000-0000-4000-8000-000000000931";
+const K8S = "f0000000-0000-4000-8000-000000001074";
 
 function deadHead(convId: string, generation = 1, extra: Partial<L5Head> = {}): L5Head {
   return {

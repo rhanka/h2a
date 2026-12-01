@@ -54,7 +54,7 @@ describe("L5 pin writer", () => {
       configPath,
       target: "Sentropic",
       action: "pin",
-      convId: "21fe3355-ad7d-4071-a387-d54f58576693",
+      convId: "f0000000-0000-4000-8000-000000000149",
       label: "Sentropic",
     });
     expect(pinned.ok).toBe(true);
@@ -64,7 +64,7 @@ describe("L5 pin writer", () => {
     const groups = readGroups(configPath);
     expect(groups[0]).toMatchObject({
       extra: 1,
-      pinned: [{ convId: "21fe3355-ad7d-4071-a387-d54f58576693", label: "Sentropic" }],
+      pinned: [{ convId: "f0000000-0000-4000-8000-000000000149", label: "Sentropic" }],
     });
     expect(groups[1]).toMatchObject({ title: "Autres" });
     const journal = readJournal(root);
@@ -75,14 +75,14 @@ describe("L5 pin writer", () => {
       detail: "portfolio.pin.changed",
       action: "pin",
       group: "Sentropic",
-      convId: "21fe3355-ad7d-4071-a387-d54f58576693",
+      convId: "f0000000-0000-4000-8000-000000000149",
       revision: 1,
     });
     const unpinned = writePortfolioPin({
       configPath,
       target: "title:Sentropic",
       action: "unpin",
-      convId: "21fe3355-ad7d-4071-a387-d54f58576693",
+      convId: "f0000000-0000-4000-8000-000000000149",
     });
     expect(unpinned.ok).toBe(true);
     expect(readGroups(configPath)[0]).toMatchObject({ pinned: [] });
@@ -98,7 +98,7 @@ describe("L5 pin writer", () => {
       configPath,
       target: "id:01ARZ3NDEKTSV4RRFFQ69G5FA1",
       action: "pin",
-      convId: "21fe3355-ad7d-4071-a387-d54f58576693",
+      convId: "f0000000-0000-4000-8000-000000000149",
       label: "x",
     });
     expect(byId.ok).toBe(true);
@@ -106,7 +106,7 @@ describe("L5 pin writer", () => {
       configPath,
       target: "Dup",
       action: "pin",
-      convId: "bca01214-55f4-4ac1-912c-b5e57e389145",
+      convId: "f0000000-0000-4000-8000-000000000821",
       label: "y",
     });
     expect(ambiguous.ok).toBe(false);
@@ -119,12 +119,12 @@ describe("L5 pin writer", () => {
       {
         title: "Transverse",
         permanent: true,
-        managerConvId: "d57bbc1e-26bc-4d40-b785-41d5d425db8b",
+        managerConvId: "f0000000-0000-4000-8000-000000000931",
         projects: ["ubuntu"],
         open: true,
         pinned: [
-          { convId: "d57bbc1e-26bc-4d40-b785-41d5d425db8b", label: "swarm" },
-          { convId: "fc703350-bfba-4a32-97bf-ce7041335aba", label: "K8s" },
+          { convId: "f0000000-0000-4000-8000-000000000931", label: "swarm" },
+          { convId: "f0000000-0000-4000-8000-000000001074", label: "K8s" },
         ],
       },
     ]);
@@ -132,7 +132,7 @@ describe("L5 pin writer", () => {
       configPath,
       target: "Transverse",
       action: "unpin",
-      convId: "d57bbc1e-26bc-4d40-b785-41d5d425db8b",
+      convId: "f0000000-0000-4000-8000-000000000931",
     });
     expect(refused.ok).toBe(false);
     if (refused.ok) throw new Error("expected supervisor refusal");
@@ -142,21 +142,21 @@ describe("L5 pin writer", () => {
       configPath,
       target: "Transverse",
       action: "unpin",
-      convId: "fc703350-bfba-4a32-97bf-ce7041335aba",
+      convId: "f0000000-0000-4000-8000-000000001074",
     });
     expect(allowed.ok).toBe(true);
   });
 
   it("refuses duplicate convIds across groups", () => {
     const { configPath } = configWith([
-      { title: "A", projects: ["a"], pinned: [{ convId: "21fe3355-ad7d-4071-a387-d54f58576693", label: "a" }] },
+      { title: "A", projects: ["a"], pinned: [{ convId: "f0000000-0000-4000-8000-000000000149", label: "a" }] },
       { title: "B", projects: ["b"], pinned: [] },
     ]);
     const dup = writePortfolioPin({
       configPath,
       target: "B",
       action: "pin",
-      convId: "21fe3355-ad7d-4071-a387-d54f58576693",
+      convId: "f0000000-0000-4000-8000-000000000149",
       label: "b",
     });
     expect(dup.ok).toBe(false);
@@ -170,7 +170,7 @@ describe("L5 pin writer", () => {
       configPath,
       target: "A",
       action: "pin",
-      convId: "21fe3355-ad7d-4071-a387-d54f58576693",
+      convId: "f0000000-0000-4000-8000-000000000149",
       label: "a",
       expectedRevision: 0,
     });
@@ -179,7 +179,7 @@ describe("L5 pin writer", () => {
       configPath,
       target: "A",
       action: "pin",
-      convId: "bca01214-55f4-4ac1-912c-b5e57e389145",
+      convId: "f0000000-0000-4000-8000-000000000821",
       label: "b",
       expectedRevision: 0,
     });
@@ -190,7 +190,7 @@ describe("L5 pin writer", () => {
       configPath,
       target: "A",
       action: "pin",
-      convId: "bca01214-55f4-4ac1-912c-b5e57e389145",
+      convId: "f0000000-0000-4000-8000-000000000821",
       label: "b",
       expectedRevision: 1,
     });
@@ -215,7 +215,7 @@ describe("L5 pin writer", () => {
         managers: [
           {
             tenantId: "t",
-            agentRef: "21fe3355-ad7d-4071-a387-d54f58576693",
+            agentRef: "f0000000-0000-4000-8000-000000000149",
             roleRef: "conductor",
             assignmentRef: "asg-1",
             targetWorkspaceId: "sentropic",
@@ -229,7 +229,7 @@ describe("L5 pin writer", () => {
       configPath,
       target: "Sentropic",
       action: "pin",
-      convId: "21fe3355-ad7d-4071-a387-d54f58576693",
+      convId: "f0000000-0000-4000-8000-000000000149",
       label: "Sentropic",
     });
     expect(missing.ok).toBe(false);
@@ -237,7 +237,7 @@ describe("L5 pin writer", () => {
       configPath,
       target: "Sentropic",
       action: "pin",
-      convId: "21fe3355-ad7d-4071-a387-d54f58576693",
+      convId: "f0000000-0000-4000-8000-000000000149",
       label: "Sentropic",
       restoreTarget: { workspaceId: "sentropic", scopeRef: "scope-1" },
     });
@@ -249,13 +249,13 @@ describe("L5 pin writer", () => {
       restoreTarget: { workspaceId: "sentropic", scopeRef: "scope-1" },
     });
     expect(groups[0]!["pinned"]).toEqual([
-      { convId: "21fe3355-ad7d-4071-a387-d54f58576693", label: "Sentropic" },
+      { convId: "f0000000-0000-4000-8000-000000000149", label: "Sentropic" },
     ]);
     const unjoint = writePortfolioPin({
       configPath,
       target: "Sentropic",
       action: "unpin",
-      convId: "21fe3355-ad7d-4071-a387-d54f58576693",
+      convId: "f0000000-0000-4000-8000-000000000149",
     });
     expect(unjoint.ok).toBe(true);
     const after = readGroups(configPath);

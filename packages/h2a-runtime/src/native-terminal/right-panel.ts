@@ -750,7 +750,7 @@ export function normalizeDisplayRole(raw: unknown): string | undefined {
 /**
  * Derive a repository/workspace display name from a configured project string or path
  * (`ARCH.md §3`): collapses `/.lanes/*` & `/.worktrees/*` worktrees to the repo name,
- * reduces `<name>/<name>` (`matchID/matchID`) to `<name>`, and preserves repo-less names.
+ * reduces `<name>/<name>` (`p18-abc/p18-abc`) to `<name>`, and preserves repo-less names.
  */
 export function formatWorkspaceRepoName(rawProject: string): string {
   const cleaned = rawProject

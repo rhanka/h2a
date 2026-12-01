@@ -275,7 +275,7 @@ describe("portfolio open/closed state in layout.groups (L1)", () => {
         maxAgeHours: 72,
         groups: [
           { title: "portfolio 1", projects: ["h2a"] },
-          { title: "portfolio 2", projects: ["st-assistant"], open: false },
+          { title: "portfolio 2", projects: ["a05-abcdefgh"], open: false },
         ],
       },
     });
@@ -306,24 +306,24 @@ describe("portfolio open/closed state in layout.groups (L1)", () => {
 
   it("strips P<n> · prefix only when non-empty remainder and sorts portfolios by permanent + uint order", () => {
     expect(formatPortfolioDisplayTitle("P0 · Transverse")).toBe("Transverse");
-    expect(formatPortfolioDisplayTitle("P2 · SENT-tech infra")).toBe("SENT-tech infra");
+    expect(formatPortfolioDisplayTitle("P2 · Portfolio infra")).toBe("Portfolio infra");
     expect(formatPortfolioDisplayTitle("P0")).toBe("P0");
     expect(formatPortfolioDisplayTitle("Transverse")).toBe("Transverse");
 
     const normalized = normalizeLayoutConfig({
       groups: [
-        { id: "01ARZ3NDEKTSV4RRFFQ69G5FA4", title: "Airbus", projects: ["airbus-activities"], order: 4 },
+        { id: "01ARZ3NDEKTSV4RRFFQ69G5FA4", title: "Client", projects: ["p20-abcdefghijklm"], order: 4 },
         { id: "01ARZ3NDEKTSV4RRFFQ69G5FA1", title: "Sentropic", projects: ["h2a"], order: 1 },
         { id: "01ARZ3NDEKTSV4RRFFQ69G5FA0", title: "Transverse", projects: ["ubuntu"], permanent: true, order: 5 },
-        { id: "01ARZ3NDEKTSV4RRFFQ69G5FA2", title: "SENT-tech infra", projects: ["opendb"], order: 2 },
+        { id: "01ARZ3NDEKTSV4RRFFQ69G5FA2", title: "Portfolio infra", projects: ["p08-ab"], order: 2 },
       ],
     });
     // Recognized permanent group comes first, followed by ascending uint `order`.
     expect(normalized.groups.map((g) => g.title)).toEqual([
       "Transverse",
       "Sentropic",
-      "SENT-tech infra",
-      "Airbus",
+      "Portfolio infra",
+      "Client",
     ]);
     expect(normalized.groups.map((g) => g.order)).toEqual([5, 1, 2, 4]);
 

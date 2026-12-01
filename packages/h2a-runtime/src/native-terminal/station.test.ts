@@ -5564,7 +5564,7 @@ describe("L1 — portfolios open/close inside station", () => {
         multiSessionDefault: 3,
         groups: [
           { title: "portfolio 1", projects: ["h2a"] },
-          { title: "portfolio 4", projects: ["airbus"], open: false },
+          { title: "portfolio 4", projects: ["client"], open: false },
         ],
       },
     };
@@ -5580,8 +5580,8 @@ describe("L1 — portfolios open/close inside station", () => {
         { id: "h2a-live", project: "h2a", label: "live", host: "/fake/host-1.sock", mtime: 1_700_000_100_000 },
       ],
       deadSessions: [
-        { id: "h2a-ab1", project: "airbus", label: "ab1", host: "", mtime: 1_700_000_060_000, convId: S2C1 },
-        { id: "h2a-ab2", project: "airbus", label: "ab2", host: "", mtime: 1_700_000_050_000, convId: S2C2 },
+        { id: "h2a-ab1", project: "client", label: "ab1", host: "", mtime: 1_700_000_060_000, convId: S2C1 },
+        { id: "h2a-ab2", project: "client", label: "ab2", host: "", mtime: 1_700_000_050_000, convId: S2C2 },
       ],
     });
     let inFlight = 0;
