@@ -380,7 +380,7 @@ describe("PANEL L1 Étape 1 — portfolio navigation, Tab/Shift+Tab parity, keyb
 });
 
 describe("PANEL L1 Étape 2 — delegated names in bottom bar & F9-provenanced expander", () => {
-  it("projects F9-provenanced delegated children only under proven parent, marks unattributed as deleg ?, and never promotes sub-sessions to human rows", async () => {
+  it("keeps attested children under their parent with declared or lane roles and omits incomplete counts", async () => {
     const home = makeTempDir("h2a-l1-deleg-");
     const registryPath = join(home, "registry.json");
     const h2aRoot = join(home, ".h2a");
@@ -421,7 +421,7 @@ describe("PANEL L1 Étape 2 — delegated names in bottom bar & F9-provenanced e
         tool: "claude",
         kind: "local-native",
         cwd: projCwd,
-        label: "lane-3",
+        label: "lane-3-builder",
         tmuxSession: "h2a-lane-3",
         pid: process.pid,
         source: "run",
@@ -439,7 +439,7 @@ describe("PANEL L1 Étape 2 — delegated names in bottom bar & F9-provenanced e
         tool: "codex",
         kind: "local-native",
         cwd: projCwd,
-        label: "lane-4",
+        label: "lane-4-review",
         tmuxSession: "h2a-lane-4",
         pid: process.pid,
         source: "run",
@@ -466,6 +466,10 @@ describe("PANEL L1 Étape 2 — delegated names in bottom bar & F9-provenanced e
       },
     ];
     writeRegistry(registryPath, entries);
+    writeFileSync(
+      join(h2aRoot, "registry", "instances.jsonl"),
+      JSON.stringify({ instance: "h2a-lane-3", roles: ["operator"] }) + "\n",
+    );
 
     // Presence records binding h2a-alpha -> inst-alpha and h2a-beta -> inst-beta
     writeFileSync(
@@ -535,7 +539,7 @@ describe("PANEL L1 Étape 2 — delegated names in bottom bar & F9-provenanced e
 
     const alpha = coreSessions.find((s) => s.id === "h2a-alpha")! as unknown as {
       delegatedNames?: readonly string[];
-      delegatedChildren?: readonly { label: string }[];
+      delegatedChildren?: readonly { label: string; role?: string }[];
       delegatedDegraded?: boolean;
     };
     const beta = coreSessions.find((s) => s.id === "h2a-beta")! as unknown as {
@@ -545,14 +549,17 @@ describe("PANEL L1 Étape 2 — delegated names in bottom bar & F9-provenanced e
     };
 
     // Provenanced workers appear ONLY under alpha, never beta; orphan is NOT in either!
-    expect(alpha.delegatedNames).toEqual(["lane-3", "lane-4"]);
-    expect(alpha.delegatedChildren?.map((c) => c.label)).toEqual(["lane-3", "lane-4"]);
+    expect(alpha.delegatedNames).toEqual(["lane-3-builder", "lane-4-review"]);
+    expect(alpha.delegatedChildren).toMatchObject([
+      { label: "lane-3-builder", role: "operator" },
+      { label: "lane-4-review", role: "reviewer" },
+    ]);
     expect(beta.delegatedNames ?? []).toEqual([]);
     // Unattributed orphan degrades delegation provenance (`deleg ?`)
     expect(alpha.delegatedDegraded).toBe(true);
     expect(beta.delegatedDegraded).toBe(true);
 
-    // Panel renders conductor fold counter `(2 deleg ?)` under alpha
+    // Both attested children remain available, while the total is unknown.
     const out = new FakeOut(100, 24);
     const panel = new RightPanelController({
       stdout: out as unknown as NodeJS.WriteStream,
@@ -560,8 +567,8 @@ describe("PANEL L1 Étape 2 — delegated names in bottom bar & F9-provenanced e
       width: 48,
     });
     panel.toggle();
-    expect(out.text()).toContain("alpha (2 deleg ?)");
-    expect(out.text()).toContain("deleg ?");
+    expect(out.text()).toContain("alpha");
+    expect(out.text()).not.toMatch(/alpha \(|beta \(|deleg \?/);
   });
 
   it("renders bottom-bar delegated names with §4.4 truncation order across widths and restores byte-identical count form on deselect/close", () => {

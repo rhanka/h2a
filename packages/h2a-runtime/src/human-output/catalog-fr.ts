@@ -48,7 +48,7 @@ export const strings: Record<string, string> = {
   "station.restorable.reason.dualHost": "identité sur deux hôtes",
   "station.restorable.reason.unknownView": "vue inconnue",
   "station.restorable.reason.portfolioClosed": "portfolio fermé",
-  "station.restorable.reason.stoppedByOwner": "arrêtée par l'owner",
+  "station.restorable.reason.stoppedByOwner": "arrêt manuel",
   "station.portfolios.header": "portefeuilles",
   "station.restorable.state.deferred": "différée (--lazy)",
   "station.restorable.state.queued": "en file",

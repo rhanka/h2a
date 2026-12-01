@@ -41,6 +41,24 @@ import {
 export const PROVENANCE_INDETERMINATE_LABEL = "provenance indéterminée";
 const CHUNK_BYTES = 64 * 1024;
 
+/** Legacy lane names may carry a role as a complete token, e.g. fable-plan-review. */
+function roleFromLaneName(name: string | undefined): string | undefined {
+  const tokens = name?.toLowerCase().split(/[^a-z0-9]+/) ?? [];
+  const roles = new Set<string>();
+  for (const token of tokens) {
+    if (token === "builder" || token === "build") roles.add("builder");
+    if (token === "reviewer" || token === "review") roles.add("reviewer");
+    if (token === "architect" || token === "archi") roles.add("archi");
+    if (token === "conductor") roles.add("conductor");
+  }
+  return roles.size === 1 ? [...roles][0] : undefined;
+}
+
+function declaredSubagentRole(raw: unknown): string | undefined {
+  const role = normalizeDisplayRole(raw);
+  return role === "agent" ? undefined : role;
+}
+
 export type RegisteredSubagentRecord = Readonly<{
   id: string;
   parentInstance: string;
@@ -533,6 +551,20 @@ function delegatedChildLabel(entry: RegistryEntry | undefined, fallbackId: strin
   return sanitizeSubagentLabel(raw, 64) || fallbackId;
 }
 
+function delegatedChildRole(
+  entry: RegistryEntry | undefined,
+  id: string,
+  sessionId: string | undefined,
+  roles: ReadonlyMap<string, string> | undefined,
+): string | undefined {
+  return declaredSubagentRole(entry?.role) ??
+    declaredSubagentRole(sessionId === undefined ? undefined : roles?.get(sessionId)) ??
+    declaredSubagentRole(roles?.get(id)) ??
+    roleFromLaneName(entry?.label) ??
+    roleFromLaneName(entry?.tmuxSession ?? id) ??
+    roleFromLaneName(entry?.cwd.match(/\/(?:\.lanes|\.worktrees|worktrees)\/([^/]+)/)?.[1]);
+}
+
 /** Match the local MCP producer's default store when owner restore has no H2A_ROOT. */
 export function resolvePanelH2aRoot(home: string, configuredRoot: string | undefined): string {
   return configuredRoot || join(home, "h2a-workspace", ".h2a");
@@ -633,12 +665,8 @@ export function projectChildrenForConductor(args: {
       const entry = registryById.get(exec.id);
       const nativeRes = resolveAttachableNativeChild(entry, nativeInventory);
       const suspended = subagentProjection.auditIncomplete;
-      const role =
-        normalizeDisplayRole(entry?.role) ??
-        (nativeRes.state === "attachable"
-          ? normalizeDisplayRole(roleBySessionId?.get(nativeRes.binding.sessionId))
-          : undefined) ??
-        normalizeDisplayRole(roleBySessionId?.get(exec.id));
+      const sessionId = nativeRes.state === "attachable" ? nativeRes.binding.sessionId : entry?.tmuxSession;
+      const role = delegatedChildRole(entry, exec.id, sessionId, roleBySessionId);
       children.push({
         id: exec.id,
         label: delegatedChildLabel(entry, exec.id),
@@ -682,8 +710,7 @@ export function projectChildrenForConductor(args: {
         !(Date.parse(entry.enrolledAt) <= Date.parse(attestation.recordedAt))) continue;
     if (seenChildIds.has(entry.id) || subagentProjection.revokedIds.has(entry.id)) continue;
     seenChildIds.add(entry.id);
-    const role = normalizeDisplayRole(entry.role) ??
-      normalizeDisplayRole(roleBySessionId?.get(attestation.workerTmuxSession));
+    const role = delegatedChildRole(entry, entry.id, attestation.workerTmuxSession, roleBySessionId);
     children.push({
       id: entry.id,
       label: delegatedChildLabel(entry, entry.id),
@@ -727,12 +754,8 @@ export function projectChildrenForConductor(args: {
     }
 
     const suspended = subagentProjection.auditIncomplete;
-    const role =
-      normalizeDisplayRole(entry.role) ??
-      (nativeRes.state === "attachable"
-        ? normalizeDisplayRole(roleBySessionId?.get(nativeRes.binding.sessionId))
-        : undefined) ??
-      normalizeDisplayRole(roleBySessionId?.get(entry.id));
+    const sessionId = nativeRes.state === "attachable" ? nativeRes.binding.sessionId : entry.tmuxSession;
+    const role = delegatedChildRole(entry, entry.id, sessionId, roleBySessionId);
     children.push({
       id: entry.id,
       label,
@@ -758,7 +781,9 @@ export function projectChildrenForConductor(args: {
       if (seenChildIds.has(sub.id)) continue;
       seenChildIds.add(sub.id);
       const suspended = subagentProjection.incomplete || subagentProjection.auditIncomplete;
-      const role = sub.role ?? normalizeDisplayRole(roleBySessionId?.get(sub.id));
+      const role = declaredSubagentRole(sub.role) ??
+        declaredSubagentRole(roleBySessionId?.get(sub.id)) ??
+        roleFromLaneName(sub.label);
       children.push({
         id: sub.id,
         label: sub.label,

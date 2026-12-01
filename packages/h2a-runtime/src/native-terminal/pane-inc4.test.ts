@@ -124,6 +124,63 @@ const ULID_H1 = "01ARZ3NDEKTSV4RRFFQ69G5H01";
 const ULID_H2 = "01ARZ3NDEKTSV4RRFFQ69G5H02";
 
 describe("Incrément 4 (§3 r4) — Presentation contract", () => {
+  it.each([32, 44, 60])("keeps provenance below the tree and spaces role labels at %i columns", (width) => {
+    const out = new FakeTtyOut(200, 24);
+    const reason = "registre sans lien parent";
+    const panel = new RightPanelController({
+      stdout: out,
+      side: "left",
+      width,
+      showPortfolios: true,
+      monochrome: false,
+      snapshot: {
+        ...buildRightPanelSnapshot({
+          currentSessionId: "",
+          groups: [{
+            title: "Sentropic",
+            open: true,
+            sessions: [{
+              id: "parent",
+              label: "stp-apps",
+              project: "sentropic-apps",
+              role: "conductor",
+              status: "running",
+              controlledElsewhere: true,
+              delegatedDegraded: true,
+              delegatedDegradedReason: reason,
+              delegatedChildren: [
+                { id: "one", label: "fable-plan-review-with-a-long-name", role: "reviewer",
+                  tool: "codex", state: "registered", origin: "mcp:h2a_run" },
+                { id: "two", label: "sol-v0-final", role: "agent",
+                  tool: "codex", state: "registered", origin: "mcp:h2a_run" },
+              ],
+            }],
+          }],
+          decisions: [],
+        }),
+        degraded: true,
+      },
+    });
+    panel.setOpen(true, { focus: true });
+    panel.paint();
+    const start = out.chunks.length;
+    panel.handleInput("\x1b[<0;9;3M", { cliMouseEnabled: false });
+    const foldRow = rowOf(out, "conductor · stp-apps");
+    expect(paintedRows(out).get(1)?.trim()).toBe("Portefeuilles");
+    expect(out.chunks.slice(start).join("")).not.toContain(reason);
+    expect(out.text()).toContain("\x1b[2m" + (width <= 34 ? "  " : "    ") + "▸ conductor · stp-apps");
+
+    panel.handleInput(`\x1b[<0;${width <= 34 ? 3 : 5};${foldRow}M`, { cliMouseEnabled: false });
+    const rows = paintedRows(out);
+    expect(rows.get(foldRow)).toMatch(/▾ conductor · stp-apps\s+●/);
+    const modeRow = panel.viewFooterRow()!;
+    expect([...rows].find(([, line]) => line.includes(reason))?.[0]).toBeGreaterThan(modeRow);
+    expect(rows.get(foldRow + 1)).toContain("reviewer · fable");
+    if (width <= 44) expect(rows.get(foldRow + 1)).toContain("…");
+    expect(rows.get(foldRow + 2)?.trimStart()).toMatch(/^sol-v0-final\s/);
+    expect([...rows.values()].join("\n")).not.toMatch(/deleg \?|\(\?\)|\+\?\)|\[ailleurs\]/);
+  });
+
   it("keeps full labels aligned and anchors a clicked chevron after scrolling", () => {
     const out = new FakeTtyOut(120, 18);
     const groups = Array.from({ length: 16 }, (_, index) => ({
@@ -163,8 +220,9 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     const folded = paintedRows(out).get(row)!;
     const leaf = paintedRows(out).get(rowOf(out, "conductor · Sentropic"))!;
     expect(leaf.indexOf("conductor")).toBe(folded.indexOf("conductor"));
-    expect(folded).toContain("[ailleurs]");
-    expect(leaf).toContain("[ailleurs]");
+    expect(folded).toContain("stp-apps (1)");
+    expect(folded).not.toContain("ailleurs");
+    expect(leaf).not.toContain("ailleurs");
     expect(out.text()).not.toContain("worker-from-MCP");
     const click = panel.handleInput(`\x1b[<0;5;${row}M\x1b[<0;5;${row}m`, { cliMouseEnabled: false });
     expect(click.actions).toEqual([expect.objectContaining({ type: "toggle-delegated-expander" })]);
@@ -410,7 +468,7 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
       expect(panelText).toContain("agent");
       expect(panelText).not.toContain("unannotated-worker");
       expect(panelText).toContain("[Décisions]");
-      expect(panelText).toContain("Tracking");
+      expect(panelText).toContain("Suivi");
 
       // Unfold subagents cleanly via Space (read-only toggle: ZERO launches)
       const mark = out.chunks.length;
@@ -1080,11 +1138,11 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     expect(renderedLive).not.toContain("P0 ·");
     expect(renderedLive).not.toContain("P1 ·");
     expect(renderedLive).toContain("poc-k8s");
-    expect(renderedLive).toContain("stopped-by-owner");
+    expect(renderedLive).toContain("arrêt manuel");
     expect(renderedLive).toContain("ubuntu");
     expect(renderedLive).toContain("conductor");
-    expect(renderedTracking).toContain("[Tracking]");
-    expect(cards.some((c) => c.includes("K8s") && c.includes("stopped-by-owner"))).toBe(true);
+    expect(renderedTracking).toContain("[Suivi]");
+    expect(cards.some((c) => c.includes("K8s") && c.includes("arrêt manuel"))).toBe(true);
     expect(checkSubagentRevocationFresh).toBeTypeOf("function");
   }, 15_000);
 

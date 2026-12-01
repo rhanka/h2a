@@ -813,7 +813,9 @@ class Station {
     this.#options = options;
     this.#stdin = runtime.stdin;
     this.#stdout = runtime.stdout;
-    this.#locale = options.locale ?? resolveHumanOutputLocale();
+    this.#locale = options.locale ?? resolveHumanOutputLocale(options.lazy
+      ? { H2A_LANG: process.env.H2A_LANG ?? "fr" }
+      : process.env);
     this.#tty = options.tty ?? "not-a-tty";
     this.#pid = options.pid ?? process.pid;
     this.#controllerId = `h2a-station-${this.#pid}`;
@@ -4012,8 +4014,8 @@ class Station {
     // ARCH.md §1 L3.1: neither restore nor a click relaunches a conversation
     // stopped by the owner (even in P0), until a named human Resume succeeds.
     if (pin?.stoppedByOwner === true || pin?.reason === "stopped-by-owner") {
-      const outcomeNote = pin.stopOutcome === "effect.unknown" ? " (effect.unknown)" : "";
-      const cardText = `${label}: stopped-by-owner${outcomeNote} — reprendre via h2a resume ${label}`;
+      const outcomeNote = pin.stopOutcome === "effect.unknown" ? " (effet inconnu)" : "";
+      const cardText = `${label} : arrêt manuel${outcomeNote} — reprendre via h2a resume ${label}`;
       this.#emit({ type: "card", kind: "ended", sessionId: convId, text: cardText });
       this.#showCard([cardText], this.#t("station.card.dismiss"));
       return;
@@ -4045,8 +4047,8 @@ class Station {
       return;
     }
     if (pin?.stoppedByOwner === true || pin?.reason === "stopped-by-owner") {
-      const outcomeNote = pin.stopOutcome === "effect.unknown" ? " (effect.unknown)" : "";
-      const cardText = `${label}: stopped-by-owner${outcomeNote} — reprendre via h2a resume ${label}`;
+      const outcomeNote = pin.stopOutcome === "effect.unknown" ? " (effet inconnu)" : "";
+      const cardText = `${label} : arrêt manuel${outcomeNote} — reprendre via h2a resume ${label}`;
       this.#emit({ type: "card", kind: "ended", sessionId: convId, text: cardText });
       this.#showCard([cardText], this.#t("station.card.dismiss"));
       return;
@@ -4060,10 +4062,11 @@ class Station {
       managedName: pinStopManagedName,
     });
     if (!stopGate.ok) {
-      const outcomeNote = stopGate.detail !== undefined ? ` (${stopGate.detail})` : "";
+      const outcomeNote = stopGate.detail !== undefined
+        ? ` (${stopGate.detail === "effect.unknown" ? "effet inconnu" : stopGate.detail})` : "";
       const cardText =
         stopGate.code === "stopped-by-owner"
-          ? `${label}: stopped-by-owner${outcomeNote} — reprendre via h2a resume ${label}`
+          ? `${label} : arrêt manuel${outcomeNote} — reprendre via h2a resume ${label}`
           : `${label}: registre indisponible${outcomeNote}`;
       this.#emit({ type: "card", kind: "ended", sessionId: convId, text: cardText });
       this.#showCard([cardText], this.#t("station.card.dismiss"));
