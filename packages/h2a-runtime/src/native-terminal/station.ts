@@ -36,8 +36,26 @@ import {
 } from "./fleet.js";
 import type {
   NativeTerminalControllerLease,
+  NativeTerminalHistoryPage,
+  NativeTerminalScreenSnapshot,
   NativeTerminalSessionState,
 } from "./host.js";
+import {
+  HistoryRender,
+  activeRows,
+  frameFromRetained,
+  loadHeadlessTerminal,
+  retainedText,
+  type ScreenFrame,
+} from "./screen-shadow.js";
+import {
+  HISTORY_WHEEL_LINES,
+  historyViewportFrame,
+  lastTextLines,
+  launchCardFrame,
+  opensHistoryViewport,
+  parseHistoryViewportInput,
+} from "./history-viewport.js";
 import {
   NATIVE_TERMINAL_INTERACTIVE_READ_TIMEOUT_MS,
   NativeTerminalRemoteError,
@@ -200,6 +218,27 @@ export const STATION_CLEAR = `${ESC}[2J${ESC}[3J${ESC}[H`;
 export const STATION_CLOSE_CLEAR = `${ESC}[0m${ESC}[r${ESC}[H${ESC}[2J`;
 /** t4, in the fixed order of r2 annex D (the h2a mouse is re-applied by the view). */
 export const STATION_NEUTRAL_SEQUENCE = `${STATION_SOFT_RESET}${STATION_NEUTRAL_BASE}${STATION_CLEAR}`;
+/**
+ * Pane display (subject 2): t4 no longer erases anything. The screen of B is
+ * painted over A in place, every row overwritten: no black screen, no line
+ * that scrolls, nothing added to the outer scrollback.
+ */
+export const STATION_SWITCH_SEQUENCE = `${STATION_SOFT_RESET}${STATION_NEUTRAL_BASE}`;
+/**
+ * Pane display (subject 3, owner): a starting CLI is shown on its launch card
+ * until it settles, and live after 5 s at the latest.
+ */
+export const STATION_LAUNCH_LIVE_AFTER_MS = 5_000;
+/** A starting CLI is settled once it printed nothing for this long. */
+export const STATION_LAUNCH_SETTLE_MS = 400;
+/** The launch card is repainted at most at 4 Hz. */
+const LAUNCH_CARD_REPAINT_MS = 250;
+/** Settling is checked this often while the card is up. */
+const LAUNCH_POLL_MS = 50;
+/** Lines of the launch card preview. */
+const LAUNCH_PREVIEW_LINES = 5;
+/** Last frames kept for the provisional image of a switch. */
+const PROVISIONAL_FRAMES_MAX = 64;
 /** Motion reporting of the outer terminal follows the displayed session only. */
 const STATION_MOTION_OFF = `${ESC}[?1003l${ESC}[?1002l`;
 const STATION_TITLE_PUSH = `${ESC}[22;0t`;
@@ -279,6 +318,17 @@ export type StationInjPort = {
 export type StationHostClient = NativeTerminalAttachClient & {
   ping(): Promise<StationHostPing>;
   list(): Promise<ReadonlyArray<NativeTerminalSessionState>>;
+  /** Pane display: current screen of a session (hosts with `screenSnapshot`). */
+  snapshot?(
+    id: string,
+    timeoutMs?: number,
+  ): Promise<NativeTerminalScreenSnapshot & { readonly state?: NativeTerminalSessionState }>;
+  /** Pane display: a page of the history above the screen. */
+  readHistory?(
+    id: string,
+    options: { beforeLine?: number; count: number; atSeq?: number },
+    timeoutMs?: number,
+  ): Promise<NativeTerminalHistoryPage>;
 } & Partial<StationInjPort>;
 
 /** The real client is a station host client (compile-time proof). */
@@ -401,6 +451,18 @@ export type StationEvent =
       phase: "queued" | "started" | "done" | "failed";
       code?: string;
     }
+  /** Pane display: an image of the session painted (provisional or exact). */
+  | { type: "frame"; sessionId: string; kind: "provisional" | "exact"; rows: number }
+  /** Pane display: launch card shown, then the live screen (reason). */
+  | {
+      type: "launch";
+      sessionId: string;
+      phase: "card" | "live";
+      reason?: "settled" | "deadline" | "forced";
+      elapsedMs: number;
+    }
+  /** Pane display: history viewport opened, closed or poured into the terminal. */
+  | { type: "history"; sessionId: string; action: "open" | "close" | "pour"; lines?: number }
   | { type: "closed"; reason: "detach" | "stdin-end" | "terminate" };
 
 export type StationPanelOptions = {
@@ -462,7 +524,38 @@ type HostLink = {
   brokerProtected: boolean;
   /** S2 D1: the host can respawn a session in place (`softRespawn` ping). */
   softRespawn: boolean;
+  /** Pane display: the host serves `snapshot` and `read-history`. */
+  screenSnapshot: boolean;
   generation: string;
+};
+
+/** The launch card of a starting CLI (subject 3). */
+type LaunchCard = {
+  view: NativeSessionView;
+  /** Station clock at which the CLI started. */
+  startedAt: number;
+  lastSeq: number;
+  lastChangeAt: number;
+  lastCardAt: number;
+  preview: string[];
+  forced: boolean;
+};
+
+/** The history viewport of the displayed session (subject 2, on demand). */
+type HistoryViewport = {
+  view: NativeSessionView;
+  /** Rendering the pages belong to (`atSeq` of the host). */
+  seq: number | undefined;
+  total: number;
+  lines: Map<number, string>;
+  /** Rows of the screen at opening: the bottom of the scrollable range. */
+  screen: readonly string[];
+  /** Lines scrolled up from the bottom of history + screen. */
+  offset: number;
+  /** Pages being read, by their `beforeLine` (-1: the last page). */
+  loading: Map<number, Promise<void>>;
+  /** Compatibility rendering when the host has no `read-history`. */
+  local?: HistoryRender;
 };
 
 type RelaunchEntry = {
@@ -830,6 +923,12 @@ class Station {
   #externalActivePinned = new Map<string, { writer: ExternalActiveWriter; seq: number }>();
   /** Resolve waiters notified immediately when `#end(...)` runs (e.g. `readOutput`). */
   #endWaiters = new Set<() => void>();
+  /** Pane display: last exact frame of each session, the provisional image of a switch. */
+  readonly #frames = new Map<string, ScreenFrame>();
+  /** Pane display: launch card of the displayed session, while its CLI starts. */
+  #launch: LaunchCard | undefined;
+  /** Pane display: history viewport of the displayed session, while open. */
+  #history: HistoryViewport | undefined;
 
   constructor(runtime: StationRuntime, options: StationOptions) {
     this.#runtime = runtime;
@@ -999,6 +1098,7 @@ class Station {
           brokerProtected: ping.composerBrokerVersion === 1,
           // S2 D1: in-place respawn needs the host soft-respawn capability.
           softRespawn: ping.softRespawn === true,
+          screenSnapshot: ping.screenSnapshot === true && typeof client.snapshot === "function",
           generation: ping.generation,
         };
         this.#links.set(socketPath, link);
@@ -3005,6 +3105,27 @@ class Station {
   };
 
   #dispatch(chunk: Buffer): void {
+    if (this.#history !== undefined) {
+      const rest = this.#historyInput(chunk);
+      if (rest === undefined || rest.length === 0) return;
+      chunk = rest;
+    }
+    if (this.#launch !== undefined && this.#launchInput(chunk)) return;
+    if (this.#history === undefined && this.#launch === undefined && !this.#panel.hasPanelFocus()) {
+      const view = this.#liveView();
+      // PgUp opens the history in the pane while the session shows its normal
+      // screen; a full-screen application keeps its PgUp.
+      if (
+        view !== undefined &&
+        view.active !== undefined &&
+        !view.modes.isAlternateScreen() &&
+        opensHistoryViewport(chunk.toString("latin1"), false)
+      ) {
+        const rows = view.statusBar.childRows() ?? this.#stdout.rows ?? 24;
+        this.#openHistory(Math.max(1, rows - 2));
+        return;
+      }
+    }
     const handled = this.#panel.handleInputBytes(chunk, this.#inputContext());
     this.#pendingEscapeAt = this.#panel.hasPendingEscape() ? this.#runtime.now() : undefined;
     this.#applyPanelResult(handled);
@@ -3019,6 +3140,13 @@ class Station {
       if (action.type === "toggle") {
         this.#bar?.onRightPanelGeometryChange();
         this.#liveView()?.sendChildResize();
+      } else if (action.type === "cli-wheel") {
+        // Subject 2: the wheel over a session that does not read the mouse
+        // opens its history in the pane.
+        const view = this.#liveView();
+        if (action.up && view !== undefined && !view.modes.isAlternateScreen()) {
+          this.#openHistory(HISTORY_WHEEL_LINES + 1);
+        }
       } else if (action.type === "activate-session") {
         if (action.sessionId !== undefined) this.#requestActivation(action.sessionId, false);
       } else if (action.type === "select-tab") {
@@ -4727,6 +4855,13 @@ class Station {
   async #leave(view: NativeSessionView): Promise<void> {
     const current = view.active;
     const displayed = this.#displayed;
+    if (this.#launch?.view === view) this.#launch = undefined;
+    if (this.#history?.view === view) {
+      this.#history.local?.dispose();
+      this.#history = undefined;
+    }
+    // The screen left behind is the provisional image of the next return.
+    if (displayed !== undefined) this.#refreshFrameOnLeave(view.sessionId, this.#links.get(displayed.socketPath));
     if (current !== undefined && view.transportFailure === undefined) {
       const press = this.#heldPress;
       const synthetic =
@@ -4980,8 +5115,13 @@ class Station {
         this.#bar = undefined;
       }
 
-      // t4 — neutral terminal. The very first paint keeps the shell scrollback.
-      if (options.initial !== true) this.#stdout.write(STATION_NEUTRAL_SEQUENCE);
+      // t4 — neutral terminal, nothing erased: the last known image of B goes
+      // over A at once, its exact screen right after (pane display, subject 2).
+      // The very first paint keeps the shell scrollback.
+      if (options.initial !== true) {
+        this.#stdout.write(STATION_SWITCH_SEQUENCE);
+        this.#paintProvisional(state);
+      }
 
       // t5 — paint B.
       let fresh = state;
@@ -5034,12 +5174,462 @@ class Station {
     }
   }
 
+  // --- pane display: current screen first, launch card, history on demand ----
+
+  #displayedLink(): HostLink | undefined {
+    const displayed = this.#displayed;
+    return displayed ? this.#links.get(displayed.socketPath) : undefined;
+  }
+
+  #rememberFrame(key: string, frame: ScreenFrame): void {
+    this.#frames.delete(key);
+    this.#frames.set(key, frame);
+    while (this.#frames.size > PROVISIONAL_FRAMES_MAX) {
+      const oldest = this.#frames.keys().next().value;
+      if (oldest === undefined) break;
+      this.#frames.delete(oldest);
+    }
+  }
+
+  /**
+   * t4 — the last known image of B, painted at once over A (no erase in
+   * between). Written at absolute positions of the session area: the bar and
+   * the view of B do not exist yet. The exact screen replaces it right after.
+   */
+  #paintProvisional(state: NativeTerminalSessionState): boolean {
+    const frame = this.#frames.get(this.#sizeKey(state));
+    if (frame === undefined) return false;
+    const geom = this.#panel.geometry(this.#stdout.columns ?? 0, this.#stdout.rows ?? 0);
+    if (geom.childCols !== frame.cols || geom.childCols <= 0) return false;
+    const start = geom.childStartCol || 1;
+    const rows = Math.min(frame.rows, geom.childRows);
+    const screen = activeRows(frame);
+    let out = "\x1b[?2026h\x1b[0m";
+    for (let y = 0; y < rows; y += 1) {
+      // Erase the session columns of the row only, then write it: the panel
+      // beside it is never touched.
+      const row = (screen[y] ?? "").replace(/\x1b\[K$/, "");
+      out += `\x1b[${y + 1};${start}H\x1b[${frame.cols}X${row}\x1b[0m`;
+    }
+    out += "\x1b[?2026l";
+    this.#stdout.write(out);
+    this.#emit({ type: "frame", sessionId: state.id, kind: "provisional", rows });
+    return true;
+  }
+
+  /** The exact screen of the displayed session, painted in place (one write). */
+  #paintExact(view: NativeSessionView, frame: ScreenFrame): void {
+    view.paintFrame(frame);
+    const displayed = this.#displayed;
+    if (displayed !== undefined && displayed.id === view.sessionId) {
+      this.#rememberFrame(this.#sizeKey(displayed), frame);
+    }
+    this.#emit({ type: "frame", sessionId: view.sessionId, kind: "exact", rows: frame.rows });
+  }
+
+  /** The screen of a session left behind, kept for its next provisional image. */
+  #refreshFrameOnLeave(sessionId: string, link: HostLink | undefined): void {
+    const displayed = this.#displayed;
+    if (!link?.screenSnapshot || !link.client.snapshot || displayed === undefined) return;
+    const key = this.#sizeKey(displayed);
+    void link.client
+      .snapshot(sessionId)
+      .then((snapshot) => {
+        if (snapshot.generation === displayed.generation && snapshot.incarnation === displayed.incarnation) {
+          this.#rememberFrame(key, snapshot.frame);
+        }
+      })
+      .catch(() => undefined);
+  }
+
+  /**
+   * First read of a view (switch, reconnection, viewport closed): the current
+   * screen only. A host with `snapshot` gives it in one round trip; an older
+   * host gives the retained bytes, rebuilt here into the same frame. Returns
+   * false when the raw replay must be relayed instead (no engine).
+   */
+  async #firstPaint(
+    view: NativeSessionView,
+    current: { client: NativeTerminalAttachClient; lease: NativeTerminalControllerLease },
+  ): Promise<"done" | "raw"> {
+    const link = this.#displayedLink();
+    if (link?.screenSnapshot && typeof link.client.snapshot === "function") {
+      const endSub = this.#subscribeEnd();
+      let snapshot: Awaited<ReturnType<NonNullable<StationHostClient["snapshot"]>>> | undefined;
+      try {
+        snapshot = await Promise.race([
+          link.client.snapshot(view.sessionId, NATIVE_TERMINAL_INTERACTIVE_READ_TIMEOUT_MS),
+          endSub.promise.then(() => undefined),
+        ]);
+      } finally {
+        endSub.unsubscribe();
+      }
+      if (snapshot === undefined || this.#ended || this.#view !== view) return "done";
+      this.#catchUpPending = false;
+      if (
+        snapshot.ageMs < STATION_LAUNCH_LIVE_AFTER_MS &&
+        this.#launch === undefined &&
+        snapshot.state?.status !== "exited"
+      ) {
+        // Subject 3: the CLI is starting. Its boot is not streamed: a card
+        // waits for it to settle, its current screen comes at once after.
+        const now = this.#runtime.now();
+        this.#launch = {
+          view,
+          startedAt: now - snapshot.ageMs,
+          lastSeq: snapshot.frame.seq,
+          lastChangeAt: now,
+          lastCardAt: 0,
+          preview: lastTextLines(activeRows(snapshot.frame), LAUNCH_PREVIEW_LINES),
+          forced: false,
+        };
+        this.#paintLaunchCard(view, this.#launch);
+        this.#emit({ type: "launch", sessionId: view.sessionId, phase: "card", elapsedMs: snapshot.ageMs });
+        return "done";
+      }
+      this.#paintExact(view, snapshot.frame);
+      this.#flushPanelEscape();
+      if (snapshot.state !== undefined) await this.#afterState(view, snapshot.state, current.lease);
+      return "done";
+    }
+    return "raw";
+  }
+
+  #paintLaunchCard(view: NativeSessionView, card: LaunchCard): void {
+    const rows = view.statusBar.childRows() ?? this.#stdout.rows ?? 24;
+    const cols = this.#panel.childCols(this.#stdout.columns ?? 0) || (this.#stdout.columns ?? 80);
+    const now = this.#runtime.now();
+    card.lastCardAt = now;
+    view.paintOverlay(
+      launchCardFrame({
+        rows,
+        cols,
+        elapsedMs: Math.max(0, now - card.startedAt),
+        preview: card.preview,
+        locale: this.#locale,
+        labels: {
+          title: this.#t("station.launch.title", { session: this.#sessionLabel(view.sessionId) }),
+          lastLines: this.#t("station.launch.lastLines"),
+          hint: this.#t("station.launch.hint"),
+          empty: this.#t("station.launch.empty"),
+        },
+      }),
+    );
+  }
+
+  /**
+   * Subject 3 — while the card is up: the CLI is settled once it printed
+   * nothing for STATION_LAUNCH_SETTLE_MS and its shell no longer holds the
+   * terminal; it goes live 5 s after its start at the latest, or at once when
+   * the owner asks. Its current screen then comes in one paint.
+   */
+  async #launchTick(view: NativeSessionView): Promise<void> {
+    const card = this.#launch;
+    const current = view.active;
+    const link = this.#displayedLink();
+    if (card === undefined || current === undefined || !link?.client.snapshot) {
+      this.#launch = undefined;
+      this.#catchUpPending = true;
+      return;
+    }
+    let snapshot: Awaited<ReturnType<NonNullable<StationHostClient["snapshot"]>>>;
+    try {
+      snapshot = await link.client.snapshot(view.sessionId);
+    } catch (error) {
+      if (this.#ended || this.#view !== view) return;
+      this.#launch = undefined;
+      this.#catchUpPending = true;
+      if (isDefinitiveNativeTerminalAbsence(error)) {
+        await this.#cardOnDisplayed(
+          "disappeared",
+          this.#t("station.card.disappeared", { session: this.#sessionLabel(view.sessionId) }),
+        );
+        return;
+      }
+      view.markTransportFailure(current, error);
+      return;
+    }
+    if (this.#ended || this.#view !== view || this.#launch !== card) return;
+    const now = this.#runtime.now();
+    if (snapshot.frame.seq !== card.lastSeq) {
+      card.lastSeq = snapshot.frame.seq;
+      card.lastChangeAt = now;
+    }
+    card.preview = lastTextLines(activeRows(snapshot.frame), LAUNCH_PREVIEW_LINES);
+    if (snapshot.state !== undefined && snapshot.state.status === "exited") {
+      this.#launch = undefined;
+      this.#paintExact(view, snapshot.frame);
+      await this.#afterState(view, snapshot.state, current.lease);
+      return;
+    }
+    const elapsedMs = Math.max(0, now - card.startedAt);
+    const settled =
+      card.lastSeq > 0 &&
+      now - card.lastChangeAt >= STATION_LAUNCH_SETTLE_MS &&
+      snapshot.state?.applicationFacet !== "shell";
+    const reason: "forced" | "settled" | "deadline" | undefined = card.forced
+      ? "forced"
+      : settled
+        ? "settled"
+        : elapsedMs >= STATION_LAUNCH_LIVE_AFTER_MS
+          ? "deadline"
+          : undefined;
+    if (reason !== undefined) {
+      this.#launch = undefined;
+      this.#paintExact(view, snapshot.frame);
+      this.#emit({ type: "launch", sessionId: view.sessionId, phase: "live", reason, elapsedMs });
+      if (snapshot.state !== undefined) await this.#afterState(view, snapshot.state, current.lease);
+      return;
+    }
+    if (now - card.lastCardAt >= LAUNCH_CARD_REPAINT_MS) this.#paintLaunchCard(view, card);
+  }
+
+  /** Owner input while the card is up: Enter shows the CLI live at once. */
+  #launchInput(chunk: Buffer): boolean {
+    const card = this.#launch;
+    if (card === undefined || this.#panel.hasPanelFocus()) return false;
+    const text = chunk.toString("latin1");
+    if (text.startsWith("\x1b[<") || text.startsWith("\x1b[M")) return false;
+    card.forced = true;
+    this.#wakeLoop();
+    // Enter only asks for the live screen; anything else typed goes on to the CLI.
+    return text === "\r" || text === "\n";
+  }
+
+  // --- history viewport -------------------------------------------------------
+
+  #historyGeometry(view: NativeSessionView): { rows: number; cols: number; viewRows: number } {
+    const rows = view.statusBar.childRows() ?? this.#stdout.rows ?? 24;
+    const cols = this.#panel.childCols(this.#stdout.columns ?? 0) || (this.#stdout.columns ?? 80);
+    return { rows, cols, viewRows: Math.max(1, rows - 1) };
+  }
+
+  /** Open the history of the displayed session in the pane (wheel, PgUp). */
+  #openHistory(initialLines: number): void {
+    const view = this.#liveView();
+    if (view === undefined || view.active === undefined || this.#history !== undefined || this.#launch !== undefined) {
+      return;
+    }
+    const displayed = this.#displayed;
+    const frame = displayed ? this.#frames.get(this.#sizeKey(displayed)) : undefined;
+    const geometry = this.#historyGeometry(view);
+    const history: HistoryViewport = {
+      view,
+      seq: undefined,
+      total: 0,
+      lines: new Map(),
+      screen: frame ? activeRows(frame) : [],
+      offset: Math.max(1, initialLines),
+      loading: new Map(),
+    };
+    this.#history = history;
+    view.flushRelay();
+    this.#emit({ type: "history", sessionId: view.sessionId, action: "open" });
+    void (async () => {
+      const link = this.#displayedLink();
+      // The bottom of the range is the screen as it is now.
+      if (link?.screenSnapshot && link.client.snapshot) {
+        try {
+          const snapshot = await link.client.snapshot(view.sessionId);
+          if (this.#history === history) history.screen = activeRows(snapshot.frame);
+        } catch {
+          /* the last frame stays the bottom */
+        }
+      }
+      await this.#loadHistoryPage(history, undefined, geometry.viewRows * 2);
+      if (this.#history !== history) return;
+      // The first page decides the range: start one notch above the screen.
+      this.#renderHistory(history);
+    })();
+    this.#renderHistory(history);
+  }
+
+  #loadHistoryPage(history: HistoryViewport, beforeLine: number | undefined, count: number): Promise<void> {
+    // A page already being read is awaited, never read twice.
+    const key = beforeLine ?? -1;
+    const pending = history.loading.get(key);
+    if (pending !== undefined) return pending;
+    const work = this.#readHistoryPage(history, beforeLine, count).finally(() => {
+      history.loading.delete(key);
+    });
+    history.loading.set(key, work);
+    return work;
+  }
+
+  async #readHistoryPage(history: HistoryViewport, beforeLine: number | undefined, count: number): Promise<void> {
+    try {
+      const link = this.#displayedLink();
+      const sessionId = history.view.sessionId;
+      let page: { seq: number; total: number; from: number; lines: readonly string[] } | undefined;
+      if (link?.screenSnapshot && typeof link.client.readHistory === "function") {
+        page = await link.client.readHistory(sessionId, {
+          count: Math.min(1_000, Math.max(1, count)),
+          ...(beforeLine !== undefined ? { beforeLine } : {}),
+          ...(history.seq !== undefined ? { atSeq: history.seq } : {}),
+        });
+      } else {
+        // Older host: the history is rendered here, once, from the retained bytes.
+        if (history.local === undefined) {
+          const replay = await history.view.active?.client.readOutput(sessionId, 0, NATIVE_TERMINAL_INTERACTIVE_READ_TIMEOUT_MS);
+          if (replay === undefined) return;
+          const { cols, rows } = this.#historyGeometry(history.view);
+          const render = new HistoryRender(await loadHeadlessTerminal(), cols, rows);
+          await render.feed(retainedText(replay), replay.latestSeq);
+          if (this.#history !== history) {
+            render.dispose();
+            return;
+          }
+          history.local = render;
+        }
+        page = history.local.page(beforeLine, count);
+      }
+      if (this.#history !== history || page === undefined) return;
+      if (history.seq !== undefined && page.seq !== history.seq) history.lines.clear();
+      history.seq = page.seq;
+      history.total = page.total;
+      page.lines.forEach((line, i) => history.lines.set(page!.from + i, line));
+    } catch {
+      /* the rows stay on their placeholder; the next move asks again */
+    }
+  }
+
+  /** Paint the viewport: history and screen lines, footer on the last row. */
+  #renderHistory(history: HistoryViewport): void {
+    const view = history.view;
+    if (this.#history !== history || this.#view !== view) return;
+    const { rows, cols, viewRows } = this.#historyGeometry(view);
+    const screen = history.screen;
+    const span = history.total + screen.length;
+    const maxOffset = Math.max(1, span - viewRows);
+    const offset = Math.max(1, Math.min(history.offset, maxOffset));
+    // The range is known once a first page came back: moves stay inside it.
+    if (history.seq !== undefined) history.offset = offset;
+    const end = span - offset;
+    const start = end - viewRows;
+    const lines: Array<string | undefined> = [];
+    let missingBefore: number | undefined;
+    for (let i = start; i < end; i += 1) {
+      if (i < 0) lines.push("\x1b[K");
+      else if (i >= history.total) lines.push(screen[i - history.total] ?? "\x1b[K");
+      else {
+        const line = history.lines.get(i);
+        if (line === undefined) missingBefore = Math.max(missingBefore ?? 0, i + 1);
+        lines.push(line);
+      }
+    }
+    const first = Math.max(1, start + 1);
+    view.paintOverlay(
+      historyViewportFrame({
+        lines,
+        rows,
+        cols,
+        loading: this.#t("station.history.loading"),
+        footer: this.#t("station.history.footer", {
+          from: first.toLocaleString(this.#locale),
+          to: Math.max(first, end).toLocaleString(this.#locale),
+          total: span.toLocaleString(this.#locale),
+        }),
+      }),
+    );
+    if (missingBefore !== undefined) {
+      const before = Math.min(history.total, missingBefore + viewRows);
+      void this.#loadHistoryPage(history, before, viewRows * 3).then(() => this.#renderHistory(history));
+    }
+  }
+
+  /** Close the viewport: the current screen comes back in one paint, then live. */
+  #closeHistory(): void {
+    const history = this.#history;
+    if (history === undefined) return;
+    this.#history = undefined;
+    history.local?.dispose();
+    this.#catchUpPending = true;
+    this.#emit({ type: "history", sessionId: history.view.sessionId, action: "close" });
+    this.#wakeLoop();
+  }
+
+  /**
+   * Explicit command: the whole history goes to the outer terminal scrollback
+   * (pushed out through a two-row region at the top), then the screen is
+   * repainted. Only on request: a click never does this.
+   */
+  async #pourHistory(history: HistoryViewport): Promise<void> {
+    for (let guard = 0; guard < 64 && this.#history === history; guard += 1) {
+      let before: number | undefined;
+      for (let i = history.total - 1; i >= 0; i -= 1) {
+        if (!history.lines.has(i)) {
+          before = i + 1;
+          break;
+        }
+      }
+      if (before === undefined && history.seq !== undefined) break;
+      await this.#loadHistoryPage(history, before, 1_000);
+    }
+    if (this.#history !== history) return;
+    const lines: string[] = [];
+    for (let i = 0; i < history.total; i += 1) lines.push(history.lines.get(i) ?? "\x1b[K");
+    let out = "\x1b[?2026h\x1b[0m\x1b[1;2r\x1b[1;1H";
+    for (const line of lines) out += `\x1b[2K${line}\r\n`;
+    out += "\x1b[2K\r\n\x1b[r\x1b[?2026l";
+    history.view.paintOverlay(out);
+    this.#emit({ type: "history", sessionId: history.view.sessionId, action: "pour", lines: lines.length });
+    this.#closeHistory();
+    this.#panel.paint();
+    this.#bar?.paint(true);
+  }
+
+  /** Input while the viewport is open: it scrolls, closes or pours. */
+  #historyInput(chunk: Buffer): Buffer | undefined {
+    const history = this.#history;
+    if (history === undefined) return chunk;
+    const { viewRows } = this.#historyGeometry(history.view);
+    const commands = parseHistoryViewportInput(chunk.toString("utf8"));
+    let rest: Buffer | undefined;
+    for (const command of commands) {
+      if (this.#history !== history) break;
+      if (command.kind === "scroll" || command.kind === "page") {
+        const delta = command.kind === "scroll" ? command.lines : command.pages * Math.max(1, viewRows - 1);
+        history.offset -= delta;
+        if (history.offset <= 0) {
+          this.#closeHistory();
+          break;
+        }
+        this.#renderHistory(history);
+      } else if (command.kind === "top") {
+        history.offset = Number.MAX_SAFE_INTEGER;
+        this.#renderHistory(history);
+      } else if (command.kind === "close") {
+        this.#closeHistory();
+      } else if (command.kind === "pour") {
+        void this.#pourHistory(history);
+      } else if (command.kind === "mouse") {
+        const geom = this.#panel.geometry(this.#stdout.columns ?? 0, this.#stdout.rows ?? 0);
+        const inPanel =
+          geom.reservedCols > 0 && command.x >= geom.panelStartCol && command.x <= geom.panelEndCol;
+        // A click on the panel closes the viewport and acts as usual; a click
+        // in the session area only closes it.
+        if (!command.release) this.#closeHistory();
+        if (inPanel) rest = Buffer.concat([rest ?? Buffer.alloc(0), Buffer.from(command.raw, "utf8")]);
+      } else {
+        this.#closeHistory();
+        rest = Buffer.concat([rest ?? Buffer.alloc(0), Buffer.from(command.raw, "utf8")]);
+        break;
+      }
+    }
+    return rest;
+  }
+
   // --- following the displayed session -------------------------------------------
 
   /** The displayed session is over for this station: card, never an exit. */
   async #cardOnDisplayed(kind: StationCardKind, text: string): Promise<void> {
     const view = this.#view;
     if (!view) return;
+    if (this.#launch?.view === view) this.#launch = undefined;
+    if (this.#history?.view === view) {
+      this.#history.local?.dispose();
+      this.#history = undefined;
+    }
     const sessionId = view.sessionId;
     view.detached = true;
     view.terminalEnded = true;
@@ -5116,7 +5706,19 @@ class Station {
   async #follow(view: NativeSessionView): Promise<void> {
     const current = view.active;
     if (current === undefined) return;
+    if (this.#launch?.view === view || this.#history?.view === view) return;
     try {
+      if (this.#catchUpPending) {
+        // Subject 2: the first read of a view is the current screen only.
+        if ((await this.#firstPaint(view, current)) === "done") {
+          void this.#refresher.maybeRefresh();
+          if (!this.#ended && this.#view === view) await view.statusBar.probe(false);
+          this.#idlePollMs = IDLE_POLL_MIN_MS;
+          return;
+        }
+        // Older host: the retained bytes from the start rebuild the screen.
+        view.seq = 0;
+      }
       const endSub = this.#subscribeEnd();
       let readRace:
         | { aborted: false; replay: Awaited<ReturnType<typeof current.client.readOutput>> }
@@ -5142,14 +5744,23 @@ class Station {
       const catchUp = this.#catchUpPending || (replay.gap !== null && replay.gap !== undefined);
       const firstRead = this.#catchUpPending;
       this.#catchUpPending = false;
-      // Inc5-4 (A): the first read after a switch repaints the current screen
-      // and a bounded history in one condensed write, never the whole
-      // retained byte stream (which made everything scroll by again).
-      const painted = firstRead
-        ? await view.condenseCatchUp(replay, Number.POSITIVE_INFINITY, () => Boolean(this.#ended) || this.#view !== view)
-        : replay;
+      // Subject 2 on an older host: the retained bytes are rebuilt here into
+      // the current screen, painted in place (no history, nothing scrolls).
+      let frame: ScreenFrame | undefined;
+      if (firstRead) {
+        const rows = view.statusBar.childRows() ?? this.#stdout.rows ?? 24;
+        const cols = this.#panel.childCols(this.#stdout.columns ?? 0) || (this.#stdout.columns ?? 80);
+        frame = await frameFromRetained(
+          retainedText(replay),
+          replay.latestSeq,
+          cols,
+          rows,
+          () => Boolean(this.#ended) || this.#view !== view,
+        ).catch(() => undefined);
+      }
       if (this.#ended || this.#view !== view) return;
-      view.feedReplay(painted, { catchUp });
+      if (frame !== undefined) this.#paintExact(view, frame);
+      else view.feedReplay(replay, { catchUp });
       this.#flushPanelEscape();
       void this.#refresher.maybeRefresh();
       await view.statusBar.probe(false);
@@ -5892,6 +6503,14 @@ class Station {
           if (view.active === undefined || view.transportFailure !== undefined) {
             const settled = await this.#reconnect(view);
             pauseMs = settled ? IDLE_POLL_MIN_MS : this.#reconnectDelayMs;
+          } else if (this.#launch !== undefined && this.#launch.view === view) {
+            // Subject 3: the card waits for the CLI to settle (5 s at most).
+            await this.#launchTick(view);
+            pauseMs = LAUNCH_POLL_MS;
+          } else if (this.#history !== undefined && this.#history.view === view) {
+            // The viewport is up: live output waits in the host until it closes.
+            this.#flushPanelEscape();
+            pauseMs = IDLE_POLL_MAX_MS;
           } else {
             const before = view.seq;
             await this.#follow(view);
