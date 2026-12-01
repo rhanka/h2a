@@ -23,13 +23,17 @@ import type { LayoutGroup } from "./config.js";
 import type { L5DecodedGroup } from "./portfolio-l5.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-/** Owner sources (read-only originals; tests copy them before use). */
-export const OWNER_PORTFOLIOS_JSON =
-  "/home/antoinefa/src/ubuntu/portfolios/portfolios.json";
-export const OWNER_PINNED_TSV =
-  "/home/antoinefa/src/ubuntu/portfolios/pinned.tsv";
-export const OWNER_CONFIG_SNAPSHOT =
-  "/home/antoinefa/src/h2a/tmp/h-cond/pane-portfolios/arch/config-snapshot.json";
+/**
+ * Owner sources (read-only originals; tests copy them before use). They are a
+ * frozen in-repo snapshot of the owner dataset the L5 contract was accepted on
+ * (48 workspaces, 23 pins, 6 portfolios), so the suites never depend on the
+ * live workstation files, which keep evolving, nor on a path that exists only
+ * on one machine (CI has neither).
+ */
+const OWNER_FIXTURES = join(HERE, "fixtures", "l5-owner");
+export const OWNER_PORTFOLIOS_JSON = join(OWNER_FIXTURES, "portfolios.json");
+export const OWNER_PINNED_TSV = join(OWNER_FIXTURES, "pinned.tsv");
+export const OWNER_CONFIG_SNAPSHOT = join(OWNER_FIXTURES, "config-snapshot.json");
 
 /** Fixed valid ULIDs (deterministic layouts in planner tests). */
 export const FIXED_ULIDS = [
