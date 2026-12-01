@@ -2172,7 +2172,8 @@ function formatAgentOrSubagentLine(args: {
   const usedCols = panelDisplayColumns(leftText) + panelDisplayColumns(pillPlain);
   const gap = Math.max(minGap, width - usedCols - panelDisplayColumns(right.plain));
   return {
-    text: `${styledLeft}${pill ? pill.styled : ""}${applySgr(" ".repeat(gap), leftStyle)}${right.styled}`,
+    // The selection highlight runs through the pill (no hole in the bar).
+    text: `${styledLeft}${pill ? applySgr(pill.styled, leftStyle) : ""}${applySgr(" ".repeat(gap), leftStyle)}${right.styled}`,
     foldEndRelCol,
   };
 }
@@ -3921,7 +3922,7 @@ export class RightPanelController {
     const pillCols = panelDisplayColumns(pill.plain) + 1;
     const fitted = truncateFit(body, Math.max(0, width - pillCols), false);
     const pad = Math.max(0, width - panelDisplayColumns(fitted) - pillCols);
-    return `${select(fitted)} ${pill.styled}${" ".repeat(pad)}`;
+    return select(`${fitted} ${pill.styled}${" ".repeat(pad)}`);
   }
 
   #buildTreeRows(width: number, panelStartCol: number): RenderedListRow[] {
