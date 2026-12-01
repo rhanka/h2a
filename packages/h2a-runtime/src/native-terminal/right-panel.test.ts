@@ -301,7 +301,7 @@ describe("right panel keyboard", () => {
 
     panel.handleInput("/", { cliMouseEnabled: false });
     panel.handleInput("z", { cliMouseEnabled: false });
-    expect(panel.notice()).toBe("unknown: /z");
+    expect(panel.notice()).toBe("commande inconnue : /z");
 
     panel.handleInput("/", { cliMouseEnabled: false });
     panel.handleInput("g", { cliMouseEnabled: false });
@@ -614,10 +614,10 @@ describe("PANEL L1 unit helpers (hit spans, expander state, wheel step, width ac
     expect(out.text()).toContain("▾ core");
     expect(out.text()).toContain("▾ docs");
     expect(out.text()).not.toContain("core (");
-    // [Décisions] (69..79), space (80), Tracking (81..88) on panelStartCol 69
+    // [Décisions] (69..79), space (80), Suivi (81..85) on panelStartCol 69
     expect(panel.viewHitSpans()).toEqual([
       { view: "decisions", startCol: 69, endCol: 79 },
-      { view: "track", startCol: 81, endCol: 88 },
+      { view: "track", startCol: 81, endCol: 85 },
     ]);
   });
 
@@ -1174,7 +1174,7 @@ describe("station restorable list: useful rows first, scans folded and counted",
     expect(open).toContain("    · capped (launch-cap · deferred)");
     expect(open).toContain("    · blocked (ended · unresolved-conversation)");
     expect(open).toContain("    ▸ 341 scans (3 labels) [a]");
-    expect(open.some((l) => l.includes("[Décisions]  Tracking"))).toBe(true);
+    expect(open.some((l) => l.includes("[Décisions]  Suivi"))).toBe(true);
   });
 
   it("should unfold the scans with a click or the a key, one line per label with its count", () => {

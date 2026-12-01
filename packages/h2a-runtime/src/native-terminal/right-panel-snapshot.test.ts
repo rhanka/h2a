@@ -1290,6 +1290,7 @@ describe("S2 canal des restaurables (plan 09-S2)", () => {
       {
         id: "sub-job-1",
         label: "builder-sub",
+        role: "builder",
         tool: "codex",
         state: "running",
         origin: "cli:h2a-delegate",

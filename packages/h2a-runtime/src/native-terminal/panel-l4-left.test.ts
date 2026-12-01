@@ -79,7 +79,7 @@ function findLeftPanelAgentRow(rawOutput: string, label: string): number {
   for (const [rowNum, text] of rows) {
     if (
       !text.includes("[Décisions]") &&
-      !text.includes("[Tracking]") &&
+      !text.includes("[Suivi]") &&
       (text.includes(`· ${label}`) || text.includes(`·${label}`))
     ) {
       return rowNum;
@@ -2295,6 +2295,6 @@ describe("Increment 1.1 — Blocker 3: initial click race waits for initialRefre
 
     expect(code).toBe(0);
     expect(execCalls).toEqual([]);
-    expect(cards.some((text) => text.includes("stopped-by-owner"))).toBe(true);
+    expect(cards.some((text) => text.includes("arrêt manuel"))).toBe(true);
   }, 10_000);
 });

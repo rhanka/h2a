@@ -1426,7 +1426,8 @@ function resolveRoleMaps(args: {
         entryRole;
       if (convRole) roleByConvId.set(entry.convId, convRole);
     }
-    const seedRole = entryRole ?? inactiveInstanceRole;
+    const seedRole = (entry.convId ? roleByConvId.get(entry.convId) : undefined) ??
+      entryRole ?? inactiveInstanceRole;
     if (seedRole) {
       if (!roleBySessionId.has(entry.id)) roleBySessionId.set(entry.id, seedRole);
       if (!roleBySessionId.has(managedName)) roleBySessionId.set(managedName, seedRole);
