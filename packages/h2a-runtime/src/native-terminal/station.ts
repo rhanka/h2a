@@ -22,7 +22,7 @@
  * every relaunch goes through the `execH2a` effect port of its runtime
  * (`nt/op.ts`), one call at a time, as detached `h2a` tokens.
  */
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -151,6 +151,7 @@ import {
 import { H2A_OUTER_MOUSE_ENABLE, H2A_OUTER_MOUSE_RESET } from "./terminal-modes.js";
 import { TerminalUndoRegistry } from "./attach-recovery.js";
 import { TransitionKeystrokeFilter } from "./transition-input.js";
+import { isUnmanagedSessionId } from "./unmanaged-sessions.js";
 import {
   createBoundedSttySpawn,
   enterRawOutputTty,
@@ -169,6 +170,7 @@ import {
   matchLayoutGroupsByQuery,
   normalizeLayoutConfig,
   readRemoteConfig,
+  resolveConfigPath,
   resolvePanelSide,
   type RemoteCliConfig,
   type SetLayoutGroupOpenResult,
@@ -807,6 +809,9 @@ class Station {
   #hydratedOnce = false;
   /** Read-only lazy consultation mode (`--lazy` with configured `layout.groups`). */
   #consultationMode = false;
+  /** Last seen `config.json` identity (mtime + size): a change forces one reload. */
+  #configStamp: string | undefined;
+  #configCheckedAt = 0;
   /** Initial snapshot refresh promise awaited before click-triggered launches. */
   #initialRefreshPromise: Promise<unknown> | undefined;
   /** True once the initial snapshot refresh has settled. */
@@ -1214,6 +1219,34 @@ class Station {
   }
 
   // --- snapshot -------------------------------------------------------------
+
+  /**
+   * Hot reload of the layout: every snapshot load re-reads `config.json`
+   * (`readRemoteConfig`), and a change of the file (mtime or size, one
+   * `stat` at most every 500 ms, no lock) forces a reload right away instead
+   * of waiting for the next periodic refresh.
+   */
+  #refreshOnConfigChange(): void {
+    if (this.#options.panel?.snapshotOptions?.config !== undefined) return;
+    const now = this.#runtime.now();
+    if (now - this.#configCheckedAt < 500) return;
+    this.#configCheckedAt = now;
+    let stamp: string;
+    try {
+      const st = statSync(resolveConfigPath());
+      stamp = `${st.mtimeMs}:${st.size}`;
+    } catch {
+      stamp = "absent";
+    }
+    if (this.#configStamp === undefined) {
+      this.#configStamp = stamp;
+      return;
+    }
+    if (stamp !== this.#configStamp) {
+      this.#configStamp = stamp;
+      void this.#refresher.maybeRefresh(true);
+    }
+  }
 
   #effectiveSnapshotConfig(): RemoteCliConfig | undefined {
     const baseConfig = this.#options.panel?.snapshotOptions?.config;
@@ -4603,6 +4636,9 @@ class Station {
   #requestActivation(sessionId: string, takeover: boolean): void {
     // S2: a human gesture activated a line: no initial auto-display afterwards.
     this.#humanActivatedLine = true;
+    // A session running outside h2a is listed read-only: never attached,
+    // never taken over, never driven (zero keystroke).
+    if (isUnmanagedSessionId(sessionId)) return;
     const view = this.#liveView();
     if (
       view !== undefined &&
@@ -5385,7 +5421,11 @@ class Station {
   #initialCandidates(snapshot: RightPanelSnapshot, preferredTabKey?: string): string[] {
     const candidates: string[] = [];
     const openWorkspaces = snapshot.workspaces.filter((w) => w.open !== false);
-    const live = new Set(openWorkspaces.flatMap((w) => w.sessions.map((s) => s.id)));
+    const live = new Set(
+      openWorkspaces.flatMap((w) =>
+        w.sessions.filter((s) => s.unmanaged !== true && !isUnmanagedSessionId(s.id)).map((s) => s.id),
+      ),
+    );
     const push = (id: string | undefined): void => {
       if (id !== undefined && live.has(id) && !candidates.includes(id)) candidates.push(id);
     };
@@ -5515,6 +5555,8 @@ class Station {
       this.#state = readStationState(this.#options.statePath).state;
     }
     this.#buildPanel();
+    // Baseline of the config identity: a later edit forces one reload.
+    this.#refreshOnConfigChange();
 
     const shellSeed = this.#quickInitialPortfolioSnapshot();
     this.#initialRefreshDone = false;
@@ -5898,6 +5940,7 @@ class Station {
           void this.#refresher.maybeRefresh();
           pauseMs = IDLE_POLL_MAX_MS;
         }
+        this.#refreshOnConfigChange();
         if (this.#ended || this.#request !== undefined) continue;
         this.#tickRelaunchProgress();
         this.#emit({ type: "idle" });

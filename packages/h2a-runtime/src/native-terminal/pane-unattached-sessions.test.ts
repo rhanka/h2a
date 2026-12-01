@@ -9,15 +9,16 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { RemoteCliConfig } from "../config.js";
 import type { RegistryEntry } from "../registry.js";
 import type { NativeTerminalClient } from "./client.js";
 import type { NativeInventory } from "./fleet.js";
 import type { NativeTerminalSessionState } from "./host.js";
-import { RightPanelController } from "./right-panel.js";
-import { buildLiveRightPanelSnapshot } from "./right-panel-snapshot.js";
+import { RightPanelController, buildRightPanelSnapshot } from "./right-panel.js";
+import { RightPanelSnapshotRefresher, buildLiveRightPanelSnapshot } from "./right-panel-snapshot.js";
+import { agentCliOfArgv, isUnmanagedSessionId, type UnmanagedSessionProbe } from "./unmanaged-sessions.js";
 
 const tempDirs: string[] = [];
 afterEach(() => {
@@ -246,5 +247,251 @@ describe("pane consultation rendering of an unattached live session", () => {
     });
     const ws = snapshot.workspaces.find((w) => w.title === "Fresh portfolio")!;
     expect(ws.sessions.map((s) => s.id)).toEqual(["h2a-cond-fresh"]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Swarm cases (a) and (b), and the layout hot reload (c).
+// ---------------------------------------------------------------------------
+
+/** A synthetic process table: the pane reads it instead of `/proc`. */
+function procTable(rows: Array<{ pid: number; ppid: number; argv: string[]; cwd?: string }>): UnmanagedSessionProbe {
+  return {
+    listProcesses: () => rows.map(({ pid, ppid, argv }) => ({ pid, ppid, state: "S", argv })),
+    readCwd: (pid) => rows.find((r) => r.pid === pid)?.cwd,
+  };
+}
+
+const EMPTY_PROCS = procTable([]);
+
+describe.each(MODES)("swarm cases — $name", ({ consultationMode }) => {
+  function homeWith(projects: string[]): { home: string; registryPath: string } {
+    const home = makeHome("swarm");
+    for (const p of projects) mkdirSync(join(home, "src", p), { recursive: true });
+    return { home, registryPath: join(home, "registry.json") };
+  }
+  async function snap(
+    home: string,
+    registryPath: string,
+    entries: RegistryEntry[],
+    live: string[],
+    projects: string[],
+    probe: UnmanagedSessionProbe = EMPTY_PROCS,
+    nativePids: Record<string, number> = {},
+  ) {
+    writeFileSync(registryPath, JSON.stringify({ version: 1, entries }));
+    return buildLiveRightPanelSnapshot({
+      home,
+      env: {},
+      registryPath,
+      config: { layout: { groups: [{ title: "Swarm portfolio", open: true, projects }] } },
+      currentSessionId: "",
+      ...(consultationMode ? { consultationMode: true } : {}),
+      h2aRoot: join(home, "h2a-root"),
+      trackSources: [],
+      listTmux: async () => ({ known: true, sessions: [] }),
+      collectNative: async () =>
+        inventory(live.map((id) => nativeState(id, nativePids[id] !== undefined ? { pid: nativePids[id]! } : {}))),
+      unmanagedProbe: probe,
+    });
+  }
+
+  it("(a) lists a clean, unattached BACKGROUND native launch of a configured project", async () => {
+    const { home, registryPath } = homeWith(["ws-alpha"]);
+    const s = await snap(
+      home,
+      registryPath,
+      [freshRunEntry(home, "cond-bg", "ws-alpha", { sessionClass: "background" })],
+      ["h2a-cond-bg"],
+      ["ws-alpha"],
+    );
+    const ws = s.workspaces.find((w) => w.title === "Swarm portfolio")!;
+    expect(ws.sessions.map((r) => [r.id, r.project])).toEqual([["h2a-cond-bg", "ws-alpha"]]);
+  });
+
+  it("(a) lists a live session started in a sub-directory of a configured project under that project", async () => {
+    const { home, registryPath } = homeWith(["ws-alpha", "ws-alpha/sub"]);
+    const s = await snap(
+      home,
+      registryPath,
+      [freshRunEntry(home, "cond-sub", "ws-alpha/sub")],
+      ["h2a-cond-sub"],
+      ["ws-alpha"],
+    );
+    const ws = s.workspaces.find((w) => w.title === "Swarm portfolio")!;
+    expect(ws.sessions.map((r) => [r.id, r.project])).toEqual([["h2a-cond-sub", "ws-alpha"]]);
+  });
+
+  it("(b) lists an agent CLI in a bare tmux, read-only and marked unmanaged", async () => {
+    const { home, registryPath } = homeWith(["ws-alpha", "elsewhere"]);
+    const src = join(home, "src");
+    const probe = procTable([
+      { pid: 7000, ppid: 1, argv: ["tmux", "new-session"] },
+      { pid: 7001, ppid: 7000, argv: ["bash"] },
+      // A claude in a bare tmux, cwd in a configured project: listed.
+      { pid: 7002, ppid: 7001, argv: ["claude"], cwd: join(src, "ws-alpha") },
+      // Its own child (same CLI) is not a second session.
+      { pid: 7003, ppid: 7002, argv: ["node", "/opt/x/claude/cli.js", "mcp"], cwd: join(src, "ws-alpha") },
+      // A codex launched through node in a worktree of the project: listed.
+      { pid: 7010, ppid: 7001, argv: ["node", "/opt/y/bin/codex.js"], cwd: join(src, "ws-alpha", ".worktrees", "w1") },
+      // A claude inside an h2a native PTY (leader 51000): managed, skipped.
+      { pid: 51001, ppid: 51000, argv: ["claude"], cwd: join(src, "ws-alpha") },
+      // Outside <home>/src: skipped.
+      { pid: 7020, ppid: 7001, argv: ["claude"], cwd: join(home, "notes") },
+    ]);
+    const s = await snap(
+      home,
+      registryPath,
+      [freshRunEntry(home, "cond-managed", "ws-alpha")],
+      ["h2a-cond-managed"],
+      ["ws-alpha"],
+      probe,
+      { "h2a-cond-managed": 51000 },
+    );
+    const ws = s.workspaces.find((w) => w.title === "Swarm portfolio")!;
+    const unmanaged = ws.sessions.filter((r) => r.unmanaged === true);
+    expect(unmanaged.map((r) => [r.id, r.tool, r.project])).toEqual([
+      ["unmanaged:7002", "claude", "ws-alpha"],
+      ["unmanaged:7010", "codex", "ws-alpha"],
+    ]);
+    expect(ws.sessions.filter((r) => r.unmanaged !== true).map((r) => r.id)).toEqual(["h2a-cond-managed"]);
+  });
+
+  it("lists a live session of a project outside every portfolio in the synthetic other tab", async () => {
+    const { home, registryPath } = homeWith(["ws-alpha", "ws-free"]);
+    const s = await snap(
+      home,
+      registryPath,
+      [freshRunEntry(home, "cond-free", "ws-free")],
+      ["h2a-cond-free"],
+      ["ws-alpha"],
+    );
+    const other = s.workspaces.find((w) => w.groupKey === "view:other");
+    expect(other?.sessions.map((r) => r.id)).toEqual(["h2a-cond-free"]);
+  });
+});
+
+describe("swarm case (a) rendering: every configured workspace has its line", () => {
+  class Out {
+    readonly isTTY = true;
+    readonly chunks: string[] = [];
+    constructor(readonly columns: number, readonly rows: number) {}
+    write(chunk: string): boolean {
+      this.chunks.push(String(chunk));
+      return true;
+    }
+    plain(): string {
+      return this.chunks.join("").replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+    }
+  }
+
+  it("paints an empty configured workspace line next to a live one, and the unmanaged tag", async () => {
+    const home = makeHome("render");
+    for (const p of ["ws-alpha", "ws-beta"]) mkdirSync(join(home, "src", p), { recursive: true });
+    const registryPath = join(home, "registry.json");
+    writeFileSync(registryPath, JSON.stringify({ version: 1, entries: [] }));
+    const snapshot = await buildLiveRightPanelSnapshot({
+      home,
+      env: {},
+      registryPath,
+      config: { layout: { groups: [{ title: "Swarm portfolio", open: true, projects: ["ws-alpha", "ws-beta"] }] } },
+      currentSessionId: "",
+      consultationMode: true,
+      h2aRoot: join(home, "h2a-root"),
+      trackSources: [],
+      listTmux: async () => ({ known: true, sessions: [] }),
+      collectNative: async () => inventory([]),
+      unmanagedProbe: procTable([{ pid: 8002, ppid: 8001, argv: ["claude"], cwd: join(home, "src", "ws-alpha") }]),
+    });
+    const out = new Out(120, 30);
+    const panel = new RightPanelController({
+      stdout: out as unknown as NodeJS.WriteStream,
+      snapshot,
+      consultationMode: true,
+      autoWidth: true,
+      side: "left",
+      isStatusBarActive: () => false,
+    });
+    panel.setOpen(true, { focus: true });
+    panel.paint();
+    const text = out.plain();
+    expect(text).toContain("ws-alpha");
+    expect(text).toContain("ws-beta");
+    expect(text).toContain("claude pid 8002");
+    expect(text).toContain("non géré");
+  });
+
+  it("never activates an unmanaged row (ids are not session names)", () => {
+    expect(isUnmanagedSessionId("unmanaged:8002")).toBe(true);
+    expect(isUnmanagedSessionId("h2a-cond-fresh")).toBe(false);
+    expect(agentCliOfArgv(["/usr/local/bin/gemini"])).toBe("gemini");
+    expect(agentCliOfArgv(["bash", "-l"])).toBeUndefined();
+  });
+});
+
+describe("(c) layout hot reload", () => {
+  it("re-reads layout.groups from config.json on every snapshot load", async () => {
+    const home = makeHome("reload");
+    mkdirSync(join(home, "src", "ws-alpha"), { recursive: true });
+    mkdirSync(join(home, "src", "ws-new"), { recursive: true });
+    const configDir = join(home, ".config", "sentropic", "h2a");
+    mkdirSync(configDir, { recursive: true });
+    const registryPath = join(home, "registry.json");
+    writeFileSync(registryPath, JSON.stringify({ version: 1, entries: [freshRunEntry(home, "cond-new", "ws-new")] }));
+    const write = (groups: unknown[]) =>
+      writeFileSync(join(configDir, "config.json"), JSON.stringify({ layout: { groups } }));
+    vi.stubEnv("REMOTE_CLI_CONFIG_HOME", home);
+    try {
+      const load = () =>
+        buildLiveRightPanelSnapshot({
+          home,
+          env: {},
+          registryPath,
+          currentSessionId: "",
+          consultationMode: true,
+          h2aRoot: join(home, "h2a-root"),
+          trackSources: [],
+          listTmux: async () => ({ known: true, sessions: [] }),
+          collectNative: async () => inventory([nativeState("h2a-cond-new")]),
+          unmanagedProbe: EMPTY_PROCS,
+        });
+      write([{ title: "First", open: true, projects: ["ws-alpha"] }]);
+      const before = await load();
+      expect(before.workspaces.map((w) => w.title)).not.toContain("Added at runtime");
+      write([
+        { title: "First", open: true, projects: ["ws-alpha"] },
+        { title: "Added at runtime", open: true, projects: ["ws-new"] },
+      ]);
+      const after = await load();
+      const added = after.workspaces.find((w) => w.title === "Added at runtime");
+      expect(added?.sessions.map((s) => s.id)).toEqual(["h2a-cond-new"]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("a stuck load never blocks the next refresh past its bound", async () => {
+    let now = 0;
+    let calls = 0;
+    const refresher = new RightPanelSnapshotRefresher({
+      initialSnapshot: buildRightPanelSnapshot({ groups: [], decisions: [] }),
+      now: () => now,
+      minIntervalMs: 1_000,
+      maxInFlightMs: 15_000,
+      load: () => {
+        calls += 1;
+        return calls === 1
+          ? new Promise(() => {}) // never settles
+          : Promise.resolve(buildRightPanelSnapshot({ groups: [{ title: "Fresh", sessions: [] }], decisions: [] }));
+      },
+    });
+    void refresher.maybeRefresh(true);
+    now = 5_000;
+    void refresher.maybeRefresh();
+    expect(calls).toBe(1);
+    now = 16_000;
+    const next = await refresher.maybeRefresh();
+    expect(calls).toBe(2);
+    expect(next?.workspaces.map((w) => w.title)).toEqual(["Fresh"]);
   });
 });
