@@ -1819,7 +1819,8 @@ function formatAgentOrSubagentLine(args: {
   const foldStr = foldSymbol ? `${foldSymbol} ` : reserveFold ? "  " : "";
   const foldEndRelCol = foldSymbol ? indent.length + panelDisplayColumns(foldSymbol) : 0;
   const prefix = `${indent}${foldStr}`;
-  const rolePrefix = role ? `${role} · ` : "";
+  const roleSeparator = " · ";
+  let rolePrefix = role ? role + roleSeparator : "";
   const tail = `${countSuffix}${tags.length > 0 ? ` [${tags.join(",")}]` : ""}`;
   const stopSuffix = tags.includes("arrêt manuel") ? " [arrêt]" : "";
   const minGap = 1;
@@ -1837,11 +1838,17 @@ function formatAgentOrSubagentLine(args: {
       rightStyled = applySgr(rightPlain, "\x1b[33m");
     }
   }
+  if (availableTitle("") < 1 && blockingState) {
+    rightPlain = blockingState === "blocking" ? "✖" : "●";
+    rightStyled = applySgr(rightPlain, blockingState === "blocking" ? "\x1b[31m" : "\x1b[33m");
+  }
+  if (role && availableTitle("") < 1) {
+    const roleCols = availableLeft() - prefix.length - roleSeparator.length - 1;
+    rolePrefix = truncateFit(role, roleCols, false) + roleSeparator;
+  }
   const suffix = [tail, stopSuffix || countSuffix].find((candidate) => availableTitle(candidate) >= 2) ?? "";
-  const titleCols = availableTitle(suffix);
-  const left = titleCols < 1
-    ? truncate(prefix + (role ?? ""), Math.max(0, availableLeft()))
-    : truncate(`${prefix}${rolePrefix}${truncateFit(title, titleCols, false)}${suffix}`, availableLeft());
+  const fittedTitle = truncateFit(title, availableTitle(suffix), false);
+  const left = truncate(`${prefix}${rolePrefix}${fittedTitle}${suffix}`, availableLeft());
   const leftStyle = (isSelected ? "\x1b[7m" : "") + (elsewhere ? "\x1b[2m" : "");
   return {
     text: `${applySgr(left + " ", leftStyle)}${rightStyled}`,
