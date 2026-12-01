@@ -241,7 +241,7 @@ export function headlessCommand(
     // Sanctioned Muse headless: the prompt file path is appended as
     // `--prompt-file` by the supervisor (never prompt content in argv, never
     // /tmp — the file lives at `<runDir>/result.json.prompt`, 0600). The
-    // supervisor keeps the sandbox ON and writes the JSONL journal + result.json.
+    // supervisor selects the isolation and writes the JSONL journal + result.json.
     // `prompt` here is the prompt FILE path ("" when no prompt); the run cwd is
     // derived from the result path's grandparent (`.h2a/runs/<name>` → workspace).
     const runDirIndex = result.lastIndexOf("/.h2a/runs/");
