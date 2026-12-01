@@ -533,6 +533,11 @@ function delegatedChildLabel(entry: RegistryEntry | undefined, fallbackId: strin
   return sanitizeSubagentLabel(raw, 64) || fallbackId;
 }
 
+/** Match the local MCP producer's default store when owner restore has no H2A_ROOT. */
+export function resolvePanelH2aRoot(home: string, configuredRoot: string | undefined): string {
+  return configuredRoot || join(home, "h2a-workspace", ".h2a");
+}
+
 /**
  * Project all sub-agents of one conductor parent by EXACT identity (`ARCH.md §1 L2.1 & L2.2`):
  * 1. F9 MCP-attested and `cli:h2a-delegate` workers (via `projectDelegatedExecutions`,
@@ -543,6 +548,7 @@ function delegatedChildLabel(entry: RegistryEntry | undefined, fallbackId: strin
  */
 export function projectChildrenForConductor(args: {
   parentSessionId: string;
+  parentConversationId?: string | undefined;
   parentInstances: readonly string[];
   parentTool: string;
   registryEntries: readonly RegistryEntry[];
@@ -565,6 +571,7 @@ export function projectChildrenForConductor(args: {
 } {
   const {
     parentSessionId,
+    parentConversationId,
     parentInstances,
     parentTool,
     registryEntries,
@@ -616,9 +623,9 @@ export function projectChildrenForConductor(args: {
       localSessionAgentPanePid,
       resolveUnambiguousNativeWorkerPid,
     );
-    if (projected.degraded) {
-      markDegraded(PROVENANCE_INDETERMINATE_LABEL);
-    }
+    if (projected.degraded && !registryKnown) markDegraded("registre de sessions illisible");
+    if (!mcpAttestations.known) markDegraded("attestations MCP illisibles");
+    if (projected.degraded) markDegraded("registre sans lien parent");
     for (const exec of projected.executions) {
       if (subagentProjection.revokedIds.has(exec.id)) continue;
       if (seenChildIds.has(exec.id)) continue;
@@ -648,6 +655,44 @@ export function projectChildrenForConductor(args: {
         ...(suspended ? { activationSuspended: true } : {}),
       });
     }
+  }
+
+  // The sidecar records launches, even after their worker exits. A matching
+  // launch row may be shown for consultation, without granting attachment.
+  // Conversation IDs allow an earlier parent session name for the same pin.
+  for (const attestation of mcpAttestations.values) {
+    const registeredParents = registryEntries.filter((row) =>
+      row.tmuxSession === attestation.delegatorTmuxSession && row.convId !== undefined);
+    const sameConversation = parentConversationId !== undefined &&
+      registeredParents.length > 0 &&
+      registeredParents.every((row) => row.convId === parentConversationId);
+    const sameInstance = attestation.delegatorTmuxSession === parentSessionId &&
+      parentInstances.includes(attestation.delegatorInstance);
+    if (!sameInstance && !sameConversation) continue;
+    const matches = registryEntries.filter((row) =>
+      row.tmuxSession === attestation.workerTmuxSession &&
+      row.pid === attestation.workerPid &&
+      (row.sessionClass === "background" || row.role === "job"));
+    const entry = matches.length === 1 ? matches[0] : undefined;
+    if (!entry) {
+      markDegraded("session du worker MCP non prouvée");
+      continue;
+    }
+    if (attestation.recordedAt === undefined ||
+        !(Date.parse(entry.enrolledAt) <= Date.parse(attestation.recordedAt))) continue;
+    if (seenChildIds.has(entry.id) || subagentProjection.revokedIds.has(entry.id)) continue;
+    seenChildIds.add(entry.id);
+    const role = normalizeDisplayRole(entry.role) ??
+      normalizeDisplayRole(roleBySessionId?.get(attestation.workerTmuxSession));
+    children.push({
+      id: entry.id,
+      label: delegatedChildLabel(entry, entry.id),
+      tool: entry.tool,
+      ...(role !== undefined ? { role } : {}),
+      origin: "mcp:h2a_run",
+      state: entry.jobState === "failed" ? "failed"
+        : entry.endedAt !== undefined || entry.jobState === "done" ? "done" : "unavailable",
+    });
   }
 
   // Parent-linked non-MCP delegated jobs (exact parent identity match, NO label merging).
@@ -724,6 +769,11 @@ export function projectChildrenForConductor(args: {
         ...(suspended ? { activationSuspended: true } : {}),
       });
     }
+  }
+
+  // Unlinked legacy workers cannot be assigned by repo or label.
+  if (children.length === 0 && hasActiveDelegationCandidates && parentInstances.length !== 1) {
+    markDegraded("registre sans lien parent");
   }
 
   return {

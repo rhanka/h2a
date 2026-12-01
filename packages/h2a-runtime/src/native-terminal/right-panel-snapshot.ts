@@ -31,6 +31,7 @@ import {
   statSync,
   writeSync,
 } from "node:fs";
+import { open, readdir } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -90,6 +91,7 @@ import {
 import {
   projectChildrenForConductor,
   readSubagentRegistryProjection,
+  resolvePanelH2aRoot,
   type SubagentProjectorOptions,
   type SubagentRegistryProjector,
 } from "./subagent-projection.js";
@@ -165,6 +167,7 @@ export type SiblingExecFn = (
     readonly timeoutMs: number;
     readonly cwd?: string;
     readonly env?: NodeJS.ProcessEnv;
+    readonly signal?: AbortSignal;
   },
 ) => Promise<SiblingExecResult>;
 
@@ -205,6 +208,7 @@ export function defaultSiblingExec(
     readonly timeoutMs: number;
     readonly cwd?: string;
     readonly env?: NodeJS.ProcessEnv;
+    readonly signal?: AbortSignal;
   },
 ): Promise<SiblingExecResult> {
   return new Promise((resolveResult) => {
@@ -215,6 +219,7 @@ export function defaultSiblingExec(
         timeout: options.timeoutMs,
         cwd: options.cwd,
         env: options.env,
+        signal: options.signal,
         maxBuffer: 8 * 1024 * 1024,
         windowsHide: true,
       },
@@ -482,6 +487,7 @@ export class TrackJournalCache {
   readonly #exec: SiblingExecFn;
   readonly #timeoutMs: number;
   readonly #env: NodeJS.ProcessEnv | undefined;
+  readonly #signal: AbortSignal | undefined;
 
   readonly #jsonCache = new Map<string, { revision: string; data: unknown }>();
   readonly #jsonInFlight = new Map<string, Promise<TrackCachedJsonResult<unknown>>>();
@@ -502,8 +508,10 @@ export class TrackJournalCache {
     exec?: SiblingExecFn;
     timeoutMs?: number;
     env?: NodeJS.ProcessEnv;
+    signal?: AbortSignal;
   }) {
     this.#env = opts?.env;
+    this.#signal = opts?.signal;
     this.#target = opts?.target ?? resolveTrackBinaryTarget(opts?.env ?? process.env);
     this.#exec = opts?.exec ?? defaultSiblingExec;
     this.#timeoutMs = opts?.timeoutMs ?? SIBLING_CLI_TIMEOUT_MS;
@@ -523,6 +531,7 @@ export class TrackJournalCache {
     readonly args: readonly string[];
     readonly cwd?: string;
   }): Promise<TrackCachedJsonResult<T>> {
+    if (this.#signal?.aborted) return { ok: false, reason: "error", message: "Track read cancelled" };
     const revision = statEventsRevision(params.trackDir);
     if (revision === undefined) {
       return {
@@ -555,6 +564,7 @@ export class TrackJournalCache {
         timeoutMs: this.#timeoutMs,
         ...(params.cwd ? { cwd: params.cwd } : {}),
         ...(this.#env ? { env: this.#env } : {}),
+        ...(this.#signal ? { signal: this.#signal } : {}),
       });
       if (!execRes.ok) {
         return {
@@ -1060,11 +1070,12 @@ export function buildManagerRoleByConvId(
   return resolveGroupManagerRoles(groups).roleByConvId;
 }
 
-function readPresenceWorkRecords(
+async function readPresenceWorkRecords(
   h2aRoot: string | undefined,
   nowMs: number,
   env: NodeJS.ProcessEnv,
-): { records: PresenceWorkRecord[]; degraded: boolean; known: boolean } {
+  signal?: AbortSignal,
+): Promise<{ records: PresenceWorkRecord[]; degraded: boolean; known: boolean }> {
   if (!h2aRoot || !existsSync(h2aRoot)) {
     return { records: [], degraded: false, known: false };
   }
@@ -1080,66 +1091,84 @@ function readPresenceWorkRecords(
 
   if (existsSync(presenceDir)) {
     try {
-      for (const file of readdirSync(presenceDir)) {
-        if (!file.endsWith(".json")) continue;
-        const text = readBoundedUtf8(join(presenceDir, file));
-        if (text === undefined) {
-          degraded = true;
-          continue;
-        }
-        try {
-          const raw = JSON.parse(text) as {
-            instance?: unknown;
-            state?: unknown;
-            heartbeatAt?: unknown;
-            pid?: unknown;
-            mirroredAt?: unknown;
-            workStatus?: unknown;
-            role?: unknown;
-            roles?: unknown;
-            launchContext?: {
-              nativePty?: { session?: unknown };
-              tmux?: { session?: unknown };
+      const files = (await readdir(presenceDir)).filter((file) => file.endsWith(".json"));
+      // Bound outstanding reads while yielding for input and detach during a
+      // sweep of the shared store, which can contain thousands of stale rows.
+      const batchSize = 32;
+      for (let offset = 0; offset < files.length && !signal?.aborted; offset += batchSize) {
+        const batch = await Promise.all(files.slice(offset, offset + batchSize).map(async (file) => {
+          try {
+            const handle = await open(join(presenceDir, file), "r");
+            try {
+              const buffer = Buffer.allocUnsafe(BOUNDED_READ_MAX_BYTES + 1);
+              const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+              return bytesRead <= BOUNDED_READ_MAX_BYTES ? buffer.toString("utf8", 0, bytesRead) : undefined;
+            } finally {
+              await handle.close();
+            }
+          } catch {
+            return undefined;
+          }
+        }));
+        for (const text of batch) {
+          if (text === undefined) {
+            degraded = true;
+            continue;
+          }
+          try {
+            const raw = JSON.parse(text) as {
+              instance?: unknown;
+              state?: unknown;
+              heartbeatAt?: unknown;
+              pid?: unknown;
+              mirroredAt?: unknown;
+              workStatus?: unknown;
+              role?: unknown;
+              roles?: unknown;
+              launchContext?: {
+                nativePty?: { session?: unknown };
+                tmux?: { session?: unknown };
+              };
             };
-          };
-          if (
-            typeof raw.instance !== "string" ||
-            !INSTANCE_TOKEN_RE.test(raw.instance) ||
-            typeof raw.heartbeatAt !== "string"
-          ) {
+            if (
+              typeof raw.instance !== "string" ||
+              !INSTANCE_TOKEN_RE.test(raw.instance) ||
+              typeof raw.heartbeatAt !== "string"
+            ) {
+              degraded = true;
+              continue;
+            }
+            const heartbeatMs = Date.parse(raw.heartbeatAt);
+            if (!Number.isFinite(heartbeatMs)) {
+              degraded = true;
+              continue;
+            }
+            if (raw.state === "closed" || raw.state === "expired") continue;
+            if (nowMs - heartbeatMs > expiryMs) continue;
+            if (
+              !raw.mirroredAt &&
+              typeof raw.pid === "number" &&
+              (!Number.isInteger(raw.pid) || raw.pid <= 0 || !isPidAlive(raw.pid))
+            ) {
+              continue;
+            }
+            const presenceRole = normalizeDisplayRole(
+              raw.role ?? (Array.isArray(raw.roles) ? raw.roles[0] : undefined),
+            );
+            records.push({
+              instance: raw.instance,
+              ...(typeof raw.workStatus === "string" ? { workStatus: raw.workStatus } : {}),
+              ...(presenceRole !== undefined ? { role: presenceRole } : {}),
+              ...(typeof raw.launchContext?.nativePty?.session === "string"
+                ? { nativeSession: raw.launchContext.nativePty.session }
+                : {}),
+              ...(typeof raw.launchContext?.tmux?.session === "string"
+                ? { tmuxSession: raw.launchContext.tmux.session }
+                : {}),
+            });
+          } catch {
             degraded = true;
-            continue;
           }
-          const heartbeatMs = Date.parse(raw.heartbeatAt);
-          if (!Number.isFinite(heartbeatMs)) {
-            degraded = true;
-            continue;
-          }
-          if (raw.state === "closed" || raw.state === "expired") continue;
-          if (nowMs - heartbeatMs > expiryMs) continue;
-          if (
-            !raw.mirroredAt &&
-            typeof raw.pid === "number" &&
-            (!Number.isInteger(raw.pid) || raw.pid <= 0 || !isPidAlive(raw.pid))
-          ) {
-            continue;
-          }
-          const presenceRole = normalizeDisplayRole(
-            raw.role ?? (Array.isArray(raw.roles) ? raw.roles[0] : undefined),
-          );
-          records.push({
-            instance: raw.instance,
-            ...(typeof raw.workStatus === "string" ? { workStatus: raw.workStatus } : {}),
-            ...(presenceRole !== undefined ? { role: presenceRole } : {}),
-            ...(typeof raw.launchContext?.nativePty?.session === "string"
-              ? { nativeSession: raw.launchContext.nativePty.session }
-              : {}),
-            ...(typeof raw.launchContext?.tmux?.session === "string"
-              ? { tmuxSession: raw.launchContext.tmux.session }
-              : {}),
-          });
-        } catch {
-          degraded = true;
         }
       }
     } catch {
@@ -1309,8 +1338,18 @@ async function collectDefaultNativeInventory(): Promise<NativeInventory> {
   return collectNativeInventory(knownNativeTerminalSocketPaths(), connectReadOnlyHost);
 }
 
-function resolveLayoutFromConfig(config: RemoteCliConfig | undefined): LayoutConfig {
-  return normalizeLayoutConfig(config?.layout);
+/** Read the legacy parking group as a filter without changing config.json. */
+export function resolvePanelLayout(config: RemoteCliConfig | undefined): LayoutConfig & { inactiveProjects: string[] } {
+  const layout = normalizeLayoutConfig(config?.layout);
+  const inactive = new Set(layout.inactiveProjects);
+  const groups = layout.groups.filter((group) => {
+    if (group.title !== "Inactifs" || group.id !== undefined || group.schemaVersion !== undefined ||
+        group.remote || group.permanent || group.readOnlyReason !== undefined ||
+        (group.pinned?.length ?? 0) > 0) return true;
+    for (const project of group.projects ?? []) inactive.add(project);
+    return false;
+  });
+  return { ...layout, groups, inactiveProjects: [...inactive] };
 }
 
 /**
@@ -2218,6 +2257,7 @@ export type BuildLiveRightPanelSnapshotOptions = Readonly<{
   env?: NodeJS.ProcessEnv;
   nowMs?: number;
   seenDecisionKeys?: ReadonlySet<string>;
+  signal?: AbortSignal;
   collectNative?: () => Promise<NativeInventory<NativeInventoryClient>>;
   listTmux?: () => Promise<HostViewSnapshot["tmux"]>;
   trackCache?: TrackJournalCache;
@@ -2807,7 +2847,7 @@ export async function buildLiveRightPanelSnapshot(
       degraded = true;
     }
   }
-  const rawLayoutCfg = resolveLayoutFromConfig(config);
+  const rawLayoutCfg = resolvePanelLayout(config);
   const layoutCfg: LayoutConfig = {
     ...rawLayoutCfg,
     groups: sortLayoutGroups(rawLayoutCfg.groups),
@@ -2863,8 +2903,8 @@ export async function buildLiveRightPanelSnapshot(
             pinnedConvIds.add(pin.convId);
           }
         }
-        const h2aRootConsult = opts.h2aRoot ?? env.H2A_ROOT;
-        const consultPresence = readPresenceWorkRecords(h2aRootConsult, nowMs, env);
+        const h2aRootConsult = resolvePanelH2aRoot(home, opts.h2aRoot ?? env.H2A_ROOT);
+        const consultPresence = await readPresenceWorkRecords(h2aRootConsult, nowMs, env, opts.signal);
         if (consultPresence.degraded) degraded = true;
         const consultRoles = resolveRoleMaps({
           h2aRoot: h2aRootConsult,
@@ -3008,14 +3048,18 @@ export async function buildLiveRightPanelSnapshot(
           string,
           ReturnType<typeof projectChildrenForConductor>
         >();
-        for (const live of liveByConvId.values()) {
-          if (consultDelegBySession.has(live.id)) continue;
+        for (const convId of pinnedConvIds) {
+          const live = liveByConvId.get(convId);
+          const registeredParent = registryEntries.find((entry) => entry.convId === convId);
+          const parentSessionId = live?.id ?? registeredParent?.tmuxSession;
+          if (!parentSessionId) continue;
           consultDelegBySession.set(
-            live.id,
+            convId,
             projectChildrenForConductor({
-              parentSessionId: live.id,
-              parentInstances: consultPresenceBySession.get(live.id) ?? [],
-              parentTool: live.tool ?? "claude",
+              parentSessionId,
+              parentConversationId: convId,
+              parentInstances: consultPresenceBySession.get(parentSessionId) ?? [],
+              parentTool: live?.tool ?? registeredParent?.tool ?? "claude",
               registryEntries,
               registryKnown: registryRead.state === "ok",
               registryById: consultRegistryById,
@@ -3023,7 +3067,7 @@ export async function buildLiveRightPanelSnapshot(
               liveTmuxSessions: consultLiveTmux,
               mcpAttestations: consultMcpAttestations,
               subagentProjection: consultSubagentProjection,
-              hasActiveDelegationCandidates: consultHasDelegationCandidates,
+              hasActiveDelegationCandidates: live !== undefined && consultHasDelegationCandidates,
               roleBySessionId: consultRoles.roleBySessionId,
             }),
           );
@@ -3104,11 +3148,16 @@ export async function buildLiveRightPanelSnapshot(
               const liveSessions: RightPanelSession[] = [];
               const pinned: RightPanelPinnedRow[] = basePinned.map((pin) => {
                 const live = liveByConvId.get(pin.convId);
-                if (!live) return pin;
-                const deleg = consultDelegBySession.get(live.id);
+                const deleg = consultDelegBySession.get(pin.convId);
                 const children = deleg?.children ?? [];
                 const delegDegraded = deleg?.degraded === true;
                 const delegReason = deleg?.degradedReason;
+                if (!live) return {
+                  ...pin,
+                  ...(children.length > 0 ? { delegatedChildren: children } : {}),
+                  ...(delegDegraded ? { delegatedDegraded: true } : {}),
+                  ...(delegReason !== undefined ? { delegatedDegradedReason: delegReason } : {}),
+                };
                 let liveStatus = live.status;
                 if (trackProj.ownerGateSessions.has(live.id)) liveStatus = "question";
                 else if (trackProj.pendingDecisionSessions.has(live.id)) liveStatus = "decision";
@@ -3188,7 +3237,7 @@ export async function buildLiveRightPanelSnapshot(
           const consultInactive = layoutCfg.inactiveProjects ?? [];
           if (
             consultInactive.length > 0 &&
-            !consultationGroups.some((w) => w.title === "Inactifs")
+            !consultationGroups.some((w) => w.groupKey === SYNTHETIC_INACTIFS_GROUP_KEY)
           ) {
             consultationGroups.push({
               title: "Inactifs",
@@ -3379,8 +3428,8 @@ export async function buildLiveRightPanelSnapshot(
       registryUnreadable,
     ).filter(isRestorableDiscoveredSession);
 
-    const h2aRoot = opts.h2aRoot ?? env.H2A_ROOT;
-    const presence = readPresenceWorkRecords(h2aRoot, nowMs, env);
+    const h2aRoot = resolvePanelH2aRoot(home, opts.h2aRoot ?? env.H2A_ROOT);
+    const presence = await readPresenceWorkRecords(h2aRoot, nowMs, env, opts.signal);
     if (presence.degraded) degraded = true;
     const roleMaps = resolveRoleMaps({
       h2aRoot,
@@ -3404,6 +3453,7 @@ export async function buildLiveRightPanelSnapshot(
     // `resolveNativeOwner` (`nt/fleet.ts`) for native sessions.
     type LiveCandidate = {
       id: string;
+      convId?: string | undefined;
       label: string;
       project: string;
       cwd: string;
@@ -3454,6 +3504,7 @@ export async function buildLiveRightPanelSnapshot(
         normalizeDisplayRole(registryEntry?.role);
       liveCandidates.push({
         id,
+        convId: registryConvId,
         label: session.label ?? session.project,
         project: session.project,
         cwd: session.cwd,
@@ -3617,6 +3668,7 @@ export async function buildLiveRightPanelSnapshot(
     for (const c of liveCandidates) {
       const projected = projectChildrenForConductor({
         parentSessionId: c.id,
+        parentConversationId: c.convId,
         parentInstances: c.instances,
         parentTool: c.tool,
         registryEntries,
@@ -3928,7 +3980,7 @@ export async function buildLiveRightPanelSnapshot(
       const inactiveProjects = layoutCfg.inactiveProjects ?? [];
       if (
         inactiveProjects.length > 0 &&
-        !merged.some((w) => w.title === "Inactifs")
+        !merged.some((w) => w.groupKey === SYNTHETIC_INACTIFS_GROUP_KEY)
       ) {
         merged.push({
           title: "Inactifs",

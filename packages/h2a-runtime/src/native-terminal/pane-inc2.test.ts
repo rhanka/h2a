@@ -426,6 +426,7 @@ describe("Increment 2 / ARCH.md §1 L1.1 & §2 — identity, raw JSON persistenc
           execCalls.push([...req.args]);
           return { ok: true, stdout: "" };
         },
+        setPortfolioOpen: async (key, open) => setLayoutGroupOpen(key, open),
       },
       {
         locale: "fr",
@@ -1714,8 +1715,44 @@ describe("Increment 2 / ARCH.md §1 L2.1 & L2.2 — sub-agents projection, ident
     expect(children[0]?.sessionId).toBe("h2a-mcp-ok");
   });
 
-  it("cancels optimistic UI toggle in station when setPortfolioOpen returns status error", async () => {
-    const home = makeTempDir("l1-write-error-rollback");
+  it("shows proven MCP workers for a pin using the default owner store", async () => {
+    const home = makeTempDir("default-owner-store");
+    const registryPath = join(home, "registry.json");
+    const store = join(home, "h2a-workspace", ".h2a", "registry");
+    mkdirSync(store, { recursive: true });
+    const convId = "44444444-4444-4444-8444-444444444444";
+    const now = new Date().toISOString();
+    const common = { kind: "local-native", cwd: join(home, "src", "airbus"), tool: "codex",
+      enrolledAt: now, lastSeenAt: now, source: "run" };
+    writeFileSync(registryPath, JSON.stringify({ version: 1, entries: [
+      { ...common, id: "airbus", convId, tmuxSession: "h2a-airbus", sessionClass: "human" },
+      { ...common, id: "proof", tmuxSession: "h2a-proof", pid: 44007, sessionClass: "background" },
+      { ...common, id: "unlinked", tmuxSession: "h2a-unlinked", pid: 44008, sessionClass: "background" },
+    ] }));
+    writeFileSync(join(store, "instances.jsonl"), JSON.stringify({
+      instance: "h2a-proof", roles: ["builder"],
+    }) + "\n");
+    writeFileSync(join(store, "mcp-delegations.jsonl"), JSON.stringify({
+      version: 1, origin: "mcp:h2a_run", workerTmuxSession: "h2a-proof", workerPid: 44007,
+      delegatorTmuxSession: "h2a-airbus", delegatorInstance: "claude:Airbus:01", recordedAt: now,
+    }) + "\n");
+    const snapshot = await buildLiveRightPanelSnapshot({
+      home, env: {}, registryPath, currentSessionId: "", consultationMode: true,
+      config: { layout: { groups: [{
+        title: "Airbus", open: true, projects: ["airbus"], pinned: [{ convId, label: "ab-assistant" }],
+      }] } },
+      collectNative: async () => makeInventory([]),
+      trackSources: [],
+    });
+    const children = snapshot.workspaces[0]?.pinned?.[0]?.delegatedChildren;
+    expect(children).toEqual([{
+      id: "proof", label: "h2a-proof", tool: "codex", role: "builder",
+      state: "unavailable", origin: "mcp:h2a_run",
+    }]);
+  });
+
+  it("paints a portfolio toggle before its save and keeps it on write failure", async () => {
+    const home = makeTempDir("l1-async-write-error");
     const registryPath = join(home, "registry.json");
     writeFileSync(registryPath, JSON.stringify({ version: 1, entries: [] }), "utf8");
 
@@ -1738,12 +1775,16 @@ describe("Increment 2 / ARCH.md §1 L2.1 & L2.2 — sub-agents projection, ident
           throw new Error("no host");
         },
         execH2a: async () => ({ ok: true, stdout: "" }),
-        setPortfolioOpen: () => ({
-          ok: false,
-          status: "error",
-          changed: false,
-          reason: "EACCES: simulated read-only config",
-        }),
+        setPortfolioOpen: async () => {
+          expect(lastP4Open).toBe(false);
+          return {
+            ok: false,
+            status: "error",
+            found: true,
+            changed: false,
+            reason: "EACCES: simulated read-only config",
+          };
+        },
       },
       {
         locale: "fr",
@@ -1787,7 +1828,7 @@ describe("Increment 2 / ARCH.md §1 L2.1 & L2.2 — sub-agents projection, ident
             if (!toggled) {
               toggled = true;
               setImmediate(() => {
-                // Click Row 2 (P4 header) -> write fails -> optimistic UI rolled back!
+                // Click the P4 header while retaining the tree on write failure.
                 stdin.emit("data", Buffer.from("\x1b[<0;5;2M\x1b[<0;5;2m"));
                 setTimeout(() => {
                   stdin.emit("data", Buffer.from([0x1c]));
@@ -1800,7 +1841,7 @@ describe("Increment 2 / ARCH.md §1 L2.1 & L2.2 — sub-agents projection, ident
     );
 
     expect(code).toBe(0);
-    expect(lastP4Open).toBe(true);
+    expect(lastP4Open).toBe(false);
     expect(cards.some((c) => c.includes("EACCES"))).toBe(true);
   });
 });
