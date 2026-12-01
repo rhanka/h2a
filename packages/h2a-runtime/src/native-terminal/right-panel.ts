@@ -101,7 +101,7 @@ export const RIGHT_PANEL_MIN_ROWS = 10;
 export const RIGHT_PANEL_WHEEL_STEP = 3;
 /** Station default width: a share of the terminal, bounded on both sides. */
 export const RIGHT_PANEL_AUTO_WIDTH_RATIO = 0.3;
-export const RIGHT_PANEL_AUTO_MIN_WIDTH = 32;
+export const RIGHT_PANEL_AUTO_MIN_WIDTH = 44;
 export const RIGHT_PANEL_AUTO_MAX_WIDTH = 64;
 /** Upper bound of a width chosen by hand (keys, footer buttons, state file). */
 export const RIGHT_PANEL_ADJUST_MAX_WIDTH = 120;
@@ -109,7 +109,7 @@ export const RIGHT_PANEL_WIDTH_STEP = 4;
 
 /**
  * Proportional panel width for a terminal of `totalCols` columns: 30 % of the
- * terminal, never under 32 nor over 64 columns, and never so wide that the
+ * terminal, targeting 44 to 64 columns, and never so wide that the
  * session falls under its minimum width when the terminal can hold both.
  */
 export function autoRightPanelWidth(totalCols: number): number {
@@ -178,7 +178,7 @@ export type RightPanelDelegatedChild = Readonly<{
   /** Associated workspace / project path when known. */
   project?: string | undefined;
   workspace?: string | undefined;
-  state: "registered" | "pending" | "running" | "throttled" | "failed" | "done";
+  state: "registered" | "pending" | "running" | "throttled" | "failed" | "done" | "unavailable";
   origin: "mcp:h2a_run" | "cli:h2a-delegate" | "h2a-subagent";
   /** Live terminal session id ONLY when uniquely bound to a verified native row, host & incarnation. */
   sessionId?: string | undefined;
@@ -1764,6 +1764,7 @@ function formatAgentOrSubagentLine(args: {
   width: number;
   indent: string;
   foldSymbol?: string | undefined;
+  reserveFold?: boolean | undefined;
   role: string;
   title: string;
   countSuffix?: string | undefined;
@@ -1778,6 +1779,7 @@ function formatAgentOrSubagentLine(args: {
     width,
     indent,
     foldSymbol,
+    reserveFold,
     role,
     title,
     countSuffix = "",
@@ -1805,7 +1807,7 @@ function formatAgentOrSubagentLine(args: {
     rightStyled = applySgr(statusGlyph.symbol, statusGlyph.ansi);
   }
 
-  const foldStr = foldSymbol ? `${foldSymbol} ` : "";
+  const foldStr = foldSymbol ? `${foldSymbol} ` : reserveFold ? "  " : "";
   const foldEndRelCol = foldSymbol ? indent.length + panelDisplayColumns(foldSymbol) : 0;
   const sep = width <= 34 ? "·" : " · ";
   const compactCount = countSuffix && width <= 34 ? countSuffix.trimStart() : countSuffix;
@@ -1899,8 +1901,9 @@ function formatAgentOrSubagentLine(args: {
   if (leftCols + minGap + activeRightCols <= width) {
     const gap = width - leftCols - activeRightCols;
     if (isSelected) {
-      const full = `${leftPlain}${" ".repeat(gap)}${activeRightPlain}`;
-      return { text: monochrome ? full : `\x1b[7m${full}\x1b[0m`, foldEndRelCol };
+      const left = leftPlain + " ".repeat(gap);
+      const text = monochrome ? left + activeRightPlain : "\x1b[7m" + left + "\x1b[0m" + activeRightStyled;
+      return { text, foldEndRelCol };
     }
     return {
       text: `${leftPlain}${" ".repeat(gap)}${activeRightStyled}`,
@@ -2099,6 +2102,7 @@ export class RightPanelController {
   #selectedPortfolio: number | undefined;
   #slashPrompt: string | undefined;
   #notice: string | undefined;
+  #portfolioWriteError: string | undefined;
   #hitRows = new Map<number, RightPanelAction>();
   #overlay: RightPanelOverlay | undefined;
   /** Selected extra row of the selected session, when the cursor is on one. */
@@ -2391,8 +2395,7 @@ export class RightPanelController {
   }
 
   /**
-   * Commit or clear an optimistic tree expand/collapse override for `groupKey`
-   * (used by Station to cancel optimistic UI on write failure, `ARCH.md §1 L1.1`).
+   * Commit or clear a local tree expand/collapse override for `groupKey`.
    */
   setConsultationGroupOpen(groupKey: string, open: boolean | undefined): void {
     if (open === undefined) {
@@ -2402,6 +2405,11 @@ export class RightPanelController {
     }
     this.#clampSelection();
     this.paint();
+  }
+
+  setPortfolioWriteError(message: string | undefined): void {
+    this.#portfolioWriteError = message;
+    if (message !== undefined) this.paint();
   }
 
   scrollOffset(): number {
@@ -2756,7 +2764,7 @@ export class RightPanelController {
       // appears directly under its portfolio.
       for (const m of ws.members ?? []) {
         const name = formatWorkspaceRepoName(m);
-        if (agentsByWs.has(name) || wsNamesWithTrackActivity.has(name)) {
+        if (groupKey === "view:inactifs" || agentsByWs.has(name) || wsNamesWithTrackActivity.has(name)) {
           pushWsName(name);
         }
       }
@@ -3359,6 +3367,9 @@ export class RightPanelController {
     if (this.#notice !== undefined) {
       return truncate(this.#notice, width);
     }
+    if (this.#portfolioWriteError !== undefined) {
+      return this.#styleSgr(truncate(this.#portfolioWriteError, width), "\x1b[31m");
+    }
     const baseHeader = this.#labels.portfoliosHeader ?? "Portefeuilles";
     const formattedHeader =
       baseHeader === "portefeuilles" || baseHeader === "portfolios"
@@ -3499,7 +3510,7 @@ export class RightPanelController {
         const body = truncate(`${arrow} ${entry.displayTitle}${loadingTag}`, width);
         rows.push({
           text: isSelected && !this.#monochrome ? `\x1b[7m${body}\x1b[0m` : body,
-          ...(entry.isPersistent
+          ...(entry.isPersistent || entry.groupKey === "view:inactifs"
             ? {
                 hit: {
                   type: "toggle-portfolio" as const,
@@ -3563,25 +3574,19 @@ export class RightPanelController {
           : narrow
             ? " "
             : "  ";
-        // ARCH.md §3 (c): for leaf agents carrying long critical tags
-        // (stopped-by-owner, active ailleurs) at 36 cols, tighten indent by 2
-        // to keep role + title + tags readable instead of dropping tags.
-        // Leaf-only (no fold) so hit-testing is unaffected.
-        const hasLongCriticalTags =
-          !ag.delegatedChildren.length &&
-          !ag.delegatedDegraded &&
-          ag.tags.some(
-            (t) => t.includes("stopped-by-owner") || t.includes("active ailleurs"),
-          );
-        const indent =
-          hasLongCriticalTags && !narrow && baseIndent === "    " ? "  " : baseIndent;
+        // In an explicitly narrow panel, protect the full owner-stop and
+        // active-elsewhere labels even if a leaf has to give up its fold gutter.
+        const compactLeaf = width <= 36 && ag.delegatedChildren.length === 0 &&
+          !ag.delegatedDegraded && ag.tags.some((tag) =>
+            tag === "stopped-by-owner" || tag === "active ailleurs");
+        const indent = compactLeaf && baseIndent === "    " ? "  " : baseIndent;
         const hasChildren = ag.delegatedChildren.length > 0 || ag.delegatedDegraded;
         const foldSymbol = hasChildren ? (entry.delegatedExpanded ? "▾" : "▸") : undefined;
         const countSuffix = hasChildren
           ? ag.delegatedDegraded
             ? ag.delegatedChildren.length > 0
-              ? ` (${ag.delegatedChildren.length} deleg ?)`
-              : " (deleg ?)"
+              ? width >= 48 ? ` (${ag.delegatedChildren.length} deleg ?)` : ` (${ag.delegatedChildren.length}+?)`
+              : width >= 48 ? " (deleg ?)" : " (?)"
             : ` (${ag.delegatedChildren.length})`
           : "";
         const delegKey = ag.sessionId ?? ag.agentKey;
@@ -3593,6 +3598,7 @@ export class RightPanelController {
           width,
           indent,
           foldSymbol,
+          reserveFold: !compactLeaf,
           role: ag.role,
           title: ag.label,
           countSuffix,
@@ -3667,7 +3673,8 @@ export class RightPanelController {
             ? "   "
             : "    ";
         const role = normalizeDisplayRole(ch.role) ?? DEFAULT_AGENT_ROLE;
-        const childTags = ch.activationSuspended ? ["suspendu"] : [];
+        const childTags = ch.state === "unavailable" ? ["indisponible"]
+          : ch.activationSuspended ? ["suspendu"] : [];
         const childIds = new Set<string>([ch.id]);
         if (ch.sessionId) childIds.add(ch.sessionId);
         const blockingState = strongestBlockingStateForAgent(this.#snapshot.decisions, childIds);
@@ -3815,7 +3822,7 @@ export class RightPanelController {
         rows.push({
           text:
             isSelected && !this.#monochrome
-              ? `\x1b[7m${fitted}\x1b[0m`
+              ? this.#styleSgr(fitted, "\x1b[7m" + colorAnsi)
               : this.#styleSgr(fitted, colorAnsi),
           hit: { type: "select-decision", index: idx, decisionId: d.id },
           isSelected,
@@ -4430,9 +4437,13 @@ export class RightPanelController {
     if (!cur) return { dirty: false, actions: [] };
 
     if (cur.kind === "portfolio") {
-      if (!cur.isPersistent) return { dirty: false, actions: [] };
+      if (!cur.isPersistent && cur.groupKey !== "view:inactifs") return { dirty: false, actions: [] };
       const nextOpen = mode === "toggle" ? !cur.expanded : mode === "expand";
       if (nextOpen === cur.expanded) return { dirty: false, actions: [] };
+      if (cur.groupKey === "view:inactifs") {
+        this.setConsultationGroupOpen(cur.groupKey, nextOpen);
+        return { dirty: true, actions: [] };
+      }
       if (this.#consultationMode) {
         this.#consultationExpandedGroups.set(cur.groupKey, nextOpen);
       }
@@ -4916,6 +4927,8 @@ export class RightPanelController {
         const fHit = foldZone.action;
         this.#focusZone = "tree";
         this.#notice = undefined;
+        const clicked = this.#treeEntries()[event.y - 2 + this.#sessionScrollOffset];
+        if (clicked) this.#selectTreeNode(clicked.nodeKey);
         if (fHit.type === "toggle-workspace") {
           const collapseKey = `${fHit.groupKey}\u0000${fHit.workspace}`;
           if (fHit.expanded) this.#collapsedWorkspaces.delete(collapseKey);
@@ -5082,6 +5095,12 @@ export class RightPanelController {
                 )
               : this.#snapshot.workspaces.findIndex((ws) => ws.title === hit.tab);
           const ws = idx >= 0 ? this.#snapshot.workspaces[idx] : undefined;
+          if (ws && workspaceKeyOf(ws) === "view:inactifs") {
+            this.#focusZone = "tree";
+            this.#focusPortfolioNode(workspaceKeyOf(ws));
+            this.setConsultationGroupOpen(workspaceKeyOf(ws), hit.open);
+            return { dirty: true, selectionChanged: true, actions: [] };
+          }
           if (ws && !isPersistentPortfolioWorkspace(ws)) {
             return { dirty: false, actions: [] };
           }

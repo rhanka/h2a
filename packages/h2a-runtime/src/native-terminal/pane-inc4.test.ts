@@ -27,6 +27,7 @@ import {
   TrackJournalCache,
   buildLiveRightPanelSnapshot,
   buildManagerRoleByConvId,
+  resolvePanelLayout,
   resolvePinnedRowsForGroup,
 } from "./right-panel-snapshot.js";
 import { runStation, type StationHostClient } from "./station.js";
@@ -123,6 +124,94 @@ const ULID_H1 = "01ARZ3NDEKTSV4RRFFQ69G5H01";
 const ULID_H2 = "01ARZ3NDEKTSV4RRFFQ69G5H02";
 
 describe("Incrément 4 (§3 r4) — Presentation contract", () => {
+  it("keeps full labels aligned and anchors a clicked chevron after scrolling", () => {
+    const out = new FakeTtyOut(120, 18);
+    const groups = Array.from({ length: 16 }, (_, index) => ({
+      title: `P${index}`,
+      open: true,
+      sessions: [{
+        id: `s${index}`,
+        label: index === 14 ? "Sentropic" : index === 15 ? "stp-apps" : `s${index}`,
+        workspace: `workspace-${index}`,
+        role: "conductor",
+        status: "running" as const,
+        controlledElsewhere: true,
+        ...(index === 15 ? {
+          delegatedChildren: [{
+            id: "worker",
+            label: "worker-from-MCP",
+            tool: "codex",
+            state: "registered" as const,
+            origin: "mcp:h2a_run" as const,
+            role: "builder",
+          }],
+        } : {}),
+      }],
+    }));
+    const panel = new RightPanelController({
+      stdout: out,
+      snapshot: buildRightPanelSnapshot({ currentSessionId: "s0", groups, decisions: [] }),
+      autoWidth: true,
+      showPortfolios: true,
+      monochrome: true,
+    });
+    panel.setOpen(true, { focus: true });
+    panel.paint();
+    for (let index = 0; index < 20; index++) panel.handleInput("\x1b[<65;4;6M", { cliMouseEnabled: false });
+    expect(panel.reservedCols()).toBe(44);
+    const row = rowOf(out, "conductor · stp-apps");
+    const folded = paintedRows(out).get(row)!;
+    const leaf = paintedRows(out).get(rowOf(out, "conductor · Sentropic"))!;
+    expect(leaf.indexOf("conductor")).toBe(folded.indexOf("conductor"));
+    expect(folded).toContain("[ailleurs]");
+    expect(leaf).toContain("[ailleurs]");
+    expect(out.text()).not.toContain("worker-from-MCP");
+    const click = panel.handleInput(`\x1b[<0;5;${row}M\x1b[<0;5;${row}m`, { cliMouseEnabled: false });
+    expect(click.actions).toEqual([expect.objectContaining({ type: "toggle-delegated-expander" })]);
+    expect(paintedRows(out).get(rowOf(out, "conductor · stp-apps"))).toContain("▾");
+    for (let index = 0; index < 2; index++) panel.handleInput("\x1b[<65;4;6M", { cliMouseEnabled: false });
+    expect(paintedRows(out).get(rowOf(out, "worker-from-MCP"))).toContain("builder");
+  });
+
+  it("folds the legacy Inactifs entry locally and preserves a keyed homonym", async () => {
+    const home = makeScratchDir("inactive-filter");
+    const registryPath = join(home, "registry.json");
+    writeFileSync(registryPath, JSON.stringify({ version: 1, entries: [] }));
+    const config: RemoteCliConfig = { layout: {
+      groups: [
+        { title: "Autres", open: false, projects: [] },
+        { title: "Inactifs", open: false, projects: ["legacy-inactive"] },
+        { id: ULID_A, title: "Inactifs", open: false, projects: [] },
+      ],
+      inactiveProjects: ["already-inactive"],
+    } };
+    const before = JSON.stringify(config);
+    expect(resolvePanelLayout(config).groups.map((group) => group.id)).toEqual([undefined, ULID_A]);
+    const snapshot = await buildLiveRightPanelSnapshot({
+      currentSessionId: "",
+      consultationMode: true,
+      home,
+      registryPath,
+      config,
+      trackSources: [],
+      collectNative: async () => ({ complete: true, sessions: [], hosts: [] }),
+    });
+    const filter = snapshot.workspaces.find((workspace) => workspace.groupKey === "view:inactifs");
+    expect(filter).toMatchObject({
+      isConfiguredGroup: false,
+      members: ["already-inactive", "legacy-inactive"],
+      open: false,
+    });
+    const out = new FakeTtyOut(120, 45);
+    const panel = new RightPanelController({ stdout: out, snapshot, consultationMode: true });
+    panel.setOpen(true, { focus: true });
+    panel.paint();
+    const row = [...paintedRows(out)].filter(([, line]) => line.includes("▸ Inactifs")).at(-1)![0];
+    expect(panel.handleInput(`\x1b[<0;1;${row}M\x1b[<0;1;${row}m`, { cliMouseEnabled: false }).actions).toEqual([]);
+    expect(rowOf(out, "legacy-inactive")).toBeGreaterThan(row);
+    expect(JSON.stringify(config)).toBe(before);
+  });
+
   it("Test 1: renders portfolio titles without prefix/(N), respects uint order, keeps empty open portfolios, folds closed ones, and isolates ULID homonyms", () => {
     const snap = buildRightPanelSnapshot({
       currentSessionId: "s-k8s",
@@ -295,7 +384,7 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
       const panel = new RightPanelController({
         stdout: out as unknown as NodeJS.WriteStream,
         snapshot: snap,
-        autoWidth: true,
+        ...(totalCols === 80 ? { width: 32 } : { autoWidth: true }),
         side: "left",
         isStatusBarActive: () => false,
       });
@@ -304,7 +393,7 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
 
       const g = panel.geometry();
       expect(g.childCols).toBeGreaterThanOrEqual(40);
-      const expectedPanelWidth = totalCols === 80 ? 32 : totalCols === 120 ? 36 : 60;
+      const expectedPanelWidth = totalCols === 80 ? 32 : totalCols === 120 ? 44 : 60;
       expect(g.reservedCols).toBe(expectedPanelWidth);
 
       const xLines = await renderToXtermLines(out.text(), totalCols, 30, 0, expectedPanelWidth);

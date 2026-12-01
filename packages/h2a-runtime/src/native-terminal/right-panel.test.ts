@@ -925,7 +925,7 @@ describe("station panel width: a bounded share of the terminal, adjustable by ha
   it("should take 30 % of the terminal between 32 and 64 columns", () => {
     expect(autoRightPanelWidth(250)).toBe(RIGHT_PANEL_AUTO_MAX_WIDTH);
     expect(autoRightPanelWidth(160)).toBe(48);
-    expect(autoRightPanelWidth(120)).toBe(36);
+    expect(autoRightPanelWidth(120)).toBe(44);
     expect(autoRightPanelWidth(100)).toBe(RIGHT_PANEL_AUTO_MIN_WIDTH);
     expect(autoRightPanelWidth(0)).toBe(RIGHT_PANEL_DEFAULT_WIDTH);
   });
@@ -958,7 +958,7 @@ describe("station panel width: a bounded share of the terminal, adjustable by ha
     expect(auto.width()).toBe(60);
     expect(auto.childCols(200)).toBe(140);
     out.columns = 120;
-    expect(auto.width()).toBe(36);
+    expect(auto.width()).toBe(44);
     const fixed = new RightPanelController({ stdout: out, snapshot: fixtureSnapshot(), width: 40, autoWidth: true });
     out.columns = 200;
     expect(fixed.width()).toBe(40);
@@ -1064,7 +1064,7 @@ describe("station panel click: one click switches, the help says so", () => {
     panel.paint();
     const narrow = paintedRows(out, mark);
     expect(narrow.get(out.rows)!.trimEnd()).toBe("click: open the session");
-    for (const [, text] of narrow) expect(panelDisplayColumns(text)).toBe(32);
+    for (const [, text] of narrow) expect(panelDisplayColumns(text)).toBe(RIGHT_PANEL_AUTO_MIN_WIDTH);
 
     // Under 16 rows hints are hidden.
     out.rows = 7;

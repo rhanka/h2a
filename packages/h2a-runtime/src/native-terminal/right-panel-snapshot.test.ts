@@ -1,5 +1,5 @@
 import { execFile as execFileCb } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -263,6 +263,35 @@ async function initTrackJournalWithRealEvents(repoRoot: string): Promise<{
 }
 
 describe("right-panel-snapshot — Étape 1/3/4/5 live projection & Track cache (02-L0.5a)", () => {
+  it("cancels a running Track read at detach and does not start a follow-up subprocess", async () => {
+    const repoRoot = makeTempDir("panel-track-detach-");
+    const trackDir = join(repoRoot, ".track");
+    mkdirSync(trackDir);
+    writeFileSync(join(trackDir, "events.jsonl"), "");
+    const ready = join(repoRoot, "track-started");
+    const controller = new AbortController();
+    const cache = new TrackJournalCache({
+      signal: controller.signal,
+      timeoutMs: 1500,
+      target: {
+        command: process.execPath,
+        prefixArgs: ["-e", 'require("fs").writeFileSync(process.argv[1], "ready"); setInterval(() => {}, 1000);', "--", ready],
+      },
+    });
+    const read = cache.runCachedJson({ trackDir, args: [] });
+    try {
+      await expect.poll(() => existsSync(ready), { timeout: 1000 }).toBe(true);
+    } finally {
+      controller.abort();
+    }
+    const detachedAt = performance.now();
+    expect(await read).toMatchObject({ ok: false });
+    expect(performance.now() - detachedAt).toBeLessThan(500);
+    rmSync(ready);
+    expect(await cache.runCachedJson({ trackDir, args: [] })).toMatchObject({ ok: false });
+    expect(existsSync(ready)).toBe(false);
+  });
+
   it("projects 15 sessions in one explicit group (uncapped) + 3 ungrouped projects in stable 'other' tab, excluding delegated", async () => {
     const home = makeTempDir("h2a-panel-snap-");
     const registryPath = join(home, "registry.json");

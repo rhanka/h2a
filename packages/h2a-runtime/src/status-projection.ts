@@ -91,6 +91,7 @@ export interface H2AMcpDelegationAttestationV1 {
   readonly origin: "mcp:h2a_run";
   readonly delegatorInstance: string;
   readonly delegatorTmuxSession: string;
+  readonly recordedAt?: string;
 }
 
 export interface H2AStatusRuntimeProjectionV1 {
@@ -1069,6 +1070,7 @@ export function readMcpAttestationsFromStore(
         origin: "mcp:h2a_run",
         delegatorInstance: row.delegatorInstance,
         delegatorTmuxSession: row.delegatorTmuxSession,
+        recordedAt: row.recordedAt,
       });
     }
     return { values, known: true };

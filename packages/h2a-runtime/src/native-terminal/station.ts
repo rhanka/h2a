@@ -103,6 +103,7 @@ import {
   buildLiveRightPanelSnapshot,
   buildManagerRoleByConvId,
   resolveLocalSnapshotPartition,
+  resolvePanelLayout,
   resolvePinnedRowsForGroup,
   safePinnedRunSlug,
   type BuildLiveRightPanelSnapshotOptions,
@@ -135,6 +136,7 @@ import {
   PROVENANCE_INDETERMINATE_LABEL,
   SubagentRegistryProjector,
   checkSubagentRevocationFresh,
+  resolvePanelH2aRoot,
 } from "./subagent-projection.js";
 import { readMcpAttestationsFromStore } from "../status-projection.js";
 import {
@@ -166,10 +168,10 @@ import {
   normalizeLayoutConfig,
   readRemoteConfig,
   resolvePanelSide,
-  setLayoutGroupOpen,
   type RemoteCliConfig,
   type SetLayoutGroupOpenResult,
 } from "../config.js";
+import { writePortfolioOpen } from "./portfolio-open-writer.js";
 import { humanOutputText, resolveHumanOutputLocale } from "../human-output.js";
 
 const ESC = "\x1b";
@@ -344,7 +346,7 @@ export type StationRuntime = {
    */
   execH2a?(request: StationCliRequest): Promise<StationCliResult>;
   /** Persist a portfolio group's open/closed choice (`layout.groups[].open`). */
-  setPortfolioOpen?(groupKey: string, open: boolean): SetLayoutGroupOpenResult | void;
+  setPortfolioOpen?(groupKey: string, open: boolean): SetLayoutGroupOpenResult | void | Promise<SetLayoutGroupOpenResult | void>;
 };
 
 export type StationRefusalReason =
@@ -731,6 +733,7 @@ class Station {
   #titlePushed = false;
   #recoveryView: { view: DraftRecoveryView; ref: StationDraftRef } | undefined;
   #trackCache: TrackJournalCache | undefined;
+  readonly #backgroundReads = new AbortController();
   /** S2: the station provides the transcript-scan cache (partitioned, 60 s TTL). */
   #scanCache = new TranscriptScanCache();
   /** L3.3: local `(owner, nodeId)` partitioned snapshot cache (non-authorizing). */
@@ -770,7 +773,8 @@ class Station {
   /** True while the launch walks its candidates (no card per refusal). */
   #quietRefusals = false;
   /** Optimistic/in-memory portfolio open overrides keyed by canonical groupKey until reload settles. */
-  #portfolioOverrides = new Map<string, { open: boolean; seq: number }>();
+  #portfolioOverrides = new Map<string, { open: boolean; savedAt?: number }>();
+  #portfolioWriteQueue: Promise<void> = Promise.resolve();
   /** Tracks previous portfolio open state per canonical groupKey to react to external open/close. */
   #previousWorkspaceOpen = new Map<string, boolean>();
   /** Tracks whether each workspace finished lazy hydration (keyed by canonical groupKey). */
@@ -1183,17 +1187,13 @@ class Station {
       const wKey = workspaceKeyOf(ws);
       const override = this.#portfolioOverrides.get(wKey);
       if (override === undefined) return ws;
-      // When reading real `config.json` from disk (`!hasExplicitConfig`), any
-      // refresh started AFTER our synchronous `setLayoutGroupOpen` write has
-      // already read disk state — including external CLI open/close mutations.
-      if (!hasExplicitConfig && loadSeq !== undefined && loadSeq > override.seq) {
+      // A refresh started after a successful write can observe external edits.
+      if (!hasExplicitConfig && loadSeq !== undefined &&
+          override.savedAt !== undefined && loadSeq > override.savedAt) {
         this.#portfolioOverrides.delete(wKey);
         return ws;
       }
-      if ((ws.open !== false) === override.open && !hasExplicitConfig) {
-        this.#portfolioOverrides.delete(wKey);
-        return ws;
-      }
+      if ((ws.open !== false) === override.open) return ws;
       changed = true;
       return { ...ws, open: override.open };
     });
@@ -1257,7 +1257,7 @@ class Station {
         config = undefined;
       }
     }
-    const layoutCfg = normalizeLayoutConfig(config?.layout);
+    const layoutCfg = resolvePanelLayout(config);
     const localIndexed: Array<{ group: (typeof layoutCfg.groups)[number]; index: number }> = [];
     for (let idx = 0; idx < layoutCfg.groups.length; idx += 1) {
       const g = layoutCfg.groups[idx]!;
@@ -1340,7 +1340,7 @@ class Station {
       });
       if (
         layoutCfg.inactiveProjects.length > 0 &&
-        !workspaces.some((w) => w.title === "Inactifs")
+        !workspaces.some((w) => w.groupKey === SYNTHETIC_INACTIFS_GROUP_KEY)
       ) {
         workspaces.push({
           title: "Inactifs",
@@ -1437,7 +1437,7 @@ class Station {
     });
     if (
       layoutCfg.inactiveProjects.length > 0 &&
-      !workspaces.some((w) => w.title === "Inactifs")
+      !workspaces.some((w) => w.groupKey === SYNTHETIC_INACTIFS_GROUP_KEY)
     ) {
       workspaces.push({
         title: "Inactifs",
@@ -1491,6 +1491,7 @@ class Station {
         ...(env !== undefined ? { env } : {}),
         nowMs: this.#runtime.now(),
         seenDecisionKeys,
+        signal: this.#backgroundReads.signal,
         ...(this.#trackCache !== undefined ? { trackCache: this.#trackCache } : {}),
         subagentProjector: this.#subagentProjector,
         // S2: the station never reads tmux: the photo scope is
@@ -1944,6 +1945,7 @@ class Station {
       if (
         this.#started &&
         !this.#consultationMode &&
+        !(this.#portfolioOverrides.has(wKey) && this.#portfolioOverrides.get(wKey)?.savedAt === undefined) &&
         snapshot.cached !== true &&
         workspace.cached !== true &&
         isOpen &&
@@ -2345,15 +2347,12 @@ class Station {
     }
   }
 
-  #persistPortfolioOpen(
+  async #persistPortfolioOpen(
     targetKey: string,
-    fallbackTitle: string,
     open: boolean,
-  ): SetLayoutGroupOpenResult {
+  ): Promise<SetLayoutGroupOpenResult> {
     try {
-      const raw = this.#runtime.setPortfolioOpen
-        ? this.#runtime.setPortfolioOpen(targetKey, open)
-        : setLayoutGroupOpen(targetKey, open);
+      const raw = await (this.#runtime.setPortfolioOpen ?? writePortfolioOpen)(targetKey, open);
       if (raw === undefined) {
         // Legacy test double without a return value.
         return { ok: true, status: "saved", found: true, changed: true, groupKey: targetKey };
@@ -2387,33 +2386,34 @@ class Station {
       return;
     }
 
-    // ARCH.md §1 L1.1 & Inc2: persist `open` to `config.json` in BOTH normal
-    // and `--lazy` (consultation) modes. Never absorb errors; cancel any
-    // optimistic display when persistence fails.
     const persistArg =
       this.#runtime.setPortfolioOpen && ws?.groupKey === undefined && explicitGroupKey === undefined
         ? displayTitle
         : groupKey;
-    const result = this.#persistPortfolioOpen(persistArg, displayTitle, open);
-    if (!result.ok) {
-      // Cancel optimistic UI immediately so display matches persisted state.
+    if (ws?.permanent === true && !open) {
       this.#panel.setConsultationGroupOpen(groupKey, undefined);
-      this.#redecorate();
-      const cardText =
-        result.status === "permanent"
-          ? `${displayTitle}: portfolio permanent (ne peut pas être fermé)`
-          : result.status === "ambiguous"
-            ? `${displayTitle}: clé de portfolio ambiguë${result.matches && result.matches.length > 0 ? ` (${result.matches.join(", ")})` : ""}`
-            : result.status === "not-found"
-              ? `${displayTitle}: portfolio introuvable`
-              : `${displayTitle}: échec d'enregistrement (${result.reason ?? "erreur d'écriture"})`;
-      this.#emit({ type: "card", kind: "absent", sessionId: groupKey, text: cardText });
-      this.#showCard([cardText], this.#t("station.card.dismiss"));
+      const message = displayTitle + ": portefeuille permanent";
+      this.#emit({ type: "card", kind: "absent", sessionId: groupKey, text: message });
+      this.#panel.setPortfolioWriteError(message);
       return;
     }
 
-    const seq = ++this.#snapshotSeq;
-    this.#portfolioOverrides.set(groupKey, { open, seq });
+    const override: { open: boolean; savedAt?: number } = { open };
+    this.#portfolioOverrides.set(groupKey, override);
+    this.#panel.setPortfolioWriteError(undefined);
+    this.#portfolioWriteQueue = this.#portfolioWriteQueue.then(async () => {
+      if (this.#ended || this.#closing) return;
+      const result = await this.#persistPortfolioOpen(persistArg, open);
+      if (this.#ended || this.#closing || this.#portfolioOverrides.get(groupKey) !== override) return;
+      if (!result.ok) {
+        const message = displayTitle + ": échec d'enregistrement (" + (result.reason ?? result.status) + ")";
+        this.#emit({ type: "card", kind: "absent", sessionId: groupKey, text: message });
+        this.#panel.setPortfolioWriteError(message);
+        return;
+      }
+      override.savedAt = ++this.#snapshotSeq;
+      if (!this.#consultationMode && open) void this.#openPortfolioAndQueue(groupKey, displayTitle);
+    });
     this.#previousWorkspaceOpen.set(groupKey, open);
 
     if (!open) {
@@ -2474,7 +2474,6 @@ class Station {
       this.#panel.selectTabByKey(groupKey);
       this.#redecorate();
     }
-    void this.#openPortfolioAndQueue(groupKey, displayTitle);
   }
 
   async #openPortfolioAndQueue(groupKey: string, fallbackTitle?: string): Promise<void> {
@@ -3790,11 +3789,11 @@ class Station {
     }
 
     const snapshotOpts = this.#options.panel?.snapshotOptions;
-    const h2aRoot =
+    const h2aRoot = resolvePanelH2aRoot(
+      snapshotOpts?.home ?? homedir(),
       snapshotOpts?.h2aRoot ??
-      snapshotOpts?.env?.H2A_ROOT ??
-      this.#options.panel?.env?.H2A_ROOT ??
-      process.env.H2A_ROOT;
+        (snapshotOpts?.env ?? this.#options.panel?.env ?? process.env).H2A_ROOT,
+    );
 
     const idsToCheck = [
       childId,
@@ -5363,7 +5362,7 @@ class Station {
       },
     });
     this.#trackCache =
-      options?.snapshotOptions?.trackCache ?? new TrackJournalCache({ env });
+      options?.snapshotOptions?.trackCache ?? new TrackJournalCache({ env, signal: this.#backgroundReads.signal });
     this.#refresher = new RightPanelSnapshotRefresher({
       currentSessionId: () => this.#displayed?.id,
       initialSnapshot: initial,
@@ -5794,6 +5793,7 @@ class Station {
         stdin.pause();
         const view = this.#view;
         this.#refresher.dispose();
+        this.#backgroundReads.abort();
         this.#panel.dispose();
         if (view) {
           view.detached = true;

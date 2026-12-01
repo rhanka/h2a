@@ -87,7 +87,7 @@ import {
   buildLiveRightPanelSnapshot,
   type BuildLiveRightPanelSnapshotOptions,
 } from "./right-panel-snapshot.js";
-import { readRemoteConfig, resolvePanelSide, setLayoutGroupOpen } from "../config.js";
+import { readRemoteConfig, resolvePanelSide } from "../config.js";
 import {
   CLIENT_TERMINAL_RESET_SEQUENCE,
   enterRawOutputTty,
@@ -593,7 +593,6 @@ function defaultStationRuntime(pinnedSocket?: string): StationRuntime {
     connect: (socketPath) => connectExisting(socketPath, false),
     proveAbsent: proveNativeTerminalEndpointAbsent,
     execH2a: stationExecH2a,
-    setPortfolioOpen: (groupKey, open) => setLayoutGroupOpen(groupKey, open),
   };
 }
 
