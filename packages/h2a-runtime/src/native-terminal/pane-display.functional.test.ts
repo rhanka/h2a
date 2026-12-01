@@ -25,7 +25,7 @@ setupNativeTestEnvironment(afterAll);
  */
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -319,7 +319,15 @@ async function createFixture(opts: { cols: number; rows: number; sessions: reado
     for (const name of files) all.push(...(await readFile(join(directory, name), "utf8")).split("\n").filter(Boolean));
     return all;
   };
-  return { directory, client, create, station, received };
+  return { directory, client, create, station, received, statePath };
+}
+
+/** Measures go to the log, and to PANE_DISPLAY_MEASURES when set (demo report). */
+async function measure(values: Record<string, unknown>): Promise<void> {
+  const line = JSON.stringify(values);
+  console.log(line);
+  const file = process.env["PANE_DISPLAY_MEASURES"];
+  if (file) await appendFile(file, `${line}\n`);
 }
 
 function p95(samples: readonly number[]): number {
@@ -408,7 +416,7 @@ describe.skipIf(process.platform !== "linux")("pane display — real host, real 
     expect(scrollbackAdded).toBe(0);
     // Measured (targets 50 ms provisional, 120 ms exact, 150 ms input on the
     // workstation; the bound here only guards against a regression on CI).
-    console.log(JSON.stringify({ firstImageP95: p95(firstImage), inputOpenP95: p95(inputOpen), firstImage, inputOpen }));
+    await measure({ firstImageP95: p95(firstImage), inputOpenP95: p95(inputOpen), firstImage, inputOpen });
     expect(p95(firstImage)).toBeLessThan(1_000);
 
     // History on demand: the wheel opens it in the pane, page by page.
@@ -426,7 +434,7 @@ describe.skipIf(process.platform !== "linux")("pane display — real host, real 
     // End goes back to the live screen in one paint.
     outer.terminal.write("\x1b[F");
     await outer.when(() => outer.session(44).startsWith(`${displayed} PRÊT>`), 10_000, "live again");
-    console.log(JSON.stringify({ historyFirstPageMs: historyMs }));
+    await measure({ historyFirstPageMs: historyMs });
     expect(historyMs).toBeLessThan(2_000);
 
     // The explicit command pours the history into the outer scrollback.
@@ -476,24 +484,27 @@ describe.skipIf(process.platform !== "linux")("pane display — real host, real 
     // The boot redraws were never streamed: their colour never reached the terminal.
     expect(outer.output()).not.toContain("38;5;201");
     const lastBootByte = slowCreated + 2_500;
-    console.log(JSON.stringify({ revealAfterBootMs: live - lastBootByte, cardMs: card - slowCreated }));
+    await measure({ revealAfterBootMs: live - lastBootByte, cardMs: card - slowCreated });
     expect(live - lastBootByte).toBeLessThan(2_000);
     outer.terminal.write("\x1c");
     await until(outer.ended, 10_000, "close");
 
     // 2. A CLI that never settles: live 5 s after its start at the latest.
+    // (A new station without memory opens on the most recent session.)
+    await rm(f.statePath, { force: true });
     const neverCreated = performance.now();
     await f.create(sessions[1]!);
     outer = f.station();
     await outer.when(() => outer.screen().some((t) => t.includes("never is starting")), 20_000, "card of never");
     const neverLive = await outer.when(() => outer.output().includes("38;5;201"), 10_000, "live spinner");
-    console.log(JSON.stringify({ deadlineMs: neverLive - neverCreated }));
+    await measure({ deadlineMs: neverLive - neverCreated });
     expect(neverLive - neverCreated).toBeGreaterThanOrEqual(4_500);
     expect(neverLive - neverCreated).toBeLessThan(7_000);
     outer.terminal.write("\x1c");
     await until(outer.ended, 10_000, "close");
 
     // 3. Enter forces the live display at once, and never reaches the CLI.
+    await rm(f.statePath, { force: true });
     await f.create(sessions[2]!);
     outer = f.station();
     await outer.when(() => outer.screen().some((t) => t.includes("forced is starting")), 20_000, "card of forced");
@@ -502,7 +513,7 @@ describe.skipIf(process.platform !== "linux")("pane display — real host, real 
     const enter = performance.now();
     outer.terminal.write("\r");
     const forced = await outer.when(() => outer.since(mark).includes("38;5;201"), 5_000, "forced live");
-    console.log(JSON.stringify({ forceShowMs: forced - enter }));
+    await measure({ forceShowMs: forced - enter });
     expect(forced - enter).toBeLessThan(1_000);
     await sleep(300);
     expect(await f.received()).toEqual([]);
