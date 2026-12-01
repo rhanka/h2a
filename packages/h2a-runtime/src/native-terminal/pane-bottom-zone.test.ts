@@ -370,7 +370,7 @@ class FakeInput extends EventEmitter {
 
 function stationConfig(): RemoteCliConfig {
   const groups = [
-    { title: "Transverse", order: 0, open: true, projects: ["poc-k8s", "ubuntu"], pinned: [
+    { title: "Transverse", order: 0, open: true, projects: ["p46-abc", "ubuntu"], pinned: [
       { convId: "f0000000-0000-4000-8000-000000001074", label: "K8s" },
       { convId: "f0000000-0000-4000-8000-000000000931", label: "swarm" },
     ] },

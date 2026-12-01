@@ -783,7 +783,7 @@ describe("L5 acceptance row 2: missing, empty, and legacy pin flags", () => {
           title: "Transverse",
           permanent: true,
           order: 0,
-          projects: ["poc-k8s"],
+          projects: ["p46-abc"],
           open: true,
           pinned: [pin("f0000000-0000-4000-8000-000000001074", "K8s")],
         },
@@ -813,7 +813,7 @@ describe("L5 acceptance row 2: missing, empty, and legacy pin flags", () => {
       h2aRoot: isoRoot("l5-row2-sup"),
       verifiedLocalOwner: true,
       resolveWorkspace: (_group, pinLocal) =>
-        pinLocal.convId === "f0000000-0000-4000-8000-000000001074" ? "poc-k8s" : "sentropic",
+        pinLocal.convId === "f0000000-0000-4000-8000-000000001074" ? "p46-abc" : "sentropic",
     });
     expect(plan.p0Suspended).toBe(true);
     expect(plan.p0SuspendedReason).toBe(P0_SUPERVISOR_SUSPENDED_REASON);

@@ -13,7 +13,7 @@
       "open": true,
       "workspaces": [
         {
-          "project": "poc-k8s",
+          "project": "p46-abc",
           "conductor": "k8s",
           "status": "active",
           "pinned": true,

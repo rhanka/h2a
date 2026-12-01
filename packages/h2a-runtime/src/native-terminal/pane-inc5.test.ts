@@ -465,7 +465,7 @@ describe("L5 acceptance row 4: owner stops are never relaunched (even swarm)", (
         ? { ...d, group: { ...d.group, open: false } }
         : d,
     );
-    const entries = [stoppedEntry("f0000000-0000-4000-8000-000000000480", "immo")];
+    const entries = [stoppedEntry("f0000000-0000-4000-8000-000000000480", "p47x")];
     const resolveWorkspace = (_group: LayoutGroup, pin: LocalPin): string | undefined =>
       migrated.copies.byConvId.get(pin.convId)?.project;
     const base = {

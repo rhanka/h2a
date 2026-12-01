@@ -440,7 +440,7 @@ describe("planRelaunch", () => {
   });
 
   it("skips sessions with no convId rather than guessing", () => {
-    const plan = planRelaunch([deadClaude("opendb")]);
+    const plan = planRelaunch([deadClaude("p08-ab")]);
     expect(plan.actions).toEqual([]);
     expect(plan.skipped[0]?.reason).toMatch(/no convId/);
   });
