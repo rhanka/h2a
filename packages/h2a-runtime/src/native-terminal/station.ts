@@ -125,6 +125,7 @@ import {
   readStationState,
   rememberedSessionForGroup,
   withActiveTab,
+  withBottomPercent,
   withCompatGuard,
   withDisplayedSession,
   withPanelWidth,
@@ -843,6 +844,25 @@ class Station {
     this.#state = next;
     if (this.#consultationMode) return;
     if (this.#options.statePath !== undefined) writeStationState(this.#options.statePath, next);
+  }
+
+  /**
+   * Remember the Décisions/Suivi share chosen by hand. Atomic rename, last
+   * writer wins, no lock: a refused write (read-only HOME) is silent and the
+   * panel keeps the share for this run. In consultation the in-memory tab
+   * choices are never written: only this field is merged into the file.
+   */
+  #persistBottomPercent(percent: number): void {
+    if (!this.#consultationMode) {
+      this.#persist(withBottomPercent(this.#state, percent));
+      return;
+    }
+    this.#state = withBottomPercent(this.#state, percent);
+    const path = this.#options.statePath;
+    if (path === undefined) return;
+    const onDisk = readStationState(path);
+    if (onDisk.status === "unreadable") return;
+    writeStationState(path, withBottomPercent(onDisk.state, percent));
   }
 
   #wakeLoop(): void {
@@ -2919,6 +2939,8 @@ class Station {
       } else if (action.type === "activate-extra-row") {
         this.#humanActivatedLine = true;
         this.#activateExtraRow(action.sessionId, action.rowId);
+      } else if (action.type === "resize-bottom") {
+        if (action.commit) this.#persistBottomPercent(action.percent);
       } else if (action.type === "resize-panel") {
         // The width chosen by hand is remembered; the session follows it.
         this.#persist(withPanelWidth(this.#state, action.width));
@@ -5339,6 +5361,9 @@ class Station {
       ...(explicitWidth !== undefined ? { width: explicitWidth } : { autoWidth: true }),
       ...(explicitWidth === undefined && this.#state.panelWidth !== undefined
         ? { userWidth: this.#state.panelWidth }
+        : {}),
+      ...(this.#state.bottomPercent !== undefined
+        ? { bottomPercent: this.#state.bottomPercent }
         : {}),
       resizable: true,
       clickActivates: true,
