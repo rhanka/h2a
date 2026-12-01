@@ -4,6 +4,7 @@
   "defaultSeconds": 3.0,
   "files": {
     "packages/h2a/test/drive-consent-index.test.js": 144.7,
+    "packages/h2a/test/central-unmanaged-handover.test.js": 240.0,
     "packages/h2a/test/registry-upgrade-prefix.test.js": 270.0,
     "packages/h2a/test/native-inventory-absence.test.js": 108.5,
     "packages/h2a/test/install-skills-hosts.test.js": 96.3,

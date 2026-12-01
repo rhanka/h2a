@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { prefixLayout } from '../handover/authority.js';
+import { isExclusiveUserPrivateGroup } from '../handover/upg-trust.js';
 import { digest } from '../handover/wire.js';
 
 const changed = () => { throw new Error('legacy_installation_changed'); };
@@ -12,18 +13,22 @@ const freeze = value => {
   for (const child of Object.values(value)) if (child && typeof child === 'object') freeze(child);
   return Object.freeze(value);
 };
-function directory(path) {
+// Group write is owner-only write under a proven exclusive User Private Group
+// (umask 0002, the npm -g default there); world write never is. Opt-in only.
+const untrustedWrite = (info, upg) => Boolean(info.mode & 0o002) ||
+  (Boolean(info.mode & 0o020) && !(upg && isExclusiveUserPrivateGroup(info)));
+function directory(path, upg = false) {
   const info = fs.lstatSync(path);
-  if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o022)) {
+  if (!info.isDirectory() || info.uid !== process.getuid() || untrustedWrite(info, upg)) {
     throw new Error('legacy_directory_unqualified');
   }
   // Child creation (the compatible lock, I, staging) does not change the
   // directory's authority. Do not bind payload evidence to its mtime/nlink.
   return { dev: info.dev, ino: info.ino, uid: info.uid, mode: info.mode };
 }
-function file(path) {
+function file(path, upg = false) {
   const qualify = info => {
-    if (!info.isFile() || info.nlink !== 1 || info.uid !== process.getuid() || (info.mode & 0o022)) {
+    if (!info.isFile() || info.nlink !== 1 || info.uid !== process.getuid() || untrustedWrite(info, upg)) {
       throw new Error('legacy_file_unqualified');
     }
     return stamp(info);
@@ -51,7 +56,8 @@ const withoutBytes = ({ bytes, ...value }) => value;
 
 // This is physical provenance, not publisher authentication or H4 authority.
 // Never query the caller's npm configuration or execute the package being read.
-export function inspectLegacyInstallation({ prefix, entrypoint, legacyPrefix }) {
+export function inspectLegacyInstallation({ prefix, entrypoint, legacyPrefix, allowUserPrivateGroup = false }) {
+  const upg = allowUserPrivateGroup === true;
   if (![prefix, entrypoint, legacyPrefix].every(value => typeof value === 'string' && isAbsolute(value))) {
     throw new Error('legacy_installation_paths_required');
   }
@@ -66,8 +72,8 @@ export function inspectLegacyInstallation({ prefix, entrypoint, legacyPrefix }) 
   const directories = [layout.canonicalPrefix, join(layout.canonicalPrefix, 'lib'),
     join(layout.canonicalPrefix, 'lib/node_modules'), join(layout.canonicalPrefix, 'lib/node_modules/@sentropic'),
     packageDirectory, join(packageDirectory, 'dist'), join(layout.canonicalPrefix, 'bin')];
-  const directoryEvidence = directories.map(path => ({ path, ...directory(path) }));
-  const metadataPath = join(packageDirectory, 'package.json'), metadata = file(metadataPath), executable = file(entry);
+  const directoryEvidence = directories.map(path => ({ path, ...directory(path, upg) }));
+  const metadataPath = join(packageDirectory, 'package.json'), metadata = file(metadataPath, upg), executable = file(entry, upg);
   let pkg;
   try { pkg = JSON.parse(metadata.bytes); } catch { throw new Error('legacy_package_metadata_invalid'); }
   const bin = typeof pkg?.bin === 'string' ? pkg.bin : pkg?.bin?.h2a;
@@ -77,10 +83,10 @@ export function inspectLegacyInstallation({ prefix, entrypoint, legacyPrefix }) 
   const commandPath = join(layout.canonicalPrefix, 'bin/h2a'), originalCommand = command(commandPath, entry);
   // Reads do not form a transaction. Reject a changed observation rather than
   // certifying a mixture of two npm installations or two command links.
-  if (!same(withoutBytes(metadata), withoutBytes(file(metadataPath))) ||
-    !same(withoutBytes(executable), withoutBytes(file(entry))) ||
+  if (!same(withoutBytes(metadata), withoutBytes(file(metadataPath, upg))) ||
+    !same(withoutBytes(executable), withoutBytes(file(entry, upg))) ||
     !same(originalCommand, command(commandPath, entry)) ||
-    directoryEvidence.some(row => !same(row, { path: row.path, ...directory(row.path) })) ||
+    directoryEvidence.some(row => !same(row, { path: row.path, ...directory(row.path, upg) })) ||
     fs.realpathSync(requestedEntry) !== entry) changed();
   try {
     const final = prefixLayout(prefix, legacyPrefix, process.getuid());
@@ -90,7 +96,8 @@ export function inspectLegacyInstallation({ prefix, entrypoint, legacyPrefix }) 
     uid: layout.uid, packageDirectory, entrypoint: entry, packageVersion: pkg.version,
     requestedPrefix: resolve(prefix), legacyPrefix: resolve(legacyPrefix), requestedEntry,
     directories: directoryEvidence, metadata: withoutBytes(metadata), entry: withoutBytes(executable),
-    commandPath, command: originalCommand, lateLoadSafety: 'unverified', managedImage: false };
+    commandPath, command: originalCommand, lateLoadSafety: 'unverified', managedImage: false,
+    ...(upg ? { userPrivateGroup: true } : {}) };
   return freeze(evidence);
 }
 
@@ -99,7 +106,8 @@ export function inspectLegacyInstallation({ prefix, entrypoint, legacyPrefix }) 
 export function assertLegacyInstallationUnchanged(evidence) {
   let observed;
   try { observed = inspectLegacyInstallation({ prefix: evidence.requestedPrefix,
-    entrypoint: evidence.requestedEntry, legacyPrefix: evidence.legacyPrefix }); }
+    entrypoint: evidence.requestedEntry, legacyPrefix: evidence.legacyPrefix,
+    allowUserPrivateGroup: evidence.userPrivateGroup === true }); }
   catch (cause) { throw new Error('legacy_installation_changed', { cause }); }
   if (!same(observed, evidence)) changed();
   return observed;

@@ -274,7 +274,12 @@ const IDENTITY_INDEPENDENT_TOOLS = new Set<string>([
   "h2a_focus_template",
   // LH-03: remote-control status is a read; off and kill stay
   // identity-gated.
-  "h2a_remote_status"
+  "h2a_remote_status",
+  // Unmanaged central handover: status and check are reads. execute guards
+  // the caller identity and role inside the handler (identity_pending is
+  // reported there as a retryable refusal).
+  "h2a_central_status",
+  "h2a_central_handover"
 ]);
 
 /** A bounded typed error emitted for a guarded tool while identity is pending. */
@@ -589,6 +594,17 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
         return handleRemoteOff(store.paths.root, args as never);
       case "h2a_remote_kill":
         return handleRemoteKill(store.paths.root);
+      case "h2a_central_status":
+        return import("../unmanaged-handover.js").then(({ centralStatusReport }) => centralStatusReport({}))
+          .then(result => result, (error: unknown) => ({ error: `h2a_central_status: ${error instanceof Error ? error.message : String(error)}` }));
+      case "h2a_central_handover":
+        // R5: the role is read from the EFFECTIVE registry view (registration
+        // roles ∪ provisioned org-membership grants, DEC-109/110) of the
+        // identity this attachment resolved; never from tool arguments.
+        return Promise.all([import("../unmanaged-handover.js"), import("../../org.js")]).then(([{ centralHandoverTool }, { effectiveOrgInstances }]) => centralHandoverTool(args, {
+          identity: identityStatus() as { state: string; instance?: string },
+          rolesOf: instance => effectiveOrgInstances(store.listInstances(), store.listOrgMembership()).find(entry => entry.instance === instance)?.roles
+        })).then(result => result, (error: unknown) => ({ error: `h2a_central_handover: ${error instanceof Error ? error.message : String(error)}` }));
       case "h2a_run":
         {
           const delegation = options.delegationContext?.();
