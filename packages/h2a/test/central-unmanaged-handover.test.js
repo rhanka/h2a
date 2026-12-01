@@ -1,0 +1,577 @@
+// Sanctioned MCP central handover for unmanaged (npm -g) installations.
+// Every world is a throwaway HOME / runtime base / npm prefix under TMPDIR:
+// no live central, socket, pid or workspace of the host is ever touched.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { PassThrough } from "node:stream";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { bridgeCentralMcpStdio } from "../dist/runtime/mcp-central-client.js";
+import { captureCentralAttachment } from "../dist/runtime/mcp-central-context.js";
+import { canonicalRootPath, currentIdentity, ownerLiveness } from "../dist/runtime/handover/admission.js";
+import { readCentralClientMarker } from "../dist/runtime/mcp-central-discovery.js";
+import { startCentralMcpServer } from "../dist/runtime/mcp-central.js";
+import { centralOperator } from "../dist/runtime/mcp-central-operator.js";
+import { runUnmanagedHandover, handoverTracePath } from "../dist/runtime/unmanaged-handover.js";
+import { HandoverGate, handoverRefusal } from "../dist/runtime/handover/unmanaged-gate.js";
+import { DriftSensor } from "../dist/runtime/handover/unmanaged-install.js";
+import { CatalogueView, describeCatalogue } from "../dist/runtime/handover/catalogue.js";
+import { readState, publishState } from "../dist/runtime/handover/state.js";
+import { createLocalStore } from "../dist/runtime/local-files/index.js";
+import { runCentralMcpServe } from "../dist/cli.js";
+import { qualificationRoot } from "./helpers/qual-env.js";
+
+const PKG = fileURLToPath(new URL("../", import.meta.url));
+const REPO_NODE_MODULES = fileURLToPath(new URL("../../../node_modules", import.meta.url));
+const LEGACY_FIXTURE = fileURLToPath(new URL("./fixtures/central-legacy-source.mjs", import.meta.url));
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// ---------------------------------------------------------------- worlds
+
+// h2a_run refuses durable agent workspaces under the OS temporary directory:
+// worlds that launch runs live under the repository qualification root.
+function createWorld(label, { durableWorkspace = false } = {}) {
+  const base = durableWorkspace ? join(qualificationRoot, "central-unmanaged-handover") : tmpdir();
+  mkdirSync(base, { recursive: true });
+  const dir = mkdtempSync(join(base, `h2a-uh-${label}-`));
+  chmodSync(dir, 0o700);
+  const home = join(dir, "home"), runtime = join(dir, "run"), repo = join(dir, "repo");
+  const prefix = join(home, ".npm-global"), rootDir = join(home, "h2a-workspace", ".h2a");
+  for (const path of [home, runtime, repo, prefix, rootDir, join(home, ".config")]) mkdirSync(path, { recursive: true, mode: 0o700 });
+  const env = {
+    PATH: `${join(prefix, "bin")}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+    HOME: home, XDG_CONFIG_HOME: join(home, ".config"), XDG_RUNTIME_DIR: runtime, H2A_ROOT: rootDir,
+    H2A_MCP_CENTRAL: "1", H2A_MCP_CENTRAL_SYSTEMD_SCOPE: "0", H2A_MCP_CENTRAL_QUIET_SCOPE_FALLBACK: "1",
+    H2A_CENTRAL_DRIFT_POLL_MS: "200", TMPDIR: tmpdir(), LANG: "C.UTF-8"
+  };
+  return { label, dir, home, runtime, repo, prefix, root: canonicalRootPath(rootDir), env,
+    entry: join(prefix, "lib/node_modules/@sentropic/h2a/dist/bin.js"),
+    markerPath: join(runtime, "h2a-mcp-central", "marker.json"), stateDirectory: join(runtime, "h2a-mcp-central"),
+    children: [], shims: [] };
+}
+
+/** Emulates `npm i -g @sentropic/h2a@<version>`: staged payload renamed over the old one. */
+function install(world, version, { corruptEntry = false } = {}) {
+  const scope = join(world.prefix, "lib/node_modules/@sentropic");
+  mkdirSync(scope, { recursive: true, mode: 0o755 });
+  const staging = join(scope, `.h2a-staging-${randomUUID()}`);
+  mkdirSync(staging, { mode: 0o755 });
+  cpSync(join(PKG, "dist"), join(staging, "dist"), { recursive: true });
+  const pkg = JSON.parse(readFileSync(join(PKG, "package.json"), "utf8"));
+  writeFileSync(join(staging, "package.json"), JSON.stringify({ ...pkg, version }, null, 2) + "\n", { mode: 0o644 });
+  for (const name of ["registry", "schema", "skills", "scripts", "hooks", "focus-kit", "vendor", "fixtures", "focus-app", ".claude-plugin", ".codex-plugin"]) {
+    if (existsSync(join(PKG, name))) symlinkSync(join(PKG, name), join(staging, name));
+  }
+  symlinkSync(REPO_NODE_MODULES, join(staging, "node_modules"));
+  if (corruptEntry) writeFileSync(join(staging, "dist/bin.js"), "#!/usr/bin/env node\nthrow new Error('corrupt payload');\n");
+  chmodSync(join(staging, "dist/bin.js"), 0o755);
+  const target = join(scope, "h2a");
+  if (existsSync(target)) {
+    const trash = join(scope, `.h2a-trash-${randomUUID()}`);
+    renameSync(target, trash);
+    rmSync(trash, { recursive: true, force: true });
+  }
+  renameSync(staging, target);
+  const bin = join(world.prefix, "bin");
+  mkdirSync(bin, { recursive: true, mode: 0o755 });
+  if (!existsSync(join(bin, "h2a"))) symlinkSync("../lib/node_modules/@sentropic/h2a/dist/bin.js", join(bin, "h2a"));
+}
+
+function readMarker(world) {
+  try { return readCentralClientMarker(world.markerPath); } catch { return undefined; }
+}
+
+async function waitFor(predicate, { timeoutMs = 30_000, pollMs = 50, describe = "condition" } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  let last;
+  while (Date.now() < deadline) {
+    last = await predicate();
+    if (last) return last;
+    await delay(pollMs);
+  }
+  throw new Error(`timeout waiting for ${describe}`);
+}
+
+async function status(world) {
+  return centralOperator("status", { runtimeBase: world.runtime });
+}
+
+async function waitStatus(world, predicate, describe, timeoutMs = 30_000) {
+  let last;
+  try {
+    return await waitFor(async () => { last = await status(world); return predicate(last) ? last : undefined; }, { timeoutMs, pollMs: 100, describe });
+  } catch (error) { throw new Error(`${error.message} (last=${JSON.stringify(last)?.slice(0, 600)})`); }
+}
+
+function startCliCentral(world, args = []) {
+  const child = spawn(process.execPath, [world.entry, "mcp-central-serve", "--root", world.root, "--runtime-base", world.runtime, ...args],
+    { env: world.env, cwd: world.home, stdio: ["ignore", "ignore", "pipe"] });
+  let stderr = "";
+  child.stderr.on("data", chunk => { stderr += String(chunk); });
+  world.children.push(child);
+  const exited = new Promise(resolve => child.once("exit", (code, signal) => resolve({ code, signal })));
+  return waitFor(() => {
+    if (child.exitCode !== null) throw new Error(`central exited ${child.exitCode}: ${stderr}`);
+    const marker = readMarker(world);
+    return marker?.pid === child.pid ? { child, marker, exited, stderr: () => stderr } : undefined;
+  }, { timeoutMs: 30_000, describe: "central marker" });
+}
+
+function startLegacyCentral(world) {
+  const child = spawn(process.execPath, [LEGACY_FIXTURE, join(world.prefix, "lib/node_modules/@sentropic/h2a/dist"), world.root, world.runtime, world.prefix],
+    { env: world.env, cwd: world.home, stdio: ["ignore", "ignore", "pipe"] });
+  let stderr = "";
+  child.stderr.on("data", chunk => { stderr += String(chunk); });
+  world.children.push(child);
+  const exited = new Promise(resolve => child.once("exit", (code, signal) => resolve({ code, signal })));
+  return waitFor(() => {
+    if (child.exitCode !== null) throw new Error(`legacy central exited ${child.exitCode}: ${stderr}`);
+    const marker = readMarker(world);
+    return marker?.pid === child.pid ? { child, marker, exited, stderr: () => stderr } : undefined;
+  }, { timeoutMs: 30_000, describe: "legacy central marker" });
+}
+
+function runCli(world, args, timeoutMs = 120_000) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [world.entry, ...args], { env: world.env, cwd: world.home, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "", stderr = "";
+    child.stdout.on("data", chunk => { stdout += String(chunk); });
+    child.stderr.on("data", chunk => { stderr += String(chunk); });
+    const timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error(`cli timeout: ${stderr}`)); }, timeoutMs);
+    child.once("exit", code => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
+  });
+}
+
+async function cleanupWorld(world) {
+  await Promise.all(world.shims.map(shim => shim.close().catch(() => {})));
+  // Detached successors are only ever processes of this world's own marker.
+  const marker = readMarker(world);
+  if (marker && ownerLiveness(marker, currentIdentity()) === "alive") { try { process.kill(marker.pid, "SIGKILL"); } catch { /* gone */ } }
+  for (const child of world.children) if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  await delay(50);
+  rmSync(world.dir, { recursive: true, force: true });
+}
+
+// ---------------------------------------------------------------- shims
+
+function openShim(world, index, { ensure } = {}) {
+  const stdin = new PassThrough(), stdout = new PassThrough();
+  const attachment = captureCentralAttachment(world.root, world.repo, { host: "claude", "auto-open": "true", wake: "auto" }, { CLAUDE_CODE_SESSION_ID: `uh-${world.label}-${index}` });
+  const frames = [], pending = new Map();
+  let nextId = 0, ended = false;
+  createInterface({ input: stdout }).on("line", line => {
+    let frame; try { frame = JSON.parse(line); } catch { return; }
+    frames.push(frame);
+    if (frame.id !== undefined && pending.has(frame.id)) {
+      const entry = pending.get(frame.id); pending.delete(frame.id); clearTimeout(entry.timer); entry.resolve(frame);
+    }
+  });
+  const done = bridgeCentralMcpStdio({ runtimeBase: world.runtime, stdin, stdout, workspaceRoot: world.repo, attachment,
+    ensure: ensure ?? (async () => { throw new Error("ensure_not_expected_in_steady_state"); }), stderr: { write() {} } })
+    .then(() => { ended = true; });
+  const shim = {
+    index, attachment, frames, done,
+    get ended() { return ended; },
+    call(method, params, timeoutMs = 60_000) {
+      const id = ++nextId;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => { pending.delete(id); reject(new Error(`shim ${index}: timeout waiting for ${method}`)); }, timeoutMs);
+        pending.set(id, { resolve, timer });
+        stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, ...(params ? { params } : {}) }) + "\n");
+      });
+    },
+    notify(method, params) { stdin.write(JSON.stringify({ jsonrpc: "2.0", method, ...(params ? { params } : {}) }) + "\n"); },
+    async tool(name, args = {}, timeoutMs) {
+      const frame = await shim.call("tools/call", { name, arguments: args }, timeoutMs);
+      return frame;
+    },
+    close() { stdin.end(); return done; }
+  };
+  world.shims.push(shim);
+  return shim;
+}
+
+const toolJson = frame => JSON.parse(frame.result.content[0].text);
+
+async function identityOf(shim, timeoutMs = 90_000) {
+  let last;
+  try {
+    return await waitFor(async () => {
+      const frame = await shim.tool("h2a_identity_status");
+      last = frame;
+      if (!frame.result) return undefined;
+      const value = toolJson(frame);
+      return value.state === "identity_ready" ? value.instance : undefined;
+    }, { timeoutMs, pollMs: 400, describe: `shim ${shim.index} identity` });
+  } catch (error) { throw new Error(`${error.message}: ${JSON.stringify(last)?.slice(0, 1200)}`); }
+}
+
+async function attach(world, count, options) {
+  const shims = [];
+  for (let i = 0; i < count; i++) shims.push(openShim(world, i, options));
+  // Serial activation: each identity mint holds the registry lock; a burst of
+  // twenty concurrent mints is a different (covered elsewhere) scenario.
+  const instances = [];
+  for (const shim of shims) {
+    const init = await shim.call("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "claude-code", version: "2.1.0" } });
+    assert.ok(init.result, JSON.stringify(init));
+    shim.notify("notifications/initialized");
+    instances.push(await identityOf(shim));
+  }
+  return { shims, instances };
+}
+
+// expectedInstance is the identity a shim carries across generations: it
+// never changes, and the successor re-activates exactly that instance.
+async function assertIdentityKept(shim, expected) {
+  assert.equal(shim.attachment.expectedInstance, expected, `shim ${shim.index} expectedInstance kept`);
+  assert.equal(await identityOf(shim, 120_000), expected, `shim ${shim.index} kept its instance`);
+}
+async function assertIdentitiesKept(shims, instances) {
+  for (const [i, shim] of shims.entries()) await assertIdentityKept(shim, instances[i]);
+}
+
+function assertNoCut(shims) {
+  for (const shim of shims) {
+    assert.equal(shim.ended, false, `shim ${shim.index} stdio ended`);
+    const unknown = shim.frames.filter(frame => frame.error && /outcome_unknown/.test(JSON.stringify(frame.error)));
+    assert.deepEqual(unknown, [], `shim ${shim.index} saw outcome_unknown`);
+  }
+}
+
+function pauseState(world) {
+  try { return readState(join(world.stateDirectory, "operator-stop.json"), "pause")?.value ?? null; } catch { return null; }
+}
+
+function trace(world, handoverId) {
+  return readState(handoverTracePath(world.stateDirectory, handoverId), "unmanagedHandover")?.value;
+}
+
+// ---------------------------------------------------------------- units
+
+test("handover gate holds work, then releases it as reopened or committed", async () => {
+  const gate = new HandoverGate();
+  assert.equal(await gate.wait(10), "reopened");
+  gate.close("h-1");
+  const held = gate.wait(5_000);
+  assert.equal(gate.held(), 1);
+  gate.reopen();
+  assert.equal(await held, "reopened");
+  gate.close("h-2"); gate.standby();
+  const committed = gate.wait(5_000);
+  gate.commit("00000000-0000-4000-8000-000000000001");
+  assert.equal(await committed, "committed");
+  const refusal = handoverRefusal(gate);
+  assert.equal(refusal.accepted, false);
+  assert.equal(refusal.execution, "not_started");
+  assert.equal(refusal.handover.handoverId, "h-2");
+  assert.throws(() => gate.reopen(), /handover_gate_committed/);
+});
+
+test("passive drift sensor reports served vs installed version from one stat per poll", () => {
+  const world = createWorld("drift");
+  try {
+    install(world, "0.0.1-drift.1");
+    const sensor = new DriftSensor({ entry: world.entry, servedVersion: "0.0.1-drift.1", pollMs: 60_000 });
+    let snapshot = sensor.poll();
+    assert.equal(snapshot.installation, "npm-global");
+    assert.equal(snapshot.driftDetected, false);
+    install(world, "0.0.1-drift.2");
+    snapshot = sensor.poll();
+    assert.equal(snapshot.driftDetected, true);
+    assert.equal(snapshot.servedVersion, "0.0.1-drift.1");
+    assert.equal(snapshot.installedVersion, "0.0.1-drift.2");
+    assert.match(snapshot.installedEntryDigest, /^sha256:/);
+    const unsupported = new DriftSensor({ entry: join(PKG, "dist/bin.js"), servedVersion: "x" }).poll();
+    assert.equal(unsupported.installation, "unsupported");
+    assert.equal(unsupported.driftDetected, false);
+  } finally { rmSync(world.dir, { recursive: true, force: true }); }
+});
+
+test("shim catalogue adopts an unmanaged successor's catalogue", () => {
+  const base = describeCatalogue([{ name: "a", inputSchema: { type: "object" } }]);
+  const next = describeCatalogue([{ name: "a", inputSchema: { type: "object" } }, { name: "b", inputSchema: { type: "object" } }]);
+  const view = new CatalogueView(base);
+  assert.equal(view.install(next), false, "a contract change without proof stays degraded");
+  assert.equal(view.state, "DEGRADED_CATALOGUE");
+  assert.equal(view.adopt(next), true);
+  assert.equal(view.state, "CURRENT");
+  assert.deepEqual(view.tools().map(tool => tool.name), ["a", "b"]);
+  assert.equal(view.canCall("b"), true);
+});
+
+// ---------------------------------------------------------------- acceptance
+
+test("20 attached clients move to the installed version with 0 cut, no pause, durable trace; a second handover follows", { timeout: 420_000 }, async () => {
+  const world = createWorld("twenty");
+  try {
+    install(world, "0.0.1-uh.1");
+    const g0 = await startCliCentral(world);
+    assert.equal(g0.marker.packageVersion, "0.0.1-uh.1");
+    const { shims, instances } = await attach(world, 20);
+    await waitStatus(world, s => s.attachments === 20, "20 attachments on G0");
+
+    install(world, "0.0.1-uh.2");
+    const drift = await waitStatus(world, s => s.driftDetected === true, "drift sensor");
+    assert.equal(drift.servedVersion, "0.0.1-uh.1");
+    assert.equal(drift.installedVersion, "0.0.1-uh.2");
+    assert.equal(drift.handoverProtocol, 1);
+
+    const run = await runCli(world, ["central", "handover", "--runtime-base", world.runtime, "--json"]);
+    assert.equal(run.code, 0, `${run.stdout}\n${run.stderr}`);
+    const result = JSON.parse(run.stdout);
+    assert.equal(result.state, "CONVERGED", run.stdout);
+    assert.equal(result.path, "steady");
+    assert.equal(result.servedVersion, "0.0.1-uh.2");
+    assert.equal(result.outcome.reattached, 20);
+    assert.equal(result.outcome.paused, false);
+    assert.equal(result.outcome.sourceExited, true);
+    assert.ok(result.outcome.reattachMs < 30_000, `bounded total reattachment: ${result.outcome.reattachMs} ms`);
+    await g0.exited;
+
+    const after = await waitStatus(world, s => s.attachments === 20 && s.generation !== g0.marker.generation, "20 attachments on G1");
+    assert.equal(after.servedVersion, "0.0.1-uh.2");
+    assert.equal(after.driftDetected, false);
+    assert.equal(after.paused, false);
+    assert.notEqual(pauseState(world)?.paused, true, "operator-stop.json must never carry a pause");
+    assertNoCut(shims);
+    await assertIdentitiesKept(shims, instances);
+    const persisted = trace(world, result.handoverId);
+    assert.equal(persisted.state, "CONVERGED");
+    assert.ok(persisted.events.some(event => event.state === "STANDBY"));
+    assert.ok(existsSync(join(world.stateDirectory, `generation-end-${g0.marker.generation}.json`)), "signed generation end of G0");
+    assert.match(readFileSync(join(world.root, "central-handover", "history.jsonl"), "utf8"), new RegExp(result.handoverId));
+
+    // Second consecutive handover: G1 now speaks the protocol itself.
+    const g1 = readMarker(world);
+    install(world, "0.0.1-uh.3");
+    const second = await runUnmanagedHandover({ paths: { runtimeBase: world.runtime }, entry: world.entry, env: world.env });
+    assert.equal(second.state, "CONVERGED", JSON.stringify(second));
+    assert.equal(second.servedVersion, "0.0.1-uh.3");
+    await waitFor(() => ownerLiveness(g1, currentIdentity()) === "dead", { timeoutMs: 15_000, describe: "G1 exit" });
+    await waitStatus(world, s => s.attachments === 20 && s.servedVersion === "0.0.1-uh.3", "20 attachments on G2");
+    assertNoCut(shims);
+    await assertIdentitiesKept(shims, instances);
+  } finally { await cleanupWorld(world); }
+});
+
+test("drain: busy work past drainTimeoutMs defers with every client kept on G0; a short h2a_run finishes on G0 before cutover", { timeout: 300_000 }, async () => {
+  const world = createWorld("drain", { durableWorkspace: true });
+  let g0;
+  try {
+    install(world, "0.0.2-uh.target");
+    g0 = await startCentralMcpServer({ root: world.root, runtimeBase: world.runtime, physicalPrefix: world.prefix, env: world.env,
+      runExecutor: async request => { await delay(request.prompt === "slow-long" ? 2_500 : 400); return { state: "stopped", workspace: request.workspace, prompt: request.prompt }; } });
+    const { shims, instances } = await attach(world, 20);
+    await waitStatus(world, s => s.attachments === 20, "20 attachments on G0");
+    const runArgs = (name, prompt) => ({ profile: "claude", name, workspace: world.repo, prompt, background: true });
+
+    // Held past drainTimeoutMs = 300 -> deferred_busy, the gate reopens.
+    const long = shims[0].tool("h2a_run", runArgs("long-run", "slow-long"));
+    await delay(150);
+    const busy = await runUnmanagedHandover({ paths: { runtimeBase: world.runtime }, entry: world.entry, env: world.env, drainTimeoutMs: 300 });
+    assert.equal(busy.state, "DEFERRED_BUSY", JSON.stringify(busy));
+    const longFrame = await long;
+    assert.ok(longFrame.result && !longFrame.result.isError, JSON.stringify(longFrame));
+    const kept = await status(world);
+    assert.equal(kept.generation, g0.generation);
+    assert.equal(kept.attachments, 20);
+    assert.equal(kept.handover.state, "OPEN");
+    assert.equal(pauseState(world)?.paused ?? false, false);
+
+    // 400 ms admitted h2a_run drains on G0; a call issued during STANDBY is
+    // held, then re-dispatched on G1 (R2): neither surfaces an error.
+    const short = shims[1].tool("h2a_run", runArgs("short-run", "slow-short"));
+    await delay(100);
+    let heldCall;
+    const done = await runUnmanagedHandover({ paths: { runtimeBase: world.runtime }, entry: world.entry, env: world.env,
+      hooks: { afterStandby: () => { heldCall = shims[2].tool("h2a_identity_status"); } } });
+    assert.equal(done.state, "CONVERGED", JSON.stringify(done));
+    const shortFrame = await short;
+    assert.ok(shortFrame.result && !shortFrame.result.isError, JSON.stringify(shortFrame));
+    assert.equal(toolJson(shortFrame).prompt, "slow-short", "the admitted run completed on G0");
+    const heldFrame = await heldCall;
+    assert.ok(heldFrame.result, `call issued during the barrier surfaced ${JSON.stringify(heldFrame.error)}`);
+    await g0.closed;
+    g0 = undefined;
+    await waitStatus(world, s => s.attachments === 20 && s.servedVersion === "0.0.2-uh.target", "20 attachments on G1");
+    assertNoCut(shims);
+    await assertIdentitiesKept(shims, instances);
+  } finally { await g0?.stop(); await cleanupWorld(world); }
+});
+
+test("rollback: corrupt payload aborts at precheck; successor crash before and after marker publication restores G0", { timeout: 300_000 }, async () => {
+  const world = createWorld("rollback");
+  try {
+    install(world, "0.0.3-uh.1");
+    const g0 = await startCliCentral(world);
+    const { shims, instances } = await attach(world, 3);
+    await waitStatus(world, s => s.attachments === 3, "3 attachments on G0");
+    const handover = hooks => runUnmanagedHandover({ paths: { runtimeBase: world.runtime }, entry: world.entry, env: world.env, ...(hooks ? { hooks } : {}) });
+
+    // Gate 1: a corrupt dist/bin.js never reaches G0.
+    install(world, "0.0.3-uh.2", { corruptEntry: true });
+    const aborted = await handover();
+    assert.equal(aborted.state, "ABORTED_PRECHECK", JSON.stringify(aborted));
+    let s = await status(world);
+    assert.equal(s.generation, g0.marker.generation);
+    assert.equal(s.handover.state, "OPEN");
+    assert.equal(s.handover.last, null, "G0 was never quiesced");
+
+    // Gate 3a: the successor dies before publishing its marker.
+    install(world, "0.0.3-uh.2");
+    const before = await handover({ afterStandby: () => {
+      writeFileSync(world.entry, "#!/usr/bin/env node\nprocess.exit(70);\n");
+    } });
+    assert.equal(before.state, "ROLLED_BACK", JSON.stringify(before));
+    s = await waitStatus(world, x => x.handover?.state === "OPEN", "G0 reopened");
+    assert.equal(s.generation, g0.marker.generation);
+    assert.equal(readMarker(world).generation, g0.marker.generation);
+    for (const shim of shims) assert.ok((await shim.tool("h2a_discover_instances", {})).result);
+
+    // Gate 3b: the successor publishes its marker, then crashes before commit.
+    install(world, "0.0.3-uh.3");
+    const after = await handover({ afterSuccessorPublished: ({ successor }) => { process.kill(successor.pid, "SIGKILL"); } });
+    assert.equal(after.state, "ROLLED_BACK", JSON.stringify(after));
+    assert.equal(after.outcome.rollback.markerRestored, true);
+    assert.equal(readMarker(world).generation, g0.marker.generation, "G0 marker restored");
+    s = await waitStatus(world, x => x.generation === g0.marker.generation && x.attachments === 3 && x.handover?.state === "OPEN", "shims back on G0");
+    assert.equal(existsSync(join(world.stateDirectory, `generation-end-${g0.marker.generation}.json`)), false, "no generation end before commit (R1)");
+    for (const shim of shims) assert.ok((await shim.tool("h2a_discover_instances", {})).result);
+    assertNoCut(shims);
+    await assertIdentitiesKept(shims, instances);
+    assert.equal(g0.child.exitCode, null, "G0 still serving");
+  } finally { await cleanupWorld(world); }
+});
+
+test("single flight, active pause and successor guard: concurrent triggers converge; a pause is respected, never written", { timeout: 240_000 }, async () => {
+  const world = createWorld("flight");
+  let g0;
+  try {
+    install(world, "0.0.4-uh.1");
+    g0 = await startCentralMcpServer({ root: world.root, runtimeBase: world.runtime, physicalPrefix: world.prefix, env: world.env });
+    const { shims } = await attach(world, 2);
+    // A successor cannot replace a live source that did not declare STANDBY.
+    await assert.rejects(startCentralMcpServer({ root: world.root, runtimeBase: world.runtime, physicalPrefix: world.prefix, env: world.env,
+      handoverFrom: { handoverId: "rogue", sourceGeneration: g0.generation } }), /handover_source_not_standby/);
+
+    const pausePath = join(world.stateDirectory, "operator-stop.json");
+    publishState(pausePath, { schemaVersion: 1, revision: 1, paused: true, requestedAt: Date.now(), generation: g0.generation }, "pause");
+    const before = readFileSync(pausePath, "utf8");
+    const paused = await runUnmanagedHandover({ paths: { runtimeBase: world.runtime }, entry: world.entry, env: world.env });
+    assert.equal(paused.state, "DEFERRED_PAUSED");
+    assert.equal(readFileSync(pausePath, "utf8"), before, "the operator pause is never written by a handover");
+    rmSync(pausePath);
+
+    const [a, b] = await Promise.all([
+      runUnmanagedHandover({ paths: { runtimeBase: world.runtime }, entry: world.entry, env: world.env }),
+      runUnmanagedHandover({ paths: { runtimeBase: world.runtime }, entry: world.entry, env: world.env })
+    ]);
+    const winner = [a, b].find(r => r.state !== "IN_PROGRESS"), loser = [a, b].find(r => r.state === "IN_PROGRESS");
+    assert.ok(winner && loser, JSON.stringify([a, b]));
+    assert.equal(loser.activeHandoverId, winner.handoverId, "concurrent triggers converge on one handoverId");
+    assert.equal(winner.state, "CONVERGED", JSON.stringify(winner));
+    await g0.closed; g0 = undefined;
+    await waitStatus(world, s => s.attachments === 2 && s.servedVersion === "0.0.4-uh.1", "2 attachments on G1");
+    assertNoCut(shims);
+  } finally { await g0?.stop(); await cleanupWorld(world); }
+});
+
+test("Day-1 legacy source (no handover route) drains via drain-status, verified SIGTERM, clients land on the installed version", { timeout: 300_000 }, async () => {
+  const world = createWorld("legacy");
+  try {
+    install(world, "0.0.5-uh.1");
+    const legacy = await startLegacyCentral(world);
+    const { launchCentral } = await import("../dist/runtime/handover/launch.js");
+    // A shim's own ensure() resolves the installed entry, like the live bridge.
+    const ensure = async () => { await launchCentral({ directory: world.stateDirectory, root: world.root, installation: undefined,
+      physicalPrefix: world.prefix, fallbackEntry: world.entry, environment: world.env }); };
+    const { shims, instances } = await attach(world, 5, { ensure });
+    const before = await waitStatus(world, s => s.attachments === 5, "5 attachments on legacy");
+    assert.equal(before.handoverProtocol, undefined, "legacy source does not speak the handover protocol");
+    install(world, "0.0.5-uh.2");
+    let windowCall;
+    const result = await runUnmanagedHandover({ paths: { runtimeBase: world.runtime }, entry: world.entry, env: world.env,
+      hooks: { beforeLegacySignal: () => { windowCall = (async () => { await delay(300); return shims[4].tool("h2a_identity_status"); })(); } } });
+    assert.equal(result.state, "CONVERGED", JSON.stringify(result));
+    assert.equal(result.path, "legacy");
+    assert.equal(result.servedVersion, "0.0.5-uh.2");
+    assert.ok(Number.isSafeInteger(result.outcome.quietToSignalMs), "R3 residual window is measured");
+    await legacy.exited;
+    await waitStatus(world, s => s.attachments === 5 && s.servedVersion === "0.0.5-uh.2", "5 attachments on successor");
+    assert.notEqual(pauseState(world)?.paused, true);
+    const frame = await windowCall;
+    // R3/R4 residual: a call in the legacy window is either served or refused
+    // as never dispatched; it is never an outcome_unknown.
+    assert.ok(frame.result || !/outcome_unknown/.test(JSON.stringify(frame.error)), JSON.stringify(frame));
+    assertNoCut(shims);
+    await assertIdentitiesKept(shims, instances);
+  } finally { await cleanupWorld(world); }
+});
+
+test("MCP trigger: check is open, execute is role-guarded; a CONTROL caller schedules it without deadlock and keeps its session", { timeout: 300_000 }, async () => {
+  const world = createWorld("mcp");
+  try {
+    install(world, "0.0.6-uh.1");
+    await startCliCentral(world);
+    const { shims, instances } = await attach(world, 3);
+    const store = createLocalStore({ root: world.root });
+    store.grantOrgMembership({ instance: instances[0], role: "CONTROL", scope: "scope:default", by: "test-owner", at: new Date().toISOString() });
+
+    const status = toolJson(await shims[1].tool("h2a_central_status"));
+    assert.equal(status.servedVersion, "0.0.6-uh.1");
+    assert.equal(status.driftDetected, false);
+    install(world, "0.0.6-uh.2");
+    await waitStatus(world, s => s.driftDetected === true, "drift visible");
+    const check = toolJson(await shims[1].tool("h2a_central_handover", { mode: "check" }));
+    assert.equal(check.state, "CHECKED", JSON.stringify(check));
+    const refused = toolJson(await shims[1].tool("h2a_central_handover", { mode: "execute" }));
+    assert.match(String(refused.error), /handover_role_required/, JSON.stringify(refused));
+    assert.equal(readMarker(world).packageVersion, "0.0.6-uh.1", "a refused caller changes nothing");
+
+    const started = Date.now();
+    const scheduled = toolJson(await shims[0].tool("h2a_central_handover", { mode: "execute" }));
+    assert.equal(scheduled.state, "handover_scheduled", JSON.stringify(scheduled));
+    assert.ok(Date.now() - started < 45_000, "execute returns without waiting for its own drain");
+    const final = await waitFor(async () => {
+      const frame = await shims[0].tool("h2a_central_handover", { mode: "status", handoverId: scheduled.handoverId });
+      const value = frame.result ? toolJson(frame) : undefined;
+      return value?.trace && ["CONVERGED", "PARTIAL", "ROLLED_BACK", "FAILED", "DEFERRED_BUSY"].includes(value.trace.state) ? value : undefined;
+    }, { timeoutMs: 120_000, pollMs: 500, describe: "MCP-scheduled handover outcome" });
+    assert.equal(final.trace.state, "CONVERGED", JSON.stringify(final.trace));
+    assert.equal(final.trace.trigger, "mcp");
+    await waitStatus(world, s => s.attachments === 3 && s.servedVersion === "0.0.6-uh.2", "3 attachments on G1");
+    assertNoCut(shims);
+    await assertIdentitiesKept(shims, instances);
+    // New shims adopt the successor catalogue (same unmanaged prefix).
+    const listed = await shims[2].call("tools/list", {});
+    assert.ok(listed.result.tools.some(tool => tool.name === "h2a_central_handover"));
+  } finally { await cleanupWorld(world); }
+});
+
+test("supervised source re-executes into STANDBY after a committed handover", { timeout: 240_000 }, async () => {
+  const world = createWorld("supervised");
+  const controller = new AbortController();
+  let reexecuted = 0;
+  try {
+    install(world, "0.0.7-uh.1");
+    const stderr = { write() { return true; } };
+    const serving = runCentralMcpServe({ supervised: "true", root: world.root, "runtime-base": world.runtime },
+      { stderr, env: world.env, signal: controller.signal, physicalPrefix: world.prefix, reexec: () => { reexecuted++; return true; } });
+    const g0 = await waitFor(() => readMarker(world), { timeoutMs: 30_000, describe: "supervised marker" });
+    const { shims } = await attach(world, 2);
+    install(world, "0.0.7-uh.2");
+    const result = await runUnmanagedHandover({ paths: { runtimeBase: world.runtime }, entry: world.entry, env: world.env });
+    assert.equal(result.state, "CONVERGED", JSON.stringify(result));
+    assert.equal(await serving, 0);
+    assert.equal(reexecuted, 1, "the retired supervised image re-executes the installed one");
+    assert.notEqual(readMarker(world).generation, g0.generation);
+    assertNoCut(shims);
+  } finally { controller.abort(); await cleanupWorld(world); }
+});

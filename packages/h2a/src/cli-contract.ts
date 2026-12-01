@@ -67,9 +67,14 @@ export const H2A_CLI_VERB_CONTRACTS: readonly H2ACliVerbContract[] = [
     description: "Reversibly archive or restore terminal central handover state under the mutation lock."
   },
   {
+    verb: "central handover", outputShape: "resource", exitCodes: [0, 1, 2, 3],
+    requiredFlags: [], optionalFlags: ["runtime-base", "drain-timeout-ms", "check", "json", "execute-detached", "trigger"],
+    description: "Sanctioned unmanaged (npm -g) central handover: physical + isolated precheck, in-memory quiesce without operator pause, atomic marker swap to the installed version, rollback to the running central on any failure, durable trace."
+  },
+  {
     verb: "central status", outputShape: "resource", exitCodes: [0, 1, 2, 3],
     requiredFlags: [], optionalFlags: ["runtime-base", "json"],
-    description: "Read authenticated central status and durable MCP pause."
+    description: "Read authenticated central status, durable MCP pause and the passive version drift (servedVersion, installedVersion, driftDetected)."
   },
   {
     verb: "central stop", outputShape: "resource", exitCodes: [0, 1, 2, 3],

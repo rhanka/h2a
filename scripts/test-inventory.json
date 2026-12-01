@@ -417,6 +417,18 @@
   "packages/h2a/test/canevas.test.js": [],
   "packages/h2a/test/canonical.test.js": [],
   "packages/h2a/test/causation-correlation.test.js": [],
+  "packages/h2a/test/central-unmanaged-handover.test.js": [
+    "handover gate holds work, then releases it as reopened or committed",
+    "passive drift sensor reports served vs installed version from one stat per poll",
+    "shim catalogue adopts an unmanaged successor's catalogue",
+    "20 attached clients move to the installed version with 0 cut, no pause, durable trace; a second handover follows",
+    "drain: busy work past drainTimeoutMs defers with every client kept on G0; a short h2a_run finishes on G0 before cutover",
+    "rollback: corrupt payload aborts at precheck; successor crash before and after marker publication restores G0",
+    "single flight, active pause and successor guard: concurrent triggers converge; a pause is respected, never written",
+    "Day-1 legacy source (no handover route) drains via drain-status, verified SIGTERM, clients land on the installed version",
+    "MCP trigger: check is open, execute is role-guarded; a CONTROL caller schedules it without deadlock and keeps its session",
+    "supervised source re-executes into STANDBY after a committed handover"
+  ],
   "packages/h2a/test/cli-command-map.test.js": [],
   "packages/h2a/test/cli-contract.test.js": [],
   "packages/h2a/test/cli-host-status.test.js": [],
