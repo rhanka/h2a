@@ -1285,8 +1285,16 @@ export function buildRestorePlan(
   const stoppedScanSlugsWithoutConv = new Set<string>();
   const stoppedScanCwdsWithoutConv = new Set<string>();
   const activeNonStoppedRunConvIds = new Set<string>();
+  // A row the registry pass refused as `stopped-by-owner` through a convId-less
+  // stop (slug spill, e.g. `remote-k8s` blocking `h2a-K8s`) is stopped too: its
+  // conversation must not count as an active run that could re-claim the scan.
+  const ownerStoppedRegistryIds = new Set(
+    registryRefusals
+      .filter((r) => r.reason === "stopped-by-owner" && r.key.startsWith("registry:"))
+      .map((r) => r.key.slice("registry:".length)),
+  );
   for (const e of registryEntries) {
-    if (!isEntryStoppedByOwner(e)) {
+    if (!isEntryStoppedByOwner(e) && !ownerStoppedRegistryIds.has(e.id)) {
       if (isManagedLocalKind(e.kind) && e.source === "run" && e.endedAt === undefined) {
         if (isExactConversationId(e.convId, e.label)) {
           activeNonStoppedRunConvIds.add(e.convId);
