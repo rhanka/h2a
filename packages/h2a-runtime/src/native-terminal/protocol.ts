@@ -110,7 +110,12 @@ export type NativeTerminalOperation =
   | "resize"
   | "stop"
   | "stop-if-incarnation"
-  | "respawn-if-incarnation";
+  | "respawn-if-incarnation"
+  | "snapshot"
+  | "read-history";
+
+/** Lines of history one `read-history` request may return. */
+export const NATIVE_TERMINAL_MAX_HISTORY_PAGE_LINES = 1_000;
 
 export type NativeTerminalRequest = Readonly<{
   version: typeof NATIVE_TERMINAL_PROTOCOL_VERSION;
@@ -145,6 +150,8 @@ export type NativeTerminalPing = Readonly<{
   launchFence?: boolean;
   softRespawn?: boolean;
   hostIsolated?: boolean;
+  /** Pane display: the host serves `snapshot` and `read-history`. */
+  screenSnapshot?: boolean;
   generation: string;
   hostPid: number;
   protocolVersion: typeof NATIVE_TERMINAL_PROTOCOL_VERSION;
@@ -258,6 +265,8 @@ export function parseNativeTerminalRequest(value: unknown): NativeTerminalReques
     "stop",
     "stop-if-incarnation",
     "respawn-if-incarnation",
+    "snapshot",
+    "read-history",
   ]);
   if (typeof value.operation !== "string" || !operations.has(value.operation)) {
     throw new TypeError("unknown terminal operation");
