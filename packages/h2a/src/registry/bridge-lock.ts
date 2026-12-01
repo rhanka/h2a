@@ -216,8 +216,6 @@ export interface PriorShippedEntryDescriptor {
  */
 export const PRIOR_SHIPPED_ENTRY_DIGESTS: ReadonlyMap<string, PriorShippedEntryDescriptor> = new Map([
   // sentropic.h2a (@sentropic/h2a) historical published digests
-  ["d46c34cdf83e188fbd4e274fb5b95830b78319cf94710f917214929f8c251fdc", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.12-rc.7" }],
-  ["5c53f8a89cc2f5f8b61246f16f8ecdbd8692e691c829902c7245733ef264c911", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.12-rc.6" }],
   ["bf318a336fe5aa0d32825296f8dea5c17ed88d3c0879e9e6db950ecd04a3f09d", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.12-rc.5" }],
   ["180328df38615cd822fa9f777c96e7019d32ae8ec17deff9e48d5aef8337fdb5", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.12-rc.4" }],
   ["4a7f07ef40876663f2b6092133bf3dc686291fbc59fcd4864f33261930582fe4", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.12-rc.3" }],
@@ -234,8 +232,6 @@ export const PRIOR_SHIPPED_ENTRY_DIGESTS: ReadonlyMap<string, PriorShippedEntryD
   ["7cb7fc68b8fa984c4a8022d25ed1932337dc100aa72f6fc27380868bb093226f", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.7" }],
   ["ba7f91bf40ef991c00478a264c90fbba508d93823948634305fb5873cb9843a9", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.7" }],
   // sentropic.track (@sentropic/track) historical published digests
-  ["66b77c8340274a83133062bc637c5594bcc397a98a432b505d1ebc69bfcf307c", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.12-rc.7" }],
-  ["4e1942521d6146e3a326888945ccbe00c904b1df0046e2673ce47fb3cb4075a7", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.12-rc.6" }],
   ["156f445096bcf69098a6acdc2206839a31c139dcb8f4d723e47802c1b9421af3", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.12-rc.5" }],
   ["3f842755f2e96fc9aa1eef52950a7a63ddee09c4c925c04887b2f4b12c92d4c6", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.12-rc.4" }],
   ["e5c59198432c887af6b0883a11e1364c6379aece2729542e31bde235db5151d0", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.12-rc.3" }],

@@ -578,7 +578,9 @@ export type RightPanelAction =
   | { type: "select-decision"; index: number; decisionId?: string }
   | { type: "activate-decision"; index: number; decisionId?: string }
   | { type: "open-link"; target: string }
-  | { type: "scroll"; offset: number; delta: number };
+  | { type: "scroll"; offset: number; delta: number }
+  /** Pane display: a wheel notch over a session that does not read the mouse. */
+  | { type: "cli-wheel"; up: boolean };
 
 export type RightPanelGlyphWidthOracle = (glyph: string) => number;
 
@@ -5899,6 +5901,9 @@ export class RightPanelController {
       this.#focus = false;
       this.#barSelectionActive = false;
       focusCleared = true;
+    }
+    if (event.wheel && !route.forwardToCli && (event.button & 32) === 0) {
+      return { dirty: focusCleared, selectionChanged: focusCleared, actions: [{ type: "cli-wheel", up: (event.button & 1) === 0 }] };
     }
     if (route.forwardToCli) {
       const childX = route.childX ?? outerColToChildCol(geom, event.x);

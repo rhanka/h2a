@@ -92,6 +92,11 @@ export class TerminalModeTracker {
     return (stack[stack.length - 1] ?? 0) !== 0;
   }
 
+  /** True while the child shows its alternate screen (47/1047/1049). */
+  isAlternateScreen(): boolean {
+    return this.#alternate;
+  }
+
   /** True when the child enabled application cursor keys (DECCKM, DECSET 1). */
   isApplicationCursorKeysEnabled(): boolean {
     return this.#enabled.has(1);
