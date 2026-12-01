@@ -308,7 +308,10 @@ export function forkIdentityWorker(
       if (sawResult) return;
       errorCb?.("identity_worker_failed", err instanceof Error ? err.message : String(err));
     });
-    child.on("exit", () => {
+    // 'exit' can be emitted while the child's last IPC message is still queued
+    // on the channel; 'close' fires only after stdio and IPC are drained, so a
+    // result sent just before exiting is never misread as a missing result.
+    child.on("close", () => {
       if (!sawResult) exitCb?.();
     });
     try {

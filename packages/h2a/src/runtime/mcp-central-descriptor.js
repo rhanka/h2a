@@ -1530,6 +1530,42 @@ export const embeddedTools = [
     }
   },
   {
+    "name": "h2a_central_status",
+    "description": "Shared MCP central status (read-only): running generation, attachments, durable operator pause, and the passive version drift of an unmanaged npm -g install (servedVersion = version the central process runs, installedVersion = version now on disk, driftDetected, entry digests), plus any unmanaged handover in progress. Same data as the `h2a central status` CLI verb.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "h2a_central_handover",
+    "description": "Sanctioned handover of the shared MCP central to the installed npm -g version without closing host stdio sessions (quiesce-and-swap). mode \"check\" (default, open to every caller): physical double-pass and isolated precheck of the installed payload; the running central is never touched. mode \"execute\": restricted to callers registered with an allowed role (default CONTROL, e.g. swarm; setting h2a.central.handoverExecute) and to the owner CLI `h2a central handover`; returns {state:\"handover_scheduled\",handoverId} at once while a detached coordinator drains admitted work (deferred_busy past drainTimeoutMs), swaps to the installed version and rolls back to the running central on any failure. Never writes the operator pause. mode \"status\": the durable trace of handoverId (or of the active one) plus central status. Calls issued during the swap window wait, or receive a retry-safe not_started refusal.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "check",
+            "execute",
+            "status"
+          ]
+        },
+        "handoverId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "drainTimeoutMs": {
+          "type": "integer",
+          "minimum": 50,
+          "maximum": 120000
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "track_report",
     "description": "Legacy deterministic backlog projection. JSON/text/Markdown outputs are compatibility reads and never invoke AI; use track_snapshot for the canonical factual contract and CLI `track report --wp --decisions` for the complete local conductor.",
     "inputSchema": {
@@ -1879,4 +1915,4 @@ export const embeddedTools = [
     }
   }
 ];
-export const embeddedPackageVersion = "0.98.12-rc.5";
+export const embeddedPackageVersion = "0.98.12-rc.6";
