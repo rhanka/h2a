@@ -219,6 +219,192 @@ export function discoverSessions(
   return out;
 }
 
+/**
+ * Asynchronous chunked variant of `discoverSessions` for interactive paths:
+ * yields briefly every `yieldEvery` files so mouse/keyboard events in the
+ * station pane are never delayed by large transcript directories.
+ */
+export async function discoverSessionsAsync(
+  maxAgeMs = 48 * 3600 * 1000,
+  home: string = homedir(),
+  yieldEvery = 16,
+): Promise<DiscoveredSession[]> {
+  const src = join(home, "src");
+  const cutoff = Date.now() - maxAgeMs;
+  const out: DiscoveredSession[] = [];
+  let processed = 0;
+  const maybeYield = async (): Promise<void> => {
+    processed += 1;
+    if (processed % yieldEvery === 0) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  };
+
+  const claudeRoot = join(home, ".claude", "projects");
+  const claudePrefix = `${encodeCwd(src)}-`;
+  if (existsSync(claudeRoot)) {
+    for (const dirName of readdirSync(claudeRoot)) {
+      if (!dirName.startsWith(claudePrefix)) continue;
+      const encodedProject = dirName.slice(claudePrefix.length);
+      const fallbackCwd = join(src, encodedProject);
+      const dir = join(claudeRoot, dirName);
+      let entries: string[];
+      try {
+        entries = readdirSync(dir);
+      } catch {
+        continue;
+      }
+      for (const f of entries) {
+        if (!f.endsWith(".jsonl")) continue;
+        await maybeYield();
+        const file = join(dir, f);
+        const st = safeStat(file);
+        if (!st || st.mtimeMs < cutoff) continue;
+        const meta = firstLineJson(file);
+        const transcriptCwd = meta?.cwd ?? meta?.payload?.cwd;
+        const cwd =
+          typeof transcriptCwd === "string" && transcriptCwd.startsWith(`${src}/`)
+            ? transcriptCwd
+            : fallbackCwd;
+        const cst = safeStat(cwd);
+        if (!cst || !statSync(cwd).isDirectory()) continue;
+        const project = projectForCwd(src, cwd);
+        if (!project) continue;
+        out.push({
+          project,
+          mtimeMs: st.mtimeMs,
+          tool: "claude",
+          sid: f.replace(/\.jsonl$/, ""),
+          cwd: join(src, project),
+          restoreClass: "unclassified",
+        });
+      }
+    }
+  }
+
+  const codexRoot = join(home, ".codex", "sessions");
+  if (existsSync(codexRoot)) {
+    for (const file of walk(codexRoot)) {
+      const base = file.split("/").pop() ?? "";
+      if (!base.startsWith("rollout-") || !base.endsWith(".jsonl")) continue;
+      await maybeYield();
+      const st = safeStat(file);
+      if (!st || st.mtimeMs < cutoff) continue;
+      const meta = firstLineJson(file);
+      const cwd: string | undefined = meta?.payload?.cwd;
+      const id: string | undefined = meta?.payload?.id;
+      if (!cwd || !id || !cwd.startsWith(`${src}/`)) continue;
+      const project = projectForCwd(src, cwd);
+      if (!project) continue;
+      out.push({
+        project,
+        mtimeMs: st.mtimeMs,
+        tool: "codex",
+        sid: id,
+        cwd,
+        restoreClass: "unclassified",
+      });
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Scoped asynchronous transcript discovery for a single portfolio's projects
+ * (`ARCH.md §1 L3.3`): stats/reads ONLY the Claude project directories belonging
+ * to `allowedProjects` so clicking any portfolio hydrates in <= 1 s without
+ * walking unrelated directories in `~/.claude/projects`.
+ */
+export async function discoverSessionsForProjectsAsync(
+  maxAgeMs = 48 * 3600 * 1000,
+  home: string = homedir(),
+  allowedProjects: ReadonlySet<string>,
+  yieldEvery = 16,
+  isAborted?: () => boolean,
+): Promise<DiscoveredSession[]> {
+  if (allowedProjects.size === 0) return [];
+  const src = join(home, "src");
+  const cutoff = Date.now() - maxAgeMs;
+  const out: DiscoveredSession[] = [];
+  let processed = 0;
+  const maybeYield = async (): Promise<void> => {
+    processed += 1;
+    if (processed % yieldEvery === 0) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  };
+
+  const claudeRoot = join(home, ".claude", "projects");
+  const claudePrefix = `${encodeCwd(src)}-`;
+  if (existsSync(claudeRoot)) {
+    const encodedTargets = new Map<string, string>();
+    for (const proj of allowedProjects) {
+      encodedTargets.set(`${claudePrefix}${encodeCwd(proj).replace(/^-+/, "")}`, proj);
+      // Also match direct encodeCwd(join(src, proj)) verbatim (handles nested paths like `p18-abc/p18-abc`).
+      encodedTargets.set(encodeCwd(join(src, proj)), proj);
+    }
+    let dirNames: string[];
+    try {
+      dirNames = readdirSync(claudeRoot);
+    } catch {
+      dirNames = [];
+    }
+    for (const dirName of dirNames) {
+      if (isAborted?.()) return out;
+      if (!dirName.startsWith(claudePrefix)) continue;
+      let matches = encodedTargets.has(dirName);
+      if (!matches) {
+        const remainder = dirName.slice(claudePrefix.length);
+        for (const proj of allowedProjects) {
+          const encProj = encodeCwd(proj).replace(/^-+/, "");
+          if (remainder === encProj || remainder.startsWith(`${encProj}-`)) {
+            matches = true;
+            break;
+          }
+        }
+      }
+      if (!matches) continue;
+      const encodedProject = dirName.slice(claudePrefix.length);
+      const fallbackCwd = join(src, encodedProject);
+      const dir = join(claudeRoot, dirName);
+      let entries: string[];
+      try {
+        entries = readdirSync(dir);
+      } catch {
+        continue;
+      }
+      for (const f of entries) {
+        if (isAborted?.()) return out;
+        if (!f.endsWith(".jsonl")) continue;
+        await maybeYield();
+        const file = join(dir, f);
+        const st = safeStat(file);
+        if (!st || st.mtimeMs < cutoff) continue;
+        const meta = firstLineJson(file);
+        const transcriptCwd = meta?.cwd ?? meta?.payload?.cwd;
+        const cwd =
+          typeof transcriptCwd === "string" && transcriptCwd.startsWith(`${src}/`)
+            ? transcriptCwd
+            : fallbackCwd;
+        const cst = safeStat(cwd);
+        if (!cst || !statSync(cwd).isDirectory()) continue;
+        const project = projectForCwd(src, cwd);
+        if (!project || !allowedProjects.has(project)) continue;
+        out.push({
+          project,
+          mtimeMs: st.mtimeMs,
+          tool: "claude",
+          sid: f.replace(/\.jsonl$/, ""),
+          cwd: join(src, project),
+          restoreClass: "unclassified",
+        });
+      }
+    }
+  }
+  return out;
+}
+
 /** Snapshot the external evidence once, rather than trusting a registry default. */
 export function legacySessionEvidence(
   home: string = homedir(),
@@ -378,6 +564,13 @@ export type RestoreOptions = {
    */
   forceGateway?: "gateway" | "direct";
   stderr?: NodeJS.WriteStream;
+  /**
+   * Hermetic seams (L5 tests): inject the host inventory, registry read, and
+   * transcript scan instead of live reads. Absent ⇒ live reads (production).
+   */
+  hostView?: HostViewSnapshot;
+  registryRead?: ReturnType<typeof loadRegistry>;
+  scanned?: DiscoveredSession[];
 };
 
 export type RestoreResult = {
@@ -415,6 +608,8 @@ function nonSelectedPrimaryOutcome(
       return `failed:${c.reason}`;
     case "remote-backed":
     case "group-filter":
+    case "portfolio-closed":
+    case "stopped-by-owner":
       return `excluded:${c.reason}`;
     default:
       return undefined;
@@ -427,7 +622,7 @@ export function restore(opts: RestoreOptions = {}): RestoreResult {
   const stderr = opts.stderr ?? process.stderr;
   const remoteTabs = opts.remoteTabs ?? [];
   const home = homedir();
-  const registryRead = loadRegistry();
+  const registryRead = opts.registryRead ?? loadRegistry();
   if (registryRead.state === "unknown") {
     stderr.write(
       `[h2a] restore refused: the local registry is unreadable (${registryRead.reason}); nothing was launched (fail closed).\n`,
@@ -444,8 +639,16 @@ export function restore(opts: RestoreOptions = {}): RestoreResult {
     };
   }
   const evidence = legacySessionEvidence(home);
-  const scanned = discoverSessions(cfg.maxAgeHours * 3600 * 1000);
-  const hostView = captureHostViewSnapshot();
+  const scanned = opts.scanned ?? discoverSessions(cfg.maxAgeHours * 3600 * 1000);
+  const hostView = opts.hostView ?? captureHostViewSnapshot();
+  const titleCache = new Map<string, string | undefined>();
+  const customTitleFor = (cwd: string, convId: string): string | undefined => {
+    const cacheKey = `${cwd}\u0000${convId}`;
+    if (titleCache.has(cacheKey)) return titleCache.get(cacheKey);
+    const title = readConversationCustomTitle(home, cwd, convId);
+    titleCache.set(cacheKey, title);
+    return title;
+  };
 
   const plan = buildRestorePlan(
     {
@@ -455,8 +658,7 @@ export function restore(opts: RestoreOptions = {}): RestoreResult {
       scanned,
       hostView,
       evidence,
-      customTitleFor: (cwd, convId) =>
-        readConversationCustomTitle(home, cwd, convId),
+      customTitleFor,
       remoteTabs,
     },
     { group: opts.group },
@@ -520,8 +722,15 @@ export function restore(opts: RestoreOptions = {}): RestoreResult {
     ...(opts.forceGateway ? { forceGateway: opts.forceGateway } : {}),
   };
 
+  // ARCH.md §3 L5: with pinned portfolios, the historical `--windows` path
+  // opens ZERO per-pin OS windows and creates ZERO tmux sessions. Local pins
+  // are redirected to the unique native station (`h2a restore`); this path
+  // only defers them visibly. `--dry-run` keeps the exact same plan preview
+  // without effect. Pin-less (legacy) layouts keep the historical behavior.
+  const l5PinMode = cfg.groups.some((g) => (g.pinned?.length ?? 0) > 0);
+
   let tabOutcomes: TabLaunchOutcome[] = [];
-  if (!opts.dryRun && total > 0) {
+  if (!opts.dryRun && total > 0 && !l5PinMode) {
     const launched = launchLayoutWithOutcomes(windows, hostView, stderr, launchOpts);
     tabOutcomes = launched.tabOutcomes;
     if (launched.opened > 0) {
@@ -532,6 +741,21 @@ export function restore(opts: RestoreOptions = {}): RestoreResult {
         // best-effort: the windows are open regardless
       }
     }
+  } else if (!opts.dryRun && total > 0 && l5PinMode) {
+    stderr.write(
+      `[h2a] --windows: ${String(total)} onglet(s) différé(s) vers la station native unique (L5, 0 fenêtre par épingle, 0 tmux) : lancez \`h2a restore\`\n`,
+    );
+    const dryPlan = planLayoutLaunch(windows, hostView, launchOpts);
+    tabOutcomes = dryPlan.windows.flatMap((w) =>
+      w.decisions.map((decision) => ({
+        tab: decision.tab,
+        decision,
+        outcome:
+          decision.kind === "attach" || decision.kind === "launch"
+            ? ("deferred:l5-native-station" as const)
+            : decision.ledgerOutcome,
+      })),
+    );
   } else if (total > 0) {
     const dryPlan = planLayoutLaunch(windows, hostView, launchOpts);
     for (const warning of dryPlan.warnings) {
@@ -796,15 +1020,18 @@ export function restoreStation(opts: RestoreStationOptions = {}): number {
     say("station.notice.windowOpened");
     return 0;
   }
-  // S2: the parent takes no photo and computes no plan for the station. Its
-  // only read is the registry; the station process computes one plan on one
-  // photo. The group travels over the bridge and becomes the initial tab.
-  const registryRead = (opts.registry ?? (() => loadRegistry()))();
-  if (registryRead.state === "unknown") {
-    stderr.write(
-      `[h2a] restore refused: the local registry is unreadable (${registryRead.reason}); nothing was launched (fail closed).\n`,
-    );
-    return 1;
+  // ARCH.md §1 L3.2: do NOT scan/parse the registry synchronously in the parent
+  // process before spawning the station bridge — the station owns its single
+  // local read and degrades fail-closed when unreadable. Keep the injectable
+  // `opts.registry` seam for deterministic unit tests.
+  if (opts.registry !== undefined) {
+    const registryRead = opts.registry();
+    if (registryRead.state === "unknown") {
+      stderr.write(
+        `[h2a] restore refused: the local registry is unreadable (${registryRead.reason}); nothing was launched (fail closed).\n`,
+      );
+      return 1;
+    }
   }
   const bridge: string[] = ["station", "--state-file", opts.statePath ?? stationStatePath()];
   if (opts.group !== undefined) bridge.push("--group", opts.group);

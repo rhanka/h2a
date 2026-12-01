@@ -23,6 +23,7 @@
  * (`nt/op.ts`), one call at a time, as detached `h2a` tokens.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { NativeTerminalRequestTimeoutError } from "./client.js";
@@ -48,24 +49,63 @@ import {
   buildRightPanelSnapshot,
   explicitRightPanelWidth,
   groupRestorableRows,
+  isPersistentPortfolioWorkspace,
   panelDisplayColumns,
+  workspaceKeyOf,
+  type PanelGeometry,
+  type PanelSide,
   type RightPanelBarMarkerState,
+  type RightPanelDelegatedChild,
   type RightPanelDraftCapabilityState,
   type RightPanelDraftRecoveryState,
   type RightPanelExtraRow,
   type RightPanelForwardedMouse,
   type RightPanelHandleResult,
   type RightPanelOverlay,
+  type RightPanelPinnedRow,
   type RightPanelRestorableRow,
   type RightPanelSession,
   type RightPanelSnapshot,
+  type RightPanelWorkspace,
+  type RightPanelWorkspaceHydrationState,
 } from "./right-panel.js";
-import { resumeArgvVerified, titleMatches } from "../restore-plan.js";
+import { projectForCwd, resumeArgvVerified, titleMatches } from "../restore-plan.js";
 import {
+  checkOwnerStopUnderLock,
+  isConversationStoppedByOwner,
+  isManagedLocalKind,
+  loadRegistry,
+  resolveRegistryPath,
+  type RegistryEntry,
+} from "../registry.js";
+import {
+  AMBIGUOUS_PIN_REASON,
+  O2_PENDING_REASON,
+  P0_SUPERVISOR_SUSPENDED_REASON,
+  atomicClaimL5,
+  deferLegacyTmuxSessions,
+  recoveryAllowedForOriginalDelegator,
+  releaseClaimL5,
+  type L5ClaimKey,
+} from "../portfolio-l5.js";
+import { localSessionName, slugify } from "../tmux.js";
+import {
+  collectActiveWriters,
+  extractResumedConvIdFromArgv,
+  type ExternalActiveWriter,
+} from "./active-writers.js";
+import {
+  PartitionedSnapshotCache,
   RightPanelSnapshotRefresher,
+  SYNTHETIC_INACTIFS_GROUP_KEY,
   TrackJournalCache,
   TranscriptScanCache,
   buildLiveRightPanelSnapshot,
+  buildManagerRoleByConvId,
+  resolveLocalSnapshotPartition,
+  resolvePanelLayout,
+  resolvePinnedRowsForGroup,
+  safePinnedRunSlug,
   type BuildLiveRightPanelSnapshotOptions,
 } from "./right-panel-snapshot.js";
 import {
@@ -81,8 +121,11 @@ import {
 } from "./session-view.js";
 import {
   EMPTY_STATION_STATE,
+  matchesRememberedGroup,
   readStationState,
+  rememberedSessionForGroup,
   withActiveTab,
+  withBottomPercent,
   withCompatGuard,
   withDisplayedSession,
   withPanelWidth,
@@ -90,6 +133,13 @@ import {
   writeStationState,
   type StationState,
 } from "./station-state.js";
+import {
+  PROVENANCE_INDETERMINATE_LABEL,
+  SubagentRegistryProjector,
+  checkSubagentRevocationFresh,
+  resolvePanelH2aRoot,
+} from "./subagent-projection.js";
+import { readMcpAttestationsFromStore } from "../status-projection.js";
 import {
   DraftRecoveryView,
   draftExportBytes,
@@ -100,7 +150,9 @@ import {
 } from "./draft-recovery-view.js";
 import { H2A_OUTER_MOUSE_ENABLE, H2A_OUTER_MOUSE_RESET } from "./terminal-modes.js";
 import { TerminalUndoRegistry } from "./attach-recovery.js";
+import { TransitionKeystrokeFilter } from "./transition-input.js";
 import {
+  createBoundedSttySpawn,
   enterRawOutputTty,
   installTtySuspendHandlers,
   restoreTtyState,
@@ -108,7 +160,20 @@ import {
   type TtyStdout,
 } from "../terminal-reset.js";
 import { appendCrashLog, type CrashLogEntry } from "../crash-log.js";
-import { readRemoteConfig } from "../config.js";
+import {
+  isLayoutGroupOpen,
+  isRealLayoutGroupKey,
+  isUnsupportedLayoutGroupVersion,
+  isValidUlid,
+  layoutGroupKey,
+  matchLayoutGroupsByQuery,
+  normalizeLayoutConfig,
+  readRemoteConfig,
+  resolvePanelSide,
+  type RemoteCliConfig,
+  type SetLayoutGroupOpenResult,
+} from "../config.js";
+import { writePortfolioOpen } from "./portfolio-open-writer.js";
 import { humanOutputText, resolveHumanOutputLocale } from "../human-output.js";
 
 const ESC = "\x1b";
@@ -130,6 +195,8 @@ export const STATION_NEUTRAL_BASE =
   `${ESC}[?7h${ESC}[?25h${ESC}[?6l${ESC}[4l${ESC}[0m${ESC}[0 q${ESC}(B\x0f`;
 /** Q9: the terminal scrollback is cleared at a switch and rebuilt by the replay. */
 export const STATION_CLEAR = `${ESC}[2J${ESC}[3J${ESC}[H`;
+/** inc5-5: closing the station leaves a clean screen, scrollback kept. */
+export const STATION_CLOSE_CLEAR = `${ESC}[0m${ESC}[r${ESC}[H${ESC}[2J`;
 /** t4, in the fixed order of r2 annex D (the h2a mouse is re-applied by the view). */
 export const STATION_NEUTRAL_SEQUENCE = `${STATION_SOFT_RESET}${STATION_NEUTRAL_BASE}${STATION_CLEAR}`;
 /** Motion reporting of the outer terminal follows the displayed session only. */
@@ -222,6 +289,7 @@ export type StationStatusBar = SessionViewStatusBar & {
     panel:
       | {
           childCols(totalCols: number): number;
+          geometry?(totalCols?: number, totalRows?: number): PanelGeometry;
           isPaintActive(): boolean;
           isOpen(): boolean;
           paint(): void;
@@ -281,6 +349,8 @@ export type StationRuntime = {
    * `relaunch-unavailable` on its line.
    */
   execH2a?(request: StationCliRequest): Promise<StationCliResult>;
+  /** Persist a portfolio group's open/closed choice (`layout.groups[].open`). */
+  setPortfolioOpen?(groupKey: string, open: boolean): SetLayoutGroupOpenResult | void | Promise<SetLayoutGroupOpenResult | void>;
 };
 
 export type StationRefusalReason =
@@ -333,6 +403,7 @@ export type StationEvent =
   | { type: "closed"; reason: "detach" | "stdin-end" | "terminate" };
 
 export type StationPanelOptions = {
+  readonly side?: PanelSide;
   readonly width?: number;
   readonly env?: NodeJS.ProcessEnv;
   /** Replaces the live snapshot loader (tests and embedding). */
@@ -345,6 +416,8 @@ export type StationPanelOptions = {
     "currentSessionId" | "seenDecisionKeys" | "nowMs" | "collectNative"
   >;
   readonly refreshIntervalMs?: number;
+  /** Hydrate active portfolio immediately and remaining open portfolios lazily one at a time. */
+  readonly progressive?: boolean;
 };
 
 export type StationOptions = {
@@ -361,6 +434,14 @@ export type StationOptions = {
   readonly lazy?: boolean;
   /** S2: gateway posture passed to the station plan. */
   readonly forceGateway?: "gateway" | "direct";
+  /**
+   * L5 legacy tmux probe, run once bounded AFTER the first paint (never on
+   * the critical path). Absent ⇒ no probe (S2 behavior preserved). `true`
+   * enables the default bounded `tmux` reader; a `list` override injects a
+   * simulated inventory for tests. Live legacy sessions are surfaced as
+   * deferred (zero takeover, zero creation) until explicit owner handover.
+   */
+  readonly legacyTmuxProbe?: boolean | { list: () => Promise<readonly { name: string; live: boolean }[]>; timeoutMs?: number };
   readonly locale?: string;
   readonly tty?: string;
   readonly pid?: number;
@@ -393,6 +474,20 @@ type RelaunchEntry = {
    * entry once the current snapshot withdraws its gesture (refused plan).
    */
   restorableKey?: string | undefined;
+  /**
+   * L5 pinned conversation this entry was taken from, when any: the pump
+   * revalidates it against the fresh pinned snapshot (withdrawn, cached, or
+   * owner-stopped pins never run) and releases its generation claim.
+   */
+  pinnedConvId?: string | undefined;
+  /**
+   * L5 atomic generation claim held by this entry (released when the entry
+   * is withdrawn before exec or fails after exec; kept on success).
+   */
+  l5Claim?: { key: L5ClaimKey; opId: string; h2aRoot: string } | undefined;
+  /** Portfolio workspace owning this relaunch entry (canonical groupKey + display title). */
+  groupKey?: string | undefined;
+  workspaceTitle?: string | undefined;
   /** Pending display to drop when this entry settles outside `running`. */
   pendingName?: string | undefined;
   pendingSessionId?: string | undefined;
@@ -418,6 +513,8 @@ const RESTORABLE_REASON_TEXT_KEYS: Readonly<Record<string, string>> = {
   "unresolved-conversation": "station.restorable.reason.unresolvedConversation",
   "dual-host": "station.restorable.reason.dualHost",
   "unknown-view": "station.restorable.reason.unknownView",
+  "portfolio-closed": "station.restorable.reason.portfolioClosed",
+  "stopped-by-owner": "station.restorable.reason.stoppedByOwner",
 };
 
 /** S2 D-guard bound: terminal draft state waited at most this long. */
@@ -445,6 +542,8 @@ type Displayed = {
   socketPath: string;
   label: string;
   tab: string | undefined;
+  /** Canonical group key persisted in `station-state.json` (`ARCH.md §1 L1.1`). */
+  tabKey: string | undefined;
   generation: string;
   incarnation: string;
 };
@@ -627,6 +726,16 @@ class Station {
   #sentinelCarry: Buffer = Buffer.alloc(0);
   #sentinelSatisfied = false;
   #postSentinelInput: Buffer[] = [];
+  /**
+   * inc5-5 (gap 6): B is painted and the input is about to open. Keystrokes
+   * typed in this window are kept for B (terminal replies are filtered out)
+   * instead of being dropped.
+   */
+  #typingWindow = false;
+  /** inc5-5: the permanent P0 group was queued (ordinary pins never go first). */
+  #l5P0Handled = false;
+  #typingFilter = new TransitionKeystrokeFilter();
+  #typingBytes = 0;
   #lateSentinels = 0;
   #lateTail: Buffer = Buffer.alloc(0);
   #lateTailGeneration = 0;
@@ -638,8 +747,14 @@ class Station {
   #titlePushed = false;
   #recoveryView: { view: DraftRecoveryView; ref: StationDraftRef } | undefined;
   #trackCache: TrackJournalCache | undefined;
-  /** S2: the station provides the transcript-scan cache (single 60 s slot). */
+  readonly #backgroundReads = new AbortController();
+  /** S2: the station provides the transcript-scan cache (partitioned, 60 s TTL). */
   #scanCache = new TranscriptScanCache();
+  /** L3.3: local `(owner, nodeId)` partitioned snapshot cache (non-authorizing). */
+  #snapshotCache!: PartitionedSnapshotCache;
+  /** L3.3: clicked/selected portfolios prioritized for hydration ahead of others. */
+  readonly #hydrationPriorityQueue: string[] = [];
+  readonly #hydrationPriorityListeners = new Set<() => void>();
   /** S2 relaunch file: one call in flight for the whole station. */
   #relaunchQueue: RelaunchEntry[] = [];
   #relaunchStates = new Map<
@@ -669,15 +784,58 @@ class Station {
   #started = false;
   /** Set when the station is leaving: no connection may be opened or kept. */
   #closing = false;
+  /**
+   * Inventory connections handed to a snapshot load still in flight. The
+   * progressive loader closes them when it settles, which can be after the
+   * station left: the shutdown closes them so no socket outlives the station.
+   */
+  readonly #inventoryClients = new Set<StationHostClient>();
   /** True while the launch walks its candidates (no card per refusal). */
   #quietRefusals = false;
+  /** Optimistic/in-memory portfolio open overrides keyed by canonical groupKey until reload settles. */
+  #portfolioOverrides = new Map<string, { open: boolean; savedAt?: number }>();
+  #portfolioWriteQueue: Promise<void> = Promise.resolve();
+  /** Tracks previous portfolio open state per canonical groupKey to react to external open/close. */
+  #previousWorkspaceOpen = new Map<string, boolean>();
+  /** Tracks whether each workspace finished lazy hydration (keyed by canonical groupKey). */
+  #previousWorkspaceLoaded = new Map<string, boolean>();
+  /** Read-only incremental projector for `<h2aRoot>/registry/subagents*.jsonl` (`ARCH.md §1 L2.1`). */
+  readonly #subagentProjector = new SubagentRegistryProjector();
+  /** Generation counter for progressive lazy portfolio hydration. */
+  #hydrationGen = 0;
+  /** Becomes true after the first full lazy hydration pass completes. */
+  #hydratedOnce = false;
+  /** Read-only lazy consultation mode (`--lazy` with configured `layout.groups`). */
+  #consultationMode = false;
+  /** Initial snapshot refresh promise awaited before click-triggered launches. */
+  #initialRefreshPromise: Promise<unknown> | undefined;
+  /** True once the initial snapshot refresh has settled. */
+  #initialRefreshDone = false;
+  /** Deduplicates concurrent click probes per `convId`. */
+  #pinnedActivationInFlight = new Set<string>();
+  /** L5: pinned conversations already auto-queued once (open queues once). */
+  #l5QueuedConvIds = new Set<string>();
+  /** L5: generation claims kept after a successful exec, released once the pin is observed live. */
+  #l5KeptClaims = new Map<string, { key: L5ClaimKey; opId: string; h2aRoot: string }>();
+  /** L5: legacy tmux probe already ran once after the first paint. */
+  #legacyTmuxProbed = false;
+  /** L5: live legacy tmux sessions surfaced as deferred (zero takeover). */
+  #legacyTmuxDeferred: Array<{ name: string; state: "deferred"; reason: string }> = [];
+  /** Monotonic sequence counter coordinating snapshot refreshes and click-time external detections. */
+  #snapshotSeq = 0;
+  /** Click-time detected external active writers keyed by `convId`. */
+  #externalActivePinned = new Map<string, { writer: ExternalActiveWriter; seq: number }>();
+  /** Resolve waiters notified immediately when `#end(...)` runs (e.g. `readOutput`). */
+  #endWaiters = new Set<() => void>();
 
   constructor(runtime: StationRuntime, options: StationOptions) {
     this.#runtime = runtime;
     this.#options = options;
     this.#stdin = runtime.stdin;
     this.#stdout = runtime.stdout;
-    this.#locale = options.locale ?? resolveHumanOutputLocale();
+    this.#locale = options.locale ?? resolveHumanOutputLocale(options.lazy
+      ? { H2A_LANG: process.env.H2A_LANG ?? "fr" }
+      : process.env);
     this.#tty = options.tty ?? "not-a-tty";
     this.#pid = options.pid ?? process.pid;
     this.#controllerId = `h2a-station-${this.#pid}`;
@@ -703,7 +861,45 @@ class Station {
 
   #persist(next: StationState): void {
     this.#state = next;
+    if (this.#consultationMode) return;
     if (this.#options.statePath !== undefined) writeStationState(this.#options.statePath, next);
+  }
+
+  /**
+   * Remember the Décisions/Suivi share chosen by hand. Atomic rename, last
+   * writer wins, no lock: a refused write (read-only HOME) is silent and the
+   * panel keeps the share for this run. In consultation the in-memory tab
+   * choices are never written: only this field is merged into the file.
+   */
+  #persistBottomPercent(percent: number): void {
+    if (!this.#consultationMode) {
+      this.#persist(withBottomPercent(this.#state, percent));
+      return;
+    }
+    this.#state = withBottomPercent(this.#state, percent);
+    const path = this.#options.statePath;
+    if (path === undefined) return;
+    const onDisk = readStationState(path);
+    if (onDisk.status === "unreadable") return;
+    writeStationState(path, withBottomPercent(onDisk.state, percent));
+  }
+
+  /**
+   * Remember the panel width chosen by hand, like the bottom-zone share:
+   * atomic rename, last writer wins, no lock, silent refusal. In
+   * consultation only this field is merged into the file.
+   */
+  #persistPanelWidth(width: number): void {
+    if (!this.#consultationMode) {
+      this.#persist(withPanelWidth(this.#state, width));
+      return;
+    }
+    this.#state = withPanelWidth(this.#state, width);
+    const path = this.#options.statePath;
+    if (path === undefined) return;
+    const onDisk = readStationState(path);
+    if (onDisk.status === "unreadable") return;
+    writeStationState(path, withPanelWidth(onDisk.state, width));
   }
 
   #wakeLoop(): void {
@@ -735,6 +931,42 @@ class Station {
     return this.#rawSnapshot?.workspaces.find((workspace) =>
       workspace.sessions.some((session) => session.id === sessionId),
     )?.title;
+  }
+
+  #tabKeyOf(sessionId: string): string | undefined {
+    const ws = this.#rawSnapshot?.workspaces.find((workspace) =>
+      workspace.sessions.some((session) => session.id === sessionId),
+    );
+    return ws ? workspaceKeyOf(ws) : undefined;
+  }
+
+  #resolveScopedGroupKeys(workspaces: readonly RightPanelWorkspace[]): Set<string> | undefined {
+    const query = this.#options.group;
+    if (query === undefined) return undefined;
+    // Match exact canonical `groupKey` first.
+    const exactKeyMatches = workspaces.filter((w) => workspaceKeyOf(w) === query);
+    if (exactKeyMatches.length > 0) {
+      return new Set(exactKeyMatches.map((w) => workspaceKeyOf(w)));
+    }
+    const syntheticGroups = workspaces.map((w) => ({
+      title: w.title,
+      ...(w.groupId !== undefined ? { id: w.groupId } : {}),
+    }));
+    const matched = matchLayoutGroupsByQuery(syntheticGroups, query);
+    const keys = new Set<string>();
+    for (const m of matched) {
+      const idx = syntheticGroups.indexOf(m);
+      if (idx >= 0) keys.add(workspaceKeyOf(workspaces[idx]!));
+    }
+    return keys;
+  }
+
+  #workspaceMatchesRestoreScope(workspace: RightPanelWorkspace): boolean {
+    if (this.#options.group === undefined) return true;
+    const scoped = this.#resolveScopedGroupKeys(
+      this.#rawSnapshot?.workspaces ?? [workspace],
+    );
+    return scoped !== undefined && scoped.has(workspaceKeyOf(workspace));
   }
 
   #liveView(): NativeSessionView | undefined {
@@ -830,9 +1062,25 @@ class Station {
     const inventory = await collectNativeInventory<StationHostClient>(
       this.#runtime.endpoints(),
       async (socketPath) => {
+        if (this.#closing) throw new Error("station closing");
         const client = await this.#runtime.connect(socketPath);
+        if (this.#closing) {
+          try {
+            client.close();
+          } catch {
+            /* ignore */
+          }
+          throw new Error("station closing");
+        }
         // A host answers there now: any earlier absence proof is void.
         this.#absence.delete(socketPath);
+        // Tracked until closed, by its reader or by the shutdown.
+        const close = client.close.bind(client);
+        this.#inventoryClients.add(client);
+        client.close = () => {
+          this.#inventoryClients.delete(client);
+          close();
+        };
         return client;
       },
       proveAbsent
@@ -967,7 +1215,322 @@ class Station {
 
   // --- snapshot -------------------------------------------------------------
 
+  #effectiveSnapshotConfig(): RemoteCliConfig | undefined {
+    const baseConfig = this.#options.panel?.snapshotOptions?.config;
+    if (baseConfig === undefined || this.#portfolioOverrides.size === 0) {
+      return baseConfig;
+    }
+    return {
+      ...baseConfig,
+      ...(baseConfig.layout
+        ? {
+            layout: {
+              ...baseConfig.layout,
+              ...(baseConfig.layout.groups
+                ? {
+                    groups: baseConfig.layout.groups.map((g, idx) => {
+                      const gKey = layoutGroupKey(g, idx);
+                      const override =
+                        this.#portfolioOverrides.get(gKey) ??
+                        this.#portfolioOverrides.get(`title:${g.title}`);
+                      return override !== undefined ? { ...g, open: override.open } : g;
+                    }),
+                  }
+                : {}),
+            },
+          }
+        : {}),
+    };
+  }
+
+  #applyPortfolioOverridesToSnapshot(
+    snapshot: RightPanelSnapshot,
+    loadSeq?: number,
+  ): RightPanelSnapshot {
+    const hasExplicitConfig = this.#options.panel?.snapshotOptions?.config !== undefined;
+    let changed = false;
+    const workspaces = snapshot.workspaces.map((ws) => {
+      const wKey = workspaceKeyOf(ws);
+      const override = this.#portfolioOverrides.get(wKey);
+      if (override === undefined) return ws;
+      // A refresh started after a successful write can observe external edits.
+      if (!hasExplicitConfig && loadSeq !== undefined &&
+          override.savedAt !== undefined && loadSeq > override.savedAt) {
+        this.#portfolioOverrides.delete(wKey);
+        return ws;
+      }
+      if ((ws.open !== false) === override.open) return ws;
+      changed = true;
+      return { ...ws, open: override.open };
+    });
+    return changed ? { ...snapshot, workspaces } : snapshot;
+  }
+
+  #prioritizePortfolioHydration(groupKey: string | undefined): void {
+    if (!groupKey) return;
+    const idx = this.#hydrationPriorityQueue.indexOf(groupKey);
+    if (idx >= 0) this.#hydrationPriorityQueue.splice(idx, 1);
+    this.#hydrationPriorityQueue.unshift(groupKey);
+    for (const listener of [...this.#hydrationPriorityListeners]) listener();
+  }
+
+  /**
+   * ARCH.md §1 L3.1: recheck `stopped-by-owner` under the registry lock
+   * immediately before any PTY launch (non-blocking lock probe in the station
+   * UI loop; fails closed if the lock is held or the registry is unreadable).
+   */
+  #checkOwnerStopUnderLockIfLive(target: {
+    convId?: string;
+    id?: string;
+    managedName?: string;
+  }): { ok: true } | { ok: false; code: string; detail?: string } {
+    const snapshotOpts = this.#options.panel?.snapshotOptions;
+    const hasLiveRegistry =
+      this.#options.panel?.loadSnapshot === undefined || snapshotOpts?.registryPath !== undefined;
+    if (!hasLiveRegistry) return { ok: true };
+    if (
+      target.convId === undefined &&
+      target.id === undefined &&
+      target.managedName === undefined
+    ) {
+      return { ok: true };
+    }
+    const check = checkOwnerStopUnderLock(target, {
+      ...(snapshotOpts?.registryPath !== undefined ? { path: snapshotOpts.registryPath } : {}),
+      waitForLock: false,
+    });
+    if (check.state === "unknown") {
+      return { ok: false, code: "registry-unknown", detail: check.reason };
+    }
+    if (check.stoppedByOwner) {
+      return {
+        ok: false,
+        code: "stopped-by-owner",
+        ...(check.stopIntentState !== undefined ? { detail: check.stopIntentState } : {}),
+      };
+    }
+    return { ok: true };
+  }
+
+  #quickInitialPortfolioSnapshot(): RightPanelSnapshot | undefined {
+    const snapshotOpts = this.#options.panel?.snapshotOptions;
+    const env = snapshotOpts?.env ?? this.#options.panel?.env ?? process.env;
+    let config = this.#effectiveSnapshotConfig();
+    if (config === undefined) {
+      try {
+        config = readRemoteConfig();
+      } catch {
+        config = undefined;
+      }
+    }
+    const layoutCfg = resolvePanelLayout(config);
+    const localIndexed: Array<{ group: (typeof layoutCfg.groups)[number]; index: number }> = [];
+    for (let idx = 0; idx < layoutCfg.groups.length; idx += 1) {
+      const g = layoutCfg.groups[idx]!;
+      if (!g.remote) localIndexed.push({ group: g, index: idx });
+    }
+    if (localIndexed.length === 0) return undefined;
+
+    const home = snapshotOpts?.home ?? homedir();
+    const src = join(home, "src");
+    const registryRead = loadRegistry(snapshotOpts?.registryPath);
+    const registryEntries = registryRead.state === "ok" ? registryRead.entries : [];
+    const partition = resolveLocalSnapshotPartition({
+      env,
+      ...(snapshotOpts?.partition !== undefined ? { partition: snapshotOpts.partition } : {}),
+      layoutCfg,
+      registryEntries,
+    });
+
+    // ARCH.md §1 L3.3: reuse a valid `(owner, nodeId)` partitioned snapshot seed
+    // when fresh (< 60 s) and matching visibility & revision. Returned rows are
+    // strictly sanitized (`cached: true`, `loaded: false` on open groups, zero
+    // relaunch tokens).
+    const cachedSeed = this.#snapshotCache.get(partition, this.#runtime.now());
+    if (
+      cachedSeed !== undefined &&
+      (!this.#consultationMode || cachedSeed.workspaces.some((w) => (w.pinned?.length ?? 0) > 0))
+    ) {
+      return cachedSeed;
+    }
+
+    if (this.#consultationMode) {
+      const quickRoles = buildManagerRoleByConvId(layoutCfg.groups);
+      const workspaces: RightPanelWorkspace[] = localIndexed.map(({ group: g, index }) => {
+        const { pinned: rawPinned, unsupportedSchemaVersion } = resolvePinnedRowsForGroup({
+          group: g,
+          home,
+          registryEntries,
+          roleByConvId: quickRoles,
+          cached: true,
+          ...(this.#options.forceGateway !== undefined
+            ? { forceGateway: this.#options.forceGateway }
+            : {}),
+        });
+        // Cached seed rows NEVER carry execution authorization tokens (`ARCH.md §1 L3.3`).
+        const pinned: RightPanelPinnedRow[] = rawPinned.map((pin) => {
+          const { relaunch: _stripped, ...rest } = pin;
+          return { ...rest, cached: true };
+        });
+        const isOpen = isLayoutGroupOpen(g);
+        const isQuarantined =
+          unsupportedSchemaVersion !== undefined || g.readOnlyReason !== undefined;
+        const stoppedCount = pinned.filter((p) => p.stoppedByOwner === true).length;
+        const hydrationState: RightPanelWorkspaceHydrationState = isQuarantined
+          ? "quarantined"
+          : !isOpen
+            ? "closed"
+            : "loading";
+        return {
+          title: g.title,
+          groupKey: layoutGroupKey(g, index),
+          ...(isValidUlid(g.id) ? { groupId: g.id } : {}),
+          ...(g.order !== undefined ? { order: g.order } : {}),
+          isConfiguredGroup: true,
+          ...(g.permanent === true ? { permanent: true } : {}),
+          ...(typeof g.managerConvId === "string" && g.managerConvId.length > 0 ? { managerConvId: g.managerConvId } : {}),
+          ...(g.readOnlyReason !== undefined ? { readOnlyReason: g.readOnlyReason } : {}),
+          ...(g.open !== undefined ? { open: g.open } : {}),
+          loaded: isQuarantined || !isOpen,
+          cached: true,
+          hydrationState,
+          ...(Array.isArray(g.projects) ? { members: [...g.projects] } : {}),
+          ...(pinned.length > 0
+            ? { pinSummary: { total: pinned.length, stoppedByOwner: stoppedCount, active: 0 } }
+            : {}),
+          sessionCount: pinned.length,
+          sessions: [],
+          pinned,
+          ...(unsupportedSchemaVersion !== undefined ? { unsupportedSchemaVersion } : {}),
+        };
+      });
+      if (
+        layoutCfg.inactiveProjects.length > 0 &&
+        !workspaces.some((w) => w.groupKey === SYNTHETIC_INACTIFS_GROUP_KEY)
+      ) {
+        workspaces.push({
+          title: "Inactifs",
+          groupKey: SYNTHETIC_INACTIFS_GROUP_KEY,
+          isConfiguredGroup: false,
+          open: false,
+          loaded: true,
+          cached: true,
+          hydrationState: "closed",
+          members: [...layoutCfg.inactiveProjects],
+          sessionCount: 0,
+          sessions: [],
+          pinned: [],
+        });
+      }
+      return buildRightPanelSnapshot({
+        currentSessionId: this.#displayed?.id ?? "",
+        groups: workspaces,
+        decisions: [],
+        degraded: registryRead.state === "unknown",
+        cached: true,
+        partition,
+      });
+    }
+
+    const countsByProject = new Map<string, number>();
+    if (registryRead.state === "ok") {
+      const seenManaged = new Set<string>();
+      for (const e of registryRead.entries) {
+        if (!isManagedLocalKind(e.kind) || e.source !== "run") continue;
+        if (e.endedAt !== undefined || e.sessionClass !== "human") continue;
+        if (
+          e.delegationOrigin !== undefined ||
+          e.delegatorInstance !== undefined ||
+          e.delegatorTmuxSession !== undefined ||
+          e.parent !== undefined
+        ) {
+          continue;
+        }
+        const project = projectForCwd(src, e.cwd);
+        if (!project) continue;
+        const managedKey = e.tmuxSession ?? `h2a-${e.id}`;
+        if (seenManaged.has(managedKey)) continue;
+        seenManaged.add(managedKey);
+        countsByProject.set(project, (countsByProject.get(project) ?? 0) + 1);
+      }
+    }
+
+    // ARCH.md §1 L3.3: NEVER mark `loaded: true` with `sessions: []` placeholder
+    // on an open non-quarantined portfolio! Open groups stay `loaded: false`,
+    // `hydrationState: "loading"`, `cached: true` until real hydration completes.
+    const workspaces: RightPanelWorkspace[] = localIndexed.map(({ group: g, index }) => {
+      const isOpen = isLayoutGroupOpen(g);
+      let count = 0;
+      for (const project of g.projects ?? []) {
+        count += countsByProject.get(project) ?? 0;
+      }
+      const unsupportedSv = isUnsupportedLayoutGroupVersion(g)
+        ? typeof g.schemaVersion === "number"
+          ? g.schemaVersion
+          : -1
+        : undefined;
+      const isQuarantined = unsupportedSv !== undefined || g.readOnlyReason !== undefined;
+      const hydrationState: RightPanelWorkspaceHydrationState = isQuarantined
+        ? "quarantined"
+        : !isOpen
+          ? "closed"
+          : "loading";
+      const pins = Array.isArray(g.pinned) ? g.pinned : [];
+      const stoppedPins = pins.filter(
+        (p) => isConversationStoppedByOwner(registryEntries, { convId: p.convId }).stoppedByOwner,
+      ).length;
+      return {
+        title: g.title,
+        groupKey: layoutGroupKey(g, index),
+        ...(isValidUlid(g.id) ? { groupId: g.id } : {}),
+        ...(g.order !== undefined ? { order: g.order } : {}),
+        isConfiguredGroup: true,
+        ...(g.permanent === true ? { permanent: true } : {}),
+        ...(typeof g.managerConvId === "string" && g.managerConvId.length > 0 ? { managerConvId: g.managerConvId } : {}),
+        ...(g.readOnlyReason !== undefined ? { readOnlyReason: g.readOnlyReason } : {}),
+        ...(unsupportedSv !== undefined ? { unsupportedSchemaVersion: unsupportedSv } : {}),
+        ...(g.open !== undefined ? { open: g.open } : {}),
+        loaded: isQuarantined || !isOpen,
+        cached: true,
+        hydrationState,
+        ...(Array.isArray(g.projects) ? { members: [...g.projects] } : {}),
+        ...(pins.length > 0
+          ? { pinSummary: { total: pins.length, stoppedByOwner: stoppedPins, active: 0 } }
+          : {}),
+        sessionCount: count,
+        sessions: [],
+      };
+    });
+    if (
+      layoutCfg.inactiveProjects.length > 0 &&
+      !workspaces.some((w) => w.groupKey === SYNTHETIC_INACTIFS_GROUP_KEY)
+    ) {
+      workspaces.push({
+        title: "Inactifs",
+        groupKey: SYNTHETIC_INACTIFS_GROUP_KEY,
+        isConfiguredGroup: false,
+        open: false,
+        loaded: true,
+        cached: true,
+        hydrationState: "closed",
+        members: [...layoutCfg.inactiveProjects],
+        sessionCount: 0,
+        sessions: [],
+      });
+    }
+
+    return buildRightPanelSnapshot({
+      currentSessionId: this.#displayed?.id ?? "",
+      groups: workspaces,
+      decisions: [],
+      degraded: registryRead.state === "unknown",
+      cached: true,
+      partition,
+    });
+  }
+
   async #loadSnapshot(seenDecisionKeys: ReadonlySet<string>): Promise<RightPanelSnapshot> {
+    const loadSeq = ++this.#snapshotSeq;
     const panel = this.#options.panel;
     let snapshot: RightPanelSnapshot;
     if (panel?.loadSnapshot) {
@@ -978,29 +1541,77 @@ class Station {
       await this.#freshInventory().catch(() => {});
     } else {
       const env = panel?.snapshotOptions?.env ?? panel?.env;
+      const effectiveConfig = this.#effectiveSnapshotConfig();
+      const useProgressive =
+        !this.#hydratedOnce &&
+        (panel?.progressive === true ||
+          (panel?.progressive !== false &&
+            panel?.snapshotOptions?.trackSources === undefined &&
+            panel?.snapshotOptions?.scanReader === undefined));
+      const gen = ++this.#hydrationGen;
       snapshot = await buildLiveRightPanelSnapshot({
         ...panel?.snapshotOptions,
+        ...(effectiveConfig !== undefined ? { config: effectiveConfig } : {}),
+        ...(this.#consultationMode ? { consultationMode: true } : {}),
         currentSessionId: this.#displayed?.id ?? "",
         ...(env !== undefined ? { env } : {}),
         nowMs: this.#runtime.now(),
         seenDecisionKeys,
+        signal: this.#backgroundReads.signal,
         ...(this.#trackCache !== undefined ? { trackCache: this.#trackCache } : {}),
+        subagentProjector: this.#subagentProjector,
         // S2: the station never reads tmux: the photo scope is
         // `known: false`, never "known and empty", so tmux sessions and
         // legacy tabs list under "view unknown" instead of relaunching.
         listTmux: async () => ({ known: false as const }),
-        // S2: the station always provides the scan cache and the gateway
+        // S2: the station always provides the scan cache, snapshot cache and gateway
         // posture; the loader computes the restore plan from its own photo.
         scanCache: this.#scanCache,
+        snapshotCache: this.#snapshotCache,
+        ...(useProgressive
+          ? {
+              progressivePortfolios: {
+                ...(this.#options.group ?? this.#state.activeTab
+                  ? { initialTab: this.#options.group ?? this.#state.activeTab }
+                  : {}),
+                isAborted: () => this.#ended !== undefined || gen !== this.#hydrationGen,
+                popNextPriorityGroup: () => this.#hydrationPriorityQueue.shift(),
+                subscribePriority: (listener) => {
+                  this.#hydrationPriorityListeners.add(listener);
+                  return () => {
+                    this.#hydrationPriorityListeners.delete(listener);
+                  };
+                },
+                onPortfolioHydrated: (partial) => {
+                  if (this.#ended !== undefined || gen !== this.#hydrationGen) return;
+                  if (partial.workspaces.every((w) => w.loaded !== false)) {
+                    this.#hydratedOnce = true;
+                  }
+                  this.#applySnapshot(this.#applyPortfolioOverridesToSnapshot(partial, loadSeq));
+                },
+              },
+            }
+          : {}),
         ...(this.#options.forceGateway !== undefined
           ? { forceGateway: this.#options.forceGateway }
           : {}),
         // One inventory feeds the panel rows, the owners and the guard checks.
         collectNative: () => this.#collectInventory(),
       });
+      if (!useProgressive || snapshot.workspaces.every((w) => w.loaded !== false)) {
+        this.#hydratedOnce = true;
+      }
+    }
+    if (this.#portfolioOverrides.size > 0) {
+      snapshot = this.#applyPortfolioOverridesToSnapshot(snapshot, loadSeq);
     }
     if (this.#inventory) this.#reconcileGuards(this.#inventory);
     await this.#refreshDraftStatus(snapshot).catch(() => {});
+    for (const [convId, entry] of this.#externalActivePinned) {
+      if (entry.seq <= loadSeq) {
+        this.#externalActivePinned.delete(convId);
+      }
+    }
     return snapshot;
   }
 
@@ -1008,6 +1619,7 @@ class Station {
   async #refreshDraftStatus(snapshot: RightPanelSnapshot): Promise<void> {
     const bySocket = new Map<string, string[]>();
     for (const workspace of snapshot.workspaces) {
+      if (workspace.open === false) continue;
       for (const row of workspace.sessions) {
         const owner = this.#inventory?.sessions.find((session) => session.id === row.id);
         if (!owner) continue;
@@ -1246,6 +1858,45 @@ class Station {
     this.#redecorate();
   }
 
+  #decoratePinnedRow(pin: RightPanelPinnedRow): RightPanelPinnedRow {
+    const key = `pinned:${pin.convId}`;
+    const progress = this.#relaunchStates.get(key);
+    const liveState =
+      pin.sessionId !== undefined
+        ? this.#inventory?.sessions.find((s) => s.id === pin.sessionId && s.status === "running")
+        : undefined;
+    const displayedHere = pin.sessionId !== undefined && pin.sessionId === this.#displayed?.id;
+    const ours =
+      (pin.sessionId !== undefined && this.#guards.has(pin.sessionId)) ||
+      (displayedHere && this.#liveView()?.active !== undefined);
+    const externalOverride =
+      pin.sessionId === undefined ? this.#externalActivePinned.get(pin.convId)?.writer : undefined;
+    const activeElsewhere = pin.activeElsewhere ?? externalOverride;
+    if (activeElsewhere !== undefined && pin.sessionId === undefined) {
+      return {
+        ...pin,
+        displayedHere: false,
+        controlledElsewhere: false,
+        activeElsewhere,
+        state: "deferred",
+        reason: "active ailleurs",
+        relaunch: undefined,
+      };
+    }
+    const state = progress?.state ?? pin.state;
+    const code = progress?.code ?? pin.code;
+    return {
+      ...pin,
+      displayedHere,
+      controlledElsewhere: liveState?.controlled === true && !ours,
+      ...(state !== undefined ? { state } : {}),
+      ...(code !== undefined ? { code } : {}),
+      ...(state === "launching" || state === "failed"
+        ? { stateText: this.#restorableStateText(state, code, progress?.startedAt) }
+        : {}),
+    };
+  }
+
   #decorate(snapshot: RightPanelSnapshot): RightPanelSnapshot {
     // S2: the parent no longer counts dead sessions; the station plan lists
     // them under `restorable`, one row each. The relaunch file progress and
@@ -1253,8 +1904,11 @@ class Station {
     return {
       ...snapshot,
       workspaces: snapshot.workspaces.map((workspace) => ({
-        title: workspace.title,
+        ...workspace,
         sessions: workspace.sessions.map((row) => this.#decorateRow(row)),
+        ...(workspace.pinned !== undefined
+          ? { pinned: workspace.pinned.map((pin) => this.#decoratePinnedRow(pin)) }
+          : {}),
         ...(workspace.restorable !== undefined
           ? ((): Pick<RightPanelSnapshot["workspaces"][number], "restorable" | "restorableHeader"> => {
               const restorable = workspace.restorable.map((row) =>
@@ -1277,12 +1931,112 @@ class Station {
     };
   }
 
+  #cancelQueuedForGroup(groupKey: string, fallbackTitle?: string): number {
+    const droppedKeys: string[] = [];
+    const droppedPendingNames = new Set<string>();
+    this.#relaunchQueue = this.#relaunchQueue.filter((entry) => {
+      const matches =
+        entry.groupKey !== undefined
+          ? entry.groupKey === groupKey
+          : fallbackTitle !== undefined && entry.workspaceTitle === fallbackTitle;
+      if (!matches) return true;
+      droppedKeys.push(entry.key);
+      if (entry.pendingName !== undefined) droppedPendingNames.add(entry.pendingName);
+      // L5: closing cancels queued starts (live PTYs untouched) and releases
+      // their generation claims so a later open may queue them once again.
+      if (entry.l5Claim !== undefined) {
+        releaseClaimL5(entry.l5Claim.h2aRoot, entry.l5Claim.key, entry.l5Claim.opId);
+      }
+      if (entry.pinnedConvId !== undefined) this.#l5QueuedConvIds.delete(entry.pinnedConvId);
+      return false;
+    });
+    for (const key of droppedKeys) {
+      if (this.#relaunchStates.get(key)?.state === "queued") {
+        this.#relaunchStates.delete(key);
+      }
+      const waiter = this.#relaunchWaiters.get(key);
+      if (waiter) {
+        this.#relaunchWaiters.delete(key);
+        waiter({ ok: false, code: "portfolio-closed", stdout: "", stderr: "" });
+      }
+    }
+    if (droppedPendingNames.size > 0) {
+      this.#pendingDisplay = this.#pendingDisplay.filter(
+        (p) => p.name === undefined || !droppedPendingNames.has(p.name),
+      );
+    }
+    return droppedKeys.length;
+  }
+
   #applySnapshot(snapshot: RightPanelSnapshot): void {
     this.#rawSnapshot = snapshot;
     const decorated = this.#decorate(snapshot);
     this.#panel.setSnapshot(decorated);
     this.#bar?.paint(false);
     this.#emit({ type: "snapshot", snapshot: decorated });
+    // Detect portfolios closed or opened externally (CLI / another station)
+    // or newly hydrated lazily, keyed by canonical groupKey (`ARCH.md §1 L1.1 & L1.3`).
+    let cancelledAny = false;
+    // L5 strict pinning: a snapshot carrying pins is pin-only (unpinned rows
+    // contribute zero automatic starts); pin-less snapshots keep the legacy
+    // restorable queue untouched.
+    const l5mode = this.#snapshotHasL5Pins(snapshot);
+    for (const workspace of snapshot.workspaces) {
+      const wKey = workspaceKeyOf(workspace);
+      const wasOpen = this.#previousWorkspaceOpen.get(wKey);
+      const isOpen = workspace.open !== false;
+      const wasLoaded = this.#previousWorkspaceLoaded.get(wKey);
+      const isLoaded = workspace.loaded !== false;
+      this.#previousWorkspaceOpen.set(wKey, isOpen);
+      this.#previousWorkspaceLoaded.set(wKey, isLoaded);
+      // L5: a pin observed live releases its kept generation claim (the live
+      // state, not the claim, now guards it; a later death claims anew).
+      for (const pin of workspace.pinned ?? []) {
+        if (pin.sessionId !== undefined) {
+          const kept = this.#l5KeptClaims.get(pin.convId);
+          if (kept !== undefined) {
+            releaseClaimL5(kept.h2aRoot, kept.key, kept.opId);
+            this.#l5KeptClaims.delete(pin.convId);
+          }
+        }
+      }
+      if (wasOpen === true && !isOpen) {
+        // External close (e.g. `h2a layout close` or another station): cancel
+        // queued launches for this group while keeping live PTYs untouched.
+        if (this.#cancelQueuedForGroup(wKey, workspace.title) > 0) {
+          cancelledAny = true;
+        }
+        continue;
+      }
+      if (
+        this.#started &&
+        !this.#consultationMode &&
+        !(this.#portfolioOverrides.has(wKey) && this.#portfolioOverrides.get(wKey)?.savedAt === undefined) &&
+        snapshot.cached !== true &&
+        workspace.cached !== true &&
+        isOpen &&
+        isLoaded
+      ) {
+        if (l5mode) {
+          if (wasOpen === false) {
+            this.#queueL5Pins([workspace]);
+          } else if (wasLoaded === false && this.#workspaceMatchesRestoreScope(workspace)) {
+            this.#queueL5Pins([workspace]);
+          }
+        } else if (workspace.restorable !== undefined) {
+          if (wasOpen === false) {
+            this.#startRelaunchFile(workspace.restorable, wKey, workspace.title);
+          } else if (wasLoaded === false && this.#workspaceMatchesRestoreScope(workspace)) {
+            this.#startRelaunchFile(workspace.restorable, wKey, workspace.title);
+          }
+        }
+      }
+    }
+    if (cancelledAny && !this.#ended) {
+      const updated = this.#decorate(snapshot);
+      this.#panel.setSnapshot(updated);
+      this.#bar?.paint(false);
+    }
     // S2: a watched relaunch target switches at its first running observation.
     void this.#maybePendingDisplay();
   }
@@ -1356,37 +2110,479 @@ class Station {
    * S2 launch file at station start: exactly the `launch` decisions of the
    * plan, in plan order. Capped rows keep their D2 gesture outside the file.
    */
-  #startRelaunchFile(rows: readonly RightPanelRestorableRow[]): void {
+  #startRelaunchFile(
+    rows: readonly RightPanelRestorableRow[],
+    groupKey?: string,
+    workspaceTitle?: string,
+  ): void {
+    if (this.#consultationMode) return;
     for (const row of rows) {
+      // ARCH.md §1 L3.1 & L3.3: cached rows and owner-stopped rows NEVER authorize launches.
+      if (row.cached === true || row.reason === "stopped-by-owner") continue;
       if (row.relaunch === undefined || row.reason !== "launch") continue;
       if (this.#options.lazy === true) {
         this.#relaunchStates.set(row.key, { state: "deferred" });
         continue;
       }
+      const prevState = this.#relaunchStates.get(row.key)?.state;
+      if (prevState === "queued" || prevState === "launching" || prevState === "ended") continue;
       const env: Record<string, string> = {};
       for (const pin of row.relaunch.env) {
         const at = pin.indexOf("=");
         if (at > 0) env[pin.slice(0, at)] = pin.slice(at + 1);
       }
       if (this.#relaunchQueue.some((queued) => queued.key === row.key)) continue;
+      const relaunch = row.relaunch;
+      const convId = extractResumedConvIdFromArgv(relaunch.args);
       this.#relaunchQueue.push({
         key: row.key,
-        args: [...row.relaunch.args],
-        cwd: row.relaunch.cwd,
+        args: [...relaunch.args],
+        cwd: relaunch.cwd,
         env,
         restorableKey: row.key,
-        ...(row.relaunch.name !== undefined ? { pendingName: row.relaunch.name } : {}),
+        ...(groupKey !== undefined ? { groupKey } : {}),
+        ...(workspaceTitle !== undefined ? { workspaceTitle } : {}),
+        ...(relaunch.name !== undefined ? { pendingName: relaunch.name } : {}),
+        ...(convId !== undefined
+          ? {
+              beforeRun: async () => {
+                const check = await this.#probeActiveWriterForConvId(convId, relaunch.name);
+                if (check.kind === "native" || check.kind === "external") {
+                  return { ok: false, code: "active-elsewhere" };
+                }
+                return { ok: true };
+              },
+            }
+          : {}),
       });
       this.#relaunchStates.set(row.key, { state: "queued" });
       this.#emit({ type: "relaunch", key: row.key, phase: "queued" });
       // At launch the station shows the first relaunched session running —
       // once, only while nothing is displayed and no gesture was made.
-      if (row.relaunch.name !== undefined) {
-        this.#pendingDisplay.push({ name: row.relaunch.name, onlyIfIdle: true });
+      if (relaunch.name !== undefined) {
+        this.#pendingDisplay.push({ name: relaunch.name, onlyIfIdle: true });
       }
     }
     if (!this.#ended) this.#redecorate();
     this.#pumpRelaunchFile();
+  }
+
+  // --- L5 strict pinning ------------------------------------------------------
+
+  /** h2a root for L5 generation claims (isolated via snapshotOptions in tests). */
+  #l5ClaimRoot(): string {
+    const opts = this.#options.panel?.snapshotOptions;
+    if (opts?.h2aRoot !== undefined && opts.h2aRoot.length > 0) return opts.h2aRoot;
+    const registryPath = opts?.registryPath ?? resolveRegistryPath();
+    return dirname(registryPath);
+  }
+
+  /** L5 mode: the snapshot carries pinned rows (pin-less layouts keep legacy behavior). */
+  #snapshotHasL5Pins(snapshot: RightPanelSnapshot): boolean {
+    return snapshot.workspaces.some((w) => (w.pinned?.length ?? 0) > 0);
+  }
+
+  /**
+   * Order snapshot pinned rows per L5 startupOrder: permanent supervisor
+   * (managerConvId) first, remaining permanent pins, then ordinary OPEN
+   * groups by (order, id). Suspends permanent pins without a verified
+   * supervisor (E5) and flags duplicate convIds (0 starts, visible reason).
+   */
+  #orderedL5Pins(
+    workspaces: readonly RightPanelWorkspace[],
+    scopedKeys?: ReadonlySet<string>,
+  ): {
+    ordered: Array<{ workspace: RightPanelWorkspace; pin: RightPanelPinnedRow; groupKey: string }>;
+    duplicates: ReadonlySet<string>;
+    p0Suspended: boolean;
+  } {
+    const counts = new Map<string, number>();
+    for (const w of workspaces) {
+      for (const p of w.pinned ?? []) {
+        counts.set(p.convId, (counts.get(p.convId) ?? 0) + 1);
+      }
+    }
+    const duplicates = new Set<string>();
+    for (const [convId, n] of counts) {
+      if (n > 1) duplicates.add(convId);
+    }
+    const eligibleWs = workspaces.filter((w) => {
+      if (w.open === false || w.loaded === false || w.cached === true) return false;
+      if (w.isConfiguredGroup === false) return false;
+      if (scopedKeys !== undefined && !scopedKeys.has(workspaceKeyOf(w))) return false;
+      return (w.pinned?.length ?? 0) > 0;
+    });
+    const permanents = eligibleWs.filter((w) => w.permanent === true);
+    const ordered: Array<{ workspace: RightPanelWorkspace; pin: RightPanelPinnedRow; groupKey: string }> = [];
+    let p0Suspended = false;
+    if (permanents.length === 1) {
+      const p0 = permanents[0]!;
+      const pins = [...(p0.pinned ?? [])];
+      const mgr = p0.managerConvId;
+      const at = mgr ? pins.findIndex((p) => p.convId === mgr) : -1;
+      if (!mgr || at < 0) {
+        p0Suspended = true;
+      } else {
+        const first = pins.splice(at, 1)[0]!;
+        for (const pin of [first, ...pins]) {
+          ordered.push({ workspace: p0, pin, groupKey: workspaceKeyOf(p0) });
+        }
+      }
+    } else if (permanents.length > 1) {
+      p0Suspended = true;
+    }
+    const ordinary = eligibleWs
+      .filter((w) => w.permanent !== true)
+      .sort((a, b) => {
+        const ao = a.order;
+        const bo = b.order;
+        if (typeof ao === "number" && typeof bo === "number" && ao !== bo) return ao - bo;
+        if (typeof ao === "number") return -1;
+        if (typeof bo === "number") return 1;
+        const aid = a.groupId ?? a.groupKey ?? a.title;
+        const bid = b.groupId ?? b.groupKey ?? b.title;
+        if (aid !== bid) return aid < bid ? -1 : 1;
+        return 0;
+      });
+    for (const w of ordinary) {
+      for (const pin of w.pinned ?? []) {
+        ordered.push({ workspace: w, pin, groupKey: workspaceKeyOf(w) });
+      }
+    }
+    return { ordered, duplicates, p0Suspended };
+  }
+
+  /**
+   * Queue eligible L5 pins in startup order (normal mode only; consultation
+   * queues zero). Each pin is queued once per open; duplicates, O2-gated
+   * third-party conductors, and unclaimable generations are skipped with a
+   * visible deferred reason and retried on later refreshes when transient.
+   */
+  #queueL5Pins(
+    workspaces: readonly RightPanelWorkspace[],
+    scopedKeys?: ReadonlySet<string>,
+  ): void {
+    if (this.#consultationMode) return;
+    // inc5-5: swarm first, even when a portfolio hydrates before the permanent
+    // P0 group (the portfolio of the session shown last is hydrated first).
+    // Until P0 is hydrated, ordinary pins wait; once it is, P0 and every
+    // hydrated portfolio in scope are queued together, in startup order.
+    if (!this.#l5P0Handled) {
+      const all = this.#rawSnapshot?.workspaces ?? workspaces;
+      const inScope = (w: RightPanelWorkspace): boolean =>
+        scopedKeys !== undefined
+          ? scopedKeys.has(workspaceKeyOf(w))
+          : this.#workspaceMatchesRestoreScope(w);
+      const p0 = all.find(
+        (w) =>
+          w.permanent === true &&
+          w.isConfiguredGroup !== false &&
+          w.open !== false &&
+          (w.pinned?.length ?? 0) > 0 &&
+          inScope(w),
+      );
+      if (p0 !== undefined && (p0.loaded === false || p0.cached === true)) return;
+      this.#l5P0Handled = true;
+      if (p0 !== undefined) {
+        workspaces = all;
+        scopedKeys = new Set(all.filter(inScope).map((w) => workspaceKeyOf(w)));
+      }
+    }
+    const { ordered, duplicates, p0Suspended } = this.#orderedL5Pins(workspaces, scopedKeys);
+    if (ordered.length === 0 && !p0Suspended && duplicates.size === 0) return;
+    const snapshotOpts = this.#options.panel?.snapshotOptions;
+    const env = snapshotOpts?.env ?? this.#options.panel?.env ?? process.env;
+    const partition = resolveLocalSnapshotPartition({ env });
+    const h2aRoot = this.#l5ClaimRoot();
+    let registryEntries: readonly RegistryEntry[] = [];
+    let registryOk = true;
+    try {
+      const read = loadRegistry(snapshotOpts?.registryPath);
+      if (read.state === "unknown") registryOk = false;
+      else registryEntries = read.entries;
+    } catch {
+      registryOk = false;
+    }
+    // Visible suspension markers (E5 / duplicates) even when nothing queues.
+    if (p0Suspended) {
+      for (const w of workspaces) {
+        if (w.permanent !== true) continue;
+        for (const pin of w.pinned ?? []) {
+          this.#relaunchStates.set(`pinned:${pin.convId}`, {
+            state: "deferred",
+            code: P0_SUPERVISOR_SUSPENDED_REASON,
+          });
+        }
+      }
+    }
+    for (const convId of duplicates) {
+      this.#relaunchStates.set(`pinned:${convId}`, {
+        state: "deferred",
+        code: AMBIGUOUS_PIN_REASON,
+      });
+    }
+    if (!registryOk) return;
+    for (const slot of ordered) {
+      const { pin } = slot;
+      const key = `pinned:${pin.convId}`;
+      if (pin.relaunch === undefined || pin.cached === true || pin.stoppedByOwner === true) continue;
+      if (pin.sessionId !== undefined) continue;
+      if (duplicates.has(pin.convId)) continue;
+      if (this.#l5QueuedConvIds.has(pin.convId)) continue;
+      if (this.#options.lazy === true) {
+        this.#relaunchStates.set(key, { state: "deferred" });
+        continue;
+      }
+      const prevState = this.#relaunchStates.get(key)?.state;
+      if (prevState === "queued" || prevState === "launching" || prevState === "ended") continue;
+      if (this.#relaunchQueue.some((queued) => queued.key === key)) continue;
+      // O2: third-party conductors never auto-recover (visible reason).
+      const gate = recoveryAllowedForOriginalDelegator({
+        pin: { convId: pin.convId, label: pin.label },
+        heads: [],
+        registryEntries,
+      });
+      if (!gate.allowed) {
+        this.#relaunchStates.set(key, { state: "deferred", code: O2_PENDING_REASON });
+        continue;
+      }
+      const claimKey: L5ClaimKey = {
+        owner: partition.ownerKey,
+        nodeId: partition.nodeId,
+        agent: pin.label,
+        scope: pin.convId,
+        generation: "g0",
+      };
+      const claim = atomicClaimL5(h2aRoot, claimKey);
+      if (!claim.claimed) {
+        this.#relaunchStates.set(key, { state: "deferred", code: claim.reason });
+        continue;
+      }
+      const envRecord: Record<string, string> = {};
+      for (const entry of pin.relaunch.env) {
+        const at = entry.indexOf("=");
+        if (at > 0) envRecord[entry.slice(0, at)] = entry.slice(at + 1);
+      }
+      const relaunch = pin.relaunch;
+      const convId = pin.convId;
+      this.#relaunchQueue.push({
+        key,
+        args: [...relaunch.args],
+        cwd: relaunch.cwd,
+        env: envRecord,
+        pinnedConvId: convId,
+        l5Claim: { key: claimKey, opId: claim.opId, h2aRoot },
+        groupKey: slot.groupKey,
+        workspaceTitle: slot.workspace.title,
+        ...(relaunch.name !== undefined ? { pendingName: relaunch.name } : {}),
+        beforeRun: async () => {
+          const check = await this.#probeActiveWriterForConvId(convId, relaunch.name);
+          if (check.kind === "native" || check.kind === "external") {
+            return { ok: false, code: "active-elsewhere" };
+          }
+          return { ok: true };
+        },
+      });
+      this.#l5QueuedConvIds.add(convId);
+      this.#relaunchStates.set(key, { state: "queued" });
+      this.#emit({ type: "relaunch", key, phase: "queued" });
+      if (relaunch.name !== undefined) {
+        this.#pendingDisplay.push({ name: relaunch.name, onlyIfIdle: true });
+      }
+    }
+    if (!this.#ended) this.#redecorate();
+    this.#pumpRelaunchFile();
+  }
+
+  /**
+   * L5 bounded legacy-tmux probe, run once AFTER the first paint (never on
+   * the critical path). Live legacy sessions are surfaced as deferred with
+   * a visible notice; zero takeover, zero creation, zero forced handover.
+   */
+  async #probeLegacyTmuxOnce(): Promise<void> {
+    if (this.#legacyTmuxProbed) return;
+    this.#legacyTmuxProbed = true;
+    const opt = this.#options.legacyTmuxProbe;
+    if (opt === undefined || opt === false) return;
+    try {
+      const timeoutMs = typeof opt === "object" ? (opt.timeoutMs ?? 500) : 500;
+      const lister =
+        typeof opt === "object"
+          ? opt.list
+          : async (): Promise<readonly { name: string; live: boolean }[]> => {
+              const mod = (await import("../tmux.js")) as {
+                listLocalSessionsWithDiagnostics?: () => { sessions?: Array<{ name?: string }> };
+              };
+              const res = mod.listLocalSessionsWithDiagnostics?.();
+              const sessions = Array.isArray(res?.sessions) ? res.sessions : [];
+              return sessions
+                .filter((s) => typeof s.name === "string")
+                .map((s) => ({ name: s.name as string, live: true }));
+            };
+      const sessions = await Promise.race([
+        lister(),
+        new Promise<readonly { name: string; live: boolean }[]>((resolve) =>
+          setTimeout(() => resolve([]), timeoutMs),
+        ),
+      ]);
+      const deferred = deferLegacyTmuxSessions(sessions);
+      this.#legacyTmuxDeferred = [...deferred];
+      if (deferred.length > 0 && !this.#ended) {
+        this.#emit({ type: "notice", key: "station.notice.legacyTmuxDeferred" });
+        this.#stdout.write(
+          `[h2a] ${String(deferred.length)} session(s) tmux historique(s) différée(s) : passation explicite owner requise (0 reprise forcée)\r\n`,
+        );
+      }
+    } catch {
+      // A bounded probe never breaks the station.
+    }
+  }
+
+  async #persistPortfolioOpen(
+    targetKey: string,
+    open: boolean,
+  ): Promise<SetLayoutGroupOpenResult> {
+    try {
+      const raw = await (this.#runtime.setPortfolioOpen ?? writePortfolioOpen)(targetKey, open);
+      if (raw === undefined) {
+        // Legacy test double without a return value.
+        return { ok: true, status: "saved", found: true, changed: true, groupKey: targetKey };
+      }
+      return raw;
+    } catch (error) {
+      return {
+        ok: false,
+        status: "error",
+        found: false,
+        changed: false,
+        groupKey: targetKey,
+        reason: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  #togglePortfolio(tabTitle: string, open: boolean, explicitGroupKey?: string): void {
+    const ws = this.#rawSnapshot?.workspaces.find((w) =>
+      explicitGroupKey !== undefined
+        ? workspaceKeyOf(w) === explicitGroupKey
+        : w.title === tabTitle,
+    );
+    const groupKey = ws ? workspaceKeyOf(ws) : (explicitGroupKey ?? `title:${tabTitle}`);
+    const displayTitle = ws?.title ?? tabTitle;
+
+    // ARCH.md §1 L1.3: reserve persistent actions to real configured groups.
+    if ((ws && !isPersistentPortfolioWorkspace(ws)) || !isRealLayoutGroupKey(groupKey)) {
+      this.#panel.setConsultationGroupOpen(groupKey, undefined);
+      this.#redecorate();
+      return;
+    }
+
+    const persistArg =
+      this.#runtime.setPortfolioOpen && ws?.groupKey === undefined && explicitGroupKey === undefined
+        ? displayTitle
+        : groupKey;
+    if (ws?.permanent === true && !open) {
+      this.#panel.setConsultationGroupOpen(groupKey, undefined);
+      const message = displayTitle + ": portefeuille permanent";
+      this.#emit({ type: "card", kind: "absent", sessionId: groupKey, text: message });
+      this.#panel.setPortfolioWriteError(message);
+      return;
+    }
+
+    const override: { open: boolean; savedAt?: number } = { open };
+    this.#portfolioOverrides.set(groupKey, override);
+    this.#panel.setPortfolioWriteError(undefined);
+    this.#portfolioWriteQueue = this.#portfolioWriteQueue.then(async () => {
+      if (this.#ended || this.#closing) return;
+      const result = await this.#persistPortfolioOpen(persistArg, open);
+      if (this.#ended || this.#closing || this.#portfolioOverrides.get(groupKey) !== override) return;
+      if (!result.ok) {
+        const message = result.reason === "config-lock-timeout"
+          ? `${displayTitle} : échec, verrou indisponible`
+          : `${displayTitle} : échec d’enregistrement`;
+        const detail = result.reason ?? result.status;
+        this.#emit({ type: "card", kind: "absent", sessionId: groupKey, text: `${message} (${detail})` });
+        this.#panel.setPortfolioWriteError(message);
+        return;
+      }
+      override.savedAt = ++this.#snapshotSeq;
+      if (!this.#consultationMode && open) void this.#openPortfolioAndQueue(groupKey, displayTitle);
+    });
+    this.#previousWorkspaceOpen.set(groupKey, open);
+
+    if (!open) {
+      this.#cancelQueuedForGroup(groupKey, displayTitle);
+      if (this.#rawSnapshot) {
+        this.#rawSnapshot = {
+          ...this.#rawSnapshot,
+          workspaces: this.#rawSnapshot.workspaces.map((candidate) =>
+            workspaceKeyOf(candidate) === groupKey ? { ...candidate, open: false } : candidate,
+          ),
+        };
+        if (this.#consultationMode) {
+          this.#panel.setConsultationGroupOpen(groupKey, false);
+          this.#redecorate();
+          return;
+        }
+        const activeWs = this.#rawSnapshot.workspaces[this.#panel.activeTabIndex];
+        if (activeWs && workspaceKeyOf(activeWs) === groupKey) {
+          const fallbackOpen = this.#rawSnapshot.workspaces.find(
+            (candidate) => workspaceKeyOf(candidate) !== groupKey && candidate.open !== false,
+          );
+          if (fallbackOpen) {
+            const fallbackKey = workspaceKeyOf(fallbackOpen);
+            this.#persist(withActiveTab(this.#state, fallbackKey));
+            this.#panel.selectTabByKey(fallbackKey);
+          }
+        }
+        this.#redecorate();
+      }
+      void this.#refresher.maybeRefresh(true);
+      return;
+    }
+
+    // Opening a closed portfolio: in `--lazy` consultation mode, persist `open: true`
+    // and update the view while launching NOTHING.
+    if (this.#consultationMode) {
+      if (this.#rawSnapshot) {
+        this.#rawSnapshot = {
+          ...this.#rawSnapshot,
+          workspaces: this.#rawSnapshot.workspaces.map((candidate) =>
+            workspaceKeyOf(candidate) === groupKey ? { ...candidate, open: true } : candidate,
+          ),
+        };
+      }
+      this.#panel.setConsultationGroupOpen(groupKey, true);
+      this.#redecorate();
+      return;
+    }
+
+    this.#persist(withActiveTab(this.#state, groupKey));
+    if (this.#rawSnapshot) {
+      this.#rawSnapshot = {
+        ...this.#rawSnapshot,
+        workspaces: this.#rawSnapshot.workspaces.map((candidate) =>
+          workspaceKeyOf(candidate) === groupKey ? { ...candidate, open: true } : candidate,
+        ),
+      };
+      this.#panel.selectTabByKey(groupKey);
+      this.#redecorate();
+    }
+  }
+
+  async #openPortfolioAndQueue(groupKey: string, fallbackTitle?: string): Promise<void> {
+    await this.#refresher.maybeRefresh(true)?.catch(() => {});
+    if (this.#ended || this.#closing) return;
+    const ws = this.#rawSnapshot?.workspaces.find((w) => workspaceKeyOf(w) === groupKey);
+    if (!ws || ws.open === false) return;
+    if (this.#options.lazy === true) return;
+    // L5: opening queues only this portfolio's eligible pins, once.
+    const l5mode = this.#rawSnapshot ? this.#snapshotHasL5Pins(this.#rawSnapshot) : (ws.pinned?.length ?? 0) > 0;
+    if (l5mode) {
+      this.#queueL5Pins([ws]);
+    } else if (ws.restorable !== undefined) {
+      this.#startRelaunchFile(ws.restorable, groupKey, fallbackTitle ?? ws.title);
+    }
   }
 
   /**
@@ -1445,16 +2641,80 @@ class Station {
             const fresh = this.#rawSnapshot?.workspaces
               .flatMap((workspace) => workspace.restorable ?? [])
               .find((row) => row.key === next.restorableKey);
-            if (fresh?.relaunch === undefined) {
-              this.#relaunchStates.set(next.key, { state: "failed", code: "plan-refused" });
-              this.#emit({ type: "relaunch", key: next.key, phase: "failed", code: "plan-refused" });
+            if (
+              fresh?.relaunch === undefined ||
+              fresh.cached === true ||
+              fresh.reason === "stopped-by-owner"
+            ) {
+              const refuseCode =
+                fresh?.reason === "stopped-by-owner" ? "stopped-by-owner" : "plan-refused";
+              this.#relaunchStates.set(next.key, {
+                state: refuseCode === "stopped-by-owner" ? "ended" : "failed",
+                code: refuseCode,
+              });
+              this.#emit({ type: "relaunch", key: next.key, phase: "failed", code: refuseCode });
               this.#dropPendingDisplay(next);
+              if (!this.#ended) this.#redecorate();
+              continue;
+            }
+          }
+          // L5: a snapshot taken after the pin was queued can withdraw its
+          // gesture (unpinned, cached, or owner-stopped): skip it and release
+          // its generation claim — never run a stale pin.
+          if (next.pinnedConvId !== undefined) {
+            const freshPin = this.#rawSnapshot?.workspaces
+              .flatMap((workspace) => workspace.pinned ?? [])
+              .find((pin) => pin.convId === next.pinnedConvId);
+            if (
+              freshPin?.relaunch === undefined ||
+              freshPin.cached === true ||
+              freshPin.stoppedByOwner === true
+            ) {
+              const refuseCode =
+                freshPin?.stoppedByOwner === true ? "stopped-by-owner" : "plan-refused";
+              this.#relaunchStates.set(next.key, {
+                state: refuseCode === "stopped-by-owner" ? "ended" : "failed",
+                code: refuseCode,
+              });
+              this.#emit({ type: "relaunch", key: next.key, phase: "failed", code: refuseCode });
+              this.#dropPendingDisplay(next);
+              if (next.l5Claim !== undefined) {
+                releaseClaimL5(next.l5Claim.h2aRoot, next.l5Claim.key, next.l5Claim.opId);
+              }
               if (!this.#ended) this.#redecorate();
               continue;
             }
           }
           const waiter = this.#relaunchWaiters.get(next.key);
           this.#relaunchWaiters.delete(next.key);
+          // ARCH.md §1 L3.1: recheck `stopped-by-owner` under the registry lock
+          // immediately before any PTY launch (overrides even P0).
+          const targetConvId =
+            extractResumedConvIdFromArgv(next.args) ??
+            (next.key.startsWith("pinned:") ? next.key.slice("pinned:".length) : undefined);
+          const ownerStopGate = this.#checkOwnerStopUnderLockIfLive({
+            ...(targetConvId !== undefined ? { convId: targetConvId } : {}),
+            ...(next.pendingName !== undefined ? { managedName: next.pendingName } : {}),
+          });
+          if (!ownerStopGate.ok) {
+            this.#relaunchStates.set(next.key, {
+              state: ownerStopGate.code === "stopped-by-owner" ? "ended" : "failed",
+              code: ownerStopGate.code,
+            });
+            this.#emit({
+              type: "relaunch",
+              key: next.key,
+              phase: "failed",
+              code: ownerStopGate.code,
+            });
+            this.#dropPendingDisplay(next);
+            if (next.l5Claim !== undefined) {
+              releaseClaimL5(next.l5Claim.h2aRoot, next.l5Claim.key, next.l5Claim.opId);
+            }
+            if (!this.#ended) this.#redecorate();
+            waiter?.({ ok: false, code: ownerStopGate.code, stdout: "", stderr: "" });
+            continue;
+          }
           // NB-16: the guard is re-read when the entry reaches the head of
           // the file. A refusal fails the entry with its code before any
           // port call; the waiter maps it to its card below.
@@ -1466,9 +2726,16 @@ class Station {
               gate = { ok: false, code: "spawn-error" };
             }
             if (!gate.ok) {
-              this.#relaunchStates.set(next.key, { state: "failed", code: gate.code });
+              if (gate.code === "active-elsewhere") {
+                this.#relaunchStates.set(next.key, { state: "deferred", code: gate.code });
+              } else {
+                this.#relaunchStates.set(next.key, { state: "failed", code: gate.code });
+              }
               this.#emit({ type: "relaunch", key: next.key, phase: "failed", code: gate.code });
               this.#dropPendingDisplay(next);
+              if (next.l5Claim !== undefined) {
+                releaseClaimL5(next.l5Claim.h2aRoot, next.l5Claim.key, next.l5Claim.opId);
+              }
               if (!this.#ended) this.#redecorate();
               waiter?.({ ok: false, code: gate.code, stdout: "", stderr: "" });
               continue;
@@ -1487,9 +2754,22 @@ class Station {
           if (result.ok) {
             this.#relaunchStates.set(next.key, { state: "ended" });
             this.#emit({ type: "relaunch", key: next.key, phase: "done" });
+            // L5: a successful exec keeps its generation claim until the pin
+            // is observed live (released in #applySnapshot).
+            if (next.l5Claim !== undefined && next.pinnedConvId !== undefined) {
+              this.#l5KeptClaims.set(next.pinnedConvId, next.l5Claim);
+            }
+            if (next.key.startsWith("pinned:") && !this.#ended) {
+              await this.#refresher.maybeRefresh(true)?.catch(() => {});
+            }
           } else {
             this.#relaunchStates.set(next.key, { state: "failed", code: result.code });
             this.#emit({ type: "relaunch", key: next.key, phase: "failed", code: result.code });
+            // L5: a failed exec releases its generation claim so a later
+            // refresh (or a peer after TTL) may retry.
+            if (next.l5Claim !== undefined) {
+              releaseClaimL5(next.l5Claim.h2aRoot, next.l5Claim.key, next.l5Claim.opId);
+            }
             // A failed relaunch never switches later to a same-named session.
             this.#dropPendingDisplay(next);
             if (result.code === "timeout" || result.code === "spawn-error") {
@@ -1632,13 +2912,31 @@ class Station {
     const at = window.indexOf(SENTINEL_REPLY_BYTES);
     if (at >= 0) {
       const consumed = at + SENTINEL_REPLY_BYTES.length;
-      const droppedBytes = consumed - this.#sentinelCarry.length;
+      // inc5-5 (gap 6): what the owner typed before the reply is kept for B.
+      const kept = this.#keepTyped(window.subarray(0, at));
+      const droppedBytes = Math.max(0, consumed - this.#sentinelCarry.length - kept);
       const tail = Buffer.from(window.subarray(consumed));
       this.#sentinelCarry = Buffer.alloc(0);
       return { matched: true, tail, droppedBytes };
     }
-    this.#sentinelCarry = this.#trailingSentinelReplyPrefix(window);
-    return { matched: false, tail: Buffer.alloc(0), droppedBytes: chunk.length };
+    const carry = this.#trailingSentinelReplyPrefix(window);
+    const kept = this.#keepTyped(window.subarray(0, window.length - carry.length));
+    this.#sentinelCarry = carry;
+    return { matched: false, tail: Buffer.alloc(0), droppedBytes: Math.max(0, chunk.length - kept) };
+  }
+
+  /**
+   * inc5-5 (gap 6): keep the keystrokes of a byte run received once B is on
+   * screen (terminal replies filtered out, bounded); returns the bytes kept.
+   */
+  #keepTyped(bytes: Buffer): number {
+    if (!this.#typingWindow || bytes.length === 0) return 0;
+    const typed = this.#typingFilter.feed(Buffer.from(bytes));
+    if (typed.length === 0) return 0;
+    if (this.#typingBytes + typed.length > ATTACH_PENDING_INPUT_MAX_BYTES) return 0;
+    this.#typingBytes += typed.length;
+    this.#postSentinelInput.push(typed);
+    return typed.length;
   }
 
   #flushPostSentinelInput(): void {
@@ -1688,7 +2986,11 @@ class Station {
         this.#postSentinelInput.push(chunk);
         return;
       }
-      this.#emit({ type: "input-dropped", bytes: chunk.length, reason: "transition" });
+      // inc5-5 (gap 6): B is already painted, keep what is typed for it.
+      const kept = this.#request ? 0 : this.#keepTyped(chunk);
+      if (kept < chunk.length) {
+        this.#emit({ type: "input-dropped", bytes: chunk.length - kept, reason: "transition" });
+      }
       return;
     }
     if (this.#lateSentinels > 0 || this.#lateTail.length > 0) {
@@ -1716,27 +3018,66 @@ class Station {
       } else if (action.type === "activate-session") {
         if (action.sessionId !== undefined) this.#requestActivation(action.sessionId, false);
       } else if (action.type === "select-tab") {
-        const title = this.#rawSnapshot?.workspaces[action.index]?.title;
-        if (title !== undefined) {
-          this.#persist(withActiveTab(this.#state, title));
-          // Each tab remembers its last displayed session (r2 §2.3).
-          const remembered = this.#state.lastSessionByTab[title];
+        const selectedWs = this.#rawSnapshot?.workspaces[action.index];
+        if (selectedWs !== undefined) {
+          const wKey = workspaceKeyOf(selectedWs);
+          this.#prioritizePortfolioHydration(wKey);
+          this.#persist(withActiveTab(this.#state, wKey));
+          // Each tab remembers its last displayed session (r2 §2.3, ARCH.md §1 L1.1).
+          const remembered = rememberedSessionForGroup(this.#state, wKey, selectedWs.title);
           if (remembered !== undefined) this.#panel.selectSessionById(remembered);
         }
       } else if (action.type === "activate-extra-row") {
         this.#humanActivatedLine = true;
         this.#activateExtraRow(action.sessionId, action.rowId);
+      } else if (action.type === "resize-bottom") {
+        if (action.commit) this.#persistBottomPercent(action.percent);
       } else if (action.type === "resize-panel") {
-        // The width chosen by hand is remembered; the session follows it.
-        this.#persist(withPanelWidth(this.#state, action.width));
+        // A drag preview moves the panel only; the session follows once, at
+        // the release. The width chosen by hand is remembered (inc5-4 B).
+        if (action.commit === false) continue;
+        this.#persistPanelWidth(action.width);
         this.#bar?.onRightPanelGeometryChange();
         this.#liveView()?.sendChildResize();
         this.#panel.paint();
       } else if (
         action.type === "toggle-restorable-expander" ||
-        action.type === "toggle-restorable-archive"
+        action.type === "toggle-restorable-archive" ||
+        action.type === "toggle-delegated-expander" ||
+        action.type === "toggle-workspace" ||
+        action.type === "select-workspace" ||
+        action.type === "select-delegated-child" ||
+        action.type === "select-view" ||
+        action.type === "toggle-track-closed" ||
+        action.type === "select-session"
       ) {
-        // Panel-internal: the controller already toggled its section.
+        // Panel-internal read-only toggles and selections: ZERO acquisitions and ZERO launches.
+      } else if (action.type === "toggle-portfolio") {
+        this.#humanActivatedLine = true;
+        if (action.open) {
+          const matchedWs = this.#rawSnapshot?.workspaces.find((w) =>
+            action.groupKey !== undefined
+              ? workspaceKeyOf(w) === action.groupKey
+              : w.title === action.tab,
+          );
+          this.#prioritizePortfolioHydration(
+            matchedWs ? workspaceKeyOf(matchedWs) : action.groupKey,
+          );
+        }
+        this.#togglePortfolio(action.tab, action.open, action.groupKey);
+      } else if (action.type === "activate-pinned-session") {
+        this.#humanActivatedLine = true;
+        this.#prioritizePortfolioHydration(action.groupKey);
+        this.#activatePinnedSession(
+          action.tab,
+          action.convId,
+          action.label,
+          action.sessionId,
+          action.groupKey,
+        );
+      } else if (action.type === "activate-delegated-child") {
+        this.#humanActivatedLine = true;
+        this.#activateDelegatedChild(action.parentSessionId, action.childId, action.sessionId);
       } else if (action.type === "activate-restorable-row") {
         this.#humanActivatedLine = true;
         this.#relaunchFromRow(action.key);
@@ -2368,6 +3709,571 @@ class Station {
     }
   }
 
+  /**
+   * Probe both native hosts (`#resolveOwner`) and external active-writer
+   * sources (`tmux` `h2a-*`/`remote-*`/`rc-*`, `~/.claude/sessions/*.json`,
+   * `/proc`, `registry.json`) for a single `convId` before queuing any launch.
+   */
+  async #probeActiveWriterForConvId(
+    convId: string,
+    candidateNativeName?: string,
+  ): Promise<
+    | { readonly kind: "native"; readonly sessionId: string }
+    | { readonly kind: "external"; readonly writer: ExternalActiveWriter }
+    | { readonly kind: "none" }
+  > {
+    const snapshotOpts = this.#options.panel?.snapshotOptions;
+    const home = snapshotOpts?.home ?? homedir();
+    const env = snapshotOpts?.env ?? this.#options.panel?.env ?? process.env;
+    const registryRead = loadRegistry(snapshotOpts?.registryPath);
+    const probes = snapshotOpts?.activeWriterProbes;
+
+    const nativeCandidates: string[] = [];
+    let candidateAssignedElsewhere = false;
+    if (registryRead.state === "ok") {
+      for (const entry of registryRead.entries) {
+        if (entry.kind === "remote") continue;
+        const managedName =
+          entry.tmuxSession ??
+          (entry.id.startsWith("h2a-") ? entry.id : localSessionName(entry.id));
+        if (entry.convId === convId) {
+          if (
+            (entry.kind === "local-native" || managedName.startsWith("h2a-")) &&
+            !nativeCandidates.includes(managedName)
+          ) {
+            nativeCandidates.push(managedName);
+          }
+        } else if (
+          candidateNativeName !== undefined &&
+          managedName === candidateNativeName &&
+          entry.convId !== undefined
+        ) {
+          candidateAssignedElsewhere = true;
+        }
+      }
+    }
+    if (
+      candidateNativeName !== undefined &&
+      !candidateAssignedElsewhere &&
+      !nativeCandidates.includes(candidateNativeName)
+    ) {
+      nativeCandidates.push(candidateNativeName);
+    }
+
+    for (const candidate of nativeCandidates) {
+      if (this.#ended) return { kind: "none" };
+      const owner = await this.#resolveOwner(candidate);
+      if (owner.state === "found" && owner.session.status === "running") {
+        return { kind: "native", sessionId: owner.session.id };
+      }
+      if (owner.state === "ambiguous-owner") {
+        return {
+          kind: "external",
+          writer: { source: "unknown", detail: `hôte natif ambigu (${candidate})` },
+        };
+      }
+      if (owner.state === "unknown") {
+        return {
+          kind: "external",
+          writer: { source: "unknown", detail: `inventaire natif incomplet (${candidate})` },
+        };
+      }
+    }
+
+    if (this.#inventory === undefined) {
+      await this.#freshInventory().catch(() => undefined);
+    }
+    if (this.#inventory !== undefined && !this.#inventory.complete) {
+      return {
+        kind: "external",
+        writer: { source: "unknown", detail: "inventaire natif incomplet" },
+      };
+    }
+
+    const writers = await collectActiveWriters({
+      home,
+      env,
+      registryRead,
+      ...(this.#inventory !== undefined ? { nativeInventory: this.#inventory } : {}),
+      convIds: new Set([convId]),
+      ...(probes !== undefined ? { probes } : {}),
+    });
+    const nativeByPid = writers.nativeByConvId.get(convId);
+    if (nativeByPid !== undefined) {
+      return { kind: "native", sessionId: nativeByPid };
+    }
+    const external = writers.externalByConvId.get(convId);
+    if (external !== undefined) {
+      return { kind: "external", writer: external };
+    }
+    if (!writers.registryKnown) {
+      return {
+        kind: "external",
+        writer: { source: "unknown", detail: "registre illisible" },
+      };
+    }
+    if (!writers.tmuxKnown) {
+      return {
+        kind: "external",
+        writer: {
+          source: "unknown",
+          detail: `tmux indisponible${writers.tmuxReason ? ` (${writers.tmuxReason})` : ""}`,
+        },
+      };
+    }
+    return { kind: "none" };
+  }
+
+  /**
+   * L2.2 click-time revalidation before attaching a conductor sub-agent
+   * (`ARCH.md §1 L2.1 & L2.2`):
+   * - Suspended/degraded provenance → refuse with `"provenance indéterminée"`.
+   * - Fresh audit check → catch revocations between render and click.
+   * - Logical sub-agent (or unattachable non-native child) → read-only info
+   *   card (consultable, 0 acquisitions, 0 launches).
+   * - Native child → re-verify registry row (`kind === "local-native"`),
+   *   fresh unique host + generation + incarnation match, and MCP attestation
+   *   (for `mcp:h2a_run`) before calling `#requestActivation`.
+   */
+  #findDelegatedChild(
+    parentSessionId: string,
+    childId: string,
+  ): { child: RightPanelDelegatedChild | undefined; parentDegraded: boolean; parentReason?: string } {
+    for (const ws of this.#rawSnapshot?.workspaces ?? []) {
+      for (const s of ws.sessions) {
+        if (s.id === parentSessionId) {
+          const found = s.delegatedChildren?.find((c) => c.id === childId);
+          if (found || s.delegatedDegraded) {
+            return {
+              child: found,
+              parentDegraded: s.delegatedDegraded === true,
+              ...(s.delegatedDegradedReason !== undefined
+                ? { parentReason: s.delegatedDegradedReason }
+                : {}),
+            };
+          }
+        }
+      }
+      for (const p of ws.pinned ?? []) {
+        if (p.sessionId === parentSessionId) {
+          const found = p.delegatedChildren?.find((c) => c.id === childId);
+          if (found || p.delegatedDegraded) {
+            return {
+              child: found,
+              parentDegraded: p.delegatedDegraded === true,
+              ...(p.delegatedDegradedReason !== undefined
+                ? { parentReason: p.delegatedDegradedReason }
+                : {}),
+            };
+          }
+        }
+      }
+    }
+    return { child: undefined, parentDegraded: false };
+  }
+
+  #activateDelegatedChild(
+    parentSessionId: string,
+    childId: string,
+    hintSessionId?: string,
+  ): void {
+    const { child, parentDegraded, parentReason } = this.#findDelegatedChild(
+      parentSessionId,
+      childId,
+    );
+    void this.#activateDelegatedChildAsync(
+      parentSessionId,
+      childId,
+      child,
+      parentDegraded,
+      parentReason,
+      hintSessionId,
+    );
+  }
+
+  async #activateDelegatedChildAsync(
+    parentSessionId: string,
+    childId: string,
+    child: RightPanelDelegatedChild | undefined,
+    parentDegraded: boolean,
+    parentReason: string | undefined,
+    _hintSessionId?: string,
+  ): Promise<void> {
+    if (this.#ended) return;
+    const label = child?.label ?? childId;
+
+    if (child?.activationSuspended === true || (child === undefined && parentDegraded)) {
+      const cardText = `${label}: ${parentReason ?? PROVENANCE_INDETERMINATE_LABEL}`;
+      this.#emit({ type: "card", kind: "unknown-view", sessionId: childId, text: cardText });
+      this.#showCard([cardText], this.#t("station.card.dismiss"));
+      return;
+    }
+
+    const snapshotOpts = this.#options.panel?.snapshotOptions;
+    const h2aRoot = resolvePanelH2aRoot(
+      snapshotOpts?.home ?? homedir(),
+      snapshotOpts?.h2aRoot ??
+        (snapshotOpts?.env ?? this.#options.panel?.env ?? process.env).H2A_ROOT,
+    );
+
+    const idsToCheck = [
+      childId,
+      ...(child?.nativeBinding?.sessionId && child.nativeBinding.sessionId !== childId
+        ? [child.nativeBinding.sessionId]
+        : []),
+    ];
+    const revCheck = await checkSubagentRevocationFresh(
+      h2aRoot,
+      idsToCheck,
+      this.#subagentProjector,
+      snapshotOpts?.subagentProjectorOptions,
+    );
+    if (this.#ended) return;
+    if (revCheck.state === "incomplete") {
+      const cardText = `${label}: ${revCheck.reason}`;
+      this.#emit({ type: "card", kind: "unknown-view", sessionId: childId, text: cardText });
+      this.#showCard([cardText], this.#t("station.card.dismiss"));
+      void this.#refresher.maybeRefresh(true);
+      return;
+    }
+    if (revCheck.state === "revoked") {
+      const cardText = `${label}: sous-agent révoqué (${revCheck.revokedId})`;
+      this.#emit({ type: "card", kind: "ended", sessionId: childId, text: cardText });
+      this.#showCard([cardText], this.#t("station.card.dismiss"));
+      void this.#refresher.maybeRefresh(true);
+      return;
+    }
+
+    // Logical sub-agent or child without a verified native binding: consultable
+    // in read-only mode with ZERO host acquisition and ZERO terminal launch.
+    if (!child || child.origin === "h2a-subagent" || child.nativeBinding === undefined) {
+      const stateLabel = child?.state ?? "registered";
+      const originLabel = child?.origin ?? "h2a-subagent";
+      const lines = [
+        `${label} (${originLabel} · ${stateLabel})`,
+        `id: ${childId}`,
+        `parent: ${parentSessionId}`,
+        "Consultation seule — aucun terminal natif attachable.",
+      ];
+      this.#emit({ type: "card", kind: "absent", sessionId: childId, text: lines.join(" | ") });
+      this.#showCard(lines, this.#t("station.card.dismiss"));
+      return;
+    }
+
+    const binding = child.nativeBinding;
+
+    // Re-check registry row before acquiring any native lease.
+    const shouldCheckRegistry =
+      this.#options.panel?.loadSnapshot === undefined || snapshotOpts?.registryPath !== undefined;
+    if (shouldCheckRegistry) {
+      const registryRead = loadRegistry(snapshotOpts?.registryPath);
+      if (registryRead.state === "unknown") {
+        const cardText = `${label}: ${PROVENANCE_INDETERMINATE_LABEL} (registre illisible)`;
+        this.#emit({ type: "card", kind: "unknown-view", sessionId: childId, text: cardText });
+        this.#showCard([cardText], this.#t("station.card.dismiss"));
+        return;
+      }
+      const regEntry = registryRead.entries.find((e) => e.id === childId);
+      if (
+        regEntry === undefined ||
+        regEntry.kind !== "local-native" ||
+        regEntry.endedAt !== undefined ||
+        regEntry.jobState === "done" ||
+        regEntry.tmuxSession !== binding.sessionId ||
+        (regEntry.ownerHostSocketPath !== undefined &&
+          regEntry.ownerHostSocketPath.length > 0 &&
+          regEntry.ownerHostSocketPath !== binding.socketPath)
+      ) {
+        const cardText = `${label}: lien natif non vérifié ou révoqué (${childId})`;
+        this.#emit({ type: "card", kind: "absent", sessionId: childId, text: cardText });
+        this.#showCard([cardText], this.#t("station.card.dismiss"));
+        void this.#refresher.maybeRefresh(true);
+        return;
+      }
+    }
+
+    // Fresh live host revalidation: require unique owner + exact host & incarnation.
+    const owner = await this.#resolveOwner(binding.sessionId, true);
+    if (this.#ended) return;
+    if (owner.state !== "found") {
+      const reason =
+        owner.state === "ambiguous-owner"
+          ? "identité ambiguë sur plusieurs hôtes"
+          : owner.state === "unknown"
+            ? PROVENANCE_INDETERMINATE_LABEL
+            : "session absente";
+      const cardText = `${label}: ${reason}`;
+      this.#emit({
+        type: "card",
+        kind: owner.state === "ambiguous-owner" ? "ambiguous-owner" : "absent",
+        sessionId: childId,
+        text: cardText,
+      });
+      this.#showCard([cardText], this.#t("station.card.dismiss"));
+      void this.#refresher.maybeRefresh(true);
+      return;
+    }
+
+    const incarnationValid =
+      owner.session.status === "running" &&
+      owner.socketPath === binding.socketPath &&
+      owner.session.generation === binding.generation &&
+      owner.session.incarnation === binding.incarnation &&
+      (binding.pid === undefined ||
+        owner.session.pid <= 0 ||
+        owner.session.pid === binding.pid);
+    if (!incarnationValid) {
+      const cardText = `${label}: hôte ou incarnation modifié depuis le rendu`;
+      this.#emit({ type: "card", kind: "ended", sessionId: childId, text: cardText });
+      this.#showCard([cardText], this.#t("station.card.dismiss"));
+      void this.#refresher.maybeRefresh(true);
+      return;
+    }
+
+    // Preserve F9 MCP attestation requirement at click time as well.
+    if (child.origin === "mcp:h2a_run") {
+      const attestations = readMcpAttestationsFromStore(h2aRoot);
+      if (!attestations.known) {
+        const cardText = `${label}: ${PROVENANCE_INDETERMINATE_LABEL} (attestation MCP illisible)`;
+        this.#emit({ type: "card", kind: "unknown-view", sessionId: childId, text: cardText });
+        this.#showCard([cardText], this.#t("station.card.dismiss"));
+        return;
+      }
+      const matching = attestations.values.filter(
+        (a) => a.workerTmuxSession === binding.sessionId,
+      );
+      const validAttestation =
+        matching.length === 1 &&
+        owner.session.pid > 0 &&
+        matching[0]!.workerPid === owner.session.pid;
+      if (!validAttestation) {
+        const cardText = `${label}: attestation MCP absente ou expirée`;
+        this.#emit({ type: "card", kind: "unknown-view", sessionId: childId, text: cardText });
+        this.#showCard([cardText], this.#t("station.card.dismiss"));
+        void this.#refresher.maybeRefresh(true);
+        return;
+      }
+    }
+
+    this.#requestActivation(binding.sessionId, false);
+  }
+
+  /**
+   * Open a single pinned session clicked by the owner in lazy consultation
+   * mode — and ONLY that session. Attaches directly when already live;
+   * waits for `initialRefresh` and probes `#resolveOwner` plus all external
+   * active-writer sources before queuing any relaunch, and displays externally
+   * active sessions as "active ailleurs" without launching a second writer.
+   */
+  #activatePinnedSession(
+    tab: string,
+    convId: string,
+    label: string,
+    hintSessionId?: string,
+    explicitGroupKey?: string,
+  ): void {
+    const ws = this.#rawSnapshot?.workspaces.find((w) =>
+      explicitGroupKey !== undefined
+        ? workspaceKeyOf(w) === explicitGroupKey
+        : w.title === tab,
+    );
+    const groupKey = ws ? workspaceKeyOf(ws) : (explicitGroupKey ?? `title:${tab}`);
+    const pin = ws?.pinned?.find((p) => p.convId === convId);
+    const liveSessionId = pin?.sessionId ?? hintSessionId;
+    if (liveSessionId !== undefined) {
+      this.#requestActivation(liveSessionId, false);
+      return;
+    }
+    const key = `pinned:${convId}`;
+    if (
+      this.#pinnedActivationInFlight.has(convId) ||
+      this.#relaunchInFlight === key ||
+      this.#relaunchQueue.some((queued) => queued.key === key)
+    ) {
+      return;
+    }
+    this.#pinnedActivationInFlight.add(convId);
+    void this.#activatePinnedSessionAsync(tab, convId, label, groupKey).finally(() => {
+      this.#pinnedActivationInFlight.delete(convId);
+    });
+  }
+
+  async #activatePinnedSessionAsync(
+    tab: string,
+    convId: string,
+    label: string,
+    groupKey: string,
+  ): Promise<void> {
+    if (this.#ended) return;
+
+    if (!this.#initialRefreshDone && this.#initialRefreshPromise !== undefined) {
+      const endSub = this.#subscribeEnd();
+      try {
+        await Promise.race([
+          this.#initialRefreshPromise.then(() => undefined, () => undefined),
+          endSub.promise,
+        ]);
+      } finally {
+        endSub.unsubscribe();
+      }
+      if (this.#ended) return;
+    }
+
+    const readCurrentPin = () =>
+      this.#rawSnapshot?.workspaces
+        .find((w) => workspaceKeyOf(w) === groupKey || w.title === tab)
+        ?.pinned?.find((p) => p.convId === convId);
+
+    let pin = readCurrentPin();
+    if (pin?.sessionId !== undefined) {
+      this.#requestActivation(pin.sessionId, false);
+      return;
+    }
+
+    // ARCH.md §1 L3.1: neither restore nor a click relaunches a conversation
+    // stopped by the owner (even in P0), until a named human Resume succeeds.
+    if (pin?.stoppedByOwner === true || pin?.reason === "stopped-by-owner") {
+      const outcomeNote = pin.stopOutcome === "effect.unknown" ? " (effet inconnu)" : "";
+      const cardText = `${label} : arrêt manuel${outcomeNote} — reprendre via h2a resume ${label}`;
+      this.#emit({ type: "card", kind: "ended", sessionId: convId, text: cardText });
+      this.#showCard([cardText], this.#t("station.card.dismiss"));
+      return;
+    }
+
+    const probe = await this.#probeActiveWriterForConvId(convId, pin?.relaunch?.name);
+    if (this.#ended) return;
+
+    if (probe.kind === "native") {
+      this.#requestActivation(probe.sessionId, false);
+      return;
+    }
+
+    if (probe.kind === "external") {
+      this.#externalActivePinned.set(convId, {
+        writer: probe.writer,
+        seq: ++this.#snapshotSeq,
+      });
+      this.#redecorate();
+      const cardText = `${label}: active ailleurs (${probe.writer.detail})`;
+      this.#emit({ type: "card", kind: "controlled-elsewhere", sessionId: convId, text: cardText });
+      this.#showCard([cardText], this.#t("station.card.dismiss"));
+      return;
+    }
+
+    pin = readCurrentPin();
+    if (pin?.sessionId !== undefined) {
+      this.#requestActivation(pin.sessionId, false);
+      return;
+    }
+    if (pin?.stoppedByOwner === true || pin?.reason === "stopped-by-owner") {
+      const outcomeNote = pin.stopOutcome === "effect.unknown" ? " (effet inconnu)" : "";
+      const cardText = `${label} : arrêt manuel${outcomeNote} — reprendre via h2a resume ${label}`;
+      this.#emit({ type: "card", kind: "ended", sessionId: convId, text: cardText });
+      this.#showCard([cardText], this.#t("station.card.dismiss"));
+      return;
+    }
+    const pinStopSlug = safePinnedRunSlug(label);
+    const pinStopManagedName =
+      pin?.relaunch?.name ?? localSessionName(slugify(pinStopSlug));
+    const stopGate = this.#checkOwnerStopUnderLockIfLive({
+      convId,
+      id: pinStopSlug,
+      managedName: pinStopManagedName,
+    });
+    if (!stopGate.ok) {
+      const outcomeNote = stopGate.detail !== undefined
+        ? ` (${stopGate.detail === "effect.unknown" ? "effet inconnu" : stopGate.detail})` : "";
+      const cardText =
+        stopGate.code === "stopped-by-owner"
+          ? `${label} : arrêt manuel${outcomeNote} — reprendre via h2a resume ${label}`
+          : `${label}: registre indisponible${outcomeNote}`;
+      this.#emit({ type: "card", kind: "ended", sessionId: convId, text: cardText });
+      this.#showCard([cardText], this.#t("station.card.dismiss"));
+      return;
+    }
+    if (pin?.relaunch === undefined && pin?.activeElsewhere !== undefined) {
+      await this.#refresher.maybeRefresh(true)?.catch(() => {});
+      if (this.#ended) return;
+      pin = readCurrentPin();
+      if (pin?.sessionId !== undefined) {
+        this.#requestActivation(pin.sessionId, false);
+        return;
+      }
+      if (pin?.activeElsewhere !== undefined) {
+        const cardText = `${label}: active ailleurs (${pin.activeElsewhere.detail})`;
+        this.#emit({ type: "card", kind: "controlled-elsewhere", sessionId: convId, text: cardText });
+        this.#showCard([cardText], this.#t("station.card.dismiss"));
+        return;
+      }
+    }
+
+    const relaunch = pin?.cached === true ? undefined : pin?.relaunch;
+    if (relaunch === undefined) {
+      this.#showCard(
+        [`${label}: ${pin?.reason ?? "unresolved-conversation"} (${convId})`],
+        this.#t("station.card.dismiss"),
+      );
+      return;
+    }
+
+    const env: Record<string, string> = {};
+    for (const entry of relaunch.env) {
+      const at = entry.indexOf("=");
+      if (at > 0) env[entry.slice(0, at)] = entry.slice(at + 1);
+    }
+    const key = `pinned:${convId}`;
+    const hasPendingAhead =
+      this.#relaunchInFlight !== undefined || this.#relaunchQueue.length > 0;
+    const enqueued = this.#enqueueRelaunch(
+      {
+        key,
+        args: [...relaunch.args],
+        cwd: relaunch.cwd,
+        env,
+        groupKey,
+        workspaceTitle: tab,
+        ...(relaunch.name !== undefined ? { pendingName: relaunch.name } : {}),
+        beforeRun: async () => {
+          const lockedStop = this.#checkOwnerStopUnderLockIfLive({
+            convId,
+            id: pinStopSlug,
+            managedName: relaunch.name ?? pinStopManagedName,
+          });
+          if (!lockedStop.ok) {
+            return { ok: false, code: lockedStop.code };
+          }
+          if (!hasPendingAhead) return { ok: true };
+          const recheck = await this.#probeActiveWriterForConvId(convId, relaunch.name);
+          if (recheck.kind === "native") {
+            this.#requestActivation(recheck.sessionId, false);
+            return { ok: false, code: "active-elsewhere" };
+          }
+          if (recheck.kind === "external") {
+            this.#externalActivePinned.set(convId, {
+              writer: recheck.writer,
+              seq: ++this.#snapshotSeq,
+            });
+            this.#redecorate();
+            const cardText = `${label}: active ailleurs (${recheck.writer.detail})`;
+            this.#emit({
+              type: "card",
+              kind: "controlled-elsewhere",
+              sessionId: convId,
+              text: cardText,
+            });
+            this.#showCard([cardText], this.#t("station.card.dismiss"));
+            return { ok: false, code: "active-elsewhere" };
+          }
+          return { ok: true };
+        },
+      },
+      true,
+    );
+    if (enqueued && relaunch.name !== undefined) {
+      this.#pendingDisplay.push({ name: relaunch.name, onlyIfIdle: false });
+    }
+  }
+
   /** S2: read a restorable row from the current snapshot, by key. */
   #readRelaunchRow(key: string): RightPanelRestorableRow | undefined {
     return this.#rawSnapshot?.workspaces
@@ -2378,8 +4284,8 @@ class Station {
   /** S2 D2 from a restorable row: confirmed relaunch of the dead session. */
   #relaunchFromRow(key: string): void {
     const row = this.#readRelaunchRow(key);
-    // A line without tokens offers nothing: zero calls, never a guessed name.
-    if (!row?.relaunch) return;
+    // A line without tokens, cached, or stopped-by-owner offers nothing: zero calls.
+    if (!row?.relaunch || row.cached === true || row.reason === "stopped-by-owner") return;
     this.#humanActivatedLine = true;
     this.#showCard(
       [this.#t("station.confirm.relaunch", { session: row.label })],
@@ -2393,7 +4299,9 @@ class Station {
             await this.#refresher.maybeRefresh(true)?.catch(() => {});
             const fresh = this.#readRelaunchRow(key);
             this.#uncertainSince = undefined;
-            if (!fresh?.relaunch) return;
+            if (!fresh?.relaunch || fresh.cached === true || fresh.reason === "stopped-by-owner") {
+              return;
+            }
             this.#enqueueRowRelaunch(fresh);
           })();
           return;
@@ -2406,13 +4314,14 @@ class Station {
   /** S2: confirmed D2 effect shared by the row gesture and the end card. */
   #enqueueRowRelaunch(row: RightPanelRestorableRow): void {
     const relaunch = row.relaunch;
-    if (!relaunch) return;
+    if (!relaunch || row.cached === true || row.reason === "stopped-by-owner") return;
     const env: Record<string, string> = {};
     for (const pin of relaunch.env) {
       const at = pin.indexOf("=");
       if (at > 0) env[pin.slice(0, at)] = pin.slice(at + 1);
     }
-    this.#enqueueRelaunch(
+    const convId = extractResumedConvIdFromArgv(relaunch.args);
+    const enqueued = this.#enqueueRelaunch(
       {
         key: row.key,
         args: [...relaunch.args],
@@ -2420,10 +4329,37 @@ class Station {
         env,
         restorableKey: row.key,
         ...(relaunch.name !== undefined ? { pendingName: relaunch.name } : {}),
+        beforeRun: async () => {
+          const lockedStop = this.#checkOwnerStopUnderLockIfLive({
+            ...(convId !== undefined ? { convId } : {}),
+            ...(relaunch.name !== undefined ? { managedName: relaunch.name } : {}),
+          });
+          if (!lockedStop.ok) {
+            return { ok: false, code: lockedStop.code };
+          }
+          if (convId === undefined) return { ok: true };
+          const check = await this.#probeActiveWriterForConvId(convId, relaunch.name);
+          if (check.kind === "native") {
+            this.#requestActivation(check.sessionId, false);
+            return { ok: false, code: "active-elsewhere" };
+          }
+          if (check.kind === "external") {
+            const cardText = `${row.label}: active ailleurs (${check.writer.detail})`;
+            this.#emit({
+              type: "card",
+              kind: "controlled-elsewhere",
+              sessionId: convId,
+              text: cardText,
+            });
+            this.#showCard([cardText], this.#t("station.card.dismiss"));
+            return { ok: false, code: "active-elsewhere" };
+          }
+          return { ok: true };
+        },
       },
       true,
     );
-    if (relaunch.name !== undefined) {
+    if (enqueued && relaunch.name !== undefined) {
       this.#pendingDisplay.push({ name: relaunch.name, onlyIfIdle: false });
     }
   }
@@ -2896,6 +4832,7 @@ class Station {
       socketPath: link.socketPath,
       label: this.#sessionLabel(sessionId),
       tab: this.#tabOf(sessionId),
+      tabKey: this.#tabKeyOf(sessionId),
       generation: state.generation,
       incarnation: state.incarnation,
     };
@@ -2917,8 +4854,8 @@ class Station {
       this.#panel.paint();
     });
     this.#setTitle();
-    const tab = this.#displayed.tab;
-    if (tab !== undefined) this.#persist(withDisplayedSession(this.#state, tab, sessionId));
+    const tabKey = this.#displayed.tabKey ?? this.#displayed.tab;
+    if (tabKey !== undefined) this.#persist(withDisplayedSession(this.#state, tabKey, sessionId));
     this.#redecorate();
     this.#catchUpPending = true;
     this.#idlePollMs = IDLE_POLL_MIN_MS;
@@ -2981,12 +4918,18 @@ class Station {
         return "same";
       }
     }
-    this.#freeze();
+    const deferFreeze = options.initial === true && fromLive === undefined;
+    if (!deferFreeze) {
+      this.#freeze();
+    }
     try {
       // t1 — read B at its owner.
       const owner = await this.#resolveOwner(sessionId);
       // The detach byte closes the station even in the middle of a switch.
       if (this.#ended) return "refused";
+      if (deferFreeze && (this.#humanActivatedLine || this.#request !== undefined)) {
+        return "refused";
+      }
       if (owner.state === "absent") return this.#refuse(sessionId, "absent");
       if (owner.state === "ambiguous-owner") return this.#refuse(sessionId, "ambiguous-owner");
       if (owner.state === "unknown") return this.#refuse(sessionId, "unknown-view");
@@ -3001,15 +4944,23 @@ class Station {
         return this.#refuse(sessionId, "host-silent");
       }
       if (this.#ended) return "refused";
+      if (deferFreeze && (this.#humanActivatedLine || this.#request !== undefined)) {
+        return "refused";
+      }
       if (state.status !== "running") return this.#refuse(sessionId, "ended", state);
 
       // t2 — hold B before leaving A.
       const held = await this.#hold(link, state, options.takeover === true);
-      if (this.#ended) {
+      if (this.#ended || (deferFreeze && (this.#humanActivatedLine || this.#request !== undefined))) {
         if (held.ok) await this.#giveBack(link, held);
         return "refused";
       }
       if (!held.ok) return this.#refuse(sessionId, held.reason, held.state ?? state);
+
+      // Freeze only for the brief terminal paint + sentinel when initial acquisition deferred it.
+      if (deferFreeze) {
+        this.#freeze();
+      }
 
       // t3 — leave A (or discard a view that already ended on a card).
       if (fromLive !== undefined) {
@@ -3048,6 +4999,9 @@ class Station {
         this.#panel.focusCli();
         this.#sentinelSatisfied = false;
         this.#postSentinelInput.length = 0;
+        this.#typingFilter.reset();
+        this.#typingBytes = 0;
+        this.#typingWindow = true;
         await this.#sentinel();
         if (view.modes.isFocusReportingEnabled() && this.#outerFocus !== "lost") {
           const active = view.active;
@@ -3069,6 +5023,7 @@ class Station {
       this.#sentinelWaiter = undefined;
       this.#sentinelCarry = Buffer.alloc(0);
       this.#sentinelSatisfied = false;
+      this.#typingWindow = false;
       // Refused: the station is back on A, unchanged. Displayed: B is open.
       this.#gate = "open";
       this.#flushPostSentinelInput();
@@ -3158,17 +5113,39 @@ class Station {
     const current = view.active;
     if (current === undefined) return;
     try {
-      const replay = await current.client.readOutput(
-        view.sessionId,
-        view.seq,
-        NATIVE_TERMINAL_INTERACTIVE_READ_TIMEOUT_MS,
-      );
-      if (this.#ended || this.#view !== view) return;
+      const endSub = this.#subscribeEnd();
+      let readRace:
+        | { aborted: false; replay: Awaited<ReturnType<typeof current.client.readOutput>> }
+        | { aborted: true };
+      try {
+        readRace = await Promise.race([
+          current.client
+            .readOutput(
+              view.sessionId,
+              view.seq,
+              NATIVE_TERMINAL_INTERACTIVE_READ_TIMEOUT_MS,
+            )
+            .then((replay) => ({ aborted: false as const, replay })),
+          endSub.promise.then(() => ({ aborted: true as const })),
+        ]);
+      } finally {
+        endSub.unsubscribe();
+      }
+      if (readRace.aborted || this.#ended || this.#view !== view) return;
+      const replay = readRace.replay;
       // Retained bytes repainted at a switch (or after a gap) are a catch-up:
       // queries and one-shot side effects are filtered. Live output never is.
       const catchUp = this.#catchUpPending || (replay.gap !== null && replay.gap !== undefined);
+      const firstRead = this.#catchUpPending;
       this.#catchUpPending = false;
-      view.feedReplay(replay, { catchUp });
+      // Inc5-4 (A): the first read after a switch repaints the current screen
+      // and a bounded history in one condensed write, never the whole
+      // retained byte stream (which made everything scroll by again).
+      const painted = firstRead
+        ? await view.condenseCatchUp(replay, Number.POSITIVE_INFINITY, () => Boolean(this.#ended) || this.#view !== view)
+        : replay;
+      if (this.#ended || this.#view !== view) return;
+      view.feedReplay(painted, { catchUp });
       this.#flushPanelEscape();
       void this.#refresher.maybeRefresh();
       await view.statusBar.probe(false);
@@ -3339,9 +5316,38 @@ class Station {
 
   // --- lifecycle ----------------------------------------------------------------
 
+  /**
+   * ARCH.md §1 L3.4: subscribe to station end with explicit unsubscribe so
+   * repeated `readOutput` waits in `#follow` never accumulate leaked listeners.
+   */
+  #subscribeEnd(): { promise: Promise<void>; unsubscribe: () => void } {
+    if (this.#ended) {
+      return { promise: Promise.resolve(), unsubscribe: () => {} };
+    }
+    let done: (() => void) | undefined;
+    const promise = new Promise<void>((resolve) => {
+      done = (): void => {
+        if (done !== undefined) this.#endWaiters.delete(done);
+        resolve();
+      };
+      this.#endWaiters.add(done);
+    });
+    return {
+      promise,
+      unsubscribe: () => {
+        if (done !== undefined) {
+          this.#endWaiters.delete(done);
+          done = undefined;
+        }
+      },
+    };
+  }
+
   #end(reason: "detach" | "stdin-end" | "terminate"): void {
     if (this.#ended) return;
     this.#ended = reason;
+    for (const waiter of [...this.#endWaiters]) waiter();
+    this.#endWaiters.clear();
     this.#sentinelWaiter?.();
     this.#wakeLoop();
   }
@@ -3376,22 +5382,35 @@ class Station {
     }
   }
 
-  #initialCandidates(snapshot: RightPanelSnapshot, preferredTab?: string): string[] {
+  #initialCandidates(snapshot: RightPanelSnapshot, preferredTabKey?: string): string[] {
     const candidates: string[] = [];
-    const live = new Set(snapshot.workspaces.flatMap((w) => w.sessions.map((s) => s.id)));
+    const openWorkspaces = snapshot.workspaces.filter((w) => w.open !== false);
+    const live = new Set(openWorkspaces.flatMap((w) => w.sessions.map((s) => s.id)));
     const push = (id: string | undefined): void => {
       if (id !== undefined && live.has(id) && !candidates.includes(id)) candidates.push(id);
     };
-    const tab = this.#state.activeTab;
-    if (tab !== undefined) push(this.#state.lastSessionByTab[tab]);
+    const activeTab = this.#state.activeTab;
+    if (activeTab !== undefined) {
+      const rememberedWs = openWorkspaces.find((w) =>
+        matchesRememberedGroup(activeTab, workspaceKeyOf(w), w.title),
+      );
+      if (rememberedWs !== undefined) {
+        push(rememberedSessionForGroup(this.#state, workspaceKeyOf(rememberedWs), rememberedWs.title));
+      } else {
+        push(this.#state.lastSessionByTab[activeTab]);
+      }
+    }
     // S2: the bridge group opens on its tab: that tab's sessions lead.
+    const matchesPreferred = (workspace: RightPanelWorkspace): boolean =>
+      preferredTabKey !== undefined &&
+      matchesRememberedGroup(preferredTabKey, workspaceKeyOf(workspace), workspace.title);
     const ordered =
-      preferredTab !== undefined
+      preferredTabKey !== undefined
         ? [
-            ...snapshot.workspaces.filter((workspace) => workspace.title === preferredTab),
-            ...snapshot.workspaces.filter((workspace) => workspace.title !== preferredTab),
+            ...openWorkspaces.filter(matchesPreferred),
+            ...openWorkspaces.filter((workspace) => !matchesPreferred(workspace)),
           ]
-        : snapshot.workspaces;
+        : openWorkspaces;
     for (const workspace of ordered) {
       const byRecency = [...workspace.sessions].sort(
         (a, b) => (b.mtimeMs ?? 0) - (a.mtimeMs ?? 0) || a.id.localeCompare(b.id, "en"),
@@ -3410,7 +5429,23 @@ class Station {
     } catch {
       config = undefined;
     }
-    const initial = buildRightPanelSnapshot({ groups: [], decisions: [], degraded: true });
+    const layoutCfg = normalizeLayoutConfig(config?.layout);
+    const hasConfiguredLocalGroups = layoutCfg.groups.some((g) => !g.remote);
+    this.#consultationMode = this.#options.lazy === true && hasConfiguredLocalGroups;
+    this.#snapshotCache =
+      options?.snapshotOptions?.snapshotCache ??
+      new PartitionedSnapshotCache(
+        this.#options.statePath !== undefined
+          ? { filePath: join(dirname(this.#options.statePath), "station-snapshot-cache.json") }
+          : {},
+      );
+    const panelSide = options?.side ?? resolvePanelSide(config);
+    const initial =
+      (this.#consultationMode ? this.#quickInitialPortfolioSnapshot() : undefined) ??
+      buildRightPanelSnapshot({ groups: [], decisions: [], degraded: true });
+    if (this.#consultationMode) {
+      this.#rawSnapshot = initial;
+    }
     const explicitWidth = options?.width ?? explicitRightPanelWidth(env, config);
     const stdout = this.#stdout;
     const started = (): boolean => this.#started;
@@ -3425,6 +5460,7 @@ class Station {
         write: (chunk: string) => (started() ? stdout.write(chunk) : true),
       },
       snapshot: initial,
+      side: panelSide,
       // An explicit width (option, environment, configuration) is fixed.
       // Otherwise the panel takes a bounded share of the terminal, unless a
       // width was chosen by hand in an earlier run.
@@ -3432,9 +5468,14 @@ class Station {
       ...(explicitWidth === undefined && this.#state.panelWidth !== undefined
         ? { userWidth: this.#state.panelWidth }
         : {}),
+      ...(this.#state.bottomPercent !== undefined
+        ? { bottomPercent: this.#state.bottomPercent }
+        : {}),
       resizable: true,
       clickActivates: true,
       groupRestorable: true,
+      showPortfolios: true,
+      consultationMode: this.#consultationMode,
       labels: {
         hints: [
           this.#t("station.hint.click"),
@@ -3445,6 +5486,7 @@ class Station {
         ],
         archivedHeader: (count, groups) =>
           this.#t("station.restorable.archivedHeader", { count, groups }),
+        portfoliosHeader: this.#t("station.portfolios.header"),
       },
       onOpen: () => {
         const updated = this.#refresher?.markCurrentDecisionsSeen();
@@ -3457,7 +5499,7 @@ class Station {
       },
     });
     this.#trackCache =
-      options?.snapshotOptions?.trackCache ?? new TrackJournalCache({ env });
+      options?.snapshotOptions?.trackCache ?? new TrackJournalCache({ env, signal: this.#backgroundReads.signal });
     this.#refresher = new RightPanelSnapshotRefresher({
       currentSessionId: () => this.#displayed?.id,
       initialSnapshot: initial,
@@ -3473,69 +5515,122 @@ class Station {
       this.#state = readStationState(this.#options.statePath).state;
     }
     this.#buildPanel();
-    // One inventory, one plan, before the terminal is touched.
-    await this.#refresher.maybeRefresh(true);
-    const snapshot = this.#rawSnapshot;
-    // S2: the bridge group becomes the initial tab; without a matching tab
-    // the station warns and opens on the remembered tab instead.
-    let preferredTab: string | undefined;
-    if (this.#options.group !== undefined && snapshot) {
-      const titles = snapshot.workspaces.map((workspace) => workspace.title);
-      const initial = titles.find((title) =>
-        titleMatches(title, this.#options.group as string),
-      );
-      if (initial !== undefined) {
-        this.#persist(withActiveTab(this.#state, initial));
-        preferredTab = initial;
-      } else {
-        this.#emit({ type: "notice", key: "station.notice.groupUnknown" });
-        this.#stdout.write(
-          `[h2a] ${this.#t("station.notice.groupUnknown", { group: this.#options.group })}\r\n`,
-        );
+
+    const shellSeed = this.#quickInitialPortfolioSnapshot();
+    this.#initialRefreshDone = false;
+    const initialRefresh = this.#refresher.maybeRefresh(true) ?? Promise.resolve(this.#refresher.getSnapshot());
+    this.#initialRefreshPromise = initialRefresh;
+    let initialDone = false;
+    void initialRefresh.finally(() => {
+      initialDone = true;
+      this.#initialRefreshDone = true;
+    });
+    if (this.#consultationMode && shellSeed !== undefined) {
+      // Read-only lazy consultation mode: never stall startup waiting for slow
+      // hosts; paint the configured groups & pinned sessions immediately and
+      // let native inventory merge live status indicators asynchronously.
+    } else if (shellSeed !== undefined) {
+      // ARCH.md §1 L3.2: paint clickable local shell immediately (at most 15 ms
+      // grace for instant in-memory mocks) so slow/silent hosts never stall
+      // interactive readiness beyond 1 s.
+      await Promise.race([
+        initialRefresh.then(() => undefined, () => undefined),
+        new Promise<void>((resolve) => {
+          const t = setTimeout(resolve, 15);
+          t.unref?.();
+        }),
+      ]);
+    } else {
+      // 0-group config (`ARCH.md §1 L3.5`): wait up to 30 ms for fast/empty
+      // local state; if hosts are slow or silent, enter the interactive pane
+      // immediately so Ctrl-\ and panel interactions stay responsive <= 1 s.
+      await Promise.race([
+        initialRefresh.then(() => undefined, () => undefined),
+        new Promise<void>((resolve) => {
+          const t = setTimeout(resolve, 30);
+          t.unref?.();
+        }),
+      ]);
+    }
+
+    const resolveInitialContext = () => {
+      const snapshot = this.#rawSnapshot;
+      // S2 & ARCH.md §1 L1.1/L1.2: the bridge group becomes the initial tab
+      // (resolved by id before title); without a matching tab the station warns
+      // and opens on the remembered tab instead.
+      let preferredTabKey: string | undefined;
+      if (this.#options.group !== undefined && snapshot) {
+        const scoped = this.#resolveScopedGroupKeys(snapshot.workspaces);
+        const initialWs =
+          scoped && scoped.size > 0
+            ? snapshot.workspaces.find((w) => scoped.has(workspaceKeyOf(w)))
+            : snapshot.workspaces.find((w) =>
+                titleMatches(w.title, this.#options.group as string),
+              );
+        if (initialWs !== undefined) {
+          const initialKey = workspaceKeyOf(initialWs);
+          this.#persist(withActiveTab(this.#state, initialKey));
+          preferredTabKey = initialKey;
+        } else {
+          this.#emit({ type: "notice", key: "station.notice.groupUnknown" });
+          this.#stdout.write(
+            `[h2a] ${this.#t("station.notice.groupUnknown", { group: this.#options.group })}\r\n`,
+          );
+        }
       }
+      const candidates = snapshot ? this.#initialCandidates(snapshot, preferredTabKey) : [];
+      const openWorkspaces =
+        snapshot?.workspaces.filter((workspace) => workspace.open !== false) ?? [];
+      const restorable = openWorkspaces.flatMap((workspace) => workspace.restorable ?? []);
+      return { snapshot, candidates, restorable };
+    };
+
+    if (initialDone) {
+      const { snapshot, candidates, restorable } = resolveInitialContext();
+      if (candidates.length === 0 && restorable.length === 0 && (snapshot?.workspaces.length ?? 0) === 0) {
+        const key =
+          this.#inventory !== undefined && !this.#inventory.complete
+            ? "station.refusal.inventoryUnknown"
+            : "station.refusal.noSession";
+        const reason = this.#inventory?.hosts.find((host) => host.reason)?.reason ?? "unknown";
+        this.#emit({ type: "notice", key });
+        this.#stdout.write(`[h2a] ${this.#t(key, { reason: singleLine(reason) })}\r\n`);
+        this.#closing = true;
+        this.#refresher.dispose();
+        for (const socketPath of [...this.#links.keys()]) this.#dropLink(socketPath);
+        return 1;
+      }
+      // S6 step 4: after the first inventory, say which other terminal holds
+      // sessions. A pure read of the published controller states: no lock,
+      // no lease, no takeover. A station holding no lease yet is not visible.
+      this.#noticeOtherControllers();
     }
-    const candidates = snapshot ? this.#initialCandidates(snapshot, preferredTab) : [];
-    const restorable = snapshot?.workspaces.flatMap((workspace) => workspace.restorable ?? []) ?? [];
-    if (candidates.length === 0 && restorable.length === 0) {
-      const key =
-        this.#inventory !== undefined && !this.#inventory.complete
-          ? "station.refusal.inventoryUnknown"
-          : "station.refusal.noSession";
-      const reason = this.#inventory?.hosts.find((host) => host.reason)?.reason ?? "unknown";
-      this.#emit({ type: "notice", key });
-      this.#stdout.write(`[h2a] ${this.#t(key, { reason: singleLine(reason) })}\r\n`);
-      this.#closing = true;
-      this.#refresher.dispose();
-      for (const socketPath of [...this.#links.keys()]) this.#dropLink(socketPath);
-      return 1;
-    }
-    // S6 step 4: after the first inventory, say which other terminal holds
-    // sessions. A pure read of the published controller states: no lock,
-    // no lease, no takeover. A station holding no lease yet is not visible.
-    this.#noticeOtherControllers();
 
     const stdin = this.#stdin;
     let ttyState: TtyState | undefined;
     let uninstallSuspend: (() => void) | undefined;
     let terminated = false;
-    const restoreStationTty = (onReset?: () => void): void => {
+    const restoreStationTty = (onReset?: (viewReset: boolean) => void, sttyBudgetMs = 120): void => {
       const doReset = (): void => {
         try {
           const view = this.#view;
+          // inc5-5 (gap 2): the undo sequences reset the scroll region, which
+          // homes the cursor; the closing notice is written AFTER them so that
+          // it (and the shell prompt below it) lands on a clean screen.
           if (view && !view.modesSuspended) {
             view.flushRelay();
-            onReset?.();
             view.resetModes();
+            onReset?.(true);
           } else {
             this.#stdout.write(this.#stationUndo.compose());
-            onReset?.();
+            onReset?.(false);
           }
         } catch {
           // Best effort on teardown.
         }
       };
       if (ttyState) {
-        restoreTtyState(ttyState, stdin, doReset);
+        restoreTtyState(ttyState, stdin, doReset, createBoundedSttySpawn(sttyBudgetMs));
       } else {
         doReset();
       }
@@ -3544,6 +5639,8 @@ class Station {
       if (terminated) return;
       terminated = true;
       this.#ended ??= "terminate";
+      for (const waiter of [...this.#endWaiters]) waiter();
+      this.#endWaiters.clear();
       this.#closing = true;
       try {
         restoreStationTty();
@@ -3631,42 +5728,147 @@ class Station {
       this.#stdout.write(STATION_TITLE_PUSH);
       this.#titlePushed = true;
 
-      // The panel opens at launch when the width allows it, focus on the CLI.
-      const opened = this.#panel.setOpen(true, { focus: false });
-      if (!opened) {
-        this.#emit({ type: "notice", key: "station.notice.narrow" });
-        this.#stdout.write(
-          `[h2a] ${this.#t("station.notice.narrow", { cols: this.#stdout.columns ?? 0 })}\r\n`,
-        );
-      }
-
-      await this.#reacquireAllGuards();
-      // S2 launch file: the loop never awaits it; entries settle on their own
-      // while keystrokes keep flowing to the displayed session.
-      this.#startRelaunchFile(restorable);
-      let shown = false;
-      this.#quietRefusals = true;
-      try {
-        for (const candidate of candidates) {
-          if (this.#ended) break;
-          if ((await this.#switchTo(candidate, { initial: true })) === "displayed") {
-            shown = true;
-            break;
+      if (this.#consultationMode && shellSeed !== undefined) {
+        this.#stdout.write(`${STATION_CLEAR}${H2A_OUTER_MOUSE_ENABLE}`);
+        this.#applySnapshot(shellSeed);
+        if (this.#options.group !== undefined) {
+          const scoped = this.#resolveScopedGroupKeys(shellSeed.workspaces);
+          const initialWs =
+            scoped && scoped.size > 0
+              ? shellSeed.workspaces.find((w) => scoped.has(workspaceKeyOf(w)))
+              : shellSeed.workspaces.find((w) =>
+                  titleMatches(w.title, this.#options.group as string),
+                );
+          if (initialWs !== undefined) {
+            this.#panel.selectTabByKey(workspaceKeyOf(initialWs));
           }
         }
-      } finally {
-        this.#quietRefusals = false;
-      }
-      if (!shown && !this.#ended) {
-        // Nothing could be displayed (every session is held elsewhere, as when
-        // restore tabs are still open): the panel lists them all and takes the
-        // keyboard, so a session can be chosen — and taken only on confirmation.
-        this.#stdout.write(
-          `[h2a] ${this.#t("station.card.selectAnother")}\r\n${H2A_OUTER_MOUSE_ENABLE}`,
-        );
-        this.#panel.setOpen(true, { focus: true });
-        this.#panel.paint();
+        const opened = this.#panel.setOpen(true, { focus: true });
+        if (!opened) {
+          this.#emit({ type: "notice", key: "station.notice.narrow" });
+          this.#stdout.write(
+            `[h2a] ${this.#t("station.notice.narrow", { cols: this.#stdout.columns ?? 0 })}\r\n`,
+          );
+        } else {
+          this.#panel.paint();
+        }
         this.#gate = "open";
+        void initialRefresh.catch(() => {});
+      } else {
+        // The panel opens at launch when the width allows it, focus on the CLI.
+        const opened = this.#panel.setOpen(true, { focus: false });
+        if (!opened) {
+          this.#emit({ type: "notice", key: "station.notice.narrow" });
+          this.#stdout.write(
+            `[h2a] ${this.#t("station.notice.narrow", { cols: this.#stdout.columns ?? 0 })}\r\n`,
+          );
+        }
+
+        if (!initialDone && !this.#ended) {
+          // Slow/silent hosts (with configured groups OR 0-group config): paint
+          // clickable initial shell right away so clicks and Ctrl-\ work within
+          // <= 1 s while native inventory completes asynchronously.
+          const seedToPaint =
+            shellSeed ??
+            buildRightPanelSnapshot({
+              currentSessionId: this.#displayed?.id ?? "",
+              groups: [],
+              decisions: [],
+              degraded: false,
+              cached: true,
+            });
+          this.#applySnapshot(seedToPaint);
+          if (opened) {
+            this.#stdout.write(H2A_OUTER_MOUSE_ENABLE);
+            this.#panel.paint();
+            this.#gate = "open";
+          }
+          const endSub = this.#subscribeEnd();
+          try {
+            await Promise.race([
+              initialRefresh.then(() => undefined, () => undefined),
+              endSub.promise,
+            ]);
+          } finally {
+            endSub.unsubscribe();
+          }
+          if (this.#ended) return this.#exitCode;
+          const postInit = resolveInitialContext();
+          if (
+            postInit.candidates.length === 0 &&
+            postInit.restorable.length === 0 &&
+            (postInit.snapshot?.workspaces.length ?? 0) === 0
+          ) {
+            const key =
+              this.#inventory !== undefined && !this.#inventory.complete
+                ? "station.refusal.inventoryUnknown"
+                : "station.refusal.noSession";
+            const reason =
+              this.#inventory?.hosts.find((host) => host.reason)?.reason ?? "unknown";
+            this.#emit({ type: "notice", key });
+            this.#stdout.write(`[h2a] ${this.#t(key, { reason: singleLine(reason) })}\r\n`);
+            this.#exitCode = 1;
+            return 1;
+          }
+          this.#noticeOtherControllers();
+        }
+
+        const { snapshot, candidates } = resolveInitialContext();
+
+        await this.#reacquireAllGuards();
+        // S2 & ARCH.md §1 L1.2 & L3.3: only open, hydrated, non-cached portfolios
+        // enqueue initial launches lazily — and when `restore [group]` was passed,
+        // restrict the launch queue strictly to the requested group!
+        const scopedKeys = this.#resolveScopedGroupKeys(snapshot?.workspaces ?? []);
+        if (snapshot?.cached !== true && !this.#consultationMode) {
+          // L5: the initial queue is the global startup order (swarm first);
+          // pin-less snapshots keep the legacy restorable queue untouched.
+          if (snapshot && this.#snapshotHasL5Pins(snapshot)) {
+            this.#queueL5Pins(snapshot.workspaces, scopedKeys);
+          } else {
+            for (const workspace of snapshot?.workspaces ?? []) {
+              if (
+                workspace.open === false ||
+                workspace.loaded === false ||
+                workspace.cached === true
+              ) {
+                continue;
+              }
+              const wKey = workspaceKeyOf(workspace);
+              if (scopedKeys !== undefined && !scopedKeys.has(wKey)) continue;
+              this.#startRelaunchFile(workspace.restorable ?? [], wKey, workspace.title);
+            }
+          }
+        }
+        let shown = false;
+        this.#quietRefusals = true;
+        try {
+          for (const candidate of candidates) {
+            if (this.#ended || this.#humanActivatedLine || this.#request !== undefined) break;
+            if ((await this.#switchTo(candidate, { initial: true })) === "displayed") {
+              shown = true;
+              break;
+            }
+          }
+        } finally {
+          this.#quietRefusals = false;
+        }
+        if (!shown && !this.#ended && this.#request === undefined) {
+          // Nothing could be displayed (every session is held elsewhere, as when
+          // restore tabs are still open): the panel lists them all and takes the
+          // keyboard, so a session can be chosen — and taken only on confirmation.
+          this.#stdout.write(
+            `[h2a] ${this.#t("station.card.selectAnother")}\r\n${H2A_OUTER_MOUSE_ENABLE}`,
+          );
+          this.#panel.setOpen(true, { focus: true });
+          this.#panel.paint();
+          this.#gate = "open";
+        } else if (!this.#ended) {
+          this.#gate = "open";
+        }
+        // L5: bounded legacy-tmux probe AFTER the first paint (fire-and-forget,
+        // never on the critical path, never blocking input or detach).
+        void this.#probeLegacyTmuxOnce();
       }
 
       while (!this.#ended) {
@@ -3702,21 +5904,22 @@ class Station {
         await this.#pause(pauseMs);
       }
     } finally {
+      // ARCH.md §1 L3.4: single global <= 500 ms shutdown budget (450 ms internal
+      // target with safety margin) covering TTY restore, input drain, active lease
+      // release, and transport close — WITHOUT killing any native PTY sessions.
+      const shutdownDeadline = Date.now() + 450;
+      const remainingShutdownMs = (): number => Math.max(0, shutdownDeadline - Date.now());
       const reason = this.#ended ?? "terminate";
       this.#closing = true;
       try {
-        restoreStationTty(() => {
-          const view = this.#view;
-          if (view && !view.modesSuspended) {
-            view.restoreBarForNotice();
-            this.#stdout.write(`\r\n[h2a] ${this.#t("station.notice.closed")}\r\n`);
-          } else {
-            this.#stdout.write(
-              `\r\n[h2a] ${this.#t("station.notice.closed")}\r\n`,
-            );
-            this.#runtime.saveTerminalReset?.("");
-          }
-        });
+        restoreStationTty((viewReset) => {
+          // inc5-5 (gap 2): give the shell a clean screen. The panel, the
+          // status bar and the session image are erased (the scrollback is
+          // kept); the notice goes on the first row, the prompt right below.
+          this.#stdout.write(`${STATION_CLOSE_CLEAR}[h2a] ${this.#t("station.notice.closed")}\r\n`);
+          // A view resetting its modes already published the empty receipt.
+          if (!viewReset) this.#runtime.saveTerminalReset?.("");
+        }, Math.min(120, Math.max(20, remainingShutdownMs())));
       } finally {
         this.#runtime.offTerminate?.(terminate);
         this.#runtime.offResize(resize);
@@ -3725,18 +5928,38 @@ class Station {
         stdin.removeListener("end", onEnd);
         stdin.pause();
         const view = this.#view;
-        if (view) {
-          view.detached = true;
-          await view.drainInputPump();
-        }
         this.#refresher.dispose();
+        this.#backgroundReads.abort();
         this.#panel.dispose();
         if (view) {
-          await view.releaseActive();
+          view.detached = true;
+          const budgetMs = remainingShutdownMs();
+          if (budgetMs > 0) {
+            await Promise.race([
+              (async () => {
+                await view.drainInputPump().catch(() => {});
+                if (remainingShutdownMs() > 0) {
+                  await view.releaseActive().catch(() => {});
+                }
+              })(),
+              new Promise<void>((resolve) => {
+                const t = setTimeout(resolve, budgetMs);
+                t.unref?.();
+              }),
+            ]);
+          }
           view.dispose();
         }
         // The guards are persisted: a relaunch takes them again on old hosts.
+        // Closing transport links never kills child PTY sessions.
         for (const socketPath of [...this.#links.keys()]) this.#dropLink(socketPath);
+        for (const client of [...this.#inventoryClients]) {
+          try {
+            client.close();
+          } catch {
+            /* already closed */
+          }
+        }
         this.#emit({ type: "closed", reason });
       }
     }

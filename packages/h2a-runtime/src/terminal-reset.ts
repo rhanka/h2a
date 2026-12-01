@@ -192,6 +192,44 @@ export type SttySpawn = (
   options: { readonly stdinFd: number; readonly capture: boolean },
 ) => SttySaveResult;
 
+/**
+ * Bounded timeout for synchronous `stty` invocations (`ARCH.md §1 L3.2 & L3.4`):
+ * `stty` normally finishes in < 5 ms; capping at 120 ms guarantees it can never
+ * stall startup past 1 s or blow the 500 ms `Ctrl-\` exit budget.
+ */
+export const DEFAULT_STTY_TIMEOUT_MS = 120;
+
+export function createBoundedSttySpawn(
+  budgetMs = DEFAULT_STTY_TIMEOUT_MS,
+): SttySpawn {
+  const deadline = Date.now() + Math.max(10, budgetMs);
+  let timedOut = false;
+  return (args, { stdinFd, capture }) => {
+    if (timedOut) return { status: null };
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      timedOut = true;
+      return { status: null };
+    }
+    const result = spawnSync("stty", [...args], {
+      stdio: [stdinFd, capture ? "pipe" : "ignore", "ignore"],
+      encoding: "utf8",
+      timeout: Math.max(10, Math.min(budgetMs, remaining)),
+    });
+    if (
+      (result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT" ||
+      result.signal === "SIGTERM" ||
+      result.signal === "SIGKILL"
+    ) {
+      timedOut = true;
+    }
+    return result as SttySaveResult;
+  };
+}
+
+// No timeout here: a resume in the background (`bg`) must let the kernel
+// stop this `stty` on SIGTTOU until `fg`; a timeout would kill it instead.
+// Startup bounds its own calls with `createBoundedSttySpawn`.
 const defaultSttySpawn: SttySpawn = (args, { stdinFd, capture }) => {
   const result = spawnSync("stty", [...args], {
     stdio: [stdinFd, capture ? "pipe" : "ignore", "ignore"],
@@ -997,7 +1035,7 @@ export function enterRawOutputTty(
   stdout?: TtyStdout,
   options: EnterRawOutputTtyOptions = {},
 ): TtyState {
-  const stty = options.stty ?? defaultSttySpawn;
+  const stty = options.stty ?? createBoundedSttySpawn(DEFAULT_STTY_TIMEOUT_MS);
   const platform = options.platform ?? process.platform;
   const state = saveTtyState(stdin, {
     stdout,
@@ -1023,6 +1061,10 @@ export function enterRawOutputTty(
     };
     if (rawSaved !== undefined) meta.rawSaved = rawSaved;
     if (rawStdoutSaved !== undefined) meta.rawStdoutSaved = rawStdoutSaved;
+    // The bounded spawn only covers this startup (ARCH.md §1 L3.2): its deadline
+    // is absolute, so keeping it would turn every later suspend, resume and exit
+    // restore into a no-op. Later calls use the caller's spawn or the default.
+    meta.stty = options.stty ?? defaultSttySpawn;
     ttyStateMeta.set(state, meta);
   }
   return state;

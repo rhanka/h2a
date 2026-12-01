@@ -2440,7 +2440,10 @@ describe("native attach right panel (L0)", () => {
           now: () => now,
           delay: async (ms) => {
             now += ms;
-            await new Promise<void>((r) => setImmediate(r));
+            // The live snapshot is built asynchronously (non-blocking presence
+            // and discovery reads, ARCH.md §1 L3.2-L3.3): like a real delay,
+            // let real I/O progress while the attach loop waits (bounded).
+            await new Promise<void>((r) => setTimeout(r, Math.min(ms, 50)));
           },
           onResize: () => {},
           offResize: () => {},
@@ -2619,12 +2622,15 @@ describe("native attach right panel (L0)", () => {
         }
         if (readCount === 2) {
           // Click in CLI zone while child subscribed to 1000+1015 => transcoded to urxvt!
-          stdin.emit("data", Buffer.from("\x1b[<0;10;5M"));
+          // Left panel (ARCH.md §3 L4), collapsed to its 1-col strip: outer
+          // column 11 is child column 10 (childX = outerX - R).
+          stdin.emit("data", Buffer.from("\x1b[<0;11;5M"));
           return replay(2, "\x1b[?1000l\x1b[?1006l");
         }
         if (readCount === 3) {
           // Even after child disabled 1000/1006, clicking collapsed marker opens panel!
-          stdin.emit("data", Buffer.from("\x1b[<0;120;10M"));
+          // The left strip is column 1.
+          stdin.emit("data", Buffer.from("\x1b[<0;1;10M"));
           return replay(3, "");
         }
         stdin.emit("data", Buffer.from([0x1c]));
@@ -2654,6 +2660,7 @@ describe("native attach right panel (L0)", () => {
         statusBar: { enabled: true, env: {} },
         rightPanel: {
           enabled: true,
+          side: "left",
           snapshot: buildRightPanelSnapshot({
             currentSessionId: "h2a-alpha",
             groups: [{ title: "core", sessions: [{ id: "s2", label: "beta", status: "blocked" }] }],
@@ -2767,7 +2774,8 @@ describe("native attach right panel (L0)", () => {
         }
         if (readCount === 3) {
           capturedRows.push(await readBarRow()); // alpha selected -> deleg w-a,w-b
-          stdin.emit("data", Buffer.from("\x1b[<0;10;5M")); // click CLI zone -> deselect
+          // Left panel open (ARCH.md §3 L4): the CLI zone is to the right of it.
+          stdin.emit("data", Buffer.from("\x1b[<0;110;5M")); // click CLI zone -> deselect
           return replay(1, "");
         }
         if (readCount === 4) {
@@ -2801,6 +2809,7 @@ describe("native attach right panel (L0)", () => {
         statusBar: { enabled: true, env: {} },
         rightPanel: {
           enabled: true,
+          side: "left",
           snapshot: buildRightPanelSnapshot({
             currentSessionId: "h2a-alpha",
             groups: [

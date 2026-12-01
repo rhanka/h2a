@@ -192,6 +192,8 @@ async function runPanelOnScenario() {
       if (reads === 2) {
         stdin.emit("data", Buffer.from("\t"));
         stdin.emit("data", Buffer.from("/d"));
+        // Tab again: back on the `core` portfolio, whose scope holds beta's decision.
+        stdin.emit("data", Buffer.from("\t"));
         stdin.emit("data", Buffer.from("\x1b"));
         return replay("h2a-alpha", 2, "second\r\n");
       }
@@ -328,13 +330,25 @@ describe("S0 Step 1 — attach byte-for-byte characterization oracle", () => {
     expect(beforeDetach).not.toContain("\x1b[?1000l");
     expect(beforeDetach).not.toContain("\x1b[?1006l");
     // Bar inactive => panel spans rows 1..40, renders full-width padded rows, and switches views/tabs.
-    expect(beforeDetach).toContain("\x1b[40;120H│");
-    expect(beforeDetach).toContain("[core] docs");
-    expect(beforeDetach).toContain("core [docs]");
-    expect(beforeDetach).toContain("◆* gateway posture");
-    expect(beforeDetach).toContain("first\r\n");
-    expect(beforeDetach).toContain("second\r\n");
-    expect(beforeDetach).toContain("third\r\n");
+    // The panel sits on the left (ARCH.md §3 L4): its collapsed strip is column 1 and,
+    // once open at 32 columns, its separator is column 32 down to row 40.
+    expect(beforeDetach).toContain("\x1b[40;1H│");
+    expect(beforeDetach).toMatch(/\x1b\[40;32H(?:\x1b\[[0-9;]*m)*│/);
+    expect(beforeDetach).toContain("\x1b[40;1H\x1b[31X");
+    // Portfolios are a tree, not tabs (owner, pane dossier r3, 30/11): Tab moves the
+    // selection from portfolio to portfolio, and the lower zone follows the scope
+    // (Décisions or Suivi of the attached agent, then of the selected portfolio).
+    expect(beforeDetach).toContain("▾ core");
+    expect(beforeDetach).toContain("▾ docs");
+    expect(beforeDetach).toContain("[Décisions] Suivi · alpha");
+    expect(beforeDetach).toContain("[Décisions] Suivi · docs");
+    expect(beforeDetach).toContain("[Décisions] Suivi · core");
+    expect(beforeDetach).toContain("gateway posture");
+    // Child output stays confined to its columns: with the panel on the left, the
+    // child's CR returns to the child's first column (CHA 33), never to column 1.
+    expect(beforeDetach).toContain("first\x1b[33G\n");
+    expect(beforeDetach).toContain("second\x1b[33G\n");
+    expect(beforeDetach).toContain("third\x1b[33G\n");
     // Detach cleanly resets both child modes and h2a outer mouse.
     expect(afterDetach).toContain("\x1b[?1004l");
     expect(afterDetach).toContain("\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l");

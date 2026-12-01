@@ -330,11 +330,11 @@ describe("dropRemoteBackedLocals (bug #3 — stop ghost local repop of remote se
   });
 
   it("drops a local whose project is already a REMOTE tab (the ghost duplicate)", () => {
-    const locals = [local("surch"), local("dataviz")];
-    const remoteTabs = [{ label: "surch" }];
+    const locals = [local("p06-a"), local("dataviz")];
+    const remoteTabs = [{ label: "p06-a" }];
     const { kept, dropped } = dropRemoteBackedLocals(locals, remoteTabs);
     expect(kept.map((s) => s.project)).toEqual(["dataviz"]);
-    expect(dropped.map((s) => s.project)).toEqual(["surch"]);
+    expect(dropped.map((s) => s.project)).toEqual(["p06-a"]);
   });
 
   it("matches by identity slug despite case/separator differences in the label", () => {
@@ -347,20 +347,20 @@ describe("dropRemoteBackedLocals (bug #3 — stop ghost local repop of remote se
   });
 
   it("falls back to the project name when the local has no label", () => {
-    const locals = [local("surch")]; // no label
-    const { dropped } = dropRemoteBackedLocals(locals, [{ label: "surch" }]);
+    const locals = [local("p06-a")]; // no label
+    const { dropped } = dropRemoteBackedLocals(locals, [{ label: "p06-a" }]);
     expect(dropped).toHaveLength(1);
   });
 
   it("keeps a fan-out member (#N) distinct from the remote base session", () => {
-    const locals = [local("surch", { label: "surch#2" })];
-    const { kept, dropped } = dropRemoteBackedLocals(locals, [{ label: "surch" }]);
+    const locals = [local("p06-a", { label: "p06-a#2" })];
+    const { kept, dropped } = dropRemoteBackedLocals(locals, [{ label: "p06-a" }]);
     expect(kept).toHaveLength(1);
     expect(dropped).toHaveLength(0);
   });
 
   it("is a no-op (keeps everything) when there are no remote tabs", () => {
-    const locals = [local("surch"), local("dataviz")];
+    const locals = [local("p06-a"), local("dataviz")];
     const { kept, dropped } = dropRemoteBackedLocals(locals, []);
     expect(kept).toEqual(locals);
     expect(dropped).toEqual([]);
@@ -369,7 +369,7 @@ describe("dropRemoteBackedLocals (bug #3 — stop ghost local repop of remote se
   it("sessionIdentitySlug normalizes case/separators and preserves #N", () => {
     expect(sessionIdentitySlug("Sentropic Remote")).toBe("sentropic-remote");
     expect(sessionIdentitySlug("sentropic_remote")).toBe("sentropic-remote");
-    expect(sessionIdentitySlug("surch#2")).toBe("surch#2");
+    expect(sessionIdentitySlug("p06-a#2")).toBe("p06-a#2");
   });
 });
 
@@ -411,7 +411,7 @@ describe("layout-last.json", () => {
 
 describe("tabCommand", () => {
   it("attaches a SCW session via --exec", () => {
-    expect(tabCommand({ cwd: "/x", label: "surch", remoteId: "sess-1" })).toBe(
+    expect(tabCommand({ cwd: "/x", label: "p06-a", remoteId: "sess-1" })).toBe(
       "h2a attach 'sess-1' --exec",
     );
   });
@@ -476,14 +476,14 @@ describe("tabCommand", () => {
   });
 
   it("forceGateway 'direct' still attaches a live session instead of replacing it", () => {
-    const live = new Set(["surch"]);
+    const live = new Set(["p06-a"]);
     expect(
       tabCommand(
-        { cwd: "/home/u/src/surch", label: "surch", tool: "claude", sid: "c1" },
+        { cwd: "/home/u/src/p06-a", label: "p06-a", tool: "claude", sid: "c1" },
         live,
-        { forceGateway: "direct", attachSession: "h2a-surch" },
+        { forceGateway: "direct", attachSession: "h2a-p06-a" },
       ),
-    ).toBe("h2a attach 'h2a-surch'");
+    ).toBe("h2a attach 'h2a-p06-a'");
   });
 
   it("forceGateway 'gateway' still attaches a live session instead of replacing it", () => {
