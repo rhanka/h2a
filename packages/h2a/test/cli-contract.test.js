@@ -340,6 +340,9 @@ function buildHappyArgv(verb, ctx) {
     case "central status":
     case "central stop":
       return [...verb.split(" "), "--runtime-base", dirname(root)];
+    case "central handover":
+      // No central runs under this runtime base: NOT_RUNNING is the happy path.
+      return ["central", "handover", "--runtime-base", dirname(root), "--json"];
     case "--help":
       return ["--help"];
     case "explain":
@@ -1630,6 +1633,7 @@ test("H2A_CLI_VERB_CONTRACTS covers every dispatchable verb (smoke)", () => {
   // Hand-rolled list of verbs we know `runCli` will dispatch.
   const expected = [
     "central compact",
+    "central handover",
     "central status",
     "central stop",
     "--help",

@@ -199,6 +199,19 @@ function openShim(world, index, { ensure } = {}) {
 
 const toolJson = frame => JSON.parse(frame.result.content[0].text);
 
+// A shim that observed a successor's marker before a rollback stays in its
+// bounded reconnection backoff for a few seconds and answers a retry-safe
+// central_unavailable meanwhile; it must converge back to a served call.
+async function servedEventually(shim, name, args = {}) {
+  let last;
+  return waitFor(async () => {
+    last = await shim.tool(name, args);
+    if (last.result) return last;
+    assert.doesNotMatch(JSON.stringify(last.error), /outcome_unknown/);
+    return undefined;
+  }, { timeoutMs: 45_000, pollMs: 500, describe: `shim ${shim.index} served ${name}` }).catch(error => { throw new Error(`${error.message}: ${JSON.stringify(last)}`); });
+}
+
 async function identityOf(shim, timeoutMs = 90_000) {
   let last;
   try {
@@ -433,7 +446,7 @@ test("rollback: corrupt payload aborts at precheck; successor crash before and a
     s = await waitStatus(world, x => x.handover?.state === "OPEN", "G0 reopened");
     assert.equal(s.generation, g0.marker.generation);
     assert.equal(readMarker(world).generation, g0.marker.generation);
-    for (const shim of shims) assert.ok((await shim.tool("h2a_discover_instances", {})).result);
+    for (const shim of shims) await servedEventually(shim, "h2a_discover_instances");
 
     // Gate 3b: the successor publishes its marker, then crashes before commit.
     install(world, "0.0.3-uh.3");
@@ -443,7 +456,7 @@ test("rollback: corrupt payload aborts at precheck; successor crash before and a
     assert.equal(readMarker(world).generation, g0.marker.generation, "G0 marker restored");
     s = await waitStatus(world, x => x.generation === g0.marker.generation && x.attachments === 3 && x.handover?.state === "OPEN", "shims back on G0");
     assert.equal(existsSync(join(world.stateDirectory, `generation-end-${g0.marker.generation}.json`)), false, "no generation end before commit (R1)");
-    for (const shim of shims) assert.ok((await shim.tool("h2a_discover_instances", {})).result);
+    for (const shim of shims) await servedEventually(shim, "h2a_discover_instances");
     assertNoCut(shims);
     await assertIdentitiesKept(shims, instances);
     assert.equal(g0.child.exitCode, null, "G0 still serving");
