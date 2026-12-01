@@ -469,11 +469,13 @@ describe.skipIf(process.platform !== "linux")(
       outer.focusPanel();
       outer.terminal.write("2");
       await until(() => outer.since(switched).includes("BRAVO_READY"), 15_000, "switch to B");
-      // t4 in the fixed order, never a full reset.
+      // t4 in the fixed order, never a full reset, and (pane display) never an
+      // erase: B's screen is painted over A in place.
       const after = outer.since(switched);
       expect(after.indexOf("\x1b[!p")).toBeGreaterThan(-1);
-      expect(after.indexOf("\x1b[!p")).toBeLessThan(after.indexOf("\x1b[2J\x1b[3J\x1b[H"));
-      expect(after.indexOf("\x1b[2J\x1b[3J\x1b[H")).toBeLessThan(after.indexOf("BRAVO_READY"));
+      expect(after.indexOf("\x1b[!p")).toBeLessThan(after.indexOf("BRAVO_READY"));
+      expect(after).not.toContain("\x1b[2J");
+      expect(after).not.toContain("\x1b[3J");
       expect(outer.output()).not.toContain("\x1bc");
       await until(() => outer.since(switched).includes("BRAVO_WINCH:88x30"), 10_000, "resize of B");
       await outer.inputOpen(2);
