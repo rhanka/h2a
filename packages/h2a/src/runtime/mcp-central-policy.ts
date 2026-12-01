@@ -173,10 +173,25 @@ export function centralConfigPath(env: NodeJS.ProcessEnv = process.env): string 
   const parent = join(home, ".config", "sentropic");
   return join(parent, existsSync(join(parent, "h2a")) ? "h2a" : "remote-cli", "config.json");
 }
-export function centralSettings(env: NodeJS.ProcessEnv = process.env): { enabled?: boolean; endpoint?: string } {
+/**
+ * `h2a.central` settings. Unmanaged handover keys (owner decisions, defaults A):
+ * - `autoHandover` (default false): idle auto-handover once the drift is stable
+ *   for `autoHandoverStableMs` (default 60000) and the drain is complete.
+ * - `handoverExecute` (default "control"): which MCP callers may execute a
+ *   handover; "control" = instances registered with role CONTROL (swarm),
+ *   "conductor" = also any registered CONDUCTOR. The owner CLI is always allowed.
+ */
+export interface CentralSettings {
+  enabled?: boolean;
+  endpoint?: string;
+  autoHandover?: boolean;
+  autoHandoverStableMs?: number;
+  handoverExecute?: "control" | "conductor";
+}
+export function centralSettings(env: NodeJS.ProcessEnv = process.env): CentralSettings {
   const path = centralConfigPath(env);
   try {
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as { h2a?: { central?: { enabled?: boolean; endpoint?: string } } };
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as { h2a?: { central?: CentralSettings } };
     return parsed.h2a?.central ?? {};
   } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return {}; throw new Error(`cannot read central configuration ${path}: ${(error as Error).message}`); }
 }

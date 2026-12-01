@@ -71,12 +71,20 @@ function classify(err: unknown): { cause: IdentityFailureCode; message: string }
   return { cause: "identity_worker_failed", message };
 }
 
+// IPC delivery is asynchronous: exiting right after process.send() can drop
+// the final result under load ("identity worker exited without a result").
+// Track the last send so the worker exits only once it has been flushed.
+let lastSend: Promise<void> = Promise.resolve();
 function send(message: unknown): void {
-  try {
-    process.send?.(message);
-  } catch {
-    /* the parent may have closed the channel; nothing more we can do */
-  }
+  lastSend = new Promise<void>((resolveSend) => {
+    try {
+      if (!process.send) { resolveSend(); return; }
+      process.send(message, undefined, {}, () => resolveSend());
+    } catch {
+      /* the parent may have closed the channel; nothing more we can do */
+      resolveSend();
+    }
+  });
 }
 
 const abort = new AbortController();
@@ -242,7 +250,8 @@ process.on("message", (raw: unknown) => {
     .finally(() => {
       // The worker's whole job is one resolution; exit so no orphan lingers to
       // start another transaction. Give the IPC a tick to flush.
-      setTimeout(() => process.exit(0), 10).unref?.();
+      void Promise.race([lastSend, new Promise<void>((resolveWait) => { setTimeout(resolveWait, 2_000).unref?.(); })])
+        .then(() => { setTimeout(() => process.exit(0), 10).unref?.(); });
     });
 });
 
