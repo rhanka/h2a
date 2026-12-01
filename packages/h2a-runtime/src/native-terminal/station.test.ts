@@ -2842,7 +2842,8 @@ describe("Step 7 — recovery states, inert view and confirmed gestures (INJ dou
       { id: "draft:app-1:req-9", text: "restoring-on-ready", activatable: true },
     ]);
     expect(plain(h.stdout.text())).toContain("3 dropped-on-app-exit");
-    expect(plain(h.stdout.text())).toContain("Draft kept — restitution to");
+    // Inc5-4 (B): the vertical separator takes one column of the panel.
+    expect(plain(h.stdout.text())).toContain("Draft kept — restitution");
   });
 
   it("should show the complete draft inert, export the exact bytes and stay navigable", async () => {
