@@ -104,6 +104,12 @@ import {
 } from "./active-writers.js";
 import { NativeTerminalClient } from "./client.js";
 import {
+  cliQuestionLabel,
+  type CliQuestionHostReader,
+  type CliQuestionSessionInput,
+  type CliQuestionWatcher,
+} from "./cli-question.js";
+import {
   collectNativeInventory,
   resolveNativeOwner,
   type NativeInventory,
@@ -2380,7 +2386,74 @@ export type BuildLiveRightPanelSnapshotOptions = Readonly<{
   subagentProjectorOptions?: SubagentProjectorOptions;
   /** S2: gateway posture passed to the station plan decisions. */
   forceGateway?: "gateway" | "direct";
+  /**
+   * inc5-6: reads the current screen of each running native session (read
+   * only, bounded) and turns a CLI question into a red decision.
+   */
+  cliQuestions?: CliQuestionWatcher;
 }>;
+
+/**
+ * inc5-6: questions the CLIs of running native sessions wait on, as red
+ * decisions attributed to their session. Read only: output is read as an
+ * observer through a dedicated read-only connection, nothing is ever written
+ * to a session. Non-blocking: the screens are read by a background poll and
+ * this call returns the last known questions (a snapshot is never delayed).
+ */
+export function readCliQuestionDecisions(args: {
+  watcher: CliQuestionWatcher | undefined;
+  inventory: NativeInventory<NativeInventoryClient>;
+  registryEntries: readonly RegistryEntry[];
+  /** Opens a read-only reader of one host (default: a fresh read-only connection). */
+  open?: (socketPath: string) => Promise<CliQuestionHostReader>;
+}): RightPanelDecision[] {
+  const { watcher, inventory } = args;
+  if (!watcher) return [];
+  const profileById = new Map<string, string>();
+  for (const entry of args.registryEntries) {
+    const name =
+      entry.tmuxSession ?? (entry.id.startsWith("h2a-") ? entry.id : localSessionName(entry.id));
+    if (!profileById.has(name)) profileById.set(name, entry.tool);
+  }
+  const seen = new Map<string, number>();
+  for (const s of inventory.sessions) seen.set(s.id, (seen.get(s.id) ?? 0) + 1);
+  const inputs: Array<CliQuestionSessionInput & { socketPath: string }> = [];
+  for (const s of inventory.sessions) {
+    // Duplicate names are evidence of a conflict: never guess which one asks.
+    if (seen.get(s.id) !== 1) continue;
+    inputs.push({
+      id: s.id,
+      socketPath: s.socketPath,
+      incarnation: s.incarnation,
+      latestSeq: s.latestSeq,
+      status: s.status,
+      ...(s.cols !== undefined ? { cols: s.cols } : {}),
+      ...(s.rows !== undefined ? { rows: s.rows } : {}),
+      ...(profileById.has(s.id) ? { profile: profileById.get(s.id) } : {}),
+    });
+  }
+  const found = watcher.latest(inputs);
+  try {
+    watcher.schedule(inputs, args.open ?? connectReadOnlyHost);
+  } catch {
+    /* a failed schedule keeps the last known questions */
+  }
+  const out: RightPanelDecision[] = [];
+  for (const [id, q] of found) {
+    const what = q.text || (q.kind === "human-action" ? "action attendue" : "question en attente");
+    out.push({
+      id: `cli-question:${id}`,
+      title: `${cliQuestionLabel(q.cli)} · ${what}`,
+      kind: "question",
+      outcome: "pending",
+      level: "red",
+      source: "cli-question",
+      sessionId: id,
+      revisionKey: `cli-question:${id}:${q.kind}:${q.text}`,
+    });
+  }
+  return out;
+}
 
 function extractOwnerGateSession(title: string): string | undefined {
   const match = /\((?:session\s+)?([A-Za-z0-9_.:-]+)\)/i.exec(title);
@@ -3145,6 +3218,12 @@ export async function buildLiveRightPanelSnapshot(
 
   try {
     if (!nativeInventory.complete) degraded = true;
+    // inc5-6: CLI questions read from the current screen of each live session.
+    const cliQuestionDecisions = readCliQuestionDecisions({
+      watcher: opts.cliQuestions,
+      inventory: nativeInventory,
+      registryEntries,
+    });
 
     if (opts.consultationMode === true) {
       const localIndexedGroups: Array<{ group: LayoutGroup; key: string; index: number }> = [];
@@ -3542,7 +3621,7 @@ export async function buildLiveRightPanelSnapshot(
           const trackProj = projectAttributedTrackOutputs({
             trackResults,
             candidates: consultCandidates,
-            extraQuestions: consultH2aQuestions.questions,
+            extraQuestions: [...cliQuestionDecisions, ...consultH2aQuestions.questions],
           });
           const consultationGroups: RightPanelWorkspace[] = localIndexedGroups.map(
             ({ group: g, key }) => {
@@ -4284,7 +4363,7 @@ export async function buildLiveRightPanelSnapshot(
       const trackProj = projectAttributedTrackOutputs({
         trackResults,
         candidates: liveCandidates,
-        extraQuestions: h2aQuestions.questions,
+        extraQuestions: [...cliQuestionDecisions, ...h2aQuestions.questions],
       });
       const localDegraded = baseDegraded || trackProj.hasDegraded;
       const decisionsDegraded = trackProj.decisionsDegraded;
