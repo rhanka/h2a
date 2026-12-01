@@ -73,6 +73,7 @@ import {
 import {
   buildRestorePlan,
   decideLayoutTab,
+  deriveLegacySessionClass,
   planLayoutLaunch,
   projectForCwd,
   resumeArgvVerified,
@@ -2912,6 +2913,49 @@ function projectAttributedTrackOutputs(args: {
  * Build the live right-panel snapshot in-process without calling `restore()` or
  * `spawnSync`. Never throws out of attach: unreadable sources degrade cleanly.
  */
+/**
+ * The live managed session a registry row names, when the pane lists it as a
+ * top-level row of its workspace: a local tmux/native session of the human
+ * class (the restore admission rule), not delegated (delegated workers are
+ * drawn under their conductor), whose cwd lies under `<home>/src` and whose
+ * PTY or tmux session is running NOW. No conversation id, no attachment and
+ * no pin are required: a fresh `h2a run <cli> <ws> --no-attach` still at the
+ * CLI trust dialog qualifies. Pure over the inventories already collected.
+ */
+export function resolveUnpinnedLiveSession(args: {
+  entry: RegistryEntry;
+  srcRoot: string;
+  evidence: LegacySessionEvidence;
+  nativeInventory: NativeInventory<NativeInventoryClient>;
+  tmuxView: HostViewSnapshot["tmux"];
+}): { id: string; project: string; controlled: boolean } | undefined {
+  const { entry } = args;
+  if (!isManagedLocalKind(entry.kind)) return undefined;
+  if (
+    entry.delegationOrigin !== undefined ||
+    entry.delegatorInstance !== undefined ||
+    entry.delegatorTmuxSession !== undefined ||
+    entry.parent !== undefined
+  ) {
+    return undefined;
+  }
+  if (deriveLegacySessionClass(entry, args.evidence) !== "human") return undefined;
+  const project = projectForCwd(args.srcRoot, entry.cwd);
+  if (project === undefined) return undefined;
+  const id =
+    entry.tmuxSession ??
+    (entry.id.startsWith("h2a-") ? entry.id : localSessionName(entry.id));
+  if (entry.kind === "local-native") {
+    const owner = resolveNativeOwner(id, args.nativeInventory);
+    if (owner.state !== "found" || owner.session.status !== "running") return undefined;
+    return { id, project, controlled: owner.session.controlled === true };
+  }
+  if (!args.tmuxView.known || !args.tmuxView.sessions.some((s) => s.name === id)) {
+    return undefined;
+  }
+  return { id, project, controlled: false };
+}
+
 export async function buildLiveRightPanelSnapshot(
   opts: BuildLiveRightPanelSnapshotOptions,
 ): Promise<RightPanelSnapshot> {
@@ -3104,6 +3148,86 @@ export async function buildLiveRightPanelSnapshot(
           }
         }
 
+        // Every LIVE session of a portfolio workspace is listed, attached or
+        // not, pinned or not, with or without a conversation id yet (a fresh
+        // `h2a run <cli> <ws> --name <n> --no-attach` still at the CLI trust
+        // dialog has no convId and no pin). The pin pass above only knew the
+        // sessions whose convId matched a pin, so such a workspace was drawn
+        // empty. Read-only: the registry rows and the inventory already
+        // collected, zero launch, zero keystroke.
+        const pinnedLiveIds = new Set<string>();
+        for (const convId of pinnedConvIds) {
+          const live = liveByConvId.get(convId);
+          if (live) pinnedLiveIds.add(live.id);
+        }
+        const consultEvidence: LegacySessionEvidence = {
+          home,
+          liveTmuxSessions: tmuxView.known ? tmuxView.sessions : [],
+        };
+        const consultWorkStatusBySession = new Map<string, string>();
+        for (const rec of consultPresence.records) {
+          if (!rec.workStatus) continue;
+          for (const sid of [rec.nativeSession, rec.tmuxSession]) {
+            if (sid && !consultWorkStatusBySession.has(sid)) {
+              consultWorkStatusBySession.set(sid, rec.workStatus);
+            }
+          }
+        }
+        const unpinnedLive: Array<{ row: RightPanelSession; project: string; convId?: string }> = [];
+        const unpinnedSeen = new Set<string>(pinnedLiveIds);
+        const consultGroupedProjects = new Set<string>(
+          localIndexedGroups.flatMap(({ group: g }) => g.projects ?? []),
+        );
+        for (const entry of registryEntries) {
+          const live = resolveUnpinnedLiveSession({
+            entry,
+            srcRoot: srcRootConsult,
+            evidence: consultEvidence,
+            nativeInventory,
+            tmuxView,
+          });
+          if (!live || unpinnedSeen.has(live.id)) continue;
+          if (!consultGroupedProjects.has(live.project)) continue;
+          unpinnedSeen.add(live.id);
+          const role =
+            (entry.convId ? consultRoles.roleByConvId.get(entry.convId) : undefined) ??
+            consultRoles.roleBySessionId.get(live.id) ??
+            normalizeDisplayRole(entry.role);
+          const workStatus = consultWorkStatusBySession.get(live.id);
+          const status: RightPanelSessionStatus =
+            workStatus === "blocked" || workStatus === "out-of-tokens"
+              ? "blocked"
+              : workStatus === "paused"
+                ? "paused"
+                : workStatus === "working"
+                  ? "running"
+                  : consultPresence.degraded
+                    ? "unknown"
+                    : "idle";
+          unpinnedLive.push({
+            project: live.project,
+            ...(entry.convId ? { convId: entry.convId } : {}),
+            row: {
+            id: live.id,
+            label: entry.label ?? live.id,
+            status,
+            project: live.project,
+            workspace: formatWorkspaceRepoName(live.project),
+            ...(role !== undefined ? { role } : {}),
+            displayedHere: live.id === opts.currentSessionId,
+            controlledElsewhere: live.controlled && live.id !== opts.currentSessionId,
+            tool: entry.tool,
+            mtimeMs: Number.isFinite(Date.parse(entry.lastSeenAt)) ? Date.parse(entry.lastSeenAt) : 0,
+            },
+          });
+          consultCandidates.push({
+            id: live.id,
+            label: entry.label ?? live.id,
+            project: live.project,
+            instances: consultPresenceBySession.get(live.id) ?? [],
+          });
+        }
+
         // L2 in consultation (`--lazy`) mode: read-only incremental sub-agent
         // projection off the input thread for live conductors (0 launches).
         const consultMcpAttestations = readMcpAttestationsFromStore(h2aRootConsult);
@@ -3153,6 +3277,41 @@ export async function buildLiveRightPanelSnapshot(
               roleBySessionId: consultRoles.roleBySessionId,
             }),
           );
+        }
+        // Delegated workers of the unpinned live sessions stay folded under
+        // them, exactly as under a pinned conductor (0 launches).
+        for (const u of unpinnedLive) {
+          const deleg = projectChildrenForConductor({
+            parentSessionId: u.row.id,
+            ...(u.convId !== undefined ? { parentConversationId: u.convId } : {}),
+            parentInstances: consultPresenceBySession.get(u.row.id) ?? [],
+            parentTool: u.row.tool ?? "claude",
+            registryEntries,
+            registryKnown: registryRead.state === "ok",
+            registryById: consultRegistryById,
+            nativeInventory,
+            liveTmuxSessions: consultLiveTmux,
+            mcpAttestations: consultMcpAttestations,
+            subagentProjection: consultSubagentProjection,
+            hasActiveDelegationCandidates: consultHasDelegationCandidates,
+            roleBySessionId: consultRoles.roleBySessionId,
+          });
+          if (deleg.children.length > 0) {
+            u.row = {
+              ...u.row,
+              delegatedNames: deleg.children.map((ch) => ch.label),
+              delegatedChildren: deleg.children,
+            };
+          }
+          if (deleg.degraded) {
+            u.row = {
+              ...u.row,
+              delegatedDegraded: true,
+              ...(deleg.degradedReason !== undefined
+                ? { delegatedDegradedReason: deleg.degradedReason }
+                : {}),
+            };
+          }
         }
 
         const consultTrackSources: TrackProjectSource[] = (() => {
@@ -3270,6 +3429,16 @@ export async function buildLiveRightPanelSnapshot(
                   ...(delegReason !== undefined ? { delegatedDegradedReason: delegReason } : {}),
                 };
               });
+              const pinnedLiveCount = liveSessions.length;
+              const groupProjects = new Set(g.projects ?? []);
+              for (const u of unpinnedLive) {
+                if (!groupProjects.has(u.project)) continue;
+                let status = u.row.status;
+                if (trackProj.ownerGateSessions.has(u.row.id)) status = "question";
+                else if (trackProj.pendingDecisionSessions.has(u.row.id)) status = "decision";
+                liveSessions.push({ ...u.row, status });
+              }
+              const unpinnedCount = liveSessions.length - pinnedLiveCount;
               const isQuarantined =
                 unsupportedSchemaVersion !== undefined || g.readOnlyReason !== undefined;
               const isClosed = !isLayoutGroupOpen(g);
@@ -3309,7 +3478,7 @@ export async function buildLiveRightPanelSnapshot(
                 ...(pinned.length > 0
                   ? { pinSummary: { total: pinned.length, stoppedByOwner: stoppedCount, active: activeCount } }
                   : {}),
-                sessionCount: pinned.length,
+                sessionCount: pinned.length + unpinnedCount,
                 sessions: liveSessions,
                 pinned,
                 ...(unsupportedSchemaVersion !== undefined ? { unsupportedSchemaVersion } : {}),
