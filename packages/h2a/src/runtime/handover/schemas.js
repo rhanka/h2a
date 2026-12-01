@@ -66,6 +66,18 @@ export const schemas = {
   componentControl: versioned({ revision: positive, activeTransaction: nullable(relative),
     sourceGeneration: uuid, ownerIdentity: identity, ownerState: choice('ACTIVE', 'CLOSED'),
     transactionEpoch: integer, operatorStopCommitted: boolean, operatorStopped: boolean }),
+  // Unmanaged (npm -g) quiesce-and-swap: the standby proof written by the
+  // source generation and the coordinator trace. Only new code reads them; the
+  // marker and component-control vocabularies stay unchanged for live shims.
+  unmanagedHandoverStandby: versioned({ handoverId: text, sourceGeneration: uuid, sourceProcessIdentity: identity,
+    enteredAt: integer, deadline: integer }),
+  unmanagedHandover: versioned({ revision: positive, handoverId: text,
+    state: choice('SCHEDULED', 'PRECHECKED', 'QUIESCING', 'STANDBY', 'STARTING_SUCCESSOR', 'COMMITTED',
+      'CONVERGED', 'PARTIAL', 'ALREADY_CURRENT', 'NOT_RUNNING', 'ABORTED_PRECHECK', 'DEFERRED_BUSY',
+      'DEFERRED_PAUSED', 'ROLLED_BACK', 'FAILED'),
+    trigger: choice('cli', 'mcp', 'auto'), path: choice('steady', 'legacy', 'none'),
+    coordinator: identity, source: json, target: json, evidence: json, outcome: json, events: list(json),
+    createdAt: integer, updatedAt: integer }),
   imagePin: versioned({ upgradeId: text, handoverId: text, sourceManifestDigest: hash, targetManifestDigest: hash }),
   installation: versioned({ prefixId: hash, canonicalPrefix: absolute, uid: integer, managedRoot: absolute }),
   precheckEvidence: versioned({ targetBuildId: text, targetManifestDigest: hash, targetEntrypoint: absolute,

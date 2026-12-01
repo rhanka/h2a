@@ -999,6 +999,215 @@
       ],
       "additionalProperties": false
     },
+    "unmanagedHandoverStandby": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "handoverId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sourceGeneration": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "sourceProcessIdentity": {
+          "type": "object",
+          "properties": {
+            "machineId": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^(?!0+$)[0-9a-f]{32}$"
+            },
+            "bootId": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "pidNamespace": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[0-9]+$"
+            },
+            "nsNet": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[0-9]+$"
+            },
+            "pid": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "startTime": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "machineId",
+            "bootId",
+            "pidNamespace",
+            "nsNet",
+            "pid",
+            "startTime"
+          ],
+          "additionalProperties": false
+        },
+        "enteredAt": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "deadline": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "handoverId",
+        "sourceGeneration",
+        "sourceProcessIdentity",
+        "enteredAt",
+        "deadline"
+      ],
+      "additionalProperties": false
+    },
+    "unmanagedHandover": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "handoverId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "state": {
+          "enum": [
+            "SCHEDULED",
+            "PRECHECKED",
+            "QUIESCING",
+            "STANDBY",
+            "STARTING_SUCCESSOR",
+            "COMMITTED",
+            "CONVERGED",
+            "PARTIAL",
+            "ALREADY_CURRENT",
+            "NOT_RUNNING",
+            "ABORTED_PRECHECK",
+            "DEFERRED_BUSY",
+            "DEFERRED_PAUSED",
+            "ROLLED_BACK",
+            "FAILED"
+          ]
+        },
+        "trigger": {
+          "enum": [
+            "cli",
+            "mcp",
+            "auto"
+          ]
+        },
+        "path": {
+          "enum": [
+            "steady",
+            "legacy",
+            "none"
+          ]
+        },
+        "coordinator": {
+          "type": "object",
+          "properties": {
+            "machineId": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^(?!0+$)[0-9a-f]{32}$"
+            },
+            "bootId": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "pidNamespace": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[0-9]+$"
+            },
+            "nsNet": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[0-9]+$"
+            },
+            "pid": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "startTime": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "machineId",
+            "bootId",
+            "pidNamespace",
+            "nsNet",
+            "pid",
+            "startTime"
+          ],
+          "additionalProperties": false
+        },
+        "source": {},
+        "target": {},
+        "evidence": {},
+        "outcome": {},
+        "events": {
+          "type": "array",
+          "items": {}
+        },
+        "createdAt": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "updatedAt": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "revision",
+        "handoverId",
+        "state",
+        "trigger",
+        "path",
+        "coordinator",
+        "source",
+        "target",
+        "evidence",
+        "outcome",
+        "events",
+        "createdAt",
+        "updatedAt"
+      ],
+      "additionalProperties": false
+    },
     "imagePin": {
       "type": "object",
       "properties": {
