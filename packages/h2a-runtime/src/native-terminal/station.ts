@@ -552,7 +552,8 @@ type HistoryViewport = {
   screen: readonly string[];
   /** Lines scrolled up from the bottom of history + screen. */
   offset: number;
-  loading: Set<number>;
+  /** Pages being read, by their `beforeLine` (-1: the last page). */
+  loading: Map<number, Promise<void>>;
   /** Compatibility rendering when the host has no `read-history`. */
   local?: HistoryRender;
 };
@@ -5419,7 +5420,7 @@ class Station {
       lines: new Map(),
       screen: frame ? activeRows(frame) : [],
       offset: Math.max(1, initialLines),
-      loading: new Set(),
+      loading: new Map(),
     };
     this.#history = history;
     view.flushRelay();
@@ -5443,10 +5444,19 @@ class Station {
     this.#renderHistory(history);
   }
 
-  async #loadHistoryPage(history: HistoryViewport, beforeLine: number | undefined, count: number): Promise<void> {
+  #loadHistoryPage(history: HistoryViewport, beforeLine: number | undefined, count: number): Promise<void> {
+    // A page already being read is awaited, never read twice.
     const key = beforeLine ?? -1;
-    if (history.loading.has(key)) return;
-    history.loading.add(key);
+    const pending = history.loading.get(key);
+    if (pending !== undefined) return pending;
+    const work = this.#readHistoryPage(history, beforeLine, count).finally(() => {
+      history.loading.delete(key);
+    });
+    history.loading.set(key, work);
+    return work;
+  }
+
+  async #readHistoryPage(history: HistoryViewport, beforeLine: number | undefined, count: number): Promise<void> {
     try {
       const link = this.#displayedLink();
       const sessionId = history.view.sessionId;
@@ -5480,8 +5490,6 @@ class Station {
       page.lines.forEach((line, i) => history.lines.set(page!.from + i, line));
     } catch {
       /* the rows stay on their placeholder; the next move asks again */
-    } finally {
-      history.loading.delete(key);
     }
   }
 

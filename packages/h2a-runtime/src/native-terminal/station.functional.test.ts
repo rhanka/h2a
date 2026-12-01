@@ -562,6 +562,8 @@ describe.skipIf(process.platform !== "linux")(
       const before = await Promise.all(["h2a-alpha", "h2a-bravo"].map((id) => f.client.state(id)));
       const outer = f.station(true);
       await until(() => outer.output().includes("ALPHA_READY"), 25_000, "launch");
+      // A just started: its launch card first, then its screen (alternate) live.
+      await until(() => outer.output().includes("\x1b[?1049h"), 25_000, "A live");
       await until(() => outer.output().includes("▾ demo"), 10_000, "panel");
       await outer.inputOpen(1);
       // One switch and back, so guards, bar, mouse, title and child modes are all live.
@@ -573,7 +575,7 @@ describe.skipIf(process.platform !== "linux")(
       const back = outer.mark();
       outer.focusPanel();
       outer.terminal.write("1");
-      await until(() => outer.since(back).includes("ALPHA_READY"), 15_000, "back to A");
+      await until(() => outer.since(back).includes("\x1b[?1049h"), 15_000, "back to A");
       await outer.inputOpen(3);
       expect(outer.output()).toContain("\x1b[?1049h");
 
