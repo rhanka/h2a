@@ -2250,7 +2250,7 @@ describe("S1.4 modes: A→B→A leaves the terminal as a fresh attach on A would
     expect(h.stdout.text()).toContain(`${E}[!p`);
   });
 
-  it("should apply the t4 order of annex D: A undone, soft reset, neutral base, clear, h2a mouse", async () => {
+  it("should apply the t4 order of annex D without the erase: A undone, soft reset, neutral base, h2a mouse, B painted in place", async () => {
     const h = modeFixture();
     let mark = -1;
     h.step((x) => {
@@ -2267,14 +2267,19 @@ describe("S1.4 modes: A→B→A leaves the terminal as a fresh attach on A would
     const undoA = at(`${E}[?1049l`);
     const soft = at(`${E}[!p`);
     const base = at(`${E}[?7h${E}[?25h${E}[?6l${E}[4l${E}[0m${E}[0 q${E}(B\x0f`);
-    const clear = at(`${E}[2J${E}[3J${E}[H`);
-    const mouse = out.indexOf(`${E}[?1000h${E}[?1006h`, clear);
+    const mouse = out.indexOf(`${E}[?1000h${E}[?1006h`, base);
     const replay = at("bravo line 1");
     expect(undoA).toBeLessThan(soft);
     expect(soft).toBeLessThan(base);
-    expect(base).toBeLessThan(clear);
-    expect(clear).toBeLessThan(mouse);
+    expect(base).toBeLessThan(mouse);
     expect(mouse).toBeLessThan(replay);
+    // Pane display (subject 2): nothing is erased at a switch, neither the
+    // screen nor the scrollback; B overwrites A row by row, no line feed.
+    // (The detach that ends the test leaves a clean screen: not a switch.)
+    const switching = out.slice(0, out.lastIndexOf(`${E}[H${E}[2J`));
+    expect(switching).not.toContain(`${E}[2J`);
+    expect(switching).not.toContain(`${E}[3J`);
+    expect(switching.slice(base)).not.toContain("\n");
     // The h2a mouse is never switched off by the switch itself.
     expect(out.slice(0, replay)).not.toContain(`${E}[?1000l`);
   });
@@ -5748,16 +5753,18 @@ describe("L2 — sub-agents visible collapsed without launching or opening termi
         expect(rendered).not.toContain("Researcher");
         afterExpandMark = x.stdout.mark();
         // Click fold glyph on conductor row to unfold children -> still opens NO terminal!
-        // Once displayed, the row carries [ici] and its title gives way first
-        // (owner decision: role kept, session title ellipsized): find it by its count.
+        // Once displayed, the row carries the ▶ icon (inc5-6) and its title gives
+        // way first (owner decision: role kept, session title ellipsized): find it by its count.
         x.stdin.type(clickPanel(x, "(2)", "▸"));
       },
       (x) => {
         const rendered = squashed(x.stdout.since(afterExpandMark));
         expect(rendered).toContain("▾");
-        // [ici] takes room: the title gives way before the role and the count
-        // (owner decision on roles and ellipsis, ARCH r4 §3 L4).
-        expect(rendered).toContain("agent · conduc… (2) [ici]");
+        // The ▶ icon (displayed here, inc5-6) sits by the state dot: the title
+        // gives way before the role and the count (ARCH r4 §3 L4).
+        expect(rendered).toMatch(/agent · conduc\S* \(2\)/);
+        expect(rendered).toContain("▶");
+        expect(rendered).not.toContain("[ici]");
         expect(rendered).toContain("sub-1");
         expect(rendered).toContain("Researcher");
         expect(x.displayed()).toEqual(["h2a-conductor"]);

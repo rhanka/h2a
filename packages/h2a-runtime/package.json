@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/h2a-runtime",
-  "version": "0.98.12-rc.10",
+  "version": "0.98.12-rc.9",
   "type": "module",
   "exports": {
     ".": {
@@ -45,7 +45,7 @@
     "commander": "^15.0.0",
     "hono": "^4.13.16",
     "node-pty": "^1.1.0",
-    "ws": "^8.20.1"
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@types/node": "^22.19.18",
