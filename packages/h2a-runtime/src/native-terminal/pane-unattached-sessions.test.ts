@@ -110,6 +110,7 @@ describe.each(MODES)("pane lists unattached live sessions — $name", ({ consult
       h2aRoot: join(home, "h2a-root"),
       trackSources: [],
       listTmux: async () => ({ known: true, sessions: [] }),
+      unmanagedProbe: procTable([]),
       collectNative: async () => inventory(live.map((id) => nativeState(id))),
     });
   }
@@ -157,6 +158,7 @@ describe.each(MODES)("pane lists unattached live sessions — $name", ({ consult
       h2aRoot: join(home, "h2a-root"),
       trackSources: [],
       listTmux: async () => ({ known: true, sessions: [] }),
+      unmanagedProbe: procTable([]),
       collectNative: async () => inventory([nativeState("h2a-cond-pinned"), nativeState("h2a-cond-noconv")]),
     });
     const ws = snap.workspaces.find((w) => w.title === "Fresh portfolio")!;
@@ -199,6 +201,7 @@ describe("pane consultation rendering of an unattached live session", () => {
       h2aRoot: join(home, "h2a-root"),
       trackSources: [],
       listTmux: async () => ({ known: true, sessions: [] }),
+      unmanagedProbe: procTable([]),
       collectNative: async () => inventory([nativeState("h2a-cond-fresh")]),
     });
     const out = new FakeTtyOut(120, 30);
@@ -243,6 +246,7 @@ describe("pane consultation rendering of an unattached live session", () => {
       h2aRoot: join(home, "h2a-root"),
       trackSources: [],
       listTmux: async () => ({ known: true, sessions: [] }),
+      unmanagedProbe: procTable([]),
       collectNative: async () => inventory([nativeState("h2a-cond-fresh"), nativeState("h2a-worker-one")]),
     });
     const ws = snapshot.workspaces.find((w) => w.title === "Fresh portfolio")!;
@@ -355,6 +359,45 @@ describe.each(MODES)("swarm cases — $name", ({ consultationMode }) => {
       ["unmanaged:7010", "codex", "ws-alpha"],
     ]);
     expect(ws.sessions.filter((r) => r.unmanaged !== true).map((r) => r.id)).toEqual(["h2a-cond-managed"]);
+  });
+
+  it("(b) never lists a CLI that h2a launched on the TMUX host a second time as unmanaged", async () => {
+    const { home, registryPath } = homeWith(["ws-alpha"]);
+    const src = join(home, "src");
+    writeFileSync(registryPath, JSON.stringify({ version: 1, entries: [
+      freshRunEntry(home, "cond-tmux", "ws-alpha", { kind: "local-tmux" }),
+    ] }));
+    let paneProbes = 0;
+    const s = await buildLiveRightPanelSnapshot({
+      home,
+      env: {},
+      registryPath,
+      config: { layout: { groups: [{ title: "Swarm portfolio", open: true, projects: ["ws-alpha"] }] } },
+      currentSessionId: "",
+      ...(consultationMode ? { consultationMode: true } : {}),
+      h2aRoot: join(home, "h2a-root"),
+      trackSources: [],
+      listTmux: async () => ({ known: true, sessions: [{ name: "h2a-cond-tmux" }] as never }),
+      collectNative: async () => inventory([]),
+      // The managed tmux session `h2a-cond-tmux` has its pane shell at 9000.
+      listManagedTmuxPanes: async () => {
+        paneProbes += 1;
+        return { known: true, panes: [{ sessionName: "h2a-cond-tmux", panePid: 9000 }] };
+      },
+      unmanagedProbe: procTable([
+        { pid: 9000, ppid: 8999, argv: ["/bin/bash", "-lc", "wrapper"], cwd: join(src, "ws-alpha") },
+        // The CLI h2a launched in that pane: managed, never "non géré".
+        { pid: 9001, ppid: 9000, argv: ["claude"], cwd: join(src, "ws-alpha") },
+        // A claude in another, bare tmux: still listed as unmanaged.
+        { pid: 9101, ppid: 9100, argv: ["claude"], cwd: join(src, "ws-alpha") },
+      ]),
+    });
+    expect(paneProbes).toBe(1);
+    const ws = s.workspaces.find((w) => w.title === "Swarm portfolio")!;
+    expect(ws.sessions.map((r) => [r.id, r.unmanaged === true]).sort()).toEqual([
+      ["h2a-cond-tmux", false],
+      ["unmanaged:9101", true],
+    ]);
   });
 
   it("lists a live session of a project outside every portfolio in the synthetic other tab", async () => {
