@@ -490,6 +490,8 @@ describe("L3 — isolated 48-workspace / 23-pin / 41-session benchmark & contrac
       const arrivals = new Map<string, number>();
       const execCalls: string[][] = [];
       let trackCallsBeforePaint = 0;
+      // Panel rows as painted at column 1: the panel sits on the left (ARCH.md §3 L4).
+      const panelRows = new Map<number, string>();
 
       const stdout = {
         columns: 140,
@@ -497,6 +499,9 @@ describe("L3 — isolated 48-workspace / 23-pin / 41-session benchmark & contrac
         isTTY: false,
         write(chunk: string) {
           const plain = stripAnsi(chunk);
+          for (const m of String(chunk).matchAll(/\x1b\[(\d+);1H([\s\S]*?)(?=\x1b\[\d+;\d+H|$)/g)) {
+            panelRows.set(Number(m[1]), stripAnsi(m[2]!).trim());
+          }
           if (
             firstPaintMs === undefined &&
             (opts.zeroGroup
@@ -506,8 +511,12 @@ describe("L3 — isolated 48-workspace / 23-pin / 41-session benchmark & contrac
             firstPaintMs = performance.now() - tStart;
             if (!opts.zeroGroup) {
               setImmediate(() => {
+                // Portfolios are tree rows, not tabs (owner, pane dossier r3, 30/11):
+                // click the P2 header row of the left panel.
+                const p2Row = [...panelRows].find(([, text]) => /^[▾▸] P2\b/.test(text))?.[0];
+                if (p2Row === undefined) return;
                 clickSent = true;
-                stdin.emit("data", Buffer.from("\x1b[<0;9;1M\x1b[<0;9;1m"));
+                stdin.emit("data", Buffer.from(`\x1b[<0;3;${p2Row}M\x1b[<0;3;${p2Row}m`));
               });
             } else {
               setImmediate(() => {
@@ -517,7 +526,8 @@ describe("L3 — isolated 48-workspace / 23-pin / 41-session benchmark & contrac
               });
             }
           }
-          if (clickSent && selectionChangedMs === undefined && plain.includes("[P2]")) {
+          // Real selection change: the Décisions/Suivi zone now follows the P2 scope.
+          if (clickSent && selectionChangedMs === undefined && plain.includes("· P2")) {
             selectionChangedMs = performance.now() - tStart;
           }
           return true;
