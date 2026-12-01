@@ -150,6 +150,7 @@ import {
 } from "./draft-recovery-view.js";
 import { H2A_OUTER_MOUSE_ENABLE, H2A_OUTER_MOUSE_RESET } from "./terminal-modes.js";
 import { TerminalUndoRegistry } from "./attach-recovery.js";
+import { TransitionKeystrokeFilter } from "./transition-input.js";
 import {
   createBoundedSttySpawn,
   enterRawOutputTty,
@@ -194,6 +195,8 @@ export const STATION_NEUTRAL_BASE =
   `${ESC}[?7h${ESC}[?25h${ESC}[?6l${ESC}[4l${ESC}[0m${ESC}[0 q${ESC}(B\x0f`;
 /** Q9: the terminal scrollback is cleared at a switch and rebuilt by the replay. */
 export const STATION_CLEAR = `${ESC}[2J${ESC}[3J${ESC}[H`;
+/** inc5-5: closing the station leaves a clean screen, scrollback kept. */
+export const STATION_CLOSE_CLEAR = `${ESC}[0m${ESC}[r${ESC}[H${ESC}[2J`;
 /** t4, in the fixed order of r2 annex D (the h2a mouse is re-applied by the view). */
 export const STATION_NEUTRAL_SEQUENCE = `${STATION_SOFT_RESET}${STATION_NEUTRAL_BASE}${STATION_CLEAR}`;
 /** Motion reporting of the outer terminal follows the displayed session only. */
@@ -723,6 +726,14 @@ class Station {
   #sentinelCarry: Buffer = Buffer.alloc(0);
   #sentinelSatisfied = false;
   #postSentinelInput: Buffer[] = [];
+  /**
+   * inc5-5 (gap 6): B is painted and the input is about to open. Keystrokes
+   * typed in this window are kept for B (terminal replies are filtered out)
+   * instead of being dropped.
+   */
+  #typingWindow = false;
+  #typingFilter = new TransitionKeystrokeFilter();
+  #typingBytes = 0;
   #lateSentinels = 0;
   #lateTail: Buffer = Buffer.alloc(0);
   #lateTailGeneration = 0;
@@ -2861,13 +2872,31 @@ class Station {
     const at = window.indexOf(SENTINEL_REPLY_BYTES);
     if (at >= 0) {
       const consumed = at + SENTINEL_REPLY_BYTES.length;
-      const droppedBytes = consumed - this.#sentinelCarry.length;
+      // inc5-5 (gap 6): what the owner typed before the reply is kept for B.
+      const kept = this.#keepTyped(window.subarray(0, at));
+      const droppedBytes = Math.max(0, consumed - this.#sentinelCarry.length - kept);
       const tail = Buffer.from(window.subarray(consumed));
       this.#sentinelCarry = Buffer.alloc(0);
       return { matched: true, tail, droppedBytes };
     }
-    this.#sentinelCarry = this.#trailingSentinelReplyPrefix(window);
-    return { matched: false, tail: Buffer.alloc(0), droppedBytes: chunk.length };
+    const carry = this.#trailingSentinelReplyPrefix(window);
+    const kept = this.#keepTyped(window.subarray(0, window.length - carry.length));
+    this.#sentinelCarry = carry;
+    return { matched: false, tail: Buffer.alloc(0), droppedBytes: Math.max(0, chunk.length - kept) };
+  }
+
+  /**
+   * inc5-5 (gap 6): keep the keystrokes of a byte run received once B is on
+   * screen (terminal replies filtered out, bounded); returns the bytes kept.
+   */
+  #keepTyped(bytes: Buffer): number {
+    if (!this.#typingWindow || bytes.length === 0) return 0;
+    const typed = this.#typingFilter.feed(Buffer.from(bytes));
+    if (typed.length === 0) return 0;
+    if (this.#typingBytes + typed.length > ATTACH_PENDING_INPUT_MAX_BYTES) return 0;
+    this.#typingBytes += typed.length;
+    this.#postSentinelInput.push(typed);
+    return typed.length;
   }
 
   #flushPostSentinelInput(): void {
@@ -2917,7 +2946,11 @@ class Station {
         this.#postSentinelInput.push(chunk);
         return;
       }
-      this.#emit({ type: "input-dropped", bytes: chunk.length, reason: "transition" });
+      // inc5-5 (gap 6): B is already painted, keep what is typed for it.
+      const kept = this.#request ? 0 : this.#keepTyped(chunk);
+      if (kept < chunk.length) {
+        this.#emit({ type: "input-dropped", bytes: chunk.length - kept, reason: "transition" });
+      }
       return;
     }
     if (this.#lateSentinels > 0 || this.#lateTail.length > 0) {
@@ -4926,6 +4959,9 @@ class Station {
         this.#panel.focusCli();
         this.#sentinelSatisfied = false;
         this.#postSentinelInput.length = 0;
+        this.#typingFilter.reset();
+        this.#typingBytes = 0;
+        this.#typingWindow = true;
         await this.#sentinel();
         if (view.modes.isFocusReportingEnabled() && this.#outerFocus !== "lost") {
           const active = view.active;
@@ -4947,6 +4983,7 @@ class Station {
       this.#sentinelWaiter = undefined;
       this.#sentinelCarry = Buffer.alloc(0);
       this.#sentinelSatisfied = false;
+      this.#typingWindow = false;
       // Refused: the station is back on A, unchanged. Displayed: B is open.
       this.#gate = "open";
       this.#flushPostSentinelInput();
@@ -5537,10 +5574,13 @@ class Station {
       const doReset = (): void => {
         try {
           const view = this.#view;
+          // inc5-5 (gap 2): the undo sequences reset the scroll region, which
+          // homes the cursor; the closing notice is written AFTER them so that
+          // it (and the shell prompt below it) lands on a clean screen.
           if (view && !view.modesSuspended) {
             view.flushRelay();
-            onReset?.();
             view.resetModes();
+            onReset?.();
           } else {
             this.#stdout.write(this.#stationUndo.compose());
             onReset?.();
@@ -5833,16 +5873,11 @@ class Station {
       this.#closing = true;
       try {
         restoreStationTty(() => {
-          const view = this.#view;
-          if (view && !view.modesSuspended) {
-            view.restoreBarForNotice();
-            this.#stdout.write(`\r\n[h2a] ${this.#t("station.notice.closed")}\r\n`);
-          } else {
-            this.#stdout.write(
-              `\r\n[h2a] ${this.#t("station.notice.closed")}\r\n`,
-            );
-            this.#runtime.saveTerminalReset?.("");
-          }
+          // inc5-5 (gap 2): give the shell a clean screen. The panel, the
+          // status bar and the session image are erased (the scrollback is
+          // kept); the notice goes on the first row, the prompt right below.
+          this.#stdout.write(`${STATION_CLOSE_CLEAR}[h2a] ${this.#t("station.notice.closed")}\r\n`);
+          this.#runtime.saveTerminalReset?.("");
         }, Math.min(120, Math.max(20, remainingShutdownMs())));
       } finally {
         this.#runtime.offTerminate?.(terminate);

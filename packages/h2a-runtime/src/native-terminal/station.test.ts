@@ -1887,11 +1887,12 @@ describe("S1.5 replay: no terminal request, no reply, no side effect is replayed
     await h.run();
     expect(h.of("sentinel").map((event) => event.outcome)).toEqual(["answered", "answered"]);
     expect(h.displayed()).toEqual(["h2a-api", "h2a-tracker"]);
-    expect(api.writes).toEqual([]);
-    expect(tracker.writes.join("")).toBe("after-split");
-    // Only bytes up to and including ESC[0n were dropped as transition input.
+    // inc5-5 (gap 6): keystrokes typed once the session is painted, before
+    // the reply, are kept for it; only the reply itself is dropped.
+    expect(api.writes.join("")).toBe("junk");
+    expect(tracker.writes.join("")).toBe("earlyafter-split");
     const dropped = h.of("input-dropped").reduce((sum, event) => sum + event.bytes, 0);
-    expect(dropped).toBe(`junk${ESC}[0n`.length + `early${ESC}[0n`.length);
+    expect(dropped).toBe(`${ESC}[0n`.length * 2);
   });
 
   it("should preserve input arriving after the sentinel reply while focus-in is in flight", async () => {
@@ -5620,5 +5621,86 @@ describe("L3 — restore loop fix, cancelable readOutput, and stopped-by-owner p
 
     expect(await h.run()).toBe(0);
     expect(h.execCalls).toEqual([]);
+  });
+});
+
+describe("inc5-5 — clean screen at close, first keystroke kept (functional demo gaps 2 and 6)", () => {
+  const renderScreen = async (data: string, cols = 160, rows = 40): Promise<{ lines: string[]; cursor: [number, number] }> => {
+    const term = new XtermTerminal({ cols, rows, allowProposedApi: true });
+    await new Promise<void>((resolve) => term.write(data, resolve));
+    const b = term.buffer.active;
+    const lines = Array.from({ length: rows }, (_, y) => b.getLine(b.viewportY + y)?.translateToString(true) ?? "");
+    const cursor: [number, number] = [b.cursorY, b.cursorX];
+    term.dispose();
+    return { lines, cursor };
+  };
+
+  it("gap 2: Ctrl-\\ undoes the terminal first, then clears the screen and writes the notice on row 1", async () => {
+    const h = new Harness();
+    h.autoDetach = false;
+    let mark = -1;
+    h.step(tick, (x) => {
+      mark = x.stdout.mark();
+      x.stdin.type(DETACH);
+    });
+    expect(await h.run()).toBe(0);
+    expect(h.of("closed")).toEqual([{ type: "closed", reason: "detach" }]);
+    const closing = h.stdout.since(mark);
+    const clearAt = closing.lastIndexOf(`${E}[2J`);
+    expect(clearAt).toBeGreaterThan(-1);
+    // Nothing that moves the cursor home (DECSTBM) comes after the clear.
+    const after = closing.slice(clearAt);
+    expect(after).not.toContain(`${E}[r`);
+    expect(after).toMatch(/^\x1b\[2J\[h2a\] [^\r\n]+\r\n$/);
+    // As the shell sees it: the notice alone on row 1, the cursor at the start of row 2.
+    const screen = await renderScreen(h.stdout.text());
+    expect(screen.lines[0]).toMatch(/^\[h2a\] /);
+    expect(screen.lines.slice(1).every((line) => line.trim() === "")).toBe(true);
+    expect(screen.cursor).toEqual([1, 0]);
+    // Then the shell prompt lands right below the notice.
+    const withPrompt = await renderScreen(`${h.stdout.text()}shell$ `);
+    expect(withPrompt.lines[1]!.trimEnd()).toBe("shell$");
+  });
+
+  it("gap 6: a keystroke typed once the session is painted, before the sentinel reply, reaches it", async () => {
+    const h = new Harness({ tty: true });
+    const api = h.fleet.session("h2a-api");
+    let sentinels = 0;
+    h.stdout.onWrite = (chunk) => {
+      if (!chunk.includes(`${E}[5n`)) return;
+      sentinels += 1;
+      if (sentinels !== 1) return;
+      // The owner types right after the session appeared, before the terminal
+      // answered the sentinel; a terminal reply (DA) is interleaved and split.
+      h.stdin.type("b");
+      h.stdin.type(`${E}[?6`);
+      h.stdin.type(`2;22c${E}]11;rgb:0000/0000/0000${E}\\o`);
+      h.stdin.type(`n${E}[0n`);
+      h.stdin.type("jour\r");
+    };
+    h.step(tick, tick);
+    expect(await h.run()).toBe(0);
+    expect(h.displayed()).toEqual(["h2a-api"]);
+    expect(h.of("sentinel").map((event) => event.outcome)).toEqual(["answered"]);
+    // Every keystroke reached the session, in order; no terminal reply did.
+    expect(api.writes.join("")).toBe("bonjour\r");
+    // Only the terminal replies and the sentinel reply were dropped.
+    const dropped = h.of("input-dropped").reduce((sum, event) => sum + event.bytes, 0);
+    expect(dropped).toBe(`${E}[?62;22c${E}]11;rgb:0000/0000/0000${E}\\${E}[0n`.length);
+  });
+
+  it("gap 6: keystrokes typed when the sentinel goes unanswered still reach the session", async () => {
+    const h = new Harness({ tty: true });
+    const api = h.fleet.session("h2a-api");
+    let sentinels = 0;
+    h.stdout.onWrite = (chunk) => {
+      if (!chunk.includes(`${E}[5n`)) return;
+      sentinels += 1;
+      if (sentinels === 1) h.stdin.type("salut");
+    };
+    h.step(tick, tick);
+    expect(await h.run()).toBe(0);
+    expect(h.of("sentinel").map((event) => event.outcome)).toEqual(["timeout"]);
+    expect(api.writes.join("")).toBe("salut");
   });
 });

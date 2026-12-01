@@ -2688,23 +2688,33 @@ export class RightPanelController {
   }
 
   #collectAgentsForWorkspace(ws: RightPanelWorkspace): UnifiedAgentNode[] {
+    // inc5-5 (gaps 1 and 3): pinned rows are always listed under their
+    // portfolio, live or not (an owner-stopped pin stays visible, paused). A
+    // live session that runs a pin is drawn on the pin row only, whichever
+    // workspace the session was grouped under.
     const liveById = new Map<string, RightPanelSession>();
+    const pinnedSessionIds = new Set<string>();
+    for (const other of this.#snapshot.workspaces) {
+      for (const s of other.sessions) if (!liveById.has(s.id)) liveById.set(s.id, s);
+      for (const p of other.pinned ?? []) if (p.sessionId !== undefined) pinnedSessionIds.add(p.sessionId);
+    }
     ws.sessions.forEach((s) => liveById.set(s.id, s));
 
     const agents: UnifiedAgentNode[] = [];
-    const seenSessionIds = new Set<string>();
+    const seenSessionIds = new Set<string>(pinnedSessionIds);
     const pinnedList = ws.pinned ?? [];
-    if (this.#consultationMode || (pinnedList.length > 0 && ws.sessions.length === 0)) {
+    if (this.#consultationMode || pinnedList.length > 0) {
       pinnedList.forEach((pin) => {
         const live = pin.sessionId !== undefined ? liveById.get(pin.sessionId) : undefined;
         if (pin.sessionId !== undefined) seenSessionIds.add(pin.sessionId);
         const { status: pinStatus, tags: pinTags } = pinStatusAndTags(pin);
         const mergedStatus = live ? live.status : pinStatus;
         const mergedTags = live ? [...new Set([...sessionTagsArray(live), ...pinTags])] : pinTags;
-        const proj = live?.project ?? pin.project;
+        // inc5-5 (gap 1): the pin placement wins over the live session cwd.
+        const proj = pin.project ?? live?.project;
         const workspace =
-          live?.workspace ??
           pin.workspace ??
+          live?.workspace ??
           (proj ? formatWorkspaceRepoName(proj) : undefined);
         const role =
           normalizeDisplayRole(live?.role ?? pin.role) ?? DEFAULT_AGENT_ROLE;
