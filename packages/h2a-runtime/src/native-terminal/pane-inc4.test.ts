@@ -124,6 +124,31 @@ const ULID_H1 = "01ARZ3NDEKTSV4RRFFQ69G5H01";
 const ULID_H2 = "01ARZ3NDEKTSV4RRFFQ69G5H02";
 
 describe("Incrément 4 (§3 r4) — Presentation contract", () => {
+  it("keeps the role separator at minimum width with a monochrome decision marker", () => {
+    const out = new FakeTtyOut(120, 24);
+    const panel = new RightPanelController({
+      stdout: out,
+      side: "left",
+      width: 20,
+      showPortfolios: true,
+      monochrome: true,
+      snapshot: buildRightPanelSnapshot({
+        currentSessionId: "",
+        groups: [{ title: "Sentropic", open: true, sessions: [{
+          id: "agent-id", label: "sentropic-apps", project: "sentropic-apps",
+          role: "conductor", status: "running",
+        }] }],
+        decisions: [{
+          id: "decision-id", title: "Décision urgente", kind: "decision",
+          outcome: "pending", blocking: true, sessionId: "agent-id",
+        }],
+      }),
+    });
+    panel.setOpen(true);
+    panel.paint();
+    expect(paintedRows(out).get(rowOf(out, "conductor · s…"))).toContain("✖");
+  });
+
   it.each([32, 44, 60])("keeps provenance below the tree and spaces role labels at %i columns", (width) => {
     const out = new FakeTtyOut(200, 24);
     const reason = "registre sans lien parent";
