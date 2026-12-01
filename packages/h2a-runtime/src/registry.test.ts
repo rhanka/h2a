@@ -6,15 +6,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   advanceJob,
   canTransitionJob,
+  canonicalStopSlug,
+  checkOwnerStopUnderLock,
   enroll,
+  enrollFromRun,
+  finalizeOwnerStopIntent,
+  isConversationStoppedByOwner,
   listJobs,
   listLive,
   loadRegistry,
   localLsRows,
   localTmuxSessionForName,
+  markStoppedByOwner,
   persistNativeTerminalPgid,
   readNativeTerminalPgid,
+  recordOwnerStopIntent,
   resolveLocalTmuxSessionForName,
+  selectActiveStopRow,
   markEnded,
   occupiesSlot,
   prune,
@@ -24,6 +32,7 @@ import {
   withNativeCreationRegistryTurn,
   type RegistryEntry,
 } from "./registry.js";
+import { resolveStopTargetMetadata } from "./index.js";
 import { DEFAULT_LAYOUT } from "./config.js";
 import { readMachineId } from "./proc-identity.js";
 import { acquireFileLock, releaseFileLock } from "./file-lock.js";
@@ -1245,5 +1254,450 @@ describe("native-terminal pgid persistence", () => {
       tool: "claude",
       kind: "local-tmux",
     });
+  });
+});
+
+describe("L3 — markStoppedByOwner and restorePolicy persistence", () => {
+  it("marks stopped entries manual, preserves manual across hooks and prune, and resets on enrollFromRun", () => {
+    const oldIso = new Date(Date.now() - 100 * 3600 * 1000).toISOString();
+    enroll(
+      {
+        id: "alpha",
+        tool: "claude",
+        kind: "local-native",
+        cwd: "/repo/alpha",
+        tmuxSession: "h2a-alpha",
+        convId: "11111111-1111-4111-8111-000000000011",
+        source: "run",
+        sessionClass: "human",
+      },
+      regPath,
+    );
+    enroll(
+      {
+        id: "11111111-1111-4111-8111-000000000011",
+        tool: "claude",
+        kind: "local",
+        cwd: "/repo/alpha",
+        tmuxSession: "h2a-alpha",
+        convId: "11111111-1111-4111-8111-000000000011",
+        source: "hook",
+        sessionClass: "human",
+      },
+      regPath,
+    );
+
+    const marked = markStoppedByOwner({ id: "alpha", managedName: "h2a-alpha" }, { path: regPath });
+    expect(marked).toBe(2);
+    expect(loadEntries(regPath).every((e) => e.restorePolicy === "manual")).toBe(true);
+
+    // Passive hook event and rename keep manual posture intact.
+    enroll(
+      {
+        id: "11111111-1111-4111-8111-000000000011",
+        tool: "claude",
+        kind: "local",
+        cwd: "/repo/alpha",
+        tmuxSession: "h2a-alpha",
+        convId: "11111111-1111-4111-8111-000000000011",
+        source: "hook",
+        sessionClass: "human",
+      },
+      regPath,
+    );
+    expect(loadEntries(regPath).every((e) => e.restorePolicy === "manual")).toBe(true);
+
+    // Age back past maxAgeHours: prune retains manual rows.
+    const aged = loadEntries(regPath).map((e) => ({ ...e, lastSeenAt: oldIso }));
+    writeFileSync(regPath, JSON.stringify({ version: 1, entries: aged }, null, 2), "utf8");
+    const removed = prune(48, { path: regPath, nativeSessionLiveness: () => false });
+    expect(removed).toBe(0);
+    expect(loadEntries(regPath)).toHaveLength(2);
+
+    // Explicit owner resume resets manual back to auto across linked rows.
+    enroll(
+      {
+        id: "alpha",
+        tool: "claude",
+        kind: "local-native",
+        cwd: "/repo/alpha",
+        tmuxSession: "h2a-alpha",
+        convId: "11111111-1111-4111-8111-000000000011",
+        source: "run",
+        sessionClass: "human",
+        restorePolicy: "auto",
+      },
+      regPath,
+    );
+    expect(loadEntries(regPath).every((e) => e.restorePolicy === "auto")).toBe(true);
+    expect(enrollFromRun).toBeTypeOf("function");
+  });
+
+  it("enforces ARCH.md §1 L3.1 exact conversation identity, missing-row creation, effect.unknown, passive enrollFromRun preservation, and locked pre-PTY recheck", () => {
+    const convA = "aaaaaaaa-aaaa-4aaa-8aaa-000000000101";
+    const convB = "bbbbbbbb-bbbb-4bbb-8bbb-000000000102";
+    const convUnreg = "cccccccc-cccc-4ccc-8ccc-000000000103";
+
+    // Two distinct conversations sharing a homonymous tmuxSession (`h2a-shared`).
+    enroll(
+      {
+        id: "shared-a",
+        tool: "claude",
+        kind: "local-native",
+        cwd: "/repo/alpha",
+        tmuxSession: "h2a-shared",
+        convId: convA,
+        source: "run",
+        sessionClass: "human",
+      },
+      regPath,
+    );
+    enroll(
+      {
+        id: "shared-b",
+        tool: "claude",
+        kind: "local-native",
+        cwd: "/repo/alpha",
+        tmuxSession: "h2a-shared",
+        convId: convB,
+        source: "run",
+        sessionClass: "human",
+      },
+      regPath,
+    );
+
+    // Durable intent BEFORE stop signal matches ONLY exact convA (never homonymous convB).
+    const intent = recordOwnerStopIntent(
+      { id: "shared-a", managedName: "h2a-shared", convId: convA },
+      { path: regPath },
+    );
+    expect(intent.created).toBe(false);
+    expect(intent.matchedIds).toHaveLength(1);
+    expect(isConversationStoppedByOwner(loadEntries(regPath), { convId: convA }).stoppedByOwner).toBe(true);
+    expect(isConversationStoppedByOwner(loadEntries(regPath), { convId: convB }).stoppedByOwner).toBe(false);
+
+    // `effect.unknown` keeps suspension visible and preserves manual policy.
+    finalizeOwnerStopIntent(
+      { convId: convA },
+      { opId: intent.opId, state: "effect.unknown", detail: "signal-uncertain" },
+      { path: regPath },
+    );
+    const unknownStatus = isConversationStoppedByOwner(loadEntries(regPath), { convId: convA });
+    expect(unknownStatus.stoppedByOwner).toBe(true);
+    expect(unknownStatus.stopIntentState).toBe("effect.unknown");
+
+    // Stopping an unregistered conversation creates a durable row.
+    const created = recordOwnerStopIntent(
+      { managedName: "h2a-unreg", convId: convUnreg, cwd: "/repo/unreg" },
+      { path: regPath },
+    );
+    expect(created.created).toBe(true);
+    expect(isConversationStoppedByOwner(loadEntries(regPath), { convId: convUnreg }).stoppedByOwner).toBe(true);
+
+    // Passive `enrollFromRun` without `rearmRestorePolicy: true` MUST NOT clear `stopped-by-owner`.
+    enrollFromRun({
+      profile: "claude",
+      slug: "shared-a",
+      hostKind: "local-native",
+      cwd: "/repo/alpha",
+      tmuxSession: "h2a-shared",
+      convId: convA,
+      sessionClass: "human",
+      registryPath: regPath,
+    });
+    expect(isConversationStoppedByOwner(loadEntries(regPath), { convId: convA }).stoppedByOwner).toBe(true);
+
+    // Explicit named human Resume on homonymous convB MUST NOT clear convA.
+    enrollFromRun({
+      profile: "claude",
+      slug: "shared-b",
+      hostKind: "local-native",
+      cwd: "/repo/alpha",
+      tmuxSession: "h2a-shared",
+      convId: convB,
+      sessionClass: "human",
+      rearmRestorePolicy: true,
+      registryPath: regPath,
+    });
+    expect(isConversationStoppedByOwner(loadEntries(regPath), { convId: convA }).stoppedByOwner).toBe(true);
+
+    // Locked pre-PTY recheck reports stoppedByOwner for convA and fails closed when lock is held.
+    const lockedStop = checkOwnerStopUnderLock({ convId: convA }, { path: regPath, waitForLock: false });
+    expect(lockedStop).toMatchObject({ state: "ok", stoppedByOwner: true });
+
+    const lockPath = `${regPath}.lock`;
+    writeFileSync(lockPath, JSON.stringify({ pid: process.pid, createdAt: Date.now() }), "utf8");
+    try {
+      const heldLock = checkOwnerStopUnderLock({ convId: convB }, { path: regPath, waitForLock: false });
+      expect(heldLock.state).toBe("unknown");
+    } finally {
+      rmSync(lockPath, { force: true });
+    }
+
+    // Explicit named human Resume on exact convA clears `stopped-by-owner`.
+    enrollFromRun({
+      profile: "claude",
+      slug: "shared-a",
+      hostKind: "local-native",
+      cwd: "/repo/alpha",
+      tmuxSession: "h2a-shared",
+      convId: convA,
+      sessionClass: "human",
+      rearmRestorePolicy: true,
+      registryPath: regPath,
+    });
+    expect(isConversationStoppedByOwner(loadEntries(regPath), { convId: convA }).stoppedByOwner).toBe(false);
+  });
+
+  it("Inc3.1 Blocker 2(a): selectActiveStopRow and recordOwnerStopIntent ignore ended/wrong-kind homonyms so the killed live session is durably stopped", async () => {
+    const convOld = "11111111-1111-4111-8111-000000000201";
+    const convWrongKind = "11111111-1111-4111-8111-000000000202";
+    const convLive = "11111111-1111-4111-8111-000000000203";
+    const oldIso = "2026-11-01T10:00:00.000Z";
+    const liveIso = "2026-11-29T18:00:00.000Z";
+
+    // Ended native homonym + wrong-kind tmux homonym sit BEFORE the live native row.
+    const seeded: RegistryEntry[] = [
+      {
+        id: "k8s-old-ended",
+        tool: "claude",
+        kind: "local-native",
+        cwd: "/repo/p46-abc",
+        tmuxSession: "h2a-k8s",
+        label: "k8s",
+        convId: convOld,
+        enrolledAt: oldIso,
+        lastSeenAt: oldIso,
+        endedAt: oldIso,
+        source: "run",
+        sessionClass: "human",
+      },
+      {
+        id: "k8s",
+        tool: "claude",
+        kind: "local-tmux",
+        cwd: "/repo/p46-abc",
+        tmuxSession: "h2a-k8s",
+        label: "k8s",
+        convId: convWrongKind,
+        enrolledAt: oldIso,
+        lastSeenAt: oldIso,
+        endedAt: oldIso,
+        source: "run",
+        sessionClass: "human",
+      },
+      {
+        id: "k8s-live",
+        tool: "claude",
+        kind: "local-native",
+        cwd: "/repo/p46-abc",
+        tmuxSession: "h2a-k8s",
+        label: "K8s",
+        convId: convLive,
+        enrolledAt: liveIso,
+        lastSeenAt: liveIso,
+        source: "run",
+        sessionClass: "human",
+      },
+    ];
+    writeFileSync(regPath, JSON.stringify({ version: 1, entries: seeded }, null, 2), "utf8");
+
+    const resolution = { state: "recorded" as const, kind: "local-native" as const, name: "h2a-k8s" };
+    const selected = selectActiveStopRow(seeded, resolution, "k8s");
+    expect(selected?.id).toBe("k8s-live");
+    expect(selected?.convId).toBe(convLive);
+
+    const meta = await resolveStopTargetMetadata({
+      resolution,
+      first: "k8s",
+      targetSlug: "k8s",
+      entries: seeded,
+    });
+    expect(meta.matchedRow?.id).toBe("k8s-live");
+    expect(meta.convId).toBe(convLive);
+    expect(meta.cwd).toBe("/repo/p46-abc");
+
+    const receipt = recordOwnerStopIntent(
+      {
+        id: meta.matchedRow!.id,
+        managedName: resolution.name,
+        convId: meta.convId!,
+        kind: resolution.kind,
+        cwd: meta.cwd!,
+        label: meta.matchedRow!.label!,
+      },
+      { path: regPath },
+    );
+    expect(receipt.matchedIds).toEqual(["k8s-live"]);
+
+    const after = loadEntries(regPath);
+    expect(isConversationStoppedByOwner(after, { convId: convLive }).stoppedByOwner).toBe(true);
+    expect(
+      checkOwnerStopUnderLock({ convId: convLive, managedName: "h2a-K8s" }, { path: regPath, waitForLock: false }),
+    ).toMatchObject({ state: "ok", stoppedByOwner: true });
+    // Old ended homonyms were NEVER hijacked or mutated.
+    expect(isConversationStoppedByOwner(after, { convId: convOld }).stoppedByOwner).toBe(false);
+    expect(isConversationStoppedByOwner(after, { convId: convWrongKind }).stoppedByOwner).toBe(false);
+
+    // Discovered session with only an ended row in registry creates a distinct stopped row without hijacking convOld.
+    const discoveredPath = join(scratch, "discovered-registry.json");
+    writeFileSync(
+      discoveredPath,
+      JSON.stringify({ version: 1, entries: [seeded[0]!] }, null, 2),
+      "utf8",
+    );
+    const discResolution = { state: "discovered" as const, kind: "local-native" as const, name: "h2a-k8s" };
+    expect(selectActiveStopRow([seeded[0]!], discResolution, "k8s")).toBeUndefined();
+    const discReceipt = recordOwnerStopIntent(
+      { id: "k8s-old-ended", managedName: "h2a-k8s", kind: "local-native", cwd: "/repo/p46-abc" },
+      { path: discoveredPath },
+    );
+    expect(discReceipt.created).toBe(true);
+    const afterDisc = loadEntries(discoveredPath);
+    expect(isConversationStoppedByOwner(afterDisc, { convId: convOld }).stoppedByOwner).toBe(false);
+    expect(
+      checkOwnerStopUnderLock({ convId: convLive, id: "K8s", managedName: "h2a-K8s" }, { path: discoveredPath, waitForLock: false }),
+    ).toMatchObject({ state: "ok", stoppedByOwner: true });
+  });
+
+  it("Inc3.1 Blocker 2(b): resolves active convId/cwd (reconcileRunConvIds, ~/.claude/sessions, /proc, localPath) and blocks remote-* / case-variant convId-less stops under lock", async () => {
+    const convReconciled = "22222222-2222-4222-8222-000000000301";
+    const convClaudeFile = "22222222-2222-4222-8222-000000000302";
+    const convProcArgv = "22222222-2222-4222-8222-000000000303";
+    const convPin = "22222222-2222-4222-8222-000000000304";
+    const convOther = "22222222-2222-4222-8222-000000000305";
+    const nowIso = "2026-11-29T18:30:00.000Z";
+
+    expect(canonicalStopSlug("h2a-K8s")).toBe("k8s");
+    expect(canonicalStopSlug("remote-k8s")).toBe("k8s");
+    expect(canonicalStopSlug("rc-K8s")).toBe("k8s");
+
+    // 1. Run row without convId -> resolved via reconcileRunConvIds.
+    const runNoConv: RegistryEntry = {
+      id: "k8s",
+      tool: "claude",
+      kind: "local-native",
+      cwd: "/repo/p46-abc",
+      tmuxSession: "h2a-k8s",
+      label: "K8s",
+      enrolledAt: nowIso,
+      lastSeenAt: nowIso,
+      source: "run",
+      sessionClass: "human",
+    };
+    const metaRec = await resolveStopTargetMetadata({
+      resolution: { state: "recorded", kind: "local-native", name: "h2a-k8s" },
+      first: "k8s",
+      targetSlug: "k8s",
+      entries: [runNoConv],
+      probes: {
+        reconcile: () => ({ resolvedSid: new Map([["k8s", convReconciled]]) }),
+        nativeSessionPid: async () => undefined,
+        listProcProcesses: () => [],
+        listClaudeSessions: () => [],
+      },
+    });
+    expect(metaRec.convId).toBe(convReconciled);
+    expect(metaRec.cwd).toBe("/repo/p46-abc");
+
+    // 2. Discovered tmux remote-* session without registry row -> preserves localPath & resolves convId via ~/.claude/sessions.
+    const metaClaude = await resolveStopTargetMetadata({
+      resolution: { state: "discovered", kind: "local-tmux", name: "remote-k8s" },
+      first: "remote-k8s",
+      targetSlug: "k8s",
+      localPath: "/repo/p46-abc",
+      entries: [],
+      probes: {
+        listTmuxPanes: async () => ({
+          known: true,
+          panes: [{ sessionName: "remote-k8s", panePid: 4100, panePath: "/repo/p46-abc" }],
+        }),
+        listProcProcesses: () => [
+          { pid: 4100, ppid: 1, state: "S", argv: ["-bash"] },
+          { pid: 4101, ppid: 4100, state: "S", argv: ["/usr/local/bin/claude"] },
+        ],
+        listClaudeSessions: () => [
+          { pid: 4101, sessionId: convClaudeFile, cwd: "/repo/p46-abc" },
+        ],
+      },
+    });
+    expect(metaClaude.convId).toBe(convClaudeFile);
+    expect(metaClaude.cwd).toBe("/repo/p46-abc");
+
+    // 3. Discovered native session without ~/.claude/sessions -> resolves convId via /proc argv & real cwd.
+    const metaProc = await resolveStopTargetMetadata({
+      resolution: { state: "discovered", kind: "local-native", name: "h2a-k8s" },
+      first: "k8s",
+      targetSlug: "k8s",
+      entries: [],
+      probes: {
+        nativeSessionPid: async () => 5200,
+        listProcProcesses: () => [
+          { pid: 5200, ppid: 1, state: "S", argv: ["bash", "-lc", "claude"] },
+          { pid: 5201, ppid: 5200, state: "S", argv: ["claude", "--resume", convProcArgv] },
+        ],
+        listClaudeSessions: () => [],
+        readProcCwd: (pid) => (pid === 5201 ? "/repo/p46-abc" : undefined),
+      },
+    });
+    expect(metaProc.convId).toBe(convProcArgv);
+    expect(metaProc.cwd).toBe("/repo/p46-abc");
+
+    // 4. Residual convId-less stop on `remote-k8s` or lowercase `h2a-k8s` blocks `h2a-K8s` under lock.
+    const remoteRegPath = join(scratch, "remote-stop.json");
+    recordOwnerStopIntent(
+      { id: "k8s", managedName: "remote-k8s", kind: "local-tmux", cwd: "/repo/p46-abc", label: "k8s" },
+      { path: remoteRegPath },
+    );
+    expect(
+      checkOwnerStopUnderLock(
+        { convId: convPin, id: "K8s", managedName: "h2a-K8s" },
+        { path: remoteRegPath, waitForLock: false },
+      ),
+    ).toMatchObject({ state: "ok", stoppedByOwner: true });
+
+    const caseRegPath = join(scratch, "case-stop.json");
+    recordOwnerStopIntent(
+      { id: "k8s", managedName: "h2a-k8s", kind: "local-native", cwd: "/repo/p46-abc", label: "k8s" },
+      { path: caseRegPath },
+    );
+    expect(
+      checkOwnerStopUnderLock(
+        { convId: convPin, id: "K8s", managedName: "h2a-K8s" },
+        { path: caseRegPath, waitForLock: false },
+      ),
+    ).toMatchObject({ state: "ok", stoppedByOwner: true });
+
+    // Explicit named human Resume clears the convId-less stop cleanly.
+    enrollFromRun({
+      profile: "claude",
+      slug: "K8s",
+      hostKind: "local-native",
+      cwd: "/repo/p46-abc",
+      tmuxSession: "h2a-K8s",
+      convId: convPin,
+      sessionClass: "human",
+      rearmRestorePolicy: true,
+      registryPath: caseRegPath,
+    });
+    expect(
+      checkOwnerStopUnderLock(
+        { convId: convPin, id: "K8s", managedName: "h2a-K8s" },
+        { path: caseRegPath, waitForLock: false },
+      ),
+    ).toMatchObject({ state: "ok", stoppedByOwner: false });
+
+    // Meanwhile, a stop WITH a different exact convId still NEVER blocks convPin on the same slug.
+    const exactOtherPath = join(scratch, "exact-other.json");
+    recordOwnerStopIntent(
+      { id: "k8s-other", managedName: "h2a-k8s", convId: convOther, kind: "local-native", cwd: "/repo/p46-abc" },
+      { path: exactOtherPath },
+    );
+    expect(
+      checkOwnerStopUnderLock(
+        { convId: convPin, id: "K8s", managedName: "h2a-K8s" },
+        { path: exactOtherPath, waitForLock: false },
+      ),
+    ).toMatchObject({ state: "ok", stoppedByOwner: false });
   });
 });

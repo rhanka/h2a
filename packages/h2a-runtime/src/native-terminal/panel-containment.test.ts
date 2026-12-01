@@ -12,6 +12,7 @@ import type {
   NativeTerminalReplay,
   NativeTerminalSessionState,
 } from "./host.js";
+import type { PanelSide } from "../config.js";
 import { runAttach } from "./op.js";
 import {
   RIGHT_PANEL_TOGGLE_SEQUENCE,
@@ -154,6 +155,7 @@ function assertChildAreaMatches(
   childRows: number,
   totalCols: number,
   batchLabel: string,
+  childOffset = 0,
 ): void {
   expect(outer.buffer.active.type, `${batchLabel}: buffer type`).toBe(
     ref.buffer.active.type,
@@ -162,13 +164,13 @@ function assertChildAreaMatches(
     const outerLine = outer.buffer.active.getLine(y);
     const refLine = ref.buffer.active.getLine(y);
     for (let x = 0; x < childCols; x += 1) {
-      const actual = cellSignature(outerLine, x);
+      const actual = cellSignature(outerLine, x + childOffset);
       const expected = cellSignature(refLine, x);
       if (actual !== expected) {
         expect(
           actual,
           `${batchLabel}: child cell mismatch at row=${y + 1}, col=${x + 1}\n` +
-            `  outer row: ${JSON.stringify(rowText(outer, y, 0, childCols))}\n` +
+            `  outer row: ${JSON.stringify(rowText(outer, y, childOffset, childOffset + childCols))}\n` +
             `  ref   row: ${JSON.stringify(rowText(ref, y, 0, childCols))}`,
         ).toBe(expected);
       }
@@ -178,11 +180,14 @@ function assertChildAreaMatches(
     ref.buffer.active.cursorY,
   );
   if (childCols < totalCols) {
+    expect(outer.buffer.active.cursorX, `${batchLabel}: cursorX in child area`).toBeGreaterThanOrEqual(
+      childOffset,
+    );
     expect(outer.buffer.active.cursorX, `${batchLabel}: cursorX in child area`).toBeLessThan(
-      childCols,
+      childOffset + childCols,
     );
     expect(outer.buffer.active.cursorX, `${batchLabel}: cursorX`).toBe(
-      Math.min(ref.buffer.active.cursorX, childCols - 1),
+      childOffset + Math.min(ref.buffer.active.cursorX, childCols - 1),
     );
   } else {
     expect(outer.buffer.active.cursorX, `${batchLabel}: cursorX`).toBe(
@@ -194,23 +199,23 @@ function assertChildAreaMatches(
 function assertReservedAreaMatches(
   outer: HeadlessTerm,
   baselinePanel: HeadlessTerm,
-  childCols: number,
-  totalCols: number,
+  panelStart: number,
+  panelEnd: number,
   panelRows: number,
   batchLabel: string,
 ): void {
   for (let y = 0; y < panelRows; y += 1) {
     const outerLine = outer.buffer.active.getLine(y);
     const baseLine = baselinePanel.buffer.active.getLine(y);
-    for (let x = childCols; x < totalCols; x += 1) {
+    for (let x = panelStart; x < panelEnd; x += 1) {
       const actual = cellSignature(outerLine, x);
       const expected = cellSignature(baseLine, x);
       if (actual !== expected) {
         expect(
           actual,
           `${batchLabel}: reserved panel cell mismatch at row=${y + 1}, col=${x + 1}\n` +
-            `  outer panel: ${JSON.stringify(rowText(outer, y, childCols, totalCols))}\n` +
-            `  base  panel: ${JSON.stringify(rowText(baselinePanel, y, childCols, totalCols))}`,
+            `  outer panel: ${JSON.stringify(rowText(outer, y, panelStart, panelEnd))}\n` +
+            `  base  panel: ${JSON.stringify(rowText(baselinePanel, y, panelStart, panelEnd))}`,
         ).toBe(expected);
       }
     }
@@ -280,6 +285,8 @@ async function runCorpusScenario(opts: {
   panelWidth: number;
   open: boolean;
   statusBar: boolean;
+  /** Panel side (ARCH.md §3 L4: left by default, right still supported). */
+  side: PanelSide;
 }): Promise<{
   rawBeforeDetach: string;
   resizes: Array<{ cols: number; rows: number }>;
@@ -293,6 +300,10 @@ async function runCorpusScenario(opts: {
         ? opts.panelWidth
         : 1;
   const childCols = opts.totalCols - effectivePanelCols;
+  // Left panel: [0, R) is the panel and the child starts at column R.
+  const childOffset = opts.side === "left" ? effectivePanelCols : 0;
+  const panelStart = opts.side === "left" ? 0 : childCols;
+  const panelEnd = opts.side === "left" ? effectivePanelCols : opts.totalCols;
   const statusBarActive = opts.statusBar && opts.totalRows >= 10;
   const childRows = statusBarActive ? opts.totalRows - 1 : opts.totalRows;
   const panelRows = opts.totalRows < 10 ? 0 : childRows;
@@ -346,13 +357,14 @@ async function runCorpusScenario(opts: {
       childRows,
       opts.totalCols,
       batchLabel,
+      childOffset,
     );
     if (panelRows > 0 && effectivePanelCols > 0) {
       assertReservedAreaMatches(
         outerTerm,
         baselinePanelTerm,
-        childCols,
-        opts.totalCols,
+        panelStart,
+        panelEnd,
         panelRows,
         batchLabel,
       );
@@ -433,6 +445,7 @@ async function runCorpusScenario(opts: {
           : false,
         rightPanel: {
           enabled: true,
+          side: opts.side,
           width: opts.panelWidth,
           snapshot: fixtureSnapshot(),
         },
@@ -448,7 +461,7 @@ async function runCorpusScenario(opts: {
   return { rawBeforeDetach, resizes };
 }
 
-describe("L0.5b Step 1/2 — column containment & cursor hygiene without DECLRMM", () => {
+describe.each(["left", "right"] as const)("L0.5b Step 1/2 — column containment & cursor hygiene without DECLRMM (panel %s)", (side) => {
   let root = "";
   let prevStateHome: string | undefined;
 
@@ -466,6 +479,7 @@ describe("L0.5b Step 1/2 — column containment & cursor hygiene without DECLRMM
 
   it("holds containment after every batch with panel OPEN and status bar active, without ?69 or CSI s/u", async () => {
     const { rawBeforeDetach } = await runCorpusScenario({
+      side,
       totalCols: 100,
       totalRows: 20,
       panelWidth: 32,
@@ -480,6 +494,7 @@ describe("L0.5b Step 1/2 — column containment & cursor hygiene without DECLRMM
 
   it("holds containment after every batch with panel COLLAPSED (1-col marker) and status bar active", async () => {
     const { rawBeforeDetach } = await runCorpusScenario({
+      side,
       totalCols: 100,
       totalRows: 20,
       panelWidth: 32,
@@ -492,6 +507,7 @@ describe("L0.5b Step 1/2 — column containment & cursor hygiene without DECLRMM
 
   it("holds containment after every batch with panel OPEN and status bar INACTIVE (panel spans 1..rows)", async () => {
     const { rawBeforeDetach } = await runCorpusScenario({
+      side,
       totalCols: 100,
       totalRows: 20,
       panelWidth: 32,
@@ -504,6 +520,7 @@ describe("L0.5b Step 1/2 — column containment & cursor hygiene without DECLRMM
 
   it("refuses open below 40 child columns and keeps 1-col marker intact under full corpus", async () => {
     const { resizes } = await runCorpusScenario({
+      side,
       totalCols: 60,
       totalRows: 20,
       panelWidth: 32,
@@ -516,6 +533,7 @@ describe("L0.5b Step 1/2 — column containment & cursor hygiene without DECLRMM
 
   it("paints neither status bar nor right panel below 10 rows and keeps child full geometry", async () => {
     const { resizes, rawBeforeDetach } = await runCorpusScenario({
+      side,
       totalCols: 100,
       totalRows: 8,
       panelWidth: 32,

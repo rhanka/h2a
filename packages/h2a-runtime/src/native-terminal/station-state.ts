@@ -27,6 +27,18 @@ const STATION_STATE_MAX_BYTES = 1024 * 1024;
 /** Accepted range of a remembered panel width, in columns. */
 const STATION_PANEL_WIDTH_MIN = 20;
 const STATION_PANEL_WIDTH_MAX = 120;
+/** Accepted range of the remembered Décisions/Suivi share of the panel height, in percent. */
+export const STATION_BOTTOM_PERCENT_MIN = 20;
+export const STATION_BOTTOM_PERCENT_MAX = 50;
+
+function validBottomPercent(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    value >= STATION_BOTTOM_PERCENT_MIN &&
+    value <= STATION_BOTTOM_PERCENT_MAX
+  );
+}
 
 /** Identity of the lease a local compatibility guard was taken under. */
 export type StationCompatGuard = Readonly<{
@@ -38,6 +50,8 @@ export type StationState = Readonly<{
   activeTab?: string;
   /** Panel width chosen by hand; absent ⇒ the station sizes the panel itself. */
   panelWidth?: number;
+  /** Share of the panel height given to the Décisions/Suivi zone, chosen by hand. */
+  bottomPercent?: number;
   lastSessionByTab: Readonly<Record<string, string>>;
   compatGuards: Readonly<Record<string, StationCompatGuard>>;
 }>;
@@ -94,6 +108,7 @@ function normalize(raw: unknown): StationState | undefined {
   return {
     ...(nonEmptyString(raw.activeTab) ? { activeTab: raw.activeTab } : {}),
     ...(panelWidth !== undefined ? { panelWidth } : {}),
+    ...(validBottomPercent(raw.bottomPercent) ? { bottomPercent: raw.bottomPercent } : {}),
     lastSessionByTab,
     compatGuards,
   };
@@ -134,6 +149,7 @@ export function writeStationState(path: string, state: StationState): boolean {
       version: STATION_STATE_VERSION,
       ...(state.activeTab !== undefined ? { activeTab: state.activeTab } : {}),
       ...(state.panelWidth !== undefined ? { panelWidth: state.panelWidth } : {}),
+      ...(state.bottomPercent !== undefined ? { bottomPercent: state.bottomPercent } : {}),
       lastSessionByTab: state.lastSessionByTab,
       compatGuards: Object.fromEntries(
         Object.entries(state.compatGuards).map(([session, guard]) => [
@@ -164,21 +180,54 @@ export function writeStationState(path: string, state: StationState): boolean {
   }
 }
 
-/** Record the session displayed in a tab; that tab becomes the active one. */
+/** Record the session displayed in a tab (canonical group key); that tab becomes active. */
 export function withDisplayedSession(
   state: StationState,
-  tab: string,
+  tabKey: string,
   sessionId: string,
 ): StationState {
   return {
     ...state,
-    activeTab: tab,
-    lastSessionByTab: { ...state.lastSessionByTab, [tab]: sessionId },
+    activeTab: tabKey,
+    lastSessionByTab: { ...state.lastSessionByTab, [tabKey]: sessionId },
   };
 }
 
-export function withActiveTab(state: StationState, tab: string): StationState {
-  return { ...state, activeTab: tab };
+export function withActiveTab(state: StationState, tabKey: string): StationState {
+  return { ...state, activeTab: tabKey };
+}
+
+/**
+ * Look up the remembered session for a workspace using its canonical `groupKey`
+ * (`id:<ULID>`, `title:<Title>`, or `view:other`), falling back to a legacy
+ * bare-title entry written before canonical group keys (`ARCH.md §1 L1.1`).
+ */
+export function rememberedSessionForGroup(
+  state: StationState,
+  groupKey: string,
+  legacyTitle?: string,
+): string | undefined {
+  const exact = state.lastSessionByTab[groupKey];
+  if (exact !== undefined) return exact;
+  if (legacyTitle !== undefined) {
+    return state.lastSessionByTab[legacyTitle];
+  }
+  return undefined;
+}
+
+/**
+ * Return true when `rememberedTab` (`state.activeTab`) identifies this workspace,
+ * matching canonical `groupKey` first and legacy bare `title` for migration.
+ */
+export function matchesRememberedGroup(
+  rememberedTab: string | undefined,
+  groupKey: string,
+  legacyTitle?: string,
+): boolean {
+  if (rememberedTab === undefined) return false;
+  if (rememberedTab === groupKey) return true;
+  if (legacyTitle !== undefined && rememberedTab === legacyTitle) return true;
+  return false;
 }
 
 /** Remember the panel width chosen by hand (out-of-range values are ignored). */
@@ -191,6 +240,12 @@ export function withPanelWidth(state: StationState, width: number): StationState
     return state;
   }
   return { ...state, panelWidth: width };
+}
+
+/** Remember the Décisions/Suivi share chosen by hand (out-of-range values are ignored). */
+export function withBottomPercent(state: StationState, percent: number): StationState {
+  if (!validBottomPercent(percent)) return state;
+  return { ...state, bottomPercent: percent };
 }
 
 export function withCompatGuard(
