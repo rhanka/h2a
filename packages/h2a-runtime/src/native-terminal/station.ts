@@ -784,6 +784,12 @@ class Station {
   #started = false;
   /** Set when the station is leaving: no connection may be opened or kept. */
   #closing = false;
+  /**
+   * Inventory connections handed to a snapshot load still in flight. The
+   * progressive loader closes them when it settles, which can be after the
+   * station left: the shutdown closes them so no socket outlives the station.
+   */
+  readonly #inventoryClients = new Set<StationHostClient>();
   /** True while the launch walks its candidates (no card per refusal). */
   #quietRefusals = false;
   /** Optimistic/in-memory portfolio open overrides keyed by canonical groupKey until reload settles. */
@@ -1068,6 +1074,13 @@ class Station {
         }
         // A host answers there now: any earlier absence proof is void.
         this.#absence.delete(socketPath);
+        // Tracked until closed, by its reader or by the shutdown.
+        const close = client.close.bind(client);
+        this.#inventoryClients.add(client);
+        client.close = () => {
+          this.#inventoryClients.delete(client);
+          close();
+        };
         return client;
       },
       proveAbsent
@@ -5597,7 +5610,7 @@ class Station {
     let ttyState: TtyState | undefined;
     let uninstallSuspend: (() => void) | undefined;
     let terminated = false;
-    const restoreStationTty = (onReset?: () => void, sttyBudgetMs = 120): void => {
+    const restoreStationTty = (onReset?: (viewReset: boolean) => void, sttyBudgetMs = 120): void => {
       const doReset = (): void => {
         try {
           const view = this.#view;
@@ -5607,10 +5620,10 @@ class Station {
           if (view && !view.modesSuspended) {
             view.flushRelay();
             view.resetModes();
-            onReset?.();
+            onReset?.(true);
           } else {
             this.#stdout.write(this.#stationUndo.compose());
-            onReset?.();
+            onReset?.(false);
           }
         } catch {
           // Best effort on teardown.
@@ -5899,12 +5912,13 @@ class Station {
       const reason = this.#ended ?? "terminate";
       this.#closing = true;
       try {
-        restoreStationTty(() => {
+        restoreStationTty((viewReset) => {
           // inc5-5 (gap 2): give the shell a clean screen. The panel, the
           // status bar and the session image are erased (the scrollback is
           // kept); the notice goes on the first row, the prompt right below.
           this.#stdout.write(`${STATION_CLOSE_CLEAR}[h2a] ${this.#t("station.notice.closed")}\r\n`);
-          this.#runtime.saveTerminalReset?.("");
+          // A view resetting its modes already published the empty receipt.
+          if (!viewReset) this.#runtime.saveTerminalReset?.("");
         }, Math.min(120, Math.max(20, remainingShutdownMs())));
       } finally {
         this.#runtime.offTerminate?.(terminate);
@@ -5939,6 +5953,13 @@ class Station {
         // The guards are persisted: a relaunch takes them again on old hosts.
         // Closing transport links never kills child PTY sessions.
         for (const socketPath of [...this.#links.keys()]) this.#dropLink(socketPath);
+        for (const client of [...this.#inventoryClients]) {
+          try {
+            client.close();
+          } catch {
+            /* already closed */
+          }
+        }
         this.#emit({ type: "closed", reason });
       }
     }
