@@ -125,7 +125,7 @@ const ULID_H1 = "01ARZ3NDEKTSV4RRFFQ69G5H01";
 const ULID_H2 = "01ARZ3NDEKTSV4RRFFQ69G5H02";
 
 describe("Incrément 4 (§3 r4) — Presentation contract", () => {
-  it("keeps the role separator at minimum width with a monochrome decision marker", () => {
+  it("keeps the role separator at minimum width with a monochrome decision level", () => {
     const out = new FakeTtyOut(120, 24);
     const panel = new RightPanelController({
       stdout: out,
@@ -148,7 +148,10 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     panel.setOpen(true);
     panel.paint();
     // Inc5-4 (B): the vertical separator takes one of the 20 columns.
-    expect(paintedRows(out).get(rowOf(out, "conductor · "))).toContain("✖");
+    // Inc5-6: the level pill (orange, blocking Track decision) follows the name.
+    const row = paintedRows(out).get(rowOf(out, " · ")) ?? "";
+    expect(row).toMatch(/· .*🟠/);
+    expect(row).not.toContain("✖");
   });
 
   it.each([32, 44, 60])("keeps provenance below the tree and spaces role labels at %i columns", (width) => {
@@ -551,7 +554,7 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
               role: "archi",
               project: "p06-a",
               workspace: "p06-a",
-              status: "failed", // failed agent WITHOUT open decision -> no Bloquante/Attendue pill!
+              status: "failed", // failed agent WITHOUT open decision -> no level pill!
             },
           ],
         },
@@ -659,8 +662,11 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     const firstPlain = [...paintedRows(out).values()].join("\n");
 
     // Color ANSI present: red for blocking, yellow for awaited; Client decision strictly excluded by tenant scope!
-    expect(firstRaw).toContain("\x1b[31m✖ Bloquante");
-    expect(firstRaw).toContain("\x1b[33m● Attendue");
+    // inc5-6: level pills, no "Bloquante" text nor cross. A blocking Track
+    // decision is orange, an awaited one yellow.
+    expect(firstPlain).not.toContain("Bloquante");
+    expect(firstPlain).toContain("🟠 Valider schéma Postgres");
+    expect(firstPlain).toContain("🟡");
     expect(firstPlain).toContain("Valider schéma Postgres");
     expect(firstPlain).not.toContain("Secret Client Decision");
     expect(firstPlain).not.toContain("Indisponible (broken-repo)"); // belongs to neither Portfolio infra nor p08-ab!
@@ -668,8 +674,7 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     // Failed agent WITHOUT decision (`p06-a-worker`) must NOT be decorated as Bloquante/Attendue
     const p06Row = [...paintedRows(out).values()].find((r) => r.includes("p06-a-worker")) ?? "";
     expect(p06Row).toContain("archi · p06-a-worker");
-    expect(p06Row).not.toContain("Bloquante");
-    expect(p06Row).not.toContain("Attendue");
+    expect(p06Row).not.toMatch(/🔴|🟠|🟡/);
 
     // Workspace WITH Track item and 0 agents (`ws-only-track`) appears under Portfolio infra!
     expect(firstPlain).toContain("▾ ws-only-track");
@@ -709,7 +714,7 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     const p06TrackText = [...paintedRows(out, mark).values()].join("\n");
     expect(p06TrackText).toContain("Indisponible (p06-a)");
 
-    // Monochrome mode preserves text distinction (`✖ Bloquante` vs `● Attendue`) with zero red/yellow SGR!
+    // Monochrome mode: the colored emoji carry the level, zero red/yellow SGR.
     const monoOut = new FakeTtyOut(120, 32);
     const monoPanel = new RightPanelController({
       stdout: monoOut as unknown as NodeJS.WriteStream,
@@ -723,8 +728,8 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     monoPanel.paint();
     expect(monoOut.text()).not.toContain("\x1b[31m");
     expect(monoOut.text()).not.toContain("\x1b[33m");
-    expect(stripAnsi(monoOut.text())).toContain("✖ Bloquante");
-    expect(stripAnsi(monoOut.text())).toContain("● Attendue");
+    expect(stripAnsi(monoOut.text())).toContain("🟠 Valider schéma Postgres");
+    expect(stripAnsi(monoOut.text())).not.toContain("Bloquante");
   });
 
   it("Test 4b: Track real journal (decisions + Blocker graph + track item ls), zero writes (size/mtime unchanged), and late async resolution guard (A -> B)", async () => {
@@ -1166,7 +1171,9 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     expect(renderedLive).not.toContain("P0 ·");
     expect(renderedLive).not.toContain("P1 ·");
     expect(renderedLive).toContain("p46-abc");
-    expect(renderedLive).toContain("arrêt manuel");
+    // inc5-6: the owner stop is carried by the ⏸ state dot, no bracketed label.
+    expect(renderedLive).toMatch(/conductor · K8s\s+⏸/);
+    expect(renderedLive).not.toContain("[arrêt manuel]");
     expect(renderedLive).toContain("ubuntu");
     expect(renderedLive).toContain("conductor");
     expect(renderedTracking).toContain("[Suivi]");

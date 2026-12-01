@@ -454,7 +454,13 @@ export type RightPanelDecision = Readonly<{
   /** Resolved journal-of-record directory cited on this row (`PANEL §4.3`, L1). */
   journalOfRecord?: string;
   /** Decision/question source kind (`PANEL §4.3`, L1). */
-  source?: "track" | "owner-gate" | "h2a-message";
+  source?: "track" | "owner-gate" | "h2a-message" | "cli-question";
+  /**
+   * Explicit decision level (inc5-6). Absent: derived by `resolveDecisionLevel`
+   * (CLI question or human action → red, blocking Track decision → orange,
+   * otherwise yellow).
+   */
+  level?: RightPanelDecisionLevel | undefined;
   /** ISO timestamp used for oldest-first ordering within each class (`PANEL §4.3`). */
   createdAt?: string;
   /** Stable revision key used for unseen/seen tracking across refreshes (`PANEL §4.5`). */
@@ -788,6 +794,179 @@ export function resolveDecisionBlockingState(
     return decision.blocking ? "blocking" : "awaited";
   }
   return undefined;
+}
+
+/**
+ * Decision levels of the pane (inc5-6, owner 01/12):
+ * - `red`: everything is blocked, the agent no longer works and waits for an
+ *   answer (a question of its CLI, or a human action such as a 2FA code);
+ * - `orange`: a decision or action blocks one workstream of the agent, not
+ *   all its activities (a Track decision that blocks an item);
+ * - `yellow`: a decision is awaited and blocks nothing.
+ */
+export type RightPanelDecisionLevel = "red" | "orange" | "yellow";
+
+const DECISION_LEVEL_RANK: Readonly<Record<RightPanelDecisionLevel, number>> = {
+  yellow: 1,
+  orange: 2,
+  red: 3,
+};
+
+export function resolveDecisionLevel(
+  decision: Pick<RightPanelDecision, "level" | "source" | "blockingState" | "blocking" | "outcome">,
+): RightPanelDecisionLevel {
+  if (decision.level === "red" || decision.level === "orange" || decision.level === "yellow") {
+    return decision.level;
+  }
+  if (decision.source === "cli-question") return "red";
+  if (decision.outcome !== "deferred" && resolveDecisionBlockingState(decision) === "blocking") {
+    return "orange";
+  }
+  return "yellow";
+}
+
+/** Most severe of two levels (`undefined` is "no level"). */
+export function maxDecisionLevel(
+  a: RightPanelDecisionLevel | undefined,
+  b: RightPanelDecisionLevel | undefined,
+): RightPanelDecisionLevel | undefined {
+  if (a === undefined) return b;
+  if (b === undefined) return a;
+  return DECISION_LEVEL_RANK[b] > DECISION_LEVEL_RANK[a] ? b : a;
+}
+
+/** Most severe level of a decision list, or `undefined` when empty. */
+export function strongestDecisionLevel(
+  decisions: readonly Pick<RightPanelDecision, "level" | "source" | "blockingState" | "blocking" | "outcome">[],
+): RightPanelDecisionLevel | undefined {
+  let best: RightPanelDecisionLevel | undefined;
+  for (const d of decisions) {
+    best = maxDecisionLevel(best, resolveDecisionLevel(d));
+    if (best === "red") return best;
+  }
+  return best;
+}
+
+/** How the level pill and the row icons are drawn on this terminal. */
+export type RightPanelGlyphStyle = Readonly<{
+  /** Colored emoji (🔴 🟠 🟡 📌) are drawn; otherwise ANSI-colored `●` and ASCII. */
+  emoji: boolean;
+  /** No SGR color at all (`NO_COLOR`, `TERM=dumb`). */
+  monochrome: boolean;
+  /** 256-color palette available (orange = color 208), else bright yellow. */
+  colors256: boolean;
+}>;
+
+/** Default OFF only for terminals known not to draw colored emoji. */
+export function resolvePanelEmoji(env: NodeJS.ProcessEnv = process.env): boolean {
+  const flag = flagValue(env.H2A_PANEL_EMOJI);
+  if (flag !== undefined) return flag;
+  const term = (env.TERM ?? "").toLowerCase();
+  if (term === "linux" || term === "dumb" || term.startsWith("vt") || term === "cons25") return false;
+  return true;
+}
+
+export function resolvePanelColors256(env: NodeJS.ProcessEnv = process.env): boolean {
+  const colorterm = (env.COLORTERM ?? "").toLowerCase();
+  if (colorterm === "truecolor" || colorterm === "24bit") return true;
+  return /256|direct|truecolor/i.test(env.TERM ?? "");
+}
+
+const LEVEL_EMOJI: Readonly<Record<RightPanelDecisionLevel, string>> = {
+  red: "🔴",
+  orange: "🟠",
+  yellow: "🟡",
+};
+
+/** Monochrome fallback without emoji: three distinct dots. */
+const LEVEL_MONO_DOT: Readonly<Record<RightPanelDecisionLevel, string>> = {
+  red: "●",
+  orange: "◐",
+  yellow: "○",
+};
+
+export function decisionLevelSgr(level: RightPanelDecisionLevel, colors256: boolean): string {
+  if (level === "red") return "\x1b[31m";
+  if (level === "orange") return colors256 ? "\x1b[38;5;208m" : "\x1b[93m";
+  return "\x1b[33m";
+}
+
+/** The level pill: a colored emoji, or a `●` in ANSI color as fallback. */
+export function decisionLevelPill(
+  level: RightPanelDecisionLevel,
+  style: RightPanelGlyphStyle,
+): { plain: string; styled: string } {
+  if (style.emoji) {
+    const glyph = LEVEL_EMOJI[level];
+    return { plain: glyph, styled: glyph };
+  }
+  if (style.monochrome) {
+    const glyph = LEVEL_MONO_DOT[level];
+    return { plain: glyph, styled: glyph };
+  }
+  return { plain: "●", styled: `${decisionLevelSgr(level, style.colors256)}●\x1b[0m` };
+}
+
+/**
+ * State icons drawn next to the state dot, in place of the former bracketed
+ * labels (`[ici]`, `[gardée]`…; inc5-6). Unknown labels keep their text.
+ */
+type RowIcon = Readonly<{ emoji: string; ascii: string; sgr: string }>;
+
+const TAG_ICONS: Readonly<Record<string, RowIcon>> = {
+  ici: { emoji: "▶", ascii: ">", sgr: "\x1b[32m" },
+  gardée: { emoji: "📌", ascii: "#", sgr: "\x1b[36m" },
+  manuel: { emoji: "📌", ascii: "#", sgr: "\x1b[36m" },
+  "manual-only": { emoji: "📌", ascii: "#", sgr: "\x1b[36m" },
+  ailleurs: { emoji: "↗", ascii: "^", sgr: "\x1b[2m" },
+  "effet inconnu": { emoji: "⚠", ascii: "!", sgr: "\x1b[33m" },
+  indisponible: { emoji: "⚠", ascii: "!", sgr: "\x1b[33m" },
+  suspendu: { emoji: "⏸", ascii: "=", sgr: "\x1b[33m" },
+  récup: { emoji: "✎", ascii: "d", sgr: "\x1b[36m" },
+  "restoring-on-ready": { emoji: "✎", ascii: "d", sgr: "\x1b[36m" },
+  uncertain: { emoji: "✎", ascii: "d", sgr: "\x1b[33m" },
+  "D:refus": { emoji: "⊘", ascii: "-", sgr: "\x1b[2m" },
+  "shell (CLI sortie)": { emoji: "$", ascii: "$", sgr: "\x1b[33m" },
+  "shell (CLI exited)": { emoji: "$", ascii: "$", sgr: "\x1b[33m" },
+};
+
+/** Labels already carried by the state dot itself (⏸, ◐, ✖): no icon. */
+const TAGS_CARRIED_BY_STATUS: ReadonlySet<string> = new Set([
+  "arrêt manuel",
+  "relance en cours",
+  "échec",
+]);
+
+export function rowIconFor(tag: string): RowIcon | undefined {
+  return Object.hasOwn(TAG_ICONS, tag) ? TAG_ICONS[tag] : undefined;
+}
+
+/** Split row tags into icons (drawn by the state dot) and leftover labels. */
+export function iconizeRowTags(
+  tags: readonly string[],
+  style: RightPanelGlyphStyle,
+): { icons: Array<{ plain: string; styled: string }>; labels: string[] } {
+  const icons: Array<{ plain: string; styled: string }> = [];
+  const labels: string[] = [];
+  const seen = new Set<string>();
+  for (const tag of tags) {
+    if (TAGS_CARRIED_BY_STATUS.has(tag)) continue;
+    const icon = rowIconFor(tag);
+    if (!icon) {
+      labels.push(tag);
+      continue;
+    }
+    const plain = style.emoji ? icon.emoji : icon.ascii;
+    if (seen.has(plain)) continue;
+    seen.add(plain);
+    // A colored emoji carries its own color; text glyphs take the icon SGR.
+    const ownColor = style.emoji && panelDisplayColumns(plain) === 2;
+    icons.push({
+      plain,
+      styled: style.monochrome || ownColor ? plain : `${icon.sgr}${plain}\x1b[0m`,
+    });
+  }
+  return { icons, labels };
 }
 
 export function buildRightPanelSnapshot(args: {
@@ -1925,9 +2104,9 @@ function formatAgentOrSubagentLine(args: {
   tags: readonly string[];
   elsewhere?: boolean | undefined;
   status: RightPanelSessionStatus;
-  blockingState: "blocking" | "awaited" | undefined;
+  level: RightPanelDecisionLevel | undefined;
   isSelected: boolean;
-  monochrome: boolean;
+  glyphStyle: RightPanelGlyphStyle;
   glyphOracle?: RightPanelGlyphWidthOracle | undefined;
 }): { text: string; foldEndRelCol: number } {
   const {
@@ -1941,64 +2120,60 @@ function formatAgentOrSubagentLine(args: {
     tags,
     elsewhere,
     status,
-    blockingState,
+    level,
     isSelected,
-    monochrome,
+    glyphStyle,
     glyphOracle,
   } = args;
+  const monochrome = glyphStyle.monochrome;
   const applySgr = (text: string, ansi: string): string =>
     monochrome || !ansi ? text : `${ansi}${text}\x1b[0m`;
 
+  // Right: state icons (▶ displayed here, 📌 guarded…) then the state dot.
   const statusGlyph = resolveStatusGlyph(status, glyphOracle);
-  let rightPlain: string;
-  let rightStyled: string;
-  if (blockingState === "blocking") {
-    rightPlain = "✖ Bloquante";
-    rightStyled = applySgr(rightPlain, "\x1b[31m");
-  } else if (blockingState === "awaited") {
-    rightPlain = "● Attendue";
-    rightStyled = applySgr(rightPlain, "\x1b[33m");
-  } else {
-    rightPlain = statusGlyph.symbol;
-    rightStyled = applySgr(statusGlyph.symbol, statusGlyph.ansi);
-  }
+  const { icons, labels } = iconizeRowTags(tags, glyphStyle);
+  let rightIcons = icons;
+  const rightOf = (list: typeof icons): { plain: string; styled: string } => ({
+    plain: `${list.map((i) => i.plain).join("")}${list.length > 0 ? " " : ""}${statusGlyph.symbol}`,
+    styled: `${list.map((i) => i.styled).join("")}${list.length > 0 ? " " : ""}${applySgr(statusGlyph.symbol, statusGlyph.ansi)}`,
+  });
+
+  // Level pill right after the name (never confused with the state dot).
+  const pill = level !== undefined ? decisionLevelPill(level, glyphStyle) : undefined;
+  const pillPlain = pill ? ` ${pill.plain}` : "";
 
   const foldStr = foldSymbol ? `${foldSymbol} ` : reserveFold ? "  " : "";
   const foldEndRelCol = foldSymbol ? indent.length + panelDisplayColumns(foldSymbol) : 0;
   const prefix = `${indent}${foldStr}`;
   const roleSeparator = " · ";
   let rolePrefix = role ? role + roleSeparator : "";
-  const tail = `${countSuffix}${tags.length > 0 ? ` [${tags.join(",")}]` : ""}`;
-  const stopSuffix = tags.includes("arrêt manuel") ? " [arrêt]" : "";
+  const tail = `${countSuffix}${labels.length > 0 ? ` [${labels.join(",")}]` : ""}`;
   const minGap = 1;
-  const availableLeft = () => width - minGap - panelDisplayColumns(rightPlain);
+  let right = rightOf(rightIcons);
+  const availableLeft = () => width - minGap - panelDisplayColumns(right.plain);
   const availableTitle = (suffix: string) =>
-    availableLeft() - panelDisplayColumns(prefix + rolePrefix + suffix);
+    availableLeft() - panelDisplayColumns(prefix + rolePrefix + suffix + pillPlain);
 
-  if (availableTitle(tail) < panelDisplayColumns(title)) {
-    // Keep decision severity readable at narrow widths before truncating the name.
-    if (blockingState === "blocking") {
-      rightPlain = monochrome ? "✖ Bloq." : "✖";
-      rightStyled = applySgr(rightPlain, "\x1b[31m");
-    } else if (blockingState === "awaited") {
-      rightPlain = monochrome ? "● Att." : "●";
-      rightStyled = applySgr(rightPlain, "\x1b[33m");
-    }
-  }
-  if (availableTitle("") < 1 && blockingState) {
-    rightPlain = blockingState === "blocking" ? "✖" : "●";
-    rightStyled = applySgr(rightPlain, blockingState === "blocking" ? "\x1b[31m" : "\x1b[33m");
+  // Narrow rows: drop secondary icons before the name, keep ▶ and the dot.
+  while (rightIcons.length > 1 && availableTitle("") < 4) {
+    rightIcons = rightIcons.slice(0, 1);
+    right = rightOf(rightIcons);
   }
   if (role && availableTitle("") < 1) {
-    const roleCols = availableLeft() - prefix.length - roleSeparator.length - 1;
-    rolePrefix = truncateFit(role, roleCols, false) + roleSeparator;
+    const roleCols = availableLeft() - prefix.length - roleSeparator.length - 1 - panelDisplayColumns(pillPlain);
+    rolePrefix = truncateFit(role, Math.max(0, roleCols), false) + roleSeparator;
   }
-  const suffix = [tail, stopSuffix || countSuffix].find((candidate) => availableTitle(candidate) >= 2) ?? "";
-  const fittedTitle = truncateFit(title, availableTitle(suffix), false);
-  const left = truncate(`${prefix}${rolePrefix}${fittedTitle}${suffix}`, availableLeft());
+  const suffix = [tail, countSuffix].find((candidate) => availableTitle(candidate) >= 2) ?? "";
+  const fittedTitle = truncateFit(title, Math.max(0, availableTitle(suffix)), false);
+  const leftCols = Math.max(0, availableLeft() - panelDisplayColumns(pillPlain));
+  const leftText = truncateFit(`${prefix}${rolePrefix}${fittedTitle}${suffix}`, leftCols, false);
   const leftStyle = (isSelected ? "\x1b[7m" : "") + (elsewhere ? "\x1b[2m" : "");
+  const styledLeft = applySgr(`${leftText}${pill ? " " : ""}`, leftStyle);
+  const usedCols = panelDisplayColumns(leftText) + panelDisplayColumns(pillPlain);
+  const gap = Math.max(minGap, width - usedCols - panelDisplayColumns(right.plain));
   return {
-    text: `${applySgr(left + " ", leftStyle)}${rightStyled}`,
+    // The selection highlight runs through the pill (no hole in the bar).
+    text: `${styledLeft}${pill ? applySgr(pill.styled, leftStyle) : ""}${applySgr(" ".repeat(gap), leftStyle)}${right.styled}`,
     foldEndRelCol,
   };
 }
@@ -2013,18 +2188,12 @@ function decisionListMatchForAgent(
   return false;
 }
 
-function strongestBlockingStateForAgent(
+/** Most severe level of the decisions attributed to these actor ids. */
+function strongestLevelForActors(
   decisions: readonly RightPanelDecision[],
-  agentIds: ReadonlySet<string>,
-): "blocking" | "awaited" | undefined {
-  let sawAwaited = false;
-  for (const d of decisions) {
-    if (!decisionListMatchForAgent(d, agentIds)) continue;
-    const bs = resolveDecisionBlockingState(d);
-    if (bs === "blocking") return "blocking";
-    if (bs === "awaited") sawAwaited = true;
-  }
-  return sawAwaited ? "awaited" : undefined;
+  actorIds: ReadonlySet<string>,
+): RightPanelDecisionLevel | undefined {
+  return strongestDecisionLevel(decisions.filter((d) => decisionListMatchForAgent(d, actorIds)));
 }
 
 function filterScopedItems<
@@ -2142,6 +2311,8 @@ export class RightPanelController {
   readonly #restoreChildState: (() => string) | undefined;
   readonly #isStatusBarActive: (() => boolean) | undefined;
   readonly #glyphWidthOracle: RightPanelGlyphWidthOracle | undefined;
+  /** Level pill and row icons: colored emoji, or ANSI dot / ASCII fallback (inc5-6). */
+  readonly #glyphStyle: RightPanelGlyphStyle;
   #snapshot: RightPanelSnapshot;
   #open = false;
   #focus = false;
@@ -2234,6 +2405,8 @@ export class RightPanelController {
     restoreChildState?: () => string;
     isStatusBarActive?: () => boolean;
     glyphWidthOracle?: RightPanelGlyphWidthOracle;
+    /** Colored emoji for the level pill and icons (default: `resolvePanelEmoji`). */
+    emoji?: boolean;
   }) {
     this.#stdout = opts.stdout;
     this.#side = opts.side === "right" ? "right" : DEFAULT_PANEL_SIDE;
@@ -2261,6 +2434,19 @@ export class RightPanelController {
     this.#restoreChildState = opts.restoreChildState;
     this.#isStatusBarActive = opts.isStatusBarActive;
     this.#glyphWidthOracle = opts.glyphWidthOracle;
+    let emoji = opts.emoji ?? resolvePanelEmoji(effectiveEnv);
+    if (emoji && opts.glyphWidthOracle) {
+      try {
+        if (opts.glyphWidthOracle("🔴") !== 2) emoji = false;
+      } catch {
+        emoji = false;
+      }
+    }
+    this.#glyphStyle = {
+      emoji,
+      monochrome: this.#monochrome,
+      colors256: resolvePanelColors256(effectiveEnv),
+    };
     this.#initDefaultNodeSelection();
   }
 
@@ -3124,8 +3310,16 @@ export class RightPanelController {
   #resolveSelectedScope(): ResolvedScopeContext | undefined {
     const entries = this.#treeEntries();
     if (entries.length === 0) return undefined;
-    const { ownerMap, portfolioWorkspaceOwners } = this.#ownershipIndexes();
     const selected = entries[this.#treeCursor] ?? entries[0]!;
+    return this.#scopeForEntry(selected, entries);
+  }
+
+  /** Scope of any tree entry (the same rules as the selected node's scope). */
+  #scopeForEntry(
+    selected: TreeEntry,
+    entries: readonly TreeEntry[],
+  ): ResolvedScopeContext | undefined {
+    const { ownerMap, portfolioWorkspaceOwners } = this.#ownershipIndexes();
     const ws = this.#snapshot.workspaces[selected.wsIndex];
     if (!ws) return undefined;
     const groupKey = selected.groupKey;
@@ -3673,6 +3867,64 @@ export class RightPanelController {
     return [truncateFit(first, width, false)];
   }
 
+  /**
+   * Level shown on a tree row (inc5-6). A folded portfolio, workspace or
+   * conductor shows the most severe level of everything below it; unfolded,
+   * each row shows only its own level.
+   */
+  #levelForEntry(
+    entry: TreeEntry,
+    entries: readonly TreeEntry[],
+  ): RightPanelDecisionLevel | undefined {
+    const decisions = this.#snapshot.decisions;
+    if (decisions.length === 0) return undefined;
+    if (entry.kind === "agent") {
+      const ag = entry.agent;
+      const ids = new Set<string>([ag.agentKey]);
+      if (ag.sessionId) ids.add(ag.sessionId);
+      if (ag.convId) ids.add(ag.convId);
+      if (ag.delegatedChildren.length > 0 && !entry.delegatedExpanded) {
+        for (const ch of ag.delegatedChildren) {
+          ids.add(ch.id);
+          if (ch.sessionId) ids.add(ch.sessionId);
+        }
+      }
+      return strongestLevelForActors(decisions, ids);
+    }
+    if (entry.kind === "subagent") {
+      const ids = new Set<string>([entry.child.id]);
+      if (entry.child.sessionId) ids.add(entry.child.sessionId);
+      return strongestLevelForActors(decisions, ids);
+    }
+    if (entry.kind !== "portfolio" && entry.kind !== "workspace") return undefined;
+    if (entry.expanded && entry.kind === "portfolio") return undefined;
+    const scope = this.#scopeForEntry(entry, entries);
+    if (!scope) return undefined;
+    const scoped = filterScopedItems(decisions, scope);
+    if (!entry.expanded) return strongestDecisionLevel(scoped);
+    // Unfolded workspace: only the decisions no agent row below carries.
+    return strongestDecisionLevel(
+      scoped.filter((d) => !decisionListMatchForAgent(d, scope.sessionIds)),
+    );
+  }
+
+  /** `body` then the level pill right after the name, fitted to `width`. */
+  #rowWithLevelPill(
+    body: string,
+    level: RightPanelDecisionLevel | undefined,
+    width: number,
+    isSelected: boolean,
+  ): string {
+    const select = (text: string): string =>
+      isSelected && !this.#monochrome ? `\x1b[7m${text}\x1b[0m` : text;
+    if (level === undefined) return select(truncate(body, width));
+    const pill = decisionLevelPill(level, this.#glyphStyle);
+    const pillCols = panelDisplayColumns(pill.plain) + 1;
+    const fitted = truncateFit(body, Math.max(0, width - pillCols), false);
+    const pad = Math.max(0, width - panelDisplayColumns(fitted) - pillCols);
+    return select(`${fitted} ${pill.styled}${" ".repeat(pad)}`);
+  }
+
   #buildTreeRows(width: number, panelStartCol: number): RenderedListRow[] {
     const entries = this.#treeEntries();
     if (entries.length === 0) {
@@ -3707,9 +3959,14 @@ export class RightPanelController {
         const ws = this.#snapshot.workspaces[entry.wsIndex]!;
         const arrow = entry.expanded ? "▾" : "▸";
         const loadingTag = ws.loaded === false || ws.hydrationState === "loading" ? " …" : "";
-        const body = truncate(`${arrow} ${entry.displayTitle}${loadingTag}`, width);
+        const text = this.#rowWithLevelPill(
+          `${arrow} ${entry.displayTitle}${loadingTag}`,
+          this.#levelForEntry(entry, entries),
+          width,
+          isSelected,
+        );
         rows.push({
-          text: isSelected && !this.#monochrome ? `\x1b[7m${body}\x1b[0m` : body,
+          text,
           ...(entry.isPersistent || entry.groupKey === "view:inactifs"
             ? {
                 hit: {
@@ -3743,11 +4000,16 @@ export class RightPanelController {
       if (entry.kind === "workspace") {
         const indent = narrow ? " " : "  ";
         const arrow = entry.expanded ? "▾" : "▸";
-        const body = truncate(`${indent}${arrow} ${entry.workspaceName}`, width);
+        const text = this.#rowWithLevelPill(
+          `${indent}${arrow} ${entry.workspaceName}`,
+          this.#levelForEntry(entry, entries),
+          width,
+          isSelected,
+        );
         const foldStart = panelStartCol + indent.length;
         const foldEnd = foldStart + 1;
         rows.push({
-          text: isSelected && !this.#monochrome ? `\x1b[7m${body}\x1b[0m` : body,
+          text,
           hit: {
             type: "select-workspace",
             groupKey: entry.groupKey,
@@ -3781,10 +4043,7 @@ export class RightPanelController {
         const countSuffix = hasChildren && !ag.delegatedDegraded
           ? ` (${ag.delegatedChildren.length})` : "";
         const delegKey = ag.sessionId ?? ag.agentKey;
-        const agentIds = new Set<string>([ag.agentKey]);
-        if (ag.sessionId) agentIds.add(ag.sessionId);
-        if (ag.convId) agentIds.add(ag.convId);
-        const blockingState = strongestBlockingStateForAgent(this.#snapshot.decisions, agentIds);
+        const level = this.#levelForEntry(entry, entries);
         const formatted = formatAgentOrSubagentLine({
           width,
           indent,
@@ -3796,9 +4055,9 @@ export class RightPanelController {
           tags: ag.tags,
           elsewhere: ag.elsewhere,
           status: ag.status,
-          blockingState,
+          level,
           isSelected,
-          monochrome: this.#monochrome,
+          glyphStyle: this.#glyphStyle,
           glyphOracle: this.#glyphWidthOracle,
         });
         const hit: RightPanelAction = ag.pin
@@ -3867,9 +4126,7 @@ export class RightPanelController {
         const role = normalizeDisplayRole(ch.role);
         const childTags = ch.state === "unavailable" ? ["indisponible"]
           : ch.activationSuspended ? ["suspendu"] : [];
-        const childIds = new Set<string>([ch.id]);
-        if (ch.sessionId) childIds.add(ch.sessionId);
-        const blockingState = strongestBlockingStateForAgent(this.#snapshot.decisions, childIds);
+        const level = this.#levelForEntry(entry, entries);
         const formatted = formatAgentOrSubagentLine({
           width,
           indent,
@@ -3877,9 +4134,9 @@ export class RightPanelController {
           title: ch.label,
           tags: childTags,
           status: subagentStatusFromState(ch.state),
-          blockingState,
+          level,
           isSelected,
-          monochrome: this.#monochrome,
+          glyphStyle: this.#glyphStyle,
           glyphOracle: this.#glyphWidthOracle,
         });
         rows.push({
@@ -3986,27 +4243,15 @@ export class RightPanelController {
       }
 
       scoped.forEach((d, idx) => {
-        const bs = resolveDecisionBlockingState(d);
         const isSelected = this.#focusZone === "bottom" && idx === this.#selectedBottomIndex;
-        let rawLine: string;
-        let colorAnsi = "";
-        if (bs === "blocking") {
-          rawLine = `✖ Bloquante · ${d.title}`;
-          colorAnsi = "\x1b[31m";
-        } else if (bs === "awaited") {
-          rawLine = `● Attendue · ${d.title}`;
-          colorAnsi = "\x1b[33m";
-        } else {
-          const sym = d.kind === "question" ? "?" : "◆";
-          const star = d.outcome === "deferred" ? " " : "*";
-          rawLine = `${sym}${star} ${d.title}`;
-        }
-        const fitted = truncate(rawLine, width);
+        // Same pill as the tree (inc5-6): no "Bloquante" text, no cross.
+        const pill = decisionLevelPill(resolveDecisionLevel(d), this.#glyphStyle);
+        const pillCols = panelDisplayColumns(pill.plain) + 1;
+        const fitted = truncate(d.title, Math.max(0, width - pillCols));
         rows.push({
-          text:
-            isSelected && !this.#monochrome
-              ? this.#styleSgr(fitted, "\x1b[7m" + colorAnsi)
-              : this.#styleSgr(fitted, colorAnsi),
+          text: `${pill.styled} ${
+            isSelected && !this.#monochrome ? this.#styleSgr(fitted, "\x1b[7m") : fitted
+          }`,
           hit: { type: "select-decision", index: idx, decisionId: d.id },
           isSelected,
         });
