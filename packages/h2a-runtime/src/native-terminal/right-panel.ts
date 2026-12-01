@@ -273,6 +273,11 @@ export type RightPanelSession = Readonly<{
    * (loader-computed). Absent or false ⇒ no in-place relaunch of this line.
    */
   resumeConversationVerified?: boolean | undefined;
+  /**
+   * A live agent CLI running OUTSIDE h2a (bare tmux, plain terminal), found by
+   * process and cwd: listed read-only, never attached, driven or relaunched.
+   */
+  unmanaged?: boolean | undefined;
 }>;
 
 /** A dead session of the restore plan carried by the station (S2, plan 09-S2). */
@@ -1472,6 +1477,7 @@ function truncate(text: string, width: number): string {
 
 function formatSessionBadges(session: RightPanelSession): string {
   const tags: string[] = [];
+  if (session.unmanaged) tags.push("non géré");
   if (session.displayedHere) tags.push("ici");
   if (session.controlledElsewhere) tags.push("ailleurs");
   if (session.compatGuard) tags.push("gardée");
@@ -1837,6 +1843,7 @@ function pinStatusAndTags(pin: RightPanelPinnedRow): {
 
 function sessionTagsArray(session: RightPanelSession): string[] {
   const tags: string[] = [];
+  if (session.unmanaged) tags.push("non géré");
   if (session.displayedHere) tags.push("ici");
   if (session.compatGuard) tags.push("gardée");
   if (session.draftRecovery && session.draftRecovery !== "none") {
@@ -2894,14 +2901,12 @@ export class RightPanelController {
         orderedWsNames.push(name);
       };
       // ARCH.md §3 (a): portfolio > workspace > agents > sub-agents.
-      // Show configured workspaces that have agents or Track activity; orphans
-      // with a resolved project/workspace are attached below so no agent ever
-      // appears directly under its portfolio.
+      // EVERY configured workspace has its line, even without a session, so
+      // a project of the portfolio is always visible; orphans with a resolved
+      // project/workspace are attached below so no agent ever appears
+      // directly under its portfolio.
       for (const m of ws.members ?? []) {
-        const name = formatWorkspaceRepoName(m);
-        if (groupKey === "view:inactifs" || agentsByWs.has(name) || wsNamesWithTrackActivity.has(name)) {
-          pushWsName(name);
-        }
+        pushWsName(formatWorkspaceRepoName(m));
       }
       // ARCH.md §3 (a): attach orphans only when the portfolio declares workspaces.
       // Groups without members (legacy fixtures) keep flat agents to preserve
@@ -3014,7 +3019,7 @@ export class RightPanelController {
       }
 
       const restorable = ws.restorable ?? [];
-      if (orderedWsNames.length === 0 && restorable.length === 0) {
+      if (agents.length === 0 && wsNamesWithTrackActivity.size === 0 && restorable.length === 0) {
         if (ws.hydrationState === "unavailable") {
           entries.push({
             nodeKey: `note:${groupKey}:unavailable`,
