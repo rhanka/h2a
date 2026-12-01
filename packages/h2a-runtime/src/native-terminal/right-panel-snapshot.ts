@@ -985,10 +985,7 @@ function readPortfoliosConductorConvIdsCached(home: string): Set<string> {
   if (cached) return cached;
   let result = new Set<string>();
   try {
-    const candidates = [
-      join(home, "src", "ubuntu", "portfolios", "portfolios.json"),
-      "/home/antoinefa/src/ubuntu/portfolios/portfolios.json",
-    ];
+    const candidates = [join(home, "src", "ubuntu", "portfolios", "portfolios.json")];
     for (const candidate of candidates) {
       try {
         const text = readFileSync(candidate, "utf8");
@@ -4359,6 +4356,8 @@ export class RightPanelSnapshotRefresher {
   #snapshot: RightPanelSnapshot;
   #lastRefreshAt: number | undefined;
   #inFlight: Promise<RightPanelSnapshot> | undefined;
+  /** One forced load queued behind the load in flight (see `maybeRefresh`). */
+  #forcedAfterInFlight: Promise<RightPanelSnapshot> | undefined;
   #disposed = false;
   #generation = 0;
 
@@ -4432,7 +4431,17 @@ export class RightPanelSnapshotRefresher {
     ) {
       return undefined;
     }
-    if (this.#inFlight) return this.#inFlight;
+    if (this.#inFlight) {
+      if (!force) return this.#inFlight;
+      // A forced refresh reads the state as of now: a load that started
+      // earlier (before a session ended, say) cannot answer it. One fresh
+      // load is queued behind the one in flight and shared by every caller.
+      this.#forcedAfterInFlight ??= this.#inFlight.then(() => {
+        this.#forcedAfterInFlight = undefined;
+        return this.maybeRefresh(true) ?? this.#snapshot;
+      });
+      return this.#forcedAfterInFlight;
+    }
     this.#lastRefreshAt = nowMs;
     const gen = ++this.#generation;
     const work = this.#load(new Set(this.#seenDecisionKeys))

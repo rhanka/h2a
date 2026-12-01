@@ -1534,6 +1534,24 @@ function restorableRowDetail(row: RightPanelRestorableRow): string {
       : `${motif} · ${state}`;
 }
 
+/**
+ * One restorable row, `· label (detail)`. B-11: when the row overflows, the
+ * label gives way first (ellipsis) so the state that leads the detail stays
+ * readable; the separator column of the left panel (inc5-4) costs one column.
+ */
+function restorableRowLine(indent: string, row: RightPanelRestorableRow, width: number): string {
+  const detail = restorableRowDetail(row);
+  const full = `${indent}· ${row.label} (${detail})`;
+  if (panelDisplayColumns(full) <= width) return full;
+  // The state words that lead the detail, without their code in parentheses.
+  const lead = (detail.split(" · ")[0] ?? detail).split(" (")[0] ?? detail;
+  // indent, "· ", " (", the leading state, then ")" or the ellipsis.
+  const room = width - panelDisplayColumns(indent) - 4 - panelDisplayColumns(lead) - 1;
+  const labelCols = panelDisplayColumns(row.label);
+  if (room < 2 || labelCols <= room) return full;
+  return `${indent}· ${truncateFit(row.label, room, false)} (${detail})`;
+}
+
 export type RestorableGrouping = Readonly<{
   /** Rows shown one by one: those with a relaunch gesture first, in plan order. */
   useful: readonly RightPanelRestorableRow[];
@@ -2926,8 +2944,12 @@ export class RightPanelController {
           agent,
           delegatedExpanded: delegExpanded,
         });
+        // A `whenSelected` row stays listed while the cursor is on its agent
+        // OR on one of these rows: walking onto it must not remove it (the
+        // keyboard would then activate whatever row slid under the cursor).
         const showExtraSelected =
-          this.#selectedNodeKey === `agent:${groupKey}:${agent.agentKey}`;
+          this.#selectedNodeKey === `agent:${groupKey}:${agent.agentKey}` ||
+          (this.#selectedNodeKey?.startsWith(`extra:${groupKey}:${agent.agentKey}:`) ?? false);
         for (const extra of agent.extraRows) {
           if (extra.whenSelected === true && !showExtraSelected) continue;
           entries.push({
@@ -3268,7 +3290,11 @@ export class RightPanelController {
     if (idx < 0) return;
     const entry = entries[idx]!;
     this.#selectedNodeKey = entry.nodeKey;
-    this.#treeCursor = idx;
+    // The selection decides which `whenSelected` rows are listed: leaving an
+    // agent hides its rows and shifts every entry below. Index the cursor in
+    // the tree as it stands once this node is selected.
+    const settled = this.#treeEntries().findIndex((e) => e.nodeKey === nodeKey);
+    this.#treeCursor = settled >= 0 ? settled : idx;
     this.activeTabIndex = entry.wsIndex;
     this.#selectedBottomIndex = 0;
     this.#bottomScrollOffset = 0;
@@ -3903,7 +3929,7 @@ export class RightPanelController {
 
       // restorable row
       const row = entry.row;
-      const body = truncate(`${entry.indent}· ${row.label} (${restorableRowDetail(row)})`, width);
+      const body = truncate(restorableRowLine(entry.indent, row, width), width);
       rows.push({
         text: isSelected && !this.#monochrome ? `\x1b[7m${body}\x1b[0m` : body,
         ...(row.relaunch !== undefined &&
