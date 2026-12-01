@@ -282,7 +282,8 @@ describe("PTY cursor, DSR coordinator, replay filtering, and TTY restoration (fu
     const socketPath = join(dir, "host.sock");
     const registryPath = join(dir, "registry.json");
 
-    // 2a: Claude Code twin under real NativeTerminalHost + runAttach
+    // Trigger each query through the attached terminal after its twin is ready.
+    // A startup query can precede controller acquisition and receive a synthetic CPR.
     {
       const host = new NativeTerminalHost({
         generation: "func-claude",
@@ -296,12 +297,17 @@ describe("PTY cursor, DSR coordinator, replay filtering, and TTY restoration (fu
         'if (process.stdin.isTTY) process.stdin.setRawMode(true);',
         'const replies = [];',
         'process.stdin.on("data", (d) => {',
-        '  replies.push(d.toString("utf8"));',
+        '  const s = d.toString("utf8");',
+        '  if (s === "q") {',
+        '    process.stdout.write("\\x1b[?1049h\\x1b[?1000h\\x1b[?2004h\\x1b[>1u\\x1b[>4;?m\\x1b[5;8H\\x1b[6n");',
+        '    return;',
+        '  }',
+        '  replies.push(s);',
         '  if (replies.join("").includes("R")) {',
         '    process.stdout.write("CLAUDE_CPR=" + JSON.stringify(replies.join("")) + "|");',
         '  }',
         '});',
-        'process.stdout.write("\\x1b[?1049h\\x1b[?1000h\\x1b[?2004h\\x1b[>1u\\x1b[>4;?m\\x1b[5;8H\\x1b[6n");',
+        'process.stdout.write("CLAUDE_READY|");',
         'setInterval(() => {}, 1000);',
       ].join(" ");
 
@@ -334,6 +340,8 @@ describe("PTY cursor, DSR coordinator, replay filtering, and TTY restoration (fu
           { statusBar: { enabled: true, env }, rightPanel: false },
         );
 
+        await waitUntil(() => bridge.getOutput().includes("CLAUDE_READY|"), 4000, "claude attached");
+        bridge.stdin.write("q");
         await waitUntil(() => bridge.getOutput().includes("CLAUDE_CPR="), 4000, "claude CPR reply");
         // NB-5: verify zero bare LF in attached child/status-bar stream
         const attachedOut = bridge.getOutput();
@@ -369,11 +377,15 @@ describe("PTY cursor, DSR coordinator, replay filtering, and TTY restoration (fu
         'let stdinAll = "";',
         'process.stdin.on("data", (d) => {',
         '  const s = d.toString("utf8");',
+        '  if (s === "q") {',
+        '    process.stdout.write("\\x1b[5;12H\\x1b[6n");',
+        '    return;',
+        '  }',
         '  stdinAll += s;',
         '  if (s === "\\x1b") process.stdout.write("GOT_ESC|");',
         '  if (stdinAll.includes("R")) process.stdout.write("CX=" + JSON.stringify(stdinAll) + "|");',
         '});',
-        'setTimeout(() => process.stdout.write("\\x1b[5;12H\\x1b[6n"), 50);',
+        'process.stdout.write("CODEX_READY|");',
         'setInterval(() => {}, 1000);',
       ].join(" ");
       const bridge = makeFakeTtyBridge(100, 24);
@@ -404,6 +416,8 @@ describe("PTY cursor, DSR coordinator, replay filtering, and TTY restoration (fu
           } as unknown as NativeTerminalAttachRuntime,
           { statusBar: { enabled: true, env }, rightPanel: false },
         );
+        await waitUntil(() => bridge.getOutput().includes("CODEX_READY|"), 4000, "codex attached");
+        bridge.stdin.write("q");
         await waitUntil(() => bridge.getOutput().includes("CX="), 4000, "codex CPR");
         bridge.stdin.write("\x1b");
         await waitUntil(() => bridge.getOutput().includes("GOT_ESC|"), 4000, "codex single ESC");
