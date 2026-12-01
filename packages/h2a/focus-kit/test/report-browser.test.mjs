@@ -13,7 +13,8 @@ test('benchmark report retains tables, charts, glossary, citations and appendix 
   try {
     const doc = JSON.parse(readFileSync(new URL('../../../focus/tests/fixtures/benchmark-report.json', import.meta.url), 'utf8'));
     doc.sections[1].markdown += '\n| Texte | <img src=x onerror=alert> |';
-    const boundedCell = `${'Mesure stable. '.repeat(15)}\\| ${'Mesure stable. '.repeat(14)}Fin.`;
+    const sentence = 'mesure '.repeat(12) + 'stable.';
+    const boundedCell = `${sentence} \\| ${sentence} Une ${sentence}`;
     doc.sections[1].markdown += `\n| Pipe \\| littéral | ${boundedCell} |`;
     const output = join(root, 'report.html');
     writeFileSync(output, buildFocusDossier(doc));
@@ -34,7 +35,7 @@ test('benchmark report retains tables, charts, glossary, citations and appendix 
       const escapedRow = page.locator('#table tbody tr').last();
       assert.equal(await escapedRow.locator('td').count(), 2);
       assert.deepEqual(await escapedRow.locator('td').allTextContents(), ['Pipe | littéral', boundedCell.replace('\\|', '|')]);
-      assert.equal((await escapedRow.locator('td').last().innerText()).split(/\s+/).length, 60);
+      assert.equal((await escapedRow.locator('td').last().innerText()).split(/\s+/).filter(word => /\p{L}/u.test(word)).length, 40);
       for (const word of ['Mesure', 'Détection']) {
         const lineCount = await page.locator('#table th, #table td').filter({ hasText: new RegExp(`^${word}$`) }).evaluate(cell => {
           const range = document.createRange(); range.selectNodeContents(cell);
@@ -81,9 +82,10 @@ test('HTML-like table text is displayed at 60 words and refused at 61 by both re
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
     page.setDefaultTimeout(2000);
     const renderer = readFileSync(new URL('../renderer.html', import.meta.url), 'utf8');
+    const measuredWords = (n, first) => Array.from({ length: n }, (_, i) => i === first || i === first + 20 ? 'stable.' : 'stable').join(' ');
     for (const words of [60, 61]) for (const cell of [
-      `<${Array(words).fill('stable.').join(' ')}>`,
-      `<span title=" ${Array(words - 3).fill('stable.').join(' ')} ">`,
+      `<${measuredWords(words, 19)}>`,
+      `<span title=" ${measuredWords(words - 2, 17)} ">`,
     ]) {
       const doc = JSON.parse(readFileSync(new URL('../../../focus/tests/fixtures/benchmark-report.json', import.meta.url), 'utf8'));
       doc.sections[1].markdown = `| ${cell} | Observation |\n| --- | --- |\n| ${cell} | Stable |`;
@@ -94,19 +96,62 @@ test('HTML-like table text is displayed at 60 words and refused at 61 by both re
       const refusal = words === 61 ? page.waitForEvent('pageerror') : null;
       await page.goto(pathToFileURL(output).href);
       if (refusal) {
-        assert.match((await refusal).message, /cell_max_60_words.*found 61 words/);
+        assert.match((await refusal).message, /block_word_limit.*found 61 words/);
         assert.equal(await page.locator('#table table').count(), 0);
-        assert.throws(() => buildFocusDossier(doc), /cell_max_60_words.*found 61 words/);
+        assert.throws(() => buildFocusDossier(doc), /block_word_limit.*found 61 words/);
         continue;
       }
       await page.getByRole('heading', { name: doc.title }).waitFor();
       for (const selector of ['#table th:first-child', '#table td:first-child']) {
         const rendered = await page.locator(selector).innerText();
         assert.equal(rendered, cell);
-        assert.equal(rendered.trim().split(/\s+/).length, words);
+        assert.equal(rendered.trim().split(/\s+/).filter(word => /\p{L}/u.test(word)).length, words);
         assert.equal(await page.locator(`${selector} *`).count(), 0);
       }
       assert.doesNotThrow(() => buildFocusDossier(doc));
     }
   } finally { await browser?.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test('decision and report pages render the same titled paragraphs and list items offline', async () => {
+  const decision = JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url), 'utf8'));
+  const report = JSON.parse(readFileSync(new URL('../../../focus/tests/fixtures/benchmark-report.json', import.meta.url), 'utf8'));
+  decision.sections.find(s => s.kind === 'optionSet').options[0].body = 'Consulter le [guide](https://example.org/PDF).';
+  const root = mkdtempSync(join(tmpdir(), 'focus-prose-'));
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const context = await browser.newContext({ offline: true, viewport: { width: 390, height: 844 } });
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    for (const doc of [decision, report]) for (const renderer of ['svelte', 'vue']) {
+      const section = doc.sections.find(s => s.kind === 'prose');
+      section.markdown = '## Tri des fiches\n\n### Résultats\n\n**Mesure.** Sur 1 705 fiches, 126 sont classées vides.\nElles représentent 82 copies distinctes.\n\n- Vérifier les copies locales.\n- Mesurer le coût du navigateur.';
+      // This 21-word sentence verifies the host setting at build time and on reopening.
+      section.markdown += '\n\n' + Array(21).fill('mesure').join(' ') + '.';
+      assert.throws(() => buildFocusDossier(doc, { renderer }), /sentence_word_limit/);
+      const html = buildFocusDossier(doc, { renderer, proseLimits: { body: { maxSentenceWords: 21 } } });
+      const file = join(root, renderer + '-' + section.id + '.html');
+      writeFileSync(file, html);
+      for (const width of [390, 1440]) {
+        await page.setViewportSize({ width, height: 844 });
+        await page.goto(pathToFileURL(file).href);
+        const prose = page.locator('#' + section.id);
+        await prose.getByRole('heading', { level: 3, name: 'Résultats' }).waitFor();
+        assert.equal(await prose.getByRole('heading', { level: 2, name: 'Tri des fiches' }).count(), 1);
+        assert.equal(await prose.locator('p').first().innerText(), 'Mesure. Sur 1 705 fiches, 126 sont classées vides. Elles représentent 82 copies distinctes.');
+        assert.equal(await prose.locator('p strong').first().innerText(), 'Mesure.');
+        assert.deepEqual(await prose.locator('ul > li').allTextContents(), ['Vérifier les copies locales.', 'Mesurer le coût du navigateur.']);
+        if (doc === decision) {
+          assert.equal(await page.locator('.option-card a').count(), 0);
+          assert.match(await page.locator('.option-card').first().innerText(), /Consulter le guide/);
+        }
+        assert.doesNotMatch(await prose.innerText(), /\*\*|##|En bref/);
+      }
+    }
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    rmSync(root, { recursive: true, force: true });
+  }
 });

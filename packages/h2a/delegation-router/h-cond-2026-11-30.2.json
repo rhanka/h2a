@@ -1,0 +1,252 @@
+{
+  "$schemaComment": "h-cond delegation-router policy, lot 1: local routing decision. Versioned config — never hardcoded in code. Rules name model CLASSES (no frozen target by default); the selector resolves them to exact launch targets plus the live snapshot. Pinning one model stays possible per request, never by default. Opus never designs nor re-reads.",
+  "version": 1,
+  "policyRevision": "h-cond/2026-11-30.2",
+  "previousRevision": {
+    "id": "h-cond/2026-11-30.1",
+    "source": "owner:2187",
+    "assignments": {
+      "design": "Astra 6.2",
+      "spec_review": "Carbon",
+      "build": "Muse 1.3",
+      "code_review": "Opus 5.5"
+    }
+  },
+  "activity": "sentropic",
+  "conductor": "h-cond",
+  "project": "h2a",
+  "review": {
+    "count": 1,
+    "distinctEffectiveModel": true,
+    "source": "owner:2030"
+  },
+  "snapshotMaxAgeH": 24,
+  "classes": {
+    "ia_max": {
+      "description": "IA Max de chaque fournisseur sauf Mistral : brainstorm, archi, spec, plan et revue independante. Track 01M8MCF9FXMJWA8JVWTDETQKQE.",
+      "members": ["fable", "astra", "carbon", "wonder_full"]
+    },
+    "builder_very_simple": {
+      "description": "Classe builder tres simple : ember xhigh, hydrogen high.",
+      "members": [
+        { "model": "muse-ember-1.0", "effort": "xhigh", "attested": true, "note": "h2a-run skill; Muse Ember for very simple highly parallel builds" },
+        { "model": "hydrogen", "effort": "high", "attested": true, "note": "agy Hydrogen; shares the agy login with Carbon/Neon" }
+      ]
+    },
+    "builder_simple": {
+      "description": "Classe builder simple : spark xhigh, sol 6.2 medium, neon medium.",
+      "members": [
+        { "model": "muse-spark-1.3", "effort": "xhigh", "attested": true, "note": "h2a-run skill; h2a builder (Muse back for builds)" },
+        { "model": "gpt-6.2-sol", "effort": "medium", "attested": true, "note": "h2a-run skill" },
+        { "model": "neon", "effort": "medium", "attested": true, "note": "agy Neon; shares the agy login" }
+      ]
+    },
+    "builder_complex": {
+      "description": "Classe builder complexe : spark xhigh, sol 6.2 xhigh, neon high.",
+      "members": [
+        { "model": "muse-spark-1.3", "effort": "xhigh", "attested": true, "note": "h2a-run skill; max intent maps to xhigh native" },
+        { "model": "gpt-6.2-sol", "effort": "xhigh", "attested": true, "note": "h2a-run skill" },
+        { "model": "neon", "effort": "high", "attested": true, "note": "agy Neon" }
+      ]
+    },
+    "author_fable": {
+      "description": "Author fallback Fable 5.2 (pre-cutover).",
+      "members": ["fable"]
+    },
+    "author_astra": {
+      "description": "Conception : Astra 6.2, alternating with Carbon.",
+      "members": ["astra"]
+    },
+    "author_carbon": {
+      "description": "Conception alternance : Carbon high when Astra exhausted.",
+      "members": ["carbon"]
+    },
+    "author_wonder": {
+      "description": "Allowed in principle, outside the automatic author sequence (no automatic grant).",
+      "members": ["wonder_full"]
+    },
+    "design_carbon": {
+      "description": "Design review primary : Carbon high.",
+      "members": ["carbon"]
+    },
+    "design_wonder": {
+      "description": "Design review fallback : Muse Wonder Full max, different from the author.",
+      "members": ["wonder_full"]
+    },
+    "design_astra": {
+      "description": "Design review second fallback : Astra 6.2 max.",
+      "members": ["astra"]
+    },
+    "design_fable": {
+      "description": "Allowed in principle, outside the automatic design-review sequence.",
+      "members": ["fable"]
+    },
+    "code_agy": {
+      "description": "Code and increment review : Neon or Hydrogen (agy). Owner 30/11.",
+      "members": ["neon", "hydrogen"]
+    },
+    "code_muse": {
+      "description": "Code review fallback when agy exhausted : Muse Wonder Full or Muse 1.3.",
+      "members": ["wonder_full", "spark"]
+    }
+  },
+  "retired": [
+    { "model": "gpt-5.6-terra", "reason": "Terra abandonne. Track 01M8MCF9FXMJWA8JVWTDETQKQE.", "since": "h-cond/2026-11-30.1" }
+  ],
+  "targets": {
+    "fable": {
+      "label": "Fable 5.2",
+      "model": "claude-fable-5-2",
+      "profile": "claude",
+      "maxEffort": "xhigh",
+      "classes": ["ia_max"],
+      "aliases": ["fable", "fable-5.2"],
+      "source": "owner:1699"
+    },
+    "astra": {
+      "label": "Astra 6.2",
+      "model": "gpt-6.2-astra",
+      "profile": "codex",
+      "maxEffort": "max",
+      "classes": ["ia_max"],
+      "aliases": ["astra", "astra-6.2"],
+      "source": "owner:2037"
+    },
+    "carbon": {
+      "label": "Carbon",
+      "model": "gemini-4-carbon",
+      "profile": "agy",
+      "maxEffort": "high",
+      "classes": ["ia_max"],
+      "aliases": ["carbon", "gemini-carbon", "gemini-4-carbon"],
+      "source": "owner:2037"
+    },
+    "wonder_full": {
+      "label": "Wonder Full",
+      "model": "muse-wonder-full-1.0",
+      "profile": "muse",
+      "maxEffort": "max",
+      "classes": ["ia_max"],
+      "aliases": ["wonder-full", "wonder_full", "wonder"],
+      "source": "owner:2102"
+    },
+    "spark": {
+      "label": "Spark",
+      "model": "muse-spark-1.3",
+      "profile": "muse",
+      "maxEffort": "xhigh",
+      "classes": ["builder_simple", "builder_complex"],
+      "aliases": ["spark", "muse-spark"],
+      "source": "owner:1699"
+    },
+    "ember": {
+      "label": "Ember",
+      "model": "muse-ember-1.0",
+      "profile": "muse",
+      "maxEffort": "xhigh",
+      "classes": ["builder_very_simple"],
+      "aliases": ["ember", "muse-ember"],
+      "source": "item:01M8N7K28RW8X4XH4881H7F035"
+    },
+    "sol": {
+      "label": "Sol 6.2",
+      "model": "gpt-6.2-sol",
+      "profile": "codex",
+      "maxEffort": "max",
+      "classes": ["builder_simple", "builder_complex"],
+      "aliases": ["sol", "sol-6.2"],
+      "source": "track:01M8MCF9FXMJWA8JVWTDETQKQE"
+    },
+    "neon": {
+      "label": "Neon",
+      "model": "neon",
+      "profile": "agy",
+      "maxEffort": "high",
+      "classes": ["builder_simple", "builder_complex"],
+      "aliases": ["neon"],
+      "source": "owner:2187"
+    },
+    "hydrogen": {
+      "label": "Hydrogen",
+      "model": "hydrogen",
+      "profile": "agy",
+      "maxEffort": "high",
+      "classes": ["builder_very_simple"],
+      "aliases": ["hydrogen"],
+      "source": "owner:2187"
+    },
+    "opus": {
+      "label": "Opus 5.5",
+      "model": "claude-opus-5-5",
+      "profile": "claude",
+      "maxEffort": "xhigh",
+      "classes": [],
+      "aliases": ["opus", "opus-5.5"],
+      "source": "owner:2102"
+    }
+  },
+  "roles": {
+    "archi": ["fable", "astra", "carbon", "wonder_full"],
+    "builder": ["spark", "ember", "sol", "neon", "hydrogen", "wonder_full"]
+  },
+  "taskRules": {
+    "design": "author",
+    "dossier": "author",
+    "spec_review": "designReview",
+    "dossier_review": "designReview",
+    "code_review": "codeReview",
+    "build": "build"
+  },
+  "rules": {
+    "author": {
+      "role": "archi",
+      "allowClasses": ["author_fable", "author_astra", "author_carbon", "author_wonder"],
+      "denyClasses": [],
+      "order": [
+        { "class": "author_fable" },
+        { "class": "author_astra", "afterClass": "author_fable", "on": ["quota_exhausted"] },
+        { "class": "author_carbon", "afterClass": "author_astra", "on": ["quota_exhausted"] }
+      ],
+      "sources": ["owner:1699", "owner:2037", "owner:2102", "track:01M8MCF9FXMJWA8JVWTDETQKQE", "item:01M8N7K28RW8X4XH4881H7F035"],
+      "note": "Fable then Astra (architecture/conception) when Fable is exhausted; Carbon alternates when Astra is exhausted. Wonder Full allowed in principle, no automatic author grant."
+    },
+    "designReview": {
+      "role": "archi",
+      "review": true,
+      "effort": "max",
+      "allowClasses": ["design_carbon", "design_wonder", "design_astra", "design_fable"],
+      "denyClasses": [],
+      "order": [
+        { "class": "design_carbon" },
+        { "class": "design_wonder", "afterClass": "design_carbon", "on": ["quota_exhausted", "agy_auth_required", "same_author"] },
+        { "class": "design_astra", "afterClass": "design_wonder", "on": ["quota_exhausted", "agy_auth_required", "same_author"] }
+      ],
+      "sources": ["owner:2030", "owner:2037", "owner:2064", "owner:2102", "incident:2103", "track:01M8MCF9FXMJWA8JVWTDETQKQE", "item:01M8N7K28RW8X4XH4881H7F035"],
+      "note": "Carbon reviews first at high native; Wonder Full max when Carbon is blocked by quota, auth or same author; Astra max as second fallback. Opus never reviews."
+    },
+    "codeReview": {
+      "role": "builder",
+      "review": true,
+      "allowClasses": ["code_agy", "code_muse"],
+      "denyClasses": [],
+      "order": [
+        { "class": "code_agy" },
+        { "class": "code_muse", "afterClass": "code_agy", "on": ["quota_exhausted", "agy_auth_required", "same_author", "availability_unknown", "account_unbound"] }
+      ],
+      "sources": ["owner:2102", "owner:2187", "track:01M8MCF9FXMJWA8JVWTDETQKQE", "item:01M8N8MA6QSW76RKAEBHA4SES9"],
+      "note": "Neon or Hydrogen review code and increments; Wonder Full or Spark when agy is exhausted. Opus never designs nor re-reads."
+    },
+    "build": {
+      "role": "builder",
+      "allowClasses": ["builder_simple", "builder_complex", "builder_very_simple"],
+      "denyClasses": [],
+      "order": [
+        { "class": "builder_simple" },
+        { "class": "builder_complex", "afterClass": "builder_simple", "on": ["quota_exhausted", "agy_auth_required", "availability_unknown", "account_unbound", "effort_unsupported", "model_unattested"] },
+        { "class": "builder_very_simple", "afterClass": "builder_complex", "on": ["quota_exhausted", "agy_auth_required", "availability_unknown", "account_unbound", "effort_unsupported", "model_unattested"] }
+      ],
+      "sources": ["owner:1699", "track:01M8MCF9FXMJWA8JVWTDETQKQE", "item:01M8MQTVQ8M1DHTG4MFTA780B2", "item:01M8N7K28RW8X4XH4881H7F035"],
+      "note": "Spark xhigh builds by default; Sol, Neon and Hydrogen permitted; Ember xhigh for very simple highly parallel builds."
+    }
+  }
+}

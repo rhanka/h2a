@@ -74,8 +74,7 @@ function buildHeavyGenericScene(sceneIdx, nodeCount = 30, edgeCount = 45) {
       profile: "generic@1",
       type: "container",
       attributes: {
-        name: textAttr(`Zone ${i + 1}`),
-        kicker: textAttr(`Layer ${i + 1}`)
+        name: textAttr(`Zone ${i + 1}`)
       }
     };
   }
@@ -90,9 +89,7 @@ function buildHeavyGenericScene(sceneIdx, nodeCount = 30, edgeCount = 45) {
       profile: "generic@1",
       type: "node",
       attributes: {
-        name: textAttr(`Node ${sceneIdx + 1}.${i + 1}`),
-        kicker: textAttr(`Tier ${grp + 1}`),
-        description: textAttr(`Synthetic component ${i + 1}.`)
+        name: textAttr(`Node ${sceneIdx + 1}.${i + 1}`)
       }
     };
     const cid = `relation:contains-${sceneIdx}-${i}`;
@@ -153,7 +150,6 @@ function buildHeavyDossier({ sceneCount = 3, nodesPerScene = 30, edgesPerScene =
       id: `diagram_${s}`,
       targetRef: `diagram_${s}`,
       kind: "diagram",
-      diagramType: "architecture",
       syntax: "mermaid",
       source: "flowchart LR\n  A[Start] --> B[End]",
       scene,
@@ -172,6 +168,10 @@ function buildHeavyDossier({ sceneCount = 3, nodesPerScene = 30, edgesPerScene =
 
 function loadTwoLevelScene(linkCount) {
   const full = JSON.parse(readFileSync(TWO_LEVEL_FIXTURE_PATH, "utf8"));
+  // The legacy fixture contains presentation fields outside the DS generic@1 profile.
+  for (const entity of Object.values(full.entities)) {
+    entity.attributes = { name: entity.attributes.name };
+  }
   const relations = {};
   for (const [id, rel] of Object.entries(full.relations)) {
     if (rel.type !== "link") {
@@ -197,7 +197,6 @@ function buildTwoLevelDossier(linkCount, ref = `dec-two-level-${linkCount}`) {
     id: `diagram_2level_${linkCount}`,
     targetRef: `diagram_2level_${linkCount}`,
     kind: "diagram",
-    diagramType: "architecture",
     syntax: "mermaid",
     source: "flowchart LR\n  A[Domain] --> B[Service]",
     scene,
@@ -344,8 +343,8 @@ test("async build compiles heavy 3x30x45 generic@1 dossier via submit/result wit
     );
     const inProcEnvelope = parseEnvelopePayload(inProcOutcome.html);
     for (const s of ["diagram_0", "diagram_1", "diagram_2"]) {
-      assert.equal(inProcEnvelope.diagrams[s].wide.problems.length, 0);
-      assert.equal(inProcEnvelope.diagrams[s].narrow.problems.length, 0);
+      assert.equal(inProcEnvelope.diagramRefusals[s], undefined);
+      assert.ok(inProcEnvelope.document.sections.find(section => section.id === s)?.scene);
     }
 
     const input = join(workspace, "heavy-3x30x45.json");
@@ -378,17 +377,10 @@ test("async build compiles heavy 3x30x45 generic@1 dossier via submit/result wit
       const html = readFileSync(output, "utf8");
       const envelope = parseEnvelopePayload(html);
       for (const s of ["diagram_0", "diagram_1", "diagram_2"]) {
-        const rendered = envelope.diagrams[s];
-        assert.ok(rendered, `rendered diagram ${s} must be present`);
-        assert.equal(rendered.wide.problems.length, 0, `${s} wide variant must have 0 geometry problems`);
-        assert.equal(rendered.narrow.problems.length, 0, `${s} narrow variant must have 0 geometry problems`);
-        assert.equal(
-          rendered.wide.cards.length + rendered.wide.zones.length,
-          30,
-          `${s} must preserve all 30 entities (cards + zones)`
-        );
-        assert.equal(rendered.wide.edges.length, 45, `${s} must route all 45 edges`);
-        assert.match(rendered.wide.svg, /<svg\b/);
+        const { scene } = envelope.document.sections.find(section => section.id === s);
+        assert.equal(envelope.diagramRefusals[s], undefined);
+        assert.equal(Object.keys(scene.entities).length, 30);
+        assert.equal(Object.values(scene.relations).filter(relation => relation.type === "link").length, 45);
       }
       assert.ok(
         totalElapsed < 15_000,
@@ -407,16 +399,11 @@ test("2-level 27-entity generic@1 curve (0/6/12/20/45 links) renders cleanly wit
     const outcome = buildFocusDossierWithDiagnostics(doc);
     const elapsed = performance.now() - t0;
     const envelope = parseEnvelopePayload(outcome.html);
-    const rendered = envelope.diagrams[`diagram_2level_${linkCount}`];
-    assert.ok(rendered, `rendered 2-level diagram at ${linkCount} links must exist`);
-    assert.equal(rendered.wide.problems.length, 0, `2-level ${linkCount} wide must have 0 problems`);
-    assert.equal(rendered.narrow.problems.length, 0, `2-level ${linkCount} narrow must have 0 problems`);
-    assert.equal(rendered.wide.cards.length + rendered.wide.zones.length, 27);
-    assert.equal(rendered.narrow.cards.length + rendered.narrow.zones.length, 27);
-    assert.equal(rendered.wide.edges.length, linkCount);
-    assert.equal(rendered.narrow.edges.length, linkCount);
-    assert.match(rendered.wide.svg, /<svg\b/);
-    assert.match(rendered.narrow.svg, /<svg\b/);
+    const id = "diagram_2level_" + linkCount;
+    const { scene } = envelope.document.sections.find(section => section.id === id);
+    assert.equal(envelope.diagramRefusals[id], undefined);
+    assert.equal(Object.keys(scene.entities).length, 27);
+    assert.equal(Object.values(scene.relations).filter(relation => relation.type === "link").length, linkCount);
     assert.ok(
       elapsed < 5_000,
       `2-level 27-entity scene (${linkCount} links) exceeded 5s budget: ${elapsed.toFixed(1)}ms`

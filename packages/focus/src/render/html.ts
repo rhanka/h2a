@@ -8,6 +8,8 @@
  * emission. The renderer core owns structure only; hosts own sanitization/styling.
  */
 
+import { renderProse, renderInlineProse, escapeProse as escapeHtml } from "./prose.js";
+import type { ProseLengthOptions } from "../validation/index.js";
 import { preparePresentation } from "./presentation.js";
 import { evidenceIndex, bibliography, reportAnnexes } from './evidence.js';
 import { validateThemeCss, validateThemeId } from "./theme.js";
@@ -23,20 +25,12 @@ import type { HtmlRenderHooks } from "./hooks.js";
 
 /** Optional configuration for {@link renderHtml}. */
 export interface HtmlRenderOptions {
+  readonly proseLimits?: ProseLengthOptions;
   /** Validated CSS text inlined into `<style data-focus-theme>` after base styles. */
   readonly themeCss?: string;
   /** Optional theme identifier set as `data-theme="<id>"` on the root `<article>`. */
   readonly themeId?: string;
 }
-
-/** Minimal HTML text escaping for attribute/text content the renderer itself emits. */
-const escapeHtml = (value: string): string =>
-  value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
 
 const renderInputsAndCriterion = (
   inputs: readonly SectionInput[] | undefined,
@@ -66,15 +60,15 @@ const renderQuestion = (
   const parts = [
     `<p class="focus-q"><strong>Q:</strong> ${escapeHtml(q.question)} <em>(${escapeHtml(q.state)})</em></p>`,
   ];
-  if (q.context !== undefined) parts.push(`<p class="focus-context">${escapeHtml(q.context)}</p>`);
+  if (q.context !== undefined) parts.push(`<div class="focus-context">${renderProse(q.context)}</div>`);
   if (q.readingTimeMinutes !== undefined) parts.push(`<p class="focus-reading-time">Reading time: ${q.readingTimeMinutes} min</p>`);
   if (q.recommendedAnswer !== undefined) {
     parts.push(
-      `<p class="focus-preco">préco: ${escapeHtml(q.recommendedAnswer)}</p>`,
+      `<p class="focus-preco">préco: ${renderInlineProse(q.recommendedAnswer)}</p>`,
     );
   }
   if (q.answer !== undefined) {
-    parts.push(`<p class="focus-answer">answer: ${escapeHtml(q.answer)}</p>`);
+    parts.push(`<p class="focus-answer">answer: ${renderInlineProse(q.answer)}</p>`);
   }
   const extra = renderInputsAndCriterion(q.inputs, q.completionCriterion);
   if (extra !== "") parts.push(extra);
@@ -91,13 +85,13 @@ const renderOptionSet = (
   const items = s.options.map((o) => {
     const comment =
       o.annotationComment !== undefined
-        ? ` <span class="focus-option-comment">— ${escapeHtml(o.annotationComment)}</span>`
+        ? ` <span class="focus-option-comment">— ${renderInlineProse(o.annotationComment)}</span>`
         : "";
     const body =
       o.body !== undefined
-        ? `<div class="focus-option-body">${escapeHtml(o.body)}</div>`
+        ? `<div class="focus-option-body">${renderInlineProse(o.body)}</div>`
         : "";
-    return `<li class="focus-option" data-annotation="${escapeHtml(o.annotation)}"><strong>${escapeHtml(o.label)}</strong><p class="focus-consequence">${escapeHtml(o.consequence ?? "")}</p>${comment}${body}</li>`;
+    return `<li class="focus-option" data-annotation="${escapeHtml(o.annotation)}"><strong>${escapeHtml(o.label)}</strong><p class="focus-consequence">${renderInlineProse(o.consequence ?? "")}</p>${comment}${body}</li>`;
   });
   return `<section class="focus-optionset">${head}<ul>${items.join("")}</ul></section>`;
 };
@@ -129,7 +123,7 @@ const renderNode = (node: FocusNode, hooks: HtmlRenderHooks): string => {
     case "optionSet":
       return renderOptionSet(node);
     case "outcome":
-      return `<section class="focus-outcome" data-modality="${escapeHtml(node.modality)}"><h3>Outcome (${escapeHtml(node.modality)})</h3><p>${escapeHtml(node.statement)}</p></section>`;
+      return `<section class="focus-outcome" data-modality="${escapeHtml(node.modality)}"><h3>Outcome (${escapeHtml(node.modality)})</h3>${renderProse(node.statement)}</section>`;
     case "amendmentTrace":
       return renderAmendmentTrace(node.steps);
     case "diagram":
@@ -149,15 +143,15 @@ const renderAffordances = (affordances: readonly Affordance[]): string => {
 /** Render a decision-dossier document to a sanitized HTML string. */
 export const renderHtml = (
   doc: FocusDocument,
-  hooks: HtmlRenderHooks,
+  hooks: HtmlRenderHooks = { renderMarkdown: renderProse, sanitizeHtml: html => html },
   options: HtmlRenderOptions = {},
 ): string => {
   const themeId = options.themeId !== undefined ? validateThemeId(options.themeId) : undefined;
   const themeCss = options.themeCss !== undefined ? validateThemeCss(options.themeCss) : undefined;
-  doc = preparePresentation(doc);
+  doc = preparePresentation(doc, options.proseLimits);
   const r = doc.readability!;
   const readability = `<section class="focus-readability"><h2>Owner request</h2><blockquote>${escapeHtml(r.ownerRequestQuote!)}</blockquote>` +
-    `<h2>Stakes</h2><p>${escapeHtml(r.stakes!)}</p><p>Reading budget: ${r.readingBudgetMinutes} min (${escapeHtml(r.stakesLevel!)} stakes)</p>` +
+    `<h2>Stakes</h2>${renderProse(r.stakes!)}<p>Reading budget: ${r.readingBudgetMinutes} min (${escapeHtml(r.stakesLevel!)} stakes)</p>` +
     (r.glossary?.length ?
       `<style>@media print { .focus-glossary { color: #000; background: #fff; } .focus-glossary::details-content { display: block; content-visibility: visible; } }</style>` +
       `<details class="focus-glossary"><summary>Glossary (${r.glossary.length} ${r.glossary.length === 1 ? 'term' : 'terms'})</summary><dl>${r.glossary.map((entry) => `<dt id="glossary-${escapeHtml(encodeURIComponent(entry.term))}">${escapeHtml(entry.term)}</dt><dd>${escapeHtml(entry.definition)}</dd>`).join("")}</dl></details>` : "") + "</section>";

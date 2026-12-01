@@ -566,7 +566,7 @@ test("FA-H1: h2a_focus_check descriptor, identity-independence, R2-R6/bounds, pa
   });
 });
 
-test("h2a_focus_build returns linear_chain_as_architecture_cards warnings on architecture chains and [] on workflows", async () => {
+test("h2a_focus_build refuses the removed diagramType and keeps DS layout diagnostics structured", async () => {
   await withWorkspaceAsync(async ({ workspaceRoot, workspace, storeRoot }) => {
     const server = createMcpServer({ root: storeRoot, workspaceRoot });
     const base = readFixture("dossier.template.json");
@@ -598,11 +598,13 @@ test("h2a_focus_build returns linear_chain_as_architecture_cards warnings on arc
     const archInput = join(workspace, "arch-chain.json");
     const archOutput = join(workspace, "arch-chain.html");
     writeFileSync(archInput, JSON.stringify(archDoc), "utf8");
+    const checked = await server.callTool("h2a_focus_check", { input: archInput });
+    assert.equal(checked.ok, false);
+    assert.match(checked.error, /diagramType was removed.*scene\.profileRefs/);
     const archRes = await server.callTool("h2a_focus_build", { input: archInput, output: archOutput });
-    assert.equal(archRes.ok, true, JSON.stringify(archRes));
-    assert.deepEqual(archRes.warnings, [
-      'linear_chain_as_architecture_cards: ecosystem (4 nodes, 0 containers) — set diagramType "workflow" if this describes a process'
-    ]);
+    assert.equal(archRes.ok, false);
+    assert.match(archRes.error, /diagramType was removed.*scene\.profileRefs/);
+    assert.equal(existsSync(archOutput), false);
 
     const refusedDoc = structuredClone(base);
     refusedDoc.sections.find((s) => s.kind === "diagram").scene = {

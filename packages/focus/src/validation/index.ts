@@ -21,10 +21,9 @@
 import { validateDecisionDossierReadability } from "./readability.js";
 import type { ReadabilityOptions } from "./readability.js";
 import { checkEvidence } from './evidence.js';
-export { READABILITY_LIMITS, READABILITY_BUDGETS, validateDecisionDossierReadability } from "./readability.js";
-export type { ReadabilityOptions, ReadabilityProfile } from "./readability.js";
+export { PROSE_LIMITS, READABILITY_LIMITS, READABILITY_BUDGETS, validateDecisionDossierReadability } from "./readability.js";
+export type { ProseLimits, ProseLengthOptions, ReadabilityOptions, ReadabilityProfile } from "./readability.js";
 
-import { DIAGRAM_TYPES } from "../model.js";
 import type {
   Affordance,
   AmendmentStep,
@@ -32,7 +31,6 @@ import type {
   DecisionDossierDocument,
   DecisionDossierDocumentV1,
   DiagramSyntax,
-  DiagramType,
   DossierReadability,
   FocusNode,
   FocusDocument,
@@ -65,15 +63,15 @@ export const DOSSIER_V1_1_SCHEMA_ID =
 export const DOSSIER_V2_1_SCHEMA_ID =
   "urn:sentropic:focus:DecisionDossierDocument:2.1.0";
 
-/** Additive v1.2.0 schema ID (closed Archify diagramType classification). */
+/** Decision dossier v1 schema ID. */
 export const DOSSIER_V1_2_SCHEMA_ID =
   "urn:sentropic:focus:DecisionDossierDocument:1.2.0";
 
-/** Additive v2.2.0 schema ID (v2 embedded evidence + 1.2.0 diagramType extension). */
+/** Decision dossier v2 schema ID with embedded evidence. */
 export const DOSSIER_V2_2_SCHEMA_ID =
   "urn:sentropic:focus:DecisionDossierDocument:2.2.0";
 
-/** Additive ReportDocument 1.1.0 schema ID (closed Archify diagramType classification). */
+/** Informational report schema ID. */
 export const REPORT_V1_1_SCHEMA_ID =
   "urn:sentropic:focus:ReportDocument:1.1.0";
 
@@ -434,19 +432,20 @@ const checkSectionNode = (
       };
     }
     case "diagram": {
+      if (Object.hasOwn(value, "diagramType")) {
+        issues.push(issue(`${path}.diagramType`, "unknown_field",
+          "diagramType was removed; remove the field and declare the diagram-core profile in scene.profileRefs"));
+        return undefined;
+      }
       const node = checkClosedObject(
         value, path,
-        ["kind", "id", "targetRef", "diagramType", "syntax", "source", "sourceRef", "renderComponent", "alt", "scene"],
+        ["kind", "id", "targetRef", "syntax", "source", "sourceRef", "renderComponent", "alt", "scene"],
         ["kind", "id", "targetRef", "alt"],
         ["id", "targetRef", "source", "sourceRef", "renderComponent", "alt"],
         issues,
       );
       if (node === undefined) return undefined;
       checkNonBlank(node["alt"], `${path}.alt`, issues);
-      const hasDiagramType = node["diagramType"] !== undefined;
-      if (hasDiagramType) {
-        checkEnum(node["diagramType"], `${path}.diagramType`, DIAGRAM_TYPES, issues);
-      }
       const hasSource = node["source"] !== undefined;
       const hasSourceRef = node["sourceRef"] !== undefined;
       const hasSyntax = node["syntax"] !== undefined;
@@ -464,7 +463,7 @@ const checkSectionNode = (
       if (hasRenderComponent && typeof node["renderComponent"] === "string" && !RENDER_COMPONENT_PATTERN.test(node["renderComponent"])) {
         issues.push(issue(`${path}.renderComponent`, "invalid_type", "expected a component identifier matching /^[A-Za-z][A-Za-z0-9-]*$/"));
       }
-      // Opaque diagram-core JSON; its authoritative schema will be pinned when published.
+      // The pinned DS renderer validates the diagram-core scene.
       if (hasScene && !isRecord(node["scene"])) {
         issues.push(issue(`${path}.scene`, "invalid_type", "expected a diagram-core SemanticDocument object"));
       }
@@ -499,7 +498,6 @@ const checkSectionNode = (
           kind: "diagram",
           id: node["id"] as string,
           targetRef: node["targetRef"] as string,
-          ...(hasDiagramType ? { diagramType: node["diagramType"] as DiagramType } : {}),
           syntax: node["syntax"] as DiagramSyntax,
           source: node["source"] as string,
           alt: node["alt"] as string,
@@ -510,7 +508,6 @@ const checkSectionNode = (
         kind: "diagram",
         id: node["id"] as string,
         targetRef: node["targetRef"] as string,
-        ...(hasDiagramType ? { diagramType: node["diagramType"] as DiagramType } : {}),
         sourceRef: node["sourceRef"] as string,
         renderComponent: node["renderComponent"] as string,
         alt: node["alt"] as string,
@@ -911,15 +908,15 @@ export const assertFocusDocument = (value: unknown): FocusDocument => {
   return result.value;
 };
 
-export const validateFocusForPresentation = (value: unknown): ValidationResult<FocusDocument> => {
+export const validateFocusForPresentation = (value: unknown, options?: ReadabilityOptions): ValidationResult<FocusDocument> => {
   const result = validateFocusDocument(value);
   if (!result.ok) return result;
-  const issues = validateDecisionDossierReadability(result.value);
+  const issues = validateDecisionDossierReadability(result.value, options);
   return issues.length ? { ok: false, issues } : result;
 };
 
-export const assertFocusForPresentation = (value: unknown): FocusDocument => {
-  const result = validateFocusForPresentation(value);
+export const assertFocusForPresentation = (value: unknown, options?: ReadabilityOptions): FocusDocument => {
+  const result = validateFocusForPresentation(value, options);
   if (!result.ok) throw new DecisionDossierValidationError(result.issues);
   return result.value;
 };

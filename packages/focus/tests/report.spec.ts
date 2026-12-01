@@ -45,7 +45,7 @@ describe('explicit benchmark reports', () => {
       [(d: any) => { d.sections[0].citationRefs = ['absent']; }, 'unresolved_citation'],
       [(d: any) => { d.sections[0].markdown = 'En bref : API reste disponible.'; }, 'undefined_code'],
       [(d: any) => { d.sections[0].markdown = 'En bref : WP1 reste disponible.'; }, 'no_internal_id_or_lot_code_in_prose'],
-      [(d: any) => { d.sections[0].markdown = 'En bref : ' + 'mot '.repeat(65) + '.'; }, 'cell_max_60_words'],
+      [(d: any) => { d.sections[0].markdown = 'En bref : ' + 'mot '.repeat(65) + '.'; }, 'block_word_limit'],
     ] as const) { const d = fixture(); change(d); expect(codes(d)).toContain(code); }
   });
   it('should accept a report summary without an imposed takeaway label', () => {
@@ -61,8 +61,8 @@ describe('explicit benchmark reports', () => {
     expect(codes(d)).toContain('reading_budget_exceeded');
   });
   it.each([60, 61, 71])('should count an escaped pipe inside a %i-word rendered cell', words => {
-    const text = (count: number) => Array.from({ length: count }, (_, i) => i % 10 === 9 ? 'stable.' : 'stable').join(' ');
-    const cell = `${text(30)} \\| ${text(words - 31)}`;
+    const text = (count: number) => Array.from({ length: count }, (_, i) => i % 20 === 19 ? 'stable.' : 'stable').join(' ');
+    const cell = `${text(20)} \\| ${text(words - 20)}`;
     for (const header of [false, true]) {
       const d = fixture();
       d.sections[1].markdown = header
@@ -73,7 +73,7 @@ describe('explicit benchmark reports', () => {
       else {
         expect(result.ok).toBe(false);
         if (!result.ok) expect(result.issues).toContainEqual(expect.objectContaining({
-          code: 'cell_max_60_words',
+          code: 'block_word_limit',
           path: '$.sections[1].markdown',
           message: expect.stringContaining(`found ${words} words`),
         }));
@@ -82,14 +82,15 @@ describe('explicit benchmark reports', () => {
   });
   it('should keep unescaped pipes as boundaries between individually bounded cells', () => {
     const d = fixture();
-    const cell = 'Mesure stable. '.repeat(20).trim();
+    const cell = 'Une mesure reste stable. '.repeat(3).trim();
     d.sections[1].markdown = `| Mesure | Observation |\n| --- | --- |\n| ${cell} | ${cell} |`;
     expect(validate(d)).toEqual({ ok: true, value: d });
   });
   it.each([60, 61])('should count all %i literal words in HTML-like table cells', words => {
+    const measuredWords = (n: number, first: number) => Array.from({ length: n }, (_, i) => i === first || i === first + 20 ? 'stable.' : 'stable').join(' ');
     const cells = [
-      `<${Array(words).fill('stable.').join(' ')}>`,
-      `<span title=" ${Array(words - 3).fill('stable.').join(' ')} ">`,
+      `<${measuredWords(words, 19)}>`,
+      `<span title=" ${measuredWords(words - 2, 17)} ">`,
     ];
     for (const cell of cells) for (const header of [false, true]) {
       const d = fixture();
@@ -101,7 +102,7 @@ describe('explicit benchmark reports', () => {
       else {
         expect(result.ok).toBe(false);
         if (!result.ok) expect(result.issues).toContainEqual(expect.objectContaining({
-          code: 'cell_max_60_words', path: '$.sections[1].markdown',
+          code: 'block_word_limit', path: '$.sections[1].markdown',
           message: expect.stringContaining(`found ${words} words`),
         }));
       }
@@ -114,9 +115,31 @@ describe('explicit benchmark reports', () => {
   it('should keep reports strict even with the historical hello fixture identity', () => {
     const d = fixture(); d.ref = 'decision:s1-hello'; d.hash = 'draft:s1-hello-report';
     d.sections[0].markdown = 'En bref : ' + 'mot '.repeat(65) + '.';
-    expect(codes(d)).toContain('cell_max_60_words');
+    expect(codes(d)).toContain('block_word_limit');
   });
-  it('should append a closed report schema while preserving every historical digest', () => {
+  it("uses B in explanatory annexes and C in the body of the same report", () => {
+    const sentence = (n: number) => Array(n).fill("mesure").join(" ") + ".";
+    const doc = fixture();
+    const text = (counts: number[]) => counts.map(sentence).join(" ");
+    const annex = doc.annexes[0].blocks[0];
+    annex.text = text([25, 25, 25]);
+    expect(validate(doc).ok).toBe(true);
+    doc.sections[0].markdown = sentence(21);
+    expect(codes(doc)).toEqual(["sentence_word_limit"]);
+    const opts = { proseLimits: { body: { maxSentenceWords: 21 } } };
+    expect(validation.validateFocusForPresentation(doc, opts).ok).toBe(true);
+    expect(() => validation.assertFocusForPresentation(doc, { proseLimits: { annex: { maxBlockWords: 0 } } })).toThrow(RangeError);
+    annex.text = "- " + sentence(25) + "\n\n  " + sentence(25) + " " + sentence(25) + " " + sentence(6);
+    const result = validation.validateFocusForPresentation(doc, opts);
+    expect(result.ok ? [] : result.issues.map(i => [i.code, i.path])).toEqual([["block_word_limit", "$.annexes[0].blocks[0].text"]]);
+    doc.sections[0].markdown = "Le tri avance.";
+    annex.text = sentence(26);
+    expect(codes(doc)).toEqual(["sentence_word_limit"]);
+    annex.text = "Un. Deux. Trois. Quatre.";
+    expect(codes(doc)).toEqual(["paragraph_sentence_limit"]);
+  });
+
+  it('should keep a closed report schema distinct from the pinned decision schemas', () => {
     const Ajv = require('ajv/dist/2020.js').default;
     const schema = JSON.parse(readFileSync(new URL('../schemas/report-document.v1.schema.json', import.meta.url), 'utf8'));
     expect(schema.$id).toBe('urn:sentropic:focus:ReportDocument:1.1.0');
@@ -131,9 +154,9 @@ describe('explicit benchmark reports', () => {
     ]) { const d = fixture(); change(d); expect(check(d)).toBe(false); expect(validate(d).ok).toBe(false); }
     const frozen = [
       ['v1.0', '725bc07e7c6b6ad51a1f720cc9fb02649d8f31bc54e71c61c350fd20058c8852'],
-      ['v1', '3cd38dafe839a71f5f4b2d6e29008d884612580039f032e1e6b56e6d76d3eb60'],
+      ['v1', 'ce666588e36f1387818f1be6a2dd0f9b1285d6c1f7a18b695228eea8e2df2a16'],
       ['v2.0', '1a8059e5264785cd15c74b7fcfc04cbe42c575203b4232af43819e094846f5a9'],
-      ['v2', '40a3e32d154bc7c788353dc33a2c98700cd37412888f0cda4128332e15ff7d65'],
+      ['v2', 'd92066b86fe7345d00fd0c37013c254faa9e293ad5183e0124d4659f538fface'],
     ];
     for (const [version, digest] of frozen) {
       const bytes = readFileSync(new URL(`../schemas/decision-dossier-document.${version}.schema.json`, import.meta.url));

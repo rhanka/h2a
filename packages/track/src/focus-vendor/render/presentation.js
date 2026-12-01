@@ -1,7 +1,7 @@
 import { assertFocusForPresentation } from "../validation/index.js";
 /** Validate before hooks, then keep each question and its choices together. */
-export const preparePresentation = (value) => {
-    const doc = assertFocusForPresentation(value);
+export const preparePresentation = (value, proseLimits) => {
+    const doc = assertFocusForPresentation(value, { proseLimits });
     const optionSets = doc.sections.filter((section) => section.kind === "optionSet");
     const sections = doc.sections.flatMap((section) => {
         if (section.kind === "optionSet")
