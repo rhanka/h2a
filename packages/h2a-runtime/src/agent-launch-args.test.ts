@@ -176,12 +176,13 @@ describe("buildAgentLaunchArgs", () => {
       effort: "xhigh",
       headless: true,
     });
+    // `exec` leads: Muse 1.4.25 rejects exec options placed before it.
     expect(argv).toEqual([
+      "exec",
       "--model",
       "muse-spark-1.3",
       "--reasoning-effort",
       "xhigh",
-      "exec",
       "--json",
       "--approval-mode",
       "never",

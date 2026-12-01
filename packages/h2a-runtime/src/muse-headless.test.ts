@@ -41,7 +41,7 @@ console.log(JSON.stringify({ type: "result", model: "muse-spark-1.3", message: "
 `);
       const completed = await runMuseHeadless({
         command: process.execPath,
-        args: [fake, "--model", "muse-spark-1.3", "--reasoning-effort", "xhigh", "exec", "--json", "--approval-mode", "never"],
+        args: [fake, "exec", "--model", "muse-spark-1.3", "--reasoning-effort", "xhigh", "--json", "--approval-mode", "never"],
         model: "muse-spark-1.3",
         resultPath: result,
         logPath: log,
@@ -181,7 +181,7 @@ describe("muse headlessCommand", () => {
     const [cmd, ...args] = headlessCommand(
       "muse",
       "muse",
-      ["--model", "muse-spark-1.3", "--reasoning-effort", "xhigh", "exec", "--json", "--approval-mode", "never"],
+      ["exec", "--model", "muse-spark-1.3", "--reasoning-effort", "xhigh", "--json", "--approval-mode", "never"],
       "/w/.h2a/runs/build/result.json",
       "/w/.h2a/runs/build/output.log",
       "/w/.h2a/runs/build/result.json.prompt",
