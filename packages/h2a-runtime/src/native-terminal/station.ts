@@ -2408,8 +2408,11 @@ class Station {
       const result = await this.#persistPortfolioOpen(persistArg, open);
       if (this.#ended || this.#closing || this.#portfolioOverrides.get(groupKey) !== override) return;
       if (!result.ok) {
-        const message = displayTitle + ": échec d'enregistrement (" + (result.reason ?? result.status) + ")";
-        this.#emit({ type: "card", kind: "absent", sessionId: groupKey, text: message });
+        const message = result.reason === "config-lock-timeout"
+          ? `${displayTitle} : échec, verrou indisponible`
+          : `${displayTitle} : échec d’enregistrement`;
+        const detail = result.reason ?? result.status;
+        this.#emit({ type: "card", kind: "absent", sessionId: groupKey, text: `${message} (${detail})` });
         this.#panel.setPortfolioWriteError(message);
         return;
       }
