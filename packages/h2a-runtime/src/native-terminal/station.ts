@@ -133,6 +133,7 @@ import {
   writeStationState,
   type StationState,
 } from "./station-state.js";
+import { CliQuestionWatcher } from "./cli-question.js";
 import {
   PROVENANCE_INDETERMINATE_LABEL,
   SubagentRegistryProjector,
@@ -801,6 +802,8 @@ class Station {
   #previousWorkspaceLoaded = new Map<string, boolean>();
   /** Read-only incremental projector for `<h2aRoot>/registry/subagents*.jsonl` (`ARCH.md §1 L2.1`). */
   readonly #subagentProjector = new SubagentRegistryProjector();
+  /** inc5-6: current-screen reader of live sessions for CLI questions (read only). */
+  readonly #cliQuestions = new CliQuestionWatcher();
   /** Generation counter for progressive lazy portfolio hydration. */
   #hydrationGen = 0;
   /** Becomes true after the first full lazy hydration pass completes. */
@@ -1560,6 +1563,7 @@ class Station {
         signal: this.#backgroundReads.signal,
         ...(this.#trackCache !== undefined ? { trackCache: this.#trackCache } : {}),
         subagentProjector: this.#subagentProjector,
+        cliQuestions: this.#cliQuestions,
         // S2: the station never reads tmux: the photo scope is
         // `known: false`, never "known and empty", so tmux sessions and
         // legacy tabs list under "view unknown" instead of relaunching.

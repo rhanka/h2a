@@ -105,6 +105,7 @@ import {
   sessionExitCrashEntry,
   type NativeTerminalAttachClient,
 } from "./session-view.js";
+import { CliQuestionWatcher } from "./cli-question.js";
 import {
   runStation,
   type StationCliRequest,
@@ -2160,6 +2161,7 @@ export async function runAttach(
       const trackCache =
         opt?.snapshotOptions?.trackCache ??
         new TrackJournalCache({ env: panelEnv });
+      const cliQuestions = new CliQuestionWatcher();
       rightPanelRefresher = new RightPanelSnapshotRefresher({
         currentSessionId: id,
         initialSnapshot,
@@ -2181,6 +2183,7 @@ export async function runAttach(
             nowMs: runtime.now(),
             seenDecisionKeys,
             trackCache,
+            cliQuestions,
           });
         },
         onUpdate: (next) => {

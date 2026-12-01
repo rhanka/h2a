@@ -5748,16 +5748,18 @@ describe("L2 — sub-agents visible collapsed without launching or opening termi
         expect(rendered).not.toContain("Researcher");
         afterExpandMark = x.stdout.mark();
         // Click fold glyph on conductor row to unfold children -> still opens NO terminal!
-        // Once displayed, the row carries [ici] and its title gives way first
-        // (owner decision: role kept, session title ellipsized): find it by its count.
+        // Once displayed, the row carries the ▶ icon (inc5-6) and its title gives
+        // way first (owner decision: role kept, session title ellipsized): find it by its count.
         x.stdin.type(clickPanel(x, "(2)", "▸"));
       },
       (x) => {
         const rendered = squashed(x.stdout.since(afterExpandMark));
         expect(rendered).toContain("▾");
-        // [ici] takes room: the title gives way before the role and the count
-        // (owner decision on roles and ellipsis, ARCH r4 §3 L4).
-        expect(rendered).toContain("agent · conduc… (2) [ici]");
+        // The ▶ icon (displayed here, inc5-6) sits by the state dot: the title
+        // gives way before the role and the count (ARCH r4 §3 L4).
+        expect(rendered).toMatch(/agent · conduc\S* \(2\)/);
+        expect(rendered).toContain("▶");
+        expect(rendered).not.toContain("[ici]");
         expect(rendered).toContain("sub-1");
         expect(rendered).toContain("Researcher");
         expect(x.displayed()).toEqual(["h2a-conductor"]);
