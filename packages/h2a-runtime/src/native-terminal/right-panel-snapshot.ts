@@ -97,8 +97,10 @@ import {
 } from "./subagent-projection.js";
 import {
   collectActiveWriters,
+  defaultListTmuxPanes,
   type ActiveWriterProbes,
   type ExternalActiveWriter,
+  type TmuxPaneProbeResult,
 } from "./active-writers.js";
 import { NativeTerminalClient } from "./client.js";
 import {
@@ -2354,6 +2356,8 @@ export type BuildLiveRightPanelSnapshotOptions = Readonly<{
    * synthetic table; the default reads `/proc` at most once per 5 s).
    */
   unmanagedProbe?: UnmanagedSessionProbe;
+  /** Pane probe of the h2a tmux sessions (managed roots of the unmanaged scan). */
+  listManagedTmuxPanes?: () => Promise<TmuxPaneProbeResult>;
   trackCache?: TrackJournalCache;
   trackSources?: readonly TrackProjectSource[];
   draftDoubles?: RightPanelDraftDoubles;
@@ -2924,10 +2928,45 @@ function projectAttributedTrackOutputs(args: {
  * Build the live right-panel snapshot in-process without calling `restore()` or
  * `spawnSync`. Never throws out of attach: unreadable sources degrade cleanly.
  */
+let managedTmuxPaneCache: { at: number; pids: ReadonlySet<number> } | undefined;
+
+/**
+ * Pane pids of the h2a tmux sessions (`h2a-*`, `remote-*`, `rc-*`): the
+ * roots of the CLIs h2a launched on the tmux host. The registry keeps no pid
+ * for a `local-tmux` row, so without these roots such a CLI would be listed
+ * a second time as unmanaged. Probed only when the registry names a tmux
+ * session; the default probe is cached 5 s (one `tmux list-panes`).
+ */
+export async function collectManagedTmuxPanePids(args: {
+  registryEntries: readonly RegistryEntry[];
+  env: NodeJS.ProcessEnv;
+  nowMs: number;
+  listPanes?: () => Promise<TmuxPaneProbeResult>;
+}): Promise<ReadonlySet<number>> {
+  if (!args.registryEntries.some((e) => e.kind === "local-tmux")) return new Set();
+  if (args.listPanes === undefined && managedTmuxPaneCache !== undefined && args.nowMs - managedTmuxPaneCache.at < 5_000) {
+    return managedTmuxPaneCache.pids;
+  }
+  let result: TmuxPaneProbeResult;
+  try {
+    result = await (args.listPanes ?? (() => defaultListTmuxPanes(args.env)))();
+  } catch {
+    return new Set();
+  }
+  const pids = new Set<number>();
+  if (result.known) {
+    for (const pane of result.panes) {
+      if (pane.panePid !== undefined && pane.panePid > 1) pids.add(pane.panePid);
+    }
+  }
+  if (args.listPanes === undefined) managedTmuxPaneCache = { at: args.nowMs, pids };
+  return pids;
+}
+
 /**
  * Rows for the agent CLIs running outside h2a under `<home>/src`: unmanaged,
- * read-only, neutral state. A process below an h2a session (native PTY leader
- * or registry pid) is managed and skipped.
+ * read-only, neutral state. A process below an h2a session (native PTY
+ * leader, h2a tmux pane, or registry pid) is managed and skipped.
  */
 export function resolveUnmanagedRows(args: {
   srcRoot: string;
@@ -2936,8 +2975,9 @@ export function resolveUnmanagedRows(args: {
   nativeInventory: NativeInventory<NativeInventoryClient>;
   nowMs: number;
   probe?: UnmanagedSessionProbe;
+  managedTmuxPanePids?: ReadonlySet<number>;
 }): Array<{ row: RightPanelSession; project: string }> {
-  const managedRootPids = new Set<number>();
+  const managedRootPids = new Set<number>(args.managedTmuxPanePids ?? []);
   for (const s of args.nativeInventory.sessions) {
     if (Number.isSafeInteger(s.pid) && s.pid > 1) managedRootPids.add(s.pid);
   }
@@ -3330,6 +3370,12 @@ export async function buildLiveRightPanelSnapshot(
           nativeInventory,
           nowMs,
           ...(opts.unmanagedProbe !== undefined ? { probe: opts.unmanagedProbe } : {}),
+          managedTmuxPanePids: await collectManagedTmuxPanePids({
+            registryEntries,
+            env,
+            nowMs,
+            ...(opts.listManagedTmuxPanes !== undefined ? { listPanes: opts.listManagedTmuxPanes } : {}),
+          }),
         })) {
           unpinnedLive.push(u);
         }
@@ -4014,6 +4060,12 @@ export async function buildLiveRightPanelSnapshot(
       nativeInventory,
       nowMs,
       ...(opts.unmanagedProbe !== undefined ? { probe: opts.unmanagedProbe } : {}),
+      managedTmuxPanePids: await collectManagedTmuxPanePids({
+        registryEntries,
+        env,
+        nowMs,
+        ...(opts.listManagedTmuxPanes !== undefined ? { listPanes: opts.listManagedTmuxPanes } : {}),
+      }),
     })) {
       if (seenSessionIds.has(u.row.id)) continue;
       seenSessionIds.add(u.row.id);
