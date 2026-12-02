@@ -21,6 +21,11 @@ import { comparePluginAndCentralVersions } from '../mcp-version-alignment.js';
 
 const PROTOCOLS = ['2025-06-18', '2024-11-05'];
 export const SHIM_HANDSHAKE_TIMEOUT_MS = 1_500;
+// Second-chance initialize, sent only to a central proved alive (ping) or
+// just ensured. A starved successor (twenty conductors re-attaching at once
+// after a handover or restart) can need several seconds; re-sending with the
+// first 1.5 s budget abandoned each server-side activation and fed the load.
+export const SHIM_HANDSHAKE_RETRY_TIMEOUT_MS = 10_000;
 const isHandshakeFailoverError = error => {
   if (!error) return false;
   if (error.name === 'AbortError' || error.name === 'TimeoutError') return true;
@@ -151,11 +156,31 @@ export async function bridgeCentralMcpStdio(options) {
         typeof status.expectedInstance !== 'string' || !status.expectedInstance) throw new Error('attachment_status_mismatch');
     if (status.expectedInstance !== 'identity_disabled') options.attachment.expectedInstance = status.expectedInstance;
   };
+  // The upstream catalogue proves each tool contract on the current
+  // generation. Under load the fetch can time out (a fresh successor after a
+  // generation swap is the common case); a single lost fetch used to leave
+  // `view.upstream` empty for the whole session, so every tools/call answered
+  // tool_unavailable_on_generation until the next reconnect. The fetch now
+  // retries within bounded budgets, and a missing upstream is re-established
+  // on demand (dispatch) and by supervision.
+  const fetchCatalogue = owner => {
+    const perform = () => requestWithRetry(budget => request(owner, '/_h2a-central/catalogue',
+      { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(budget)]) }), { stopSignal: controller.signal });
+    return options.fetchCatalogue ? options.fetchCatalogue(owner, perform) : perform();
+  };
+  let catalogueRefresh;
+  const ensureCatalogue = owner => {
+    if (view.upstream) return Promise.resolve();
+    if (catalogueRefresh?.owner === owner) return catalogueRefresh.promise;
+    const promise = refreshCatalogue(owner).finally(() => { if (catalogueRefresh?.promise === promise) catalogueRefresh = undefined; });
+    catalogueRefresh = { owner, promise };
+    return promise;
+  };
   const refreshCatalogue = async owner => {
     // Until this generation/revision is complete, no individual upstream tool
     // contract is demonstrated. Keep the served list, close tool dispatch.
     view.upstream = undefined;
-    const response = await request(owner, '/_h2a-central/catalogue');
+    const response = await fetchCatalogue(owner);
     if (!response.ok) { view.state = 'DEGRADED_CATALOGUE'; return; }
     const next = await response.json(), before = view.served.descriptorDigest;
     if (!Number.isSafeInteger(next.revision) || next.revision < 1) throw new Error('catalogue_revision_invalid');
@@ -347,7 +372,7 @@ export async function bridgeCentralMcpStdio(options) {
               handshake = await post(
                 owner,
                 { ...initializeMessage, id: handshakeId },
-                AbortSignal.any([controller.signal, AbortSignal.timeout(SHIM_HANDSHAKE_TIMEOUT_MS)])
+                AbortSignal.any([controller.signal, AbortSignal.timeout(SHIM_HANDSHAKE_RETRY_TIMEOUT_MS)])
               );
             }
           } else if (typeof options.ensure === 'function') {
@@ -382,7 +407,7 @@ export async function bridgeCentralMcpStdio(options) {
             handshake = await post(
               owner,
               { ...initializeMessage, id: handshakeId },
-              AbortSignal.any([controller.signal, AbortSignal.timeout(SHIM_HANDSHAKE_TIMEOUT_MS)])
+              AbortSignal.any([controller.signal, AbortSignal.timeout(SHIM_HANDSHAKE_RETRY_TIMEOUT_MS)])
             );
           } else {
             throw handshakeError;
@@ -455,9 +480,20 @@ export async function bridgeCentralMcpStdio(options) {
       })]);
       clearTimeout(entry.waitTimer); entry.cancelWait?.();
       if (entry.terminalState !== null) return;
+      if (entry.retiredGeneration && owner.generation === entry.retiredGeneration) {
+        if (!handoverRetryOpen(entry)) throw new Error('central_unavailable');
+        recover();
+        return redispatch(message, entry, 250);
+      }
       if (Date.now() >= entry.originalDeadline) throw new Error('deadline_exceeded');
       if (message.method === 'tools/call' && !view.canCall(message.params?.name, owner.protocolVersion)) {
-        if (mappings.settle(entry, 'non-admission')) error(message.id, 'tool_unavailable_on_generation'); return;
+        // No upstream contract yet (refresh lost or still running): establish
+        // it before judging the tool, instead of refusing a callable tool.
+        if (!view.upstream) await ensureCatalogue(owner).catch(() => { view.state = 'DEGRADED_CATALOGUE'; });
+        if (entry.terminalState !== null) return;
+        if (!view.canCall(message.params?.name, owner.protocolVersion)) {
+          if (mappings.settle(entry, 'non-admission')) error(message.id, 'tool_unavailable_on_generation'); return;
+        }
       }
       entry.owner = owner; entry.dispatchState = 'possible';
       const params = entry.progressToken ? { ...message.params, _meta: { ...message.params._meta, progressToken: entry.progressToken } } : message.params;
@@ -480,6 +516,10 @@ export async function bridgeCentralMcpStdio(options) {
       if (entry.owner && nonAdmissionMatches(e.refusal, entry, message)) {
         if (e.refusal.handover && typeof e.refusal.handover === 'object') {
           entry.handoverRetry = true; entry.handoverRetryUntil ??= Date.now() + 30_000;
+          // A committed source never serves again: never re-send to it. A
+          // request racing its shutdown could lose its answer after dispatch
+          // and be misreported as outcome_unknown although it never ran.
+          if (e.refusal.handover.state === 'COMMITTED') entry.retiredGeneration = entry.owner.generation;
           if (handoverRetryOpen(entry)) return redispatch(message, entry, 150);
         }
         if (mappings.settle(entry, 'non-admission')) error(entry.downstreamId, e.refusal.reason, e.refusal.reason, true); return;
@@ -566,6 +606,7 @@ export async function bridgeCentralMcpStdio(options) {
         return;
       }
       if (healthySince && Date.now() - healthySince >= 10000) { failures = 0; recoveryStarted = undefined; }
+      if (!view.upstream) await ensureCatalogue(current).catch(() => { view.state = 'DEGRADED_CATALOGUE'; });
       const observed = readCentralClientMarker(markerPath);
       if (observed.schemaVersion !== 2 || observed.protocol !== 2) { recover(observed); return; }
       await pollOffer(current);
