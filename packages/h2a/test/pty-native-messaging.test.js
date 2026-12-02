@@ -1,8 +1,15 @@
-import { isolatedNativeTestEnvironment, spawnIsolatedNative as spawn, spawnSyncIsolatedNative as spawnSync, setupNativeTestEnvironment } from "./helpers/native-isolation.js";
+import {
+  createPrivateTestDirectory,
+  isolatedNativeTestEnvironment,
+  nativeTestEnvironment,
+  spawnIsolatedNative as spawn,
+  spawnSyncIsolatedNative as spawnSync,
+  setupNativeTestEnvironment,
+} from "./helpers/native-isolation.js";
 setupNativeTestEnvironment(test.after);
 import assert from "node:assert/strict";
 
-import { randomBytes } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import {
   existsSync,
@@ -16,22 +23,26 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { waitForIdentity } from "./helpers/identity-readiness.js";
 
 import {
   createLocalStore,
+  createMcpServer,
   createReplayGuard,
+  listPresence,
   parseSignedDriveInstruction,
   runMcpServe,
   verifyEnvelopeSignature,
   verifySignedDriveInstruction,
+  writePresence,
 } from "../dist/index.js";
 import { NativeTerminalClient } from "../../h2a-runtime/dist/native-terminal/client.js";
 import { enroll } from "../../h2a-runtime/dist/registry.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+const H2A_BIN = join(HERE, "../dist/bin.js");
 const NATIVE_HOST_PROCESS = join(
   HERE,
   "..",
@@ -58,13 +69,14 @@ process.stdin.on("data", (chunk) => appendFileSync(capturePath, chunk));
 setInterval(() => {}, 1000);
 `;
 
-async function eventually(read, accept, label) {
+async function eventually(read, accept, label, timeoutMs = 3_000) {
   let last;
-  for (let attempt = 0; attempt < 300; attempt += 1) {
+  const deadline = Date.now() + timeoutMs;
+  do {
     last = await read();
     if (accept(last)) return last;
     await new Promise((resolve) => setTimeout(resolve, 10));
-  }
+  } while (Date.now() < deadline);
   throw new Error(`${label} did not become observable; last=${JSON.stringify(last)}`);
 }
 
@@ -401,3 +413,158 @@ test("should round-trip codex to codex through real native openpty sessions at t
 test("should round-trip claude to codex through real native openpty sessions at tmux envelope parity", async () => {
   await proveRoundTrip("claude", "codex");
 });
+
+for (const [profile, previousProfile] of [
+  ["codex", "muse"],
+  ["muse", "codex"],
+  ["agy", "vibe"],
+  ["vibe", "agy"],
+]) {
+  test(`native ${profile} registers presence, is discovered and receives sends ahead of dead ${previousProfile}`, async (t) => {
+    const directory = createPrivateTestDirectory("np");
+    const workspace = join(directory, "work");
+    const bin = join(directory, "bin");
+    const name = "orchard-lane";
+    const nativeId = "h2a-orchard-lane";
+    const env = nativeTestEnvironment(directory, {
+      PATH: `${bin}:/usr/bin:/bin`,
+      H2A_SESSION_HOST: "native",
+      H2A_NOTIFY_INTERVAL_MS: "20",
+      H2A_WAKE_DEFER_ACTIVITY_MS: "0",
+      GIT_CEILING_DIRECTORIES: directory,
+    });
+    mkdirSync(workspace);
+    mkdirSync(bin);
+    writeFileSync(join(env.HOME, ".bash_profile"), `export PATH='${env.PATH}'\n`);
+    writeFileSync(join(bin, "h2a"), `#!/bin/sh\nexec "${process.execPath}" "${H2A_BIN}" "$@"\n`, { mode: 0o700 });
+    const ready = join(workspace, "agent.pid");
+    const capture = join(workspace, "agent.input");
+    writeFileSync(join(bin, profile), `#!${process.execPath}
+const { appendFileSync, writeFileSync } = require("node:fs");
+if (process.argv.includes("--version")) {
+  console.log("1.5.17");
+  process.exit(0);
+}
+process.stdin.setRawMode(true);
+process.stdin.on("data", bytes => appendFileSync("agent.input", bytes));
+writeFileSync("agent.pid", String(process.pid));
+`, { mode: 0o700 });
+    const launchArgs = [];
+    if (profile === "agy") {
+      const settingsDir = join(env.HOME, ".gemini/antigravity-cli");
+      mkdirSync(settingsDir, { recursive: true });
+      writeFileSync(join(settingsDir, "settings.json"), JSON.stringify({ trustedWorkspaces: [workspace] }));
+      // Provide the queue and cgroup inputs inside the fixture. The test
+      // namespace has neither a login runtime directory nor user systemd.
+      const onboarding = new URL("../../h2a-runtime/dist/onboarding-core.js", import.meta.url).href;
+      const runtime = new URL("../../h2a-runtime/dist/", import.meta.url).href;
+      const queue = join(directory, "fixture-queue.mjs");
+      const preload = join(directory, "fixture-agy.mjs");
+      writeFileSync(queue, `export * from ${JSON.stringify(onboarding)};
+import {
+  withAgyStartQueueAsync as queue, verifyNativeHostScopeFromProc as verify,
+  inspectAgyAgentsSliceSync as inspect,
+} from ${JSON.stringify(onboarding)};
+export const withAgyStartQueueAsync = (start, options) => queue(start, {
+  ...options, spacingMs: 0, lockPath: ${JSON.stringify(join(directory, "agy-start.lock"))},
+});
+export const verifyNativeHostScopeFromProc = pid => verify(pid, true, ${JSON.stringify(join(directory, "cgroups"))});
+export const inspectAgyAgentsSliceSync = () => inspect({
+  totalMemBytes: 16 * 1024 ** 3,
+  runSystemctlShow: () => ({ status: 1, stdout: "", stderr: "" }),
+  readCgroupFile: () => String(8 * 1024 ** 3),
+});`);
+      writeFileSync(preload, `import { registerHooks } from "node:module";
+registerHooks({ resolve(specifier, context, next) {
+  if (context.parentURL?.startsWith(${JSON.stringify(runtime)}) && specifier.endsWith("/onboarding-core.js")) {
+    return { url: ${JSON.stringify(pathToFileURL(queue).href)}, shortCircuit: true };
+  }
+  return next(specifier, context);
+} });`);
+      launchArgs.push("--import", preload);
+    }
+
+    const host = spawn(process.execPath, [
+      ...launchArgs, NATIVE_HOST_PROCESS, "--socket", env.H2A_NATIVE_SOCKET, "--generation", "fixture-native-presence",
+      "--registry-path", join(directory, "host-registry.json"),
+    ], { cwd: directory, env, stdio: ["ignore", "ignore", "pipe"] });
+    const hostClosed = once(host, "close");
+    let hostErrors = "";
+    host.stderr.on("data", chunk => { hostErrors += chunk; });
+    t.after(async () => {
+      if (host.exitCode === null && host.signalCode === null) host.kill("SIGTERM");
+      await hostClosed;
+      rmSync(directory, { recursive: true, force: true });
+    });
+    const client = await eventually(async () => {
+      if (host.exitCode !== null) throw new Error(hostErrors);
+      if (existsSync(env.H2A_NATIVE_SOCKET)) return NativeTerminalClient.connect(env.H2A_NATIVE_SOCKET);
+    }, Boolean, "private native host");
+    t.after(() => client.close());
+    if (profile === "agy") {
+      const cgroup = join(directory, "cgroups", String((await client.ping()).hostPid));
+      mkdirSync(cgroup, { recursive: true });
+      writeFileSync(join(cgroup, "cgroup"), `0::/app.slice/h2a-native-${host.pid}-fixture.scope\n`);
+    }
+
+    const store = createLocalStore({ root: env.H2A_ROOT });
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const sender = "claude:fixture-conductor:111111111111";
+    const deadInstance = `${previousProfile}:old-orchard:222222222222`;
+    const startedAt = new Date().toISOString();
+    for (const [instance, displayName] of [[sender, "Fixture Conductor"], [deadInstance, name]]) {
+      store.registerInstance({
+        id: instance, instance, name: displayName, roles: ["AGENTS"], scopes: ["scope:test"],
+        capabilities: [], endpoints: [], acceptedPolicies: [], createdAt: startedAt,
+        publicKeys: [publicKey.export({ format: "pem", type: "spki" }).toString()],
+      });
+    }
+    const dead = spawnSync(process.execPath, ["-e", ""], { cwd: directory, env, stdio: "ignore" });
+    assert.equal(dead.status, 0);
+    assert.throws(() => process.kill(dead.pid, 0), { code: "ESRCH" });
+    writePresence(env.H2A_ROOT, {
+      instance: deadInstance, name, sessionId: "sess:old-orchard", pid: dead.pid,
+      startedAt, heartbeatAt: startedAt, state: "live", interests: { scopes: [], negotiations: [] }, subscribedTopics: [],
+    });
+    const server = createMcpServer({
+      root: env.H2A_ROOT, store,
+      sendContext: { instance: sender, privateKeyPem: privateKey.export({ format: "pem", type: "pkcs8" }).toString() },
+    });
+    const discover = () => server.callTool("h2a_discover_sessions", { name }).sessions;
+    const message = { to: name, message: "Meet at the orchard." };
+
+    const launch = spawnSync(process.execPath, [
+      ...launchArgs, H2A_BIN, "run", profile, workspace, "--name", name, "--no-attach", "--no-gw",
+      ...(profile === "muse" ? ["--no-h2a"] : []),
+    ], { cwd: workspace, env, encoding: "utf8", timeout: 20_000 });
+    assert.equal(launch.status, 0, launch.error?.message ?? launch.stderr);
+    const agentPid = await eventually(() => existsSync(ready) && Number(readFileSync(ready, "utf8")), Boolean, "fixture CLI");
+    const live = await eventually(() => listPresence(env.H2A_ROOT)
+      .find(session => session.name === name && session.instance.startsWith(`${profile}:`)), Boolean, "named native presence", 20_000)
+      .catch(async error => {
+        const output = await client.readOutput(nativeId, 0);
+        t.diagnostic(output.chunks.map(chunk => chunk.data).join(""));
+        throw error;
+      });
+    assert.equal(store.findInstance(live.instance)?.name, name);
+    assert.equal(live.launchContext?.nativePty?.session, nativeId);
+    assert.deepEqual(discover().map(session => session.instance), [live.instance]);
+    assert.equal((await client.state(nativeId)).applicationFacet, "cli");
+
+    const delivered = await server.callTool("h2a_send", message);
+    assert.equal(delivered.recipient, live.instance, JSON.stringify(delivered));
+    assert.deepEqual(store.readInbox(live.instance), [delivered.envelope]);
+    assert.deepEqual(store.readInbox(deadInstance), []);
+    const wake = await eventually(() => existsSync(capture) && readFileSync(capture, "utf8"),
+      value => typeof value === "string" && value.endsWith("\r"), "signed wake on the live PTY");
+    assert.equal(parseSignedDriveInstruction(wake.trimEnd())?.payload.to, live.instance);
+
+    process.kill(agentPid, "SIGTERM");
+    await eventually(async () => (await client.state(nativeId)).applicationFacet, value => value === "shell", "shell after CLI exit");
+    await eventually(discover, sessions => sessions.length === 0, "presence withdrawal after CLI exit");
+    const unavailable = await server.callTool("h2a_send", message);
+    assert.match(unavailable.error, /no (reachable )?live/);
+    assert.deepEqual(store.readInbox(deadInstance), []);
+    assert.deepEqual(store.readInbox(live.instance), [delivered.envelope]);
+  });
+}

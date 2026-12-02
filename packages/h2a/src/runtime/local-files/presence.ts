@@ -222,6 +222,12 @@ export function listPresence(
   return listPresenceWithDiagnostics(root, options).sessions;
 }
 
+/** Fresh mirrored records carry remote PIDs. Probe only local owners. */
+export function hasLivePresenceOwner(session: H2ASession): boolean {
+  return session.mirroredAt !== undefined ||
+    (session.pid !== undefined && Number.isSafeInteger(session.pid) && defaultPidAlive(session.pid));
+}
+
 /**
  * Mutate a session's `heartbeatAt` (or `state`) on disk by reading,
  * patching, and re-writing. The session owns its file so this is safe

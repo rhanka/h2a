@@ -74,7 +74,8 @@ import {
   safePathSegment,
   type LocalStorePaths
 } from "./paths.js";
-import { listPresence } from "./presence.js";
+import { hasLivePresenceOwner, listPresence } from "./presence.js";
+import { resolveSendRecipient } from "../send.js";
 import {
   H2A_STORE_SCHEMA_FILE,
   H2A_STORE_SCHEMA_VERSION,
@@ -542,37 +543,9 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
   function resolveSendLockTarget(rawTo: string): string | undefined {
     const requestedRecipient = rawTo.trim();
     if (!requestedRecipient || requestedRecipient.includes("\0")) return undefined;
-    const registrations = listInstances();
-    const fresh = listPresence(paths.root);
-    const live = fresh.filter((session) => {
-      if (session.mirroredAt !== undefined) return true;
-      const pid = session.pid;
-      if (pid === undefined || !Number.isSafeInteger(pid) || pid <= 0) return false;
-      try {
-        process.kill(pid, 0);
-        return true;
-      } catch (error) {
-        return (error as NodeJS.ErrnoException).code === "EPERM";
-      }
-    });
-    let targetStr = requestedRecipient;
-    if (!requestedRecipient.includes(":") && !requestedRecipient.includes("~")) {
-      const key = requestedRecipient.toLocaleLowerCase();
-      const matches = registrations.filter(
-        (registration) => registration.name?.trim().toLocaleLowerCase() === key
-      );
-      if (matches.length > 1) return undefined;
-      if (matches.length === 1) targetStr = matches[0].instance;
-    }
-    const resolution = resolveRecipient({
-      target: targetStr,
-      registeredInstances: registrations.map((entry) => entry.instance),
-      liveInstances: live
-    });
+    const live = listPresence(paths.root).filter(hasLivePresenceOwner);
+    const { resolution, recipient } = resolveSendRecipient(requestedRecipient, listInstances(), live, true);
     if (resolution.kind === "refuse" || resolution.kind === "list") return undefined;
-    let recipient = targetStr;
-    if (resolution.kind === "deliver-resolved") recipient = resolution.recipient;
-    if (resolution.kind === "deliver-hint") recipient = resolution.liveCandidate;
     return isHostQualifiedAddress(recipient) ? recipient : undefined;
   }
 

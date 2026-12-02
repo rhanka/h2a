@@ -26,6 +26,8 @@ import {
   headlessCommand,
   LOCAL_WRAPPER,
   STRUCTURED_LOCAL_WRAPPER,
+  NATIVE_LOCAL_WRAPPER,
+  NATIVE_STRUCTURED_LOCAL_WRAPPER,
   localRelaunchCommand,
   localSessionName,
   procReaderDeps,
@@ -762,18 +764,28 @@ export async function startNativeSessionSingleShot(
 ): Promise<NativeSingleShotResult> {
   const slug = slugify(label ?? cwd);
   const name = localSessionName(slug);
+  const advertisePresence = ["codex", "muse", "agy", "vibe"].includes(profile);
+  const presenceArgs = advertisePresence ? [profile, label ?? slug, `${profile}:${randomUUID()}`] : [];
   const agentCommand = metadata.terminateOnAgentExit
-    ? ["/bin/bash", "-lc", STRUCTURED_LOCAL_WRAPPER, command, ...args]
+    ? [
+        "/bin/bash",
+        "-lc",
+        advertisePresence ? NATIVE_STRUCTURED_LOCAL_WRAPPER : STRUCTURED_LOCAL_WRAPPER,
+        command,
+        ...presenceArgs,
+        ...args,
+      ]
     : [
         "/bin/bash",
         "-lc",
-        LOCAL_WRAPPER,
+        advertisePresence ? NATIVE_LOCAL_WRAPPER : LOCAL_WRAPPER,
         localRelaunchCommand(
           profile,
           cwd,
           label,
           metadata.resumeId ? ["--resume", metadata.resumeId] : [],
         ),
+        ...presenceArgs,
         command,
         ...args,
       ];
