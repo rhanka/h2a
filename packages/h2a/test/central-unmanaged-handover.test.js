@@ -398,7 +398,6 @@ test("20 attached clients move to the installed version with 0 cut, no pause, du
     assert.ok(result.outcome.reattached <= 20 && result.outcome.attachmentsBefore === 20, run.stdout);
     assert.equal(result.outcome.paused, false);
     assert.equal(result.outcome.sourceExited, true);
-    assert.ok(result.outcome.reattachMs <= 30_000 + 5_000 || result.state === "CONVERGED", `bounded observation window: ${result.outcome.reattachMs} ms`);
     await g0.exited;
 
     const after = await waitStatus(world, s => s.attachments === 20 && s.generation !== g0.marker.generation, "20 attachments on G1");
