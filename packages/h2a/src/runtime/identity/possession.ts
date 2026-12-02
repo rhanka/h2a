@@ -89,25 +89,37 @@ export function preparePossession(root: string, instance: string): PossessionRec
 }
 
 export function receiptMatches(root: string, receipt: PossessionReceipt, cold = false): boolean {
-  if (!receipt || typeof receipt.instance !== 'string' || !Array.isArray(receipt.sources) || receipt.sources.length < 3) return false;
+  return receiptMismatch(root, receipt, cold) === undefined;
+}
+
+/**
+ * Same admission rule as {@link receiptMatches}, returning the first reason the
+ * receipt no longer revalidates (undefined when it does). Read-only: no lock,
+ * no write. Used by the operator quarantine diagnosis to say WHY a slot proof
+ * is stale (inode/device change after a reboot, removed key, rewritten registry).
+ */
+export function receiptMismatch(root: string, receipt: PossessionReceipt, cold = false): string | undefined {
+  if (!receipt || typeof receipt.instance !== 'string' || !Array.isArray(receipt.sources) || receipt.sources.length < 3) return 'receipt malformed';
   for (const source of receipt.sources) {
-    if (!/^(keys\/[A-Za-z0-9._-]+\.(key|pub)\.pem|registry\/(instances|keys)\.jsonl)$/.test(source.file)) return false;
+    if (!/^(keys\/[A-Za-z0-9._-]+\.(key|pub)\.pem|registry\/(instances|keys)\.jsonl)$/.test(source.file)) return 'unsupported proof source';
     const file = join(root, source.file);
-    if (source.ino === 0) { if (!cold && existsSync(file)) return false; continue; }
+    if (source.ino === 0) { if (!cold && existsSync(file)) return `${source.file}: appeared after the proof`; continue; }
     let fd: number | undefined;
     try {
       fd = openSync(file, 'r'); const st = fstatSync(fd);
-      if (st.dev !== source.dev || st.ino !== source.ino || st.size < source.size) return false;
-      if (!cold && (st.size !== source.size || st.mtimeMs !== source.mtimeMs || st.ctimeMs !== source.ctimeMs)) return false;
-      if (!Number.isSafeInteger(source.offset) || !Number.isSafeInteger(source.length) || source.offset < 0 || source.length < 0 || source.offset + source.length > st.size) return false;
+      if (st.dev !== source.dev) return `${source.file}: device changed (${source.dev} -> ${st.dev})`;
+      if (st.ino !== source.ino) return `${source.file}: inode changed (${source.ino} -> ${st.ino})`;
+      if (st.size < source.size) return `${source.file}: truncated (${source.size} -> ${st.size} bytes)`;
+      if (!cold && (st.size !== source.size || st.mtimeMs !== source.mtimeMs || st.ctimeMs !== source.ctimeMs)) return `${source.file}: metadata changed`;
+      if (!Number.isSafeInteger(source.offset) || !Number.isSafeInteger(source.length) || source.offset < 0 || source.length < 0 || source.offset + source.length > st.size) return `${source.file}: proved range out of bounds`;
       const bytes = Buffer.alloc(source.length); let offset = 0;
-      while (offset < bytes.length) { const n = readSync(fd, bytes, offset, bytes.length - offset, source.offset + offset); if (!n) return false; offset += n; }
-      if (digestBytes(bytes) !== source.sha256) return false;
+      while (offset < bytes.length) { const n = readSync(fd, bytes, offset, bytes.length - offset, source.offset + offset); if (!n) return `${source.file}: short read`; offset += n; }
+      if (digestBytes(bytes) !== source.sha256) return `${source.file}: proved bytes changed`;
       const current = statSync(file);
-      if (current.ino !== st.ino || current.dev !== st.dev || current.size !== st.size || current.ctimeMs !== st.ctimeMs) return false;
-    } catch { return false; } finally { if (fd !== undefined) closeSync(fd); }
+      if (current.ino !== st.ino || current.dev !== st.dev || current.size !== st.size || current.ctimeMs !== st.ctimeMs) return `${source.file}: replaced during check`;
+    } catch (e) { return `${source.file}: ${(e as NodeJS.ErrnoException).code ?? 'unreadable'}`; } finally { if (fd !== undefined) closeSync(fd); }
   }
-  return true;
+  return undefined;
 }
 
 export function withPossession<T>(root: string, receipt: PossessionReceipt, fn: () => T): T {

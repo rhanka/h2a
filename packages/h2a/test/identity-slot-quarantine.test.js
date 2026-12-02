@@ -1,0 +1,236 @@
+// Crash-orphaned identity binding slots: canonical lineId, per-key isolation in
+// the fence repair, retryable registry contention, and the operator-only
+// `doctor --identity-quarantine` (dry-run by default, --apply moves, never deletes).
+// Every case runs on a throwaway root with synthetic identities.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { spawn, spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import { reclaimOrMint, findBinding, runCli } from '../dist/index.js';
+import { bindingKeyHash, bindingLineId, prepareBindingSlots } from '../dist/runtime/identity/binding-commit.js';
+import { preparePossession } from '../dist/runtime/identity/possession.js';
+import { inspectIdentitySlots } from '../dist/runtime/identity/quarantine.js';
+import { fixtureIdentity, proofDeps } from './helpers/identity-proof-fixture.mjs';
+
+const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const EPOCH = 'abcdef0123456789abcdef0123456789';
+
+function setup(label) {
+  const dir = fs.mkdtempSync(join(tmpdir(), `idslot-${label}-`));
+  const root = join(dir, 'store');
+  const id = join(root, 'identity');
+  fs.mkdirSync(id, { recursive: true });
+  return { dir, root, id, commits: join(id, 'commits'), journal: join(id, 'bindings.jsonl') };
+}
+const clean = (x) => fs.rmSync(x.dir, { recursive: true, force: true });
+
+function row(host, providerSessionId, instance, agentUuid) {
+  return { host, providerSessionId, workspaceId: 'ws-fixture', instance, agentUuid, at: '2026-01-02T03:04:05.000Z' };
+}
+
+/** Writes a slot exactly as commitBinding does, with a real possession receipt. */
+function writeSlot(x, r, pred = 'genesis') {
+  fixtureIdentity(x.root, r.instance, r.agentUuid);
+  const line = JSON.stringify(r) + '\n';
+  const kh = bindingKeyHash(r.host, r.providerSessionId);
+  const proof = preparePossession(x.root, r.instance);
+  assert.ok(proof, 'fixture identity must be provable');
+  const slot = { version: 1, kh, pred, fenceEpoch: EPOCH, line, lineId: bindingLineId(line), proof };
+  fs.mkdirSync(x.commits, { recursive: true });
+  const name = `${kh}.${pred}.json`;
+  fs.writeFileSync(join(x.commits, name), JSON.stringify(slot), { mode: 0o600 });
+  return { name, line, kh, lineId: slot.lineId };
+}
+
+/** A reboot/restore that rewrites a key file: same bytes, new inode. */
+function rewriteKeyInode(x, instance) {
+  const file = join(x.root, 'keys', `${instance.replace(/[:/]/g, '-')}.key.pem`);
+  const before = fs.statSync(file).ino;
+  const copy = `${file}.copy`;
+  fs.copyFileSync(file, copy);
+  fs.renameSync(copy, file);
+  assert.notEqual(fs.statSync(file).ino, before);
+}
+
+function cli(args, options = {}) {
+  let stdout = ''; let stderr = '';
+  const code = runCli(args, { stdout: { write: (c) => void (stdout += c) }, stderr: { write: (c) => void (stderr += c) }, cwd: () => process.cwd() }, options);
+  return { code, stdout, stderr };
+}
+const owner = { env: {}, ttys: { stdin: true, stdout: true } };
+const unrelatedKey = { host: 'claude', providerSessionId: 'unrelated-session', workspaceId: 'ws-fixture' };
+const unrelatedDeps = (x) => proofDeps(x.root, { verifyProof: () => false, mint: () => ({ instance: 'claude:unrelated:fixture00001', agentUuid: 'uuid-unrelated' }), now: () => Date.now() });
+
+test('canonical lineId: sha256 of the exact journal record bytes, trailing LF included', () => {
+  const x = setup('canonical');
+  try {
+    reclaimOrMint(x.root, unrelatedKey, unrelatedDeps(x));
+    const bytes = fs.readFileSync(x.journal);
+    assert.equal(bytes.at(-1), 10);
+    const record = bytes.toString('utf8');
+    const parsed = JSON.parse(record);
+    assert.deepEqual(Object.keys(parsed), ['host', 'providerSessionId', 'workspaceId', 'instance', 'agentUuid', 'at']);
+    assert.equal(record, JSON.stringify(parsed) + '\n', 'journal record = JSON.stringify(row) + one LF');
+    assert.equal(bindingLineId(record), sha(bytes), 'lineId = sha256(record bytes incl. LF)');
+    // Typical shell pitfalls: hashing without the LF, or with an extra LF (`jq -r .line`).
+    assert.notEqual(bindingLineId(record), sha(record.slice(0, -1)));
+    assert.notEqual(bindingLineId(record), sha(record + '\n'));
+  } finally { clean(x); }
+});
+
+test('real crash between slot link and tmp unlink leaves a hard-linked tmp; stale inode receipt no longer fails unrelated resolutions', () => {
+  const x = setup('crash');
+  try {
+    fixtureIdentity(x.root, 'claude:crashed:fixture00002', 'uuid-crashed');
+    const key = { host: 'claude', providerSessionId: 'crashed-session', workspaceId: 'ws-fixture' };
+    const url = pathToFileURL(join(import.meta.dirname, '../dist/runtime/identity/bindings.js')).href;
+    const script = `import fs from 'node:fs';import {syncBuiltinESMExports} from 'node:module';import {reclaimOrMint} from ${JSON.stringify(url)};
+      const unlink=fs.unlinkSync;fs.unlinkSync=(p,...a)=>{if(String(p).includes('.json.tmp.'))process.exit(0);return unlink(p,...a);};syncBuiltinESMExports();
+      reclaimOrMint(${JSON.stringify(x.root)},${JSON.stringify(key)},{verifyProof:()=>true,mint:()=>({instance:'claude:crashed:fixture00002',agentUuid:'uuid-crashed'}),now:()=>Date.now()});`;
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' });
+    assert.equal(child.status, 0, child.stderr);
+    const names = fs.readdirSync(x.commits).sort();
+    assert.equal(names.length, 2, names.join(','));
+    const [slotName, tmpName] = names;
+    assert.match(tmpName, /\.json\.tmp\./);
+    assert.equal(fs.statSync(join(x.commits, tmpName)).nlink, 2);
+    assert.equal(fs.statSync(join(x.commits, slotName)).ino, fs.statSync(join(x.commits, tmpName)).ino);
+    assert.equal(fs.existsSync(x.journal) ? fs.readFileSync(x.journal, 'utf8') : '', '', 'crash happened before the journal append');
+    // The crash also left the fence record behind; a dead holder is recovered by the ordinary succession.
+    rewriteKeyInode(x, 'claude:crashed:fixture00002');
+
+    const unrelated = reclaimOrMint(x.root, unrelatedKey, unrelatedDeps(x));
+    assert.equal(unrelated.action, 'mint');
+    assert.equal(findBinding(x.root, unrelatedKey).instance, 'claude:unrelated:fixture00001');
+    assert.deepEqual(fs.readdirSync(x.commits).sort(), names, 'the isolated slot is neither rolled forward nor collected');
+    assert.equal(fs.readFileSync(x.journal, 'utf8').includes('crashed-session'), false);
+
+    const dry = cli(['doctor', '--identity-quarantine', '--root', x.root]);
+    assert.equal(dry.code, 0, dry.stderr);
+    const report = JSON.parse(dry.stdout);
+    const slot = report.findings.find((f) => f.name === slotName);
+    const tmp = report.findings.find((f) => f.name === tmpName);
+    assert.equal(slot.verdict, 'INVALID-RECEIPT');
+    assert.match(slot.receipt.reason, /inode changed/);
+    assert.equal(slot.binding.providerSessionId, 'crashed-session');
+    assert.equal(slot.lineId, slot.lineIdRecomputed);
+    assert.equal(tmp.verdict, 'ORPHAN-TMP');
+    assert.equal(tmp.linkedSlot, slotName);
+    assert.deepEqual(report.apply.wouldMove, [tmpName]);
+    assert.deepEqual(fs.readdirSync(x.commits).sort(), names, 'dry-run never changes anything');
+  } finally { clean(x); }
+});
+
+test('dry-run verdicts: redundant (exact journal proof) vs pending vs invalid receipt vs superseded vs tmp', () => {
+  const x = setup('verdicts');
+  try {
+    reclaimOrMint(x.root, unrelatedKey, unrelatedDeps(x));
+    const redundant = writeSlot(x, row('claude', 'redundant-session', 'claude:redundant:fixture00003', 'uuid-r'));
+    fs.appendFileSync(x.journal, redundant.line);
+    rewriteKeyInode(x, 'claude:redundant:fixture00003');
+    const pending = writeSlot(x, row('claude', 'pending-session', 'claude:pending:fixture00004', 'uuid-p'));
+    const stale = writeSlot(x, row('claude', 'stale-session', 'claude:stale:fixture00005', 'uuid-s'));
+    rewriteKeyInode(x, 'claude:stale:fixture00005');
+    const superseded = writeSlot(x, { ...row('claude', 'unrelated-session', 'claude:old:fixture00006', 'uuid-o') });
+    const orphanTmp = `${'c'.repeat(32)}.genesis.json.tmp.${EPOCH}`;
+    fs.writeFileSync(join(x.commits, orphanTmp), '{"partial');
+    const linkedTmp = `${redundant.name}.tmp.${EPOCH}`;
+    fs.linkSync(join(x.commits, redundant.name), join(x.commits, linkedTmp));
+
+    const { findings } = inspectIdentitySlots(x.root);
+    const by = Object.fromEntries(findings.map((f) => [f.name, f]));
+    assert.equal(by[redundant.name].verdict, 'REDUNDANT');
+    assert.equal(by[redundant.name].committedAt.line, 2);
+    assert.equal(by[redundant.name].committedAt.lineId, redundant.lineId);
+    assert.equal(by[redundant.name].receipt.valid, false, 'a stale receipt does not matter once the line is durable');
+    assert.equal(by[pending.name].verdict, 'PENDING');
+    assert.equal(by[pending.name].receipt.valid, true);
+    assert.equal(by[stale.name].verdict, 'INVALID-RECEIPT');
+    assert.equal(by[superseded.name].verdict, 'SUPERSEDED');
+    assert.equal(by[superseded.name].key.latest.line, 1);
+    assert.equal(by[orphanTmp].verdict, 'ORPHAN-TMP');
+    assert.equal(by[orphanTmp].linkedSlot, undefined);
+    assert.equal(by[linkedTmp].linkedSlot, redundant.name);
+    assert.deepEqual(findings.filter((f) => f.movableByDefault).map((f) => f.name).sort(), [redundant.name, linkedTmp, orphanTmp].sort());
+  } finally { clean(x); }
+});
+
+test('apply moves only redundant slots and orphan tmp names, keeps pending ones, audits, and never deletes', () => {
+  const x = setup('apply');
+  try {
+    reclaimOrMint(x.root, unrelatedKey, unrelatedDeps(x));
+    const redundant = writeSlot(x, row('claude', 'redundant-session', 'claude:redundant:fixture00003', 'uuid-r'));
+    fs.appendFileSync(x.journal, redundant.line);
+    rewriteKeyInode(x, 'claude:redundant:fixture00003');
+    const stale = writeSlot(x, row('claude', 'stale-session', 'claude:stale:fixture00005', 'uuid-s'));
+    rewriteKeyInode(x, 'claude:stale:fixture00005');
+    const linkedTmp = `${redundant.name}.tmp.${EPOCH}`;
+    fs.linkSync(join(x.commits, redundant.name), join(x.commits, linkedTmp));
+    const orphanTmp = `${'d'.repeat(32)}.genesis.json.tmp.${EPOCH}`;
+    fs.writeFileSync(join(x.commits, orphanTmp), '{"partial');
+    const journalBefore = fs.readFileSync(x.journal);
+    const slotBytes = fs.readFileSync(join(x.commits, redundant.name));
+
+    const refusedAgent = cli(['doctor', '--identity-quarantine', '--apply', '--root', x.root], { env: { CLAUDECODE: '1' }, ttys: { stdin: true, stdout: true } });
+    assert.equal(refusedAgent.code, 2);
+    assert.match(refusedAgent.stderr, /refused \(CLAUDECODE\)/);
+    const refusedNoTty = cli(['doctor', '--identity-quarantine', '--apply', '--root', x.root], { env: {}, ttys: { stdin: false, stdout: true } });
+    assert.equal(refusedNoTty.code, 2);
+    assert.equal(fs.readdirSync(x.commits).length, 4, 'a refused apply changes nothing');
+
+    const applied = cli(['doctor', '--identity-quarantine', '--apply', '--root', x.root], owner);
+    assert.equal(applied.code, 0, applied.stderr);
+    const result = JSON.parse(applied.stdout);
+    assert.deepEqual(result.moved.map((m) => m.name).sort(), [redundant.name, linkedTmp, orphanTmp].sort());
+    assert.deepEqual(result.retained, [{ name: stale.name, verdict: 'INVALID-RECEIPT' }]);
+    assert.deepEqual(fs.readdirSync(x.commits), [stale.name]);
+    const qdir = result.quarantineDir;
+    assert.ok(qdir.startsWith(join(x.id, 'commits.quarantine')));
+    assert.deepEqual(fs.readdirSync(qdir).sort(), [redundant.name, linkedTmp, orphanTmp, 'manifest.json'].sort());
+    assert.deepEqual(fs.readFileSync(join(qdir, redundant.name)), slotBytes, 'moved, byte-identical, never deleted');
+    const manifest = JSON.parse(fs.readFileSync(join(qdir, 'manifest.json'), 'utf8'));
+    assert.equal(manifest.moves.find((m) => m.to === redundant.name).committedAt.lineId, redundant.lineId);
+    const audit = fs.readFileSync(join(x.id, 'commits.quarantine', 'audit.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(audit.length, 1);
+    assert.equal(audit[0].action, 'identity-slot-quarantine');
+    assert.deepEqual(fs.readFileSync(x.journal), journalBefore, 'bindings.jsonl is never rewritten');
+
+    const explicitUnknown = cli(['doctor', '--identity-quarantine', '--apply', '--include-slot', 'nope.json', '--root', x.root], owner);
+    assert.equal(explicitUnknown.code, 2);
+    assert.deepEqual(fs.readdirSync(x.commits), [stale.name]);
+    const explicit = cli(['doctor', '--identity-quarantine', '--apply', '--include-slot', stale.name, '--root', x.root], owner);
+    assert.equal(explicit.code, 0, explicit.stderr);
+    assert.deepEqual(JSON.parse(explicit.stdout).moved, [{ name: stale.name, verdict: 'INVALID-RECEIPT', explicit: true }]);
+    assert.deepEqual(fs.readdirSync(x.commits), []);
+    assert.equal(fs.readFileSync(join(x.id, 'commits.quarantine', 'audit.jsonl'), 'utf8').trim().split('\n').length, 2);
+  } finally { clean(x); }
+});
+
+test('apply rolls a provable pending slot forward through the fence, then quarantines it as redundant', () => {
+  const x = setup('rollforward');
+  try {
+    const pending = writeSlot(x, row('claude', 'pending-session', 'claude:pending:fixture00004', 'uuid-p'));
+    assert.equal(inspectIdentitySlots(x.root).findings[0].verdict, 'PENDING');
+    const applied = cli(['doctor', '--identity-quarantine', '--apply', '--root', x.root], owner);
+    assert.equal(applied.code, 0, applied.stderr);
+    assert.deepEqual(JSON.parse(applied.stdout).moved, [{ name: pending.name, verdict: 'REDUNDANT', explicit: false }]);
+    assert.equal(fs.readFileSync(x.journal, 'utf8'), pending.line);
+  } finally { clean(x); }
+});
+
+test('registry lock contention while preparing slot receipts is a retryable LockTimeoutError, not a missing proof', async () => {
+  const x = setup('contention');
+  let holder;
+  try {
+    writeSlot(x, row('claude', 'pending-session', 'claude:pending:fixture00004', 'uuid-p'));
+    const locks = pathToFileURL(join(import.meta.dirname, '../dist/runtime/local-files/locks.js')).href;
+    const script = `import {withLockSync} from ${JSON.stringify(locks)};withLockSync(${JSON.stringify(join(x.root, 'registry', '.lock'))},()=>{process.stdout.write('held\\n');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,3000);},{timeoutMs:2000});`;
+    holder = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'inherit'] });
+    await new Promise((resolve, reject) => { holder.stdout.on('data', (b) => { if (String(b).includes('held')) resolve(); }); holder.on('exit', (c) => reject(new Error(`holder exited ${c}`))); });
+    assert.throws(() => prepareBindingSlots(x.id), (e) => e.name === 'LockTimeoutError' && e.lockPath === join(x.root, 'registry', '.lock') && e.code === undefined);
+  } finally { if (holder && holder.exitCode === null) holder.kill('SIGKILL'); clean(x); }
+});

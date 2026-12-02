@@ -1,0 +1,104 @@
+# Identity binding slots: canonical form, crash orphans, and operator quarantine
+
+## Commit protocol (recap)
+
+`commitBinding` (`packages/h2a/src/runtime/identity/binding-commit.ts`) commits one
+identity binding for the key `(host, providerSessionId)` under the identity fence:
+
+1. writes `identity/commits/<kh>.<pred>.json.tmp.<fenceEpoch>` and fsyncs it;
+2. hard-links it to the slot `identity/commits/<kh>.<pred>.json` (exclusive);
+3. unlinks the tmp name;
+4. appends the slot's `line` to `identity/bindings.jsonl` (O_APPEND + fsync + dir fsync);
+5. unlinks the slot.
+
+`kh = sha256(host + "\0" + providerSessionId)[:32]` (hex). `pred` is the `lineId`
+of this key's latest journal record, or `genesis` when the key has none.
+
+A crash between steps leaves debris:
+
+| Crash point | Debris |
+|---|---|
+| after 1, before 2 | `*.json.tmp.*` alone (link count 1): the slot was never published |
+| after 2, before 3 | slot + tmp name sharing one inode (link count 2 on both) |
+| after 2/3, before 4 | slot whose line is not in the journal (pending) |
+| after 4, before 5 | slot whose line is already in the journal (redundant) |
+
+At every identity fence acquisition, `repairIdentityJournal` rolls every pending slot
+forward (appends its line) when its possession receipt still revalidates.
+
+## Canonical form of `line` and `lineId`
+
+- `line` is the exact journal record: `JSON.stringify(row) + "\n"`, where `row` is built
+  by `transact` (`bindings.ts`) as `{...key, instance, agentUuid, at}`. The production key
+  order is therefore `host, providerSessionId, workspaceId, instance, agentUuid, at`, with
+  no whitespace and non-ASCII characters left unescaped.
+- `lineId` is the lowercase hex SHA-256 of the UTF-8 bytes of `line`, **including its
+  single trailing line feed**.
+- A slot is durably committed if and only if some LF-terminated record of
+  `identity/bindings.jsonl`, read as raw bytes with its LF, has SHA-256 equal to the
+  slot's `lineId`. The check is byte equality. No JSON re-serialisation is involved.
+
+The JSON field of the slot file holding the record is `line`; the field holding its hash
+is `lineId`; the journal is `identity/bindings.jsonl`, one record per LF.
+
+### Shell checks that look like mismatches
+
+- `jq -r .line slot.json | sha256sum` hashes `line` **plus one more LF** (jq adds its
+  own newline after a string that already ends with `\n`). Use
+  `jq -j .line slot.json | sha256sum`, which must print the slot's `lineId`.
+- `grep -F` of the first 80 characters of `line` only covers
+  `{"host":"…","providerSessionId":"<uuid>","workspaceId":"…`: it proves that the
+  journal holds *some* binding of the same key, not this slot's record. The record of the
+  slot is present only if the whole `line` matches (equivalently, if its `lineId` is the
+  SHA-256 of a journal record).
+
+## Diagnosis and quarantine (operator)
+
+Read-only diagnosis (takes no lock, writes nothing, allowed anywhere):
+
+```sh
+h2a doctor --identity-quarantine --root <store-root>
+```
+
+Each entry of `identity/commits/` receives one verdict:
+
+| Verdict | Meaning | `--apply` |
+|---|---|---|
+| `REDUNDANT` | the slot `line` is byte-identical to journal record N (line number, byte offset and `lineId` shown) | moved |
+| `ORPHAN-TMP` | a `*.json.tmp.*` name; `linkedSlot` names the slot sharing its inode, if any. Repair ignores tmp names | moved |
+| `PENDING` | not committed, receipt valid: the next fence acquisition rolls it forward. Moving it loses the binding of the named instance/session | only with `--include-slot` |
+| `INVALID-RECEIPT` | not committed and its possession receipt no longer revalidates (reason shown: inode/device change after a reboot, removed key, unregistered instance, rewritten registry). Moving it loses the binding of the named instance/session | only with `--include-slot` |
+| `SUPERSEDED` | not committed, and the key already has a later confirmed binding; rolling it forward would re-append an older binding | only with `--include-slot` |
+| `INVALID-SLOT` | incomplete or incoherent slot content (partial write, name/kh/pred/lineId mismatch) | only with `--include-slot` |
+| `UNKNOWN-ENTRY` | unexpected name in `identity/commits/` | only with `--include-slot` |
+
+Apply, from the owner's own interactive terminal only:
+
+```sh
+h2a doctor --identity-quarantine --apply --root <store-root>
+h2a doctor --identity-quarantine --apply --include-slot <name>[,<name>] --root <store-root>
+```
+
+`--apply` is refused inside any agent or h2a session (environment markers such as
+`H2A_SESSION_CLASS`, `H2A_NATIVE_TERMINAL`, `H2A_SESSION_TOKEN`, `H2A_JOB_ID`, `CLAUDECODE`,
+`CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`) and when stdin or stdout is not a terminal.
+It acquires the identity fence (which runs the ordinary journal repair first), inspects
+again under the fence, writes `manifest.json`, then **renames** the selected entries into
+`identity/commits.quarantine/<stamp>/` and appends one durable line to
+`identity/commits.quarantine/audit.jsonl`. Nothing is deleted; restoring is a rename back.
+It never touches `bindings.jsonl`, `aliases.jsonl`, `keys/`, the registry or any `.stale-*`.
+
+## Per-key isolation in the fence repair
+
+Before this change, one slot whose receipt no longer revalidated made
+`repairBindingSlots` throw `slot possession proof missing` (non-retryable), so every
+identity resolution of the root failed. The repair now leaves such a slot in place and
+skips every slot of the same key: nothing of that key is rolled forward or collected, and
+`pendingBindingWinner` still forbids a remint of that key. Every other key resolves
+normally. This respects the Lot 4 deny-list
+(`docs/specs/2026-09-26-SPEC_lot4-identity-succession-lock.md` §4): no other key's
+commits are garbage-collected; skipping only withholds a roll-forward. Structural
+integrity failures (`INVALID-SLOT`, unsupported names) keep the global barrier.
+
+Registry lock contention while preparing slot receipts now surfaces as the retryable
+`LockTimeoutError` (`identity_timeout`) instead of a missing proof.
