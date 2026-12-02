@@ -672,6 +672,12 @@ export interface IdentityFenceOptions {
   readonly signal?: AbortSignal;
   /** Diagnostic label (default: the lock path relative to the store root). */
   readonly relativeLockPath?: string;
+  /**
+   * Operator quarantine only (`doctor --identity-quarantine --apply`): entry
+   * names of identity/commits/ that this acquisition's journal repair leaves
+   * untouched because the caller moves them aside under the same fence.
+   */
+  readonly excludeSlotNames?: readonly string[];
 }
 
 export interface IdentityFenceLease extends PrefixLockLease {
@@ -1325,7 +1331,7 @@ function acquireIdentityRound(lockPath: string, dir: string, self: SelfIdent, ct
     return { blocker: unreadableBlocker(read.code) };
   }
   if (read === "absent") {
-    ctx.slotReceipts=prepareBindingSlots(dir);
+    ctx.slotReceipts=prepareBindingSlots(dir,ctx.options.excludeSlotNames);
     fenceTimedOut(ctx);
     const tok = newIdentityToken();
     const rec = makeIdentityRecord(self, tok);
@@ -1361,7 +1367,7 @@ function acquireIdentityRound(lockPath: string, dir: string, self: SelfIdent, ct
     if (evidence.dead && attempt.capture && !attempt.confirmed) {
       const scan=scanSuccession(lockPath,self,read,true);
       if(scan.blockingLink===undefined) {
-        ctx.slotReceipts=prepareBindingSlots(dir);
+        ctx.slotReceipts=prepareBindingSlots(dir,ctx.options.excludeSlotNames);
         fenceTimedOut(ctx);
         const capture=attempt.capture;
         const g=read.holder.token;
@@ -1415,7 +1421,7 @@ function acquireIdentityRound(lockPath: string, dir: string, self: SelfIdent, ct
     if (typeof read === "object" && (read.kind === "v2" || read.kind === "adapter")
       && identityVerdict(read, self) === "dead" && recoveryAuthorized(read, dir)) {
       const g = read.rec.token;
-      ctx.slotReceipts=prepareBindingSlots(dir);
+      ctx.slotReceipts=prepareBindingSlots(dir,ctx.options.excludeSlotNames);
       fenceTimedOut(ctx);
       const next = succeedDeadToken(dir, lockPath, g, self, identityElectionIo(self, lockPath,ctx));
       if (next === "retry") return { retry: true };

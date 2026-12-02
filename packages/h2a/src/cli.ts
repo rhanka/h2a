@@ -190,7 +190,7 @@ import {
   writePresence
 } from "./runtime/local-files/index.js";
 import { messageBackend, sendMessage } from "./runtime/send.js";
-import { inspectIdentitySlots, quarantineIdentitySlots, IdentityQuarantineRefusedError } from "./runtime/identity/quarantine.js";
+import { inspectIdentitySlots, quarantineIdentitySlots, IdentityQuarantineRefusedError, RECONNECT_HINT } from "./runtime/identity/quarantine.js";
 import {
   getActiveMcpTrace,
   H2A_MCP_READY_FILE_ENV,
@@ -6472,7 +6472,8 @@ function cmdDoctorIdentityQuarantine(flags: Record<string, string>, streams: H2A
         requiresExplicitFlag: inspection.findings.filter((f) => !f.movableByDefault && !include.includes(f.name))
           .map((f) => ({ name: f.name, verdict: f.verdict })),
         note: "nothing was changed; --apply (owner terminal only) re-inspects under the identity fence, moves (never deletes) into identity/commits.quarantine/<stamp>/ and appends an audit line; other entries need --include-slot <name>[,<name>]"
-      }
+      },
+      reconnect: RECONNECT_HINT
     }, null, 2)}\n`);
     return 0;
   }
@@ -6484,7 +6485,7 @@ function cmdDoctorIdentityQuarantine(flags: Record<string, string>, streams: H2A
   try {
     const result = quarantineIdentitySlots(root, { include, operator: "owner-terminal" });
     streams.stdout.write(`${JSON.stringify({ ok: true, mode: "apply", root, quarantineDir: result.quarantineDir ?? null,
-      auditFile: result.auditFile ?? null, moved: result.moved, retained: result.retained }, null, 2)}\n`);
+      auditFile: result.auditFile ?? null, moved: result.moved, retained: result.retained, reconnect: RECONNECT_HINT }, null, 2)}\n`);
     return 0;
   } catch (error) {
     const message = error instanceof IdentityQuarantineRefusedError ? error.message : `quarantine failed: ${(error as Error).message}`;

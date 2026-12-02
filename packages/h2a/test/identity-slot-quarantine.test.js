@@ -15,6 +15,8 @@ import { bindingKeyHash, bindingLineId, prepareBindingSlots } from '../dist/runt
 import { preparePossession } from '../dist/runtime/identity/possession.js';
 import { inspectIdentitySlots } from '../dist/runtime/identity/quarantine.js';
 import { fixtureIdentity, proofDeps } from './helpers/identity-proof-fixture.mjs';
+import { createIdentityController } from '../dist/runtime/mcp/identity-state.js';
+import { createMcpServer } from '../dist/runtime/mcp/server.js';
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const EPOCH = 'abcdef0123456789abcdef0123456789';
@@ -233,4 +235,94 @@ test('registry lock contention while preparing slot receipts is a retryable Lock
     await new Promise((resolve, reject) => { holder.stdout.on('data', (b) => { if (String(b).includes('held')) resolve(); }); holder.on('exit', (c) => reject(new Error(`holder exited ${c}`))); });
     assert.throws(() => prepareBindingSlots(x.id), (e) => e.name === 'LockTimeoutError' && e.lockPath === join(x.root, 'registry', '.lock') && e.code === undefined);
   } finally { if (holder && holder.exitCode === null) holder.kill('SIGKILL'); clean(x); }
+});
+
+test('same MCP connection: identity_storage_failed on an invalid slot heals after the operator quarantine, without reconnect', async () => {
+  const x = setup('connection');
+  let controller;
+  try {
+    fs.mkdirSync(x.commits, { recursive: true });
+    const bad = `${'e'.repeat(32)}.genesis.json`;
+    fs.writeFileSync(join(x.commits, bad), '{"incomplete');
+    // The production binding path, in a worker-like child process, refuses the store with
+    // this slot (global barrier, non-retryable) and exits leaving its retained fence behind.
+    fixtureIdentity(x.root, 'claude:unrelated:fixture00001', 'uuid-unrelated');
+    const url = pathToFileURL(join(import.meta.dirname, '../dist/runtime/identity/bindings.js')).href;
+    const script = `import {reclaimOrMint} from ${JSON.stringify(url)};try{reclaimOrMint(${JSON.stringify(x.root)},${JSON.stringify(unrelatedKey)},{verifyProof:()=>false,mint:()=>({instance:'claude:unrelated:fixture00001',agentUuid:'uuid-unrelated'}),now:()=>Date.now()});process.stdout.write('{}');}catch(e){process.stdout.write(JSON.stringify({cause:e.cause,message:e.message}));}`;
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' });
+    assert.equal(child.status, 0, child.stderr);
+    const failure = JSON.parse(child.stdout);
+    assert.equal(failure.cause, 'identity_storage_failed');
+    assert.match(failure.message, /incomplete slot/);
+
+    let spawns = 0; const workers = [];
+    controller = createIdentityController({
+      request: { root: x.root, host: 'agent', cwd: x.dir }, timeoutMs: 5000, retryMinIntervalMs: 30000,
+      spawnWorker: () => { spawns++; const w = {}; workers.push(w); return { onResolved(cb) { w.resolved = cb; }, onError(cb) { w.error = cb; }, onExitWithoutResult() {}, cancel() {} }; },
+      activate: () => ({ ok: true, sessionId: 'sess:connection' })
+    });
+    controller.start();
+    workers[0].error('identity_storage_failed', failure.message);
+    const launches = [];
+    const server = createMcpServer({ root: x.root, storeInitialize: false, identity: controller, runExecutor: (request) => { launches.push(request); return { launched: true }; } });
+    const workspace = join(import.meta.dirname, '..');
+    const run = async () => { const res = await server.callTool('h2a_run', { profile: 'claude', name: 'fixture-run', workspace, prompt: 'fixture', background: true }); const text = res?.content?.[0]?.text; return text ? JSON.parse(text) : (res ?? {}); };
+
+    const failed = await run();
+    assert.equal(failed.error, 'identity_failed');
+    assert.equal(failed.cause, 'identity_storage_failed');
+    assert.equal(failed.retryable, false);
+    assert.match(failed.message, /reconnect the h2a MCP server/);
+    assert.match(failed.message, /--identity-quarantine/);
+    assert.equal((await run()).error, 'identity_failed', 'an unchanged store never re-attempts');
+    assert.equal(spawns, 1);
+
+    const applied = cli(['doctor', '--identity-quarantine', '--apply', '--include-slot', bad, '--root', x.root], owner);
+    assert.equal(applied.code, 0, applied.stderr);
+    const appliedReport = JSON.parse(applied.stdout);
+    assert.deepEqual(appliedReport.moved, [{ name: bad, verdict: 'INVALID-SLOT', explicit: true }]);
+    assert.match(appliedReport.reconnect, /reconnect the h2a MCP server/);
+
+    const pending = await run();
+    assert.equal(pending.state ?? pending.error, 'identity_pending', 'the same connection re-evaluates once the commits changed');
+    assert.equal(spawns, 2);
+    for (let i = 0; i < 5; i++) await run();
+    assert.equal(spawns, 2, 'one re-evaluation per change, never a loop');
+    workers[1].resolved({ instance: 'agent:x', host: 'agent', action: 'override', privateKeyPath: '', publicKeyPath: '' });
+    assert.equal(controller.status().state, 'identity_ready');
+    const launched = await run();
+    assert.notEqual(launched.error, 'identity_failed');
+    assert.equal(launches.length, 1, 'h2a_run of the SAME connection reaches the launcher');
+  } finally { controller?.cancel('transport_closed'); clean(x); }
+});
+
+test('a storage failure that fails again after a change re-arms and waits for the next change', () => {
+  const x = setup('rearm');
+  let controller;
+  try {
+    fs.mkdirSync(x.commits, { recursive: true });
+    let spawns = 0; const workers = [];
+    controller = createIdentityController({
+      request: { root: x.root, host: 'agent', cwd: x.dir }, timeoutMs: 5000, retryMinIntervalMs: 0,
+      spawnWorker: () => { spawns++; const w = {}; workers.push(w); return { onResolved(cb) { w.resolved = cb; }, onError(cb) { w.error = cb; }, onExitWithoutResult() {}, cancel() {} }; },
+      activate: () => ({ ok: true, sessionId: 'sess:rearm' })
+    });
+    controller.start();
+    workers[0].error('identity_storage_failed', 'Identity binding commit integrity: incomplete slot');
+    assert.equal(controller.retry(), false);
+    fs.writeFileSync(join(x.commits, 'stray.txt'), 'x');
+    assert.equal(controller.retry(), true);
+    workers[1].error('identity_storage_failed', 'Identity binding commit integrity: unsupported slot name');
+    assert.equal(controller.retry(), false, 'the new failure re-arms on the current fingerprint');
+    assert.equal(spawns, 2);
+    const other = createIdentityController({
+      request: { root: x.root, host: 'agent', cwd: x.dir }, timeoutMs: 5000, retryMinIntervalMs: 0,
+      spawnWorker: () => ({ onResolved() {}, onError(cb) { cb('identity_proof_failed', 'proof'); }, onExitWithoutResult() {}, cancel() {} }),
+      activate: () => ({ ok: true, sessionId: 'sess:other' })
+    });
+    other.start();
+    fs.writeFileSync(join(x.commits, 'stray2.txt'), 'x');
+    assert.equal(other.retry(), false, 'other permanent causes stay terminal');
+    other.cancel('transport_closed');
+  } finally { controller?.cancel('transport_closed'); clean(x); }
 });

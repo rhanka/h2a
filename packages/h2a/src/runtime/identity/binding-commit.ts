@@ -20,7 +20,7 @@ export const bindingKeyHash = (host: string, providerSessionId: string): string 
  * hashes to the slot's `lineId` — byte equality, no JSON re-serialisation.
  */
 export const bindingLineId = (line: string): string => digestBytes(line);
-export interface PreparedBindingSlot { sha256:string; receipt?:PossessionReceipt; }
+export interface PreparedBindingSlot { sha256:string; receipt?:PossessionReceipt; excluded?:true; }
 export type PreparedBindingSlots = Map<string,PreparedBindingSlot>;
 const journal = (dir: string): string => join(dir, 'bindings.jsonl');
 
@@ -59,10 +59,12 @@ export function pendingBindingWinner(dir: string, kh: string): Record<string,str
 }
 
 /** Cold possession preparation happens before election/normal possession. */
-export function prepareBindingSlots(dir:string):PreparedBindingSlots {
+export function prepareBindingSlots(dir:string,exclude:readonly string[]=[]):PreparedBindingSlots {
   const commits=join(dir,'commits');const prepared:PreparedBindingSlots=new Map();
   if(!existsSync(commits))return prepared;
   for(const name of readdirSync(commits)) {
+    // Named by the operator quarantine, which moves them aside under this fence.
+    if(exclude.includes(name)){prepared.set(name,{sha256:'',excluded:true});continue;}
     if(!name.endsWith('.json') || name.includes('.tmp.'))continue;
     const bytes=readFileSync(join(commits,name));let receipt:PossessionReceipt|undefined;
     try {
@@ -88,7 +90,7 @@ export function repairBindingSlots(dir: string, held: () => boolean, prepared:Pr
   // is `doctor --identity-quarantine`.
   const isolated = new Set<string>();
   for (const name of readdirSync(commits)) {
-    if (name.includes('.tmp.')) continue;
+    if (name.includes('.tmp.') || prepared.get(name)?.excluded) continue;
     if (!/^[0-9a-f]{32}\.(genesis|[0-9a-f]{64})\.json$/.test(name)) throw new BindingCommitIntegrityError('unsupported slot name');
     let slot: BindingCommitSlot;
     const bytes=readFileSync(join(commits,name));
