@@ -82,7 +82,7 @@ import {
   type SessionPoint,
   type SessionSelection,
 } from "./session-selection.js";
-import { OSC8_CLOSE, linkAt as sessionLinkAt, linkLookupOf, wrappedUrlSpans } from "./session-links.js";
+import { MAX_LINK_LENGTH, OSC8_CLOSE, linkAt as sessionLinkAt, linkLookupOf, osc8Open, wrappedUrlSpans } from "./session-links.js";
 import {
   RightPanelController,
   buildRightPanelSnapshot,
@@ -637,6 +637,10 @@ export type NativeAttachRightPanelOptions = {
 const STATUS_BAR_MIN_ROWS = 10;
 const STATUS_BAR_REFRESH_MIN_MS = 1_000;
 const MAX_PENDING_SEQ_LEN = 4_096;
+const MAX_PENDING_OSC_LEN = MAX_PENDING_SEQ_LEN + MAX_LINK_LENGTH;
+const OSC_START = /^(?:\x1b\]|\x9d)/;
+const OSC_END = /[\x07\x18\x1a\x9c\x9d]|\x1b(?:\\|(?=[\s\S]))/g;
+const OSC_OR_SPLIT_ESCAPE = /\x1b\]|\x9d|\x1b$/g;
 // Amber/orange background (#7C2D12) with warm light foreground (#FEF3C7), plus 256-color fallback.
 const AMBER_BAR_SGR =
   "\x1b[48;5;166;38;5;231;48;2;124;45;18;38;2;254;243;199m";
@@ -803,6 +807,7 @@ class NativeStatusBarController {
   #pendingRegionReapply = false;
   #restored = false;
   #pendingSeq = "";
+  #discardingOsc = false;
   #lastGraphicChar = "";
   #observerBanner: string | undefined;
   #sawChildOutputInBatch = false;
@@ -1116,9 +1121,14 @@ class NativeStatusBarController {
   }
 
   flushPendingSequence(): string {
-    if (this.#pendingSeq.length === 0) return "";
+    if (this.#pendingSeq.length === 0 || this.#discardingOsc) return "";
     const pending = this.#pendingSeq;
     this.#pendingSeq = "";
+    if (OSC_START.test(pending)) {
+      this.#discardingOsc = true;
+      if (pending.endsWith("\x1b")) this.#pendingSeq = "\x1b";
+      return "";
+    }
     return pending;
   }
 
@@ -1352,7 +1362,6 @@ class NativeStatusBarController {
     // session's text continues inside the same link.
     const reopen = this.#openHyperlink ?? "";
     const body = this.#relayChildOutput(data);
-    if (!this.#containmentActive()) this.#openHyperlink = undefined;
     const close = this.#openHyperlink !== undefined ? OSC8_CLOSE : "";
     return prefix + (body.length > 0 || close ? reopen : "") + body + close;
   }
@@ -1481,27 +1490,80 @@ class NativeStatusBarController {
       : this.#restoreStateFromHeadless(area.cols, area.rows, geom);
   }
 
-  /** OSC 8 of the session: open (with a URI) or closed (empty URI). */
-  #trackHyperlink(rawSeq: string): void {
-    const body = rawSeq.replace(/(?:\x07|\x1b\\|\x9c)$/, "").slice(4);
+  /** Keep a canonical OSC 8 sequence to reopen across output chunks. */
+  #relayHyperlink(paramsAndUri: string): string {
+    const sep = paramsAndUri.indexOf(";");
+    const id = sep >= 0 ? /(?:^|:)id=([A-Za-z0-9._+-]{1,64})(?=:|$)/.exec(paramsAndUri.slice(0, sep))?.[1] : undefined;
+    const uri = sep >= 0 ? paramsAndUri.slice(sep + 1) : "";
+    const open = osc8Open({ uri }, id);
+    this.#openHyperlink = open || undefined;
+    return open || OSC8_CLOSE;
+  }
+
+  #relayOsc(input: string, start: number): { next: number; sequence: string } {
+    const bodyStart = start + (input[start] === "\x9d" ? 1 : 2);
+    OSC_END.lastIndex = bodyStart;
+    const end = OSC_END.exec(input);
+    if (!end) {
+      if (input.length - start <= MAX_PENDING_OSC_LEN) {
+        this.#pendingSeq = input.slice(start);
+        return { next: input.length, sequence: "" };
+      }
+      // Never emit an unfinished OSC. Discard its remainder across chunks.
+      this.#discardingOsc = true;
+      if (input.endsWith("\x1b")) this.#pendingSeq = "\x1b";
+      return { next: input.length, sequence: this.#relayHyperlink("") };
+    }
+    const startsSequence = end[0] === "\x1b" || end[0] === "\x9d";
+    const cancelled = end[0] === "\x18" || end[0] === "\x1a";
+    const next = end.index + (startsSequence ? 0 : end[0].length);
+    const body = input.slice(bodyStart, end.index);
     const sep = body.indexOf(";");
-    const uri = sep >= 0 ? body.slice(sep + 1) : "";
-    this.#openHyperlink = uri.length > 0 ? rawSeq : undefined;
+    const code = sep >= 0 ? body.slice(0, sep) : body;
+    // Terminals can ignore C0 controls before the OSC command number.
+    // eslint-disable-next-line no-control-regex
+    const hyperlink = /^0*8$/.test(code.replace(/[\x00-\x1f]/g, ""));
+    const sequence = hyperlink
+      ? this.#relayHyperlink(!startsSequence && !cancelled && sep >= 0 ? body.slice(sep + 1) : "")
+      : input.slice(start, next);
+    return { next, sequence };
+  }
+
+  #relayWithoutContainment(input: string): string {
+    let out = "";
+    let i = 0;
+    while (i < input.length) {
+      OSC_OR_SPLIT_ESCAPE.lastIndex = i;
+      const match = OSC_OR_SPLIT_ESCAPE.exec(input);
+      if (!match) return out + input.slice(i);
+      out += input.slice(i, match.index);
+      if (match[0] === "\x1b") {
+        this.#pendingSeq = match[0];
+        break;
+      }
+      const { next, sequence } = this.#relayOsc(input, match.index);
+      out += sequence;
+      i = next;
+    }
+    return out;
   }
 
   #relayChildOutput(data: string): string {
     if (data.length > 0) this.#sawChildOutputInBatch = true;
-    if (!this.#containmentActive()) {
-      if (this.#pendingSeq.length > 0) {
-        const flushed = this.#pendingSeq + data;
-        this.#pendingSeq = "";
-        return flushed;
-      }
-      return data;
-    }
     if (data.length === 0) return data;
-    const input = this.#pendingSeq.length > 0 ? this.#pendingSeq + data : data;
+    let input = this.#pendingSeq + data;
     this.#pendingSeq = "";
+    if (this.#discardingOsc) {
+      OSC_END.lastIndex = 0;
+      const end = OSC_END.exec(input);
+      if (!end) {
+        if (input.endsWith("\x1b")) this.#pendingSeq = "\x1b";
+        return "";
+      }
+      this.#discardingOsc = false;
+      input = input.slice(end.index + (end[0] === "\x1b" || end[0] === "\x9d" ? 0 : end[0].length));
+    }
+    if (!this.#containmentActive()) return this.#relayWithoutContainment(input);
     const rows = this.#stdout.rows!;
     const totalCols = this.#stdout.columns!;
     const geom = this.#panelGeometry(totalCols, rows);
@@ -1517,7 +1579,7 @@ class NativeStatusBarController {
     const cr = hasLeftMargin ? `\x1b[${childStartCol}G` : "\r";
     const crlf = hasLeftMargin ? `\n\x1b[${childStartCol}G` : "\r\n";
     const headless = this.#ensureHeadless(childCols, childRows);
-    if (!headless) return input;
+    if (!headless) return this.#relayWithoutContainment(input);
     const ih = headless._core._inputHandler;
     let out = "";
     if (hasLeftMargin && !this.#childCursorPositioned) {
@@ -1526,12 +1588,25 @@ class NativeStatusBarController {
     let i = 0;
     while (i < input.length) {
       const ch = input[i]!;
+      if (ch === "\x9d" || (ch === "\x1b" && input[i + 1] === "]")) {
+        const { next, sequence } = this.#relayOsc(input, i);
+        if (sequence) ih.parse(sequence);
+        out += sequence;
+        i = next;
+        continue;
+      }
       if (ch === "\x1b") {
         if (i + 1 >= input.length) {
           this.#pendingSeq = input.slice(i);
           break;
         }
         const next = input[i + 1]!;
+        if (next === "\x1b" || next === "\x9d") {
+          ih.parse(ch);
+          out += ch;
+          i += 1;
+          continue;
+        }
         if (next === "[") {
           let j = i + 2;
           while (
@@ -1584,7 +1659,6 @@ class NativeStatusBarController {
           i += 2;
           continue;
         } else if (
-          next === "]" ||
           next === "P" ||
           next === "X" ||
           next === "^" ||
@@ -1592,16 +1666,16 @@ class NativeStatusBarController {
         ) {
           let j = i + 2;
           let closed = false;
+          let interrupted = false;
           while (j < input.length) {
             const c = input[j]!;
-            if (next === "]" && c === "\x07") {
+            if (c === "\x9c") {
               j += 1;
               closed = true;
               break;
             }
-            if (c === "\x9c") {
-              j += 1;
-              closed = true;
+            if (c === "\x18" || c === "\x1a" || c === "\x9d") {
+              interrupted = true;
               break;
             }
             if (c === "\x1b") {
@@ -1613,17 +1687,18 @@ class NativeStatusBarController {
                 closed = true;
                 break;
               }
+              interrupted = true;
+              break;
             }
             j += 1;
           }
-          if (!closed && input.length - i <= MAX_PENDING_SEQ_LEN) {
+          if (!closed && !interrupted && input.length - i <= MAX_PENDING_SEQ_LEN) {
             this.#pendingSeq = input.slice(i);
             break;
           }
-          const rawSeq = input.slice(i, j);
-          ih.parse(rawSeq);
-          out += rawSeq;
-          if (next === "]" && closed && rawSeq.startsWith("\x1b]8;")) this.#trackHyperlink(rawSeq);
+          const sequence = input.slice(i, j);
+          ih.parse(sequence);
+          out += sequence;
           i = j;
           continue;
         } else if (next.charCodeAt(0) >= 0x20 && next.charCodeAt(0) <= 0x2f) {
@@ -1644,13 +1719,14 @@ class NativeStatusBarController {
             out += input.slice(i);
             break;
           }
-          const rawSeq = input.slice(i, j + 1);
+          const end = input[j] === "\x1b" || input[j] === "\x9d" ? j : j + 1;
+          const rawSeq = input.slice(i, end);
           ih.parse(rawSeq);
           if (hasHorizontalMargin && rawSeq === "\x1b#8") {
             this.#panelDirty = true;
           }
           out += rawSeq;
-          i = j + 1;
+          i = end;
           continue;
         } else {
           const rawSeq = input.slice(i, i + 2);

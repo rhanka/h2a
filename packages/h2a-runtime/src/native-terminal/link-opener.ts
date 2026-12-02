@@ -8,39 +8,15 @@
  */
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 
-import { MAX_LINK_LENGTH } from "./session-links.js";
+import { validateLinkTarget } from "./session-links.js";
+
+export { validateLinkTarget } from "./session-links.js";
 
 export type LinkSpawn = (
   command: string,
   args: readonly string[],
   options: SpawnOptions,
 ) => Pick<ChildProcess, "on" | "unref">;
-
-const ALLOWED = new Set(["http:", "https:", "file:"]);
-
-/**
- * The URL to open, normalized, or `undefined` when it is refused: another
- * scheme, credentials, a remote `file` host, controls, or too long.
- */
-export function validateLinkTarget(raw: string): string | undefined {
-  // eslint-disable-next-line no-control-regex
-  if (raw.length === 0 || raw.length > MAX_LINK_LENGTH || /[\x00-\x20\x7f-\x9f]/.test(raw)) return undefined;
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    return undefined;
-  }
-  if (!ALLOWED.has(url.protocol)) return undefined;
-  if (url.username !== "" || url.password !== "") return undefined;
-  if (url.protocol === "file:") {
-    if (url.hostname !== "" && url.hostname !== "localhost") return undefined;
-  } else if (url.hostname === "") {
-    return undefined;
-  }
-  const href = url.href;
-  return href.length <= MAX_LINK_LENGTH && !href.startsWith("-") ? href : undefined;
-}
 
 /** The opener and its argv for `platform`; the URL is always exactly one argument. */
 export function linkOpenerCommand(

@@ -91,6 +91,19 @@ describe("link detection on the session screen", () => {
     expect(linkAt(buf, 0, 10, 40, lookup)).toBe("https://example.org/b");
     expect(linkAt(buf, 0, 1, 40, lookup)).toBeUndefined();
   });
+
+  it("refuses partial URLs from logical lines longer than 64 rows", async () => {
+    const cols = 32;
+    const prefix = "file:///" + "a".repeat(65 * cols - "file:///".length - "/rapport/ann".length);
+    const url = prefix + "/rapport/annexe";
+    const t = await term(cols, 75, url + "\r\n" + LONG_URL);
+    const buf = t.buffer.active;
+    for (const row of [0, 32, 64, 65]) {
+      expect(plainUrlAt(buf, row, 0, cols)).toBeUndefined();
+    }
+    const spans = wrappedUrlSpans(buf, 0, 74, cols);
+    expect(spans.map(({ row, url }) => [row, url])).toEqual([[66, LONG_URL], [67, LONG_URL]]);
+  });
 });
 
 describe("OSC 8 survives the pane repaints", () => {
@@ -179,6 +192,21 @@ describe("OSC 8 survives the pane repaints", () => {
 });
 
 describe("link opener: validated URL, fixed argv, never a shell", () => {
+  it("rejects controls in decoded local file paths before spawning", () => {
+    let spawnCalls = 0;
+    const spawn: LinkSpawn = () => {
+      spawnCalls += 1;
+      throw new Error("unexpected opener");
+    };
+    for (const escaped of ["%00", "%09", "%1F", "%7F", "%C2%85"]) {
+      const url = `file:///srv/demo/notes${escaped}.md`;
+      expect(validateLinkTarget(url), url).toBeUndefined();
+      expect(openLinkTarget(url, { platform: "linux", spawn })).toBe(false);
+    }
+    expect(spawnCalls).toBe(0);
+    expect(validateLinkTarget("file:///srv/demo/notes%20%C3%A9.md")).toBe("file:///srv/demo/notes%20%C3%A9.md");
+  });
+
   it("accepts http, https and local file URLs only", () => {
     expect(validateLinkTarget("https://example.com/a?b=1&c=2")).toBe("https://example.com/a?b=1&c=2");
     expect(validateLinkTarget("http://example.com")).toBe("http://example.com/");
@@ -285,7 +313,7 @@ describe("session zone: Ctrl+click is a link gesture, a drag still selects", () 
     ]);
   });
 
-  it("keeps a Ctrl+click on a link from a session that reads the mouse, forwards the others", () => {
+  it("opens a tracked Ctrl+click on release, cancels drag and forwards the wheel", () => {
     const out = new TtyOut(120, 40);
     const panel = leftPanel(out);
     const cli = {
@@ -295,11 +323,34 @@ describe("session zone: Ctrl+click is a link gesture, a drag still selects", () 
       sessionLinkAt: (row: number, col: number) => row === 4 && col >= 10 && col < 30,
     };
     const press = panel.handleInput(SGR(16, 41, 5), cli);
-    expect(press.actions).toEqual([{ type: "session-link", row: 4, col: 10 }]);
+    expect(press.actions).toEqual([]);
     expect(press.forwardBytes).toBeUndefined();
-    // Its motion and release never reach the session either.
-    expect(panel.handleInput(SGR(48, 42, 5), cli).forwardBytes).toBeUndefined();
-    expect(panel.handleInput(SGR(16, 42, 5, true), cli).forwardBytes).toBeUndefined();
+    const release = panel.handleInput(SGR(16, 41, 5, true), cli);
+    expect(release.actions).toEqual([{ type: "session-link", row: 4, col: 10 }]);
+    expect(release.forwardBytes).toBeUndefined();
+
+    // A drag out and back cannot open a link, and its events stay local.
+    panel.handleInput(SGR(16, 41, 5), cli);
+    for (const x of [42, 41]) {
+      const motion = panel.handleInput(SGR(48, x, 5), cli);
+      expect(motion.actions).toEqual([]);
+      expect(motion.forwardBytes).toBeUndefined();
+    }
+    const dragEnd = panel.handleInput(SGR(16, 41, 5, true), cli);
+    expect(dragEnd.actions).toEqual([]);
+    expect(dragEnd.forwardBytes).toBeUndefined();
+
+    // A different release cell also cancels the click without a motion report.
+    panel.handleInput(SGR(16, 41, 5), cli);
+    expect(panel.handleInput(SGR(16, 42, 5, true), cli).actions).toEqual([]);
+
+    const normalMouse = { ...cli, cliMouseMode: 1000 as const };
+    const mark = out.chunks.length;
+    panel.handleInput(SGR(16, 41, 5), normalMouse);
+    expect(out.since(mark)).toContain("\x1b[?1002h");
+    // A wheel event still reaches the child if the release was lost.
+    expect(panel.handleInput(SGR(64, 41, 5), normalMouse).forwardBytes?.toString()).toBe(SGR(64, 11, 5));
+    expect(out.since(mark)).toContain("\x1b[?1002l\x1b[?1000h");
     // A Ctrl+click away from a link, and a plain click on it, go to the session.
     expect(panel.handleInput(SGR(16, 41, 9), cli).forwardBytes?.toString()).toBe(SGR(16, 11, 9));
     expect(panel.handleInput(SGR(16, 41, 9, true), cli).forwardBytes?.toString()).toBe(SGR(16, 11, 9, true));
@@ -329,6 +380,62 @@ async function liveView(cols = 100, rows = 20, panelWidth = 30) {
 }
 
 describe("live session beside the panel", () => {
+  it("validates OSC 8 links and keeps only a bounded id in relay and repaint", async () => {
+    const { out, view, childStart } = await liveView();
+    const url = "https://example.org/report";
+    const local = "file:///srv/demo/notes.md";
+    const denied = ["data:text/plain,example", "file://example.org/report", "file:///srv/demo/bad%00.md"];
+    const oversizedParam = "x".repeat(10_000);
+    const raw = `\x1b]8;id=report:extra=${oversizedParam};${url}\x07a`;
+    let mark = out.chunks.length;
+    view.relayOutput(raw);
+    const canonical = `\x1b]8;id=report;${url}\x1b\\`;
+    expect(out.since(mark)).toContain(canonical);
+    expect(out.since(mark)).not.toContain("extra=");
+    expect(out.since(mark)).not.toContain(oversizedParam);
+    mark = out.chunks.length;
+    view.relayOutput("b");
+    expect(out.since(mark).startsWith(canonical)).toBe(true);
+    mark = out.chunks.length;
+    view.relayOutput(`\x9d8;id=local;${local}\x9cc`);
+    denied.forEach((uri) => view.relayOutput(OSC8(uri, "d", "denied")));
+    view.relayOutput(`\x1b]0\x008;;${denied[0]}\x07e`);
+    const oversizedId = "y".repeat(65);
+    view.relayOutput(OSC8(url, "f", oversizedId));
+    view.relayOutput(`\x1b]8;extra=${"z".repeat(20_000)}`);
+    view.relayOutput(`;${denied[1]}\x1b`);
+    view.relayOutput("\\g");
+    const relay = out.since(mark);
+    denied.forEach((uri) => expect(relay).not.toContain(uri));
+    expect(relay).not.toContain(oversizedId);
+    expect(relay).not.toContain("extra=");
+    await out.settle();
+    expect(out.term!.buffer.active.getLine(0)!.translateToString(true).slice(childStart - 1)).toBe("abcdddefg");
+    expect(Array.from({ length: 9 }, (_, x) => cellLink(out.term!, 0, childStart - 1 + x))).toEqual([
+      url, url, local, undefined, undefined, undefined, undefined, url, undefined,
+    ]);
+
+    const input = denied.map((uri) => OSC8(uri, "d", "denied")).join("") + raw + OSC8(local, "c", "local");
+    const t = await term(70, 2, input);
+    const frame = renderSessionRows(t, { startRow: 1, startCol: 1, cols: 70, rows: 2 });
+    const painted = await term(70, 2, frame);
+    expect([0, 1, 2, 3, 4].map((x) => cellLink(painted, 0, x))).toEqual([
+      undefined, undefined, undefined, url, local,
+    ]);
+    expect(frame).toContain(`\x1b]8;id=report;${url}\x1b\\`);
+
+    const standalone = new TtyOut(80, 20);
+    const uncontained = createNativeStatusBar("s-alpha", standalone as unknown as NodeJS.WriteStream, () => 0, {
+      enabled: false,
+    });
+    expect(uncontained.transformChildOutput("\x1b")).toBe("");
+    const relayed = uncontained.transformChildOutput(`]8;;${denied[0]}\x07h` + OSC8(local, "i", "local"));
+    expect(relayed).not.toContain(denied[0]);
+    const terminal = await term(80, 2, relayed);
+    expect(cellLink(terminal, 0, 0)).toBeUndefined();
+    expect(cellLink(terminal, 0, 1)).toBe(local);
+  });
+
   it("reads links from the mirror of the live screen, wrapped rows joined", async () => {
     // 70 session columns: the URL (with its 12-column prefix) is cut over two rows.
     const { bar, view } = await liveView();
