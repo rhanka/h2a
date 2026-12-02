@@ -44,6 +44,7 @@ import {
   type PromptDeliveryDeps,
 } from "./prompt-delivery.js";
 import { SESSION_CLASS_ENV, type SessionClass } from "./session-class.js";
+import { scrubCallerSessionEnv } from "./caller-session-env.js";
 import { withAttachTerminalRecovery } from "./native-terminal/attach-recovery.js";
 import { appendCrashLog } from "./crash-log.js";
 import { recordInjectionBestEffort } from "./injection-ledger.js";
@@ -663,6 +664,8 @@ export function startNativeSession(
     if (value !== undefined) env[key] = value;
   }
   if (!metadata.seat) ensureH2aBinOnPath(env);
+  // Caller-session markers never reach the new session (caller-session-env.ts).
+  scrubCallerSessionEnv(env, profile);
   if (isAgy) env["PWD"] = effectiveCwd;
   env["TERM"] = "xterm-256color";
   // The launch runtime may still be connected to an older protocol-v1 host.
@@ -782,6 +785,7 @@ export async function startNativeSessionSingleShot(
     if (value !== undefined) env[key] = value;
   }
   if (!metadata.seat) ensureH2aBinOnPath(env);
+  scrubCallerSessionEnv(env, profile);
   if (isAgy) env["PWD"] = effectiveCwd;
   env["TERM"] = "xterm-256color";
   env["H2A_NATIVE_TERMINAL"] = "1";
@@ -1054,6 +1058,7 @@ export function softRespawnNativeSessionIfIncarnation(
     if (value !== undefined) env[key] = value;
   }
   if (!metadata.seat) ensureH2aBinOnPath(env);
+  scrubCallerSessionEnv(env, profile);
   env["TERM"] = "xterm-256color";
   env["H2A_NATIVE_TERMINAL"] = "1";
   env["H2A_NATIVE_PTY_SESSION"] = name;
@@ -1368,6 +1373,7 @@ export function startNativeHeadlessSession(
     if (value !== undefined) env[key] = value;
   }
   if (!seat) ensureH2aBinOnPath(env);
+  scrubCallerSessionEnv(env, profile);
   if (isAgy) env["PWD"] = effectiveCwd;
   env["TERM"] = "xterm-256color";
   // Same last-point scrub sentinel as the interactive native path.
@@ -1454,6 +1460,8 @@ export function startNativeH2aSidecar(
     if (value !== undefined) env[key] = value;
   }
   if (!options.seat) ensureH2aBinOnPath(env);
+  // The sidecar serves the NEW session: the caller identity never leaks in.
+  scrubCallerSessionEnv(env);
   env["TERM"] = "xterm-256color";
   // Native twin of the tmux wrapper's TMUX_PANE override: the sidecar owns a
   // different PTY, so publish the main agent session as its wake target. The

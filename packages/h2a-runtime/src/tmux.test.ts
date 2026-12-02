@@ -838,6 +838,45 @@ describe("startLocalSession agent pane metadata", () => {
     }
   });
 
+  it("unsets caller-session markers in the pane command, gateway or direct, and keeps the stamped class", () => {
+    const fake: Record<string, string> = {
+      CLAUDE_CODE_CHILD_SESSION: "1",
+      CLAUDE_CODE_SESSION_ID: "0c000000-0000-4000-8000-00000000c0de",
+      CLAUDE_CODE_MESSAGING_SOCKET: "/caller/msg.sock",
+      H2A_SESSION_REF: "caller-ref",
+    };
+    for (const gateway of [false, true]) {
+      spawnSyncMock.mockClear();
+      for (const [k, v] of Object.entries(fake)) process.env[k] = v;
+      if (gateway) {
+        process.env.ANTHROPIC_BASE_URL = "http://127.0.0.1:1";
+        process.env.ANTHROPIC_AUTH_TOKEN = "gw-fake";
+      }
+      try {
+        spawnSyncMock.mockImplementation((cmd: string, args: string[]) => {
+          if (cmd === "tmux" && args[0] === "-V") return { status: 0 };
+          if (cmd === "tmux" && args[0] === "list-sessions") return { status: 1, stdout: "" };
+          if (cmd === "tmux" && args[0] === "new-session") return { status: 0 };
+          return { status: 0, stdout: "" };
+        });
+        startLocalSession("claude", "claude", "/home/u/src/ws-alpha", [], "cond-fresh", undefined, {
+          sessionClass: "human",
+        });
+        const newSession = tmuxCalls("new-session")[0]![1] as string[];
+        const unset = new Set(newSession.filter((_, i) => newSession[i - 1] === "-u"));
+        for (const name of Object.keys(fake)) expect(unset.has(name), name).toBe(true);
+        expect(unset.has("H2A_SESSION_CLASS")).toBe(false);
+        expect(newSession).toContain("H2A_SESSION_CLASS=human");
+        // Gateway routing stays untouched on a gateway launch.
+        expect(unset.has("ANTHROPIC_BASE_URL")).toBe(!gateway);
+      } finally {
+        for (const k of Object.keys(fake)) delete process.env[k];
+        delete process.env.ANTHROPIC_BASE_URL;
+        delete process.env.ANTHROPIC_AUTH_TOKEN;
+      }
+    }
+  });
+
   it("stores the agent pane on the tmux session after creation", () => {
     spawnSyncMock.mockImplementation((cmd: string, args: string[]) => {
       if (cmd === "tmux" && args[0] === "-V") return { status: 0 };

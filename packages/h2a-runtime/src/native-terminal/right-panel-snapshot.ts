@@ -97,8 +97,10 @@ import {
 } from "./subagent-projection.js";
 import {
   collectActiveWriters,
+  defaultListTmuxPanes,
   type ActiveWriterProbes,
   type ExternalActiveWriter,
+  type TmuxPaneProbeResult,
 } from "./active-writers.js";
 import { NativeTerminalClient } from "./client.js";
 import {
@@ -114,6 +116,11 @@ import {
   type NativeInventoryClient,
 } from "./fleet.js";
 import { NATIVE_TERMINAL_PROTOCOL_VERSION } from "./protocol.js";
+import {
+  scanUnmanagedLiveSessions,
+  sharedUnmanagedScanCache,
+  type UnmanagedSessionProbe,
+} from "./unmanaged-sessions.js";
 import {
   buildRightPanelSnapshot,
   classifyDossierRef,
@@ -1202,6 +1209,7 @@ export type PanelLiveSession = Readonly<{
   delegatedChildren?: readonly RightPanelDelegatedChild[];
   delegatedDegraded?: boolean;
   delegatedDegradedReason?: string | undefined;
+  unmanaged?: boolean;
 }>;
 
 /**
@@ -1248,6 +1256,7 @@ export function groupPanelSessions(
     project: s.project,
     ...(s.project ? { workspace: formatWorkspaceRepoName(s.project) } : {}),
     tool: s.tool,
+    ...(s.unmanaged === true ? { unmanaged: true } : {}),
     ...(s.role !== undefined ? { role: s.role } : {}),
   });
 
@@ -2348,6 +2357,13 @@ export type BuildLiveRightPanelSnapshotOptions = Readonly<{
   signal?: AbortSignal;
   collectNative?: () => Promise<NativeInventory<NativeInventoryClient>>;
   listTmux?: () => Promise<HostViewSnapshot["tmux"]>;
+  /**
+   * Process/cwd probe for agent CLIs running outside h2a (tests inject a
+   * synthetic table; the default reads `/proc` at most once per 5 s).
+   */
+  unmanagedProbe?: UnmanagedSessionProbe;
+  /** Pane probe of the h2a tmux sessions (managed roots of the unmanaged scan). */
+  listManagedTmuxPanes?: () => Promise<TmuxPaneProbeResult>;
   trackCache?: TrackJournalCache;
   trackSources?: readonly TrackProjectSource[];
   draftDoubles?: RightPanelDraftDoubles;
@@ -2985,6 +3001,167 @@ function projectAttributedTrackOutputs(args: {
  * Build the live right-panel snapshot in-process without calling `restore()` or
  * `spawnSync`. Never throws out of attach: unreadable sources degrade cleanly.
  */
+let managedTmuxPaneCache: { at: number; pids: ReadonlySet<number> } | undefined;
+
+/**
+ * Pane pids of the h2a tmux sessions (`h2a-*`, `remote-*`, `rc-*`): the
+ * roots of the CLIs h2a launched on the tmux host. The registry keeps no pid
+ * for a `local-tmux` row, so without these roots such a CLI would be listed
+ * a second time as unmanaged. Probed only when the registry names a tmux
+ * session; the default probe is cached 5 s (one `tmux list-panes`).
+ */
+export async function collectManagedTmuxPanePids(args: {
+  registryEntries: readonly RegistryEntry[];
+  env: NodeJS.ProcessEnv;
+  nowMs: number;
+  listPanes?: () => Promise<TmuxPaneProbeResult>;
+}): Promise<ReadonlySet<number>> {
+  if (!args.registryEntries.some((e) => e.kind === "local-tmux")) return new Set();
+  if (args.listPanes === undefined && managedTmuxPaneCache !== undefined && args.nowMs - managedTmuxPaneCache.at < 5_000) {
+    return managedTmuxPaneCache.pids;
+  }
+  let result: TmuxPaneProbeResult;
+  try {
+    result = await (args.listPanes ?? (() => defaultListTmuxPanes(args.env)))();
+  } catch {
+    return new Set();
+  }
+  const pids = new Set<number>();
+  if (result.known) {
+    for (const pane of result.panes) {
+      if (pane.panePid !== undefined && pane.panePid > 1) pids.add(pane.panePid);
+    }
+  }
+  if (args.listPanes === undefined) managedTmuxPaneCache = { at: args.nowMs, pids };
+  return pids;
+}
+
+/**
+ * Rows for the agent CLIs running outside h2a under `<home>/src`: unmanaged,
+ * read-only, neutral state. A process below an h2a session (native PTY
+ * leader, h2a tmux pane, or registry pid) is managed and skipped.
+ */
+export function resolveUnmanagedRows(args: {
+  srcRoot: string;
+  configuredProjects: ReadonlySet<string>;
+  registryEntries: readonly RegistryEntry[];
+  nativeInventory: NativeInventory<NativeInventoryClient>;
+  nowMs: number;
+  probe?: UnmanagedSessionProbe;
+  managedTmuxPanePids?: ReadonlySet<number>;
+}): Array<{ row: RightPanelSession; project: string }> {
+  const managedRootPids = new Set<number>(args.managedTmuxPanePids ?? []);
+  for (const s of args.nativeInventory.sessions) {
+    if (Number.isSafeInteger(s.pid) && s.pid > 1) managedRootPids.add(s.pid);
+  }
+  for (const e of args.registryEntries) {
+    const pid = e.pid;
+    if (typeof pid === "number" && Number.isSafeInteger(pid) && pid > 1) managedRootPids.add(pid);
+  }
+  const compute = () =>
+    scanUnmanagedLiveSessions({
+      srcRoot: args.srcRoot,
+      managedRootPids,
+      ...(args.probe !== undefined ? { probe: args.probe } : {}),
+      excludePids: new Set([process.pid]),
+    });
+  const scan =
+    args.probe !== undefined
+      ? compute()
+      : sharedUnmanagedScanCache.get(
+          args.nowMs,
+          `${args.srcRoot}\u0000${[...managedRootPids].sort((a, b) => a - b).join(",")}`,
+          compute,
+        );
+  const rows: Array<{ row: RightPanelSession; project: string }> = [];
+  for (const s of scan.sessions) {
+    const project = projectForCwdInLayout(args.srcRoot, s.cwd, args.configuredProjects);
+    if (project === undefined) continue;
+    rows.push({
+      project,
+      row: {
+        id: s.id,
+        label: `${s.tool} pid ${s.pid}`,
+        status: "idle",
+        project,
+        workspace: formatWorkspaceRepoName(project),
+        tool: s.tool,
+        unmanaged: true,
+        displayedHere: false,
+        controlledElsewhere: false,
+      },
+    });
+  }
+  return rows;
+}
+
+/**
+ * The configured project a cwd belongs to: the longest configured project
+ * whose directory under `<home>/src` contains `cwd` (a session launched in a
+ * sub-directory or a worktree of a configured project belongs to it), else the
+ * plain `<home>/src`-relative project path, else undefined (outside src).
+ */
+export function projectForCwdInLayout(
+  srcRoot: string,
+  cwd: string,
+  configuredProjects: ReadonlySet<string>,
+): string | undefined {
+  const relative = projectForCwd(srcRoot, cwd.replace(/\/+$/, ""));
+  if (relative === undefined) return undefined;
+  let best: string | undefined;
+  for (const project of configuredProjects) {
+    if (relative === project || relative.startsWith(`${project}/`)) {
+      if (best === undefined || project.length > best.length) best = project;
+    }
+  }
+  return best ?? relative;
+}
+
+/**
+ * The live managed session a registry row names, when the pane lists it as a
+ * top-level row of its workspace: a local tmux/native session, human or
+ * background, that is neither a delegated job nor a worker linked to a
+ * delegator (those are drawn under their conductor), whose cwd lies under
+ * `<home>/src` and whose PTY or tmux session is running NOW. No conversation
+ * id, no attachment and no pin are required: a fresh
+ * `h2a run <cli> <ws> --no-attach` (with or without `--background`) still at
+ * the CLI trust dialog qualifies. Pure over the inventories already collected.
+ */
+export function resolveUnpinnedLiveSession(args: {
+  entry: RegistryEntry;
+  srcRoot: string;
+  configuredProjects?: ReadonlySet<string>;
+  nativeInventory: NativeInventory<NativeInventoryClient>;
+  tmuxView: HostViewSnapshot["tmux"];
+}): { id: string; project: string; controlled: boolean } | undefined {
+  const { entry } = args;
+  if (!isManagedLocalKind(entry.kind)) return undefined;
+  if (
+    entry.delegationOrigin !== undefined ||
+    entry.delegatorInstance !== undefined ||
+    entry.delegatorTmuxSession !== undefined ||
+    entry.parent !== undefined ||
+    entry.role === "job" ||
+    entry.endedAt !== undefined
+  ) {
+    return undefined;
+  }
+  const project = projectForCwdInLayout(args.srcRoot, entry.cwd, args.configuredProjects ?? new Set());
+  if (project === undefined) return undefined;
+  const id =
+    entry.tmuxSession ??
+    (entry.id.startsWith("h2a-") ? entry.id : localSessionName(entry.id));
+  if (entry.kind === "local-native") {
+    const owner = resolveNativeOwner(id, args.nativeInventory);
+    if (owner.state !== "found" || owner.session.status !== "running") return undefined;
+    return { id, project, controlled: owner.session.controlled === true };
+  }
+  if (!args.tmuxView.known || !args.tmuxView.sessions.some((s) => s.name === id)) {
+    return undefined;
+  }
+  return { id, project, controlled: false };
+}
+
 export async function buildLiveRightPanelSnapshot(
   opts: BuildLiveRightPanelSnapshotOptions,
 ): Promise<RightPanelSnapshot> {
@@ -3183,6 +3360,105 @@ export async function buildLiveRightPanelSnapshot(
           }
         }
 
+        // Every LIVE session of a portfolio workspace is listed, attached or
+        // not, pinned or not, with or without a conversation id yet (a fresh
+        // `h2a run <cli> <ws> --name <n> --no-attach` still at the CLI trust
+        // dialog has no convId and no pin). The pin pass above only knew the
+        // sessions whose convId matched a pin, so such a workspace was drawn
+        // empty. Read-only: the registry rows and the inventory already
+        // collected, zero launch, zero keystroke.
+        const pinnedLiveIds = new Set<string>();
+        for (const convId of pinnedConvIds) {
+          const live = liveByConvId.get(convId);
+          if (live) pinnedLiveIds.add(live.id);
+        }
+        const consultWorkStatusBySession = new Map<string, string>();
+        for (const rec of consultPresence.records) {
+          if (!rec.workStatus) continue;
+          for (const sid of [rec.nativeSession, rec.tmuxSession]) {
+            if (sid && !consultWorkStatusBySession.has(sid)) {
+              consultWorkStatusBySession.set(sid, rec.workStatus);
+            }
+          }
+        }
+        const unpinnedLive: Array<{
+          row: RightPanelSession;
+          project: string;
+          convId?: string;
+          registryId?: string;
+        }> = [];
+        const unpinnedSeen = new Set<string>(pinnedLiveIds);
+        const consultGroupedProjects = new Set<string>(
+          localIndexedGroups.flatMap(({ group: g }) => g.projects ?? []),
+        );
+        for (const entry of registryEntries) {
+          const live = resolveUnpinnedLiveSession({
+            entry,
+            srcRoot: srcRootConsult,
+            configuredProjects: consultGroupedProjects,
+            nativeInventory,
+            tmuxView,
+          });
+          if (!live || unpinnedSeen.has(live.id)) continue;
+          unpinnedSeen.add(live.id);
+          const role =
+            (entry.convId ? consultRoles.roleByConvId.get(entry.convId) : undefined) ??
+            consultRoles.roleBySessionId.get(live.id) ??
+            normalizeDisplayRole(entry.role);
+          const workStatus = consultWorkStatusBySession.get(live.id);
+          const status: RightPanelSessionStatus =
+            workStatus === "blocked" || workStatus === "out-of-tokens"
+              ? "blocked"
+              : workStatus === "paused"
+                ? "paused"
+                : workStatus === "working"
+                  ? "running"
+                  : consultPresence.degraded
+                    ? "unknown"
+                    : "idle";
+          unpinnedLive.push({
+            project: live.project,
+            registryId: entry.id,
+            ...(entry.convId ? { convId: entry.convId } : {}),
+            row: {
+            id: live.id,
+            label: entry.label ?? live.id,
+            status,
+            project: live.project,
+            workspace: formatWorkspaceRepoName(live.project),
+            ...(role !== undefined ? { role } : {}),
+            displayedHere: live.id === opts.currentSessionId,
+            controlledElsewhere: live.controlled && live.id !== opts.currentSessionId,
+            tool: entry.tool,
+            mtimeMs: Number.isFinite(Date.parse(entry.lastSeenAt)) ? Date.parse(entry.lastSeenAt) : 0,
+            },
+          });
+          consultCandidates.push({
+            id: live.id,
+            label: entry.label ?? live.id,
+            project: live.project,
+            instances: consultPresenceBySession.get(live.id) ?? [],
+          });
+        }
+        // Agent CLIs running outside h2a (bare tmux, plain terminal): listed
+        // by process and cwd, marked unmanaged, never attached nor driven.
+        for (const u of resolveUnmanagedRows({
+          srcRoot: srcRootConsult,
+          configuredProjects: consultGroupedProjects,
+          registryEntries,
+          nativeInventory,
+          nowMs,
+          ...(opts.unmanagedProbe !== undefined ? { probe: opts.unmanagedProbe } : {}),
+          managedTmuxPanePids: await collectManagedTmuxPanePids({
+            registryEntries,
+            env,
+            nowMs,
+            ...(opts.listManagedTmuxPanes !== undefined ? { listPanes: opts.listManagedTmuxPanes } : {}),
+          }),
+        })) {
+          unpinnedLive.push(u);
+        }
+
         // L2 in consultation (`--lazy`) mode: read-only incremental sub-agent
         // projection off the input thread for live conductors (0 launches).
         const consultMcpAttestations = readMcpAttestationsFromStore(h2aRootConsult);
@@ -3233,6 +3509,58 @@ export async function buildLiveRightPanelSnapshot(
             }),
           );
         }
+        // Delegated workers of the unpinned live sessions stay folded under
+        // them, exactly as under a pinned conductor (0 launches).
+        for (const u of unpinnedLive) {
+          if (u.row.unmanaged === true) continue;
+          const deleg = projectChildrenForConductor({
+            parentSessionId: u.row.id,
+            ...(u.convId !== undefined ? { parentConversationId: u.convId } : {}),
+            parentInstances: consultPresenceBySession.get(u.row.id) ?? [],
+            parentTool: u.row.tool ?? "claude",
+            registryEntries,
+            registryKnown: registryRead.state === "ok",
+            registryById: consultRegistryById,
+            nativeInventory,
+            liveTmuxSessions: consultLiveTmux,
+            mcpAttestations: consultMcpAttestations,
+            subagentProjection: consultSubagentProjection,
+            hasActiveDelegationCandidates: consultHasDelegationCandidates,
+            roleBySessionId: consultRoles.roleBySessionId,
+          });
+          if (deleg.children.length > 0) {
+            u.row = {
+              ...u.row,
+              delegatedNames: deleg.children.map((ch) => ch.label),
+              delegatedChildren: deleg.children,
+            };
+          }
+          if (deleg.degraded) {
+            u.row = {
+              ...u.row,
+              delegatedDegraded: true,
+              ...(deleg.degradedReason !== undefined
+                ? { delegatedDegradedReason: deleg.degradedReason }
+                : {}),
+            };
+          }
+        }
+        // A worker already folded under a conductor is never repeated as a
+        // top-level row (MCP h2a_run workers are background, unlinked rows).
+        const consultChildIds = new Set<string>();
+        const collectChildIds = (children: readonly RightPanelDelegatedChild[] | undefined): void => {
+          for (const ch of children ?? []) {
+            consultChildIds.add(ch.id);
+            if (ch.sessionId !== undefined) consultChildIds.add(ch.sessionId);
+          }
+        };
+        for (const deleg of consultDelegBySession.values()) collectChildIds(deleg.children);
+        for (const u of unpinnedLive) collectChildIds(u.row.delegatedChildren);
+        const unpinnedShown = unpinnedLive.filter(
+          (u) =>
+            !consultChildIds.has(u.row.id) &&
+            !(u.registryId !== undefined && consultChildIds.has(u.registryId)),
+        );
 
         const consultTrackSources: TrackProjectSource[] = (() => {
           if (opts.trackSources !== undefined) return [...opts.trackSources];
@@ -3349,6 +3677,16 @@ export async function buildLiveRightPanelSnapshot(
                   ...(delegReason !== undefined ? { delegatedDegradedReason: delegReason } : {}),
                 };
               });
+              const pinnedLiveCount = liveSessions.length;
+              const groupProjects = new Set(g.projects ?? []);
+              for (const u of unpinnedShown) {
+                if (!groupProjects.has(u.project)) continue;
+                let status = u.row.status;
+                if (trackProj.ownerGateSessions.has(u.row.id)) status = "question";
+                else if (trackProj.pendingDecisionSessions.has(u.row.id)) status = "decision";
+                liveSessions.push({ ...u.row, status });
+              }
+              const unpinnedCount = liveSessions.length - pinnedLiveCount;
               const isQuarantined =
                 unsupportedSchemaVersion !== undefined || g.readOnlyReason !== undefined;
               const isClosed = !isLayoutGroupOpen(g);
@@ -3388,13 +3726,41 @@ export async function buildLiveRightPanelSnapshot(
                 ...(pinned.length > 0
                   ? { pinSummary: { total: pinned.length, stoppedByOwner: stoppedCount, active: activeCount } }
                   : {}),
-                sessionCount: pinned.length,
+                sessionCount: pinned.length + unpinnedCount,
                 sessions: liveSessions,
                 pinned,
                 ...(unsupportedSchemaVersion !== undefined ? { unsupportedSchemaVersion } : {}),
               };
             },
           );
+          // Live sessions of a project outside every portfolio: one synthetic
+          // `other` tab, as in the station mode (never dropped).
+          const otherRows: RightPanelSession[] = unpinnedShown
+            .filter((u) => !consultGroupedProjects.has(u.project))
+            .map((u) => {
+              let status = u.row.status;
+              if (trackProj.ownerGateSessions.has(u.row.id)) status = "question";
+              else if (trackProj.pendingDecisionSessions.has(u.row.id)) status = "decision";
+              return { ...u.row, status };
+            })
+            .sort(
+              (a, b) =>
+                (a.project ?? "").localeCompare(b.project ?? "", "en") ||
+                a.label.localeCompare(b.label, "en") ||
+                a.id.localeCompare(b.id, "en"),
+            );
+          if (otherRows.length > 0) {
+            consultationGroups.push({
+              title: "other",
+              groupKey: SYNTHETIC_OTHER_GROUP_KEY,
+              isConfiguredGroup: false,
+              loaded: true,
+              hydrationState: "ready",
+              sessionCount: otherRows.length,
+              sessions: otherRows,
+              pinned: [],
+            });
+          }
           const consultInactive = layoutCfg.inactiveProjects ?? [];
           if (
             consultInactive.length > 0 &&
@@ -3628,10 +3994,19 @@ export async function buildLiveRightPanelSnapshot(
       resumeConversationVerified: boolean;
       workStatus?: string;
       instances: string[];
+      /** Agent CLI outside h2a, listed read-only (process + cwd). */
+      unmanaged?: boolean;
+      /** Registry row of a session added beyond the restore discovery. */
+      extraRegistryId?: string;
     };
 
     const liveCandidates: LiveCandidate[] = [];
     const seenSessionIds = new Set<string>();
+    // A session in a sub-directory or worktree of a configured project
+    // belongs to that project (grouped under its portfolio).
+    const stationConfiguredProjects = new Set<string>(
+      localConfiguredEntries.flatMap(({ group }) => group.projects ?? []),
+    );
     const convIdByRegistryId = new Map<string, string | undefined>(
       registryEntries.map((entry) => [entry.id, entry.convId]),
     );
@@ -3667,7 +4042,7 @@ export async function buildLiveRightPanelSnapshot(
         id,
         convId: registryConvId,
         label: session.label ?? session.project,
-        project: session.project,
+        project: projectForCwdInLayout(srcRoot, session.cwd, stationConfiguredProjects) ?? session.project,
         cwd: session.cwd,
         tool: session.tool,
         ...(resolvedRole !== undefined ? { role: resolvedRole } : {}),
@@ -3715,6 +4090,78 @@ export async function buildLiveRightPanelSnapshot(
           pushCandidate(session, session.managedName, false, false);
         }
       }
+    }
+
+    // Every LIVE session of a workspace is listed, attached or not: the
+    // restore discovery above admits only human, resolvable rows, so a live
+    // background launch (`--no-attach --background`, MCP h2a_run) or one
+    // started in a sub-directory of a configured project is added here, and
+    // agent CLIs running outside h2a are listed read-only (unmanaged).
+    for (const entry of registryEntries) {
+      const live = resolveUnpinnedLiveSession({
+        entry,
+        srcRoot,
+        configuredProjects: stationConfiguredProjects,
+        nativeInventory,
+        tmuxView,
+      });
+      if (!live || seenSessionIds.has(live.id)) continue;
+      seenSessionIds.add(live.id);
+      const recs = presenceBySession.get(live.id) ?? [];
+      const workStatus = recs.find((r) => r.workStatus)?.workStatus;
+      const role =
+        (entry.convId ? roleMaps.roleByConvId.get(entry.convId) : undefined) ??
+        roleMaps.roleBySessionId.get(live.id) ??
+        normalizeDisplayRole(entry.role);
+      const seen = Date.parse(entry.lastSeenAt);
+      liveCandidates.push({
+        id: live.id,
+        ...(entry.convId ? { convId: entry.convId } : {}),
+        label: entry.label ?? live.id,
+        project: live.project,
+        cwd: entry.cwd,
+        tool: entry.tool,
+        ...(role !== undefined ? { role } : {}),
+        mtimeMs: Number.isFinite(seen) ? seen : 0,
+        ambiguous: false,
+        displayedHere: live.id === opts.currentSessionId,
+        controlledElsewhere: live.controlled && live.id !== opts.currentSessionId,
+        resumeConversationVerified: false,
+        ...(workStatus ? { workStatus } : {}),
+        instances: recs.map((r) => r.instance),
+        extraRegistryId: entry.id,
+      });
+    }
+    for (const u of resolveUnmanagedRows({
+      srcRoot,
+      configuredProjects: stationConfiguredProjects,
+      registryEntries,
+      nativeInventory,
+      nowMs,
+      ...(opts.unmanagedProbe !== undefined ? { probe: opts.unmanagedProbe } : {}),
+      managedTmuxPanePids: await collectManagedTmuxPanePids({
+        registryEntries,
+        env,
+        nowMs,
+        ...(opts.listManagedTmuxPanes !== undefined ? { listPanes: opts.listManagedTmuxPanes } : {}),
+      }),
+    })) {
+      if (seenSessionIds.has(u.row.id)) continue;
+      seenSessionIds.add(u.row.id);
+      liveCandidates.push({
+        id: u.row.id,
+        label: u.row.label,
+        project: u.project,
+        cwd: join(srcRoot, u.project),
+        tool: u.row.tool ?? "unknown",
+        mtimeMs: 0,
+        ambiguous: false,
+        displayedHere: false,
+        controlledElsewhere: false,
+        resumeConversationVerified: false,
+        instances: [],
+        unmanaged: true,
+      });
     }
 
     // Resolve Track journals of record for EVERY project represented in live sessions
@@ -3827,6 +4274,7 @@ export async function buildLiveRightPanelSnapshot(
       { children: RightPanelDelegatedChild[]; degraded: boolean; degradedReason?: string }
     >();
     for (const c of liveCandidates) {
+      if (c.unmanaged === true) continue;
       const projected = projectChildrenForConductor({
         parentSessionId: c.id,
         parentConversationId: c.convId,
@@ -3923,7 +4371,19 @@ export async function buildLiveRightPanelSnapshot(
       const pendingDecisionSessions = trackProj.pendingDecisionSessions;
       const decisions = trackProj.decisions;
 
-      const liveSessions: PanelLiveSession[] = liveCandidates.map((c) => {
+      const stationChildIds = new Set<string>();
+      for (const deleg of delegatedByCandidate.values()) {
+        for (const ch of deleg.children) {
+          stationChildIds.add(ch.id);
+          if (ch.sessionId !== undefined) stationChildIds.add(ch.sessionId);
+        }
+      }
+      const shownCandidates = liveCandidates.filter(
+        (c) =>
+          c.extraRegistryId === undefined ||
+          (!stationChildIds.has(c.id) && !stationChildIds.has(c.extraRegistryId)),
+      );
+      const liveSessions: PanelLiveSession[] = shownCandidates.map((c) => {
         let status: RightPanelSessionStatus;
         if (c.ambiguous) {
           status = "unknown";
@@ -3947,6 +4407,7 @@ export async function buildLiveRightPanelSnapshot(
           id: c.id,
           label: c.label,
           project: c.project,
+          ...(c.unmanaged === true ? { unmanaged: true } : {}),
           cwd: c.cwd,
           tool: c.tool,
           ...(c.role !== undefined ? { role: c.role } : {}),
@@ -4430,6 +4891,8 @@ export class RightPanelSnapshotRefresher {
   readonly #load: (seenDecisionKeys: ReadonlySet<string>) => Promise<RightPanelSnapshot>;
   readonly #now: () => number;
   readonly #minIntervalMs: number;
+  readonly #maxInFlightMs: number;
+  #inFlightSince: number | undefined;
   readonly #onUpdate: ((snapshot: RightPanelSnapshot) => void) | undefined;
   readonly #seenDecisionKeys = new Set<string>();
   #snapshot: RightPanelSnapshot;
@@ -4447,6 +4910,12 @@ export class RightPanelSnapshotRefresher {
     initialSnapshot: RightPanelSnapshot;
     now: () => number;
     minIntervalMs?: number;
+    /**
+     * A load still pending after this bound no longer holds back the next
+     * refresh (its late result is dropped): a stuck read can never freeze the
+     * pane on an old layout or an old session list.
+     */
+    maxInFlightMs?: number;
     onUpdate?: (snapshot: RightPanelSnapshot) => void;
   }) {
     this.#currentSessionId = opts.currentSessionId;
@@ -4454,6 +4923,7 @@ export class RightPanelSnapshotRefresher {
     this.#snapshot = opts.initialSnapshot;
     this.#now = opts.now;
     this.#minIntervalMs = opts.minIntervalMs ?? 1_000;
+    this.#maxInFlightMs = opts.maxInFlightMs ?? 15_000;
     this.#onUpdate = opts.onUpdate;
   }
 
@@ -4510,6 +4980,15 @@ export class RightPanelSnapshotRefresher {
     ) {
       return undefined;
     }
+    if (
+      this.#inFlight &&
+      this.#inFlightSince !== undefined &&
+      nowMs - this.#inFlightSince >= this.#maxInFlightMs
+    ) {
+      // Abandon the stuck load: the generation bump drops its late result.
+      this.#inFlight = undefined;
+      this.#forcedAfterInFlight = undefined;
+    }
     if (this.#inFlight) {
       if (!force) return this.#inFlight;
       // A forced refresh reads the state as of now: a load that started
@@ -4522,6 +5001,7 @@ export class RightPanelSnapshotRefresher {
       return this.#forcedAfterInFlight;
     }
     this.#lastRefreshAt = nowMs;
+    this.#inFlightSince = nowMs;
     const gen = ++this.#generation;
     const work = this.#load(new Set(this.#seenDecisionKeys))
       .then((next) => {
