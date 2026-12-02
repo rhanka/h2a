@@ -2,14 +2,25 @@ import { closeSync, existsSync, fsyncSync, linkSync, openSync, readFileSync, rea
 import { dirname, join } from 'node:path';
 import { BindingCommitIntegrityError, BindingCommitConflictError, BindingFenceStaleError, digestBytes, preparePossession, receiptMatches, withPossession, isPreparedPossession, type PossessionReceipt } from './possession.js';
 import { appendDurable, ensureDurableDirectory, syncDirectory, syncFile, writeComplete } from './durable.js';
+import { LockTimeoutError } from '../local-files/locks.js';
 
 export interface BindingCommitSlot {
   version: 1; kh: string; pred: string; fenceEpoch: string;
   line: string; lineId: string; proof: PossessionReceipt;
 }
 export const bindingKeyHash = (host: string, providerSessionId: string): string => digestBytes(`${host}\0${providerSessionId}`).slice(0, 32);
+/**
+ * Canonical slot/journal identity. `line` is the exact journal record:
+ * `JSON.stringify(row)` as written by `transact` (bindings.ts):
+ * `{...key, instance, agentUuid, at}`, i.e. key order host, providerSessionId,
+ * workspaceId, instance, agentUuid, at (no whitespace, non-ASCII unescaped) followed by ONE
+ * line feed (0x0a). `lineId` is the lowercase hex SHA-256 of the UTF-8 bytes of
+ * that string INCLUDING the trailing line feed. A slot is durably committed iff
+ * some LF-terminated record of `identity/bindings.jsonl` (its bytes plus its LF)
+ * hashes to the slot's `lineId` — byte equality, no JSON re-serialisation.
+ */
 export const bindingLineId = (line: string): string => digestBytes(line);
-export interface PreparedBindingSlot { sha256:string; receipt?:PossessionReceipt; }
+export interface PreparedBindingSlot { sha256:string; receipt?:PossessionReceipt; excluded?:true; }
 export type PreparedBindingSlots = Map<string,PreparedBindingSlot>;
 const journal = (dir: string): string => join(dir, 'bindings.jsonl');
 
@@ -48,16 +59,21 @@ export function pendingBindingWinner(dir: string, kh: string): Record<string,str
 }
 
 /** Cold possession preparation happens before election/normal possession. */
-export function prepareBindingSlots(dir:string):PreparedBindingSlots {
+export function prepareBindingSlots(dir:string,exclude:readonly string[]=[]):PreparedBindingSlots {
   const commits=join(dir,'commits');const prepared:PreparedBindingSlots=new Map();
   if(!existsSync(commits))return prepared;
   for(const name of readdirSync(commits)) {
+    // Named by the operator quarantine, which moves them aside under this fence.
+    if(exclude.includes(name)){prepared.set(name,{sha256:'',excluded:true});continue;}
     if(!name.endsWith('.json') || name.includes('.tmp.'))continue;
     const bytes=readFileSync(join(commits,name));let receipt:PossessionReceipt|undefined;
     try {
       const slot=JSON.parse(bytes.toString()) as BindingCommitSlot;const row=JSON.parse(slot.line);
       if(slot.proof?.instance===row.instance && receiptMatches(dirname(dir),slot.proof,true))receipt=preparePossession(dirname(dir),row.instance);
-    }catch(e){if((e as NodeJS.ErrnoException).code)throw e;}
+    }catch(e){
+      // Registry contention is a retryable timeout, never a missing proof.
+      if((e as NodeJS.ErrnoException).code || e instanceof LockTimeoutError)throw e;
+    }
     prepared.set(name,{sha256:digestBytes(bytes),...(receipt?{receipt}:{})});
   }
   return prepared;
@@ -67,8 +83,14 @@ export function repairBindingSlots(dir: string, held: () => boolean, prepared:Pr
   const commits = join(dir, 'commits');
   if (!existsSync(commits)) return;
   const pending: BindingCommitSlot[] = [];
+  // Keys whose slot proof no longer revalidates (reboot inode change, removed
+  // instance). Such a slot is left in place, untouched: it is neither rolled
+  // forward nor collected, and it keeps forbidding a remint of ITS key through
+  // pendingBindingWinner. Every other key's repair proceeds. The operator path
+  // is `doctor --identity-quarantine`.
+  const isolated = new Set<string>();
   for (const name of readdirSync(commits)) {
-    if (name.includes('.tmp.')) continue;
+    if (name.includes('.tmp.') || prepared.get(name)?.excluded) continue;
     if (!/^[0-9a-f]{32}\.(genesis|[0-9a-f]{64})\.json$/.test(name)) throw new BindingCommitIntegrityError('unsupported slot name');
     let slot: BindingCommitSlot;
     const bytes=readFileSync(join(commits,name));
@@ -80,11 +102,12 @@ export function repairBindingSlots(dir: string, held: () => boolean, prepared:Pr
       || keyOf(slot.line) !== slot.kh || bindingLineId(slot.line) !== slot.lineId || name !== `${slot.kh}.${slot.pred}.json`
       || !/^[0-9a-f]{32}$/.test(slot.fenceEpoch)) throw new BindingCommitIntegrityError('incoherent slot content or predecessor');
     const row = JSON.parse(slot.line);
-    if (!slot.proof || slot.proof.instance !== row.instance || !preparation.receipt || !isPreparedPossession(preparation.receipt))throw new BindingCommitIntegrityError('slot possession proof missing');
+    if (!slot.proof || slot.proof.instance !== row.instance || !preparation.receipt || !isPreparedPossession(preparation.receipt)) { isolated.add(slot.kh); continue; }
     if(!receiptMatches(dirname(dir),preparation.receipt))throw new BindingFenceStaleError();
     syncFile(join(commits, name));
     pending.push(slot);
   }
+  for (let i = pending.length - 1; i >= 0; i--) if (isolated.has(pending[i].kh)) pending.splice(i, 1);
   const complete = new Set(lines(dir).map(bindingLineId));
   const byKey = new Map<string, Set<string>>();
   for (const line of lines(dir)) { const kh = keyOf(line); if (kh) { const ids = byKey.get(kh) ?? new Set(); ids.add(bindingLineId(line)); byKey.set(kh, ids); } }
