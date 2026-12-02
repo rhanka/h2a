@@ -176,12 +176,13 @@ function sgrOf(cell: Cell): string {
 
 /**
  * One buffer row as text with its colours, trailing default blanks dropped;
- * OSC 8 hyperlinks written back (closed at the end of the row).
+ * OSC 8 hyperlinks written back (closed at the end of the row). `full`
+ * writes every cell (a row the next one continues).
  */
-function serializeLine(line: Line | undefined, cols: number, cell: Cell, links?: LinkLookup): string {
+function serializeLine(line: Line | undefined, cols: number, cell: Cell, links?: LinkLookup, full = false): string {
   if (!line) return "";
-  let last = -1;
-  for (let x = cols - 1; x >= 0; x -= 1) {
+  let last = full ? cols - 1 : -1;
+  for (let x = cols - 1; x >= 0 && !full; x -= 1) {
     const c = line.getCell(x, cell);
     if (!c) continue;
     if (c.getChars() !== "" || !c.isBgDefault() || c.isInverse()) {
@@ -275,10 +276,19 @@ export async function condenseCatchUp(
       }
       out += "\x1b[2K\r\n\x1b[r";
     }
-    // The current screen, row by row at its place: no scrolling at all.
+    // The current screen, row by row at its place: no scrolling at all. A
+    // row that continues the one above (soft wrap) follows it without
+    // positioning, so the terminal keeps the line whole; it is erased after.
+    const anyWrapped = Array.from({ length: termRows - 1 }, (_, y) => normal.getLine(normal.baseY + y + 1)?.isWrapped === true).some(Boolean);
+    if (anyWrapped) out += "\x1b[?7h";
     for (let y = 0; y < termRows; y += 1) {
-      out += `\x1b[${y + 1};1H\x1b[2K${serializeLine(normal.getLine(normal.baseY + y), termCols, cell, links)}`;
+      const continued = y > 0 && normal.getLine(normal.baseY + y)?.isWrapped === true;
+      const full = y + 1 < termRows && normal.getLine(normal.baseY + y + 1)?.isWrapped === true;
+      const text = serializeLine(normal.getLine(normal.baseY + y), termCols, cell, links, full);
+      out += continued ? `${text}${full ? "" : "\x1b[K"}` : `\x1b[${y + 1};1H\x1b[2K${text}`;
     }
+    // The application's own choice of autowrap comes back.
+    if (anyWrapped && (term as { modes?: { wraparoundMode?: boolean } }).modes?.wraparoundMode === false) out += "\x1b[?7l";
 
     const alternate = term.buffer.active.type === "alternate";
     let screen = normal;

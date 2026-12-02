@@ -146,6 +146,27 @@ describe("OSC 8 survives the pane repaints", () => {
     expect(cellLink(outer, 1, 10)).toBe("file:///srv/demo/notes.md");
   });
 
+  it("keeps a soft-wrapped line whole through the screen frame and the catch-up", async () => {
+    const data = `avant\r\nlien: ${LONG_URL} ok\r\nprompt> `;
+    const shadow = new ScreenShadow(await loadHeadlessTerminal(), 24, 8);
+    shadow.feed(1, data);
+    const frame = await shadow.snapshot();
+    shadow.dispose();
+    expect(frame.normalWrapped?.slice(0, 5)).toEqual([false, false, true, true, false]);
+    const painted = await term(24, 8, `\x1b[2J${composeScreenPaint(frame)}`);
+    expect(painted.buffer.active.getLine(2)!.isWrapped).toBe(true);
+    expect(plainUrlAt(painted.buffer.active, 3, 2, 24)).toBe(LONG_URL);
+    let raw = "";
+    for (let i = 0; i < 30; i += 1) raw += `ligne ${i}\r\n`;
+    const condensed = (await condenseCatchUp(raw + data, 24, 8))!;
+    const caught = await term(24, 8, condensed.data, 100);
+    const b = caught.buffer.active;
+    const y = Array.from({ length: 8 }, (_, i) => b.getLine(b.baseY + i)!.translateToString(true)).findIndex((r) => r.startsWith("lien: "));
+    expect(b.getLine(b.baseY + y + 1)!.isWrapped).toBe(true);
+    expect(plainUrlAt(b, b.baseY + y + 2, 1, 24)).toBe(LONG_URL);
+    expect(b.getLine(b.baseY + y + 3)!.translateToString(true).trimEnd()).toBe("prompt>");
+  });
+
   it("refuses to write back a URI carrying controls", async () => {
     const t = await term(20, 2, "x");
     // A link service entry with an ESC inside cannot come from the parser,
@@ -317,6 +338,18 @@ describe("live session beside the panel", () => {
     expect(bar.linkAt!({ row: 1, col: 3 })).toBe(url);
     expect(bar.linkAt!({ row: 2, col: 1 })).toBe("https://example.com/pull/42");
     expect(bar.linkAt!({ row: 0, col: 2 })).toBeUndefined();
+  });
+
+  it("reads a wrapped URL after a screen-first repaint of the session", async () => {
+    const { bar, view } = await liveView();
+    const url = `https://example.org/${"segment/".repeat(8)}fin`;
+    const shadow = new ScreenShadow(await loadHeadlessTerminal(), 70, 20);
+    shadow.feed(1, `premier: ${url}\r\nprompt> `);
+    const frame = await shadow.snapshot();
+    shadow.dispose();
+    view.paintFrame(frame);
+    expect(bar.linkAt!({ row: 1, col: 3 })).toBe(url);
+    expect(bar.linkAt!({ row: 0, col: 12 })).toBe(url);
   });
 
   it("closes a hyperlink at the end of a chunk and reopens it with the next one", async () => {
