@@ -24,7 +24,7 @@ import { isolateCentralSystemdScope } from './central-scope.js';
 export async function launchCentral({ directory, root, installation, physicalPrefix, fallbackEntry, environment, kind = 'shim', onSpawn, logPath, probeOptions, evictionOptions, scopeOptions, stderr, handoverFrom, startupBudgetMs }) {
   const identity = currentIdentity();
   const authority = await prepareAuthority({ directory, root, physicalPrefix: installation?.canonicalPrefix ?? physicalPrefix, frame: identity });
-  let plan, child, ticket, startupLog;
+  let plan, child, ticket, startupLog, candidate;
   const lock = await acquirePreclaim(authority.domain, identity, authority.lockKey, classifyDurableProcFrame);
   const stateDirectory = authority.stateDirectory;
   const slotPath = join(stateDirectory, 'startup-reservation.json');
@@ -83,7 +83,6 @@ export async function launchCentral({ directory, root, installation, physicalPre
     const reserved = old ? replaceState(slotPath, slot, 'startupReservation', old) : publishState(slotPath, slot, 'startupReservation');
     startupLog = logPath?.() ?? join(directory, 'mcp-central.log');
     const log = fs.openSync(startupLog, 'a', 0o600);
-    let candidate;
     try {
       child = spawn(process.execPath, ['--max-old-space-size=384', plan.entrypoint, 'mcp-central-serve', '--root', root,
         '--runtime-base', dirname(directory), '--auto-start', ...(ticket ? ['--handover-id', ticket.handoverId,
@@ -91,20 +90,21 @@ export async function launchCentral({ directory, root, installation, physicalPre
           ...(handoverFrom ? ['--handover-from', handoverFrom.sourceGeneration, '--unmanaged-handover-id', handoverFrom.handoverId] : [])],
         { detached: true, cwd: environment.HOME, env: environment, stdio: ['ignore', log, log] });
       await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
-      const proc = observeProcess(child.pid);
-      if (!Number.isSafeInteger(proc.startTime)) throw new Error('candidate_identity_unknown');
-      candidate = { ...identity, pid: child.pid, startTime: proc.startTime };
     } catch (error) {
       replaceState(slotPath, { ...slot, revision: reserved.value.revision + 1, state: 'FAILED' }, 'startupReservation', reserved);
       if (ticket) failSuccessor(plan.transactionPath, ticket, 'spawn_failed', 'dead');
       throw error;
     } finally { fs.closeSync(log); }
+    const proc = observeProcess(child.pid);
+    if (!Number.isSafeInteger(proc.startTime)) throw new Error('candidate_identity_unknown');
+    candidate = { ...identity, pid: child.pid, startTime: proc.startTime };
     replaceState(slotPath, { ...slot, revision: reserved.value.revision + 1, candidateIdentity: candidate, state: 'STARTING' }, 'startupReservation', reserved);
     if (ticket) recordSuccessor(plan.transactionPath, ticket, candidate);
     child.unref();
   } finally { await lock.release(); }
   // Scope placement is best-effort. It can wait on the user bus, while the
   // recorded candidate needs the preclaim to publish its ready marker.
+  if (ownerLiveness({ processIdentity: candidate }, identity) !== 'alive') throw new Error('successor_startup_failed');
   const generationToken = `${ticket ? `t${ticket.transactionEpoch}-a${ticket.attempt}-` : ''}${child.pid}-${randomUUID().slice(0, 8)}`;
   const scopeResult = await isolateCentralSystemdScope(child.pid, {
     environment,
