@@ -1,44 +1,70 @@
-import { buildDossierViews } from '@sentropic/design-system-elements/dossier-views';
-import { renderDossierDiagramSvg } from '@sentropic/design-system-elements/diagram-svg';
-import { diagramDossier } from './diagram-dossier.js';
+import { canonicalJson } from '@sentropic/focus/editing';
+// renderDossierDiagramSvg (./diagram-svg) is these two DS calls; they are composed here so the wide
+// layout also yields the views.json companion without laying the scene out a second time.
+// A test asserts the drawings are byte-identical to renderDossierDiagramSvg.
+import { FOCUS_NARROW_TARGET_WIDTH, prepareDossierDiagram } from '../node_modules/@sentropic/design-system-elements/dist/focus-diagrams/diagram-layout.js';
+import { resolveDossierScene } from '../node_modules/@sentropic/design-system-elements/dist/focus-diagrams/diagram-source.js';
 import { checkDiagramDrawing, explainDiagramError, scopeSvgIds } from './diagram-gates.js';
 
+export { renderDossierDiagramSvg } from '@sentropic/design-system-elements/diagram-svg';
 export { FocusDiagramGateError, checkDiagramDrawing, diagramCards, svgViewBox, PHONE_MAX_WIDTH, NARROW_MAX_WIDTH } from './diagram-gates.js';
 
 /** The DS package that draws every dossier diagram (pinned in the kit lockfile). */
 export const DIAGRAM_RENDERER = { name: '@sentropic/design-system-elements', entry: './diagram-svg', version: __DS_ELEMENTS_VERSION__ };
 
-/** Resolve the section scene (Mermaid, ecosystem macro or embedded scene) and its DS views. */
-export function prepareDiagram(dossier, section) {
+/** Resolve and validate the section scene (Mermaid, ecosystem macro or embedded scene), without layout. */
+export function resolveDiagramScene(section) {
   try {
-    return buildDossierViews(diagramDossier(dossier, section), null).diagrams[section.id];
+    return JSON.parse(canonicalJson(resolveDossierScene(section)));
   } catch (error) {
     throw explainDiagramError(section, error);
   }
 }
 
+/** The renderDossierDiagramSvg result shape, plus the DS views of the wide layout. */
+function layoutDiagram(section) {
+  const wide = prepareDossierDiagram(section.id, section.alt, section.scene);
+  const narrow = prepareDossierDiagram(section.id, section.alt, section.scene, { targetWidth: FOCUS_NARROW_TARGET_WIDTH });
+  return {
+    result: {
+      narrow: { expandedSvg: narrow.expanded.svg, foldedSvg: narrow.folded.svg },
+      wide: { expandedSvg: wide.expanded.svg, foldedSvg: wide.folded.svg },
+    },
+    views: { expanded: wide.expanded.result.view, folded: wide.folded.result.view },
+  };
+}
+
 /**
- * Draw one resolved section with the DS `renderDossierDiagramSvg` (narrow and
- * wide, expanded and folded) and run the blocking gates. Throws a
- * FocusDiagramGateError naming the section; nothing falls back to another engine.
+ * Draw one resolved section with the DS renderer (narrow and wide, expanded and
+ * folded) and run the blocking gates. Throws a FocusDiagramGateError naming the
+ * section; nothing falls back to another engine. Returns the page drawing and
+ * the views.json entry.
  */
-export function renderDiagram(section) {
-  let result;
+export function drawDiagram(section) {
+  let laid;
   try {
-    result = renderDossierDiagramSvg({ id: section.id, alt: section.alt, scene: section.scene });
+    laid = layoutDiagram(section);
   } catch (error) {
     throw explainDiagramError(section, error);
   }
+  const { result } = laid;
   const { views } = checkDiagramDrawing(section.id, section.scene, result);
   const scope = section.id.replace(/[^A-Za-z0-9_-]/gu, '_');
   const variant = name => {
-    const expanded = scopeSvgIds(result[name].expandedSvg, `${scope}-${name}-e`);
     const foldable = result[name].foldedSvg !== result[name].expandedSvg;
     return {
       width: views[`${name}.expandedSvg`].width,
-      expandedSvg: expanded,
+      expandedSvg: scopeSvgIds(result[name].expandedSvg, `${scope}-${name}-e`),
       ...(foldable ? { foldedSvg: scopeSvgIds(result[name].foldedSvg, `${scope}-${name}-f`), foldedWidth: views[`${name}.foldedSvg`].width } : {}),
     };
   };
-  return { narrow: variant('narrow'), wide: variant('wide') };
+  return {
+    drawing: { narrow: variant('narrow'), wide: variant('wide') },
+    entry: { scene: section.scene, views: laid.views },
+  };
+}
+
+/** Raw DS drawings of one resolved section, for parity checks against renderDossierDiagramSvg. */
+export function layoutDiagramSvg(section) {
+  return layoutDiagram(section).result;
 }

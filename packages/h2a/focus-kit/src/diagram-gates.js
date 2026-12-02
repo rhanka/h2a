@@ -17,12 +17,13 @@ export const PHONE_MAX_WIDTH = 430;
 export const NARROW_MAX_WIDTH = 900;
 
 export class FocusDiagramGateError extends Error {
-  constructor(sectionId, code, message, details = []) {
+  constructor(sectionId, code, message, diagnostics = []) {
     super(message);
     this.name = 'FocusDiagramGateError';
     this.sectionId = sectionId;
     this.code = code;
-    this.details = details;
+    // Same shape as the DS diagnostics, so MCP refusals stay structured.
+    this.diagnostics = diagnostics;
   }
 }
 
@@ -77,30 +78,31 @@ function checkCardTypes(sectionId, scene, svg) {
   const zones = new Set([...svg.matchAll(/class="st-diagramZone[^"]*"[^>]*\bdata-entity="([^"]+)"/gu)].map(match => match[1]));
   const presentation = presentationOf(scene);
   const problems = [];
+  const report = (entityId, message) => problems.push({ code: 'diagram-generic-card', ...(entityId ? { entityId } : {}), message });
   for (const entityId of Object.keys(scene.entities ?? {})) {
     const card = cards.get(entityId);
     if (card === undefined) {
-      if (!zones.has(entityId)) problems.push(`${nameOf(scene, entityId)} has no r7 card`);
+      if (!zones.has(entityId)) report(entityId, `${nameOf(scene, entityId)} has no r7 card`);
       continue;
     }
     const entry = authoredEntry(presentation, entityId);
     const anatomy = entry?.anatomy ?? presentation?.anatomy;
     if (anatomy !== undefined && ANATOMY_SIZES[anatomy] !== card.size) {
-      problems.push(`${nameOf(scene, entityId)} is drawn ${card.size} instead of the ${anatomy} card (${ANATOMY_SIZES[anatomy]})`);
+      report(entityId, `${nameOf(scene, entityId)} is drawn ${card.size} instead of the ${anatomy} card (${ANATOMY_SIZES[anatomy]})`);
     }
     if (entry?.icon !== undefined && entry.icon !== card.icon) {
-      problems.push(`${nameOf(scene, entityId)} shows icon "${card.icon}" instead of "${entry.icon}"`);
+      report(entityId, `${nameOf(scene, entityId)} shows icon "${card.icon}" instead of "${entry.icon}"`);
     }
-    if (entry?.text?.kicker && !card.kicker) problems.push(`${nameOf(scene, entityId)} lost its kicker`);
-    if (entry?.text?.body && !card.body) problems.push(`${nameOf(scene, entityId)} lost its body text`);
+    if (entry?.text?.kicker && !card.kicker) report(entityId, `${nameOf(scene, entityId)} lost its kicker`);
+    if (entry?.text?.body && !card.body) report(entityId, `${nameOf(scene, entityId)} lost its body text`);
   }
   const drawn = [...cards.values()];
   if (drawn.length >= 2 && new Set(drawn.map(card => card.icon)).size === 1 && drawn.every(card => !card.body)) {
-    problems.push(`all ${drawn.length} components are the same generic card (icon "${drawn[0].icon}", empty body)`);
+    report(undefined, `all ${drawn.length} components are the same generic card (icon "${drawn[0].icon}", empty body)`);
   }
   if (problems.length > 0) {
     throw new FocusDiagramGateError(sectionId, 'diagram-generic-card',
-      `Diagram "${sectionId}": generic-card fallback, the r7 card types are not rendered: ${problems.join('; ')}. ` +
+      `Diagram "${sectionId}": generic-card fallback, the r7 card types are not rendered: ${problems.map(problem => problem.message).join('; ')}. ` +
       `Declare the component card types in the ${PRESENTATION_NAMESPACE} extension (anatomy v1/v2, icon, kicker, body) and rebuild.`,
       problems);
   }

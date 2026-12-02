@@ -1038,3 +1038,14 @@ test('the kit records the pinned DS renderer and the page bundles no diagram eng
     assert.doesNotMatch(readFileSync(join(kit, asset), 'utf8'), /st-dossier__diagramViewport|layoutScene/, `${asset} draws no diagram itself`)
   }
 })
+
+test('the kit drawings are byte-identical to the DS renderDossierDiagramSvg', async () => {
+  const { renderDossierDiagramSvg, layoutDiagramSvg, resolveDiagramScene } = await import('../focus-kit/diagram-views.mjs')
+  const section = r7Section()
+  const scene = resolveDiagramScene(section)
+  const expected = renderDossierDiagramSvg({ id: section.id, alt: section.alt, scene })
+  const actual = layoutDiagramSvg({ ...section, scene })
+  for (const variant of ['narrow', 'wide']) {
+    for (const state of ['expandedSvg', 'foldedSvg']) assert.equal(actual[variant][state], expected[variant][state], `${variant}.${state}`)
+  }
+})

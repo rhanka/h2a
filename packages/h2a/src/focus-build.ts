@@ -45,9 +45,9 @@ export interface FocusDiagramDrawing {
 // Every diagram is drawn at build time by the DS renderDossierDiagramSvg pinned in the kit; the
 // gates refuse a generic-card fallback, a missing narrow view and DS refusals (label overflow,
 // workflow family guard), naming the section. No other diagram engine is used.
-const { prepareDiagram, renderDiagram, DIAGRAM_RENDERER } = await import(new URL('../focus-kit/diagram-views.mjs', import.meta.url).href) as {
-  prepareDiagram: (dossier: FocusDocument, section: DiagramNode) => FocusDiagramDerivedEntry;
-  renderDiagram: (section: DiagramNode & { readonly scene: unknown }) => FocusDiagramDrawing;
+const { resolveDiagramScene, drawDiagram, DIAGRAM_RENDERER } = await import(new URL('../focus-kit/diagram-views.mjs', import.meta.url).href) as {
+  resolveDiagramScene: (section: DiagramNode) => Readonly<Record<string, unknown>>;
+  drawDiagram: (section: DiagramNode) => { readonly drawing: FocusDiagramDrawing; readonly entry: FocusDiagramDerivedEntry };
   DIAGRAM_RENDERER: { readonly name: string; readonly entry: string; readonly version: string };
 };
 export const FOCUS_DIAGRAM_RENDERER = DIAGRAM_RENDERER;
@@ -198,16 +198,18 @@ export function buildFocusReleaseBundle(
   const viewDiagrams: Record<string, FocusDiagramDerivedEntry> = Object.create(null);
   const sections = new Map<string, DiagramNode>();
   for (const section of diagramSections) {
-    const prepared = prepareDiagram(inputDocument, section);
-    sections.set(section.id, { ...section, scene: prepared.scene } as DiagramNode);
-    if (includeArtifact) viewDiagrams[section.id] = prepared;
+    sections.set(section.id, { ...section, scene: resolveDiagramScene(section) } as DiagramNode);
   }
   const document = assertFocusForPresentation({
     ...inputDocument,
     sections: inputDocument.sections.map(section => (section.kind === 'diagram' && section.source !== undefined ? sections.get(section.id) : undefined) ?? section),
   }, { proseLimits: options.proseLimits });
   // Blocking: a refused or degraded drawing stops the build before any output is written.
-  for (const section of diagramSections) diagrams[section.id] = renderDiagram(sections.get(section.id) as DiagramNode & { readonly scene: unknown });
+  for (const section of diagramSections) {
+    const { drawing, entry } = drawDiagram(sections.get(section.id) as DiagramNode);
+    diagrams[section.id] = drawing;
+    if (includeArtifact) viewDiagrams[section.id] = entry;
+  }
 
   let renderer = '';
   let manifest: Record<string, any> = {};
