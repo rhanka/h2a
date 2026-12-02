@@ -24,6 +24,7 @@
  */
 import { TerminalModeTracker } from "./terminal-modes.js";
 import { TerminalResetRelay } from "./reset-relay.js";
+import { LinkPen, linkLookupOf, type LinkLookup } from "./session-links.js";
 
 /** Lines of history a `HistoryRender` keeps above the screen. */
 export const SCREEN_HISTORY_MAX_LINES = 5_000;
@@ -188,11 +189,21 @@ export function sgrOfCell(cell: Cell): string {
  * One buffer row as text with its colours. The row ends with an erase of the
  * rest of the line (`ESC[K`) when it does not fill the width: painted in
  * place, it replaces whatever the row showed, without a blank in between.
+ * With `links`, the OSC 8 hyperlinks of the cells are written back (closed
+ * at the end of the row), so the terminal's own hover and Ctrl+click keep
+ * working on a repainted row. `full` writes every cell (a row the next one
+ * continues: the terminal wraps from its last column, as the session did).
  */
-export function serializeRow(line: Line | undefined, cols: number, cell: Cell): string {
+export function serializeRow(
+  line: Line | undefined,
+  cols: number,
+  cell: Cell,
+  links?: LinkLookup,
+  full = false,
+): string {
   if (!line) return "\x1b[K";
-  let last = -1;
-  for (let x = cols - 1; x >= 0; x -= 1) {
+  let last = full ? cols - 1 : -1;
+  for (let x = cols - 1; x >= 0 && !full; x -= 1) {
     const c = line.getCell(x, cell);
     if (!c) continue;
     if (c.getChars() !== "" || !c.isBgDefault() || c.isInverse()) {
@@ -202,9 +213,11 @@ export function serializeRow(line: Line | undefined, cols: number, cell: Cell): 
   }
   let out = "";
   let current = "\x1b[0m";
+  const pen = new LinkPen(links);
   for (let x = 0; x <= last; x += 1) {
     const c = line.getCell(x, cell);
     if (!c || c.getWidth() === 0) continue;
+    out += pen.next(c);
     const sgr = sgrOfCell(c);
     if (sgr !== current) {
       out += sgr;
@@ -212,15 +225,19 @@ export function serializeRow(line: Line | undefined, cols: number, cell: Cell): 
     }
     out += c.getChars() || " ";
   }
+  out += pen.end();
   if (current !== "\x1b[0m") out += "\x1b[0m";
   // A full row is never followed by an erase: at the last column the cursor
   // waits on the wrap and `ESC[K` would wipe the last character.
   return last + 1 >= cols ? out : `${out}\x1b[K`;
 }
 
-/** The plain text of a serialized row (SGR and the trailing erase removed). */
+/** The plain text of a serialized row (SGR, OSC 8 and the trailing erase removed). */
 export function plainRow(row: string): string {
-  return row.replace(/\x1b\[[0-9;:]*[mK]/g, "").replace(/\s+$/u, "");
+  return row
+    // eslint-disable-next-line no-control-regex
+    .replace(/\x1b\]8;[^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+    .replace(/\x1b\[[0-9;:]*[mK]/g, "").replace(/\s+$/u, "");
 }
 
 export type ScreenCursor = Readonly<{ x: number; y: number }>;
@@ -231,6 +248,14 @@ export type ScreenFrame = Readonly<{
   seq: number;
   cols: number;
   rows: number;
+  /**
+   * Rows of the normal screen continuing the row above them (a soft wrap of
+   * the session): painted without cursor positioning, so the terminal keeps
+   * the line whole (copy, link detection). Absent: every row is positioned.
+   */
+  normalWrapped?: readonly boolean[];
+  /** Same for the alternate screen. */
+  alternateWrapped?: readonly boolean[];
   /** Rows of the normal screen, serialized (`serializeRow`). */
   normal: readonly string[];
   /** Rows of the alternate screen, present only when it is the active one. */
@@ -271,9 +296,13 @@ export function activeRows(frame: ScreenFrame): readonly string[] {
 export function composeScreenPaint(frame: ScreenFrame): string {
   // Rows are addressed from the top in replace mode and the ASCII charset,
   // whatever the terminal was left in.
-  let out = `${SYNC_BEGIN}\x1b[0m\x1b[4l\x1b[?6l\x1b(B\x0f`;
+  // Autowrap on while rows are painted: a wrapped row continues the one
+  // above it (the untracked state restores the application's choice after).
+  let out = `${SYNC_BEGIN}\x1b[0m\x1b[4l\x1b[?6l\x1b[?7h\x1b(B\x0f`;
+  const position = (wrapped: readonly boolean[] | undefined, y: number): string =>
+    y > 0 && wrapped?.[y] === true ? "" : `\x1b[${y + 1};1H`;
   for (let y = 0; y < frame.rows; y += 1) {
-    out += `\x1b[${y + 1};1H${frame.normal[y] ?? "\x1b[K"}`;
+    out += `${position(frame.normalWrapped, y)}${frame.normal[y] ?? "\x1b[K"}`;
   }
   let alternateScreen = "";
   if (frame.alternate !== undefined) {
@@ -282,7 +311,7 @@ export function composeScreenPaint(frame: ScreenFrame): string {
     out += `\x1b[${nc.y + 1};${nc.x + 1}H`;
     alternateScreen = "\x1b[?1049h\x1b[H";
     for (let y = 0; y < frame.rows; y += 1) {
-      alternateScreen += `\x1b[${y + 1};1H${frame.alternate[y] ?? "\x1b[K"}`;
+      alternateScreen += `${position(frame.alternateWrapped, y)}${frame.alternate[y] ?? "\x1b[K"}`;
     }
   }
   out += frame.modes + alternateScreen + frame.modesAfter + (frame.untracked ?? "");
@@ -300,14 +329,25 @@ function frameOf(term: HeadlessTerminal, modes: TerminalModeTracker, seq: number
   const normal = term.buffer.normal;
   const rows = term.rows;
   const cols = term.cols;
+  const links = linkLookupOf(term);
+  // A row the next one continues is written whole; the next one unpositioned.
+  const wrappedRows = (buf: Buffer): boolean[] =>
+    Array.from({ length: rows }, (_, y) => y > 0 && buf.getLine(buf.baseY + y)?.isWrapped === true);
+  const normalWrapped = wrappedRows(normal);
   const normalRows: string[] = [];
-  for (let y = 0; y < rows; y += 1) normalRows.push(serializeRow(normal.getLine(normal.baseY + y), cols, cell));
+  for (let y = 0; y < rows; y += 1) {
+    normalRows.push(serializeRow(normal.getLine(normal.baseY + y), cols, cell, links, normalWrapped[y + 1] === true));
+  }
   const alternateActive = term.buffer.active.type === "alternate";
   let alternateRows: string[] | undefined;
+  let alternateWrapped: boolean[] | undefined;
   if (alternateActive) {
     const alt = term.buffer.alternate;
+    alternateWrapped = wrappedRows(alt);
     alternateRows = [];
-    for (let y = 0; y < rows; y += 1) alternateRows.push(serializeRow(alt.getLine(alt.baseY + y), cols, cell));
+    for (let y = 0; y < rows; y += 1) {
+      alternateRows.push(serializeRow(alt.getLine(alt.baseY + y), cols, cell, links, alternateWrapped[y + 1] === true));
+    }
   }
   const active = term.buffer.active;
   const [before, after = ""] = modes.catchUpRestoreSequence("\u0000").split("\u0000");
@@ -355,7 +395,9 @@ function frameOf(term: HeadlessTerminal, modes: TerminalModeTracker, seq: number
     cols,
     rows,
     normal: normalRows,
+    ...(normalWrapped.some(Boolean) ? { normalWrapped } : {}),
     ...(alternateRows !== undefined ? { alternate: alternateRows } : {}),
+    ...(alternateWrapped?.some(Boolean) ? { alternateWrapped } : {}),
     cursor: { x: Math.min(active.cursorX, cols - 1), y: active.cursorY },
     ...(alternateActive ? { normalCursor: { x: Math.min(normal.cursorX, cols - 1), y: normal.cursorY } } : {}),
     ...(scrollRegion !== undefined ? { scrollRegion } : {}),
@@ -588,8 +630,9 @@ export class HistoryRender {
     const end = Math.max(0, Math.min(total, before ?? total));
     const from = Math.max(0, end - Math.max(1, Math.trunc(count)));
     const cell = normal.getNullCell();
+    const links = linkLookupOf(this.#term);
     const lines: string[] = [];
-    for (let y = from; y < end; y += 1) lines.push(serializeRow(normal.getLine(y), this.#term.cols, cell));
+    for (let y = from; y < end; y += 1) lines.push(serializeRow(normal.getLine(y), this.#term.cols, cell, links));
     return { seq: this.#seq, total, from, lines };
   }
 

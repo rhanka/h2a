@@ -590,9 +590,12 @@ export type RightPanelAction =
   | { type: "cli-wheel"; up: boolean }
   /**
    * Drag in the session zone of a session that did not ask for the mouse:
-   * pane selection, 0-based cell of the session zone. `end` copies.
+   * pane selection, 0-based cell of the session zone. `end` copies; a
+   * `ctrl` start released without a drag opens the link under the cell.
    */
-  | { type: "session-select"; phase: "start" | "extend" | "end"; row: number; col: number }
+  | { type: "session-select"; phase: "start" | "extend" | "end"; row: number; col: number; ctrl?: true }
+  /** Ctrl+click on a link of a session that asked for the mouse (not forwarded). */
+  | { type: "session-link"; row: number; col: number }
   /** Middle click in the session zone: paste the primary selection. */
   | { type: "session-paste" };
 
@@ -1490,6 +1493,8 @@ export type RightPanelHandleInputOptions = Readonly<{
   bracketedPasteEnabled?: boolean;
   kittyKeyboardEnabled?: boolean;
   statusBarActive?: boolean;
+  /** True when a cell of the session zone (0-based) holds a link (pane link fix). */
+  sessionLinkAt?: (row: number, col: number) => boolean;
 }>;
 
 /**
@@ -2404,6 +2409,11 @@ export class RightPanelController {
   #widthDrag: { motion: boolean } | undefined;
   /** Selection drag in the session zone; `motion` as for the separators. */
   #sessionDrag: { motion: boolean } | undefined;
+  /**
+   * Ctrl+click on a link of a session that reads the mouse: the press was
+   * kept from the session, so are its motions and its release.
+   */
+  #linkClick: { x: number; y: number; cancelled: boolean; motion: boolean } | undefined;
 
   constructor(opts: {
     stdout: PanelStdout;
@@ -5559,6 +5569,32 @@ export class RightPanelController {
       // A new press means the release was lost: the selection is dropped and
       // the press is routed as usual (panel, marker, session).
     }
+    const linkClick = this.#linkClick;
+    if (linkClick) {
+      const sameCell = event.x === linkClick.x && event.y === linkClick.y;
+      if (!event.wheel && (event.button & 32) !== 0) {
+        if (!sameCell) linkClick.cancelled = true;
+        return { dirty: false, actions: [] };
+      }
+      if (linkClick.motion && effectiveMode !== 1002 && effectiveMode !== 1003) {
+        this.#stdout.write(GESTURE_MOTION_END);
+      }
+      if (event.wheel) {
+        // The press stayed local. Keep its release local, but route scrolling.
+        linkClick.cancelled = true;
+        linkClick.motion = false;
+      } else {
+        this.#linkClick = undefined;
+        if (event.release) {
+          const open = !linkClick.cancelled && sameCell && route.zone === "cli" && (event.button & 3) === 0;
+          return {
+            dirty: false,
+            actions: open ? [{ type: "session-link", ...this.#sessionCell(event, geom, statusBarActive) }] : [],
+          };
+        }
+        // A new press replaces a gesture whose release was lost.
+      }
+    }
     if (route.zone === "native-selection" || route.zone === "status-bar") {
       return { dirty: false, actions: [] };
     }
@@ -5966,10 +6002,12 @@ export class RightPanelController {
         if (!motionAlready) this.#stdout.write("\x1b[?1002h");
         this.#sessionDrag = { motion: !motionAlready };
         const cell = this.#sessionCell(event, geom, statusBarActive);
+        // SGR modifier bit 16: Ctrl. A Ctrl+click without a drag opens a link.
+        const ctrl = (event.button & 16) !== 0;
         return {
           dirty: focusCleared,
           selectionChanged: focusCleared,
-          actions: [{ type: "session-select", phase: "start", ...cell }],
+          actions: [{ type: "session-select", phase: "start", ...cell, ...(ctrl ? { ctrl: true as const } : {}) }],
         };
       }
       if (!event.release && !isMotion && (event.button & 3) === 1) {
@@ -5977,6 +6015,28 @@ export class RightPanelController {
           dirty: focusCleared,
           selectionChanged: focusCleared,
           actions: [{ type: "session-paste" }],
+        };
+      }
+    }
+    if (
+      route.forwardToCli &&
+      !event.wheel &&
+      !event.release &&
+      (event.button & 32) === 0 &&
+      (event.button & 3) === 0 &&
+      (event.button & 16) !== 0 &&
+      opts.sessionLinkAt !== undefined
+    ) {
+      // Keep a Ctrl+press on a link local until it becomes a click or a drag.
+      const cell = this.#sessionCell(event, geom, statusBarActive);
+      if (opts.sessionLinkAt(cell.row, cell.col)) {
+        const motion = effectiveMode !== 1002 && effectiveMode !== 1003;
+        if (motion) this.#stdout.write("\x1b[?1002h");
+        this.#linkClick = { x: event.x, y: event.y, cancelled: false, motion };
+        return {
+          dirty: focusCleared,
+          selectionChanged: focusCleared,
+          actions: [],
         };
       }
     }

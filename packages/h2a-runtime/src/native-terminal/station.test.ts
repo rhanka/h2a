@@ -732,6 +732,8 @@ class Harness {
   readonly copied: string[] = [];
   /** Copy fix: primary selection returned to a middle click. */
   primary: string | undefined;
+  /** Link fix: URLs handed to the opener port (stubbed: nothing is opened). */
+  readonly opened: string[] = [];
   /** S2: every `execH2a` call the station made, in order. */
   readonly execCalls: StationCliRequest[] = [];
   /** S2: issue of the next `execH2a` calls (settled per call, in order). */
@@ -872,6 +874,10 @@ class Harness {
         this.copied.push(text);
       },
       readPrimarySelection: async () => this.primary,
+      openLink: (url) => {
+        this.opened.push(url);
+        return true;
+      },
       execH2a: async (request: StationCliRequest) => {
         this.execCalls.push(request);
         await this.execGate?.(request);
@@ -6000,5 +6006,73 @@ describe("pane copy fix: the session zone gestures, end to end in the station", 
     expect(api.writes.join("")).toBe(
       "\x1b[200~depuis la sélection primaire\x1b[201~\x1b[200~collé\rligne 2\x1b[201~",
     );
+  });
+
+  it("opens a Ctrl+clicked link (wrapped URL or OSC 8), a plain click opens nothing, a drag still copies", async () => {
+    const h = new Harness({
+      tty: true,
+      columns: 120,
+      rows: 30,
+      statusBar: (stdout, id) =>
+        createNativeStatusBar(id, stdout as unknown as NodeJS.WriteStream, () => 0, { enabled: false }),
+    });
+    const api = h.fleet.session("h2a-api");
+    // 88 session columns: this URL (after "voir ") is cut over two rows.
+    const url = `https://example.org/${"segment/".repeat(10)}fin?x=1`;
+    let lines = "";
+    for (let i = 1; i <= 40; i += 1) lines += `api ligne ${String(i).padStart(3, "0")}\r\n`;
+    const links: string[] = [];
+    h.listeners.push((event) => {
+      if (event.type === "link") links.push(event.outcome);
+    });
+    h.step(
+      (x) => {
+        expect(x.displayed()).toEqual(["h2a-api"]);
+        api.emit(
+          `${lines}voir ${url}\r\nPR \x1b]8;id=pr;https://example.com/pull/42\x1b\\#42\x1b]8;;\x1b\\ ok\r\napi> `,
+        );
+      },
+      tick,
+      tick,
+      (x) => {
+        // Rows 27-28 hold the URL, row 29 the OSC 8 link, row 30 the prompt.
+        // A plain click on the URL opens nothing.
+        x.stdin.type(SGRM(0, X0 + 10, 27) + SGRM(0, X0 + 10, 27, true));
+      },
+      tick,
+      (x) => {
+        expect(x.opened).toEqual([]);
+        // Ctrl+click on the second row of the wrapped URL: the whole URL.
+        x.stdin.type(SGRM(16, X0 + 5, 28) + SGRM(16, X0 + 5, 28, true));
+      },
+      tick,
+      (x) => {
+        expect(x.opened).toEqual([url]);
+        // Ctrl+click on the OSC 8 text "#42": its target.
+        x.stdin.type(SGRM(16, X0 + 4, 29) + SGRM(16, X0 + 4, 29, true));
+      },
+      tick,
+      (x) => {
+        expect(x.opened).toEqual([url, "https://example.com/pull/42"]);
+        // Ctrl+click on plain text: nothing.
+        x.stdin.type(SGRM(16, X0 + 1, 30) + SGRM(16, X0 + 1, 30, true));
+      },
+      tick,
+      (x) => {
+        expect(x.opened).toHaveLength(2);
+        // A Ctrl+drag over the link selects and copies it, opens nothing.
+        x.stdin.type(SGRM(16, X0 + 3, 29) + SGRM(48, X0 + 4, 29) + SGRM(16, X0 + 5, 29, true));
+      },
+      tick,
+      (x) => {
+        expect(x.opened).toHaveLength(2);
+        expect(h.copied).toEqual(["#42"]);
+      },
+      tick,
+    );
+    await h.run();
+    expect(links).toEqual(["opened", "opened"]);
+    // No keystroke, no mouse report ever reached the session.
+    expect(api.writes).toEqual([]);
   });
 });

@@ -15,6 +15,7 @@
  */
 import { TerminalModeTracker } from "./terminal-modes.js";
 import { TerminalResetRelay } from "./reset-relay.js";
+import { LinkPen, linkLookupOf, type LinkLookup } from "./session-links.js";
 
 /** History lines rebuilt above the current screen of a re-attached session. */
 export const CATCH_UP_HISTORY_LINES = 2_000;
@@ -173,11 +174,15 @@ function sgrOf(cell: Cell): string {
   return `\x1b[${p}m`;
 }
 
-/** One buffer row as text with its colours, trailing default blanks dropped. */
-function serializeLine(line: Line | undefined, cols: number, cell: Cell): string {
+/**
+ * One buffer row as text with its colours, trailing default blanks dropped;
+ * OSC 8 hyperlinks written back (closed at the end of the row). `full`
+ * writes every cell (a row the next one continues).
+ */
+function serializeLine(line: Line | undefined, cols: number, cell: Cell, links?: LinkLookup, full = false): string {
   if (!line) return "";
-  let last = -1;
-  for (let x = cols - 1; x >= 0; x -= 1) {
+  let last = full ? cols - 1 : -1;
+  for (let x = cols - 1; x >= 0 && !full; x -= 1) {
     const c = line.getCell(x, cell);
     if (!c) continue;
     if (c.getChars() !== "" || !c.isBgDefault() || c.isInverse()) {
@@ -187,9 +192,11 @@ function serializeLine(line: Line | undefined, cols: number, cell: Cell): string
   }
   let out = "";
   let current = "\x1b[0m";
+  const pen = new LinkPen(links);
   for (let x = 0; x <= last; x += 1) {
     const c = line.getCell(x, cell);
     if (!c || c.getWidth() === 0) continue;
+    out += pen.next(c);
     const sgr = sgrOf(c);
     if (sgr !== current) {
       out += sgr;
@@ -197,6 +204,7 @@ function serializeLine(line: Line | undefined, cols: number, cell: Cell): string
     }
     out += c.getChars() || " ";
   }
+  out += pen.end();
   if (current !== "\x1b[0m") out += "\x1b[0m";
   return out;
 }
@@ -251,6 +259,7 @@ export async function condenseCatchUp(
     if (options.isAborted?.() === true) return undefined;
 
     const cell = term.buffer.normal.getNullCell();
+    const links = linkLookupOf(term);
     const normal = term.buffer.normal;
     const termRows = term.rows;
     const termCols = term.cols;
@@ -263,14 +272,23 @@ export async function condenseCatchUp(
       // VTE, xterm.js) while the rest of the screen never moves.
       out += "\x1b[1;2r\x1b[1;1H";
       for (let y = firstLine; y < normal.baseY; y += 1) {
-        out += `\x1b[2K${serializeLine(normal.getLine(y), termCols, cell)}\r\n`;
+        out += `\x1b[2K${serializeLine(normal.getLine(y), termCols, cell, links)}\r\n`;
       }
       out += "\x1b[2K\r\n\x1b[r";
     }
-    // The current screen, row by row at its place: no scrolling at all.
+    // The current screen, row by row at its place: no scrolling at all. A
+    // row that continues the one above (soft wrap) follows it without
+    // positioning, so the terminal keeps the line whole; it is erased after.
+    const anyWrapped = Array.from({ length: termRows - 1 }, (_, y) => normal.getLine(normal.baseY + y + 1)?.isWrapped === true).some(Boolean);
+    if (anyWrapped) out += "\x1b[?7h";
     for (let y = 0; y < termRows; y += 1) {
-      out += `\x1b[${y + 1};1H\x1b[2K${serializeLine(normal.getLine(normal.baseY + y), termCols, cell)}`;
+      const continued = y > 0 && normal.getLine(normal.baseY + y)?.isWrapped === true;
+      const full = y + 1 < termRows && normal.getLine(normal.baseY + y + 1)?.isWrapped === true;
+      const text = serializeLine(normal.getLine(normal.baseY + y), termCols, cell, links, full);
+      out += continued ? `${text}${full ? "" : "\x1b[K"}` : `\x1b[${y + 1};1H\x1b[2K${text}`;
     }
+    // The application's own choice of autowrap comes back.
+    if (anyWrapped && (term as { modes?: { wraparoundMode?: boolean } }).modes?.wraparoundMode === false) out += "\x1b[?7l";
 
     const alternate = term.buffer.active.type === "alternate";
     let screen = normal;
@@ -281,7 +299,7 @@ export async function condenseCatchUp(
       out += `\x1b[${normal.cursorY + 1};${normal.cursorX + 1}H`;
       alternateScreen = `\x1b[?1049h\x1b[H\x1b[2J`;
       for (let y = 0; y < termRows; y += 1) {
-        const text = serializeLine(screen.getLine(screen.baseY + y), termCols, cell);
+        const text = serializeLine(screen.getLine(screen.baseY + y), termCols, cell, links);
         if (text) alternateScreen += `\x1b[${y + 1};1H${text}`;
       }
     }
