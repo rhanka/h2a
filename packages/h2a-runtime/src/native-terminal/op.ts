@@ -641,6 +641,14 @@ const MAX_PENDING_OSC_LEN = MAX_PENDING_SEQ_LEN + MAX_LINK_LENGTH;
 const OSC_START = /^(?:\x1b\]|\x9d)/;
 const OSC_END = /[\x07\x18\x1a\x9c\x9d]|\x1b(?:\\|(?=[\s\S]))/g;
 const OSC_OR_SPLIT_ESCAPE = /\x1b\]|\x9d|\x1b$/g;
+
+function oscCommand(body: string): { separator: number; hyperlink: boolean; undecided: boolean } {
+  const separator = body.indexOf(";");
+  // Terminals can ignore C0 controls before the OSC command number.
+  // eslint-disable-next-line no-control-regex
+  const code = (separator < 0 ? body : body.slice(0, separator)).replace(/[\x00-\x1f]/g, "");
+  return { separator, hyperlink: /^0*8$/.test(code), undecided: separator < 0 && /^0*$/.test(code) };
+}
 // Amber/orange background (#7C2D12) with warm light foreground (#FEF3C7), plus 256-color fallback.
 const AMBER_BAR_SGR =
   "\x1b[48;5;166;38;5;231;48;2;124;45;18;38;2;254;243;199m";
@@ -1122,11 +1130,14 @@ class NativeStatusBarController {
 
   flushPendingSequence(): string {
     if (this.#pendingSeq.length === 0 || this.#discardingOsc) return "";
-    const pending = this.#pendingSeq;
-    this.#pendingSeq = "";
-    if (OSC_START.test(pending)) {
+    const splitEscape = this.#pendingSeq.endsWith("\x1b");
+    const pending = splitEscape ? this.#pendingSeq.slice(0, -1) : this.#pendingSeq;
+    this.#pendingSeq = splitEscape ? "\x1b" : "";
+    const oscStart = OSC_START.exec(pending);
+    if (oscStart) {
+      const { hyperlink, undecided } = oscCommand(pending.slice(oscStart[0].length));
+      if (!hyperlink && !undecided) return pending;
       this.#discardingOsc = true;
-      if (pending.endsWith("\x1b")) this.#pendingSeq = "\x1b";
       return "";
     }
     return pending;
@@ -1362,6 +1373,7 @@ class NativeStatusBarController {
     // session's text continues inside the same link.
     const reopen = this.#openHyperlink ?? "";
     const body = this.#relayChildOutput(data);
+    if (!this.#containmentActive()) this.#openHyperlink = undefined;
     const close = this.#openHyperlink !== undefined ? OSC8_CLOSE : "";
     return prefix + (body.length > 0 || close ? reopen : "") + body + close;
   }
@@ -1500,16 +1512,25 @@ class NativeStatusBarController {
     return open || OSC8_CLOSE;
   }
 
-  #relayOsc(input: string, start: number): { next: number; sequence: string } {
+  #relayOsc(input: string, start: number, uncontained = false): { next: number; sequence: string } {
     const bodyStart = start + (input[start] === "\x9d" ? 1 : 2);
     OSC_END.lastIndex = bodyStart;
     const end = OSC_END.exec(input);
+    const body = input.slice(bodyStart, end?.index);
+    const { separator, hyperlink, undecided } = oscCommand(body);
     if (!end) {
-      if (input.length - start <= MAX_PENDING_OSC_LEN) {
+      const protect = hyperlink || undecided;
+      const maxPending = protect ? MAX_PENDING_OSC_LEN : MAX_PENDING_SEQ_LEN;
+      if (!protect && (uncontained || input.length - start > maxPending)) {
+        const splitEscape = input.endsWith("\x1b");
+        if (splitEscape) this.#pendingSeq = "\x1b";
+        return { next: input.length, sequence: input.slice(start, splitEscape ? -1 : undefined) };
+      }
+      if (input.length - start <= maxPending) {
         this.#pendingSeq = input.slice(start);
         return { next: input.length, sequence: "" };
       }
-      // Never emit an unfinished OSC. Discard its remainder across chunks.
+      // Discard an unfinished hyperlink across chunks once it exceeds the cap.
       this.#discardingOsc = true;
       if (input.endsWith("\x1b")) this.#pendingSeq = "\x1b";
       return { next: input.length, sequence: this.#relayHyperlink("") };
@@ -1517,14 +1538,8 @@ class NativeStatusBarController {
     const startsSequence = end[0] === "\x1b" || end[0] === "\x9d";
     const cancelled = end[0] === "\x18" || end[0] === "\x1a";
     const next = end.index + (startsSequence ? 0 : end[0].length);
-    const body = input.slice(bodyStart, end.index);
-    const sep = body.indexOf(";");
-    const code = sep >= 0 ? body.slice(0, sep) : body;
-    // Terminals can ignore C0 controls before the OSC command number.
-    // eslint-disable-next-line no-control-regex
-    const hyperlink = /^0*8$/.test(code.replace(/[\x00-\x1f]/g, ""));
     const sequence = hyperlink
-      ? this.#relayHyperlink(!startsSequence && !cancelled && sep >= 0 ? body.slice(sep + 1) : "")
+      ? this.#relayHyperlink(!startsSequence && !cancelled && separator >= 0 ? body.slice(separator + 1) : "")
       : input.slice(start, next);
     return { next, sequence };
   }
@@ -1541,7 +1556,7 @@ class NativeStatusBarController {
         this.#pendingSeq = match[0];
         break;
       }
-      const { next, sequence } = this.#relayOsc(input, match.index);
+      const { next, sequence } = this.#relayOsc(input, match.index, true);
       out += sequence;
       i = next;
     }

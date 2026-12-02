@@ -380,6 +380,15 @@ async function liveView(cols = 100, rows = 20, panelWidth = 30) {
 }
 
 describe("live session beside the panel", () => {
+  it("keeps large non-hyperlink OSC sequences in the relay", async () => {
+    const { out, view } = await liveView();
+    const clipboard = `\x1b]52;c;${"YWFh".repeat(4_000)}`;
+    const mark = out.chunks.length;
+    view.relayOutput(clipboard);
+    view.relayOutput("\x07");
+    expect(out.since(mark).includes(clipboard + "\x07")).toBe(true);
+  });
+
   it("validates OSC 8 links and keeps only a bounded id in relay and repaint", async () => {
     const { out, view, childStart } = await liveView();
     const url = "https://example.org/report";
@@ -429,11 +438,15 @@ describe("live session beside the panel", () => {
       enabled: false,
     });
     expect(uncontained.transformChildOutput("\x1b")).toBe("");
+    expect(uncontained.flushPendingSequence()).toBe("");
     const relayed = uncontained.transformChildOutput(`]8;;${denied[0]}\x07h` + OSC8(local, "i", "local"));
     expect(relayed).not.toContain(denied[0]);
     const terminal = await term(80, 2, relayed);
     expect(cellLink(terminal, 0, 0)).toBeUndefined();
     expect(cellLink(terminal, 0, 1)).toBe(local);
+
+    expect(uncontained.transformChildOutput("\x1b]52;c;YQ==\x1b")).toBe("\x1b]52;c;YQ==");
+    expect(uncontained.transformChildOutput(`]8;;${denied[0]}\x07j`)).toBe("\x1b]8;;\x1b\\j");
   });
 
   it("reads links from the mirror of the live screen, wrapped rows joined", async () => {
