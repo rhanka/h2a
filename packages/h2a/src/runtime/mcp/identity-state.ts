@@ -60,6 +60,16 @@ export type IdentityFailureCode =
  * is PERMANENT: it stays terminal and is never retried on demand.
  */
 const TRANSIENT_FAILURE_CAUSES: ReadonlySet<IdentityFailureCode> = new Set(["identity_timeout"]);
+/**
+ * A session open refused by a contended store lock (mutation_lock_unavailable,
+ * lock_timeout) is transient too: twenty conductors re-activating on a fresh
+ * central after a handover or restart contend for the same lock. Classifying
+ * it permanent stranded that session without identity until a reconnect.
+ */
+const TRANSIENT_SESSION_OPEN = /\b(?:mutation_lock_unavailable|lock_timeout)\b/;
+function transientFailure(cause: IdentityFailureCode, message: string | undefined): boolean {
+  return TRANSIENT_FAILURE_CAUSES.has(cause) || (cause === "session_open_failed" && TRANSIENT_SESSION_OPEN.test(message ?? ""));
+}
 
 export type McpIdentityStatus =
   | { state: "identity_disabled" }
@@ -436,7 +446,7 @@ export function createIdentityController<P = unknown>(
       cause,
       message,
       // Transient (identity_timeout) ⇒ a later tool call re-attempts; permanent ⇒ terminal.
-      retryable: TRANSIENT_FAILURE_CAUSES.has(cause),
+      retryable: transientFailure(cause, message),
       elapsedMs: elapsedMs()
       ,...(cause==='identity_timeout' ? {retryCondition:diagnostic?.retryCondition ?? 'interval'} : {}),
       ...(diagnostic ? {diagnostic} : {})
@@ -655,7 +665,7 @@ export function createIdentityController<P = unknown>(
       // Only a TRANSIENT failure re-attempts; permanent stays terminal, pending/ready/disabled
       // never re-attempt here.
       if (state.state !== "identity_failed") return false;
-      if (!TRANSIENT_FAILURE_CAUSES.has(state.cause)) return false;
+      if (!transientFailure(state.cause, state.message)) return false;
       // A synchronously-gone identity blocker (lock absent or generation
       // replaced on disk) kicks a fresh attempt at once: neither the async
       // blocker-change snapshot nor the min-interval gate may hold it back.
