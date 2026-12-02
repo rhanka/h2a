@@ -392,7 +392,7 @@ function stationConfig(): RemoteCliConfig {
 /** The panel ends on its footer row (hint + width buttons). */
 function footerRow(screen: Map<number, string>): number {
   let last = 0;
-  for (const [row, text] of screen) if (text.includes("largeur [-] [+]")) last = row;
+  for (const [row, text] of screen) if (text.includes("[-] [+]")) last = row;
   return last;
 }
 
