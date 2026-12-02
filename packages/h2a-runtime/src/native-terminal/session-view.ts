@@ -364,6 +364,13 @@ export class NativeSessionView {
    * (in place, one write) and resume the live stream right after it.
    */
   paintFrame(frame: ScreenFrame): void {
+    // Unpositioned (soft-wrapped) rows rely on the session width: at another
+    // width every row is positioned, as before.
+    const cols = this.#getChildCols() ?? this.stdout.columns;
+    if (cols !== undefined && cols !== frame.cols && (frame.normalWrapped || frame.alternateWrapped)) {
+      const { normalWrapped: _n, alternateWrapped: _a, ...positioned } = frame;
+      frame = positioned;
+    }
     this.feedReplay(
       {
         generation: "",

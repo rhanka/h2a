@@ -10,6 +10,7 @@
  *
  * Nothing here writes to a terminal: callers get the sequences to write.
  */
+import { OSC8_CLOSE, cellUrlId, linkLookupOf, osc8Open, plainLinkId, type CellLink } from "./session-links.js";
 
 export interface CellAttrData {
   isAttributeDefault(): boolean;
@@ -41,6 +42,7 @@ export interface CellAttrData {
 interface ScreenCell extends CellAttrData {
   getChars(): string;
   getWidth(): number;
+  readonly extended?: { readonly urlId?: number };
 }
 
 interface ScreenLine {
@@ -139,17 +141,29 @@ function inSelection(range: [SessionPoint, SessionPoint] | undefined, row: numbe
 }
 
 
+/** Cells of a link on one painted row (0-based row of the view, columns inclusive). */
+export type PaintedLinkSpan = Readonly<{ row: number; from: number; to: number; url: string }>;
+
 /**
  * Paint rows `[fromRow, toRow]` (0-based, inclusive) of the live screen into
  * `area`, the cells of `selection` in reverse video. Cells are written one
  * by one with their own attributes, so the panel columns next to the session
- * are never touched (no EL).
+ * are never touched (no EL). OSC 8 hyperlinks of the cells are written back,
+ * and `linkSpans` (plain URLs cut by a wrap) become OSC 8 links too, so the
+ * terminal opens the whole URL from any of its rows.
  */
 export function renderSessionRows(
   term: SelectionTerminal,
   area: SessionArea,
-  opts: { fromRow?: number; toRow?: number; selection?: SessionSelection } = {},
+  opts: {
+    fromRow?: number;
+    toRow?: number;
+    selection?: SessionSelection;
+    linkSpans?: readonly PaintedLinkSpan[];
+  } = {},
 ): string {
+  const lookup = linkLookupOf(term);
+  const spans = opts.linkSpans ?? [];
   const buf = term.buffer.active;
   const top = buf.baseY;
   const rows = Math.min(area.rows, term.rows);
@@ -162,6 +176,7 @@ export function renderSessionRows(
     out += `\x1b[${area.startRow + r};${area.startCol}H\x1b[0m`;
     const line = buf.getLine(top + r);
     let sgr = "";
+    let linkKey = "";
     let x = 0;
     while (x < cols) {
       const cell = line?.getCell(x);
@@ -169,6 +184,20 @@ export function renderSessionRows(
       if (cell && width === 0) {
         x += 1;
         continue;
+      }
+      // Hyperlink of the cell: its own OSC 8, else a plain URL span.
+      const urlId = lookup ? cellUrlId(cell) : 0;
+      const span = urlId > 0 ? -1 : spans.findIndex((s) => s.row === r && x >= s.from && x <= s.to);
+      const key = urlId > 0 ? `o${urlId}` : span >= 0 ? `p${span}` : "";
+      if (key !== linkKey) {
+        if (linkKey) out += OSC8_CLOSE;
+        linkKey = "";
+        const link: CellLink | undefined = urlId > 0 ? lookup?.(urlId) : span >= 0 ? { uri: spans[span]!.url } : undefined;
+        const open = link ? osc8Open(link, urlId > 0 ? `h2a-${urlId}` : plainLinkId(spans[span]!.url)) : "";
+        if (open) {
+          out += open;
+          linkKey = key;
+        }
       }
       const selected = inSelection(range, r, x) || (width === 2 && inSelection(range, r, x + 1));
       const cellSgr = cell ? sgrSequenceFromAttr(cell, selected) : selected ? "\x1b[7m" : "";
@@ -185,6 +214,7 @@ export function renderSessionRows(
       out += chars.length > 0 ? chars : " ";
       x += Math.max(1, width);
     }
+    if (linkKey) out += OSC8_CLOSE;
     out += "\x1b[0m";
   }
   return out;
