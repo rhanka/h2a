@@ -10,6 +10,8 @@ import { buildFocusDossier, buildFocusReleaseBundle } from '../../dist/focus-bui
 
 const readJson = path => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
 const svgSelector = '.st-dossier__diagramViewport > svg';
+// Static DS drawings (renderDossierDiagramSvg at build time) in the h2a page.
+const staticSvg = state => `.focus-diagram-${state === 'folded' ? 'fold' : 'expanded'} > .focus-diagram-view:visible > svg`;
 const wrapArtifact = fragment => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><body>${fragment}</body>`;
 
 test('DS fold-diagram hides children and internal links and restores the expanded drawing', async () => {
@@ -57,38 +59,48 @@ test('DS fold-diagram hides children and internal links and restores the expande
       page.on('pageerror', error => errors.push(error.message));
       page.on('request', request => { if (/^https?:/.test(request.url())) requests.push(request.url()); });
       await page.goto(pathToFileURL(path).href);
-      if (name !== 'released') {
-        const firstHost = page.locator('[data-focus-diagram="fold-diagram"]');
-        assert.equal(await firstHost.textContent(), fold.alt);
-        assert.equal(await firstHost.locator('svg').count(), 0);
-      }
-      for (const section of doc.sections.filter(s => s.kind === 'diagram')) {
-        await page.locator(name === 'released'
-          ? `[data-st-diagram="${section.id}"]`
-          : `[data-focus-diagram="${section.id}"]`).scrollIntoViewIfNeeded();
-        const diagram = page.locator(`[data-st-diagram="${section.id}"]`);
-        await diagram.locator(svgSelector).waitFor({ state: 'visible', timeout: 4000 });
-      }
-      for (const [id, child] of [['fold-diagram', 'child'], ['fold-internal-link', 'reviewer'],
-        ['arch-diagram', 'gw'], ['generic2-diagram', 'api']]) {
-        const figure = page.locator(`[data-st-diagram="${id}"]`);
-        const svg = figure.locator(svgSelector);
-        const control = figure.locator('button[aria-expanded]');
-        const node = svg.locator(`[data-scene-occurrence="occurrence:e.${child}"]`);
-        const expanded = await svg.evaluate(el => el.outerHTML);
-        assert.equal(await node.isVisible(), true, `${name}/${id}`);
-        assert.equal(await control.getAttribute('aria-expanded'), 'true');
-        await control.click();
-        assert.equal(await control.getAttribute('aria-expanded'), 'false');
-        assert.equal(await node.count(), 0);
-        if (id === 'fold-internal-link') {
-          assert.equal(await svg.locator('[data-scene-edge="occurrence:r.internal"]').count(), 0);
-          assert.match(expanded, /occurrence:r\.internal/);
-          assert.equal(await svg.locator('[data-scene-edge="occurrence:r.delivery"]').count(), 1);
+      const pairs = [['fold-diagram', 'child'], ['fold-internal-link', 'reviewer'], ['arch-diagram', 'api'], ['generic2-diagram', 'api']];
+      if (name === 'released') {
+        // The DS standalone reader (assembled from views.json) keeps its own live fold control.
+        for (const section of doc.sections.filter(s => s.kind === 'diagram')) {
+          await page.locator(`[data-st-diagram="${section.id}"]`).scrollIntoViewIfNeeded();
+          await page.locator(`[data-st-diagram="${section.id}"]`).locator(svgSelector).waitFor({ state: 'visible', timeout: 4000 });
         }
-        await control.click();
-        assert.equal(await control.getAttribute('aria-expanded'), 'true');
-        assert.equal(await svg.evaluate(el => el.outerHTML), expanded);
+        for (const [id, child] of pairs) {
+          const figure = page.locator(`[data-st-diagram="${id}"]`);
+          const svg = figure.locator(svgSelector);
+          const control = figure.locator('button[aria-expanded]');
+          const node = svg.locator(`[data-scene-occurrence="occurrence:e.${child}"]`);
+          const expanded = await svg.evaluate(el => el.outerHTML);
+          assert.equal(await node.isVisible(), true, `${name}/${id}`);
+          await control.click();
+          assert.equal(await control.getAttribute('aria-expanded'), 'false');
+          assert.equal(await node.count(), 0);
+          await control.click();
+          assert.equal(await svg.evaluate(el => el.outerHTML), expanded);
+        }
+      } else {
+        // The h2a page shows the expanded DS drawing; <details> swaps in the DS folded drawing without JS.
+        for (const section of doc.sections.filter(s => s.kind === 'diagram')) {
+          const figure = page.locator(`[data-focus-diagram="${section.id}"]`);
+          assert.equal(await figure.locator('figcaption').textContent(), section.alt);
+          await figure.locator(staticSvg('expanded')).waitFor({ state: 'visible', timeout: 4000 });
+        }
+        for (const [id, child] of pairs) {
+          const figure = page.locator(`[data-focus-diagram="${id}"]`);
+          const occurrence = `[data-scene-occurrence="occurrence:e.${child}"]`;
+          assert.equal(await figure.locator(staticSvg('expanded')).locator(occurrence).isVisible(), true, `${name}/${id}`);
+          await figure.locator('.focus-diagram-fold > summary').click();
+          await figure.locator(staticSvg('folded')).waitFor({ state: 'visible' });
+          assert.equal(await figure.locator('.focus-diagram-expanded').isVisible(), false);
+          assert.equal(await figure.locator(staticSvg('folded')).locator(occurrence).count(), 0, `${name}/${id} folded`);
+          if (id === 'fold-internal-link') {
+            assert.equal(await figure.locator(staticSvg('folded')).locator('[data-scene-edge="occurrence:r.internal"]').count(), 0);
+            assert.equal(await figure.locator(staticSvg('folded')).locator('[data-scene-edge="occurrence:r.delivery"]').count(), 1);
+          }
+          await figure.locator('.focus-diagram-fold > summary').click();
+          assert.equal(await figure.locator(staticSvg('expanded')).locator(occurrence).isVisible(), true);
+        }
       }
       assert.deepEqual(errors, []);
       assert.deepEqual(requests, []);

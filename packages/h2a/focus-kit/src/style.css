@@ -21,7 +21,15 @@ blockquote { border-left: 1px solid var(--st-semantic-border-strong, #94a3b8); p
 .muted, .canvas-hint, footer { color: var(--st-semantic-text-secondary, #475569); font-size: .875rem; }
 figure { margin: 0; }
 figcaption { font-weight: 600; margin-bottom: .5rem; }
-.focus-diagram-pending { min-block-size: min(16rem, 50vh); }
+/* Static DS drawings: narrow (DS phone layout) under 900 px, wide from 900 px; expanded by default, folded on demand. */
+.focus-diagram { margin: 1rem 0; }
+.focus-diagram figcaption { margin-block-end: .5rem; color: var(--st-semantic-text-secondary); }
+.focus-diagram-view { overflow-x: auto; }
+.focus-diagram-view svg { display: block; inline-size: 100%; block-size: auto; }
+.focus-diagram-wide { display: none; }
+@media (min-width: 900px) { .focus-diagram-narrow { display: none; } .focus-diagram-wide { display: block; } }
+.focus-diagram-fold summary { cursor: pointer; color: var(--st-semantic-text-secondary); }
+.focus-diagram-fold[open] + .focus-diagram-expanded { display: none; }
 details { margin-top: .75rem; } summary { cursor: pointer; } dt { font-weight: 600; } dd { margin-left: 1rem; }
 .focus-glossary summary { font-weight: 600; }
 /* Expose the existing content for print without changing the screen's open state. */
