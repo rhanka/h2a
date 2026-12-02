@@ -41,10 +41,10 @@ test("launch and review skills keep the vibe surface documented at runtime parit
   assert.match(skill, /Vibe rejects `true`/);
   assert.match(skill, /Muse maps `true` to `exec --prompt-file/);
   assert.match(skill, /no launch-argv effect for `profile: "vibe"`/);
-  // The harness review workflow can select and dispatch a vibe reviewer leg.
+  // The harness review workflow can select and dispatch an agy or vibe reviewer leg.
   const review = source("../skills/harness/review/SKILL.md");
-  assert.match(review, /`profile: "claude"\|"codex"\|"vibe"`/);
-  assert.match(review, /reviewer-host: claude\|codex\|vibe/);
+  assert.match(review, /`profile: "claude"\|"codex"\|"agy"\|"vibe"`/);
+  assert.match(review, /reviewer-host: claude\|codex\|agy\|vibe/);
   assert.match(review, /A vibe leg is always direct/);
   // The tracked integration status names vibe with its real wiring.
   const matrix = source("../../../docs/host-integration-matrix.md");
