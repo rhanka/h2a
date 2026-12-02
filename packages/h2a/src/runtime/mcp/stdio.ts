@@ -46,6 +46,7 @@ import {
 } from "./frame-budget.js";
 import type { PayloadRecoveryRef } from "./payload-store.js";
 import { createUiRenderModule } from "./ui-render/index.js";
+import { toolsForHost } from "./host-tools.js";
 import { negotiateUiExtension, serverUiExtensionCapability } from "./ui-render/negotiation.js";
 import { UnknownResourceError, type UiExtensionCapability } from "./ui-render/types.js";
 import type { UiRenderModule } from "./ui-render/index.js";
@@ -90,6 +91,12 @@ export interface RunMcpStdioOptions {
   onServer?: (server: McpServer) => void;
   /** Workspace boundary for h2a_run; defaults to the server startup cwd. */
   workspaceRoot?: string;
+  /**
+   * The `--host` profile this server is spawned for. It gates `tools/list`
+   * (host-tools.ts): a host that does not support the ui:// render set, or
+   * whose admission rule refuses a tool, never sees it listed.
+   */
+  host?: string;
   /** Test seam for h2a_run; production uses the argv-only subprocess bridge. */
   runExecutor?: H2aRunExecutor;
   /** Shared central Focus build manager (when hosted behind mcp-central). */
@@ -400,6 +407,8 @@ function successResponse(id: unknown, result: unknown): JsonRpcSuccessResponse {
  */
 interface StdioConnectionState {
   uiCapability?: UiExtensionCapability;
+  /** The `--host` profile; gates tools/list (host-tools.ts). */
+  readonly host?: string;
 }
 
 /** A malformed JSON-RPC params payload for a method that requires arguments. */
@@ -432,7 +441,7 @@ function handleMethod(
     };
   }
   if (method === "tools/list") {
-    return { tools: server.listTools() };
+    return { tools: toolsForHost(server.listTools(), connection.host) };
   }
   if (method === "resources/list") {
     return server.listResources(connection);
@@ -1189,7 +1198,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
   }
 
   // L3: per-connection SEP-1865 negotiation state (written by initialize).
-  const connection: StdioConnectionState = {};
+  const connection: StdioConnectionState = options.host !== undefined ? { host: options.host } : {};
 
   options.onServer?.(server);
   if (options.autoOpen && options.centralAttachment) {

@@ -40,9 +40,12 @@ import { centralSettings } from "./mcp-central-policy.js";
 export const UNMANAGED_HANDOVER_DEFAULTS = Object.freeze({
   drainTimeoutMs: 10_000,
   standbyTimeoutMs: 5_000,
-  precheckTimeoutMs: 30_000,
+  // Safety bound only (the source is untouched during the trial); the trial
+  // exit is the event. A starved host can need well over 30 s to boot it.
+  precheckTimeoutMs: 120_000,
   convergeTimeoutMs: 30_000,
   sourceExitTimeoutMs: 15_000,
+  successorStartupBudgetMs: 60_000,
   legacyQuietWindowMs: 200
 });
 
@@ -366,12 +369,27 @@ export async function runUnmanagedHandover(options: UnmanagedHandoverOptions = {
   const target = { packageVersion: precheck.packageVersion, entryDigest: precheck.entryDigest, entrypoint: precheck.entrypoint };
 
   // 2. Source protocol and drift.
-  let sourceStatus: any;
-  try {
-    const status = await control(markerPath, marker, "/_h2a-central/status", "GET");
-    sourceStatus = status.ok ? status.body : undefined;
-  } catch { sourceStatus = undefined; }
-  const steady = sourceStatus?.handoverProtocol === 1;
+  // The protocol is read from an answered status only. A status that cannot
+  // be read (a starved source) is never evidence of a legacy source: falling
+  // back would SIGTERM a central that could have been swapped with rollback.
+  let sourceStatus: any, statusError = "source_status_unavailable";
+  for (const budget of [5_000, 10_000, 15_000, 20_000]) {
+    try {
+      const status = await control(markerPath, marker, "/_h2a-central/status", "GET", undefined, budget);
+      if (status.ok && status.body && typeof status.body === "object") { sourceStatus = status.body; break; }
+      statusError = `source_status_http_${status.status}`;
+    } catch (error) { statusError = `source_status_unavailable:${(error as Error).message}`; }
+    if (ownerLiveness(marker, currentIdentity()) === "dead") break;
+    await delay(250);
+  }
+  if (!sourceStatus) {
+    const current = (() => { try { return readCentralClientMarker(markerPath) as Marker; } catch { return undefined; } })();
+    if (current?.generation !== marker.generation) {
+      return finish("ABORTED_PRECHECK", { ok: false, reason: "source_changed", path: "none", source, evidence, outcome: { impactMs: 0 } });
+    }
+    return finish("ABORTED_PRECHECK", { ok: false, reason: statusError, path: "none", source, evidence, outcome: { impactMs: 0 } });
+  }
+  const steady = sourceStatus.handoverProtocol === 1;
   const servedDigest = typeof sourceStatus?.entryDigest === "string" ? sourceStatus.entryDigest : null;
   if (versionOf(marker) === precheck.packageVersion && (!servedDigest || servedDigest === precheck.entryDigest)) {
     return finish("ALREADY_CURRENT", { ok: true, reason: "already_current", path: "none", source, target, evidence,
@@ -398,7 +416,11 @@ export async function runUnmanagedHandover(options: UnmanagedHandoverOptions = {
       physicalPrefix: layout!.prefix, fallbackEntry: layout!.entrypoint,
       environment: { ...centralDaemonEnvironment(options.env ?? process.env), H2A_MCP_CENTRAL: "1",
         ...((options.env ?? process.env).H2A_MCP_CENTRAL_ENDPOINT ? { H2A_MCP_CENTRAL_ENDPOINT: (options.env ?? process.env).H2A_MCP_CENTRAL_ENDPOINT } : {}) },
-      kind: "controller", ...(handoverFrom ? { handoverFrom } : {}) }) as Promise<{ reused: boolean; marker: Marker; spawnedPid?: number }>;
+      // The source holds STANDBY for its live coordinator: a successor that
+      // boots slowly on a loaded host is waited for (bounded) rather than
+      // rolled back after the shim-autostart 10 s budget.
+      kind: "controller", startupBudgetMs: UNMANAGED_HANDOVER_DEFAULTS.successorStartupBudgetMs,
+      ...(handoverFrom ? { handoverFrom } : {}) }) as Promise<{ reused: boolean; marker: Marker; spawnedPid?: number }>;
   }
 
   async function converge(successor: Marker, phase: Record<string, unknown>): Promise<UnmanagedHandoverResult> {
@@ -429,8 +451,17 @@ export async function runUnmanagedHandover(options: UnmanagedHandoverOptions = {
       return finish("ABORTED_PRECHECK", { ok: false, reason: "legacy_installation_changed", path: "steady", source, target, evidence, outcome: { impactMs: 0 } });
     }
     trace!.write("QUIESCING", { path: "steady" }, { drainTimeoutMs });
-    const begin = await control(markerPath, marker!, "/_h2a-central/handover", "POST",
-      { op: "begin", handoverId, drainTimeoutMs, standbyTimeoutMs, coordinator: { pid: process.pid, startTime: currentIdentity().startTime } }, drainTimeoutMs + 10_000);
+    const beginBody = { op: "begin", handoverId, drainTimeoutMs, standbyTimeoutMs, coordinator: { pid: process.pid, startTime: currentIdentity().startTime } };
+    let begin: { ok: boolean; status: number; body: any };
+    try {
+      begin = await control(markerPath, marker!, "/_h2a-central/handover", "POST", beginBody, drainTimeoutMs + 30_000);
+    } catch (error) {
+      // A lost answer under load: begin is idempotent per handoverId (the
+      // source answers its current state for the same id), so replaying it
+      // reads the real outcome instead of guessing; the flow continues on it.
+      begin = await control(markerPath, marker!, "/_h2a-central/handover", "POST", beginBody, drainTimeoutMs + 30_000)
+        .catch(() => ({ ok: false, status: 0, body: { error: (error as Error).message } }));
+    }
     if (begin.body?.state === "deferred_busy") {
       return finish("DEFERRED_BUSY", { ok: false, reason: "deferred_busy", path: "steady", source, target, evidence,
         outcome: { drain: begin.body.drain, drainMs: begin.body.drainMs, impactMs: begin.body.drainMs } });

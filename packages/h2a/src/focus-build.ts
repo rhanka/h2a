@@ -30,9 +30,27 @@ const { assertFocusForPresentation, assertFocusArtifact, checkFocusArtifact } =
   await import(new URL('../focus-kit/validator.mjs', import.meta.url).href) as
     typeof import('@sentropic/focus/validate') & Pick<typeof import('@sentropic/focus/artifact'), 'assertFocusArtifact' | 'checkFocusArtifact'>;
 
-const { prepareDiagram } = await import(new URL('../focus-kit/diagram-views.mjs', import.meta.url).href) as {
-  prepareDiagram: (dossier: FocusDocument, section: DiagramNode) => FocusDiagramDerivedEntry;
+/** One diagram drawn by the DS `renderDossierDiagramSvg` (narrow phone layout and wide layout). */
+export interface FocusDiagramDrawingVariant {
+  readonly width: number;
+  readonly expandedSvg: string;
+  readonly foldedSvg?: string;
+  readonly foldedWidth?: number;
+}
+export interface FocusDiagramDrawing {
+  readonly narrow: FocusDiagramDrawingVariant;
+  readonly wide: FocusDiagramDrawingVariant;
+}
+
+// Every diagram is drawn at build time by the DS renderDossierDiagramSvg pinned in the kit; the
+// gates refuse a generic-card fallback, a missing narrow view and DS refusals (label overflow,
+// workflow family guard), naming the section. No other diagram engine is used.
+const { resolveDiagramScene, drawDiagram, DIAGRAM_RENDERER } = await import(new URL('../focus-kit/diagram-views.mjs', import.meta.url).href) as {
+  resolveDiagramScene: (section: DiagramNode) => Readonly<Record<string, unknown>>;
+  drawDiagram: (section: DiagramNode) => { readonly drawing: FocusDiagramDrawing; readonly entry: FocusDiagramDerivedEntry };
+  DIAGRAM_RENDERER: { readonly name: string; readonly entry: string; readonly version: string };
 };
+export const FOCUS_DIAGRAM_RENDERER = DIAGRAM_RENDERER;
 
 const kit = new URL('../focus-kit/', import.meta.url);
 const readAsset = (name: string): string => readFileSync(new URL(name, kit), 'utf8');
@@ -176,31 +194,22 @@ export function buildFocusReleaseBundle(
     throw new Error('A Focus dossier needs a diagram; add a diagram section with a diagram-core scene');
   }
   const warnings: string[] = [];
-  const diagramRefusals: Record<string, string> = Object.create(null);
+  const diagrams: Record<string, FocusDiagramDrawing> = Object.create(null);
   const viewDiagrams: Record<string, FocusDiagramDerivedEntry> = Object.create(null);
   const sections = new Map<string, DiagramNode>();
   for (const section of diagramSections) {
-    try {
-      const prepared = prepareDiagram(inputDocument, section);
-      if (section.source !== undefined) sections.set(section.id, { ...section, scene: prepared.scene });
-      if (includeArtifact) viewDiagrams[section.id] = prepared;
-    } catch (error) {
-      // Allow a local preview to show the rest of the dossier when labels overflow.
-      // A published release must be mountable in the DS reader as a whole.
-      const layout = error as { code?: string; diagnostics?: readonly { code: string }[] };
-      if (!(error instanceof Error) || includeArtifact || layout.code !== 'diagram-layout-refused' ||
-        !layout.diagnostics?.length || !layout.diagnostics.every(({ code }) => code === 'card-overflow' || code === 'zone-overflow')) {
-        throw error;
-      }
-      const warning = `Diagram "${section.id}": ${[...new Set(layout.diagnostics.map(({ code }) => code))].join(', ')}. Shorten the scene labels and rebuild.`;
-      diagramRefusals[section.id] = warning;
-      warnings.push(warning);
-    }
+    sections.set(section.id, { ...section, scene: resolveDiagramScene(section) } as DiagramNode);
   }
   const document = assertFocusForPresentation({
     ...inputDocument,
-    sections: inputDocument.sections.map(section => sections.get(section.id) ?? section),
+    sections: inputDocument.sections.map(section => (section.kind === 'diagram' && section.source !== undefined ? sections.get(section.id) : undefined) ?? section),
   }, { proseLimits: options.proseLimits });
+  // Blocking: a refused or degraded drawing stops the build before any output is written.
+  for (const section of diagramSections) {
+    const { drawing, entry } = drawDiagram(sections.get(section.id) as DiagramNode);
+    diagrams[section.id] = drawing;
+    if (includeArtifact) viewDiagrams[section.id] = entry;
+  }
 
   let renderer = '';
   let manifest: Record<string, any> = {};
@@ -231,7 +240,7 @@ export function buildFocusReleaseBundle(
       validatorSha256: digest(validatorText),
     };
     let html = renderer.replace('<!--FOCUS_TITLE-->', () => escapeHtml(document.title))
-      .replace('<!--FOCUS_PAYLOAD-->', () => `<script type="application/json" data-focus-document>${jsonForHtml({ document, diagramRefusals, build, target,
+      .replace('<!--FOCUS_PAYLOAD-->', () => `<script type="application/json" data-focus-document>${jsonForHtml({ document, diagrams, build, target,
         ...(options.proseLimits ? { proseLimits: options.proseLimits } : {}),
         ...(backend === 'vue' ? { mode: options.mode ?? 'decision' } : {}) })}</script>`);
     if (themeId !== undefined && !html.includes('<html lang="fr">')) {

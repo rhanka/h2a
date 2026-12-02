@@ -19,7 +19,7 @@
     "id": "arch-diagram",
     "kind": "diagram",
     "targetRef": "focus-test",
-    "alt": "ArchiMate v2 layered architecture",
+    "alt": "Architecture en couches : la passerelle sert le poste et lit les dossiers",
     "syntax": "mermaid",
     "source": "The embedded scene is authoritative.",
     "scene": {
@@ -33,39 +33,15 @@
         "archimate@2"
       ],
       "typeDefinitions": {},
-      "ports": {},
-      "resources": {},
-      "extensions": [
-        {
-          "namespace": "sentropic:diagram-presentation",
-          "schemaVersion": "2",
-          "scope": {
-            "kind": "document"
-          },
-          "validation": "validated",
-          "contentHash": "fnv1a64:715893fd149f1d3f",
-          "source": "{\"anatomy\":\"v2\",\"align\":\"center\",\"relations\":{\"relation:gw.svc\":{\"strokeStyle\":\"solid\",\"arrowhead\":\"arrow\",\"emphasis\":\"emphasis\"},\"relation:svc.data\":{\"strokeStyle\":\"dashed\",\"arrowhead\":\"arrow\"}}}"
-        },
-        {
-          "namespace": "sentropic:ds-layout-hints",
-          "schemaVersion": "2",
-          "scope": {
-            "kind": "document"
-          },
-          "validation": "validated",
-          "contentHash": "fnv1a64:4561541ebd8bc52c",
-          "source": "{\"vocabulary\":\"ds-layout-hints@2\",\"mode\":\"stage-columns\",\"grids\":{\"root\":{\"stage_columns\":[\"ingress\",\"service\",\"storage\"],\"transverse_bands\":[{\"id\":\"tier\",\"items\":[\"entity:platform\",\"entity:svc\",\"entity:data\"]}],\"cells\":{\"entity:platform\":{\"column\":\"ingress\"},\"entity:svc\":{\"column\":\"service\"},\"entity:data\":{\"column\":\"storage\"}}}}}"
-        }
-      ],
       "entities": {
-        "entity:platform": {
-          "id": "entity:platform",
+        "entity:poste": {
+          "id": "entity:poste",
           "profile": "archimate@2",
           "type": "grouping",
           "attributes": {
             "name": {
               "kind": "text",
-              "value": "Platform"
+              "value": "Poste"
             },
             "aspect": {
               "kind": "enum",
@@ -73,14 +49,14 @@
             }
           }
         },
-        "entity:gw": {
-          "id": "entity:gw",
+        "entity:nav": {
+          "id": "entity:nav",
           "profile": "archimate@2",
-          "type": "application-component",
+          "type": "application-interface",
           "attributes": {
             "name": {
               "kind": "text",
-              "value": "Gateway"
+              "value": "Navigateur"
             },
             "layer": {
               "kind": "enum",
@@ -92,14 +68,48 @@
             }
           }
         },
-        "entity:svc": {
-          "id": "entity:svc",
+        "entity:plateforme": {
+          "id": "entity:plateforme",
+          "profile": "archimate@2",
+          "type": "grouping",
+          "attributes": {
+            "name": {
+              "kind": "text",
+              "value": "Plateforme"
+            },
+            "aspect": {
+              "kind": "enum",
+              "value": "composite"
+            }
+          }
+        },
+        "entity:api": {
+          "id": "entity:api",
+          "profile": "archimate@2",
+          "type": "application-component",
+          "attributes": {
+            "name": {
+              "kind": "text",
+              "value": "Passerelle"
+            },
+            "layer": {
+              "kind": "enum",
+              "value": "application"
+            },
+            "aspect": {
+              "kind": "enum",
+              "value": "active"
+            }
+          }
+        },
+        "entity:auth": {
+          "id": "entity:auth",
           "profile": "archimate@2",
           "type": "application-service",
           "attributes": {
             "name": {
               "kind": "text",
-              "value": "Auth API"
+              "value": "Session"
             },
             "layer": {
               "kind": "enum",
@@ -111,14 +121,44 @@
             }
           }
         },
-        "entity:data": {
-          "id": "entity:data",
+        "entity:identite": {
+          "id": "entity:identite",
+          "profile": "archimate@2",
+          "type": "grouping",
+          "attributes": {
+            "name": {
+              "kind": "text",
+              "value": "Identité"
+            },
+            "aspect": {
+              "kind": "enum",
+              "value": "composite"
+            }
+          }
+        },
+        "entity:donnees": {
+          "id": "entity:donnees",
+          "profile": "archimate@2",
+          "type": "grouping",
+          "attributes": {
+            "name": {
+              "kind": "text",
+              "value": "Données"
+            },
+            "aspect": {
+              "kind": "enum",
+              "value": "composite"
+            }
+          }
+        },
+        "entity:store": {
+          "id": "entity:store",
           "profile": "archimate@2",
           "type": "data-object",
           "attributes": {
             "name": {
               "kind": "text",
-              "value": "Sessions"
+              "value": "Dossiers"
             },
             "layer": {
               "kind": "enum",
@@ -132,67 +172,150 @@
         }
       },
       "relations": {
-        "relation:platform.gw": {
-          "id": "relation:platform.gw",
+        "relation:g1": {
+          "id": "relation:g1",
           "profile": "archimate@2",
           "type": "groupingContainment",
           "endpoints": [
             {
               "role": "parent",
-              "target": "entity:platform"
+              "target": "entity:poste"
             },
             {
               "role": "child",
-              "target": "entity:gw"
+              "target": "entity:nav"
             }
           ],
           "attributes": {}
         },
-        "relation:gw.svc": {
-          "id": "relation:gw.svc",
+        "relation:g2": {
+          "id": "relation:g2",
+          "profile": "archimate@2",
+          "type": "groupingContainment",
+          "endpoints": [
+            {
+              "role": "parent",
+              "target": "entity:plateforme"
+            },
+            {
+              "role": "child",
+              "target": "entity:api"
+            }
+          ],
+          "attributes": {}
+        },
+        "relation:g3": {
+          "id": "relation:g3",
+          "profile": "archimate@2",
+          "type": "groupingContainment",
+          "endpoints": [
+            {
+              "role": "parent",
+              "target": "entity:identite"
+            },
+            {
+              "role": "child",
+              "target": "entity:auth"
+            }
+          ],
+          "attributes": {}
+        },
+        "relation:g4": {
+          "id": "relation:g4",
+          "profile": "archimate@2",
+          "type": "groupingContainment",
+          "endpoints": [
+            {
+              "role": "parent",
+              "target": "entity:donnees"
+            },
+            {
+              "role": "child",
+              "target": "entity:store"
+            }
+          ],
+          "attributes": {}
+        },
+        "relation:s1": {
+          "id": "relation:s1",
           "profile": "archimate@2",
           "type": "serving",
           "endpoints": [
             {
               "role": "source",
-              "target": "entity:gw"
+              "target": "entity:api"
             },
             {
               "role": "target",
-              "target": "entity:svc"
+              "target": "entity:nav"
             }
           ],
           "attributes": {}
         },
-        "relation:svc.data": {
-          "id": "relation:svc.data",
+        "relation:a1": {
+          "id": "relation:a1",
           "profile": "archimate@2",
           "type": "access",
           "endpoints": [
             {
               "role": "source",
-              "target": "entity:svc"
+              "target": "entity:api"
             },
             {
               "role": "target",
-              "target": "entity:data"
+              "target": "entity:store"
             }
           ],
-          "attributes": {
-            "accessMode": {
-              "kind": "enum",
-              "value": "read-write"
+          "attributes": {}
+        },
+        "relation:s3": {
+          "id": "relation:s3",
+          "profile": "archimate@2",
+          "type": "serving",
+          "endpoints": [
+            {
+              "role": "source",
+              "target": "entity:auth"
+            },
+            {
+              "role": "target",
+              "target": "entity:api"
             }
-          }
+          ],
+          "attributes": {}
         }
-      }
+      },
+      "ports": {},
+      "resources": {},
+      "extensions": [
+        {
+          "namespace": "sentropic:diagram-presentation",
+          "schemaVersion": "2",
+          "scope": {
+            "kind": "document"
+          },
+          "validation": "validated",
+          "contentHash": "fnv1a64:0715d30bc0456c7a",
+          "source": "{\"anatomy\":\"v2\",\"entities\":{\"entity:nav\":{\"anatomy\":\"v2\",\"icon\":\"web\",\"text\":{\"kicker\":\"Interface\",\"body\":\"Lecture\"}},\"entity:api\":{\"anatomy\":\"v1\",\"icon\":\"api\",\"text\":{\"kicker\":\"Composant\",\"body\":\"Route les appels\",\"footer\":\"repo: h2a\"}},\"entity:auth\":{\"anatomy\":\"v2\",\"icon\":\"identity\",\"text\":{\"kicker\":\"Service\",\"body\":\"Jeton\"}},\"entity:store\":{\"anatomy\":\"v2\",\"icon\":\"db\",\"text\":{\"kicker\":\"Données\",\"body\":\"Fichiers\"}}}}"
+        },
+        {
+          "namespace": "sentropic:ds-layout-hints",
+          "schemaVersion": "2",
+          "scope": {
+            "kind": "document"
+          },
+          "validation": "validated",
+          "contentHash": "fnv1a64:37899f589cd2818e",
+          "source": "{\"vocabulary\":\"ds-layout-hints@2\",\"mode\":\"stage-columns\",\"grids\":{\"root\":{\"stage_columns\":[\"poste\",\"plateforme\",\"identite\",\"donnees\"],\"transverse_bands\":[{\"id\":\"tier\",\"items\":[\"entity:poste\",\"entity:plateforme\",\"entity:identite\",\"entity:donnees\"]}],\"cells\":{\"entity:poste\":{\"column\":\"poste\"},\"entity:plateforme\":{\"column\":\"plateforme\"},\"entity:identite\":{\"column\":\"identite\"},\"entity:donnees\":{\"column\":\"donnees\"}}}}}"
+        }
+      ]
     }
   },
   {
     "id": "generic2-diagram",
     "kind": "diagram",
     "targetRef": "focus-test",
-    "alt": "Generic v2 foldable container",
+    "alt": "Architecture générique repliable : la passerelle sert le poste et lit les dossiers",
     "syntax": "mermaid",
     "source": "The embedded scene is authoritative.",
     "scene": {
@@ -206,39 +329,37 @@
         "generic@2"
       ],
       "typeDefinitions": {},
-      "ports": {},
-      "resources": {},
-      "extensions": [
-        {
-          "namespace": "sentropic:diagram-presentation",
-          "schemaVersion": "2",
-          "scope": {
-            "kind": "document"
-          },
-          "validation": "validated",
-          "contentHash": "fnv1a64:cda38089d1b76b1f",
-          "source": "{\"anatomy\":\"v2\",\"align\":\"center\",\"relations\":{\"relation:api.db\":{\"strokeStyle\":\"solid\",\"arrowhead\":\"arrow\",\"emphasis\":\"emphasis\"}}}"
-        },
-        {
-          "namespace": "sentropic:ds-layout-hints",
-          "schemaVersion": "2",
-          "scope": {
-            "kind": "document"
-          },
-          "validation": "validated",
-          "contentHash": "fnv1a64:70c8f0e7ca086697",
-          "source": "{\"vocabulary\":\"ds-layout-hints@2\",\"mode\":\"stage-columns\",\"grids\":{\"root\":{\"stage_columns\":[\"ingress\",\"data\"],\"transverse_bands\":[{\"id\":\"main\",\"items\":[\"entity:zone\",\"entity:db\"]}],\"cells\":{\"entity:zone\":{\"column\":\"ingress\"},\"entity:db\":{\"column\":\"data\"}}}}}"
-        }
-      ],
       "entities": {
-        "entity:zone": {
-          "id": "entity:zone",
+        "entity:poste": {
+          "id": "entity:poste",
           "profile": "generic@2",
           "type": "container",
           "attributes": {
             "name": {
               "kind": "text",
-              "value": "Core Zone"
+              "value": "Poste"
+            }
+          }
+        },
+        "entity:nav": {
+          "id": "entity:nav",
+          "profile": "generic@2",
+          "type": "node",
+          "attributes": {
+            "name": {
+              "kind": "text",
+              "value": "Navigateur"
+            }
+          }
+        },
+        "entity:plateforme": {
+          "id": "entity:plateforme",
+          "profile": "generic@2",
+          "type": "container",
+          "attributes": {
+            "name": {
+              "kind": "text",
+              "value": "Plateforme"
             }
           }
         },
@@ -249,31 +370,80 @@
           "attributes": {
             "name": {
               "kind": "text",
-              "value": "Gateway API"
+              "value": "Passerelle"
             }
           }
         },
-        "entity:db": {
-          "id": "entity:db",
+        "entity:auth": {
+          "id": "entity:auth",
           "profile": "generic@2",
           "type": "node",
           "attributes": {
             "name": {
               "kind": "text",
-              "value": "Ledger DB"
+              "value": "Session"
+            }
+          }
+        },
+        "entity:identite": {
+          "id": "entity:identite",
+          "profile": "generic@2",
+          "type": "container",
+          "attributes": {
+            "name": {
+              "kind": "text",
+              "value": "Identité"
+            }
+          }
+        },
+        "entity:donnees": {
+          "id": "entity:donnees",
+          "profile": "generic@2",
+          "type": "container",
+          "attributes": {
+            "name": {
+              "kind": "text",
+              "value": "Données"
+            }
+          }
+        },
+        "entity:store": {
+          "id": "entity:store",
+          "profile": "generic@2",
+          "type": "node",
+          "attributes": {
+            "name": {
+              "kind": "text",
+              "value": "Dossiers"
             }
           }
         }
       },
       "relations": {
-        "relation:zone.api": {
-          "id": "relation:zone.api",
+        "relation:g1": {
+          "id": "relation:g1",
           "profile": "generic@2",
           "type": "contains",
           "endpoints": [
             {
               "role": "parent",
-              "target": "entity:zone"
+              "target": "entity:poste"
+            },
+            {
+              "role": "child",
+              "target": "entity:nav"
+            }
+          ],
+          "attributes": {}
+        },
+        "relation:g2": {
+          "id": "relation:g2",
+          "profile": "generic@2",
+          "type": "contains",
+          "endpoints": [
+            {
+              "role": "parent",
+              "target": "entity:plateforme"
             },
             {
               "role": "child",
@@ -282,8 +452,40 @@
           ],
           "attributes": {}
         },
-        "relation:api.db": {
-          "id": "relation:api.db",
+        "relation:g3": {
+          "id": "relation:g3",
+          "profile": "generic@2",
+          "type": "contains",
+          "endpoints": [
+            {
+              "role": "parent",
+              "target": "entity:identite"
+            },
+            {
+              "role": "child",
+              "target": "entity:auth"
+            }
+          ],
+          "attributes": {}
+        },
+        "relation:g4": {
+          "id": "relation:g4",
+          "profile": "generic@2",
+          "type": "contains",
+          "endpoints": [
+            {
+              "role": "parent",
+              "target": "entity:donnees"
+            },
+            {
+              "role": "child",
+              "target": "entity:store"
+            }
+          ],
+          "attributes": {}
+        },
+        "relation:s1": {
+          "id": "relation:s1",
           "profile": "generic@2",
           "type": "link",
           "endpoints": [
@@ -293,17 +495,83 @@
             },
             {
               "role": "target",
-              "target": "entity:db"
+              "target": "entity:nav"
             }
           ],
           "attributes": {
             "label": {
               "kind": "text",
-              "value": "queries"
+              "value": "sert"
+            }
+          }
+        },
+        "relation:a1": {
+          "id": "relation:a1",
+          "profile": "generic@2",
+          "type": "link",
+          "endpoints": [
+            {
+              "role": "source",
+              "target": "entity:api"
+            },
+            {
+              "role": "target",
+              "target": "entity:store"
+            }
+          ],
+          "attributes": {
+            "label": {
+              "kind": "text",
+              "value": "lit"
+            }
+          }
+        },
+        "relation:s3": {
+          "id": "relation:s3",
+          "profile": "generic@2",
+          "type": "link",
+          "endpoints": [
+            {
+              "role": "source",
+              "target": "entity:auth"
+            },
+            {
+              "role": "target",
+              "target": "entity:api"
+            }
+          ],
+          "attributes": {
+            "label": {
+              "kind": "text",
+              "value": "valide"
             }
           }
         }
-      }
+      },
+      "ports": {},
+      "resources": {},
+      "extensions": [
+        {
+          "namespace": "sentropic:diagram-presentation",
+          "schemaVersion": "2",
+          "scope": {
+            "kind": "document"
+          },
+          "validation": "validated",
+          "contentHash": "fnv1a64:0715d30bc0456c7a",
+          "source": "{\"anatomy\":\"v2\",\"entities\":{\"entity:nav\":{\"anatomy\":\"v2\",\"icon\":\"web\",\"text\":{\"kicker\":\"Interface\",\"body\":\"Lecture\"}},\"entity:api\":{\"anatomy\":\"v1\",\"icon\":\"api\",\"text\":{\"kicker\":\"Composant\",\"body\":\"Route les appels\",\"footer\":\"repo: h2a\"}},\"entity:auth\":{\"anatomy\":\"v2\",\"icon\":\"identity\",\"text\":{\"kicker\":\"Service\",\"body\":\"Jeton\"}},\"entity:store\":{\"anatomy\":\"v2\",\"icon\":\"db\",\"text\":{\"kicker\":\"Données\",\"body\":\"Fichiers\"}}}}"
+        },
+        {
+          "namespace": "sentropic:ds-layout-hints",
+          "schemaVersion": "2",
+          "scope": {
+            "kind": "document"
+          },
+          "validation": "validated",
+          "contentHash": "fnv1a64:37899f589cd2818e",
+          "source": "{\"vocabulary\":\"ds-layout-hints@2\",\"mode\":\"stage-columns\",\"grids\":{\"root\":{\"stage_columns\":[\"poste\",\"plateforme\",\"identite\",\"donnees\"],\"transverse_bands\":[{\"id\":\"tier\",\"items\":[\"entity:poste\",\"entity:plateforme\",\"entity:identite\",\"entity:donnees\"]}],\"cells\":{\"entity:poste\":{\"column\":\"poste\"},\"entity:plateforme\":{\"column\":\"plateforme\"},\"entity:identite\":{\"column\":\"identite\"},\"entity:donnees\":{\"column\":\"donnees\"}}}}}"
+        }
+      ]
     }
   }
 ]

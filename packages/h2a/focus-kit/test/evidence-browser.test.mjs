@@ -65,7 +65,7 @@ test('consults complete evidence offline with bounded lines, inert text and focu
       assert.equal(await evidence.count(), 1, 'H1 must expose the evidence index');
       await page.getByRole('button', { name: /Fichier portable/ }).click();
       // DS renderSceneSvg draws the overview scene 1580 units wide: the 0.36 readability floor (569 px)
-      const diagramSvg = page.locator('.st-dossier__diagramViewport > svg');
+      const diagramSvg = page.locator('.focus-diagram-expanded > .focus-diagram-view:visible > svg');
       await page.locator('[data-focus-diagram]').first().scrollIntoViewIfNeeded();
       await diagramSvg.waitFor({ state: 'visible' });
       const diagramViewBox = await diagramSvg.getAttribute('viewBox');
