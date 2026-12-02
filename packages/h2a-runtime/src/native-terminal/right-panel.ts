@@ -590,9 +590,12 @@ export type RightPanelAction =
   | { type: "cli-wheel"; up: boolean }
   /**
    * Drag in the session zone of a session that did not ask for the mouse:
-   * pane selection, 0-based cell of the session zone. `end` copies.
+   * pane selection, 0-based cell of the session zone. `end` copies; a
+   * `ctrl` start released without a drag opens the link under the cell.
    */
-  | { type: "session-select"; phase: "start" | "extend" | "end"; row: number; col: number }
+  | { type: "session-select"; phase: "start" | "extend" | "end"; row: number; col: number; ctrl?: true }
+  /** Ctrl+click on a link of a session that asked for the mouse (not forwarded). */
+  | { type: "session-link"; row: number; col: number }
   /** Middle click in the session zone: paste the primary selection. */
   | { type: "session-paste" };
 
@@ -1490,6 +1493,8 @@ export type RightPanelHandleInputOptions = Readonly<{
   bracketedPasteEnabled?: boolean;
   kittyKeyboardEnabled?: boolean;
   statusBarActive?: boolean;
+  /** True when a cell of the session zone (0-based) holds a link (pane link fix). */
+  sessionLinkAt?: (row: number, col: number) => boolean;
 }>;
 
 /**
@@ -2404,6 +2409,11 @@ export class RightPanelController {
   #widthDrag: { motion: boolean } | undefined;
   /** Selection drag in the session zone; `motion` as for the separators. */
   #sessionDrag: { motion: boolean } | undefined;
+  /**
+   * Ctrl+click on a link of a session that reads the mouse: the press was
+   * kept from the session, so are its motions and its release.
+   */
+  #linkClick = false;
 
   constructor(opts: {
     stdout: PanelStdout;
@@ -5559,6 +5569,14 @@ export class RightPanelController {
       // A new press means the release was lost: the selection is dropped and
       // the press is routed as usual (panel, marker, session).
     }
+    if (this.#linkClick) {
+      // The rest of a Ctrl+click kept from the session never reaches it.
+      if (event.wheel) return { dirty: false, actions: [] };
+      if ((event.button & 32) !== 0) return { dirty: false, actions: [] };
+      this.#linkClick = false;
+      if (event.release) return { dirty: false, actions: [] };
+      // A new press: the release was lost, the press is routed as usual.
+    }
     if (route.zone === "native-selection" || route.zone === "status-bar") {
       return { dirty: false, actions: [] };
     }
@@ -5966,10 +5984,12 @@ export class RightPanelController {
         if (!motionAlready) this.#stdout.write("\x1b[?1002h");
         this.#sessionDrag = { motion: !motionAlready };
         const cell = this.#sessionCell(event, geom, statusBarActive);
+        // SGR modifier bit 16: Ctrl. A Ctrl+click without a drag opens a link.
+        const ctrl = (event.button & 16) !== 0;
         return {
           dirty: focusCleared,
           selectionChanged: focusCleared,
-          actions: [{ type: "session-select", phase: "start", ...cell }],
+          actions: [{ type: "session-select", phase: "start", ...cell, ...(ctrl ? { ctrl: true as const } : {}) }],
         };
       }
       if (!event.release && !isMotion && (event.button & 3) === 1) {
@@ -5977,6 +5997,27 @@ export class RightPanelController {
           dirty: focusCleared,
           selectionChanged: focusCleared,
           actions: [{ type: "session-paste" }],
+        };
+      }
+    }
+    if (
+      route.forwardToCli &&
+      !event.wheel &&
+      !event.release &&
+      (event.button & 32) === 0 &&
+      (event.button & 3) === 0 &&
+      (event.button & 16) !== 0 &&
+      opts.sessionLinkAt !== undefined
+    ) {
+      // Ctrl+click on a link of a session that reads the mouse: the terminal
+      // convention wins (the link opens), the click is kept from the session.
+      const cell = this.#sessionCell(event, geom, statusBarActive);
+      if (opts.sessionLinkAt(cell.row, cell.col)) {
+        this.#linkClick = true;
+        return {
+          dirty: focusCleared,
+          selectionChanged: focusCleared,
+          actions: [{ type: "session-link", ...cell }],
         };
       }
     }
