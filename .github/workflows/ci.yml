@@ -488,6 +488,7 @@ jobs:
           packages/h2a-runtime/src/native-terminal/observer-input.test.ts
           packages/h2a-runtime/src/native-terminal/session-view.test.ts
           packages/h2a-runtime/src/native-terminal/op.test.ts
+          packages/h2a-runtime/src/native-terminal/pane-links.test.ts
       # The suites that exercise the llm-mesh / llm-gateway dependency ranges live in
       # h2a-runtime, which `npm test` (packages/h2a + track, plus the
       # native-terminal leg above) does NOT cover. Without this step a range bump would

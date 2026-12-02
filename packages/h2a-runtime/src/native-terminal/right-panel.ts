@@ -2413,7 +2413,7 @@ export class RightPanelController {
    * Ctrl+click on a link of a session that reads the mouse: the press was
    * kept from the session, so are its motions and its release.
    */
-  #linkClick = false;
+  #linkClick: { x: number; y: number; cancelled: boolean; motion: boolean } | undefined;
 
   constructor(opts: {
     stdout: PanelStdout;
@@ -5569,13 +5569,31 @@ export class RightPanelController {
       // A new press means the release was lost: the selection is dropped and
       // the press is routed as usual (panel, marker, session).
     }
-    if (this.#linkClick) {
-      // The rest of a Ctrl+click kept from the session never reaches it.
-      if (event.wheel) return { dirty: false, actions: [] };
-      if ((event.button & 32) !== 0) return { dirty: false, actions: [] };
-      this.#linkClick = false;
-      if (event.release) return { dirty: false, actions: [] };
-      // A new press: the release was lost, the press is routed as usual.
+    const linkClick = this.#linkClick;
+    if (linkClick) {
+      const sameCell = event.x === linkClick.x && event.y === linkClick.y;
+      if (!event.wheel && (event.button & 32) !== 0) {
+        if (!sameCell) linkClick.cancelled = true;
+        return { dirty: false, actions: [] };
+      }
+      if (linkClick.motion && effectiveMode !== 1002 && effectiveMode !== 1003) {
+        this.#stdout.write(GESTURE_MOTION_END);
+      }
+      if (event.wheel) {
+        // The press stayed local. Keep its release local, but route scrolling.
+        linkClick.cancelled = true;
+        linkClick.motion = false;
+      } else {
+        this.#linkClick = undefined;
+        if (event.release) {
+          const open = !linkClick.cancelled && sameCell && route.zone === "cli" && (event.button & 3) === 0;
+          return {
+            dirty: false,
+            actions: open ? [{ type: "session-link", ...this.#sessionCell(event, geom, statusBarActive) }] : [],
+          };
+        }
+        // A new press replaces a gesture whose release was lost.
+      }
     }
     if (route.zone === "native-selection" || route.zone === "status-bar") {
       return { dirty: false, actions: [] };
@@ -6009,15 +6027,16 @@ export class RightPanelController {
       (event.button & 16) !== 0 &&
       opts.sessionLinkAt !== undefined
     ) {
-      // Ctrl+click on a link of a session that reads the mouse: the terminal
-      // convention wins (the link opens), the click is kept from the session.
+      // Keep a Ctrl+press on a link local until it becomes a click or a drag.
       const cell = this.#sessionCell(event, geom, statusBarActive);
       if (opts.sessionLinkAt(cell.row, cell.col)) {
-        this.#linkClick = true;
+        const motion = effectiveMode !== 1002 && effectiveMode !== 1003;
+        if (motion) this.#stdout.write("\x1b[?1002h");
+        this.#linkClick = { x: event.x, y: event.y, cancelled: false, motion };
         return {
           dirty: focusCleared,
           selectionChanged: focusCleared,
-          actions: [{ type: "session-link", ...cell }],
+          actions: [],
         };
       }
     }

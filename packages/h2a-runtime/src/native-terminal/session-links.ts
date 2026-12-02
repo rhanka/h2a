@@ -44,6 +44,8 @@ interface LinkBuffer {
 const MAX_LOGICAL_ROWS = 64;
 /** Longest URI written back as OSC 8 or handed to the opener. */
 export const MAX_LINK_LENGTH = 8_192;
+const OSC8_ID = /^[A-Za-z0-9._+-]{1,64}$/;
+const ALLOWED_PROTOCOLS = new Set(["http:", "https:", "file:"]);
 
 /** OSC 8 that ends a hyperlink (ST terminated, as most emitters write it). */
 export const OSC8_CLOSE = "\x1b]8;;\x1b\\";
@@ -61,7 +63,7 @@ export function linkLookupOf(term: unknown): LinkLookup | undefined {
     try {
       const data = service.getLinkData!(urlId) as { id?: unknown; uri?: unknown } | undefined;
       if (!data || typeof data.uri !== "string" || data.uri.length === 0) return undefined;
-      return typeof data.id === "string" && data.id.length > 0 ? { id: data.id, uri: data.uri } : { uri: data.uri };
+      return typeof data.id === "string" && OSC8_ID.test(data.id) ? { id: data.id, uri: data.uri } : { uri: data.uri };
     } catch {
       return undefined;
     }
@@ -80,10 +82,24 @@ export function cellUrlId(cell: LinkCell | undefined): number {
   return typeof id === "number" && id > 0 ? id : 0;
 }
 
-/** True when `uri` can be written inside an OSC 8 sequence unchanged. */
-export function isWritableLinkUri(uri: string): boolean {
+/** Normalize an allowed URL for the terminal or the workstation opener. */
+export function validateLinkTarget(raw: string): string | undefined {
   // eslint-disable-next-line no-control-regex
-  return uri.length > 0 && uri.length <= MAX_LINK_LENGTH && !/[\x00-\x1f\x7f-\x9f]/.test(uri);
+  if (raw.length === 0 || raw.length > MAX_LINK_LENGTH || /[\x00-\x20\x7f-\x9f]/.test(raw)) return undefined;
+  try {
+    const url = new URL(raw);
+    if (!ALLOWED_PROTOCOLS.has(url.protocol) || url.username !== "" || url.password !== "") return undefined;
+    if (url.protocol === "file:") {
+      if (url.hostname !== "" && url.hostname !== "localhost") return undefined;
+      // eslint-disable-next-line no-control-regex
+      if (/[\x00-\x1f\x7f-\x9f]/.test(decodeURIComponent(url.pathname))) return undefined;
+    } else if (url.hostname === "") {
+      return undefined;
+    }
+    return url.href.length <= MAX_LINK_LENGTH ? url.href : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -92,9 +108,10 @@ export function isWritableLinkUri(uri: string): boolean {
  * no `id` of its own.
  */
 export function osc8Open(link: CellLink, fallbackId?: string): string {
-  if (!isWritableLinkUri(link.uri)) return "";
-  const id = link.id !== undefined && /^[A-Za-z0-9._+-]{1,64}$/.test(link.id) ? link.id : fallbackId;
-  return `\x1b]8;${id ? `id=${id}` : ""};${link.uri}\x1b\\`;
+  const uri = validateLinkTarget(link.uri);
+  if (uri === undefined) return "";
+  const id = link.id !== undefined && OSC8_ID.test(link.id) ? link.id : fallbackId;
+  return `\x1b]8;${id !== undefined && OSC8_ID.test(id) ? `id=${id}` : ""};${uri}\x1b\\`;
 }
 
 /**
@@ -209,9 +226,15 @@ type LogicalLine = Readonly<{
 function logicalLine(buf: LinkBuffer, y: number, cols: number): LogicalLine | undefined {
   if (!buf.getLine(y)) return undefined;
   let top = y;
-  while (top > 0 && y - top < MAX_LOGICAL_ROWS && buf.getLine(top)?.isWrapped === true) top -= 1;
+  while (buf.getLine(top)?.isWrapped === true) {
+    if (top === 0 || y - top === MAX_LOGICAL_ROWS - 1) return undefined;
+    top -= 1;
+  }
   let bottom = y;
-  while (bottom - top < MAX_LOGICAL_ROWS && buf.getLine(bottom + 1)?.isWrapped === true) bottom += 1;
+  while (buf.getLine(bottom + 1)?.isWrapped === true) {
+    if (bottom - top === MAX_LOGICAL_ROWS - 1) return undefined;
+    bottom += 1;
+  }
   let text = "";
   const offsets: number[][] = [];
   for (let r = top; r <= bottom; r += 1) {
@@ -284,7 +307,9 @@ export function wrappedUrlSpans(
   while (y <= lastRow) {
     const line = logicalLine(buf, y, cols);
     if (!line) {
-      y += 1;
+      // The remainder of an incomplete logical line cannot yield URL spans.
+      do y += 1;
+      while (y <= lastRow && buf.getLine(y)?.isWrapped === true);
       continue;
     }
     const rows = line.offsets.length;
