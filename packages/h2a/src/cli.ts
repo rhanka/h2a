@@ -308,6 +308,7 @@ import {
   identityKeyPaths,
   resolveLiveIdentity
 } from "./runtime/identity/index.js";
+import { readNativeLaunchPresence } from "./runtime/identity/resolver.js";
 import {
   buildEnrollmentProof,
   enrollmentProofSignedPayload,
@@ -2434,6 +2435,7 @@ export async function runMcpServe(
   // "move-don't-shrink" trap is avoided by not resolving synchronously at all).
   // `--auto-open` absent → no identity (the explicit mode, unchanged).
   const readinessEnv = io.env ?? process.env;
+  const nativePresence = readNativeLaunchPresence(flags.host ?? "agent", name => readinessEnv[name]);
   const identityRequest = flags["auto-open"] !== undefined ? {
     ...buildMcpIdentityRequest(flags, cwd),
     providerEnv: Object.fromEntries(Object.entries(readinessEnv).filter((entry): entry is [string, string] => entry[1] !== undefined)),
@@ -2552,7 +2554,7 @@ export async function runMcpServe(
     // provider session id was readable, and only for a host we can re-read.
     const refreshableHost = host === "claude" || host === "codex";
     const refreshDisplayName =
-      flags.name === undefined && identity.providerSessionId !== undefined && refreshableHost
+      flags.name === undefined && !nativePresence && identity.providerSessionId !== undefined && refreshableHost
         ? createHostSessionNameRefresher({
             host,
             cwd: cwd(),
@@ -2582,7 +2584,9 @@ export async function runMcpServe(
     _instance: string,
     host: string | undefined
   ): NonNullable<RunMcpStdioOptions["wake"]> | undefined => {
-    if (wakeKind === undefined) return undefined;
+    // The MCP reader started by the native wrapper owns wake delivery. A
+    // provider-started MCP can share its signing identity without firing a second wake.
+    if (wakeKind === undefined || (nativePresence && nativeSessionId === undefined)) return undefined;
     try {
       const log = (line: string) => io.stderr.write(`${line}\n`);
       const driver =

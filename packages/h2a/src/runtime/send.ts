@@ -15,7 +15,7 @@ import {
   resolveRecipient,
   type RecipientResolution
 } from "./local-files/paths.js";
-import { listPresence } from "./local-files/presence.js";
+import { hasLivePresenceOwner, listPresence } from "./local-files/presence.js";
 import { listRecipientHints } from "./local-files/recipient-hints.js";
 import type { LocalStore } from "./local-files/store.js";
 import type { H2aClusterMeshMessaging } from "./cluster-mesh-messaging.js";
@@ -96,18 +96,39 @@ function resolveRegisteredName(
     : { target, resolved: false };
 }
 
-/** Fresh mirrored records carry remote PIDs; only local owners can be probed here. */
-function hasLiveOwner(session: H2ASession): boolean {
-  if (session.mirroredAt !== undefined) return true;
-  const pid = session.pid;
-  if (pid === undefined || !Number.isSafeInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    // EPERM proves existence; ESRCH and unknown failures cannot prove liveness.
-    return (error as NodeJS.ErrnoException).code === "EPERM";
+/** Shared by send and central's inbox-lock selection. */
+export function resolveSendRecipient(
+  requested: string,
+  registrations: ReturnType<LocalStore["listInstances"]>,
+  live: readonly H2ASession[],
+  requireLive: boolean
+) {
+  const registeredInstances = registrations.map(entry => entry.instance);
+  const name = requested.replace(/^h2a:/i, "").trim().toLowerCase();
+  const registeredNames = new Map(registrations.map(entry => [canonicalAddress(entry.instance), entry.name]));
+  const byInstance = new Map<string, { instance: string; name?: string }>();
+  for (const session of live) {
+    const key = canonicalAddress(session.instance);
+    const matches = [session.name, registeredNames.get(key)].some(value => value?.trim().toLowerCase() === name);
+    // Multiple attachments to the same inbox count as one candidate. Keep the
+    // matching alias when one attachment knows the name and another doesn't.
+    if (matches || !byInstance.has(key)) {
+      byInstance.set(key, { instance: session.instance, ...(matches ? { name } : {}) });
+    }
   }
+  const liveInstances = [...byInstance.values()];
+  const direct = resolveRecipient({ target: requested, registeredInstances, liveInstances });
+  const hasLiveMatch = direct.kind === "deliver-resolved" || direct.kind === "deliver-hint" ||
+    (direct.kind === "refuse" && direct.candidates !== undefined);
+  const registeredName = requireLive || hasLiveMatch
+    ? { target: requested, resolved: false }
+    : resolveRegisteredName(requested, registrations);
+  const target = { target: registeredName.target, registeredInstances };
+  const resolution = registeredName.resolved ? resolveRecipient({ ...target, liveInstances }) : direct;
+  let recipient = registeredName.target;
+  if (resolution.kind === "deliver-resolved") recipient = resolution.recipient;
+  if (resolution.kind === "deliver-hint") recipient = resolution.liveCandidate;
+  return { target, registeredName, resolution, recipient };
 }
 
 /**
@@ -129,13 +150,10 @@ function prepareMessage(input: SendLocalMessageInput): SendLocalMessageResult {
   const registrations = input.store.listInstances();
   const fresh = listPresence(input.store.paths.root);
   // Resolve live owners first so dead attachments cannot make a live name ambiguous.
-  const live = input.requireLive ? fresh.filter(hasLiveOwner) : fresh;
-  const registeredName = resolveRegisteredName(requestedRecipient, registrations);
-  const target = {
-    target: registeredName.target,
-    registeredInstances: registrations.map((entry) => entry.instance)
-  };
-  const resolution = resolveRecipient({ ...target, liveInstances: live });
+  const live = input.requireLive ? fresh.filter(hasLivePresenceOwner) : fresh;
+  const { target, registeredName, resolution, recipient } = resolveSendRecipient(
+    requestedRecipient, registrations, live, input.requireLive === true
+  );
   if (input.requireLive &&
       (resolution.kind === "deliver" || resolution.kind === "deliver-dormant" ||
        (resolution.kind === "refuse" && resolution.candidates === undefined))) {
@@ -152,7 +170,7 @@ function prepareMessage(input: SendLocalMessageInput): SendLocalMessageResult {
       // Several sessions or evidence sources can describe the same instance.
       const candidates = [...new Map(known.candidates.map(instance => [canonicalAddress(instance), instance])).values()];
       if (candidates.length === 1) unavailable = candidates[0];
-      else throw new Error(`'${requestedRecipient}' is ambiguous — known recipients: ${candidates.join(", ")}; address the exact instance.`);
+      else throw new Error(`'${requestedRecipient}' has no reachable live instance and is ambiguous — known recipients: ${candidates.join(", ")}; address the exact instance.`);
     }
     if (unavailable !== undefined) {
       // Do not promote historical names into admission even if the same instance
@@ -164,9 +182,6 @@ function prepareMessage(input: SendLocalMessageInput): SendLocalMessageResult {
     throw new Error(resolution.reason);
   }
 
-  let recipient = registeredName.target;
-  if (resolution.kind === "deliver-resolved") recipient = resolution.recipient;
-  if (resolution.kind === "deliver-hint") recipient = resolution.liveCandidate;
   assertHostQualifiedAddress(recipient, "recipient");
 
   const registeredRecipient = registrations.some(
