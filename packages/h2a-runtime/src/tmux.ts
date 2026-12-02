@@ -16,6 +16,10 @@ import { createHash, randomUUID } from "node:crypto";
 
 import { getTmuxProfileConfig } from "./config.js";
 import { APPLICATION_ROLE_ENV } from "./native-terminal/application-facet.js";
+import {
+  CALLER_SESSION_SCRUB_PRELUDE,
+  callerSessionEnvUnsetArgs,
+} from "./caller-session-env.js";
 import { defaultLocalH2aRoot } from "./h2a-bridge.js";
 import {
   existsSync,
@@ -150,6 +154,7 @@ export const DIRECT_ROUTING_SCRUB_PRELUDE =
  * positional lands in `$0` (the relaunch hint), the CLI in `$1`, args in `$2…`.
  */
 export const LOCAL_WRAPPER = `${DIRECT_ROUTING_SCRUB_PRELUDE}
+${CALLER_SESSION_SCRUB_PRELUDE}
 relaunch="$0"; cli="$1"; shift
 if [ "\${H2A_NATIVE_TERMINAL:-}" = 1 ]; then
   (export ${APPLICATION_ROLE_ENV}=cli:$BASHPID; exec "$cli" "$@")
@@ -182,6 +187,7 @@ if [ -t 0 ]; then exec /bin/bash -l; else exit "$code"; fi`;
  * is unset/empty the wrapper keeps the historical `exec` path byte-for-byte.
  */
 export const STRUCTURED_LOCAL_WRAPPER = `${DIRECT_ROUTING_SCRUB_PRELUDE}
+${CALLER_SESSION_SCRUB_PRELUDE}
 cli="$0"
 if [ "\${H2A_NATIVE_TERMINAL:-}" = 1 ]; then export ${APPLICATION_ROLE_ENV}=cli:$BASHPID; fi
 if [ -n "\${H2A_EXIT_RECORD_DIR:-}" ]; then
@@ -212,6 +218,7 @@ exec "$cli" "$@"`;
  * the CLI starts, so prompt content never appears in process argv.
  */
 export const HEADLESS_WRAPPER = `${DIRECT_ROUTING_SCRUB_PRELUDE}
+${CALLER_SESSION_SCRUB_PRELUDE}
 result="$0"; log="$1"; prompt="$2"; cli="$3"; shift 3
 if [ -n "$prompt" ]; then
   exec 3<"$prompt"
@@ -292,14 +299,16 @@ export function fanoutLabels(base: string, count: number): string[] {
  * `eval` so h2a's local-tmux wake driver targets the agent pane, not the h2a
  * side-window process.
  */
-const WINDOW_WRAPPER = `agent_pane="$1"; cmd="$2"
+const WINDOW_WRAPPER = `${CALLER_SESSION_SCRUB_PRELUDE}
+agent_pane="$1"; cmd="$2"
 if [ -n "$agent_pane" ]; then export TMUX_PANE="$agent_pane"; fi
 eval "$cmd"; code=$?
 printf '\\n[h2a] %s exited (code %s) — shell on %s. Re-run it or Ctrl-D to end this window.\\n' "$cmd" "$code" "$PWD"
 if [ -t 0 ]; then exec /bin/bash -l; else exit "$code"; fi`;
 
 /** Structured sidecar wrapper: publish the agent pane, then replace the shell. */
-export const STRUCTURED_WINDOW_WRAPPER = `agent_pane="$1"; cmd="$2"
+export const STRUCTURED_WINDOW_WRAPPER = `${CALLER_SESSION_SCRUB_PRELUDE}
+agent_pane="$1"; cmd="$2"
 if [ -n "$agent_pane" ]; then export TMUX_PANE="$agent_pane"; fi
 eval "exec $cmd"`;
 
@@ -442,10 +451,13 @@ function anthopicEnvUnsetCommandPrefix(): string[] {
   // a stale tmux server may still carry — EVEN when the caller keeps a native
   // ANTHROPIC_API_KEY (that key is stamped via -e and must survive). This is
   // the EARLY scrub; the wrapper prologue re-scrubs after login/init scripts.
-  if (callerCarriesGatewayRouting()) return [];
-  const stale: string[] = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"];
-  if (!process.env.ANTHROPIC_API_KEY) stale.push("ANTHROPIC_API_KEY");
-  return ["env", ...stale.flatMap((key) => ["-u", key])];
+  // Caller-session markers (`caller-session-env.ts`) are dropped on EVERY
+  // launch, gateway or direct: a tmux server started from an agent session
+  // keeps that session's markers in its global environment.
+  const gateway = callerCarriesGatewayRouting();
+  const stale: string[] = gateway ? [] : ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"];
+  if (!gateway && !process.env.ANTHROPIC_API_KEY) stale.push("ANTHROPIC_API_KEY");
+  return ["env", ...stale.flatMap((key) => ["-u", key]), ...callerSessionEnvUnsetArgs()];
 }
 
 function expandHome(p: string): string {
