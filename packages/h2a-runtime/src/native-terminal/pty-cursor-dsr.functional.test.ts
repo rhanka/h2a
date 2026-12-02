@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { mkdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
@@ -99,6 +99,24 @@ function waitUntil(
 
 async function writeTerm(term: HeadlessTerm, data: string): Promise<void> {
   await new Promise<void>((r) => term.write(data, r));
+}
+
+function observePtyOutput(pty: PtyHandle) {
+  const events = new EventEmitter();
+  let output = "";
+  const subscription = pty.onData((chunk) => {
+    output += chunk;
+    events.emit("output");
+  });
+  return {
+    async waitFor(marker: string) {
+      const signal = AbortSignal.timeout(4000);
+      while (!output.includes(marker)) {
+        await once(events, "output", { signal });
+      }
+    },
+    dispose: () => subscription.dispose(),
+  };
 }
 
 function makeFakeTtyBridge(cols: number, rows: number) {
@@ -541,10 +559,11 @@ describe("PTY cursor, DSR coordinator, replay filtering, and TTY restoration (fu
     const env = cleanChildEnv(nativeTestEnvironment(dir));
     const socketPath = join(dir, "host.sock");
     const registryPath = join(dir, "registry.json");
+    let lastPty: PtyHandle;
     const host = new NativeTerminalHost({
       generation: "func-mute",
       replayBytesPerSession: 65536,
-      spawner: nodePtySpawner,
+      spawner: (options) => { lastPty = nodePtySpawner(options); return lastPty; },
       registryPath,
       socketPath,
       // Intentionally huge timer so ONLY poll-count & release paths can unblock in test!
@@ -556,50 +575,59 @@ describe("PTY cursor, DSR coordinator, replay filtering, and TTY restoration (fu
       // 4a: Mute client resolves within <= 3 post-delivery reads (no waiting for 60s timer)
       const twin = [
         'if (process.stdin.isTTY) process.stdin.setRawMode(true);',
-        'let acc = ""; let sent = false;',
+        'let acc = ""; let asked = false; let sent = false;',
         'process.stdin.on("data", (d) => {',
         '  acc += d.toString("utf8");',
+        '  if (!asked && acc.startsWith("Q")) { asked = true; acc = acc.slice(1); process.stdout.write("\\x1b[6n"); }',
         '  if (!sent && /\\x1b\\[\\d+;\\d+R/.test(acc)) { sent = true; process.stdout.write("GOT=" + JSON.stringify(acc) + "|"); }',
         '});',
-        'process.stdout.write("\\x1b[6n");',
+        'process.stdout.write("READY");',
         'setInterval(() => {}, 1000);',
       ].join(" ");
-      host.create({ id: "h2a-mute", command: process.execPath, args: ["-e", twin], cwd: dir, env, cols: 80, rows: 24 });
+      const createTwin = (id: string) => {
+        host.create({ id, command: process.execPath, args: ["-e", twin], cwd: dir, env, cols: 80, rows: 24 });
+        return observePtyOutput(lastPty);
+      };
+      const muteOutput = createTwin("h2a-mute");
       const client = await NativeTerminalClient.connect(socketPath);
-      const lease = await client.acquireController("h2a-mute", "mute-c", "human", { terminalResponder: true });
-      await waitUntil(
-        () => host.readOutput("h2a-mute", 0).chunks.map((c) => c.data).join("").includes("\x1b[6n"),
-        4000,
-        "mute query emitted",
-      );
-      const first = await client.readOutput("h2a-mute", 0);
-      await client.readOutput("h2a-mute", first.latestSeq);
-      await client.readOutput("h2a-mute", first.latestSeq);
-      await client.readOutput("h2a-mute", first.latestSeq);
-      await waitUntil(
-        () => host.readOutput("h2a-mute", first.latestSeq).chunks.map((c) => c.data).join("").includes('GOT="\\u001b[1;1R"'),
-        4000,
-        "mute resolved after 3 reads",
-      );
-      await client.releaseController(lease);
-      client.close();
+      const cprReport = 'GOT="\\u001b[1;1R"';
+      try {
+        const lease = await client.acquireController("h2a-mute", "mute-c", "human", { terminalResponder: true });
+        // Arm the responder before asking, so this query cannot be resolved by
+        // the immediate fallback for an unattached PTY.
+        await muteOutput.waitFor("READY");
+        await client.write(lease, "Q");
+        await muteOutput.waitFor("\x1b[6n");
+        const first = await client.readOutput("h2a-mute", 0);
+        const delivered = first.chunks.map((chunk) => chunk.data).join("");
+        expect(delivered).toContain("\x1b[6n");
+        expect(delivered).not.toContain(cprReport);
+        await client.readOutput("h2a-mute", first.latestSeq);
+        await client.readOutput("h2a-mute", first.latestSeq);
+        await client.readOutput("h2a-mute", first.latestSeq);
+        await muteOutput.waitFor(cprReport);
+        expect(host.readOutput("h2a-mute", first.latestSeq).chunks.map((chunk) => chunk.data).join("")).toContain(cprReport);
+        await client.releaseController(lease);
+      } finally {
+        client.close();
+        muteOutput.dispose();
+      }
 
       // 4b: Detach mid-query immediately unblocks twin
-      host.create({ id: "h2a-mid", command: process.execPath, args: ["-e", twin], cwd: dir, env, cols: 80, rows: 24 });
+      const midOutput = createTwin("h2a-mid");
       const c2 = await NativeTerminalClient.connect(socketPath);
-      const l2 = await c2.acquireController("h2a-mid", "mid-c", "human", { terminalResponder: true });
-      await waitUntil(
-        () => host.readOutput("h2a-mid", 0).chunks.map((c) => c.data).join("").includes("\x1b[6n"),
-        4000,
-        "mid-query emitted",
-      );
-      await c2.releaseController(l2);
-      await waitUntil(
-        () => host.readOutput("h2a-mid", 0).chunks.map((c) => c.data).join("").includes('GOT="\\u001b[1;1R"'),
-        4000,
-        "detach mid-query flush",
-      );
-      c2.close();
+      try {
+        const l2 = await c2.acquireController("h2a-mid", "mid-c", "human", { terminalResponder: true });
+        await midOutput.waitFor("READY");
+        await c2.write(l2, "Q");
+        await midOutput.waitFor("\x1b[6n");
+        await c2.releaseController(l2);
+        await midOutput.waitFor(cprReport);
+        expect(host.readOutput("h2a-mid", 0).chunks.map((chunk) => chunk.data).join("")).toContain(cprReport);
+      } finally {
+        c2.close();
+        midOutput.dispose();
+      }
 
       // 4c: Station switch filters pre-switch catch-up and promotes target responder for live DSR
       const twinB = [

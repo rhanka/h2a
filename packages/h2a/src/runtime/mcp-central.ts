@@ -1453,6 +1453,7 @@ export async function startCentralMcpServer(
       }
     }, {
       evictUnresponsive: true,
+      startupCandidate: Boolean(options.automatic || options.handoverFrom),
       ...(options.handoverFrom ? { handoverFrom: options.handoverFrom } : {}),
       ...(options.probeOptions ? { probeOptions: options.probeOptions } : {}),
       ...(options.evictionOptions ? { evictionOptions: options.evictionOptions } : {})
