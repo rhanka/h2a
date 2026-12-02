@@ -440,10 +440,14 @@ test("drain: busy work past drainTimeoutMs defers with every client kept on G0; 
     const started = new Map(), startedPromises = new Map();
     for (const prompt of ["slow-long", "slow-short"]) startedPromises.set(prompt, new Promise(resolve => started.set(prompt, resolve)));
     const admitted = prompt => startedPromises.get(prompt);
+    let releaseLong;
+    const longReleased = new Promise(resolve => { releaseLong = resolve; });
     g0 = await startCentralMcpServer({ root: world.root, runtimeBase: world.runtime, physicalPrefix: world.prefix, env: world.env,
       runExecutor: async request => {
         started.get(request.prompt)?.();
-        await delay(request.prompt === "slow-long" ? 2_500 : 400);
+        // The long launch stays in flight until the test has observed the
+        // deferral (event), however long the precheck takes on a slow runner.
+        if (request.prompt === "slow-long") await longReleased; else await delay(400);
         return { state: "stopped", workspace: request.workspace, prompt: request.prompt };
       } });
     const { shims, instances } = await attach(world, 20);
@@ -455,6 +459,7 @@ test("drain: busy work past drainTimeoutMs defers with every client kept on G0; 
     await admitted("slow-long");
     const busy = await runUnmanagedHandover({ paths: { runtimeBase: world.runtime }, entry: world.entry, env: world.env, convergeTimeoutMs: EVENT_SAFETY_MS, drainTimeoutMs: 300 });
     assert.equal(busy.state, "DEFERRED_BUSY", JSON.stringify(busy));
+    releaseLong();
     const longFrame = await long;
     assert.ok(longFrame.result && !longFrame.result.isError, JSON.stringify(longFrame));
     const kept = await status(world);
