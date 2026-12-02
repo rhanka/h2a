@@ -49,7 +49,7 @@
     "src/SourceViewer.svelte": "5fe70fb84056aa5782c04fcab7b0c11cb0e44e75bec80f2df85157e14287e229",
     "src/diagram-dossier.js": "e95b78612b36a2d625466edd42ee4b6fae19d54153bd769822a4859ffb07a985",
     "src/diagram-gates.js": "adc333822ec473f315669343f8050749dc5bfd4a95da4a6866e2ee6c5b9b4e01",
-    "src/diagram-views.js": "745e1b07118c1ae775dd2444d99459093be4f247cb1841d0b7ef27cdb6801dff",
+    "src/diagram-views.js": "234148f0a4e57bd9fbb9742c8df4dfde401398934f4671f01922670131aa171e",
     "src/evidence-search.js": "ba531b0680e85c2fcac108de34ccce8d1638bf3a89650804fd716cda9e31f2ff",
     "src/main.js": "063a974c2976843388d221e6a539f229a16426f34dc298ab1f2a9e6f2cb2542a",
     "src/style.css": "cd01c9ca543e9a9562411a3b884e270870adb5cabb4f88dfe5322ecd23328f21",
@@ -59,7 +59,7 @@
   },
   "html": "402b557f0a091ffa8e55f36a49af013705353814c9b88632b4bf52ae51008e33",
   "validator": "21c6a2e52446461405d6753d7c80536397882643f08df7e01a957e15d233b14e",
-  "diagramViews": "b16f2db04f6b5f7dcd963fc968abbb03535fa43fe94847be747fe2ac549a6bcc",
+  "diagramViews": "578e443e25a9d4bdcedc919f955ff53b28bbf42a79b2418c4cd419bed9d2822c",
   "diagramRenderer": {
     "name": "@sentropic/design-system-elements",
     "entry": "./diagram-svg",

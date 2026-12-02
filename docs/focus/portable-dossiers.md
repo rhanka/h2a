@@ -107,6 +107,8 @@ and Vue pages only display the embedded drawings: a narrow DS phone layout under
 900 px, the wide layout from 900 px, the expanded drawing by default and the DS
 folded drawing behind a `<details>` control. The SVGs resolve the DS theme
 tokens of the page in light and dark mode. The page bundles no diagram engine.
+`generic@1` scenes cannot carry `ds-layout-hints@2`, so the DS phone restack never
+applies to them: their narrow view reuses the wide drawing scaled to the column.
 
 The build refuses to produce a dossier, and names the section, when:
 
