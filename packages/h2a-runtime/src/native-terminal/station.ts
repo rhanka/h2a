@@ -168,6 +168,12 @@ import {
   type DraftSubmissionOutcome,
 } from "./draft-recovery-view.js";
 import { H2A_OUTER_MOUSE_ENABLE, H2A_OUTER_MOUSE_RESET } from "./terminal-modes.js";
+import {
+  isOnlyFocusReports,
+  osc52CopySequence,
+  type SessionPoint,
+  type SessionSelection,
+} from "./session-selection.js";
 import { TerminalUndoRegistry } from "./attach-recovery.js";
 import { TransitionKeystrokeFilter } from "./transition-input.js";
 import {
@@ -358,6 +364,9 @@ export type StationStatusBar = SessionViewStatusBar & {
   paint(force?: boolean): void;
   onRightPanelGeometryChange(): void;
   restoreChildStateSequence(): string;
+  /** Pane selection of the session zone (copy fix). */
+  setSessionSelection?(selection: SessionSelection | undefined): string;
+  selectionText?(selection: SessionSelection): string;
 };
 
 /** S2 effect port: one detached `h2a` call, tokens after the binary. */
@@ -402,6 +411,13 @@ export type StationRuntime = {
   execH2a?(request: StationCliRequest): Promise<StationCliResult>;
   /** Persist a portfolio group's open/closed choice (`layout.groups[].open`). */
   setPortfolioOpen?(groupKey: string, open: boolean): SetLayoutGroupOpenResult | void | Promise<SetLayoutGroupOpenResult | void>;
+  /**
+   * Put a pane selection on the system clipboard and primary selection (a
+   * local tool such as wl-copy or xclip). OSC 52 is always written as well.
+   */
+  copyToClipboard?(text: string): void;
+  /** Read the primary selection for a middle click in the session zone. */
+  readPrimarySelection?(): Promise<string | undefined>;
 };
 
 export type StationRefusalReason =
@@ -815,6 +831,10 @@ class Station {
   #catchUpPending = false;
   #pendingLoss: SessionViewControllerLoss | undefined;
   #heldPress: HeldPress | undefined;
+  /** Pane selection in the session zone; `moved` once the drag left its cell. */
+  #selection: { sel: SessionSelection; moved: boolean } | undefined;
+  /** Last text copied by a pane selection (middle-click fallback). */
+  #lastCopied = "";
   #outerFocus: "unknown" | "gained" | "lost" = "unknown";
   #sentinelWaiter: (() => void) | undefined;
   #sentinelCarry: Buffer = Buffer.alloc(0);
@@ -3162,6 +3182,10 @@ class Station {
       } else if (action.type === "activate-extra-row") {
         this.#humanActivatedLine = true;
         this.#activateExtraRow(action.sessionId, action.rowId);
+      } else if (action.type === "session-select") {
+        this.#sessionSelect(action.phase, { row: action.row, col: action.col });
+      } else if (action.type === "session-paste") {
+        void this.#sessionPaste();
       } else if (action.type === "resize-bottom") {
         if (action.commit) this.#persistBottomPercent(action.percent);
       } else if (action.type === "resize-panel") {
@@ -3222,8 +3246,73 @@ class Station {
         : { button: mouse.button, x: mouse.x, y: mouse.y, mode: mouse.mode, encoding: mouse.encoding };
     }
     if (handled.forwardBytes && handled.forwardBytes.length > 0) {
-      this.#toChild(handled.forwardBytes);
+      this.#forwardToSession(handled.forwardBytes);
     }
+  }
+
+  // --- session zone: selection and paste (copy fix) -------------------------
+
+  /** Keys for the session: a keystroke clears a pane selection first. */
+  #forwardToSession(bytes: Buffer): void {
+    if (!isOnlyFocusReports(bytes)) this.#clearSessionSelection();
+    this.#toChild(bytes);
+  }
+
+  #sessionSelect(phase: "start" | "extend" | "end", point: SessionPoint): void {
+    const bar = this.#bar;
+    // The history viewport owns the session area while it is open.
+    if (!this.#liveView() || !bar?.setSessionSelection || this.#history !== undefined) return;
+    if (phase === "start") {
+      this.#clearSessionSelection();
+      this.#selection = { sel: { anchor: point, head: point }, moved: false };
+      return;
+    }
+    const current = this.#selection;
+    if (!current) return;
+    const sel: SessionSelection = { anchor: current.sel.anchor, head: point };
+    const moved = current.moved || point.row !== sel.anchor.row || point.col !== sel.anchor.col;
+    this.#selection = { sel, moved };
+    if (!moved) {
+      if (phase === "end") this.#selection = undefined;
+      return;
+    }
+    const frame = bar.setSessionSelection(sel);
+    if (frame) this.#stdout.write(frame);
+    if (phase !== "end") return;
+    const text = bar.selectionText?.(sel) ?? "";
+    if (text.length === 0) return;
+    this.#lastCopied = text;
+    this.#stdout.write(osc52CopySequence(text));
+    try {
+      this.#runtime.copyToClipboard?.(text);
+    } catch {
+      /* OSC 52 was written; a missing local tool changes nothing else */
+    }
+  }
+
+  #clearSessionSelection(): void {
+    if (!this.#selection) return;
+    this.#selection = undefined;
+    const frame = this.#bar?.setSessionSelection?.(undefined) ?? "";
+    if (frame) this.#stdout.write(frame);
+  }
+
+  /** Middle click in the session zone: paste the primary selection. */
+  async #sessionPaste(): Promise<void> {
+    let text: string | undefined;
+    try {
+      text = await this.#runtime.readPrimarySelection?.();
+    } catch {
+      text = undefined;
+    }
+    if (text === undefined || text.length === 0) text = this.#lastCopied;
+    const view = this.#liveView();
+    if (!view || text.length === 0) return;
+    this.#clearSessionSelection();
+    // A pasted end marker would close the paste early: it is dropped.
+    const clean = text.replace(/\x1b\[20[01]~/g, "");
+    const data = view.modes.isBracketedPasteEnabled() ? `\x1b[200~${clean}\x1b[201~` : clean;
+    this.#toChild(Buffer.from(data, "utf8"));
   }
 
   #toChild(bytes: Buffer): void {
@@ -4876,6 +4965,7 @@ class Station {
       }
     }
     this.#heldPress = undefined;
+    this.#selection = undefined;
     view.detached = true;
     view.leaveForSwitch();
     this.#stdout.write(STATION_MOTION_OFF);
@@ -6093,6 +6183,9 @@ class Station {
       consultationMode: this.#consultationMode,
       labels: {
         hints: [
+          this.#t("station.hint.session"),
+          this.#t("station.hint.sessionShort"),
+          this.#t("station.hint.sessionMin"),
           this.#t("station.hint.click"),
           this.#t("station.hint.expand"),
           this.#t("station.hint.width"),

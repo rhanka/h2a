@@ -71,6 +71,15 @@ import { defaultNativeTerminalSocketPath, knownNativeTerminalSocketPaths,
   inspectPrivateNativeTerminalSocket, sameNativeTerminalSocket } from "./socket-path.js";
 import { collectNativeInventory, publicationContenderObserved, readNativeTerminalSuccessor, resolveNativeOwner, type NativeInventory } from "./fleet.js";
 import { renderTerminalScreen } from "./screen.js";
+import { copyWithLocalTools, readPrimaryWithLocalTools } from "./clipboard.js";
+import {
+  renderSessionRows,
+  selectionText,
+  sgrSequenceFromAttr,
+  type SelectionTerminal,
+  type SessionArea,
+  type SessionSelection,
+} from "./session-selection.js";
 import {
   RightPanelController,
   buildRightPanelSnapshot,
@@ -594,6 +603,8 @@ function defaultStationRuntime(pinnedSocket?: string): StationRuntime {
     connect: (socketPath) => connectExisting(socketPath, false),
     proveAbsent: proveNativeTerminalEndpointAbsent,
     execH2a: stationExecH2a,
+    copyToClipboard: (text) => copyWithLocalTools(text),
+    readPrimarySelection: () => readPrimaryWithLocalTools(),
   };
 }
 
@@ -688,6 +699,7 @@ interface HeadlessTerminal {
       };
     };
     readonly coreService: {
+      readonly isCursorHidden?: boolean;
       readonly modes: { readonly insertMode: boolean };
       readonly decPrivateModes: {
         readonly origin: boolean;
@@ -710,54 +722,6 @@ type HeadlessTerminalConstructor = new (options: {
   scrollback: number;
   allowProposedApi: boolean;
 }) => HeadlessTerminal;
-
-function sgrSequenceFromAttr(attr: HeadlessAttrData): string {
-  if (attr.isAttributeDefault()) return "";
-  const codes: string[] = [];
-  if (attr.isBold()) codes.push("1");
-  if (attr.isDim()) codes.push("2");
-  if (attr.isItalic()) codes.push("3");
-  if (attr.isUnderline()) {
-    const style = attr.hasExtendedAttrs() ? attr.getUnderlineStyle() : 1;
-    codes.push(style > 1 ? `4:${style}` : "4");
-  }
-  if (attr.isBlink()) codes.push("5");
-  if (attr.isInverse()) codes.push("7");
-  if (attr.isInvisible()) codes.push("8");
-  if (attr.isStrikethrough()) codes.push("9");
-  if (attr.isOverline()) codes.push("53");
-  if (attr.isFgRGB()) {
-    const c = attr.getFgColor();
-    codes.push(`38;2;${(c >>> 16) & 0xff};${(c >>> 8) & 0xff};${c & 0xff}`);
-  } else if (attr.isFgPalette()) {
-    const c = attr.getFgColor();
-    if (attr.getFgColorMode() === 0x1000000 && c >= 0 && c < 16) {
-      codes.push(String(c < 8 ? 30 + c : 90 + (c - 8)));
-    } else {
-      codes.push(`38;5;${c}`);
-    }
-  }
-  if (attr.isBgRGB()) {
-    const c = attr.getBgColor();
-    codes.push(`48;2;${(c >>> 16) & 0xff};${(c >>> 8) & 0xff};${c & 0xff}`);
-  } else if (attr.isBgPalette()) {
-    const c = attr.getBgColor();
-    if (attr.getBgColorMode() === 0x1000000 && c >= 0 && c < 16) {
-      codes.push(String(c < 8 ? 40 + c : 100 + (c - 8)));
-    } else {
-      codes.push(`48;5;${c}`);
-    }
-  }
-  if (attr.hasExtendedAttrs() && !attr.isUnderlineColorDefault()) {
-    const c = attr.getUnderlineColor();
-    if (attr.isUnderlineColorRGB()) {
-      codes.push(`58;2;${(c >>> 16) & 0xff};${(c >>> 8) & 0xff};${c & 0xff}`);
-    } else if (attr.isUnderlineColorPalette()) {
-      codes.push(`58;5;${c}`);
-    }
-  }
-  return codes.length > 0 ? `\x1b[${codes.join(";")}m` : "";
-}
 
 type StatusBarRightPanelHost = {
   childCols(totalCols: number): number;
@@ -804,6 +768,8 @@ class NativeStatusBarController {
     | undefined;
   #xtermCtor: HeadlessTerminalConstructor | undefined;
   #headless: HeadlessTerminal | undefined;
+  /** Pane selection currently highlighted in the session zone. */
+  #paintedSelection: SessionSelection | undefined;
 
   #linkState: NativeStatusBarLinkState = "attached";
   #snapshot: NativeStatusBarSnapshot;
@@ -956,6 +922,8 @@ class NativeStatusBarController {
       const childRows = this.isActive() ? totalRows - 1 : totalRows;
       this.#ensureHeadless(childCols, childRows);
     }
+    // The session redraws at its new size: a highlight is forgotten.
+    this.#paintedSelection = undefined;
     if (this.isActive()) {
       this.paint(true);
     }
@@ -1094,6 +1062,8 @@ class NativeStatusBarController {
         this.isActive() ? totalRows - 1 : totalRows,
       );
     }
+    // The session redraws at its new size: a highlight is forgotten.
+    this.#paintedSelection = undefined;
     this.paint(true);
   }
 
@@ -1350,7 +1320,65 @@ class NativeStatusBarController {
     );
   }
 
+  /** Session output; a pane selection highlight goes before it is relayed. */
   transformChildOutput(data: string): string {
+    // Live output moves cells: the highlight is removed first.
+    const prefix = this.#paintedSelection ? this.setSessionSelection(undefined) : "";
+    return prefix + this.#relayChildOutput(data);
+  }
+
+  /**
+   * Paint `selection` (or none) over the live screen: only the rows of the
+   * previous and the new selection are repainted, from the mirror of the
+   * session screen. Returns what to write.
+   */
+  setSessionSelection(selection: SessionSelection | undefined): string {
+    const term = this.#selectionTerminal();
+    const area = this.#sessionArea();
+    const previous = this.#paintedSelection;
+    this.#paintedSelection = selection;
+    if (!term || !area || (!previous && !selection)) return "";
+    const rows = [previous, selection].flatMap((sel) => (sel ? [sel.anchor.row, sel.head.row] : []));
+    const frame = renderSessionRows(term, area, {
+      ...(selection ? { selection } : {}),
+      fromRow: Math.min(...rows),
+      toRow: Math.max(...rows),
+    });
+    return `\x1b[?2026h${frame}${this.#liveCursorSequence(area)}\x1b[?2026l`;
+  }
+
+  /** Exact text under `selection` on the live screen. */
+  selectionText(selection: SessionSelection): string {
+    const term = this.#selectionTerminal();
+    return term ? selectionText(term, selection) : "";
+  }
+
+  #selectionTerminal(): SelectionTerminal | undefined {
+    if (!this.#containmentActive() || this.#pendingSeq.length > 0) return undefined;
+    return this.#headless as unknown as SelectionTerminal | undefined;
+  }
+
+  #sessionArea(): SessionArea | undefined {
+    const totalCols = this.#stdout.columns ?? 0;
+    const totalRows = this.#stdout.rows ?? 0;
+    if (totalCols <= 0 || totalRows <= 0) return undefined;
+    const geom = this.#panelGeometry(totalCols, totalRows);
+    const cols = this.#childCols(totalCols);
+    const rows = this.isActive() ? totalRows - 1 : totalRows;
+    if (cols <= 0 || rows <= 0) return undefined;
+    return { startRow: 1, startCol: this.#panelActive() ? geom.childStartCol || 1 : 1, cols, rows };
+  }
+
+  /** Cursor, attributes, region and modes of the live screen, from the mirror. */
+  #liveCursorSequence(area: SessionArea): string {
+    const totalCols = this.#stdout.columns ?? area.cols;
+    const geom = this.#panelGeometry(totalCols, this.#stdout.rows);
+    return this.isActive()
+      ? this.#reapplyScrollRegionAndState(area.cols, area.rows, geom)
+      : this.#restoreStateFromHeadless(area.cols, area.rows, geom);
+  }
+
+  #relayChildOutput(data: string): string {
     if (data.length > 0) this.#sawChildOutputInBatch = true;
     if (!this.#containmentActive()) {
       if (this.#pendingSeq.length > 0) {
