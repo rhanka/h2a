@@ -2626,6 +2626,7 @@ export async function runMcpServe(
       root,
       messageBackend: backend,
       workspaceRoot: cwd(),
+      ...(flags.host ? { host: flags.host } : {}),
       sessionEnv: readinessEnv,
       ...(io.sharedStore ? { store: io.sharedStore } : {}),
       ...(io.participant ? { participant: io.participant } : {}),
