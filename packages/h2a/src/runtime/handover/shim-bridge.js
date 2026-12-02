@@ -475,6 +475,11 @@ export async function bridgeCentralMcpStdio(options) {
       })]);
       clearTimeout(entry.waitTimer); entry.cancelWait?.();
       if (entry.terminalState !== null) return;
+      if (entry.retiredGeneration && owner.generation === entry.retiredGeneration) {
+        if (!handoverRetryOpen(entry)) throw new Error('central_unavailable');
+        recover();
+        return redispatch(message, entry, 250);
+      }
       if (Date.now() >= entry.originalDeadline) throw new Error('deadline_exceeded');
       if (message.method === 'tools/call' && !view.canCall(message.params?.name, owner.protocolVersion)) {
         // No upstream contract yet (refresh lost or still running): establish
@@ -506,6 +511,10 @@ export async function bridgeCentralMcpStdio(options) {
       if (entry.owner && nonAdmissionMatches(e.refusal, entry, message)) {
         if (e.refusal.handover && typeof e.refusal.handover === 'object') {
           entry.handoverRetry = true; entry.handoverRetryUntil ??= Date.now() + 30_000;
+          // A committed source never serves again: never re-send to it. A
+          // request racing its shutdown could lose its answer after dispatch
+          // and be misreported as outcome_unknown although it never ran.
+          if (e.refusal.handover.state === 'COMMITTED') entry.retiredGeneration = entry.owner.generation;
           if (handoverRetryOpen(entry)) return redispatch(message, entry, 150);
         }
         if (mappings.settle(entry, 'non-admission')) error(entry.downstreamId, e.refusal.reason, e.refusal.reason, true); return;

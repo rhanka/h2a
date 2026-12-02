@@ -289,7 +289,7 @@ function assertNoCut(shims) {
   for (const shim of shims) {
     assert.equal(shim.ended, false, `shim ${shim.index} stdio ended`);
     const unknown = shim.frames.slice(shim.baseline ?? 0).filter(frame => frame.error && /outcome_unknown/.test(JSON.stringify(frame.error)));
-    assert.deepEqual(unknown, [], `shim ${shim.index} saw outcome_unknown`);
+    assert.deepEqual(unknown, [], `shim ${shim.index} saw outcome_unknown: ${JSON.stringify(unknown)}`);
   }
 }
 
