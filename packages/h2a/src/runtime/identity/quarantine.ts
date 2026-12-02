@@ -210,6 +210,14 @@ export function inspectIdentitySlots(root: string): IdentitySlotInspection {
   return { identityDir, commitsDir, journal: { records: journal.records.length, unterminatedTailBytes: journal.tail }, canonical: CANONICAL_LINE_ID, findings };
 }
 
+/**
+ * Open MCP connections memoize an identity failure. A connection whose identity
+ * failed with identity_storage_failed re-evaluates once when the content of
+ * identity/commits/ changes; any connection still failing must be reconnected.
+ */
+export const RECONNECT_HINT =
+  "MCP connections opened before this repair: an identity_storage_failed connection re-evaluates on its next tool call once identity/commits/ changed; if it still reports identity_failed, reconnect the h2a MCP server (/mcp -> reconnect, or restart the session).";
+
 export interface IdentityQuarantineResult {
   readonly quarantineDir?: string;
   readonly moved: ReadonlyArray<{ readonly name: string; readonly verdict: IdentitySlotVerdict; readonly explicit: boolean }>;
@@ -269,5 +277,8 @@ export function quarantineIdentitySlots(root: string, options: { readonly includ
       quarantineDir: quarantineDir.slice(identityDir.length + 1), moved, retained })}\n`, lease.stillHeld);
     lease.endMutation();
     return { quarantineDir, moved, retained, inspection, auditFile };
-  }, { timeoutMs: options.timeoutMs ?? 5000 });
+    // Explicitly named entries (e.g. an incomplete slot that makes the journal
+    // repair refuse the fence) are left out of this acquisition's repair: they
+    // are moved aside under the same fence instead.
+  }, { timeoutMs: options.timeoutMs ?? 5000, excludeSlotNames: [...include] });
 }

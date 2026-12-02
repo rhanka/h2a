@@ -88,6 +88,25 @@ again under the fence, writes `manifest.json`, then **renames** the selected ent
 `identity/commits.quarantine/audit.jsonl`. Nothing is deleted; restoring is a rename back.
 It never touches `bindings.jsonl`, `aliases.jsonl`, `keys/`, the registry or any `.stale-*`.
 
+### Open MCP connections: re-evaluation, otherwise reconnect
+
+An MCP connection memoizes its identity failure: `identity_storage_failed` is a permanent
+cause, so before this change a connection opened before the repair kept answering
+`identity_failed` until it was reconnected, even with a clean `identity/commits/`.
+
+A connection whose identity failed with `identity_storage_failed` now records a fingerprint
+of `identity/commits/` (sorted entry names, sizes, mtimes). Its next tool call after that
+fingerprint changes (for example after `--apply`) starts exactly one fresh identity attempt;
+a new failure re-arms the fingerprint, so an unchanged store never loops.
+
+**If a session still reports `identity_failed` after the quarantine, reconnect its h2a MCP
+server** (`/mcp` → reconnect, or restart the session). The doctor output (`reconnect`) and
+the `identity_failed` error message both carry this instruction.
+
+Entries named with `--include-slot` are left out of the journal repair of the `--apply`
+fence acquisition itself, so an `INVALID-SLOT` or `UNKNOWN-ENTRY` that makes the repair refuse
+the fence can still be moved aside under that fence.
+
 ## Per-key isolation in the fence repair
 
 Before this change, one slot whose receipt no longer revalidated made

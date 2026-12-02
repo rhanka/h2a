@@ -21,7 +21,7 @@
 
 import { fork, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { constants, openSync, fstatSync, readSync, closeSync, readFileSync } from "node:fs";
+import { constants, openSync, fstatSync, readSync, closeSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { identityBlockerSnapshot } from './identity-blocker-snapshot.js';
 import { diagnosticMessage, type IdentityBlockerInfo, type IdentityLockDiagnostic } from '../local-files/identity-fence.js';
@@ -60,6 +60,24 @@ export type IdentityFailureCode =
  * is PERMANENT: it stays terminal and is never retried on demand.
  */
 const TRANSIENT_FAILURE_CAUSES: ReadonlySet<IdentityFailureCode> = new Set(["identity_timeout"]);
+
+/**
+ * Fingerprint of identity/commits/ (sorted entry names with size and mtime).
+ * An identity_storage_failed failure (e.g. a binding slot the journal repair
+ * refuses) is re-evaluated ONCE per change of this fingerprint, so an operator
+ * quarantine (`doctor --identity-quarantine --apply`) heals an open connection
+ * without a reconnect, and an unchanged store never loops.
+ */
+export function identityCommitsFingerprint(root: string): string {
+  const dir = join(root, "identity", "commits");
+  let names: string[];
+  try { names = readdirSync(dir).sort(); }
+  catch (error) { return `absent:${(error as NodeJS.ErrnoException).code ?? "error"}`; }
+  return names.map((name) => {
+    try { const st = statSync(join(dir, name)); return `${name}:${st.size}:${st.mtimeMs}`; }
+    catch { return `${name}:gone`; }
+  }).join("\n");
+}
 
 export type McpIdentityStatus =
   | { state: "identity_disabled" }
@@ -381,6 +399,7 @@ export function createIdentityController<P = unknown>(
   let lastFailure: Extract<McpIdentityStatus, {state:'identity_failed'}> | undefined;
   let failedBlockerBytes: string | undefined;
   let failedFenceKey: string | undefined;
+  let failedCommitsKey: string | undefined;
   let changeCheckPending = false;
   let blockerChanged = false;
   let nextChangeCheckNs=0n;
@@ -444,6 +463,7 @@ export function createIdentityController<P = unknown>(
     lastFailure=state;
     const failedFence = diagnostic?.lock === "identity/.lock" ? observeIdentityFence(options.request.root) : undefined;
     failedFenceKey = failedFence && !failedFence.absent ? failedFence.key : undefined;
+    failedCommitsKey = cause === "identity_storage_failed" ? identityCommitsFingerprint(options.request.root) : undefined;
     liveSigner = undefined;
     // L0 trace reuse: the identity lifecycle on the PARENT (the deep provider /
     // registry / lock spans now run in the child, off this event loop).
@@ -655,6 +675,15 @@ export function createIdentityController<P = unknown>(
       // Only a TRANSIENT failure re-attempts; permanent stays terminal, pending/ready/disabled
       // never re-attempt here.
       if (state.state !== "identity_failed") return false;
+      // A storage failure stays memoized until identity/commits/ changes; then
+      // exactly one fresh attempt re-evaluates it (a new failure re-arms the
+      // fingerprint), so an operator quarantine heals this open connection.
+      if (state.cause === "identity_storage_failed" && failedCommitsKey !== undefined) {
+        if (identityCommitsFingerprint(options.request.root) === failedCommitsKey) return false;
+        failedCommitsKey = undefined;
+        beginAttempt();
+        return true;
+      }
       if (!TRANSIENT_FAILURE_CAUSES.has(state.cause)) return false;
       // A synchronously-gone identity blocker (lock absent or generation
       // replaced on disk) kicks a fresh attempt at once: neither the async

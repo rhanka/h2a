@@ -324,9 +324,12 @@ function identityFailedError(
           error: "identity_failed",
           code: "identity_failed",
           cause,
-          message: failure?.message ?? (retryable
+          message: (failure?.message ?? (retryable
             ? "identity initialization failed transiently; retry — a new attempt runs on a later tool call once the retry interval elapses"
-            : "identity initialization failed; reconnect after correcting the cause"),
+            : "identity initialization failed"))
+            + (retryable ? "" : cause === "identity_storage_failed"
+              ? "; correct the store (operator: `h2a doctor --identity-quarantine`, owner terminal for --apply) — this connection re-evaluates once identity/commits/ changes; otherwise reconnect the h2a MCP server (/mcp -> reconnect)"
+              : "; reconnect the h2a MCP server (/mcp -> reconnect) after correcting the cause"),
           retryable,
           ...(failure?.diagnostic ? {diagnostic:failure.diagnostic} : {}),
           ...(failure?.retryCondition ? {retryCondition:failure.retryCondition} : {}),
@@ -419,6 +422,12 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       }
       return identityFailedError(st.cause, true, st.retryCondition==='blocker-change' ? undefined : st.retryAfterMs ?? MCP_IDENTITY_RETRY_MIN_MS,st);
     }
+    // A permanent storage failure re-evaluates once after identity/commits/
+    // changed (operator quarantine); the controller keeps every other one terminal.
+    if (options.identity.retry()) {
+      const fresh = options.identity.status();
+      return identityPendingError(st, fresh.state === "identity_pending" ? fresh.attemptId : undefined);
+    }
     return identityFailedError(st.cause, false,undefined,st);
   }
 
@@ -468,7 +477,8 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       // when an interval-only retry starts (existing deadline discovery).
       const before = identityStatus();
       const kicked = options.identity?.retry() ?? false;
-      const status = kicked && before.state === "identity_failed" && before.diagnostic?.lock === "identity/.lock"
+      const status = kicked && before.state === "identity_failed"
+        && (before.diagnostic?.lock === "identity/.lock" || before.cause === "identity_storage_failed")
         ? identityStatus() : before;
       const notices = options.operatorNotices?.() ?? [];
       return { content: [{ type: "text", text: JSON.stringify({ ...status, root: store.paths.root,
