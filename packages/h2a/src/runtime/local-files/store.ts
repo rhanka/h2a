@@ -71,11 +71,11 @@ import {
   outboxDir,
   outboxDirRaw,
   resolveRecipient,
+  resolveSendRecipient,
   safePathSegment,
   type LocalStorePaths
 } from "./paths.js";
 import { hasLivePresenceOwner, listPresence } from "./presence.js";
-import { resolveSendRecipient } from "../send.js";
 import {
   H2A_STORE_SCHEMA_FILE,
   H2A_STORE_SCHEMA_VERSION,

@@ -5,14 +5,14 @@ import {
   signEnvelope,
   verifyEnvelopeSignature,
   type H2AEnvelope,
-  type H2ARole,
-  type H2ASession
+  type H2ARole
 } from "@sentropic/h2a";
 
 import {
   assertHostQualifiedAddress,
   canonicalAddress,
   resolveRecipient,
+  resolveSendRecipient,
   type RecipientResolution
 } from "./local-files/paths.js";
 import { hasLivePresenceOwner, listPresence } from "./local-files/presence.js";
@@ -74,61 +74,6 @@ function requiredText(value: string, label: string): string {
     throw new Error(`h2a send: ${label} must not contain NUL bytes`);
   }
   return value;
-}
-
-function resolveRegisteredName(
-  target: string,
-  registrations: ReturnType<LocalStore["listInstances"]>
-): { target: string; resolved: boolean } {
-  if (target.includes(":") || target.includes("~")) return { target, resolved: false };
-  const key = target.trim().toLocaleLowerCase();
-  const matches = registrations.filter(
-    (registration) => registration.name?.trim().toLocaleLowerCase() === key
-  );
-  if (matches.length > 1) {
-    throw new Error(
-      `'${target}' is ambiguous — ${matches.length} registered agents share it; ` +
-        `address the exact instance (${matches.map((entry) => entry.instance).join(", ")}).`
-    );
-  }
-  return matches.length === 1
-    ? { target: matches[0].instance, resolved: true }
-    : { target, resolved: false };
-}
-
-/** Shared by send and central's inbox-lock selection. */
-export function resolveSendRecipient(
-  requested: string,
-  registrations: ReturnType<LocalStore["listInstances"]>,
-  live: readonly H2ASession[],
-  requireLive: boolean
-) {
-  const registeredInstances = registrations.map(entry => entry.instance);
-  const name = requested.replace(/^h2a:/i, "").trim().toLowerCase();
-  const registeredNames = new Map(registrations.map(entry => [canonicalAddress(entry.instance), entry.name]));
-  const byInstance = new Map<string, { instance: string; name?: string }>();
-  for (const session of live) {
-    const key = canonicalAddress(session.instance);
-    const matches = [session.name, registeredNames.get(key)].some(value => value?.trim().toLowerCase() === name);
-    // Multiple attachments to the same inbox count as one candidate. Keep the
-    // matching alias when one attachment knows the name and another doesn't.
-    if (matches || !byInstance.has(key)) {
-      byInstance.set(key, { instance: session.instance, ...(matches ? { name } : {}) });
-    }
-  }
-  const liveInstances = [...byInstance.values()];
-  const direct = resolveRecipient({ target: requested, registeredInstances, liveInstances });
-  const hasLiveMatch = direct.kind === "deliver-resolved" || direct.kind === "deliver-hint" ||
-    (direct.kind === "refuse" && direct.candidates !== undefined);
-  const registeredName = requireLive || hasLiveMatch
-    ? { target: requested, resolved: false }
-    : resolveRegisteredName(requested, registrations);
-  const target = { target: registeredName.target, registeredInstances };
-  const resolution = registeredName.resolved ? resolveRecipient({ ...target, liveInstances }) : direct;
-  let recipient = registeredName.target;
-  if (resolution.kind === "deliver-resolved") recipient = resolution.recipient;
-  if (resolution.kind === "deliver-hint") recipient = resolution.liveCandidate;
-  return { target, registeredName, resolution, recipient };
 }
 
 /**

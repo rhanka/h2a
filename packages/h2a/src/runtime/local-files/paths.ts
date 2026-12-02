@@ -197,9 +197,9 @@ export type RecipientResolution =
   | { kind: "refuse"; reason: string; candidates?: string[] };
 
 /** A live presence can contribute both its stable instance and display name. */
-export type LiveRecipient =
-  | string
-  | { readonly instance: string; readonly name?: string };
+export type LiveRecipient = string | NamedRecipient;
+
+type NamedRecipient = { readonly instance: string; readonly name?: string };
 
 /** Pattern for a valid 12-hex UUID segment (case-insensitive). */
 const UUID12_PATTERN = /^[0-9a-f]{12}$/i;
@@ -379,6 +379,61 @@ export function resolveRecipient(opts: {
     reason:
       `'${target}' matches no live or registered agent — likely a phantom/invented id or sub-label. Resolve via discover; do not invent labels.`
   };
+}
+
+function resolveRegisteredName(
+  target: string,
+  registrations: readonly NamedRecipient[]
+): { target: string; resolved: boolean } {
+  if (target.includes(":") || target.includes("~")) return { target, resolved: false };
+  const key = target.trim().toLocaleLowerCase();
+  const matches = registrations.filter(
+    (registration) => registration.name?.trim().toLocaleLowerCase() === key
+  );
+  if (matches.length > 1) {
+    throw new Error(
+      `'${target}' is ambiguous — ${matches.length} registered agents share it; ` +
+        `address the exact instance (${matches.map((entry) => entry.instance).join(", ")}).`
+    );
+  }
+  return matches.length === 1
+    ? { target: matches[0].instance, resolved: true }
+    : { target, resolved: false };
+}
+
+/** Shared by send and central's inbox-lock selection. */
+export function resolveSendRecipient(
+  requested: string,
+  registrations: readonly NamedRecipient[],
+  live: readonly NamedRecipient[],
+  requireLive: boolean
+) {
+  const registeredInstances = registrations.map(entry => entry.instance);
+  const name = targetDisplayNameKey(requested);
+  const registeredNames = new Map(registrations.map(entry => [canonicalAddress(entry.instance), entry.name]));
+  const byInstance = new Map<string, NamedRecipient>();
+  for (const session of live) {
+    const key = canonicalAddress(session.instance);
+    const matches = [session.name, registeredNames.get(key)].some(value => value !== undefined && presenceDisplayNameKey(value) === name);
+    // Multiple attachments to the same inbox count as one candidate. Keep the
+    // matching alias when one attachment knows the name and another doesn't.
+    if (matches || !byInstance.has(key)) {
+      byInstance.set(key, { instance: session.instance, ...(matches ? { name } : {}) });
+    }
+  }
+  const liveInstances = [...byInstance.values()];
+  const direct = resolveRecipient({ target: requested, registeredInstances, liveInstances });
+  const hasLiveMatch = direct.kind === "deliver-resolved" || direct.kind === "deliver-hint" ||
+    (direct.kind === "refuse" && direct.candidates !== undefined);
+  const registeredName = requireLive || hasLiveMatch
+    ? { target: requested, resolved: false }
+    : resolveRegisteredName(requested, registrations);
+  const target = { target: registeredName.target, registeredInstances };
+  const resolution = registeredName.resolved ? resolveRecipient({ ...target, liveInstances }) : direct;
+  let recipient = registeredName.target;
+  if (resolution.kind === "deliver-resolved") recipient = resolution.recipient;
+  if (resolution.kind === "deliver-hint") recipient = resolution.liveCandidate;
+  return { target, registeredName, resolution, recipient };
 }
 
 // ─── WP-7: Reach Guard ──────────────────────────────────────────────────────
