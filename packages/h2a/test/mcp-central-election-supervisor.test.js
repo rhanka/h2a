@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { PerformanceObserver } from "node:perf_hooks";
+import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -229,7 +230,15 @@ test("T3.1a: SIGSTOP central with 1 pending op and 15,500 files is evicted (< 7s
     );
     spawnedPids.add(child1.pid);
 
-    const marker1 = await waitForMarker(f.markerPath, 15_000, (m) => m.pid === child1.pid);
+    // The CLI reports "listening" only after it has published the ready marker.
+    const startupLog = [];
+    for await (const line of createInterface({ input: child1.stderr })) {
+      startupLog.push(line);
+      if (line.startsWith("h2a mcp-central-serve: listening on ")) break;
+    }
+    assert.match(startupLog.at(-1) ?? "", /^h2a mcp-central-serve: listening on /, startupLog.join("\n"));
+    const marker1 = JSON.parse(readFileSync(f.markerPath, "utf8"));
+    assert.equal(marker1.pid, child1.pid);
     const ping1 = await centralMcpPing(marker1.endpoint, 1_000);
     assert.deepEqual(ping1, { kind: "generation", generation: marker1.generation });
 
@@ -366,15 +375,21 @@ test("T3.1a: SIGSTOP central with 1 pending op and 15,500 files is evicted (< 7s
 
     // Wait for successor's background migration to reach ledgerMigrationComplete === true on /_h2a-central/health
     const migDeadline = Date.now() + 45_000;
-    let health2;
+    let health2, lastHealthError;
     while (Date.now() < migDeadline) {
-      const r = await fetch(new URL("/_h2a-central/health", marker2.endpoint));
-      assert.equal(r.status, 200);
-      health2 = await r.json();
-      if (health2.ledgerMigrationComplete === true) break;
+      const response = await fetch(new URL("/_h2a-central/health", marker2.endpoint)).catch(error => {
+        if (admission.ownerLiveness(marker2, admission.currentIdentity()) !== "alive") throw error;
+        lastHealthError = error.cause ?? error;
+      });
+      if (response) {
+        assert.equal(response.status, 200);
+        health2 = await response.json();
+        if (health2.ledgerMigrationComplete === true) break;
+      }
       await delay(100);
     }
-    assert.equal(health2?.ledgerMigrationComplete, true, "successor must reach ledgerMigrationComplete === true");
+    assert.equal(health2?.ledgerMigrationComplete, true,
+      `successor must reach ledgerMigrationComplete === true (last health transport error: ${lastHealthError ?? "none"})`);
 
     // Now run successor OperationLedger.drain() and verify the dead owner's pending op is settled to 'unknown'
     // and drain().complete === true

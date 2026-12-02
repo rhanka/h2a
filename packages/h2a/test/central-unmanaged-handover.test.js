@@ -438,7 +438,7 @@ test("20 attached clients move to the installed version with 0 cut, no pause, du
   } finally { await cleanupWorld(world); }
 });
 
-test("drain: busy work past drainTimeoutMs defers with every client kept on G0; a short h2a_run finishes on G0 before cutover", { timeout: 1_200_000 }, async () => {
+test("drain: busy work past drainTimeoutMs defers with every client kept on G0; a short h2a_run finishes on G0 before cutover", { timeout: 1_200_000 }, async (t) => {
   const world = createWorld("drain", { durableWorkspace: true });
   const longRun = Promise.withResolvers(), shortRun = Promise.withResolvers();
   let g0;
@@ -479,20 +479,21 @@ test("drain: busy work past drainTimeoutMs defers with every client kept on G0; 
     // reply while the source is in STANDBY, before the successor starts.
     const short = shims[1].tool("h2a_run", runArgs("short-run", "slow-short"));
     await admitted("slow-short");
+    const shortHandoverId = randomUUID();
+    const closeGate = HandoverGate.prototype.close;
+    t.mock.method(HandoverGate.prototype, "close", function (handoverId) {
+      closeGate.call(this, handoverId);
+      if (handoverId === shortHandoverId) shortRun.resolve();
+    });
     let heldCall;
-    let settled;
-    const swapping = runUnmanagedHandover({ paths: { runtimeBase: world.runtime }, entry: world.entry, env: world.env, convergeTimeoutMs: EVENT_SAFETY_MS,
+    const done = await runUnmanagedHandover({ paths: { runtimeBase: world.runtime }, entry: world.entry, env: world.env,
+      convergeTimeoutMs: EVENT_SAFETY_MS, handoverId: shortHandoverId,
       hooks: { afterStandby: async () => {
         const shortFrame = await short;
         assert.ok(shortFrame.result && !shortFrame.result.isError, JSON.stringify(shortFrame));
         assert.equal(toolJson(shortFrame).prompt, "slow-short", "the admitted run completed on G0");
         heldCall = shims[2].tool("h2a_identity_status");
-      } } }).finally(() => { settled = true; });
-    const releaseAfterQuiescing = waitStatus(world, s => {
-      assert.ok(!settled, "handover ended before G0 was observed quiescing");
-      return s.handover?.state === "QUIESCING";
-    }, "G0 quiescing with an admitted run").then(() => shortRun.resolve());
-    const [, done] = await Promise.all([releaseAfterQuiescing, swapping]);
+      } } });
     assert.equal(done.state, "CONVERGED", `${JSON.stringify(done)}\n${centralLog(world)}`);
     const heldFrame = await heldCall;
     assert.ok(heldFrame.result, `call issued during the barrier surfaced ${JSON.stringify(heldFrame.error)}`);

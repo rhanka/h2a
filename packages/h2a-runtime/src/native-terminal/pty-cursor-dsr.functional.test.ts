@@ -554,7 +554,7 @@ describe("PTY cursor, DSR coordinator, replay filtering, and TTY restoration (fu
     await waitForPrivateNativeProcesses(env);
   });
 
-  it("Test 4: mute terminal (<= 3 reads), detach mid-query flush, and Station switch replay filtering + promotion", async () => {
+  it("Test 4: mute terminal (<= 3 reads), detach mid-query flush, and Station switch replay filtering + promotion", async ({ onTestFinished }) => {
     const dir = createPrivateTestDirectory("pty18-mute-switch");
     const env = cleanChildEnv(nativeTestEnvironment(dir));
     const socketPath = join(dir, "host.sock");
@@ -570,159 +570,158 @@ describe("PTY cursor, DSR coordinator, replay filtering, and TTY restoration (fu
       dsrFallbackTimeoutMs: 60_000,
     });
     const server = await startNativeTerminalHostServer({ socketPath, host });
-
-    try {
-      // 4a: Mute client resolves within <= 3 post-delivery reads (no waiting for 60s timer)
-      const twin = [
-        'if (process.stdin.isTTY) process.stdin.setRawMode(true);',
-        'let acc = ""; let asked = false; let sent = false;',
-        'process.stdin.on("data", (d) => {',
-        '  acc += d.toString("utf8");',
-        '  if (!asked && acc.startsWith("Q")) { asked = true; acc = acc.slice(1); process.stdout.write("\\x1b[6n"); }',
-        '  if (!sent && /\\x1b\\[\\d+;\\d+R/.test(acc)) { sent = true; process.stdout.write("GOT=" + JSON.stringify(acc) + "|"); }',
-        '});',
-        'process.stdout.write("READY");',
-        'setInterval(() => {}, 1000);',
-      ].join(" ");
-      const createTwin = (id: string) => {
-        host.create({ id, command: process.execPath, args: ["-e", twin], cwd: dir, env, cols: 80, rows: 24 });
-        return observePtyOutput(lastPty);
-      };
-      const muteOutput = createTwin("h2a-mute");
-      const client = await NativeTerminalClient.connect(socketPath);
-      const cprReport = 'GOT="\\u001b[1;1R"';
-      try {
-        const lease = await client.acquireController("h2a-mute", "mute-c", "human", { terminalResponder: true });
-        // Arm the responder before asking, so this query cannot be resolved by
-        // the immediate fallback for an unattached PTY.
-        await muteOutput.waitFor("READY");
-        await client.write(lease, "Q");
-        await muteOutput.waitFor("\x1b[6n");
-        const first = await client.readOutput("h2a-mute", 0);
-        const delivered = first.chunks.map((chunk) => chunk.data).join("");
-        expect(delivered).toContain("\x1b[6n");
-        expect(delivered).not.toContain(cprReport);
-        await client.readOutput("h2a-mute", first.latestSeq);
-        await client.readOutput("h2a-mute", first.latestSeq);
-        await client.readOutput("h2a-mute", first.latestSeq);
-        await muteOutput.waitFor(cprReport);
-        expect(host.readOutput("h2a-mute", first.latestSeq).chunks.map((chunk) => chunk.data).join("")).toContain(cprReport);
-        await client.releaseController(lease);
-      } finally {
-        client.close();
-        muteOutput.dispose();
-      }
-
-      // 4b: Detach mid-query immediately unblocks twin
-      const midOutput = createTwin("h2a-mid");
-      const c2 = await NativeTerminalClient.connect(socketPath);
-      try {
-        const l2 = await c2.acquireController("h2a-mid", "mid-c", "human", { terminalResponder: true });
-        await midOutput.waitFor("READY");
-        await c2.write(l2, "Q");
-        await midOutput.waitFor("\x1b[6n");
-        await c2.releaseController(l2);
-        await midOutput.waitFor(cprReport);
-        expect(host.readOutput("h2a-mid", 0).chunks.map((chunk) => chunk.data).join("")).toContain(cprReport);
-      } finally {
-        c2.close();
-        midOutput.dispose();
-      }
-
-      // 4c: Station switch filters pre-switch catch-up and promotes target responder for live DSR
-      const twinB = [
-        'if (process.stdin.isTTY) process.stdin.setRawMode(true);',
-        'let seen = ""; let asked = false; let reported = false;',
-        'process.stdin.on("data", (d) => {',
-        '  seen += d.toString("utf8");',
-        '  if (!asked && seen.includes("ASK_B")) { asked = true; process.stdout.write("\\x1b[7;5H\\x1b[6n"); }',
-        '  if (!reported && /\\x1b\\[\\d+;\\d+R/.test(seen)) { reported = true; process.stdout.write("B_RES=" + JSON.stringify(seen) + "|"); }',
-        '});',
-        'process.stdout.write("\\x1b[c\\x1b[>4;?mB_PRE");',
-        'setInterval(() => {}, 1000);',
-      ].join(" ");
-      host.create({ id: "h2a-swB", command: process.execPath, args: ["-e", twinB], cwd: dir, env, cols: 80, rows: 24 });
-      await waitUntil(
-        () => host.readOutput("h2a-swB", 0).chunks.some((c) => c.data.includes("B_PRE")),
-        4000,
-        "B pre-switch bytes",
-      );
-      const bridge = makeFakeTtyBridge(120, 30);
-      let terminateCb: (() => void) | undefined;
-      const prevTerm4c = process.env["TERM"];
-      process.env["TERM"] = "xterm-256color";
-      const stationClient = await NativeTerminalClient.connect(socketPath);
-      const rt: StationRuntime = {
-        stdin: bridge.stdin as unknown as NodeJS.ReadStream,
-        stdout: bridge.stdout as unknown as NodeJS.WriteStream,
-        now: () => Date.now(),
-        delay: (ms) => new Promise((r) => setTimeout(r, ms)),
-        onResize: () => {},
-        offResize: () => {},
-        onTerminate: (fn) => { terminateCb = fn; },
-        offTerminate: () => { terminateCb = undefined; },
-        endpoints: () => [socketPath],
-        connect: async () => await NativeTerminalClient.connect(socketPath),
-        execH2a: async () => ({ ok: true, stdout: "{}" }),
-      };
-      const mkBar = (sessionId: string) =>
-        createNativeStatusBar(
-          sessionId,
-          bridge.stdout as unknown as NodeJS.WriteStream,
-          () => Date.now(),
-          { enabled: false, env },
-        );
-      let stationDisplayed = false;
-      try {
-        const stPromise = runStation(rt, {
-          createStatusBar: mkBar,
-          statePath: join(dir, "station-state.json"),
-          locale: "en",
-          tty: "/dev/pts/8",
-          pid: process.pid,
-          onEvent: (event) => {
-            if (event.type === "displayed" && event.sessionId === "h2a-swB") {
-              stationDisplayed = true;
-            }
-          },
-          panel: {
-            width: 30,
-            refreshIntervalMs: 500,
-            loadSnapshot: async () =>
-              buildRightPanelSnapshot({
-                currentSessionId: "h2a-swB",
-                groups: [{ title: "core", sessions: [{ id: "h2a-swB", label: "swB", status: "running" }] }],
-                decisions: [],
-              }),
-          },
-        });
-        // Wait for Station t6 (sentinel + displayed + gate open), not merely t5 replay bytes
-        await waitUntil(
-          () => stationDisplayed && bridge.getOutput().includes("B_PRE"),
-          4000,
-          "station displayed B",
-        );
-        bridge.stdin.write("ASK_B");
-        await waitUntil(() => bridge.getOutput().includes("B_RES="), 4000, "station live B CPR");
-        const m = /B_RES=("[^"]*")/.exec(bridge.getOutput());
-        expect(m?.[1]).toBeDefined();
-        const bSeen = JSON.parse(m![1]!) as string;
-        expect(bSeen).not.toContain("1;2c");
-        expect(bSeen).not.toContain("\x1b[1;1R");
-        expect(bSeen).toContain("\x1b[7;5R");
-        terminateCb?.();
-        await stPromise;
-      } finally {
-        if (prevTerm4c === undefined) delete process.env["TERM"];
-        else process.env["TERM"] = prevTerm4c;
-        stationClient.close();
-        bridge.term.dispose();
-      }
-    } finally {
+    onTestFinished(async () => {
       await host.forceStopAll().catch(() => {});
       await server.close({ stopSessions: true }).catch(() => {});
+      await waitForPrivateNativeProcesses(env);
+    });
+
+    // 4a: Mute client resolves within <= 3 post-delivery reads (no waiting for 60s timer)
+    const twin = [
+      'if (process.stdin.isTTY) process.stdin.setRawMode(true);',
+      'let acc = ""; let asked = false; let sent = false;',
+      'process.stdin.on("data", (d) => {',
+      '  acc += d.toString("utf8");',
+      '  if (!asked && acc.startsWith("Q")) { asked = true; acc = acc.slice(1); process.stdout.write("\\x1b[6n"); }',
+      '  if (!sent && /\\x1b\\[\\d+;\\d+R/.test(acc)) { sent = true; process.stdout.write("GOT=" + JSON.stringify(acc) + "|"); }',
+      '});',
+      'process.stdout.write("READY");',
+      'setInterval(() => {}, 1000);',
+    ].join(" ");
+    const createTwin = (id: string) => {
+      host.create({ id, command: process.execPath, args: ["-e", twin], cwd: dir, env, cols: 80, rows: 24 });
+      return observePtyOutput(lastPty);
+    };
+    const muteOutput = createTwin("h2a-mute");
+    const client = await NativeTerminalClient.connect(socketPath);
+    const cprReport = 'GOT="\\u001b[1;1R"';
+    try {
+      const lease = await client.acquireController("h2a-mute", "mute-c", "human", { terminalResponder: true });
+      // Arm the responder before asking, so this query cannot be resolved by
+      // the immediate fallback for an unattached PTY.
+      await muteOutput.waitFor("READY");
+      await client.write(lease, "Q");
+      await muteOutput.waitFor("\x1b[6n");
+      const first = await client.readOutput("h2a-mute", 0);
+      const delivered = first.chunks.map((chunk) => chunk.data).join("");
+      expect(delivered).toContain("\x1b[6n");
+      expect(delivered).not.toContain(cprReport);
+      await client.readOutput("h2a-mute", first.latestSeq);
+      await client.readOutput("h2a-mute", first.latestSeq);
+      await client.readOutput("h2a-mute", first.latestSeq);
+      await muteOutput.waitFor(cprReport);
+      expect(host.readOutput("h2a-mute", first.latestSeq).chunks.map((chunk) => chunk.data).join("")).toContain(cprReport);
+      await client.releaseController(lease);
+    } finally {
+      client.close();
+      muteOutput.dispose();
     }
-    await waitForPrivateNativeProcesses(env);
+
+    // 4b: Detach mid-query immediately unblocks twin
+    const midOutput = createTwin("h2a-mid");
+    const c2 = await NativeTerminalClient.connect(socketPath);
+    try {
+      const l2 = await c2.acquireController("h2a-mid", "mid-c", "human", { terminalResponder: true });
+      await midOutput.waitFor("READY");
+      await c2.write(l2, "Q");
+      await midOutput.waitFor("\x1b[6n");
+      await c2.releaseController(l2);
+      await midOutput.waitFor(cprReport);
+      expect(host.readOutput("h2a-mid", 0).chunks.map((chunk) => chunk.data).join("")).toContain(cprReport);
+    } finally {
+      c2.close();
+      midOutput.dispose();
+    }
+
+    // 4c: Station switch filters pre-switch catch-up and promotes target responder for live DSR
+    const twinB = [
+      'if (process.stdin.isTTY) process.stdin.setRawMode(true);',
+      'let seen = ""; let asked = false; let reported = false;',
+      'process.stdin.on("data", (d) => {',
+      '  seen += d.toString("utf8");',
+      '  if (!asked && seen.includes("ASK_B")) { asked = true; process.stdout.write("\\x1b[7;5H\\x1b[6n"); }',
+      '  if (!reported && /\\x1b\\[\\d+;\\d+R/.test(seen)) { reported = true; process.stdout.write("B_RES=" + JSON.stringify(seen) + "|"); }',
+      '});',
+      'process.stdout.write("\\x1b[c\\x1b[>4;?mB_PRE");',
+      'setInterval(() => {}, 1000);',
+    ].join(" ");
+    host.create({ id: "h2a-swB", command: process.execPath, args: ["-e", twinB], cwd: dir, env, cols: 80, rows: 24 });
+    await waitUntil(
+      () => host.readOutput("h2a-swB", 0).chunks.some((c) => c.data.includes("B_PRE")),
+      4000,
+      "B pre-switch bytes",
+    );
+    const bridge = makeFakeTtyBridge(120, 30);
+    let terminateCb: (() => void) | undefined;
+    const prevTerm4c = process.env["TERM"];
+    process.env["TERM"] = "xterm-256color";
+    const stationClient = await NativeTerminalClient.connect(socketPath);
+    const rt: StationRuntime = {
+      stdin: bridge.stdin as unknown as NodeJS.ReadStream,
+      stdout: bridge.stdout as unknown as NodeJS.WriteStream,
+      now: () => Date.now(),
+      delay: (ms) => new Promise((r) => setTimeout(r, ms)),
+      onResize: () => {},
+      offResize: () => {},
+      onTerminate: (fn) => { terminateCb = fn; },
+      offTerminate: () => { terminateCb = undefined; },
+      endpoints: () => [socketPath],
+      connect: async () => await NativeTerminalClient.connect(socketPath),
+      execH2a: async () => ({ ok: true, stdout: "{}" }),
+    };
+    const mkBar = (sessionId: string) =>
+      createNativeStatusBar(
+        sessionId,
+        bridge.stdout as unknown as NodeJS.WriteStream,
+        () => Date.now(),
+        { enabled: false, env },
+      );
+    let stationDisplayed = false;
+    try {
+      const stPromise = runStation(rt, {
+        createStatusBar: mkBar,
+        statePath: join(dir, "station-state.json"),
+        locale: "en",
+        tty: "/dev/pts/8",
+        pid: process.pid,
+        onEvent: (event) => {
+          if (event.type === "displayed" && event.sessionId === "h2a-swB") {
+            stationDisplayed = true;
+          }
+        },
+        panel: {
+          width: 30,
+          refreshIntervalMs: 500,
+          loadSnapshot: async () =>
+            buildRightPanelSnapshot({
+              currentSessionId: "h2a-swB",
+              groups: [{ title: "core", sessions: [{ id: "h2a-swB", label: "swB", status: "running" }] }],
+              decisions: [],
+            }),
+        },
+      });
+      // Wait for Station t6 (sentinel + displayed + gate open), not merely t5 replay bytes
+      await waitUntil(
+        () => stationDisplayed && bridge.getOutput().includes("B_PRE"),
+        4000,
+        "station displayed B",
+      );
+      bridge.stdin.write("ASK_B");
+      await waitUntil(() => bridge.getOutput().includes("B_RES="), 4000, "station live B CPR");
+      const m = /B_RES=("[^"]*")/.exec(bridge.getOutput());
+      expect(m?.[1]).toBeDefined();
+      const bSeen = JSON.parse(m![1]!) as string;
+      expect(bSeen).not.toContain("1;2c");
+      expect(bSeen).not.toContain("\x1b[1;1R");
+      expect(bSeen).toContain("\x1b[7;5R");
+      terminateCb?.();
+      await stPromise;
+    } finally {
+      if (prevTerm4c === undefined) delete process.env["TERM"];
+      else process.env["TERM"] = prevTerm4c;
+      stationClient.close();
+      bridge.term.dispose();
+    }
   });
 
   it("Test 5 & 6: real PTY -opost + SIGKILL guard recovery, SIGTSTP/SIGCONT suspend-resume, and concurrent baseline preservation", async () => {
