@@ -190,6 +190,7 @@ import {
   writePresence
 } from "./runtime/local-files/index.js";
 import { messageBackend, sendMessage } from "./runtime/send.js";
+import { inspectIdentitySlots, quarantineIdentitySlots, IdentityQuarantineRefusedError, RECONNECT_HINT } from "./runtime/identity/quarantine.js";
 import {
   getActiveMcpTrace,
   H2A_MCP_READY_FILE_ENV,
@@ -428,6 +429,8 @@ export interface H2ACliOptions {
   ) => HostInstallationDoctorReport;
   readonly signal?: AbortSignal;
   readonly env?: NodeJS.ProcessEnv;
+  /** Terminal facts for owner-only verbs (default: process.stdin/stdout isTTY). */
+  readonly ttys?: { readonly stdin: boolean; readonly stdout: boolean };
 }
 
 const CLI_HOSTS = [
@@ -561,7 +564,7 @@ export function renderCliHelp(
     "  h2a conductor [--workspace <id|path>] [--root <path>]   (who is the live conductor/owner of a workspace — derived from presence; conductor=role CONDUCTOR if set, else null; candidates=in-workspace live agents)",
     "  h2a conductor-launch-check [--workspace <id|path>] [--root <path>] [--idle-ms <ms>]   (DRY-RUN: polls track workspace-activity; recommends launching a conductor if work is stalled and none is live — h2a does NOT spawn; launch parked pending spawn policy + remote)",
     "  h2a conductor-launch --workspace <id|path> [--root <path>] [--idle-ms <ms>] [--confirm] [--remote <instance>] [--instance <self>]   (D3 EMIT: if stalled+no conductor, emits a launch-REQUEST envelope to a live remote agent — gated by --confirm + 1/30min/workspace cap; h2a NEVER spawns; remote does the actual spawn)",
-    "  h2a doctor [--root <path>] [--scan <dir>] [--prune] [--repair] [--dry-run] [--host <name>] [--skip-hosts] [--guard on|off] [--lifecycle on|off] [--workspace-scope on|off]   (--repair converges detected host components; --repair --dry-run reports host findings/actions without changing them; --prune deletes host-less/phantom/orphan inbox dirs + stray buses; dry-run by default)",
+    "  h2a doctor [--root <path>] [--scan <dir>] [--prune] [--repair] [--dry-run] [--host <name>] [--skip-hosts] [--guard on|off] [--lifecycle on|off] [--workspace-scope on|off] [--identity-quarantine [--apply] [--include-slot <name>[,<name>]]]   (--identity-quarantine diagnoses crash-orphaned identity binding slots read-only; --apply, owner terminal only, moves redundant slots and orphan tmp names to identity/commits.quarantine/<stamp>/; --repair converges detected host components; --repair --dry-run reports host findings/actions without changing them; --prune deletes host-less/phantom/orphan inbox dirs + stray buses; dry-run by default)",
     "  h2a keepalive [--root <path>] [--interval <ms>] [--once]   (external keepalive prober — refreshes presence for agents whose tmux pane is still alive)",
     "  h2a rename --instance <id> --name <name> [--root <path>]   (set a live session's display name so peers can find it via discover --name)",
     "  h2a status [--root <path>] [--scope <s>] [--instance <i>]",
@@ -6419,11 +6422,85 @@ export function cmdConductorLaunch(
   return 0;
 }
 
+/**
+ * Environment markers of an agent/automation session. An owner-only mutation
+ * refuses to run when any is present (same rule as `h2a trust`: restricted to
+ * the owner's standalone terminal, forbidden inside any h2a or agent session).
+ */
+const AGENT_SESSION_ENV_MARKERS = [
+  "H2A_SESSION_CLASS", "H2A_NATIVE_PTY_SESSION", "H2A_SESSION_TOKEN", "H2A_JOB_ID",
+  "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SANDBOX", "GEMINI_CLI"
+] as const;
+
+function ownerTerminalRefusal(options: H2ACliOptions): string | undefined {
+  const env = options.env ?? process.env;
+  if (env.H2A_NATIVE_TERMINAL === "1") return "H2A_NATIVE_TERMINAL";
+  const marker = AGENT_SESSION_ENV_MARKERS.find((name) => env[name]?.trim());
+  if (marker) return marker;
+  const ttys = options.ttys ?? { stdin: process.stdin.isTTY === true, stdout: process.stdout.isTTY === true };
+  if (!ttys.stdin || !ttys.stdout) return "non-interactive (stdin and stdout must be terminals)";
+  return undefined;
+}
+
+/**
+ * `doctor --identity-quarantine`: diagnose crash-orphaned identity binding
+ * slots (default, read-only, no lock) or, with `--apply` from the owner's
+ * terminal only, move REDUNDANT slots and orphan tmp names (plus entries named
+ * by `--include-slot a,b`) into identity/commits.quarantine/<stamp>/.
+ */
+function cmdDoctorIdentityQuarantine(flags: Record<string, string>, streams: H2ACliStreams, options: H2ACliOptions): number {
+  const root = resolveRoot(flags, streams.cwd ?? (() => process.cwd()));
+  const apply = flags.apply === "true";
+  if (apply && flags["dry-run"] === "true") {
+    streams.stderr.write("h2a doctor --identity-quarantine: --apply and --dry-run are exclusive (dry-run is the default)\n");
+    return 2;
+  }
+  if (!existsSync(join(root, "identity"))) {
+    streams.stdout.write(`${JSON.stringify({ ok: false, mode: apply ? "apply" : "dry-run", root, message: `no identity store under ${root}` }, null, 2)}\n`);
+    return 2;
+  }
+  const include = (flags["include-slot"] && flags["include-slot"] !== "true" ? flags["include-slot"].split(",") : [])
+    .map((name) => name.trim()).filter(Boolean);
+  if (!apply) {
+    const inspection = inspectIdentitySlots(root);
+    const summary: Record<string, number> = {};
+    for (const finding of inspection.findings) summary[finding.verdict] = (summary[finding.verdict] ?? 0) + 1;
+    streams.stdout.write(`${JSON.stringify({
+      ok: true, mode: "dry-run", root, canonical: inspection.canonical, journal: inspection.journal, summary,
+      findings: inspection.findings,
+      apply: {
+        wouldMove: inspection.findings.filter((f) => f.movableByDefault || include.includes(f.name)).map((f) => f.name),
+        requiresExplicitFlag: inspection.findings.filter((f) => !f.movableByDefault && !include.includes(f.name))
+          .map((f) => ({ name: f.name, verdict: f.verdict })),
+        note: "nothing was changed; --apply (owner terminal only) re-inspects under the identity fence, moves (never deletes) into identity/commits.quarantine/<stamp>/ and appends an audit line; other entries need --include-slot <name>[,<name>]"
+      },
+      reconnect: RECONNECT_HINT
+    }, null, 2)}\n`);
+    return 0;
+  }
+  const refusal = ownerTerminalRefusal(options);
+  if (refusal) {
+    streams.stderr.write(`h2a doctor --identity-quarantine --apply: refused (${refusal}); this mutation is restricted to the owner's interactive terminal and forbidden inside any agent or h2a session. Run the dry-run here, then --apply from your own terminal.\n`);
+    return 2;
+  }
+  try {
+    const result = quarantineIdentitySlots(root, { include, operator: "owner-terminal" });
+    streams.stdout.write(`${JSON.stringify({ ok: true, mode: "apply", root, quarantineDir: result.quarantineDir ?? null,
+      auditFile: result.auditFile ?? null, moved: result.moved, retained: result.retained, reconnect: RECONNECT_HINT }, null, 2)}\n`);
+    return 0;
+  } catch (error) {
+    const message = error instanceof IdentityQuarantineRefusedError ? error.message : `quarantine failed: ${(error as Error).message}`;
+    streams.stderr.write(`h2a doctor --identity-quarantine --apply: ${message}\n`);
+    return 2;
+  }
+}
+
 function cmdDoctor(
   flags: Record<string, string>,
   streams: H2ACliStreams,
   options: H2ACliOptions = {}
 ): number {
+  if (flags["identity-quarantine"] === "true") return cmdDoctorIdentityQuarantine(flags, streams, options);
   if (flags.host && !isNativeHost(flags.host) && !['claude', 'codex'].includes(flags.host)) {
     streams.stderr.write('h2a doctor: --host must be claude|codex|vibe|muse|agy\n'); return 1;
   }
