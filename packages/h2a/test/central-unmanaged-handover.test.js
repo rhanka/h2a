@@ -441,6 +441,9 @@ test("20 attached clients move to the installed version with 0 cut, no pause, du
 test("drain: busy work past drainTimeoutMs defers with every client kept on G0; a short h2a_run finishes on G0 before cutover", { timeout: 1_200_000 }, async (t) => {
   const world = createWorld("drain", { durableWorkspace: true });
   const longRun = Promise.withResolvers(), shortRun = Promise.withResolvers();
+  const drainTimeoutMs = 300;
+  let drainTime = 0;
+  let advanceDrainClock = true;
   let g0;
   try {
     install(world, "0.0.2-uh.target");
@@ -450,6 +453,11 @@ test("drain: busy work past drainTimeoutMs defers with every client kept on G0; 
     for (const prompt of ["slow-long", "slow-short"]) startedPromises.set(prompt, new Promise(resolve => started.set(prompt, resolve)));
     const admitted = prompt => startedPromises.get(prompt);
     g0 = await startCentralMcpServer({ root: world.root, runtimeBase: world.runtime, physicalPrefix: world.prefix, env: world.env,
+      drainNow: () => {
+        const now = drainTime;
+        if (advanceDrainClock) drainTime += drainTimeoutMs;
+        return now;
+      },
       runExecutor: async request => {
         started.get(request.prompt)?.();
         // The long launch stays in flight until the test has observed the
@@ -464,7 +472,7 @@ test("drain: busy work past drainTimeoutMs defers with every client kept on G0; 
     // Held past drainTimeoutMs = 300 -> deferred_busy, the gate reopens.
     const long = shims[0].tool("h2a_run", runArgs("long-run", "slow-long"));
     await admitted("slow-long");
-    const busy = await runUnmanagedHandover({ paths: { runtimeBase: world.runtime }, entry: world.entry, env: world.env, convergeTimeoutMs: EVENT_SAFETY_MS, drainTimeoutMs: 300 });
+    const busy = await runUnmanagedHandover({ paths: { runtimeBase: world.runtime }, entry: world.entry, env: world.env, convergeTimeoutMs: EVENT_SAFETY_MS, drainTimeoutMs });
     assert.equal(busy.state, "DEFERRED_BUSY", JSON.stringify(busy));
     longRun.resolve();
     const longFrame = await long;
@@ -477,6 +485,8 @@ test("drain: busy work past drainTimeoutMs defers with every client kept on G0; 
 
     // Keep the admitted run in flight until G0 starts draining. Check its
     // reply while the source is in STANDBY, before the successor starts.
+    // Only the test's drain clock pauses while G0 settles durable work.
+    advanceDrainClock = false;
     const short = shims[1].tool("h2a_run", runArgs("short-run", "slow-short"));
     await admitted("slow-short");
     const shortHandoverId = randomUUID();
