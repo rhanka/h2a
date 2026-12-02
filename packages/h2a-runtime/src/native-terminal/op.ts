@@ -72,14 +72,17 @@ import { defaultNativeTerminalSocketPath, knownNativeTerminalSocketPaths,
 import { collectNativeInventory, publicationContenderObserved, readNativeTerminalSuccessor, resolveNativeOwner, type NativeInventory } from "./fleet.js";
 import { renderTerminalScreen } from "./screen.js";
 import { copyWithLocalTools, readPrimaryWithLocalTools } from "./clipboard.js";
+import { openLinkTarget } from "./link-opener.js";
 import {
   renderSessionRows,
   selectionText,
   sgrSequenceFromAttr,
   type SelectionTerminal,
   type SessionArea,
+  type SessionPoint,
   type SessionSelection,
 } from "./session-selection.js";
+import { OSC8_CLOSE, linkAt as sessionLinkAt, linkLookupOf, wrappedUrlSpans } from "./session-links.js";
 import {
   RightPanelController,
   buildRightPanelSnapshot,
@@ -605,6 +608,7 @@ function defaultStationRuntime(pinnedSocket?: string): StationRuntime {
     execH2a: stationExecH2a,
     copyToClipboard: (text) => copyWithLocalTools(text),
     readPrimarySelection: () => readPrimaryWithLocalTools(),
+    openLink: (url) => openLinkTarget(url),
   };
 }
 
@@ -731,6 +735,13 @@ type StatusBarRightPanelHost = {
   paint(): void;
 };
 
+/**
+ * Quiet time after session output before the pane links the plain URLs a
+ * wrap cut across rows (the right panel breaks the terminal's soft wraps, so
+ * the terminal would only see the first row of such a URL).
+ */
+const LINKIFY_IDLE_MS = 150;
+
 function formatExactColumns(text: string, cols: number): string {
   const glyphs = Array.from(text);
   if (glyphs.length >= cols) return glyphs.slice(0, cols).join("");
@@ -770,6 +781,15 @@ class NativeStatusBarController {
   #headless: HeadlessTerminal | undefined;
   /** Pane selection currently highlighted in the session zone. */
   #paintedSelection: SessionSelection | undefined;
+  /**
+   * OSC 8 hyperlink the session left open at the end of its last output: it
+   * is closed after each relayed chunk (panel and status bar paints never
+   * become part of it) and reopened before the next one.
+   */
+  #openHyperlink: string | undefined;
+  /** Idle pass that links wrapped plain URLs (station-gated). */
+  #linkifyTimer: ReturnType<typeof setTimeout> | undefined;
+  #linkifyGate: (() => boolean) | undefined;
 
   #linkState: NativeStatusBarLinkState = "attached";
   #snapshot: NativeStatusBarSnapshot;
@@ -1070,6 +1090,7 @@ class NativeStatusBarController {
   flushAfterOutputBatch(): void {
     const hadChildOutput = this.#sawChildOutputInBatch;
     this.#sawChildOutputInBatch = false;
+    if (hadChildOutput) this.#scheduleLinkify();
     if (this.#pendingSeq.length > 0) return;
     if (
       this.isActive() &&
@@ -1119,6 +1140,9 @@ class NativeStatusBarController {
   }
 
   dispose(): void {
+    if (this.#linkifyTimer !== undefined) clearTimeout(this.#linkifyTimer);
+    this.#linkifyTimer = undefined;
+    this.#linkifyGate = undefined;
     this.#headless?.dispose();
     this.#headless = undefined;
   }
@@ -1324,7 +1348,86 @@ class NativeStatusBarController {
   transformChildOutput(data: string): string {
     // Live output moves cells: the highlight is removed first.
     const prefix = this.#paintedSelection ? this.setSessionSelection(undefined) : "";
-    return prefix + this.#relayChildOutput(data);
+    // A hyperlink left open by the previous chunk was closed after it: the
+    // session's text continues inside the same link.
+    const reopen = this.#openHyperlink ?? "";
+    const body = this.#relayChildOutput(data);
+    if (!this.#containmentActive()) this.#openHyperlink = undefined;
+    const close = this.#openHyperlink !== undefined ? OSC8_CLOSE : "";
+    return prefix + (body.length > 0 || close ? reopen : "") + body + close;
+  }
+
+  /**
+   * Link under a cell of the session zone (0-based), from the mirror of the
+   * live screen: its OSC 8 hyperlink, else a plain URL of its logical line
+   * (wrapped rows joined). Raw: the opener validates it.
+   */
+  linkAt(point: SessionPoint): string | undefined {
+    const term = this.#selectionTerminal();
+    const area = this.#sessionArea();
+    if (!term || !area) return undefined;
+    if (point.row < 0 || point.row >= Math.min(area.rows, term.rows)) return undefined;
+    const buf = term.buffer.active;
+    return sessionLinkAt(buf, buf.baseY + point.row, point.col, term.cols, linkLookupOf(term));
+  }
+
+  /**
+   * The station allows the idle linking pass only while it shows this live
+   * session undisturbed (no history, card, selection, switch).
+   */
+  setLinkifyGate(gate: (() => boolean) | undefined): void {
+    this.#linkifyGate = gate;
+    if (!gate && this.#linkifyTimer !== undefined) {
+      clearTimeout(this.#linkifyTimer);
+      this.#linkifyTimer = undefined;
+    }
+  }
+
+  #scheduleLinkify(): void {
+    if (!this.#linkifyGate) return;
+    if (this.#linkifyTimer !== undefined) clearTimeout(this.#linkifyTimer);
+    const timer = setTimeout(() => {
+      this.#linkifyTimer = undefined;
+      const frame = this.linkifyWrappedUrls();
+      if (frame) this.#stdout.write(frame);
+    }, LINKIFY_IDLE_MS);
+    timer.unref?.();
+    this.#linkifyTimer = timer;
+  }
+
+  /**
+   * Repaint, as OSC 8 links, the plain URLs of the normal screen that a wrap
+   * cut across rows of the session zone. With a panel beside the session the
+   * terminal sees each row as a separate line: without this, its own
+   * Ctrl+click would open only the first row of the URL. Returns what to
+   * write ("" when there is nothing to link or the station disallows it).
+   */
+  linkifyWrappedUrls(): string {
+    if (!this.#linkifyGate?.()) return "";
+    const term = this.#selectionTerminal();
+    const area = this.#sessionArea();
+    const headless = this.#headless;
+    if (!term || !area || !headless) return "";
+    // A full-screen application keeps its own screen untouched.
+    if (headless.buffer.active.type !== "normal") return "";
+    const totalCols = this.#stdout.columns ?? 0;
+    const geom = this.#panelGeometry(totalCols, this.#stdout.rows);
+    const horizontalMargin = geom.childColOffset > 0 || (geom.reservedCols > 0 && geom.childEndCol < totalCols);
+    if (!horizontalMargin) return "";
+    const buf = term.buffer.active;
+    const rows = Math.min(area.rows, term.rows);
+    const spans = wrappedUrlSpans(buf, buf.baseY, buf.baseY + rows - 1, term.cols).map((span) => ({
+      ...span,
+      row: span.row - buf.baseY,
+    }));
+    if (spans.length === 0) return "";
+    const frame = renderSessionRows(term, area, {
+      fromRow: Math.min(...spans.map((span) => span.row)),
+      toRow: Math.max(...spans.map((span) => span.row)),
+      linkSpans: spans,
+      ...(this.#paintedSelection ? { selection: this.#paintedSelection } : {}),
+    });
+    return `\x1b[?2026h${frame}${this.#liveCursorSequence(area)}\x1b[?2026l`;
   }
 
   /**
@@ -1376,6 +1479,14 @@ class NativeStatusBarController {
     return this.isActive()
       ? this.#reapplyScrollRegionAndState(area.cols, area.rows, geom)
       : this.#restoreStateFromHeadless(area.cols, area.rows, geom);
+  }
+
+  /** OSC 8 of the session: open (with a URI) or closed (empty URI). */
+  #trackHyperlink(rawSeq: string): void {
+    const body = rawSeq.replace(/(?:\x07|\x1b\\|\x9c)$/, "").slice(4);
+    const sep = body.indexOf(";");
+    const uri = sep >= 0 ? body.slice(sep + 1) : "";
+    this.#openHyperlink = uri.length > 0 ? rawSeq : undefined;
   }
 
   #relayChildOutput(data: string): string {
@@ -1512,6 +1623,7 @@ class NativeStatusBarController {
           const rawSeq = input.slice(i, j);
           ih.parse(rawSeq);
           out += rawSeq;
+          if (next === "]" && closed && rawSeq.startsWith("\x1b]8;")) this.#trackHyperlink(rawSeq);
           i = j;
           continue;
         } else if (next.charCodeAt(0) >= 0x20 && next.charCodeAt(0) <= 0x2f) {

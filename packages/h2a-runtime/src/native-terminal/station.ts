@@ -369,6 +369,12 @@ export type StationStatusBar = SessionViewStatusBar & {
   /** Pane selection of the session zone (copy fix). */
   setSessionSelection?(selection: SessionSelection | undefined): string;
   selectionText?(selection: SessionSelection): string;
+  /** Link under a cell of the session zone (pane link fix), raw. */
+  linkAt?(point: SessionPoint): string | undefined;
+  /** Gate of the idle pass that links wrapped plain URLs. */
+  setLinkifyGate?(gate: (() => boolean) | undefined): void;
+  /** The idle linking pass itself (what to write), for the gate holder and tests. */
+  linkifyWrappedUrls?(): string;
 };
 
 /** S2 effect port: one detached `h2a` call, tokens after the binary. */
@@ -420,6 +426,12 @@ export type StationRuntime = {
   copyToClipboard?(text: string): void;
   /** Read the primary selection for a middle click in the session zone. */
   readPrimarySelection?(): Promise<string | undefined>;
+  /**
+   * Open a link Ctrl+clicked in the session zone: `xdg-open <url>` (fixed
+   * argv, never a shell) once the URL is validated (http, https, local file).
+   * Returns false when the URL was refused or no opener started.
+   */
+  openLink?(url: string): boolean;
 };
 
 export type StationRefusalReason =
@@ -481,6 +493,8 @@ export type StationEvent =
     }
   /** Pane display: history viewport opened, closed or poured into the terminal. */
   | { type: "history"; sessionId: string; action: "open" | "close" | "pour"; lines?: number }
+  /** Pane link fix: a Ctrl+click on a link of the session (the URL is never in the event). */
+  | { type: "link"; outcome: "opened" | "refused" }
   | { type: "closed"; reason: "detach" | "stdin-end" | "terminate" };
 
 export type StationPanelOptions = {
@@ -833,8 +847,11 @@ class Station {
   #catchUpPending = false;
   #pendingLoss: SessionViewControllerLoss | undefined;
   #heldPress: HeldPress | undefined;
-  /** Pane selection in the session zone; `moved` once the drag left its cell. */
-  #selection: { sel: SessionSelection; moved: boolean } | undefined;
+  /**
+   * Pane selection in the session zone; `moved` once the drag left its cell,
+   * `ctrl` when it started with Ctrl held (a Ctrl+click opens a link).
+   */
+  #selection: { sel: SessionSelection; moved: boolean; ctrl: boolean } | undefined;
   /** Last text copied by a pane selection (middle-click fallback). */
   #lastCopied = "";
   #outerFocus: "unknown" | "gained" | "lost" = "unknown";
@@ -3002,6 +3019,8 @@ class Station {
       bracketedPasteEnabled: view?.modes.isBracketedPasteEnabled() ?? false,
       kittyKeyboardEnabled: view?.modes.isKittyKeyboardEnabled() ?? false,
       statusBarActive: this.#bar?.isActive() ?? false,
+      sessionLinkAt: (row: number, col: number): boolean =>
+        this.#history === undefined && this.#bar?.linkAt?.({ row, col }) !== undefined,
     };
   }
 
@@ -3216,7 +3235,12 @@ class Station {
         this.#humanActivatedLine = true;
         this.#activateExtraRow(action.sessionId, action.rowId);
       } else if (action.type === "session-select") {
-        this.#sessionSelect(action.phase, { row: action.row, col: action.col });
+        this.#sessionSelect(action.phase, { row: action.row, col: action.col }, action.ctrl === true);
+      } else if (action.type === "session-link") {
+        // Ctrl+click on a link of a session that reads the mouse.
+        if (this.#liveView() && this.#history === undefined) {
+          this.#openSessionLink({ row: action.row, col: action.col });
+        }
       } else if (action.type === "session-paste") {
         void this.#sessionPaste();
       } else if (action.type === "resize-bottom") {
@@ -3291,22 +3315,26 @@ class Station {
     this.#toChild(bytes);
   }
 
-  #sessionSelect(phase: "start" | "extend" | "end", point: SessionPoint): void {
+  #sessionSelect(phase: "start" | "extend" | "end", point: SessionPoint, ctrl = false): void {
     const bar = this.#bar;
     // The history viewport owns the session area while it is open.
     if (!this.#liveView() || !bar?.setSessionSelection || this.#history !== undefined) return;
     if (phase === "start") {
       this.#clearSessionSelection();
-      this.#selection = { sel: { anchor: point, head: point }, moved: false };
+      this.#selection = { sel: { anchor: point, head: point }, moved: false, ctrl };
       return;
     }
     const current = this.#selection;
     if (!current) return;
     const sel: SessionSelection = { anchor: current.sel.anchor, head: point };
     const moved = current.moved || point.row !== sel.anchor.row || point.col !== sel.anchor.col;
-    this.#selection = { sel, moved };
+    this.#selection = { sel, moved, ctrl: current.ctrl };
     if (!moved) {
-      if (phase === "end") this.#selection = undefined;
+      if (phase === "end") {
+        this.#selection = undefined;
+        // Ctrl+click without a drag: the link under the cell opens.
+        if (current.ctrl) this.#openSessionLink(point);
+      }
       return;
     }
     const frame = bar.setSessionSelection(sel);
@@ -3321,6 +3349,23 @@ class Station {
     } catch {
       /* OSC 52 was written; a missing local tool changes nothing else */
     }
+  }
+
+  /**
+   * Ctrl+click on a link of the session zone: its URL (OSC 8 target, else a
+   * plain URL of the line, wrapped rows joined) goes to the opener. Nothing
+   * reaches the session.
+   */
+  #openSessionLink(point: SessionPoint): void {
+    const url = this.#bar?.linkAt?.(point);
+    if (url === undefined) return;
+    let opened = false;
+    try {
+      opened = this.#runtime.openLink?.(url) ?? false;
+    } catch {
+      opened = false;
+    }
+    this.#emit({ type: "link", outcome: opened ? "opened" : "refused" });
   }
 
   #clearSessionSelection(): void {
@@ -5091,6 +5136,19 @@ class Station {
     if (this.#titlePushed) view.undoRegistry.set("h2a-title", STATION_TITLE_POP);
     this.#view = view;
     this.#bar = bar;
+    // Wrapped plain URLs are linked only while this live session is shown
+    // undisturbed (pane link fix).
+    bar.setLinkifyGate?.(
+      () =>
+        this.#bar === bar &&
+        this.#view === view &&
+        view.active !== undefined &&
+        !view.detached &&
+        this.#history === undefined &&
+        this.#launch === undefined &&
+        this.#selection === undefined &&
+        this.#ended === undefined,
+    );
     this.#pendingLoss = undefined;
     this.#displayed = {
       id: sessionId,
@@ -6226,6 +6284,7 @@ class Station {
           this.#t("station.hint.session"),
           this.#t("station.hint.sessionShort"),
           this.#t("station.hint.sessionMin"),
+          this.#t("station.hint.sessionTiny"),
           this.#t("station.hint.click"),
           this.#t("station.hint.expand"),
           this.#t("station.hint.width"),
