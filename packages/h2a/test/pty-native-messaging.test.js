@@ -447,6 +447,7 @@ if (process.argv.includes("--version")) {
 }
 process.stdin.setRawMode(true);
 process.stdin.on("data", bytes => appendFileSync("agent.input", bytes));
+process.stdout.write(">\\n? for shortcuts\\n");
 writeFileSync("agent.pid", String(process.pid));
 `, { mode: 0o700 });
     const launchArgs = [];

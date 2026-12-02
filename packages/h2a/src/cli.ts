@@ -2603,6 +2603,7 @@ export async function runMcpServe(
       return {
         driver,
         privateKeyPem,
+        ...(nativePresence ? { wakePendingInbox: true } : {}),
         ...(nativeSessionId !== undefined ? { nativeSessionId } : {})
       };
     } catch (err) {
