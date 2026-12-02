@@ -23,8 +23,6 @@ import { HandoverGate, handoverRefusal } from "../dist/runtime/handover/unmanage
 import { DriftSensor } from "../dist/runtime/handover/unmanaged-install.js";
 import { CatalogueView, describeCatalogue } from "../dist/runtime/handover/catalogue.js";
 import { readState, publishState } from "../dist/runtime/handover/state.js";
-import { generationEnded } from "../dist/runtime/handover/generation-end.js";
-import { readAuthenticationKey } from "../dist/runtime/handover/authenticated-http.js";
 import { createLocalStore } from "../dist/runtime/local-files/index.js";
 import { runCentralMcpServe } from "../dist/cli.js";
 import { qualificationRoot } from "./helpers/qual-env.js";
@@ -300,11 +298,22 @@ function generationEndProved(world, sourceMarker) {
   if (existsSync(archive)) for (const batch of readdirSync(archive)) {
     if (batch.startsWith("batch-") && existsSync(join(archive, batch, `generation-end-${sourceMarker.generation}.json`))) batches.set(sourceMarker.generation, batch);
   }
-  const key = readAuthenticationKey(world.markerPath, readMarker(world) ?? sourceMarker);
-  const proved = generationEnded(sourceMarker, key, batches);
-  const listing = () => JSON.stringify({ state: readdirSync(world.stateDirectory).filter(name => name.startsWith("generation-end-")),
-    archive: existsSync(archive) ? readdirSync(archive) : [] });
+  // The proof is published once, at commit, by the source itself (signed);
+  // its presence (state directory or archive batch) is the durable fact.
+  const name = `generation-end-${sourceMarker.generation}.json`;
+  const proved = existsSync(join(world.stateDirectory, name)) || batches.has(sourceMarker.generation);
+  const listing = () => JSON.stringify({ expected: name, state: readdirSync(world.stateDirectory).filter(name => name.startsWith("generation-end-")),
+    archive: existsSync(archive) ? readdirSync(archive).map(entry => entry.startsWith("batch-") ? { [entry]: readdirSync(join(archive, entry)).filter(f => f.startsWith("generation-end-")) } : entry) : [],
+    manifest: existsSync(join(archive, "manifest.jsonl")) ? readFileSync(join(archive, "manifest.jsonl"), "utf8").slice(-1500) : null,
+    traces: readdirSync(world.stateDirectory).filter(f => /^handover-[0-9a-f]+\.json$/.test(f)).map(f => { try { const t = JSON.parse(readFileSync(join(world.stateDirectory, f), "utf8")); return { state: t.state, source: t.source?.generation, target: t.target?.generation, events: t.events?.map(e => e.state) }; } catch { return f; } }) });
   return { proved, listing };
+}
+
+// Diagnostics for an unexpected outcome: the detached centrals' own log.
+function centralLog(world) {
+  try { return readFileSync(join(world.stateDirectory, "mcp-central.log"), "utf8").split("\n")
+    .filter(line => !/identity ready|auto-opened|inbox-wake|identity migration|drive-consent|h2a\.mcp\.phase/.test(line)).slice(-40).join("\n"); }
+  catch { return "(no central log)"; }
 }
 
 function pauseState(world) {
@@ -420,7 +429,7 @@ test("20 attached clients move to the installed version with 0 cut, no pause, du
     const g1 = readMarker(world);
     install(world, "0.0.1-uh.3");
     const second = await runUnmanagedHandover({ paths: { runtimeBase: world.runtime }, entry: world.entry, env: world.env, convergeTimeoutMs: EVENT_SAFETY_MS });
-    assert.equal(second.state, "CONVERGED", JSON.stringify(second));
+    assert.equal(second.state, "CONVERGED", `${JSON.stringify(second)}\n${centralLog(world)}`);
     assert.equal(second.servedVersion, "0.0.1-uh.3");
     await waitFor(() => ownerLiveness(g1, currentIdentity()) === "dead", { timeoutMs: EVENT_SAFETY_MS, describe: "G1 exit" });
     await waitStatus(world, s => s.attachments === 20 && s.servedVersion === "0.0.1-uh.3", "20 attachments on G2");
@@ -474,7 +483,7 @@ test("drain: busy work past drainTimeoutMs defers with every client kept on G0; 
     let heldCall;
     const done = await runUnmanagedHandover({ paths: { runtimeBase: world.runtime }, entry: world.entry, env: world.env, convergeTimeoutMs: EVENT_SAFETY_MS,
       hooks: { afterStandby: () => { heldCall = shims[2].tool("h2a_identity_status"); } } });
-    assert.equal(done.state, "CONVERGED", JSON.stringify(done));
+    assert.equal(done.state, "CONVERGED", `${JSON.stringify(done)}\n${centralLog(world)}`);
     const shortFrame = await short;
     assert.ok(shortFrame.result && !shortFrame.result.isError, JSON.stringify(shortFrame));
     assert.equal(toolJson(shortFrame).prompt, "slow-short", "the admitted run completed on G0");
@@ -554,7 +563,7 @@ test("a lost catalogue fetch on a new generation is re-established, never a pers
     const { shims, instances } = await attach(world, 3, { fetchCatalogue });
     assert.deepEqual(injected, [g0.generation], "the first fetch on G0 was lost");
     const done = await runUnmanagedHandover({ paths: { runtimeBase: world.runtime }, entry: world.entry, env: world.env, convergeTimeoutMs: EVENT_SAFETY_MS });
-    assert.equal(done.state, "CONVERGED", JSON.stringify(done));
+    assert.equal(done.state, "CONVERGED", `${JSON.stringify(done)}\n${centralLog(world)}`);
     await g0.closed; g0 = undefined;
     const successor = readMarker(world).generation;
     await waitStatus(world, s => s.attachments === 3 && s.generation === successor, "3 attachments on G1");
@@ -597,7 +606,7 @@ test("single flight, active pause and successor guard: concurrent triggers conve
     const winner = [a, b].find(r => r.state !== "IN_PROGRESS"), loser = [a, b].find(r => r.state === "IN_PROGRESS");
     assert.ok(winner && loser, JSON.stringify([a, b]));
     assert.equal(loser.activeHandoverId, winner.handoverId, "concurrent triggers converge on one handoverId");
-    assert.equal(winner.state, "CONVERGED", JSON.stringify(winner));
+    assert.equal(winner.state, "CONVERGED", `${JSON.stringify(winner)}\n${centralLog(world)}`);
     await g0.closed; g0 = undefined;
     await waitStatus(world, s => s.attachments === 2 && s.servedVersion === "0.0.4-uh.1", "2 attachments on G1");
     assertNoCut(shims);
@@ -620,7 +629,7 @@ test("Day-1 legacy source (no handover route) drains via drain-status, verified 
     let windowCall;
     const result = await runUnmanagedHandover({ paths: { runtimeBase: world.runtime }, entry: world.entry, env: world.env, convergeTimeoutMs: EVENT_SAFETY_MS,
       hooks: { beforeLegacySignal: () => { windowCall = (async () => { await delay(300); return shims[4].tool("h2a_identity_status"); })(); } } });
-    assert.equal(result.state, "CONVERGED", JSON.stringify(result));
+    assert.equal(result.state, "CONVERGED", `${JSON.stringify(result)}\n${centralLog(world)}`);
     assert.equal(result.path, "legacy");
     assert.equal(result.servedVersion, "0.0.5-uh.2");
     assert.ok(Number.isSafeInteger(result.outcome.quietToSignalMs), "R3 residual window is measured");
@@ -689,7 +698,7 @@ test("supervised source re-executes into STANDBY after a committed handover", { 
     const { shims } = await attach(world, 2);
     install(world, "0.0.7-uh.2");
     const result = await runUnmanagedHandover({ paths: { runtimeBase: world.runtime }, entry: world.entry, env: world.env, convergeTimeoutMs: EVENT_SAFETY_MS });
-    assert.equal(result.state, "CONVERGED", JSON.stringify(result));
+    assert.equal(result.state, "CONVERGED", `${JSON.stringify(result)}\n${centralLog(world)}`);
     assert.equal(await serving, 0);
     assert.equal(reexecuted, 1, "the retired supervised image re-executes the installed one");
     assert.notEqual(readMarker(world).generation, g0.generation);

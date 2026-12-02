@@ -21,7 +21,7 @@ import { reserveSuccessorAttempt, recordSuccessor, failSuccessor, markSuccessorF
 import { isolateCentralSystemdScope } from './central-scope.js';
 
 /** @param {*} options */
-export async function launchCentral({ directory, root, installation, physicalPrefix, fallbackEntry, environment, kind = 'shim', onSpawn, logPath, probeOptions, evictionOptions, scopeOptions, stderr, handoverFrom }) {
+export async function launchCentral({ directory, root, installation, physicalPrefix, fallbackEntry, environment, kind = 'shim', onSpawn, logPath, probeOptions, evictionOptions, scopeOptions, stderr, handoverFrom, startupBudgetMs }) {
   const identity = currentIdentity();
   const authority = await prepareAuthority({ directory, root, physicalPrefix: installation?.canonicalPrefix ?? physicalPrefix, frame: identity });
   let plan, child, ticket;
@@ -121,7 +121,7 @@ export async function launchCentral({ directory, root, installation, physicalPre
     child.unref();
     onSpawn?.(child, scopeResult);
   } finally { await lock.release(); }
-  const budget = plan.manifest?.startupWaitBudgetMs ?? 10_000, deadline = Date.now() + budget;
+  const budget = startupBudgetMs ?? plan.manifest?.startupWaitBudgetMs ?? 10_000, deadline = Date.now() + budget;
   while (Date.now() < deadline) {
     const marker = readMarkerObservation(authority.domain.canonicalMarkerLocation);
     const slot = readState(slotPath, 'startupReservation');
