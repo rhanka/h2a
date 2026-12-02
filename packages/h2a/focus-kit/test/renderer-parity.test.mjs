@@ -32,7 +32,7 @@ test(`portable ${backend}: frozen data, visible content and offline browser pari
         await page.goto(file.href);
         for (const host of await page.locator('[data-focus-diagram]').all()) {
           await host.scrollIntoViewIfNeeded();
-          await host.locator('.st-dossier__diagramViewport > svg').waitFor({ state: 'visible' });
+          await host.locator('.focus-diagram-expanded > .focus-diagram-view:visible > svg').waitFor({ state: 'visible' });
         }
         await page.evaluate(() => scrollTo(0, 0));
         const result = await observe(page);
@@ -45,7 +45,7 @@ test(`portable ${backend}: frozen data, visible content and offline browser pari
           text: report ? s.text.replace('Sélectionnez une option pour préparer votre réponse.', '').trim() : s.text }));
         assert.deepEqual(documentSections(result.sections), documentSections(baseline.sections));
         for (const section of payload.document.sections.filter(s => s.kind === 'diagram')) {
-          const svg = page.locator(`#${section.id} .st-dossier__diagramViewport > svg`);
+          const svg = page.locator(`#${section.id} .focus-diagram-expanded > .focus-diagram-view:visible > svg`);
           assert.equal(await svg.locator('[data-scene-occurrence]').count(), Object.keys(section.scene.entities).length);
           const box = await svg.boundingBox();
           assert.ok(box && box.width > 0 && box.height > 0, 'DS diagram is visible');
