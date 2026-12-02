@@ -40,9 +40,12 @@ import { centralSettings } from "./mcp-central-policy.js";
 export const UNMANAGED_HANDOVER_DEFAULTS = Object.freeze({
   drainTimeoutMs: 10_000,
   standbyTimeoutMs: 5_000,
-  precheckTimeoutMs: 30_000,
+  // Safety bound only (the source is untouched during the trial); the trial
+  // exit is the event. A starved host can need well over 30 s to boot it.
+  precheckTimeoutMs: 120_000,
   convergeTimeoutMs: 30_000,
   sourceExitTimeoutMs: 15_000,
+  successorStartupBudgetMs: 60_000,
   legacyQuietWindowMs: 200
 });
 
@@ -413,7 +416,11 @@ export async function runUnmanagedHandover(options: UnmanagedHandoverOptions = {
       physicalPrefix: layout!.prefix, fallbackEntry: layout!.entrypoint,
       environment: { ...centralDaemonEnvironment(options.env ?? process.env), H2A_MCP_CENTRAL: "1",
         ...((options.env ?? process.env).H2A_MCP_CENTRAL_ENDPOINT ? { H2A_MCP_CENTRAL_ENDPOINT: (options.env ?? process.env).H2A_MCP_CENTRAL_ENDPOINT } : {}) },
-      kind: "controller", ...(handoverFrom ? { handoverFrom } : {}) }) as Promise<{ reused: boolean; marker: Marker; spawnedPid?: number }>;
+      // The source holds STANDBY for its live coordinator: a successor that
+      // boots slowly on a loaded host is waited for (bounded) rather than
+      // rolled back after the shim-autostart 10 s budget.
+      kind: "controller", startupBudgetMs: UNMANAGED_HANDOVER_DEFAULTS.successorStartupBudgetMs,
+      ...(handoverFrom ? { handoverFrom } : {}) }) as Promise<{ reused: boolean; marker: Marker; spawnedPid?: number }>;
   }
 
   async function converge(successor: Marker, phase: Record<string, unknown>): Promise<UnmanagedHandoverResult> {

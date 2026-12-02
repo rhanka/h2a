@@ -21,6 +21,11 @@ import { comparePluginAndCentralVersions } from '../mcp-version-alignment.js';
 
 const PROTOCOLS = ['2025-06-18', '2024-11-05'];
 export const SHIM_HANDSHAKE_TIMEOUT_MS = 1_500;
+// Second-chance initialize, sent only to a central proved alive (ping) or
+// just ensured. A starved successor (twenty conductors re-attaching at once
+// after a handover or restart) can need several seconds; re-sending with the
+// first 1.5 s budget abandoned each server-side activation and fed the load.
+export const SHIM_HANDSHAKE_RETRY_TIMEOUT_MS = 10_000;
 const isHandshakeFailoverError = error => {
   if (!error) return false;
   if (error.name === 'AbortError' || error.name === 'TimeoutError') return true;
@@ -367,7 +372,7 @@ export async function bridgeCentralMcpStdio(options) {
               handshake = await post(
                 owner,
                 { ...initializeMessage, id: handshakeId },
-                AbortSignal.any([controller.signal, AbortSignal.timeout(SHIM_HANDSHAKE_TIMEOUT_MS)])
+                AbortSignal.any([controller.signal, AbortSignal.timeout(SHIM_HANDSHAKE_RETRY_TIMEOUT_MS)])
               );
             }
           } else if (typeof options.ensure === 'function') {
@@ -402,7 +407,7 @@ export async function bridgeCentralMcpStdio(options) {
             handshake = await post(
               owner,
               { ...initializeMessage, id: handshakeId },
-              AbortSignal.any([controller.signal, AbortSignal.timeout(SHIM_HANDSHAKE_TIMEOUT_MS)])
+              AbortSignal.any([controller.signal, AbortSignal.timeout(SHIM_HANDSHAKE_RETRY_TIMEOUT_MS)])
             );
           } else {
             throw handshakeError;
