@@ -695,6 +695,11 @@ export {
   UI_MIME_TYPE,
   UI_RENDER_RESOURCE_URI,
   UI_RENDER_TOOL_NAMES,
+  H2A_TOOL_NAME_PREFIXES,
+  UI_RENDER_UNSUPPORTED_HOSTS,
+  isDocumentedUnprefixedToolName,
+  isUiRenderToolName,
+  toolsForHost,
   DEFAULT_EXTERNAL_UI_SCHEMAS,
   DEFAULT_MAX_TOOL_SCHEMA_BYTES,
   MCP_HOST_SCHEMA_PROFILES,
@@ -781,6 +786,19 @@ export {
   type UiRenderValidator,
   type UiResourceHostConfig
 } from "./runtime/mcp/index.js";
+
+export {
+  VIBE_MCP_NAMING_VERSION,
+  vibeDisplayNames,
+  vibeIsIdentifier,
+  vibeNormalizeIdentifier,
+  vibeProgrammaticNames,
+  vibeToolRefusal,
+  vibeToolVisibility,
+  vibeTypeIsNotObject,
+  type VibeAdmissionTool,
+  type VibeToolRefusal
+} from "./hosts/vibe-mcp-admission.js";
 
 export {
   renderK8sSidecar,

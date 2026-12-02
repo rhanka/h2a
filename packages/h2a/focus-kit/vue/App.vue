@@ -9,7 +9,7 @@ import Evidence from './Evidence.vue';
 import Citation from './Citation.vue';
 import { preparePresentation } from '../../../focus/src/render/presentation.ts';
 import { decisionCodes, optionCode, responseLine } from '../../../focus-interactive/src/response-line.ts';
-const props = defineProps({ proseLimits: Object, document: { type: Object, required: true }, mode: { type: String, default: 'decision' }, target: { type: String, default: 'document' }, diagramRefusals: { type: Object, default: () => ({}) } });
+const props = defineProps({ proseLimits: Object, document: { type: Object, required: true }, mode: { type: String, default: 'decision' }, target: { type: String, default: 'document' }, diagrams: { type: Object, default: () => ({}) } });
 const dossier = computed(() => props.document);
 const dark = ref(matchMedia('(prefers-color-scheme: dark)').matches);
 const selections = reactive(new Map());
@@ -79,7 +79,7 @@ onUnmounted(() => window.removeEventListener('hashchange', revealTerm));
             </div>
             <p v-if="mode !== 'report'" class="selection" aria-live="polite">{{ selections.get(section.questionId) ? `Sélection locale : ${optionLabel(section.questionId, selections.get(section.questionId))}. Communiquez ce choix au présentateur pour l’enregistrer.` : 'Sélectionnez une option pour préparer votre réponse.' }}</p>
           </template>
-          <Canvas v-else-if="section.kind === 'diagram'" :dossier="dossier" :section="section" :refusal="Object.hasOwn(props.diagramRefusals, section.id) ? props.diagramRefusals[section.id] : undefined" />
+          <Canvas v-else-if="section.kind === 'diagram'" :section="section" :drawing="Object.hasOwn(props.diagrams, section.id) ? props.diagrams[section.id] : undefined" />
           <Card v-else-if="section.kind === 'outcome'"><h3>Conclusion proposée</h3><Prose :markdown="section.statement" /></Card>
           <Citation v-for="id in section.citationRefs ?? []" :key="id" :dossier="dossier" :id="id" />
           <template v-if="section.kind === 'optionSet'"><template v-for="option in section.options" :key="option.id">

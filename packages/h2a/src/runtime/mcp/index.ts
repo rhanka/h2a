@@ -211,6 +211,14 @@ export {
 } from "./schema-lint.js";
 
 export {
+  H2A_TOOL_NAME_PREFIXES,
+  UI_RENDER_UNSUPPORTED_HOSTS,
+  isDocumentedUnprefixedToolName,
+  isUiRenderToolName,
+  toolsForHost
+} from "./host-tools.js";
+
+export {
   UI_RENDER_TOOL_NAMES,
   createUiRenderTools,
   type CreateUiRenderToolsOptions,

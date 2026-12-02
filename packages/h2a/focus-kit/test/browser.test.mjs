@@ -106,7 +106,7 @@ test('portable Focus works offline on desktop and phone with responsive DS diagr
       page.on('request', req => { if (/^https?:/.test(req.url())) network.push(req.url()); });
       await page.goto(pathToFileURL(output).href);
       await page.locator('[data-focus-diagram]').first().scrollIntoViewIfNeeded();
-      const activeSvg = page.locator('.st-dossier__diagramViewport > svg');
+      const activeSvg = page.locator('.focus-diagram-expanded > .focus-diagram-view:visible > svg');
       await activeSvg.waitFor({ state: 'visible' });
       assert.equal(await page.title(), await page.locator('h1').innerText());
       assert.equal(await page.locator('.focus-glossary summary').innerText(), 'Glossaire (1 terme)');
@@ -165,7 +165,7 @@ test('presents all option sets with their question and resolves labels across se
     page.on('pageerror', e => errors.push(e.message));
     await page.goto(pathToFileURL(output).href);
     await page.locator('[data-focus-diagram]').first().scrollIntoViewIfNeeded();
-    await page.locator('.st-dossier__diagramViewport > svg').waitFor({ state: 'visible' });
+    await page.locator('.focus-diagram-expanded > .focus-diagram-view:visible > svg').waitFor({ state: 'visible' });
     await t.test('selection in one set is named in all sets of the same question', async () => {
       for (const label of ['Fichier portable', 'Page hébergée']) {
         await page.getByRole('button', { name: new RegExp(label) }).click();
@@ -190,7 +190,7 @@ test('presents all option sets with their question and resolves labels across se
   } finally { await browser?.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
-test('the browser draws an embedded scene and shows DS diagnostics for an invalid scene', async () => {
+test('the browser shows the build-time DS drawing of an embedded scene and never lays out a scene itself', async () => {
   const root = mkdtempSync(join(tmpdir(), 'focus-no-views-browser-'));
   let browser;
   try {
@@ -213,20 +213,16 @@ test('the browser draws an embedded scene and shows DS diagnostics for an invali
       writeFileSync(file, html.replace(block[0], () => `<script type="application/json" data-focus-document>${JSON.stringify(payload).replace(/</g, '\\u003c')}</script>`));
       return pathToFileURL(file).href;
     };
-    const withoutViews = inject('no-views.html', { document: built.document, build: built.build });
-    const refusedDocument = structuredClone(built.document);
-    const refusedNode = refusedDocument.sections.find(s => s.kind === 'diagram').scene.entities['entity:coordinator'];
-    refusedNode.attributes.name.value = 'Invalid';
-    refusedNode.attributes.name.kind = 'unknown';
-    const refused = inject('refused.html', { document: refusedDocument, build: built.build });
+    // A store that keeps only the document and its build stamp has no drawing: the page says so
+    // instead of laying out the scene with another engine.
+    const withoutDrawings = inject('no-drawings.html', { document: built.document, build: built.build });
     browser = await chromium.launch({ headless: true, env: { ...process.env, XDG_RUNTIME_DIR: root } });
     const context = await browser.newContext({ offline: true, viewport: { width: 1366, height: 1000 } });
     const page = await context.newPage(), errors = [], network = [];
     page.on('pageerror', e => errors.push(e.message));
     page.on('request', req => { if (/^https?:/.test(req.url())) network.push(req.url()); });
-    await page.goto(withoutViews);
-    await page.locator('[data-focus-diagram]').first().scrollIntoViewIfNeeded();
-    const activeSvg = page.locator('.st-dossier__diagramViewport > svg');
+    await page.goto(pathToFileURL(output).href);
+    const activeSvg = page.locator('.focus-diagram-expanded > .focus-diagram-view:visible > svg');
     await activeSvg.waitFor({ state: 'visible' });
     assert.equal(await activeSvg.locator('g[data-scene-occurrence]').count(), Object.keys(semantic.entities).length);
     for (const entityId of Object.keys(semantic.entities)) {
@@ -235,13 +231,11 @@ test('the browser draws an embedded scene and shows DS diagnostics for an invali
       assert.ok(box && box.width > 0 && box.height > 0, `${entityId} is not an empty 0x0 node`);
     }
     assert.equal(await page.locator('[role="alert"]').count(), 0);
-    await page.goto(refused);
-    await page.locator('[data-focus-diagram]').first().scrollIntoViewIfNeeded();
+    await page.goto(withoutDrawings);
     const alert = page.locator('[role="alert"]');
     await alert.waitFor({ timeout: 10000 });
-    const text = await alert.innerText();
-    assert.match(text, /Unsupported diagram-core document/);
-    assert.equal(await page.locator('.st-dossier__diagramViewport > svg').count(), 0, 'a refused diagram draws no empty SVG');
+    assert.match(await alert.innerText(), /Diagramme absent du fichier/);
+    assert.equal(await page.locator('[data-focus-diagram] svg').count(), 0, 'no engine draws the scene in the page');
     assert.deepEqual(errors, [], 'no browser runtime errors');
     assert.deepEqual(network, [], 'no network requests');
   } finally { await browser?.close(); rmSync(root, { recursive: true, force: true }); }
@@ -268,7 +262,7 @@ test('artifact fragment renders at 390 and 800 px inside an artifact shell with 
       page.on('pageerror', error => errors.push(error.message));
       await page.goto(pathToFileURL(file).href);
       await page.locator('[data-focus-diagram]').first().scrollIntoViewIfNeeded();
-      const active = page.locator('.st-dossier__diagramViewport > svg');
+      const active = page.locator('.focus-diagram-expanded > .focus-diagram-view:visible > svg');
       await active.waitFor({ state: 'visible' });
       assert.equal(await page.locator('h1').innerText(), doc.title);
       assert.equal(await page.locator('.focus-glossary summary').innerText(), 'Glossaire (1 terme)');

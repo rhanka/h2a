@@ -10,7 +10,7 @@
   import { decisionCodes, optionCode, responseLine } from '../../../focus-interactive/src/response-line.ts';
   import { preparePresentation } from '../../../focus/src/render/presentation.ts';
   import InlineProse from './InlineProse.svelte';
-  let { document: dossier, diagramRefusals = {}, target = 'document', proseLimits } = $props();
+  let { document: dossier, diagrams = {}, target = 'document', proseLimits } = $props();
   let dark = $state(matchMedia('(prefers-color-scheme: dark)').matches);
   const selections = new SvelteMap();
   let report = $derived(dossier.kind === 'report');
@@ -97,7 +97,7 @@
               </div>
               <p class="selection" aria-live="polite">{selections.get(section.questionId) ? `Sélection locale : ${optionLabel(section.questionId, selections.get(section.questionId))}. Communiquez ce choix au présentateur pour l’enregistrer.` : 'Sélectionnez une option pour préparer votre réponse.'}</p>
             {:else if section.kind === 'diagram'}
-              <Canvas {dossier} {section} refusal={Object.hasOwn(diagramRefusals, section.id) ? diagramRefusals[section.id] : undefined} />
+              <Canvas {section} drawing={Object.hasOwn(diagrams, section.id) ? diagrams[section.id] : undefined} />
             {:else if section.kind === 'outcome'}
               <Card><h3>Conclusion proposée</h3><ReportProse markdown={section.statement} /></Card>
             {/if}

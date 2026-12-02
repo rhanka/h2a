@@ -45,7 +45,7 @@ export async function captureBaseline() {
         await page.goto(pathToFileURL(fileURLToPath(file)).href);
         for (const host of await page.locator('[data-focus-diagram]').all()) {
           await host.scrollIntoViewIfNeeded();
-          await host.locator('.st-dossier__diagramViewport > svg').waitFor({ state: 'visible' });
+          await host.locator('.focus-diagram-expanded > .focus-diagram-view:visible > svg').waitFor({ state: 'visible' });
         }
         await page.evaluate(() => scrollTo(0, 0));
         await page.evaluate(() => document.fonts.ready);
