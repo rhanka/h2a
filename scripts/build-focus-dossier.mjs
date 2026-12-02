@@ -84,9 +84,16 @@ if (process.argv.includes('--check')) {
     const validatorNotices = noticesOf(Object.keys(validator.metafile.inputs).map(input => join(kit, input)));
     writeFileSync(join(kit, 'validator.mjs'),
       `/*!\n${readFileSync(join(kit, '../../focus/LICENSE'), 'utf8')}\n${validatorNotices.replaceAll('*/', '* /')}\n*/\n${validator.outputFiles[0].text}`);
-    // Publish the pure DS companion API in the offline kit's Node closure.
+    // Publish the pure DS companion API in the offline kit's Node closure: every dossier diagram is
+    // drawn at build time by the pinned DS renderDossierDiagramSvg; the page bundles no layout engine.
+    const diagramRenderer = { name: '@sentropic/design-system-elements', entry: './diagram-svg',
+      version: JSON.parse(readFileSync(join(kit, 'node_modules/@sentropic/design-system-elements/package.json'), 'utf8')).version };
+    const pageModules = (Array.isArray(result) ? result : [result]).flatMap(bundle => bundle.output)
+      .filter(item => item.type === 'chunk').flatMap(chunk => Object.keys(chunk.modules));
+    const engine = pageModules.find(id => /node_modules\/@sentropic\/(?:design-system-elements|diagram-canvas|diagram-core)\//.test(id));
+    if (engine !== undefined) throw new Error(`The page must not bundle a diagram engine: ${engine}`);
     const views = await bundleWithEsbuild({ entryPoints: [join(kit, 'src/diagram-views.js')], bundle: true,
-      minify: true,
+      minify: true, define: { __DS_ELEMENTS_VERSION__: JSON.stringify(diagramRenderer.version) },
       // Preserve `\n` escapes in string constants (e.g. PINNED_ADAPTER_BYTES) so static import scans do not match string contents.
       supported: { 'template-literal': false },
       platform: 'node', target: 'node22', format: 'esm', absWorkingDir: kit, metafile: true, write: false,
@@ -103,7 +110,7 @@ if (process.argv.includes('--check')) {
       rendererVersion: JSON.parse(readFileSync(join(kit, '../package.json'))).version,
       validatorVersion: JSON.parse(readFileSync(join(kit, '../../focus/package.json'))).version,
       sources: sources(), html: digest(html), validator: digest(readFileSync(join(kit, 'validator.mjs'))),
-      diagramViews: digest(readFileSync(join(kit, 'diagram-views.mjs'))) }, null, 2) + '\n');
+      diagramViews: digest(readFileSync(join(kit, 'diagram-views.mjs'))), diagramRenderer }, null, 2) + '\n');
     console.log(`Portable Focus renderer: ${html.length} bytes`);
   } finally { rmSync(staging, { recursive: true, force: true }); }
 }

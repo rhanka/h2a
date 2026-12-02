@@ -98,19 +98,33 @@ source resolver. A supplied scene takes precedence and keeps its semantics.
 
 ## Portable and hosted rendering
 
-Svelte and Vue use the published `mountDossier` and stylesheet from
-`@sentropic/design-system-elements@0.6.0` for diagrams. The DS fold button
-hides descendants and internal links. External links can be routed
-to the collapsed container. The same controls work in document and artifact
-HTML and in the DS release reader.
-In the portable shell, diagram layout starts when the reader reaches the
-diagram in the viewport. Printing also renders diagrams farther down the page.
+Every build path (`h2a focus build`, the `h2a_focus_build` MCP tool and the
+release bundle) draws each diagram at build time with `renderDossierDiagramSvg`
+from `@sentropic/design-system-elements@0.12.0` (`./diagram-svg`, with
+`@sentropic/diagram-canvas@0.16.0` and `@sentropic/diagram-core@0.13.0`, pinned
+with their integrity in `packages/h2a/focus-kit/package-lock.json`). The Svelte
+and Vue pages only display the embedded drawings: a narrow DS phone layout under
+900 px, the wide layout from 900 px, the expanded drawing by default and the DS
+folded drawing behind a `<details>` control. The SVGs resolve the DS theme
+tokens of the page in light and dark mode. The page bundles no diagram engine.
 
-The Node closure calls `buildDossierViews` from the same DS package. A release
-can carry the expanded and folded views in `views.json` alongside the canonical
-dossier. When labels overflow, the local preview shows the DS diagnostic and
-renders the other sections. A publication requires the DS to lay out every
-scene successfully.
+The build refuses to produce a dossier, and names the section, when:
+
+- a `generic@2` or `archimate@2` component scene falls back to a generic card:
+  a card misses its authored r7 card type (anatomy `v1` 460 × 200 or `v2`
+  352 × 154), icon, kicker or body, or every component is the same card with one
+  icon and an empty body;
+- the narrow view of such a scene is wider than 900 px, or is the wide drawing
+  wider than 430 px (declare `ds-layout-hints@2` stage columns with more than
+  two root zones so the DS stacks them);
+- the DS refuses the scene, including `card-overflow` and `zone-overflow`
+  (shorten the listed labels) and the workflow family guard (a `process@1`
+  workflow or Mermaid flowchart whose content describes components must be an
+  architecture scene).
+
+The Node closure also calls `buildDossierViews` from the same DS package. A
+release can carry the expanded and folded views in `views.json` alongside the
+canonical dossier for the DS release reader.
 
 The kit bundles the renderer, CSS and third-party notices. The shipped assets
 work offline and the standalone policy blocks network connections.

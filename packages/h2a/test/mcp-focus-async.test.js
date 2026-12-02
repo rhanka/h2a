@@ -343,7 +343,7 @@ test("async build compiles heavy 3x30x45 generic@1 dossier via submit/result wit
     );
     const inProcEnvelope = parseEnvelopePayload(inProcOutcome.html);
     for (const s of ["diagram_0", "diagram_1", "diagram_2"]) {
-      assert.equal(inProcEnvelope.diagramRefusals[s], undefined);
+      assert.match(inProcEnvelope.diagrams[s].wide.expandedSvg, /^<svg\b/);
       assert.ok(inProcEnvelope.document.sections.find(section => section.id === s)?.scene);
     }
 
@@ -378,7 +378,7 @@ test("async build compiles heavy 3x30x45 generic@1 dossier via submit/result wit
       const envelope = parseEnvelopePayload(html);
       for (const s of ["diagram_0", "diagram_1", "diagram_2"]) {
         const { scene } = envelope.document.sections.find(section => section.id === s);
-        assert.equal(envelope.diagramRefusals[s], undefined);
+        assert.match(envelope.diagrams[s].wide.expandedSvg, /^<svg\b/);
         assert.equal(Object.keys(scene.entities).length, 30);
         assert.equal(Object.values(scene.relations).filter(relation => relation.type === "link").length, 45);
       }
@@ -401,7 +401,7 @@ test("2-level 27-entity generic@1 curve (0/6/12/20/45 links) renders cleanly wit
     const envelope = parseEnvelopePayload(outcome.html);
     const id = "diagram_2level_" + linkCount;
     const { scene } = envelope.document.sections.find(section => section.id === id);
-    assert.equal(envelope.diagramRefusals[id], undefined);
+    assert.match(envelope.diagrams[id].wide.expandedSvg, /^<svg\b/);
     assert.equal(Object.keys(scene.entities).length, 27);
     assert.equal(Object.values(scene.relations).filter(relation => relation.type === "link").length, linkCount);
     assert.ok(
