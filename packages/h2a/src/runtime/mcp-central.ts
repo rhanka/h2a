@@ -267,7 +267,7 @@ function createCentralApp(
   administration: () => ColdAdministration | undefined,
   participants: () => Participants | undefined,
   options: { requestStop(): void; idleTimeoutMs: number; sessionLeaseMs: number; maxAttachments: number; precheck?: boolean; endpointPinned?: boolean; managedImage?: boolean; runExecutor?: H2aRunExecutor; registry?: Pick<ComposeDaemonOptions, "lock" | "memory">; env?: Readonly<Record<string, string | undefined>>; focusBuild?: Partial<FocusBuildManagerOptions>; pendingHandshake?: () => boolean; clock?: CentralSweepClock; handover?: CentralHandoverHooks }
-): { app: Hono; ready(tools?: ReturnType<McpServer["listTools"]>): void; inventory(): { revision: number; transports: unknown[] }; drain(): { revision: number; calls: number; children: number; briefs: number; callbacks: number; effects: number }; quiesceDrain(): Promise<CentralQuiesceDrain>; attachments(): number; close(): Promise<void> } {
+): { app: Hono; ready(tools?: ReturnType<McpServer["listTools"]>): void; inventory(): { revision: number; transports: unknown[] }; drain(): { revision: number; calls: number; children: number; briefs: number; callbacks: number; effects: number }; quiesceDrain(): Promise<CentralQuiesceDrain>; attachments(): number; inFlight(): number; close(): Promise<void> } {
   const clock: CentralSweepClock = options.clock ?? {
     now: () => Date.now(),
     setInterval: (fn, ms) => setInterval(fn, ms),
@@ -299,6 +299,7 @@ function createCentralApp(
   let ready = false;
   let closing = false;
   let activeCalls = 0;
+  let refusing = 0;
   let drainRevision = 1;
   let inventoryRevision = 1;
   let launches = 0;
@@ -703,7 +704,13 @@ function createCentralApp(
       if (work) {
         const outcome = await gate.wait(gate.maxHoldMs ?? 20_000, context.req.raw.signal);
         if (outcome === "aborted") return context.json({ error: "cancelled", accepted: false, execution: "not_started" }, 409);
-        if (outcome !== "reopened") return context.json(handoverRefusal(gate), 409);
+        if (outcome !== "reopened") {
+          refusing++;
+          // Released on the next turn: the authenticated layer frames and
+          // writes this body after the handler returns.
+          setTimeout(() => { refusing--; }, 250).unref?.();
+          return context.json(handoverRefusal(gate), 409);
+        }
       }
     }
     activeCalls++; drainRevision++;
@@ -897,6 +904,7 @@ function createCentralApp(
     },
     quiesceDrain,
     attachments: () => sessions.size,
+    inFlight: () => activeCalls + refusing,
     async close() {
     closing = true;
     clock.clearInterval(sweep);
@@ -1470,7 +1478,18 @@ export async function startCentralMcpServer(
         if (standbyTimer) clearTimeout(standbyTimer);
         // A stop that is not a committed swap reopens held work as refusals.
         if (gate.state !== "OPEN" && gate.state !== "COMMITTED") gate.commit(null);
-        await application!.close(); httpServer!.closeAllConnections();
+        await application!.close();
+        if (handedOver) {
+          // A committed swap answers every held or late request with an
+          // authenticated not_started refusal. Let those answers leave before
+          // cutting sockets (bounded), or a shim would read a dispatched
+          // request without answer as outcome_unknown.
+          const quiet = Date.now() + 2_000;
+          while ((gate.held() > 0 || application!.inFlight() > 0) && Date.now() < quiet) await sleep(25);
+          httpServer!.closeIdleConnections();
+          await sleep(50);
+        }
+        httpServer!.closeAllConnections();
         await new Promise<void>((resolve, reject) => httpServer!.close(error => error ? reject(error) : resolve()));
         let drained: { calls: number; children: number; briefs: number; callbacks: number; effects: number } | undefined;
         try {
