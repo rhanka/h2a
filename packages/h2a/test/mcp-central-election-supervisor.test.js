@@ -37,11 +37,12 @@ import { bridgeCentralMcpStdio } from "../dist/runtime/mcp-central-client.js";
 import { captureCentralAttachment } from "../dist/runtime/mcp-central-context.js";
 import { embeddedTools } from "../dist/runtime/mcp-central-descriptor.js";
 import { centralOperator } from "../dist/runtime/mcp-central-operator.js";
-import { ensureCentralForRoot } from "../dist/runtime/mcp-central-start.js";
+import { centralDaemonEnvironment } from "../dist/runtime/mcp-central-start.js";
 import { runCentralMcpServe } from "../dist/cli.js";
 import * as admission from "../dist/runtime/handover/admission.js";
 import { acquirePreclaim } from "../dist/runtime/handover/authority.js";
 import { authenticatedHttpRequest } from "../dist/runtime/handover/authenticated-http.js";
+import { launchCentral } from "../dist/runtime/handover/launch.js";
 import {
   establishWriterControl,
   updateWriterControl,
@@ -256,11 +257,6 @@ test("T3.1a: SIGSTOP central with 1 pending op and 15,500 files is evicted (< 7s
     };
     writeFileSync(join(f.stateDir, pendingOpName), Buffer.concat([canonicalBytes(pendingOpDoc), Buffer.from("\n")]), { mode: 0o600 });
 
-    // Wait briefly (>= 1500ms after marker1.startedAt) so startupGraceMs (5000ms) is cleanly elapsed
-    // by the end of the 1.5s + 0.5s + 1.8s shim+launcher probe sequence, well before 15.5k migration finishes.
-    const elapsedSinceStart = Date.now() - Date.parse(marker1.startedAt);
-    if (elapsedSinceStart < 1_500) await delay(1_500 - elapsedSinceStart);
-
     // Freeze central #1 with SIGSTOP (SIGCONT forbidden)
     process.kill(child1.pid, "SIGSTOP");
 
@@ -282,6 +278,7 @@ test("T3.1a: SIGSTOP central with 1 pending op and 15,500 files is evicted (< 7s
       return origOpenSync.apply(this, args);
     });
 
+    let scopeSawSuccessor;
     const t0 = performance.now();
     shim = makeShimClient({
       runtimeBase: f.runtimeBase,
@@ -296,11 +293,30 @@ test("T3.1a: SIGSTOP central with 1 pending op and 15,500 files is evicted (< 7s
       ensure: async () => {
         inLauncher = true;
         try {
-          const m = await ensureCentralForRoot(f.root, {
-            runtimeBase: f.runtimeBase,
+          const { marker } = await launchCentral({
+            directory: f.stateDir,
+            root: f.root,
+            physicalPrefix: join(REPO_ROOT, "packages/h2a"),
+            fallbackEntry: BIN,
+            environment: {
+              ...centralDaemonEnvironment(f.env),
+              H2A_MCP_CENTRAL_SYSTEMD_SCOPE: "1",
+              DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(f.runtimeBase, "fixture-bus")}`
+            },
+            // Age only the eviction probe's clock. The shim, pings, the
+            // SIGSTOP, and the measured failover budget all stay real.
+            probeOptions: { now: () => Date.parse(marker1.startedAt) + 5_000 },
+            scopeOptions: {
+              runBusctl: async () => {
+                // Force the ordering of the CI race without a real user bus.
+                const ready = await waitForMarker(f.markerPath, 15_000, m => m.generation !== marker1.generation);
+                scopeSawSuccessor = ready.generation;
+                throw new Error("fixture user bus unavailable");
+              }
+            },
             onSpawn: (child) => { if (child.pid) spawnedPids.add(child.pid); }
           });
-          if (m?.pid) spawnedPids.add(m.pid);
+          spawnedPids.add(marker.pid);
         } finally {
           inLauncher = false;
         }
@@ -332,6 +348,7 @@ test("T3.1a: SIGSTOP central with 1 pending op and 15,500 files is evicted (< 7s
 
     const marker2 = JSON.parse(readFileSync(f.markerPath, "utf8"));
     spawnedPids.add(marker2.pid);
+    assert.equal(scopeSawSuccessor, marker2.generation, "successor must publish while the scope request is pending");
     assert.notEqual(marker2.generation, marker1.generation, "successor must have a new generation");
     assert.notEqual(marker2.pid, child1.pid, "successor must be a new process");
 

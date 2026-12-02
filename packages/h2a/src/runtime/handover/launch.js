@@ -24,7 +24,7 @@ import { isolateCentralSystemdScope } from './central-scope.js';
 export async function launchCentral({ directory, root, installation, physicalPrefix, fallbackEntry, environment, kind = 'shim', onSpawn, logPath, probeOptions, evictionOptions, scopeOptions, stderr, handoverFrom, startupBudgetMs }) {
   const identity = currentIdentity();
   const authority = await prepareAuthority({ directory, root, physicalPrefix: installation?.canonicalPrefix ?? physicalPrefix, frame: identity });
-  let plan, child, ticket;
+  let plan, child, ticket, startupLog;
   const lock = await acquirePreclaim(authority.domain, identity, authority.lockKey, classifyDurableProcFrame);
   const stateDirectory = authority.stateDirectory;
   const slotPath = join(stateDirectory, 'startup-reservation.json');
@@ -81,8 +81,9 @@ export async function launchCentral({ directory, root, installation, physicalPre
     const slot = { schemaVersion: 1, revision: (old?.value.revision ?? 0) + 1, starterIdentity: identity,
       candidateIdentity: null, entrypoint: plan.entrypoint, createdAt: Date.now(), state: 'RESERVED' };
     const reserved = old ? replaceState(slotPath, slot, 'startupReservation', old) : publishState(slotPath, slot, 'startupReservation');
-    const log = fs.openSync(logPath?.() ?? join(directory, 'mcp-central.log'), 'a', 0o600);
-    let scopeResult;
+    startupLog = logPath?.() ?? join(directory, 'mcp-central.log');
+    const log = fs.openSync(startupLog, 'a', 0o600);
+    let candidate;
     try {
       child = spawn(process.execPath, ['--max-old-space-size=384', plan.entrypoint, 'mcp-central-serve', '--root', root,
         '--runtime-base', dirname(directory), '--auto-start', ...(ticket ? ['--handover-id', ticket.handoverId,
@@ -90,37 +91,31 @@ export async function launchCentral({ directory, root, installation, physicalPre
           ...(handoverFrom ? ['--handover-from', handoverFrom.sourceGeneration, '--unmanaged-handover-id', handoverFrom.handoverId] : [])],
         { detached: true, cwd: environment.HOME, env: environment, stdio: ['ignore', log, log] });
       await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
-      const generationToken = `${ticket ? `t${ticket.transactionEpoch}-a${ticket.attempt}-` : ''}${child.pid}-${randomUUID().slice(0, 8)}`;
-      scopeResult = await isolateCentralSystemdScope(child.pid, {
-        environment,
-        generation: generationToken,
-        ...(scopeOptions ?? {})
-      });
-      try {
-        fs.writeSync(log, `${scopeResult.message}\n`);
-      } catch {
-        /* best-effort log diagnostic */
-      }
-      if (!scopeResult.isolated && environment?.H2A_MCP_CENTRAL_QUIET_SCOPE_FALLBACK !== '1') {
-        try {
-          (stderr ?? process.stderr).write(`${scopeResult.message}\n`);
-        } catch {
-          /* best-effort fallback diagnostic */
-        }
-      }
+      const proc = observeProcess(child.pid);
+      if (!Number.isSafeInteger(proc.startTime)) throw new Error('candidate_identity_unknown');
+      candidate = { ...identity, pid: child.pid, startTime: proc.startTime };
     } catch (error) {
       replaceState(slotPath, { ...slot, revision: reserved.value.revision + 1, state: 'FAILED' }, 'startupReservation', reserved);
       if (ticket) failSuccessor(plan.transactionPath, ticket, 'spawn_failed', 'dead');
       throw error;
     } finally { fs.closeSync(log); }
-    const proc = observeProcess(child.pid);
-    if (!Number.isSafeInteger(proc.startTime)) throw new Error('candidate_identity_unknown');
-    const candidate = { ...identity, pid: child.pid, startTime: proc.startTime };
     replaceState(slotPath, { ...slot, revision: reserved.value.revision + 1, candidateIdentity: candidate, state: 'STARTING' }, 'startupReservation', reserved);
     if (ticket) recordSuccessor(plan.transactionPath, ticket, candidate);
     child.unref();
-    onSpawn?.(child, scopeResult);
   } finally { await lock.release(); }
+  // Scope placement is best-effort. It can wait on the user bus, while the
+  // recorded candidate needs the preclaim to publish its ready marker.
+  const generationToken = `${ticket ? `t${ticket.transactionEpoch}-a${ticket.attempt}-` : ''}${child.pid}-${randomUUID().slice(0, 8)}`;
+  const scopeResult = await isolateCentralSystemdScope(child.pid, {
+    environment,
+    generation: generationToken,
+    ...(scopeOptions ?? {})
+  });
+  try { fs.appendFileSync(startupLog, `${scopeResult.message}\n`, { mode: 0o600 }); } catch { /* best-effort log diagnostic */ }
+  if (!scopeResult.isolated && environment?.H2A_MCP_CENTRAL_QUIET_SCOPE_FALLBACK !== '1') {
+    try { (stderr ?? process.stderr).write(`${scopeResult.message}\n`); } catch { /* best-effort fallback diagnostic */ }
+  }
+  onSpawn?.(child, scopeResult);
   const budget = startupBudgetMs ?? plan.manifest?.startupWaitBudgetMs ?? 10_000, deadline = Date.now() + budget;
   while (Date.now() < deadline) {
     const marker = readMarkerObservation(authority.domain.canonicalMarkerLocation);
