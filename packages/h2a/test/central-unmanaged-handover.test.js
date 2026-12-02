@@ -164,9 +164,10 @@ async function cleanupWorld(world) {
 
 // ---------------------------------------------------------------- shims
 
-function openShim(world, index, { ensure, fetchCatalogue, session } = {}) {
+function openShim(world, index, { ensure, fetchCatalogue, session, attachmentEnv } = {}) {
   const stdin = new PassThrough(), stdout = new PassThrough();
-  const attachment = captureCentralAttachment(world.root, world.repo, { host: "claude", "auto-open": "true", wake: "auto" }, { CLAUDE_CODE_SESSION_ID: session ?? `uh-${world.label}-${index}` });
+  const attachment = captureCentralAttachment(world.root, world.repo, { host: "claude", "auto-open": "true", wake: "auto" },
+    { ...attachmentEnv, CLAUDE_CODE_SESSION_ID: session ?? `uh-${world.label}-${index}` });
   const frames = [], pending = new Map();
   let nextId = 0, ended = false;
   createInterface({ input: stdout }).on("line", line => {
@@ -465,7 +466,9 @@ test("drain: busy work past drainTimeoutMs defers with every client kept on G0; 
         await (request.prompt === "slow-long" ? longRun.promise : shortRun.promise);
         return { state: "stopped", workspace: request.workspace, prompt: request.prompt };
       } });
-    const { shims, instances } = await attach(world, 20);
+    // Keep real attachments and identity checks, with less unrelated presence
+    // traffic competing with the two launches for the durable writer lock.
+    const { shims, instances } = await attach(world, 20, { attachmentEnv: { H2A_HEARTBEAT_INTERVAL_MS: "60000" } });
     await waitStatus(world, s => s.attachments === 20, "20 attachments on G0");
     const runArgs = (name, prompt) => ({ profile: "claude", name, workspace: world.repo, prompt, background: true });
 
