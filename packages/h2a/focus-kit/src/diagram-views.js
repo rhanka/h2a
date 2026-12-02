@@ -1,7 +1,8 @@
 import { canonicalJson } from '@sentropic/focus/editing';
 // renderDossierDiagramSvg (./diagram-svg) is these two DS calls; they are composed here so the wide
 // layout also yields the views.json companion without laying the scene out a second time.
-// A test asserts the drawings are byte-identical to renderDossierDiagramSvg.
+// A test asserts the drawings are byte-identical to renderDossierDiagramSvg (generic@1 reuses its wide
+// drawing for the narrow view, see below).
 import { FOCUS_NARROW_TARGET_WIDTH, prepareDossierDiagram } from '../node_modules/@sentropic/design-system-elements/dist/focus-diagrams/diagram-layout.js';
 import { resolveDossierScene } from '../node_modules/@sentropic/design-system-elements/dist/focus-diagrams/diagram-source.js';
 import { checkDiagramDrawing, explainDiagramError, scopeSvgIds } from './diagram-gates.js';
@@ -21,10 +22,16 @@ export function resolveDiagramScene(section) {
   }
 }
 
+const isGeneric1 = scene => Array.isArray(scene?.profileRefs) && scene.profileRefs.length === 1 && scene.profileRefs[0] === 'generic@1';
+
 /** The renderDossierDiagramSvg result shape, plus the DS views of the wide layout. */
 function layoutDiagram(section) {
   const wide = prepareDossierDiagram(section.id, section.alt, section.scene);
-  const narrow = prepareDossierDiagram(section.id, section.alt, section.scene, { targetWidth: FOCUS_NARROW_TARGET_WIDTH });
+  // generic@1 refuses extensions, so it never carries the ds-layout-hints stage columns that enable
+  // the DS phone restack: its DS narrow layout is the wide layout at another zoom. Reuse the wide
+  // drawing (scaled to the phone column by the page) instead of laying the scene out twice more.
+  const narrow = isGeneric1(section.scene) ? wide
+    : prepareDossierDiagram(section.id, section.alt, section.scene, { targetWidth: FOCUS_NARROW_TARGET_WIDTH });
   return {
     result: {
       narrow: { expandedSvg: narrow.expanded.svg, foldedSvg: narrow.folded.svg },
