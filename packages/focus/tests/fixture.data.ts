@@ -26,6 +26,14 @@ export const decisionDossierFixture: DecisionDossierDocument = {
         "## Context\n\nThe decision-dossier is the **first** focus type. L1 is fixture-driven with no track dependency.",
     },
     {
+      kind: "diagram",
+      id: "diag-flow",
+      targetRef: "diag-flow",
+      syntax: "mermaid",
+      source: "flowchart LR\n  track --> focus --> render",
+      alt: "Read track, build FocusDocument, render to a surface.",
+    },
+    {
       kind: "question",
       id: "q-publish",
       targetRef: "q-publish",
@@ -65,14 +73,6 @@ export const decisionDossierFixture: DecisionDossierDocument = {
           annotationComment: "Loses the reusable boundary.",
         },
       ],
-    },
-    {
-      kind: "diagram",
-      id: "diag-flow",
-      targetRef: "diag-flow",
-      syntax: "mermaid",
-      source: "flowchart LR\n  track --> focus --> render",
-      alt: "Read track, build FocusDocument, render to a surface.",
     },
     {
       kind: "outcome",

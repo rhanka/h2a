@@ -127,6 +127,14 @@ const allFamiliesFixture = (): DecisionDossierDocument => ({
   sections: [
     { kind: "prose", id: "s-prose", targetRef: "s-prose", markdown: "# Hi" },
     {
+      kind: "diagram",
+      id: "s-diagram",
+      targetRef: "s-diagram",
+      syntax: "plantuml",
+      source: "@startuml\nA -> B\n@enduml",
+      alt: "A to B.",
+    },
+    {
       kind: "question",
       id: "s-question",
       targetRef: "s-question",
@@ -221,14 +229,6 @@ const allFamiliesFixture = (): DecisionDossierDocument => ({
       id: "s-trace",
       targetRef: "s-trace",
       steps: [{ at: "2026-01-01T00:00:00Z", author: "owner", summary: "Init." }],
-    },
-    {
-      kind: "diagram",
-      id: "s-diagram",
-      targetRef: "s-diagram",
-      syntax: "plantuml",
-      source: "@startuml\nA -> B\n@enduml",
-      alt: "A to B.",
     },
   ],
   interactions: [
@@ -619,25 +619,25 @@ describe("published JSON Schema parity with the TS validator (rev352-F3)", () =>
     readonly mutate: (doc: Record<string, unknown>) => void;
   }
 
-  // allFamiliesFixture sections: 0 prose, 1 question, 4 optionSet, 6 outcome, 10 diagram.
+  // allFamiliesFixture sections: 0 prose, 1 diagram, 2 question, 5 optionSet, 7 outcome.
   const enumMutants: readonly DossierEnumMutant[] = [
     {
       name: "question state",
-      mutate: (doc) => { ((doc["sections"] as Array<Record<string, unknown>>)[1]!)["state"] = "draft"; },
+      mutate: (doc) => { ((doc["sections"] as Array<Record<string, unknown>>)[2]!)["state"] = "draft"; },
     },
     {
       name: "option annotation",
       mutate: (doc) => {
-        (((doc["sections"] as Array<Record<string, unknown>>)[4]!)["options"] as Array<Record<string, unknown>>)[0]!["annotation"] = "maybe";
+        (((doc["sections"] as Array<Record<string, unknown>>)[5]!)["options"] as Array<Record<string, unknown>>)[0]!["annotation"] = "maybe";
       },
     },
     {
       name: "outcome modality",
-      mutate: (doc) => { ((doc["sections"] as Array<Record<string, unknown>>)[6]!)["modality"] = "verdict"; },
+      mutate: (doc) => { ((doc["sections"] as Array<Record<string, unknown>>)[7]!)["modality"] = "verdict"; },
     },
     {
       name: "diagram syntax",
-      mutate: (doc) => { ((doc["sections"] as Array<Record<string, unknown>>)[10]!)["syntax"] = "dot"; },
+      mutate: (doc) => { ((doc["sections"] as Array<Record<string, unknown>>)[1]!)["syntax"] = "dot"; },
     },
   ];
 
@@ -769,10 +769,10 @@ describe("1.1.0 / 2.1.0 diagram reference mode, inputs[] and completionCriterion
       { ref: "engram:audit-n3", kind: "engram" },
     ];
     doc.sections[0]!["completionCriterion"] = "Décision tranchée et signée";
-    doc.sections[1]!["inputs"] = [
+    doc.sections[2]!["inputs"] = [
       { ref: "bench-q1", kind: "benchmark", label: "Mesures latence" },
     ];
-    doc.sections[1]!["completionCriterion"] = "Option retenue par le propriétaire";
+    doc.sections[2]!["completionCriterion"] = "Option retenue par le propriétaire";
     expect(ajvV1(doc), JSON.stringify(ajvV1.errors)).toBe(true);
     const res = validateDecisionDossierDocument(doc);
     expect(res.ok).toBe(true);
@@ -978,7 +978,7 @@ describe("1.1.0 / 2.1.0 diagram reference mode, inputs[] and completionCriterion
     const crossNodeDup = clone(allFamiliesFixture()) as { sections: Array<Record<string, unknown>> };
     crossNodeDup.sections[0]!["questionId"] = "s-question";
     crossNodeDup.sections[0]!["inputs"] = [{ ref: "shared-ref", kind: "artifact", label: "In prose" }];
-    crossNodeDup.sections[1]!["inputs"] = [{ ref: "shared-ref", kind: "artifact", label: "In question" }];
+    crossNodeDup.sections[2]!["inputs"] = [{ ref: "shared-ref", kind: "artifact", label: "In question" }];
     const resCross = validateDecisionDossierDocument(crossNodeDup);
     expect(resCross.ok).toBe(false);
     if (!resCross.ok) expect(resCross.issues.some((i) => i.code === "duplicate_input_ref")).toBe(true);
@@ -987,8 +987,8 @@ describe("1.1.0 / 2.1.0 diagram reference mode, inputs[] and completionCriterion
     const unlinkedSharedTarget = clone(allFamiliesFixture()) as { sections: Array<Record<string, unknown>> };
     unlinkedSharedTarget.sections[0]!["targetRef"] = "shared-target";
     unlinkedSharedTarget.sections[0]!["inputs"] = [{ ref: "shared-ref", kind: "artifact", label: "In prose" }];
-    unlinkedSharedTarget.sections[1]!["targetRef"] = "shared-target";
-    unlinkedSharedTarget.sections[1]!["inputs"] = [{ ref: "shared-ref", kind: "artifact", label: "In question" }];
+    unlinkedSharedTarget.sections[2]!["targetRef"] = "shared-target";
+    unlinkedSharedTarget.sections[2]!["inputs"] = [{ ref: "shared-ref", kind: "artifact", label: "In question" }];
     expect(validateDecisionDossierDocument(unlinkedSharedTarget).ok).toBe(true);
   });
 
