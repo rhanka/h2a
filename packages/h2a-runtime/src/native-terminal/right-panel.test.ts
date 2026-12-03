@@ -112,7 +112,7 @@ describe("right panel snapshot projection", () => {
     expect(snap.attentionCount).toBe(2);
     expect(sessionStatusGlyph("blocked").symbol).toBe("✖");
     expect(sessionStatusGlyph("question").attention).toBe(true);
-    expect(sessionStatusGlyph("running").symbol).toBe("●");
+    expect(sessionStatusGlyph("running").symbol).toBe("▶");
     // PANEL §10: unknown uses distinct glyph `·` (never `?`)
     expect(sessionStatusGlyph("unknown").symbol).toBe("·");
   });
@@ -598,10 +598,10 @@ describe("PANEL L1 unit helpers (hit spans, expander state, wheel step, width ac
   it("exposes exact mode hit spans matching rendered columns and falls back cleanly on glyph oracle disagreement", () => {
     expect(RIGHT_PANEL_WHEEL_STEP).toBe(3);
     expect(panelDisplayColumns("a\u0301中文")).toBe(5);
-    expect(panelDisplayColumns("\x1b[33m⏸\x1b[0m")).toBe(1);
-    expect(resolveStatusGlyph("paused").symbol).toBe("⏸");
-    expect(resolveStatusGlyph("paused", () => 2).symbol).toBe("||");
-    expect(resolveStatusGlyph("running", () => 2).symbol).toBe("o");
+    expect(panelDisplayColumns("⬜")).toBe(2);
+    expect(resolveStatusGlyph("paused").symbol).toBe("⬜");
+    expect(resolveStatusGlyph("paused", () => 1).symbol).toBe("[]");
+    expect(resolveStatusGlyph("running", () => 2).symbol).toBe(">");
 
     const out = new FakeOut();
     const panel = new RightPanelController({
@@ -1170,7 +1170,7 @@ describe("station restorable list: useful rows first, scans folded and counted",
     const open = [...paintedRows(out, mark).values()].map((line) => line.trimEnd()).filter((line) => line !== "");
     expect(open).toContain("Portefeuilles");
     expect(open).toContain("▾ core");
-    expect(open.some((l) => l.includes("agent · alpha") && l.includes("●"))).toBe(true);
+    expect(open.some((l) => l.includes("agent · alpha") && l.endsWith("▶"))).toBe(true);
     expect(open).toContain("  ▾ 3 restorable + 341 scans");
     expect(open).toContain("    · muse (queued)");
     expect(open).toContain("    · capped (launch-cap · deferred)");

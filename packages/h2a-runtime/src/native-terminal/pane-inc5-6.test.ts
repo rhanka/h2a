@@ -7,8 +7,10 @@ import {
   buildRightPanelSnapshot,
   decisionLevelPill,
   iconizeRowTags,
+  panelDisplayColumns,
   resolveDecisionLevel,
   type RightPanelDecision,
+  type RightPanelGlyphWidthOracle,
   type RightPanelSnapshot,
 } from "./right-panel.js";
 import { readCliQuestionDecisions } from "./right-panel-snapshot.js";
@@ -83,6 +85,7 @@ const YELLOW: RightPanelDecision = {
   source: "track",
   project: "ws-one",
   workspace: "ws-one",
+  sessionId: "s-three",
 };
 
 function snapshot(open = true, decisions: readonly RightPanelDecision[] = [RED, ORANGE, YELLOW]): RightPanelSnapshot {
@@ -94,7 +97,7 @@ function snapshot(open = true, decisions: readonly RightPanelDecision[] = [RED, 
         groupKey: "id:01ARZ3NDEKTSV4RRFFQ69G5A01",
         order: 0,
         open,
-        members: ["ws-one"],
+        members: ["ws-one", "ws-two", "ws-three"],
         sessions: [
           {
             id: "s-lead",
@@ -117,14 +120,22 @@ function snapshot(open = true, decisions: readonly RightPanelDecision[] = [RED, 
             workspace: "ws-one",
             status: "idle",
           },
+          { id: "s-three", label: "third", project: "ws-one", status: "running" },
+          { id: "s-four", label: "fourth", project: "ws-two", status: "idle", unmanaged: true },
         ],
+        pinned: [{ convId: "stop-one", label: "ws-three", project: "ws-three", role: "conductor", stoppedByOwner: true }],
       },
     ],
     decisions,
   });
 }
 
-function panel(out: FakeTtyOut, snap: RightPanelSnapshot, opts: { emoji?: boolean; monochrome?: boolean; env?: NodeJS.ProcessEnv } = {}): RightPanelController {
+function panel(out: FakeTtyOut, snap: RightPanelSnapshot, opts: {
+  emoji?: boolean;
+  monochrome?: boolean;
+  env?: NodeJS.ProcessEnv;
+  glyphWidthOracle?: RightPanelGlyphWidthOracle;
+} = {}): RightPanelController {
   const p = new RightPanelController({
     stdout: out as unknown as NodeJS.WriteStream,
     snapshot: snap,
@@ -133,6 +144,7 @@ function panel(out: FakeTtyOut, snap: RightPanelSnapshot, opts: { emoji?: boolea
     showPortfolios: true,
     monochrome: opts.monochrome ?? false,
     emoji: opts.emoji ?? true,
+    ...(opts.glyphWidthOracle ? { glyphWidthOracle: opts.glyphWidthOracle } : {}),
     env: opts.env ?? { TERM: "xterm-256color" },
     isStatusBarActive: () => false,
   });
@@ -163,17 +175,15 @@ describe("inc5-6 — three decision levels", () => {
     expect(decisionLevelPill("orange", { ...dot256, colors256: false }).styled).toBe("\x1b[93m●\x1b[0m");
   });
 
-  it("the Décisions zone carries the same pill on each line, no 'Bloquante' text nor cross", () => {
+  it("labels every level in the Décisions zone", () => {
     const out = new FakeTtyOut(120, 32);
     const p = panel(out, snapshot());
     // Select the portfolio row: its scope lists every decision.
     for (let i = 0; i < 4; i += 1) p.handleInput("\x1b[A", NO_CLI);
     const text = [...paintedRows(out).values()].join("\n");
-    expect(text).toContain("🔴 Claude Code · Which way do we go?");
-    expect(text).toContain("🟠 Pick the storage schema");
-    expect(text).toContain("🟡 Choose the index layout");
-    expect(text).not.toContain("Bloquante");
-    expect(text).not.toContain("Attendue");
+    expect(text).toContain("🔴 Tout bloqué · Claude Code · Which way do");
+    expect(text).toContain("🟠 Partielle · Pick the storage schema");
+    expect(text).toContain("🟡 Attendue · Choose the index layout");
     expect(text).not.toContain("✖");
   });
 
@@ -182,79 +192,119 @@ describe("inc5-6 — three decision levels", () => {
     const p = panel(out, snapshot(), { emoji: false, env: { TERM: "xterm-256color" } });
     for (let i = 0; i < 4; i += 1) p.handleInput("\x1b[A", NO_CLI);
     const raw = out.text();
-    expect(raw).toContain("\x1b[31m●\x1b[0m Claude Code");
-    expect(raw).toContain("\x1b[38;5;208m●\x1b[0m Pick the storage schema");
-    expect(raw).toContain("\x1b[33m●\x1b[0m Choose the index layout");
+    expect(raw).toContain("\x1b[31m●\x1b[0m Tout bloqué · Claude Code");
+    expect(raw).toContain("\x1b[38;5;208m●\x1b[0m Partielle · Pick the storage schema");
+    expect(raw).toContain("\x1b[33m●\x1b[0m Attendue · Choose the index layout");
     expect(raw).not.toMatch(/🔴|🟠|🟡/);
   });
 });
 
-describe("inc5-6 — inheritance of the most severe level, only when folded", () => {
-  it("a folded conductor shows its sub-agent's red; unfolded, each row shows its own level", () => {
+describe("single tree state sign", () => {
+  it.each(["blocked", "question"] as const)("renders a %s session in red without a Track decision", (status) => {
     const out = new FakeTtyOut(120, 32);
-    const p = panel(out, snapshot());
-    const lead = rowWith(out, "conductor · lead");
-    expect(lead).toContain("▸");
-    expect(lead).toMatch(/conductor · lead \(1\) 🔴/);
-    expect(rowWith(out, "agent · second")).toMatch(/second 🟠/);
-    // Unfolded workspace: only its own (unattributed) decision.
-    expect(rowWith(out, "ws-one")).toMatch(/▾ ws-one 🟡/);
-    // Unfolded portfolio: no pill of its own.
-    expect(rowWith(out, "Alpha")).not.toMatch(/🔴|🟠|🟡/);
-
-    const mark = out.chunks.length;
-    p.handleInput(" ", NO_CLI); // unfold the conductor
-    expect(rowWith(out, "conductor · lead", mark)).not.toMatch(/🔴|🟠|🟡/);
-    expect(rowWith(out, "helper", mark)).toMatch(/helper 🔴/);
+    panel(out, buildRightPanelSnapshot({
+      currentSessionId: "",
+      groups: [{ title: "Workshop", sessions: [{ id: "waiting", label: "terrace", status }] }],
+      decisions: [],
+    }));
+    expect(rowWith(out, "agent · terrace")).toMatch(/terrace\s+🔴$/u);
   });
 
-  it("a folded workspace and a folded portfolio show the red of a descendant", () => {
-    const out = new FakeTtyOut(120, 32);
-    const p = panel(out, snapshot());
-    p.handleInput("\x1b[A", NO_CLI); // workspace row
-    let mark = out.chunks.length;
-    p.handleInput("\x1b[D", NO_CLI); // fold it
-    expect(rowWith(out, "ws-one", mark)).toMatch(/▸ ws-one 🔴/);
-    expect([...paintedRows(out, mark).values()].join("\n")).not.toContain("agent · second");
-
-    const folded = new FakeTtyOut(120, 32);
-    panel(folded, snapshot(false));
-    expect(rowWith(folded, "Alpha")).toMatch(/▸ Alpha 🔴/);
-
-    // Without the CLI question, the folded portfolio inherits the orange.
-    const orangeOnly = new FakeTtyOut(120, 32);
-    panel(orangeOnly, snapshot(false, [ORANGE, YELLOW]));
-    expect(rowWith(orangeOnly, "Alpha")).toMatch(/▸ Alpha 🟠/);
-    mark = out.chunks.length;
-  });
-
-  it("the level pill follows the name; the state dot stays at the end of the row", () => {
+  it("displays every sign at the far right and leaves expanded group and plain repo rows blank", () => {
     const out = new FakeTtyOut(120, 32);
     panel(out, snapshot());
-    const row = rowWith(out, "agent · second").trimEnd();
-    expect(row).toMatch(/second 🟠\s+○$/);
+    for (const [name, sign] of [
+      ["⚑ ws-one · lead", "▶"],
+      ["builder · helper", "🔴"],
+      ["agent · second", "🟠"],
+      ["agent · third", "🟡"],
+      ["agent · fourth", "○"],
+      ["⚑ ws-three", "⬜"],
+    ]) {
+      const row = rowWith(out, name!);
+      const signs = row.match(/[🔴🟠🟡⬜○▶●]/gu);
+      expect(signs, row).toEqual([sign]);
+      expect(row.endsWith(sign!), row).toBe(true);
+      expect(panelDisplayColumns(row), row).toBe(47);
+    }
+    expect(rowWith(out, "fourth")).toContain("[non géré]");
+    expect(rowWith(out, "Alpha").trim()).toBe("▾ Alpha");
+    expect(rowWith(out, "▾ ws-two").trim()).toBe("▾ ws-two");
+    expect([...paintedRows(out).values()].join("\n")).not.toContain("conductor · lead");
+    expect(rowWith(out, "⚑ ws-one", 0, true)).toContain("\x1b[32m▶\x1b[0m");
+    expect(out.text()).not.toContain("\x1b[32m●");
   });
-});
 
-describe("inc5-6 — icons instead of bracketed state labels", () => {
-  it("▶ (green) for the session shown here and 📌 for a guarded one, next to the state dot", () => {
+  it.each([
+    [[RED, ORANGE, YELLOW], "🔴"],
+    [[ORANGE, YELLOW], "🟠"],
+    [[YELLOW], "🟡"],
+    [[], "⬜"],
+  ] as const)("a folded portfolio inherits the most severe descendant sign (%s)", (decisions, sign) => {
     const out = new FakeTtyOut(120, 32);
-    panel(out, snapshot(true, []));
-    const row = rowWith(out, "conductor · lead");
-    expect(row).not.toContain("[ici]");
-    expect(row).not.toContain("[gardée]");
-    expect(row.trimEnd()).toMatch(/▶📌 ●$/);
-    const raw = rowWith(out, "conductor · lead", 0, true);
-    expect(raw).toContain("\x1b[32m▶\x1b[0m");
+    panel(out, snapshot(false, decisions));
+    expect(rowWith(out, "Alpha")).toMatch(new RegExp(sign + "$", "u"));
+    expect([...paintedRows(out).values()].join("\n")).not.toContain("⚑ ws-one");
   });
 
-  it("ASCII fallback without emoji: > (green) and #", () => {
-    const style = { emoji: false, monochrome: false, colors256: false };
-    const { icons, labels } = iconizeRowTags(["ici", "gardée", "arrêt manuel", "custom note"], style);
-    expect(icons.map((i) => i.plain)).toEqual([">", "#"]);
-    expect(icons[0]!.styled).toBe("\x1b[32m>\x1b[0m");
-    // The owner stop is already the ⏸ state dot; an unknown label keeps its text.
+  it("uses the repo chevron to fold its children and the name to open the conductor", () => {
+    const out = new FakeTtyOut(120, 32);
+    const p = panel(out, snapshot());
+    const row = [...paintedRows(out)].find(([, text]) => text.includes("⚑ ws-one"))![0];
+    const click = (x: number) => p.handleInput(
+      "\x1b[<0;" + x + ";" + row + "M\x1b[<0;" + x + ";" + row + "m",
+      NO_CLI,
+    ).actions;
+    const mark = out.chunks.length;
+    expect(click(3)).toEqual([{
+      type: "toggle-workspace", groupKey: "id:01ARZ3NDEKTSV4RRFFQ69G5A01", workspace: "ws-one", expanded: false,
+    }]);
+    expect(rowWith(out, "⚑ ws-one", mark)).toMatch(/▸ ⚑ ws-one · lead\s+📌🔴$/u);
+    expect([...paintedRows(out, mark).values()].join("\n")).not.toMatch(/helper|agent · second/);
+    expect(click(9)).toEqual([{ type: "activate-session", index: 0, sessionId: "s-lead" }]);
+    expect(p.handleInput("\r", NO_CLI).actions).toEqual([{ type: "activate-session", index: 0, sessionId: "s-lead" }]);
+    p.handleInput("\x1b[C", NO_CLI);
+    expect(rowWith(out, "⚑ ws-one")).toMatch(/▾ ⚑ ws-one · lead\s+📌 ▶$/u);
+  });
+
+  it("a plain repo inherits only when folded, with a non-running child ahead of a running one", () => {
+    const out = new FakeTtyOut(120, 32);
+    const p = panel(out, snapshot());
+    const row = [...paintedRows(out)].find(([, text]) => text.includes("▾ ws-two"))![0];
+    p.handleInput("\x1b[<0;3;" + row + "M", NO_CLI);
+    expect(rowWith(out, "▸ ws-two")).toMatch(/▸ ws-two\s+○$/u);
+
+    const folded = new FakeTtyOut(120, 32);
+    const snap = snapshot(false, []);
+    panel(folded, { ...snap, workspaces: snap.workspaces.map((ws) => ({ ...ws, pinned: [] })) });
+    expect(rowWith(folded, "Alpha")).toMatch(/▸ Alpha\s+○$/u);
+  });
+
+  it("keeps the displayed conductor highlighted when the tree cursor moves, with no display badge", () => {
+    const out = new FakeTtyOut(120, 32);
+    const p = panel(out, snapshot());
+    p.handleInput("\x1b[A", NO_CLI);
+    expect(rowWith(out, "⚑ ws-one", 0, true)).toContain("\x1b[7m  ▾ ⚑ ws-one");
+    expect(rowWith(out, "Alpha", 0, true)).toContain("\x1b[4m▾ Alpha");
+    expect(rowWith(out, "⚑ ws-one")).not.toContain("[ici]");
+    const { icons, labels } = iconizeRowTags(
+      ["ici", "gardée", "arrêt manuel", "custom note"],
+      { emoji: false, monochrome: false, colors256: false },
+    );
+    expect(icons.map((icon) => icon.plain)).toEqual(["#"]);
     expect(labels).toEqual(["custom note"]);
+  });
+
+  it("preserves the far-right column when the terminal mismeasures orange and the stop square", () => {
+    const out = new FakeTtyOut(120, 32);
+    panel(out, snapshot(), {
+      glyphWidthOracle: (glyph) => glyph === "🟠" || glyph === "⬜" ? 1 : panelDisplayColumns(glyph),
+    });
+    for (const [name, sign] of [["agent · second", "●"], ["⚑ ws-three", "[]"]]) {
+      const row = rowWith(out, name!);
+      expect(row.endsWith(sign!)).toBe(true);
+      expect(panelDisplayColumns(row)).toBe(47);
+    }
   });
 });
 
@@ -363,7 +413,7 @@ describe("inc5-6 — CLI questions become red decisions of their session", () =>
         decisions,
       }),
     );
-    expect(rowWith(out, "agent · asker")).toMatch(/asker 🔴/);
+    expect(rowWith(out, "agent · asker")).toMatch(/asker\s+🔴$/u);
 
     // Answered: the screen no longer shows the question.
     screen = "● Deploying to staging\n\n✻ Working… (2s · esc to interrupt)";
