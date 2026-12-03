@@ -1,7 +1,8 @@
+import { randomBytes } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
-import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertAgentLaunchModel, assertAgentLaunchPrompt } from "./agent-launch-args.js";
 import { scrubCallerSessionEnv } from "./caller-session-env.js";
@@ -16,6 +17,22 @@ const FAILURE_CODE = "vibe-headless-refused";
 
 export type VibeDelegationCheck = (lane: string, main: string) => void;
 
+/**
+ * Exclusive workspace claim, held from before the launch until the supervisor
+ * publishes its receipt. `holder` and `token` bind the claim to one launcher:
+ * the supervisor re-reads them to prove the reservation it inherited is its own
+ * and was not forged by a direct invocation. `delegation` carries the proof the
+ * launcher obtained from its authorize callback, so the supervisor re-checks the
+ * authorization instead of trusting its argv.
+ */
+type VibeReservation = {
+  readonly lane: string;
+  readonly main: string;
+  readonly holder: number;
+  readonly token: string;
+  readonly delegation: { readonly depth: number };
+};
+
 type VibeRun = {
   workspace: string;
   name: string;
@@ -26,6 +43,8 @@ type VibeRun = {
   detached: boolean;
   h2aSidecar: boolean;
   delegationEnv?: Readonly<NodeJS.ProcessEnv>;
+  /** Live-session probe used by the exclusive reservation; defaults to no occupant. */
+  liveSessions?: (lane: string) => readonly string[];
 };
 
 function vibeIdleTimeout(value: number = DEFAULT_IDLE_MS): number {
@@ -75,6 +94,105 @@ function buildEnvironment(lane: string, temp: string, depth: number): NodeJS.Pro
     H2A_SESSION_CLASS: "background", [DEPTH_ENV]: childDepthEnvValue(depth), VIBE_ENABLE_MCP: "false", VIBE_MCP_SERVERS: "[]" };
 }
 
+const MCP_REFUSAL = "Vibe headless cannot auto-approve while a Vibe config layer still enables MCP servers";
+
+/**
+ * Vibe merges its layers user TOML < trusted project TOML < environment <
+ * overrides < org-enforced managed config, so `VIBE_ENABLE_MCP=false` is only
+ * the environment layer: a project `.vibe/config.toml` in the lane, the user
+ * `~/.vibe/config.toml`, or an org-served config can re-enable an h2a server
+ * above it. Auto-approval is granted only when no reachable file layer can
+ * attach one. Regex inspection, like the repo's other TOML readers: a value we
+ * cannot read counts as "may attach" and refuses.
+ */
+function tomlEnablesMcp(body: string): boolean {
+  if (/^\s*enable_mcp\s*=\s*(?:true|1)\s*$/m.test(body)) return true;
+  // A JSON-style `mcp_servers = [...]` array always attaches.
+  if (/^\s*mcp_servers\s*=\s*\[/m.test(body)) return true;
+  // Table form: one block per server. A block is inert only when it is
+  // explicitly `disabled = true`; every other block may attach.
+  const blocks = body.split(/^\s*\[\[?\s*mcp_servers\b[^\n]*$/m).slice(1);
+  if (blocks.length === 0) return false;
+  return blocks.some(block => !/^\s*disabled\s*=\s*true\s*$/m.test(block.split(/^\s*\[/m)[0]!));
+}
+
+function readOptional(path: string): string | undefined {
+  try { return readFileSync(path, "utf8"); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new Error(MCP_REFUSAL);
+  }
+}
+
+function vibeConfigLayers(lane: string, env: Readonly<NodeJS.ProcessEnv>): { toml: string[]; managedCache: string } {
+  const home = env.VIBE_HOME && env.VIBE_HOME.trim() ? env.VIBE_HOME : join(homedir(), ".vibe");
+  return { toml: [join(lane, ".vibe", "config.toml"), join(home, "config.toml")], managedCache: join(home, "managed_config_cache.json") };
+}
+
+export function assertNoEffectiveMcpConfig(lane: string, env: Readonly<NodeJS.ProcessEnv> = process.env): void {
+  const layers = vibeConfigLayers(lane, env);
+  for (const path of layers.toml) {
+    const body = readOptional(path);
+    if (body !== undefined && tomlEnablesMcp(body)) throw new Error(MCP_REFUSAL);
+  }
+  // The managed cache stores the org TOML, applied at the highest priority.
+  const cached = readOptional(layers.managedCache);
+  if (cached === undefined) return;
+  let parsed: unknown;
+  try { parsed = JSON.parse(cached); }
+  catch { throw new Error(MCP_REFUSAL); }
+  const managed = parsed as { state?: unknown; toml?: unknown } | null;
+  if (managed?.state === "enabled" && typeof managed.toml === "string" && tomlEnablesMcp(managed.toml)) {
+    throw new Error(MCP_REFUSAL);
+  }
+}
+
+function randomToken(): string {
+  return randomBytes(16).toString("hex");
+}
+
+function processAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return false;
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+}
+
+function assertNoOccupant(lane: string, liveSessions: readonly string[]): void {
+  if (liveSessions.length > 0) {
+    throw new Error(`This worktree already hosts a live session (${liveSessions.join(", ")}); Vibe headless needs an exclusive worktree`);
+  }
+}
+
+/**
+ * Exclusive per-worktree claim. `mkdir` is the only atomic primitive available
+ * without a lock daemon, and a previous supervisor that died without cleaning
+ * up would otherwise wedge the worktree forever: a claim whose holder is gone
+ * is reaped once, then re-created with `wx` semantics.
+ */
+function reserveWorktree(lane: string, main: string, temp: string, depth: number): VibeReservation {
+  const active = join(temp, "vibe-active");
+  const claim = join(active, "claim");
+  const reservation: VibeReservation = { lane, main, holder: process.pid, token: randomToken(), delegation: { depth } };
+  try { mkdirSync(active, { mode: 0o700 }); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    const previous = readOptional(claim);
+    let holder: number | undefined;
+    try { holder = previous === undefined ? undefined : (JSON.parse(previous) as { holder?: number }).holder; }
+    catch { throw new Error("This worktree holds an unreadable Vibe run reservation in .tmp/vibe-active"); }
+    if (holder === undefined) throw new Error("This worktree already has a Vibe run reservation in .tmp/vibe-active");
+    if (processAlive(holder)) throw new Error("This worktree already has a Vibe run reservation in .tmp/vibe-active");
+    rmSync(active, { recursive: true, force: true });
+    mkdirSync(active, { mode: 0o700 });
+  }
+  try { writeFileSync(claim, `${JSON.stringify({ ...reservation, claimedAt: Date.now() })}\n`, { mode: 0o600, flag: "wx" }); }
+  catch (error) {
+    rmSync(active, { recursive: true, force: true });
+    throw error;
+  }
+  return reservation;
+}
+
 export function buildVibeHeadlessArgs(promptFile: string, workspace: string, model?: string, effort?: string): string[] {
   if (model !== undefined) assertAgentLaunchModel(model);
   return ["--prompt-file", promptFile, ...(model ? ["--model", model] : []),
@@ -84,7 +202,7 @@ export function buildVibeHeadlessArgs(promptFile: string, workspace: string, mod
 
 export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegationCheck, onSpawn?: (pid: number) => void) {
   let runDir: string | undefined;
-  let active: string | undefined;
+  let reserved: string | undefined;
   try {
     if (process.platform !== "linux") throw new Error("Vibe headless currently requires the Linux process watchdog");
     if (!run.detached) throw new Error("Vibe headless requires --no-attach");
@@ -96,22 +214,25 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
     const idleMs = vibeIdleTimeout(run.idleTimeoutMs);
     const { lane, main } = dedicatedWorktree(run.workspace);
     authorize(lane, main);
+    // An occupied worktree and a re-enabled MCP layer are both refused before
+    // anything is created, so a refusal leaves no partial run tree behind.
+    assertNoOccupant(lane, run.liveSessions?.(lane) ?? []);
+    // Auto-approval is only safe when no Vibe layer above our environment can
+    // re-attach an MCP server.
+    assertNoEffectiveMcpConfig(lane, run.delegationEnv ?? process.env);
     const temp = localDirectory(lane, ".tmp");
     const runs = localDirectory(localDirectory(lane, ".h2a"), "runs");
     const directory = join(runs, run.name);
     const promptFile = join(directory, "prompt");
     const args = buildVibeHeadlessArgs(promptFile, lane, run.model, run.effort);
-    try { mkdirSync(join(temp, "vibe-active"), { mode: 0o700 }); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error("This worktree already has a Vibe run reservation in .tmp/vibe-active");
-      throw error;
-    }
-    active = join(temp, "vibe-active");
+    const reservation = reserveWorktree(lane, main, temp, depth);
+    reserved = join(temp, "vibe-active");
     // Exclusive name reservation shared by MCP and CLI. A prior receipt is immutable.
     mkdirSync(directory, { mode: 0o700 });
     runDir = directory;
     writeFileSync(promptFile, run.prompt, { mode: 0o600, flag: "wx" });
-    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), directory, String(idleMs), ...args], {
+    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), directory, String(idleMs),
+      JSON.stringify(reservation), ...args], {
       cwd: lane, detached: true, env: buildEnvironment(lane, temp, depth), stdio: "ignore",
     });
     const pid = await new Promise<number>((resolvePid, reject) => {
@@ -120,7 +241,7 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
     });
     child.unref();
     runDir = undefined; // The supervisor exclusively owns the output and prompt from here.
-    active = undefined;
+    reserved = undefined;
     try { onSpawn?.(pid); } catch { /* A started supervisor still owns its durable receipt. */ }
     return { kind: "h2a.run.result", version: 1, apiVersion: "h2a.run/v1", ok: true, state: "started",
       session: { id: run.name, host: "process", profile: "vibe", workspace: lane, mode: "headless",
@@ -129,7 +250,7 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
       attach: null, logs: { path: join(directory, "output.log"), stderr: join(directory, "stderr.log") },
       result: { path: join(directory, "result.json") } } as const;
   } catch (error) {
-    if (active) rmSync(active, { recursive: true, force: true });
+    if (reserved) rmSync(reserved, { recursive: true, force: true });
     if (runDir) rmSync(runDir, { recursive: true, force: true });
     const message = (error as NodeJS.ErrnoException).code === "EEXIST"
       ? "Vibe headless name already exists in this worktree; choose a new name" : (error as Error).message;
@@ -153,7 +274,41 @@ export function createVibeIdleWatchdog(idleMs: number) {
   };
 }
 
-async function supervise(directory: string, idleMs: number, args: string[]): Promise<void> {
+/**
+ * The supervisor is a separate executable entry point, so it re-proves what the
+ * launcher proved instead of trusting inherited argv: a direct invocation gets
+ * the same workspace guard, the same claim identity and a run directory that
+ * belongs to the lane it claims to supervise.
+ */
+function proveReservation(directory: string, serialized: string): { lane: string; main: string; active: string } {
+  const refusal = "Vibe headless supervisor requires a valid worktree reservation";
+  let reservation: VibeReservation;
+  try { reservation = JSON.parse(serialized) as VibeReservation; }
+  catch { throw new Error(refusal); }
+  const lane = realpathSync(process.cwd());
+  if (reservation.lane !== lane || !/^[0-9a-f]{32}$/.test(reservation.token ?? "") ||
+      !Number.isSafeInteger(reservation.holder) || reservation.holder <= 1) throw new Error(refusal);
+  const { lane: provenLane, main } = dedicatedWorktree(lane);
+  if (provenLane !== lane || main !== reservation.main) throw new Error(refusal);
+  const active = join(lane, ".tmp", "vibe-active");
+  let claim: VibeReservation & { claimedAt?: number };
+  try { claim = JSON.parse(readFileSync(join(active, "claim"), "utf8")); }
+  catch { throw new Error(refusal); }
+  if (claim.token !== reservation.token || claim.holder !== reservation.holder || claim.lane !== lane || claim.main !== main) {
+    throw new Error(refusal);
+  }
+  // Re-check the delegation proof the launcher recorded: a direct invocation can
+  // copy a claim file but cannot make an exhausted budget allow a launch.
+  const delegation = claim.delegation;
+  if (!delegation || !Number.isSafeInteger(delegation.depth) || !canDelegateAtDepth(delegation.depth)) {
+    throw new Error("Vibe headless supervisor requires an authorized conductor or swarm with delegation budget");
+  }
+  const runs = join(lane, ".h2a", "runs");
+  if (dirname(directory) !== runs) throw new Error(refusal);
+  return { lane, main, active };
+}
+
+async function supervise(directory: string, idleMs: number, serialized: string, args: string[]): Promise<void> {
   const stdout = join(directory, "output.log");
   const stderr = join(directory, "stderr.log");
   let state: "done" | "failed" | "stalled" = "failed";
@@ -162,13 +317,16 @@ async function supervise(directory: string, idleMs: number, args: string[]): Pro
   let error: string | undefined;
   let stdoutFd: number | undefined;
   let stderrFd: number | undefined;
+  let active: string | undefined;
   try {
-    const lane = realpathSync(process.cwd());
-    const temp = join(lane, ".tmp");
+    const proven = proveReservation(directory, serialized);
+    active = proven.active;
+    const temp = join(proven.lane, ".tmp");
     if (realpathSync(temp) !== temp || [process.env.TMPDIR, process.env.TMP, process.env.TEMP].some(path => path !== temp) ||
         process.env.VIBE_ENABLE_MCP !== "false" || process.env.VIBE_MCP_SERVERS !== "[]") {
       throw new Error("Vibe headless requires worktree-local temporary storage and MCP disabled");
     }
+    assertNoEffectiveMcpConfig(proven.lane, process.env);
     // The supervisor is the only writer of this run's private files.
     stdoutFd = openSync(stdout, "wx", 0o600);
     stderrFd = openSync(stderr, "wx", 0o600);
@@ -232,10 +390,10 @@ async function supervise(directory: string, idleMs: number, args: string[]): Pro
     ...(error ? { error, code: state === "stalled" ? "vibe-stalled" : "vibe-process-failed", retrySafe: false } : {}) })}\n`,
   { mode: 0o600, flag: "wx" });
   renameSync(temporary, final);
-  rmSync(join(process.cwd(), ".tmp", "vibe-active"), { recursive: true, force: true });
+  if (active) rmSync(active, { recursive: true, force: true });
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const [, , directory, idleMs, ...args] = process.argv;
-  if (directory && idleMs) await supervise(directory, Number(idleMs), args);
+  const [, , directory, idleMs, serialized, ...args] = process.argv;
+  if (directory && idleMs && serialized) await supervise(directory, Number(idleMs), serialized, args);
 }

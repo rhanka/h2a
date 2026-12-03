@@ -24,17 +24,24 @@ function fixture(t) {
 const delegation = { origin: "mcp:h2a_run", delegatorInstance: "codex:fixture:aaaaaaaaaaaa", delegatorTmuxSession: "h2a-fixture" };
 const workspaceId = "ws:aaaaaaaa-aaaa-5aaa-8aaa-aaaaaaaaaaaa";
 
-test("headless Vibe is the detached build default and keeps explicit interactive requests", t => {
+test("headless Vibe needs an explicit build role and keeps the interactive default", t => {
   const { root, workspace } = fixture(t);
   const args = { profile: "vibe", name: "fixture-vibe", workspace, prompt: "Fictitious brief", background: true, model: "GLM" };
-  const request = validateH2aRunRequest(args, root);
+  // No role: a plain detached session stays interactive, so a resume remains possible.
+  const plain = validateH2aRunRequest(args, root);
+  assert.equal(plain.headless, false);
+  assert.equal(plain.h2aSidecar, true);
+  assert.ok(buildH2aRunInvocation(plain, "/fictional/h2a").args.includes("--interactive"));
+  assert.equal(validateH2aRunRequest({ ...args, role: "review" }, root).headless, false);
+  const request = validateH2aRunRequest({ ...args, role: "build" }, root);
   assert.equal(request.headless, true);
   assert.equal(request.h2aSidecar, false);
   assert.equal(request.model, "GLM");
-  assert.throws(() => validateH2aRunRequest({ ...args, h2aSidecar: true }, root), /sidecar/);
+  assert.equal(validateH2aRunRequest({ ...args, role: "build", headless: false }, root).headless, false);
+  assert.throws(() => validateH2aRunRequest({ ...args, role: "build", h2aSidecar: true }, root), /sidecar/);
   assert.throws(() => validateH2aRunRequest({ ...args, role: "review", headless: true }, root), /delegated builds/);
-  assert.throws(() => validateH2aRunRequest({ ...args, idleTimeoutMs: 1 }, root), /idleTimeoutMs/);
-  assert.match(handleH2aRun(args, root, () => assert.fail("must not launch without delegation")).error, /authenticated conductor or swarm/);
+  assert.throws(() => validateH2aRunRequest({ ...args, role: "build", idleTimeoutMs: 1 }, root), /idleTimeoutMs/);
+  assert.match(handleH2aRun({ ...args, role: "build" }, root, () => assert.fail("must not launch without delegation")).error, /authenticated conductor or swarm/);
   const interactive = validateH2aRunRequest({ ...args, headless: false }, root);
   assert.equal(interactive.h2aSidecar, true);
   assert.ok(buildH2aRunInvocation(interactive, "/fictional/h2a").args.includes("--interactive"));
@@ -71,7 +78,7 @@ test("the same MCP request returns the Vibe stalled receipt with output paths", 
   const result = { path: join(runDir, "result.json") };
   let starts = 0;
   const launch = createH2aRunLauncher(() => { starts++; return { state: "started", logs, result }; });
-  const args = { profile: "vibe", name: "fixture-vibe", workspace, prompt: "Fictitious brief", background: true };
+  const args = { profile: "vibe", name: "fixture-vibe", workspace, prompt: "Fictitious brief", background: true, role: "build" };
   assert.equal(handleH2aRun(args, root, launch, delegation).state, "started");
   writeFileSync(result.path, JSON.stringify({ kind: "h2a.run.failure", version: 1, state: "stalled", code: "vibe-stalled" }));
   assert.deepEqual(handleH2aRun(args, root, launch, delegation), {
