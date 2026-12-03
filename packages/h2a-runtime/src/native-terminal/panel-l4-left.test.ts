@@ -81,7 +81,7 @@ function findLeftPanelAgentRow(rawOutput: string, label: string): number {
       !text.includes("[Décisions]") &&
       !text.includes("[Suivi]") &&
       (text.includes(`· ${label}`) || text.includes(`·${label}`) ||
-        text.trimStart().toLowerCase().replace(/^[▾▸] /u, "").startsWith(`⚑ ${label.toLowerCase()} `))
+        text.trimStart().toLowerCase().replace(/^[▾▸] /u, "").startsWith(`${label.toLowerCase()} `))
     ) {
       return rowNum;
     }

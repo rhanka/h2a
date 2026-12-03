@@ -354,7 +354,7 @@ describe.each(MODES)("swarm cases — $name", ({ consultationMode }) => {
     );
     const ws = s.workspaces.find((w) => w.title === "Swarm portfolio")!;
     const unmanaged = ws.sessions.filter((r) => r.unmanaged === true);
-    expect(unmanaged.map((r) => [r.id, r.tool, r.project])).toEqual([
+    expect(unmanaged.map((r) => [r.id, r.tool, r.project]).sort()).toEqual([
       ["unmanaged:7002", "claude", "ws-alpha"],
       ["unmanaged:7010", "codex", "ws-alpha"],
     ]);
@@ -428,9 +428,11 @@ describe("swarm case (a) rendering: every configured workspace has its line", ()
     }
   }
 
-  it("paints an empty configured workspace line next to a live one, and the unmanaged tag", async () => {
+  it("paints a standalone agent's worktree and branch, and keeps an agent with missing metadata", async () => {
     const home = makeHome("render");
     for (const p of ["ws-alpha", "ws-beta"]) mkdirSync(join(home, "src", p), { recursive: true });
+    mkdirSync(join(home, "src", "ws-alpha", ".git"));
+    writeFileSync(join(home, "src", "ws-alpha", ".git", "HEAD"), "ref: refs/heads/prepare-index\n");
     const registryPath = join(home, "registry.json");
     writeFileSync(registryPath, JSON.stringify({ version: 1, entries: [] }));
     const snapshot = await buildLiveRightPanelSnapshot({
@@ -444,7 +446,10 @@ describe("swarm case (a) rendering: every configured workspace has its line", ()
       trackSources: [],
       listTmux: async () => ({ known: true, sessions: [] }),
       collectNative: async () => inventory([]),
-      unmanagedProbe: procTable([{ pid: 8002, ppid: 8001, argv: ["claude"], cwd: join(home, "src", "ws-alpha") }]),
+      unmanagedProbe: procTable([
+        { pid: 8002, ppid: 8001, argv: ["claude", "--model", "fixture-model"], cwd: join(home, "src", "ws-alpha") },
+        { pid: 8003, ppid: 8001, argv: ["codex"] },
+      ]),
     });
     const out = new Out(120, 30);
     const panel = new RightPanelController({
@@ -452,6 +457,7 @@ describe("swarm case (a) rendering: every configured workspace has its line", ()
       snapshot,
       consultationMode: true,
       autoWidth: true,
+      emoji: true,
       side: "left",
       isStatusBarActive: () => false,
     });
@@ -460,8 +466,9 @@ describe("swarm case (a) rendering: every configured workspace has its line", ()
     const text = out.plain();
     expect(text).toContain("ws-alpha");
     expect(text).toContain("ws-beta");
-    expect(text).toContain("claude pid 8002");
-    expect(text).toContain("non géré");
+    expect(text).toMatch(/ws-alpha · prepare-index\s+✴️○/u);
+    expect(text).toMatch(/Mission inconnue\s+🌀○/u);
+    expect(text).not.toMatch(/800[23]|non géré|📌/u);
   });
 
   it("never activates an unmanaged row (ids are not session names)", () => {

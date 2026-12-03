@@ -243,6 +243,7 @@ export type RightPanelExtraRow = Readonly<{
 export type RightPanelSession = Readonly<{
   id: string;
   label: string;
+  mission?: string;
   status: RightPanelSessionStatus;
   delegated?: boolean;
   /** Last activity of the session, for "most recent of the first group" (S1). */
@@ -273,6 +274,7 @@ export type RightPanelSession = Readonly<{
   /** Explicit workspace display name when provided; derived from `project` otherwise. */
   workspace?: string | undefined;
   tool?: string;
+  identityDetails?: readonly RightPanelExtraRow[];
   /** Declared agent role (`conductor`, `builder`, `archi`, …, fallback `"agent"`; `ARCH.md §3`). */
   role?: string | undefined;
   /**
@@ -355,6 +357,8 @@ export type RightPanelPinnedRow = Readonly<{
         pid?: number | undefined;
       }>
     | undefined;
+  /** CLI of the live or registered session, when known. */
+  tool?: string | undefined;
   /** Exact relaunch tokens when stopped and resolvable; absent if unresolved. */
   relaunch?: RightPanelRestorableRow["relaunch"] | undefined;
   /** Transient launch state after the owner clicks to open this session. */
@@ -601,7 +605,7 @@ export type RightPanelAction =
 
 export type RightPanelGlyphWidthOracle = (glyph: string) => number;
 
-const OWNER_STOP_SIGN = "⬜";
+const OWNER_STOP_SIGN = "■";
 
 const GLYPHS: Record<
   RightPanelSessionStatus,
@@ -627,7 +631,7 @@ const FALLBACK_GLYPHS: Record<RightPanelSessionStatus, string> = {
   running: ">",
   idle: "o",
   waiting: "~",
-  paused: "[]",
+  paused: "#",
   blocked: "x",
   failed: "x",
   question: "?",
@@ -643,7 +647,7 @@ export function sessionStatusGlyph(status: RightPanelSessionStatus) {
  * Resolve a status glyph verified against an optional terminal width oracle
  * (`PANEL §10`, `14-L1.md` Étape 4). If the oracle reports a different column
  * width than F6 `panelDisplayColumns`, substitutes the stable text fallback
- * (e.g. `[]` for `paused`) instead of padding around a broken glyph.
+ * (e.g. `#` for `paused`) instead of padding around a broken glyph.
  */
 export function resolveStatusGlyph(
   status: RightPanelSessionStatus,
@@ -652,16 +656,18 @@ export function resolveStatusGlyph(
   const base = GLYPHS[status] ?? GLYPHS.unknown;
   if (!widthOracle) return base;
   const expected = panelDisplayColumns(base.symbol);
-  let measured: number;
-  try {
-    measured = widthOracle(base.symbol);
-  } catch {
-    measured = -1;
-  }
-  if (measured !== expected) {
+  if (checkedGlyphWidth(base.symbol, widthOracle) !== expected) {
     return { ...base, symbol: FALLBACK_GLYPHS[status] ?? FALLBACK_GLYPHS.unknown };
   }
   return base;
+}
+
+function checkedGlyphWidth(glyph: string, oracle?: RightPanelGlyphWidthOracle): number {
+  try {
+    return oracle ? oracle(glyph) : panelDisplayColumns(glyph);
+  } catch {
+    return -1;
+  }
 }
 
 type RightPanelConfigLike = {
@@ -873,14 +879,15 @@ export function strongestDecisionLevel(
   return best;
 }
 
-/** How the level pill and the row icons are drawn on this terminal. */
+/** How state signs and row icons are drawn on this terminal. */
 export type RightPanelGlyphStyle = Readonly<{
-  /** Colored emoji (🔴 🟠 🟡 📌) are drawn; otherwise ANSI-colored `●` and ASCII. */
+  /** Enable CLI marks and emoji variants of auxiliary badges. */
   emoji: boolean;
   /** No SGR color at all (`NO_COLOR`, `TERM=dumb`). */
   monochrome: boolean;
   /** 256-color palette available (orange = color 208), else bright yellow. */
   colors256: boolean;
+  trueColor?: boolean;
 }>;
 
 /** Default OFF only for terminals known not to draw colored emoji. */
@@ -898,10 +905,13 @@ export function resolvePanelColors256(env: NodeJS.ProcessEnv = process.env): boo
   return /256|direct|truecolor/i.test(env.TERM ?? "");
 }
 
-const LEVEL_EMOJI: Readonly<Record<RightPanelDecisionLevel, string>> = {
-  red: "🔴",
-  orange: "🟠",
-  yellow: "🟡",
+const CLI_MARKS: Readonly<Record<string, string>> = {
+  claude: "✴️",
+  codex: "🌀",
+  muse: "Ⓜ️",
+  gemini: "✨",
+  agy: "✨",
+  vibe: "🐱",
 };
 
 const DECISION_LEVEL_LABEL: Readonly<Record<RightPanelDecisionLevel, string>> = {
@@ -911,6 +921,15 @@ const DECISION_LEVEL_LABEL: Readonly<Record<RightPanelDecisionLevel, string>> = 
 };
 
 type TreeState = RightPanelDecisionLevel | "paused" | "idle" | "running";
+
+const STATE_RGB: Readonly<Record<TreeState, string>> = {
+  red: "255;75;75",
+  orange: "255;154;31",
+  yellow: "255;212;0",
+  paused: "255;255;255",
+  idle: "189;179;186",
+  running: "62;196;109",
+};
 
 const TREE_STATE_RANK: Readonly<Record<TreeState, number>> = {
   running: 0,
@@ -949,20 +968,25 @@ export function decisionLevelSgr(level: RightPanelDecisionLevel, colors256: bool
   return "\x1b[33m";
 }
 
-/** The level pill: a colored emoji, or a `●` in ANSI color as fallback. */
-export function decisionLevelPill(
-  level: RightPanelDecisionLevel,
+/** A one-cell sign shared by tree states and the decision list. */
+export function stateSign(
+  state: TreeState,
   style: RightPanelGlyphStyle,
+  widthOracle?: RightPanelGlyphWidthOracle,
 ): { plain: string; styled: string } {
-  if (style.emoji) {
-    const glyph = LEVEL_EMOJI[level];
-    return { plain: glyph, styled: glyph };
+  let plain: string;
+  let ansi: string;
+  if (state === "red" || state === "orange" || state === "yellow") {
+    const dot = style.monochrome ? LEVEL_MONO_DOT[state] : "●";
+    plain = checkedGlyphWidth(dot, widthOracle) === 1 ? dot : { red: "!", orange: ":", yellow: "." }[state];
+    ansi = decisionLevelSgr(state, style.colors256);
+  } else {
+    const glyph = resolveStatusGlyph(state, widthOracle);
+    plain = glyph.symbol;
+    ansi = glyph.ansi;
   }
-  if (style.monochrome) {
-    const glyph = LEVEL_MONO_DOT[level];
-    return { plain: glyph, styled: glyph };
-  }
-  return { plain: "●", styled: `${decisionLevelSgr(level, style.colors256)}●\x1b[0m` };
+  const color = style.trueColor ? `\x1b[38;2;${STATE_RGB[state]}m` : ansi;
+  return { plain, styled: style.monochrome ? plain : `${color}${plain}\x1b[0m` };
 }
 
 /**
@@ -971,9 +995,6 @@ export function decisionLevelPill(
 type RowIcon = Readonly<{ emoji: string; ascii: string; sgr: string }>;
 
 const TAG_ICONS: Readonly<Record<string, RowIcon>> = {
-  gardée: { emoji: "📌", ascii: "#", sgr: "\x1b[36m" },
-  manuel: { emoji: "📌", ascii: "#", sgr: "\x1b[36m" },
-  "manual-only": { emoji: "📌", ascii: "#", sgr: "\x1b[36m" },
   ailleurs: { emoji: "↗", ascii: "^", sgr: "\x1b[2m" },
   "effet inconnu": { emoji: "⚠", ascii: "!", sgr: "\x1b[33m" },
   indisponible: { emoji: "⚠", ascii: "!", sgr: "\x1b[33m" },
@@ -989,6 +1010,10 @@ const TAG_ICONS: Readonly<Record<string, RowIcon>> = {
 const HIDDEN_TREE_TAGS: ReadonlySet<string> = new Set([
   "ici",
   "arrêt manuel",
+  "gardée",
+  "manuel",
+  "manual-only",
+  "non géré",
 ]);
 
 export function rowIconFor(tag: string): RowIcon | undefined {
@@ -1705,22 +1730,6 @@ function truncate(text: string, width: number): string {
   return truncateFit(text, width, true);
 }
 
-function formatSessionBadges(session: RightPanelSession): string {
-  const tags: string[] = [];
-  if (session.unmanaged) tags.push("non géré");
-  if (session.displayedHere) tags.push("ici");
-  if (session.controlledElsewhere) tags.push("ailleurs");
-  if (session.compatGuard) tags.push("gardée");
-  if (session.draftRecovery && session.draftRecovery !== "none") {
-    tags.push(session.draftRecovery === "saved-for-recovery" ? "récup" : session.draftRecovery);
-  }
-  if (session.draftCapability === "refused-no-draft-adapter") {
-    tags.push("D:refus");
-  }
-  if (session.extraBadges) tags.push(...session.extraBadges);
-  return tags.length > 0 ? ` [${tags.join(",")}]` : "";
-}
-
 /** Canonical reason ids of the station plan; any other reason is a raw plan code. */
 const RESTORABLE_CANONICAL_REASONS: ReadonlySet<string> = new Set([
   "launch",
@@ -2083,8 +2092,6 @@ function pinStatusAndTags(pin: RightPanelPinnedRow): {
 
 function sessionTagsArray(session: RightPanelSession): string[] {
   const tags: string[] = [];
-  if (session.unmanaged) tags.push("non géré");
-  if (session.compatGuard) tags.push("gardée");
   if (session.draftRecovery && session.draftRecovery !== "none") {
     tags.push(session.draftRecovery === "saved-for-recovery" ? "récup" : session.draftRecovery);
   }
@@ -2165,13 +2172,13 @@ function formatAgentOrSubagentLine(args: {
   indent: string;
   foldSymbol?: string | undefined;
   reserveFold?: boolean | undefined;
-  role?: string | undefined;
+  cliMark?: { glyph: string; width: number } | undefined;
   title: string;
   minTitleCols?: number | undefined;
   countSuffix?: string | undefined;
   tags: readonly string[];
   elsewhere?: boolean | undefined;
-  sign: ReturnType<typeof decisionLevelPill> | undefined;
+  sign: ReturnType<typeof stateSign> | undefined;
   rowSgr: string;
   glyphStyle: RightPanelGlyphStyle;
 }): { text: string; foldEndRelCol: number } {
@@ -2180,7 +2187,7 @@ function formatAgentOrSubagentLine(args: {
     indent,
     foldSymbol,
     reserveFold,
-    role,
+    cliMark,
     title,
     minTitleCols = 2,
     countSuffix = "",
@@ -2196,42 +2203,30 @@ function formatAgentOrSubagentLine(args: {
 
   const { icons, labels } = iconizeRowTags(tags, glyphStyle);
   let rightIcons = icons;
-  // Reserve two cells and end-align the one-cell signs in the same column.
-  const signPad = " ".repeat(2 - panelDisplayColumns(sign?.plain ?? ""));
-  const rightOf = (list: typeof icons): { plain: string; styled: string } => ({
-    plain: `${list.map((i) => i.plain).join("")}${signPad}${sign?.plain ?? ""}`,
-    styled: `${list.map((i) => i.styled).join("")}${applySgr(signPad, rowSgr)}${sign?.styled ?? ""}`,
-  });
-
+  const suffixWidth = 1 + (cliMark ? 2 : 0);
   const foldStr = foldSymbol ? `${foldSymbol} ` : reserveFold ? "  " : "";
   const foldEndRelCol = foldSymbol ? indent.length + panelDisplayColumns(foldSymbol) : 0;
   const prefix = `${indent}${foldStr}`;
-  const roleSeparator = " · ";
-  let rolePrefix = role ? role + roleSeparator : "";
   const tail = `${countSuffix}${labels.length > 0 ? ` [${labels.join(",")}]` : ""}`;
   const minGap = 1;
-  let right = rightOf(rightIcons);
-  const availableLeft = () => width - minGap - panelDisplayColumns(right.plain);
+  const rightWidth = () => suffixWidth + panelDisplayColumns(rightIcons.map((i) => i.plain).join(""));
+  const availableLeft = () => width - minGap - rightWidth();
   const availableTitle = (suffix: string) =>
-    availableLeft() - panelDisplayColumns(prefix + rolePrefix + suffix);
+    availableLeft() - panelDisplayColumns(prefix + suffix);
 
-  // Narrow rows retain the state sign even when auxiliary badges are dropped.
-  while (rightIcons.length > 1 && availableTitle("") < 4) {
-    rightIcons = rightIcons.slice(0, 1);
-    right = rightOf(rightIcons);
-  }
-  if (role && availableTitle("") < 1) {
-    const roleCols = availableLeft() - prefix.length - roleSeparator.length - 1;
-    rolePrefix = truncateFit(role, Math.max(0, roleCols), false) + roleSeparator;
-  }
+  if (rightIcons.length > 1 && availableTitle("") < 4) rightIcons = rightIcons.slice(0, 1);
   const suffix = [tail, countSuffix].find((candidate) => availableTitle(candidate) >= minTitleCols) ?? "";
   const fittedTitle = truncateFit(title, Math.max(0, availableTitle(suffix)), false);
-  const leftText = truncateFit(`${prefix}${rolePrefix}${fittedTitle}${suffix}`, Math.max(0, availableLeft()), false);
+  const leftText = truncateFit(`${prefix}${fittedTitle}${suffix}`, Math.max(0, availableLeft()), false);
   const leftStyle = rowSgr + (elsewhere ? "\x1b[2m" : "");
   const usedCols = panelDisplayColumns(leftText);
-  const gap = Math.max(minGap, width - usedCols - panelDisplayColumns(right.plain));
+  const gap = Math.max(minGap, width - usedCols - rightWidth());
+  // A terminal may advance one cell for an emoji presentation that still draws
+  // into the second cell. Keep the whole mark slot to the left of the sign.
+  const mark = cliMark ? cliMark.glyph + " ".repeat(2 - cliMark.width) : "";
   return {
-    text: `${applySgr(leftText + " ".repeat(gap), leftStyle)}${right.styled}`,
+    text: applySgr(leftText + " ".repeat(gap), leftStyle) +
+      rightIcons.map((i) => i.styled).join("") + mark + (sign?.styled ?? applySgr(" ", rowSgr)),
     foldEndRelCol,
   };
 }
@@ -2499,20 +2494,12 @@ export class RightPanelController {
     this.#restoreChildState = opts.restoreChildState;
     this.#isStatusBarActive = opts.isStatusBarActive;
     this.#glyphWidthOracle = opts.glyphWidthOracle;
-    let emoji = opts.emoji ?? resolvePanelEmoji(effectiveEnv);
-    if (emoji && opts.glyphWidthOracle) {
-      try {
-        for (const glyph of Object.values(LEVEL_EMOJI)) {
-          if (opts.glyphWidthOracle(glyph) !== 2) emoji = false;
-        }
-      } catch {
-        emoji = false;
-      }
-    }
     this.#glyphStyle = {
-      emoji,
+      emoji: opts.emoji ?? resolvePanelEmoji(effectiveEnv),
       monochrome: this.#monochrome,
       colors256: resolvePanelColors256(effectiveEnv),
+      trueColor: /^(?:truecolor|24bit)$/i.test(effectiveEnv.COLORTERM ?? "") ||
+        /direct|truecolor/i.test(effectiveEnv.TERM ?? ""),
     };
     this.#initDefaultNodeSelection();
   }
@@ -2995,7 +2982,7 @@ export class RightPanelController {
           (children.length > 0 ? children.map((c) => c.label) : undefined);
         agents.push({
           agentKey: pin.convId,
-          label: pin.label,
+          label: live?.mission || pin.label.trim() || "Mission inconnue",
           role,
           status: mergedStatus,
           sessionId: live?.id ?? pin.sessionId,
@@ -3005,7 +2992,7 @@ export class RightPanelController {
           tags: mergedTags,
           elsewhere: live?.controlledElsewhere === true ||
             pin.controlledElsewhere === true || pin.activeElsewhere !== undefined,
-          extraRows: live?.extraRows ?? [],
+          extraRows: [...(live?.extraRows ?? []), ...(live?.identityDetails ?? [])],
           delegatedChildren: children,
           delegatedNames,
           delegatedDegraded: (live?.delegatedDegraded ?? pin.delegatedDegraded) === true,
@@ -3025,7 +3012,7 @@ export class RightPanelController {
       const children = s.delegatedChildren ?? [];
       agents.push({
         agentKey: s.id,
-        label: s.label,
+        label: s.mission || s.label.trim() || "Mission inconnue",
         role,
         status: s.status,
         sessionId: s.id,
@@ -3033,7 +3020,7 @@ export class RightPanelController {
         workspace: workspace || undefined,
         tags: sessionTagsArray(s),
         elsewhere: s.controlledElsewhere === true,
-        extraRows: s.extraRows ?? [],
+        extraRows: [...(s.extraRows ?? []), ...(s.identityDetails ?? [])],
         delegatedChildren: children,
         delegatedNames:
           s.delegatedNames ??
@@ -3982,13 +3969,15 @@ export class RightPanelController {
     return state;
   }
 
-  #stateSign(state: TreeState | undefined): ReturnType<typeof decisionLevelPill> | undefined {
-    if (state === undefined) return undefined;
-    if (state === "red" || state === "orange" || state === "yellow") {
-      return decisionLevelPill(state, this.#glyphStyle);
-    }
-    const glyph = resolveStatusGlyph(state, this.#glyphWidthOracle);
-    return { plain: glyph.symbol, styled: this.#styleSgr(glyph.symbol, glyph.ansi) };
+  #stateSign(state: TreeState | undefined): ReturnType<typeof stateSign> | undefined {
+    return state === undefined ? undefined : stateSign(state, this.#glyphStyle, this.#glyphWidthOracle);
+  }
+
+  #cliMark(tool: string | undefined): { glyph: string; width: number } | undefined {
+    if (!tool || !Object.hasOwn(CLI_MARKS, tool)) return undefined;
+    const glyph = CLI_MARKS[tool]!;
+    const width = checkedGlyphWidth(glyph, this.#glyphWidthOracle);
+    return width === 1 || width === 2 ? { glyph, width } : undefined;
   }
 
   #buildTreeRows(width: number, panelStartCol: number): RenderedListRow[] {
@@ -4122,13 +4111,13 @@ export class RightPanelController {
         const state = repo && !repo.expanded
           ? this.#foldedBranchState(repo.agents)
           : this.#agentState(ag, !repo && !entry.delegatedExpanded);
-        const title = repo ? `⚑ ${repo.name}${ag.label === repo.name ? "" : ` · ${ag.label}`}` : ag.label;
+        const title = repo && ag.label !== repo.name ? `${repo.name} · ${ag.label}` : ag.label;
         const formatted = formatAgentOrSubagentLine({
           width,
           indent,
           foldSymbol,
           reserveFold: repo !== undefined || !compactStop,
-          role: repo ? undefined : ag.role,
+          cliMark: this.#cliMark(ag.session?.tool ?? ag.pin?.tool),
           title,
           minTitleCols: repo ? panelDisplayColumns(title) : undefined,
           countSuffix,
@@ -4206,13 +4195,12 @@ export class RightPanelController {
           : narrow
             ? "   "
             : "    ";
-        const role = normalizeDisplayRole(ch.role);
         const childTags = ch.state === "unavailable" ? ["indisponible"]
           : ch.activationSuspended ? ["suspendu"] : [];
         const formatted = formatAgentOrSubagentLine({
           width,
           indent,
-          role: role === DEFAULT_AGENT_ROLE ? undefined : role,
+          cliMark: this.#cliMark(ch.tool),
           title: ch.label,
           tags: childTags,
           sign: this.#stateSign(this.#childState(ch)),
@@ -4325,13 +4313,17 @@ export class RightPanelController {
       scoped.forEach((d, idx) => {
         const isSelected = this.#focusZone === "bottom" && idx === this.#selectedBottomIndex;
         const level = resolveDecisionLevel(d);
-        const pill = decisionLevelPill(level, this.#glyphStyle);
-        const pillCols = panelDisplayColumns(pill.plain) + 1;
-        const fitted = truncate(`${DECISION_LEVEL_LABEL[level]} · ${d.title}`, Math.max(0, width - pillCols));
+        const { text } = formatAgentOrSubagentLine({
+          width,
+          indent: "",
+          title: `${DECISION_LEVEL_LABEL[level]} · ${d.title}`,
+          tags: [],
+          sign: this.#stateSign(level),
+          rowSgr: isSelected ? "\x1b[7m" : "",
+          glyphStyle: this.#glyphStyle,
+        });
         rows.push({
-          text: `${pill.styled} ${
-            isSelected && !this.#monochrome ? this.#styleSgr(fitted, "\x1b[7m") : fitted
-          }`,
+          text,
           hit: { type: "select-decision", index: idx, decisionId: d.id },
           isSelected,
         });
