@@ -128,6 +128,24 @@ describe("unmanaged transcript sources", () => {
     expect(reader.refresh(250).messages).toEqual(["User · Check the orchard"]);
   });
 
+  it("reads a whole Antigravity JSON conversation up to the transcript byte limit", () => {
+    const { cwd, home, proc, row, reader } = fixture("agy");
+    const path = join(home, ".gemini/tmp/grove/chats/session-orchard.json");
+    const document = (bytes: number, message: string) => {
+      const json = (padding: string) => JSON.stringify({
+        sessionId: "orchard", cwd, startTime: timestamp, padding, messages: [{ type: "gemini", content: message }],
+      });
+      return json(" ".repeat(bytes - Buffer.byteLength(json(""))));
+    };
+    write(path, document(56_628, "Orchard checked"));
+    expect(reader.refresh(0).messages).toEqual(["Assistant · Orchard checked"]);
+    write(path, document(256 * 1024, "Water due"));
+    expect(reader.refresh(250).messages).toEqual(["Assistant · Water due"]);
+    write(path, document(256 * 1024 + 1, "Beyond the byte limit"));
+    const freshReader = new UnmanagedTranscript({ process: row }, { home, proc });
+    expect(freshReader.refresh(0).messages).toEqual([]);
+  });
+
   it("reads the Antigravity SQLite conversation and follows its existing WAL", () => {
     const id = "aaaaaaaa-0000-4000-8000-000000000001";
     const { cwd, home, reader } = fixture("agy", ["--conversation", id]);
@@ -186,9 +204,9 @@ describe("unmanaged transcript sources", () => {
     expect(reader.refresh(0).messages).toEqual(["User · Earlier user message"]);
   });
 
-  it("only tails stdout when its descriptor is writable and points to a regular file", () => {
-    const { base, cwd, reader } = fixture("agy");
-    const output = join(cwd, "output.log");
+  it("only tails stdout when its descriptor is writable and points to a regular file in the store", () => {
+    const { base, home, reader } = fixture("agy");
+    const output = join(home, ".gemini/tmp/grove/output.log");
     write(output, "Initial update\n");
     mkdirSync(join(base, "fd"));
     symlinkSync(output, join(base, "fd", "1"));
@@ -201,6 +219,30 @@ describe("unmanaged transcript sources", () => {
     rmSync(join(base, "fd", "1"));
     symlinkSync("/dev/null", join(base, "fd", "1"));
     expect(reader.refresh(1_600).messages).toEqual(["Second update", "Initial update"]);
+  });
+
+  it("rejects files outside the transcript store even through a symlinked parent", () => {
+    const { base, cwd, home, proc, row, reader } = fixture("agy");
+    const output = join(cwd, "output.log");
+    const stdout = join(base, "fd", "1");
+    const store = join(home, ".gemini/tmp");
+    write(output, "Off-store output\n");
+    write(join(base, "fdinfo", "1"), "flags:\t0100001\n");
+    mkdirSync(dirname(stdout));
+    symlinkSync(output, stdout);
+    const directOutput = reader.refresh(0).messages;
+
+    mkdirSync(dirname(store));
+    symlinkSync(cwd, store);
+    rmSync(stdout);
+    symlinkSync(join(store, "output.log"), stdout);
+    const aliasedOutput = new UnmanagedTranscript({ process: row }, { home, proc }).refresh(0).messages;
+    rmSync(stdout);
+    write(join(cwd, "grove/chats/session-orchard.jsonl"), jsonl(
+      { sessionId: "orchard", cwd, startTime: timestamp }, { type: "user", content: "Off-store messages" },
+    ));
+    const discovered = new UnmanagedTranscript({ process: row }, { home, proc }).refresh(0).messages;
+    expect({ directOutput, aliasedOutput, discovered }).toEqual({ directOutput: [], aliasedOutput: [], discovered: [] });
   });
 
   it("removes terminal controls and scrubs credential-shaped content before showing it", () => {
