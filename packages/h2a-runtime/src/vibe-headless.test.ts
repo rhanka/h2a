@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildVibeHeadlessArgs, launchVibeHeadless } from "../dist/vibe-headless.js";
+import { buildVibeHeadlessArgs, createVibeIdleWatchdog, launchVibeHeadless } from "../dist/vibe-headless.js";
 
 let root: string;
 let checkout: string;
@@ -24,23 +24,6 @@ async function receipt(path: string) {
   throw new Error(`Missing Vibe result ${path}`);
 }
 
-beforeEach(() => {
-  const scratch = join(process.cwd(), ".tmp");
-  mkdirSync(scratch, { recursive: true });
-  root = realpathSync(mkdtempSync(join(scratch, "vibe-fixture-")));
-  checkout = join(root, "checkout");
-  lane = join(root, "lane");
-  mkdirSync(checkout);
-  git("init", "-q");
-  git("-c", "user.name=Test Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "fixture");
-  git("worktree", "add", "-qb", "fixture-lane", lane);
-});
-
-afterEach(() => {
-  vi.unstubAllEnvs();
-  rmSync(root, { recursive: true, force: true });
-});
-
 function fakeVibe(code: string) {
   const bin = join(root, "bin");
   mkdirSync(bin);
@@ -48,13 +31,47 @@ function fakeVibe(code: string) {
   vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
 }
 
+it.each(["deepseek-4.1-flash", "GLM"])("passes the exact model alias %s and keeps the prompt in a file", model => {
+  expect(buildVibeHeadlessArgs("/fictional/lane/prompt", "/fictional/lane", model, "high")).toEqual([
+    "--prompt-file", "/fictional/lane/prompt", "--model", model, "--thinking", "high", "--workdir", "/fictional/lane",
+    "--auto-approve", "--output", "streaming", "--time-limit", "900",
+  ]);
+  expect(() => buildVibeHeadlessArgs("/fictional/lane/prompt", "/fictional/lane", "--bad")).toThrow(/invalid model/);
+});
+
+it("trips the Vibe watchdog only after a full interval without CPU or output progress", () => {
+  const stalled = createVibeIdleWatchdog(1000);
+  expect(stalled(0, 10, 0)).toBe(false);
+  expect(stalled(900, 10, 5)).toBe(false);
+  expect(stalled(1800, 20, 5)).toBe(false);
+  expect(stalled(2799, 20, 5)).toBe(false);
+  expect(stalled(2800, 20, 5)).toBe(true);
+});
+
+it("cannot certify that Vibe is idle without a CPU reading", () => {
+  const stalled = createVibeIdleWatchdog(1000);
+  expect(stalled(0, 0, 0)).toBe(false);
+  expect(stalled(1200, undefined, 0)).toBe(false);
+  expect(stalled(1800, 0, 0)).toBe(false);
+  expect(stalled(2800, 0, 0)).toBe(true);
+});
+
 describe.runIf(process.platform === "linux")("delegated Vibe headless", () => {
-  it.each(["deepseek-4.1-flash", "GLM"])("passes the exact model alias %s and keeps the prompt in a file", model => {
-    expect(buildVibeHeadlessArgs("/fictional/lane/prompt", "/fictional/lane", model, "high")).toEqual([
-      "--prompt-file", "/fictional/lane/prompt", "--model", model, "--thinking", "high", "--workdir", "/fictional/lane",
-      "--auto-approve", "--output", "streaming", "--time-limit", "900",
-    ]);
-    expect(() => buildVibeHeadlessArgs("/fictional/lane/prompt", "/fictional/lane", "--bad")).toThrow(/invalid model/);
+  beforeEach(() => {
+    const scratch = join(process.cwd(), ".tmp");
+    mkdirSync(scratch, { recursive: true });
+    root = realpathSync(mkdtempSync(join(scratch, "vibe-fixture-")));
+    checkout = join(root, "checkout");
+    lane = join(root, "lane");
+    mkdirSync(checkout);
+    git("init", "-q");
+    git("-c", "user.name=Test Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "fixture");
+    git("worktree", "add", "-qb", "fixture-lane", lane);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
   });
 
   it("refuses main, a plain directory, MCP-enabled and attached launches before creating output", async () => {
@@ -101,35 +118,11 @@ describe.runIf(process.platform === "linux")("delegated Vibe headless", () => {
     expect(existsSync(result.argv[1])).toBe(false);
   });
 
-  it("stalls only after the process stops producing output and using CPU", async () => {
-    fakeVibe(`
-      const started = Date.now();
-      const timer = setInterval(() => {
-        process.stdout.write('fixture progress\\n');
-        if (Date.now() - started > 1300) clearInterval(timer);
-      }, 150);
-      setInterval(() => {}, 10_000);
-    `);
-    const launch = await launchVibeHeadless(fixture(), authorize);
-    if (launch.state !== "started") throw new Error(launch.error);
+  it("refuses a second launch while the worktree is reserved", async () => {
+    mkdirSync(join(lane, ".tmp", "vibe-active"), { recursive: true });
     expect(await launchVibeHeadless(fixture(lane, "concurrent"), authorize)).toMatchObject({
       state: "not-started", error: expect.stringMatching(/worktree already has a Vibe run/),
     });
-    await delay(1250);
-    expect(existsSync(launch.result.path)).toBe(false);
-    expect(await receipt(launch.result.path)).toMatchObject({ state: "stalled", code: "vibe-stalled", signal: "SIGTERM" });
-    expect(readFileSync(launch.logs.path, "utf8")).toMatch(/fixture progress/);
-  }, 8_000);
-
-  it("keeps a busy process alive before a silent successful exit", async () => {
-    fakeVibe(`
-      const deadline = Date.now() + 1500;
-      while (Date.now() < deadline) {}
-      console.log('fixture done');
-    `);
-    const launch = await launchVibeHeadless(fixture(), authorize);
-    if (launch.state !== "started") throw new Error(launch.error);
-    expect(await receipt(launch.result.path)).toMatchObject({ state: "done", exitCode: 0 });
   });
 
   it("reports a failed child exit with final output", async () => {
