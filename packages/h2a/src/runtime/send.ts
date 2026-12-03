@@ -5,18 +5,17 @@ import {
   signEnvelope,
   verifyEnvelopeSignature,
   type H2AEnvelope,
-  type H2ARole,
-  type H2ASession
+  type H2ARole
 } from "@sentropic/h2a";
 
 import {
   assertHostQualifiedAddress,
   canonicalAddress,
   resolveRecipient,
+  resolveSendRecipient,
   type RecipientResolution
 } from "./local-files/paths.js";
-import { listPresence } from "./local-files/presence.js";
-import { listRecipientHints } from "./local-files/recipient-hints.js";
+import { hasLivePresenceOwner, listPresence, listRecipientEvidence } from "./local-files/presence.js";
 import type { LocalStore } from "./local-files/store.js";
 import type { H2aClusterMeshMessaging } from "./cluster-mesh-messaging.js";
 
@@ -76,40 +75,6 @@ function requiredText(value: string, label: string): string {
   return value;
 }
 
-function resolveRegisteredName(
-  target: string,
-  registrations: ReturnType<LocalStore["listInstances"]>
-): { target: string; resolved: boolean } {
-  if (target.includes(":") || target.includes("~")) return { target, resolved: false };
-  const key = target.trim().toLocaleLowerCase();
-  const matches = registrations.filter(
-    (registration) => registration.name?.trim().toLocaleLowerCase() === key
-  );
-  if (matches.length > 1) {
-    throw new Error(
-      `'${target}' is ambiguous — ${matches.length} registered agents share it; ` +
-        `address the exact instance (${matches.map((entry) => entry.instance).join(", ")}).`
-    );
-  }
-  return matches.length === 1
-    ? { target: matches[0].instance, resolved: true }
-    : { target, resolved: false };
-}
-
-/** Fresh mirrored records carry remote PIDs; only local owners can be probed here. */
-function hasLiveOwner(session: H2ASession): boolean {
-  if (session.mirroredAt !== undefined) return true;
-  const pid = session.pid;
-  if (pid === undefined || !Number.isSafeInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    // EPERM proves existence; ESRCH and unknown failures cannot prove liveness.
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
 /**
  * Prepare one authenticated message for either transport. The CLI and MCP
  * adapters share this primitive: resolution, signing and the
@@ -128,23 +93,19 @@ function prepareMessage(input: SendLocalMessageInput): SendLocalMessageResult {
   }
   const registrations = input.store.listInstances();
   const fresh = listPresence(input.store.paths.root);
+  let evidence: ReturnType<typeof listRecipientEvidence> | undefined;
+  const knownRecipients = () => evidence ??= listRecipientEvidence(input.store.paths.root);
   // Resolve live owners first so dead attachments cannot make a live name ambiguous.
-  const live = input.requireLive ? fresh.filter(hasLiveOwner) : fresh;
-  const registeredName = resolveRegisteredName(requestedRecipient, registrations);
-  const target = {
-    target: registeredName.target,
-    registeredInstances: registrations.map((entry) => entry.instance)
-  };
-  const resolution = resolveRecipient({ ...target, liveInstances: live });
+  const live = input.requireLive ? fresh.filter(hasLivePresenceOwner) : fresh;
+  const { target, registeredName, resolution, recipient } = resolveSendRecipient(
+    requestedRecipient, registrations, live, input.requireLive === true, knownRecipients
+  );
   if (input.requireLive &&
       (resolution.kind === "deliver" || resolution.kind === "deliver-dormant" ||
        (resolution.kind === "refuse" && resolution.candidates === undefined))) {
     // TTL and session deletion must not erase known addressing evidence.
     // Legacy publications/registrations also work before any hint was written.
-    const known = resolveRecipient({ ...target, liveInstances: [
-      ...registrations, ...listRecipientHints(input.store.paths.root),
-      ...listPresence(input.store.paths.root, { includeExpired: true, sweep: false })
-    ] });
+    const known = resolveRecipient({ ...target, liveInstances: [...registrations, ...knownRecipients()] });
     let unavailable: string | undefined;
     if (known.kind === "deliver-resolved" || known.kind === "deliver-hint") {
       unavailable = known.kind === "deliver-resolved" ? known.recipient : known.liveCandidate;
@@ -152,7 +113,7 @@ function prepareMessage(input: SendLocalMessageInput): SendLocalMessageResult {
       // Several sessions or evidence sources can describe the same instance.
       const candidates = [...new Map(known.candidates.map(instance => [canonicalAddress(instance), instance])).values()];
       if (candidates.length === 1) unavailable = candidates[0];
-      else throw new Error(`'${requestedRecipient}' is ambiguous — known recipients: ${candidates.join(", ")}; address the exact instance.`);
+      else throw new Error(`'${requestedRecipient}' has no reachable live instance and is ambiguous — known recipients: ${candidates.join(", ")}; address the exact instance.`);
     }
     if (unavailable !== undefined) {
       // Do not promote historical names into admission even if the same instance
@@ -164,9 +125,6 @@ function prepareMessage(input: SendLocalMessageInput): SendLocalMessageResult {
     throw new Error(resolution.reason);
   }
 
-  let recipient = registeredName.target;
-  if (resolution.kind === "deliver-resolved") recipient = resolution.recipient;
-  if (resolution.kind === "deliver-hint") recipient = resolution.liveCandidate;
   assertHostQualifiedAddress(recipient, "recipient");
 
   const registeredRecipient = registrations.some(

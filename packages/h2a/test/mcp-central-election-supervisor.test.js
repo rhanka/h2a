@@ -228,7 +228,10 @@ test("T3.1a: SIGSTOP central with 1 pending op and 15,500 files is evicted (< 7s
     );
     spawnedPids.add(child1.pid);
 
-    const marker1 = await waitForMarker(f.markerPath, 15_000, (m) => m.pid === child1.pid);
+    let startupLog = "";
+    child1.stderr.on("data", chunk => { startupLog += chunk; });
+    const marker1 = await waitForMarker(f.markerPath, 15_000, m => m.pid === child1.pid && m.state === "ready")
+      .catch(error => { throw new Error(`${error.message}\n${startupLog}`, { cause: error }); });
     const ping1 = await centralMcpPing(marker1.endpoint, 1_000);
     assert.deepEqual(ping1, { kind: "generation", generation: marker1.generation });
 
@@ -256,11 +259,6 @@ test("T3.1a: SIGSTOP central with 1 pending op and 15,500 files is evicted (< 7s
     };
     writeFileSync(join(f.stateDir, pendingOpName), Buffer.concat([canonicalBytes(pendingOpDoc), Buffer.from("\n")]), { mode: 0o600 });
 
-    // Wait briefly (>= 1500ms after marker1.startedAt) so startupGraceMs (5000ms) is cleanly elapsed
-    // by the end of the 1.5s + 0.5s + 1.8s shim+launcher probe sequence, well before 15.5k migration finishes.
-    const elapsedSinceStart = Date.now() - Date.parse(marker1.startedAt);
-    if (elapsedSinceStart < 1_500) await delay(1_500 - elapsedSinceStart);
-
     // Freeze central #1 with SIGSTOP (SIGCONT forbidden)
     process.kill(child1.pid, "SIGSTOP");
 
@@ -282,6 +280,7 @@ test("T3.1a: SIGSTOP central with 1 pending op and 15,500 files is evicted (< 7s
       return origOpenSync.apply(this, args);
     });
 
+    let scopeSawSuccessor;
     const t0 = performance.now();
     shim = makeShimClient({
       runtimeBase: f.runtimeBase,
@@ -296,11 +295,27 @@ test("T3.1a: SIGSTOP central with 1 pending op and 15,500 files is evicted (< 7s
       ensure: async () => {
         inLauncher = true;
         try {
-          const m = await ensureCentralForRoot(f.root, {
+          const marker = await ensureCentralForRoot(f.root, {
             runtimeBase: f.runtimeBase,
+            env: {
+              ...f.env,
+              H2A_MCP_CENTRAL_SYSTEMD_SCOPE: "1",
+              DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(f.runtimeBase, "fixture-bus")}`
+            },
+            // Age only the eviction probe's clock. The shim, pings, the
+            // SIGSTOP, and the measured failover budget all stay real.
+            probeOptions: { now: () => Date.parse(marker1.startedAt) + 5_000 },
+            scopeOptions: {
+              runBusctl: async () => {
+                // Force the ordering of the CI race without a real user bus.
+                const ready = await waitForMarker(f.markerPath, 15_000, m => m.generation !== marker1.generation && m.state === "ready");
+                scopeSawSuccessor = ready.generation;
+                throw new Error("fixture user bus unavailable");
+              }
+            },
             onSpawn: (child) => { if (child.pid) spawnedPids.add(child.pid); }
           });
-          if (m?.pid) spawnedPids.add(m.pid);
+          spawnedPids.add(marker.pid);
         } finally {
           inLauncher = false;
         }
@@ -332,6 +347,7 @@ test("T3.1a: SIGSTOP central with 1 pending op and 15,500 files is evicted (< 7s
 
     const marker2 = JSON.parse(readFileSync(f.markerPath, "utf8"));
     spawnedPids.add(marker2.pid);
+    assert.equal(scopeSawSuccessor, marker2.generation, "successor must publish while the scope request is pending");
     assert.notEqual(marker2.generation, marker1.generation, "successor must have a new generation");
     assert.notEqual(marker2.pid, child1.pid, "successor must be a new process");
 
@@ -348,15 +364,23 @@ test("T3.1a: SIGSTOP central with 1 pending op and 15,500 files is evicted (< 7s
     assert.equal(partialLedger.drain().complete, false, "drain().complete must stay false while ledgerMigrationComplete === false");
 
     // Wait for successor's background migration to reach ledgerMigrationComplete === true on /_h2a-central/health
+    const migrationStarted = performance.now();
     const migDeadline = Date.now() + 45_000;
+    const healthSignal = AbortSignal.timeout(45_000);
     let health2;
     while (Date.now() < migDeadline) {
-      const r = await fetch(new URL("/_h2a-central/health", marker2.endpoint));
-      assert.equal(r.status, 200);
-      health2 = await r.json();
+      const response = await fetch(new URL("/_h2a-central/health", marker2.endpoint), {
+        signal: healthSignal,
+        headers: { connection: "close" }
+      });
+      assert.equal(response.status, 200);
+      health2 = await response.json();
+      assert.equal(health2.ok, true);
+      assert.equal(health2.generation, marker2.generation);
       if (health2.ledgerMigrationComplete === true) break;
       await delay(100);
     }
+    console.error(`[L3 T3.1a] migrationWaitMs=${(performance.now() - migrationStarted).toFixed(1)}`);
     assert.equal(health2?.ledgerMigrationComplete, true, "successor must reach ledgerMigrationComplete === true");
 
     // Now run successor OperationLedger.drain() and verify the dead owner's pending op is settled to 'unknown'
