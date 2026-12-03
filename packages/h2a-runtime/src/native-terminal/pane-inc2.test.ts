@@ -451,13 +451,12 @@ describe("Increment 2 / ARCH.md §1 L1.1 & §2 — identity, raw JSON persistenc
             setImmediate(() => {
               // Row 1: Portefeuilles
               // Row 2: ▾ P0 (permanent -> MUST refuse & revert!)
-              // Row 3:   ▾ ubuntu
-              // Row 4:     conductor · swarm
-              // Row 5: ▾ P4 (close -> persists open:false to config.json, 0 launches!)
-              stdin.emit("data", Buffer.from("\x1b[<0;5;5M\x1b[<0;5;5m"));
+              // Row 3: the conductor on its repo row
+              // Row 4: ▾ P4 (close -> persists open:false to config.json, 0 launches!)
+              stdin.emit("data", Buffer.from("\x1b[<0;5;4M\x1b[<0;5;4m"));
               setTimeout(() => {
-                // Reopen P4 (still row 5) -> persists open:true, 0 launches!
-                stdin.emit("data", Buffer.from("\x1b[<0;5;5M\x1b[<0;5;5m"));
+                // Reopen P4 (still row 4) -> persists open:true, 0 launches!
+                stdin.emit("data", Buffer.from("\x1b[<0;5;4M\x1b[<0;5;4m"));
                 setTimeout(() => {
                   // Try to close permanent P0 (row 2) -> refused, optimistic UI cancelled!
                   stdin.emit("data", Buffer.from("\x1b[<0;5;2M\x1b[<0;5;2m"));

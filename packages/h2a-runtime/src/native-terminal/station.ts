@@ -2084,6 +2084,7 @@ class Station {
     // the localised motif/state lines merge here.
     return {
       ...snapshot,
+      displayedSessionId: this.#displayed?.id,
       workspaces: snapshot.workspaces.map((workspace) => ({
         ...workspace,
         sessions: workspace.sessions.map((row) => this.#decorateRow(row)),
@@ -6408,6 +6409,7 @@ class Station {
       groupRestorable: true,
       showPortfolios: true,
       consultationMode: this.#consultationMode,
+      env,
       labels: {
         hints: [
           this.#t("station.hint.session"),

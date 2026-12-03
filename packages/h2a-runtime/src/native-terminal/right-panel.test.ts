@@ -112,7 +112,7 @@ describe("right panel snapshot projection", () => {
     expect(snap.attentionCount).toBe(2);
     expect(sessionStatusGlyph("blocked").symbol).toBe("✖");
     expect(sessionStatusGlyph("question").attention).toBe(true);
-    expect(sessionStatusGlyph("running").symbol).toBe("●");
+    expect(sessionStatusGlyph("running").symbol).toBe("▶");
     // PANEL §10: unknown uses distinct glyph `·` (never `?`)
     expect(sessionStatusGlyph("unknown").symbol).toBe("·");
   });
@@ -598,10 +598,10 @@ describe("PANEL L1 unit helpers (hit spans, expander state, wheel step, width ac
   it("exposes exact mode hit spans matching rendered columns and falls back cleanly on glyph oracle disagreement", () => {
     expect(RIGHT_PANEL_WHEEL_STEP).toBe(3);
     expect(panelDisplayColumns("a\u0301中文")).toBe(5);
-    expect(panelDisplayColumns("\x1b[33m⏸\x1b[0m")).toBe(1);
-    expect(resolveStatusGlyph("paused").symbol).toBe("⏸");
-    expect(resolveStatusGlyph("paused", () => 2).symbol).toBe("||");
-    expect(resolveStatusGlyph("running", () => 2).symbol).toBe("o");
+    expect(panelDisplayColumns("■")).toBe(1);
+    expect(resolveStatusGlyph("paused").symbol).toBe("■");
+    expect(resolveStatusGlyph("paused", () => 2).symbol).toBe("#");
+    expect(resolveStatusGlyph("running", () => 2).symbol).toBe(">");
 
     const out = new FakeOut();
     const panel = new RightPanelController({
@@ -1170,7 +1170,7 @@ describe("station restorable list: useful rows first, scans folded and counted",
     const open = [...paintedRows(out, mark).values()].map((line) => line.trimEnd()).filter((line) => line !== "");
     expect(open).toContain("Portefeuilles");
     expect(open).toContain("▾ core");
-    expect(open.some((l) => l.includes("agent · alpha") && l.includes("●"))).toBe(true);
+    expect(open.some((l) => l.includes("alpha") && l.endsWith("▶"))).toBe(true);
     expect(open).toContain("  ▾ 3 restorable + 341 scans");
     expect(open).toContain("    · muse (queued)");
     expect(open).toContain("    · capped (launch-cap · deferred)");
@@ -1358,13 +1358,13 @@ describe("L2 — collapsed sub-agents under conductors", () => {
     panel.setOpen(true, { focus: true });
     panel.paint();
     const collapsedLines = [...paintedRows(out, 0).values()].map((l) => l.trimEnd());
-    expect(collapsedLines.some((l) => l.includes("▸ conductor · swarm (2)"))).toBe(true);
+    expect(collapsedLines.some((l) => l.includes("▸ swarm (2)"))).toBe(true);
     expect(collapsedLines.some((l) => l.includes("worker-1"))).toBe(false);
     expect(collapsedLines.some((l) => l.includes("researcher"))).toBe(false);
 
     // Click fold icon (`▸`) on conductor row -> expands child list without activating any child terminal.
     const expandMark = out.chunks.length;
-    const swarmRow = rowOf(out, "▸ conductor · swarm (2)");
+    const swarmRow = rowOf(out, "▸ swarm (2)");
     // indent = "  " (no workspace parent), after the separator column (inc5-4 B).
     const foldX = panel.geometry().panelStartCol + 1 + 2;
     const expandRes = panel.handleInput(click(foldX, swarmRow), INPUT);
@@ -1373,7 +1373,7 @@ describe("L2 — collapsed sub-agents under conductors", () => {
     ]);
     panel.paint();
     const expandedLines = [...paintedRows(out, expandMark).values()].map((l) => l.trimEnd());
-    expect(expandedLines.some((l) => l.includes("▾ conductor · swarm (2)"))).toBe(true);
+    expect(expandedLines.some((l) => l.includes("▾ swarm (2)"))).toBe(true);
     expect(expandedLines.some((l) => l.includes("worker-1"))).toBe(true);
     expect(expandedLines.some((l) => l.includes("researcher"))).toBe(true);
 

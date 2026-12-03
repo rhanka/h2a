@@ -80,7 +80,8 @@ function findLeftPanelAgentRow(rawOutput: string, label: string): number {
     if (
       !text.includes("[Décisions]") &&
       !text.includes("[Suivi]") &&
-      (text.includes(`· ${label}`) || text.includes(`·${label}`))
+      (text.includes(`· ${label}`) || text.includes(`·${label}`) ||
+        text.trimStart().toLowerCase().replace(/^[▾▸] /u, "").startsWith(`${label.toLowerCase()} `))
     ) {
       return rowNum;
     }
@@ -1007,7 +1008,7 @@ describe("Increment 1 — Read-only lazy consultation mode (7 groups, 23 pins, l
           createNativeStatusBar(id, stdout as unknown as NodeJS.WriteStream, () => Date.now()),
         onCrashLog: () => {},
         onEvent: (ev) => {
-          // Wait until live inventory merged k8s as live, then click k8s agent row (row 4 under workspace k8s)
+          // Wait until live inventory merged k8s as live, then click the conductor on its repo row
           if (
             !clicked &&
             ev.type === "snapshot" &&
@@ -1304,7 +1305,7 @@ describe("Increment 1.1 — Blocker 1: single-writer guard across tmux (h2a-*/re
     const convToctou = "33333333-3333-4333-8333-100000000002";
     for (const [proj, convId] of [
       ["orchard", convRc],
-      ["cedar", convToctou],
+      ["terrace", convToctou],
     ] as const) {
       const cwd = join(home, "src", proj);
       mkdirSync(cwd, { recursive: true });
@@ -1322,10 +1323,10 @@ describe("Increment 1.1 — Blocker 1: single-writer guard across tmux (h2a-*/re
           {
             title: "P0",
             open: true,
-            projects: ["orchard", "cedar"],
+            projects: ["orchard", "terrace"],
             pinned: [
               { convId: convRc, label: "Orchard" },
-              { convId: convToctou, label: "Cedar" },
+              { convId: convToctou, label: "Terrace" },
             ],
           },
         ],
@@ -1402,12 +1403,10 @@ describe("Increment 1.1 — Blocker 1: single-writer guard across tmux (h2a-*/re
             ev.snapshot.workspaces[0]?.pinned?.[0]?.activeElsewhere?.tmuxSession === "rc-orchard"
           ) {
             stage = 1;
-            // Click Orchard agent row — active in tmux rc-orchard.
-            const orchardRow = findLeftPanelAgentRow(stdout.text(), "Orchard");
-            const cedarRowPre = findLeftPanelAgentRow(stdout.text(), "Cedar");
             setImmediate(() => {
+              const orchardRow = findLeftPanelAgentRow(stdout.text(), "Orchard");
               expect(orchardRow).toBeGreaterThan(1);
-              expect(cedarRowPre).toBeGreaterThan(1);
+              expect(findLeftPanelAgentRow(stdout.text(), "Terrace")).toBeGreaterThan(1);
               stdin.emit("data", Buffer.from(`\x1b[<0;12;${orchardRow}M\x1b[<0;12;${orchardRow}m`));
             });
           } else if (ev.type === "card") {
@@ -1417,7 +1416,7 @@ describe("Increment 1.1 — Blocker 1: single-writer guard across tmux (h2a-*/re
               stage = 2;
               viewStart = plainOutput().length;
               toctouProcessRunning = true;
-              const row = findLeftPanelAgentRow(stdout.text(), "Cedar");
+              const row = findLeftPanelAgentRow(stdout.text(), "Terrace");
               expect(row).toBeGreaterThan(1);
               stdin.emit("data", Buffer.from(`\x1b[<0;12;${row}M\x1b[<0;12;${row}m`));
             } else if (stage === 2) {
@@ -1432,7 +1431,7 @@ describe("Increment 1.1 — Blocker 1: single-writer guard across tmux (h2a-*/re
     expect(code).toBe(0);
     expect(execCalls).toEqual([]);
     expect(cards.some((c) => c.includes("Orchard") && c.includes("active ailleurs") && c.includes("rc-orchard"))).toBe(true);
-    expect(cards.some((c) => c.includes("Cedar") && c.includes("active ailleurs"))).toBe(true);
+    expect(cards.some((c) => c.includes("Terrace") && c.includes("active ailleurs"))).toBe(true);
     expect(stage).toBe(3);
     expect(plainOutput()).toContain("Lecture seule · aucun terminal géré par h2a");
   }, 10_000);
@@ -1987,7 +1986,7 @@ describe("Increment 1.1 — Blocker 3: initial click race waits for initialRefre
           if (!clicked && ev.type === "snapshot") {
             clicked = true;
             setImmediate(() => {
-              stdin.emit("data", Buffer.from("\x1b[<0;12;4M\x1b[<0;12;4m"));
+              stdin.emit("data", Buffer.from("\x1b[<0;12;3M\x1b[<0;12;3m"));
             });
           }
           if (ev.type === "displayed" && ev.sessionId === "h2a-K8s") {
@@ -2278,7 +2277,7 @@ describe("Increment 1.1 — Blocker 3: initial click race waits for initialRefre
               "utf8",
             );
             setImmediate(() => {
-              stdin.emit("data", Buffer.from("\x1b[<0;12;4M\x1b[<0;12;4m"));
+              stdin.emit("data", Buffer.from("\x1b[<0;12;3M\x1b[<0;12;3m"));
             });
           }
           if (ev.type === "card") {
