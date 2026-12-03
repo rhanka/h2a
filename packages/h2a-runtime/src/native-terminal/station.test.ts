@@ -5683,6 +5683,48 @@ describe("L1 — portfolios open/close inside station", () => {
 });
 
 describe("unmanaged agent transcript", () => {
+  it("redacts URL passwords and access-token arguments in the transcript and clipboard", async () => {
+    const processes: NonNullable<ReturnType<UnmanagedSessionProbe["listProcesses"]>>[number][] = [];
+    const h = new Harness({ columns: 140, rows: 26, panelWidth: 44, layoutConfig: {
+      layout: { maxPerWindow: 12, sharedWindows: 2, groups: [{ title: "garden", projects: ["orchard"] }] },
+    }, unmanagedProbe: { listProcesses: () => processes, readCwd: () => cwd } });
+    const cwd = join(h.home, "src", "orchard");
+    mkdirSync(cwd, { recursive: true });
+    const program = join(cwd, "codex.mjs");
+    writeFileSync(program, 'process.stdout.write("ready\\n"); setInterval(() => {}, 1000);');
+    const child = spawn(process.execPath, [program, "exec", "resume", "orchard-copy"], { cwd, stdio: ["pipe", "pipe", "ignore"] });
+    try {
+      await once(child.stdout, "data");
+      const pid = child.pid!;
+      const startTimeTicks = readProcessStartTime(pid);
+      expect(startTimeTicks).toBeDefined();
+      processes.push({ pid, ppid: process.pid, argv: [process.execPath, program], startTimeTicks });
+      const store = join(h.home, ".codex", "archived_sessions");
+      mkdirSync(store, { recursive: true });
+      const path = join(store, "rollout-fixture-orchard-copy.jsonl");
+      writeFileSync(path, [
+        { type: "session_meta", payload: { cwd, id: "orchard-copy" } },
+        { role: "assistant", content: "https://ivy:fig@demo.invalid --access-token oak" },
+      ].map((record) => JSON.stringify(record) + "\n").join(""));
+      const expected = "Assistant · https://ivy:«redacted»@demo.invalid --access-token «redacted»";
+      h.step(
+        h.waitUntil((x) => plain(x.stdout.text()).includes("codex pid"), "unmanaged row"),
+        (x) => x.stdin.type(clickPanel(x, "codex pid")),
+        h.waitUntil((x) => plain(x.stdout.text()).includes("demo.invalid"), "transcript message"),
+        (x) => {
+          expect(plain(x.stdout.text())).toContain(expected);
+          expect(plain(x.stdout.text())).not.toMatch(/:fig@|--access-token oak/);
+          const end = 44 + expected.length;
+          x.stdin.type(`\x1b[<0;45;2M\x1b[<32;${end};2M\x1b[<0;${end};2m`);
+          expect(x.copied.at(-1)).toBe(expected);
+        },
+      );
+      expect(await h.run()).toBe(0);
+    } finally {
+      if (child.exitCode === null && child.kill()) await once(child, "exit");
+    }
+  });
+
   it("clicks, follows, scrolls and copies an unmanaged agent without writing to either session", async () => {
     const h = new Harness({ columns: 120, rows: 26, panelWidth: 44, layoutConfig: {
       layout: { maxPerWindow: 12, sharedWindows: 2, groups: [{ title: "garden", projects: ["h2a", "orchard"] }] },

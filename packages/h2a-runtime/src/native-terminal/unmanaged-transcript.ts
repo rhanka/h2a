@@ -1,9 +1,10 @@
 import {
-  closeSync, constants, fstatSync, openSync, opendirSync, readFileSync, readlinkSync, readSync, statSync, type Stats,
+  opendirSync, readFileSync, readlinkSync, readSync, type Stats, statSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { queryAgySteps, resolveAgyDatabase } from "./agy-transcript.js";
+import { inTranscriptStore, withTranscriptFile } from "./transcript-store.js";
 import { redactSecrets } from "../launch-context.js";
 import { readProcessStartTime } from "../proc-identity.js";
 import { agentCliOfArgv, type UnmanagedLiveSession } from "./unmanaged-sessions.js";
@@ -17,6 +18,8 @@ type RecordValue = Record<string, unknown>;
 type Source = Readonly<{
   path: string;
   format: "jsonl" | "json" | "stdout" | "agy-db";
+  roots: readonly string[];
+  viaProcessFd: boolean;
   dev: number;
   ino: number;
   /** Legacy Antigravity JSONL can contain several conversations in one file. */
@@ -57,27 +60,10 @@ function textAt(fd: number, position: number, count: number): Buffer {
   return bytes.subarray(0, read);
 }
 
-function ownedRegularFile(stat: Stats): boolean {
-  return stat.isFile() && stat.uid === process.getuid?.();
-}
-
-function opened<T>(path: string, read: (fd: number, stat: Stats) => T, followFd = false): T | undefined {
-  let fd: number | undefined;
-  try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | (followFd ? 0 : constants.O_NOFOLLOW));
-    const stat = fstatSync(fd);
-    return ownedRegularFile(stat) ? read(fd, stat) : undefined;
-  } catch {
-    return undefined;
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-  }
-}
-
-function header(path: string, whole = false, matches?: (record: RecordValue) => boolean): RecordValue {
-  return opened(path, (fd, stat) => {
+function header(path: string, roots: readonly string[], whole = false, matches?: (record: RecordValue) => boolean): RecordValue {
+  return withTranscriptFile(path, roots, (fd, stat) => {
     if (whole && stat.size > MAX_BYTES) return {};
-    const prefix = textAt(fd, 0, Math.min(32 * 1024, stat.size)).toString("utf8");
+    const prefix = textAt(fd, 0, Math.min(whole ? MAX_BYTES : 32 * 1024, stat.size)).toString("utf8");
     if (whole) return parse(prefix) ?? {};
     for (const line of prefix.split("\n")) {
       const record = parse(line);
@@ -143,8 +129,8 @@ function transcriptName(tool: string, path: string): boolean {
   return tool === "claude" && /^[a-z0-9][a-z0-9_-]*\.jsonl$/i.test(name);
 }
 
-function sourceAt(path: string, format: Source["format"], followFd = false): Source | undefined {
-  return opened(path, (_fd, stat) => ({ path, format, dev: stat.dev, ino: stat.ino }), followFd);
+function sourceAt(path: string, format: Source["format"], roots: readonly string[], viaProcessFd = false): Source | undefined {
+  return withTranscriptFile(path, roots, (_fd, stat) => ({ path, format, roots, viaProcessFd, dev: stat.dev, ino: stat.ino }), viaProcessFd);
 }
 
 function sourceFormat(path: string): Source["format"] {
@@ -161,6 +147,7 @@ function procSources(row: UnmanagedLiveSession, base: string, roots: readonly st
   const dir = join(base, "fd");
   const matches: Source[] = [];
   const agyIds = new Set<string>();
+  const stdoutRoots = isAgyChat(row.tool) ? [...roots, agyRoot] : roots;
   let stdout: Source | undefined;
   try {
     usingEntries(dir, (name) => {
@@ -169,23 +156,24 @@ function procSources(row: UnmanagedLiveSession, base: string, roots: readonly st
       const target = link(path)?.replace(/ \(deleted\)$/, "");
       if (!target || !isAbsolute(target)) return;
       if (row.tool === "agy" && dirname(target) === join(agyRoot, "conversations") && /^[\da-f-]{36}\.db$/i.test(basename(target))) {
-        if (sourceAt(path, "agy-db", true)) agyIds.add(basename(target, ".db"));
+        if (sourceAt(path, "agy-db", [agyRoot], true)) agyIds.add(basename(target, ".db"));
         return;
       }
       const flags = /^flags:\s*([0-7]+)/m.exec(safeRead(join(base, "fdinfo", name)) ?? "")?.[1];
       if (!flags || !(Number.parseInt(flags, 8) & 3)) return; // only descriptors opened to write
-      if (transcriptName(row.tool, target) && roots.some((root) => target.startsWith(root + "/"))) {
+      if (transcriptName(row.tool, target) && inTranscriptStore(target, roots)) {
         // Claude may hold both the main transcript and a child's file open.
         if (row.tool === "claude" && !roots.includes(dirname(target))) return;
         if (row.tool === "muse" && !roots.some((root) => target.slice(root.length + 1).split("/").length === 5)) return;
-        const candidate = sourceAt(path, sourceFormat(target), true);
-        const conversationId = isAgyChat(row.tool) ? metadata(row.tool, target).id : undefined;
+        const candidate = sourceAt(path, sourceFormat(target), roots, true);
+        if (!candidate) return;
+        const conversationId = isAgyChat(row.tool) ? metadata(row.tool, target, roots).id : undefined;
         if (isAgyChat(row.tool) && !conversationId) return;
-        if (candidate && !matches.some((s) => s.dev === candidate.dev && s.ino === candidate.ino)) {
+        if (!matches.some((s) => s.dev === candidate.dev && s.ino === candidate.ino)) {
           matches.push(conversationId ? { ...candidate, conversationId } : candidate);
         }
-      } else if (name === "1" && !target.startsWith("/dev/") && !target.startsWith("/proc/")) {
-        stdout = sourceAt(path, "stdout", true);
+      } else if (name === "1" && inTranscriptStore(target, stdoutRoots)) {
+        stdout = sourceAt(path, "stdout", stdoutRoots, true);
       }
     }, performance.now() + 70);
   } catch { /* kernel access can be unavailable, even for the same uid */ }
@@ -209,28 +197,28 @@ function usingEntries(path: string, visit: (name: string, directory: boolean) =>
   } finally { dir.closeSync(); }
 }
 
-function metadata(tool: string, path: string): { id?: string; cwd?: string; started?: number } {
+function metadata(tool: string, path: string, roots: readonly string[]): { id?: string; cwd?: string; started?: number } {
   if (tool === "muse") {
-    const frame = header(path, false, (r) => r.payload_type === "runtime.session.metadata");
+    const frame = header(path, roots, false, (r) => r.payload_type === "runtime.session.metadata");
     const id = string(obj(frame.stream).id);
     const cwd = string(obj(obj(frame.payload).record).workspace_root);
     if (id && cwd && typeof frame.recorded_at === "number") return { id, cwd, started: frame.recorded_at / 1_000 };
   }
-  const record = tool === "vibe" ? header(join(dirname(path), "meta.json"), true) : header(path, path.endsWith(".json"),
+  const record = tool === "vibe" ? header(join(dirname(path), "meta.json"), roots, true) : header(path, roots, path.endsWith(".json"),
     tool === "claude" ? (r) => typeof r.cwd === "string" && typeof r.sessionId === "string" : undefined);
   const payload = obj(record.payload ?? record.data ?? record.session);
   const meta = { ...record, ...payload };
   const id = string(meta.session_id, meta.sessionId, meta.id);
   const cwd = string(meta.cwd, meta.workdir, meta.working_directory, meta.workingDirectory, meta.projectPath,
-    meta.workspaceRoot, obj(meta.environment).working_directory, obj(meta.workspace).cwd,
-    (tool === "agy" || tool === "gemini") ? headerProjectRoot(path) : undefined);
+    meta.workspaceRoot, obj(meta.environment).working_directory, obj(meta.workspace).cwd) ??
+    (isAgyChat(tool) ? headerProjectRoot(path, roots) : undefined);
   const time = meta.start_time ?? meta.startTime ?? meta.started_at ?? meta.startedAt ?? meta.timestamp ?? meta.created_at;
   const started = typeof time === "number" ? time : Date.parse(string(time) ?? "");
   return { ...(id ? { id } : {}), ...(cwd ? { cwd } : {}), ...(Number.isFinite(started) ? { started } : {}) };
 }
 
-function headerProjectRoot(path: string): string | undefined {
-  return opened(join(dirname(dirname(path)), ".project_root"), (fd, stat) =>
+function headerProjectRoot(path: string, roots: readonly string[]): string | undefined {
+  return withTranscriptFile(join(dirname(dirname(path)), ".project_root"), roots, (fd, stat) =>
     textAt(fd, 0, Math.min(stat.size, 4096)).toString("utf8").trim());
 }
 
@@ -271,7 +259,8 @@ function processStartedAt(row: UnmanagedLiveSession, proc: string): number | und
 function claudePidConversation(row: UnmanagedLiveSession, started: number | undefined, options: TranscriptEnvironment): string | undefined {
   if (started === undefined) return undefined;
   const config = options.env?.CLAUDE_CONFIG_DIR || join(options.home, ".claude");
-  const session = header(join(config, "sessions", `${row.pid}.json`), true);
+  const sessions = join(config, "sessions");
+  const session = header(join(sessions, `${row.pid}.json`), [sessions], true);
   if (session.pid === row.pid && session.cwd === row.cwd && typeof session.startedAt === "number" &&
       Math.abs(session.startedAt - started) <= MATCH_WINDOW_MS &&
       typeof session.sessionId === "string" && SAFE_ID.test(session.sessionId)) return session.sessionId;
@@ -291,9 +280,12 @@ export function claudeSubagentTranscripts(
   const parentConversationId = parentId;
   const children: Array<Extract<TranscriptTarget, { conversationId: string }>> = [];
   for (const root of roots) {
-    usingEntries(join(root, parentId, "subagents"), (name, directory) => {
+    const dir = join(root, parentId, "subagents");
+    usingEntries(dir, (name, directory) => {
       const id = /^agent-([a-z\d_-]{1,100})\.jsonl$/i.exec(name)?.[1];
-      if (!directory && id && children.length < 64) children.push({ tool: "claude", cwd, conversationId: id, parentConversationId });
+      if (!directory && id && children.length < 64 && sourceAt(join(dir, name), "jsonl", roots)) {
+        children.push({ tool: "claude", cwd, conversationId: id, parentConversationId });
+      }
     }, performance.now() + 25);
   }
   return children.sort((a, b) => a.conversationId.localeCompare(b.conversationId));
@@ -307,11 +299,11 @@ function discover(
   const matches: Source[] = [];
   let complete = true;
   function consider(path: string): void {
-    const info = metadata(tool, path);
+    const info = metadata(tool, path, roots);
     if (info.cwd !== cwd) return;
     if (id ? info.id !== id : (started === undefined || info.started === undefined ||
         info.started < started - 1_000 || info.started > started + MATCH_WINDOW_MS)) return;
-    const source = sourceAt(path, sourceFormat(path));
+    const source = sourceAt(path, sourceFormat(path), roots);
     if (source) matches.push(isAgyChat(tool) && info.id ? { ...source, conversationId: info.id } : source);
   }
   function visit(dir: string, depth: number): void {
@@ -326,11 +318,11 @@ function discover(
   if (tool === "claude" && parentId && id && SAFE_ID.test(parentId) && SAFE_ID.test(id)) {
     for (const root of roots) {
       const path = join(root, parentId, "subagents", `agent-${id.replace(/^agent-/, "")}.jsonl`);
-      const record = header(path, false, (r) => typeof r.agentId === "string" && typeof r.cwd === "string");
+      const record = header(path, roots, false, (r) => typeof r.agentId === "string" && typeof r.cwd === "string");
       // The path ties the child to the exact parent; verify the transcript too.
       if (record.cwd === cwd && record.sessionId === parentId &&
           (record.agentId === id || record.agentId === id.replace(/^agent-/, ""))) {
-        const source = sourceAt(path, "jsonl");
+        const source = sourceAt(path, "jsonl", roots);
         if (source) matches.push(source);
       }
     }
@@ -356,7 +348,7 @@ function lookup(target: TranscriptTarget, options: TranscriptEnvironment): { sou
     if (!SAFE_ID.test(target.conversationId)) return { reason: "no verified conversation ID" };
     if (target.tool === "agy") {
       const db = resolveAgyDatabase(agyRoot, target.cwd, target.conversationId, undefined);
-      const source = db.path && sourceAt(db.path, "agy-db");
+      const source = db.path && sourceAt(db.path, "agy-db", [agyRoot]);
       if (source) return { source, reason: "" };
     }
     return discover(rootsFor(target.tool, target.cwd, options), target.tool, target.cwd,
@@ -381,7 +373,7 @@ function lookup(target: TranscriptTarget, options: TranscriptEnvironment): { sou
   }
   if (row.tool === "agy") {
     const db = resolveAgyDatabase(agyRoot, row.cwd, id, started);
-    const source = db.path && sourceAt(db.path, "agy-db");
+    const source = db.path && sourceAt(db.path, "agy-db", [agyRoot]);
     if (source) return { source, reason: "" };
     if (db.ambiguous && !files.stdout) return { reason: "multiple Antigravity conversations match this agent" };
   }
@@ -390,7 +382,8 @@ function lookup(target: TranscriptTarget, options: TranscriptEnvironment): { sou
 }
 
 const SECRET_FIELD = /(\b(?:[\w.-]*(?:api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|secret|password|passwd|authorization|credential)[\w.-]*|token)\b["']?\s*[:=]\s*)(?:"[^"\n]*"|'[^'\n]*'|[^\s,;]+)/gi;
-const SECRET_FLAG = /(--(?:api[-_]?key|token|password|secret|credential)\s+)(?:"[^"\n]*"|'[^'\n]*'|[^\s,;]+)/gi;
+const SECRET_FLAG = /(--(?:api[-_]?key|(?:(?:access|auth|refresh)[-_]?)?token|password|secret|credential)\s+)(?:"[^"\n]*"|'[^'\n]*'|[^\s,;]+)/gi;
+const URL_PASSWORD = /(\b[a-z][a-z\d+.-]*:\/\/[^\s/?#:@"'<>]*:)[^\s/?#"'<>]*@(?=[^\s/?#@"'<>])/gi;
 const TOKEN_PREFIX = /\b(?:gh[pousr]_|github_pat_|xox[baprs]-|AKIA|ASIA|AIza|ya29\.)[\w.-]{8,}/g;
 
 /** Untrusted text is scrubbed before it can enter the terminal or clipboard. */
@@ -400,6 +393,7 @@ export function transcriptText(value: string): string {
     .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\u200b-\u200d\ufeff]/g, "")
     .replace(/-----BEGIN [^-\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\n]*PRIVATE KEY-----|$)/g, "«redacted»")
     .replace(/\b(?:Basic|Bearer)\s+[A-Za-z0-9+/_=.-]+/gi, "«redacted»")
+    .replace(URL_PASSWORD, "$1«redacted»@")
     .replace(SECRET_FIELD, "$1«redacted»")
     .replace(SECRET_FLAG, "$1«redacted»")
     .replace(TOKEN_PREFIX, "«redacted»");
@@ -570,11 +564,10 @@ export class UnmanagedTranscript {
     const source = this.#source;
     if (source) {
       if (source.format === "agy-db") return this.#refreshAgy(source, valid);
-      const fromProc = source.path.startsWith((this.options.proc ?? "/proc") + "/");
-      const next = opened(source.path, (fd, stat) => {
+      const next = withTranscriptFile(source.path, source.roots, (fd, stat) => {
         if (stat.dev !== source.dev || stat.ino !== source.ino || !valid()) return undefined;
         return readTail(fd, stat, source, this.#tail);
-      }, fromProc);
+      }, source.viaProcessFd);
       if (next && valid()) {
         if (next !== this.#tail) {
           this.#tail = next;
@@ -590,15 +583,13 @@ export class UnmanagedTranscript {
   }
 
   #refreshAgy(source: Source, valid: () => boolean): { messages: readonly string[]; reason: string } {
-    const result = opened(source.path, (_fd, stat) => {
+    const result = withTranscriptFile(source.path, source.roots, (_fd, stat) => {
       if (stat.dev !== source.dev || stat.ino !== source.ino || !valid()) return undefined;
       let stamp = `${stat.size}:${stat.mtimeMs}`;
-      try {
-        const wal = statSync(source.path + "-wal");
-        stamp += `:${wal.size}:${wal.mtimeMs}`;
-      } catch { /* clean checkpoint */ }
+      const wal = withTranscriptFile(source.path + "-wal", source.roots, (_walFd, info) => info);
+      if (wal) stamp += `:${wal.size}:${wal.mtimeMs}`;
       if (stamp === this.#agyStamp) return { stamp, steps: undefined };
-      const steps = queryAgySteps(source.path, this.#agyLastIndex, MAX_MESSAGES);
+      const steps = queryAgySteps(source.path, source.roots, this.#agyLastIndex, MAX_MESSAGES);
       return steps ? { stamp, steps } : undefined;
     });
     if (!result || !valid()) {

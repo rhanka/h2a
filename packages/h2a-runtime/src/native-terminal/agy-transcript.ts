@@ -1,9 +1,10 @@
 /** Read the local Antigravity CLI conversation store. Only display fields
  * from the known step variants. Context, reasoning and tool data stay out. */
-import { closeSync, constants, fstatSync, openSync, readSync, statSync } from "node:fs";
+import { readSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
+import { withTranscriptFile } from "./transcript-store.js";
 
 const tools = new Map([
   [8, "view_file"], [9, "list_directory"], [21, "run_command"],
@@ -11,48 +12,35 @@ const tools = new Map([
 ]);
 const MAX_STEP_BYTES = 64 * 1024;
 
-function owned(path: string): boolean {
-  try {
-    const stat = statSync(path);
-    return stat.isFile() && stat.uid === process.getuid?.();
-  } catch { return false; }
-}
-
-function readOnlySqlite<T>(path: string, query: (db: DatabaseSync) => T): T | undefined {
-  let fd: number | undefined;
-  let db: DatabaseSync | undefined;
-  try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.uid !== process.getuid?.()) return undefined;
+function readOnlySqlite<T>(path: string, roots: readonly string[], query: (db: DatabaseSync) => T): T | undefined {
+  return withTranscriptFile(path, roots, (fd, _stat, openedPath) => {
     const header = Buffer.alloc(20);
     if (readSync(fd, header, 0, header.length, 0) !== header.length ||
         header.toString("ascii", 0, 16) !== "SQLite format 3\0") return undefined;
     const sqlite = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite") | undefined;
     if (!sqlite) return undefined;
-    const url = pathToFileURL(path);
-    // Read active WAL only when its existing sidecars are readable and owned.
+    const url = pathToFileURL(openedPath);
+    // Read active WAL only when its existing sidecars are readable, owned and in the store.
     // Otherwise an immutable connection reads the last checkpoint without
     // creating shared memory, journals or lock files.
-    if (header[18] !== 2 || !owned(path + "-wal") || !owned(path + "-shm")) {
+    if (header[18] !== 2 || !withTranscriptFile(openedPath + "-wal", roots, () => true) ||
+        !withTranscriptFile(openedPath + "-shm", roots, () => true)) {
       url.searchParams.set("immutable", "1");
     }
-    db = new sqlite.DatabaseSync(url, { readOnly: true });
-    db.exec("PRAGMA trusted_schema=OFF");
-    return query(db);
-  } catch {
-    return undefined;
-  } finally {
-    db?.close();
-    if (fd !== undefined) closeSync(fd);
-  }
+    const db = new sqlite.DatabaseSync(url, { readOnly: true });
+    try {
+      db.exec("PRAGMA trusted_schema=OFF");
+      return query(db);
+    } finally { db.close(); }
+  });
 }
 
 /** Workspace equality and a unique ID or a fresh, uniquely created database. */
 export function resolveAgyDatabase(root: string, cwd: string, id: string | undefined, start: number | undefined):
     { path?: string; ambiguous?: boolean } {
   const summary = join(root, "conversation_summaries.db");
-  const rows = readOnlySqlite(summary, (db) => {
+  const roots = [root];
+  const rows = readOnlySqlite(summary, roots, (db) => {
     const columns = "conversation_id, workspace_uris, parent_conversation_id";
     return id
       ? db.prepare(`SELECT ${columns} FROM conversation_summaries WHERE conversation_id = ?`).all(id)
@@ -71,14 +59,13 @@ export function resolveAgyDatabase(root: string, cwd: string, id: string | undef
     try { uris = JSON.parse(row.workspace_uris); } catch { continue; }
     if (!Array.isArray(uris) || !uris.includes(expected)) continue;
     const path = join(root, "conversations", `${candidate}.db`);
-    if (!owned(path)) continue;
+    const stat = withTranscriptFile(path, roots, (_fd, info) => info);
+    if (!stat) continue;
     if (!id && start !== undefined) {
-      try {
-        // An internal child may share the workspace and start immediately.
-        if (row.parent_conversation_id) continue;
-        const created = statSync(path).birthtimeMs;
-        if (created < start - 1_000 || created > start + 5_000) continue;
-      } catch { continue; }
+      // An internal child may share the workspace and start immediately.
+      if (row.parent_conversation_id) continue;
+      const created = stat.birthtimeMs;
+      if (created < start - 1_000 || created > start + 5_000) continue;
     }
     matches.push(path);
   }
@@ -145,8 +132,8 @@ function stepText(type: number, payload?: Uint8Array): string | undefined {
 
 export type AgyStep = Readonly<{ idx: number; text: string | undefined }>;
 
-export function queryAgySteps(path: string, since: number, limit: number): AgyStep[] | undefined {
-  return readOnlySqlite(path, (db) => db.prepare(`
+export function queryAgySteps(path: string, roots: readonly string[], since: number, limit: number): AgyStep[] | undefined {
+  return readOnlySqlite(path, roots, (db) => db.prepare(`
     SELECT idx, step_type, CASE WHEN step_format = 0 AND step_type IN (14, 15)
       AND length(step_payload) <= ? THEN step_payload END AS content
     FROM steps WHERE idx >= ? ORDER BY idx DESC LIMIT ?
