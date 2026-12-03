@@ -243,6 +243,7 @@ export type RightPanelExtraRow = Readonly<{
 export type RightPanelSession = Readonly<{
   id: string;
   label: string;
+  mission?: string;
   status: RightPanelSessionStatus;
   delegated?: boolean;
   /** Last activity of the session, for "most recent of the first group" (S1). */
@@ -273,6 +274,7 @@ export type RightPanelSession = Readonly<{
   /** Explicit workspace display name when provided; derived from `project` otherwise. */
   workspace?: string | undefined;
   tool?: string;
+  identityDetails?: readonly RightPanelExtraRow[];
   /** Declared agent role (`conductor`, `builder`, `archi`, …, fallback `"agent"`; `ARCH.md §3`). */
   role?: string | undefined;
   /**
@@ -355,6 +357,8 @@ export type RightPanelPinnedRow = Readonly<{
         pid?: number | undefined;
       }>
     | undefined;
+  /** CLI of the live or registered session, when known. */
+  tool?: string | undefined;
   /** Exact relaunch tokens when stopped and resolvable; absent if unresolved. */
   relaunch?: RightPanelRestorableRow["relaunch"] | undefined;
   /** Transient launch state after the owner clicks to open this session. */
@@ -508,6 +512,8 @@ export type RightPanelProjectDecisionsDegraded = Readonly<{
 export type RightPanelSnapshot = Readonly<{
   workspaces: readonly RightPanelWorkspace[];
   decisions: readonly RightPanelDecision[];
+  /** Native session on screen, including children represented only in the tree. */
+  displayedSessionId?: string | undefined;
   /** Per-project unreadable Track stores (`PANEL §4.3`, §11 L1). */
   decisionsDegraded?: readonly RightPanelProjectDecisionsDegraded[];
   /** Read-only Track tracking items for the bottom Tracking pane (`ARCH.md §3`). */
@@ -601,14 +607,16 @@ export type RightPanelAction =
 
 export type RightPanelGlyphWidthOracle = (glyph: string) => number;
 
+const OWNER_STOP_SIGN = "■";
+
 const GLYPHS: Record<
   RightPanelSessionStatus,
   { symbol: string; ansi: string; attention: boolean }
 > = {
-  running: { symbol: "●", ansi: "\x1b[32m", attention: false },
+  running: { symbol: "▶", ansi: "\x1b[32m", attention: false },
   idle: { symbol: "○", ansi: "\x1b[37m", attention: false },
   waiting: { symbol: "◐", ansi: "\x1b[34m", attention: false },
-  paused: { symbol: "⏸", ansi: "\x1b[33m", attention: false },
+  paused: { symbol: OWNER_STOP_SIGN, ansi: "\x1b[37m", attention: false },
   blocked: { symbol: "✖", ansi: "\x1b[31m", attention: true },
   failed: { symbol: "✖", ansi: "\x1b[31m", attention: true },
   question: { symbol: "?", ansi: "\x1b[33m", attention: true },
@@ -622,10 +630,10 @@ const GLYPHS: Record<
  * Used whenever a terminal width oracle disagrees with F6 display-column accounting.
  */
 const FALLBACK_GLYPHS: Record<RightPanelSessionStatus, string> = {
-  running: "o",
-  idle: ".",
+  running: ">",
+  idle: "o",
   waiting: "~",
-  paused: "||",
+  paused: "#",
   blocked: "x",
   failed: "x",
   question: "?",
@@ -641,7 +649,7 @@ export function sessionStatusGlyph(status: RightPanelSessionStatus) {
  * Resolve a status glyph verified against an optional terminal width oracle
  * (`PANEL §10`, `14-L1.md` Étape 4). If the oracle reports a different column
  * width than F6 `panelDisplayColumns`, substitutes the stable text fallback
- * (e.g. `||` for `paused`) instead of padding around a broken glyph.
+ * (e.g. `#` for `paused`) instead of padding around a broken glyph.
  */
 export function resolveStatusGlyph(
   status: RightPanelSessionStatus,
@@ -650,16 +658,18 @@ export function resolveStatusGlyph(
   const base = GLYPHS[status] ?? GLYPHS.unknown;
   if (!widthOracle) return base;
   const expected = panelDisplayColumns(base.symbol);
-  let measured: number;
-  try {
-    measured = widthOracle(base.symbol);
-  } catch {
-    measured = -1;
-  }
-  if (measured !== expected) {
+  if (checkedGlyphWidth(base.symbol, widthOracle) !== expected) {
     return { ...base, symbol: FALLBACK_GLYPHS[status] ?? FALLBACK_GLYPHS.unknown };
   }
   return base;
+}
+
+function checkedGlyphWidth(glyph: string, oracle?: RightPanelGlyphWidthOracle): number {
+  try {
+    return oracle ? oracle(glyph) : panelDisplayColumns(glyph);
+  } catch {
+    return -1;
+  }
 }
 
 type RightPanelConfigLike = {
@@ -871,14 +881,15 @@ export function strongestDecisionLevel(
   return best;
 }
 
-/** How the level pill and the row icons are drawn on this terminal. */
+/** How state signs and row icons are drawn on this terminal. */
 export type RightPanelGlyphStyle = Readonly<{
-  /** Colored emoji (🔴 🟠 🟡 📌) are drawn; otherwise ANSI-colored `●` and ASCII. */
+  /** Enable CLI marks and emoji variants of auxiliary badges. */
   emoji: boolean;
   /** No SGR color at all (`NO_COLOR`, `TERM=dumb`). */
   monochrome: boolean;
   /** 256-color palette available (orange = color 208), else bright yellow. */
   colors256: boolean;
+  trueColor?: boolean;
 }>;
 
 /** Default OFF only for terminals known not to draw colored emoji. */
@@ -896,17 +907,61 @@ export function resolvePanelColors256(env: NodeJS.ProcessEnv = process.env): boo
   return /256|direct|truecolor/i.test(env.TERM ?? "");
 }
 
-const LEVEL_EMOJI: Readonly<Record<RightPanelDecisionLevel, string>> = {
-  red: "🔴",
-  orange: "🟠",
-  yellow: "🟡",
+const CLI_MARKS: Readonly<Record<string, string>> = {
+  claude: "✴️",
+  codex: "🌀",
+  muse: "Ⓜ️",
+  gemini: "✨",
+  agy: "✨",
+  vibe: "🐱",
 };
+
+const DECISION_LEVEL_LABEL: Readonly<Record<RightPanelDecisionLevel, string>> = {
+  red: "Tout bloqué",
+  orange: "Partielle",
+  yellow: "Attendue",
+};
+
+type TreeState = RightPanelDecisionLevel | "paused" | "idle" | "running";
+
+const STATE_RGB: Readonly<Record<TreeState, string>> = {
+  red: "255;75;75",
+  orange: "255;154;31",
+  yellow: "255;212;0",
+  paused: "255;255;255",
+  idle: "189;179;186",
+  running: "62;196;109",
+};
+
+const TREE_STATE_RANK: Readonly<Record<TreeState, number>> = {
+  running: 0,
+  idle: 1,
+  paused: 2,
+  yellow: 3,
+  orange: 4,
+  red: 5,
+};
+
+function mostSevereState(a: TreeState | undefined, b: TreeState): TreeState {
+  return a === undefined || TREE_STATE_RANK[b] > TREE_STATE_RANK[a] ? b : a;
+}
+
+function sessionTreeState(
+  status: RightPanelSessionStatus,
+  level: RightPanelDecisionLevel | undefined,
+): TreeState {
+  if (status === "blocked" || status === "question") return "red";
+  if (level !== undefined) return level;
+  if (status === "decision") return "yellow";
+  if (status === "paused" || status === "running") return status;
+  return "idle";
+}
 
 /** Monochrome fallback without emoji: three distinct dots. */
 const LEVEL_MONO_DOT: Readonly<Record<RightPanelDecisionLevel, string>> = {
   red: "●",
   orange: "◐",
-  yellow: "○",
+  yellow: "◔",
 };
 
 export function decisionLevelSgr(level: RightPanelDecisionLevel, colors256: boolean): string {
@@ -915,33 +970,33 @@ export function decisionLevelSgr(level: RightPanelDecisionLevel, colors256: bool
   return "\x1b[33m";
 }
 
-/** The level pill: a colored emoji, or a `●` in ANSI color as fallback. */
-export function decisionLevelPill(
-  level: RightPanelDecisionLevel,
+/** A one-cell sign shared by tree states and the decision list. */
+export function stateSign(
+  state: TreeState,
   style: RightPanelGlyphStyle,
+  widthOracle?: RightPanelGlyphWidthOracle,
 ): { plain: string; styled: string } {
-  if (style.emoji) {
-    const glyph = LEVEL_EMOJI[level];
-    return { plain: glyph, styled: glyph };
+  let plain: string;
+  let ansi: string;
+  if (state === "red" || state === "orange" || state === "yellow") {
+    const dot = style.monochrome ? LEVEL_MONO_DOT[state] : "●";
+    plain = checkedGlyphWidth(dot, widthOracle) === 1 ? dot : { red: "!", orange: ":", yellow: "." }[state];
+    ansi = decisionLevelSgr(state, style.colors256);
+  } else {
+    const glyph = resolveStatusGlyph(state, widthOracle);
+    plain = glyph.symbol;
+    ansi = glyph.ansi;
   }
-  if (style.monochrome) {
-    const glyph = LEVEL_MONO_DOT[level];
-    return { plain: glyph, styled: glyph };
-  }
-  return { plain: "●", styled: `${decisionLevelSgr(level, style.colors256)}●\x1b[0m` };
+  const color = style.trueColor ? `\x1b[38;2;${STATE_RGB[state]}m` : ansi;
+  return { plain, styled: style.monochrome ? plain : `${color}${plain}\x1b[0m` };
 }
 
 /**
- * State icons drawn next to the state dot, in place of the former bracketed
- * labels (`[ici]`, `[gardée]`…; inc5-6). Unknown labels keep their text.
+ * Auxiliary badges drawn before the state sign. Unknown labels keep their text.
  */
 type RowIcon = Readonly<{ emoji: string; ascii: string; sgr: string }>;
 
 const TAG_ICONS: Readonly<Record<string, RowIcon>> = {
-  ici: { emoji: "▶", ascii: ">", sgr: "\x1b[32m" },
-  gardée: { emoji: "📌", ascii: "#", sgr: "\x1b[36m" },
-  manuel: { emoji: "📌", ascii: "#", sgr: "\x1b[36m" },
-  "manual-only": { emoji: "📌", ascii: "#", sgr: "\x1b[36m" },
   ailleurs: { emoji: "↗", ascii: "^", sgr: "\x1b[2m" },
   "effet inconnu": { emoji: "⚠", ascii: "!", sgr: "\x1b[33m" },
   indisponible: { emoji: "⚠", ascii: "!", sgr: "\x1b[33m" },
@@ -954,18 +1009,20 @@ const TAG_ICONS: Readonly<Record<string, RowIcon>> = {
   "shell (CLI exited)": { emoji: "$", ascii: "$", sgr: "\x1b[33m" },
 };
 
-/** Labels already carried by the state dot itself (⏸, ◐, ✖): no icon. */
-const TAGS_CARRIED_BY_STATUS: ReadonlySet<string> = new Set([
+const HIDDEN_TREE_TAGS: ReadonlySet<string> = new Set([
+  "ici",
   "arrêt manuel",
-  "relance en cours",
-  "échec",
+  "gardée",
+  "manuel",
+  "manual-only",
+  "non géré",
 ]);
 
 export function rowIconFor(tag: string): RowIcon | undefined {
   return Object.hasOwn(TAG_ICONS, tag) ? TAG_ICONS[tag] : undefined;
 }
 
-/** Split row tags into icons (drawn by the state dot) and leftover labels. */
+/** Split row tags into auxiliary badges and leftover labels. */
 export function iconizeRowTags(
   tags: readonly string[],
   style: RightPanelGlyphStyle,
@@ -974,7 +1031,7 @@ export function iconizeRowTags(
   const labels: string[] = [];
   const seen = new Set<string>();
   for (const tag of tags) {
-    if (TAGS_CARRIED_BY_STATUS.has(tag)) continue;
+    if (HIDDEN_TREE_TAGS.has(tag)) continue;
     const icon = rowIconFor(tag);
     if (!icon) {
       labels.push(tag);
@@ -1141,6 +1198,7 @@ export function buildRightPanelSnapshot(args: {
   return {
     workspaces,
     decisions: orderedDecisions,
+    ...(args.currentSessionId ? { displayedSessionId: args.currentSessionId } : {}),
     ...(decisionsDegraded ? { decisionsDegraded } : {}),
     ...(trackItems !== undefined ? { trackItems } : {}),
     ...(trackDegraded ? { trackDegraded } : {}),
@@ -1675,22 +1733,6 @@ function truncate(text: string, width: number): string {
   return truncateFit(text, width, true);
 }
 
-function formatSessionBadges(session: RightPanelSession): string {
-  const tags: string[] = [];
-  if (session.unmanaged) tags.push("non géré");
-  if (session.displayedHere) tags.push("ici");
-  if (session.controlledElsewhere) tags.push("ailleurs");
-  if (session.compatGuard) tags.push("gardée");
-  if (session.draftRecovery && session.draftRecovery !== "none") {
-    tags.push(session.draftRecovery === "saved-for-recovery" ? "récup" : session.draftRecovery);
-  }
-  if (session.draftCapability === "refused-no-draft-adapter") {
-    tags.push("D:refus");
-  }
-  if (session.extraBadges) tags.push(...session.extraBadges);
-  return tags.length > 0 ? ` [${tags.join(",")}]` : "";
-}
-
 /** Canonical reason ids of the station plan; any other reason is a raw plan code. */
 const RESTORABLE_CANONICAL_REASONS: ReadonlySet<string> = new Set([
   "launch",
@@ -1874,6 +1916,7 @@ export type RightPanelScopeInfo = Readonly<{
 type ResolvedScopeContext = Readonly<{
   info: RightPanelScopeInfo;
   delegationNote?: string | undefined;
+  decisionScope?: ResolvedScopeContext | undefined;
   projectsInPortfolio: ReadonlySet<string>;
   workspaceNamesInPortfolio: ReadonlySet<string>;
   workspaceProjectsInScope: ReadonlySet<string>;
@@ -1905,6 +1948,17 @@ type UnifiedAgentNode = Readonly<{
   pin?: RightPanelPinnedRow | undefined;
 }>;
 
+type RepoBranch = Readonly<{
+  name: string;
+  expanded: boolean;
+  projects: ReadonlySet<string>;
+  agents: readonly UnifiedAgentNode[];
+}>;
+
+function conductorHasChildren(agent: UnifiedAgentNode, repo: RepoBranch): boolean {
+  return repo.agents.length > 1 || agent.delegatedChildren.length > 0 || agent.extraRows.length > 0;
+}
+
 type TreeEntry =
   | Readonly<{
       nodeKey: string;
@@ -1934,8 +1988,7 @@ type TreeEntry =
       wsIndex: number;
       groupKey: string;
       workspaceName: string;
-      projects: readonly string[];
-      expanded: boolean;
+      repo: RepoBranch;
     }>
   | Readonly<{
       nodeKey: string;
@@ -1947,6 +2000,7 @@ type TreeEntry =
       hasWorkspaceParent: boolean;
       agent: UnifiedAgentNode;
       delegatedExpanded: boolean;
+      repo?: RepoBranch | undefined;
     }>
   | Readonly<{
       nodeKey: string;
@@ -2020,7 +2074,6 @@ function pinStatusAndTags(pin: RightPanelPinnedRow): {
               ? "failed"
               : "idle";
   const tags: string[] = [];
-  if (pin.displayedHere) tags.push("ici");
   if (isOwnerStopped) {
     tags.push("arrêt manuel");
   }
@@ -2043,9 +2096,6 @@ function pinStatusAndTags(pin: RightPanelPinnedRow): {
 
 function sessionTagsArray(session: RightPanelSession): string[] {
   const tags: string[] = [];
-  if (session.unmanaged) tags.push("non géré");
-  if (session.displayedHere) tags.push("ici");
-  if (session.compatGuard) tags.push("gardée");
   if (session.draftRecovery && session.draftRecovery !== "none") {
     tags.push(session.draftRecovery === "saved-for-recovery" ? "récup" : session.draftRecovery);
   }
@@ -2122,86 +2172,70 @@ const trackBadgesFr: Readonly<Record<string, string>> = {
 };
 
 function formatAgentOrSubagentLine(args: {
+  panelStartCol: number;
   width: number;
   indent: string;
   foldSymbol?: string | undefined;
   reserveFold?: boolean | undefined;
-  role?: string | undefined;
+  cliMark?: string | undefined;
   title: string;
+  minTitleCols?: number | undefined;
   countSuffix?: string | undefined;
   tags: readonly string[];
   elsewhere?: boolean | undefined;
-  status: RightPanelSessionStatus;
-  level: RightPanelDecisionLevel | undefined;
-  isSelected: boolean;
+  sign: ReturnType<typeof stateSign> | undefined;
+  rowSgr: string;
   glyphStyle: RightPanelGlyphStyle;
-  glyphOracle?: RightPanelGlyphWidthOracle | undefined;
 }): { text: string; foldEndRelCol: number } {
   const {
+    panelStartCol,
     width,
     indent,
     foldSymbol,
     reserveFold,
-    role,
+    cliMark,
     title,
+    minTitleCols = 2,
     countSuffix = "",
     tags,
     elsewhere,
-    status,
-    level,
-    isSelected,
+    sign,
+    rowSgr,
     glyphStyle,
-    glyphOracle,
   } = args;
   const monochrome = glyphStyle.monochrome;
   const applySgr = (text: string, ansi: string): string =>
     monochrome || !ansi ? text : `${ansi}${text}\x1b[0m`;
 
-  // Right: state icons (▶ displayed here, 📌 guarded…) then the state dot.
-  const statusGlyph = resolveStatusGlyph(status, glyphOracle);
   const { icons, labels } = iconizeRowTags(tags, glyphStyle);
   let rightIcons = icons;
-  const rightOf = (list: typeof icons): { plain: string; styled: string } => ({
-    plain: `${list.map((i) => i.plain).join("")}${list.length > 0 ? " " : ""}${statusGlyph.symbol}`,
-    styled: `${list.map((i) => i.styled).join("")}${list.length > 0 ? " " : ""}${applySgr(statusGlyph.symbol, statusGlyph.ansi)}`,
-  });
-
-  // Level pill right after the name (never confused with the state dot).
-  const pill = level !== undefined ? decisionLevelPill(level, glyphStyle) : undefined;
-  const pillPlain = pill ? ` ${pill.plain}` : "";
-
+  const markSlotWidth = cliMark ? 3 : 0; // Two emoji cells, then one blank cell.
+  const suffixWidth = markSlotWidth + 1;
   const foldStr = foldSymbol ? `${foldSymbol} ` : reserveFold ? "  " : "";
   const foldEndRelCol = foldSymbol ? indent.length + panelDisplayColumns(foldSymbol) : 0;
   const prefix = `${indent}${foldStr}`;
-  const roleSeparator = " · ";
-  let rolePrefix = role ? role + roleSeparator : "";
   const tail = `${countSuffix}${labels.length > 0 ? ` [${labels.join(",")}]` : ""}`;
   const minGap = 1;
-  let right = rightOf(rightIcons);
-  const availableLeft = () => width - minGap - panelDisplayColumns(right.plain);
+  const rightWidth = () => suffixWidth + panelDisplayColumns(rightIcons.map((i) => i.plain).join(""));
+  const availableLeft = () => width - minGap - rightWidth();
   const availableTitle = (suffix: string) =>
-    availableLeft() - panelDisplayColumns(prefix + rolePrefix + suffix + pillPlain);
+    availableLeft() - panelDisplayColumns(prefix + suffix);
 
-  // Narrow rows: drop secondary icons before the name, keep ▶ and the dot.
-  while (rightIcons.length > 1 && availableTitle("") < 4) {
-    rightIcons = rightIcons.slice(0, 1);
-    right = rightOf(rightIcons);
-  }
-  if (role && availableTitle("") < 1) {
-    const roleCols = availableLeft() - prefix.length - roleSeparator.length - 1 - panelDisplayColumns(pillPlain);
-    rolePrefix = truncateFit(role, Math.max(0, roleCols), false) + roleSeparator;
-  }
-  const suffix = [tail, countSuffix].find((candidate) => availableTitle(candidate) >= 2) ?? "";
+  if (rightIcons.length > 1 && availableTitle("") < 4) rightIcons = rightIcons.slice(0, 1);
+  const suffix = [tail, countSuffix].find((candidate) => availableTitle(candidate) >= minTitleCols) ?? "";
   const fittedTitle = truncateFit(title, Math.max(0, availableTitle(suffix)), false);
-  const leftCols = Math.max(0, availableLeft() - panelDisplayColumns(pillPlain));
-  const leftText = truncateFit(`${prefix}${rolePrefix}${fittedTitle}${suffix}`, leftCols, false);
-  const leftStyle = (isSelected ? "\x1b[7m" : "") + (elsewhere ? "\x1b[2m" : "");
-  const styledLeft = applySgr(`${leftText}${pill ? " " : ""}`, leftStyle);
-  const usedCols = panelDisplayColumns(leftText) + panelDisplayColumns(pillPlain);
-  const gap = Math.max(minGap, width - usedCols - panelDisplayColumns(right.plain));
+  const leftText = truncateFit(`${prefix}${fittedTitle}${suffix}`, Math.max(0, availableLeft()), false);
+  const leftStyle = rowSgr + (elsewhere ? "\x1b[2m" : "");
+  const usedCols = panelDisplayColumns(leftText);
+  const gap = Math.max(minGap, width - usedCols - rightWidth());
+  // Paint clears the row first. Leave the gap untouched and position both
+  // glyphs absolutely: VTE can draw a two-cell emoji while advancing only one.
+  const signCol = panelStartCol + width - 1;
+  const mark = cliMark ? `\x1b[${signCol - markSlotWidth}G${cliMark}` : "";
+  const state = sign ? `\x1b[${signCol}G${sign.styled}` : applySgr(" ", rowSgr);
   return {
-    // The selection highlight runs through the pill (no hole in the bar).
-    text: `${styledLeft}${pill ? applySgr(pill.styled, leftStyle) : ""}${applySgr(" ".repeat(gap), leftStyle)}${right.styled}`,
+    text: applySgr(leftText + " ".repeat(gap), leftStyle) +
+      rightIcons.map((i) => i.styled).join("") + mark + state,
     foldEndRelCol,
   };
 }
@@ -2469,18 +2503,12 @@ export class RightPanelController {
     this.#restoreChildState = opts.restoreChildState;
     this.#isStatusBarActive = opts.isStatusBarActive;
     this.#glyphWidthOracle = opts.glyphWidthOracle;
-    let emoji = opts.emoji ?? resolvePanelEmoji(effectiveEnv);
-    if (emoji && opts.glyphWidthOracle) {
-      try {
-        if (opts.glyphWidthOracle("🔴") !== 2) emoji = false;
-      } catch {
-        emoji = false;
-      }
-    }
     this.#glyphStyle = {
-      emoji,
+      emoji: opts.emoji ?? resolvePanelEmoji(effectiveEnv),
       monochrome: this.#monochrome,
       colors256: resolvePanelColors256(effectiveEnv),
+      trueColor: /^(?:truecolor|24bit)$/i.test(effectiveEnv.COLORTERM ?? "") ||
+        /direct|truecolor/i.test(effectiveEnv.TERM ?? ""),
     };
     this.#initDefaultNodeSelection();
   }
@@ -2963,7 +2991,7 @@ export class RightPanelController {
           (children.length > 0 ? children.map((c) => c.label) : undefined);
         agents.push({
           agentKey: pin.convId,
-          label: pin.label,
+          label: live?.mission || pin.label.trim() || "Mission inconnue",
           role,
           status: mergedStatus,
           sessionId: live?.id ?? pin.sessionId,
@@ -2973,7 +3001,7 @@ export class RightPanelController {
           tags: mergedTags,
           elsewhere: live?.controlledElsewhere === true ||
             pin.controlledElsewhere === true || pin.activeElsewhere !== undefined,
-          extraRows: live?.extraRows ?? [],
+          extraRows: [...(live?.extraRows ?? []), ...(live?.identityDetails ?? [])],
           delegatedChildren: children,
           delegatedNames,
           delegatedDegraded: (live?.delegatedDegraded ?? pin.delegatedDegraded) === true,
@@ -2993,7 +3021,7 @@ export class RightPanelController {
       const children = s.delegatedChildren ?? [];
       agents.push({
         agentKey: s.id,
-        label: s.label,
+        label: s.mission || s.label.trim() || "Mission inconnue",
         role,
         status: s.status,
         sessionId: s.id,
@@ -3001,7 +3029,7 @@ export class RightPanelController {
         workspace: workspace || undefined,
         tags: sessionTagsArray(s),
         elsewhere: s.controlledElsewhere === true,
-        extraRows: s.extraRows ?? [],
+        extraRows: [...(s.extraRows ?? []), ...(s.identityDetails ?? [])],
         delegatedChildren: children,
         delegatedNames:
           s.delegatedNames ??
@@ -3148,10 +3176,15 @@ export class RightPanelController {
         pushWsName(name);
       }
 
-      const emitAgentNode = (agent: UnifiedAgentNode, hasWorkspaceParent: boolean): void => {
+      const emitAgentNode = (
+        agent: UnifiedAgentNode,
+        hasWorkspaceParent: boolean,
+        repo?: RepoBranch,
+      ): void => {
         const delegKey = agent.sessionId ?? agent.agentKey;
         const hasSubagents = agent.delegatedChildren.length > 0;
-        const delegExpanded = hasSubagents && this.#expandedDelegatedSessions.has(delegKey);
+        const delegExpanded = hasSubagents &&
+          (repo?.expanded ?? this.#expandedDelegatedSessions.has(delegKey));
         entries.push({
           nodeKey: `agent:${groupKey}:${agent.agentKey}`,
           kind: "agent",
@@ -3162,7 +3195,9 @@ export class RightPanelController {
           hasWorkspaceParent,
           agent,
           delegatedExpanded: delegExpanded,
+          repo,
         });
+        if (repo?.expanded === false) return;
         // A `whenSelected` row stays listed while the cursor is on its agent
         // OR on one of these rows: walking onto it must not remove it (the
         // keyboard would then activate whatever row slid under the cursor).
@@ -3201,20 +3236,29 @@ export class RightPanelController {
 
       for (const wsName of orderedWsNames) {
         const collapseKey = `${groupKey}\u0000${wsName}`;
-        const wsExpanded = !this.#collapsedWorkspaces.has(collapseKey);
-        const wsProjects = [...(projectsByWsName.get(wsName) ?? new Set<string>())];
-        entries.push({
-          nodeKey: `workspace:${groupKey}:${wsName}`,
-          kind: "workspace",
-          wsIndex,
-          groupKey,
-          workspaceName: wsName,
-          projects: wsProjects,
-          expanded: wsExpanded,
-        });
-        if (wsExpanded) {
-          for (const agent of agentsByWs.get(wsName) ?? []) {
-            emitAgentNode(agent, true);
+        const repo: RepoBranch = {
+          name: wsName,
+          expanded: !this.#collapsedWorkspaces.has(collapseKey),
+          projects: projectsByWsName.get(wsName) ?? new Set(),
+          agents: agentsByWs.get(wsName) ?? [],
+        };
+        // Reuse the projected roles and their existing order (pins first).
+        const conductor = repo.agents.find((agent) => agent.role === "conductor");
+        if (conductor) {
+          emitAgentNode(conductor, true, repo);
+        } else {
+          entries.push({
+            nodeKey: `workspace:${groupKey}:${wsName}`,
+            kind: "workspace",
+            wsIndex,
+            groupKey,
+            workspaceName: wsName,
+            repo,
+          });
+        }
+        if (repo.expanded) {
+          for (const agent of repo.agents) {
+            if (agent !== conductor) emitAgentNode(agent, true);
           }
         }
       }
@@ -3380,30 +3424,30 @@ export class RightPanelController {
       }
     }
 
-    if (selected.kind === "workspace") {
-      const wsProjectsInScope = new Set<string>(selected.projects);
+    const repo = selected.kind === "workspace" || selected.kind === "agent" ? selected.repo : undefined;
+    let repoScope: ResolvedScopeContext | undefined;
+    if (repo) {
+      const wsProjectsInScope = new Set(repo.projects);
       for (const p of projectsInPortfolio) {
-        if (formatWorkspaceRepoName(p) === selected.workspaceName) {
-          wsProjectsInScope.add(p);
-        }
+        if (formatWorkspaceRepoName(p) === repo.name) wsProjectsInScope.add(p);
       }
       const wsSessionIds = new Set<string>();
-      for (const ag of this.#collectAgentsForWorkspace(ws)) {
-        if (ag.workspace !== selected.workspaceName) continue;
+      for (const ag of repo.agents) {
         wsSessionIds.add(ag.agentKey);
         if (ag.sessionId) wsSessionIds.add(ag.sessionId);
+        if (ag.convId) wsSessionIds.add(ag.convId);
         for (const ch of ag.delegatedChildren) {
           wsSessionIds.add(ch.id);
           if (ch.sessionId) wsSessionIds.add(ch.sessionId);
         }
       }
-      return {
+      repoScope = {
         info: {
           kind: "workspace",
-          label: selected.workspaceName,
+          label: repo.name,
           groupKey,
           wsIndex: selected.wsIndex,
-          workspace: selected.workspaceName,
+          workspace: repo.name,
         },
         projectsInPortfolio,
         workspaceNamesInPortfolio,
@@ -3415,6 +3459,7 @@ export class RightPanelController {
         portfolioWorkspaceOwners,
       };
     }
+    if (selected.kind === "workspace") return repoScope;
 
     if (selected.kind === "agent" || selected.kind === "extra") {
       const targetAgentKey =
@@ -3446,6 +3491,7 @@ export class RightPanelController {
         delegationNote: ag?.delegatedDegraded
           ? ag.delegatedDegradedReason ?? "provenance indéterminée"
           : undefined,
+        decisionScope: repoScope,
         projectsInPortfolio,
         workspaceNamesInPortfolio,
         workspaceProjectsInScope: wsProjectsInScope,
@@ -3499,6 +3545,10 @@ export class RightPanelController {
       ownerMap,
       portfolioWorkspaceOwners,
     };
+  }
+
+  #scopedDecisions(scope: ResolvedScopeContext): RightPanelDecision[] {
+    return filterScopedItems(this.#snapshot.decisions, scope.decisionScope ?? scope);
   }
 
   #initDefaultNodeSelection(): void {
@@ -3603,7 +3653,7 @@ export class RightPanelController {
     const scopeCtx = this.#resolveSelectedScope();
     const bottomCount = scopeCtx
       ? this.#bottomView === "decisions"
-        ? filterScopedItems(this.#snapshot.decisions, scopeCtx).length
+        ? this.#scopedDecisions(scopeCtx).length
         : this.#trackList(scopeCtx).items.length
       : 0;
     this.#selectedBottomIndex =
@@ -3904,62 +3954,55 @@ export class RightPanelController {
     return [truncateFit(fitting ?? first, width, false)];
   }
 
-  /**
-   * Level shown on a tree row (inc5-6). A folded portfolio, workspace or
-   * conductor shows the most severe level of everything below it; unfolded,
-   * each row shows only its own level.
-   */
-  #levelForEntry(
-    entry: TreeEntry,
-    entries: readonly TreeEntry[],
-  ): RightPanelDecisionLevel | undefined {
-    const decisions = this.#snapshot.decisions;
-    if (decisions.length === 0) return undefined;
-    if (entry.kind === "agent") {
-      const ag = entry.agent;
-      const ids = new Set<string>([ag.agentKey]);
-      if (ag.sessionId) ids.add(ag.sessionId);
-      if (ag.convId) ids.add(ag.convId);
-      if (ag.delegatedChildren.length > 0 && !entry.delegatedExpanded) {
-        for (const ch of ag.delegatedChildren) {
-          ids.add(ch.id);
-          if (ch.sessionId) ids.add(ch.sessionId);
-        }
-      }
-      return strongestLevelForActors(decisions, ids);
-    }
-    if (entry.kind === "subagent") {
-      const ids = new Set<string>([entry.child.id]);
-      if (entry.child.sessionId) ids.add(entry.child.sessionId);
-      return strongestLevelForActors(decisions, ids);
-    }
-    if (entry.kind !== "portfolio" && entry.kind !== "workspace") return undefined;
-    if (entry.expanded && entry.kind === "portfolio") return undefined;
-    const scope = this.#scopeForEntry(entry, entries);
-    if (!scope) return undefined;
-    const scoped = filterScopedItems(decisions, scope);
-    if (!entry.expanded) return strongestDecisionLevel(scoped);
-    // Unfolded workspace: only the decisions no agent row below carries.
-    return strongestDecisionLevel(
-      scoped.filter((d) => !decisionListMatchForAgent(d, scope.sessionIds)),
-    );
+  #childState(child: RightPanelDelegatedChild): TreeState {
+    const ids = new Set<string>([child.id]);
+    if (child.sessionId) ids.add(child.sessionId);
+    const level = strongestLevelForActors(this.#snapshot.decisions, ids);
+    return sessionTreeState(subagentStatusFromState(child.state), level);
   }
 
-  /** `body` then the level pill right after the name, fitted to `width`. */
-  #rowWithLevelPill(
-    body: string,
-    level: RightPanelDecisionLevel | undefined,
-    width: number,
-    isSelected: boolean,
-  ): string {
-    const select = (text: string): string =>
-      isSelected && !this.#monochrome ? `\x1b[7m${text}\x1b[0m` : text;
-    if (level === undefined) return select(truncate(body, width));
-    const pill = decisionLevelPill(level, this.#glyphStyle);
-    const pillCols = panelDisplayColumns(pill.plain) + 1;
-    const fitted = truncateFit(body, Math.max(0, width - pillCols), false);
-    const pad = Math.max(0, width - panelDisplayColumns(fitted) - pillCols);
-    return select(`${fitted} ${pill.styled}${" ".repeat(pad)}`);
+  #agentState(agent: UnifiedAgentNode, inheritChildren: boolean): TreeState {
+    const ids = new Set<string>([agent.agentKey]);
+    if (agent.sessionId) ids.add(agent.sessionId);
+    if (agent.convId) ids.add(agent.convId);
+    const level = strongestLevelForActors(this.#snapshot.decisions, ids);
+    const status = agent.tags.includes("arrêt manuel") ? "paused" : agent.status;
+    let state = sessionTreeState(status, level);
+    if (inheritChildren) {
+      for (const child of agent.delegatedChildren) {
+        state = mostSevereState(state, this.#childState(child));
+      }
+    }
+    return state;
+  }
+
+  #foldedBranchState(
+    agents: readonly UnifiedAgentNode[],
+    scope: ResolvedScopeContext | undefined,
+  ): TreeState | undefined {
+    let state: TreeState | undefined;
+    for (const agent of agents) {
+      state = mostSevereState(state, this.#agentState(agent, true));
+    }
+    for (const decision of scope ? this.#scopedDecisions(scope) : []) {
+      // An unassigned repository blocker applies to the whole branch.
+      const repoBlocked = (decision.project || decision.workspace) &&
+        !decision.sessionId && !decision.agentId && !decision.actorIds?.length &&
+        decision.outcome !== "deferred" && resolveDecisionBlockingState(decision) === "blocking";
+      state = mostSevereState(state, repoBlocked ? "red" : resolveDecisionLevel(decision));
+    }
+    return state;
+  }
+
+  #stateSign(state: TreeState | undefined): ReturnType<typeof stateSign> | undefined {
+    return state === undefined ? undefined : stateSign(state, this.#glyphStyle, this.#glyphWidthOracle);
+  }
+
+  #cliMark(tool: string | undefined): string | undefined {
+    if (!this.#glyphStyle.emoji || !tool || !Object.hasOwn(CLI_MARKS, tool)) return undefined;
+    const glyph = CLI_MARKS[tool]!;
+    const width = checkedGlyphWidth(glyph, this.#glyphWidthOracle);
+    return width === 1 || width === 2 ? glyph : undefined;
   }
 
   #buildTreeRows(width: number, panelStartCol: number): RenderedListRow[] {
@@ -3969,9 +4012,18 @@ export class RightPanelController {
     }
     const narrow = width <= 34;
     const rows: RenderedListRow[] = [];
+    const displayed = this.#snapshot.displayedSessionId ?? this.#snapshot.workspaces
+      .flatMap((ws) => [...ws.sessions, ...(ws.pinned ?? [])])
+      .filter((session) => session.displayedHere)
+      .map((session) => "id" in session ? session.id : session.sessionId)
+      .find((id) => id !== undefined);
 
     entries.forEach((entry, entryIdx) => {
       const isSelected = this.#focusZone === "tree" && entryIdx === this.#treeCursor;
+      const sessionId = entry.kind === "agent" ? entry.agent.sessionId
+        : entry.kind === "subagent" ? entry.child.sessionId : undefined;
+      const isDisplayed = displayed !== undefined && sessionId === displayed;
+      const rowSgr = isDisplayed ? "\x1b[7m" : isSelected ? (displayed ? "\x1b[4m" : "\x1b[7m") : "";
 
       if (entry.kind === "portfolio") {
         if (entry.unsupportedSchemaVersion !== undefined) {
@@ -3980,7 +4032,7 @@ export class RightPanelController {
             width,
           );
           rows.push({
-            text: isSelected && !this.#monochrome ? `\x1b[7m${body}\x1b[0m` : this.#styleSgr(body, "\x1b[33m"),
+            text: this.#styleSgr(body, rowSgr || "\x1b[33m"),
             isSelected,
           });
           return;
@@ -3988,7 +4040,7 @@ export class RightPanelController {
         if (entry.readOnlyReason !== undefined) {
           const body = truncate(`! ${entry.displayTitle} (${entry.readOnlyReason})`, width);
           rows.push({
-            text: isSelected && !this.#monochrome ? `\x1b[7m${body}\x1b[0m` : this.#styleSgr(body, "\x1b[33m"),
+            text: this.#styleSgr(body, rowSgr || "\x1b[33m"),
             isSelected,
           });
           return;
@@ -3996,12 +4048,13 @@ export class RightPanelController {
         const ws = this.#snapshot.workspaces[entry.wsIndex]!;
         const arrow = entry.expanded ? "▾" : "▸";
         const loadingTag = ws.loaded === false || ws.hydrationState === "loading" ? " …" : "";
-        const text = this.#rowWithLevelPill(
-          `${arrow} ${entry.displayTitle}${loadingTag}`,
-          this.#levelForEntry(entry, entries),
-          width,
-          isSelected,
-        );
+        const state = entry.expanded ? undefined
+          : this.#foldedBranchState(this.#collectAgentsForWorkspace(ws), this.#scopeForEntry(entry, entries));
+        const { text } = formatAgentOrSubagentLine({
+          panelStartCol, width, indent: "", foldSymbol: arrow,
+          title: entry.displayTitle + loadingTag, tags: [], rowSgr,
+          sign: this.#stateSign(state), glyphStyle: this.#glyphStyle,
+        });
         rows.push({
           text,
           ...(entry.isPersistent || entry.groupKey === "view:inactifs"
@@ -4036,13 +4089,13 @@ export class RightPanelController {
 
       if (entry.kind === "workspace") {
         const indent = narrow ? " " : "  ";
-        const arrow = entry.expanded ? "▾" : "▸";
-        const text = this.#rowWithLevelPill(
-          `${indent}${arrow} ${entry.workspaceName}`,
-          this.#levelForEntry(entry, entries),
-          width,
-          isSelected,
-        );
+        const { repo } = entry;
+        const state = repo.expanded ? undefined : this.#foldedBranchState(repo.agents, this.#scopeForEntry(entry, entries));
+        const { text } = formatAgentOrSubagentLine({
+          panelStartCol, width, indent, foldSymbol: repo.expanded ? "▾" : "▸",
+          title: repo.name, tags: [], rowSgr,
+          sign: this.#stateSign(state), glyphStyle: this.#glyphStyle,
+        });
         const foldStart = panelStartCol + indent.length;
         const foldEnd = foldStart + 1;
         rows.push({
@@ -4056,7 +4109,7 @@ export class RightPanelController {
             type: "toggle-workspace",
             groupKey: entry.groupKey,
             workspace: entry.workspaceName,
-            expanded: !entry.expanded,
+            expanded: !repo.expanded,
           },
           foldCols: { startCol: foldStart, endCol: foldEnd },
           isSelected,
@@ -4066,36 +4119,41 @@ export class RightPanelController {
 
       if (entry.kind === "agent") {
         const ag = entry.agent;
+        const repo = entry.repo;
         const compactStop = width <= 36 && ag.delegatedChildren.length === 0 &&
           ag.tags.includes("arrêt manuel");
-        const indent = entry.hasWorkspaceParent
+        const indent = entry.hasWorkspaceParent && !repo
           ? narrow
             ? "  "
             : "    "
           : narrow
             ? " "
             : "  ";
-        const hasChildren = ag.delegatedChildren.length > 0;
-        const foldSymbol = hasChildren ? (entry.delegatedExpanded ? "▾" : "▸") : undefined;
-        const countSuffix = hasChildren && !ag.delegatedDegraded
+        const hasChildren = repo ? conductorHasChildren(ag, repo) : ag.delegatedChildren.length > 0;
+        const expanded = repo?.expanded ?? entry.delegatedExpanded;
+        const foldSymbol = hasChildren ? (expanded ? "▾" : "▸") : undefined;
+        const countSuffix = !repo && hasChildren && !ag.delegatedDegraded
           ? ` (${ag.delegatedChildren.length})` : "";
         const delegKey = ag.sessionId ?? ag.agentKey;
-        const level = this.#levelForEntry(entry, entries);
+        const state = repo && !repo.expanded
+          ? this.#foldedBranchState(repo.agents, this.#scopeForEntry(entry, entries))
+          : this.#agentState(ag, !repo && !entry.delegatedExpanded);
+        const title = repo && ag.label !== repo.name ? `${repo.name} · ${ag.label}` : ag.label;
         const formatted = formatAgentOrSubagentLine({
+          panelStartCol,
           width,
           indent,
           foldSymbol,
-          reserveFold: !compactStop,
-          role: ag.role,
-          title: ag.label,
+          reserveFold: repo !== undefined || !compactStop,
+          cliMark: this.#cliMark(ag.session?.tool ?? ag.pin?.tool),
+          title,
+          minTitleCols: repo ? panelDisplayColumns(title) : undefined,
           countSuffix,
           tags: ag.tags,
           elsewhere: ag.elsewhere,
-          status: ag.status,
-          level,
-          isSelected,
+          sign: this.#stateSign(state),
+          rowSgr,
           glyphStyle: this.#glyphStyle,
-          glyphOracle: this.#glyphWidthOracle,
         });
         const hit: RightPanelAction = ag.pin
           ? {
@@ -4116,14 +4174,19 @@ export class RightPanelController {
           hit,
           ...(hasChildren
             ? {
-                foldHit: {
+                foldHit: repo ? {
+                  type: "toggle-workspace" as const,
+                  groupKey: entry.groupKey,
+                  workspace: repo.name,
+                  expanded: !expanded,
+                } : {
                   type: "toggle-delegated-expander" as const,
                   sessionId: delegKey,
-                  expanded: !entry.delegatedExpanded,
+                  expanded: !expanded,
                 },
                 foldCols: {
                   startCol: panelStartCol + indent.length,
-                  endCol: panelStartCol + formatted.foldEndRelCol,
+                  endCol: panelStartCol + formatted.foldEndRelCol - (repo ? 1 : 0),
                 },
               }
             : {}),
@@ -4136,7 +4199,7 @@ export class RightPanelController {
         const prefix = entry.hasWorkspaceParent ? (narrow ? "    " : "      ") : "    ";
         const body = truncate(`${prefix}${entry.extra.text}`, width);
         rows.push({
-          text: isSelected && !this.#monochrome ? `\x1b[7m${body}\x1b[0m` : body,
+          text: this.#styleSgr(body, rowSgr),
           ...(entry.extra.activatable === true
             ? {
                 hit: {
@@ -4160,21 +4223,18 @@ export class RightPanelController {
           : narrow
             ? "   "
             : "    ";
-        const role = normalizeDisplayRole(ch.role);
         const childTags = ch.state === "unavailable" ? ["indisponible"]
           : ch.activationSuspended ? ["suspendu"] : [];
-        const level = this.#levelForEntry(entry, entries);
         const formatted = formatAgentOrSubagentLine({
+          panelStartCol,
           width,
           indent,
-          role: role === DEFAULT_AGENT_ROLE ? undefined : role,
+          cliMark: this.#cliMark(ch.tool),
           title: ch.label,
           tags: childTags,
-          status: subagentStatusFromState(ch.state),
-          level,
-          isSelected,
+          sign: this.#stateSign(this.#childState(ch)),
+          rowSgr,
           glyphStyle: this.#glyphStyle,
-          glyphOracle: this.#glyphWidthOracle,
         });
         rows.push({
           text: formatted.text,
@@ -4193,7 +4253,7 @@ export class RightPanelController {
         const arrow = entry.expanded ? "▾" : "▸";
         const body = truncate(`  ${arrow} ${entry.header}`, width);
         rows.push({
-          text: isSelected && !this.#monochrome ? `\x1b[7m${body}\x1b[0m` : body,
+          text: this.#styleSgr(body, rowSgr),
           hit: {
             type: "toggle-restorable-expander",
             tab: entry.tab,
@@ -4209,7 +4269,7 @@ export class RightPanelController {
         const arrow = entry.expanded ? "▾" : "▸";
         const body = truncate(`    ${arrow} ${entry.header}`, width);
         rows.push({
-          text: isSelected && !this.#monochrome ? `\x1b[7m${body}\x1b[0m` : body,
+          text: this.#styleSgr(body, rowSgr),
           hit: {
             type: "toggle-restorable-archive",
             tab: entry.tab,
@@ -4225,7 +4285,7 @@ export class RightPanelController {
       const row = entry.row;
       const body = truncate(restorableRowLine(entry.indent, row, width), width);
       rows.push({
-        text: isSelected && !this.#monochrome ? `\x1b[7m${body}\x1b[0m` : body,
+        text: this.#styleSgr(body, rowSgr),
         ...(row.relaunch !== undefined &&
         row.cached !== true &&
         row.reason !== "stopped-by-owner"
@@ -4242,6 +4302,7 @@ export class RightPanelController {
   }
 
   #buildBottomRows(
+    panelStartCol: number,
     width: number,
     scope: ResolvedScopeContext | undefined,
   ): RenderedListRow[] {
@@ -4261,8 +4322,8 @@ export class RightPanelController {
 
     const rows: RenderedListRow[] = [];
     if (this.#bottomView === "decisions") {
-      const scoped = filterScopedItems(this.#snapshot.decisions, scope);
-      const scopedDegraded = filterScopedDegraded(this.#snapshot.decisionsDegraded ?? [], scope);
+      const scoped = this.#scopedDecisions(scope);
+      const scopedDegraded = filterScopedDegraded(this.#snapshot.decisionsDegraded ?? [], scope.decisionScope ?? scope);
       if (scoped.length === 0) {
         if (scopedDegraded.length > 0) {
           for (const deg of scopedDegraded) {
@@ -4281,14 +4342,19 @@ export class RightPanelController {
 
       scoped.forEach((d, idx) => {
         const isSelected = this.#focusZone === "bottom" && idx === this.#selectedBottomIndex;
-        // Same pill as the tree (inc5-6): no "Bloquante" text, no cross.
-        const pill = decisionLevelPill(resolveDecisionLevel(d), this.#glyphStyle);
-        const pillCols = panelDisplayColumns(pill.plain) + 1;
-        const fitted = truncate(d.title, Math.max(0, width - pillCols));
+        const level = resolveDecisionLevel(d);
+        const { text } = formatAgentOrSubagentLine({
+          panelStartCol,
+          width,
+          indent: "",
+          title: `${DECISION_LEVEL_LABEL[level]} · ${d.title}`,
+          tags: [],
+          sign: this.#stateSign(level),
+          rowSgr: isSelected ? "\x1b[7m" : "",
+          glyphStyle: this.#glyphStyle,
+        });
         rows.push({
-          text: `${pill.styled} ${
-            isSelected && !this.#monochrome ? this.#styleSgr(fitted, "\x1b[7m") : fitted
-          }`,
+          text,
           hit: { type: "select-decision", index: idx, decisionId: d.id },
           isSelected,
         });
@@ -4349,7 +4415,7 @@ export class RightPanelController {
         glyph = "✖";
         ansi = "\x1b[31m";
       } else if (st === "in-progress" || st === "working" || st === "active") {
-        glyph = "●";
+        glyph = "◐";
         ansi = "\x1b[32m";
       }
       const badgeCode = item.stage ?? item.status;
@@ -4487,7 +4553,7 @@ export class RightPanelController {
 
     const scope = this.#resolveSelectedScope();
     const treeRows = this.#buildTreeRows(width, panelStartCol);
-    const bottomRows = this.#buildBottomRows(width, scope);
+    const bottomRows = this.#buildBottomRows(panelStartCol, width, scope);
 
     const { hasFooterRow, hasDivider, bottomHeight, topViewportRows } = this.#layoutRows(panelRows);
     const hintLines = hasFooterRow ? this.#hintLines(width, panelRows) : [];
@@ -4634,9 +4700,10 @@ export class RightPanelController {
 
   #ensureSelectedRowVisible(): void {
     const geom = this.geometry();
-    const width = Math.max(1, panelColumns(geom).contentWidth);
+    const { contentStart, contentWidth } = panelColumns(geom);
+    const width = Math.max(1, contentWidth);
     if (this.#focusZone === "bottom") {
-      const bottomRows = this.#buildBottomRows(width, this.#resolveSelectedScope());
+      const bottomRows = this.#buildBottomRows(contentStart, width, this.#resolveSelectedScope());
       const selIdx = bottomRows.findIndex((r) => r.isSelected === true);
       if (selIdx < 0) return;
       const vp = Math.max(1, this.#lastBottomViewportRows);
@@ -5046,10 +5113,14 @@ export class RightPanelController {
       };
     }
 
-    if (cur.kind === "workspace") {
-      const nextExp = mode === "toggle" ? !cur.expanded : mode === "expand";
-      if (nextExp === cur.expanded) return { dirty: false, actions: [] };
-      const collapseKey = `${cur.groupKey}\u0000${cur.workspaceName}`;
+    const repo = cur.kind === "workspace" || cur.kind === "agent" ? cur.repo : undefined;
+    if (repo) {
+      if (cur.kind === "agent" && !conductorHasChildren(cur.agent, repo)) {
+        return { dirty: false, actions: [] };
+      }
+      const nextExp = mode === "toggle" ? !repo.expanded : mode === "expand";
+      if (nextExp === repo.expanded) return { dirty: false, actions: [] };
+      const collapseKey = `${cur.groupKey}\u0000${repo.name}`;
       if (nextExp) this.#collapsedWorkspaces.delete(collapseKey);
       else this.#collapsedWorkspaces.add(collapseKey);
       this.#clampSelection();
@@ -5060,7 +5131,7 @@ export class RightPanelController {
           {
             type: "toggle-workspace",
             groupKey: cur.groupKey,
-            workspace: cur.workspaceName,
+            workspace: repo.name,
             expanded: nextExp,
           },
         ],
@@ -5291,7 +5362,7 @@ export class RightPanelController {
       const scope = this.#resolveSelectedScope();
       if (!scope) return { dirty: false, actions: [] };
       if (this.#bottomView === "decisions") {
-        const list = filterScopedItems(this.#snapshot.decisions, scope);
+        const list = this.#scopedDecisions(scope);
         if (list.length === 0) return { dirty: false, actions: [] };
         const next = Math.max(0, Math.min(list.length - 1, this.#selectedBottomIndex + delta));
         if (next === this.#selectedBottomIndex) return { dirty: false, actions: [] };
@@ -5378,7 +5449,7 @@ export class RightPanelController {
       const scope = this.#resolveSelectedScope();
       if (!scope) return { dirty: false, actions: [] };
       if (this.#bottomView === "decisions") {
-        const list = filterScopedItems(this.#snapshot.decisions, scope);
+        const list = this.#scopedDecisions(scope);
         const target = list[this.#selectedBottomIndex];
         if (!target) return { dirty: false, actions: [] };
         if (target.dossierLink) {
@@ -5795,7 +5866,7 @@ export class RightPanelController {
             dirty: true,
             selectionChanged: true,
             actions: [
-              alreadySelected || this.#clickActivates
+              alreadySelected || this.#clickActivates || (entry?.kind === "agent" && entry.repo !== undefined)
                 ? {
                     type: "activate-session",
                     index: hit.index,
@@ -5915,7 +5986,8 @@ export class RightPanelController {
             this.#selectTreeNode(entry.nodeKey);
             this.#ensureSelectedRowVisible();
             this.#notice = undefined;
-            if (!alreadySelected && !this.#clickActivates) {
+            const liveConductor = entry.kind === "agent" && entry.repo !== undefined && entry.agent.sessionId !== undefined;
+            if (!alreadySelected && !this.#clickActivates && !liveConductor) {
               return { dirty: true, selectionChanged: true, actions: [] };
             }
             return { dirty: true, selectionChanged: true, actions: [hit] };
@@ -5951,7 +6023,7 @@ export class RightPanelController {
           this.#selectedDecision = hit.index;
           if (alreadySelected) {
             const scope = this.#resolveSelectedScope();
-            const scoped = scope ? filterScopedItems(this.#snapshot.decisions, scope) : [];
+            const scoped = scope ? this.#scopedDecisions(scope) : [];
             const target = scoped[hit.index];
             if (target?.dossierLink) {
               return {
