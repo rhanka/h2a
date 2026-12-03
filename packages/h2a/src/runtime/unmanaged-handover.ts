@@ -312,7 +312,7 @@ export async function runUnmanagedHandover(options: UnmanagedHandoverOptions = {
   const paths = options.paths ?? {};
   const log = options.log ?? (() => {});
   const trigger: HandoverTrigger = options.trigger ?? "cli";
-  const drainTimeoutMs = options.drainTimeoutMs ?? UNMANAGED_HANDOVER_DEFAULTS.drainTimeoutMs;
+  const drainTimeoutMs = Math.min(120_000, options.drainTimeoutMs ?? UNMANAGED_HANDOVER_DEFAULTS.drainTimeoutMs);
   const standbyTimeoutMs = options.standbyTimeoutMs ?? UNMANAGED_HANDOVER_DEFAULTS.standbyTimeoutMs;
   const convergeTimeoutMs = options.convergeTimeoutMs ?? UNMANAGED_HANDOVER_DEFAULTS.convergeTimeoutMs;
   const entry = options.entry ?? ownEntry();
@@ -391,7 +391,7 @@ export async function runUnmanagedHandover(options: UnmanagedHandoverOptions = {
   }
   const steady = sourceStatus.handoverProtocol === 1;
   const servedDigest = typeof sourceStatus?.entryDigest === "string" ? sourceStatus.entryDigest : null;
-  if (versionOf(marker) === precheck.packageVersion && (!servedDigest || servedDigest === precheck.entryDigest)) {
+  if (versionOf(marker) === precheck.packageVersion && servedDigest && servedDigest === precheck.entryDigest) {
     return finish("ALREADY_CURRENT", { ok: true, reason: "already_current", path: "none", source, target, evidence,
       servedVersion: versionOf(marker), installedVersion: precheck.packageVersion });
   }
