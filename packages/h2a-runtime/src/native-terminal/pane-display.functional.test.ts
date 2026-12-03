@@ -301,9 +301,8 @@ async function createFixture(opts: { cols: number; rows: number; sessions: reado
       clickLabel: (label: string): number => {
         for (let y = 0; y < opts.rows; y += 1) {
           const text = panel(y);
-          const at = text.search(new RegExp(`· ${label}\\b`));
-          if (at >= 0) {
-            const x = at + 3;
+          if (text.trimStart().startsWith(`${label} `)) {
+            const x = text.indexOf(label) + 1;
             const sent = performance.now();
             terminal.write(`\x1b[<0;${x};${y + 1}M\x1b[<0;${x};${y + 1}m`);
             return sent;

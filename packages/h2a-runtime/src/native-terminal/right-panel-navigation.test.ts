@@ -1085,7 +1085,7 @@ describe("PANEL L1 Étape 4 — bounded wheel scrolling (3/notch, 0 leak) & wide
     expect(barWheel.forwardBytes).toBeUndefined();
   });
 
-  it("accounts wide/combining glyphs identically to F6 terminalDisplayColumns and falls back to stable text (`[]` for paused) when width oracle disagrees", async () => {
+  it("accounts wide/combining glyphs identically to F6 terminalDisplayColumns and falls back to stable text (`#` for paused) when width oracle disagrees", async () => {
     const snap = buildRightPanelSnapshot({
       currentSessionId: "s-1",
       groups: [
@@ -1117,32 +1117,32 @@ describe("PANEL L1 Étape 4 — bounded wheel scrolling (3/notch, 0 leak) & wide
       await new Promise<void>((r) => term.write(out1.text(), r));
       // Row 3 (index 2: row0=Portefeuilles, row1=▾ café, row2=s-1) has paused glyph
       const line2 = term.buffer.active.getLine(2)?.translateToString(false, 76, 100) ?? "";
-      expect(line2).toContain("⬜");
+      expect(line2).toContain("■");
       expect(terminalDisplayColumns(line2)).toBe(24);
     } finally {
       term.dispose();
     }
 
-    // 2) Disagreement oracle: fixture terminal reports `⬜` as width 1 (disagreeing with F6 = 2)
-    //    -> MUST fall back to stable text `[]` (PANEL §10) and keep exact 24-column width!
+    // 2) Disagreement oracle: fixture terminal reports `■` as width 2 (disagreeing with F6 = 1)
+    //    -> MUST fall back to stable text `#` (PANEL §10) and keep exact 24-column width!
     const out2 = new FakeOut(100, 14);
     const panel2 = new RightPanelController({
       stdout: out2 as unknown as NodeJS.WriteStream,
       snapshot: snap,
       width: 24,
       side: "right",
-      glyphWidthOracle: (g: string) => (g === "⬜" ? 1 : terminalDisplayColumns(g)),
+      glyphWidthOracle: (g: string) => (g === "■" ? 2 : terminalDisplayColumns(g)),
     } as never);
     panel2.toggle();
     const raw2 = out2.text();
-    expect(raw2).toContain("[]");
-    expect(raw2).not.toContain("⬜");
+    expect(raw2).toContain("#");
+    expect(raw2).not.toContain("■");
 
     const term2 = new XtermTerminal({ cols: 100, rows: 14, scrollback: 0, allowProposedApi: true });
     try {
       await new Promise<void>((r) => term2.write(raw2, r));
       const line2Fallback = term2.buffer.active.getLine(2)?.translateToString(false, 76, 100) ?? "";
-      expect(line2Fallback).toContain("[]");
+      expect(line2Fallback).toContain("#");
       expect(terminalDisplayColumns(line2Fallback)).toBe(24);
     } finally {
       term2.dispose();

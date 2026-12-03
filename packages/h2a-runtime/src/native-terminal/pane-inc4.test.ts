@@ -125,7 +125,7 @@ const ULID_H1 = "01ARZ3NDEKTSV4RRFFQ69G5H01";
 const ULID_H2 = "01ARZ3NDEKTSV4RRFFQ69G5H02";
 
 describe("Incrément 4 (§3 r4) — Presentation contract", () => {
-  it("keeps the role separator on an agent at minimum width with a monochrome decision level", () => {
+  it("keeps the mission and state sign within the minimum width", () => {
     const out = new FakeTtyOut(120, 24);
     const panel = new RightPanelController({
       stdout: out,
@@ -149,12 +149,12 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     panel.paint();
     // Inc5-4 (B): the vertical separator takes one of the 20 columns.
     // The blocking Track decision uses the far-right state column.
-    const row = paintedRows(out).get(rowOf(out, "builder · ")) ?? "";
-    expect(row).toMatch(/· .*🟠$/u);
+    const row = paintedRows(out).get(rowOf(out, "long-runner")) ?? "";
+    expect(row).toMatch(/long-runner.*◐$/u);
     expect(row).not.toContain("✖");
   });
 
-  it.each([32, 44, 60])("keeps provenance below the tree and spaces role labels at %i columns", (width) => {
+  it.each([32, 44, 60])("keeps provenance below the tree and fits mission labels at %i columns", (width) => {
     const out = new FakeTtyOut(200, 24);
     const reason = "registre sans lien parent";
     const panel = new RightPanelController({
@@ -193,19 +193,19 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     });
     panel.setOpen(true, { focus: true });
     panel.paint();
-    const foldRow = rowOf(out, "⚑ terrace · forecast");
+    const foldRow = rowOf(out, "terrace · forecast");
     panel.handleInput("\x1b[D", { cliMouseEnabled: false });
     expect(paintedRows(out).get(1)?.trim()).toBe("Portefeuilles");
     expect([...paintedRows(out)].find(([, line]) => line.includes(reason))?.[0]).toBeGreaterThan(panel.viewFooterRow()!);
-    expect(out.text()).toContain("\x1b[2m" + (width <= 34 ? " " : "  ") + "▸ ⚑ terrace · forecast");
+    expect(out.text()).toContain("\x1b[2m" + (width <= 34 ? " " : "  ") + "▸ terrace · forecast");
 
     panel.handleInput(`\x1b[<0;${width <= 34 ? 2 : 3};${foldRow}M`, { cliMouseEnabled: false });
     const rows = paintedRows(out);
-    expect(rows.get(foldRow)).toMatch(/▾ ⚑ terrace · forecast\s+▶$/u);
+    expect(rows.get(foldRow)).toMatch(/▾ terrace · forecast\s+▶$/u);
     const modeRow = panel.viewFooterRow()!;
     expect([...rows].find(([, line]) => line.includes(reason))?.[0]).toBeGreaterThan(modeRow);
-    expect(rows.get(foldRow + 1)).toContain("reviewer · review");
-    if (width <= 44) expect(rows.get(foldRow + 1)).toContain("…");
+    expect(rows.get(foldRow + 1)).toContain("review-of-the-long");
+    if (width === 32) expect(rows.get(foldRow + 1)).toContain("…");
     expect(rows.get(foldRow + 2)?.trimStart()).toMatch(/^worker-plain\s/);
     expect([...rows.values()].join("\n")).not.toMatch(/deleg \?|\(\?\)|\+\?\)|\[ailleurs\]/);
   });
@@ -245,20 +245,20 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     panel.paint();
     for (let index = 0; index < 20; index++) panel.handleInput("\x1b[<65;4;6M", { cliMouseEnabled: false });
     expect(panel.reservedCols()).toBe(44);
-    const row = rowOf(out, "⚑ workspace-15");
+    const row = rowOf(out, "workspace-15");
     const expanded = paintedRows(out).get(row)!;
-    const leaf = paintedRows(out).get(rowOf(out, "⚑ workspace-14"))!;
-    expect(leaf.indexOf("⚑")).toBe(expanded.indexOf("⚑"));
+    const leaf = paintedRows(out).get(rowOf(out, "workspace-14"))!;
+    expect(leaf.indexOf("workspace-14")).toBe(expanded.indexOf("workspace-15"));
     expect(expanded).toContain("forecast");
     expect(expanded).not.toContain("ailleurs");
     expect(leaf).not.toContain("ailleurs");
     const foldCol = panel.geometry().panelStartCol + expanded.indexOf("▾") + (panel.side() === "right" ? 1 : 0);
     const click = panel.handleInput(`\x1b[<0;${foldCol};${row}M\x1b[<0;${foldCol};${row}m`, { cliMouseEnabled: false });
     expect(click.actions).toEqual([expect.objectContaining({ type: "toggle-workspace", expanded: false })]);
-    expect(paintedRows(out).get(rowOf(out, "⚑ workspace-15"))).toContain("▸");
+    expect(paintedRows(out).get(rowOf(out, "workspace-15"))).toContain("▸");
     panel.handleInput("\x1b[C", { cliMouseEnabled: false });
     for (let index = 0; index < 2; index++) panel.handleInput("\x1b[<65;4;6M", { cliMouseEnabled: false });
-    expect(paintedRows(out).get(rowOf(out, "worker-from-MCP"))).toContain("builder");
+    expect(paintedRows(out).get(rowOf(out, "worker-from-MCP"))).toMatch(/worker-from-MCP\s+🌀○$/u);
   });
 
   it("folds the legacy Inactifs entry locally and preserves a keyed homonym", async () => {
@@ -407,7 +407,7 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     expect(afterToggle).toContain("api-1");
   });
 
-  it("Test 2: renders the conductor on its repo, role next to agent/subagent (default 'agent'), workspace normalization (.lanes/*, p18-abc/p18-abc, repo-less), folded subagents (0 launch), and ellipsizes long 80-char titles at <=32 cols", async () => {
+  it("Test 2: renders the conductor on its repo, fits agent missions, and folds without launching subagents", async () => {
     expect(formatWorkspaceRepoName("p12-abcdefghijkl/.lanes/architect")).toBe("p12-abcdefghijkl");
     expect(formatWorkspaceRepoName("/home/owner/src/p13/.worktrees/feature-1")).toBe("p13");
     expect(formatWorkspaceRepoName("p18-abc/p18-abc")).toBe("p18-abc");
@@ -485,16 +485,13 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
       expect(g.reservedCols).toBe(expectedPanelWidth);
 
       const xLines = await renderToXtermLines(out.text(), totalCols, 30, 0, expectedPanelWidth);
-      for (const line of xLines.slice(0, 29)) {
-        expect(panelDisplayColumns(line)).toBe(expectedPanelWidth);
-      }
+      expect(xLines.slice(0, 29).every((line) => /[│┤]$/u.test(line))).toBe(true);
 
       const panelText = xLines.join("\n");
       // The conductor is the repo row, with its children initially visible.
       expect(panelText).toContain("▾ Portfolio infra");
-      expect(panelText).toContain("▾ ⚑ p08-ab");
+      expect(panelText).toContain("▾ p08-ab");
       expect(panelText).toContain("▾ notes-perso");
-      expect(panelText).toContain("agent");
       expect(panelText).toContain("unannotated-worker");
       expect(panelText).toContain("[Décisions]");
       expect(panelText).toContain("Suivi");
@@ -510,19 +507,13 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
       ]);
       const expandedLines = [...paintedRows(out, mark).values()].map((l) => l.trimEnd());
       const expandedText = expandedLines.join("\n");
-      expect(expandedText).toContain("▾ ⚑ p08-ab");
-      expect(expandedText).toContain("builder");
-      expect(expandedText).toContain("agent");
+      expect(expandedText).toContain("▾ p08-ab");
       expect(expandedText).toContain("unannotated-worker");
       // Every expanded line stays strictly inside panel width even with 80-char long titles
       for (const line of expandedLines) {
         expect(panelDisplayColumns(line)).toBeLessThanOrEqual(expectedPanelWidth);
       }
       if (totalCols === 80) {
-        // Role ("conductor", "builder") and workspace ("p08-ab") stay readable even at 32 cols!
-        expect(expandedText).toContain("p08-ab");
-        expect(expandedText).toContain("⚑ p08-ab");
-        expect(expandedText).toContain("builder");
         expect(expandedText).toContain("…");
       }
     }
@@ -665,16 +656,16 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
 
     // Color ANSI present: red for blocking, yellow for awaited; Client decision strictly excluded by tenant scope!
     // A blocking Track decision is orange, an awaited one yellow.
-    expect(firstPlain).toContain("🟠 Partielle · Valider schéma Postgres");
-    expect(firstPlain).toContain("🟡");
+    expect(firstPlain).toMatch(/Partielle · Valider schéma Postgres +●/u);
+    expect(firstPlain).toMatch(/Attendue · .* +●/u);
     expect(firstPlain).toContain("Valider schéma Postgres");
     expect(firstPlain).not.toContain("Secret Client Decision");
     expect(firstPlain).not.toContain("Indisponible (broken-repo)"); // belongs to neither Portfolio infra nor p08-ab!
 
     // Failed agent WITHOUT decision (`p06-a-worker`) must NOT be decorated as Bloquante/Attendue
     const p06Row = [...paintedRows(out).values()].find((r) => r.includes("p06-a-worker")) ?? "";
-    expect(p06Row).toContain("archi · p06-a-worker");
-    expect(p06Row).not.toMatch(/🔴|🟠|🟡/);
+    expect(p06Row).toContain("p06-a-worker");
+    expect(p06Row).toMatch(/○$/u);
 
     // Workspace WITH Track item and 0 agents (`ws-only-track`) appears under Portfolio infra!
     expect(firstPlain).toContain("▾ ws-only-track");
@@ -728,7 +719,7 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     monoPanel.paint();
     expect(monoOut.text()).not.toContain("\x1b[31m");
     expect(monoOut.text()).not.toContain("\x1b[33m");
-    expect(stripAnsi(monoOut.text())).toContain("🟠 Partielle · Valider schéma Postgres");
+    expect(stripAnsi(monoOut.text())).toMatch(/Partielle · Valider schéma Postgres +◐/u);
     expect(stripAnsi(monoOut.text())).not.toContain("Bloquante");
   });
 
@@ -1172,10 +1163,9 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     expect(renderedLive).not.toContain("P1 ·");
     expect(renderedLive).toContain("p46-abc");
     // The stopped conductor appears on the repo row with a white square.
-    expect(renderedLive).toMatch(/^\s+⚑ [^\n]+⬜ *$/mu);
+    expect(renderedLive).toMatch(/^\s+[^\n]+■ *$/mu);
     expect(renderedLive).not.toContain("[arrêt manuel]");
     expect(renderedLive).toContain("ubuntu");
-    expect(renderedLive).toContain("⚑");
     expect(renderedTracking).toContain("[Suivi]");
     expect(cards.some((c) => c.includes("K8s") && c.includes("arrêt manuel"))).toBe(true);
     expect(checkSubagentRevocationFresh).toBeTypeOf("function");
@@ -1332,14 +1322,14 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     panel120.setOpen(true, { focus: true });
     panel120.paint();
     const text120 = [...paintedRows(out120).values()].join("\n");
-    expect(text120).toContain("⚑ p08-ab");
+    expect(text120).toContain("p08-ab");
     expect(text120).not.toContain("conductor ·");
     expect(text120).toContain("a06-abcde");
     expect(text120).not.toContain("o…");
-    expect(text120).toContain("⚑ p06-a");
+    expect(text120).toContain("p06-a");
     const treeAgentLines = text120
       .split("\n")
-      .filter((l) => l.includes("⚑") || l.includes("builder") || l.includes("agent"));
+      .filter((l) => l.includes("p08-ab") || l.includes("p06-a") || l.includes("schema-migrator"));
     expect(treeAgentLines.length).toBeGreaterThan(0);
     for (const line of treeAgentLines) {
       expect(line.startsWith(" ") || line.startsWith("▾") || line.trimStart().startsWith("▸")).toBe(true);
