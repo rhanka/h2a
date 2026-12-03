@@ -4,7 +4,7 @@
  *  1. A relaunched pin keeps its portfolio, workspace, role and pin cwd (a
  *     hook row in a scratch worktree no longer moves it under `other`).
  *  2. Ctrl-\ leaves a clean screen (covered in station.test.ts, inc5-5 block).
- *  3. An owner-stopped pin stays in the tree, paused (⏸), next to live sessions.
+ *  3. An owner-stopped pin stays in the tree, paused (■), next to live sessions.
  *  4. tmux 3.6 "error connecting to … (No such file or directory)" means no
  *     server, not an unknown state.
  *  5. `h2a delegate` writes the parent link outside tmux too.
@@ -330,18 +330,17 @@ describe("inc5-5 gap 1 — a relaunched pin keeps its portfolio, workspace, role
       decisions: [],
     });
     const lines = await paintPanel(snapshot);
-    const stpRows = lines.map((l, i) => ({ l, i })).filter(({ l }) => /(conductor|agent) · a01-abcd\b/.test(l));
+    const stpRows = lines.map((l, i) => ({ l, i })).filter(({ l }) => /\ba01-abcd\b/u.test(l));
     expect(stpRows).toHaveLength(1);
     const { l, i } = stpRows[0]!;
-    expect(l).toMatch(/conductor · a01-abcd/);
+    expect(l).toMatch(/p01-abcdefghij · a01-abcd/u);
     expect(portfolioAbove(lines, i)).toMatch(/^▾ Sentropic/);
-    expect(workspaceAbove(lines, i)).toBe("▾ p01-abcdefghij");
-    expect(lines.some((line) => /conductor · Sentropic/.test(line))).toBe(true);
+    expect(lines.some((line) => line.includes(`${snapshot.workspaces[0]?.pinned?.[0]?.workspace}`))).toBe(true);
   });
 });
 
 describe("inc5-5 gap 3 — an owner-stopped pin stays visible, paused, next to live sessions", () => {
-  it("lists the stopped pin with ⏸ in a portfolio that has live sessions", async () => {
+  it("lists the stopped pin with ■ in a portfolio that has live sessions", async () => {
     const snapshot = buildRightPanelSnapshot({
       groups: [
         {
@@ -381,13 +380,12 @@ describe("inc5-5 gap 3 — an owner-stopped pin stays visible, paused, next to l
       decisions: [],
     });
     const lines = await paintPanel(snapshot);
-    const index = lines.findIndex((l) => /conductor · p09-abc/.test(l));
+    const index = lines.findIndex((l) => /p09-abc\s/u.test(l));
     expect(index).toBeGreaterThan(-1);
-    expect(lines[index]).toContain("⏸");
-    expect(workspaceAbove(lines, index)).toBe("▾ p09-abc");
+    expect(lines[index]).toContain("■");
     expect(portfolioAbove(lines, index)).toMatch(/^▾ Portfolio infra/);
     // The live session of the portfolio is still listed once.
-    expect(lines.filter((l) => /(conductor|agent) · p06-a\b/.test(l))).toHaveLength(1);
+    expect(lines.filter((l) => /^\s+(?:[▸▾] )?p06-a(?:\s|$)/u.test(l))).toHaveLength(1);
   });
 });
 

@@ -1,5 +1,6 @@
-import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { EventEmitter, once } from "node:events";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +10,7 @@ import xtermMod from "@xterm/headless";
 
 import type { RemoteCliConfig } from "../config.js";
 import type { RegistryEntry } from "../registry.js";
+import { readProcessStartTime } from "../proc-identity.js";
 import type { DiscoveredSession } from "../restore-plan.js";
 import type {
   NativeTerminalControllerIdentity,
@@ -35,6 +37,7 @@ import {
   type StationStatusBar,
 } from "./station.js";
 import { STATION_STATE_FILE_NAME, readStationState } from "./station-state.js";
+import type { UnmanagedSessionProbe } from "./unmanaged-sessions.js";
 
 const XtermTerminal = (
   (xtermMod as unknown as { default?: typeof xtermMod }).default ?? xtermMod
@@ -690,6 +693,7 @@ type HarnessOptions = {
   deadSessions?: readonly FixtureSession[];
   /** S2: transcript-scan reader injected into the snapshot options. */
   scanReader?: (maxAgeMs: number, home: string) => DiscoveredSession[];
+  unmanagedProbe?: UnmanagedSessionProbe;
   /** S2: layout config for the station snapshots (default `FIXTURE_CONFIG`). */
   layoutConfig?: RemoteCliConfig;
   statusBar?: (stdout: FakeOutput, sessionId: string) => StationStatusBar;
@@ -921,6 +925,7 @@ class Harness {
           ...(this.#options.scanReader !== undefined
             ? { scanReader: this.#options.scanReader }
             : {}),
+          ...(this.#options.unmanagedProbe ? { unmanagedProbe: this.#options.unmanagedProbe } : {}),
         },
       },
       onEvent: (event) => {
@@ -1041,7 +1046,7 @@ class Harness {
     const sessions = this.lastSnapshot().workspaces.flatMap((workspace) => workspace.sessions);
     const agentOf = (text: string) =>
       sessions.find((session) =>
-        new RegExp(`^\\s*\\S+\\s?·\\s?${escapeRegExp(session.label)}(?=\\s|$|\\[|…)`).test(text),
+        new RegExp(`^\\s*(?:[▾▸] )?${escapeRegExp(session.label)}(?=\\s|$|\\[|…)`).test(text),
       );
     const sameExtra = (text: string, extraText: string): boolean => {
       const shown = text.trim();
@@ -5677,6 +5682,112 @@ describe("L1 — portfolios open/close inside station", () => {
   });
 });
 
+describe("unmanaged agent transcript", () => {
+  it("redacts URL passwords and access-token arguments in the transcript and clipboard", async () => {
+    const processes: NonNullable<ReturnType<UnmanagedSessionProbe["listProcesses"]>>[number][] = [];
+    const h = new Harness({ columns: 140, rows: 26, panelWidth: 44, layoutConfig: {
+      layout: { maxPerWindow: 12, sharedWindows: 2, groups: [{ title: "garden", projects: ["orchard"] }] },
+    }, unmanagedProbe: { listProcesses: () => processes, readUid: () => process.getuid?.(), readCwd: () => cwd } });
+    const cwd = join(h.home, "src", "orchard", "orchard-copy");
+    mkdirSync(cwd, { recursive: true });
+    const program = join(cwd, "codex.mjs");
+    writeFileSync(program, 'process.stdout.write("ready\\n"); setInterval(() => {}, 1000);');
+    const child = spawn(process.execPath, [program, "exec", "resume", "orchard-copy"], { cwd, stdio: ["pipe", "pipe", "ignore"] });
+    try {
+      await once(child.stdout, "data");
+      const pid = child.pid!;
+      const startTimeTicks = readProcessStartTime(pid);
+      expect(startTimeTicks).toBeDefined();
+      processes.push({ pid, ppid: process.pid, argv: [process.execPath, program], startTimeTicks });
+      const store = join(h.home, ".codex", "archived_sessions");
+      mkdirSync(store, { recursive: true });
+      const path = join(store, "rollout-fixture-orchard-copy.jsonl");
+      writeFileSync(path, [
+        { type: "session_meta", payload: { cwd, id: "orchard-copy" } },
+        { role: "assistant", content: "https://ivy:fig@demo.invalid --access-token oak" },
+      ].map((record) => JSON.stringify(record) + "\n").join(""));
+      const expected = "Assistant · https://ivy:«redacted»@demo.invalid --access-token «redacted»";
+      h.step(
+        h.waitUntil((x) => plain(x.stdout.text()).includes("orchard-copy"), "unmanaged row"),
+        (x) => x.stdin.type(clickPanel(x, "orchard-copy")),
+        h.waitUntil((x) => plain(x.stdout.text()).includes("demo.invalid"), "transcript message"),
+        (x) => {
+          expect(plain(x.stdout.text())).toContain(expected);
+          expect(plain(x.stdout.text())).not.toMatch(/:fig@|--access-token oak/);
+          const end = 44 + expected.length;
+          x.stdin.type(`\x1b[<0;45;2M\x1b[<32;${end};2M\x1b[<0;${end};2m`);
+          expect(x.copied.at(-1)).toBe(expected);
+        },
+      );
+      expect(await h.run()).toBe(0);
+    } finally {
+      if (child.exitCode === null && child.kill()) await once(child, "exit");
+    }
+  });
+
+  it("clicks, follows, scrolls and copies an unmanaged agent without writing to either session", async () => {
+    const h = new Harness({ columns: 120, rows: 26, panelWidth: 44, layoutConfig: {
+      layout: { maxPerWindow: 12, sharedWindows: 2, groups: [{ title: "garden", projects: ["h2a", "orchard"] }] },
+    }, unmanagedProbe: {
+      listProcesses: () => processes,
+      readUid: () => process.getuid?.(),
+      readCwd: (pid) => pid === 66002 ? missingCwd : cwd,
+    } });
+    const processes: NonNullable<ReturnType<UnmanagedSessionProbe["listProcesses"]>>[number][] = [];
+    const cwd = join(h.home, "src", "orchard", "orchard-codex");
+    const missingCwd = join(h.home, "src", "orchard", "orchard-muse");
+    mkdirSync(cwd, { recursive: true });
+    const program = join(cwd, "codex.mjs");
+    writeFileSync(program, 'process.stdout.write("ready\\n"); setInterval(() => {}, 1000);');
+    const child = spawn(process.execPath, [program, "exec", "resume", "orchard-garden"], { cwd, stdio: ["pipe", "pipe", "ignore"] });
+    try {
+      await once(child.stdout, "data");
+      const pid = child.pid!;
+      const startTimeTicks = readProcessStartTime(pid);
+      expect(startTimeTicks).toBeDefined();
+      processes.push({ pid, ppid: process.pid, argv: [process.execPath, program], startTimeTicks });
+      processes.push({ pid: 66002, ppid: process.pid, argv: ["muse"], startTimeTicks: 1 });
+      const store = join(h.home, ".codex", "archived_sessions");
+      mkdirSync(store, { recursive: true });
+      const path = join(store, "rollout-fixture-orchard-garden.jsonl");
+      const message = (text: string) => JSON.stringify({ type: "response_item", payload: { type: "message", role: "assistant", content: text } }) + "\n";
+      writeFileSync(path, JSON.stringify({ type: "session_meta", payload: { cwd, id: "orchard-garden" } }) + "\n" +
+        Array.from({ length: 20 }, (_, i) => message(`Orchard entry ${i}`)).join(""));
+      let mark = 0;
+      h.step(
+        h.waitUntil((x) => plain(x.stdout.text()).includes("orchard-codex"), "unmanaged row"),
+        (x) => x.stdin.type(clickPanel(x, "orchard-codex")),
+        h.waitUntil((x) => plain(x.stdout.text()).includes("Assistant · Orchard entry 19"), "newest transcript message"),
+        (x) => {
+          expect(plain(x.stdout.text())).toContain("Read-only · no h2a-managed terminal");
+          x.stdin.type("\x1b[<0;45;2M\x1b[<32;72;2M\x1b[<0;72;2m");
+          expect(x.copied.at(-1)).toBe("Assistant · Orchard entry 19");
+          x.stdin.type("do not write\r\x1b[<1;50;3M\x1b[<1;50;3m");
+          mark = x.stdout.mark();
+          x.stdin.type("\x1b[<64;50;3M");
+        },
+        h.waitUntil((x) => plain(x.stdout.since(mark)).includes("Orchard entry 17"), "wheel over the main zone"),
+        (x) => { mark = x.stdout.mark(); x.stdin.type("\x1b[5"); x.stdin.type("~"); },
+        h.waitUntil((x) => plain(x.stdout.since(mark)).includes("Orchard entry 8"), "PgUp history"),
+        (x) => {
+          x.stdin.type("\x1b[6~".repeat(4));
+          appendFileSync(path, message("Irrigation continues"));
+        },
+        h.waitUntil((x) => plain(x.stdout.text()).includes("Assistant · Irrigation continues"), "appended message"),
+        (x) => x.stdin.type(clickPanel(x, "orchard-muse")),
+        h.waitUntil((x) => plain(x.stdout.text()).includes("Transcript not found"), "missing transcript in the main zone"),
+        (x) => expect(plain(x.stdout.text())).toContain("process exited or its identity could not be verified"),
+      );
+      expect(await h.run()).toBe(0);
+      expect(h.fleet.all().flatMap((session) => session.writes)).toEqual([]);
+      expect(h.execCalls).toEqual([]);
+      expect(child.exitCode).toBeNull();
+    } finally {
+      if (child.exitCode === null && child.kill()) await once(child, "exit");
+    }
+  });
+});
+
 describe("L2 — sub-agents visible collapsed without launching or opening terminals", () => {
   it("shows conductor sub-agents collapsed by default with count, never acquires/launches them until explicitly clicked", async () => {
     const h = new Harness({
@@ -5776,7 +5887,7 @@ describe("L2 — sub-agents visible collapsed without launching or opening termi
         expect(rendered).toContain("▾");
         // The ▶ icon (displayed here, inc5-6) sits by the state dot: the title
         // gives way before the role and the count (ARCH r4 §3 L4).
-        expect(rendered).toMatch(/agent · conduc\S* \(2\)/);
+        expect(rendered).toMatch(/conduc\S* \(2\)/);
         expect(rendered).toContain("▶");
         expect(rendered).not.toContain("[ici]");
         expect(rendered).toContain("sub-1");

@@ -80,7 +80,8 @@ function findLeftPanelAgentRow(rawOutput: string, label: string): number {
     if (
       !text.includes("[Décisions]") &&
       !text.includes("[Suivi]") &&
-      (text.includes(`· ${label}`) || text.includes(`·${label}`))
+      (text.includes(`· ${label}`) || text.includes(`·${label}`) ||
+        text.trimStart().toLowerCase().replace(/^[▾▸] /u, "").startsWith(`${label.toLowerCase()} `))
     ) {
       return rowNum;
     }
@@ -1007,7 +1008,7 @@ describe("Increment 1 — Read-only lazy consultation mode (7 groups, 23 pins, l
           createNativeStatusBar(id, stdout as unknown as NodeJS.WriteStream, () => Date.now()),
         onCrashLog: () => {},
         onEvent: (ev) => {
-          // Wait until live inventory merged k8s as live, then click k8s agent row (row 4 under workspace k8s)
+          // Wait until live inventory merged k8s as live, then click the conductor on its repo row
           if (
             !clicked &&
             ev.type === "snapshot" &&
@@ -1294,7 +1295,7 @@ describe("Increment 1.1 — Blocker 1: single-writer guard across tmux (h2a-*/re
     expect(badDead?.relaunch).toBeUndefined();
   });
 
-  it("blocks click launch in runStation when an external writer is active (tmux rc-*, /proc, TOCTOU) and displays 'active ailleurs' with 0 launches", async () => {
+  it("opens external writers in the read-only main zone after revalidation, with zero launches", async () => {
     const root = makeScratchDir("inc11-click-external");
     const home = join(root, "home");
     const h2aRoot = join(home, ".h2a");
@@ -1303,8 +1304,8 @@ describe("Increment 1.1 — Blocker 1: single-writer guard across tmux (h2a-*/re
     const convRc = "33333333-3333-4333-8333-100000000001";
     const convToctou = "33333333-3333-4333-8333-100000000002";
     for (const [proj, convId] of [
-      ["k8s", convRc],
-      ["sentropic", convToctou],
+      ["orchard", convRc],
+      ["terrace", convToctou],
     ] as const) {
       const cwd = join(home, "src", proj);
       mkdirSync(cwd, { recursive: true });
@@ -1322,10 +1323,10 @@ describe("Increment 1.1 — Blocker 1: single-writer guard across tmux (h2a-*/re
           {
             title: "P0",
             open: true,
-            projects: ["k8s", "sentropic"],
+            projects: ["orchard", "terrace"],
             pinned: [
-              { convId: convRc, label: "K8s" },
-              { convId: convToctou, label: "Sentropic" },
+              { convId: convRc, label: "Orchard" },
+              { convId: convToctou, label: "Terrace" },
             ],
           },
         ],
@@ -1339,7 +1340,7 @@ describe("Increment 1.1 — Blocker 1: single-writer guard across tmux (h2a-*/re
         known: true,
         panes: [
           {
-            sessionName: "rc-k8s",
+            sessionName: "rc-orchard",
             panePid: 62001,
             paneStartCommand: `claude --resume ${convRc}`,
           },
@@ -1356,6 +1357,8 @@ describe("Increment 1.1 — Blocker 1: single-writer guard across tmux (h2a-*/re
     const stdin = new FakeInput();
     const stdout = new FakeTtyOut(120, 40);
     let stage = 0;
+    let viewStart = 0;
+    const plainOutput = () => stdout.text().replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
 
     const code = await runStation(
       {
@@ -1397,36 +1400,28 @@ describe("Increment 1.1 — Blocker 1: single-writer guard across tmux (h2a-*/re
           if (
             stage === 0 &&
             ev.type === "snapshot" &&
-            ev.snapshot.workspaces[0]?.pinned?.[0]?.activeElsewhere?.tmuxSession === "rc-k8s"
+            ev.snapshot.workspaces[0]?.pinned?.[0]?.activeElsewhere?.tmuxSession === "rc-orchard"
           ) {
             stage = 1;
-            // Click K8s agent row — active in tmux rc-k8s! (Record Sentropic row before card overlay opens.)
-            const k8sRow = findLeftPanelAgentRow(stdout.text(), "K8s");
-            const sentropicRowPre = findLeftPanelAgentRow(stdout.text(), "Sentropic");
             setImmediate(() => {
-              expect(k8sRow).toBeGreaterThan(1);
-              expect(sentropicRowPre).toBeGreaterThan(1);
-              stdin.emit("data", Buffer.from(`\x1b[<0;12;${k8sRow}M\x1b[<0;12;${k8sRow}m`));
+              const orchardRow = findLeftPanelAgentRow(stdout.text(), "Orchard");
+              expect(orchardRow).toBeGreaterThan(1);
+              expect(findLeftPanelAgentRow(stdout.text(), "Terrace")).toBeGreaterThan(1);
+              stdin.emit("data", Buffer.from(`\x1b[<0;12;${orchardRow}M\x1b[<0;12;${orchardRow}m`));
             });
           } else if (ev.type === "card") {
             cards.push(ev.text);
+          } else if (ev.type === "idle" && plainOutput().slice(viewStart).includes("Transcript not found")) {
             if (stage === 1) {
               stage = 2;
-              // Dismiss card, start external claude --resume for Sentropic (TOCTOU!), then click Sentropic row!
+              viewStart = plainOutput().length;
               toctouProcessRunning = true;
-              setImmediate(() => {
-                stdin.emit("data", Buffer.from("\x1b"));
-                setTimeout(() => {
-                  const rowToClick = findLeftPanelAgentRow(stdout.text(), "Sentropic");
-                  const targetRow = rowToClick > 1 ? rowToClick : 6;
-                  stdin.emit("data", Buffer.from(`\x1b[<0;12;${targetRow}M\x1b[<0;12;${targetRow}m`));
-                }, 70);
-              });
+              const row = findLeftPanelAgentRow(stdout.text(), "Terrace");
+              expect(row).toBeGreaterThan(1);
+              stdin.emit("data", Buffer.from(`\x1b[<0;12;${row}M\x1b[<0;12;${row}m`));
             } else if (stage === 2) {
               stage = 3;
-              setImmediate(() => {
-                stdin.emit("data", Buffer.from([0x1c]));
-              });
+              stdin.emit("data", Buffer.from([0x1c]));
             }
           }
         },
@@ -1435,10 +1430,10 @@ describe("Increment 1.1 — Blocker 1: single-writer guard across tmux (h2a-*/re
 
     expect(code).toBe(0);
     expect(execCalls).toEqual([]);
-    expect(cards.some((c) => c.includes("K8s") && c.includes("active ailleurs") && c.includes("rc-k8s"))).toBe(true);
-    expect(cards.some((c) => c.includes("Sentropic") && c.includes("active ailleurs"))).toBe(true);
-    const plain = stdout.text().replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
-    expect(plain).toContain("active ailleurs");
+    expect(cards.some((c) => c.includes("Orchard") && c.includes("active ailleurs") && c.includes("rc-orchard"))).toBe(true);
+    expect(cards.some((c) => c.includes("Terrace") && c.includes("active ailleurs"))).toBe(true);
+    expect(stage).toBe(3);
+    expect(plainOutput()).toContain("Lecture seule · aucun terminal géré par h2a");
   }, 10_000);
 });
 
@@ -1991,7 +1986,7 @@ describe("Increment 1.1 — Blocker 3: initial click race waits for initialRefre
           if (!clicked && ev.type === "snapshot") {
             clicked = true;
             setImmediate(() => {
-              stdin.emit("data", Buffer.from("\x1b[<0;12;4M\x1b[<0;12;4m"));
+              stdin.emit("data", Buffer.from("\x1b[<0;12;3M\x1b[<0;12;3m"));
             });
           }
           if (ev.type === "displayed" && ev.sessionId === "h2a-K8s") {
@@ -2282,7 +2277,7 @@ describe("Increment 1.1 — Blocker 3: initial click race waits for initialRefre
               "utf8",
             );
             setImmediate(() => {
-              stdin.emit("data", Buffer.from("\x1b[<0;12;4M\x1b[<0;12;4m"));
+              stdin.emit("data", Buffer.from("\x1b[<0;12;3M\x1b[<0;12;3m"));
             });
           }
           if (ev.type === "card") {
