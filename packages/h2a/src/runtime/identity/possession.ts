@@ -101,7 +101,7 @@ export function receiptMatches(root: string, receipt: PossessionReceipt, cold = 
 export function receiptMismatch(root: string, receipt: PossessionReceipt, cold = false): string | undefined {
   if (!receipt || typeof receipt.instance !== 'string' || !Array.isArray(receipt.sources) || receipt.sources.length < 3) return 'receipt malformed';
   for (const source of receipt.sources) {
-    if (!/^(keys\/[A-Za-z0-9._-]+\.(key|pub)\.pem|registry\/(instances|keys)\.jsonl)$/.test(source.file)) return 'unsupported proof source';
+    if (!source || typeof source.file !== 'string' || !/^(keys\/[A-Za-z0-9._-]+\.(key|pub)\.pem|registry\/(instances|keys)\.jsonl)$/.test(source.file)) return 'unsupported proof source';
     const file = join(root, source.file);
     if (source.ino === 0) { if (!cold && existsSync(file)) return `${source.file}: appeared after the proof`; continue; }
     let fd: number | undefined;

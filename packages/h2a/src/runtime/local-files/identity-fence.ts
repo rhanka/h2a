@@ -27,6 +27,7 @@ import { basename, dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { sweepOrphanFiles } from "./orphan-gc.js";
 import { repairBindingSlots, prepareBindingSlots, type PreparedBindingSlots } from "../identity/binding-commit.js";
+import { BindingCommitIntegrityError } from "../identity/possession.js";
 import { ensureDurableDirectory, syncDirectory, redactIdentityStorageError } from "../identity/durable.js";
 import { captureLegacyLock, collectLegacyEvidence, legacyCaptureHeld, legacyCapacityExceeded, type LegacyCapture, type LegacyEvidenceResult } from './legacy-identity-evidence.js';
 
@@ -678,6 +679,8 @@ export interface IdentityFenceOptions {
    * untouched because the caller moves them aside under the same fence.
    */
   readonly excludeSlotNames?: readonly string[];
+  /** The requesting binding, if any, which must wait for its own slot repair. */
+  readonly bindingKeyHash?: string;
 }
 
 export interface IdentityFenceLease extends PrefixLockLease {
@@ -1251,12 +1254,22 @@ function recoverProvablyDeadSuccessionChain(lockPath: string, self: SelfIdent): 
     : recoverExhaustedSuccessionChain(lockPath, self, true);
 }
 
-export function repairIdentityJournal(dir: string, held: () => boolean, slots:PreparedBindingSlots): void {
+export function repairIdentityJournal(dir: string, held: () => boolean, slots:PreparedBindingSlots): ReadonlySet<string> {
   if (!held()) throw new Error('identity repair election lost');
   neutralizeBindingsTail(join(dir, 'bindings.jsonl'), held);
   attestBindingsTailDurable(join(dir, 'bindings.jsonl'));
   if (!held()) throw new Error('identity repair election lost');
-  repairBindingSlots(dir, held,slots);
+  return repairBindingSlots(dir, held, slots);
+}
+
+function repairForLease(ctx: FenceLoopContext, lease: IdentityFenceLease): void {
+  lease.beginMutation();
+  const isolated = repairIdentityJournal(ctx.dir, lease.stillHeld, ctx.slotReceipts!);
+  lease.endMutation();
+  const key = ctx.options.bindingKeyHash;
+  if (key && isolated.has(key)) {
+    throw new BindingCommitIntegrityError(`pending slot for binding ${key} lacks a valid possession proof. Inspect with doctor --identity-quarantine.`);
+  }
 }
 
 /** Identity operator uses the same election and repair barrier; upgrade stays separate. */
@@ -1685,9 +1698,7 @@ function withIdentityFenceSyncInternal<T>(
   }
   const acquiredAt = performance.now();
   try {
-    lease.beginMutation();
-    repairIdentityJournal(ctx.dir, lease.stillHeld,ctx.slotReceipts!);
-    lease.endMutation();
+    repairForLease(ctx, lease);
     fenceTimedOut(ctx);
     const result=fn(lease);
     fenceTimedOut(ctx);
@@ -1759,9 +1770,7 @@ async function withIdentityFenceInternal<T>(
   }
   const acquiredAt = performance.now();
   try {
-    lease.beginMutation();
-    repairIdentityJournal(ctx.dir, lease.stillHeld,ctx.slotReceipts!);
-    lease.endMutation();
+    repairForLease(ctx, lease);
     fenceTimedOut(ctx);
     const result=await fn(lease);
     fenceTimedOut(ctx);

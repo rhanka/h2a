@@ -9,9 +9,11 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { reclaimOrMint, findBinding, runCli } from '../dist/index.js';
 import { bindingKeyHash, bindingLineId, prepareBindingSlots } from '../dist/runtime/identity/binding-commit.js';
+import { resolveLiveIdentity, resolveLiveIdentityAsync } from '../dist/runtime/identity/live.js';
 import { preparePossession } from '../dist/runtime/identity/possession.js';
 import { inspectIdentitySlots } from '../dist/runtime/identity/quarantine.js';
 import { fixtureIdentity, proofDeps } from './helpers/identity-proof-fixture.mjs';
@@ -66,6 +68,123 @@ function cli(args, options = {}) {
 const owner = { env: {}, ttys: { stdin: true, stdout: true } };
 const unrelatedKey = { host: 'claude', providerSessionId: 'unrelated-session', workspaceId: 'ws-fixture' };
 const unrelatedDeps = (x) => proofDeps(x.root, { verifyProof: () => false, mint: () => ({ instance: 'claude:unrelated:fixture00001', agentUuid: 'uuid-unrelated' }), now: () => Date.now() });
+
+const readers = (env = {}) => ({
+  env: name => env[name],
+  codexThreadForCwd: () => undefined,
+  geminiSessionForCwd: () => undefined,
+  agyConversationForCwd: () => undefined
+});
+
+test('direct Vibe without a provider session mints an unbound identity on each connection', async () => {
+  const x = setup('vibe-unbound');
+  try {
+    const request = { root: x.root, cwd: x.dir, host: 'vibe', readers: readers() };
+    const first = await resolveLiveIdentityAsync(request);
+    const fallback = { host: 'vibe', providerSessionId: `fallback:vibe:${first.workspace.id}`, workspaceId: first.workspace.id };
+    assert.equal(findBinding(x.root, fallback), undefined);
+    const second = resolveLiveIdentity(request);
+    assert.equal(second.action, 'mint');
+    assert.notEqual(first.instance, second.instance);
+    assert.ok(fs.existsSync(first.privateKeyPath));
+    assert.ok(fs.existsSync(second.privateKeyPath));
+    assert.equal(fs.existsSync(x.journal), false);
+    assert.equal(fs.existsSync(x.commits), false);
+  } finally { clean(x); }
+});
+
+test('a managed Vibe launch can reclaim its binding, but a resume with a fallback id cannot', async () => {
+  const x = setup('vibe-launch');
+  try {
+    const env = { H2A_NATIVE_PRESENCE_NAME: 'fixture', H2A_NATIVE_PTY_SESSION: 'h2a-fixture' };
+    const request = binding => ({ root: x.root, cwd: x.dir, host: 'vibe',
+      readers: readers({ ...env, H2A_NATIVE_PRESENCE_BINDING: binding }) });
+    const launch = request('vibe:00000000-0000-4000-8000-000000000001');
+    const first = await resolveLiveIdentityAsync(launch);
+    const resumed = await resolveLiveIdentityAsync({ ...launch, reclaimOnly: true, expectedInstance: first.instance });
+    assert.equal(resumed.action, 'reclaim');
+    assert.equal(resumed.instance, first.instance);
+
+    const fallback = request('vibe:resume:fallback:vibe:ws:fixture');
+    await assert.rejects(resolveLiveIdentityAsync({ ...fallback, reclaimOnly: true }), /resume requires the existing conversation binding/);
+    const unbound = await resolveLiveIdentityAsync(fallback);
+    assert.equal(unbound.providerSessionId, undefined);
+    assert.notEqual(unbound.instance, first.instance);
+    assert.equal(fs.readFileSync(x.journal, 'utf8').trim().split('\n').length, 1);
+  } finally { clean(x); }
+});
+
+test('Claude can bind with a redundant Vibe genesis slot whose proof source fails on re-read', async t => {
+  const x = setup('vibe-redundant');
+  try {
+    const vibe = row('vibe', 'fallback:vibe:ws:fixture', 'vibe:old:fixture00007', 'uuid-vibe');
+    const slot = writeSlot(x, vibe);
+    fs.writeFileSync(x.journal, slot.line);
+    assert.equal(inspectIdentitySlots(x.root).findings[0].verdict, 'REDUNDANT');
+
+    const readFileSync = fs.readFileSync;
+    const proofFile = join(x.root, 'keys', 'vibe-old-fixture00007.key.pem');
+    t.mock.method(fs, 'readFileSync', (path, ...args) => {
+      if (path === proofFile) throw Object.assign(new Error('fixture proof source became unreadable'), { code: 'EACCES' });
+      return readFileSync(path, ...args);
+    });
+    syncBuiltinESMExports();
+    const claude = await resolveLiveIdentityAsync({ root: x.root, cwd: x.dir, host: 'claude',
+      readers: readers({ CLAUDE_CODE_SESSION_ID: unrelatedKey.providerSessionId }) });
+    assert.equal(findBinding(x.root, unrelatedKey).instance, claude.instance);
+    assert.deepEqual(fs.readdirSync(x.commits), [slot.name]);
+
+    rewriteKeyInode(x, vibe.instance);
+    const journal = fs.readFileSync(x.journal, 'utf8');
+    const applied = cli(['doctor', '--identity-quarantine', '--apply', '--root', x.root], owner);
+    assert.equal(applied.code, 0, applied.stderr);
+    assert.deepEqual(JSON.parse(applied.stdout).moved, [{ name: slot.name, verdict: 'REDUNDANT', explicit: false }]);
+    assert.equal(fs.readFileSync(x.journal, 'utf8'), journal);
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); clean(x); }
+});
+
+test('a pending slot whose proof changes after preparation blocks only its own key', async t => {
+  const x = setup('proof-changed');
+  try {
+    const gemini = row('gemini', 'fixture-gemini-thread', 'gemini:old:fixture00008', 'uuid-gemini');
+    const slot = writeSlot(x, gemini);
+    const linkSync = fs.linkSync;
+    let changed = false;
+    t.mock.method(fs, 'linkSync', (from, to) => {
+      if (!changed && to === join(x.id, '.lock')) {
+        changed = true;
+        rewriteKeyInode(x, gemini.instance);
+      }
+      return linkSync(from, to);
+    });
+    syncBuiltinESMExports();
+    const claude = await resolveLiveIdentityAsync({ root: x.root, cwd: x.dir, host: 'claude',
+      readers: readers({ CLAUDE_CODE_SESSION_ID: unrelatedKey.providerSessionId }) });
+    assert.equal(changed, true, 'proof changed between preparation and fence publication');
+    assert.equal(findBinding(x.root, unrelatedKey).instance, claude.instance);
+    assert.equal(findBinding(x.root, gemini), undefined);
+    assert.deepEqual(fs.readdirSync(x.commits), [slot.name]);
+    assert.throws(() => reclaimOrMint(x.root, gemini, unrelatedDeps(x)),
+      /binding commit integrity: .*possession proof.*quarantine/i);
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); clean(x); }
+});
+
+test('quarantine reports an uncommitted legacy fallback without replaying it or moving it by default', () => {
+  const x = setup('vibe-pending');
+  try {
+    const slot = writeSlot(x, row('vibe', 'fallback:vibe:ws:fixture', 'vibe:pending:fixture00009', 'uuid-vibe'));
+    const dry = cli(['doctor', '--identity-quarantine', '--root', x.root]);
+    const finding = JSON.parse(dry.stdout).findings[0];
+    assert.equal(finding.verdict, 'UNBOUND-FALLBACK');
+    assert.equal(finding.receipt.valid, true);
+    assert.match(finding.detail, /fallback id cannot bind a conversation/);
+    const applied = cli(['doctor', '--identity-quarantine', '--apply', '--root', x.root], owner);
+    assert.equal(applied.code, 0, applied.stderr);
+    assert.deepEqual(JSON.parse(applied.stdout).retained, [{ name: slot.name, verdict: 'UNBOUND-FALLBACK' }]);
+    assert.equal(fs.existsSync(x.journal), false);
+    assert.deepEqual(fs.readdirSync(x.commits), [slot.name]);
+  } finally { clean(x); }
+});
 
 test('canonical lineId: sha256 of the exact journal record bytes, trailing LF included', () => {
   const x = setup('canonical');
