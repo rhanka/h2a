@@ -283,6 +283,9 @@ export function validateH2aRunRequest(
   if (typeof headless !== "boolean") {
     throw new Error("h2a_run: 'headless' must be boolean");
   }
+  if (profile === "vibe" && headless && args.role !== undefined && args.role !== "build") {
+    throw new Error("h2a_run: headless Vibe is reserved for delegated builds");
+  }
   const h2aSidecar = args.h2aSidecar ?? !headless;
   if (typeof h2aSidecar !== "boolean") {
     throw new Error("h2a_run: 'h2aSidecar' must be boolean");
@@ -318,7 +321,7 @@ export function validateH2aRunRequest(
     const rawEffort = effort as string | undefined;
     effort = normalizeAgyEffort(rawEffort, model);
     model = resolveAgyModel(model, rawEffort ?? (effort as string | undefined));
-  } else if (profile !== "vibe") {
+  } else if (profile !== "vibe" || !headless) {
     model = resolveLaunchModelAlias(model);
   }
   if (

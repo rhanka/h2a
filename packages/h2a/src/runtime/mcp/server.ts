@@ -438,10 +438,10 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     if (request.profile !== "vibe" || !request.headless) return executeH2aRun(request);
     const runtimePackage: string = "@sentropic/h2a-runtime";
     const runtime = await import(runtimePackage) as {
-      launchVibeHeadless?: (run: H2aRunRequest & { detached: boolean }, authorize: (lane: string, main: string) => void, onSpawn: (pid: number) => void) => Promise<unknown>;
+      launchVibeHeadless?: (run: H2aRunRequest & { detached: boolean; delegationEnv: Readonly<NodeJS.ProcessEnv> }, authorize: (lane: string, main: string) => void, onSpawn: (pid: number) => void) => Promise<unknown>;
     };
     if (typeof runtime.launchVibeHeadless !== "function") throw new Error("h2a_run: runtime does not support headless Vibe");
-    return runtime.launchVibeHeadless({ ...request, detached: true },
+    return runtime.launchVibeHeadless({ ...request, detached: true, delegationEnv: options.focusEnv ?? process.env },
       (lane, main) => authorizeMcpVibeDelegation(store.paths.root, lane, main, request.delegation), pid => {
         if (!request.launchAuthority) return;
         const startTime = observeProcess(pid).startTime;
