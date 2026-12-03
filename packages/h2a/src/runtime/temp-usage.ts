@@ -1,4 +1,4 @@
-import { isSystemTempPath, pathWithin, TEMP_ENV_KEYS } from "@sentropic/h2a-runtime/scoped-temp";
+import { isSystemTempPath, pathWithin, TEMP_ENV_KEYS } from "./scoped-temp.mjs";
 import { execFile } from "node:child_process";
 import { readdir, readFile, readlink, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
@@ -7,6 +7,13 @@ import { promisify } from "node:util";
 const git = promisify(execFile);
 
 type TempReference = { source: string; path: string };
+export type TempProcessWitness = {
+  pid: number;
+  cwd: string | undefined;
+  workspace: string | undefined;
+  scope: string | undefined;
+  references: TempReference[];
+};
 type TempProcess = { pid: number; command: string; references: TempReference[] };
 type TempReport = {
   ok: boolean;
@@ -22,7 +29,7 @@ function absolutePath(value: string): string | undefined {
   return isAbsolute(path) ? path : undefined;
 }
 
-async function registeredLanes(workspace: string): Promise<string[]> {
+export async function registeredLanes(workspace: string): Promise<string[]> {
   try {
     const { stdout } = await git("git", ["--no-optional-locks", "-C", workspace, "worktree", "list", "--porcelain", "-z"], {
       env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" }, timeout: 3_000,
@@ -36,7 +43,11 @@ async function registeredLanes(workspace: string): Promise<string[]> {
   }
 }
 
-export async function inspectTempUsage(workspace: string, proc = "/proc"): Promise<TempReport> {
+export async function inspectTempUsage(
+  workspace: string,
+  proc = "/proc",
+  observe?: (process: TempProcessWitness) => void,
+): Promise<TempReport> {
   const root = await realpath(workspace);
   const report: TempReport = { ok: true, status: "OK", workspace: root, processes: [], files: [] };
   if (process.platform !== "linux") {
@@ -52,6 +63,7 @@ export async function inspectTempUsage(workspace: string, proc = "/proc"): Promi
   const inScope = (path: string | undefined) => Boolean(path && roots.some(dir => pathWithin(dir, path)));
   const files = new Set(roots.filter(isSystemTempPath));
   const candidates = entries.filter(entry => /^[1-9][0-9]*$/.test(entry));
+  let hostTemp: Awaited<ReturnType<typeof stat>> | undefined;
   const processes = new Map<number, {
     parent: number; scoped: boolean; directory: string; cwd: string | undefined; environment: Map<string, string>;
   }>();
@@ -70,7 +82,10 @@ export async function inspectTempUsage(workspace: string, proc = "/proc"): Promi
       for (const value of rawEnv.split("\0")) {
         const equals = value.indexOf("=");
         const key = value.slice(0, equals);
-        if (key === "H2A_TEMP_WORKSPACE" || TEMP_ENV_KEYS.includes(key)) environment.set(key, value.slice(equals + 1));
+        if (key === "H2A_TEMP_WORKSPACE" || key === "H2A_TEMP_SCOPE" || key === "HOME" ||
+            key === "H2A_ATTACH_RESET_RECEIPT" || TEMP_ENV_KEYS.includes(key)) {
+          environment.set(key, value.slice(equals + 1));
+        }
       }
       const parent = Number(info.slice(info.lastIndexOf(")") + 2).split(" ")[1]);
       const tagged = absolutePath(environment.get("H2A_TEMP_WORKSPACE") ?? "");
@@ -98,9 +113,10 @@ export async function inspectTempUsage(workspace: string, proc = "/proc"): Promi
       const path = absolutePath(value ?? "");
       if (!path || !isSystemTempPath(path)) return;
       if (!references.some(ref => ref.source === source && ref.path === path)) references.push({ source, path });
-      if (!TEMP_ENV_KEYS.includes(source)) files.add(path);
     };
     add("cwd", process.cwd);
+    add("HOME", process.environment.get("HOME"));
+    add("attach-receipt", process.environment.get("H2A_ATTACH_RESET_RECEIPT"));
     for (const key of TEMP_ENV_KEYS) add(key, process.environment.get(key));
 
     const [command, fds, maps] = await Promise.all([
@@ -110,7 +126,21 @@ export async function inspectTempUsage(workspace: string, proc = "/proc"): Promi
     ]);
     for (const fd of fds) add("fd", await readlink(join(process.directory, "fd", fd)).catch(() => ""));
     for (const line of maps.split("\n")) add("mapping", /^\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(.+)$/.exec(line)?.[1]);
-    if (references.length) report.processes.push({ pid, command: command.trim(), references });
+    if (references.length) {
+      if (proc === "/proc") {
+        hostTemp ??= await stat("/tmp").catch(() => undefined);
+        const processTemp = await stat(join(process.directory, "root", "tmp")).catch(() => undefined);
+        if (hostTemp && processTemp && (processTemp.dev !== hostTemp.dev || processTemp.ino !== hostTemp.ino)) continue;
+      }
+      for (const { source, path } of references) {
+        if (source === "cwd" || source === "fd" || source === "mapping") files.add(path);
+      }
+      report.processes.push({ pid, command: command.trim(), references });
+      observe?.({
+        pid, cwd: process.cwd, workspace: absolutePath(process.environment.get("H2A_TEMP_WORKSPACE") ?? ""),
+        scope: process.environment.get("H2A_TEMP_SCOPE"), references,
+      });
+    }
   }
   report.files = [...files].sort();
   report.processes.sort((a, b) => a.pid - b.pid);

@@ -1,4 +1,4 @@
-import { assertWorkPath, scopedTempEnv } from "./scoped-temp.mjs";
+import { assertWorkPath, scopedLaunchEnv } from "./scoped-temp.mjs";
 import { spawn } from "node:child_process";
 import { createWriteStream, existsSync, renameSync, unlinkSync, writeFileSync, openSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -165,7 +165,7 @@ export async function runMuseHeadless(
         const child = spawn(outer?.command ?? options.command, outer?.args ?? finalArgs, {
           shell: false,
           stdio: ["ignore", "pipe", "pipe"],
-          env: outer?.env ?? { ...process.env, ...scopedTempEnv(options.cwd ?? process.cwd(), process.env.H2A_TEMP_SCOPE ?? "muse") },
+          env: outer?.env ?? { ...process.env, ...scopedLaunchEnv(process.env, options.cwd ?? process.cwd(), process.env.H2A_TEMP_SCOPE ?? "muse") },
           ...(options.cwd ? { cwd: options.cwd } : {}),
         });
         const preflightDeadline = outer ? setTimeout(() => child.kill("SIGKILL"), 8_000) : undefined;

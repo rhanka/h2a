@@ -1,4 +1,4 @@
-import { scopedMkdtemp, scopedTempEnv } from "@sentropic/h2a-runtime/scoped-temp";
+import { scopedMkdtemp, scopedLaunchEnv } from "../runtime/scoped-temp.mjs";
 /**
  * Host-installation convergence for `h2a doctor`.
  *
@@ -306,7 +306,7 @@ function defaultHostCommand(
       encoding: "utf8",
       timeout: 120_000,
       ...(context?.cwd ? { cwd: context.cwd } : {}),
-      env: { ...(context?.env ?? process.env), ...scopedTempEnv(context?.cwd ?? process.cwd(), "host-doctor") }
+      env: { ...(context?.env ?? process.env), ...scopedLaunchEnv(context?.env ?? process.env, context?.cwd ?? process.cwd(), "host-doctor") }
     });
     if (result.status === 0) return { ok: true };
     const detail = [result.stderr, result.stdout, result.error?.message]

@@ -1,4 +1,4 @@
-import { assertWorkPath, scopedTempEnv, scopedTempPath } from "./scoped-temp.mjs";
+import { assertWorkPath, scopedLaunchEnv, scopedTempPath } from "./scoped-temp.mjs";
 /**
  * `h2a delegate <type> "<task>"` — P1 of cross-type agent delegation.
  *
@@ -680,6 +680,7 @@ function defaultWhich(bin: string): string | undefined {
   const r = spawnSync("sh", ["-lc", `command -v ${bin}`], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
+    env: { ...process.env, ...scopedLaunchEnv(process.env, process.cwd(), "delegate") },
   });
   const out = r.status === 0 ? r.stdout.trim() : "";
   return out.length > 0 ? out : undefined;
@@ -702,7 +703,7 @@ export function runTrackMirror(
     }
     const bin = resolveTrackBin();
     if (!bin) return false;
-    spawnSync(bin.command, [...bin.prefix, ...args], { cwd, env: { ...process.env, ...scopedTempEnv(cwd, "delegate") }, stdio: "ignore" });
+    spawnSync(bin.command, [...bin.prefix, ...args], { cwd, env: { ...process.env, ...scopedLaunchEnv(process.env, cwd, "delegate") }, stdio: "ignore" });
     return true;
   } catch {
     return false;
@@ -768,6 +769,7 @@ function defaultIsGitRepo(cwd: string): boolean {
     cwd,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
+    env: { ...process.env, ...scopedLaunchEnv(process.env, cwd, "delegate") },
   });
   return r.status === 0 && r.stdout.trim() === "true";
 }
@@ -777,7 +779,7 @@ function defaultRunGit(
   args: ReadonlyArray<string>,
   cwd: string,
 ): { status: number | null } {
-  const r = spawnSync(cmd, [...args], { cwd, env: { ...process.env, ...scopedTempEnv(cwd, "delegate") }, stdio: "inherit" });
+  const r = spawnSync(cmd, [...args], { cwd, env: { ...process.env, ...scopedLaunchEnv(process.env, cwd, "delegate") }, stdio: "inherit" });
   return { status: r.status };
 }
 

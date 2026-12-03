@@ -1,4 +1,4 @@
-import { scopedMkdtemp } from "../scoped-temp.mjs";
+import { assertWorkPath, scopedLaunchEnv, scopedMkdtemp } from "../scoped-temp.mjs";
 import { readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
@@ -73,6 +73,8 @@ export class TerminalUndoRegistry {
 export function publishAttachReset(sequence: string): void {
   const path = process.env[RECEIPT_ENV];
   if (!path) return;
+  assertWorkPath(path);
+  assertWorkPath(`${path}.tmp`);
   writeFileSync(`${path}.tmp`, sequence, { mode: 0o600 });
   renameSync(`${path}.tmp`, path);
 }
@@ -81,7 +83,7 @@ export function publishAttachReset(sequence: string): void {
  * No host query is needed: the receipt describes output this attach relayed.
  */
 export function withAttachTerminalRecovery<T>(launch: (env: NodeJS.ProcessEnv) => T): T {
-  const directory = scopedMkdtemp("attach-");
+  const directory = scopedMkdtemp("h2a-attach-", process.cwd(), "attach");
   const receipt = join(directory, "reset");
   writeFileSync(receipt, "", { mode: 0o600 });
   // Capture baseline termios and register as "guard" BEFORE the child changes it.
@@ -91,6 +93,7 @@ export function withAttachTerminalRecovery<T>(launch: (env: NodeJS.ProcessEnv) =
   try {
     return launch({
       ...process.env,
+      ...scopedLaunchEnv(process.env, process.cwd(), "attach"),
       [RECEIPT_ENV]: receipt,
       [GUARD_ENV]: "1",
     });

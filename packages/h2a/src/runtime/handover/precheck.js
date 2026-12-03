@@ -1,4 +1,4 @@
-import { scopedMkdtemp } from "@sentropic/h2a-runtime/scoped-temp";
+import { scopedMkdtemp } from "../scoped-temp.mjs";
 import fs from 'node:fs';
 import { join, dirname } from 'node:path';
 import { spawn } from 'node:child_process';
