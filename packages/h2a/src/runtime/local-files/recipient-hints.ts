@@ -6,6 +6,7 @@ import { join } from "node:path";
 export interface RecipientHint {
   readonly instance: string;
   readonly name?: string;
+  readonly workspace?: { readonly id: string };
 }
 
 // Diagnostic history has a finite storage/scan budget, not a liveness guarantee.
@@ -52,7 +53,11 @@ export function rememberRecipient(root: string, recipient: RecipientHint): void 
   let tmp: string | undefined;
   let reserved: string | undefined;
   try {
-    const hint: RecipientHint = { instance: recipient.instance, ...(recipient.name ? { name: recipient.name } : {}) };
+    const hint: RecipientHint = {
+      instance: recipient.instance,
+      ...(recipient.name ? { name: recipient.name } : {}),
+      ...(recipient.workspace ? { workspace: { id: recipient.workspace.id } } : {})
+    };
     const bytes = JSON.stringify(hint) + "\n";
     if (Buffer.byteLength(bytes, "utf8") > MAX_HINT_BYTES) return;
     const dir = join(root, "recipient-hints");
@@ -115,7 +120,8 @@ export function listRecipientHints(root: string): RecipientHint[] {
       if (bytes === undefined || seen.has(bytes)) continue;
       const hint = JSON.parse(bytes);
       if (hint && typeof hint.instance === "string" &&
-          (hint.name === undefined || typeof hint.name === "string")) {
+          (hint.name === undefined || typeof hint.name === "string") &&
+          (hint.workspace === undefined || typeof hint.workspace?.id === "string")) {
         hints.push(hint);
         seen.add(bytes);
       }
