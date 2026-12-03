@@ -1306,6 +1306,32 @@ describe("L1 — collapsible portfolios (open: true|false)", () => {
 });
 
 describe("repo role profiles", () => {
+  it("should put the explicit workspace assignee on the repo row in either pin order", () => {
+    const control = { convId: "fixture-control", label: "post control", project: "orchard", role: "CONTROL" };
+    const conductor = { convId: "fixture-conductor", label: "project lead", project: "orchard", role: "CONDUCTOR" };
+    for (const pinned of [[control, conductor], [conductor, control], [control]]) {
+      const out = new FakeOut();
+      const snapshot = buildRightPanelSnapshot({
+        groups: [{
+          title: "Example project", members: ["orchard"], pinned,
+          sessions: pinned.includes(conductor) ? [] : [{ ...conductor, id: "s-lead", status: "running" }],
+          workspaceAssignments: [{
+            targetWorkspaceId: "orchard", agentRef: conductor.convId, assignmentRef: "example-lead",
+          }],
+        }],
+        decisions: [],
+      });
+      const panel = new RightPanelController({
+        stdout: out, snapshot, width: 46, side: "left", consultationMode: true,
+        isStatusBarActive: () => false,
+      });
+      panel.setOpen(true, { focus: true });
+      panel.paint();
+      const repo = rowOf(out, "orchard · project lead");
+      expect(rowOf(out, "post control")).toBe(repo + 1);
+    }
+  });
+
   it.each([
     ["CONDUCTOR", "conductor", "lead", "lead"],
     ["CONDUCTOR", "archi", "lead", "lead · archi"],

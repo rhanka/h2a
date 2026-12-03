@@ -3,6 +3,7 @@ import {
   DEFAULT_PANEL_SIDE,
   formatPortfolioDisplayTitle,
   sortLayoutGroups,
+  type H2aGroupManager,
   type PanelSide,
 } from "../config.js";
 import {
@@ -243,6 +244,7 @@ export type RightPanelExtraRow = Readonly<{
 
 export type RightPanelSession = Readonly<{
   id: string;
+  convId?: string | undefined;
   label: string;
   mission?: string;
   status: RightPanelSessionStatus;
@@ -431,6 +433,7 @@ export type RightPanelWorkspace = Readonly<{
   cached?: boolean | undefined;
   /** Locally indexed workspace member paths (`ARCH.md §1 L3.3`). */
   members?: readonly string[] | undefined;
+  workspaceAssignments?: readonly Pick<H2aGroupManager, "targetWorkspaceId" | "agentRef" | "assignmentRef">[] | undefined;
   /** Local pin/stop summary seeded from owner/node index (`ARCH.md §1 L3.3`). */
   pinSummary?: Readonly<{ total: number; stoppedByOwner: number; active: number }> | undefined;
   sessions: readonly RightPanelSession[];
@@ -1083,30 +1086,7 @@ export function iconizeRowTags(
 
 export function buildRightPanelSnapshot(args: {
   currentSessionId?: string;
-  groups: readonly {
-    title: string;
-    groupKey?: string | undefined;
-    groupId?: string | undefined;
-    parentGroupId?: string | undefined;
-    isConfiguredGroup?: boolean | undefined;
-    permanent?: boolean | undefined;
-    managerConvId?: string | undefined;
-    order?: number | undefined;
-    readOnlyReason?: string | undefined;
-    open?: boolean | undefined;
-    sessionCount?: number | undefined;
-    loaded?: boolean | undefined;
-    hydrationState?: RightPanelWorkspaceHydrationState | undefined;
-    unavailableReason?: string | undefined;
-    cached?: boolean | undefined;
-    members?: readonly string[] | undefined;
-    pinSummary?: Readonly<{ total: number; stoppedByOwner: number; active: number }> | undefined;
-    sessions: readonly RightPanelSession[];
-    pinned?: readonly RightPanelPinnedRow[] | undefined;
-    unsupportedSchemaVersion?: number | undefined;
-    restorable?: readonly RightPanelRestorableRow[] | undefined;
-    restorableHeader?: string | undefined;
-  }[];
+  groups: readonly RightPanelWorkspace[];
   decisions: readonly RightPanelDecision[];
   decisionsDegraded?: readonly RightPanelProjectDecisionsDegraded[];
   trackItems?: readonly RightPanelTrackItem[] | undefined;
@@ -1136,6 +1116,7 @@ export function buildRightPanelSnapshot(args: {
     ...(g.unavailableReason !== undefined ? { unavailableReason: g.unavailableReason } : {}),
     ...(g.cached !== undefined ? { cached: g.cached } : {}),
     ...(g.members !== undefined ? { members: g.members } : {}),
+    ...(g.workspaceAssignments !== undefined ? { workspaceAssignments: g.workspaceAssignments } : {}),
     ...(g.pinSummary !== undefined ? { pinSummary: g.pinSummary } : {}),
     // Delegated sub-sessions stay hidden from the human list by default.
     sessions: g.sessions.filter((s) => s.delegated !== true),
@@ -2955,7 +2936,10 @@ export class RightPanelController {
     return ws.open !== false;
   }
 
-  #visiblePortfolioGroups(): Array<{ group: RightPanelWorkspace; depth: number }> {
+  #portfolioHierarchy(): {
+    roots: RightPanelWorkspace[];
+    children: Map<RightPanelWorkspace, RightPanelWorkspace[]>;
+  } {
     const groups = sortLayoutGroups(this.#snapshot.workspaces);
     const byId = new Map(groups.filter((g) => g.groupId !== undefined).map((g) => [g.groupId, g]));
     const parentOf = (group: RightPanelWorkspace) => {
@@ -2983,6 +2967,10 @@ export class RightPanelController {
         children.set(parent, siblings);
       }
     }
+    return { roots, children };
+  }
+
+  #visiblePortfolioGroups({ roots, children } = this.#portfolioHierarchy()): Array<{ group: RightPanelWorkspace; depth: number }> {
     const visible: Array<{ group: RightPanelWorkspace; depth: number }> = [];
     const visit = (group: RightPanelWorkspace, depth: number): void => {
       visible.push({ group, depth });
@@ -3062,7 +3050,7 @@ export class RightPanelController {
           live?.workspace ??
           (proj ? formatWorkspaceRepoName(proj) : undefined);
         const role =
-          normalizeDisplayRole(live?.role ?? pin.role) ?? DEFAULT_AGENT_ROLE;
+          normalizeDisplayRole(pin.role) ?? normalizeDisplayRole(live?.role) ?? DEFAULT_AGENT_ROLE;
         const children = live?.delegatedChildren ?? pin.delegatedChildren ?? [];
         const delegatedNames =
           live?.delegatedNames ??
@@ -3071,7 +3059,7 @@ export class RightPanelController {
           agentKey: pin.convId,
           label: live?.mission || pin.label.trim() || "Mission inconnue",
           role,
-          profile: normalizeDisplayProfile(live?.profile ?? pin.profile),
+          profile: normalizeDisplayProfile(pin.profile) ?? normalizeDisplayProfile(live?.profile),
           status: mergedStatus,
           sessionId: live?.id ?? pin.sessionId,
           convId: pin.convId,
@@ -3100,6 +3088,7 @@ export class RightPanelController {
       const children = s.delegatedChildren ?? [];
       agents.push({
         agentKey: s.id,
+        convId: s.convId,
         label: s.mission || s.label.trim() || "Mission inconnue",
         role,
         profile: normalizeDisplayProfile(s.profile),
@@ -3124,10 +3113,10 @@ export class RightPanelController {
     return agents;
   }
 
-  #treeEntries(): TreeEntry[] {
+  #treeEntries(hierarchy = this.#portfolioHierarchy()): TreeEntry[] {
     const entries: TreeEntry[] = [];
     const { ownerMap } = this.#ownershipIndexes();
-    this.#visiblePortfolioGroups().forEach(({ group: ws, depth }) => {
+    this.#visiblePortfolioGroups(hierarchy).forEach(({ group: ws, depth }) => {
       const wsIndex = this.#snapshot.workspaces.indexOf(ws);
       const groupKey = workspaceKeyOf(ws);
       const explicitGroupKey = ws.groupKey;
@@ -3321,10 +3310,18 @@ export class RightPanelController {
           projects: projectsByWsName.get(wsName) ?? new Set(),
           agents: agentsByWs.get(wsName) ?? [],
         };
-        // Reuse the projected roles and their existing order (pins first).
-        const owner = repo.agents.find((agent) =>
+        const candidates = repo.agents.filter((agent) =>
           agent.workspace === wsName && (agent.role === "conductor" || agent.role === "control"),
         );
+        let owner: UnifiedAgentNode | undefined;
+        for (const { targetWorkspaceId, agentRef, assignmentRef } of ws.workspaceAssignments ?? []) {
+          if (targetWorkspaceId === null || (targetWorkspaceId !== wsName && !repo.projects.has(targetWorkspaceId))) continue;
+          owner = candidates.find(({ convId, agentKey }) =>
+            convId === agentRef || convId === assignmentRef || agentKey === agentRef || agentKey === assignmentRef,
+          );
+          if (owner) break;
+        }
+        owner ??= candidates[0];
         if (owner) {
           emitAgentNode(owner, true, repo);
         } else {
@@ -3472,16 +3469,12 @@ export class RightPanelController {
     return this.#scopeForEntry(selected, entries);
   }
 
-  /** Scope of any tree entry (the same rules as the selected node's scope). */
-  #scopeForEntry(
-    selected: TreeEntry,
-    entries: readonly TreeEntry[],
-  ): ResolvedScopeContext | undefined {
-    const { ownerMap, portfolioWorkspaceOwners } = this.#ownershipIndexes();
-    const ws = this.#snapshot.workspaces[selected.wsIndex];
-    if (!ws) return undefined;
-    const groupKey = selected.groupKey;
-
+  #portfolioScope(
+    ws: RightPanelWorkspace,
+    wsIndex: number,
+    agents: readonly UnifiedAgentNode[],
+    ownership = this.#ownershipIndexes(),
+  ): ResolvedScopeContext {
     const projectsInPortfolio = new Set<string>();
     const workspaceNamesInPortfolio = new Set<string>();
     const portfolioSessionIds = new Set<string>();
@@ -3490,7 +3483,7 @@ export class RightPanelController {
       const rn = formatWorkspaceRepoName(m);
       if (rn) workspaceNamesInPortfolio.add(rn);
     }
-    for (const ag of this.#collectAgentsForWorkspace(ws)) {
+    for (const ag of agents) {
       if (ag.project) {
         projectsInPortfolio.add(ag.project);
         const rn = formatWorkspaceRepoName(ag.project);
@@ -3498,13 +3491,40 @@ export class RightPanelController {
       }
       if (ag.workspace) workspaceNamesInPortfolio.add(ag.workspace);
       if (ag.sessionId) portfolioSessionIds.add(ag.sessionId);
+      if (ag.convId) portfolioSessionIds.add(ag.convId);
       portfolioSessionIds.add(ag.agentKey);
       for (const ch of ag.delegatedChildren) {
         portfolioSessionIds.add(ch.id);
         if (ch.sessionId) portfolioSessionIds.add(ch.sessionId);
       }
     }
+    return {
+      info: {
+        kind: "portfolio",
+        label: formatPortfolioDisplayTitle(ws.title),
+        groupKey: workspaceKeyOf(ws),
+        wsIndex,
+      },
+      projectsInPortfolio,
+      workspaceNamesInPortfolio,
+      workspaceProjectsInScope: projectsInPortfolio,
+      sessionIds: portfolioSessionIds,
+      agentIds: portfolioSessionIds,
+      actorIds: portfolioSessionIds,
+      ...ownership,
+    };
+  }
 
+  /** Scope of any tree entry (the same rules as the selected node's scope). */
+  #scopeForEntry(
+    selected: TreeEntry,
+    entries: readonly TreeEntry[],
+  ): ResolvedScopeContext | undefined {
+    const ws = this.#snapshot.workspaces[selected.wsIndex];
+    if (!ws) return undefined;
+    const groupKey = selected.groupKey;
+    const portfolioScope = this.#portfolioScope(ws, selected.wsIndex, this.#collectAgentsForWorkspace(ws));
+    const { projectsInPortfolio, workspaceNamesInPortfolio, ownerMap, portfolioWorkspaceOwners } = portfolioScope;
     const repo = selected.kind === "workspace" || selected.kind === "agent" ? selected.repo : undefined;
     let repoScope: ResolvedScopeContext | undefined;
     if (repo) {
@@ -3610,22 +3630,7 @@ export class RightPanelController {
       };
     }
 
-    return {
-      info: {
-        kind: "portfolio",
-        label: formatPortfolioDisplayTitle(ws.title),
-        groupKey,
-        wsIndex: selected.wsIndex,
-      },
-      projectsInPortfolio,
-      workspaceNamesInPortfolio,
-      workspaceProjectsInScope: projectsInPortfolio,
-      sessionIds: portfolioSessionIds,
-      agentIds: portfolioSessionIds,
-      actorIds: portfolioSessionIds,
-      ownerMap,
-      portfolioWorkspaceOwners,
-    };
+    return portfolioScope;
   }
 
   #scopedDecisions(scope: ResolvedScopeContext): RightPanelDecision[] {
@@ -4075,6 +4080,24 @@ export class RightPanelController {
     return state;
   }
 
+  #foldedPortfolioState(
+    ws: RightPanelWorkspace,
+    children: ReadonlyMap<RightPanelWorkspace, readonly RightPanelWorkspace[]>,
+  ): TreeState | undefined {
+    const ownership = this.#ownershipIndexes();
+    let state: TreeState | undefined;
+    const pending = [ws];
+    while (pending.length > 0) {
+      const group = pending.pop()!;
+      const agents = this.#collectAgentsForWorkspace(group);
+      const scope = this.#portfolioScope(group, this.#snapshot.workspaces.indexOf(group), agents, ownership);
+      const groupState = this.#foldedBranchState(agents, scope);
+      if (groupState !== undefined) state = mostSevereState(state, groupState);
+      pending.push(...(children.get(group) ?? []));
+    }
+    return state;
+  }
+
   #stateSign(state: TreeState | undefined): ReturnType<typeof stateSign> | undefined {
     return state === undefined ? undefined : stateSign(state, this.#glyphStyle, this.#glyphWidthOracle);
   }
@@ -4087,7 +4110,8 @@ export class RightPanelController {
   }
 
   #buildTreeRows(width: number, panelStartCol: number): RenderedListRow[] {
-    const entries = this.#treeEntries();
+    const hierarchy = this.#portfolioHierarchy();
+    const entries = this.#treeEntries(hierarchy);
     if (entries.length === 0) {
       return [{ text: truncate("(aucun portefeuille)", width) }];
     }
@@ -4132,7 +4156,7 @@ export class RightPanelController {
         const arrow = entry.expanded ? "▾" : "▸";
         const loadingTag = ws.loaded === false || ws.hydrationState === "loading" ? " …" : "";
         const state = entry.expanded ? undefined
-          : this.#foldedBranchState(this.#collectAgentsForWorkspace(ws), this.#scopeForEntry(entry, entries));
+          : this.#foldedPortfolioState(ws, hierarchy.children);
         const { text } = formatAgentOrSubagentLine({
           panelStartCol, width, indent: groupIndent, foldSymbol: arrow,
           title: entry.displayTitle + loadingTag, tags: [], rowSgr,

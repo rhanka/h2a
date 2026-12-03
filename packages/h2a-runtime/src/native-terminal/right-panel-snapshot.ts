@@ -1063,9 +1063,6 @@ export function buildManagerRoleMaps(groups: readonly LayoutGroup[]): {
   const roleByConvId = new Map<string, string>();
   const profileByConvId = new Map<string, string>();
   for (const g of groups) {
-    if (typeof g.managerConvId === "string" && g.managerConvId.length > 0) {
-      roleByConvId.set(g.managerConvId, "conductor");
-    }
     const managers = (g as { managers?: unknown }).managers;
     if (!Array.isArray(managers)) continue;
     for (const mgr of managers) {
@@ -1082,7 +1079,22 @@ export function buildManagerRoleMaps(groups: readonly LayoutGroup[]): {
       }
     }
   }
+  for (const { managerConvId } of groups) {
+    if (managerConvId && !roleByConvId.has(managerConvId)) {
+      roleByConvId.set(managerConvId, "conductor");
+    }
+  }
   return { roleByConvId, profileByConvId };
+}
+
+export function projectWorkspaceAssignments(group: LayoutGroup | undefined): Pick<RightPanelWorkspace, "workspaceAssignments"> {
+  if (group?.readOnlyReason !== undefined || !Array.isArray(group?.managers)) return {};
+  const workspaceAssignments = group.managers.flatMap((manager) =>
+    typeof manager?.targetWorkspaceId === "string"
+      ? [{ targetWorkspaceId: manager.targetWorkspaceId, agentRef: manager.agentRef, assignmentRef: manager.assignmentRef }]
+      : [],
+  );
+  return workspaceAssignments.length > 0 ? { workspaceAssignments } : {};
 }
 
 async function readPresenceWorkRecords(
@@ -1204,6 +1216,7 @@ async function readPresenceWorkRecords(
 
 export type PanelLiveSession = Readonly<{
   id: string;
+  convId?: string | undefined;
   label: string;
   mission?: string | undefined;
   project: string;
@@ -1254,6 +1267,7 @@ export function groupPanelSessions(
 
   const toRow = (s: PanelLiveSession): RightPanelSession => ({
     id: s.id,
+    ...(s.convId !== undefined ? { convId: s.convId } : {}),
     label: s.label,
     ...(s.mission ? { mission: s.mission } : {}),
     status: s.status,
@@ -1767,8 +1781,8 @@ export function resolvePinnedRowsForGroup(args: {
     const pinnedWorkspaceRole = baseWorkspace !== undefined ? "conductor" : undefined;
     const resolvedRole =
       normalizeDisplayRole(pin.role) ??
-      normalizeDisplayRole(live?.role) ??
       roleByConvId?.get(pin.convId) ??
+      normalizeDisplayRole(live?.role) ??
       (group.managerConvId === pin.convId ? "conductor" : undefined) ??
       normalizeDisplayRole(workspaceRole) ??
       portfoliosRole ??
@@ -3571,6 +3585,7 @@ export async function buildLiveRightPanelSnapshot(
             ...(entry.convId ? { convId: entry.convId } : {}),
             row: {
             id: live.id,
+            ...(entry.convId ? { convId: entry.convId } : {}),
             label: entry.label ?? live.id,
             mission: consultTitles.get(live.id) ?? missionText(entry.label) ?? worktreeLabel(entry.cwd, srcRootConsult) ?? "Mission inconnue",
             status,
@@ -3883,6 +3898,7 @@ export async function buildLiveRightPanelSnapshot(
                 hydrationState,
                 ...(unavailableReason !== undefined ? { unavailableReason } : {}),
                 ...(Array.isArray(g.projects) ? { members: [...g.projects] } : {}),
+                ...projectWorkspaceAssignments(g),
                 ...(pinned.length > 0
                   ? { pinSummary: { total: pinned.length, stoppedByOwner: stoppedCount, active: activeCount } }
                   : {}),
@@ -4586,6 +4602,7 @@ export async function buildLiveRightPanelSnapshot(
         const deleg = delegatedByCandidate.get(c.id) ?? { children: [], degraded: false };
         return {
           id: c.id,
+          ...(c.convId !== undefined ? { convId: c.convId } : {}),
           label: c.label,
           ...(c.mission ? { mission: c.mission } : {}),
           project: c.project,
@@ -4746,6 +4763,7 @@ export async function buildLiveRightPanelSnapshot(
           hydrationState,
           ...(unavailableReason !== undefined ? { unavailableReason } : {}),
           ...(Array.isArray(cfgGroup?.projects) ? { members: [...cfgGroup.projects] } : {}),
+          ...projectWorkspaceAssignments(cfgGroup),
           ...(pins.length > 0
             ? {
                 pinSummary: {

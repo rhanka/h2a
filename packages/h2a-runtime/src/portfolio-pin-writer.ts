@@ -253,7 +253,7 @@ export function writePortfolioPin(args: {
       if (at >= 0) {
         const existing = pins[at] as Record<string, unknown>;
         if (existing.label !== args.label) {
-          pins[at] = { convId: args.convId, label: args.label! };
+          pins[at] = { ...existing, label: args.label! };
           changed = true;
         }
       } else {

@@ -11,17 +11,50 @@ import type { RegistryEntry } from "../registry.js";
 import type { NativeInventory } from "./fleet.js";
 import type { NativeTerminalClient } from "./client.js";
 import type { NativeTerminalSessionState } from "./host.js";
+import type { RightPanelSession } from "./right-panel.js";
 import {
   RightPanelSnapshotRefresher,
   TrackJournalCache,
   TranscriptScanCache,
   buildLiveRightPanelSnapshot,
   resolveJournalOfRecord,
+  resolvePinnedRowsForGroup,
   type SiblingBinaryTarget,
   type SiblingExecFn,
 } from "./right-panel-snapshot.js";
 
 describe("pane role profiles", () => {
+  it("should resolve each pin field independently and keep the explicit CONTROL supervisor role", () => {
+    const home = makeTempDir("h2a-role-precedence-");
+    const supervisor = { convId: "f0000000-0000-4000-8000-000000000001", label: "Supervisor" };
+    const conductor = { convId: "f0000000-0000-4000-8000-000000000002", label: "Conductor" };
+    const observer = { convId: "f0000000-0000-4000-8000-000000000003", label: "Observer" };
+    const pinned = [{ ...supervisor, profile: "Contrôle de poste" }, { ...conductor, role: "PRINCIPAL" }, observer];
+    const liveByConvId = new Map<string, RightPanelSession>(pinned.map(({ convId, label }) => [convId, {
+      id: `fixture-${label.toLowerCase()}`, label, status: "running", role: "AGENTS", profile: "swarm",
+    }]));
+    const { pinned: rows } = resolvePinnedRowsForGroup({
+      home, liveByConvId, registryEntries: [], group: {
+        title: "Example projects", permanent: true, managerConvId: supervisor.convId,
+        supervisorAssignmentRef: "example-supervisor", pinned,
+        managers: [
+          {
+            tenantId: "example", agentRef: "example-observer", assignmentRef: "example-supervisor",
+            targetWorkspaceId: null, roleRef: "CONTROL", profileRef: "archi", pinned: true,
+            restoreTarget: { workspaceId: "orchard", scopeRef: "example-scope" },
+          },
+          {
+            tenantId: "example", agentRef: conductor.convId, assignmentRef: "example-conductor",
+            targetWorkspaceId: "orchard", roleRef: "CONDUCTOR", profileRef: "Assistant d’activité", pinned: false,
+          },
+        ],
+      },
+    });
+    expect(rows.map(({ role, profile }) => [role, profile])).toEqual([
+      ["control", "controle-poste"], ["principal", "assistant-activite"], ["agent", "swarm"],
+    ]);
+  });
+
   it.each([false, true])(
     "should prefer explicit pins, then manager bindings, then presence in consultation=%s",
     async (consultationMode) => {
@@ -93,6 +126,9 @@ describe("pane role profiles", () => {
       });
       const projects = snapshot.workspaces.find(({ title }) => title === group.title)!;
       expect(projects).toMatchObject({ parentGroupId: parentId });
+      expect(projects.workspaceAssignments).toEqual(group.managers.map(({ targetWorkspaceId, agentRef, assignmentRef }) => ({
+        targetWorkspaceId, agentRef, assignmentRef,
+      })));
       expect(projects.readOnlyReason).toBeUndefined();
       const rolesAndProfiles = [
         ["control", "controle-poste"],
