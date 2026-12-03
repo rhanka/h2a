@@ -40,6 +40,11 @@ describe("DockerSessionProvisioner", () => {
     expect(flat).toContain("SESSION_ID=sess-1");
     expect(flat).toContain("CONTROL_PLANE_ENDPOINT=http://host.docker.internal:8080");
     expect(flat).toContain("session-sess-1-workspace:/workspace");
+    for (const variable of ["TMPDIR", "TMP", "TEMP", "TMUX_TMPDIR"]) {
+      expect(run).toContain(`${variable}=/run/h2a-scratch`);
+    }
+    expect(flat).toContain("--tmpfs /run/h2a-scratch:");
+    expect(run).toContain("H2A_WORKTREE_BASE=/workspace/tmp/worktrees");
     expect(flat.endsWith("img:test")).toBe(true);
   });
 

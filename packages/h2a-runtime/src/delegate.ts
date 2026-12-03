@@ -1,3 +1,4 @@
+import { assertWorkPath, scopedTempEnv, scopedTempPath } from "./scoped-temp.mjs";
 /**
  * `h2a delegate <type> "<task>"` — P1 of cross-type agent delegation.
  *
@@ -701,26 +702,24 @@ export function runTrackMirror(
     }
     const bin = resolveTrackBin();
     if (!bin) return false;
-    spawnSync(bin.command, [...bin.prefix, ...args], { cwd, stdio: "ignore" });
+    spawnSync(bin.command, [...bin.prefix, ...args], { cwd, env: { ...process.env, ...scopedTempEnv(cwd, "delegate") }, stdio: "ignore" });
     return true;
   } catch {
     return false;
   }
 }
 
-/** Per-job directory under the ORIGIN cwd (where worktree + logs live).
- *
- * Worktrees are intentionally kept in the workspace-local .h2a tree (gitignored),
- * never in the system /tmp tmpfs. /tmp is RAM on common developer hosts and large
- * worktrees there can starve the machine; keeping them under .h2a preserves the
- * existing hidden workspace scratch convention while making it h2a-owned.
- */
-export function jobDir(originCwd: string, jobId: string): string {
-  return join(originCwd, ".h2a", "jobs", jobId);
+/** Durable local worktree and result directory, isolated per delegated job. */
+export function jobDir(originCwd: string, jobId: string, scratchpad = process.env.H2A_SESSION_SCRATCHPAD): string {
+  return scopedTempPath(originCwd, jobId, scratchpad);
 }
 
-function isUnderSystemTmp(path: string): boolean {
-  return path === "/tmp" || path.startsWith("/tmp/");
+/** Read artifact paths from current and pre-scoped local jobs. */
+export function jobArtifactPath(originCwd: string, jobId: string, file: "output.log" | "result.json", scratchpad?: string): string {
+  const current = assertWorkPath(join(jobDir(originCwd, jobId, scratchpad), file));
+  if (existsSync(current)) return current;
+  const legacy = assertWorkPath(join(originCwd, ".h2a", "jobs", jobId, file));
+  return existsSync(legacy) ? legacy : current;
 }
 
 export type JobResult = { state: "done" | "failed"; exitCode: number };
@@ -735,18 +734,23 @@ export function readJobResult(
   originCwd: string,
   jobId: string,
   read: (p: string) => string = (p) => readFileSync(p, "utf8"),
+  scratchpad?: string,
 ): JobResult | undefined {
-  const path = join(jobDir(originCwd, jobId), "result.json");
+  let current: string;
   try {
-    const parsed = JSON.parse(read(path)) as Partial<JobResult>;
-    if (
-      (parsed.state === "done" || parsed.state === "failed") &&
-      typeof parsed.exitCode === "number"
-    ) {
-      return { state: parsed.state, exitCode: parsed.exitCode };
-    }
+    current = join(jobDir(originCwd, jobId, scratchpad), "result.json");
   } catch {
-    // missing / unreadable / malformed → no result yet
+    return undefined;
+  }
+  for (const path of [current, join(originCwd, ".h2a", "jobs", jobId, "result.json")]) {
+    try {
+      const parsed = JSON.parse(read(assertWorkPath(path))) as Partial<JobResult>;
+      if ((parsed.state === "done" || parsed.state === "failed") && typeof parsed.exitCode === "number") {
+        return { state: parsed.state, exitCode: parsed.exitCode };
+      }
+    } catch {
+      // Missing, unreadable or malformed result.
+    }
   }
   return undefined;
 }
@@ -773,7 +777,7 @@ function defaultRunGit(
   args: ReadonlyArray<string>,
   cwd: string,
 ): { status: number | null } {
-  const r = spawnSync(cmd, [...args], { cwd, stdio: "inherit" });
+  const r = spawnSync(cmd, [...args], { cwd, env: { ...process.env, ...scopedTempEnv(cwd, "delegate") }, stdio: "inherit" });
   return { status: r.status };
 }
 
@@ -812,6 +816,7 @@ export async function retainBeforeJobRemoval(
 export type ResolveCwdOpts = {
   /** Explicit cwd override (`--cwd`): used as-is, no worktree. */
   explicitCwd?: string;
+  scratchpad?: string;
   isGitRepo?: GitProbe;
   runGit?: Runner;
   mkdir?: (p: string) => void;
@@ -828,7 +833,7 @@ export type ResolvedCwd = {
  * Decide WHERE the job runs and create isolation if warranted:
  *  - `--cwd <path>` → that path, as-is (caller owns isolation).
  *  - else if the origin cwd is a git repo → a dedicated worktree at
- *    `<originCwd>/.h2a/jobs/<jobId>/wt` (workspace-local, gitignored; never /tmp),
+ *    `<repo>/tmp/.h2a-tmp/<jobId>/wt` (workspace-local, gitignored; never /tmp),
  *    so concurrent jobs never clobber the working tree; the single-writer guard
  *    only protects the `.jsonl`.
  *  - else → the origin cwd, as-is (non-repo: nothing to isolate cheaply).
@@ -842,19 +847,14 @@ export function resolveJobCwd(
   opts: ResolveCwdOpts = {},
 ): ResolvedCwd {
   if (opts.explicitCwd !== undefined) {
+    assertWorkPath(opts.explicitCwd);
     return { runCwd: opts.explicitCwd, isolated: false };
   }
+  assertWorkPath(originCwd);
   const isRepo = (opts.isGitRepo ?? defaultIsGitRepo)(originCwd);
   if (!isRepo) return { runCwd: originCwd, isolated: false };
-  if (isUnderSystemTmp(originCwd)) {
-    throw new Error(
-      `refusing to create an automatic h2a worktree under /tmp for job ${jobId} — ` +
-        `run h2a from a real workspace/repo so isolation can live under .h2a, or pass --cwd explicitly`,
-    );
-  }
-
-  const dir = jobDir(originCwd, jobId);
-  const wt = join(dir, "wt");
+  const dir = jobDir(originCwd, jobId, opts.scratchpad);
+  const wt = assertWorkPath(join(dir, "wt"));
   (opts.mkdir ?? ((p) => mkdirSync(p, { recursive: true })))(dir);
   const run = opts.runGit ?? defaultRunGit;
   // Detached worktree on current HEAD — a fresh, independent file tree.

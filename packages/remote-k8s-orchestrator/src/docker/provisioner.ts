@@ -130,12 +130,18 @@ export class DockerSessionProvisioner implements SessionProvisioner {
         : [];
     })();
 
+    const scratch = "/run/h2a-scratch";
     const env: string[] = [
       "-e", `SESSION_ID=${descriptor.id}`,
       "-e", `SESSION_PROFILE=${descriptor.profile}`,
       "-e", `SESSION_TARGET=${descriptor.target}`,
       "-e", `CONTROL_PLANE_ENDPOINT=${this.controlPlaneEndpoint}`,
       "-e", `WORKSPACE_PATH=${descriptor.workspacePath}`,
+      "-e", `H2A_WORKTREE_BASE=${descriptor.workspacePath}/tmp/worktrees`,
+      "-e", `TMPDIR=${scratch}`,
+      "-e", `TMP=${scratch}`,
+      "-e", `TEMP=${scratch}`,
+      "-e", `TMUX_TMPDIR=${scratch}`,
       "-e", `HOME=${descriptor.home ?? this.home}`,
     ];
     if (descriptor.workspaceId)
@@ -177,6 +183,7 @@ export class DockerSessionProvisioner implements SessionProvisioner {
       ...(this.network ? ["--network", this.network] : []),
       ...env,
       ...authMount,
+      "--tmpfs", `${scratch}:rw,nosuid,nodev,mode=1777`,
       "-v", `${volume}:${descriptor.workspacePath}`,
       this.image,
     ];

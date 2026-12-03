@@ -1,3 +1,4 @@
+import { assertWorkPath, scopedMkdtemp, scopedTempEnv } from "./scoped-temp.mjs";
 /**
  * Native-PTY-backed session management — the tmux.ts twin for sessions hosted
  * by the native terminal host (native-terminal/*) instead of a tmux server.
@@ -15,8 +16,7 @@
 import { spawnSync } from "node:child_process";
 import { sanitizeEnvJson, type MaterializedSeat } from "./cli-seat-materialization.js";
 import { randomUUID } from "node:crypto";
-import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -659,6 +659,7 @@ export function startNativeSession(
         ...args,
       ];
   const isAgy = isAgyNativeLaunch(profile, command, args);
+  assertWorkPath(cwd);
   const effectiveCwd = isAgy ? (safeRealpath(cwd) ?? cwd) : cwd;
   const effectiveSessionClass = metadata.sessionClass ?? "background";
   const env: Record<string, string> = {};
@@ -685,7 +686,7 @@ export function startNativeSession(
   // Best-effort: a failed mkdir means no record, never a failed launch.
   if (profile === "muse" && metadata.terminateOnAgentExit) {
     try {
-      const dir = join(effectiveCwd, ".h2a", "runs", slug);
+      const dir = assertWorkPath(join(effectiveCwd, ".h2a", "runs", slug));
       mkdirSync(dir, { recursive: true });
       env["H2A_EXIT_RECORD_DIR"] = dir;
     } catch {
@@ -693,7 +694,8 @@ export function startNativeSession(
     }
   }
   const runCreate = () => {
-    const envDir = mkdtempSync(join(tmpdir(), "h2a-native-env-"));
+    Object.assign(env, scopedTempEnv(effectiveCwd, name));
+    const envDir = scopedMkdtemp("env-", effectiveCwd, name);
     const envFile = join(envDir, "env.json");
     try {
       // Private IPC payload consumed by the PTY child, including its auth.
@@ -792,6 +794,7 @@ export async function startNativeSessionSingleShot(
         ...args,
       ];
   const isAgy = isAgyNativeLaunch(profile, command, args);
+  assertWorkPath(cwd);
   const effectiveCwd = isAgy ? (safeRealpath(cwd) ?? cwd) : cwd;
   const effectiveSessionClass = metadata.sessionClass ?? "background";
   const env: Record<string, string> = {};
@@ -811,7 +814,7 @@ export async function startNativeSessionSingleShot(
   }
   if (profile === "muse" && metadata.terminateOnAgentExit) {
     try {
-      const dir = join(effectiveCwd, ".h2a", "runs", slug);
+      const dir = assertWorkPath(join(effectiveCwd, ".h2a", "runs", slug));
       mkdirSync(dir, { recursive: true });
       env["H2A_EXIT_RECORD_DIR"] = dir;
     } catch {
@@ -819,7 +822,8 @@ export async function startNativeSessionSingleShot(
     }
   }
   const runSingleShot = async () => {
-    const envDir = mkdtempSync(join(tmpdir(), "h2a-native-env-"));
+    Object.assign(env, scopedTempEnv(effectiveCwd, name));
+    const envDir = scopedMkdtemp("env-", effectiveCwd, name);
     const envFile = join(envDir, "env.json");
     try {
       writeFileSync(envFile, JSON.stringify(env), { mode: 0o600, flag: "wx" });
@@ -1080,7 +1084,8 @@ export function softRespawnNativeSessionIfIncarnation(
   if (metadata.sessionClass !== undefined) {
     env[SESSION_CLASS_ENV] = metadata.sessionClass;
   }
-  const envDir = mkdtempSync(join(tmpdir(), "h2a-native-env-"));
+  Object.assign(env, scopedTempEnv(cwd, name));
+  const envDir = scopedMkdtemp("env-", cwd, name);
   const envFile = join(envDir, "env.json");
   try {
     writeFileSync(envFile, JSON.stringify(env), { mode: 0o600, flag: "wx" });
@@ -1360,6 +1365,9 @@ export function startNativeHeadlessSession(
   seat?: MaterializedSeat,
   launchBudgetMs?: number,
 ): NativeStartResult & { promptFile?: string } {
+  for (const path of [cwd, resultJson, outputLog, outputFile]) {
+    if (path) assertWorkPath(path);
+  }
   const slug = slugify(label);
   const name = localSessionName(slug);
   const existing = nativeSessionState(name);
@@ -1379,6 +1387,7 @@ export function startNativeHeadlessSession(
     return { name, slug, pid: existing.session.pid };
   }
   const isAgy = isAgyNativeLaunch(profile, command, args);
+  assertWorkPath(cwd);
   const effectiveCwd = isAgy ? (safeRealpath(cwd) ?? cwd) : cwd;
   const effectiveSessionClass = sessionClass ?? "background";
   const agentCommand = headlessCommand(profile, command, args, resultJson, outputLog, promptInput === undefined ? "" : `${resultJson}.prompt`, outputFile);
@@ -1402,7 +1411,8 @@ export function startNativeHeadlessSession(
         flag: "wx",
       });
     }
-    const envDir = mkdtempSync(join(tmpdir(), "h2a-native-env-"));
+    Object.assign(env, scopedTempEnv(effectiveCwd, name));
+    const envDir = scopedMkdtemp("env-", effectiveCwd, name);
     const envFile = join(envDir, "env.json");
     try {
       writeFileSync(envFile, JSON.stringify(env), { mode: 0o600, flag: "wx" });
@@ -1485,9 +1495,10 @@ export function startNativeH2aSidecar(
   // The MCP sidecar is a separate native session, so it cannot infer which
   // interactive terminal owns it. Publish the stable owner for presence/ticks.
   env["H2A_NATIVE_PTY_SESSION"] = name;
-  const envDir = mkdtempSync(join(tmpdir(), "h2a-native-env-"));
+  Object.assign(env, scopedTempEnv(cwd, name));
+  const envDir = scopedMkdtemp("env-", cwd, name);
   const envFile = join(envDir, "env.json");
-  const challenge = options.verified ? createStructuredReadinessChallenge() : undefined;
+  const challenge = options.verified ? createStructuredReadinessChallenge(cwd) : undefined;
   if (challenge) {
     env["H2A_MCP_READY_FILE"] = challenge.file;
     env["H2A_MCP_READY_NONCE"] = challenge.nonce;

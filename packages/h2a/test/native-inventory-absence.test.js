@@ -2,7 +2,7 @@ import { assertIsolatedEnvironment, assertIsolatedNativeOperation, assertPrivate
 import assert from "node:assert/strict";
 
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, watch, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, watch, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
@@ -58,7 +58,8 @@ test("should prove isolation guard fails if any environment variable resolves to
 
 test("should reject aliased qualification root and ws before any inventory fixture writes", async () => {
   const lab = createPrivateTestDirectory("a");
-  const outside = mkdtempSync("/tmp/h2a-r2-inventory-canary-");
+  const outside = dirname(terminal);
+  const originalEntries = readdirSync(outside).sort();
   try {
     for (const child of ["alias", "ws"]) {
       const alias = join(lab, child);
@@ -66,11 +67,11 @@ test("should reject aliased qualification root and ws before any inventory fixtu
       let refused = false;
       try { await fixture(async () => {}, child === "alias" ? alias : lab); }
       catch (error) { assert.match(String(error), /REFUSING/); refused = true; }
-      assert.deepEqual(readdirSync(outside), [], "refusal must precede the first mkdir/mkdtemp");
+      assert.deepEqual(readdirSync(outside).sort(), originalEntries, "refusal must precede the first mkdir/mkdtemp");
       assert.equal(refused, true, "aliased fixture must be refused");
       unlinkSync(alias);
     }
-  } finally { rmSync(lab, { recursive: true, force: true }); rmSync(outside, { recursive: true, force: true }); }
+  } finally { rmSync(lab, { recursive: true, force: true }); }
 });
 
 async function fixture(body, qualRoot = nativeQualificationRoot) {

@@ -1,7 +1,8 @@
+import { assertWorkPath, scopedMkdtemp, scopedTempEnv } from "./scoped-temp.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync,
+  accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync,
   realpathSync, rmSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -48,6 +49,7 @@ export function museOuterChildArgv(args: readonly string[]): string[] {
 
 /** Validate before the launcher creates or retires files, and again in the supervisor. */
 export function assertMuseRunDirectory(workspace: string, runDir: string): void {
+  assertWorkPath(runDir);
   if (dirname(runDir) !== join(workspace, ".h2a", "runs")) {
     throw new Error("Muse run directory must be inside the workspace run registry");
   }
@@ -180,7 +182,7 @@ export function museOuterMounts(options: {
     ]),
   ];
   if (options.dockerSocket) isolationBinds.push({ source: "/dev/null", target: "/run/docker.sock", mode: "ro" });
-  const mounts = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
+  const mounts = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--remount-ro", "/tmp",
     "--bind", workspace, workspace, "--ro-bind", runDir, runDir,
     "--bind", privateState, privateState,
     ...masks.flatMap(path => [
@@ -212,14 +214,18 @@ export function prepareMuseOuter(
     throw new Error("Muse worktree or HOME overlaps protected state");
   }
   const parentPidNamespace = readlinkSync("/proc/self/ns/pid");
-  const privateState = mkdtempSync(join(runDir, "muse-outer-"));
+  const privateState = scopedMkdtemp("outer-", workspace, "muse");
   const dispose = () => rmSync(privateState, { recursive: true, force: true });
   try {
+    if (masks.some(path => overlaps(path, privateState))) {
+      throw new Error("Muse scratchpad overlaps protected state");
+    }
     const cache = join(privateState, "cache");
     const data = join(privateState, "data");
     const state = join(privateState, "state");
     const runtime = join(privateState, "runtime");
-    for (const path of [cache, data, state, runtime]) mkdirSync(path, { mode: 0o700 });
+    const temp = join(privateState, "tmp");
+    for (const path of [cache, data, state, runtime, temp]) mkdirSync(path, { mode: 0o700 });
     const { isolationBinds, mounts } = museOuterMounts({
       workspace, runDir, privateState, masks, installRoots,
       dockerSocket: lstatSync("/run/docker.sock", { throwIfNoEntry: false })?.isSocket() ?? false,
@@ -227,7 +233,7 @@ export function prepareMuseOuter(
     const bwrapArgs = [
       "--unshare-pid", "--new-session", "--die-with-parent", ...mounts,
       "--chdir", workspace,
-      "--setenv", "TMPDIR", "/tmp", "--setenv", "TMP", "/tmp", "--setenv", "TEMP", "/tmp",
+      "--setenv", "TMPDIR", temp, "--setenv", "TMP", temp, "--setenv", "TEMP", temp,
       "--setenv", "XDG_DATA_HOME", data, "--setenv", "XDG_STATE_HOME", state,
       "--setenv", "XDG_CACHE_HOME", cache, "--setenv", "XDG_RUNTIME_DIR", runtime,
       "--setenv", "npm_config_cache", join(cache, "npm"),
@@ -263,14 +269,14 @@ function verifyOuter(parentPidNamespace: string, home: string, binds: Bind[]): v
       type: right!.split(" ", 1)[0],
     }];
   }));
-  if (!mounts.get("/")?.ro || mounts.get("/tmp")?.type !== "tmpfs" ||
+  if (!mounts.get("/")?.ro || mounts.get("/tmp")?.type !== "tmpfs" || !mounts.get("/tmp")?.ro ||
       mounts.get("/proc")?.type !== "proc") {
     throw new Error("read-only root, private temp, or proc mount missing");
   }
   for (const { target, mode } of binds) {
     const mount = mounts.get(target);
     if (!mount || (mode === "ro" && !mount.ro) || (mode === "rw" && mount.ro) ||
-        (mode === "tmpfs" && (mount.type !== "tmpfs" || mount.ro !== (target !== "/tmp")))) {
+        (mode === "tmpfs" && (mount.type !== "tmpfs" || !mount.ro))) {
       throw new Error(`unexpected mount for ${target}`);
     }
   }
@@ -310,7 +316,7 @@ export function readMuseModifiedFiles(cwd: string | undefined): string[] {
     "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "--untracked-files=normal", "--no-renames",
   ], {
     cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000,
-    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+    env: { ...process.env, ...scopedTempEnv(cwd, "muse"), GIT_OPTIONAL_LOCKS: "0" },
   });
   if (result.status !== 0 || typeof result.stdout !== "string") return [];
   return result.stdout.split("\n").map(line => line.slice(3).trim()).filter(Boolean).slice(0, 200);

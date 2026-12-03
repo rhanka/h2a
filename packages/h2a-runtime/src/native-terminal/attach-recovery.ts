@@ -1,5 +1,5 @@
-import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { scopedMkdtemp } from "../scoped-temp.mjs";
+import { readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { restoreTtyState, saveTtyState, statusFromSpawnResult } from "../terminal-reset.js";
@@ -81,7 +81,7 @@ export function publishAttachReset(sequence: string): void {
  * No host query is needed: the receipt describes output this attach relayed.
  */
 export function withAttachTerminalRecovery<T>(launch: (env: NodeJS.ProcessEnv) => T): T {
-  const directory = mkdtempSync(join(tmpdir(), "h2a-attach-"));
+  const directory = scopedMkdtemp("attach-");
   const receipt = join(directory, "reset");
   writeFileSync(receipt, "", { mode: 0o600 });
   // Capture baseline termios and register as "guard" BEFORE the child changes it.

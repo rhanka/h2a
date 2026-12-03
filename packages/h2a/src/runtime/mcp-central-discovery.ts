@@ -1,3 +1,4 @@
+import { assertWorkPath, scopedTempPath } from "@sentropic/h2a-runtime/scoped-temp";
 /** Lightweight central discovery. No store, CLI, SDK or runtime imports. */
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { dirname, join, isAbsolute, basename, resolve } from "node:path";
@@ -165,10 +166,10 @@ export function markerDirectory(options: CentralMcpPathsOptions): string {
 }
 
 export function runtimeBase(options: CentralMcpPathsOptions, env: NodeJS.ProcessEnv = process.env, standardExists: (path: string) => boolean = existsSync): string {
-  if (options.runtimeBase) return options.runtimeBase;
-  if (env.XDG_RUNTIME_DIR) return env.XDG_RUNTIME_DIR;
+  if (options.runtimeBase) return assertWorkPath(options.runtimeBase);
+  if (env.XDG_RUNTIME_DIR) return assertWorkPath(env.XDG_RUNTIME_DIR);
   const standard = join("/run/user", String(uid()));
-  return standardExists(standard) ? standard : join("/tmp", `h2a-mcp-runtime-${uid()}`);
+  return standardExists(standard) ? assertWorkPath(standard) : scopedTempPath(process.cwd(), "mcp-central", env.H2A_SESSION_SCRATCHPAD);
 }
 
 export function expectedMode(info: Stats, mode: number, label: string): void {

@@ -1,3 +1,4 @@
+import { assertWorkPath } from "./scoped-temp.mjs";
 /**
  * Claude Code CLI isolation: private filesystem root, clean environment,
  * and exclusive credential creation.
@@ -38,6 +39,8 @@ export const ALLOWED_ENV_VARS = [
   "LC_ALL",
   "HOME",
   "TMPDIR",
+  "TMP",
+  "TEMP",
   "XDG_CONFIG_HOME",
   "CLAUDE_CONFIG_DIR",
 ] as const;
@@ -110,6 +113,7 @@ function verifyUserBaseDir(dir: string): void {
  */
 export function resolvePrivateRuntimeRoot(customRoot?: string): string {
   if (customRoot) {
+    assertWorkPath(customRoot);
     return ensurePrivateDir(customRoot);
   }
   const xdgBase = process.env.XDG_RUNTIME_DIR;
@@ -147,7 +151,7 @@ export function createClaudeRunSandbox(options: {
 }): ClaudeRunSandbox {
   const runId = options.runId ?? `run_${randomUUID().replace(/-/g, "")}`;
   const root = resolvePrivateRuntimeRoot(options.rootDir);
-  const runDir = join(root, runId);
+  const runDir = assertWorkPath(join(root, runId));
 
   // 0700 private run directory
   mkdirSync(runDir, { recursive: true, mode: 0o700 });
@@ -265,6 +269,8 @@ export function buildIsolatedEnvironment(
     LC_ALL: baseEnv.LC_ALL ?? "C.UTF-8",
     HOME: sandbox.homeDir,
     TMPDIR: sandbox.tmpDir,
+    TMP: sandbox.tmpDir,
+    TEMP: sandbox.tmpDir,
     XDG_CONFIG_HOME: sandbox.configDir,
     CLAUDE_CONFIG_DIR: sandbox.configDir,
   };

@@ -705,6 +705,9 @@ export function buildSessionPodSpec(
             // (descriptor.workspacePath) is reserved for /workspace + the
             // conversation dir + worktrees (persistent assets, see below).
             { name: "TMPDIR", value: `${SCRATCH_MOUNT}/tmp` },
+            { name: "TMP", value: `${SCRATCH_MOUNT}/tmp` },
+            { name: "TEMP", value: `${SCRATCH_MOUNT}/tmp` },
+            { name: "TMUX_TMPDIR", value: `${SCRATCH_MOUNT}/tmp` },
             { name: "XDG_CACHE_HOME", value: `${SCRATCH_MOUNT}/cache` },
             { name: "npm_config_cache", value: `${SCRATCH_MOUNT}/cache/npm` },
             { name: "CARGO_HOME", value: `${SCRATCH_MOUNT}/cargo` },
@@ -715,11 +718,11 @@ export function buildSessionPodSpec(
             // superpowers var as a one-release alias for older pod scripts.
             {
               name: "H2A_WORKTREE_BASE",
-              value: `${descriptor.workspacePath}/.worktrees`,
+              value: `${descriptor.workspacePath}/tmp/worktrees`,
             },
             {
               name: "SUPERPOWERS_WORKTREE_BASE",
-              value: `${descriptor.workspacePath}/.worktrees`,
+              value: `${descriptor.workspacePath}/tmp/worktrees`,
             },
             // UTF-8 locale so accented output (é, è, à…) renders instead of
             // ASCII fallback ("_"). C.UTF-8 is always present in glibc (no

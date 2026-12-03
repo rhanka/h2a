@@ -1,10 +1,11 @@
+import { hasFixturePrefix } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 // Audit exact source bytes, restored mutant bytes and every targeted receipt.
 import fs from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 const copy = process.argv[2];
-if (!copy?.startsWith('/tmp/mh-l3-qualification-')) throw new Error('private_copy_required');
+if (!hasFixturePrefix(copy, "mh-l3-qualification-")) throw new Error('private_copy_required');
 const base = '7a8129ea4120e6202e5f825ebbc5101289090daf';
 const hash = path => createHash('sha256').update(fs.readFileSync(path)).digest('hex');
 const changed = [...new Set([...execFileSync('git', ['diff', '--name-only', base], { encoding: 'utf8' }).trim().split('\n'),

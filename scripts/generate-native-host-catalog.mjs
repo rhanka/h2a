@@ -1,7 +1,7 @@
+import { scopedMkdtemp } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 // Network-enabled maintenance job only. Tests consume its pinned, offline output.
 import fs from 'node:fs';
 import { join, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -36,7 +36,7 @@ if (process.argv.includes('--refresh-pins')) {
   fs.writeFileSync(pinsFile, JSON.stringify({ schema: 1, through, unavailable: ['0.76.0'], releases, packages }, null, 2) + '\n');
 }
 const pins = JSON.parse(fs.readFileSync(pinsFile, 'utf8'));
-const lane = fs.mkdtempSync(join(tmpdir(), 'native-catalog-'));
+const lane = scopedMkdtemp('native-catalog-', process.cwd(), "tools");
 const loaded = new Map();
 async function load(id) {
   if (loaded.has(id)) return loaded.get(id);

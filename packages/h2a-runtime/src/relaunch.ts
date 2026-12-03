@@ -1,3 +1,4 @@
+import { scopedMkdtemp, scopedTempEnv } from "./scoped-temp.mjs";
 /**
  * `remote relaunch` — bring back local tmux sessions whose CLI has dropped to a
  * shell (in situ, keeping the windows), each resuming ITS OWN conversation.
@@ -16,7 +17,6 @@ import {
   existsSync,
   linkSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   rmSync,
   unlinkSync,
@@ -24,7 +24,6 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { recordInjectionBestEffort } from "./injection-ledger.js";
-import { tmpdir } from "node:os";
 
 import { resolveConfigPath } from "./config.js";
 import { guardTestStateMove, guardTestStateWrite } from "./test-state-guard.js";
@@ -498,20 +497,22 @@ export function resumeCommandFor(
  * gives the retyped CLI a direct environment without touching the shell
  * itself. A user-owned ANTHROPIC_API_KEY is untouched (only routing vars).
  */
-export function scrubbedRetypeCommand(cmd: string): string {
-  return `env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN ${cmd}`;
+export function scrubbedRetypeCommand(cmd: string, cwd = process.cwd()): string {
+  const env = Object.entries(scopedTempEnv(cwd, "relaunch"))
+    .map(([key, value]) => `${key}='${value.replace(/'/g, "'\\''")}'`);
+  return `env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN ${env.join(" ")} ${cmd}`;
 }
 
 /** Pass a fresh route to an existing pane without typing secrets into its shell. */
 export function prepareGatewayRetypeCommand(cmd: string, route: {
   ANTHROPIC_BASE_URL: string;
   ANTHROPIC_AUTH_TOKEN: string;
-}): { command: string; cleanup: () => void } {
-  const directory = mkdtempSync(join(tmpdir(), "h2a-relaunch-env-"));
+}, cwd = process.cwd()): { command: string; cleanup: () => void } {
+  const directory = scopedMkdtemp("env-", cwd, "relaunch");
   const file = join(directory, "env.json");
   const cleanup = () => rmSync(directory, { recursive: true, force: true });
   try {
-    writeFileSync(file, JSON.stringify(route), { mode: 0o600, flag: "wx" });
+    writeFileSync(file, JSON.stringify({ ...route, ...scopedTempEnv(cwd, "relaunch") }), { mode: 0o600, flag: "wx" });
     // Only the path and this reader reach send-keys/history. Unlink before
     // spawning the CLI; pass the bearer solely through the child's env.
     const reader = [

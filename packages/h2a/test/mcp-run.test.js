@@ -32,13 +32,7 @@ function withWorkspace(fn) {
 }
 
 function withUnsafeTemporaryWorkspace(fn) {
-  const workspaceRoot = realpathSync(tmpdir());
-  const workspace = realpathSync(mkdtempSync(join(workspaceRoot, "h2a-run-unsafe-")));
-  try {
-    return fn({ workspaceRoot, workspace });
-  } finally {
-    rmSync(workspace, { recursive: true, force: true });
-  }
+  return fn({ workspaceRoot: "/", workspace: "/tmp/h2a-run-unsafe-fictional" });
 }
 
 async function withWorkspaceAsync(fn) {
@@ -97,6 +91,23 @@ function runtimeResult(req, overrides = {}) {
     ...overrides
   };
 }
+
+test("routes the runtime subprocess environment for each supported agent profile", () => {
+  withWorkspace(({ workspace, workspaceRoot }) => {
+    for (const profile of ["codex", "claude", "muse", "vibe", "agy"]) {
+      const name = `fixture-${profile}`;
+      const req = validateH2aRunRequest(request(workspace, {
+        profile, name, model: undefined, effort: undefined, headless: false,
+      }), workspaceRoot);
+      executeH2aRunWithSpawn(req, (_command, _args, options) => {
+        const temporary = join(workspaceRoot, "tmp", ".h2a-tmp", name);
+        for (const variable of ["TMPDIR", "TMP", "TEMP"]) assert.equal(options.env[variable], temporary);
+        return { status: 0, stdout: JSON.stringify(runtimeResult(req)), stderr: "" };
+      });
+    }
+  });
+});
+
 
 test("h2a_run descriptor is exact, background-only, and shared by the local MCP", () => {
   withWorkspace(({ workspaceRoot, storeRoot }) => {
