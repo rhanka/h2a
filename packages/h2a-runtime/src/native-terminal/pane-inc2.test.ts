@@ -1289,6 +1289,15 @@ describe("Increment 2 / ARCH.md §1 L2.1 & L2.2 — sub-agents projection, ident
     const stdin = new FakeInput();
     const stdout = new FakeStdout();
     let step = 0;
+    const plainOutput = () => stdout.chunks.join("").replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+    const findStdoutRow = (needle: string): number => {
+      let rowFound = -1;
+      for (const [, row, body] of stdout.chunks.join("").matchAll(/\x1b\[(\d+);1H([\s\S]*?)(?=\x1b\[\d+;\d+H|$)/g)) {
+        if (body!.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").includes(needle)) rowFound = Number(row);
+      }
+      if (rowFound <= 0) throw new Error(`row not found: ${needle}`);
+      return rowFound;
+    };
 
     const code = await runStation(
       {
@@ -1351,47 +1360,28 @@ describe("Increment 2 / ARCH.md §1 L2.1 & L2.2 — sub-agents projection, ident
               // Row 4:     ▸ ... · Swarm (2)   (collapsed by default, fold glyph at col 5!)
               expect(acquiredIds).toEqual([]);
               expect(execCalls).toEqual([]);
-              const findStdoutRow = (needle: string): number => {
-                const strip = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
-                const re = /\x1b\[(\d+);1H([\s\S]*?)(?=\x1b\[\d+;\d+H|$)/g;
-                let rowFound = -1;
-                let m: RegExpExecArray | null;
-                while ((m = re.exec(stdout.chunks.join(""))) !== null) {
-                  if (strip(m[2]!).includes(needle)) rowFound = Number(m[1]);
-                }
-                if (rowFound <= 0) throw new Error(`row not found: ${needle}`);
-                return rowFound;
-              };
               // 1. Click fold glyph (col 5, row 4) to unfold -> ZERO acquisitions, ZERO launches!
               stdin.emit("data", Buffer.from("\x1b[<0;5;4M\x1b[<0;5;4m"));
               setTimeout(() => {
                 expect(acquiredIds).toEqual([]);
                 expect(execCalls).toEqual([]);
-                // 2. Click logical Planner -> read-only info card (ZERO launches/acquisitions)!
+                // 2. Click logical Planner to open the read-only main zone.
                 const plannerRow = findStdoutRow("Planner");
+                step = 2;
                 stdin.emit("data", Buffer.from(`\x1b[<0;12;${plannerRow}M\x1b[<0;12;${plannerRow}m`));
-                setTimeout(() => {
-                  // 3. Dismiss card with Enter, then revoke `job-sub-revoked-later` BETWEEN render and click!
-                  stdin.emit("data", Buffer.from("\r"));
-                  writeFileSync(
-                    auditPath,
-                    JSON.stringify({
-                      subagent: "job-sub-revoked-later",
-                      type: "revoked",
-                      at: new Date().toISOString(),
-                    }) + "\n",
-                    "utf8",
-                  );
-                  setTimeout(() => {
-                    const subRevRow = findStdoutRow("sub-rev");
-                    stdin.emit("data", Buffer.from(`\x1b[<0;12;${subRevRow}M\x1b[<0;12;${subRevRow}m`));
-                    setTimeout(() => {
-                      stdin.emit("data", Buffer.from([0x1c]));
-                    }, 80);
-                  }, 40);
-                }, 60);
               }, 40);
             });
+          } else if (ev.type === "idle" && step === 2 && plainOutput().includes("Transcript not found")) {
+            step = 3;
+            // Revoke after the worker row was painted and immediately before clicking it.
+            writeFileSync(auditPath, JSON.stringify({
+              subagent: "job-sub-revoked-later", type: "revoked", at: new Date().toISOString(),
+            }) + "\n", "utf8");
+            const row = findStdoutRow("sub-rev");
+            stdin.emit("data", Buffer.from(`\x1b[<0;12;${row}M\x1b[<0;12;${row}m`));
+          } else if (ev.type === "card" && step === 3 && ev.text.includes("révoqué")) {
+            step = 4;
+            setImmediate(() => stdin.emit("data", Buffer.from([0x1c])));
           }
         },
       },
@@ -1401,9 +1391,9 @@ describe("Increment 2 / ARCH.md §1 L2.1 & L2.2 — sub-agents projection, ident
     // ZERO launches and ZERO acquisitions throughout unfold + revoked click + logical click!
     expect(execCalls).toEqual([]);
     expect(acquiredIds).toEqual([]);
-    // Revocation card AND logical read-only consultation card were both emitted!
     expect(cards.some((c) => c.includes("révoqué"))).toBe(true);
-    expect(cards.some((c) => c.includes("Planner") && c.includes("registered"))).toBe(true);
+    expect(plainOutput()).toContain("Lecture seule · aucun terminal géré par h2a");
+    expect(plainOutput()).toContain("Transcript not found");
   });
 
   it("valid native child attaches after click revalidation, while incarnation drift refuses with 0 acquisitions", async () => {

@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 // @ts-ignore Shared JS qualification helper; tests are outside the production build.
 import { assertIsolatedEnvironment, createPrivateTestDirectory, nativeQualificationRoot } from "../../../h2a/test/helpers/native-isolation.js";
 import { NativeTerminalClient } from "./client.js";
@@ -14,6 +14,11 @@ import { appendHostJournal, getDroppedJournalEntriesCount, getRuntimeVersion, MA
 // .ts module dies with ERR_UNKNOWN_FILE_EXTENSION. Production always forks
 // the compiled module, so the dist factory is the faithful unit under test.
 import { createHostJournalWriter, WRITER_SETTLE_MS } from "../../dist/native-terminal/journal.js";
+
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, openSync: vi.fn(fs.openSync) };
+});
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const qualRoot = nativeQualificationRoot;
@@ -491,12 +496,17 @@ describe("native host life journal", () => {
       }
     });
   }
-  it("should never wait for or reclaim a live writer lock including an old lock", () => {
+  it("should try a live writer lock once per append, even when the lock is old", () => {
     const f = fixture(), lock = `${f.log}.lock`, token = `${process.pid}:live`;
     writeFileSync(lock, token); utimesSync(lock, new Date(0), new Date(0));
-    const before = getDroppedJournalEntriesCount(), started = performance.now();
-    for (let i = 0; i < 5; i++) appendHostJournal(startEntry(), f.log);
-    expect(performance.now() - started).toBeLessThan(100);
+    const before = getDroppedJournalEntriesCount();
+    const open = vi.mocked(openSync);
+    const entry = startEntry();
+    for (let i = 0; i < 5; i++) {
+      open.mockClear();
+      expect(appendHostJournal(entry, f.log)).toBe(false);
+      expect(open.mock.calls.filter(([path]) => path === lock)).toHaveLength(1);
+    }
     expect(readFileSync(lock, "utf8")).toBe(token); expect(existsSync(f.log)).toBe(false);
     expect(getDroppedJournalEntriesCount() - before).toBe(5);
     rmSync(lock); appendHostJournal(startEntry(), f.log);
