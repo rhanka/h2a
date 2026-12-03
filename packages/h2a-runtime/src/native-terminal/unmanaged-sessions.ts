@@ -30,6 +30,8 @@ const INTERPRETERS = new Set(["node", "nodejs", "bun", "deno"]);
 
 function cliName(token: string): string | undefined {
   const base = basename(token).toLowerCase().replace(/\.(?:c|m)?js$/, "");
+  if (/^muse-bin-\d/.test(base)) return "muse";
+  if (base === "antigravity") return "agy";
   return AGENT_CLI_NAMES.has(base) ? base : undefined;
 }
 
@@ -40,6 +42,10 @@ export function agentCliOfArgv(argv: readonly string[]): string | undefined {
   const direct = cliName(argv[0]!);
   if (direct !== undefined) return direct;
   const base0 = basename(argv[0]!).toLowerCase();
+  if (/^python(?:\d+(?:\.\d+)?)?$/.test(base0)) {
+    const script = argv[1] === "-m" ? argv[2] : argv[1];
+    if (script && /^(?:vibe|vibe\.cli)$/.test(basename(script))) return "vibe";
+  }
   if (INTERPRETERS.has(base0)) {
     const script = argv.slice(1).find((tok) => !tok.startsWith("-"));
     if (script !== undefined) return cliName(script);
@@ -80,6 +86,7 @@ export type UnmanagedLiveSession = Readonly<{
   pid: number;
   tool: string;
   cwd?: string;
+  startTimeTicks?: number | undefined;
   model?: string;
   startedAt?: number;
 }>;
@@ -130,14 +137,16 @@ export function scanUnmanagedLiveSessions(args: {
     if (probe.readUid(pid) !== uid) continue;
     const cwd = probe.readCwd(pid);
     const proc = byPid.get(pid)!;
+    const { startTimeTicks } = proc;
     const model = modelFromArgv(proc.argv, tool);
     // Linux reports /proc start times in units of 1/100 second.
-    const startedAt = bootTimeMs !== undefined && proc.startTimeTicks !== undefined
-      ? bootTimeMs + proc.startTimeTicks * 10
+    const startedAt = bootTimeMs !== undefined && startTimeTicks !== undefined
+      ? bootTimeMs + startTimeTicks * 10
       : undefined;
     sessions.push({
       id: `${UNMANAGED_SESSION_ID_PREFIX}${pid}`, pid, tool,
       ...(cwd ? { cwd } : {}),
+      ...(startTimeTicks !== undefined ? { startTimeTicks } : {}),
       ...(model ? { model } : {}),
       ...(startedAt !== undefined ? { startedAt } : {}),
     });
