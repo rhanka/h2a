@@ -4,7 +4,7 @@ import { centralHttpRequest } from "./mcp-central-http.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { centralMcpMarkerPath, readCentralClientMarker, readCentralMcpMarker, type CentralMcpMarker, type CentralMcpPathsOptions } from "./mcp-central-discovery.js";
 import { centralPausePath } from "./mcp-central-operator.js";
@@ -35,9 +35,15 @@ export async function ensureCentralForRoot(root: string, paths: CentralMcpPathsO
   const installation = installationForEntry(entry);
   const env = paths.env ?? process.env;
   const endpoint = env.H2A_MCP_CENTRAL_ENDPOINT ?? centralSettings(env).endpoint;
+  // The daemon belongs to the shared store. Its first attachment must not
+  // create project files or make that workspace's scratchpad a daemon default.
+  const temporary: NodeJS.ProcessEnv = scopedLaunchEnv(
+    { ...env, H2A_SESSION_SCRATCHPAD: resolve(root) }, root, "mcp-central",
+  );
+  delete temporary.H2A_SESSION_SCRATCHPAD;
   const result = await launchCentral({ directory: markerDirectory(paths), root, installation,
     physicalPrefix: physicalPrefixForEntry(entry) ?? fileURLToPath(new URL("../../", import.meta.url)), fallbackEntry: entry,
-    environment: { ...centralDaemonEnvironment(env), ...scopedLaunchEnv(env, process.cwd(), "mcp-central"), H2A_MCP_CENTRAL: "1", ...(endpoint ? { H2A_MCP_CENTRAL_ENDPOINT: endpoint } : {}) },
+    environment: { ...centralDaemonEnvironment(env), ...temporary, H2A_MCP_CENTRAL: "1", ...(endpoint ? { H2A_MCP_CENTRAL_ENDPOINT: endpoint } : {}) },
     onSpawn: paths.onSpawn, logPath: paths.logPath, probeOptions: paths.probeOptions, scopeOptions: paths.scopeOptions });
   return result.marker;
 }

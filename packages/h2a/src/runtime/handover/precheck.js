@@ -37,7 +37,8 @@ export function verifyPrecheckEvidence(directory, evidenceDigest, target, select
 // No shared store path or authority is passed into its neutral environment.
 export async function runIsolatedPrecheck(installation, target, selectionEpoch, evidenceDirectory) {
   const { root, manifest } = verifyTarget(installation, target, selectionEpoch);
-  const directory = scopedMkdtemp("mcp-precheck-", process.cwd(), "handover");
+  const scratchpad = process.env.H2A_SESSION_SCRATCHPAD ?? installation.managedRoot;
+  const directory = scopedMkdtemp("mcp-precheck-", installation.managedRoot, "handover", scratchpad);
   const env = { PATH: process.env.PATH, LANG: 'C.UTF-8' };
   for (const [name, leaf] of Object.entries({ HOME: 'home', XDG_RUNTIME_DIR: 'run', XDG_CONFIG_HOME: 'config',
     XDG_STATE_HOME: 'state', XDG_DATA_HOME: 'data', XDG_CACHE_HOME: 'cache', TMPDIR: 'tmp', H2A_ROOT: 'store' })) {
