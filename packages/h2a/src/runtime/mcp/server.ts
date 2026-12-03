@@ -1,3 +1,5 @@
+import { currentIdentity, observeProcess } from "../handover/admission.js";
+import { authorizeMcpVibeDelegation } from "../governance/vibe-delegation.js";
 import { handleDriveConsent, CONSENT_TOOLS } from "../drive/consent-tools.js";
 import { resolve } from 'node:path';
 import { createLocalStore, type LocalStore } from "../local-files/store.js";
@@ -77,6 +79,7 @@ import {
   recordMcpRunDelegation,
   recordMcpRunDelegationAsync,
   type H2aRunDelegation,
+  type H2aRunRequest,
   type H2aRunExecutor
 } from "./agent-launch.js";
 import { withoutLockOwnership } from "../handover/mutation.js";
@@ -431,7 +434,20 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     return identityFailedError(st.cause, false,undefined,st);
   }
 
-  const executor = options.runExecutor ?? executeH2aRun;
+  const executor: H2aRunExecutor = options.runExecutor ?? (async request => {
+    if (request.profile !== "vibe" || !request.headless) return executeH2aRun(request);
+    const runtimePackage: string = "@sentropic/h2a-runtime";
+    const runtime = await import(runtimePackage) as {
+      launchVibeHeadless?: (run: H2aRunRequest & { detached: boolean }, authorize: (lane: string, main: string) => void, onSpawn: (pid: number) => void) => Promise<unknown>;
+    };
+    if (typeof runtime.launchVibeHeadless !== "function") throw new Error("h2a_run: runtime does not support headless Vibe");
+    return runtime.launchVibeHeadless({ ...request, detached: true },
+      (lane, main) => authorizeMcpVibeDelegation(store.paths.root, lane, main, request.delegation), pid => {
+        if (!request.launchAuthority) return;
+        const startTime = observeProcess(pid).startTime;
+        if (Number.isSafeInteger(startTime)) request.launchAuthority.onSpawn({ ...currentIdentity(), pid, startTime });
+      });
+  });
   const launch = createH2aRunLauncher(options.participant
     ? request => (typeof options.participant!.executeLaunchAsync === "function"
         ? options.participant!.executeLaunchAsync(request, executor)
