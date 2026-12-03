@@ -128,6 +128,7 @@ import {
   decisionSeenKey,
   decisionsFromTrackDecisions,
   formatWorkspaceRepoName,
+  normalizeDisplayProfile,
   normalizeDisplayRole,
   resolveDecisionBlockingState,
   type RightPanelDecision,
@@ -993,6 +994,7 @@ type PresenceWorkRecord = {
   nativeSession?: string;
   tmuxSession?: string;
   role?: string;
+  profile?: string;
 };
 
 const portfoliosConductorCache = new Map<string, Set<string>>();
@@ -1053,10 +1055,12 @@ function readInstanceRolesFromStore(h2aRoot: string | undefined): Map<string, st
   return map;
 }
 
-function resolveGroupManagerRoles(groups: readonly LayoutGroup[]): {
+export function buildManagerRoleMaps(groups: readonly LayoutGroup[]): {
   roleByConvId: Map<string, string>;
+  profileByConvId: Map<string, string>;
 } {
   const roleByConvId = new Map<string, string>();
+  const profileByConvId = new Map<string, string>();
   for (const g of groups) {
     if (typeof g.managerConvId === "string" && g.managerConvId.length > 0) {
       roleByConvId.set(g.managerConvId, "conductor");
@@ -1065,23 +1069,19 @@ function resolveGroupManagerRoles(groups: readonly LayoutGroup[]): {
     if (!Array.isArray(managers)) continue;
     for (const mgr of managers) {
       if (!mgr || typeof mgr !== "object") continue;
-      const rec = mgr as { agentRef?: unknown; assignmentRef?: unknown; roleRef?: unknown };
+      const rec = mgr as { agentRef?: unknown; assignmentRef?: unknown; roleRef?: unknown; profileRef?: unknown };
       const role = normalizeDisplayRole(rec.roleRef);
-      if (!role) continue;
-      for (const key of [rec.agentRef, rec.assignmentRef]) {
-        if (typeof key === "string" && key.length > 0 && !roleByConvId.has(key)) {
-          roleByConvId.set(key, role);
-        }
+      const profile = normalizeDisplayProfile(rec.profileRef);
+      const supervisorConvId = rec.assignmentRef === g.supervisorAssignmentRef &&
+        g.supervisorAssignmentRef !== undefined ? g.managerConvId : undefined;
+      for (const key of [rec.agentRef, rec.assignmentRef, supervisorConvId]) {
+        if (typeof key !== "string" || key.length === 0) continue;
+        if (role && !roleByConvId.has(key)) roleByConvId.set(key, role);
+        if (profile && !profileByConvId.has(key)) profileByConvId.set(key, profile);
       }
     }
   }
-  return { roleByConvId };
-}
-
-export function buildManagerRoleByConvId(
-  groups: readonly LayoutGroup[],
-): Map<string, string> {
-  return resolveGroupManagerRoles(groups).roleByConvId;
+  return { roleByConvId, profileByConvId };
 }
 
 async function readPresenceWorkRecords(
@@ -1141,6 +1141,7 @@ async function readPresenceWorkRecords(
               workStatus?: unknown;
               role?: unknown;
               roles?: unknown;
+              profile?: unknown;
               launchContext?: {
                 nativePty?: { session?: unknown };
                 tmux?: { session?: unknown };
@@ -1171,6 +1172,7 @@ async function readPresenceWorkRecords(
             const presenceRole = normalizeDisplayRole(
               raw.role ?? (Array.isArray(raw.roles) ? raw.roles[0] : undefined),
             );
+            const profile = normalizeDisplayProfile(raw.profile);
             records.push({
               instance: raw.instance,
               ...(typeof raw.name === "string" ? { name: raw.name } : {}),
@@ -1178,6 +1180,7 @@ async function readPresenceWorkRecords(
               ...(typeof raw.startedAt === "string" ? { startedAt: Date.parse(raw.startedAt) } : {}),
               ...(typeof raw.workStatus === "string" ? { workStatus: raw.workStatus } : {}),
               ...(presenceRole !== undefined ? { role: presenceRole } : {}),
+              ...(profile !== undefined ? { profile } : {}),
               ...(typeof raw.launchContext?.nativePty?.session === "string"
                 ? { nativeSession: raw.launchContext.nativePty.session }
                 : {}),
@@ -1206,6 +1209,7 @@ export type PanelLiveSession = Readonly<{
   cwd: string;
   tool: string;
   role?: string | undefined;
+  profile?: string | undefined;
   mtimeMs: number;
   status: RightPanelSessionStatus;
   displayedHere: boolean;
@@ -1271,6 +1275,7 @@ export function groupPanelSessions(
     ...(s.unmanaged === true ? { unmanaged: true } : {}),
     ...(s.identityDetails !== undefined ? { identityDetails: s.identityDetails } : {}),
     ...(s.role !== undefined ? { role: s.role } : {}),
+    ...(s.profile !== undefined ? { profile: s.profile } : {}),
   });
 
   const sortWithinProject = (arr: readonly PanelLiveSession[]): PanelLiveSession[] =>
@@ -1302,6 +1307,7 @@ export function groupPanelSessions(
       title: g.title,
       groupKey: layoutGroupKey(g, idx),
       ...(isValidUlid(g.id) ? { groupId: g.id } : {}),
+      ...(isValidUlid(g.parentGroupId) ? { parentGroupId: g.parentGroupId } : {}),
       isConfiguredGroup: true,
       ...(g.permanent === true ? { permanent: true } : {}),
       ...(typeof g.managerConvId === "string" && g.managerConvId.length > 0 ? { managerConvId: g.managerConvId } : {}),
@@ -1408,16 +1414,20 @@ function resolveRoleMaps(args: {
 }): {
   roleBySessionId: Map<string, string>;
   roleByConvId: Map<string, string>;
+  profileBySessionId: Map<string, string>;
+  profileByConvId: Map<string, string>;
   instancesBySessionId: Map<string, string[]>;
 } {
   const instanceRoles = readInstanceRolesFromStore(args.h2aRoot);
-  const { roleByConvId } = resolveGroupManagerRoles(args.groups);
+  const { roleByConvId, profileByConvId } = buildManagerRoleMaps(args.groups);
   const roleBySessionId = new Map<string, string>();
+  const profileBySessionId = new Map<string, string>();
   const instancesBySessionId = new Map<string, string[]>();
 
   for (const rec of args.presenceRecords) {
     const resolvedRole = rec.role ?? instanceRoles.get(rec.instance);
     if (resolvedRole) roleBySessionId.set(rec.instance, resolvedRole);
+    if (rec.profile) profileBySessionId.set(rec.instance, rec.profile);
     for (const sid of [rec.nativeSession, rec.tmuxSession]) {
       if (!sid) continue;
       const list = instancesBySessionId.get(sid) ?? [];
@@ -1426,6 +1436,7 @@ function resolveRoleMaps(args: {
       if (resolvedRole && !roleBySessionId.has(sid)) {
         roleBySessionId.set(sid, resolvedRole);
       }
+      if (rec.profile && !profileBySessionId.has(sid)) profileBySessionId.set(sid, rec.profile);
     }
   }
 
@@ -1450,6 +1461,8 @@ function resolveRoleMaps(args: {
         inactiveInstanceRole ??
         entryRole;
       if (convRole) roleByConvId.set(entry.convId, convRole);
+      const profile = profileBySessionId.get(managedName) ?? profileBySessionId.get(entry.id);
+      if (profile && !profileByConvId.has(entry.convId)) profileByConvId.set(entry.convId, profile);
     }
     const seedRole = (entry.convId ? roleByConvId.get(entry.convId) : undefined) ??
       entryRole ?? inactiveInstanceRole;
@@ -1459,14 +1472,24 @@ function resolveRoleMaps(args: {
     }
   }
 
-  return { roleBySessionId, roleByConvId, instancesBySessionId };
+  return { roleBySessionId, roleByConvId, profileBySessionId, profileByConvId, instancesBySessionId };
+}
+
+function sessionProfile(
+  maps: Pick<ReturnType<typeof resolveRoleMaps>, "profileByConvId" | "profileBySessionId">,
+  sessionId: string,
+  convId: string | undefined,
+): { profile?: string } {
+  const profile = (convId ? maps.profileByConvId.get(convId) : undefined) ??
+    maps.profileBySessionId.get(sessionId);
+  return profile === undefined ? {} : { profile };
 }
 
 /**
  * inc5-5 (gap 1): a live session that runs a pinned conversation takes the
  * placement of its pin: the pin project (so it is grouped under the pin
- * portfolio and workspace, never under `other`) and the pin role when the
- * session declares none. Sessions without a pin are returned unchanged.
+ * portfolio and workspace, never under `other`) and its resolved role and profile.
+ * Sessions without a pin are returned unchanged.
  */
 export function placeLiveSessionsUnderPins(
   sessions: readonly PanelLiveSession[],
@@ -1484,11 +1507,11 @@ export function placeLiveSessionsUnderPins(
   return sessions.map((s) => {
     const pin = bySessionId.get(s.id);
     if (pin === undefined) return s;
-    const role = s.role ?? pin.role;
     return {
       ...s,
       ...(pin.project !== undefined ? { project: pin.project } : {}),
-      ...(role !== undefined ? { role } : {}),
+      ...(pin.role !== undefined ? { role: pin.role } : {}),
+      ...(pin.profile !== undefined ? { profile: pin.profile } : {}),
     };
   });
 }
@@ -1500,6 +1523,7 @@ export function resolvePinnedRowsForGroup(args: {
   liveByConvId?: ReadonlyMap<string, RightPanelSession>;
   externalByConvId?: ReadonlyMap<string, ExternalActiveWriter>;
   roleByConvId?: ReadonlyMap<string, string>;
+  profileByConvId?: ReadonlyMap<string, string>;
   forceGateway?: "gateway" | "direct";
   /** True when projecting from a local seed/cache (marks rows non-authorizing). */
   cached?: boolean;
@@ -1513,7 +1537,6 @@ export function resolvePinnedRowsForGroup(args: {
     registryEntries,
     liveByConvId,
     externalByConvId,
-    roleByConvId,
     forceGateway,
     cached,
   } = args;
@@ -1524,6 +1547,11 @@ export function resolvePinnedRowsForGroup(args: {
   if (!Array.isArray(group.pinned) || group.pinned.length === 0) {
     return { pinned: [] };
   }
+  const localRoles = args.roleByConvId === undefined || args.profileByConvId === undefined
+    ? buildManagerRoleMaps([group])
+    : undefined;
+  const roleByConvId = args.roleByConvId ?? localRoles?.roleByConvId;
+  const profileByConvId = args.profileByConvId ?? localRoles?.profileByConvId;
 
   // Index most-recent registry entry per exact convId (local entries).
   const latestByConvId = new Map<string, RegistryEntry>();
@@ -1733,19 +1761,23 @@ export function resolvePinnedRowsForGroup(args: {
     const portfoliosRole = portfoliosConductorConvIds.has(pin.convId) ? "conductor" : undefined;
     const pinnedWorkspaceRole = baseWorkspace !== undefined ? "conductor" : undefined;
     const resolvedRole =
+      normalizeDisplayRole(pin.role) ??
       normalizeDisplayRole(live?.role) ??
-      normalizeDisplayRole(roleByConvId?.get(pin.convId)) ??
+      roleByConvId?.get(pin.convId) ??
       (group.managerConvId === pin.convId ? "conductor" : undefined) ??
       normalizeDisplayRole(workspaceRole) ??
       portfoliosRole ??
       normalizeDisplayRole(reg?.role) ??
       pinnedWorkspaceRole;
-    const roleField = resolvedRole !== undefined ? { role: resolvedRole } : {};
+    const profile = normalizeDisplayProfile(pin.profile) ??
+      profileByConvId?.get(pin.convId) ??
+      normalizeDisplayProfile(live?.profile);
     const commonFields = {
       convId: pin.convId,
       label: pin.label,
       ...(live?.tool ?? reg?.tool ? { tool: live?.tool ?? reg?.tool } : {}),
-      ...roleField,
+      ...(resolvedRole !== undefined ? { role: resolvedRole } : {}),
+      ...(profile !== undefined ? { profile } : {}),
       ...(baseProject !== undefined ? { project: baseProject } : {}),
       ...(baseWorkspace !== undefined ? { workspace: baseWorkspace } : {}),
       ...(cached === true ? { cached: true } : {}),
@@ -1906,7 +1938,11 @@ export function resolveLocalSnapshotPartition(args: {
           p: g.permanent === true,
           r: g.readOnlyReason ?? "",
           sv: g.schemaVersion ?? 0,
-          pins: (g.pinned ?? []).map((p) => p.convId),
+          parentGroupId: g.parentGroupId,
+          managerConvId: g.managerConvId,
+          supervisorAssignmentRef: g.supervisorAssignmentRef,
+          managers: g.managers,
+          pins: Array.isArray(g.pinned) ? g.pinned.map((p) => [p?.convId, p?.role, p?.profile]) : [],
           projs: g.projects ?? [],
         })),
       }));
@@ -3361,6 +3397,7 @@ export async function buildLiveRightPanelSnapshot(
             status: "running",
             ...(proj !== undefined ? { project: proj, workspace: formatWorkspaceRepoName(proj) } : {}),
             ...(role !== undefined ? { role } : {}),
+            ...sessionProfile(consultRoles, managedName, entry.convId),
             displayedHere: managedName === opts.currentSessionId,
             controlledElsewhere:
               owner.session.controlled === true && managedName !== opts.currentSessionId,
@@ -3401,6 +3438,7 @@ export async function buildLiveRightPanelSnapshot(
             ...(consultTitles.get(nativeSessionId) ? { mission: consultTitles.get(nativeSessionId)! } : {}),
             status: "running",
             ...(role !== undefined ? { role } : {}),
+            ...sessionProfile(consultRoles, nativeSessionId, convId),
             displayedHere: nativeSessionId === opts.currentSessionId,
             controlledElsewhere:
               nativeState.controlled === true && nativeSessionId !== opts.currentSessionId,
@@ -3517,6 +3555,7 @@ export async function buildLiveRightPanelSnapshot(
             project: live.project,
             workspace: formatWorkspaceRepoName(live.project),
             ...(role !== undefined ? { role } : {}),
+            ...sessionProfile(consultRoles, live.id, entry.convId),
             displayedHere: live.id === opts.currentSessionId,
             controlledElsewhere: live.controlled && live.id !== opts.currentSessionId,
             tool: entry.tool,
@@ -3726,6 +3765,7 @@ export async function buildLiveRightPanelSnapshot(
                 liveByConvId,
                 externalByConvId,
                 roleByConvId: consultRoles.roleByConvId,
+                profileByConvId: consultRoles.profileByConvId,
                 ...(opts.forceGateway !== undefined ? { forceGateway: opts.forceGateway } : {}),
               });
               const liveSessions: RightPanelSession[] = [];
@@ -3744,14 +3784,14 @@ export async function buildLiveRightPanelSnapshot(
                 let liveStatus = live.status;
                 if (trackProj.ownerGateSessions.has(live.id)) liveStatus = "question";
                 else if (trackProj.pendingDecisionSessions.has(live.id)) liveStatus = "decision";
-                const resolvedRole = live.role ?? pin.role;
                 const resolvedProj = live.project ?? pin.project;
                 const resolvedWs = live.workspace ?? pin.workspace;
                 liveSessions.push({
                   ...live,
                   status: liveStatus,
                   label: pin.label,
-                  ...(resolvedRole !== undefined ? { role: resolvedRole } : {}),
+                  ...(pin.role !== undefined ? { role: pin.role } : {}),
+                  ...(pin.profile !== undefined ? { profile: pin.profile } : {}),
                   ...(resolvedProj !== undefined ? { project: resolvedProj } : {}),
                   ...(resolvedWs !== undefined ? { workspace: resolvedWs } : {}),
                   ...(children.length > 0
@@ -3807,6 +3847,7 @@ export async function buildLiveRightPanelSnapshot(
                 title: g.title,
                 groupKey: key,
                 ...(isValidUlid(g.id) ? { groupId: g.id } : {}),
+                ...(isValidUlid(g.parentGroupId) ? { parentGroupId: g.parentGroupId } : {}),
                 isConfiguredGroup: true,
                 ...(g.permanent === true ? { permanent: true } : {}),
                 ...(typeof g.managerConvId === "string" && g.managerConvId.length > 0 ? { managerConvId: g.managerConvId } : {}),
@@ -4081,6 +4122,7 @@ export async function buildLiveRightPanelSnapshot(
       cwd: string;
       tool: string;
       role?: string | undefined;
+      profile?: string | undefined;
       mtimeMs: number;
       ambiguous: boolean;
       displayedHere: boolean;
@@ -4144,6 +4186,7 @@ export async function buildLiveRightPanelSnapshot(
         cwd: session.cwd,
         tool: session.tool,
         ...(resolvedRole !== undefined ? { role: resolvedRole } : {}),
+        ...sessionProfile(roleMaps, id, registryConvId),
         mtimeMs: session.mtimeMs,
         ambiguous,
         displayedHere: id === opts.currentSessionId,
@@ -4222,6 +4265,7 @@ export async function buildLiveRightPanelSnapshot(
         cwd: entry.cwd,
         tool: entry.tool,
         ...(role !== undefined ? { role } : {}),
+        ...sessionProfile(roleMaps, live.id, entry.convId),
         mtimeMs: Number.isFinite(seen) ? seen : 0,
         ambiguous: false,
         displayedHere: live.id === opts.currentSessionId,
@@ -4519,6 +4563,7 @@ export async function buildLiveRightPanelSnapshot(
           cwd: c.cwd,
           tool: c.tool,
           ...(c.role !== undefined ? { role: c.role } : {}),
+          ...(c.profile !== undefined ? { profile: c.profile } : {}),
           mtimeMs: c.mtimeMs,
           status,
           displayedHere: c.displayedHere,
@@ -4558,6 +4603,7 @@ export async function buildLiveRightPanelSnapshot(
           label: entry.label ?? managedName,
           status: "running",
           ...(proj !== undefined ? { project: proj, workspace: formatWorkspaceRepoName(proj) } : {}),
+          ...sessionProfile(roleMaps, managedName, entry.convId),
           displayedHere: managedName === opts.currentSessionId,
           controlledElsewhere:
             owner.session.controlled === true && managedName !== opts.currentSessionId,
@@ -4579,6 +4625,8 @@ export async function buildLiveRightPanelSnapshot(
             home,
             registryEntries,
             liveByConvId: livePinMap,
+            roleByConvId: roleMaps.roleByConvId,
+            profileByConvId: roleMaps.profileByConvId,
             ...(opts.forceGateway !== undefined ? { forceGateway: opts.forceGateway } : {}),
           }).pinned,
         );
@@ -4653,6 +4701,8 @@ export async function buildLiveRightPanelSnapshot(
                 home,
                 registryEntries,
                 liveByConvId: livePinMap,
+                roleByConvId: roleMaps.roleByConvId,
+                profileByConvId: roleMaps.profileByConvId,
                 ...(opts.forceGateway !== undefined ? { forceGateway: opts.forceGateway } : {}),
               }).pinned)
             : [];
@@ -4690,6 +4740,7 @@ export async function buildLiveRightPanelSnapshot(
           title: group.title,
           groupKey: key,
           ...(isValidUlid(group.id) ? { groupId: group.id } : {}),
+          ...(isValidUlid(group.parentGroupId) ? { parentGroupId: group.parentGroupId } : {}),
           isConfiguredGroup: true,
           ...(group.permanent === true ? { permanent: true } : {}),
           ...(typeof group.managerConvId === "string" && group.managerConvId.length > 0 ? { managerConvId: group.managerConvId } : {}),

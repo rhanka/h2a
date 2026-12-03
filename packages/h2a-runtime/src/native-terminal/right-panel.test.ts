@@ -1305,6 +1305,90 @@ describe("L1 — collapsible portfolios (open: true|false)", () => {
   });
 });
 
+describe("repo role profiles", () => {
+  it.each([
+    ["CONDUCTOR", "conductor", ""],
+    ["CONDUCTOR", "archi", " · archi"],
+    ["CONDUCTOR", "builder-generique", " · builder"],
+    ["CONDUCTOR", "swarm", " · swarm"],
+    ["CONDUCTOR", "assistant-activite", " · assistant"],
+    ["CONTROL", "controle-poste", " · contrôle poste"],
+    ["CONTROL", undefined, ""],
+  ])("should use the repo row for a %s with profile %s", (role, profile, suffix) => {
+    const out = new FakeOut();
+    const snapshot = buildRightPanelSnapshot({
+      currentSessionId: "fixture-lead",
+      groups: [{
+        title: "Example activity",
+        members: ["orchard"],
+        sessions: [{
+          id: "fixture-lead", label: "lead", project: "orchard",
+          role, profile, status: "running", tool: "codex",
+        }],
+      }],
+      decisions: [],
+    });
+    const panel = new RightPanelController({
+      stdout: out, snapshot, width: 46, side: "left",
+      env: { TERM: "xterm-256color" }, isStatusBarActive: () => false,
+    });
+    panel.setOpen(true, { focus: true });
+    panel.paint();
+    const repoRow = paintedRows(out).get(rowOf(out, "orchard · lead"))!.trim();
+    expect(repoRow).toMatch(new RegExp(`^orchard · lead${suffix} +🌀▶$`, "u"));
+    const markColumns = out.text().match(/\x1b\[(\d+)G🌀\x1b\[(\d+)G/u);
+    expect(Number(markColumns?.[2]) - Number(markColumns?.[1])).toBe(3);
+  });
+
+  it("should nest a project conductor below the activity assistant and fold both with the parent", () => {
+    const out = new FakeOut();
+    const id = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    const snapshot = buildRightPanelSnapshot({
+      currentSessionId: "fixture-assistant",
+      groups: [
+        {
+          title: "Example project", order: 0, parentGroupId: id, isConfiguredGroup: true,
+          sessions: [{
+            id: "fixture-conductor", label: "project lead", project: "orchard",
+            role: "conductor", status: "idle",
+          }],
+        },
+        {
+          title: "Example activity", order: 1, groupId: id, isConfiguredGroup: true,
+          sessions: [{
+            id: "fixture-assistant", label: "activity lead", project: "garden",
+            role: "conductor", profile: "assistant-activite", status: "running",
+          }],
+        },
+      ],
+      decisions: [],
+    });
+    const panel = new RightPanelController({
+      stdout: out, snapshot, width: 46, side: "left", consultationMode: true,
+      isStatusBarActive: () => false,
+    });
+    panel.setOpen(true, { focus: true });
+    panel.paint();
+    const rows = paintedRows(out);
+    const parent = rowOf(out, "▾ Example activity");
+    const assistant = rowOf(out, "garden · activity lead · assistant");
+    const child = rowOf(out, "▾ Example project");
+    const conductor = rowOf(out, "orchard · project lead");
+    expect([assistant, child, conductor]).toEqual([parent + 1, parent + 2, parent + 3]);
+    expect(rows.get(child)).toMatch(/^ {2}▾ Example project/u);
+    expect(rows.get(conductor)).toMatch(/^ {6}orchard · project lead/u);
+
+    const beforeFold = out.chunks.length;
+    expect(panel.handleInput(click(10, parent), INPUT).actions).toContainEqual({
+      type: "toggle-portfolio", tab: "Example activity", open: false,
+    });
+    const folded = [...paintedRows(out, beforeFold).values()].join("\n");
+    expect(folded).toContain("▸ Example activity");
+    expect(folded).not.toContain("Example project");
+    expect(folded).not.toContain("project lead");
+  });
+});
+
 describe("L2 — collapsed sub-agents under conductors", () => {
   it("shows conductor sub-agents collapsed with count on the conductor row and activates only when an expanded child is clicked", () => {
     const out = new FakeOut();
