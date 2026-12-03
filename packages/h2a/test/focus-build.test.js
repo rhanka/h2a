@@ -201,6 +201,7 @@ test('validates every catalog scene and a custom flowchart through the canonical
   const profile = 'flowchart LR\nhub["h2a"]\nwork["track"]\nhub -->|travail| work'
   for (const source of [...Object.keys(catalog.scenes).map(n => `ecosystem:${n}`), profile]) {
     const doc = fixture(); doc.sections.find(s => s.kind === 'diagram').source = source
+    if (source === profile) doc.sections.push(r7Section())
     const input = join(root, 'dossier.json'), output = join(root, 'decision.html')
     writeFileSync(input, JSON.stringify(doc))
     const result = run(root, 'build', input, '-o', output)
@@ -1019,6 +1020,7 @@ test('a label overflow refusal from the DS stays blocking and tells the author w
 
 test('the DS workflow family guard refuses a workflow drawn over components', () => isolated(root => {
   const doc = fixture()
+  doc.sections.push(r7Section())
   Object.assign(doc.sections.find(s => s.kind === 'diagram'), {
     source: 'flowchart LR\nweb["Application web"]\nstore["Base de données"]\nweb -->|lit| store',
   })

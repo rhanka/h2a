@@ -24,6 +24,14 @@
       "markdown": "Exemple à remplacer avant présentation. Cette demande illustrative provient de ce modèle. Les dossiers doivent rester lisibles sur téléphone et transmissibles en un fichier."
     },
     {
+      "kind": "diagram",
+      "id": "ecosystem",
+      "targetRef": "ecosystem",
+      "syntax": "mermaid",
+      "source": "ecosystem:overview",
+      "alt": "Les applications composent coordination, modèles, mémoire et composants visuels."
+    },
+    {
       "kind": "question",
       "id": "format",
       "targetRef": "format",
@@ -60,14 +68,6 @@
           "annotation": "none"
         }
       ]
-    },
-    {
-      "kind": "diagram",
-      "id": "ecosystem",
-      "targetRef": "ecosystem",
-      "syntax": "mermaid",
-      "source": "flowchart LR\nwriter[\"Rédaction\"]\nreader[\"Lecture\"]\nwriter -->|transmet| reader",
-      "alt": "La rédaction transmet le dossier à la lecture."
     },
     {
       "kind": "prose",

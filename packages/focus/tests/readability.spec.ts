@@ -19,6 +19,7 @@ import {
   READABILITY_LIMITS,
   validateDecisionDossierForPresentation,
   validateDecisionDossierReadability,
+  validateDecisionDossierStructure,
 } from "../src/validation/index.js";
 
 const clone = (doc: DecisionDossierDocument): unknown =>
@@ -737,21 +738,17 @@ describe("engram r10 copy keeps only over-length sentences under the owner profi
   const engramR10 = (): DecisionDossierDocument =>
     JSON.parse(readFileSync(new URL("./fixtures/engram-r10.json", import.meta.url), "utf8"));
   it("the r10 copy is structurally valid", () => {
-    expect(validateDecisionDossierDocument(engramR10()).ok).toBe(true);
+    expect(validateDecisionDossierStructure(engramR10()).ok).toBe(true);
   });
   it("pins the exact remaining refusals: 21 sentences over 20 words plus the reading budget", () => {
-    const doc = engramR10();
-    expect(validateDecisionDossierDocument(doc).ok).toBe(true);
-    const refused = validateDecisionDossierForPresentation(doc);
-    expect(refused.ok).toBe(false);
-    if (refused.ok) return;
-    expect(refused.issues).toHaveLength(22);
+    const issues = validateDecisionDossierReadability(engramR10());
+    expect(issues).toHaveLength(22);
     const byCode: Record<string, number> = {};
-    for (const issue of refused.issues) byCode[issue.code] = (byCode[issue.code] ?? 0) + 1;
+    for (const issue of issues) byCode[issue.code] = (byCode[issue.code] ?? 0) + 1;
     expect(byCode).toEqual({ sentence_word_limit: 21, reading_budget_exceeded: 1 });
-    expect(refused.issues.some((issue) => issue.code === "block_word_limit")).toBe(false);
-    expect(refused.issues.some((issue) => issue.code === "paragraph_sentence_limit")).toBe(false);
-    for (const issue of refused.issues) {
+    expect(issues.some((issue) => issue.code === "block_word_limit")).toBe(false);
+    expect(issues.some((issue) => issue.code === "paragraph_sentence_limit")).toBe(false);
+    for (const issue of issues) {
       if (issue.code !== "sentence_word_limit") continue;
       expect(issue.message).toMatch(/within 20 words/);
     }
