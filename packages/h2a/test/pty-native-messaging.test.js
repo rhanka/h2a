@@ -445,19 +445,25 @@ for (const [profile, previousProfile] of [
     const readResumedInbox = join(bin, "read-resumed-inbox.mjs");
     if (profile === "codex") {
       writeFileSync(readResumedInbox, `import { spawn } from "node:child_process";
-import { once } from "node:events";
 import { writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { waitForIdentity } from ${JSON.stringify(new URL("./helpers/identity-readiness.js", import.meta.url).href)};
 const mcp = spawn("h2a", ["mcp-serve", "--auto-open", "--host", "codex"], { stdio: ["pipe", "pipe", "inherit"] });
-const lines = createInterface({ input: mcp.stdout });
+const responses = createInterface({ input: mcp.stdout })[Symbol.asyncIterator]();
+let nextId = 1;
 async function call(name, args) {
-  const response = once(lines, "line");
-  mcp.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) + "\\n");
-  const [line] = await response;
-  const result = JSON.parse(line).result;
-  if (result.isError) throw new Error(result.content[0].text);
-  return JSON.parse(result.content[0].text);
+  const id = nextId++;
+  mcp.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }) + "\\n");
+  // Inbox notifications can arrive between the request and its response.
+  for (;;) {
+    const { value: line, done } = await responses.next();
+    if (done) throw new Error("MCP closed before responding to " + name);
+    const { id: responseId, error, result } = JSON.parse(line);
+    if (responseId !== id) continue;
+    if (error) throw new Error(JSON.stringify(error));
+    if (result.isError) throw new Error(result.content[0].text);
+    return JSON.parse(result.content[0].text);
+  }
 }
 try {
   const { instance } = await waitForIdentity(() => call("h2a_identity_status", {}));
@@ -625,8 +631,10 @@ registerHooks({ resolve(specifier, context, next) {
     assert.deepEqual(store.readInbox(live.instance), [delivered.envelope]);
 
     if (profile === "codex") {
-      await t.test("native Codex --resume reads the conversation's existing inbox through its own MCP", async () => {
+      await t.test("native Codex --resume reads the conversation's existing inbox through its own MCP", async (resumeTest) => {
         const conversation = "12345678-1234-4abc-8123-123456789abc";
+        const resumedName = "orchard-resumed";
+        const resumedId = `h2a-${resumedName}`;
         const existing = resolveLiveIdentity({
           root: env.H2A_ROOT, host: profile, cwd: workspace, name: "Old Orchard",
           readers: { env: () => undefined, codexThreadForCwd: () => conversation },
@@ -640,11 +648,18 @@ registerHooks({ resolve(specifier, context, next) {
         assert.equal(pending.ok, true, JSON.stringify(pending));
         deletePresence(env.H2A_ROOT, "sess:before-resume");
         const resume = spawnSync(process.execPath, [
-          H2A_BIN, "run", profile, workspace, "--name", "orchard-resumed", "--no-attach", "--no-gw", "--resume", conversation,
+          H2A_BIN, "run", profile, workspace, "--name", resumedName, "--no-attach", "--no-gw", "--resume", conversation,
         ], { cwd: workspace, env, encoding: "utf8", timeout: 20_000 });
         assert.equal(resume.status, 0, resume.error?.message ?? resume.stderr);
         const read = await eventually(() => existsSync(resumedInbox) && readFileSync(resumedInbox, "utf8"),
-          Boolean, "inbox read from resumed Codex MCP", 20_000);
+          Boolean, "inbox read from resumed Codex MCP", 20_000).catch(async error => {
+          resumeTest.diagnostic(`launch: ${resume.stdout}\n${resume.stderr}`);
+          if ((await client.list()).some(session => session.id === resumedId)) {
+            const output = await client.readOutput(resumedId, 0);
+            resumeTest.diagnostic(output.chunks.map(chunk => chunk.data).join(""));
+          }
+          throw error;
+        });
         assert.deepEqual(JSON.parse(read), { instance: existing.instance, envelopes: [pending.envelope] });
       });
     }
