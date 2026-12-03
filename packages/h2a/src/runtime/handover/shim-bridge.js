@@ -156,6 +156,22 @@ export async function bridgeCentralMcpStdio(options) {
         typeof status.expectedInstance !== 'string' || !status.expectedInstance) throw new Error('attachment_status_mismatch');
     if (status.expectedInstance !== 'identity_disabled') options.attachment.expectedInstance = status.expectedInstance;
   };
+  const requestTransportResume = async owner => {
+    // A lost reply may follow a committed epoch change. Reuse the exact
+    // request even if an identity or notification arrived in the meantime.
+    owner.resumeRequest ??= JSON.stringify({
+      schemaVersion: 1, attachmentId, expectedGeneration: owner.generation, expectedTransportEpoch: owner.transportEpoch,
+      resumeAttemptId: randomUUID(), expectedInstance: options.attachment?.expectedInstance ?? 'identity_disabled',
+      lastAcceptedNotificationSequence: owner.lastAcceptedNotificationSequence ?? 0
+    });
+    const response = await request(owner, '/_h2a-central/resume', { method: 'POST', headers: headers(owner), body: owner.resumeRequest });
+    if (response.status === 409 && (await response.json())?.error === 'resume_expectation_mismatch') {
+      // This refusal precedes the epoch change. A subsequent status probe
+      // can learn the expected instance before starting a fresh attempt.
+      owner.resumeRequest = undefined;
+    }
+    return response;
+  };
   // The upstream catalogue proves each tool contract on the current
   // generation. Under load the fetch can time out (a fresh successor after a
   // generation swap is the common case); a single lost fetch used to leave
@@ -310,17 +326,14 @@ export async function bridgeCentralMcpStdio(options) {
       if (current && current.marker.generation !== marker.generation && ownerLiveness(current.marker, currentIdentity()) !== 'dead' &&
           !generationEnded(current.marker, readAuthenticationKey(markerPath, current.marker))) throw new Error('live_transfer_acceptance_required');
       if (current && current.marker.generation === marker.generation) {
-        await probeExpectedInstance(current);
-        const response = await request(current, '/_h2a-central/resume', { method: 'POST', headers: headers(current), body: JSON.stringify({
-          schemaVersion: 1, attachmentId, expectedGeneration: marker.generation, expectedTransportEpoch: current.transportEpoch,
-          resumeAttemptId: current.resumeAttemptId ??= randomUUID(), expectedInstance: options.attachment?.expectedInstance ?? 'identity_disabled',
-          lastAcceptedNotificationSequence: current.lastAcceptedNotificationSequence ?? 0 }) });
+        if (!current.resumeRequest) await probeExpectedInstance(current);
+        const response = await requestTransportResume(current);
         if (!response.ok) throw new Error('transport_resume_refused');
         const result = await response.json();
         if (result.attachmentId !== attachmentId || result.generation !== marker.generation || result.transportEpoch !== current.transportEpoch + 1 || !result.sessionId) throw new Error('transport_resume_mismatch');
         current.events?.abort();
         const previous = current;
-        current = { ...current, sessionId: result.sessionId, transportEpoch: result.transportEpoch, resumeAttemptId: undefined };
+        current = { ...current, sessionId: result.sessionId, transportEpoch: result.transportEpoch, resumeRequest: undefined };
         owners.add(current);
         mappings.resumeNotifications(previous, current);
         for (const notification of result.notifications ?? []) await receive(notification, current);
@@ -365,15 +378,16 @@ export async function bridgeCentralMcpStdio(options) {
               // A lost initialize reply may already own a logical activation. Ask
               // for that attachment before retrying this idempotent handshake.
               if (options.attachment) {
-                try { await probeExpectedInstance(owner); } catch { /* Unsupported status does not grant a resume or a new activation. */ }
-                const resumed = await request(owner, '/_h2a-central/resume', { method: 'POST', headers: headers(owner), body: JSON.stringify({ schemaVersion: 1,
-                  attachmentId, expectedGeneration: marker.generation, expectedTransportEpoch: owner.transportEpoch,
-                  resumeAttemptId: owner.resumeAttemptId ??= randomUUID(), expectedInstance: options.attachment.expectedInstance ?? 'identity_disabled', lastAcceptedNotificationSequence: 0 }) });
+                if (!owner.resumeRequest) {
+                  try { await probeExpectedInstance(owner); } catch { /* Unsupported status does not grant a resume or a new activation. */ }
+                }
+                const resumed = await requestTransportResume(owner);
                 if (resumed.ok) {
                   const result = await resumed.json();
                   if (result.attachmentId === attachmentId && result.generation === marker.generation && result.transportEpoch === owner.transportEpoch + 1 &&
                       result.sessionId && PROTOCOLS.includes(result.protocolVersion)) {
                     owner.transportEpoch = result.transportEpoch;
+                    owner.resumeRequest = undefined;
                     handshake = { response: { headers: { get: name => name === 'mcp-session-id' ? result.sessionId : null } },
                       frames: [{ jsonrpc: '2.0', id: handshakeId, result: { protocolVersion: result.protocolVersion } }] };
                   }
