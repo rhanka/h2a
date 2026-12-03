@@ -59,7 +59,7 @@ const cases = [
     'real central should keep one activation past its lease and resume with fencing and idempotent attempts', true],
   ['cancel-post-cleanup', 'packages/h2a/src/runtime/mcp/transport/streamable-http.ts', 'const cancelled = () => { release(); resolve(ctx.body(null, 202)) }', 'const cancelled = () => {}', 'packages/h2a/test/mh-l3-transport.test.js',
     'cancelled JSON POST should release its response immediately and discard late results before ID reuse', true],
-  ['lost-initialize-activation', prefix+'shim-bridge.js', "          if (options.attachment) {\n            try {", "          if (false) {\n            try {", 'packages/h2a/test/mh-l3-central.test.js',
+  ['lost-initialize-activation', prefix+'shim-bridge.js', 'const resumed = await requestTransportResume(owner);', 'const resumed = { ok: false };', 'packages/h2a/test/mh-l3-central.test.js',
     'real central should resume an initialize reply lost after admission without creating another activation', true],
   ['control-challenge-reserve', prefix+'authentication.js', "[...this.connections.values()].filter(p => p.pool === pool).length >= this.capacity", 'this.connections.size >= this.capacity', 'packages/h2a/test/mh-l3-control.test.js',
     'control should retain separate challenge and nonce capacity when the application pool is full'],
