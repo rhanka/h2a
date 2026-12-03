@@ -27,11 +27,21 @@ const SCRIPT = join(REPO_ROOT, "docs", "uat", "uat-doctor.sh");
 const INSTALLATION_DOCTOR_CONTRACT_URL = pathToFileURL(
   join(REPO_ROOT, "packages", "h2a", "src", "hosts", "installation-doctor-contract.js")
 ).href;
+const SCOPED_TEMP_MODULE = "packages/h2a-runtime/src/scoped-temp.mjs";
 
 function writeExecutable(path, content) {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, content);
   chmodSync(path, 0o755);
+}
+
+function writeMutant(checkout, content) {
+  const scopedTemp = join(checkout, SCOPED_TEMP_MODULE);
+  mkdirSync(dirname(scopedTemp), { recursive: true });
+  writeFileSync(scopedTemp, readFileSync(join(REPO_ROOT, SCOPED_TEMP_MODULE)));
+  const script = join(checkout, "docs", "uat", "uat-doctor.sh");
+  writeExecutable(script, content);
+  return script;
 }
 
 function fingerprintPath(root) {
@@ -552,7 +562,6 @@ test("uat-doctor should ignore an unrelated .claude.json preference mutation", (
 test("uat-doctor activity guard should fail when a volatile-key blacklist returns", () => {
   const fixture = createFixture("claude-activity-counter-mutant", false);
   const nativePath = join(fixture.ownerHome, ".claude.json");
-  const mutantScript = join(fixture.root, "mutant checkout", "docs", "uat", "uat-doctor.sh");
   const source = readFileSync(SCRIPT, "utf8");
   const needle = "for (const key of [...REPAIRABLE_CLAUDE_NATIVE_KEYS].sort()) {";
   const mutant = source.replace(
@@ -561,7 +570,7 @@ test("uat-doctor activity guard should fail when a volatile-key blacklist return
   );
   try {
     assert.notEqual(mutant, source, "volatile-key blacklist counter-mutant insertion point disappeared");
-    writeExecutable(mutantScript, mutant);
+    const mutantScript = writeMutant(join(fixture.root, "mutant checkout"), mutant);
     const result = spawnSync("bash", [mutantScript], {
       cwd: REPO_ROOT,
       env: injectedEnvironment(fixture, {
@@ -602,7 +611,6 @@ test("uat-doctor should reject and name an owner configuration mutation", () => 
 
 test("uat-doctor volatile exclusion should fail when logs_2.sqlite is reintroduced into the fingerprint", () => {
   const fixture = createFixture("volatile-counter-mutant", false);
-  const mutantScript = join(fixture.root, "mutant checkout", "docs", "uat", "uat-doctor.sh");
   const source = readFileSync(SCRIPT, "utf8");
   const needle = "if (isVolatileConfigurationPath(relative)) return false;";
   const mutant = source.replace(
@@ -611,7 +619,7 @@ test("uat-doctor volatile exclusion should fail when logs_2.sqlite is reintroduc
   );
   try {
     assert.notEqual(mutant, source, "counter-mutant insertion point disappeared");
-    writeExecutable(mutantScript, mutant);
+    const mutantScript = writeMutant(join(fixture.root, "mutant checkout"), mutant);
     const result = spawnSync("bash", [mutantScript], {
       cwd: REPO_ROOT,
       env: injectedEnvironment(fixture, {
@@ -776,8 +784,7 @@ test("uat-doctor rejects the PR 94 candidate-resolution mutant without gh", () =
     const candidate = "CANDIDATE=$(git -C \"$REPO_ROOT\" rev-parse --verify --end-of-options \"${CANDIDATE_REFERENCE}^{commit}\")";
     const source = readFileSync(SCRIPT, "utf8");
     assert.match(source, new RegExp(candidate.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
-    const mutant = join(fixture.root, "uat-doctor-pr-94-mutant.sh");
-    writeExecutable(mutant, source.replace(
+    const mutant = writeMutant(join(fixture.root, "mutant checkout"), source.replace(
       candidate,
       "CANDIDATE=$(gh pr view 94 --json headRefOid --jq .headRefOid)"
     ));

@@ -72,11 +72,11 @@ export function scopedTempDir(cwd = process.cwd(), scope = "h2a", scratchpad = p
 }
 
 /** @param {string} prefix */
-export function scopedMkdtemp(prefix, cwd = process.cwd(), scope = "h2a") {
+export function scopedMkdtemp(prefix, cwd = process.cwd(), scope = "h2a", scratchpad = process.env.H2A_SESSION_SCRATCHPAD) {
   if (!prefix || basename(prefix) !== prefix || prefix === "." || prefix === "..") {
     throw new Error("h2a: temporary prefix must be a filename segment");
   }
-  return mkdtempSync(join(scopedTempDir(cwd, scope), prefix));
+  return mkdtempSync(join(scopedTempDir(cwd, scope, scratchpad), prefix));
 }
 
 export function scopedTempEnv(cwd = process.cwd(), scope = "h2a", scratchpad = process.env.H2A_SESSION_SCRATCHPAD) {
