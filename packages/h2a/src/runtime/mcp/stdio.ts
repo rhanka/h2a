@@ -170,6 +170,8 @@ export interface RunMcpStdioOptions {
     readonly privateKeyPem: string;
     /** Concrete native PTY session receiving the signed self-wake line. */
     readonly nativeSessionId?: string;
+    /** Wake a fresh launch for arrivals between publishing presence and arming wake. */
+    readonly wakePendingInbox?: boolean;
   };
   /**
    * L2: the DEFERRED identity request. When present (and `autoOpen` is NOT),
@@ -922,6 +924,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
       readInbox: () => wakeStore.readInbox(wakeInstance),
       privateKeyPem: wakeCfg.privateKeyPem,
       driver: wakeCfg.driver,
+      ...(wakeCfg.wakePendingInbox ? { restoredSeen: [] } : {}),
       ...(options.participant ? { journal: options.participant.wake } : {}),
       ...(cfg.host !== undefined ? { host: cfg.host } : {}),
       // Self-wake targets THIS process's OWN tmux pane (inherited $TMUX_PANE).
