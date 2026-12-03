@@ -765,7 +765,9 @@ export async function startNativeSessionSingleShot(
   const slug = slugify(label ?? cwd);
   const name = localSessionName(slug);
   const advertisePresence = ["codex", "muse", "agy", "vibe"].includes(profile);
-  const presenceArgs = advertisePresence ? [profile, label ?? slug, `${profile}:${randomUUID()}`] : [];
+  const presenceArgs = advertisePresence
+    ? [profile, label ?? slug, `${profile}:${metadata.resumeId ? `resume:${metadata.resumeId}` : randomUUID()}`]
+    : [];
   const agentCommand = metadata.terminateOnAgentExit
     ? [
         "/bin/bash",

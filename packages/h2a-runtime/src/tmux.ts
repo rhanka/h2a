@@ -149,17 +149,25 @@ export const DIRECT_ROUTING_SCRUB_PRELUDE =
 
 // The MCP reader sees EOF when the foreground CLI exits. Its input writer
 // stays with the wrapper, so neither the CLI nor its children can prolong
-// presence. Keep the CLI at the same depth for native foreground detection.
+// presence. The CLI sends its PID before exec so the reader can publish the
+// terminal owner as well as its own PID. The CLI stays in the foreground.
 const NATIVE_PRESENCE_PRELUDE = `
 h2a_presence_profile="$1"; h2a_presence_name="$2"; h2a_presence_binding="$3"; shift 3
 h2a_run_native_agent() {
   local presence_fd code
   local -x H2A_NATIVE_PRESENCE_NAME="$h2a_presence_name" H2A_NATIVE_PRESENCE_BINDING="$h2a_presence_binding"
   exec {presence_fd}> >(
+    IFS= read -r H2A_NATIVE_PRESENCE_PID || exit 0
+    export H2A_NATIVE_PRESENCE_PID
     H2A_MCP_CENTRAL=0 H2A_NATIVE_TARGET_SESSION="$H2A_NATIVE_PTY_SESSION" \\
       exec h2a mcp-serve --auto-open --host "$h2a_presence_profile" --wake native >/dev/null
   )
-  (export ${APPLICATION_ROLE_ENV}=cli:$BASHPID; exec "$@") {presence_fd}>&-
+  (
+    export ${APPLICATION_ROLE_ENV}=cli:$BASHPID H2A_NATIVE_PRESENCE_PID="$BASHPID"
+    printf '%s\\n' "$H2A_NATIVE_PRESENCE_PID" >&"$presence_fd"
+    exec {presence_fd}>&-
+    exec "$@"
+  )
   code=$?
   exec {presence_fd}>&-
   return "$code"

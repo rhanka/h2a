@@ -51,11 +51,17 @@ export function readNativeLaunchPresence(host: string, env: ProviderSessionReade
   const profile = host.toLowerCase();
   if (!["codex", "muse", "agy", "vibe"].includes(profile)) return undefined;
   const name = env("H2A_NATIVE_PRESENCE_NAME");
-  const [bindingHost, binding] = (env("H2A_NATIVE_PRESENCE_BINDING") ?? "").split(":");
-  if (!name?.trim() || bindingHost !== profile ||
-      !binding || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(binding) ||
+  const binding = env("H2A_NATIVE_PRESENCE_BINDING");
+  if (!name?.trim() || !binding?.startsWith(`${profile}:`) ||
       !env("H2A_NATIVE_PTY_SESSION")?.startsWith("h2a-")) return undefined;
-  return { name, bindingId: `native-launch:${binding}` };
+  const id = binding.slice(profile.length + 1);
+  if (id.startsWith("resume:")) {
+    const resumeId = id.slice("resume:".length);
+    if (!resumeId.trim() || resumeId.length > 256 || /[\u0000-\u001f\u007f]/u.test(resumeId)) return undefined;
+    return { name, resumeId };
+  }
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)) return undefined;
+  return { name, bindingId: `native-launch:${id}` };
 }
 
 /**
@@ -65,6 +71,10 @@ export function readNativeLaunchPresence(host: string, env: ProviderSessionReade
  */
 export function resolveProviderSession(input: ResolveProviderSessionInput): ProviderSession {
   const { host, cwd, readers } = input;
+  // The explicit conversation id belongs to both attachments. Looking up
+  // the newest transcript by cwd on resume can select a different thread.
+  const resumeId = readNativeLaunchPresence(host, readers.env)?.resumeId;
+  if (resumeId !== undefined) return { providerSessionId: resumeId, source: "env" };
   switch (host) {
     case "claude": {
       const id = readers.env("CLAUDE_CODE_SESSION_ID");

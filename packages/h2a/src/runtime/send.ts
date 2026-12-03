@@ -15,8 +15,7 @@ import {
   resolveSendRecipient,
   type RecipientResolution
 } from "./local-files/paths.js";
-import { hasLivePresenceOwner, listPresence } from "./local-files/presence.js";
-import { listRecipientHints } from "./local-files/recipient-hints.js";
+import { hasLivePresenceOwner, listPresence, listRecipientEvidence } from "./local-files/presence.js";
 import type { LocalStore } from "./local-files/store.js";
 import type { H2aClusterMeshMessaging } from "./cluster-mesh-messaging.js";
 
@@ -94,20 +93,19 @@ function prepareMessage(input: SendLocalMessageInput): SendLocalMessageResult {
   }
   const registrations = input.store.listInstances();
   const fresh = listPresence(input.store.paths.root);
+  let evidence: ReturnType<typeof listRecipientEvidence> | undefined;
+  const knownRecipients = () => evidence ??= listRecipientEvidence(input.store.paths.root);
   // Resolve live owners first so dead attachments cannot make a live name ambiguous.
   const live = input.requireLive ? fresh.filter(hasLivePresenceOwner) : fresh;
   const { target, registeredName, resolution, recipient } = resolveSendRecipient(
-    requestedRecipient, registrations, live, input.requireLive === true
+    requestedRecipient, registrations, live, input.requireLive === true, knownRecipients
   );
   if (input.requireLive &&
       (resolution.kind === "deliver" || resolution.kind === "deliver-dormant" ||
        (resolution.kind === "refuse" && resolution.candidates === undefined))) {
     // TTL and session deletion must not erase known addressing evidence.
     // Legacy publications/registrations also work before any hint was written.
-    const known = resolveRecipient({ ...target, liveInstances: [
-      ...registrations, ...listRecipientHints(input.store.paths.root),
-      ...listPresence(input.store.paths.root, { includeExpired: true, sweep: false })
-    ] });
+    const known = resolveRecipient({ ...target, liveInstances: [...registrations, ...knownRecipients()] });
     let unavailable: string | undefined;
     if (known.kind === "deliver-resolved" || known.kind === "deliver-hint") {
       unavailable = known.kind === "deliver-resolved" ? known.recipient : known.liveCandidate;
