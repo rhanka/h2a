@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {OwnershipRegistry,OperationLedger} from '../src/runtime/handover/ownership.js';
+import {OwnershipRegistry,OperationLedger,MAX_RETAINED_TERMINAL_PER_FAMILY} from '../src/runtime/handover/ownership.js';
 import {LaunchJournal} from '../src/runtime/handover/launch-memo.js';
+import {Participants} from '../src/runtime/handover/participants.js';
 import {readState,replaceState} from '../src/runtime/handover/state.js';
 import {identity,marker} from './helpers/mh-l0-fixtures.js';
 
@@ -13,6 +14,12 @@ function fixture(){
  const registry=new OwnershipRegistry({directory,generation:marker().generation,processIdentity:identity});
  const token=registry.claim({attachmentId:'a',presenceSessionId:'s',expectedInstance:'i'}),ledger=new OperationLedger(registry);
  return {directory,registry,token,ledger,journal:new LaunchJournal({registry,token,ledger,root:directory})};
+}
+
+function writeStartedReceipt(request, launchAuthority) {
+  const directory = join(request.workspace, '.h2a', 'runs', request.name);
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(join(directory, 'launch.json'), JSON.stringify({ state: 'started', token: launchAuthority.token }));
 }
 
 test('should reserve before spawn, conflict on arguments and drain child/brief after a launching reply',async()=>{
@@ -86,9 +93,12 @@ test('should reconcile an existing unknown brief from the returned terminal laun
   const result = { state: 'started', ok: true };
   assert.deepEqual(f.journal.launch(request, () => result), result);
   const [memo] = f.journal.memos();
+  const memoPath = f.journal.path(request.name);
+  const observed = readState(memoPath, 'launchMemo');
   const path = f.ledger.path(`${memo.launchId}:brief`);
   const brief = readState(path, 'admittedOperation');
   // Restore the state persisted by older centrals for this exact result.
+  replaceState(memoPath, { ...observed.value, state: 'unknown' }, 'launchMemo', observed);
   replaceState(path, { ...brief.value, revision: brief.value.revision + 1, state: 'unknown' }, 'admittedOperation', brief);
   const registry = new OwnershipRegistry({ directory: f.directory, generation: f.token.ownerGeneration, processIdentity: identity });
   const ledger = new OperationLedger(registry);
@@ -100,6 +110,104 @@ test('should reconcile an existing unknown brief from the returned terminal laun
   assert.equal(ledger.drain().complete, true);
   const recovered = new LaunchJournal({ registry, token: f.token, ledger, root: f.directory });
   assert.deepEqual(recovered.launch(request, () => assert.fail('must not launch again')), result);
+  assert.equal(recovered.memos()[0].state, 'completed');
   assert.equal(recovered.memos()[0].briefReceipt, null);
   assert.equal(ledger.effects(f.token.attachmentId).filter(effect => effect.operationId === brief.value.operationId).length, 1);
+});
+
+const headlessCompletion = { kind: 'h2a.run.completion', version: 1, state: 'done', exitCode: 0 };
+
+test('should settle confirmed headless completions on both launch paths and on replay', async t => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.directory, { recursive: true, force: true }));
+  for (const [method, profile] of [['launch', 'agy'], ['launchAsync', 'muse']]) {
+    const request = { name: profile, profile, headless: true, workspace: f.directory };
+    const result = { ...headlessCompletion, effectiveModel: 'unknown' };
+    const execute = enriched => { writeStartedReceipt(request, enriched.launchAuthority); return result; };
+    assert.deepEqual(await f.journal[method](request, execute), result);
+    assert.equal(f.ledger.drain().complete, true);
+  }
+
+  const request = { name: 'older-muse', profile: 'muse', headless: true, workspace: f.directory };
+  const failed = { ...headlessCompletion, exitCode: 1 };
+  f.journal.launch(request, enriched => { writeStartedReceipt(request, enriched.launchAuthority); return failed; });
+  assert.equal(f.ledger.drain().complete, false);
+  LaunchJournal.reconcileAll(f.registry, f.ledger);
+  assert.equal(f.ledger.drain().briefs, 1);
+  // Recreate the old memo with a successful reply that the previous writer left open.
+  const path = f.journal.path(request.name);
+  const observed = readState(path, 'launchMemo');
+  replaceState(path, { ...observed.value, terminalResult: headlessCompletion }, 'launchMemo', observed);
+  f.registry.bump();
+
+  LaunchJournal.reconcileAll(f.registry, f.ledger);
+  assert.equal(f.ledger.drain().complete, true);
+  assert.deepEqual(f.journal.launch(request, () => assert.fail('must not launch again')), headlessCompletion);
+  for (const memo of f.journal.memos()) {
+    assert.equal(memo.state, 'completed');
+    assert.equal(memo.briefReceipt, null);
+  }
+});
+
+test('should close the brief without operation_result_conflict when reconciliation has closed the child', async t => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.directory, { recursive: true, force: true }));
+  const registry = new OwnershipRegistry({ directory: f.directory, generation: f.token.ownerGeneration, processIdentity: identity });
+  const ledger = new OperationLedger(registry);
+  for (const method of ['launch', 'launchAsync']) {
+    const request = { name: method, workspace: f.directory };
+    const result = { state: 'started', ok: true, prompt: { delivered: true } };
+    const reconcileBeforeReturn = enriched => {
+      writeStartedReceipt(request, enriched.launchAuthority);
+      LaunchJournal.reconcileAll(registry, ledger);
+      return result;
+    };
+    assert.deepEqual(await f.journal[method](request, reconcileBeforeReturn), result);
+    assert.equal(ledger.drain().complete, true);
+    const memo = f.journal.memos().find(entry => entry.launchName === request.name);
+    const child = f.journal.operation(memo, 'child');
+    assert.deepEqual(child.result, { state: 'started', receipt: memo.launchReceiptReference });
+    assert.throws(() => ledger.finish(child, result), /operation_result_conflict/);
+    assert.deepEqual(f.journal.operation(memo, 'brief').result, { delivered: true, launchId: memo.launchId });
+    assert.equal(ledger.effects(f.token.attachmentId).filter(effect => effect.operationId === child.operationId).length, 1);
+  }
+});
+
+test('should compact settled launch memos with undetermined delivery and write a checkpoint below 4 MiB', t => {
+  const directory = fs.mkdtempSync(join(tmpdir(), 'mh-l4-launch-checkpoint-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const stateDirectory = join(directory, 'state');
+  fs.mkdirSync(stateDirectory, { mode: 0o700 });
+  const participants = new Participants({ directory: stateDirectory, root: directory, marker: marker() });
+  const attachment = participants.attach('fixture', { workspace: directory });
+  attachment.bind({
+    callTool: () => ({ content: [{ text: JSON.stringify({ state: 'identity_disabled' }) }] }),
+    listTools: () => [],
+    sessions: { list: () => [] },
+    notifications: { checkpointState: () => ({ snapshots: [], notifications: [], truncation: {}, producedSequence: 0, deliveredSequence: 0 }) },
+  });
+  const result = { state: 'started', ok: true, fixtureOutput: 'x'.repeat(12 * 1024) };
+  const interrupted = { name: 'fixture-0', workspace: directory };
+  const finish = t.mock.method(participants.ledger, 'finish', () => { throw Error('fixture crash before closure'); });
+  assert.throws(() => attachment.executeLaunch(interrupted, () => result), /fixture crash before closure/);
+  finish.mock.restore();
+  for (let i = 1; i < 116; i++) {
+    attachment.executeLaunch({ name: `fixture-${i}`, workspace: directory }, () => result);
+  }
+  assert.throws(() => attachment.snapshot(), /checkpoint_oversize/);
+
+  participants.ledger.compactBatch();
+  assert.ok(fs.existsSync(attachment.launches.path(interrupted.name)));
+  assert.equal(participants.drain().complete, true);
+  participants.ledger.compactBatch();
+  participants.registry.freeze(attachment.token, 'fixture-handover');
+  const { references: [reference] } = participants.checkpoint('fixture-handover');
+  const checkpointPath = join(participants.directory, reference);
+  assert.ok(fs.statSync(checkpointPath).size < 4 * 1024 * 1024);
+  const checkpoint = readState(checkpointPath, 'checkpoint').value;
+  assert.equal(checkpoint.launches.length, MAX_RETAINED_TERMINAL_PER_FAMILY);
+  for (const memo of checkpoint.launches) {
+    assert.equal(memo.briefReceipt, null);
+    assert.equal(memo.state, 'completed');
+  }
 });

@@ -1309,12 +1309,15 @@ export class OperationLedger {
     const activeLaunchesByAtt = new Map();
     const seenLaunchIds = new Set();
     for (const c of launchMemos) {
-      seenLaunchIds.add(c.value.launchId);
-      if (c.value.state !== 'completed') continue;
+      const { launchId, state } = c.value;
+      seenLaunchIds.add(launchId);
+      // The terminal memo is durable before its admissions close. Keep it
+      // available for reconciliation if a writer stopped in that window.
+      if (state !== 'completed' || pendingOpIds.has(`${launchId}:child`) || pendingOpIds.has(`${launchId}:brief`)) continue;
       const owner = ownersByAtt.get(c.value.attachmentId);
       if (!owner || owner.state === 'CLOSED') {
         addCandidate(c);
-        const loc = launchLocations.get(c.value.launchId);
+        const loc = launchLocations.get(launchId);
         if (loc) addCandidate(loc);
       } else {
         let arr = activeLaunchesByAtt.get(c.value.attachmentId);
@@ -1441,8 +1444,10 @@ export class OperationLedger {
         if (cand.value.state !== 'CLOSED' || pendingAttachments.has(cand.value.attachmentId)) continue;
       } else if (cand.family === 'checkpoints') {
         if (referencedCheckpoints.has(cand.name)) continue;
-      } else if (cand.family === 'launches' && cand.schema === 'launchMemo') {
-        if (cand.value.state !== 'completed') continue;
+      } else if (cand.family === 'launches') {
+        const { launchId, state } = cand.value;
+        if (this.activeById.has(`${launchId}:child`) || this.activeById.has(`${launchId}:brief`)) continue;
+        if (cand.schema === 'launchMemo' && state !== 'completed') continue;
       } else if (cand.family === 'wakes') {
         if (cand.value.state === 'intent' || cand.value.state === 'unknown') continue;
       }
