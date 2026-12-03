@@ -455,8 +455,12 @@ test("drain: busy work past drainTimeoutMs defers with every client kept on G0; 
         started.get(request.prompt)?.();
         // The long launch stays in flight until the test has observed the
         // deferral (event), however long the precheck takes on a slow runner.
-        if (request.prompt === "slow-long") await longReleased; else await delay(400);
-        return { state: "stopped", workspace: request.workspace, prompt: request.prompt };
+        if (request.prompt === "slow-long") {
+          await longReleased;
+          return { state: "stopped", workspace: request.workspace };
+        }
+        if (request.prompt === "slow-short") await delay(400);
+        return { state: "started", ok: true, session: { id: request.name, mode: "headless" } };
       } });
     const { shims, instances } = await attach(world, 20);
     await waitStatus(world, s => s.attachments === 20, "20 attachments on G0");
@@ -476,9 +480,18 @@ test("drain: busy work past drainTimeoutMs defers with every client kept on G0; 
     assert.equal(kept.handover.state, "OPEN");
     assert.equal(pauseState(world)?.paused ?? false, false);
 
+    // Repeated terminal headless launches without prompt telemetry used to
+    // leave one brief and one effect in the drain for each reply.
+    for (const shim of shims.slice(0, 2)) {
+      const name = `finished-${shim.index}`;
+      const frame = await shim.tool("h2a_run", { ...runArgs(name, "fixture brief"), headless: true });
+      assert.equal(toolJson(frame).session.id, name);
+      assert.equal(toolJson(frame).prompt, undefined);
+    }
+
     // 400 ms admitted h2a_run drains on G0; a call issued during STANDBY is
     // held, then re-dispatched on G1 (R2): neither surfaces an error.
-    const short = shims[1].tool("h2a_run", runArgs("short-run", "slow-short"));
+    const short = shims[1].tool("h2a_run", { ...runArgs("short-run", "slow-short"), headless: true });
     await admitted("slow-short");
     let heldCall;
     const done = await runUnmanagedHandover({ paths: { runtimeBase: world.runtime }, entry: world.entry, env: world.env, convergeTimeoutMs: EVENT_SAFETY_MS,
@@ -486,7 +499,7 @@ test("drain: busy work past drainTimeoutMs defers with every client kept on G0; 
     assert.equal(done.state, "CONVERGED", `${JSON.stringify(done)}\n${centralLog(world)}`);
     const shortFrame = await short;
     assert.ok(shortFrame.result && !shortFrame.result.isError, JSON.stringify(shortFrame));
-    assert.equal(toolJson(shortFrame).prompt, "slow-short", "the admitted run completed on G0");
+    assert.equal(toolJson(shortFrame).session.id, "short-run", "the admitted run completed on G0");
     const heldFrame = await heldCall;
     assert.ok(heldFrame.result, `call issued during the barrier surfaced ${JSON.stringify(heldFrame.error)}`);
     await g0.closed;
