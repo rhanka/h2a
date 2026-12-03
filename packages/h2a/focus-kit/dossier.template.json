@@ -16,6 +16,7 @@
       "kind": "prose", "id": "context", "targetRef": "context",
       "markdown": "Exemple à remplacer avant présentation. Cette demande illustrative provient de ce modèle. Les dossiers doivent rester lisibles sur téléphone et transmissibles en un fichier."
     },
+    { "kind": "diagram", "id": "ecosystem", "targetRef": "ecosystem", "syntax": "mermaid", "source": "ecosystem:overview", "alt": "Les applications composent coordination, modèles, mémoire et composants visuels." },
     {
       "kind": "question", "id": "format", "targetRef": "format",
       "question": "Quel format adopter pour les prochains dossiers ?",
@@ -30,7 +31,6 @@
         { "kind": "option", "id": "hosted", "targetRef": "hosted", "label": "Page hébergée", "body": "Coût du maintien d'un hébergement. Retour : exporter une copie locale.", "consequence": "Une adresse toujours à jour, mais la lecture dépend du service et du réseau.", "annotation": "none" }
       ]
     },
-    { "kind": "diagram", "id": "ecosystem", "targetRef": "ecosystem", "syntax": "mermaid", "source": "ecosystem:overview", "alt": "Les applications composent coordination, modèles, mémoire et composants visuels." },
     { "kind": "prose", "id": "rationale", "targetRef": "rationale", "questionId": "format", "markdown": "## Partage hors connexion\n\n**Lecture sur téléphone.** Le fichier portable répond à la demande. Le lecteur peut vérifier le dossier en mode avion.\n\n**Coût des révisions.** La compilation reste simple, mais des copies obsolètes peuvent circuler. Une mise à jour instantanée favorise la page hébergée." }
   ],
   "interactions": [],

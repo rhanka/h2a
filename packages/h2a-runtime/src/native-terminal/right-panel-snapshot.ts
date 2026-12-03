@@ -33,7 +33,7 @@ import {
 } from "node:fs";
 import { open, readdir } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, parse, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -97,6 +97,7 @@ import {
 } from "./subagent-projection.js";
 import {
   collectActiveWriters,
+  defaultListClaudeSessions,
   defaultListTmuxPanes,
   type ActiveWriterProbes,
   type ExternalActiveWriter,
@@ -121,12 +122,14 @@ import {
   sharedUnmanagedScanCache,
   type UnmanagedSessionProbe,
 } from "./unmanaged-sessions.js";
+import { claudeSubagentTranscripts, type TranscriptEnvironment, type TranscriptTarget } from "./unmanaged-transcript.js";
 import {
   buildRightPanelSnapshot,
   classifyDossierRef,
   decisionSeenKey,
   decisionsFromTrackDecisions,
   formatWorkspaceRepoName,
+  normalizeDisplayProfile,
   normalizeDisplayRole,
   resolveDecisionBlockingState,
   type RightPanelDecision,
@@ -985,10 +988,14 @@ function isPidAlive(pid: number): boolean {
 
 type PresenceWorkRecord = {
   instance: string;
+  name?: string;
+  pid?: number;
+  startedAt?: number;
   workStatus?: string;
   nativeSession?: string;
   tmuxSession?: string;
   role?: string;
+  profile?: string;
 };
 
 const portfoliosConductorCache = new Map<string, Set<string>>();
@@ -1049,35 +1056,45 @@ function readInstanceRolesFromStore(h2aRoot: string | undefined): Map<string, st
   return map;
 }
 
-function resolveGroupManagerRoles(groups: readonly LayoutGroup[]): {
+export function buildManagerRoleMaps(groups: readonly LayoutGroup[]): {
   roleByConvId: Map<string, string>;
+  profileByConvId: Map<string, string>;
 } {
   const roleByConvId = new Map<string, string>();
+  const profileByConvId = new Map<string, string>();
   for (const g of groups) {
-    if (typeof g.managerConvId === "string" && g.managerConvId.length > 0) {
-      roleByConvId.set(g.managerConvId, "conductor");
-    }
     const managers = (g as { managers?: unknown }).managers;
     if (!Array.isArray(managers)) continue;
     for (const mgr of managers) {
       if (!mgr || typeof mgr !== "object") continue;
-      const rec = mgr as { agentRef?: unknown; assignmentRef?: unknown; roleRef?: unknown };
+      const rec = mgr as { agentRef?: unknown; assignmentRef?: unknown; roleRef?: unknown; profileRef?: unknown };
       const role = normalizeDisplayRole(rec.roleRef);
-      if (!role) continue;
-      for (const key of [rec.agentRef, rec.assignmentRef]) {
-        if (typeof key === "string" && key.length > 0 && !roleByConvId.has(key)) {
-          roleByConvId.set(key, role);
-        }
+      const profile = normalizeDisplayProfile(rec.profileRef);
+      const supervisorConvId = rec.assignmentRef === g.supervisorAssignmentRef &&
+        g.supervisorAssignmentRef !== undefined ? g.managerConvId : undefined;
+      for (const key of [rec.agentRef, rec.assignmentRef, supervisorConvId]) {
+        if (typeof key !== "string" || key.length === 0) continue;
+        if (role && !roleByConvId.has(key)) roleByConvId.set(key, role);
+        if (profile && !profileByConvId.has(key)) profileByConvId.set(key, profile);
       }
     }
   }
-  return { roleByConvId };
+  for (const { managerConvId } of groups) {
+    if (managerConvId && !roleByConvId.has(managerConvId)) {
+      roleByConvId.set(managerConvId, "conductor");
+    }
+  }
+  return { roleByConvId, profileByConvId };
 }
 
-export function buildManagerRoleByConvId(
-  groups: readonly LayoutGroup[],
-): Map<string, string> {
-  return resolveGroupManagerRoles(groups).roleByConvId;
+export function projectWorkspaceAssignments(group: LayoutGroup | undefined): Pick<RightPanelWorkspace, "workspaceAssignments"> {
+  if (group?.readOnlyReason !== undefined || !Array.isArray(group?.managers)) return {};
+  const workspaceAssignments = group.managers.flatMap((manager) =>
+    typeof manager?.targetWorkspaceId === "string"
+      ? [{ targetWorkspaceId: manager.targetWorkspaceId, agentRef: manager.agentRef, assignmentRef: manager.assignmentRef }]
+      : [],
+  );
+  return workspaceAssignments.length > 0 ? { workspaceAssignments } : {};
 }
 
 async function readPresenceWorkRecords(
@@ -1131,10 +1148,13 @@ async function readPresenceWorkRecords(
               state?: unknown;
               heartbeatAt?: unknown;
               pid?: unknown;
+              name?: unknown;
+              startedAt?: unknown;
               mirroredAt?: unknown;
               workStatus?: unknown;
               role?: unknown;
               roles?: unknown;
+              profile?: unknown;
               launchContext?: {
                 nativePty?: { session?: unknown };
                 tmux?: { session?: unknown };
@@ -1165,10 +1185,15 @@ async function readPresenceWorkRecords(
             const presenceRole = normalizeDisplayRole(
               raw.role ?? (Array.isArray(raw.roles) ? raw.roles[0] : undefined),
             );
+            const profile = normalizeDisplayProfile(raw.profile);
             records.push({
               instance: raw.instance,
+              ...(typeof raw.name === "string" ? { name: raw.name } : {}),
+              ...(!raw.mirroredAt && typeof raw.pid === "number" ? { pid: raw.pid } : {}),
+              ...(typeof raw.startedAt === "string" ? { startedAt: Date.parse(raw.startedAt) } : {}),
               ...(typeof raw.workStatus === "string" ? { workStatus: raw.workStatus } : {}),
               ...(presenceRole !== undefined ? { role: presenceRole } : {}),
+              ...(profile !== undefined ? { profile } : {}),
               ...(typeof raw.launchContext?.nativePty?.session === "string"
                 ? { nativeSession: raw.launchContext.nativePty.session }
                 : {}),
@@ -1191,11 +1216,14 @@ async function readPresenceWorkRecords(
 
 export type PanelLiveSession = Readonly<{
   id: string;
+  convId?: string | undefined;
   label: string;
+  mission?: string | undefined;
   project: string;
   cwd: string;
   tool: string;
   role?: string | undefined;
+  profile?: string | undefined;
   mtimeMs: number;
   status: RightPanelSessionStatus;
   displayedHere: boolean;
@@ -1210,6 +1238,9 @@ export type PanelLiveSession = Readonly<{
   delegatedDegraded?: boolean;
   delegatedDegradedReason?: string | undefined;
   unmanaged?: boolean;
+  unmanagedProcess?: RightPanelSession["unmanagedProcess"];
+  readOnlyConversation?: RightPanelSession["readOnlyConversation"];
+  identityDetails?: RightPanelSession["identityDetails"];
 }>;
 
 /**
@@ -1236,7 +1267,9 @@ export function groupPanelSessions(
 
   const toRow = (s: PanelLiveSession): RightPanelSession => ({
     id: s.id,
+    ...(s.convId !== undefined ? { convId: s.convId } : {}),
     label: s.label,
+    ...(s.mission ? { mission: s.mission } : {}),
     status: s.status,
     displayedHere: s.displayedHere,
     controlledElsewhere: s.controlledElsewhere,
@@ -1257,7 +1290,11 @@ export function groupPanelSessions(
     ...(s.project ? { workspace: formatWorkspaceRepoName(s.project) } : {}),
     tool: s.tool,
     ...(s.unmanaged === true ? { unmanaged: true } : {}),
+    ...(s.unmanagedProcess ? { unmanagedProcess: s.unmanagedProcess } : {}),
+    ...(s.readOnlyConversation !== undefined ? { readOnlyConversation: s.readOnlyConversation } : {}),
+    ...(s.identityDetails !== undefined ? { identityDetails: s.identityDetails } : {}),
     ...(s.role !== undefined ? { role: s.role } : {}),
+    ...(s.profile !== undefined ? { profile: s.profile } : {}),
   });
 
   const sortWithinProject = (arr: readonly PanelLiveSession[]): PanelLiveSession[] =>
@@ -1289,6 +1326,7 @@ export function groupPanelSessions(
       title: g.title,
       groupKey: layoutGroupKey(g, idx),
       ...(isValidUlid(g.id) ? { groupId: g.id } : {}),
+      ...(isValidUlid(g.parentGroupId) ? { parentGroupId: g.parentGroupId } : {}),
       isConfiguredGroup: true,
       ...(g.permanent === true ? { permanent: true } : {}),
       ...(typeof g.managerConvId === "string" && g.managerConvId.length > 0 ? { managerConvId: g.managerConvId } : {}),
@@ -1395,16 +1433,20 @@ function resolveRoleMaps(args: {
 }): {
   roleBySessionId: Map<string, string>;
   roleByConvId: Map<string, string>;
+  profileBySessionId: Map<string, string>;
+  profileByConvId: Map<string, string>;
   instancesBySessionId: Map<string, string[]>;
 } {
   const instanceRoles = readInstanceRolesFromStore(args.h2aRoot);
-  const { roleByConvId } = resolveGroupManagerRoles(args.groups);
+  const { roleByConvId, profileByConvId } = buildManagerRoleMaps(args.groups);
   const roleBySessionId = new Map<string, string>();
+  const profileBySessionId = new Map<string, string>();
   const instancesBySessionId = new Map<string, string[]>();
 
   for (const rec of args.presenceRecords) {
     const resolvedRole = rec.role ?? instanceRoles.get(rec.instance);
     if (resolvedRole) roleBySessionId.set(rec.instance, resolvedRole);
+    if (rec.profile) profileBySessionId.set(rec.instance, rec.profile);
     for (const sid of [rec.nativeSession, rec.tmuxSession]) {
       if (!sid) continue;
       const list = instancesBySessionId.get(sid) ?? [];
@@ -1413,6 +1455,7 @@ function resolveRoleMaps(args: {
       if (resolvedRole && !roleBySessionId.has(sid)) {
         roleBySessionId.set(sid, resolvedRole);
       }
+      if (rec.profile && !profileBySessionId.has(sid)) profileBySessionId.set(sid, rec.profile);
     }
   }
 
@@ -1437,6 +1480,8 @@ function resolveRoleMaps(args: {
         inactiveInstanceRole ??
         entryRole;
       if (convRole) roleByConvId.set(entry.convId, convRole);
+      const profile = profileBySessionId.get(managedName) ?? profileBySessionId.get(entry.id);
+      if (profile && !profileByConvId.has(entry.convId)) profileByConvId.set(entry.convId, profile);
     }
     const seedRole = (entry.convId ? roleByConvId.get(entry.convId) : undefined) ??
       entryRole ?? inactiveInstanceRole;
@@ -1446,14 +1491,24 @@ function resolveRoleMaps(args: {
     }
   }
 
-  return { roleBySessionId, roleByConvId, instancesBySessionId };
+  return { roleBySessionId, roleByConvId, profileBySessionId, profileByConvId, instancesBySessionId };
+}
+
+function sessionProfile(
+  maps: Pick<ReturnType<typeof resolveRoleMaps>, "profileByConvId" | "profileBySessionId">,
+  sessionId: string,
+  convId: string | undefined,
+): { profile?: string } {
+  const profile = (convId ? maps.profileByConvId.get(convId) : undefined) ??
+    maps.profileBySessionId.get(sessionId);
+  return profile === undefined ? {} : { profile };
 }
 
 /**
  * inc5-5 (gap 1): a live session that runs a pinned conversation takes the
  * placement of its pin: the pin project (so it is grouped under the pin
- * portfolio and workspace, never under `other`) and the pin role when the
- * session declares none. Sessions without a pin are returned unchanged.
+ * portfolio and workspace, never under `other`) and its resolved role and profile.
+ * Sessions without a pin are returned unchanged.
  */
 export function placeLiveSessionsUnderPins(
   sessions: readonly PanelLiveSession[],
@@ -1471,11 +1526,11 @@ export function placeLiveSessionsUnderPins(
   return sessions.map((s) => {
     const pin = bySessionId.get(s.id);
     if (pin === undefined) return s;
-    const role = s.role ?? pin.role;
     return {
       ...s,
       ...(pin.project !== undefined ? { project: pin.project } : {}),
-      ...(role !== undefined ? { role } : {}),
+      ...(pin.role !== undefined ? { role: pin.role } : {}),
+      ...(pin.profile !== undefined ? { profile: pin.profile } : {}),
     };
   });
 }
@@ -1487,6 +1542,7 @@ export function resolvePinnedRowsForGroup(args: {
   liveByConvId?: ReadonlyMap<string, RightPanelSession>;
   externalByConvId?: ReadonlyMap<string, ExternalActiveWriter>;
   roleByConvId?: ReadonlyMap<string, string>;
+  profileByConvId?: ReadonlyMap<string, string>;
   forceGateway?: "gateway" | "direct";
   /** True when projecting from a local seed/cache (marks rows non-authorizing). */
   cached?: boolean;
@@ -1500,7 +1556,6 @@ export function resolvePinnedRowsForGroup(args: {
     registryEntries,
     liveByConvId,
     externalByConvId,
-    roleByConvId,
     forceGateway,
     cached,
   } = args;
@@ -1511,6 +1566,11 @@ export function resolvePinnedRowsForGroup(args: {
   if (!Array.isArray(group.pinned) || group.pinned.length === 0) {
     return { pinned: [] };
   }
+  const localRoles = args.roleByConvId === undefined || args.profileByConvId === undefined
+    ? buildManagerRoleMaps([group])
+    : undefined;
+  const roleByConvId = args.roleByConvId ?? localRoles?.roleByConvId;
+  const profileByConvId = args.profileByConvId ?? localRoles?.profileByConvId;
 
   // Index most-recent registry entry per exact convId (local entries).
   const latestByConvId = new Map<string, RegistryEntry>();
@@ -1720,18 +1780,23 @@ export function resolvePinnedRowsForGroup(args: {
     const portfoliosRole = portfoliosConductorConvIds.has(pin.convId) ? "conductor" : undefined;
     const pinnedWorkspaceRole = baseWorkspace !== undefined ? "conductor" : undefined;
     const resolvedRole =
+      normalizeDisplayRole(pin.role) ??
+      roleByConvId?.get(pin.convId) ??
       normalizeDisplayRole(live?.role) ??
-      normalizeDisplayRole(roleByConvId?.get(pin.convId)) ??
       (group.managerConvId === pin.convId ? "conductor" : undefined) ??
       normalizeDisplayRole(workspaceRole) ??
       portfoliosRole ??
       normalizeDisplayRole(reg?.role) ??
       pinnedWorkspaceRole;
-    const roleField = resolvedRole !== undefined ? { role: resolvedRole } : {};
+    const profile = normalizeDisplayProfile(pin.profile) ??
+      profileByConvId?.get(pin.convId) ??
+      normalizeDisplayProfile(live?.profile);
     const commonFields = {
       convId: pin.convId,
       label: pin.label,
-      ...roleField,
+      ...(live?.tool ?? reg?.tool ? { tool: live?.tool ?? reg?.tool } : {}),
+      ...(resolvedRole !== undefined ? { role: resolvedRole } : {}),
+      ...(profile !== undefined ? { profile } : {}),
       ...(baseProject !== undefined ? { project: baseProject } : {}),
       ...(baseWorkspace !== undefined ? { workspace: baseWorkspace } : {}),
       ...(cached === true ? { cached: true } : {}),
@@ -1892,7 +1957,11 @@ export function resolveLocalSnapshotPartition(args: {
           p: g.permanent === true,
           r: g.readOnlyReason ?? "",
           sv: g.schemaVersion ?? 0,
-          pins: (g.pinned ?? []).map((p) => p.convId),
+          parentGroupId: g.parentGroupId,
+          managerConvId: g.managerConvId,
+          supervisorAssignmentRef: g.supervisorAssignmentRef,
+          managers: g.managers,
+          pins: Array.isArray(g.pinned) ? g.pinned.map((p) => [p?.convId, p?.role, p?.profile]) : [],
           projs: g.projects ?? [],
         })),
       }));
@@ -3037,8 +3106,8 @@ export async function collectManagedTmuxPanePids(args: {
 }
 
 /**
- * Rows for the agent CLIs running outside h2a under `<home>/src`: unmanaged,
- * read-only, neutral state. A process below an h2a session (native PTY
+ * Read-only, neutral rows for the agent CLIs running outside h2a.
+ * A process below an h2a session (native PTY
  * leader, h2a tmux pane, or registry pid) is managed and skipped.
  */
 export function resolveUnmanagedRows(args: {
@@ -3047,6 +3116,10 @@ export function resolveUnmanagedRows(args: {
   registryEntries: readonly RegistryEntry[];
   nativeInventory: NativeInventory<NativeInventoryClient>;
   nowMs: number;
+  home?: string;
+  env?: NodeJS.ProcessEnv;
+  presence?: readonly PresenceWorkRecord[];
+  listClaudeSessions?: ActiveWriterProbes["listClaudeSessions"];
   probe?: UnmanagedSessionProbe;
   managedTmuxPanePids?: ReadonlySet<number>;
 }): Array<{ row: RightPanelSession; project: string }> {
@@ -3060,7 +3133,6 @@ export function resolveUnmanagedRows(args: {
   }
   const compute = () =>
     scanUnmanagedLiveSessions({
-      srcRoot: args.srcRoot,
       managedRootPids,
       ...(args.probe !== undefined ? { probe: args.probe } : {}),
       excludePids: new Set([process.pid]),
@@ -3070,29 +3142,109 @@ export function resolveUnmanagedRows(args: {
       ? compute()
       : sharedUnmanagedScanCache.get(
           args.nowMs,
-          `${args.srcRoot}\u0000${[...managedRootPids].sort((a, b) => a - b).join(",")}`,
+          [...managedRootPids].sort((a, b) => a - b).join(","),
           compute,
         );
   const rows: Array<{ row: RightPanelSession; project: string }> = [];
+  const claudeSessions = args.home && scan.sessions.some((s) => s.tool === "claude" && s.startedAt !== undefined)
+    ? (args.listClaudeSessions ?? defaultListClaudeSessions)(args.home, args.env ?? process.env)
+    : [];
+  const worktrees = new Map<string, string | undefined>();
   for (const s of scan.sessions) {
-    const project = projectForCwdInLayout(args.srcRoot, s.cwd, args.configuredProjects);
-    if (project === undefined) continue;
+    const project = (s.cwd && projectForCwdInLayout(args.srcRoot, s.cwd, args.configuredProjects)) || "";
+    if (s.cwd && !worktrees.has(s.cwd)) worktrees.set(s.cwd, worktreeLabel(s.cwd, args.srcRoot));
+    const worktree = s.cwd ? worktrees.get(s.cwd) : undefined;
+    const title = args.presence?.find((rec) =>
+      rec.pid === s.pid && rec.startedAt !== undefined &&
+      s.startedAt !== undefined && rec.startedAt >= s.startedAt)?.name;
+    const claude = s.tool === "claude" && s.cwd && s.startedAt !== undefined
+      ? claudeSessions.find((rec) => rec.pid === s.pid && rec.cwd === s.cwd &&
+          rec.startedAt !== undefined && Math.abs(rec.startedAt - s.startedAt!) < 60_000 &&
+          /^[0-9a-f-]{36}$/i.test(rec.sessionId))
+      : undefined;
+    const customTitle = claude && args.home && s.cwd
+      ? readConversationCustomTitle(args.home, s.cwd, claude.sessionId)
+      : undefined;
+    const mission = missionText(customTitle) || missionText(title);
+    const age = sessionAge(s.startedAt, args.nowMs);
     rows.push({
       project,
       row: {
         id: s.id,
-        label: `${s.tool} pid ${s.pid}`,
+        label: mission || worktree || s.model || (age ? `Session · ${age}` : "Mission inconnue"),
         status: "idle",
         project,
         workspace: formatWorkspaceRepoName(project),
         tool: s.tool,
+        identityDetails: identityDetails(s.tool, s.model, age, mission ? worktree : undefined),
         unmanaged: true,
+        unmanagedProcess: s,
         displayedHere: false,
         controlledElsewhere: false,
       },
     });
   }
   return rows;
+}
+
+function registeredConversation(entry: RegistryEntry | undefined): TranscriptTarget | null {
+  return entry?.convId ? { tool: entry.tool, cwd: entry.cwd, conversationId: entry.convId } : null;
+}
+
+function localClaudeChildren(
+  tool: string | undefined, cwd: string | undefined, convId: string | undefined,
+  process: RightPanelSession["unmanagedProcess"], options: TranscriptEnvironment,
+): RightPanelDelegatedChild[] {
+  if (tool !== "claude" || !cwd) return [];
+  return claudeSubagentTranscripts(cwd, convId, process, options).map((target) => ({
+    id: `claude-subagent:${target.parentConversationId}:${target.conversationId}`,
+    label: `Claude · ${target.conversationId.slice(0, 10)}`,
+    tool: "claude", state: "registered", origin: "claude-subagent", transcriptTarget: target,
+  }));
+}
+
+function missionText(value: string | undefined): string | undefined {
+  return value?.replace(/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]+/gu, " ").trim().slice(0, 160) || undefined;
+}
+
+/** Read HEAD from the checkout itself, including the private gitdir of a linked worktree. */
+function worktreeLabel(cwd: string, srcRoot: string): string | undefined {
+  const absolute = resolve(cwd);
+  const fallback = missionText(basename(absolute));
+  const boundary = journalBoundaryFor(absolute, srcRoot) ?? parse(absolute).root;
+  for (let dir = absolute; dir !== boundary; dir = dirname(dir)) {
+    const marker = join(dir, ".git");
+    try {
+      const stat = statSync(marker);
+      const gitDir = stat.isDirectory() ? marker : stat.isFile()
+        ? /^gitdir:\s*(.+)$/m.exec(readBoundedUtf8(marker, 4096) ?? "")?.[1]
+        : undefined;
+      const headPath = gitDir ? join(resolve(dir, gitDir.trim()), "HEAD") : undefined;
+      const head = headPath && statSync(headPath).isFile() ? readBoundedUtf8(headPath, 4096) : undefined;
+      const branch = /^ref: refs\/heads\/(.+)$/m.exec(head ?? "")?.[1];
+      return [missionText(basename(dir)), missionText(branch)].filter(Boolean).join(" · ") || fallback;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") return fallback;
+    }
+  }
+  return fallback;
+}
+
+function sessionAge(startedAt: number | undefined, nowMs: number): string | undefined {
+  if (startedAt === undefined || !Number.isFinite(startedAt) || startedAt > nowMs) return undefined;
+  const minutes = Math.floor((nowMs - startedAt) / 60_000);
+  if (minutes < 1) return "< 1 min";
+  if (minutes < 60) return `${minutes} min`;
+  if (minutes < 1440) return `${Math.floor(minutes / 60)} h`;
+  return `${Math.floor(minutes / 1440)} j`;
+}
+
+function identityDetails(tool: string, model?: string, age?: string, worktree?: string):
+  NonNullable<RightPanelSession["identityDetails"]> {
+  return [
+    { id: "identity", text: [tool, missionText(model), age].filter(Boolean).join(" · "), whenSelected: true },
+    ...(worktree ? [{ id: "worktree", text: worktree, whenSelected: true }] : []),
+  ];
 }
 
 /**
@@ -3251,6 +3403,12 @@ export async function buildLiveRightPanelSnapshot(
           groups: layoutCfg.groups,
         });
         const consultPresenceBySession = consultRoles.instancesBySessionId;
+        const consultTitles = new Map<string, string>();
+        for (const rec of consultPresence.records) {
+          const id = rec.nativeSession ?? rec.tmuxSession;
+          const title = missionText(rec.name);
+          if (title && id) consultTitles.set(id, title);
+        }
         const consultCandidates: AttributableActorCandidate[] = [];
         const liveByConvId = new Map<string, RightPanelSession>();
         for (const entry of registryEntries) {
@@ -3271,9 +3429,11 @@ export async function buildLiveRightPanelSnapshot(
           const sess: RightPanelSession = {
             id: managedName,
             label: entry.label ?? managedName,
+            ...(consultTitles.get(managedName) ? { mission: consultTitles.get(managedName)! } : {}),
             status: "running",
             ...(proj !== undefined ? { project: proj, workspace: formatWorkspaceRepoName(proj) } : {}),
             ...(role !== undefined ? { role } : {}),
+            ...sessionProfile(consultRoles, managedName, entry.convId),
             displayedHere: managedName === opts.currentSessionId,
             controlledElsewhere:
               owner.session.controlled === true && managedName !== opts.currentSessionId,
@@ -3307,15 +3467,18 @@ export async function buildLiveRightPanelSnapshot(
           const role =
             consultRoles.roleByConvId.get(convId) ??
             consultRoles.roleBySessionId.get(nativeSessionId);
+          const entry = registryEntries.find((e) => e.convId === convId);
           liveByConvId.set(convId, {
             id: nativeSessionId,
             label: nativeSessionId,
+            ...(consultTitles.get(nativeSessionId) ? { mission: consultTitles.get(nativeSessionId)! } : {}),
             status: "running",
             ...(role !== undefined ? { role } : {}),
+            ...sessionProfile(consultRoles, nativeSessionId, convId),
             displayedHere: nativeSessionId === opts.currentSessionId,
             controlledElsewhere:
               nativeState.controlled === true && nativeSessionId !== opts.currentSessionId,
-            tool: "claude",
+            tool: entry?.tool ?? "claude",
           });
           consultCandidates.push({
             id: nativeSessionId,
@@ -3422,14 +3585,18 @@ export async function buildLiveRightPanelSnapshot(
             ...(entry.convId ? { convId: entry.convId } : {}),
             row: {
             id: live.id,
+            ...(entry.convId ? { convId: entry.convId } : {}),
             label: entry.label ?? live.id,
+            mission: consultTitles.get(live.id) ?? missionText(entry.label) ?? worktreeLabel(entry.cwd, srcRootConsult) ?? "Mission inconnue",
             status,
             project: live.project,
             workspace: formatWorkspaceRepoName(live.project),
             ...(role !== undefined ? { role } : {}),
+            ...sessionProfile(consultRoles, live.id, entry.convId),
             displayedHere: live.id === opts.currentSessionId,
             controlledElsewhere: live.controlled && live.id !== opts.currentSessionId,
             tool: entry.tool,
+            ...(entry.kind === "local-tmux" ? { readOnlyConversation: registeredConversation(entry) } : {}),
             mtimeMs: Number.isFinite(Date.parse(entry.lastSeenAt)) ? Date.parse(entry.lastSeenAt) : 0,
             },
           });
@@ -3448,6 +3615,10 @@ export async function buildLiveRightPanelSnapshot(
           registryEntries,
           nativeInventory,
           nowMs,
+          home,
+          env,
+          presence: consultPresence.records,
+          listClaudeSessions: opts.activeWriterProbes?.listClaudeSessions,
           ...(opts.unmanagedProbe !== undefined ? { probe: opts.unmanagedProbe } : {}),
           managedTmuxPanePids: await collectManagedTmuxPanePids({
             registryEntries,
@@ -3490,9 +3661,7 @@ export async function buildLiveRightPanelSnapshot(
           const registeredParent = registryEntries.find((entry) => entry.convId === convId);
           const parentSessionId = live?.id ?? registeredParent?.tmuxSession;
           if (!parentSessionId) continue;
-          consultDelegBySession.set(
-            convId,
-            projectChildrenForConductor({
+          const deleg = projectChildrenForConductor({
               parentSessionId,
               parentConversationId: convId,
               parentInstances: consultPresenceBySession.get(parentSessionId) ?? [],
@@ -3506,14 +3675,17 @@ export async function buildLiveRightPanelSnapshot(
               subagentProjection: consultSubagentProjection,
               hasActiveDelegationCandidates: live !== undefined && consultHasDelegationCandidates,
               roleBySessionId: consultRoles.roleBySessionId,
-            }),
-          );
+          });
+          deleg.children.push(...localClaudeChildren(live?.tool ?? registeredParent?.tool, registeredParent?.cwd, convId, undefined, { home, env }));
+          consultDelegBySession.set(convId, deleg);
         }
         // Delegated workers of the unpinned live sessions stay folded under
         // them, exactly as under a pinned conductor (0 launches).
         for (const u of unpinnedLive) {
-          if (u.row.unmanaged === true) continue;
-          const deleg = projectChildrenForConductor({
+          const process = u.row.unmanagedProcess;
+          const cwd = process?.cwd ?? (u.registryId ? consultRegistryById.get(u.registryId)?.cwd : undefined);
+          const children = localClaudeChildren(u.row.tool, cwd, u.convId, process, { home, env });
+          const deleg = u.row.unmanaged === true ? { children, degraded: false } : projectChildrenForConductor({
             parentSessionId: u.row.id,
             ...(u.convId !== undefined ? { parentConversationId: u.convId } : {}),
             parentInstances: consultPresenceBySession.get(u.row.id) ?? [],
@@ -3528,6 +3700,7 @@ export async function buildLiveRightPanelSnapshot(
             hasActiveDelegationCandidates: consultHasDelegationCandidates,
             roleBySessionId: consultRoles.roleBySessionId,
           });
+          if (u.row.unmanaged !== true) deleg.children.push(...children);
           if (deleg.children.length > 0) {
             u.row = {
               ...u.row,
@@ -3632,6 +3805,7 @@ export async function buildLiveRightPanelSnapshot(
                 liveByConvId,
                 externalByConvId,
                 roleByConvId: consultRoles.roleByConvId,
+                profileByConvId: consultRoles.profileByConvId,
                 ...(opts.forceGateway !== undefined ? { forceGateway: opts.forceGateway } : {}),
               });
               const liveSessions: RightPanelSession[] = [];
@@ -3650,14 +3824,14 @@ export async function buildLiveRightPanelSnapshot(
                 let liveStatus = live.status;
                 if (trackProj.ownerGateSessions.has(live.id)) liveStatus = "question";
                 else if (trackProj.pendingDecisionSessions.has(live.id)) liveStatus = "decision";
-                const resolvedRole = live.role ?? pin.role;
                 const resolvedProj = live.project ?? pin.project;
                 const resolvedWs = live.workspace ?? pin.workspace;
                 liveSessions.push({
                   ...live,
                   status: liveStatus,
                   label: pin.label,
-                  ...(resolvedRole !== undefined ? { role: resolvedRole } : {}),
+                  ...(pin.role !== undefined ? { role: pin.role } : {}),
+                  ...(pin.profile !== undefined ? { profile: pin.profile } : {}),
                   ...(resolvedProj !== undefined ? { project: resolvedProj } : {}),
                   ...(resolvedWs !== undefined ? { workspace: resolvedWs } : {}),
                   ...(children.length > 0
@@ -3713,6 +3887,7 @@ export async function buildLiveRightPanelSnapshot(
                 title: g.title,
                 groupKey: key,
                 ...(isValidUlid(g.id) ? { groupId: g.id } : {}),
+                ...(isValidUlid(g.parentGroupId) ? { parentGroupId: g.parentGroupId } : {}),
                 isConfiguredGroup: true,
                 ...(g.permanent === true ? { permanent: true } : {}),
                 ...(typeof g.managerConvId === "string" && g.managerConvId.length > 0 ? { managerConvId: g.managerConvId } : {}),
@@ -3723,6 +3898,7 @@ export async function buildLiveRightPanelSnapshot(
                 hydrationState,
                 ...(unavailableReason !== undefined ? { unavailableReason } : {}),
                 ...(Array.isArray(g.projects) ? { members: [...g.projects] } : {}),
+                ...projectWorkspaceAssignments(g),
                 ...(pinned.length > 0
                   ? { pinSummary: { total: pinned.length, stoppedByOwner: stoppedCount, active: activeCount } }
                   : {}),
@@ -3982,10 +4158,12 @@ export async function buildLiveRightPanelSnapshot(
       id: string;
       convId?: string | undefined;
       label: string;
+      mission?: string | undefined;
       project: string;
       cwd: string;
       tool: string;
       role?: string | undefined;
+      profile?: string | undefined;
       mtimeMs: number;
       ambiguous: boolean;
       displayedHere: boolean;
@@ -3996,6 +4174,9 @@ export async function buildLiveRightPanelSnapshot(
       instances: string[];
       /** Agent CLI outside h2a, listed read-only (process + cwd). */
       unmanaged?: boolean;
+      unmanagedProcess?: RightPanelSession["unmanagedProcess"];
+      readOnlyConversation?: RightPanelSession["readOnlyConversation"];
+      identityDetails?: RightPanelSession["identityDetails"];
       /** Registry row of a session added beyond the restore discovery. */
       extraRegistryId?: string;
     };
@@ -4042,10 +4223,14 @@ export async function buildLiveRightPanelSnapshot(
         id,
         convId: registryConvId,
         label: session.label ?? session.project,
+        mission: recs.map((r) => missionText(r.name)).find(Boolean) ?? missionText(session.label) ??
+          worktreeLabel(session.cwd, srcRoot) ?? "Mission inconnue",
         project: projectForCwdInLayout(srcRoot, session.cwd, stationConfiguredProjects) ?? session.project,
         cwd: session.cwd,
         tool: session.tool,
+        ...(session.hostKind === "local-tmux" ? { readOnlyConversation: registeredConversation(registryEntry) } : {}),
         ...(resolvedRole !== undefined ? { role: resolvedRole } : {}),
+        ...sessionProfile(roleMaps, id, registryConvId),
         mtimeMs: session.mtimeMs,
         ambiguous,
         displayedHere: id === opts.currentSessionId,
@@ -4118,10 +4303,14 @@ export async function buildLiveRightPanelSnapshot(
         id: live.id,
         ...(entry.convId ? { convId: entry.convId } : {}),
         label: entry.label ?? live.id,
+        mission: recs.map((r) => missionText(r.name)).find(Boolean) ?? missionText(entry.label) ??
+          worktreeLabel(entry.cwd, srcRoot) ?? "Mission inconnue",
         project: live.project,
         cwd: entry.cwd,
         tool: entry.tool,
+        ...(entry.kind === "local-tmux" ? { readOnlyConversation: registeredConversation(entry) } : {}),
         ...(role !== undefined ? { role } : {}),
+        ...sessionProfile(roleMaps, live.id, entry.convId),
         mtimeMs: Number.isFinite(seen) ? seen : 0,
         ambiguous: false,
         displayedHere: live.id === opts.currentSessionId,
@@ -4138,6 +4327,10 @@ export async function buildLiveRightPanelSnapshot(
       registryEntries,
       nativeInventory,
       nowMs,
+      home,
+      env,
+      presence: presence.records,
+      listClaudeSessions: opts.activeWriterProbes?.listClaudeSessions,
       ...(opts.unmanagedProbe !== undefined ? { probe: opts.unmanagedProbe } : {}),
       managedTmuxPanePids: await collectManagedTmuxPanePids({
         registryEntries,
@@ -4152,7 +4345,7 @@ export async function buildLiveRightPanelSnapshot(
         id: u.row.id,
         label: u.row.label,
         project: u.project,
-        cwd: join(srcRoot, u.project),
+        cwd: u.row.unmanagedProcess?.cwd ?? join(srcRoot, u.project),
         tool: u.row.tool ?? "unknown",
         mtimeMs: 0,
         ambiguous: false,
@@ -4161,6 +4354,8 @@ export async function buildLiveRightPanelSnapshot(
         resumeConversationVerified: false,
         instances: [],
         unmanaged: true,
+        unmanagedProcess: u.row.unmanagedProcess,
+        identityDetails: u.row.identityDetails,
       });
     }
 
@@ -4181,6 +4376,7 @@ export async function buildLiveRightPanelSnapshot(
       if (opts.trackSources !== undefined) return [...opts.trackSources];
       const byKey = new Map<string, TrackProjectSource>();
       for (const c of liveCandidates) {
+        if (!c.project) continue;
         const resolved = resolveJournalOfRecord(
           c.project,
           c.cwd,
@@ -4274,8 +4470,8 @@ export async function buildLiveRightPanelSnapshot(
       { children: RightPanelDelegatedChild[]; degraded: boolean; degradedReason?: string }
     >();
     for (const c of liveCandidates) {
-      if (c.unmanaged === true) continue;
-      const projected = projectChildrenForConductor({
+      const children = localClaudeChildren(c.tool, c.cwd, c.convId, c.unmanagedProcess, { home, env });
+      const projected = c.unmanaged === true ? { children, degraded: false } : projectChildrenForConductor({
         parentSessionId: c.id,
         parentConversationId: c.convId,
         parentInstances: c.instances,
@@ -4290,6 +4486,7 @@ export async function buildLiveRightPanelSnapshot(
         hasActiveDelegationCandidates,
         roleBySessionId: roleMaps.roleBySessionId,
       });
+      if (c.unmanaged !== true) projected.children.push(...children);
       if (projected.degraded) unattributedDelegatedDegraded = true;
       delegatedByCandidate.set(c.id, projected);
     }
@@ -4405,12 +4602,18 @@ export async function buildLiveRightPanelSnapshot(
         const deleg = delegatedByCandidate.get(c.id) ?? { children: [], degraded: false };
         return {
           id: c.id,
+          ...(c.convId !== undefined ? { convId: c.convId } : {}),
           label: c.label,
+          ...(c.mission ? { mission: c.mission } : {}),
           project: c.project,
           ...(c.unmanaged === true ? { unmanaged: true } : {}),
+          ...(c.unmanagedProcess ? { unmanagedProcess: c.unmanagedProcess } : {}),
+          ...(c.readOnlyConversation !== undefined ? { readOnlyConversation: c.readOnlyConversation } : {}),
+          ...(c.identityDetails !== undefined ? { identityDetails: c.identityDetails } : {}),
           cwd: c.cwd,
           tool: c.tool,
           ...(c.role !== undefined ? { role: c.role } : {}),
+          ...(c.profile !== undefined ? { profile: c.profile } : {}),
           mtimeMs: c.mtimeMs,
           status,
           displayedHere: c.displayedHere,
@@ -4450,6 +4653,7 @@ export async function buildLiveRightPanelSnapshot(
           label: entry.label ?? managedName,
           status: "running",
           ...(proj !== undefined ? { project: proj, workspace: formatWorkspaceRepoName(proj) } : {}),
+          ...sessionProfile(roleMaps, managedName, entry.convId),
           displayedHere: managedName === opts.currentSessionId,
           controlledElsewhere:
             owner.session.controlled === true && managedName !== opts.currentSessionId,
@@ -4471,6 +4675,8 @@ export async function buildLiveRightPanelSnapshot(
             home,
             registryEntries,
             liveByConvId: livePinMap,
+            roleByConvId: roleMaps.roleByConvId,
+            profileByConvId: roleMaps.profileByConvId,
             ...(opts.forceGateway !== undefined ? { forceGateway: opts.forceGateway } : {}),
           }).pinned,
         );
@@ -4545,6 +4751,8 @@ export async function buildLiveRightPanelSnapshot(
                 home,
                 registryEntries,
                 liveByConvId: livePinMap,
+                roleByConvId: roleMaps.roleByConvId,
+                profileByConvId: roleMaps.profileByConvId,
                 ...(opts.forceGateway !== undefined ? { forceGateway: opts.forceGateway } : {}),
               }).pinned)
             : [];
@@ -4555,6 +4763,7 @@ export async function buildLiveRightPanelSnapshot(
           hydrationState,
           ...(unavailableReason !== undefined ? { unavailableReason } : {}),
           ...(Array.isArray(cfgGroup?.projects) ? { members: [...cfgGroup.projects] } : {}),
+          ...projectWorkspaceAssignments(cfgGroup),
           ...(pins.length > 0
             ? {
                 pinSummary: {
@@ -4582,6 +4791,7 @@ export async function buildLiveRightPanelSnapshot(
           title: group.title,
           groupKey: key,
           ...(isValidUlid(group.id) ? { groupId: group.id } : {}),
+          ...(isValidUlid(group.parentGroupId) ? { parentGroupId: group.parentGroupId } : {}),
           isConfiguredGroup: true,
           ...(group.permanent === true ? { permanent: true } : {}),
           ...(typeof group.managerConvId === "string" && group.managerConvId.length > 0 ? { managerConvId: group.managerConvId } : {}),

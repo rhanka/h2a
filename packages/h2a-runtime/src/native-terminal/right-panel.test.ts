@@ -112,7 +112,7 @@ describe("right panel snapshot projection", () => {
     expect(snap.attentionCount).toBe(2);
     expect(sessionStatusGlyph("blocked").symbol).toBe("✖");
     expect(sessionStatusGlyph("question").attention).toBe(true);
-    expect(sessionStatusGlyph("running").symbol).toBe("●");
+    expect(sessionStatusGlyph("running").symbol).toBe("▶");
     // PANEL §10: unknown uses distinct glyph `·` (never `?`)
     expect(sessionStatusGlyph("unknown").symbol).toBe("·");
   });
@@ -598,10 +598,10 @@ describe("PANEL L1 unit helpers (hit spans, expander state, wheel step, width ac
   it("exposes exact mode hit spans matching rendered columns and falls back cleanly on glyph oracle disagreement", () => {
     expect(RIGHT_PANEL_WHEEL_STEP).toBe(3);
     expect(panelDisplayColumns("a\u0301中文")).toBe(5);
-    expect(panelDisplayColumns("\x1b[33m⏸\x1b[0m")).toBe(1);
-    expect(resolveStatusGlyph("paused").symbol).toBe("⏸");
-    expect(resolveStatusGlyph("paused", () => 2).symbol).toBe("||");
-    expect(resolveStatusGlyph("running", () => 2).symbol).toBe("o");
+    expect(panelDisplayColumns("■")).toBe(1);
+    expect(resolveStatusGlyph("paused").symbol).toBe("■");
+    expect(resolveStatusGlyph("paused", () => 2).symbol).toBe("#");
+    expect(resolveStatusGlyph("running", () => 2).symbol).toBe(">");
 
     const out = new FakeOut();
     const panel = new RightPanelController({
@@ -1170,7 +1170,7 @@ describe("station restorable list: useful rows first, scans folded and counted",
     const open = [...paintedRows(out, mark).values()].map((line) => line.trimEnd()).filter((line) => line !== "");
     expect(open).toContain("Portefeuilles");
     expect(open).toContain("▾ core");
-    expect(open.some((l) => l.includes("agent · alpha") && l.includes("●"))).toBe(true);
+    expect(open.some((l) => l.includes("alpha") && l.endsWith("▶"))).toBe(true);
     expect(open).toContain("  ▾ 3 restorable + 341 scans");
     expect(open).toContain("    · muse (queued)");
     expect(open).toContain("    · capped (launch-cap · deferred)");
@@ -1305,6 +1305,117 @@ describe("L1 — collapsible portfolios (open: true|false)", () => {
   });
 });
 
+describe("repo role profiles", () => {
+  it("should put the explicit workspace assignee on the repo row in either pin order", () => {
+    const control = { convId: "fixture-control", label: "post control", project: "orchard", role: "CONTROL" };
+    const conductor = { convId: "fixture-conductor", label: "project lead", project: "orchard", role: "CONDUCTOR" };
+    for (const pinned of [[control, conductor], [conductor, control], [control]]) {
+      const out = new FakeOut();
+      const snapshot = buildRightPanelSnapshot({
+        groups: [{
+          title: "Example project", members: ["orchard"], pinned,
+          sessions: pinned.includes(conductor) ? [] : [{ ...conductor, id: "s-lead", status: "running" }],
+          workspaceAssignments: [{
+            targetWorkspaceId: "orchard", agentRef: conductor.convId, assignmentRef: "example-lead",
+          }],
+        }],
+        decisions: [],
+      });
+      const panel = new RightPanelController({
+        stdout: out, snapshot, width: 46, side: "left", consultationMode: true,
+        isStatusBarActive: () => false,
+      });
+      panel.setOpen(true, { focus: true });
+      panel.paint();
+      const repo = rowOf(out, "orchard · project lead");
+      expect(rowOf(out, "post control")).toBe(repo + 1);
+    }
+  });
+
+  it.each([
+    ["CONDUCTOR", "conductor", "lead", "lead"],
+    ["CONDUCTOR", "archi", "lead", "lead · archi"],
+    ["CONDUCTOR", "builder-generique", "lead", "lead · builder"],
+    ["CONDUCTOR", "swarm", "lead", "lead · swarm"],
+    ["CONDUCTOR", "swarm", "swarm", "swarm"],
+    ["CONDUCTOR", "assistant-activite", "lead", "lead · assistant"],
+    ["CONTROL", "controle-poste", "lead", "lead · contrôle poste"],
+    ["CONTROL", undefined, "lead", "lead"],
+  ])("should use the repo row for a %s with profile %s and name %s", (role, profile, label, title) => {
+    const out = new FakeOut();
+    const snapshot = buildRightPanelSnapshot({
+      currentSessionId: "fixture-lead",
+      groups: [{
+        title: "Example activity",
+        members: ["orchard"],
+        sessions: [{
+          id: "fixture-lead", label, project: "orchard",
+          role, profile, status: "running", tool: "codex",
+        }],
+      }],
+      decisions: [],
+    });
+    const panel = new RightPanelController({
+      stdout: out, snapshot, width: 46, side: "left",
+      env: { TERM: "xterm-256color" }, isStatusBarActive: () => false,
+    });
+    panel.setOpen(true, { focus: true });
+    panel.paint();
+    const repoRow = paintedRows(out).get(rowOf(out, `orchard · ${label}`))!.trim();
+    expect(repoRow).toMatch(new RegExp(`^orchard · ${title} +🌀▶$`, "u"));
+    const markColumns = out.text().match(/\x1b\[(\d+)G🌀\x1b\[(\d+)G/u);
+    expect(Number(markColumns?.[2]) - Number(markColumns?.[1])).toBe(3);
+  });
+
+  it("should nest a project conductor below the activity assistant and fold both with the parent", () => {
+    const out = new FakeOut();
+    const id = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    const snapshot = buildRightPanelSnapshot({
+      currentSessionId: "fixture-assistant",
+      groups: [
+        {
+          title: "Example project", order: 0, parentGroupId: id, isConfiguredGroup: true,
+          sessions: [{
+            id: "fixture-conductor", label: "project lead", project: "orchard",
+            role: "conductor", status: "idle",
+          }],
+        },
+        {
+          title: "Example activity", order: 1, groupId: id, isConfiguredGroup: true,
+          sessions: [{
+            id: "fixture-assistant", label: "activity lead", project: "garden",
+            role: "conductor", profile: "assistant-activite", status: "running",
+          }],
+        },
+      ],
+      decisions: [],
+    });
+    const panel = new RightPanelController({
+      stdout: out, snapshot, width: 46, side: "left", consultationMode: true,
+      isStatusBarActive: () => false,
+    });
+    panel.setOpen(true, { focus: true });
+    panel.paint();
+    const rows = paintedRows(out);
+    const parent = rowOf(out, "▾ Example activity");
+    const assistant = rowOf(out, "garden · activity lead · assistant");
+    const child = rowOf(out, "▾ Example project");
+    const conductor = rowOf(out, "orchard · project lead");
+    expect([assistant, child, conductor]).toEqual([parent + 1, parent + 2, parent + 3]);
+    expect(rows.get(child)).toMatch(/^ {2}▾ Example project/u);
+    expect(rows.get(conductor)).toMatch(/^ {6}orchard · project lead/u);
+
+    const beforeFold = out.chunks.length;
+    expect(panel.handleInput(click(10, parent), INPUT).actions).toContainEqual({
+      type: "toggle-portfolio", tab: "Example activity", open: false,
+    });
+    const folded = [...paintedRows(out, beforeFold).values()].join("\n");
+    expect(folded).toContain("▸ Example activity");
+    expect(folded).not.toContain("Example project");
+    expect(folded).not.toContain("project lead");
+  });
+});
+
 describe("L2 — collapsed sub-agents under conductors", () => {
   it("shows conductor sub-agents collapsed with count on the conductor row and activates only when an expanded child is clicked", () => {
     const out = new FakeOut();
@@ -1358,13 +1469,13 @@ describe("L2 — collapsed sub-agents under conductors", () => {
     panel.setOpen(true, { focus: true });
     panel.paint();
     const collapsedLines = [...paintedRows(out, 0).values()].map((l) => l.trimEnd());
-    expect(collapsedLines.some((l) => l.includes("▸ conductor · swarm (2)"))).toBe(true);
+    expect(collapsedLines.some((l) => l.includes("▸ swarm (2)"))).toBe(true);
     expect(collapsedLines.some((l) => l.includes("worker-1"))).toBe(false);
     expect(collapsedLines.some((l) => l.includes("researcher"))).toBe(false);
 
     // Click fold icon (`▸`) on conductor row -> expands child list without activating any child terminal.
     const expandMark = out.chunks.length;
-    const swarmRow = rowOf(out, "▸ conductor · swarm (2)");
+    const swarmRow = rowOf(out, "▸ swarm (2)");
     // indent = "  " (no workspace parent), after the separator column (inc5-4 B).
     const foldX = panel.geometry().panelStartCol + 1 + 2;
     const expandRes = panel.handleInput(click(foldX, swarmRow), INPUT);
@@ -1373,7 +1484,7 @@ describe("L2 — collapsed sub-agents under conductors", () => {
     ]);
     panel.paint();
     const expandedLines = [...paintedRows(out, expandMark).values()].map((l) => l.trimEnd());
-    expect(expandedLines.some((l) => l.includes("▾ conductor · swarm (2)"))).toBe(true);
+    expect(expandedLines.some((l) => l.includes("▾ swarm (2)"))).toBe(true);
     expect(expandedLines.some((l) => l.includes("worker-1"))).toBe(true);
     expect(expandedLines.some((l) => l.includes("researcher"))).toBe(true);
 
