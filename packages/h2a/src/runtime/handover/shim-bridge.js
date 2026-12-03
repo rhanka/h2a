@@ -332,93 +332,99 @@ export async function bridgeCentralMcpStdio(options) {
           verifier: new FrameVerifier(marker, readAuthenticationKey(markerPath, marker)) };
         if (options.attachment && (current || (pendingOwner && pendingOwner.generation !== marker.generation))) options.attachment.resume = true;
         pendingOwner = owner;
-        const id = mappings.nextId();
-        const initializeMessage = { jsonrpc: '2.0', id, method: 'initialize', params: {
-          protocolVersion: initialized.protocolVersion, capabilities: {}, clientInfo: { name: 'h2a-central-shim', version: '3' } } };
-        let handshake, handshakeId = id;
-        try {
-          handshake = await post(
-            owner,
-            initializeMessage,
-            AbortSignal.any([controller.signal, AbortSignal.timeout(SHIM_HANDSHAKE_TIMEOUT_MS)])
-          );
-        } catch (handshakeError) {
-          if (controller.signal.aborted) throw handshakeError;
-          let centralHealthy = !isHandshakeFailoverError(handshakeError);
-          if (!centralHealthy) {
-            const ping = await centralMcpPing(owner.marker.endpoint, 500).catch(() => ({ kind: 'ambiguous' }));
-            centralHealthy = ping.kind === 'generation' && ping.generation === owner.generation;
-          }
-          if (centralHealthy) {
-            // A lost initialize reply may already own a logical activation. Ask
-            // for that attachment before retrying this idempotent handshake.
-            if (options.attachment) {
-              try { await probeExpectedInstance(owner); } catch { /* Unsupported status does not grant a resume or a new activation. */ }
-              const resumed = await request(owner, '/_h2a-central/resume', { method: 'POST', headers: headers(owner), body: JSON.stringify({ schemaVersion: 1,
-                attachmentId, expectedGeneration: marker.generation, expectedTransportEpoch: owner.transportEpoch,
-                resumeAttemptId: owner.resumeAttemptId ??= randomUUID(), expectedInstance: options.attachment.expectedInstance ?? 'identity_disabled', lastAcceptedNotificationSequence: 0 }) });
-              if (resumed.ok) {
-                const result = await resumed.json();
-                if (result.attachmentId === attachmentId && result.generation === marker.generation && result.transportEpoch === owner.transportEpoch + 1 &&
-                    result.sessionId && PROTOCOLS.includes(result.protocolVersion)) {
-                  owner.transportEpoch = result.transportEpoch;
-                  handshake = { response: { headers: { get: name => name === 'mcp-session-id' ? result.sessionId : null } },
-                    frames: [{ jsonrpc: '2.0', id: handshakeId, result: { protocolVersion: result.protocolVersion } }] };
+        // Retain the acknowledged initialize when only the following notification loses its reply.
+        if (!owner.sessionId) {
+          const id = mappings.nextId();
+          const initializeMessage = { jsonrpc: '2.0', id, method: 'initialize', params: {
+            protocolVersion: initialized.protocolVersion, capabilities: {}, clientInfo: { name: 'h2a-central-shim', version: '3' } } };
+          let handshake, handshakeId = id;
+          try {
+            handshake = await post(
+              owner,
+              initializeMessage,
+              AbortSignal.any([controller.signal, AbortSignal.timeout(SHIM_HANDSHAKE_TIMEOUT_MS)])
+            );
+          } catch (handshakeError) {
+            if (controller.signal.aborted) throw handshakeError;
+            const resumeRequired = handshakeError.refusal?.error === 'attachment_exists_resume_required';
+            let centralHealthy = !isHandshakeFailoverError(handshakeError);
+            if (!centralHealthy) {
+              const ping = await centralMcpPing(owner.marker.endpoint, 500).catch(() => ({ kind: 'ambiguous' }));
+              centralHealthy = ping.kind === 'generation' && ping.generation === owner.generation;
+            }
+            if (centralHealthy) {
+              // A lost initialize reply may already own a logical activation. Ask
+              // for that attachment before retrying this idempotent handshake.
+              if (options.attachment) {
+                try { await probeExpectedInstance(owner); } catch { /* Unsupported status does not grant a resume or a new activation. */ }
+                const resumed = await request(owner, '/_h2a-central/resume', { method: 'POST', headers: headers(owner), body: JSON.stringify({ schemaVersion: 1,
+                  attachmentId, expectedGeneration: marker.generation, expectedTransportEpoch: owner.transportEpoch,
+                  resumeAttemptId: owner.resumeAttemptId ??= randomUUID(), expectedInstance: options.attachment.expectedInstance ?? 'identity_disabled', lastAcceptedNotificationSequence: 0 }) });
+                if (resumed.ok) {
+                  const result = await resumed.json();
+                  if (result.attachmentId === attachmentId && result.generation === marker.generation && result.transportEpoch === owner.transportEpoch + 1 &&
+                      result.sessionId && PROTOCOLS.includes(result.protocolVersion)) {
+                    owner.transportEpoch = result.transportEpoch;
+                    handshake = { response: { headers: { get: name => name === 'mcp-session-id' ? result.sessionId : null } },
+                      frames: [{ jsonrpc: '2.0', id: handshakeId, result: { protocolVersion: result.protocolVersion } }] };
+                  }
                 }
               }
-            }
-            if (!handshake) {
+              if (!handshake) {
+                if (resumeRequired) throw handshakeError;
+                handshakeId = mappings.nextId();
+                handshake = await post(
+                  owner,
+                  { ...initializeMessage, id: handshakeId },
+                  AbortSignal.any([controller.signal, AbortSignal.timeout(SHIM_HANDSHAKE_RETRY_TIMEOUT_MS)])
+                );
+              }
+            } else if (typeof options.ensure === 'function') {
+              // Central is unresponsive or dead. Outside live-transfer PUBLISHED/RETIRED,
+              // invoke ensure() (which runs preclaim probe + eviction + successor launch),
+              // re-read marker.json, and retry initialize against the new generation.
+              let liveTransferPublishedOrRetired = false;
+              try {
+                const control = readState(join(owner.marker.stateDirectory, 'component-control.json'), 'componentControl')?.value;
+                const tx = control?.activeTransaction
+                  ? readState(join(owner.marker.stateDirectory, control.activeTransaction), 'componentTransaction')?.value
+                  : undefined;
+                if (tx && tx.mode === 'live-transfer' && ['PUBLISHED', 'RETIRED'].includes(tx.state)) {
+                  liveTransferPublishedOrRetired = true;
+                }
+              } catch { /* ignore unreadable control */ }
+              if (liveTransferPublishedOrRetired) throw handshakeError;
+              await options.ensure();
+              marker = readCentralClientMarker(markerPath);
+              if (marker.schemaVersion !== 2 || marker.protocol !== 2) throw new Error('legacy_requires_cold_upgrade');
+              checkCentralPluginAlignment(marker);
+              if (options.attachment && marker.generation !== owner.generation) options.attachment.resume = true;
+              owner = {
+                marker,
+                generation: marker.generation,
+                sessionId: undefined,
+                attachmentId,
+                transportEpoch: 1,
+                verifier: new FrameVerifier(marker, readAuthenticationKey(markerPath, marker))
+              };
+              pendingOwner = owner;
               handshakeId = mappings.nextId();
               handshake = await post(
                 owner,
                 { ...initializeMessage, id: handshakeId },
                 AbortSignal.any([controller.signal, AbortSignal.timeout(SHIM_HANDSHAKE_RETRY_TIMEOUT_MS)])
               );
+            } else {
+              throw handshakeError;
             }
-          } else if (typeof options.ensure === 'function') {
-            // Central is unresponsive or dead. Outside live-transfer PUBLISHED/RETIRED,
-            // invoke ensure() (which runs preclaim probe + eviction + successor launch),
-            // re-read marker.json, and retry initialize against the new generation.
-            let liveTransferPublishedOrRetired = false;
-            try {
-              const control = readState(join(owner.marker.stateDirectory, 'component-control.json'), 'componentControl')?.value;
-              const tx = control?.activeTransaction
-                ? readState(join(owner.marker.stateDirectory, control.activeTransaction), 'componentTransaction')?.value
-                : undefined;
-              if (tx && tx.mode === 'live-transfer' && ['PUBLISHED', 'RETIRED'].includes(tx.state)) {
-                liveTransferPublishedOrRetired = true;
-              }
-            } catch { /* ignore unreadable control */ }
-            if (liveTransferPublishedOrRetired) throw handshakeError;
-            await options.ensure();
-            marker = readCentralClientMarker(markerPath);
-            if (marker.schemaVersion !== 2 || marker.protocol !== 2) throw new Error('legacy_requires_cold_upgrade');
-      checkCentralPluginAlignment(marker);
-            owner = {
-              marker,
-              generation: marker.generation,
-              sessionId: undefined,
-              attachmentId,
-              transportEpoch: 1,
-              verifier: new FrameVerifier(marker, readAuthenticationKey(markerPath, marker))
-            };
-            pendingOwner = owner;
-            handshakeId = mappings.nextId();
-            handshake = await post(
-              owner,
-              { ...initializeMessage, id: handshakeId },
-              AbortSignal.any([controller.signal, AbortSignal.timeout(SHIM_HANDSHAKE_RETRY_TIMEOUT_MS)])
-            );
-          } else {
-            throw handshakeError;
           }
+          const reply = handshake.frames.find(m => m.id === handshakeId);
+          if (!reply?.result || !PROTOCOLS.includes(reply.result.protocolVersion)) throw new Error('initialize_invalid');
+          owner.protocolVersion = reply.result.protocolVersion;
+          owner.sessionId = handshake.response.headers.get('mcp-session-id');
+          if (!owner.sessionId) throw new Error('initialize_session_missing');
+          if (options.attachment && handshake.response.headers.get('x-h2a-instance')) options.attachment.expectedInstance = handshake.response.headers.get('x-h2a-instance');
         }
-        const reply = handshake.frames.find(m => m.id === handshakeId);
-        if (!reply?.result || !PROTOCOLS.includes(reply.result.protocolVersion)) throw new Error('initialize_invalid');
-        owner.protocolVersion = reply.result.protocolVersion;
-        owner.sessionId = handshake.response.headers.get('mcp-session-id');
-        if (!owner.sessionId) throw new Error('initialize_session_missing');
-        if (options.attachment && handshake.response.headers.get('x-h2a-instance')) options.attachment.expectedInstance = handshake.response.headers.get('x-h2a-instance');
         await post(owner, { jsonrpc: '2.0', method: 'notifications/initialized' });
         if (current) {
           current.events?.abort(); write({ jsonrpc: '2.0', method: 'notifications/h2a/session_state_gap', params: { reason: 'generation_replaced' } });

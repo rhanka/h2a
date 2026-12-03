@@ -11,7 +11,10 @@ export const MAX_RETAINED_TERMINAL_PER_FAMILY = 64;
 export const MAX_EFFECTS_PER_ACTIVE_ATTACHMENT = 256;
 export const SYNC_HYDRATE_FILE_CEILING = 128;
 export const MIGRATION_SCAN_BATCH_SIZE = 100;
-export const MIGRATION_COMMIT_BATCH_SIZE = 32;
+// Amortize the directory, manifest and participant revision fsyncs across
+// startup migration. Manual compaction and restore keep their 32-file batches.
+export const MIGRATION_COMMIT_BATCH_SIZE = 128;
+const COMPACTION_COMMIT_BATCH_SIZE = 32;
 export const MIGRATION_MAX_SLICE_MS = 8;
 export const MIGRATION_SLICE_MEASURE_NAME = 'h2a:ledger-migration:slice';
 
@@ -1572,8 +1575,8 @@ export class OperationLedger {
     }
 
     const batchName = utcBatchDirName();
-    for (let i = 0; i < candidates.length; i += MIGRATION_COMMIT_BATCH_SIZE) {
-      const subLot = candidates.slice(i, i + MIGRATION_COMMIT_BATCH_SIZE);
+    for (let i = 0; i < candidates.length; i += COMPACTION_COMMIT_BATCH_SIZE) {
+      const subLot = candidates.slice(i, i + COMPACTION_COMMIT_BATCH_SIZE);
       const moved = this._commitArchiveSubLot(subLot, reason, batchName);
       for (const k of Object.keys(counts)) counts[k] += moved[k].length;
     }
@@ -1684,7 +1687,7 @@ export class OperationLedger {
           return;
         }
 
-        // Phase 2: commit archive sub-lots of <= 32 files under async lock, yielding with a 1 ms timer so
+        // Phase 2: commit archive sub-lots under async lock, yielding with a 1 ms timer so
         // foreground HTTP I/O (ping/initialize) and writer lock acquisitions never starve behind migration.
         if (commitIndex < archiveQueue.length) {
           const subLot = archiveQueue.slice(commitIndex, commitIndex + MIGRATION_COMMIT_BATCH_SIZE);
@@ -1764,8 +1767,8 @@ export class OperationLedger {
     let skippedIdentical = 0;
     const conflicts = [];
 
-    for (let i = 0; i < items.length; i += MIGRATION_COMMIT_BATCH_SIZE) {
-      const subLot = items.slice(i, i + MIGRATION_COMMIT_BATCH_SIZE);
+    for (let i = 0; i < items.length; i += COMPACTION_COMMIT_BATCH_SIZE) {
+      const subLot = items.slice(i, i + COMPACTION_COMMIT_BATCH_SIZE);
       this.registry.withLock(() => {
         this.registry.syncIfExternalChange();
         const moved = {

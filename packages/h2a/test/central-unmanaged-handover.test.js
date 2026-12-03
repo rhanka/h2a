@@ -444,37 +444,37 @@ test("drain: busy work past drainTimeoutMs defers with every client kept on G0; 
   const longRun = Promise.withResolvers(), shortRun = Promise.withResolvers();
   const drainTimeoutMs = 300;
   let drainTime = 0;
-  let advanceDrainClock = true;
-  let g0;
+  let longDrain = true;
+  let shortActive = false;
+  let g0, swap;
   try {
     install(world, "0.0.2-uh.target");
     // Event: the executor of a given h2a_run started on G0 (the launch is
     // admitted and in flight), so the handover provably begins mid-launch.
     const started = new Map(), startedPromises = new Map();
     for (const prompt of ["slow-long", "slow-short"]) startedPromises.set(prompt, new Promise(resolve => started.set(prompt, resolve)));
-    const admitted = prompt => startedPromises.get(prompt);
+    const admitted = (prompt, reply) => Promise.race([
+      startedPromises.get(prompt),
+      reply.then(frame => assert.fail(`${prompt} replied before admission: ${JSON.stringify(frame)}`))
+    ]);
     g0 = await startCentralMcpServer({ root: world.root, runtimeBase: world.runtime, physicalPrefix: world.prefix, env: world.env,
-      drainNow: () => {
-        const now = drainTime;
-        if (advanceDrainClock) drainTime += drainTimeoutMs;
-        return now;
-      },
+      drainNow: () => longDrain ? (drainTime += drainTimeoutMs) : Date.now(),
       runExecutor: async request => {
+        if (request.prompt === "slow-short") shortActive = true;
         started.get(request.prompt)?.();
         // The long launch stays in flight until the test has observed the
         // deferral (event), however long the precheck takes on a slow runner.
         await (request.prompt === "slow-long" ? longRun.promise : shortRun.promise);
+        if (request.prompt === "slow-short") shortActive = false;
         return { state: "stopped", workspace: request.workspace, prompt: request.prompt };
       } });
-    // Keep real attachments and identity checks, with less unrelated presence
-    // traffic competing with the two launches for the durable writer lock.
-    const { shims, instances } = await attach(world, 20, { attachmentEnv: { H2A_HEARTBEAT_INTERVAL_MS: "60000" } });
+    const { shims, instances } = await attach(world, 20);
     await waitStatus(world, s => s.attachments === 20, "20 attachments on G0");
     const runArgs = (name, prompt) => ({ profile: "claude", name, workspace: world.repo, prompt, background: true });
 
     // Held past drainTimeoutMs = 300 -> deferred_busy, the gate reopens.
     const long = shims[0].tool("h2a_run", runArgs("long-run", "slow-long"));
-    await admitted("slow-long");
+    await admitted("slow-long", long);
     const busy = await runUnmanagedHandover({ paths: { runtimeBase: world.runtime }, entry: world.entry, env: world.env, convergeTimeoutMs: EVENT_SAFETY_MS, drainTimeoutMs });
     assert.equal(busy.state, "DEFERRED_BUSY", JSON.stringify(busy));
     longRun.resolve();
@@ -486,38 +486,65 @@ test("drain: busy work past drainTimeoutMs defers with every client kept on G0; 
     assert.equal(kept.handover.state, "OPEN");
     assert.equal(pauseState(world)?.paused ?? false, false);
 
-    // Keep the admitted run in flight until G0 starts draining. Check its
-    // reply while the source is in STANDBY, before the successor starts.
-    // Only the test's drain clock pauses while G0 settles durable work.
-    advanceDrainClock = false;
+    // Observe G0 draining with the executor still held. The short drain
+    // uses the real clock and standby cannot wait for the shim's reply.
+    longDrain = false;
     const short = shims[1].tool("h2a_run", runArgs("short-run", "slow-short"));
-    await admitted("slow-short");
+    await admitted("slow-short", short);
     const shortHandoverId = randomUUID();
+    const quiescing = Promise.withResolvers();
     const closeGate = HandoverGate.prototype.close;
     t.mock.method(HandoverGate.prototype, "close", function (handoverId) {
       closeGate.call(this, handoverId);
-      if (handoverId === shortHandoverId) shortRun.resolve();
+      if (handoverId === shortHandoverId) quiescing.resolve();
+    });
+    const standbyGate = HandoverGate.prototype.standby;
+    t.mock.method(HandoverGate.prototype, "standby", function () {
+      if (this.handoverId === shortHandoverId) {
+        assert.equal(shortActive, false, "G0 entered STANDBY while its admitted run was still active");
+      }
+      standbyGate.call(this);
     });
     let heldCall;
-    const done = await runUnmanagedHandover({ paths: { runtimeBase: world.runtime }, entry: world.entry, env: world.env,
+    swap = runUnmanagedHandover({ paths: { runtimeBase: world.runtime }, entry: world.entry, env: world.env,
       convergeTimeoutMs: EVENT_SAFETY_MS, handoverId: shortHandoverId,
-      hooks: { afterStandby: async () => {
-        const shortFrame = await short;
-        assert.ok(shortFrame.result && !shortFrame.result.isError, JSON.stringify(shortFrame));
-        assert.equal(toolJson(shortFrame).prompt, "slow-short", "the admitted run completed on G0");
+      hooks: { afterStandby: () => {
         heldCall = shims[2].tool("h2a_identity_status");
       } } });
-    assert.equal(done.state, "CONVERGED", `${JSON.stringify(done)}\n${centralLog(world)}`);
+    await Promise.race([quiescing.promise, swap.then(result => assert.fail(`handover ended before quiescing: ${JSON.stringify(result)}`))]);
+    const draining = await waitStatus(world, s => s.running === true, "G0 status during the active run", 8_000);
+    assert.equal(draining.generation, g0.generation);
+    assert.equal(draining.handover.handoverId, shortHandoverId);
+    assert.equal(draining.handover.state, "QUIESCING");
+    assert.equal(shortActive, true);
+    shortRun.resolve();
+
+    const shortFrame = await short;
+    assert.ok(shortFrame.result && !shortFrame.result.isError, JSON.stringify(shortFrame));
+    assert.equal(toolJson(shortFrame).prompt, "slow-short", "the admitted run completed on G0");
+    const done = await swap;
+    if (done.state !== "CONVERGED") {
+      const g1 = await status(world);
+      const seen = new Set(g1.transports?.map(transport => transport.attachmentId));
+      const missing = shims.filter(shim => !seen.has(shim.attachment.id)).map(shim => ({
+        index: shim.index, attachmentId: shim.attachment.id,
+        frames: shim.frames.slice(shim.baseline).filter(frame => frame.error || frame.method === "notifications/h2a/session_state_gap")
+      }));
+      assert.fail(`${JSON.stringify({ done, g1, missing })}\n${centralLog(world)}`);
+    }
     const heldFrame = await heldCall;
     assert.ok(heldFrame.result, `call issued during the barrier surfaced ${JSON.stringify(heldFrame.error)}`);
     await g0.closed;
     g0 = undefined;
     await waitStatus(world, s => s.attachments === 20 && s.servedVersion === "0.0.2-uh.target", "20 attachments on G1");
-    assertNoCut(shims);
+    assert.equal(done.outcome.attachmentsBefore, 20);
+    assert.equal(done.outcome.reattached, 20);
     await assertIdentitiesKept(shims, instances);
+    assertNoCut(shims);
   } finally {
     longRun.resolve();
     shortRun.resolve();
+    await swap?.catch(() => {});
     await g0?.stop();
     await cleanupWorld(world);
   }
