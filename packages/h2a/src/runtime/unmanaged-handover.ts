@@ -1,3 +1,4 @@
+import { scopedMkdtemp } from "@sentropic/h2a-runtime/scoped-temp";
 /**
  * Sanctioned MCP central handover for unmanaged (`npm i -g`) installations:
  * quiesce-and-swap (design: tmp/h-cond/central-handover/DESIGN.md, reserves
@@ -21,8 +22,7 @@
  */
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, closeSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { appendFileSync, closeSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -251,12 +251,13 @@ export async function runUnmanagedPrecheckTrial(options: { root: string; runtime
 
 export async function precheckInstalledEntry(entry: string, timeoutMs: number = UNMANAGED_HANDOVER_DEFAULTS.precheckTimeoutMs): Promise<PrecheckEvidence> {
   const physical = inspectInstalledPayload(entry);
-  const directory = mkdtempSync(join(tmpdir(), "h2a-unmanaged-precheck-"));
+  const directory = scopedMkdtemp("unmanaged-precheck-", process.cwd(), "handover");
   const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, LANG: "C.UTF-8", H2A_MCP_CENTRAL_SYSTEMD_SCOPE: "0" };
   for (const [name, leaf] of Object.entries({ HOME: "home", XDG_RUNTIME_DIR: "run", XDG_CONFIG_HOME: "config",
     XDG_STATE_HOME: "state", XDG_DATA_HOME: "data", XDG_CACHE_HOME: "cache", TMPDIR: "tmp", H2A_ROOT: "store" })) {
     env[name] = join(directory, leaf); mkdirSync(env[name]!, { mode: 0o700 });
   }
+  env.TMP = env.TEMP = env.TMPDIR;
   const started = Date.now();
   let output = "";
   try {

@@ -1,8 +1,9 @@
+import { hasFixturePrefix } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 // Private qualification copy only. Mutants never enter a published payload.
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-if (!fs.realpathSync('.').startsWith('/tmp/mh-l3-qualification-')) throw new Error('private_qualification_copy_required');
+if (!hasFixturePrefix(fs.realpathSync('.'), "mh-l3-qualification-")) throw new Error('private_qualification_copy_required');
 const path='packages/h2a/src/runtime/upgrade/image-execution.js',file='packages/h2a/test/mh-l6-launcher.test.js';
 const cases=[
  ['child-spawn',"for (const key of ['spawn', 'spawnSync', 'execFile', 'execFileSync'])",'for (const key of [])','U12 should guard the selected image spawn before its late external import'],

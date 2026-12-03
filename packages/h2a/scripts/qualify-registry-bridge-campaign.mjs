@@ -1,11 +1,11 @@
 #!/usr/bin/env node
+import { scopedMkdtemp } from "../../h2a-runtime/src/scoped-temp.mjs";
 // LOT-2B campaign harness: `status` reports readiness (exit 0, JSON);
 // `run` executes the frozen protocol or refuses explicitly (never silently).
 // Protocol: docs/plan/mh-l6/LOT-2B-campaign-protocol.md — do not change the
 // oracles here after seeing results; amend the protocol by commit instead.
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const REPO = new URL("../../../", import.meta.url).pathname;
@@ -40,7 +40,7 @@ async function shippedManifestEmpty() {
 }
 
 function seedCampaignCopy() {
-  const dir = mkdtempSync(join(tmpdir(), "h2a-l2b-campaign-"));
+  const dir = scopedMkdtemp("h2a-l2b-campaign-", process.cwd(), "tools");
   for (const rel of ["dist", "registry"]) cpSync(join(H2A, rel), join(dir, rel), { recursive: true });
   cpSync(join(H2A, "package.json"), join(dir, "package.json"));
   return dir;
@@ -48,7 +48,7 @@ function seedCampaignCopy() {
 
 function status() {
   const mode = process.argv[3] ?? "";
-  const qhome = mkdtempSync(join(tmpdir(), "h2a-l2b-status-"));
+  const qhome = scopedMkdtemp("h2a-l2b-status-", process.cwd(), "tools");
   try {
     const env = { ...process.env, HOME: qhome, XDG_RUNTIME_DIR: qhome };
     const build = claudeBuild(env);
@@ -75,7 +75,7 @@ function status() {
 }
 
 async function run() {
-  const evidence = mkdtempSync(join(tmpdir(), "h2a-l2b-evidence-"));
+  const evidence = scopedMkdtemp("h2a-l2b-evidence-", process.cwd(), "tools");
   const log = (...args) => writeFileSync(join(evidence, "run.log"), args.join(" ") + "\n", { flag: "a" });
   try {
     const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: REPO, encoding: "utf8" }).trim();
@@ -85,7 +85,7 @@ async function run() {
       process.exitCode = 1; return;
     }
     log("gate: shipped manifest empty (RED state confirmed)");
-    const qhome = mkdtempSync(join(tmpdir(), "h2a-l2b-qhome-"));
+    const qhome = scopedMkdtemp("h2a-l2b-qhome-", process.cwd(), "tools");
     const seat = seatEnrolled(qhome);
     log("seat:", JSON.stringify(seat));
     if (!seat.enrolled) {

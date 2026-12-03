@@ -1,3 +1,4 @@
+import { inspectTempUsage } from "../temp-usage.js";
 import { handleDriveConsent, CONSENT_TOOLS } from "../drive/consent-tools.js";
 import { resolve } from 'node:path';
 import { createLocalStore, type LocalStore } from "../local-files/store.js";
@@ -615,6 +616,8 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
           identity: identityStatus() as { state: string; instance?: string },
           rolesOf: instance => effectiveOrgInstances(store.listInstances(), store.listOrgMembership()).find(entry => entry.instance === instance)?.roles
         })).then(result => result, (error: unknown) => ({ error: `h2a_central_handover: ${error instanceof Error ? error.message : String(error)}` }));
+      case "h2a_doctor_no_tmp":
+        return inspectTempUsage(options.workspaceRoot ?? process.cwd());
       case "h2a_run":
         {
           const delegation = options.delegationContext?.();

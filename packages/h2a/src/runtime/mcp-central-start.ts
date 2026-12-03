@@ -1,3 +1,4 @@
+import { scopedTempEnv } from "@sentropic/h2a-runtime/scoped-temp";
 import { centralHttpRequest } from "./mcp-central-http.js";
 /** Lightweight auto-start. Spawn this installation with no conversation environment. */
 import { spawn, type ChildProcess } from "node:child_process";
@@ -36,7 +37,7 @@ export async function ensureCentralForRoot(root: string, paths: CentralMcpPathsO
   const endpoint = env.H2A_MCP_CENTRAL_ENDPOINT ?? centralSettings(env).endpoint;
   const result = await launchCentral({ directory: markerDirectory(paths), root, installation,
     physicalPrefix: physicalPrefixForEntry(entry) ?? fileURLToPath(new URL("../../", import.meta.url)), fallbackEntry: entry,
-    environment: { ...centralDaemonEnvironment(env), H2A_MCP_CENTRAL: "1", ...(endpoint ? { H2A_MCP_CENTRAL_ENDPOINT: endpoint } : {}) },
+    environment: { ...centralDaemonEnvironment(env), ...scopedTempEnv(process.cwd(), "mcp-central", env.H2A_SESSION_SCRATCHPAD), H2A_MCP_CENTRAL: "1", ...(endpoint ? { H2A_MCP_CENTRAL_ENDPOINT: endpoint } : {}) },
     onSpawn: paths.onSpawn, logPath: paths.logPath, probeOptions: paths.probeOptions, scopeOptions: paths.scopeOptions });
   return result.marker;
 }

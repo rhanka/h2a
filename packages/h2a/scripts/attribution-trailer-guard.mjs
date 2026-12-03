@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { scopedMkdtemp } from "../../h2a-runtime/src/scoped-temp.mjs";
 /**
  * Attribution trailer & owner-only commit identity guard — single source of
  * truth for commit-msg hooks, PreToolUse guards, audit tooling, and reusable
@@ -30,13 +31,11 @@
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
-  mkdtempSync,
   readFileSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -170,7 +169,7 @@ export function isVerifiedGithubWebFlowSignature(sigStatus = "", sigKey = "") {
 }
 
 export function withGithubWebFlowKeyring(fn) {
-  const gnupgHome = mkdtempSync(join(tmpdir(), "gpg-"));
+  const gnupgHome = scopedMkdtemp("gpg-", process.cwd(), "tools");
   try {
     chmodSync(gnupgHome, 0o700);
     const gpgEnv = { ...process.env, GNUPGHOME: gnupgHome };

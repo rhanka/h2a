@@ -1,3 +1,4 @@
+import { scopedMkdtemp } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 // Public registry artifacts only. No installed h2a, lifecycle scripts or native host.
 import fs from 'node:fs';
 import net from 'node:net';
@@ -229,7 +230,7 @@ async function main() {
   // real /tmp); unset keeps the historical /tmp prefix.
   const root = process.env.MH_L5_ARTIFACTS_ROOT
     ? fs.mkdtempSync(join(process.env.MH_L5_ARTIFACTS_ROOT, 'mh-l5-artifacts-'))
-    : fs.mkdtempSync('/tmp/mh-l5-artifacts-');
+    : scopedMkdtemp("mh-l5-artifacts-", process.cwd(), "tests");
   try {
     const env = {
       PATH: process.env.PATH,

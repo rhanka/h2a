@@ -1,3 +1,4 @@
+import { tmuxSocketEnv } from "../scoped-temp.mjs";
 /**
  * Active-writer detection for conversations (`convId`) outside the native host.
  *
@@ -295,7 +296,7 @@ export function defaultListTmuxPanes(env: NodeJS.ProcessEnv = process.env): Prom
         ],
         {
           timeout: TMUX_PROBE_TIMEOUT_MS,
-          env,
+          env: tmuxSocketEnv(env),
           maxBuffer: 4 * 1024 * 1024,
           windowsHide: true,
         },

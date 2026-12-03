@@ -1,3 +1,4 @@
+import { assertWorkPath, scopedTempEnv } from "./scoped-temp.mjs";
 import { spawn } from "node:child_process";
 import { createWriteStream, existsSync, renameSync, unlinkSync, writeFileSync, openSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -92,6 +93,9 @@ export function museExecArgv(args: readonly string[], promptFile?: string): stri
 export async function runMuseHeadless(
   options: MuseHeadlessOptions, probe: () => string | undefined = probeMuseSandbox,
 ): Promise<Record<string, unknown>> {
+  for (const path of [options.resultPath, options.logPath, options.promptFile]) {
+    if (path) assertWorkPath(path);
+  }
   const startedAt = Date.now();
   const temporaryLog = `${options.logPath}.${randomUUID()}.tmp`;
   const fd = openSync(temporaryLog, "wx", 0o600);
@@ -161,7 +165,7 @@ export async function runMuseHeadless(
         const child = spawn(outer?.command ?? options.command, outer?.args ?? finalArgs, {
           shell: false,
           stdio: ["ignore", "pipe", "pipe"],
-          ...(outer ? { env: outer.env } : {}),
+          env: outer?.env ?? { ...process.env, ...scopedTempEnv(options.cwd ?? process.cwd(), process.env.H2A_TEMP_SCOPE ?? "muse") },
           ...(options.cwd ? { cwd: options.cwd } : {}),
         });
         const preflightDeadline = outer ? setTimeout(() => child.kill("SIGKILL"), 8_000) : undefined;

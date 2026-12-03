@@ -1,3 +1,4 @@
+import { scopedTempEnv } from "./scoped-temp.mjs";
 import { spawn } from "node:child_process";
 
 import type { CliProfile } from "./protocol-local.js";
@@ -66,7 +67,7 @@ export function runInteractiveLogin(
   const spawnImpl =
     deps.spawnImpl ??
     ((command: string, args: ReadonlyArray<string>, options: { stdio: "inherit" }) =>
-      spawn(command, [...args], options));
+      spawn(command, [...args], { ...options, env: { ...process.env, ...scopedTempEnv(process.cwd(), "auth") } }));
   const doReset =
     deps.reset ??
     (() => {

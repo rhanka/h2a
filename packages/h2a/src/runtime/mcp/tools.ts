@@ -764,6 +764,11 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
     }
   },
   {
+    name: "h2a_doctor_no_tmp",
+    description: "Read-only check for processes and files using /tmp in the MCP startup workspace and its Git lanes. Returns OK, OFFENDERS or UNAVAILABLE. Same scope and output as h2a doctor no-tmp.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
     name: "h2a_run",
     description:
       "Launch one background Claude, Codex, AGY, Muse or Vibe agent in an existing workspace through the canonical h2a run runtime. AGY, Muse and Vibe are direct (no llm-mesh gateway); AGY supports run-once mode through stream-json stdin/output; Muse supports run-once mode through exec --prompt-file (0600 run-state file, never argv) + --json + --approval-mode never with supervisor-owned isolation. Claude models use a reserved review/challenge pool; build requires allowClaudeBuild:true. Quota failures never retry or fall back; repeat the same name to read a headless completion. Vibe is interactive/background only (vibe -p takes the prompt as argv, and prompts are never serialized into argv, so headless is rejected). Responds within 50 seconds: returns verified session metadata when finished, otherwise {state:\"launching\",launchId,retrySafe:false} while the server continues launching. Repeat h2a_run with the same name to read its current state; that name is idempotent for this MCP server lifetime, including after completion or caller cancellation, and never launches or delivers the brief again. Never creates a branch or worktree.\n\n" + NATIVE_QUESTION_GUIDANCE,

@@ -1,3 +1,4 @@
+import { isSystemTempPath, scopedTempEnv } from "@sentropic/h2a-runtime/scoped-temp";
 import { digest as argumentsDigest } from "../handover/wire.js";
 import {
   MutationLockUnavailableError,
@@ -228,6 +229,9 @@ export function validateH2aRunRequest(
   const rawWorkspace = requiredString(args, "workspace");
   if (!isAbsolute(rawWorkspace)) {
     throw new Error("h2a_run: 'workspace' must be absolute");
+  }
+  if (isSystemTempPath(rawWorkspace)) {
+    throw new Error("h2a_run: durable agent workspaces may not be under the OS temporary directory (/tmp is refused)");
   }
   let workspace: string;
   let root: string;
@@ -581,7 +585,7 @@ export function executeH2aRunWithSpawn(
     encoding: "utf8",
     stdio: ["pipe", "pipe", "pipe"],
     shell: false,
-    env: { ...spawnEnv, H2A_RUN_LAUNCH_TOKEN: launchToken },
+    env: { ...spawnEnv, ...scopedTempEnv(invocation.cwd, request.name), H2A_RUN_LAUNCH_TOKEN: launchToken },
     // Readiness + paste + activity + native RPCs + cleanup (agy includes start serialization queue).
     timeout: request.profile === "codex" || request.profile === "muse" ? 270_000 : request.profile === "agy" ? MCP_AGY_LAUNCH_BUDGET_MS : 180_000,
     maxBuffer: 1_048_576,
@@ -669,7 +673,7 @@ export async function executeH2aRunWithAsyncSpawn(
   const result = await new Promise<{ status: number | null; stdout: string; stderr: string; timedOut: boolean }>((resolve, reject) => {
     const child = spawnRuntime(invocation.command, invocation.args, {
       cwd: invocation.cwd, shell: false, stdio: ["pipe", "pipe", "pipe"],
-      env: { ...spawnEnv, H2A_RUN_LAUNCH_TOKEN: launchToken },
+      env: { ...spawnEnv, ...scopedTempEnv(invocation.cwd, request.name, environment.H2A_SESSION_SCRATCHPAD), H2A_RUN_LAUNCH_TOKEN: launchToken },
     });
     let stdout = "", stderr = "", timedOut = false, overflow = false;
     let escalation: ReturnType<typeof setTimeout> | undefined;

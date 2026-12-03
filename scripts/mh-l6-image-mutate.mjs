@@ -1,8 +1,9 @@
+import { hasFixturePrefix } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 // Image reader faults, actual Node loaders, exact private-source restoration.
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-if (!fs.realpathSync('.').startsWith('/tmp/mh-l3-qualification-')) throw new Error('private_qualification_copy_required');
+if (!hasFixturePrefix(fs.realpathSync('.'), "mh-l3-qualification-")) throw new Error('private_qualification_copy_required');
 const phase = process.argv[2] ?? '';
 if (phase && !/^[A-Za-z0-9-]+$/.test(phase)) throw new Error('invalid_evidence_phase');
 const stem = 'packages/h2a/', policy = stem + 'src/runtime/upgrade/image-policy.js';

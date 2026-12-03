@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { scopedMkdtemp } from "../src/scoped-temp.mjs";
 // End-to-end proof for the session-host selector (track 01KZFGKP1F04T52ED3Z3GRJYYE).
 //
 // Drives the REAL `h2a` CLI (packages/h2a/dist/bin.js) in an ISOLATED config
@@ -24,7 +25,7 @@
 //
 // Re-run: npm run build:h2a && node packages/h2a-runtime/scripts/host-selector-proof.mjs
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,8 +35,7 @@ const CLI = join(here, "..", "..", "h2a", "dist", "bin.js");
 const OP = join(here, "..", "dist", "native-terminal", "op.js");
 const require = createRequire(import.meta.url);
 
-const runtimeBase = process.env.XDG_RUNTIME_DIR ?? "/tmp";
-const proofHome = mkdtempSync(join(runtimeBase, "h2a-e2e-"));
+const proofHome = scopedMkdtemp("h2a-e2e-", process.cwd(), "tests");
 const socketPath = join(proofHome, "nt.sock");
 // Sessions inherit this env. Claude fires SessionStart/End hooks that invoke
 // `h2a` from PATH; shim it to THIS build so hook writes go through the new

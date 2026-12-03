@@ -1,3 +1,4 @@
+import { scopedMkdtemp, hasFixturePrefix } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -7,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 
 const worktree = resolve(fileURLToPath(new URL('../', import.meta.url)));
 const source = fs.realpathSync(process.argv[2]);
-assert.ok(source.startsWith('/tmp/mh-l3-qualification-'));
+assert.ok(hasFixturePrefix(source, "mh-l3-qualification-"));
 const directory = 'docs/plan/mh-l6/', evidence = directory + 'evidence/';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const listed = spawnSync('git', ['ls-files', '-z'], { cwd: source, encoding: 'utf8' });
@@ -42,6 +43,9 @@ function log(path, code, count) {
   assert.doesNotMatch(text, /# (?:skipped|cancelled|todo) [1-9]/);
   return { ...row, ...receipt };
 }
+const legacyArtifacts = process.env.MH_L5_ARTIFACTS;
+if (!hasFixturePrefix(legacyArtifacts, "mh-l5-artifacts-")) throw Error("private_legacy_artifacts_required");
+const legacyNodeBin = join(legacyArtifacts, "node-v24.21.0-linux-x64", "bin");
 const profiles = [22, 24].map(major => {
   const logs = names.map(([name, count, label = 'final-E3b2a']) => log(evidence + `${name}.test.js-node${major}-${label}.log`, 0, count));
   const mutations = ['package-E3b2', 'image-E3b2a', 'payload-E3b2a'].map(group => {
@@ -89,7 +93,7 @@ failedCampaigns.push(log(evidence + 'mh-l6-package.test.js-node24-E3b2-serial.lo
 failedCampaigns.push(log(evidence + 'mh-l6-published.test.js-node22-E3b2a-payload-independent-image-links-raw-error-diagnostic.log', 1, 1));
 const diagnostics = ['E3b2-preparation-cost', 'E3b2-preparation-async'].map(label => log(evidence + `mh-l6-preparation-profile.test.js-node24-${label}.log`, 0, 1));
 const compiled = ['image-policy', 'published-payload'].map(name => { const path = `packages/h2a/dist/runtime/upgrade/${name}.js`; return { path, sha256: hash(fs.readFileSync(join(source, path))) }; });
-const temporary = fs.mkdtempSync('/tmp/mh-l6-tool-versions-');
+const temporary = scopedMkdtemp("mh-l6-tool-versions-", process.cwd(), "tests");
 let toolVersions;
 try {
   const env = { LANG: 'C.UTF-8' };
@@ -100,7 +104,7 @@ try {
   env.npm_config_cache = join(temporary, 'cache');
   toolVersions = [
     { major: 22, path: '/usr/local/bin:/usr/bin:/bin' },
-    { major: 24, path: '/tmp/mh-l5-artifacts-shD7Sf/node-v24.21.0-linux-x64/bin:/usr/local/bin:/usr/bin:/bin' }
+    { major: 24, path: `${legacyNodeBin}:/usr/local/bin:/usr/bin:/bin` }
   ].map(profile => {
     const result = spawnSync('npm', ['--version'], { cwd: temporary, env: { ...env, PATH: profile.path }, encoding: 'utf8', timeout: 15000 });
     assert.equal(result.status, 0); assert.equal(result.signal, null); assert.equal(result.stderr, '');

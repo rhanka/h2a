@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { scopedMkdtemp } from "../../h2a-runtime/src/scoped-temp.mjs";
 /**
  * Change-risk (CRAP) score tool for JS/TS repositories.
  *
@@ -18,7 +19,6 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -696,23 +696,7 @@ function isVitestFile(repoRoot, testPath) {
 }
 
 function makeWritableWorkdir(repoRoot) {
-  if (process.env[TEST_STATE_BARRIER_ENV] === "1" && process.env.TMPDIR) {
-    try {
-      mkdirSync(process.env.TMPDIR, { recursive: true });
-      return mkdtempSync(join(process.env.TMPDIR, "change-risk-"));
-    } catch {
-      // TMPDIR may be read-only; fall through to repo-local tmp/
-    }
-  }
-  const repoTmp = join(resolve(repoRoot), "tmp");
-  try {
-    mkdirSync(repoTmp, { recursive: true });
-    return mkdtempSync(join(repoTmp, "change-risk-"));
-  } catch {
-    const fallback = process.env.TMPDIR || repoTmp;
-    mkdirSync(fallback, { recursive: true });
-    return mkdtempSync(join(fallback, "change-risk-"));
-  }
+  return scopedMkdtemp("change-risk-", repoRoot, "tests");
 }
 
 function needsSandboxReexec(repoRoot, nodeTests) {

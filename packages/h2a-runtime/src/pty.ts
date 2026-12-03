@@ -1,3 +1,4 @@
+import { scopedTempEnv } from "./scoped-temp.mjs";
 import type * as nodePty from "node-pty";
 import { accessSync, constants as fsConstants } from "node:fs";
 import { createRequire } from "node:module";
@@ -173,9 +174,10 @@ export const nodePtySpawner: PtySpawner = (options) => {
 
   const pty: typeof nodePty = require("node-pty");
   const guarded = guardedSpawnCommand(options);
+  const temp = scopedTempEnv(options.cwd, options.env.H2A_TEMP_SCOPE ?? options.env.H2A_NATIVE_PTY_SESSION ?? "native", options.env.H2A_SESSION_SCRATCHPAD);
   const proc = pty.spawn(guarded.command, guarded.args, {
     cwd: options.cwd,
-    env: options.env,
+    env: { ...options.env, ...temp },
     cols: options.cols,
     rows: options.rows,
     name: "xterm-256color",
