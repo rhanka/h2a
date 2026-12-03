@@ -259,14 +259,37 @@ describe("pane consultation rendering of an unattached live session", () => {
 // ---------------------------------------------------------------------------
 
 /** A synthetic process table: the pane reads it instead of `/proc`. */
-function procTable(rows: Array<{ pid: number; ppid: number; argv: string[]; cwd?: string }>): UnmanagedSessionProbe {
+function procTable(rows: Array<{ pid: number; ppid: number; argv: string[]; cwd?: string; uid?: number | null }>): UnmanagedSessionProbe {
   return {
     listProcesses: () => rows.map(({ pid, ppid, argv }) => ({ pid, ppid, state: "S", argv })),
     readCwd: (pid) => rows.find((r) => r.pid === pid)?.cwd,
+    readUid: (pid: number) => {
+      const uid = rows.find((r) => r.pid === pid)?.uid;
+      return uid === null ? undefined : uid ?? process.getuid?.();
+    },
   };
 }
 
 const EMPTY_PROCS = procTable([]);
+
+it("lists only standalone CLI processes with the station's UID", async () => {
+  const home = makeHome("uid-filter");
+  const registryPath = join(home, "registry.json");
+  writeFileSync(registryPath, JSON.stringify({ version: 1, entries: [] }));
+  const snapshot = await buildLiveRightPanelSnapshot({
+    home, env: {}, registryPath, currentSessionId: "", consultationMode: true,
+    config: { layout: { groups: [{ title: "Fixture portfolio", open: true, projects: ["ws-alpha"] }] } },
+    h2aRoot: join(home, "h2a-root"), trackSources: [],
+    listTmux: async () => ({ known: true, sessions: [] }),
+    collectNative: async () => inventory([]),
+    unmanagedProbe: procTable([
+      { pid: 8101, ppid: 8100, argv: ["claude"] },
+      { pid: 8102, ppid: 8100, argv: ["codex"], uid: process.getuid!() + 1 },
+      { pid: 8103, ppid: 8100, argv: ["vibe"], uid: null },
+    ]),
+  });
+  expect(snapshot.workspaces.flatMap((ws) => ws.sessions.map((session) => session.id))).toEqual(["unmanaged:8101"]);
+});
 
 describe.each(MODES)("swarm cases — $name", ({ consultationMode }) => {
   function homeWith(projects: string[]): { home: string; registryPath: string } {

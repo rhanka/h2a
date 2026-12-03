@@ -8,7 +8,7 @@
  * managed session (a native PTY leader or a pid recorded in the registry), no
  * ancestor is itself an agent CLI (the CLI's own children are not sessions).
  */
-import { readlinkSync } from "node:fs";
+import { readFileSync, readlinkSync } from "node:fs";
 import { basename } from "node:path";
 
 import { readBootTimeMs } from "../proc-identity.js";
@@ -49,6 +49,7 @@ export function agentCliOfArgv(argv: readonly string[]): string | undefined {
 
 export type UnmanagedSessionProbe = Readonly<{
   listProcesses: () => readonly ProcProcessInfo[] | undefined;
+  readUid: (pid: number) => number | undefined;
   readCwd: (pid: number) => string | undefined;
   bootTimeMs?: () => number | undefined;
 }>;
@@ -56,6 +57,15 @@ export type UnmanagedSessionProbe = Readonly<{
 export const defaultUnmanagedSessionProbe: UnmanagedSessionProbe = {
   listProcesses: defaultListProcProcesses,
   bootTimeMs: readBootTimeMs,
+  readUid: (pid) => {
+    try {
+      // The first of the four Linux UIDs is the real UID, as returned by getuid().
+      const uid = /^Uid:[\t ]+(\d+)\b/mu.exec(readFileSync(`/proc/${pid}/status`, "utf8"))?.[1];
+      return uid === undefined ? undefined : Number(uid);
+    } catch {
+      return undefined;
+    }
+  },
   readCwd: (pid) => {
     try {
       return readlinkSync(`/proc/${pid}/cwd`);
@@ -91,6 +101,8 @@ export function scanUnmanagedLiveSessions(args: {
   excludePids?: ReadonlySet<number>;
 }): UnmanagedScanResult {
   const probe = args.probe ?? defaultUnmanagedSessionProbe;
+  const uid = process.getuid?.();
+  if (uid === undefined) return { known: false, sessions: [] };
   const procs = probe.listProcesses();
   if (procs === undefined) return { known: false, sessions: [] };
   const byPid = new Map<number, ProcProcessInfo>(procs.map((p) => [p.pid, p]));
@@ -115,6 +127,7 @@ export function scanUnmanagedLiveSessions(args: {
       cursor = byPid.get(cursor)?.ppid;
     }
     if (managedOrNested) continue;
+    if (probe.readUid(pid) !== uid) continue;
     const cwd = probe.readCwd(pid);
     const proc = byPid.get(pid)!;
     const model = modelFromArgv(proc.argv, tool);
