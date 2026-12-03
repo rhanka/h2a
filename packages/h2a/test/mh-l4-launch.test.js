@@ -149,6 +149,50 @@ test('should settle confirmed headless completions on both launch paths and on r
   }
 });
 
+test('should settle confirmed headless failures and preserve the failure on replay', async t => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.directory, { recursive: true, force: true }));
+  const failure = { kind: 'h2a.run.failure', version: 1, state: 'failed', exitCode: 1, retrySafe: false };
+  const assertDrained = () => {
+    const { children, briefs, effects, complete } = f.ledger.drain();
+    assert.deepEqual({ children, briefs, effects, complete }, { children: 0, briefs: 0, effects: 0, complete: true });
+  };
+  for (const [method, profile] of [['launch', 'agy'], ['launchAsync', 'muse']]) {
+    const request = { name: profile, profile, headless: true, workspace: f.directory };
+    const result = { ...failure, code: `${profile}-process-failed` };
+    assert.deepEqual(await f.journal[method](request, enriched => {
+      writeStartedReceipt(request, enriched.launchAuthority);
+      return result;
+    }), result);
+    assertDrained();
+  }
+
+  const request = { name: 'older-muse', profile: 'muse', headless: true, workspace: f.directory };
+  const result = { ...failure, code: 'muse-process-failed' };
+  f.journal.launch(request, enriched => {
+    writeStartedReceipt(request, enriched.launchAuthority);
+    return { state: 'unknown' };
+  });
+  f.journal.reconcile(request);
+  // Recreate the memo written by a central that did not recognize this result.
+  const path = f.journal.path(request.name);
+  const observed = readState(path, 'launchMemo');
+  replaceState(path, { ...observed.value, terminalResult: result }, 'launchMemo', observed);
+  f.registry.bump();
+  assert.equal(f.ledger.drain().briefs, 1);
+  assert.equal(f.ledger.drain().effects, 1);
+
+  LaunchJournal.reconcileAll(f.registry, f.ledger);
+  LaunchJournal.reconcileAll(f.registry, f.ledger);
+  assertDrained();
+  assert.deepEqual(f.journal.launch(request, () => assert.fail('must not launch again')), result);
+  for (const memo of f.journal.memos()) {
+    assert.equal(memo.state, 'completed');
+    assert.equal(memo.briefReceipt, null);
+    assert.equal(memo.retrySafe, false);
+  }
+});
+
 test('should close the brief without operation_result_conflict when reconciliation has closed the child', async t => {
   const f = fixture();
   t.after(() => fs.rmSync(f.directory, { recursive: true, force: true }));
