@@ -21,16 +21,17 @@
  * registry or any `.stale-*`; it only renames entries of `identity/commits/`
  * into the sibling quarantine directory, and only by operator decision.
  */
-import { closeSync, existsSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, readSync, readdirSync, renameSync } from "node:fs";
-import { randomBytes, randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { closeSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, readdirSync, renameSync } from "node:fs";
+import { createPublicKey, randomBytes, randomUUID } from "node:crypto";
+import { basename, join } from "node:path";
 import { bindingKeyHash, bindingLineId, readBindingJournal, type BindingCommitSlot } from "./binding-commit.js";
 import { isFallbackProviderSessionId } from "./resolver.js";
 import { digestBytes, receiptMismatch } from "./possession.js";
 import { appendDurable, ensureDurableDirectory, syncDirectory, writeComplete } from "./durable.js";
 import { withIdentityFenceSync, type IdentityFenceLease } from "../local-files/identity-fence.js";
 import type { LocalStore } from "../local-files/store.js";
-import { signCanonical } from "../../signature.js";
+import { signCanonical, verifyCanonical } from "../../signature.js";
+import type { H2ASignature } from "../../types.js";
 import { authorizeQuarantine, withQuarantineGrantLock, type QuarantineAdmission, type QuarantineCaller } from "./quarantine-grant.js";
 
 export type IdentitySlotVerdict =
@@ -227,7 +228,7 @@ export const RECONNECT_HINT =
 
 export interface IdentityQuarantineResult {
   readonly quarantineDir?: string;
-  readonly moved: ReadonlyArray<{ readonly name: string; readonly verdict: IdentitySlotVerdict; readonly explicit: boolean }>;
+  readonly moved: readonly QuarantineMove[];
   readonly retained: ReadonlyArray<{ readonly name: string; readonly verdict: IdentitySlotVerdict }>;
   readonly inspection: IdentitySlotInspection;
   readonly auditFile?: string;
@@ -254,13 +255,44 @@ type Operator = {
   slots?: readonly string[];
   operationId: string;
 };
+type Authorization = { caller: QuarantineCaller; admission: QuarantineAdmission };
+type QuarantineMove = { readonly name: string; readonly verdict: IdentitySlotVerdict; readonly explicit: boolean };
+type MoveHash = { name: string; beforeSha256: string | null; afterSha256: string | null };
+
+interface ManifestMove {
+  from: string;
+  to: string;
+  verdict: IdentitySlotVerdict;
+  explicit: boolean;
+  file: IdentitySlotFinding["file"] & { dev: number };
+}
+
+interface QuarantineManifest {
+  version: 1;
+  operator: string;
+  requested: readonly string[] | null;
+  moves: readonly ManifestMove[];
+}
+
+interface QuarantineAuditRecord {
+  action: "identity-slot-quarantine";
+  outcome: "authorized" | "partial" | "completed";
+  operator: string;
+  quarantineDir: string;
+  requested?: readonly string[] | null;
+  manifestSha256?: string;
+  admission?: QuarantineAdmission;
+  signature?: H2ASignature;
+}
+
+const moveSummary = ({ to: name, verdict, explicit }: ManifestMove): QuarantineMove => ({ name, verdict, explicit });
 
 /**
  * Move REDUNDANT slots and orphan tmp names (plus the explicitly named
  * entries) into `identity/commits.quarantine/<stamp>/`, under the identity
  * fence. Re-inspects under the fence (after its ordinary repair), writes the
- * manifest before any move, renames (never unlinks), then appends one durable
- * audit line to `identity/commits.quarantine/audit.jsonl`.
+ * manifest before any move, renames (never unlinks), and records verified
+ * moves in `identity/commits.quarantine/audit.jsonl`.
  */
 export function quarantineIdentitySlots(root: string, options: QuarantineOptions = {}): IdentityQuarantineResult {
   return applyQuarantine(root, options);
@@ -274,90 +306,138 @@ export function quarantineWithGrant(store: LocalStore, caller: Operator["caller"
   return applyQuarantine(store.paths.root, {}, { store, caller, ...(slots ? { slots } : {}), operationId });
 }
 
-function checkAuditTail(path: string): void {
+function readQuarantineAudit(path: string): readonly QuarantineAuditRecord[] {
   const stat = lstatSync(path, { throwIfNoEntry: false });
-  if (!stat) return;
+  if (!stat) return [];
   if (!stat.isFile()) throw new IdentityQuarantineRefusedError("Expected a regular quarantine audit file.");
-  const fd = openSync(path, "r");
-  try {
-    const { size } = fstatSync(fd);
-    if (!size) return;
-    const byte = Buffer.alloc(1);
-    if (readSync(fd, byte, 0, 1, size - 1) !== 1 || byte[0] !== 0x0a) {
-      throw new IdentityQuarantineRefusedError("The quarantine audit has an incomplete record. Apply was refused.");
-    }
-  } finally { closeSync(fd); }
+  const bytes = readFileSync(path, "utf8");
+  if (!bytes) return [];
+  if (!bytes.endsWith("\n")) {
+    throw new IdentityQuarantineRefusedError("The quarantine audit has an incomplete record. Apply was refused.");
+  }
+  return bytes.slice(0, -1).split("\n").map(line => JSON.parse(line) as QuarantineAuditRecord);
+}
+
+function resumeQuarantine(identityDir: string, audit: readonly QuarantineAuditRecord[], operator: string,
+  requested: readonly string[] | null, authorization?: Authorization) {
+  const publicKey = authorization && createPublicKey(authorization.caller.signer.privateKeyPem).export({ type: "spki", format: "pem" }).toString();
+  const selection = JSON.stringify(requested);
+  const previous = [...audit].reverse().find(({ signature, ...record }) => {
+    if (record.action !== "identity-slot-quarantine" || record.operator !== operator || !record.manifestSha256 ||
+      JSON.stringify(record.requested) !== selection) return false;
+    if (!publicKey) return !record.admission && !signature;
+    return Boolean(record.admission && signature?.by === operator && verifyCanonical(record, signature, publicKey));
+  });
+  if (!previous?.manifestSha256 || (previous.outcome !== "authorized" && previous.outcome !== "partial")) return undefined;
+  if (!/^commits\.quarantine[\\/]\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z-[a-f0-9]{6}$/.test(previous.quarantineDir)) {
+    throw new Error("Invalid quarantine directory in audit");
+  }
+  const quarantineDir = join(identityDir, previous.quarantineDir);
+  const path = join(quarantineDir, "manifest.json");
+  if (!lstatSync(quarantineDir).isDirectory() || !lstatSync(path).isFile()) throw new Error("Expected a local quarantine manifest");
+  const bytes = readFileSync(path);
+  if (digestBytes(bytes) !== previous.manifestSha256) throw new Error("Quarantine manifest changed since authorization");
+  const manifest: QuarantineManifest = JSON.parse(bytes.toString("utf8"));
+  return { quarantineDir, manifest, manifestSha256: previous.manifestSha256 };
+}
+
+function locateManifestMove(move: ManifestMove, commitsDir: string, quarantineDir: string): "source" | "destination" {
+  const name = move.to;
+  if (!name || name !== basename(name) || [".", "..", "manifest.json"].includes(name) || move.from !== `identity/commits/${name}`) {
+    throw new Error("Invalid quarantine manifest entry");
+  }
+  const from = join(commitsDir, name);
+  const to = join(quarantineDir, name);
+  const atSource = lstatSync(from, { throwIfNoEntry: false }) !== undefined;
+  const atDestination = lstatSync(to, { throwIfNoEntry: false }) !== undefined;
+  if (atSource === atDestination) throw new Error(`Expected exactly one copy of quarantine entry ${name}`);
+  const facts = fileFacts(atSource ? from : to, true);
+  if (facts.dev !== move.file.dev || facts.ino !== move.file.ino || facts.sha256 !== move.file.sha256) {
+    throw new Error(`Quarantine entry ${name} differs from its manifest`);
+  }
+  return atSource ? "source" : "destination";
 }
 
 function applyQuarantine(root: string, options: QuarantineOptions, granted?: Operator): IdentityQuarantineResult {
   const identityDir = join(root, "identity");
   const include = new Set(granted?.slots ?? options.include ?? []);
+  const requested = granted && granted.slots === undefined ? null : [...include].sort();
   const lockPath = join(identityDir, ".lock");
-  const apply = (lease: IdentityFenceLease,
-    authorization?: { caller: QuarantineCaller; admission: QuarantineAdmission }): IdentityQuarantineResult => {
+  const apply = (lease: IdentityFenceLease, authorization?: Authorization): IdentityQuarantineResult => {
     const base = join(identityDir, "commits.quarantine");
     const auditFile = join(base, "audit.jsonl");
-    if (authorization) {
-      for (const path of [join(identityDir, "commits"), base]) {
-        const stat = lstatSync(path, { throwIfNoEntry: false });
-        if (stat && !stat.isDirectory()) throw new IdentityQuarantineRefusedError("Expected local quarantine and slot directories.");
-      }
-      checkAuditTail(auditFile);
+    for (const path of [join(identityDir, "commits"), base]) {
+      const stat = lstatSync(path, { throwIfNoEntry: false });
+      if (stat && !stat.isDirectory()) throw new IdentityQuarantineRefusedError("Expected local quarantine and slot directories.");
     }
+    const operator = authorization?.caller.signer.instance ?? options.operator ?? "owner-terminal";
+    const previous = resumeQuarantine(identityDir, readQuarantineAudit(auditFile), operator, requested, authorization);
     const inspection = inspectIdentitySlots(root);
     const known = new Set(inspection.findings.map((f) => f.name));
+    for (const move of previous?.manifest.moves ?? []) known.add(move.to);
     const unknown = [...include].filter((name) => !known.has(name));
     if (unknown.length) throw new IdentityQuarantineRefusedError(`explicit entries not found in identity/commits: ${unknown.join(", ")}`);
     const selected = inspection.findings.filter(f => granted
       ? (granted.slots === undefined || include.has(f.name)) && operatorCanQuarantine(f, include.has(f.name))
       : f.movableByDefault || include.has(f.name));
-    if (granted && granted.slots !== undefined && selected.length !== include.size) {
+    if (granted && granted.slots !== undefined) {
       const rejected = inspection.findings.filter(f => include.has(f.name) && !selected.includes(f));
-      throw new IdentityQuarantineRefusedError(`Only redundant or poisoned slots may be quarantined: ${rejected.map(f => `${f.name} (${f.verdict})`).join(", ")}`);
+      if (rejected.length) throw new IdentityQuarantineRefusedError(`Only redundant or poisoned slots may be quarantined: ${rejected.map(f => `${f.name} (${f.verdict})`).join(", ")}`);
     }
-    const retained = inspection.findings.filter((f) => !selected.includes(f)).map((f) => ({ name: f.name, verdict: f.verdict }));
-    if (!selected.length && !granted) return { moved: [], retained, inspection };
     const now = (options.now ?? (() => new Date()))();
-    const quarantineDir = join(base, stampOf(now));
+    const quarantineDir = previous?.quarantineDir ?? join(base, stampOf(now));
+    const toMove = new Set(previous?.manifest.moves.map(move => move.to) ?? selected.map(f => f.name));
+    const retained = inspection.findings.filter(f => !toMove.has(f.name)).map(f => ({ name: f.name, verdict: f.verdict }));
+    if (!previous && !selected.length && !granted) return { moved: [], retained, inspection };
     if (!lease.stillHeld()) throw new Error("identity fence lost before quarantine");
-    ensureDurableDirectory(quarantineDir);
-    const moved = selected.map((f) => ({ name: f.name, verdict: f.verdict, explicit: !f.movableByDefault }));
-    const manifest = { version: 1, at: now.toISOString(), operator: authorization?.caller.signer.instance ?? options.operator ?? "owner-terminal", canonical: CANONICAL_LINE_ID,
+    const manifest = previous?.manifest ?? { version: 1, at: now.toISOString(), operator, requested, canonical: CANONICAL_LINE_ID,
       ...(authorization ? { admission: authorization.admission } : {}),
       moves: selected.map((f) => ({ from: `identity/commits/${f.name}`, to: f.name, verdict: f.verdict, explicit: !f.movableByDefault, detail: f.detail,
-        file: f.file, ...(f.lineId ? { lineId: f.lineId } : {}), ...(f.committedAt ? { committedAt: f.committedAt } : {}), ...(f.binding ? { binding: f.binding } : {}),
+        file: { ...f.file, dev: lstatSync(join(inspection.commitsDir, f.name)).dev },
+        ...(f.lineId ? { lineId: f.lineId } : {}), ...(f.committedAt ? { committedAt: f.committedAt } : {}), ...(f.binding ? { binding: f.binding } : {}),
         ...(f.receipt ? { receipt: f.receipt } : {}), ...(f.linkedSlot ? { linkedSlot: f.linkedSlot } : {}) })) };
-    const manifestFd = openSync(join(quarantineDir, "manifest.json"), "wx", 0o600);
-    try { writeComplete(manifestFd, `${JSON.stringify(manifest, null, 2)}\n`); fsyncSync(manifestFd); } finally { closeSync(manifestFd); }
-    syncDirectory(quarantineDir);
-    const audit = (outcome: "authorized" | "completed", hashes: unknown) => {
+    const manifestBytes = `${JSON.stringify(manifest, null, 2)}\n`;
+    const manifestSha256 = previous?.manifestSha256 ?? digestBytes(manifestBytes);
+    const pending = manifest.moves.filter(move => locateManifestMove(move, inspection.commitsDir, quarantineDir) === "source");
+    const eligible = new Set(selected.map(f => f.name));
+    if (pending.some(move => !eligible.has(move.to))) throw new IdentityQuarantineRefusedError("A remaining quarantine slot is no longer eligible.");
+    if (!previous) {
+      ensureDurableDirectory(quarantineDir);
+      const fd = openSync(join(quarantineDir, "manifest.json"), "wx", 0o600);
+      try { writeComplete(fd, manifestBytes); fsyncSync(fd); } finally { closeSync(fd); }
+      syncDirectory(quarantineDir);
+    }
+    const audit = (outcome: QuarantineAuditRecord["outcome"], fields: object) => {
       const record = { at: (options.now ?? (() => new Date()))().toISOString(), action: "identity-slot-quarantine",
-        outcome, operator: manifest.operator, quarantineDir: quarantineDir.slice(identityDir.length + 1),
-        ...(outcome === "completed" ? { moved, retained } : { selected: moved }), hashes,
+        outcome, operator, quarantineDir: quarantineDir.slice(identityDir.length + 1), requested, manifestSha256, ...fields,
         ...(authorization ? { admission: authorization.admission } : {}) };
       const signature = authorization && signCanonical(record, {
         by: authorization.caller.signer.instance, privateKeyPem: authorization.caller.signer.privateKeyPem
       });
       appendDurable(auditFile, `${JSON.stringify({ ...record, ...(signature ? { signature } : {}) })}\n`, lease.stillHeld);
     };
-    if (granted) audit("authorized", selected.map(f => ({ name: f.name, beforeSha256: f.file.sha256, expectedAfterSha256: f.file.sha256 })));
-    const hashes: Array<{ name: string; beforeSha256: string | null; afterSha256: string | null }> = [];
+    if (granted) audit("authorized", { selected: pending.map(moveSummary),
+      hashes: pending.map(({ to: name, file }) => ({ name, beforeSha256: file.sha256, expectedAfterSha256: file.sha256 })) });
     lease.beginMutation();
-    for (const f of selected) {
-      if (!lease.stillHeld()) throw new Error("identity fence lost during quarantine");
-      const from = join(inspection.commitsDir, f.name);
-      const to = join(quarantineDir, f.name);
-      const before = fileFacts(from, true);
-      if (before.ino !== f.file.ino || before.sha256 !== f.file.sha256) throw new Error("slot changed after quarantine inspection");
-      renameSync(from, to);
-      const after = fileFacts(to, true);
-      if (after.dev !== before.dev || after.ino !== before.ino || after.sha256 !== before.sha256) throw new Error("slot changed during quarantine move");
-      hashes.push({ name: f.name, beforeSha256: before.sha256 ?? null, afterSha256: after.sha256 ?? null });
-    }
-    if (selected.length) syncDirectory(inspection.commitsDir);
+    let renameFailure: unknown;
+    try {
+      for (const move of pending) {
+        if (!lease.stillHeld()) throw new Error("identity fence lost during quarantine");
+        if (locateManifestMove(move, inspection.commitsDir, quarantineDir) !== "source") throw new Error("Quarantine entry was moved before rename");
+        renameSync(join(inspection.commitsDir, move.to), join(quarantineDir, move.to));
+      }
+    } catch (error) { renameFailure = error; }
+    // A failed rename may have changed either directory. Count only moves
+    // whose source is absent and whose destination still matches the manifest.
+    const actual = manifest.moves.filter(move => locateManifestMove(move, inspection.commitsDir, quarantineDir) === "destination");
+    const moved = actual.map(moveSummary);
+    const hashes: MoveHash[] = actual.map(({ to: name, file }) => ({ name, beforeSha256: file.sha256 ?? null, afterSha256: file.sha256 ?? null }));
+    const complete = actual.length === manifest.moves.length;
+    if (manifest.moves.length) syncDirectory(inspection.commitsDir);
     syncDirectory(quarantineDir);
+    audit(complete ? "completed" : "partial", { moved, retained, hashes });
     lease.endMutation();
-    audit("completed", hashes);
+    if (!complete) throw renameFailure ?? new Error("Quarantine is incomplete; retry the same selection");
     return { quarantineDir, moved, retained, inspection, auditFile };
   };
   if (granted) {
@@ -365,8 +445,10 @@ function applyQuarantine(root: string, options: QuarantineOptions, granted?: Ope
       const caller = granted.caller();
       const admission = authorizeQuarantine(granted.store, caller, granted.slots, granted.operationId);
       return apply(lease, { caller: caller!, admission });
-    }), { preserveBindingJournal: true });
+    }), { preserveBindingJournal: true, preserveLockArchives: true });
   }
   // Named entries may be the reason repair would refuse the owner's fence.
-  return withIdentityFenceSync(lockPath, lease => apply(lease), { timeoutMs: options.timeoutMs ?? 5000, excludeSlotNames: [...include] });
+  return withIdentityFenceSync(lockPath, lease => apply(lease), {
+    timeoutMs: options.timeoutMs ?? 5000, excludeSlotNames: [...include], preserveLockArchives: true
+  });
 }
