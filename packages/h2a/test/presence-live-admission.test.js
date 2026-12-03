@@ -85,6 +85,40 @@ test('discovery and send prefer a live Codex session over a dead same-name Muse 
   assert.deepEqual(f.store.readInbox(codex), codexInbox);
 });
 
+test('h2a_send requires an exact instance for a name shared across workspaces', async t => {
+  const f = await fixture(t);
+  const stale = 'claude:orchard:333333333333';
+  const active = 'codex:orchard:444444444444';
+  const name = 'Orchard Lane';
+  const workspaceA = { id: 'ws:orchard-a', path: join(f.root, 'a'), host: 'claude', label: 'a' };
+  const workspaceB = { id: 'ws:orchard-b', path: join(f.root, 'b'), host: 'codex', label: 'b' };
+  mkdirSync(workspaceA.path);
+  mkdirSync(workspaceB.path);
+  const registration = f.store.findInstance(f.recipient.instance);
+  f.store.registerInstance({ ...registration, id: stale, instance: stale, name, workspace: workspaceA });
+  f.store.registerInstance({ ...registration, id: active, instance: active, name, workspace: workspaceB });
+  const dead = spawnSync(process.execPath, ['-e', ''], { stdio: 'ignore' });
+  assert.equal(dead.status, 0);
+  f.publish({ name, workspace: workspaceA, pid: dead.pid });
+  f.publish({ instance: active, name, workspace: workspaceB, sessionId: 'sess:other-workspace' });
+
+  // The refusal survives presence withdrawal while the other workspace stays live.
+  for (const state of ['published', 'withdrawn']) {
+    if (state === 'withdrawn') deletePresence(f.root, 'sess:recipient');
+    for (const backend of ['local', 'cluster-mesh']) {
+      const refused = await f.send(backend, 'h2a:orchard lane');
+      assert.match(refused.error, /workspaces.*exact instance/, JSON.stringify(refused));
+      assert.equal(refused.ok, undefined);
+    }
+    assert.deepEqual(f.store.readInbox(stale), []);
+    assert.deepEqual(f.store.readInbox(active), []);
+    assert.equal(f.puts(), 0);
+  }
+  assert.equal((await f.send('local', active)).recipient, active);
+  assert.deepEqual(f.store.readInbox(stale), []);
+  assert.equal(f.store.readInbox(active).length, 1);
+});
+
 for (const backend of ['local', 'cluster-mesh']) {
   for (const { to, state } of knownNameCases) {
     test(backend + ' preserves typed refusal for known display name ' + to + ' when ' + state, async t => {

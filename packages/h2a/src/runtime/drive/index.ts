@@ -829,7 +829,11 @@ export function detectNativePtyLaunchContext(
 ): H2ALaunchContext | undefined {
   const session = env.H2A_NATIVE_PTY_SESSION;
   if (!session) return undefined;
-  return { cwd, command, nativePty: { session } };
+  const cliPid = Number(env.H2A_NATIVE_PRESENCE_PID);
+  return { cwd, command, nativePty: {
+    session,
+    ...(Number.isSafeInteger(cliPid) && cliPid > 0 ? { cliPid } : {})
+  } };
 }
 
 /** Native ownership is authoritative even when the parent inherited `$TMUX`. */

@@ -38,8 +38,10 @@ import {
   verifySignedDriveInstruction,
   writePresence,
 } from "../dist/index.js";
+import { deletePresence, readPresence } from "../dist/runtime/local-files/presence.js";
 import { NativeTerminalClient } from "../../h2a-runtime/dist/native-terminal/client.js";
 import { enroll } from "../../h2a-runtime/dist/registry.js";
+import { resolveLiveIdentity } from "../dist/runtime/identity/live.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const H2A_BIN = join(HERE, "../dist/bin.js");
@@ -439,6 +441,33 @@ for (const [profile, previousProfile] of [
     writeFileSync(join(bin, "h2a"), `#!/bin/sh\nexec "${process.execPath}" "${H2A_BIN}" "$@"\n`, { mode: 0o700 });
     const ready = join(workspace, "agent.pid");
     const capture = join(workspace, "agent.input");
+    const resumedInbox = join(workspace, "resumed-inbox.json");
+    const readResumedInbox = join(bin, "read-resumed-inbox.mjs");
+    if (profile === "codex") {
+      writeFileSync(readResumedInbox, `import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+import { waitForIdentity } from ${JSON.stringify(new URL("./helpers/identity-readiness.js", import.meta.url).href)};
+const mcp = spawn("h2a", ["mcp-serve", "--auto-open", "--host", "codex"], { stdio: ["pipe", "pipe", "inherit"] });
+const lines = createInterface({ input: mcp.stdout });
+async function call(name, args) {
+  const response = once(lines, "line");
+  mcp.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) + "\\n");
+  const [line] = await response;
+  const result = JSON.parse(line).result;
+  if (result.isError) throw new Error(result.content[0].text);
+  return JSON.parse(result.content[0].text);
+}
+try {
+  const { instance } = await waitForIdentity(() => call("h2a_identity_status", {}));
+  const inbox = await call("h2a_inbox", { action: "read", instance });
+  writeFileSync(${JSON.stringify(resumedInbox)}, JSON.stringify({ instance, ...inbox }));
+} finally {
+  mcp.stdin.end();
+}
+`);
+    }
     writeFileSync(join(bin, profile), `#!${process.execPath}
 const { appendFileSync, writeFileSync } = require("node:fs");
 if (process.argv.includes("--version")) {
@@ -449,6 +478,9 @@ process.stdin.setRawMode(true);
 process.stdin.on("data", bytes => appendFileSync("agent.input", bytes));
 process.stdout.write(">\\n? for shortcuts\\n");
 writeFileSync("agent.pid", String(process.pid));
+if (process.argv[2] === "resume" && ${JSON.stringify(profile)} === "codex") {
+  require("node:child_process").spawn(process.execPath, [${JSON.stringify(readResumedInbox)}], { stdio: "inherit" });
+}
 `, { mode: 0o700 });
     const launchArgs = [];
     if (profile === "agy") {
@@ -560,12 +592,61 @@ registerHooks({ resolve(specifier, context, next) {
       value => typeof value === "string" && value.endsWith("\r"), "signed wake on the live PTY");
     assert.equal(parseSignedDriveInstruction(wake.trimEnd())?.payload.to, live.instance);
 
-    process.kill(agentPid, "SIGTERM");
-    await eventually(async () => (await client.state(nativeId)).applicationFacet, value => value === "shell", "shell after CLI exit");
-    await eventually(discover, sessions => sessions.length === 0, "presence withdrawal after CLI exit");
+    async function exitAgent() {
+      process.kill(agentPid, "SIGTERM");
+      await eventually(async () => (await client.state(nativeId)).applicationFacet, value => value === "shell", "shell after CLI exit");
+    }
+    if (profile === "codex") {
+      await t.test("h2a_send refuses a native CLI that exited before its reader withdrew presence", async () => {
+        process.kill(live.pid, "SIGSTOP");
+        try {
+          await exitAgent();
+          assert.throws(() => process.kill(agentPid, 0), { code: "ESRCH" });
+          assert.ok(readPresence(env.H2A_ROOT, live.sessionId), "the stopped reader still owns a published record");
+          assert.doesNotThrow(() => process.kill(live.pid, 0));
+          const unavailable = await server.callTool("h2a_send", message);
+          assert.match(unavailable.error, /no reachable live instance/, JSON.stringify(unavailable));
+          const exact = await server.callTool("h2a_send", { ...message, to: live.instance });
+          assert.equal(exact.code, "recipient_not_live", JSON.stringify(exact));
+          assert.deepEqual(store.readInbox(deadInstance), []);
+          assert.deepEqual(store.readInbox(live.instance), [delivered.envelope]);
+        } finally {
+          process.kill(live.pid, "SIGCONT");
+        }
+      });
+    } else {
+      await exitAgent();
+    }
+    await eventually(() => readPresence(env.H2A_ROOT, live.sessionId), session => session === undefined, "presence withdrawal after CLI exit");
+    assert.deepEqual(discover(), []);
     const unavailable = await server.callTool("h2a_send", message);
     assert.match(unavailable.error, /no (reachable )?live/);
     assert.deepEqual(store.readInbox(deadInstance), []);
     assert.deepEqual(store.readInbox(live.instance), [delivered.envelope]);
+
+    if (profile === "codex") {
+      await t.test("native Codex --resume reads the conversation's existing inbox through its own MCP", async () => {
+        const conversation = "12345678-1234-4abc-8123-123456789abc";
+        const existing = resolveLiveIdentity({
+          root: env.H2A_ROOT, host: profile, cwd: workspace, name: "Old Orchard",
+          readers: { env: () => undefined, codexThreadForCwd: () => conversation },
+        });
+        writePresence(env.H2A_ROOT, {
+          instance: existing.instance, name: existing.name, workspace: existing.workspace,
+          sessionId: "sess:before-resume", pid: process.pid, startedAt, heartbeatAt: new Date().toISOString(),
+          state: "live", interests: { scopes: [], negotiations: [] }, subscribedTopics: [],
+        });
+        const pending = await server.callTool("h2a_send", { to: existing.instance, message: "Keep the orchard key." });
+        assert.equal(pending.ok, true, JSON.stringify(pending));
+        deletePresence(env.H2A_ROOT, "sess:before-resume");
+        const resume = spawnSync(process.execPath, [
+          H2A_BIN, "run", profile, workspace, "--name", "orchard-resumed", "--no-attach", "--no-gw", "--resume", conversation,
+        ], { cwd: workspace, env, encoding: "utf8", timeout: 20_000 });
+        assert.equal(resume.status, 0, resume.error?.message ?? resume.stderr);
+        const read = await eventually(() => existsSync(resumedInbox) && readFileSync(resumedInbox, "utf8"),
+          Boolean, "inbox read from resumed Codex MCP", 20_000);
+        assert.deepEqual(JSON.parse(read), { instance: existing.instance, envelopes: [pending.envelope] });
+      });
+    }
   });
 }

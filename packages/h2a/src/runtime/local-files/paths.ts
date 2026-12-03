@@ -199,7 +199,11 @@ export type RecipientResolution =
 /** A live presence can contribute both its stable instance and display name. */
 export type LiveRecipient = string | NamedRecipient;
 
-type NamedRecipient = { readonly instance: string; readonly name?: string };
+type NamedRecipient = {
+  readonly instance: string;
+  readonly name?: string;
+  readonly workspace?: { readonly id: string };
+};
 
 /** Pattern for a valid 12-hex UUID segment (case-insensitive). */
 const UUID12_PATTERN = /^[0-9a-f]{12}$/i;
@@ -406,15 +410,16 @@ export function resolveSendRecipient(
   requested: string,
   registrations: readonly NamedRecipient[],
   live: readonly NamedRecipient[],
-  requireLive: boolean
+  requireLive: boolean,
+  historical: () => readonly NamedRecipient[]
 ) {
   const registeredInstances = registrations.map(entry => entry.instance);
   const name = targetDisplayNameKey(requested);
-  const registeredNames = new Map(registrations.map(entry => [canonicalAddress(entry.instance), entry.name]));
+  const registeredByInstance = new Map(registrations.map(entry => [canonicalAddress(entry.instance), entry]));
   const byInstance = new Map<string, NamedRecipient>();
   for (const session of live) {
     const key = canonicalAddress(session.instance);
-    const matches = [session.name, registeredNames.get(key)].some(value => value !== undefined && presenceDisplayNameKey(value) === name);
+    const matches = [session.name, registeredByInstance.get(key)?.name].some(value => value !== undefined && presenceDisplayNameKey(value) === name);
     // Multiple attachments to the same inbox count as one candidate. Keep the
     // matching alias when one attachment knows the name and another doesn't.
     if (matches || !byInstance.has(key)) {
@@ -429,10 +434,32 @@ export function resolveSendRecipient(
     ? { target: requested, resolved: false }
     : resolveRegisteredName(requested, registrations);
   const target = { target: registeredName.target, registeredInstances };
-  const resolution = registeredName.resolved ? resolveRecipient({ ...target, liveInstances }) : direct;
+  let resolution = registeredName.resolved ? resolveRecipient({ ...target, liveInstances }) : direct;
   let recipient = registeredName.target;
   if (resolution.kind === "deliver-resolved") recipient = resolution.recipient;
   if (resolution.kind === "deliver-hint") recipient = resolution.liveCandidate;
+  if (registeredName.resolved || resolution.kind === "deliver-resolved" || resolution.kind === "deliver-hint") {
+    const candidates = new Set<string>();
+    const workspaces = new Set<string>();
+    const alias = resolution.kind === "deliver-hint" ? hostLabelKey(requested) : undefined;
+    for (const entry of [...registrations, ...live, ...historical()]) {
+      const matches = alias === undefined
+        ? entry.name !== undefined && presenceDisplayNameKey(entry.name) === name
+        : hostLabelKey(entry.instance) === alias;
+      if (!matches) continue;
+      const instance = canonicalAddress(entry.instance);
+      candidates.add(instance);
+      const workspace = entry.workspace?.id ?? registeredByInstance.get(instance)?.workspace?.id;
+      if (workspace) workspaces.add(workspace);
+    }
+    if (candidates.size > 1 && workspaces.size > 1) {
+      resolution = {
+        kind: "refuse",
+        reason: `'${requested}' matches agents in different workspaces; address the exact instance.`,
+        candidates: [...candidates]
+      };
+    }
+  }
   return { target, registeredName, resolution, recipient };
 }
 

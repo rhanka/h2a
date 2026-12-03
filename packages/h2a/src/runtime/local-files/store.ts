@@ -75,7 +75,7 @@ import {
   safePathSegment,
   type LocalStorePaths
 } from "./paths.js";
-import { hasLivePresenceOwner, listPresence } from "./presence.js";
+import { hasLivePresenceOwner, listPresence, listRecipientEvidence } from "./presence.js";
 import {
   H2A_STORE_SCHEMA_FILE,
   H2A_STORE_SCHEMA_VERSION,
@@ -544,7 +544,9 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     const requestedRecipient = rawTo.trim();
     if (!requestedRecipient || requestedRecipient.includes("\0")) return undefined;
     const live = listPresence(paths.root).filter(hasLivePresenceOwner);
-    const { resolution, recipient } = resolveSendRecipient(requestedRecipient, listInstances(), live, true);
+    const { resolution, recipient } = resolveSendRecipient(
+      requestedRecipient, listInstances(), live, true, () => listRecipientEvidence(paths.root)
+    );
     if (resolution.kind === "refuse" || resolution.kind === "list") return undefined;
     return isHostQualifiedAddress(recipient) ? recipient : undefined;
   }
