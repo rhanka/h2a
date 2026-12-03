@@ -96,7 +96,7 @@ async function ready(channel) {
   throw new Error("identity never became ready");
 }
 
-const bindings = root => readFileSync(join(root, "identity", "bindings.jsonl"), "utf8").trim().split("\n").filter(Boolean);
+const bindings = root => readFileSync(join(root, "identity", "bindings.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
 
 test("H1: one shared service carries isolated attachments from three native CLIs", { timeout: 90_000 }, async () => {
   const f = fixture();
@@ -105,12 +105,13 @@ test("H1: one shared service carries isolated attachments from three native CLIs
   try {
     const url = await endpoint();
     server = await startCentralMcpServer({ root: f.root, runtimeBase: f.runtimeBase,
-      env: { H2A_MCP_CENTRAL_ENDPOINT: url }, runExecutor: request => ({ workspace: request.workspace }) });
+      env: { ...f.env, H2A_MCP_CENTRAL_ENDPOINT: url }, runExecutor: request => ({ workspace: request.workspace }) });
     const marker = JSON.parse(readFileSync(server.markerPath, "utf8"));
+    const claudeSession = "h1-claude-session";
     const plan = [
-      { host: "claude", repo: "repo-a", session: "h1-claude-session" },
-      { host: "codex", repo: "repo-b", session: "h1-codex-session" },
-      { host: "agy", repo: "repo-c", session: "h1-agy-session" }
+      { host: "claude", repo: "repo-a", session: claudeSession },
+      { host: "codex", repo: "repo-b" },
+      { host: "agy", repo: "repo-c" }
     ];
     const attached = [];
     for (const { host, repo, session } of plan) {
@@ -133,7 +134,9 @@ test("H1: one shared service carries isolated attachments from three native CLIs
     // Isolation: distinct identities, own workspace each, no cross-reads.
     const instances = attached.map(entry => entry.status.instance);
     assert.equal(new Set(instances).size, 3, "each CLI attachment owns its identity");
-    assert.equal(bindings(f.root).length, 3);
+    assert.deepEqual(bindings(f.root).map(({ host, providerSessionId, instance }) => ({ host, providerSessionId, instance })),
+      [{ host: "claude", providerSessionId: claudeSession, instance: instances[0] }],
+      "only the attachment with a provider conversation id writes a binding");
     for (const { host, repo, status } of attached) {
       const track = await channels[attached.findIndex(entry => entry.host === host)]
         .call("tools/call", { name: "track_query", arguments: { baselineCommit: "fixture" } });
