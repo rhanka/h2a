@@ -138,6 +138,21 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
   }
 }
 
+export function createVibeIdleWatchdog(idleMs: number) {
+  let lastProgress: number | undefined;
+  let previousCpu: number | undefined;
+  let previousBytes = 0;
+  return (now: number, cpu: number | undefined, bytes: number): boolean => {
+    // A missing CPU observation is unknown, and cannot certify inactivity.
+    if (lastProgress === undefined || cpu === undefined || cpu !== previousCpu || bytes !== previousBytes) {
+      lastProgress = now;
+    }
+    previousCpu = cpu;
+    previousBytes = bytes;
+    return now - lastProgress >= idleMs;
+  };
+}
+
 async function supervise(directory: string, idleMs: number, args: string[]): Promise<void> {
   const stdout = join(directory, "output.log");
   const stderr = join(directory, "stderr.log");
@@ -174,20 +189,12 @@ async function supervise(directory: string, idleMs: number, args: string[]): Pro
     const onSignal = () => stop("interrupted");
     process.once("SIGTERM", onSignal);
     process.once("SIGINT", onSignal);
-    const started = performance.now();
-    let lastProgress = started;
-    let previousCpu: number | undefined;
-    let previousBytes = 0;
+    const isStalled = createVibeIdleWatchdog(idleMs);
     const watchdog = setInterval(() => {
       if (!child.pid || stopReason) return;
-      const now = performance.now();
       const bytes = fstatSync(stdoutFd!).size + fstatSync(stderrFd!).size;
       const cpu = readProcessTreeCpuMs(child.pid, procReaderDeps(child.pid));
-      // A missing CPU observation is unknown, and cannot certify inactivity.
-      if (cpu === undefined || cpu !== previousCpu || bytes !== previousBytes) lastProgress = now;
-      previousCpu = cpu;
-      previousBytes = bytes;
-      if (now - lastProgress >= idleMs) stop("stalled");
+      if (isStalled(performance.now(), cpu, bytes)) stop("stalled");
     }, Math.min(1_000, Math.floor(idleMs / 4)));
     const wallTimer = setTimeout(() => stop("time-limit"), WALL_SECONDS * 1_000 + KILL_GRACE_MS);
     try {
