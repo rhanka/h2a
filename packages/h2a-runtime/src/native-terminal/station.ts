@@ -119,7 +119,7 @@ import {
   TrackJournalCache,
   TranscriptScanCache,
   buildLiveRightPanelSnapshot,
-  buildManagerRoleByConvId,
+  buildManagerRoleMaps,
   resolveLocalSnapshotPartition,
   resolvePanelLayout,
   resolvePinnedRowsForGroup,
@@ -1528,13 +1528,13 @@ class Station {
     }
 
     if (this.#consultationMode) {
-      const quickRoles = buildManagerRoleByConvId(layoutCfg.groups);
+      const quickRoles = buildManagerRoleMaps(layoutCfg.groups);
       const workspaces: RightPanelWorkspace[] = localIndexed.map(({ group: g, index }) => {
         const { pinned: rawPinned, unsupportedSchemaVersion } = resolvePinnedRowsForGroup({
           group: g,
           home,
           registryEntries,
-          roleByConvId: quickRoles,
+          ...quickRoles,
           cached: true,
           ...(this.#options.forceGateway !== undefined
             ? { forceGateway: this.#options.forceGateway }
@@ -1558,6 +1558,7 @@ class Station {
           title: g.title,
           groupKey: layoutGroupKey(g, index),
           ...(isValidUlid(g.id) ? { groupId: g.id } : {}),
+          ...(isValidUlid(g.parentGroupId) ? { parentGroupId: g.parentGroupId } : {}),
           ...(g.order !== undefined ? { order: g.order } : {}),
           isConfiguredGroup: true,
           ...(g.permanent === true ? { permanent: true } : {}),
@@ -1656,6 +1657,7 @@ class Station {
         title: g.title,
         groupKey: layoutGroupKey(g, index),
         ...(isValidUlid(g.id) ? { groupId: g.id } : {}),
+        ...(isValidUlid(g.parentGroupId) ? { parentGroupId: g.parentGroupId } : {}),
         ...(g.order !== undefined ? { order: g.order } : {}),
         isConfiguredGroup: true,
         ...(g.permanent === true ? { permanent: true } : {}),

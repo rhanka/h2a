@@ -277,6 +277,7 @@ export type RightPanelSession = Readonly<{
   identityDetails?: readonly RightPanelExtraRow[];
   /** Declared agent role (`conductor`, `builder`, `archi`, …, fallback `"agent"`; `ARCH.md §3`). */
   role?: string | undefined;
+  profile?: string | undefined;
   /**
    * S2: the registry `convId` equals the conversation id the plan resolved
    * (loader-computed). Absent or false ⇒ no in-place relaunch of this line.
@@ -373,6 +374,7 @@ export type RightPanelPinnedRow = Readonly<{
   workspace?: string | undefined;
   /** Declared agent role (`conductor`, `builder`, `archi`, …, fallback `"agent"`; `ARCH.md §3`). */
   role?: string | undefined;
+  profile?: string | undefined;
   /** L2: sub-agents collapsed under a live conductor in consultation (`--lazy`) mode. */
   delegatedChildren?: readonly RightPanelDelegatedChild[] | undefined;
   delegatedDegraded?: boolean | undefined;
@@ -400,6 +402,7 @@ export type RightPanelWorkspace = Readonly<{
   groupKey?: string | undefined;
   /** Configured ULID when present (`ARCH.md §2`). */
   groupId?: string | undefined;
+  parentGroupId?: string | undefined;
   /** True when backed by a real `layout.groups` entry eligible for persistent actions (`ARCH.md §1 L1.3`). */
   isConfiguredGroup?: boolean | undefined;
   /** True when the configured portfolio is marked `permanent: true`. */
@@ -787,6 +790,28 @@ export function normalizeDisplayRole(raw: unknown): string | undefined {
   return cleaned;
 }
 
+export function normalizeDisplayProfile(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const id = raw.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  switch (id) {
+    case "assistant-d-activite": return "assistant-activite";
+    case "controle-de-poste": return "controle-poste";
+    default: return id || undefined;
+  }
+}
+
+function repoProfileLabel(profile: string | undefined): string | undefined {
+  switch (profile) {
+    case undefined:
+    case "conductor": return undefined;
+    case "assistant-activite": return "assistant";
+    case "controle-poste": return "contrôle poste";
+    case "builder-generique": return "builder";
+    default: return profile.replace(/-/g, " ");
+  }
+}
+
 /**
  * Derive a repository/workspace display name from a configured project string or path
  * (`ARCH.md §3`): collapses `/.lanes/*` & `/.worktrees/*` worktrees to the repo name,
@@ -1056,6 +1081,7 @@ export function buildRightPanelSnapshot(args: {
     title: string;
     groupKey?: string | undefined;
     groupId?: string | undefined;
+    parentGroupId?: string | undefined;
     isConfiguredGroup?: boolean | undefined;
     permanent?: boolean | undefined;
     managerConvId?: string | undefined;
@@ -1091,6 +1117,7 @@ export function buildRightPanelSnapshot(args: {
     title: g.title,
     ...(g.groupKey !== undefined ? { groupKey: g.groupKey } : {}),
     ...(g.groupId !== undefined ? { groupId: g.groupId } : {}),
+    ...(g.parentGroupId !== undefined ? { parentGroupId: g.parentGroupId } : {}),
     ...(g.isConfiguredGroup !== undefined ? { isConfiguredGroup: g.isConfiguredGroup } : {}),
     ...(g.permanent !== undefined ? { permanent: g.permanent } : {}),
     ...(g.managerConvId !== undefined ? { managerConvId: g.managerConvId } : {}),
@@ -1931,6 +1958,7 @@ type UnifiedAgentNode = Readonly<{
   agentKey: string;
   label: string;
   role: string;
+  profile?: string | undefined;
   status: RightPanelSessionStatus;
   sessionId?: string | undefined;
   convId?: string | undefined;
@@ -1968,6 +1996,7 @@ type TreeEntry =
       explicitGroupKey?: string | undefined;
       title: string;
       displayTitle: string;
+      depth: number;
       expanded: boolean;
       isPersistent: boolean;
       permanent?: boolean | undefined;
@@ -2899,6 +2928,9 @@ export class RightPanelController {
   #visibleActiveSessions(): readonly RightPanelSession[] {
     const ws = this.#snapshot.workspaces[this.activeTabIndex];
     if (!ws || ws.open === false) return [];
+    if (ws.parentGroupId !== undefined && !this.#visiblePortfolioGroups().some(({ group }) => group === ws)) {
+      return [];
+    }
     return ws.sessions;
   }
 
@@ -2914,6 +2946,45 @@ export class RightPanelController {
     const override = this.#consultationExpandedGroups.get(key);
     if (override !== undefined) return override;
     return ws.open !== false;
+  }
+
+  #visiblePortfolioGroups(): Array<{ group: RightPanelWorkspace; depth: number }> {
+    const groups = sortLayoutGroups(this.#snapshot.workspaces);
+    const byId = new Map(groups.filter((g) => g.groupId !== undefined).map((g) => [g.groupId, g]));
+    const parentOf = (group: RightPanelWorkspace) => {
+      if (group.parentGroupId === undefined) return undefined;
+      const parent = byId.get(group.parentGroupId);
+      return parent?.readOnlyReason === undefined && parent?.unsupportedSchemaVersion === undefined
+        ? parent : undefined;
+    };
+    const children = new Map<RightPanelWorkspace, RightPanelWorkspace[]>();
+    const roots: RightPanelWorkspace[] = [];
+    for (const group of groups) {
+      const parent = parentOf(group);
+      const ancestors = new Set([group]);
+      let ancestor = parent;
+      while (ancestor !== undefined && !ancestors.has(ancestor)) {
+        ancestors.add(ancestor);
+        ancestor = parentOf(ancestor);
+      }
+      // A missing parent or a cycle leaves the group accessible at the root.
+      if (parent === undefined || ancestor !== undefined) {
+        roots.push(group);
+      } else {
+        const siblings = children.get(parent) ?? [];
+        siblings.push(group);
+        children.set(parent, siblings);
+      }
+    }
+    const visible: Array<{ group: RightPanelWorkspace; depth: number }> = [];
+    const visit = (group: RightPanelWorkspace, depth: number): void => {
+      visible.push({ group, depth });
+      if (this.#isPortfolioExpanded(group)) {
+        for (const child of children.get(group) ?? []) visit(child, depth + 1);
+      }
+    };
+    for (const root of roots) visit(root, 0);
+    return visible;
   }
 
   #ownershipIndexes(): {
@@ -2993,6 +3064,7 @@ export class RightPanelController {
           agentKey: pin.convId,
           label: live?.mission || pin.label.trim() || "Mission inconnue",
           role,
+          profile: normalizeDisplayProfile(live?.profile ?? pin.profile),
           status: mergedStatus,
           sessionId: live?.id ?? pin.sessionId,
           convId: pin.convId,
@@ -3023,6 +3095,7 @@ export class RightPanelController {
         agentKey: s.id,
         label: s.mission || s.label.trim() || "Mission inconnue",
         role,
+        profile: normalizeDisplayProfile(s.profile),
         status: s.status,
         sessionId: s.id,
         project: proj,
@@ -3047,9 +3120,7 @@ export class RightPanelController {
   #treeEntries(): TreeEntry[] {
     const entries: TreeEntry[] = [];
     const { ownerMap } = this.#ownershipIndexes();
-    const sortedWorkspaces = sortLayoutGroups(this.#snapshot.workspaces);
-
-    sortedWorkspaces.forEach((ws) => {
+    this.#visiblePortfolioGroups().forEach(({ group: ws, depth }) => {
       const wsIndex = this.#snapshot.workspaces.indexOf(ws);
       const groupKey = workspaceKeyOf(ws);
       const explicitGroupKey = ws.groupKey;
@@ -3065,6 +3136,7 @@ export class RightPanelController {
         ...(explicitGroupKey !== undefined ? { explicitGroupKey } : {}),
         title: ws.title,
         displayTitle,
+        depth,
         expanded,
         isPersistent,
         ...(ws.permanent === true ? { permanent: true } : {}),
@@ -3243,9 +3315,11 @@ export class RightPanelController {
           agents: agentsByWs.get(wsName) ?? [],
         };
         // Reuse the projected roles and their existing order (pins first).
-        const conductor = repo.agents.find((agent) => agent.role === "conductor");
-        if (conductor) {
-          emitAgentNode(conductor, true, repo);
+        const owner = repo.agents.find((agent) =>
+          agent.workspace === wsName && (agent.role === "conductor" || agent.role === "control"),
+        );
+        if (owner) {
+          emitAgentNode(owner, true, repo);
         } else {
           entries.push({
             nodeKey: `workspace:${groupKey}:${wsName}`,
@@ -3258,7 +3332,7 @@ export class RightPanelController {
         }
         if (repo.expanded) {
           for (const agent of repo.agents) {
-            if (agent !== conductor) emitAgentNode(agent, true);
+            if (agent !== owner) emitAgentNode(agent, true);
           }
         }
       }
@@ -4012,6 +4086,7 @@ export class RightPanelController {
     }
     const narrow = width <= 34;
     const rows: RenderedListRow[] = [];
+    let groupIndent = "";
     const displayed = this.#snapshot.displayedSessionId ?? this.#snapshot.workspaces
       .flatMap((ws) => [...ws.sessions, ...(ws.pinned ?? [])])
       .filter((session) => session.displayedHere)
@@ -4026,9 +4101,10 @@ export class RightPanelController {
       const rowSgr = isDisplayed ? "\x1b[7m" : isSelected ? (displayed ? "\x1b[4m" : "\x1b[7m") : "";
 
       if (entry.kind === "portfolio") {
+        groupIndent = " ".repeat(Math.min(entry.depth * (narrow ? 1 : 2), Math.floor(width / 4)));
         if (entry.unsupportedSchemaVersion !== undefined) {
           const body = truncate(
-            `! ${entry.displayTitle} (version de schéma ${entry.unsupportedSchemaVersion} non prise en charge)`,
+            `${groupIndent}! ${entry.displayTitle} (version de schéma ${entry.unsupportedSchemaVersion} non prise en charge)`,
             width,
           );
           rows.push({
@@ -4038,7 +4114,7 @@ export class RightPanelController {
           return;
         }
         if (entry.readOnlyReason !== undefined) {
-          const body = truncate(`! ${entry.displayTitle} (${entry.readOnlyReason})`, width);
+          const body = truncate(`${groupIndent}! ${entry.displayTitle} (${entry.readOnlyReason})`, width);
           rows.push({
             text: this.#styleSgr(body, rowSgr || "\x1b[33m"),
             isSelected,
@@ -4051,7 +4127,7 @@ export class RightPanelController {
         const state = entry.expanded ? undefined
           : this.#foldedBranchState(this.#collectAgentsForWorkspace(ws), this.#scopeForEntry(entry, entries));
         const { text } = formatAgentOrSubagentLine({
-          panelStartCol, width, indent: "", foldSymbol: arrow,
+          panelStartCol, width, indent: groupIndent, foldSymbol: arrow,
           title: entry.displayTitle + loadingTag, tags: [], rowSgr,
           sign: this.#stateSign(state), glyphStyle: this.#glyphStyle,
         });
@@ -4080,7 +4156,7 @@ export class RightPanelController {
       }
 
       if (entry.kind === "portfolio-note") {
-        const body = truncate(entry.text, width);
+        const body = truncate(groupIndent + entry.text, width);
         rows.push({
           text: entry.tone === "warn" ? this.#styleSgr(body, "\x1b[33m") : this.#styleSgr(body, "\x1b[2m"),
         });
@@ -4088,7 +4164,7 @@ export class RightPanelController {
       }
 
       if (entry.kind === "workspace") {
-        const indent = narrow ? " " : "  ";
+        const indent = groupIndent + (narrow ? " " : "  ");
         const { repo } = entry;
         const state = repo.expanded ? undefined : this.#foldedBranchState(repo.agents, this.#scopeForEntry(entry, entries));
         const { text } = formatAgentOrSubagentLine({
@@ -4122,18 +4198,20 @@ export class RightPanelController {
         const repo = entry.repo;
         const compactStop = width <= 36 && ag.delegatedChildren.length === 0 &&
           ag.tags.includes("arrêt manuel");
-        const indent = entry.hasWorkspaceParent && !repo
+        const indent = groupIndent + (entry.hasWorkspaceParent && !repo
           ? narrow
             ? "  "
             : "    "
           : narrow
             ? " "
-            : "  ";
+            : "  ");
         const hasChildren = repo ? conductorHasChildren(ag, repo) : ag.delegatedChildren.length > 0;
         const expanded = repo?.expanded ?? entry.delegatedExpanded;
         const foldSymbol = hasChildren ? (expanded ? "▾" : "▸") : undefined;
-        const countSuffix = !repo && hasChildren && !ag.delegatedDegraded
-          ? ` (${ag.delegatedChildren.length})` : "";
+        const profile = repo ? repoProfileLabel(ag.profile) : undefined;
+        const countSuffix = profile
+          ? ` · ${profile}`
+          : !repo && hasChildren && !ag.delegatedDegraded ? ` (${ag.delegatedChildren.length})` : "";
         const delegKey = ag.sessionId ?? ag.agentKey;
         const state = repo && !repo.expanded
           ? this.#foldedBranchState(repo.agents, this.#scopeForEntry(entry, entries))
@@ -4196,7 +4274,7 @@ export class RightPanelController {
       }
 
       if (entry.kind === "extra") {
-        const prefix = entry.hasWorkspaceParent ? (narrow ? "    " : "      ") : "    ";
+        const prefix = groupIndent + (entry.hasWorkspaceParent ? (narrow ? "    " : "      ") : "    ");
         const body = truncate(`${prefix}${entry.extra.text}`, width);
         rows.push({
           text: this.#styleSgr(body, rowSgr),
@@ -4216,13 +4294,13 @@ export class RightPanelController {
 
       if (entry.kind === "subagent") {
         const ch = entry.child;
-        const indent = entry.hasWorkspaceParent
+        const indent = groupIndent + (entry.hasWorkspaceParent
           ? narrow
             ? "    "
             : "      "
           : narrow
             ? "   "
-            : "    ";
+            : "    ");
         const childTags = ch.state === "unavailable" ? ["indisponible"]
           : ch.activationSuspended ? ["suspendu"] : [];
         const formatted = formatAgentOrSubagentLine({
@@ -4251,7 +4329,7 @@ export class RightPanelController {
 
       if (entry.kind === "restorable-expander") {
         const arrow = entry.expanded ? "▾" : "▸";
-        const body = truncate(`  ${arrow} ${entry.header}`, width);
+        const body = truncate(`${groupIndent}  ${arrow} ${entry.header}`, width);
         rows.push({
           text: this.#styleSgr(body, rowSgr),
           hit: {
@@ -4267,7 +4345,7 @@ export class RightPanelController {
 
       if (entry.kind === "restorable-archive") {
         const arrow = entry.expanded ? "▾" : "▸";
-        const body = truncate(`    ${arrow} ${entry.header}`, width);
+        const body = truncate(`${groupIndent}    ${arrow} ${entry.header}`, width);
         rows.push({
           text: this.#styleSgr(body, rowSgr),
           hit: {
@@ -4283,7 +4361,7 @@ export class RightPanelController {
 
       // restorable row
       const row = entry.row;
-      const body = truncate(restorableRowLine(entry.indent, row, width), width);
+      const body = truncate(restorableRowLine(groupIndent + entry.indent, row, width), width);
       rows.push({
         text: this.#styleSgr(body, rowSgr),
         ...(row.relaunch !== undefined &&
@@ -5028,7 +5106,7 @@ export class RightPanelController {
 
     if (event.type === "tab") {
       this.#focusZone = "tree";
-      const sorted = sortLayoutGroups(this.#snapshot.workspaces);
+      const sorted = this.#visiblePortfolioGroups().map(({ group }) => group);
       const n = sorted.length;
       if (n > 0) {
         const currentWs = this.#snapshot.workspaces[this.activeTabIndex];
