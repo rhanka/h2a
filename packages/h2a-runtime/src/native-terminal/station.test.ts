@@ -1041,7 +1041,7 @@ class Harness {
     const sessions = this.lastSnapshot().workspaces.flatMap((workspace) => workspace.sessions);
     const agentOf = (text: string) =>
       sessions.find((session) =>
-        new RegExp(`^\\s*\\S+\\s?·\\s?${escapeRegExp(session.label)}(?=\\s|$|\\[|…)`).test(text),
+        new RegExp(`^\\s*(?:[▾▸] )?${escapeRegExp(session.label)}(?=\\s|$|\\[|…)`).test(text),
       );
     const sameExtra = (text: string, extraText: string): boolean => {
       const shown = text.trim();
@@ -5776,7 +5776,7 @@ describe("L2 — sub-agents visible collapsed without launching or opening termi
         expect(rendered).toContain("▾");
         // The ▶ icon (displayed here, inc5-6) sits by the state dot: the title
         // gives way before the role and the count (ARCH r4 §3 L4).
-        expect(rendered).toMatch(/agent · conduc\S* \(2\)/);
+        expect(rendered).toMatch(/conduc\S* \(2\)/);
         expect(rendered).toContain("▶");
         expect(rendered).not.toContain("[ici]");
         expect(rendered).toContain("sub-1");
