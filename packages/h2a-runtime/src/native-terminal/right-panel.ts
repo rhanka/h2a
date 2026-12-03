@@ -2168,11 +2168,12 @@ const trackBadgesFr: Readonly<Record<string, string>> = {
 };
 
 function formatAgentOrSubagentLine(args: {
+  panelStartCol: number;
   width: number;
   indent: string;
   foldSymbol?: string | undefined;
   reserveFold?: boolean | undefined;
-  cliMark?: { glyph: string; width: number } | undefined;
+  cliMark?: string | undefined;
   title: string;
   minTitleCols?: number | undefined;
   countSuffix?: string | undefined;
@@ -2183,6 +2184,7 @@ function formatAgentOrSubagentLine(args: {
   glyphStyle: RightPanelGlyphStyle;
 }): { text: string; foldEndRelCol: number } {
   const {
+    panelStartCol,
     width,
     indent,
     foldSymbol,
@@ -2203,7 +2205,8 @@ function formatAgentOrSubagentLine(args: {
 
   const { icons, labels } = iconizeRowTags(tags, glyphStyle);
   let rightIcons = icons;
-  const suffixWidth = 1 + (cliMark ? 2 : 0);
+  const markSlotWidth = cliMark ? 3 : 0; // Two emoji cells, then one blank cell.
+  const suffixWidth = markSlotWidth + 1;
   const foldStr = foldSymbol ? `${foldSymbol} ` : reserveFold ? "  " : "";
   const foldEndRelCol = foldSymbol ? indent.length + panelDisplayColumns(foldSymbol) : 0;
   const prefix = `${indent}${foldStr}`;
@@ -2221,12 +2224,14 @@ function formatAgentOrSubagentLine(args: {
   const leftStyle = rowSgr + (elsewhere ? "\x1b[2m" : "");
   const usedCols = panelDisplayColumns(leftText);
   const gap = Math.max(minGap, width - usedCols - rightWidth());
-  // A terminal may advance one cell for an emoji presentation that still draws
-  // into the second cell. Keep the whole mark slot to the left of the sign.
-  const mark = cliMark ? cliMark.glyph + " ".repeat(2 - cliMark.width) : "";
+  // Paint clears the row first. Leave the gap untouched and position both
+  // glyphs absolutely: VTE can draw a two-cell emoji while advancing only one.
+  const signCol = panelStartCol + width - 1;
+  const mark = cliMark ? `\x1b[${signCol - markSlotWidth}G${cliMark}` : "";
+  const state = sign ? `\x1b[${signCol}G${sign.styled}` : applySgr(" ", rowSgr);
   return {
     text: applySgr(leftText + " ".repeat(gap), leftStyle) +
-      rightIcons.map((i) => i.styled).join("") + mark + (sign?.styled ?? applySgr(" ", rowSgr)),
+      rightIcons.map((i) => i.styled).join("") + mark + state,
     foldEndRelCol,
   };
 }
@@ -3973,11 +3978,11 @@ export class RightPanelController {
     return state === undefined ? undefined : stateSign(state, this.#glyphStyle, this.#glyphWidthOracle);
   }
 
-  #cliMark(tool: string | undefined): { glyph: string; width: number } | undefined {
+  #cliMark(tool: string | undefined): string | undefined {
     if (!tool || !Object.hasOwn(CLI_MARKS, tool)) return undefined;
     const glyph = CLI_MARKS[tool]!;
     const width = checkedGlyphWidth(glyph, this.#glyphWidthOracle);
-    return width === 1 || width === 2 ? { glyph, width } : undefined;
+    return width === 1 || width === 2 ? glyph : undefined;
   }
 
   #buildTreeRows(width: number, panelStartCol: number): RenderedListRow[] {
@@ -4024,7 +4029,7 @@ export class RightPanelController {
         const loadingTag = ws.loaded === false || ws.hydrationState === "loading" ? " …" : "";
         const state = entry.expanded ? undefined : this.#foldedBranchState(this.#collectAgentsForWorkspace(ws));
         const { text } = formatAgentOrSubagentLine({
-          width, indent: "", foldSymbol: arrow,
+          panelStartCol, width, indent: "", foldSymbol: arrow,
           title: entry.displayTitle + loadingTag, tags: [], rowSgr,
           sign: this.#stateSign(state), glyphStyle: this.#glyphStyle,
         });
@@ -4065,7 +4070,7 @@ export class RightPanelController {
         const { repo } = entry;
         const state = repo.expanded ? undefined : this.#foldedBranchState(repo.agents);
         const { text } = formatAgentOrSubagentLine({
-          width, indent, foldSymbol: repo.expanded ? "▾" : "▸",
+          panelStartCol, width, indent, foldSymbol: repo.expanded ? "▾" : "▸",
           title: repo.name, tags: [], rowSgr,
           sign: this.#stateSign(state), glyphStyle: this.#glyphStyle,
         });
@@ -4113,6 +4118,7 @@ export class RightPanelController {
           : this.#agentState(ag, !repo && !entry.delegatedExpanded);
         const title = repo && ag.label !== repo.name ? `${repo.name} · ${ag.label}` : ag.label;
         const formatted = formatAgentOrSubagentLine({
+          panelStartCol,
           width,
           indent,
           foldSymbol,
@@ -4198,6 +4204,7 @@ export class RightPanelController {
         const childTags = ch.state === "unavailable" ? ["indisponible"]
           : ch.activationSuspended ? ["suspendu"] : [];
         const formatted = formatAgentOrSubagentLine({
+          panelStartCol,
           width,
           indent,
           cliMark: this.#cliMark(ch.tool),
@@ -4273,6 +4280,7 @@ export class RightPanelController {
   }
 
   #buildBottomRows(
+    panelStartCol: number,
     width: number,
     scope: ResolvedScopeContext | undefined,
   ): RenderedListRow[] {
@@ -4314,6 +4322,7 @@ export class RightPanelController {
         const isSelected = this.#focusZone === "bottom" && idx === this.#selectedBottomIndex;
         const level = resolveDecisionLevel(d);
         const { text } = formatAgentOrSubagentLine({
+          panelStartCol,
           width,
           indent: "",
           title: `${DECISION_LEVEL_LABEL[level]} · ${d.title}`,
@@ -4522,7 +4531,7 @@ export class RightPanelController {
 
     const scope = this.#resolveSelectedScope();
     const treeRows = this.#buildTreeRows(width, panelStartCol);
-    const bottomRows = this.#buildBottomRows(width, scope);
+    const bottomRows = this.#buildBottomRows(panelStartCol, width, scope);
 
     const { hasFooterRow, hasDivider, bottomHeight, topViewportRows } = this.#layoutRows(panelRows);
     const hintLines = hasFooterRow ? this.#hintLines(width, panelRows) : [];
@@ -4669,9 +4678,10 @@ export class RightPanelController {
 
   #ensureSelectedRowVisible(): void {
     const geom = this.geometry();
-    const width = Math.max(1, panelColumns(geom).contentWidth);
+    const { contentStart, contentWidth } = panelColumns(geom);
+    const width = Math.max(1, contentWidth);
     if (this.#focusZone === "bottom") {
-      const bottomRows = this.#buildBottomRows(width, this.#resolveSelectedScope());
+      const bottomRows = this.#buildBottomRows(contentStart, width, this.#resolveSelectedScope());
       const selIdx = bottomRows.findIndex((r) => r.isSelected === true);
       if (selIdx < 0) return;
       const vp = Math.max(1, this.#lastBottomViewportRows);
