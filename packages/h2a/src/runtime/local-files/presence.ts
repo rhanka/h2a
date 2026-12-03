@@ -36,7 +36,7 @@ import {
 } from "./paths.js";
 import { sweepOrphanFiles } from "./orphan-gc.js";
 import { randomBytes } from "node:crypto";
-import { rememberRecipient } from "./recipient-hints.js";
+import { listRecipientHints, rememberRecipient } from "./recipient-hints.js";
 
 export interface PresenceWriteResult {
   /** Absolute path of the presence file on disk. */
@@ -220,6 +220,18 @@ export function listPresence(
   options: ListPresenceOptions = {},
 ): H2ASession[] {
   return listPresenceWithDiagnostics(root, options).sessions;
+}
+
+export function listRecipientEvidence(root: string) {
+  return [...listRecipientHints(root), ...listPresence(root, { includeExpired: true, sweep: false })];
+}
+
+/** Fresh mirrored records carry remote PIDs. Probe only local owners. */
+export function hasLivePresenceOwner(session: H2ASession): boolean {
+  const cliPid = session.launchContext?.nativePty?.cliPid;
+  return session.mirroredAt !== undefined ||
+    (session.pid !== undefined && Number.isSafeInteger(session.pid) && defaultPidAlive(session.pid) &&
+      (cliPid === undefined || defaultPidAlive(cliPid)));
 }
 
 /**
