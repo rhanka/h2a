@@ -1,5 +1,5 @@
 import nodeTest from 'node:test';
-const test = (name, fn) => { if (!process.env.MH_L3_CASE || process.env.MH_L3_CASE === name) nodeTest(name, fn); };
+const test = (name, ...args) => { if (!process.env.MH_L3_CASE || process.env.MH_L3_CASE === name) nodeTest(name, ...args); };
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { join } from 'node:path';
@@ -55,38 +55,185 @@ test('real central should keep one activation past its lease and resume with fen
   } finally { await central?.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('real central should resume an initialize reply lost after admission without creating another activation', async t => {
-  const dir = fs.mkdtempSync(join(tmpdir(), 'mh-l3-init-ack-')); let source, running, reader;
-  const abort = new AbortController(), input = new PassThrough(), output = new PassThrough();
-  let dropped = false; const original = http.createServer;
-  t.mock.method(http, 'createServer', handler => original((req, res) => {
+for (const cut of ['initialize', 'resume', 'initialized notification']) {
+  const name = cut === 'initialize'
+    ? 'real central should resume an initialize reply lost after admission without creating another activation'
+    : `real central should recover a lost ${cut} reply without creating another activation`;
+  test(name, async t => {
+    const dir = fs.mkdtempSync(join(tmpdir(), 'mh-l3-init-ack-')); let source, running, reader;
+    const abort = new AbortController(), input = new PassThrough(), output = new PassThrough();
+    let droppedInit = false, droppedResume = false, droppedNotification = false;
+    const original = http.createServer;
+    t.mock.method(http, 'createServer', handler => original((req, res) => {
+      const end = res.end.bind(res);
+      res.end = function(bytes, ...rest) {
+        if (req.method === 'POST' && bytes) {
+          const body = JSON.parse(bytes.toString()).payload?.body;
+          if (cut !== 'initialized notification' && !droppedInit && req.url === '/mcp' && body?.result?.protocolVersion) {
+            droppedInit = true; res.destroy(); return res;
+          }
+          if (cut === 'resume' && !droppedResume && req.url === '/_h2a-central/resume' && body?.transportEpoch === 2) {
+            droppedResume = true; res.destroy(); return res;
+          }
+          if (cut === 'initialized notification' && !droppedNotification && req.url === '/mcp' && res.statusCode === 202) {
+            droppedNotification = true; res.destroy(); return res;
+          }
+        }
+        return end(bytes, ...rest);
+      };
+      handler(req, res);
+    })); syncBuiltinESMExports();
+    try {
+      const root = join(dir, 'store'), runtimeBase = join(dir, 'run'); fs.mkdirSync(runtimeBase, { mode: 0o700 });
+      source = await startCentralMcpServer({ root, runtimeBase, physicalPrefix: dir });
+      const attachment = captureCentralAttachment(root, dir, { host: 'claude' }, { CLAUDE_CODE_SESSION_ID: 'lost-initialize' });
+      const frames = []; reader = createInterface({ input: output }); reader.on('line', line => frames.push(JSON.parse(line)));
+      running = bridgeCentralMcpStdio({ endpoint: source.endpoint, runtimeBase, stdin: input, stdout: output, signal: abort.signal, attachment });
+      input.write(JSON.stringify({ jsonrpc: '2.0', id: 'init', method: 'initialize', params: { protocolVersion: '2025-06-18' } }) + '\n');
+      const deadline = Date.now() + 8_000;
+      let pingId = 0;
+      while (!frames.some(f => typeof f.id === 'number' && f.result) && Date.now() < deadline) {
+        if (pingId === 0 || frames.some(f => f.id === pingId)) {
+          input.write(JSON.stringify({ jsonrpc: '2.0', id: ++pingId, method: 'ping' }) + '\n');
+        }
+        await new Promise(r => setTimeout(r, 50));
+      }
+      assert.ok(frames.some(f => typeof f.id === 'number' && f.result), JSON.stringify(frames));
+      assert.equal(droppedInit, cut !== 'initialized notification');
+      assert.equal(droppedResume, cut === 'resume');
+      assert.equal(droppedNotification, cut === 'initialized notification');
+      const m = readState(source.markerPath, 'marker').value;
+      const status = await (await authenticatedHttpRequest(source.markerPath, m, new URL('/_h2a-central/status', source.endpoint))).json();
+      assert.equal(status.attachments, 1);
+      assert.equal(status.transports[0].transportEpoch, cut === 'initialized notification' ? 1 : 2);
+      assert.equal(fs.readdirSync(m.stateDirectory).filter(n => n.startsWith('ownership-')).length, 1);
+    } finally {
+      abort.abort(); input.end(); await running; reader?.close(); output.end();
+      t.mock.restoreAll(); syncBuiltinESMExports(); await source?.stop(); fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+async function pingEventually(frames, send, prefix, ready = () => true) {
+  const deadline = Date.now() + 8_000;
+  let number = 0, id;
+  while (Date.now() < deadline) {
+    const reply = frames.find(frame => frame.id === id);
+    if (reply?.result && ready()) return;
+    if (!id || reply) {
+      id = `${prefix}-${++number}`;
+      send({ id, method: 'ping' });
+    }
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.fail(`${prefix} did not answer ping: ${JSON.stringify(frames.slice(-4))}`);
+}
+
+test('shim should replay the same resume after its reply is lost', { timeout: 20_000 }, async t => {
+  const dir = fs.mkdtempSync(join(tmpdir(), 'mh-l3-resume-ack-'));
+  const root = join(dir, 'store'), runtimeBase = join(dir, 'run');
+  const abort = new AbortController(), stdin = new PassThrough(), stdout = new PassThrough();
+  const frames = [], reader = createInterface({ input: stdout });
+  reader.on('line', line => frames.push(JSON.parse(line)));
+  const attachment = captureCentralAttachment(root, dir, { host: 'claude' }, { CLAUDE_CODE_SESSION_ID: 'replay-resume' });
+  let central, running, notificationStream, dropped = false, replayed = false;
+  const createServer = http.createServer;
+  t.mock.method(http, 'createServer', handler => createServer((req, res) => {
+    const flushHeaders = res.flushHeaders.bind(res);
+    res.flushHeaders = () => {
+      flushHeaders();
+      if (req.url === '/mcp') notificationStream ??= res;
+    };
     const end = res.end.bind(res);
-    res.end = function(bytes, ...rest) {
-      if (!dropped && req.method === 'POST' && req.url === '/mcp' && bytes) {
-        try { if (JSON.parse(bytes.toString()).payload?.body?.result?.protocolVersion) { dropped = true; res.destroy(); return res; } } catch { /* not an initialize response */ }
+    res.end = (bytes, ...rest) => {
+      if (req.url === '/_h2a-central/resume' && bytes && JSON.parse(bytes.toString()).payload?.body?.transportEpoch === 2) {
+        if (!dropped) {
+          dropped = true;
+          // Model a newly observed instance while the old resume reply is in flight.
+          attachment.expectedInstance = 'claude:replay-resume:observed';
+          res.destroy();
+          return res;
+        }
+        replayed = true;
       }
       return end(bytes, ...rest);
     };
     handler(req, res);
-  })); syncBuiltinESMExports();
+  }));
+  syncBuiltinESMExports();
+  const send = value => stdin.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n');
   try {
-    const root = join(dir, 'store'), runtimeBase = join(dir, 'run'); fs.mkdirSync(runtimeBase, { mode: 0o700 });
-    source = await startCentralMcpServer({ root, runtimeBase, physicalPrefix: dir });
-    const attachment = captureCentralAttachment(root, dir, { host: 'claude' }, { CLAUDE_CODE_SESSION_ID: 'lost-initialize' });
-    const frames = []; reader = createInterface({ input: output }); reader.on('line', line => frames.push(JSON.parse(line)));
-    running = bridgeCentralMcpStdio({ endpoint: source.endpoint, runtimeBase, stdin: input, stdout: output, signal: abort.signal, attachment });
-    input.write(JSON.stringify({ jsonrpc: '2.0', id: 'init', method: 'initialize', params: { protocolVersion: '2025-06-18' } }) + '\n');
-    input.write(JSON.stringify({ jsonrpc: '2.0', id: 'ping', method: 'ping' }) + '\n');
-    for (let i = 0; !frames.some(f => f.id === 'ping') && i < 200; i++) await new Promise(r => setTimeout(r, 5));
-    assert.ok(frames.find(f => f.id === 'ping')?.result, JSON.stringify(frames));
-    assert.equal(dropped, true, 'the actual signed initialize result must have been lost');
-    const m = readState(source.markerPath, 'marker').value;
-    const status = await (await authenticatedHttpRequest(source.markerPath, m, new URL('/_h2a-central/status', source.endpoint))).json();
-    assert.equal(status.attachments, 1); assert.equal(status.transports[0].transportEpoch, 2);
-    assert.equal(fs.readdirSync(m.stateDirectory).filter(n => n.startsWith('ownership-')).length, 1);
+    fs.mkdirSync(runtimeBase, { mode: 0o700 });
+    central = await startCentralMcpServer({ root, runtimeBase, physicalPrefix: dir });
+    running = bridgeCentralMcpStdio({ runtimeBase, stdin, stdout, attachment, signal: abort.signal });
+    send({ id: 'init', method: 'initialize', params: { protocolVersion: '2025-06-18' } });
+    await pingEventually(frames, send, 'initial', () => Boolean(notificationStream));
+    notificationStream.destroy();
+    await pingEventually(frames, send, 'resumed', () => replayed);
+    assert.equal(dropped, true, 'the server must have committed the resume');
+    assert.equal(replayed, true, 'the same attempt must be acknowledged after its reply was lost');
+    const marker = readState(central.markerPath, 'marker').value;
+    const status = await (await authenticatedHttpRequest(central.markerPath, marker, new URL('/_h2a-central/status', central.endpoint))).json();
+    assert.equal(status.attachments, 1);
+    assert.equal(status.transports[0].transportEpoch, 2);
   } finally {
-    abort.abort(); input.end(); await running; reader?.close(); output.end();
-    t.mock.restoreAll(); syncBuiltinESMExports(); await source?.stop(); fs.rmSync(dir, { recursive: true, force: true });
+    abort.abort(); stdin.end(); await running; reader.close(); stdout.end();
+    await central?.stop(); t.mock.restoreAll(); syncBuiltinESMExports(); fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('shim should retry a live replacement after initialize and ping time out', async t => {
+  const dir = fs.mkdtempSync(join(tmpdir(), 'mh-l3-busy-successor-'));
+  const root = join(dir, 'store'), runtimeBase = join(dir, 'run');
+  const abort = new AbortController(), stdin = new PassThrough(), stdout = new PassThrough();
+  const frames = [], reader = createInterface({ input: stdout });
+  reader.on('line', line => frames.push(JSON.parse(line)));
+  let source, successor, running;
+  let startingSuccessor = false;
+  let stalledInitialize = false, stalledPing = false, successorEnsures = 0;
+  const createServer = http.createServer;
+  t.mock.method(http, 'createServer', handler => {
+    const replacement = startingSuccessor;
+    return createServer((req, res) => {
+      if (replacement) {
+        if (!stalledInitialize && req.url.startsWith('/_h2a-central/control-challenge/')) {
+          stalledInitialize = true;
+          return;
+        }
+        if (stalledInitialize && !stalledPing && req.url === '/_h2a-central/ping') {
+          stalledPing = true;
+          return;
+        }
+      }
+      handler(req, res);
+    });
+  });
+  syncBuiltinESMExports();
+
+  const send = value => stdin.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n');
+  try {
+    fs.mkdirSync(runtimeBase, { mode: 0o700 });
+    const options = { root, runtimeBase, physicalPrefix: dir };
+    source = await startCentralMcpServer(options);
+    const attachment = captureCentralAttachment(root, dir, { host: 'claude' }, { CLAUDE_CODE_SESSION_ID: 'busy-successor' });
+    running = bridgeCentralMcpStdio({ runtimeBase, stdin, stdout, attachment, signal: abort.signal, ensure: async () => {
+      if (successor) successorEnsures++;
+      throw new Error('fixture has no alternate starter');
+    } });
+    send({ id: 'init', method: 'initialize', params: { protocolVersion: '2025-06-18' } });
+    await pingEventually(frames, send, 'source');
+    await source.stop();
+    startingSuccessor = true;
+    successor = await startCentralMcpServer(options);
+    assert.notEqual(successor.generation, source.generation);
+    await pingEventually(frames, send, 'successor');
+    assert.equal(stalledInitialize, true);
+    assert.equal(stalledPing, true);
+    assert.equal(successorEnsures, 0, 'the longer handshake must take priority over a new ensure');
+  } finally {
+    abort.abort(); stdin.end(); await running; reader.close(); stdout.end();
+    await successor?.stop(); await source?.stop();
+    t.mock.restoreAll(); syncBuiltinESMExports(); fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
