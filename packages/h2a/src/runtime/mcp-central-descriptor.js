@@ -213,6 +213,30 @@ export const embeddedTools = [
     }
   },
   {
+    "name": "h2a_identity_quarantine",
+    "description": "Inspect identity commit slots in this MCP store. Dry-run by default. Apply requires an explicit owner-signed identity.quarantine grant for the live MCP signer. Without slots, apply moves redundant slots. Name poisoned slots explicitly to move them. Selected files keep their bytes and a signed audit records the move.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "apply": {
+          "type": "boolean",
+          "default": false
+        },
+        "slots": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}\\.(genesis|[0-9a-f]{64})\\.json$"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "h2a_open_negotiation",
     "description": "Open a new negotiation. The record is persisted under negotiations/<id>/state.json.",
     "inputSchema": {

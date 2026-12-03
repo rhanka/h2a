@@ -25,18 +25,34 @@ export interface PreparedBindingSlot { sha256:string; receipt?:PossessionReceipt
 export type PreparedBindingSlots = Map<string,PreparedBindingSlot>;
 const journal = (dir: string): string => join(dir, 'bindings.jsonl');
 
-function lines(dir: string): string[] {
-  if (!existsSync(journal(dir))) return [];
+export const neutralizedBindingTails = (dir: string): string => join(dir, 'bindings.neutralized');
+
+export function readBindingJournal(dir: string) {
+  if (!existsSync(journal(dir))) return { records: [], tail: 0 };
   const bytes = readFileSync(journal(dir));
-  const records = new Set<string>();
+  const markers = neutralizedBindingTails(dir);
+  const hasMarkers = existsSync(markers);
+  const records: Array<{ bytes: Buffer; offset: number; number: number }> = [];
+  let offset = 0;
+  let number = 0;
   for (let start = 0, end = bytes.indexOf(0x0a); end !== -1; start = end + 1, end = bytes.indexOf(0x0a, start)) {
-    if (start === end) continue;
-    const record = bytes.subarray(start, end + 1);
+    offset = end + 1;
+    number++;
+    if (hasMarkers && existsSync(join(markers, `${start}.${digestBytes(bytes.subarray(start, end))}`))) continue;
+    records.push({ bytes: bytes.subarray(start, offset), offset: start, number });
+  }
+  return { records, tail: bytes.length - offset };
+}
+
+function lines(dir: string): string[] {
+  const records: string[] = [];
+  for (const { bytes: record } of readBindingJournal(dir).records) {
+    if (record.length === 1) continue;
     const line = record.toString('utf8');
     // A lossy decode cannot attest byte equality with a slot's JSON line.
-    if (!line.includes('\uFFFD') || Buffer.from(line).equals(record)) records.add(line);
+    if (!line.includes('\uFFFD') || Buffer.from(line).equals(record)) records.push(line);
   }
-  return [...records];
+  return records;
 }
 function keyOf(line: string): string | undefined {
   try { const row = JSON.parse(line); return typeof row.host === 'string' && typeof row.providerSessionId === 'string' ? bindingKeyHash(row.host, row.providerSessionId) : undefined; }
@@ -54,17 +70,25 @@ export function pendingBindingWinner(dir: string, kh: string): Record<string,str
   const commits=join(dir,'commits');if(!existsSync(commits))return undefined;
   const candidates=readdirSync(commits).filter(name=>name.startsWith(kh+'.') && name.endsWith('.json'));
   if(!candidates.length)return undefined;
-  const complete=new Set(lines(dir).map(bindingLineId));
+  const records = lines(dir);
+  const complete = new Set(records);
   const slots=candidates.map(name=>{
     try{const slot=JSON.parse(readFileSync(join(commits,name),'utf8')) as BindingCommitSlot;
       if(slot.kh!==kh || !slot.line.endsWith('\n') || bindingLineId(slot.line)!==slot.lineId)throw new Error();
       return slot;
     }catch{throw new BindingCommitIntegrityError('pending winner incomplete or incoherent');}
-  }).filter(slot=>!complete.has(slot.lineId));
-  if(!slots.length)return undefined;
-  const tip=slots.find(slot=>!slots.some(next=>next.pred===slot.lineId));
-  if(!tip)throw new BindingCommitIntegrityError('pending winner chain cyclic');
-  return JSON.parse(tip.line);
+  }).filter(slot=>!complete.has(slot.line));
+  const last = records.reverse().find(line => keyOf(line) === kh);
+  let pred = last === undefined ? 'genesis' : bindingLineId(last);
+  let winner: BindingCommitSlot | undefined;
+  const byPred = new Map(slots.map(slot => [slot.pred, slot]));
+  while (byPred.has(pred)) {
+    const next = byPred.get(pred)!;
+    byPred.delete(pred);
+    winner = next;
+    pred = next.lineId;
+  }
+  return winner && JSON.parse(winner.line);
 }
 
 /** Cold possession preparation happens before election/normal possession. */
@@ -109,7 +133,19 @@ export function repairBindingSlots(dir: string, held: () => boolean, prepared: P
   const pending: BindingCommitSlot[] = [];
   const names = readdirSync(commits).filter(name => !name.includes('.tmp.') && !prepared.get(name)?.excluded);
   if (!names.length) return isolated;
-  const complete = new Set(lines(dir));
+  const records = lines(dir);
+  const complete = new Set(records);
+  const latestByKey = new Map<string, string>();
+  const confirmedByKey = new Map<string, Set<string>>();
+  for (const line of records) {
+    const kh = keyOf(line);
+    if (!kh) continue;
+    const id = bindingLineId(line);
+    latestByKey.set(kh, id);
+    const confirmed = confirmedByKey.get(kh) ?? new Set(['genesis']);
+    confirmed.add(id);
+    confirmedByKey.set(kh, confirmed);
+  }
   for (const name of names) {
     if (!/^[0-9a-f]{32}\.(genesis|[0-9a-f]{64})\.json$/.test(name)) throw new BindingCommitIntegrityError('unsupported slot name');
     let slot: BindingCommitSlot;
@@ -124,6 +160,8 @@ export function repairBindingSlots(dir: string, held: () => boolean, prepared: P
     // The fence has already synced the journal. A committed slot needs no proof
     // and must not prevent replay of a pending successor for the same key.
     if (complete.has(slot.line)) continue;
+    const latest = latestByKey.get(slot.kh);
+    if (latest !== undefined && slot.pred !== latest && confirmedByKey.get(slot.kh)?.has(slot.pred)) continue;
     if (!hasCurrentSlotProof(dirname(dir), slot, preparation)) {
       isolated.add(slot.kh);
       continue;
@@ -132,14 +170,12 @@ export function repairBindingSlots(dir: string, held: () => boolean, prepared: P
     pending.push(slot);
   }
   for (let i = pending.length - 1; i >= 0; i--) if (isolated.has(pending[i].kh)) pending.splice(i, 1);
-  const byKey = new Map<string, Set<string>>();
-  for (const line of complete) { const kh = keyOf(line); if (kh) { const ids = byKey.get(kh) ?? new Set(); ids.add(bindingLineId(line)); byKey.set(kh, ids); } }
   while (pending.length) {
-    const i = pending.findIndex(slot => slot.pred === 'genesis' || byKey.get(slot.kh)?.has(slot.pred));
-    if (i < 0) throw new BindingCommitIntegrityError('slot predecessor missing or cyclic');
+    const i = pending.findIndex(slot => slot.pred === (latestByKey.get(slot.kh) ?? 'genesis'));
+    if (i < 0) throw new BindingCommitIntegrityError('slot predecessor missing, superseded or cyclic');
     const [slot] = pending.splice(i, 1);
     if (!complete.has(slot.line)) { requireHeld(held); appendDurable(journal(dir), slot.line, held); complete.add(slot.line); }
-    const ids = byKey.get(slot.kh) ?? new Set(); ids.add(slot.lineId); byKey.set(slot.kh, ids);
+    latestByKey.set(slot.kh, slot.lineId);
   }
   return isolated;
 }
@@ -147,8 +183,10 @@ export function repairBindingSlots(dir: string, held: () => boolean, prepared: P
 function hasCurrentSlotProof(root: string, slot: BindingCommitSlot, preparation: PreparedBindingSlot): boolean {
   const row = JSON.parse(slot.line);
   const receipt = preparation.receipt;
-  return !isFallbackProviderSessionId(row.providerSessionId) && slot.proof?.instance === row.instance &&
-    receipt !== undefined && isPreparedPossession(receipt) && receiptMatches(root, receipt);
+  if (isFallbackProviderSessionId(row.providerSessionId) || slot.proof?.instance !== row.instance ||
+      !receipt || !isPreparedPossession(receipt)) return false;
+  if (!receiptMatches(root, slot.proof, true) || !receiptMatches(root, receipt)) throw new BindingFenceStaleError();
+  return true;
 }
 
 export function commitBinding(dir: string, row: { host: string; providerSessionId: string; instance: string; agentUuid: string; workspaceId: string; at: string },

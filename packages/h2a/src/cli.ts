@@ -191,6 +191,7 @@ import {
 } from "./runtime/local-files/index.js";
 import { messageBackend, sendMessage } from "./runtime/send.js";
 import { inspectIdentitySlots, quarantineIdentitySlots, IdentityQuarantineRefusedError, RECONNECT_HINT } from "./runtime/identity/quarantine.js";
+import { writeQuarantineGrant } from "./runtime/identity/quarantine-grant.js";
 import {
   getActiveMcpTrace,
   H2A_MCP_READY_FILE_ENV,
@@ -566,6 +567,7 @@ export function renderCliHelp(
     "  h2a conductor-launch-check [--workspace <id|path>] [--root <path>] [--idle-ms <ms>]   (DRY-RUN: polls track workspace-activity; recommends launching a conductor if work is stalled and none is live — h2a does NOT spawn; launch parked pending spawn policy + remote)",
     "  h2a conductor-launch --workspace <id|path> [--root <path>] [--idle-ms <ms>] [--confirm] [--remote <instance>] [--instance <self>]   (D3 EMIT: if stalled+no conductor, emits a launch-REQUEST envelope to a live remote agent — gated by --confirm + 1/30min/workspace cap; h2a NEVER spawns; remote does the actual spawn)",
     "  h2a doctor [--root <path>] [--scan <dir>] [--prune] [--repair] [--dry-run] [--host <name>] [--skip-hosts] [--guard on|off] [--lifecycle on|off] [--workspace-scope on|off] [--identity-quarantine [--apply] [--include-slot <name>[,<name>]]]   (--identity-quarantine diagnoses crash-orphaned identity binding slots read-only; --apply, owner terminal only, moves redundant slots and orphan tmp names to identity/commits.quarantine/<stamp>/; --repair converges detected host components; --repair --dry-run reports host findings/actions without changing them; --prune deletes host-less/phantom/orphan inbox dirs + stray buses; dry-run by default)",
+    "  h2a doctor --identity-quarantine [--root <path>] --owner-signing-key <pem> (--grant-operator <instance> --grant-until <ISO date> | --revoke-operator <grant-id>)   (owner terminal only; manage the MCP operator grant)",
     "  h2a keepalive [--root <path>] [--interval <ms>] [--once]   (external keepalive prober — refreshes presence for agents whose tmux pane is still alive)",
     "  h2a rename --instance <id> --name <name> [--root <path>]   (set a live session's display name so peers can find it via discover --name)",
     "  h2a status [--root <path>] [--scope <s>] [--instance <i>]",
@@ -6456,6 +6458,32 @@ function ownerTerminalRefusal(options: H2ACliOptions): string | undefined {
 function cmdDoctorIdentityQuarantine(flags: Record<string, string>, streams: H2ACliStreams, options: H2ACliOptions): number {
   const root = resolveRoot(flags, streams.cwd ?? (() => process.cwd()));
   const apply = flags.apply === "true";
+  const grant = flags["grant-operator"];
+  const revoke = flags["revoke-operator"];
+  const ownerKey = flags["owner-signing-key"];
+  const expiry = flags["grant-until"];
+  if (grant || revoke || ownerKey || expiry) {
+    const refusal = ownerTerminalRefusal(options);
+    if (refusal) {
+      streams.stderr.write(`h2a doctor --identity-quarantine: grant changes require the owner's interactive terminal (${refusal}).\n`);
+      return 2;
+    }
+    if (!ownerKey || ownerKey === "true" || apply || flags["dry-run"] || flags["include-slot"] ||
+        (grant ? grant === "true" || revoke || !expiry || expiry === "true" : !revoke || revoke === "true" || expiry)) {
+      streams.stderr.write("Usage: h2a doctor --identity-quarantine --root <store> --owner-signing-key <pem> (--grant-operator <instance> --grant-until <ISO date> | --revoke-operator <grant-id>)\n");
+      return 2;
+    }
+    try {
+      const store = createLocalStore({ root, initialize: false });
+      const result = writeQuarantineGrant(store, readFileSync(ownerKey, "utf8"),
+        grant ? { instance: grant, expiresAt: expiry } : { revoke });
+      streams.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      return 0;
+    } catch (error) {
+      streams.stderr.write(`h2a doctor --identity-quarantine: ${(error as Error).message}\n`);
+      return 2;
+    }
+  }
   if (apply && flags["dry-run"] === "true") {
     streams.stderr.write("h2a doctor --identity-quarantine: --apply and --dry-run are exclusive (dry-run is the default)\n");
     return 2;
