@@ -353,6 +353,35 @@ describe("single tree state sign", () => {
     }
   });
 
+  it("should show the most severe descendant sign when the activity is folded", () => {
+    const activityId = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    const childId = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+    for (const blockedByDecision of [false, true]) {
+      const snapshot = buildRightPanelSnapshot({
+        groups: [
+          {
+            title: "Example activity", groupId: activityId, open: false,
+            sessions: [{ id: "s-assistant", label: "assistant", status: "running" }],
+          },
+          { title: "Example project", groupId: childId, parentGroupId: activityId, sessions: [] },
+          {
+            title: "Example subproject", groupKey: "title:Example subproject", parentGroupId: childId,
+            members: ["orchard"], sessions: blockedByDecision ? [] : [
+              { id: "s-builder", label: "builder", project: "orchard", status: "blocked" },
+            ],
+          },
+        ],
+        decisions: blockedByDecision ? [{
+          id: "orchard-blocker", title: "Approve the orchard design", kind: "decision",
+          project: "orchard", portfolioKey: "title:Example subproject", blockingState: "blocking",
+        }] : [],
+      });
+      const out = new FakeTtyOut(120, 32);
+      panel(out, snapshot);
+      expect(rowWith(out, "▸ Example activity", 0, true)).toContain("\x1b[31m●\x1b[0m");
+    }
+  });
+
   it("counts all CLI marks as two cells and all state signs as one", () => {
     for (const glyph of ["✴️", "Ⓜ️", "🌀", "🐱", "✨"]) {
       expect(panelDisplayColumns(glyph), glyph).toBe(2);
