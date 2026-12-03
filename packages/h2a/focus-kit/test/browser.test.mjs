@@ -176,8 +176,9 @@ test('presents all option sets with their question and resolves labels across se
       }
     });
     await t.test('linked sets follow their question once regardless of input order', async () => {
-      assert.deepEqual(await page.locator('.dossier-section').evaluateAll(nodes => nodes.slice(0, 5).map(n => n.id)),
-        ['format', 'formats', 'other-formats', 'timing', 'timing-options']);
+      // The dossier opens with its diagram, so the option-set order is read after it.
+      assert.deepEqual(await page.locator('.dossier-section').evaluateAll(nodes =>
+        nodes.map(n => n.id).filter(id => id !== 'ecosystem')), ['format', 'formats', 'other-formats', 'timing', 'timing-options']);
       assert.equal(await page.locator('#formats').count(), 1);
       assert.equal(await page.locator('#other-formats').count(), 1);
     });

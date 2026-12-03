@@ -69,6 +69,49 @@ describe("decision dossier diagram rules", () => {
     }
   });
 
+  it("refuses a scene-less Mermaid flow at check time, as the build does", () => {
+    // A fictitious flow: two process steps and a transition, no scene. The diagram-core
+    // DSL lowers it to process@1, so the check must refuse it instead of accepting it
+    // and leaving the refusal to the build.
+    const flow = {
+      kind: "diagram" as const,
+      id: "semer-arroser",
+      targetRef: "semer-arroser",
+      syntax: "mermaid" as const,
+      source: 'flowchart LR\n  semer["Semer"]\n  arroser["Arroser"]\n  semer -->|puis| arroser',
+      alt: "Semer, puis arroser.",
+    };
+    for (const sections of [
+      [flow, ...accessibleDossierFixture.sections],
+      [...accessibleDossierFixture.sections, flow],
+    ]) {
+      const result = checkFocusArtifact({ ...accessibleDossierFixture, sections });
+      const index = sections.indexOf(flow);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.issues).toContainEqual(
+        expect.objectContaining({
+          path: `$.sections[${index}].scene.profileRefs`,
+          code: "diagram_architecture_required",
+        }),
+      );
+    }
+  });
+
+  it("accepts the same scene-less flow once an architecture diagram is present", () => {
+    const flow = {
+      kind: "diagram" as const,
+      id: "semer-arroser",
+      targetRef: "semer-arroser",
+      syntax: "mermaid" as const,
+      source: 'flowchart LR\n  semer["Semer"]\n  arroser["Arroser"]\n  semer -->|puis| arroser',
+      alt: "Semer, puis arroser.",
+    };
+    const sections = [architecture, flow, ...accessibleDossierFixture.sections];
+    const result = checkFocusArtifact({ ...accessibleDossierFixture, sections });
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+  });
+
   it("accepts a workflow after two prose sections in an informational report", () => {
     const report = JSON.parse(readFileSync(new URL("./fixtures/benchmark-report.json", import.meta.url), "utf8"));
     report.sections.push(process);

@@ -737,18 +737,35 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
 describe("engram r10 copy keeps only over-length sentences under the owner profile", () => {
   const engramR10 = (): DecisionDossierDocument =>
     JSON.parse(readFileSync(new URL("./fixtures/engram-r10.json", import.meta.url), "utf8"));
+  // The byte copy predates the diagram rules, so its first diagram sits after six
+  // prose sections. The presentation test runs on a reordered copy whose architecture
+  // diagram opens the dossier and is drawn with an architecture profile, so that the
+  // gate reaches the readability layer this test pins instead of refusing on placement.
+  const reorderedR10 = (): DecisionDossierDocument => {
+    const doc = engramR10();
+    const index = doc.sections.findIndex((section) => section.kind === "diagram");
+    const [architecture] = doc.sections.splice(index, 1) as [Extract<DecisionDossierDocument["sections"][number], { kind: "diagram" }>];
+    const scene = { ...architecture.scene, profileRefs: ["generic@2"], entities: Object.fromEntries(
+      Object.entries(architecture.scene?.entities ?? {}).map(([id, entity]) => [id, { ...entity, profile: "generic@2" }]),
+    ) };
+    return { ...doc, sections: [{ ...architecture, scene }, ...doc.sections] };
+  };
   it("the r10 copy is structurally valid", () => {
     expect(validateDecisionDossierStructure(engramR10()).ok).toBe(true);
   });
   it("pins the exact remaining refusals: 21 sentences over 20 words plus the reading budget", () => {
-    const issues = validateDecisionDossierReadability(engramR10());
-    expect(issues).toHaveLength(22);
+    const doc = reorderedR10();
+    expect(validateDecisionDossierDocument(doc).ok).toBe(true);
+    const refused = validateDecisionDossierForPresentation(doc);
+    expect(refused.ok).toBe(false);
+    if (refused.ok) return;
+    expect(refused.issues).toHaveLength(22);
     const byCode: Record<string, number> = {};
-    for (const issue of issues) byCode[issue.code] = (byCode[issue.code] ?? 0) + 1;
+    for (const issue of refused.issues) byCode[issue.code] = (byCode[issue.code] ?? 0) + 1;
     expect(byCode).toEqual({ sentence_word_limit: 21, reading_budget_exceeded: 1 });
-    expect(issues.some((issue) => issue.code === "block_word_limit")).toBe(false);
-    expect(issues.some((issue) => issue.code === "paragraph_sentence_limit")).toBe(false);
-    for (const issue of issues) {
+    expect(refused.issues.some((issue) => issue.code === "block_word_limit")).toBe(false);
+    expect(refused.issues.some((issue) => issue.code === "paragraph_sentence_limit")).toBe(false);
+    for (const issue of refused.issues) {
       if (issue.code !== "sentence_word_limit") continue;
       expect(issue.message).toMatch(/within 20 words/);
     }
