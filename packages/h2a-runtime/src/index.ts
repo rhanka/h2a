@@ -6796,8 +6796,11 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           interactive?: boolean;
         },
       ) => {
-        const vibeHeadless = profile === "vibe" && !opts.interactive && (opts.headless ||
-          (opts.promptStdin && opts.attach === false && opts.role !== "review" && opts.role !== "challenge"));
+        // Vibe headless is opt-in (--headless) or an explicit build role. A
+        // detached brief without a role keeps the interactive default so a CLI
+        // resume stays possible.
+        const vibeHeadless = profile === "vibe" && !opts.interactive &&
+          (opts.headless || (opts.promptStdin && opts.attach === false && opts.role === "build"));
         const structuredLaunch =
           opts.promptStdin === true ||
           opts.agent !== undefined ||

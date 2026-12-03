@@ -8,6 +8,7 @@ import { buildVibeHeadlessArgs, createVibeIdleWatchdog, launchVibeHeadless } fro
 let root: string;
 let checkout: string;
 let lane: string;
+let vibeHome: string;
 const fixture = (workspace = lane, name = "fixture") => ({ workspace, name, prompt: "Fictitious brief",
   detached: true, h2aSidecar: false, idleTimeoutMs: 1000, model: "deepseek-4.1-flash" });
 const authorize = () => {};
@@ -63,6 +64,11 @@ describe.runIf(process.platform === "linux")("delegated Vibe headless", () => {
     root = realpathSync(mkdtempSync(join(scratch, "vibe-fixture-")));
     checkout = join(root, "checkout");
     lane = join(root, "lane");
+    // The auto-approval guard reads the effective Vibe layers, so the fixture
+    // owns its VIBE_HOME instead of depending on the developer's ~/.vibe.
+    vibeHome = join(root, "vibe-home");
+    mkdirSync(vibeHome);
+    vi.stubEnv("VIBE_HOME", vibeHome);
     mkdirSync(checkout);
     git("init", "-q");
     git("-c", "user.name=Test Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "fixture");
@@ -131,5 +137,64 @@ describe.runIf(process.platform === "linux")("delegated Vibe headless", () => {
     if (launch.state !== "started") throw new Error(launch.error);
     expect(await receipt(launch.result.path)).toMatchObject({ state: "failed", exitCode: 7 });
     expect(readFileSync(launch.logs.path, "utf8")).toMatch(/fixture failure/);
+  });
+
+  it("refuses a worktree that already hosts a live session", async () => {
+    const occupied = { ...fixture(), liveSessions: () => ["sess:interactive-owner"] };
+    expect(await launchVibeHeadless(occupied, authorize)).toMatchObject({
+      state: "not-started", error: expect.stringMatching(/already hosts a live session.*sess:interactive-owner/),
+    });
+    expect(existsSync(join(lane, ".h2a"))).toBe(false);
+  });
+
+  it("reaps a reservation whose holder is gone and keeps a live one", async () => {
+    const claim = join(lane, ".tmp", "vibe-active");
+    mkdirSync(claim, { recursive: true });
+    const token = "a".repeat(32);
+    writeFileSync(join(claim, "claim"), JSON.stringify({
+      lane, main: checkout, holder: process.pid, token, delegation: { depth: 1 },
+    }));
+    expect(await launchVibeHeadless(fixture(), authorize)).toMatchObject({
+      state: "not-started", error: expect.stringMatching(/worktree already has a Vibe run/),
+    });
+    // A claim left behind by a dead launcher must not wedge the worktree.
+    writeFileSync(join(claim, "claim"), JSON.stringify({
+      lane, main: checkout, holder: 2 ** 22 + 7, token, delegation: { depth: 1 },
+    }));
+    fakeVibe("console.log('recovered');");
+    const launch = await launchVibeHeadless(fixture(lane, "recovered"), authorize);
+    if (launch.state !== "started") throw new Error(launch.error);
+    expect(await receipt(launch.result.path)).toMatchObject({ state: "done", exitCode: 0 });
+  });
+
+  it("refuses auto-approval while a Vibe config layer still enables MCP", async () => {
+    const reasons = [
+      () => writeFileSync(join(vibeHome, "config.toml"), "enable_mcp = true\n"),
+      () => writeFileSync(join(vibeHome, "config.toml"), '[[mcp_servers]]\nname = "h2a"\ntransport = "stdio"\n'),
+      () => {
+        mkdirSync(join(lane, ".vibe"), { recursive: true });
+        writeFileSync(join(lane, ".vibe", "config.toml"), '[[mcp_servers]]\nname = "h2a"\n');
+      },
+      () => writeFileSync(join(vibeHome, "managed_config_cache.json"), JSON.stringify({
+        state: "enabled", toml: '[[mcp_servers]]\nname = "h2a"\n',
+      })),
+    ];
+    for (const configure of reasons) {
+      rmSync(join(vibeHome, "config.toml"), { force: true });
+      rmSync(join(vibeHome, "managed_config_cache.json"), { force: true });
+      rmSync(join(lane, ".vibe"), { recursive: true, force: true });
+      configure();
+      expect(await launchVibeHeadless(fixture(), authorize)).toMatchObject({
+        state: "not-started", error: expect.stringMatching(/still enables MCP servers/),
+      });
+    }
+    // A server that is explicitly disabled is inert and lets the run proceed.
+    rmSync(join(lane, ".vibe"), { recursive: true, force: true });
+    writeFileSync(join(vibeHome, "managed_config_cache.json"), JSON.stringify({ state: "disabled" }));
+    writeFileSync(join(vibeHome, "config.toml"), '[[mcp_servers]]\nname = "h2a"\ndisabled = true\ntransport = "stdio"\n');
+    fakeVibe("console.log('mcp-free');");
+    const launch = await launchVibeHeadless(fixture(lane, "mcp-free"), authorize);
+    if (launch.state !== "started") throw new Error(launch.error);
+    expect(await receipt(launch.result.path)).toMatchObject({ state: "done", exitCode: 0 });
   });
 });

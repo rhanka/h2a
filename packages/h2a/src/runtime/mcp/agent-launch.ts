@@ -279,7 +279,10 @@ export function validateH2aRunRequest(
       "h2a_run: gateway 'required' is unsupported for vibe (vibe talks to the Mistral provider directly, not the Anthropic-compatible llm-mesh)",
     );
   }
-  const headless = args.headless ?? (profile === "vibe" && (args.role === undefined || args.role === "build"));
+  // Vibe only turns headless for an explicit build role. Without a role the
+  // caller asked for a plain detached session and keeps the interactive
+  // default: the implicit switch made a re-attachable CLI resume impossible.
+  const headless = args.headless ?? (profile === "vibe" && args.role === "build");
   if (typeof headless !== "boolean") {
     throw new Error("h2a_run: 'headless' must be boolean");
   }
