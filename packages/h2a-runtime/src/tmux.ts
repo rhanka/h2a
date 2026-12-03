@@ -147,20 +147,49 @@ export const DIRECT_ROUTING_SCRUB_ENV = "H2A_DIRECT_ROUTING_SCRUB";
 export const DIRECT_ROUTING_SCRUB_PRELUDE =
   `if [ "\${${DIRECT_ROUTING_SCRUB_ENV}:-}" = "1" ]; then unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; fi`;
 
+// The MCP reader sees EOF when the foreground CLI exits. Its input writer
+// stays with the wrapper, so neither the CLI nor its children can prolong
+// presence. The CLI sends its PID before exec so the reader can publish the
+// terminal owner as well as its own PID. The CLI stays in the foreground.
+const NATIVE_PRESENCE_PRELUDE = `
+h2a_presence_profile="$1"; h2a_presence_name="$2"; h2a_presence_binding="$3"; shift 3
+h2a_run_native_agent() {
+  local presence_fd code
+  local -x H2A_NATIVE_PRESENCE_NAME="$h2a_presence_name" H2A_NATIVE_PRESENCE_BINDING="$h2a_presence_binding"
+  exec {presence_fd}> >(
+    IFS= read -r H2A_NATIVE_PRESENCE_PID || exit 0
+    export H2A_NATIVE_PRESENCE_PID
+    H2A_MCP_CENTRAL=0 H2A_NATIVE_TARGET_SESSION="$H2A_NATIVE_PTY_SESSION" \\
+      exec h2a mcp-serve --auto-open --host "$h2a_presence_profile" --wake native >/dev/null
+  )
+  (
+    export ${APPLICATION_ROLE_ENV}=cli:$BASHPID H2A_NATIVE_PRESENCE_PID="$BASHPID"
+    printf '%s\\n' "$H2A_NATIVE_PRESENCE_PID" >&"$presence_fd"
+    exec {presence_fd}>&-
+    exec "$@"
+  )
+  code=$?
+  exec {presence_fd}>&-
+  return "$code"
+}
+`;
+const RUN_NATIVE_AGENT = 'h2a_run_native_agent "$cli" "$@"';
+
 /**
  * Persistent-box wrapper (local twin of the Pod one): run the CLI, and when it
  * exits drop into a login shell on the workdir instead of ending the tmux
  * session. Invoked as `bash -lc WRAPPER <relaunch> <cli> <args…>`, so the FIRST
  * positional lands in `$0` (the relaunch hint), the CLI in `$1`, args in `$2…`.
  */
-export const LOCAL_WRAPPER = `${DIRECT_ROUTING_SCRUB_PRELUDE}
+function localWrapper(nativePresence: boolean): string {
+  return `${DIRECT_ROUTING_SCRUB_PRELUDE}
 ${CALLER_SESSION_SCRUB_PRELUDE}
-relaunch="$0"; cli="$1"; shift
-if [ "\${H2A_NATIVE_TERMINAL:-}" = 1 ]; then
+${nativePresence ? NATIVE_PRESENCE_PRELUDE : ""}relaunch="$0"; cli="$1"; shift
+${nativePresence ? RUN_NATIVE_AGENT : `if [ "\${H2A_NATIVE_TERMINAL:-}" = 1 ]; then
   (export ${APPLICATION_ROLE_ENV}=cli:$BASHPID; exec "$cli" "$@")
 else
   "$cli" "$@"
-fi
+fi`}
 code=$?
 if [ "\${H2A_NATIVE_TERMINAL:-}" = 1 ]; then
   printf '\\033]777;h2a-reset\\007'
@@ -172,6 +201,10 @@ fi
 printf '\\n[h2a] %s exited (code %s) — shell on %s.\\n' "$cli" "$code" "$PWD"
 printf '[h2a] relaunch: %s   (or Ctrl-D to end this session)\\n' "$relaunch"
 if [ -t 0 ]; then exec /bin/bash -l; else exit "$code"; fi`;
+}
+
+export const LOCAL_WRAPPER = localWrapper(false);
+export const NATIVE_LOCAL_WRAPPER = localWrapper(true);
 
 /**
  * Interactive structured-launch wrapper. Unlike LOCAL_WRAPPER it NEVER falls
@@ -186,12 +219,12 @@ if [ -t 0 ]; then exec /bin/bash -l; else exit "$code"; fi`;
  * before — the only lifecycle delta is the durable record. When the variable
  * is unset/empty the wrapper keeps the historical `exec` path byte-for-byte.
  */
-export const STRUCTURED_LOCAL_WRAPPER = `${DIRECT_ROUTING_SCRUB_PRELUDE}
+function structuredLocalWrapper(nativePresence: boolean): string {
+  return `${DIRECT_ROUTING_SCRUB_PRELUDE}
 ${CALLER_SESSION_SCRUB_PRELUDE}
-cli="$0"
-if [ "\${H2A_NATIVE_TERMINAL:-}" = 1 ]; then export ${APPLICATION_ROLE_ENV}=cli:$BASHPID; fi
-if [ -n "\${H2A_EXIT_RECORD_DIR:-}" ]; then
-  "$cli" "$@"; code=$?
+${nativePresence ? NATIVE_PRESENCE_PRELUDE : ""}cli="$0"
+${nativePresence ? "" : `if [ "\${H2A_NATIVE_TERMINAL:-}" = 1 ]; then export ${APPLICATION_ROLE_ENV}=cli:$BASHPID; fi\n`}if [ -n "\${H2A_EXIT_RECORD_DIR:-}" ]; then
+  ${nativePresence ? RUN_NATIVE_AGENT : '"$cli" "$@"'}; code=$?
   tail=""
   if [ -n "\${TMUX_PANE:-}" ] && command -v tmux >/dev/null 2>&1; then
     tail="$(tmux capture-pane -p -t "$TMUX_PANE" -S -50 2>/dev/null | tail -n 50)"
@@ -205,7 +238,11 @@ if [ -n "\${H2A_EXIT_RECORD_DIR:-}" ]; then
   fi
   exit "$code"
 fi
-exec "$cli" "$@"`;
+${nativePresence ? RUN_NATIVE_AGENT : 'exec "$cli" "$@"'}`;
+}
+
+export const STRUCTURED_LOCAL_WRAPPER = structuredLocalWrapper(false);
+export const NATIVE_STRUCTURED_LOCAL_WRAPPER = structuredLocalWrapper(true);
 
 /**
  * Run-once-exit wrapper for HEADLESS delegated jobs — the OPPOSITE of

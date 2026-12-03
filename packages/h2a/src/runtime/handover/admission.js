@@ -417,8 +417,28 @@ export async function prepareAuthority({ directory, root, physicalPrefix, frame 
   return { directory, stateDirectory, domain, frame, observe, rootKey: auth.key, lockKey: lock.key, authKeyReference: auth.ref };
 }
 
+async function acquireAdmissionPreclaim(authority, startupCandidate) {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    try {
+      return await acquirePreclaim(authority.domain, authority.frame, authority.lockKey, classifyDurableProcFrame);
+    } catch (error) {
+      if (!startupCandidate || error.cause?.code !== 'EADDRINUSE' || Date.now() >= deadline) throw error;
+      const slot = readState(join(authority.stateDirectory, 'startup-reservation.json'), 'startupReservation')?.value;
+      // The launched child may get here before its own parent finishes the
+      // RESERVED -> STARTING write. Other contenders must still fail closed.
+      if (!slot || slot.starterIdentity.pid !== process.ppid ||
+          ownerLiveness({ processIdentity: slot.starterIdentity }, authority.frame) !== 'alive' ||
+          !(slot.state === 'RESERVED' || (slot.state === 'STARTING' && digest(slot.candidateIdentity) === digest(authority.frame)))) {
+        throw error;
+      }
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+  }
+}
+
 export async function admitGeneration(authority, ready, afterPublish = (_publication) => {}, options = {}) {
-  const lock = await acquirePreclaim(authority.domain, authority.frame, authority.lockKey, classifyDurableProcFrame);
+  const lock = await acquireAdmissionPreclaim(authority, options.startupCandidate);
   try {
     const path = authority.domain.canonicalMarkerLocation;
     const old = readMarkerObservation(path);
