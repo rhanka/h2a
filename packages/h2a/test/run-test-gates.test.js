@@ -1201,6 +1201,7 @@ function sentinelRunnerSource({ brokenId, dropInLoop, dropAtEntry, executionProo
     "const TEST_DIRS = ['(trust-root sentinel stub)']\nconst discoverTestFiles = () => []\nconst listNodeTrackSuiteFiles = () => []\nconst NODE_TRACK_EXECUTION_REPORT = 'unused'\nconst verifyNodeTrackExecution = () => []",
   )
   assert.notEqual(source, beforeImport, 'the import splice must apply to the real runner source')
+  source = source.replace('"../packages/h2a-runtime/src/scoped-temp.mjs"', JSON.stringify(pathToFileURL(resolve(REPO_ROOT, 'packages/h2a-runtime/src/scoped-temp.mjs')).href))
   source = source.replaceAll("'./test-execution-evidence.mjs'", JSON.stringify(pathToFileURL(resolve(REPO_ROOT, 'scripts/test-execution-evidence.mjs')).href))
   source = source.replaceAll("'./test-inventory.mjs'", JSON.stringify(pathToFileURL(resolve(REPO_ROOT, 'scripts/test-inventory.mjs')).href))
   source = source.replaceAll("'./report-test-durations.mjs'", JSON.stringify(pathToFileURL(resolve(REPO_ROOT, 'scripts/report-test-durations.mjs')).href))
