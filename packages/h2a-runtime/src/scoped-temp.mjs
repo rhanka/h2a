@@ -3,6 +3,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync } from "nod
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export const TEMP_ENV_KEYS = ["TMPDIR", "TMP", "TEMP"];
+export const NO_HOST_TEMP_POLICY = "No harness work may read or write the host's /tmp (or the host OS temp dir when it resolves to /tmp): lanes, scratch and tests use <repo>/tmp/.h2a-tmp/<scope> or the session scratchpad, and TMPDIR/TMP/TEMP of every spawned CLI point there. A private tmpfs mounted on /tmp inside a sandbox (bwrap namespace or Pod) is allowed, because it is not the host's /tmp and is discarded with the sandbox.";
 
 // System sockets may use the current user's XDG runtime location. This
 // exception is for sockets only and never selects a work or scratch directory.
@@ -37,7 +38,7 @@ export function canonicalWorkPath(path) {
 /** @param {string} path */
 export function assertWorkPath(path) {
   const refuse = () => {
-    throw new Error(`h2a: refusing work under /tmp (${path}). Use <repo>/tmp or H2A_SESSION_SCRATCHPAD.`);
+    throw new Error(`h2a: refusing work under /tmp (${path}). ${NO_HOST_TEMP_POLICY}`);
   };
   if (isSystemTempPath(path)) refuse();
   const canonical = canonicalWorkPath(path);
@@ -86,6 +87,18 @@ export function scopedTempEnv(cwd = process.cwd(), scope = "h2a", scratchpad = p
     H2A_TEMP_WORKSPACE: assertWorkPath(cwd), H2A_TEMP_SCOPE: scope,
   };
   return scratchpad ? { ...env, H2A_SESSION_SCRATCHPAD: scratchpad } : env;
+}
+
+/** @param {NodeJS.ProcessEnv} env */
+export function scopedLaunchEnv(env, cwd = process.cwd(), scope = "h2a") {
+  const temp = scopedTempEnv(cwd, scope, env.H2A_SESSION_SCRATCHPAD ?? "");
+  let home = env.HOME;
+  if (!home || !isAbsolute(home) || isSystemTempPath(home) || isSystemTempPath(canonicalWorkPath(home))) {
+    home = assertWorkPath(join(temp.TMPDIR, "home"));
+    if (home === temp.TMPDIR || !pathWithin(temp.TMPDIR, home)) throw new Error("h2a: fallback HOME escapes its temporary scope");
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+  }
+  return { ...temp, HOME: home, H2A_LAUNCH_HOME: home, H2A_LAUNCH_TMPDIR: temp.TMPDIR };
 }
 
 export function socketRuntimePath(env = process.env) {

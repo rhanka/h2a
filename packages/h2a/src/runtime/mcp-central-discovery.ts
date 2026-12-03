@@ -1,4 +1,4 @@
-import { assertWorkPath, scopedTempPath } from "@sentropic/h2a-runtime/scoped-temp";
+import { assertWorkPath, scopedTempPath } from "./scoped-temp.mjs";
 /** Lightweight central discovery. No store, CLI, SDK or runtime imports. */
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { dirname, join, isAbsolute, basename, resolve } from "node:path";

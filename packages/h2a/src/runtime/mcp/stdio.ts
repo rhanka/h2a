@@ -1,4 +1,4 @@
-import { tmuxSocketEnv } from "@sentropic/h2a-runtime/scoped-temp";
+import { tmuxSocketEnv } from "../scoped-temp.mjs";
 import { createInterface } from "node:readline";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";

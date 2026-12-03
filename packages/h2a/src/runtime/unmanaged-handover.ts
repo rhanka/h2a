@@ -1,4 +1,4 @@
-import { scopedMkdtemp } from "@sentropic/h2a-runtime/scoped-temp";
+import { scopedMkdtemp } from "./scoped-temp.mjs";
 /**
  * Sanctioned MCP central handover for unmanaged (`npm i -g`) installations:
  * quiesce-and-swap (design: tmp/h-cond/central-handover/DESIGN.md, reserves

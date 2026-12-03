@@ -1,4 +1,4 @@
-import { assertWorkPath, scopedMkdtemp, scopedTempEnv } from "./scoped-temp.mjs";
+import { assertWorkPath, scopedMkdtemp, scopedLaunchEnv } from "./scoped-temp.mjs";
 /**
  * Native-PTY-backed session management — the tmux.ts twin for sessions hosted
  * by the native terminal host (native-terminal/*) instead of a tmux server.
@@ -327,11 +327,15 @@ function runOp(
   args: ReadonlyArray<string>,
   options: { allowFailure?: boolean; onCreateAttempt?: (() => void) | undefined; socketPath?: string | undefined; timeoutMs?: number | undefined } = {},
 ): { status: number | null; payload: unknown } {
+  const cwdIndex = args[0] === "create" || args[0] === "respawn" ? args.indexOf("--cwd") : -1;
+  const cwd = (cwdIndex < 0 ? undefined : args[cwdIndex + 1]) ?? process.cwd();
+  const env = { ...process.env, ...scopedLaunchEnv(process.env, cwd, "native-client") };
   options.onCreateAttempt?.();
   const r = spawnSync(process.execPath, [opEntryPath(), ...args, ...(options.socketPath ? ["--socket", options.socketPath] : [])], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
     timeout: options.timeoutMs ?? OP_TIMEOUT_MS,
+    env,
   });
   if (r.error) {
     // The op child never started: a startup failure, not a child exit.
@@ -694,7 +698,7 @@ export function startNativeSession(
     }
   }
   const runCreate = () => {
-    Object.assign(env, scopedTempEnv(effectiveCwd, name));
+    Object.assign(env, scopedLaunchEnv(env, effectiveCwd, name));
     const envDir = scopedMkdtemp("env-", effectiveCwd, name);
     const envFile = join(envDir, "env.json");
     try {
@@ -822,7 +826,7 @@ export async function startNativeSessionSingleShot(
     }
   }
   const runSingleShot = async () => {
-    Object.assign(env, scopedTempEnv(effectiveCwd, name));
+    Object.assign(env, scopedLaunchEnv(env, effectiveCwd, name));
     const envDir = scopedMkdtemp("env-", effectiveCwd, name);
     const envFile = join(envDir, "env.json");
     try {
@@ -1084,7 +1088,7 @@ export function softRespawnNativeSessionIfIncarnation(
   if (metadata.sessionClass !== undefined) {
     env[SESSION_CLASS_ENV] = metadata.sessionClass;
   }
-  Object.assign(env, scopedTempEnv(cwd, name));
+  Object.assign(env, scopedLaunchEnv(env, cwd, name));
   const envDir = scopedMkdtemp("env-", cwd, name);
   const envFile = join(envDir, "env.json");
   try {
@@ -1411,7 +1415,7 @@ export function startNativeHeadlessSession(
         flag: "wx",
       });
     }
-    Object.assign(env, scopedTempEnv(effectiveCwd, name));
+    Object.assign(env, scopedLaunchEnv(env, effectiveCwd, name));
     const envDir = scopedMkdtemp("env-", effectiveCwd, name);
     const envFile = join(envDir, "env.json");
     try {
@@ -1495,7 +1499,7 @@ export function startNativeH2aSidecar(
   // The MCP sidecar is a separate native session, so it cannot infer which
   // interactive terminal owns it. Publish the stable owner for presence/ticks.
   env["H2A_NATIVE_PTY_SESSION"] = name;
-  Object.assign(env, scopedTempEnv(cwd, name));
+  Object.assign(env, scopedLaunchEnv(env, cwd, name));
   const envDir = scopedMkdtemp("env-", cwd, name);
   const envFile = join(envDir, "env.json");
   const challenge = options.verified ? createStructuredReadinessChallenge(cwd) : undefined;

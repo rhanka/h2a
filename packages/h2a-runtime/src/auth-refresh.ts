@@ -1,4 +1,4 @@
-import { scopedTempEnv } from "./scoped-temp.mjs";
+import { scopedLaunchEnv } from "./scoped-temp.mjs";
 import { spawn } from "node:child_process";
 
 import type { CliProfile } from "./protocol-local.js";
@@ -67,7 +67,7 @@ export function runStatusCommand(
   options: { timeoutMs: number },
 ): Promise<CommandResult> {
   return new Promise((resolve) => {
-    const child = spawn(command, args, { env: { ...process.env, ...scopedTempEnv(process.cwd(), "auth") }, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(command, args, { env: { ...process.env, ...scopedLaunchEnv(process.env, process.cwd(), "auth") }, stdio: ["ignore", "pipe", "pipe"] });
     let settled = false;
     let timedOut = false;
     const stdout: Buffer[] = [];

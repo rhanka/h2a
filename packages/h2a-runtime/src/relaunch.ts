@@ -1,4 +1,4 @@
-import { scopedMkdtemp, scopedTempEnv } from "./scoped-temp.mjs";
+import { scopedMkdtemp, scopedLaunchEnv } from "./scoped-temp.mjs";
 /**
  * `remote relaunch` — bring back local tmux sessions whose CLI has dropped to a
  * shell (in situ, keeping the windows), each resuming ITS OWN conversation.
@@ -498,7 +498,7 @@ export function resumeCommandFor(
  * itself. A user-owned ANTHROPIC_API_KEY is untouched (only routing vars).
  */
 export function scrubbedRetypeCommand(cmd: string, cwd = process.cwd()): string {
-  const env = Object.entries(scopedTempEnv(cwd, "relaunch"))
+  const env = Object.entries(scopedLaunchEnv(process.env, cwd, "relaunch"))
     .map(([key, value]) => `${key}='${value.replace(/'/g, "'\\''")}'`);
   return `env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN ${env.join(" ")} ${cmd}`;
 }
@@ -512,7 +512,7 @@ export function prepareGatewayRetypeCommand(cmd: string, route: {
   const file = join(directory, "env.json");
   const cleanup = () => rmSync(directory, { recursive: true, force: true });
   try {
-    writeFileSync(file, JSON.stringify({ ...route, ...scopedTempEnv(cwd, "relaunch") }), { mode: 0o600, flag: "wx" });
+    writeFileSync(file, JSON.stringify({ ...route, ...scopedLaunchEnv(process.env, cwd, "relaunch") }), { mode: 0o600, flag: "wx" });
     // Only the path and this reader reach send-keys/history. Unlink before
     // spawning the CLI; pass the bearer solely through the child's env.
     const reader = [

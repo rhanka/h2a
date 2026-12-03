@@ -3,6 +3,7 @@
 // and its vendored copy in `@sentropic/h2a-runtime` stay decoupled with zero package edges.
 
 
+import { scopedLaunchEnv } from "./scoped-temp.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -1347,6 +1348,7 @@ export function checkAgyQualifiedVersionWarning(
 ): string | undefined {
   try {
     const r = spawnFn(command, ["--version"], {
+      env: { ...process.env, ...scopedLaunchEnv(process.env, process.cwd(), "agy-probe") },
       encoding: "utf8",
       timeout: 3_000,
       stdio: ["ignore", "pipe", "pipe"],

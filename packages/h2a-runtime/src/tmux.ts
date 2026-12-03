@@ -1,4 +1,4 @@
-import { assertWorkPath, scopedMkdtemp, scopedTempEnv, tmuxSocketEnv } from "./scoped-temp.mjs";
+import { assertWorkPath, scopedMkdtemp, scopedLaunchEnv, tmuxSocketEnv } from "./scoped-temp.mjs";
 /**
  * tmux-backed session management.
  *
@@ -85,7 +85,8 @@ const TMUX = "tmux";
 function tmuxSync(args: readonly string[], options: SpawnSyncOptionsWithStringEncoding): SpawnSyncReturns<string>;
 function tmuxSync(args: readonly string[], options?: SpawnSyncOptions): SpawnSyncReturns<Buffer>;
 function tmuxSync(args: readonly string[], options: SpawnSyncOptions = {}): SpawnSyncReturns<string | Buffer> {
-  return spawnSync(TMUX, args, { ...options, env: tmuxSocketEnv(options.env) });
+  const env = tmuxSocketEnv(options.env);
+  return spawnSync(TMUX, args, { ...options, env: { ...env, ...scopedLaunchEnv(env, process.cwd(), "tmux-client") } });
 }
 
 /** Canonical tmux session-name prefix for h2a-managed local sessions. */
@@ -153,6 +154,11 @@ export const DIRECT_ROUTING_SCRUB_ENV = "H2A_DIRECT_ROUTING_SCRUB";
 export const DIRECT_ROUTING_SCRUB_PRELUDE =
   `if [ "\${${DIRECT_ROUTING_SCRUB_ENV}:-}" = "1" ]; then unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; fi`;
 
+const SCOPED_LAUNCH_PRELUDE = `if [ -n "$H2A_LAUNCH_TMPDIR" ]; then
+  export TMPDIR="$H2A_LAUNCH_TMPDIR" TMP="$H2A_LAUNCH_TMPDIR" TEMP="$H2A_LAUNCH_TMPDIR"
+  export HOME="$H2A_LAUNCH_HOME"
+fi`;
+
 // The MCP reader sees EOF when the foreground CLI exits. Its input writer
 // stays with the wrapper, so neither the CLI nor its children can prolong
 // presence. The CLI sends its PID before exec so the reader can publish the
@@ -188,7 +194,8 @@ const RUN_NATIVE_AGENT = 'h2a_run_native_agent "$cli" "$@"';
  * positional lands in `$0` (the relaunch hint), the CLI in `$1`, args in `$2…`.
  */
 function localWrapper(nativePresence: boolean): string {
-  return `${DIRECT_ROUTING_SCRUB_PRELUDE}
+  return `${SCOPED_LAUNCH_PRELUDE}
+${DIRECT_ROUTING_SCRUB_PRELUDE}
 ${CALLER_SESSION_SCRUB_PRELUDE}
 ${nativePresence ? NATIVE_PRESENCE_PRELUDE : ""}relaunch="$0"; cli="$1"; shift
 ${nativePresence ? RUN_NATIVE_AGENT : `if [ "\${H2A_NATIVE_TERMINAL:-}" = 1 ]; then
@@ -226,7 +233,8 @@ export const NATIVE_LOCAL_WRAPPER = localWrapper(true);
  * is unset/empty the wrapper keeps the historical `exec` path byte-for-byte.
  */
 function structuredLocalWrapper(nativePresence: boolean): string {
-  return `${DIRECT_ROUTING_SCRUB_PRELUDE}
+  return `${SCOPED_LAUNCH_PRELUDE}
+${DIRECT_ROUTING_SCRUB_PRELUDE}
 ${CALLER_SESSION_SCRUB_PRELUDE}
 ${nativePresence ? NATIVE_PRESENCE_PRELUDE : ""}cli="$0"
 ${nativePresence ? "" : `if [ "\${H2A_NATIVE_TERMINAL:-}" = 1 ]; then export ${APPLICATION_ROLE_ENV}=cli:$BASHPID; fi\n`}if [ -n "\${H2A_EXIT_RECORD_DIR:-}" ]; then
@@ -260,7 +268,8 @@ export const NATIVE_STRUCTURED_LOCAL_WRAPPER = structuredLocalWrapper(true);
  * `$3`=cli, `$4…`=cli args. The prompt file is opened and unlinked before
  * the CLI starts, so prompt content never appears in process argv.
  */
-export const HEADLESS_WRAPPER = `${DIRECT_ROUTING_SCRUB_PRELUDE}
+export const HEADLESS_WRAPPER = `${SCOPED_LAUNCH_PRELUDE}
+${DIRECT_ROUTING_SCRUB_PRELUDE}
 ${CALLER_SESSION_SCRUB_PRELUDE}
 result="$0"; log="$1"; prompt="$2"; cli="$3"; shift 3
 if [ -n "$prompt" ]; then
@@ -411,7 +420,9 @@ export type LocalSessionResolution =
 
 export function tmuxAvailable(): boolean {
   try {
-    return spawnSync(TMUX, ["-V"], { stdio: "ignore" }).status === 0;
+    return spawnSync(TMUX, ["-V"], {
+      stdio: "ignore", env: { ...process.env, ...scopedLaunchEnv(process.env, process.cwd(), "tmux-client") },
+    }).status === 0;
   } catch {
     return false;
   }
@@ -476,7 +487,7 @@ export function stampDirectRoutingScrub(
 
 /** Build the environment explicitly stamped into a newly-created tmux session. */
 export function tmuxTempEnvironmentArgs(cwd: string, scope: string): string[] {
-  return Object.entries({ ...scopedTempEnv(cwd, scope), TMUX_TMPDIR: tmuxSocketEnv().TMUX_TMPDIR }).flatMap(([key, value]) => ["-e", `${key}=${value}`]);
+  return Object.entries({ ...scopedLaunchEnv(process.env, cwd, scope), TMUX_TMPDIR: tmuxSocketEnv().TMUX_TMPDIR }).flatMap(([key, value]) => ["-e", `${key}=${value}`]);
 }
 
 export function tmuxEnvironmentArgs(sessionClass?: SessionClass): string[] {
@@ -842,7 +853,7 @@ export function ensureHeadlessTerminal(
         stdio: "ignore",
         env: {
           ...tmuxSocketEnv(),
-          ...scopedTempEnv(options.cwd ?? process.cwd(), session),
+          ...scopedLaunchEnv(process.env, options.cwd ?? process.cwd(), session),
           H2A_HEADLESS_TARGET: exactSessionTarget(session),
         },
       },
@@ -1676,7 +1687,9 @@ export function addSessionWindow(
 export function commandAvailable(cmd: string): boolean {
   try {
     return (
-      spawnSync("bash", ["-lc", `command -v -- ${cmd}`], { stdio: "ignore" })
+      spawnSync("bash", ["-lc", 'command -v -- "$1"', "h2a", cmd], {
+        stdio: "ignore", env: { ...process.env, ...scopedLaunchEnv(process.env, process.cwd(), "preflight") },
+      })
         .status === 0
     );
   } catch {
@@ -2458,7 +2471,7 @@ export function currentTmuxSessionIs(name: string): boolean {
 
 export function runLocalCliForeground(command: string, args: string[], cwd = process.cwd()): number {
   return withClientTerminalReset(() => {
-    const r = spawnSync(command, args, { cwd, env: { ...process.env, ...scopedTempEnv(cwd, "foreground") }, stdio: "inherit" });
+    const r = spawnSync(command, args, { cwd, env: { ...process.env, ...scopedLaunchEnv(process.env, cwd, "foreground") }, stdio: "inherit" });
     return statusFromSpawnResult(r);
   });
 }

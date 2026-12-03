@@ -1,4 +1,4 @@
-import { assertWorkPath, scopedTempEnv } from "./scoped-temp.mjs";
+import { assertWorkPath, scopedLaunchEnv } from "./scoped-temp.mjs";
 import { spawn } from "node:child_process";
 import { createWriteStream, existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -54,7 +54,7 @@ export async function runAgyHeadless(options: {
     for (const line of lines) observeModel(line);
   };
   const completion = await new Promise<{ exitCode: number; spawnError?: string }>((done) => {
-    const child = spawn(options.command, options.args, { env: { ...process.env, ...scopedTempEnv(process.cwd(), process.env.H2A_TEMP_SCOPE ?? "agy") }, shell: false, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(options.command, options.args, { env: { ...process.env, ...scopedLaunchEnv(process.env, process.cwd(), process.env.H2A_TEMP_SCOPE ?? "agy") }, shell: false, stdio: ["pipe", "pipe", "pipe"] });
     const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
     const forward = (signal: NodeJS.Signals) => { child.kill(signal); };
     for (const signal of signals) process.on(signal, forward);
