@@ -120,6 +120,7 @@ import {
   TranscriptScanCache,
   buildLiveRightPanelSnapshot,
   buildManagerRoleMaps,
+  projectWorkspaceAssignments,
   resolveLocalSnapshotPartition,
   resolvePanelLayout,
   resolvePinnedRowsForGroup,
@@ -1574,6 +1575,7 @@ class Station {
           cached: true,
           hydrationState,
           ...(Array.isArray(g.projects) ? { members: [...g.projects] } : {}),
+          ...projectWorkspaceAssignments(g),
           ...(pinned.length > 0
             ? { pinSummary: { total: pinned.length, stoppedByOwner: stoppedCount, active: 0 } }
             : {}),
