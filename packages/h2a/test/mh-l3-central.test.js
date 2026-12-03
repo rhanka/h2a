@@ -111,6 +111,75 @@ for (const cut of ['initialize', 'resume', 'initialized notification']) {
   });
 }
 
+test('shim should retry a live replacement after initialize and ping time out', async t => {
+  const dir = fs.mkdtempSync(join(tmpdir(), 'mh-l3-busy-successor-'));
+  const root = join(dir, 'store'), runtimeBase = join(dir, 'run');
+  const abort = new AbortController(), stdin = new PassThrough(), stdout = new PassThrough();
+  const frames = [], reader = createInterface({ input: stdout });
+  reader.on('line', line => frames.push(JSON.parse(line)));
+  let source, successor, running;
+  let startingSuccessor = false;
+  let stalledInitialize = false, stalledPing = false, successorEnsures = 0;
+  const createServer = http.createServer;
+  t.mock.method(http, 'createServer', handler => {
+    const replacement = startingSuccessor;
+    return createServer((req, res) => {
+      if (replacement) {
+        if (!stalledInitialize && req.url.startsWith('/_h2a-central/control-challenge/')) {
+          stalledInitialize = true;
+          return;
+        }
+        if (stalledInitialize && !stalledPing && req.url === '/_h2a-central/ping') {
+          stalledPing = true;
+          return;
+        }
+      }
+      handler(req, res);
+    });
+  });
+  syncBuiltinESMExports();
+
+  const send = value => stdin.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n');
+  const pingEventually = async prefix => {
+    const deadline = Date.now() + 8_000;
+    let number = 0, id;
+    while (Date.now() < deadline) {
+      const reply = frames.find(frame => frame.id === id);
+      if (reply?.result) return;
+      if (!id || reply) {
+        id = `${prefix}-${++number}`;
+        send({ id, method: 'ping' });
+      }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.fail(`${prefix} did not answer ping: ${JSON.stringify(frames)}`);
+  };
+  try {
+    fs.mkdirSync(runtimeBase, { mode: 0o700 });
+    const options = { root, runtimeBase, physicalPrefix: dir };
+    source = await startCentralMcpServer(options);
+    const attachment = captureCentralAttachment(root, dir, { host: 'claude' }, { CLAUDE_CODE_SESSION_ID: 'busy-successor' });
+    running = bridgeCentralMcpStdio({ runtimeBase, stdin, stdout, attachment, signal: abort.signal, ensure: async () => {
+      if (successor) successorEnsures++;
+      throw new Error('fixture has no alternate starter');
+    } });
+    send({ id: 'init', method: 'initialize', params: { protocolVersion: '2025-06-18' } });
+    await pingEventually('source');
+    await source.stop();
+    startingSuccessor = true;
+    successor = await startCentralMcpServer(options);
+    assert.notEqual(successor.generation, source.generation);
+    await pingEventually('successor');
+    assert.equal(stalledInitialize, true);
+    assert.equal(stalledPing, true);
+    assert.equal(successorEnsures, 0, 'the longer handshake must take priority over a new ensure');
+  } finally {
+    abort.abort(); stdin.end(); await running; reader.close(); stdout.end();
+    await successor?.stop(); await source?.stop();
+    t.mock.restoreAll(); syncBuiltinESMExports(); fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('signed SSE should authenticate readiness promptly and release only its notification stream on disconnect', async () => {
   const dir = fs.mkdtempSync(join(tmpdir(), 'mh-l3-sse-close-')); let source;
   const firstAbort = new AbortController(), secondAbort = new AbortController(); let firstStream, secondStream;
