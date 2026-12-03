@@ -24,10 +24,10 @@ import { withWriterMutation } from "../handover/mutation.js";
  * (no reclaim/mint race, F3).
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
-import { commitBinding, pendingBindingWinner, bindingKeyHash } from "./binding-commit.js";
+import { commitBinding, pendingBindingWinner, bindingKeyHash, neutralizedBindingTails, readBindingJournal } from "./binding-commit.js";
 import { BindingCommitIntegrityError, BindingFenceStaleError, preparePossession, receiptMatches, withPossession } from "./possession.js";
 import { ensureDurableDirectory } from "./durable.js";
 import { isFallbackProviderSessionId } from "./resolver.js";
@@ -83,10 +83,9 @@ function bindingsLock(root: string): string {
 }
 
 export function listBindings(root: string): H2AIdentityBinding[] {
-  const f = bindingsFile(root);
-  if (!existsSync(f)) return [];
   const out: H2AIdentityBinding[] = [];
-  for (const line of readFileSync(f, "utf8").split("\n").slice(0, -1)) {
+  for (const { bytes } of readBindingJournal(identityDir(root)).records) {
+    const line = bytes.toString("utf8");
     if (!line.trim()) continue;
     try {
       const row=JSON.parse(line);
@@ -112,7 +111,9 @@ export function listBindings(root: string): H2AIdentityBinding[] {
  */
 export function findBinding(root: string, key: IdentityBindingKey): H2AIdentityBinding | undefined {
   const indexed = lookupLaunchRows<H2AIdentityBinding>(bindingsFile(root), "bindings", launchLookupKey(key.host, key.providerSessionId));
-  if (indexed !== undefined) return indexed.at(-1);
+  // The index stores only the latest offset. Once repair has separated a
+  // tail, the journal reader must check which records were actually committed.
+  if (indexed !== undefined && !existsSync(neutralizedBindingTails(identityDir(root)))) return indexed.at(-1);
   let found: H2AIdentityBinding | undefined;
   for (const b of listBindings(root)) {
     if (b.host === key.host && b.providerSessionId === key.providerSessionId) {
