@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { assertWorkPath, scopedTempDir, tmuxSocketEnv } from "./scoped-temp.mjs";
+import { assertWorkPath, scopedLaunchEnv, scopedTempDir, tmuxSocketEnv } from "./scoped-temp.mjs";
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
@@ -6614,7 +6614,9 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
         let resumeCwd = entry.cwd;
         let resumeArgs = args;
         if (profile === "agy") {
-          const verWarn = checkAgyQualifiedVersionWarning(command);
+          const verWarn = checkAgyQualifiedVersionWarning(command, undefined, {
+            ...process.env, ...scopedLaunchEnv(process.env, resumeCwd, "agy-probe"),
+          });
           if (verWarn) process.stderr.write(`[h2a] ${verWarn}\n`);
           try {
             resumeCwd = canonicalizeWorkspacePath(entry.cwd);
@@ -7221,7 +7223,9 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
               });
         let agyPrecheck: ReturnType<typeof checkAgyTrustPrecheckSync> | undefined;
         if (profile === "agy") {
-          const verWarn = checkAgyQualifiedVersionWarning(command);
+          const verWarn = checkAgyQualifiedVersionWarning(command, undefined, {
+            ...process.env, ...scopedLaunchEnv(process.env, cwd, "agy-probe"),
+          });
           if (verWarn) process.stderr.write(`[h2a] ${verWarn}\n`);
           try {
             cwd = canonicalizeWorkspacePath(cwd);
@@ -10276,7 +10280,7 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
               const prepared = prepareGatewayRetypeCommand(action.cmd, {
                 ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL!,
                 ANTHROPIC_AUTH_TOKEN: process.env.ANTHROPIC_AUTH_TOKEN!,
-              });
+              }, retypeEntry?.cwd);
               retypeCmd = prepared.command;
               cleanupRetypeEnv = prepared.cleanup;
             } catch (error) {
@@ -10288,7 +10292,7 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
               restoreRetypeEnv();
             }
           } else {
-            retypeCmd = scrubbedRetypeCommand(action.cmd);
+            retypeCmd = scrubbedRetypeCommand(action.cmd, retypeEntry?.cwd);
           }
           const sessionId = retypeEntry?.id;
           const isAgyRetype =

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { scopedMkdtemp } from "../../h2a-runtime/src/scoped-temp.mjs";
+import { scopedMkdtemp } from "./scoped-temp.mjs";
 /**
  * Attribution trailer & owner-only commit identity guard — single source of
  * truth for commit-msg hooks, PreToolUse guards, audit tooling, and reusable

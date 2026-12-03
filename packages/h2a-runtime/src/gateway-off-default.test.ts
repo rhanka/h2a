@@ -1,3 +1,4 @@
+import { scopedTempPath } from "./scoped-temp.mjs";
 // @ts-ignore Shared JS test isolation helper.
 import { setupNativeTestEnvironment } from "../../h2a/test/helpers/native-isolation.js";
 setupNativeTestEnvironment(afterAll);
@@ -864,9 +865,8 @@ describe("relaunch --apply retype resolves consent and scrubs direct (round-2 P1
     expect(code).toBe(0);
     expect(acquireLlmMeshSessionEnv).not.toHaveBeenCalled();
     expect(relaunchInSession).toHaveBeenCalledTimes(1);
-    expect(relaunchInSession.mock.calls[0]?.[1]).toBe(
-      `env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN claude --resume ${CONV}`,
-    );
+    expect(relaunchInSession.mock.calls[0]?.[1]).toMatch(/^env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN /);
+    expect(relaunchInSession.mock.calls[0]?.[1].endsWith(` claude --resume ${CONV}`)).toBe(true);
     // Execute the command retyped into the existing polluted shell, with a
     // stand-in provider. Assert the environment the real child receives.
     const { spawnSync } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
@@ -882,6 +882,7 @@ describe("relaunch --apply retype resolves consent and scrubs direct (round-2 P1
     expect(child.stdout).not.toMatch(/^ANTHROPIC_BASE_URL=/m);
     expect(child.stdout).not.toMatch(/^ANTHROPIC_AUTH_TOKEN=/m);
     expect(child.stdout).toMatch(/^ANTHROPIC_API_KEY=native-key-fixture$/m);
+    for (const key of ["TMPDIR", "TMP", "TEMP"]) expect(child.stdout).toContain(`${key}=${scopedTempPath(RUN_CWD, "relaunch")}\n`);
   });
 
   it.each([false, true])("a proven gateway retype passes the newly started route into a polluted shell=%s", async (polluted) => {
@@ -933,13 +934,14 @@ describe("relaunch --apply retype resolves consent and scrubs direct (round-2 P1
     mkdirSync(bin);
     writeFileSync(join(bin, "package.json"), JSON.stringify({ type: "commonjs" }));
     writeFileSync(join(bin, "claude"), `#!${process.execPath}\nconst fs = require("node:fs");\nif (JSON.parse(process.env.H2A_TEST_HANDOFF_PATHS).some(path => fs.existsSync(path))) process.exit(78);\nfs.writeFileSync(process.env.H2A_TEST_ENV_OUTPUT, Object.entries(process.env).map(([key, value]) => key + "=" + value).join("\\n") + "\\n");\n`, { mode: 0o700 });
-    const before = new Set(readdirSync(tmpdir()));
+    const scope = scopedTempPath(RUN_CWD, "relaunch");
+    const before = new Set(existsSync(scope) ? readdirSync(scope) : []);
     let terminal = "", history = "", childEnv = "", cmd = "";
     let privatePaths: string[] = [];
     let permissions: number[] = [];
     relaunchInSession.mockImplementation((_name: string, command: string) => {
       cmd = command;
-      privatePaths = readdirSync(tmpdir()).filter(name => !before.has(name)).map(name => join(tmpdir(), name));
+      privatePaths = readdirSync(scope).filter(name => !before.has(name)).map(name => join(scope, name));
       permissions = privatePaths.flatMap(path => [statSync(path).mode & 0o777, ...readdirSync(path).map(name => statSync(join(path, name)).mode & 0o777)]);
       const child = spawnSync("/usr/bin/script", ["-qefc", "/bin/bash --noprofile --norc -i", join(home, "terminal")], {
         encoding: "utf8", input: cmd + "\nexit\n", timeout: 5000,
@@ -971,10 +973,11 @@ describe("relaunch --apply retype resolves consent and scrubs direct (round-2 P1
   it("removes the private handoff when the pane refuses the retype (round-4 P2)", async () => {
     seedRow("explicit");
     acquireLlmMeshSessionEnv.mockResolvedValue({ ANTHROPIC_BASE_URL: "http://gateway.invalid", ANTHROPIC_AUTH_TOKEN: "gw-fictional-refused" });
-    const before = new Set(readdirSync(tmpdir()));
+    const scope = scopedTempPath(RUN_CWD, "relaunch");
+    const before = new Set(existsSync(scope) ? readdirSync(scope) : []);
     let privatePaths: string[] = [];
     relaunchInSession.mockImplementation(() => {
-      privatePaths = readdirSync(tmpdir()).filter(name => !before.has(name)).map(name => join(tmpdir(), name));
+      privatePaths = readdirSync(scope).filter(name => !before.has(name)).map(name => join(scope, name));
       return false;
     });
     expect(await main(["node", "h2a", "relaunch", "--apply"])).toBe(1);

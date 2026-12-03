@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { scopedTempDir, assertWorkPath } from "../../h2a-runtime/src/scoped-temp.mjs";
+import { scopedTempDir, assertWorkPath } from "./scoped-temp.mjs";
 /**
  * Lot 3q hook qualification probe harness.
  *

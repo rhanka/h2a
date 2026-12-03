@@ -27,6 +27,7 @@ for (const built of [true, false]) {
     for (const dir of [bin, join(lab, "scripts"), join(lab, "packages/h2a"), join(lab, "run")]) mkdirSync(dir, { recursive: true });
     cpSync(new URL("docs/contracts/golden", repo), join(lab, "docs/contracts/golden"), { recursive: true });
     cpSync(new URL("scripts/check-public-contract.sh", repo), join(lab, "scripts/check-public-contract.sh"));
+    cpSync(new URL("packages/h2a-runtime/src/scoped-temp.mjs", repo), join(lab, "packages/h2a-runtime/src/scoped-temp.mjs"));
     writeFileSync(join(lab, "packages/h2a/package.json"), '{"dependencies":{}}');
     // These are owned shell canaries, never a Python interpreter or an
     // installed h2a. The gate must not attempt either command.
