@@ -137,12 +137,13 @@ function panel(out: FakeTtyOut, snap: RightPanelSnapshot, opts: {
   monochrome?: boolean;
   env?: NodeJS.ProcessEnv;
   glyphWidthOracle?: RightPanelGlyphWidthOracle;
+  side?: "left" | "right";
 } = {}): RightPanelController {
   const p = new RightPanelController({
     stdout: out as unknown as NodeJS.WriteStream,
     snapshot: snap,
     width: 48,
-    side: "left",
+    side: opts.side ?? "left",
     showPortfolios: true,
     monochrome: opts.monochrome ?? false,
     emoji: opts.emoji ?? true,
@@ -194,9 +195,9 @@ describe("inc5-6 — three decision levels", () => {
     const p = panel(out, snapshot(), { emoji: false, env: { TERM: "xterm-256color" } });
     for (let i = 0; i < 4; i += 1) p.handleInput("\x1b[A", NO_CLI);
     const raw = out.text();
-    expect(rowWith(out, "Tout bloqué", 0, true)).toMatch(/Tout bloqué · Claude Code.*\x1b\[31m●\x1b\[0m/u);
-    expect(rowWith(out, "Partielle", 0, true)).toMatch(/Partielle · Pick the storage schema +\x1b\[38;5;208m●\x1b\[0m/u);
-    expect(rowWith(out, "Attendue", 0, true)).toMatch(/Attendue · Choose the index layout +\x1b\[33m●\x1b\[0m/u);
+    expect(rowWith(out, "Tout bloqué", 0, true)).toMatch(/Tout bloqué · Claude Code.*\x1b\[47G\x1b\[31m●\x1b\[0m/u);
+    expect(rowWith(out, "Partielle", 0, true)).toMatch(/Partielle · Pick the storage schema +\x1b\[47G\x1b\[38;5;208m●\x1b\[0m/u);
+    expect(rowWith(out, "Attendue", 0, true)).toMatch(/Attendue · Choose the index layout +\x1b\[47G\x1b\[33m●\x1b\[0m/u);
     expect(raw).not.toMatch(/🔴|🟠|🟡/);
   });
 });
@@ -227,7 +228,7 @@ describe("single tree state sign", () => {
       const signs = row.match(/[●■○▶]/gu);
       expect(signs, row).toEqual([sign]);
       expect(row.endsWith(sign!), row).toBe(true);
-      expect(panelDisplayColumns(row), row).toBe(47);
+      expect(rowWith(out, name!, 0, true)).toContain("\x1b[47G");
     }
     expect(rowWith(out, "fourth")).not.toContain("[non géré]");
     expect(rowWith(out, "Alpha").trim()).toBe("▾ Alpha");
@@ -287,7 +288,7 @@ describe("single tree state sign", () => {
     const p = panel(out, snapshot());
     p.handleInput("\x1b[A", NO_CLI);
     expect(rowWith(out, "ws-one", 0, true)).toContain("\x1b[7m  ▾ ws-one");
-    expect(rowWith(out, "ws-one · lead", 0, true)).toMatch(/\x1b\[0m✴️\x1b\[32m▶\x1b\[0m/u);
+    expect(rowWith(out, "ws-one · lead", 0, true)).toContain("\x1b[0m\x1b[44G✴️\x1b[47G\x1b[32m▶\x1b[0m");
     expect(rowWith(out, "Alpha", 0, true)).toContain("\x1b[4m▾ Alpha");
     expect(rowWith(out, "ws-one")).not.toContain("[ici]");
     const { icons, labels } = iconizeRowTags(
@@ -298,23 +299,52 @@ describe("single tree state sign", () => {
     expect(labels).toEqual(["custom note"]);
   });
 
-  it("keeps the measured CLI mark immediately before the state on agent and repo rows", () => {
-    const out = new FakeTtyOut(120, 32);
-    panel(out, snapshot(), {
-      glyphWidthOracle: (glyph) => glyph === "✴️" || glyph === "Ⓜ️" ? 1 : panelDisplayColumns(glyph),
-    });
-    for (const [mission, mark, sign, narrow] of [
-      ["ws-one · lead", "✴️", "▶", true],
-      ["helper", "🌀", "●", false],
-      ["second", "Ⓜ️", "●", true],
-      ["third", "✨", "●", false],
-      ["fourth", "🐱", "○", false],
-      ["ws-three", "", "■", false],
-    ] as const) {
-      const row = rowWith(out, mission);
-      expect(row.endsWith(mark + (narrow ? " " : "") + sign), row).toBe(true);
-      expect(panelDisplayColumns(row) - Number(narrow), row).toBe(47);
+  it("counts all CLI marks as two cells and all state signs as one", () => {
+    for (const glyph of ["✴️", "Ⓜ️", "🌀", "🐱", "✨"]) {
+      expect(panelDisplayColumns(glyph), glyph).toBe(2);
     }
+    for (const sign of ["▶", "○", "■", "●", "◐", "◔"]) {
+      expect(panelDisplayColumns(sign), sign).toBe(1);
+    }
+  });
+
+  it.each(["left", "right"] as const)("places all CLI marks and signs in fixed columns on the %s", (side) => {
+    const signCol = side === "left" ? 47 : 120;
+    for (const vs16Width of [1, 2]) {
+      const out = new FakeTtyOut(120, 32);
+      panel(out, snapshot(), {
+        side,
+        glyphWidthOracle: (glyph) => glyph.endsWith("\ufe0f") ? vs16Width : panelDisplayColumns(glyph),
+      });
+      for (const [mission, mark, sign] of [
+        ["ws-one · lead", "✴️", "▶"],
+        ["helper", "🌀", "●"],
+        ["second", "Ⓜ️", "●"],
+        ["third", "✨", "●"],
+        ["fourth", "🐱", "○"],
+        ["ws-three", "", "■"],
+      ] as const) {
+        const raw = rowWith(out, mission, 0, true);
+        const signMove = `\x1b[${signCol}G`;
+        if (mark) expect(raw).toContain(`\x1b[${signCol - 3}G${mark}${signMove}`);
+        expect(stripAnsi(raw.split(signMove)[1] ?? ""), raw).toBe(sign);
+      }
+    }
+  });
+
+  it("truncates a long mission label before the full CLI and sign slot", () => {
+    const out = new FakeTtyOut(120, 32);
+    const mission = "Calibrate " + "x".repeat(80);
+    panel(out, buildRightPanelSnapshot({
+      groups: [{ title: "Workshop", open: true, sessions: [{ id: "long", label: mission, tool: "claude", status: "idle" }] }],
+      decisions: [],
+    }));
+    const raw = rowWith(out, "Calibrate", 0, true);
+    const [before, marks] = raw.split("\x1b[44G");
+    const fitted = stripAnsi(before!);
+    expect(fitted).toMatch(/Calibrate x+… $/u);
+    expect(panelDisplayColumns(fitted)).toBe(43);
+    expect(stripAnsi(marks ?? "")).toBe("✴️○");
   });
 
   it("renders a standalone agent even when every display field is missing", () => {
@@ -338,7 +368,7 @@ describe("single tree state sign", () => {
     for (const [name, sign] of [["second", ":"], ["ws-three", "#"]]) {
       const row = rowWith(out, name!);
       expect(row.endsWith(sign!)).toBe(true);
-      expect(panelDisplayColumns(row)).toBe(47);
+      expect(rowWith(out, name!, 0, true)).toContain("\x1b[47G");
     }
   });
 });
