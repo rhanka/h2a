@@ -62,6 +62,7 @@ import {
   type ConductorLaunchCheckOpts
 } from "../governance/launch-check.js";
 import { canonicalAddress, isHostQualifiedAddress, listPresence, resolveRecipient, writePresence } from "../local-files/index.js";
+import { hasLivePresenceOwner } from "../local-files/presence.js";
 import { createLocalStore } from "../local-files/store.js";
 import type { LocalStore } from "../local-files/store.js";
 import { H2ASendError, messageBackend, sendMessage, type H2ASendSigner, type H2AMessageBackend } from "../send.js";
@@ -985,7 +986,7 @@ export function handleDiscoverSessions(
   nativeInstances: readonly Pick<H2AActorRegistration, "instance" | "name">[] = []
 ): McpToolResult | McpErrorResult {
   try {
-    let fresh = sessions.scanFresh();
+    let fresh = sessions.scanFresh().filter(session => session.pid === undefined || hasLivePresenceOwner(session));
     if (args?.scope) {
       const wanted = args.scope;
       fresh = fresh.filter((session) =>
