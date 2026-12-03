@@ -1172,7 +1172,7 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     expect(renderedLive).not.toContain("P1 ·");
     expect(renderedLive).toContain("p46-abc");
     // The stopped conductor appears on the repo row with a white square.
-    expect(renderedLive).toMatch(/⚑ [^\n]*K8s\s+⬜/u);
+    expect(renderedLive).toMatch(/^\s+⚑ [^\n]+⬜ *$/mu);
     expect(renderedLive).not.toContain("[arrêt manuel]");
     expect(renderedLive).toContain("ubuntu");
     expect(renderedLive).toContain("⚑");
