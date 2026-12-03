@@ -512,6 +512,8 @@ export type RightPanelProjectDecisionsDegraded = Readonly<{
 export type RightPanelSnapshot = Readonly<{
   workspaces: readonly RightPanelWorkspace[];
   decisions: readonly RightPanelDecision[];
+  /** Native session on screen, including children represented only in the tree. */
+  displayedSessionId?: string | undefined;
   /** Per-project unreadable Track stores (`PANEL §4.3`, §11 L1). */
   decisionsDegraded?: readonly RightPanelProjectDecisionsDegraded[];
   /** Read-only Track tracking items for the bottom Tracking pane (`ARCH.md §3`). */
@@ -1196,6 +1198,7 @@ export function buildRightPanelSnapshot(args: {
   return {
     workspaces,
     decisions: orderedDecisions,
+    ...(args.currentSessionId ? { displayedSessionId: args.currentSessionId } : {}),
     ...(decisionsDegraded ? { decisionsDegraded } : {}),
     ...(trackItems !== undefined ? { trackItems } : {}),
     ...(trackDegraded ? { trackDegraded } : {}),
@@ -1913,6 +1916,7 @@ export type RightPanelScopeInfo = Readonly<{
 type ResolvedScopeContext = Readonly<{
   info: RightPanelScopeInfo;
   delegationNote?: string | undefined;
+  decisionScope?: ResolvedScopeContext | undefined;
   projectsInPortfolio: ReadonlySet<string>;
   workspaceNamesInPortfolio: ReadonlySet<string>;
   workspaceProjectsInScope: ReadonlySet<string>;
@@ -1947,6 +1951,7 @@ type UnifiedAgentNode = Readonly<{
 type RepoBranch = Readonly<{
   name: string;
   expanded: boolean;
+  projects: ReadonlySet<string>;
   agents: readonly UnifiedAgentNode[];
 }>;
 
@@ -1983,7 +1988,6 @@ type TreeEntry =
       wsIndex: number;
       groupKey: string;
       workspaceName: string;
-      projects: readonly string[];
       repo: RepoBranch;
     }>
   | Readonly<{
@@ -3235,6 +3239,7 @@ export class RightPanelController {
         const repo: RepoBranch = {
           name: wsName,
           expanded: !this.#collapsedWorkspaces.has(collapseKey),
+          projects: projectsByWsName.get(wsName) ?? new Set(),
           agents: agentsByWs.get(wsName) ?? [],
         };
         // Reuse the projected roles and their existing order (pins first).
@@ -3248,7 +3253,6 @@ export class RightPanelController {
             wsIndex,
             groupKey,
             workspaceName: wsName,
-            projects: [...(projectsByWsName.get(wsName) ?? [])],
             repo,
           });
         }
@@ -3420,30 +3424,30 @@ export class RightPanelController {
       }
     }
 
-    if (selected.kind === "workspace") {
-      const wsProjectsInScope = new Set<string>(selected.projects);
+    const repo = selected.kind === "workspace" || selected.kind === "agent" ? selected.repo : undefined;
+    let repoScope: ResolvedScopeContext | undefined;
+    if (repo) {
+      const wsProjectsInScope = new Set(repo.projects);
       for (const p of projectsInPortfolio) {
-        if (formatWorkspaceRepoName(p) === selected.workspaceName) {
-          wsProjectsInScope.add(p);
-        }
+        if (formatWorkspaceRepoName(p) === repo.name) wsProjectsInScope.add(p);
       }
       const wsSessionIds = new Set<string>();
-      for (const ag of this.#collectAgentsForWorkspace(ws)) {
-        if (ag.workspace !== selected.workspaceName) continue;
+      for (const ag of repo.agents) {
         wsSessionIds.add(ag.agentKey);
         if (ag.sessionId) wsSessionIds.add(ag.sessionId);
+        if (ag.convId) wsSessionIds.add(ag.convId);
         for (const ch of ag.delegatedChildren) {
           wsSessionIds.add(ch.id);
           if (ch.sessionId) wsSessionIds.add(ch.sessionId);
         }
       }
-      return {
+      repoScope = {
         info: {
           kind: "workspace",
-          label: selected.workspaceName,
+          label: repo.name,
           groupKey,
           wsIndex: selected.wsIndex,
-          workspace: selected.workspaceName,
+          workspace: repo.name,
         },
         projectsInPortfolio,
         workspaceNamesInPortfolio,
@@ -3455,6 +3459,7 @@ export class RightPanelController {
         portfolioWorkspaceOwners,
       };
     }
+    if (selected.kind === "workspace") return repoScope;
 
     if (selected.kind === "agent" || selected.kind === "extra") {
       const targetAgentKey =
@@ -3486,6 +3491,7 @@ export class RightPanelController {
         delegationNote: ag?.delegatedDegraded
           ? ag.delegatedDegradedReason ?? "provenance indéterminée"
           : undefined,
+        decisionScope: repoScope,
         projectsInPortfolio,
         workspaceNamesInPortfolio,
         workspaceProjectsInScope: wsProjectsInScope,
@@ -3539,6 +3545,10 @@ export class RightPanelController {
       ownerMap,
       portfolioWorkspaceOwners,
     };
+  }
+
+  #scopedDecisions(scope: ResolvedScopeContext): RightPanelDecision[] {
+    return filterScopedItems(this.#snapshot.decisions, scope.decisionScope ?? scope);
   }
 
   #initDefaultNodeSelection(): void {
@@ -3643,7 +3653,7 @@ export class RightPanelController {
     const scopeCtx = this.#resolveSelectedScope();
     const bottomCount = scopeCtx
       ? this.#bottomView === "decisions"
-        ? filterScopedItems(this.#snapshot.decisions, scopeCtx).length
+        ? this.#scopedDecisions(scopeCtx).length
         : this.#trackList(scopeCtx).items.length
       : 0;
     this.#selectedBottomIndex =
@@ -3966,10 +3976,20 @@ export class RightPanelController {
     return state;
   }
 
-  #foldedBranchState(agents: readonly UnifiedAgentNode[]): TreeState | undefined {
+  #foldedBranchState(
+    agents: readonly UnifiedAgentNode[],
+    scope: ResolvedScopeContext | undefined,
+  ): TreeState | undefined {
     let state: TreeState | undefined;
     for (const agent of agents) {
       state = mostSevereState(state, this.#agentState(agent, true));
+    }
+    for (const decision of scope ? this.#scopedDecisions(scope) : []) {
+      // An unassigned repository blocker applies to the whole branch.
+      const repoBlocked = (decision.project || decision.workspace) &&
+        !decision.sessionId && !decision.agentId && !decision.actorIds?.length &&
+        decision.outcome !== "deferred" && resolveDecisionBlockingState(decision) === "blocking";
+      state = mostSevereState(state, repoBlocked ? "red" : resolveDecisionLevel(decision));
     }
     return state;
   }
@@ -3979,7 +3999,7 @@ export class RightPanelController {
   }
 
   #cliMark(tool: string | undefined): string | undefined {
-    if (!tool || !Object.hasOwn(CLI_MARKS, tool)) return undefined;
+    if (!this.#glyphStyle.emoji || !tool || !Object.hasOwn(CLI_MARKS, tool)) return undefined;
     const glyph = CLI_MARKS[tool]!;
     const width = checkedGlyphWidth(glyph, this.#glyphWidthOracle);
     return width === 1 || width === 2 ? glyph : undefined;
@@ -3992,16 +4012,17 @@ export class RightPanelController {
     }
     const narrow = width <= 34;
     const rows: RenderedListRow[] = [];
-    const displayed = this.#snapshot.workspaces
+    const displayed = this.#snapshot.displayedSessionId ?? this.#snapshot.workspaces
       .flatMap((ws) => [...ws.sessions, ...(ws.pinned ?? [])])
-      .find((session) => session.displayedHere);
+      .filter((session) => session.displayedHere)
+      .map((session) => "id" in session ? session.id : session.sessionId)
+      .find((id) => id !== undefined);
 
     entries.forEach((entry, entryIdx) => {
       const isSelected = this.#focusZone === "tree" && entryIdx === this.#treeCursor;
-      const isDisplayed = entry.kind === "agent"
-        ? (entry.agent.session?.displayedHere === true || entry.agent.pin?.displayedHere === true)
-        : entry.kind === "subagent" && entry.child.sessionId !== undefined &&
-          displayed !== undefined && entry.child.sessionId === ("id" in displayed ? displayed.id : displayed.sessionId);
+      const sessionId = entry.kind === "agent" ? entry.agent.sessionId
+        : entry.kind === "subagent" ? entry.child.sessionId : undefined;
+      const isDisplayed = displayed !== undefined && sessionId === displayed;
       const rowSgr = isDisplayed ? "\x1b[7m" : isSelected ? (displayed ? "\x1b[4m" : "\x1b[7m") : "";
 
       if (entry.kind === "portfolio") {
@@ -4027,7 +4048,8 @@ export class RightPanelController {
         const ws = this.#snapshot.workspaces[entry.wsIndex]!;
         const arrow = entry.expanded ? "▾" : "▸";
         const loadingTag = ws.loaded === false || ws.hydrationState === "loading" ? " …" : "";
-        const state = entry.expanded ? undefined : this.#foldedBranchState(this.#collectAgentsForWorkspace(ws));
+        const state = entry.expanded ? undefined
+          : this.#foldedBranchState(this.#collectAgentsForWorkspace(ws), this.#scopeForEntry(entry, entries));
         const { text } = formatAgentOrSubagentLine({
           panelStartCol, width, indent: "", foldSymbol: arrow,
           title: entry.displayTitle + loadingTag, tags: [], rowSgr,
@@ -4068,7 +4090,7 @@ export class RightPanelController {
       if (entry.kind === "workspace") {
         const indent = narrow ? " " : "  ";
         const { repo } = entry;
-        const state = repo.expanded ? undefined : this.#foldedBranchState(repo.agents);
+        const state = repo.expanded ? undefined : this.#foldedBranchState(repo.agents, this.#scopeForEntry(entry, entries));
         const { text } = formatAgentOrSubagentLine({
           panelStartCol, width, indent, foldSymbol: repo.expanded ? "▾" : "▸",
           title: repo.name, tags: [], rowSgr,
@@ -4114,7 +4136,7 @@ export class RightPanelController {
           ? ` (${ag.delegatedChildren.length})` : "";
         const delegKey = ag.sessionId ?? ag.agentKey;
         const state = repo && !repo.expanded
-          ? this.#foldedBranchState(repo.agents)
+          ? this.#foldedBranchState(repo.agents, this.#scopeForEntry(entry, entries))
           : this.#agentState(ag, !repo && !entry.delegatedExpanded);
         const title = repo && ag.label !== repo.name ? `${repo.name} · ${ag.label}` : ag.label;
         const formatted = formatAgentOrSubagentLine({
@@ -4300,8 +4322,8 @@ export class RightPanelController {
 
     const rows: RenderedListRow[] = [];
     if (this.#bottomView === "decisions") {
-      const scoped = filterScopedItems(this.#snapshot.decisions, scope);
-      const scopedDegraded = filterScopedDegraded(this.#snapshot.decisionsDegraded ?? [], scope);
+      const scoped = this.#scopedDecisions(scope);
+      const scopedDegraded = filterScopedDegraded(this.#snapshot.decisionsDegraded ?? [], scope.decisionScope ?? scope);
       if (scoped.length === 0) {
         if (scopedDegraded.length > 0) {
           for (const deg of scopedDegraded) {
@@ -5340,7 +5362,7 @@ export class RightPanelController {
       const scope = this.#resolveSelectedScope();
       if (!scope) return { dirty: false, actions: [] };
       if (this.#bottomView === "decisions") {
-        const list = filterScopedItems(this.#snapshot.decisions, scope);
+        const list = this.#scopedDecisions(scope);
         if (list.length === 0) return { dirty: false, actions: [] };
         const next = Math.max(0, Math.min(list.length - 1, this.#selectedBottomIndex + delta));
         if (next === this.#selectedBottomIndex) return { dirty: false, actions: [] };
@@ -5427,7 +5449,7 @@ export class RightPanelController {
       const scope = this.#resolveSelectedScope();
       if (!scope) return { dirty: false, actions: [] };
       if (this.#bottomView === "decisions") {
-        const list = filterScopedItems(this.#snapshot.decisions, scope);
+        const list = this.#scopedDecisions(scope);
         const target = list[this.#selectedBottomIndex];
         if (!target) return { dirty: false, actions: [] };
         if (target.dossierLink) {
@@ -6001,7 +6023,7 @@ export class RightPanelController {
           this.#selectedDecision = hit.index;
           if (alreadySelected) {
             const scope = this.#resolveSelectedScope();
-            const scoped = scope ? filterScopedItems(this.#snapshot.decisions, scope) : [];
+            const scoped = scope ? this.#scopedDecisions(scope) : [];
             const target = scoped[hit.index];
             if (target?.dossierLink) {
               return {

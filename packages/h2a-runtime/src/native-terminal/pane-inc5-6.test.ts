@@ -138,6 +138,7 @@ function panel(out: FakeTtyOut, snap: RightPanelSnapshot, opts: {
   env?: NodeJS.ProcessEnv;
   glyphWidthOracle?: RightPanelGlyphWidthOracle;
   side?: "left" | "right";
+  consultationMode?: boolean;
 } = {}): RightPanelController {
   const p = new RightPanelController({
     stdout: out as unknown as NodeJS.WriteStream,
@@ -146,7 +147,8 @@ function panel(out: FakeTtyOut, snap: RightPanelSnapshot, opts: {
     side: opts.side ?? "left",
     showPortfolios: true,
     monochrome: opts.monochrome ?? false,
-    emoji: opts.emoji ?? true,
+    ...(opts.emoji !== undefined ? { emoji: opts.emoji } : {}),
+    consultationMode: opts.consultationMode ?? false,
     ...(opts.glyphWidthOracle ? { glyphWidthOracle: opts.glyphWidthOracle } : {}),
     env: opts.env ?? { TERM: "xterm-256color" },
     isStatusBarActive: () => false,
@@ -299,6 +301,58 @@ describe("single tree state sign", () => {
     expect(labels).toEqual(["custom note"]);
   });
 
+  it("keeps a displayed child highlighted in consultation when the cursor moves to its conductor", () => {
+    const out = new FakeTtyOut(120, 32);
+    const snap = snapshot();
+    const p = panel(out, buildRightPanelSnapshot({
+      currentSessionId: "s-helper",
+      groups: snap.workspaces.map((ws) => ({
+        ...ws,
+        sessions: ws.sessions.map((session) => session.id === "s-lead" ? {
+          ...session,
+          displayedHere: false,
+          delegatedChildren: session.delegatedChildren?.map((child) => ({ ...child, sessionId: "s-helper" })),
+        } : session),
+      })),
+      decisions: [],
+    }), { consultationMode: true });
+    p.handleInput("\x1b[B", NO_CLI);
+    expect(p.selectedScope()?.sessionId).toBe("s-helper");
+    const before = out.chunks.length;
+    p.handleInput("\x1b[A", NO_CLI);
+    expect(p.selectedScope()?.sessionId).toBe("s-lead");
+    expect(rowWith(out, "helper", before, true)).toMatch(/\x1b\[7m[^\x1b]*helper/u);
+    expect(rowWith(out, "ws-one · lead", before, true)).toMatch(/\x1b\[4m[^\x1b]*ws-one · lead/u);
+  });
+
+  it("includes a repo blocker without an assigned agent on the conductor and folded branches", () => {
+    const blocker: RightPanelDecision = {
+      id: "repository-blocker", title: "Approve repository schema", kind: "decision",
+      project: "ws-one", outcome: "pending", blockingState: "blocking",
+    };
+    for (const role of ["conductor", "agent"]) {
+      const snap = buildRightPanelSnapshot({
+        groups: [{ title: "Alpha", open: true, members: ["ws-one"], sessions: [
+          { id: "s-lead", label: "lead", project: "ws-one", role, status: "running" },
+          { id: "s-peer", label: "peer", project: "ws-one", status: "running" },
+        ] }],
+        decisions: [blocker],
+      });
+      const out = new FakeTtyOut(120, 32);
+      const p = panel(out, snap);
+      if (role === "conductor") {
+        expect(rowWith(out, blocker.title)).toContain(blocker.title);
+      }
+      const repoRow = [...paintedRows(out)].find(([, row]) => row.includes("▾ ws-one"))![0];
+      p.handleInput(`\x1b[<0;3;${repoRow}M`, NO_CLI);
+      expect(rowWith(out, "▸ ws-one", 0, true)).toContain("\x1b[31m●\x1b[0m");
+
+      const folded = new FakeTtyOut(120, 32);
+      panel(folded, { ...snap, workspaces: snap.workspaces.map((ws) => ({ ...ws, open: false })) });
+      expect(rowWith(folded, "▸ Alpha", 0, true)).toContain("\x1b[31m●\x1b[0m");
+    }
+  });
+
   it("counts all CLI marks as two cells and all state signs as one", () => {
     for (const glyph of ["✴️", "Ⓜ️", "🌀", "🐱", "✨"]) {
       expect(panelDisplayColumns(glyph), glyph).toBe(2);
@@ -328,6 +382,21 @@ describe("single tree state sign", () => {
         const signMove = `\x1b[${signCol}G`;
         if (mark) expect(raw).toContain(`\x1b[${signCol - 3}G${mark}${signMove}`);
         expect(stripAnsi(raw.split(signMove)[1] ?? ""), raw).toBe(sign);
+      }
+    }
+  });
+
+  it("keeps the sign in the last column with CLI emoji disabled by the environment", () => {
+    for (const side of ["left", "right"] as const) {
+      const out = new FakeTtyOut(120, 32);
+      panel(out, snapshot(), { side, env: { TERM: "xterm-256color", H2A_PANEL_EMOJI: "0" } });
+      const signCol = side === "left" ? 47 : 120;
+      for (const [label, sign] of [
+        ["ws-one · lead", "▶"], ["helper", "●"], ["second", "●"], ["third", "●"], ["fourth", "○"],
+      ]) {
+        const raw = rowWith(out, label!, 0, true);
+        expect(raw).not.toMatch(/✴️|🌀|Ⓜ️|✨|🐱/u);
+        expect(stripAnsi(raw.split(`\x1b[${signCol}G`)[1] ?? "")).toBe(sign);
       }
     }
   });
