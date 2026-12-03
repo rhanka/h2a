@@ -86,8 +86,8 @@ export function resolveAgyDatabase(root: string, cwd: string, id: string | undef
   return { ambiguous: matches.length > 1 || rows.length === 256 };
 }
 
-/** The length-delimited protobuf field of a known, bounded step variant. */
-function wireField(buffer: Uint8Array, wanted: number): Uint8Array | undefined {
+/** The length-delimited protobuf fields of a known, bounded step variant. */
+function* wireFields(buffer: Uint8Array, wanted: number): Generator<Uint8Array> {
   let offset = 0;
   const varint = (): number | undefined => {
     let number = 0;
@@ -100,22 +100,26 @@ function wireField(buffer: Uint8Array, wanted: number): Uint8Array | undefined {
   };
   while (offset < buffer.length) {
     const tag = varint();
-    if (!tag) return undefined;
+    if (!tag) return;
     switch (tag & 7) {
-      case 0: if (varint() === undefined) return undefined; break;
+      case 0: if (varint() === undefined) return; break;
       case 1: offset += 8; break;
       case 2: {
         const length = varint();
-        if (length === undefined || length > buffer.length - offset) return undefined;
-        if (Math.floor(tag / 8) === wanted) return buffer.subarray(offset, offset + length);
+        if (length === undefined || length > buffer.length - offset) return;
+        if (Math.floor(tag / 8) === wanted) yield buffer.subarray(offset, offset + length);
         offset += length;
         break;
       }
       case 5: offset += 4; break;
-      default: return undefined;
+      default: return;
     }
   }
-  return undefined;
+}
+
+function wireText(buffer: Uint8Array, field: number): string | undefined {
+  const value = wireFields(buffer, field).next().value;
+  return value?.length ? Buffer.from(value).toString("utf8") : undefined;
 }
 
 function stepText(type: number, payload?: Uint8Array): string | undefined {
@@ -125,9 +129,18 @@ function stepText(type: number, payload?: Uint8Array): string | undefined {
   // CortexStep.user_input (19) → user_response (2)
   // CortexStep.planner_response (20) → modified_response (8) or response (1)
   const role = type === 14 ? "User" : "Assistant";
-  const body = wireField(payload, type === 14 ? 19 : 20);
-  const text = body && (type === 14 ? wireField(body, 2) : wireField(body, 8) ?? wireField(body, 1));
-  return text?.length ? `${role} · ${Buffer.from(text).toString("utf8")}` : undefined;
+  const body = wireFields(payload, type === 14 ? 19 : 20).next().value;
+  if (!body) return undefined;
+  const text = type === 14 ? wireText(body, 2) : wireText(body, 8) ?? wireText(body, 1);
+  const lines = text ? [`${role} · ${text}`] : [];
+  if (type === 15) {
+    // PlannerResponse.tool_calls (7) → ChatToolCall.name (2).
+    for (const call of wireFields(body, 7)) {
+      const name = wireText(call, 2);
+      if (name) lines.push(`Tool · ${name}`);
+    }
+  }
+  return lines.join("\n") || undefined;
 }
 
 export type AgyStep = Readonly<{ idx: number; text: string | undefined }>;

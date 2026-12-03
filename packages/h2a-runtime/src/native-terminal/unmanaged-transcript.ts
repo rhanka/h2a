@@ -14,7 +14,14 @@ const MATCH_WINDOW_MS = 5_000;
 const SAFE_ID = /^[a-z0-9][a-z0-9_-]{0,99}$/i;
 
 type RecordValue = Record<string, unknown>;
-type Source = Readonly<{ path: string; format: "jsonl" | "json" | "stdout" | "agy-db"; dev: number; ino: number }>;
+type Source = Readonly<{
+  path: string;
+  format: "jsonl" | "json" | "stdout" | "agy-db";
+  dev: number;
+  ino: number;
+  /** Legacy Antigravity JSONL can contain several conversations in one file. */
+  conversationId?: string;
+}>;
 export type TranscriptTarget =
   | { process: UnmanagedLiveSession }
   | { tool: string; cwd: string; conversationId: string; parentConversationId?: string };
@@ -144,6 +151,10 @@ function sourceFormat(path: string): Source["format"] {
   return path.endsWith(".json") ? "json" : "jsonl";
 }
 
+function isAgyChat(tool: string): boolean {
+  return tool === "agy" || tool === "gemini";
+}
+
 function procSources(row: UnmanagedLiveSession, base: string, roots: readonly string[], agyRoot: string): {
   transcript?: Source; stdout?: Source; agyId?: string;
 } {
@@ -168,7 +179,11 @@ function procSources(row: UnmanagedLiveSession, base: string, roots: readonly st
         if (row.tool === "claude" && !roots.includes(dirname(target))) return;
         if (row.tool === "muse" && !roots.some((root) => target.slice(root.length + 1).split("/").length === 5)) return;
         const candidate = sourceAt(path, sourceFormat(target), true);
-        if (candidate && !matches.some((s) => s.dev === candidate.dev && s.ino === candidate.ino)) matches.push(candidate);
+        const conversationId = isAgyChat(row.tool) ? metadata(row.tool, target).id : undefined;
+        if (isAgyChat(row.tool) && !conversationId) return;
+        if (candidate && !matches.some((s) => s.dev === candidate.dev && s.ino === candidate.ino)) {
+          matches.push(conversationId ? { ...candidate, conversationId } : candidate);
+        }
       } else if (name === "1" && !target.startsWith("/dev/") && !target.startsWith("/proc/")) {
         stdout = sourceAt(path, "stdout", true);
       }
@@ -297,7 +312,7 @@ function discover(
     if (id ? info.id !== id : (started === undefined || info.started === undefined ||
         info.started < started - 1_000 || info.started > started + MATCH_WINDOW_MS)) return;
     const source = sourceAt(path, sourceFormat(path));
-    if (source) matches.push(source);
+    if (source) matches.push(isAgyChat(tool) && info.id ? { ...source, conversationId: info.id } : source);
   }
   function visit(dir: string, depth: number): void {
     if (matches.length > 1 || !complete) return;
@@ -375,6 +390,7 @@ function lookup(target: TranscriptTarget, options: TranscriptEnvironment): { sou
 }
 
 const SECRET_FIELD = /(\b(?:[\w.-]*(?:api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|secret|password|passwd|authorization|credential)[\w.-]*|token)\b["']?\s*[:=]\s*)(?:"[^"\n]*"|'[^'\n]*'|[^\s,;]+)/gi;
+const SECRET_FLAG = /(--(?:api[-_]?key|token|password|secret|credential)\s+)(?:"[^"\n]*"|'[^'\n]*'|[^\s,;]+)/gi;
 const TOKEN_PREFIX = /\b(?:gh[pousr]_|github_pat_|xox[baprs]-|AKIA|ASIA|AIza|ya29\.)[\w.-]{8,}/g;
 
 /** Untrusted text is scrubbed before it can enter the terminal or clipboard. */
@@ -385,6 +401,7 @@ export function transcriptText(value: string): string {
     .replace(/-----BEGIN [^-\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\n]*PRIVATE KEY-----|$)/g, "«redacted»")
     .replace(/\b(?:Basic|Bearer)\s+[A-Za-z0-9+/_=.-]+/gi, "«redacted»")
     .replace(SECRET_FIELD, "$1«redacted»")
+    .replace(SECRET_FLAG, "$1«redacted»")
     .replace(TOKEN_PREFIX, "«redacted»");
   return redactSecrets(clean)
     .replace(/[A-Za-z0-9+/_-]{32,}={0,2}/g, "«redacted»");
@@ -457,20 +474,31 @@ function message(record: RecordValue): string[] {
   ];
 }
 
-type Tail = { offset: number; mtime: number; pending: Buffer; skipLine: boolean; proof: Buffer; messages: string[]; privateKey: boolean };
+type Tail = {
+  offset: number;
+  mtime: number;
+  pending: Buffer;
+  skipLine: boolean;
+  proof: Buffer;
+  messages: string[];
+  privateKey: boolean;
+  conversation?: string;
+};
 
 function appendMessage(tail: Tail, line: string): void {
   const clean = transcriptText(line).trim().slice(0, 8_192);
   if (clean) tail.messages.push(clean);
 }
 
-function appendLine(tail: Tail, line: string, format: Source["format"]): void {
+function appendLine(tail: Tail, line: string, source: Source): void {
   const record = parse(line);
   if (record) {
+    if (source.conversationId && typeof record.sessionId === "string") tail.conversation = record.sessionId;
+    if (source.conversationId && tail.conversation !== source.conversationId) return;
     for (const line of messages(record)) appendMessage(tail, line);
     return;
   }
-  if (format !== "stdout" || /^\s*[\[{]/.test(line)) return;
+  if (source.format !== "stdout" || /^\s*[\[{]/.test(line)) return;
   if (/-----BEGIN [^-]*PRIVATE KEY-----/.test(line)) {
     tail.privateKey = !/-----END [^-]*PRIVATE KEY-----/.test(line);
     tail.messages.push("«redacted»");
@@ -485,7 +513,8 @@ function emptyTail(): Tail {
   return { offset: 0, mtime: -1, pending: Buffer.alloc(0), proof: Buffer.alloc(0), skipLine: false, messages: [], privateKey: false };
 }
 
-function readTail(fd: number, stat: Stats, format: Source["format"], before: Tail): Tail {
+function readTail(fd: number, stat: Stats, source: Source, before: Tail): Tail {
+  const { format } = source;
   if (stat.size === before.offset && stat.mtimeMs === before.mtime) return before;
   if (format === "json" && stat.size > MAX_BYTES) return { ...emptyTail(), offset: stat.size, mtime: stat.mtimeMs };
   const append = format !== "json" && stat.size > before.offset &&
@@ -504,7 +533,7 @@ function readTail(fd: number, stat: Stats, format: Source["format"], before: Tai
     let cursor = 0;
     let skipLine = tail.skipLine || start > 0 && !append;
     for (let end = buffer.indexOf(10); end >= 0; end = buffer.indexOf(10, cursor)) {
-      if (!skipLine) appendLine(tail, buffer.subarray(cursor, end).toString("utf8"), format);
+      if (!skipLine) appendLine(tail, buffer.subarray(cursor, end).toString("utf8"), source);
       skipLine = false;
       cursor = end + 1;
     }
@@ -544,14 +573,14 @@ export class UnmanagedTranscript {
       const fromProc = source.path.startsWith((this.options.proc ?? "/proc") + "/");
       const next = opened(source.path, (fd, stat) => {
         if (stat.dev !== source.dev || stat.ino !== source.ino || !valid()) return undefined;
-        return readTail(fd, stat, source.format, this.#tail);
+        return readTail(fd, stat, source, this.#tail);
       }, fromProc);
       if (next && valid()) {
         if (next !== this.#tail) {
           this.#tail = next;
-          this.#last = [...next.messages].reverse();
+          if (next.messages.length) this.#last = [...next.messages].reverse();
         }
-        return { messages: this.#last, reason: this.#last.length ? "" : "no readable messages yet" };
+        return { messages: this.#last, reason: next.messages.length ? "" : "no readable messages yet" };
       }
       this.#source = undefined;
       this.#tail = emptyTail();
@@ -587,9 +616,9 @@ export class UnmanagedTranscript {
       }
       const retained = [...this.#agySteps].slice(-MAX_MESSAGES);
       this.#agySteps = new Map(retained);
-      this.#last = retained.reverse().map(([, message]) => message);
+      if (retained.length) this.#last = retained.reverse().map(([, message]) => message);
       this.#agyStamp = result.stamp;
     }
-    return { messages: this.#last, reason: this.#last.length ? "" : "no readable messages yet" };
+    return { messages: this.#last, reason: this.#agySteps.size ? "" : "no readable messages yet" };
   }
 }

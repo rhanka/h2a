@@ -5702,6 +5702,7 @@ describe("unmanaged agent transcript", () => {
       const startTimeTicks = readProcessStartTime(pid);
       expect(startTimeTicks).toBeDefined();
       processes.push({ pid, ppid: process.pid, argv: [process.execPath, program], startTimeTicks });
+      processes.push({ pid: 66002, ppid: process.pid, argv: ["muse"], startTimeTicks: 1 });
       const store = join(h.home, ".codex", "archived_sessions");
       mkdirSync(store, { recursive: true });
       const path = join(store, "rollout-fixture-orchard-garden.jsonl");
@@ -5729,6 +5730,9 @@ describe("unmanaged agent transcript", () => {
           appendFileSync(path, message("Irrigation continues"));
         },
         h.waitUntil((x) => plain(x.stdout.text()).includes("Assistant · Irrigation continues"), "appended message"),
+        (x) => x.stdin.type(clickPanel(x, "muse pid")),
+        h.waitUntil((x) => plain(x.stdout.text()).includes("Transcript not found"), "missing transcript in the main zone"),
+        (x) => expect(plain(x.stdout.text())).toContain("process exited or its identity could not be verified"),
       );
       expect(await h.run()).toBe(0);
       expect(h.fleet.all().flatMap((session) => session.writes)).toEqual([]);

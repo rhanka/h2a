@@ -121,7 +121,7 @@ import {
   sharedUnmanagedScanCache,
   type UnmanagedSessionProbe,
 } from "./unmanaged-sessions.js";
-import { claudeSubagentTranscripts, type TranscriptEnvironment } from "./unmanaged-transcript.js";
+import { claudeSubagentTranscripts, type TranscriptEnvironment, type TranscriptTarget } from "./unmanaged-transcript.js";
 import {
   buildRightPanelSnapshot,
   classifyDossierRef,
@@ -1212,6 +1212,7 @@ export type PanelLiveSession = Readonly<{
   delegatedDegradedReason?: string | undefined;
   unmanaged?: boolean;
   unmanagedProcess?: RightPanelSession["unmanagedProcess"];
+  readOnlyConversation?: RightPanelSession["readOnlyConversation"];
 }>;
 
 /**
@@ -1260,6 +1261,7 @@ export function groupPanelSessions(
     tool: s.tool,
     ...(s.unmanaged === true ? { unmanaged: true } : {}),
     ...(s.unmanagedProcess ? { unmanagedProcess: s.unmanagedProcess } : {}),
+    ...(s.readOnlyConversation !== undefined ? { readOnlyConversation: s.readOnlyConversation } : {}),
     ...(s.role !== undefined ? { role: s.role } : {}),
   });
 
@@ -3099,6 +3101,10 @@ export function resolveUnmanagedRows(args: {
   return rows;
 }
 
+function registeredConversation(entry: RegistryEntry | undefined): TranscriptTarget | null {
+  return entry?.convId ? { tool: entry.tool, cwd: entry.cwd, conversationId: entry.convId } : null;
+}
+
 function localClaudeChildren(
   tool: string | undefined, cwd: string | undefined, convId: string | undefined,
   process: RightPanelSession["unmanagedProcess"], options: TranscriptEnvironment,
@@ -3446,6 +3452,7 @@ export async function buildLiveRightPanelSnapshot(
             displayedHere: live.id === opts.currentSessionId,
             controlledElsewhere: live.controlled && live.id !== opts.currentSessionId,
             tool: entry.tool,
+            ...(entry.kind === "local-tmux" ? { readOnlyConversation: registeredConversation(entry) } : {}),
             mtimeMs: Number.isFinite(Date.parse(entry.lastSeenAt)) ? Date.parse(entry.lastSeenAt) : 0,
             },
           });
@@ -4015,6 +4022,7 @@ export async function buildLiveRightPanelSnapshot(
       /** Agent CLI outside h2a, listed read-only (process + cwd). */
       unmanaged?: boolean;
       unmanagedProcess?: RightPanelSession["unmanagedProcess"];
+      readOnlyConversation?: RightPanelSession["readOnlyConversation"];
       /** Registry row of a session added beyond the restore discovery. */
       extraRegistryId?: string;
     };
@@ -4064,6 +4072,7 @@ export async function buildLiveRightPanelSnapshot(
         project: projectForCwdInLayout(srcRoot, session.cwd, stationConfiguredProjects) ?? session.project,
         cwd: session.cwd,
         tool: session.tool,
+        ...(session.hostKind === "local-tmux" ? { readOnlyConversation: registeredConversation(registryEntry) } : {}),
         ...(resolvedRole !== undefined ? { role: resolvedRole } : {}),
         mtimeMs: session.mtimeMs,
         ambiguous,
@@ -4140,6 +4149,7 @@ export async function buildLiveRightPanelSnapshot(
         project: live.project,
         cwd: entry.cwd,
         tool: entry.tool,
+        ...(entry.kind === "local-tmux" ? { readOnlyConversation: registeredConversation(entry) } : {}),
         ...(role !== undefined ? { role } : {}),
         mtimeMs: Number.isFinite(seen) ? seen : 0,
         ambiguous: false,
@@ -4430,6 +4440,7 @@ export async function buildLiveRightPanelSnapshot(
           project: c.project,
           ...(c.unmanaged === true ? { unmanaged: true } : {}),
           ...(c.unmanagedProcess ? { unmanagedProcess: c.unmanagedProcess } : {}),
+          ...(c.readOnlyConversation !== undefined ? { readOnlyConversation: c.readOnlyConversation } : {}),
           cwd: c.cwd,
           tool: c.tool,
           ...(c.role !== undefined ? { role: c.role } : {}),

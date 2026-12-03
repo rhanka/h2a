@@ -975,6 +975,7 @@ class Station {
   #history: HistoryViewport | undefined;
   #transcript: UnmanagedTranscriptView | undefined;
   #transcriptNextPoll = 0;
+  #activationVersion = 0;
 
   constructor(runtime: StationRuntime, options: StationOptions) {
     this.#runtime = runtime;
@@ -1846,7 +1847,7 @@ class Station {
     const link = state ? this.#links.get(state.socketPath) : undefined;
     const guard = this.#guards.get(row.id);
     const displayedHere = row.id === (this.#transcript?.id ?? this.#displayed?.id);
-    const ours = guard !== undefined || (displayedHere && this.#liveView()?.active !== undefined);
+    const ours = guard !== undefined || (row.id === this.#displayed?.id && this.#liveView()?.active !== undefined);
     const status = this.#draftStatus.get(row.id);
     const manualPin = (state as { manualPin?: unknown } | undefined)?.manualPin === true;
     const draftCapability: RightPanelDraftCapabilityState | undefined =
@@ -2043,10 +2044,12 @@ class Station {
       pin.sessionId !== undefined
         ? this.#inventory?.sessions.find((s) => s.id === pin.sessionId && s.status === "running")
         : undefined;
-    const displayedHere = this.#transcript === undefined && pin.sessionId !== undefined && pin.sessionId === this.#displayed?.id;
+    const displayedHere = this.#transcript
+      ? this.#transcript.id === `pinned:${pin.convId}`
+      : pin.sessionId !== undefined && pin.sessionId === this.#displayed?.id;
     const ours =
       (pin.sessionId !== undefined && this.#guards.has(pin.sessionId)) ||
-      (displayedHere && this.#liveView()?.active !== undefined);
+      (pin.sessionId !== undefined && pin.sessionId === this.#displayed?.id && this.#liveView()?.active !== undefined);
     const externalOverride =
       pin.sessionId === undefined ? this.#externalActivePinned.get(pin.convId)?.writer : undefined;
     const activeElsewhere = pin.activeElsewhere ?? externalOverride;
@@ -4206,6 +4209,7 @@ class Station {
       parentSessionId,
       childId,
     );
+    const version = ++this.#activationVersion;
     if (child?.transcriptTarget) {
       this.#showTranscript(childId, child.transcriptTarget);
       return;
@@ -4217,6 +4221,7 @@ class Station {
       parentDegraded,
       parentReason,
       hintSessionId,
+      version,
     );
   }
 
@@ -4226,7 +4231,8 @@ class Station {
     child: RightPanelDelegatedChild | undefined,
     parentDegraded: boolean,
     parentReason: string | undefined,
-    _hintSessionId?: string,
+    _hintSessionId: string | undefined,
+    version: number,
   ): Promise<void> {
     if (this.#ended) return;
     const label = child?.label ?? childId;
@@ -4257,7 +4263,7 @@ class Station {
       this.#subagentProjector,
       snapshotOpts?.subagentProjectorOptions,
     );
-    if (this.#ended) return;
+    if (this.#ended || this.#activationVersion !== version) return;
     if (revCheck.state === "incomplete") {
       const cardText = `${label}: ${revCheck.reason}`;
       this.#emit({ type: "card", kind: "unknown-view", sessionId: childId, text: cardText });
@@ -4375,7 +4381,7 @@ class Station {
       }
     }
 
-    this.#requestActivation(binding.sessionId, false);
+    if (this.#activationVersion === version) this.#requestActivation(binding.sessionId, false);
   }
 
   /**
@@ -4412,8 +4418,9 @@ class Station {
     ) {
       return;
     }
+    const version = ++this.#activationVersion;
     this.#pinnedActivationInFlight.add(convId);
-    void this.#activatePinnedSessionAsync(tab, convId, label, groupKey).finally(() => {
+    void this.#activatePinnedSessionAsync(tab, convId, label, groupKey, version).finally(() => {
       this.#pinnedActivationInFlight.delete(convId);
     });
   }
@@ -4423,6 +4430,7 @@ class Station {
     convId: string,
     label: string,
     groupKey: string,
+    version: number,
   ): Promise<void> {
     if (this.#ended) return;
 
@@ -4439,6 +4447,7 @@ class Station {
       if (this.#ended) return;
     }
 
+    if (this.#activationVersion !== version) return;
     const readCurrentPin = () =>
       this.#rawSnapshot?.workspaces
         .find((w) => workspaceKeyOf(w) === groupKey || w.title === tab)
@@ -4461,7 +4470,7 @@ class Station {
     }
 
     const probe = await this.#probeActiveWriterForConvId(convId, pin?.relaunch?.name);
-    if (this.#ended) return;
+    if (this.#ended || this.#activationVersion !== version) return;
 
     if (probe.kind === "native") {
       this.#requestActivation(probe.sessionId, false);
@@ -4476,7 +4485,16 @@ class Station {
       this.#redecorate();
       const cardText = `${label}: active ailleurs (${probe.writer.detail})`;
       this.#emit({ type: "card", kind: "controlled-elsewhere", sessionId: convId, text: cardText });
-      this.#showCard([cardText], this.#t("station.card.dismiss"));
+      if (probe.writer.source === "unknown") {
+        this.#showCard([cardText], this.#t("station.card.dismiss"));
+        return;
+      }
+      const registry = loadRegistry(this.#options.panel?.snapshotOptions?.registryPath);
+      const entries = registry.state === "ok" ? registry.entries.filter((entry) => entry.convId === convId) : [];
+      const entry = entries[0];
+      const target = entry && entries.every((candidate) => candidate.cwd === entry.cwd && candidate.tool === entry.tool)
+        ? { tool: entry.tool, cwd: entry.cwd, conversationId: convId } : undefined;
+      this.#showTranscript(`pinned:${convId}`, target);
       return;
     }
 
@@ -4921,12 +4939,14 @@ class Station {
 
   /** t0, synchronously with the gesture that asks for the switch. */
   #requestActivation(sessionId: string, takeover: boolean): void {
+    this.#activationVersion += 1;
     // S2: a human gesture activated a line: no initial auto-display afterwards.
     this.#humanActivatedLine = true;
     const row = this.#rawSnapshot?.workspaces.flatMap((workspace) => workspace.sessions)
       .find((candidate) => candidate.id === sessionId);
-    if (row?.unmanaged || isUnmanagedSessionId(sessionId)) {
-      this.#showTranscript(sessionId, row?.unmanagedProcess ? { process: row.unmanagedProcess } : undefined);
+    if (row?.unmanaged || isUnmanagedSessionId(sessionId) || row?.readOnlyConversation !== undefined) {
+      const target = row?.unmanagedProcess ? { process: row.unmanagedProcess } : row?.readOnlyConversation ?? undefined;
+      this.#showTranscript(sessionId, target);
       return;
     }
     this.#closeTranscript();
@@ -5892,6 +5912,7 @@ class Station {
   #closeTranscript(): void {
     const transcript = this.#transcript;
     if (!transcript) return;
+    this.#activationVersion += 1;
     this.#selection = undefined;
     this.#transcript = undefined;
     transcript.dispose();
