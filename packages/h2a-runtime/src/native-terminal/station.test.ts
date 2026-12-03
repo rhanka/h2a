@@ -1046,7 +1046,7 @@ class Harness {
     const sessions = this.lastSnapshot().workspaces.flatMap((workspace) => workspace.sessions);
     const agentOf = (text: string) =>
       sessions.find((session) =>
-        new RegExp(`^\\s*\\S+\\s?·\\s?${escapeRegExp(session.label)}(?=\\s|$|\\[|…)`).test(text),
+        new RegExp(`^\\s*(?:[▾▸] )?${escapeRegExp(session.label)}(?=\\s|$|\\[|…)`).test(text),
       );
     const sameExtra = (text: string, extraText: string): boolean => {
       const shown = text.trim();
@@ -5687,8 +5687,8 @@ describe("unmanaged agent transcript", () => {
     const processes: NonNullable<ReturnType<UnmanagedSessionProbe["listProcesses"]>>[number][] = [];
     const h = new Harness({ columns: 140, rows: 26, panelWidth: 44, layoutConfig: {
       layout: { maxPerWindow: 12, sharedWindows: 2, groups: [{ title: "garden", projects: ["orchard"] }] },
-    }, unmanagedProbe: { listProcesses: () => processes, readCwd: () => cwd } });
-    const cwd = join(h.home, "src", "orchard");
+    }, unmanagedProbe: { listProcesses: () => processes, readUid: () => process.getuid?.(), readCwd: () => cwd } });
+    const cwd = join(h.home, "src", "orchard", "orchard-copy");
     mkdirSync(cwd, { recursive: true });
     const program = join(cwd, "codex.mjs");
     writeFileSync(program, 'process.stdout.write("ready\\n"); setInterval(() => {}, 1000);');
@@ -5708,8 +5708,8 @@ describe("unmanaged agent transcript", () => {
       ].map((record) => JSON.stringify(record) + "\n").join(""));
       const expected = "Assistant · https://ivy:«redacted»@demo.invalid --access-token «redacted»";
       h.step(
-        h.waitUntil((x) => plain(x.stdout.text()).includes("codex pid"), "unmanaged row"),
-        (x) => x.stdin.type(clickPanel(x, "codex pid")),
+        h.waitUntil((x) => plain(x.stdout.text()).includes("orchard-copy"), "unmanaged row"),
+        (x) => x.stdin.type(clickPanel(x, "orchard-copy")),
         h.waitUntil((x) => plain(x.stdout.text()).includes("demo.invalid"), "transcript message"),
         (x) => {
           expect(plain(x.stdout.text())).toContain(expected);
@@ -5730,10 +5730,12 @@ describe("unmanaged agent transcript", () => {
       layout: { maxPerWindow: 12, sharedWindows: 2, groups: [{ title: "garden", projects: ["h2a", "orchard"] }] },
     }, unmanagedProbe: {
       listProcesses: () => processes,
-      readCwd: () => cwd,
+      readUid: () => process.getuid?.(),
+      readCwd: (pid) => pid === 66002 ? missingCwd : cwd,
     } });
     const processes: NonNullable<ReturnType<UnmanagedSessionProbe["listProcesses"]>>[number][] = [];
-    const cwd = join(h.home, "src", "orchard");
+    const cwd = join(h.home, "src", "orchard", "orchard-codex");
+    const missingCwd = join(h.home, "src", "orchard", "orchard-muse");
     mkdirSync(cwd, { recursive: true });
     const program = join(cwd, "codex.mjs");
     writeFileSync(program, 'process.stdout.write("ready\\n"); setInterval(() => {}, 1000);');
@@ -5753,8 +5755,8 @@ describe("unmanaged agent transcript", () => {
         Array.from({ length: 20 }, (_, i) => message(`Orchard entry ${i}`)).join(""));
       let mark = 0;
       h.step(
-        h.waitUntil((x) => plain(x.stdout.text()).includes("codex pid"), "unmanaged row"),
-        (x) => x.stdin.type(clickPanel(x, "codex pid")),
+        h.waitUntil((x) => plain(x.stdout.text()).includes("orchard-codex"), "unmanaged row"),
+        (x) => x.stdin.type(clickPanel(x, "orchard-codex")),
         h.waitUntil((x) => plain(x.stdout.text()).includes("Assistant · Orchard entry 19"), "newest transcript message"),
         (x) => {
           expect(plain(x.stdout.text())).toContain("Read-only · no h2a-managed terminal");
@@ -5772,7 +5774,7 @@ describe("unmanaged agent transcript", () => {
           appendFileSync(path, message("Irrigation continues"));
         },
         h.waitUntil((x) => plain(x.stdout.text()).includes("Assistant · Irrigation continues"), "appended message"),
-        (x) => x.stdin.type(clickPanel(x, "muse pid")),
+        (x) => x.stdin.type(clickPanel(x, "orchard-muse")),
         h.waitUntil((x) => plain(x.stdout.text()).includes("Transcript not found"), "missing transcript in the main zone"),
         (x) => expect(plain(x.stdout.text())).toContain("process exited or its identity could not be verified"),
       );
@@ -5885,7 +5887,7 @@ describe("L2 — sub-agents visible collapsed without launching or opening termi
         expect(rendered).toContain("▾");
         // The ▶ icon (displayed here, inc5-6) sits by the state dot: the title
         // gives way before the role and the count (ARCH r4 §3 L4).
-        expect(rendered).toMatch(/agent · conduc\S* \(2\)/);
+        expect(rendered).toMatch(/conduc\S* \(2\)/);
         expect(rendered).toContain("▶");
         expect(rendered).not.toContain("[ici]");
         expect(rendered).toContain("sub-1");

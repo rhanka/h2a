@@ -89,7 +89,7 @@ function link(path: string): string | undefined {
 }
 
 function currentProcess(row: UnmanagedLiveSession, proc: string): boolean {
-  if (!Number.isSafeInteger(row.pid) || row.pid < 2 || row.startTimeTicks === undefined) return false;
+  if (!row.cwd || !Number.isSafeInteger(row.pid) || row.pid < 2 || row.startTimeTicks === undefined) return false;
   const base = join(proc, String(row.pid));
   try {
     return startTicks(row.pid, proc) === row.startTimeTicks &&
@@ -356,7 +356,7 @@ function lookup(target: TranscriptTarget, options: TranscriptEnvironment): { sou
   }
   const row = target.process;
   const proc = options.proc ?? "/proc";
-  if (!currentProcess(row, proc)) return { reason: "process exited or its identity could not be verified" };
+  if (!row.cwd || !currentProcess(row, proc)) return { reason: "process exited or its identity could not be verified" };
   const base = join(proc, String(row.pid));
   const roots = rootsFor(row.tool, row.cwd, options);
   const files = procSources(row, base, roots, agyRoot);
