@@ -4,6 +4,13 @@ import { randomUUID } from 'node:crypto';
 import { digest } from './wire.js';
 import { readState, publishState, replaceState } from './state.js';
 
+function isTerminalResult(result) {
+  return ['started', 'stopped', 'not-started'].includes(result?.state) ||
+    (result?.kind === 'h2a.run.completion' && result.state === 'done' && result.exitCode === 0) ||
+    (result?.kind === 'h2a.run.failure' && result.version === 1 && result.state === 'failed' &&
+      Number.isInteger(result.exitCode) && result.exitCode >= 0);
+}
+
 export class LaunchJournal {
   constructor({ registry, token, ledger, root }) { Object.assign(this, { registry, token, ledger, root }); }
   path(name) { return join(this.registry.directory, `launch-${digest({ attachmentId: this.token.attachmentId, launchName: name }).slice(7)}.json`); }
@@ -42,14 +49,14 @@ export class LaunchJournal {
       publishState(path, memo, 'launchMemo');
       this.registry.recordLaunchMemo(path, memo);
       this.registry.bump();
-      const child = this.ledger.begin(this.token, `${launchId}:child`, 'child');
-      const brief = this.ledger.begin(this.token, `${launchId}:brief`, 'brief');
+      this.ledger.begin(this.token, `${launchId}:child`, 'child');
+      this.ledger.begin(this.token, `${launchId}:brief`, 'brief');
       const observed = readState(path, 'launchMemo');
       const launchingMemo = { ...memo, state: 'launching' };
       replaceState(path, launchingMemo, 'launchMemo', observed);
       this.registry.recordLaunchMemo(path, launchingMemo);
       this.registry.bump();
-      return { path, memo, secret, child, brief };
+      return { path, memo, secret };
     });
     if (reserved.existing) return this.result(reserved.existing);
     const onSpawn = childProcessIdentity => this.registry.withLock(() => {
@@ -62,18 +69,14 @@ export class LaunchJournal {
     const finish = result => this.registry.withLock(() => {
       const old = readState(reserved.path, 'launchMemo');
       const terminal = result && typeof result === 'object' ? result : { state: 'unknown', retrySafe: false };
-      const complete = ['started', 'stopped', 'not-started'].includes(terminal.state);
-      const briefKnown = terminal.state !== 'started' || terminal.prompt?.delivered === true;
-      const memo = { ...old.value, state: complete && briefKnown ? 'completed' : 'unknown',
+      const memo = { ...old.value, state: isTerminalResult(terminal) ? 'completed' : 'unknown',
         terminalResult: terminal, briefReceipt: terminal.prompt?.delivered === true ? { delivered: true, launchId: old.value.launchId } : null,
         retrySafe: terminal.state === 'not-started' && terminal.retrySafe === true };
       // Persist the final reply before the HTTP/MCP response can be lost.
       replaceState(reserved.path, memo, 'launchMemo', old);
       this.registry.recordLaunchMemo(reserved.path, memo);
       this.registry.bump();
-      this.publishDelegation(memo, terminal);
-      this.ledger.finish(reserved.child, terminal, !complete);
-      this.ledger.finish(reserved.brief, memo.briefReceipt ?? terminal, !complete || !briefKnown);
+      this.settleAdmissions(memo);
       return terminal;
     });
     const fail = error => finish({ state: 'unknown', launchId: reserved.memo.launchId, retrySafe: false, error: String(error) });
@@ -108,14 +111,14 @@ export class LaunchJournal {
       publishState(path, memo, 'launchMemo');
       this.registry.recordLaunchMemo(path, memo);
       this.registry.bump();
-      const child = this.ledger.begin(this.token, `${launchId}:child`, 'child');
-      const brief = this.ledger.begin(this.token, `${launchId}:brief`, 'brief');
+      this.ledger.begin(this.token, `${launchId}:child`, 'child');
+      this.ledger.begin(this.token, `${launchId}:brief`, 'brief');
       const observed = readState(path, 'launchMemo');
       const launchingMemo = { ...memo, state: 'launching' };
       replaceState(path, launchingMemo, 'launchMemo', observed);
       this.registry.recordLaunchMemo(path, launchingMemo);
       this.registry.bump();
-      return { path, memo, secret, child, brief };
+      return { path, memo, secret };
     });
     if (reserved.existing) return this.result(reserved.existing);
     let spawnWrite = Promise.resolve();
@@ -138,9 +141,7 @@ export class LaunchJournal {
       try {
         return await this.registry.withLockAsync(() => {
           const old = readState(reserved.path, 'launchMemo');
-          const complete = ['started', 'stopped', 'not-started'].includes(terminal.state);
-          const briefKnown = terminal.state !== 'started' || terminal.prompt?.delivered === true;
-          const memo = { ...old.value, state: complete && briefKnown ? 'completed' : 'unknown',
+          const memo = { ...old.value, state: isTerminalResult(terminal) ? 'completed' : 'unknown',
             terminalResult: terminal, briefReceipt: terminal.prompt?.delivered === true ? { delivered: true, launchId: old.value.launchId } : null,
             retrySafe: terminal.state === 'not-started' && terminal.retrySafe === true };
           replaceState(reserved.path, memo, 'launchMemo', old);
@@ -148,9 +149,7 @@ export class LaunchJournal {
           this.registry.bump();
           persistedTerminal = true;
           try {
-            this.publishDelegation(memo, terminal);
-            this.ledger.finish(reserved.child, terminal, !complete);
-            this.ledger.finish(reserved.brief, memo.briefReceipt ?? terminal, !complete || !briefKnown);
+            this.settleAdmissions(memo);
           } catch {
             // Terminal memo is already durable; reconciliation closes remaining ledger entries.
           }
@@ -175,44 +174,46 @@ export class LaunchJournal {
     });
   }
   reconcileMemo(old) {
-      const path = this.path(old.value.launchName);
-      if (old.value.state === 'completed') {
-        // Completion is persisted before ledger closure. Lost ACK/crash in that
-        // window is resolved from this exact terminal receipt, never by replay.
-        this.settleCompleted(old.value);
-        return old.value;
-      }
-      const receiptPath = join(this.root, old.value.launchReceiptReference);
+    const memo = old.value;
+    if (memo.state === 'completed') {
+      this.settleAdmissions(memo);
+      return memo;
+    }
+    let terminalResult = memo.terminalResult;
+    if (!isTerminalResult(terminalResult)) {
+      const receiptPath = join(this.root, memo.launchReceiptReference);
       let receipt;
       try {
-        if (!fs.lstatSync(receiptPath).isFile()) return old.value;
+        if (!fs.lstatSync(receiptPath).isFile()) return memo;
         receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
-      } catch { return old.value; }
-      if (typeof receipt.token !== 'string' || digest(receipt.token) !== old.value.launchTokenBinding) return old.value;
-      if (!['started', 'stopped'].includes(receipt.state)) return old.value;
-      const child = this.operation(old.value, 'child');
+      } catch { return memo; }
+      if (typeof receipt.token !== 'string' || digest(receipt.token) !== memo.launchTokenBinding) return memo;
       if (receipt.state === 'started') {
-        if (child && child.state !== 'completed') this.ledger.finish(child, { state: receipt.state, receipt: old.value.launchReceiptReference });
-        return old.value; // Existing guard does not attest brief delivery.
+        this.finishAdmission(memo, 'child', { state: receipt.state, receipt: memo.launchReceiptReference });
+        return memo; // A started receipt only settles the child admission.
       }
-      const result = { state: 'stopped', launchId: old.value.launchId, retrySafe: false };
-      const completed = { ...old.value, state: 'completed', terminalResult: result, retrySafe: false };
-      replaceState(path, completed, 'launchMemo', old);
-      this.registry.recordLaunchMemo(path, completed);
-      this.registry.bump();
-      this.publishDelegation(completed, result);
-      if (child && child.state !== 'completed') this.ledger.finish(child, result);
-      const brief = this.operation(completed, 'brief');
-      if (brief && brief.state !== 'completed') this.ledger.finish(brief, result);
-      return completed;
-  }
-  settleCompleted(memo) {
-    this.publishDelegation(memo, memo.terminalResult);
-    for (const kind of ['child', 'brief']) {
-      const operation = this.operation(memo, kind);
-      if (operation && operation.state !== 'completed') this.ledger.finish(operation,
-        kind === 'brief' ? memo.briefReceipt ?? memo.terminalResult : memo.terminalResult);
+      if (receipt.state !== 'stopped') return memo;
+      terminalResult = { state: 'stopped', launchId: memo.launchId, retrySafe: false };
     }
+    const path = this.path(memo.launchName);
+    // Promote older terminal results while preserving any delivery evidence.
+    const completed = { ...memo, state: 'completed', terminalResult };
+    replaceState(path, completed, 'launchMemo', old);
+    this.registry.recordLaunchMemo(path, completed);
+    this.registry.bump();
+    this.settleAdmissions(completed);
+    return completed;
+  }
+  settleAdmissions(memo) {
+    this.publishDelegation(memo, memo.terminalResult);
+    const unknown = memo.state !== 'completed';
+    this.finishAdmission(memo, 'child', memo.terminalResult, unknown);
+    this.finishAdmission(memo, 'brief', memo.briefReceipt ?? memo.terminalResult, unknown);
+  }
+  finishAdmission(memo, kind, result, unknown = false) {
+    // Journal callers hold the mutation lock across the read and the finish.
+    const operation = this.operation(memo, kind);
+    if (operation && operation.state !== 'completed') this.ledger.finish(operation, result, unknown);
   }
   publishDelegation(memo, result) {
     const location = this.registry.launchLocationsById.get(memo.launchId)
@@ -226,19 +227,20 @@ export class LaunchJournal {
   }
   /** @param {{generation: string, processIdentity: object} | undefined} [scope] */
   static reconcileAll(registry, ledger, scope = undefined) {
-    registry.syncIfExternalChange();
-    for (const memo of registry.allLaunchMemos()) {
-      if (scope && digest(memo.executionOwner) !== digest(scope.processIdentity)) continue;
-      const location = registry.launchLocationsById.get(memo.launchId)
-        ?? readState(join(registry.directory, `launch-location-${memo.launchId}.json`), 'launchLocation')?.value;
-      if (!location || location.attachmentId !== memo.attachmentId) continue;
-      const journal = new LaunchJournal({ registry, ledger, token: { attachmentId: memo.attachmentId }, root: location.workspaceRoot });
-      if (memo.state === 'completed') {
-        journal.settleCompleted(memo);
-      } else {
-        const observed = readState(journal.path(memo.launchName), 'launchMemo');
-        if (observed) journal.reconcileMemo(observed);
+    registry.withLock(() => {
+      for (const memo of registry.allLaunchMemos()) {
+        if (scope && digest(memo.executionOwner) !== digest(scope.processIdentity)) continue;
+        const location = registry.launchLocationsById.get(memo.launchId)
+          ?? readState(join(registry.directory, `launch-location-${memo.launchId}.json`), 'launchLocation')?.value;
+        if (!location || location.attachmentId !== memo.attachmentId) continue;
+        const journal = new LaunchJournal({ registry, ledger, token: { attachmentId: memo.attachmentId }, root: location.workspaceRoot });
+        if (memo.state === 'completed') {
+          journal.settleAdmissions(memo);
+        } else {
+          const observed = readState(journal.path(memo.launchName), 'launchMemo');
+          if (observed) journal.reconcileMemo(observed);
+        }
       }
-    }
+    });
   }
 }
