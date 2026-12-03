@@ -351,6 +351,15 @@ export async function bridgeCentralMcpStdio(options) {
             if (!centralHealthy) {
               const ping = await centralMcpPing(owner.marker.endpoint, 500).catch(() => ({ kind: 'ambiguous' }));
               centralHealthy = ping.kind === 'generation' && ping.generation === owner.generation;
+              // A burst of reattachments can delay both initialize and ping on
+              // a published successor. Give that generation its longer handshake
+              // attempt before letting a reconnect start an eviction probe.
+              if (!centralHealthy && !owner.longHandshakeAttempted && current && current.generation !== owner.generation &&
+                  current.marker.prefixId === owner.marker.prefixId && current.marker.handoverCapabilities?.managedImage === false &&
+                  owner.marker.handoverCapabilities?.managedImage === false && owner.marker.state === 'ready' &&
+                  ownerLiveness(owner.marker, currentIdentity()) === 'alive') {
+                centralHealthy = true;
+              }
             }
             if (centralHealthy) {
               // A lost initialize reply may already own a logical activation. Ask
@@ -373,6 +382,7 @@ export async function bridgeCentralMcpStdio(options) {
               if (!handshake) {
                 if (resumeRequired) throw handshakeError;
                 handshakeId = mappings.nextId();
+                owner.longHandshakeAttempted = true;
                 handshake = await post(
                   owner,
                   { ...initializeMessage, id: handshakeId },
