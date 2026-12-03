@@ -91,6 +91,11 @@ again under the fence, writes `manifest.json`, then **renames** the selected ent
 `identity/commits.quarantine/audit.jsonl`. Nothing is deleted; restoring is a rename back.
 It never touches `bindings.jsonl`, `aliases.jsonl`, `keys/`, the registry or any `.stale-*`.
 
+If a rename fails, quarantine verifies both directories against the manifest, records
+the moves that took effect, and releases the fence once the audit is durable. Repeat
+the same selection to finish moving the remaining entries into that quarantine directory.
+An MCP retry still requires a current grant for the original signer.
+
 ### Open MCP connections: re-evaluation, otherwise reconnect
 
 An MCP connection memoizes its identity failure: `identity_storage_failed` is a permanent

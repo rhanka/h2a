@@ -383,6 +383,97 @@ test('MCP apply refuses a pending slot even when explicitly selected', async () 
   } finally { clean(f.x); }
 });
 
+test('quarantine preserves stale lock archives on refusal and on apply', async () => {
+  const f = operatorFixture();
+  try {
+    const pending = writeSlot(f.x, row('claude', 'fixture-pending', 'claude:pending:fixture00003', 'uuid-pending'));
+    const redundant = redundantFixture(f.x);
+    const archive = join(f.x.id, '.lock.stale-fixture');
+    const bytes = JSON.stringify({ pid: 2_147_483_647 });
+    const old = new Date('2000-01-01T00:00:00.000Z');
+    fs.writeFileSync(archive, bytes);
+    fs.utimesSync(archive, old, old);
+    const original = fs.statSync(archive);
+    const checkArchive = () => {
+      assert.equal(fs.existsSync(archive), true, 'quarantine retained the stale lock archive');
+      assert.equal(fs.statSync(archive).ino, original.ino);
+      assert.equal(fs.readFileSync(archive, 'utf8'), bytes);
+    };
+    f.grant();
+    assert.equal((await f.call({ slots: [pending.name] })).mode, 'dry-run');
+    checkArchive();
+    assert.match((await f.call({ apply: true, slots: [pending.name] })).error, /Only redundant or poisoned slots.*PENDING/);
+    checkArchive();
+    assert.equal(fs.existsSync(f.audit), false);
+    const applied = await f.call({ apply: true, slots: [redundant.name] });
+    assert.equal(applied.ok, true, applied.error);
+    checkArchive();
+    const terminal = cli(['doctor', '--identity-quarantine', '--apply', '--include-slot', pending.name, '--root', f.x.root], owner);
+    assert.equal(terminal.code, 0, terminal.stderr);
+    checkArchive();
+  } finally { clean(f.x); }
+});
+
+test('MCP apply audits a verified partial move and resumes the same selection in the same process', async (t) => {
+  const f = operatorFixture();
+  try {
+    const first = redundantFixture(f.x);
+    const second = writeSlot(f.x, row('claude', 'fixture-second', 'claude:second:fixture00002', 'uuid-second'));
+    fs.appendFileSync(f.x.journal, second.line);
+    const names = [first.name, second.name].sort();
+    const sources = names.map(name => join(f.x.commits, name));
+    const original = sources.map(path => ({ ino: fs.statSync(path).ino, bytes: fs.readFileSync(path) }));
+    const publicKey = fs.readFileSync(keyFile(f.x, swarm, 'pub'), 'utf8');
+    const records = () => fs.readFileSync(f.audit, 'utf8').trim().split('\n').map(JSON.parse);
+    const apply = () => f.call({ apply: true, slots: names });
+    f.grant();
+    const renameSync = fs.renameSync;
+    const renames = [];
+    t.mock.method(fs, 'renameSync', (from, to) => {
+      if (sources.includes(from)) {
+        renames.push(from);
+        if (renames.length === 2) throw Object.assign(new Error('fixture rename failed'), { code: 'EIO' });
+      }
+      return renameSync(from, to);
+    });
+    syncBuiltinESMExports();
+    assert.match((await apply()).error, /EIO/);
+    const [planned, partial] = records();
+    assert.equal(planned.outcome, 'authorized');
+    assert.equal(partial?.outcome, 'partial');
+    assert.equal(partial.admission.operation.id, planned.admission.operation.id);
+    assert.deepEqual(partial.moved.map(move => move.name), [names[0]]);
+    assert.deepEqual(partial.hashes, [{ name: names[0], beforeSha256: sha(original[0].bytes), afterSha256: sha(original[0].bytes) }]);
+    const { signature, ...record } = partial;
+    assert.equal(verifyCanonical(record, signature, publicKey), true);
+    assert.equal(fs.existsSync(sources[0]), false);
+    assert.deepEqual(fs.readFileSync(sources[1]), original[1].bytes);
+    assert.equal(fs.existsSync(join(f.x.id, '.lock')), false);
+
+    const movedFile = join(f.x.id, partial.quarantineDir, names[0]);
+    fs.writeFileSync(movedFile, 'changed fixture contents');
+    assert.match((await apply()).error, /differs from its manifest/);
+    assert.equal(records().length, 2);
+    assert.equal(fs.existsSync(join(f.x.id, '.lock')), false);
+    fs.writeFileSync(movedFile, original[0].bytes);
+
+    const resumed = await apply();
+    assert.equal(resumed.ok, true, resumed.error);
+    assert.equal(resumed.quarantineDir, join(f.x.id, partial.quarantineDir));
+    assert.deepEqual(resumed.moved.map(move => move.name), names);
+    assert.deepEqual(renames, [sources[0], sources[1], sources[1]]);
+    for (const [index, name] of names.entries()) {
+      const destination = join(resumed.quarantineDir, name);
+      assert.equal(fs.statSync(destination).ino, original[index].ino);
+      assert.deepEqual(fs.readFileSync(destination), original[index].bytes);
+    }
+    const completed = records().at(-1);
+    assert.equal(completed.outcome, 'completed');
+    assert.deepEqual(completed.hashes.map(hash => hash.name), names);
+    assert.equal(fs.existsSync(join(f.x.id, '.lock')), false);
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); clean(f.x); }
+});
+
 test('MCP checks the pinned, active signer and the current grant on every apply', async () => {
   const f = operatorFixture();
   try {

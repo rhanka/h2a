@@ -679,6 +679,8 @@ export interface IdentityFenceOptions {
    * untouched because the caller moves them aside under the same fence.
    */
   readonly excludeSlotNames?: readonly string[];
+  /** Quarantine leaves historical lock archives untouched, including on refusal. */
+  readonly preserveLockArchives?: true;
   /** Quarantine only renames selected slots and leaves the binding journal untouched. */
   readonly preserveBindingJournal?: true;
   /** The requesting binding, if any, which must wait for its own slot repair. */
@@ -1655,7 +1657,7 @@ interface FenceLoopContext {
 function newLoopContext(lockPath: string, options: IdentityFenceOptions): FenceLoopContext {
   const dir = dirname(lockPath);
   ensureIdentityDir(dir);
-  sweepOrphanFiles(dir, "identity");
+  if (!options.preserveLockArchives) sweepOrphanFiles(dir, "identity");
   const observe = options.observe;
   const quota=options.signal ? LEGACY_PASS_QUOTAS.get(options.signal) ?? {passes:0} : {passes:0};
   if(options.signal)LEGACY_PASS_QUOTAS.set(options.signal,quota);

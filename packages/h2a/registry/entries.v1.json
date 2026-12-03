@@ -83,7 +83,7 @@
           "role": "manifest",
           "path": "registry/manifest.h2a.json",
           "mediaType": "application/json",
-          "sha256": "85b6fc5a614530c1e27a6e763a491dbb1f4e66ba2bd059f3f0262409e84202e2"
+          "sha256": "8448121df298404f743ff0eac8ec71ab36f92ec90387d14147f895bad9ced8c6"
         }
       ],
       "mcp": {
@@ -130,6 +130,7 @@
               "h2a_discover_instances",
               "h2a_read_payload",
               "h2a_identity_status",
+              "h2a_identity_quarantine",
               "h2a_open_negotiation",
               "h2a_offer",
               "h2a_counteroffer",

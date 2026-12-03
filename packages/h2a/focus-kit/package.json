@@ -16,6 +16,9 @@
     "svelte": "5.56.4"
   },
   "overrides": {
+    "@sentropic/design-system-elements": {
+      "dompurify": "3.4.18"
+    },
     "@sveltejs/vite-plugin-svelte": {
       "deepmerge": "npm:@shivammathur/deepmerge@4.3.2"
     }
