@@ -29,7 +29,7 @@ import {
   recordIdentityAlias
 } from "./migration.js";
 import { defaultProviderSessionReaders, readHostSessionName } from "./readers.js";
-import { resolveProviderSession, type ProviderSessionReaders } from "./resolver.js";
+import { readNativeLaunchPresence, resolveProviderSession, type ProviderSessionReaders } from "./resolver.js";
 import { durableWorkspaceId } from "./workspace-id.js";
 import { syncFile, ensureDurableDirectory, redactIdentityStorageError } from './durable.js';
 import type { IdentityBlockerInfo } from '../local-files/identity-fence.js';
@@ -359,6 +359,7 @@ function resolveLiveIdentityInternal(input: ResolveLiveIdentityInput): ResolvedL
   }
 
   const readers = input.readers ?? defaultProviderSessionReaders;
+  const launch = readNativeLaunchPresence(host, readers.env);
   const provider = step("identity_provider", () =>
     resolveProviderSession({ host, cwd: input.cwd, readers })
   );
@@ -378,10 +379,10 @@ function resolveLiveIdentityInternal(input: ResolveLiveIdentityInput): ResolvedL
   const scopes = input.scopes?.length ? input.scopes : ["scope:default"];
   // WP-6: prefer the host-native session name (Claude customTitle / Codex thread_name)
   // over the cwd label. The explicit `--name` flag always takes precedence.
-  const hostName = input.name === undefined
+  const hostName = input.name === undefined && launch === undefined
     ? readHostSessionName({ host, cwd: input.cwd, sessionId: provider.providerSessionId })
     : undefined;
-  const name = input.name ?? hostName ?? label;
+  const name = input.name ?? launch?.name ?? hostName ?? label;
 
   // The mint candidate is memoized so the SAME identity is pre-registered (below)
   // and then committed — a would-be reclaim discards it, but it is never re-minted.
@@ -409,7 +410,7 @@ function resolveLiveIdentityInternal(input: ResolveLiveIdentityInput): ResolvedL
   // timestamp) so that degenerate case keeps the old per-workspace reclaim
   // behavior instead of minting a fresh id on every connect.
   const providerSessionId =
-    provider.providerSessionId ?? `fallback:${host}:${workspace.id}`;
+    launch?.bindingId ?? provider.providerSessionId ?? `fallback:${host}:${workspace.id}`;
   const key = { host, providerSessionId, workspaceId: workspace.id };
   const legacyDecision = decideLegacyAdoption({
     legacyAlreadyAdopted: legacyAliasAlreadyAdopted(input.root, legacyInstance),
@@ -636,6 +637,7 @@ async function resolveLiveIdentityAsyncInternal(
   if (!cache.prepared) {
     const label = labelFromCwd(input.cwd);
     const readers = input.readers ?? defaultProviderSessionReaders;
+    const launch = readNativeLaunchPresence(host, readers.env);
     const provider = step("identity_provider", () =>
       resolveProviderSession({ host, cwd: input.cwd, readers })
     );
@@ -648,11 +650,11 @@ async function resolveLiveIdentityAsyncInternal(
     const legacyInstance = `${host}:${label}`;
     const scopes = input.scopes?.length ? input.scopes : ["scope:default"];
     const hostName =
-      input.name === undefined
+      input.name === undefined && launch === undefined
         ? readHostSessionName({ host, cwd: input.cwd, sessionId: provider.providerSessionId })
         : undefined;
-    const name = input.name ?? hostName ?? label;
-    const providerSessionId = provider.providerSessionId ?? `fallback:${host}:${workspace.id}`;
+    const name = input.name ?? launch?.name ?? hostName ?? label;
+    const providerSessionId = launch?.bindingId ?? provider.providerSessionId ?? `fallback:${host}:${workspace.id}`;
     const key = { host, providerSessionId, workspaceId: workspace.id };
     // The binding read (small file) + its proof-of-possession (keypair read +
     // registry keyring parse + ed25519 sign) done OUTSIDE the lock.

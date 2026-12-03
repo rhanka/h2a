@@ -80,6 +80,8 @@ export interface H2ALaunchContext {
   /** Owning native-terminal session, published to the MCP sidecar at launch. */
   readonly nativePty?: {
     readonly session: string;
+    /** Foreground CLI process for launch-managed presence. */
+    readonly cliPid?: number;
   };
 }
 
@@ -166,6 +168,8 @@ function isLaunchContext(value: unknown): value is H2ALaunchContext {
     if (!v.nativePty || typeof v.nativePty !== "object") return false;
     const n = v.nativePty as Record<string, unknown>;
     if (typeof n.session !== "string" || n.session.length === 0) return false;
+    if (n.cliPid !== undefined &&
+        (typeof n.cliPid !== "number" || !Number.isSafeInteger(n.cliPid) || n.cliPid <= 0)) return false;
   }
   return true;
 }

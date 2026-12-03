@@ -8,7 +8,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { BoundedLocalMessagingStore } from '@sentropic/cluster-mesh';
 import { createClusterMeshMessaging, createLocalStore, writePresence } from '../dist/index.js';
-import { handleSend } from '../dist/runtime/mcp/handlers.js';
+import { handleDiscoverSessions, handleSend } from '../dist/runtime/mcp/handlers.js';
+import { SessionRegistry } from '../dist/runtime/mcp/sessions.js';
 import { deletePresence, listPresence, readPresence, reapAllDeadPresence } from '../dist/runtime/local-files/presence.js';
 import { H2A_SESSION_DEFAULT_EXPIRY_MS } from '../dist/session.js';
 import { presenceFile } from '../dist/runtime/local-files/paths.js';
@@ -50,6 +51,73 @@ async function fixture(t, recipientName) {
 
 const knownNameCases = ['peer-display', 'h2a:peer-display'].flatMap(to =>
   ['fresh/dead', 'expired', 'removed', 'GC-swept'].map(state => ({ to, state })));
+
+test('discovery and send prefer a live Codex session over a dead same-name Muse instance', async t => {
+  const f = await fixture(t);
+  const name = 'Orchard Lane';
+  const muse = 'muse:old-orchard:333333333333';
+  const codex = 'codex:new-orchard:444444444444';
+  f.store.registerInstance({ ...f.store.findInstance(f.recipient.instance), id: muse, instance: muse, name });
+  const dead = spawnSync(process.execPath, ['-e', ''], { stdio: 'ignore' });
+  assert.equal(dead.status, 0);
+  assert.throws(() => process.kill(dead.pid, 0), { code: 'ESRCH' });
+  f.publish({ instance: muse, name, pid: dead.pid, sessionId: 'sess:old-muse' });
+  f.publish({ instance: codex, name, sessionId: 'sess:new-codex' });
+
+  const registry = new SessionRegistry(f.root);
+  const discover = () => handleDiscoverSessions(registry, { name }, f.store.listInstances()).sessions;
+  const delivered = await f.send('local', name);
+  assert.equal(delivered.recipient, codex, JSON.stringify(delivered));
+  assert.deepEqual(discover().map(session => session.instance), [codex]);
+
+  // The new instance's registration may use the same name as well.
+  f.store.registerInstance({ ...f.store.findInstance(muse), id: codex, instance: codex });
+  assert.equal((await f.send('local', name)).recipient, codex);
+  assert.deepEqual(f.store.readInbox(muse), []);
+  const codexInbox = f.store.readInbox(codex);
+  assert.equal(codexInbox.length, 2);
+
+  deletePresence(f.root, 'sess:new-codex');
+  const refused = await f.send('local', name);
+  assert.match(refused.error, /no (reachable )?live/);
+  assert.deepEqual(discover(), []);
+  assert.deepEqual(f.store.readInbox(muse), []);
+  assert.deepEqual(f.store.readInbox(codex), codexInbox);
+});
+
+test('h2a_send requires an exact instance for a name shared across workspaces', async t => {
+  const f = await fixture(t);
+  const stale = 'claude:orchard:333333333333';
+  const active = 'codex:orchard:444444444444';
+  const name = 'Orchard Lane';
+  const workspaceA = { id: 'ws:orchard-a', path: join(f.root, 'a'), host: 'claude', label: 'a' };
+  const workspaceB = { id: 'ws:orchard-b', path: join(f.root, 'b'), host: 'codex', label: 'b' };
+  mkdirSync(workspaceA.path);
+  mkdirSync(workspaceB.path);
+  const registration = f.store.findInstance(f.recipient.instance);
+  f.store.registerInstance({ ...registration, id: stale, instance: stale, name, workspace: workspaceA });
+  f.store.registerInstance({ ...registration, id: active, instance: active, name, workspace: workspaceB });
+  const dead = spawnSync(process.execPath, ['-e', ''], { stdio: 'ignore' });
+  assert.equal(dead.status, 0);
+  f.publish({ name, workspace: workspaceA, pid: dead.pid });
+  f.publish({ instance: active, name, workspace: workspaceB, sessionId: 'sess:other-workspace' });
+
+  // The refusal survives presence withdrawal while the other workspace stays live.
+  for (const state of ['published', 'withdrawn']) {
+    if (state === 'withdrawn') deletePresence(f.root, 'sess:recipient');
+    for (const backend of ['local', 'cluster-mesh']) {
+      const refused = await f.send(backend, 'h2a:orchard lane');
+      assert.match(refused.error, /workspaces.*exact instance/, JSON.stringify(refused));
+      assert.equal(refused.ok, undefined);
+    }
+    assert.deepEqual(f.store.readInbox(stale), []);
+    assert.deepEqual(f.store.readInbox(active), []);
+    assert.equal(f.puts(), 0);
+  }
+  assert.equal((await f.send('local', active)).recipient, active);
+  assert.deepEqual(f.store.readInbox(stale), []);
+  assert.equal(f.store.readInbox(active).length, 1);
+});
 
 for (const backend of ['local', 'cluster-mesh']) {
   for (const { to, state } of knownNameCases) {
