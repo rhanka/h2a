@@ -108,12 +108,19 @@ test("terminal attach uses the scoped root for its reset receipt and removes it 
   const scratchpad = join(base, "session");
   const entry = new URL("../../h2a-runtime/dist/native-terminal/attach-recovery.js", import.meta.url);
   const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
-    import { withAttachTerminalRecovery } from ${JSON.stringify(entry.href)};
+    import { publishAttachReset, withAttachTerminalRecovery } from ${JSON.stringify(entry.href)};
+    publishAttachReset("fictional recovery bytes");
     withAttachTerminalRecovery(env => console.log(JSON.stringify({
       receipt: env.H2A_ATTACH_RESET_RECEIPT,
       temp: [env.TMPDIR, env.TMP, env.TEMP],
     })));
-  `], { cwd: workspace, encoding: "utf8", env: { ...process.env, HOME: base, H2A_SESSION_SCRATCHPAD: scratchpad } });
+  `], {
+    cwd: workspace, encoding: "utf8",
+    env: {
+      ...process.env, HOME: base, H2A_SESSION_SCRATCHPAD: scratchpad,
+      H2A_ATTACH_RESET_RECEIPT: "/tmp/h2a-attach-fictional/reset", H2A_CLIENT_RECOVERY_GUARD_ACTIVE: "1",
+    },
+  });
   assert.equal(child.status, 0, child.stderr);
   const { receipt, temp } = JSON.parse(child.stdout);
   const root = join(scratchpad, ".h2a-tmp", "attach");

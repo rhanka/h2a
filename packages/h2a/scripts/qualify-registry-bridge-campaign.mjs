@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { scopedMkdtemp } from "../../h2a-runtime/src/scoped-temp.mjs";
+import { scopedMkdtemp } from "./scoped-temp.mjs";
 // LOT-2B campaign harness: `status` reports readiness (exit 0, JSON);
 // `run` executes the frozen protocol or refuses explicitly (never silently).
 // Protocol: docs/plan/mh-l6/LOT-2B-campaign-protocol.md — do not change the

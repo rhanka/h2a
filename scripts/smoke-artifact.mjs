@@ -112,7 +112,8 @@ const providedTarballs = process.argv[2] === '--tarballs' ? resolve(process.argv
 if (process.argv.length > 2 && (!providedTarballs || process.argv.length !== 4)) fail('expected --tarballs <candidate directory>')
 const staging = providedTarballs ?? scopedMkdtemp('h2a-smoke-staging-', process.cwd(), "tools")
 const prefix = scopedMkdtemp('h2a-smoke-prefix-', process.cwd(), "tools")
-const sandbox = scopedMkdtemp('h2a-smoke-sandbox-', process.cwd(), "tools")
+// Reserve space for the packaged host's default Unix socket below this root.
+const sandbox = scopedMkdtemp('s-', process.cwd(), "smoke")
 const ownedHosts = new Set()
 const tarballName = (name) =>
   `${name.replace(/^@/, '').replace(/\//, '-')}-${name === FOCUS_PACKAGE ? focusVersion : runtimeVersion}.tgz`

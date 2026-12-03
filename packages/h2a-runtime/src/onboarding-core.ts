@@ -2,7 +2,6 @@
 // Keep identical to canonical core copy (verified by onboarding-vendor-sync.test.ts).
 
 
-import { scopedLaunchEnv } from "./scoped-temp.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -1344,10 +1343,11 @@ export function parseAgyVersionOutput(text: string): string | undefined {
 export function checkAgyQualifiedVersionWarning(
   command = "agy",
   spawnFn: typeof spawnSync = spawnSync,
+  env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
   try {
     const r = spawnFn(command, ["--version"], {
-      env: { ...process.env, ...scopedLaunchEnv(process.env, process.cwd(), "agy-probe") },
+      env,
       encoding: "utf8",
       timeout: 3_000,
       stdio: ["ignore", "pipe", "pipe"],

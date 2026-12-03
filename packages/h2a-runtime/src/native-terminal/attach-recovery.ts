@@ -71,12 +71,26 @@ export class TerminalUndoRegistry {
  * The launch parent creates the private directory; only this attach writes it.
  */
 export function publishAttachReset(sequence: string): void {
-  const path = process.env[RECEIPT_ENV];
+  const path = attachReceipt(process.env);
   if (!path) return;
-  assertWorkPath(path);
   assertWorkPath(`${path}.tmp`);
   writeFileSync(`${path}.tmp`, sequence, { mode: 0o600 });
   renameSync(`${path}.tmp`, path);
+}
+
+function attachReceipt(env: NodeJS.ProcessEnv): string | undefined {
+  const path = env[RECEIPT_ENV];
+  if (!path) return undefined;
+  try {
+    return assertWorkPath(path);
+  } catch {
+    // Existing interactive sessions can still carry a pre-guard receipt.
+    return undefined;
+  }
+}
+
+function hasRecoveryGuard(env: NodeJS.ProcessEnv): boolean {
+  return env[RECEIPT_ENV] ? attachReceipt(env) !== undefined : Boolean(env[GUARD_ENV]);
 }
 
 /** A surviving h2a launch parent can recover even an uncatchable attach death.
@@ -139,8 +153,7 @@ export function withClientTerminalRecoverySubprocess<T>(
   const entry = (options?.argv ?? process.argv)[1] ?? "";
   if (
     !isTty ||
-    env[RECEIPT_ENV] ||
-    env[GUARD_ENV] ||
+    hasRecoveryGuard(env) ||
     /\bvitest\b/i.test(entry)
   ) {
     return runDirect();
@@ -180,8 +193,7 @@ export async function runRemoteAttachInRecoverySubprocess(
   const entry = (options?.argv ?? process.argv)[1] ?? "";
   if (
     !isTty ||
-    env[RECEIPT_ENV] ||
-    env[GUARD_ENV] ||
+    hasRecoveryGuard(env) ||
     /\bvitest\b/i.test(entry)
   ) {
     await attachFn();

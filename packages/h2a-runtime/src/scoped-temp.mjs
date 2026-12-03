@@ -18,8 +18,7 @@ export function pathWithin(root, candidate) {
 
 /** @param {string} path */
 export function isSystemTempPath(path) {
-  const roots = [...systemTemp, ...systemTemp.filter(root => existsSync(root)).map(root => realpathSync(root))];
-  return roots.some(root => pathWithin(root, resolve(path)));
+  return systemTemp.some(root => pathWithin(root, resolve(path)));
 }
 
 // Resolve the deepest existing ancestor before any mkdir/open or git worktree

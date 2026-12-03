@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { scopedMkdtemp } from "../../h2a-runtime/src/scoped-temp.mjs";
+import { scopedMkdtemp } from "./scoped-temp.mjs";
 /**
  * Change-risk (CRAP) score tool for JS/TS repositories.
  *
