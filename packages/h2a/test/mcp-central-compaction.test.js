@@ -1091,7 +1091,7 @@ test('B-1: background migration retries transient mutation_lock_unavailable and 
     fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
     establishWriterControl(root, stateDir);
 
-    seedHistoricalState(stateDir, { root, operations: 160, pendingOperations: 1 });
+    seedHistoricalState(stateDir, { root, operations: 5 * MIGRATION_COMMIT_BATCH_SIZE, pendingOperations: 1 });
 
     const id = currentIdentity();
     const gen = randomUUID();

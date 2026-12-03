@@ -23,17 +23,21 @@ export function centralDaemonEnvironment(env: NodeJS.ProcessEnv = process.env): 
 export async function ensureCentralForRoot(root: string, paths: CentralMcpPathsOptions & {
   onSpawn?: (child: ChildProcess) => void;
   logPath?: () => string;
+  env?: NodeJS.ProcessEnv;
+  probeOptions?: { now: () => number };
+  scopeOptions?: { runBusctl: (args: string[], env: NodeJS.ProcessEnv) => Promise<unknown> };
 } = {}): Promise<CentralMcpMarker> {
   const { launchCentral } = await import("./handover/launch.js");
   const { installationForEntry, physicalPrefixForEntry } = await import("./handover/selection.js");
   const { markerDirectory } = await import("./mcp-central-discovery.js");
   const entry = fileURLToPath(new URL("../bin.js", import.meta.url));
   const installation = installationForEntry(entry);
-  const endpoint = process.env.H2A_MCP_CENTRAL_ENDPOINT ?? centralSettings().endpoint;
+  const env = paths.env ?? process.env;
+  const endpoint = env.H2A_MCP_CENTRAL_ENDPOINT ?? centralSettings(env).endpoint;
   const result = await launchCentral({ directory: markerDirectory(paths), root, installation,
     physicalPrefix: physicalPrefixForEntry(entry) ?? fileURLToPath(new URL("../../", import.meta.url)), fallbackEntry: entry,
-    environment: { ...centralDaemonEnvironment(), H2A_MCP_CENTRAL: "1", ...(endpoint ? { H2A_MCP_CENTRAL_ENDPOINT: endpoint } : {}) },
-    onSpawn: paths.onSpawn, logPath: paths.logPath });
+    environment: { ...centralDaemonEnvironment(env), H2A_MCP_CENTRAL: "1", ...(endpoint ? { H2A_MCP_CENTRAL_ENDPOINT: endpoint } : {}) },
+    onSpawn: paths.onSpawn, logPath: paths.logPath, probeOptions: paths.probeOptions, scopeOptions: paths.scopeOptions });
   return result.marker;
 }
 export async function ensureCentralForShim(defaultEnabled = false, paths: CentralMcpPathsOptions = {}): Promise<CentralMcpMarker> {

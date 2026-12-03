@@ -1,11 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { Server } from 'node:net';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { randomUUID } from 'node:crypto';
+import { installationFixture } from './helpers/mh-l6-installation.js';
 import { managedImage } from './helpers/mh-l5-image.js';
 import { digest } from '../src/runtime/handover/wire.js';
 import { publishState, readState, replaceState } from '../src/runtime/handover/state.js';
-import { currentIdentity } from '../src/runtime/handover/admission.js';
+import { currentIdentity, ownerLiveness, prepareAuthority } from '../src/runtime/handover/admission.js';
 import { launchCentral } from '../src/runtime/handover/launch.js';
 import { runIsolatedPrecheck } from '../src/runtime/handover/precheck.js';
 import { compensateCold } from '../src/runtime/handover/compensation.js';
@@ -54,4 +58,75 @@ test('M25 explicit compensation must start the verified pinned source image unde
     assert.equal(f.children.length, 2); assert.equal(fs.existsSync(join(directory, 'operator-stop.json')), false);
     assert.equal(JSON.parse(fs.readFileSync(join(f.image, 'manifest.json'))).buildId, g0.buildId);
   } finally { await f.close(); }
+});
+
+test('launcher settles an exhausted successor that dies as preclaim is released', { timeout: 15_000 }, async t => {
+  const f = installationFixture();
+  let candidate;
+  let finalizedBeforeRelease = false;
+  const frame = currentIdentity();
+  try {
+    const home = f.layout.canonicalPrefix, root = join(home, 'store'), runtime = join(home, 'runtime');
+    fs.mkdirSync(root, { mode: 0o700 });
+    const directory = join(runtime, 'h2a-mcp-central');
+    const authority = await prepareAuthority({ directory, root, physicalPrefix: home, frame });
+    const { root: image, ...build } = f.image('fixture-successor', 1, 'setInterval(() => {}, 1000);');
+    const target = { ...build, entrypoint: join(image, build.entrypoint) };
+    const selection = { schemaVersion: 1, ...build, uid: process.getuid(),
+      prefixId: f.layout.prefixId, canonicalPrefix: home, selectionEpoch: 1, previousSelectionReference: null,
+      upgradeId: 'fixture-upgrade' };
+    publishState(join(f.state, 'selected-build.json'), selection, 'selection');
+
+    const sourceGeneration = randomUUID();
+    const path = join(authority.stateDirectory, 'successor.json');
+    publishState(path, { schemaVersion: 1, revision: 1, component: 'mcp', upgradeId: 'fixture-upgrade',
+      handoverId: 'fixture-handover', transactionEpoch: 1, mode: 'cold-stop',
+      source: { generation: sourceGeneration, publicationEpoch: { bootId: frame.bootId, counter: 1 },
+        processIdentity: frame, packageVersion: '0.0.1-fixture', buildId: 'fixture-source', manifestDigest: digest('fixture-source') },
+      target, coordinator: frame, controllerEpoch: 1, inventoryRevision: 1, state: 'STOPPED', barrierDeadline: null,
+      precheckEvidenceDigest: digest('fixture-precheck'), checkpointReferences: [], stepResults: {},
+      successorReservation: { attempts: 2, candidateIdentity: null, selectionEpoch: selection.selectionEpoch,
+        targetManifestDigest: selection.manifestDigest } }, 'componentTransaction');
+    publishState(join(authority.stateDirectory, 'component-control.json'), { schemaVersion: 1, revision: 1,
+      activeTransaction: 'successor.json', transactionEpoch: 1, sourceGeneration, ownerIdentity: frame,
+      ownerState: 'CLOSED', operatorStopCommitted: false, operatorStopped: false }, 'componentControl');
+
+    const close = Server.prototype.close;
+    t.mock.method(Server.prototype, 'close', function (callback) {
+      if (!this.address()?.startsWith?.('\0h2a-mcp-')) return close.call(this, callback);
+      if (candidate) {
+        finalizedBeforeRelease = readState(path, 'componentTransaction').value.state === 'SUCCESSOR_FAILED';
+        return close.call(this, callback);
+      }
+      const tx = readState(path, 'componentTransaction').value;
+      assert.equal(tx.state, 'STARTING');
+      assert.equal(tx.successorReservation.attempts, 3);
+      candidate = tx.successorReservation.candidateIdentity;
+      assert.equal(ownerLiveness({ processIdentity: candidate }, frame), 'alive');
+      process.kill(candidate.pid, 'SIGSTOP');
+      return close.call(this, async error => {
+        try {
+          if (error) throw error;
+          process.kill(candidate.pid, 'SIGKILL');
+          const deadline = Date.now() + 5_000;
+          while (ownerLiveness({ processIdentity: candidate }, frame) !== 'dead' && Date.now() < deadline) await delay(5);
+          assert.equal(ownerLiveness({ processIdentity: candidate }, frame), 'dead');
+          callback();
+        } catch (failure) { callback(failure); }
+      });
+    });
+    await assert.rejects(launchCentral({ directory, root, installation: f.layout, kind: 'controller',
+      environment: { HOME: home, XDG_RUNTIME_DIR: runtime, H2A_MCP_CENTRAL_SYSTEMD_SCOPE: '0' },
+      onSpawn: () => assert.fail('the dead candidate must never reach scope placement') }), /^Error: successor_startup_failed$/);
+    const failed = readState(path, 'componentTransaction').value;
+    assert.equal(failed.state, 'SUCCESSOR_FAILED');
+    assert.equal(finalizedBeforeRelease, true, 'the second preclaim must still be held while settling the failure');
+    assert.equal(failed.successorReservation.attempts, 3);
+    assert.deepEqual(failed.stepResults['successor-attempt-3'].result, { reason: 'startup_failed' });
+    assert.equal(fs.existsSync(join(directory, 'marker.json')), false);
+  } finally {
+    t.mock.restoreAll();
+    if (candidate && ownerLiveness({ processIdentity: candidate }, frame) === 'alive') process.kill(candidate.pid, 'SIGKILL');
+    f.close();
+  }
 });

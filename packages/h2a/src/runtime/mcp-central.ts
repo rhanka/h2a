@@ -939,6 +939,8 @@ export interface StartCentralMcpServerOptions extends CentralMcpPathsOptions {
   beforeExclusiveMarkerPublish?: () => Promise<void>;
   /** Test seam for deterministic idle-sweep and lease-expiry progression. */
   clock?: CentralSweepClock;
+  /** Clock for the unmanaged handover drain budget and its reported duration. */
+  drainNow?: () => number;
   /** Optional probe tuning passed to probeOwnerHealth (L3 §3.1). */
   probeOptions?: Record<string, unknown>;
   /** Optional eviction tuning passed to evictUnresponsiveOwnerLocked (L3 §3.1). */
@@ -1071,6 +1073,7 @@ export async function startCentralMcpServer(
   // and answered its ping (commit). Before that, rollback restores this
   // generation's marker and control and reopens the in-memory gate.
   const gate = new HandoverGate();
+  const drainNow = options.drainNow ?? Date.now;
   const standbyPath = join(stateDirectory, "unmanaged-handover-standby.json");
   let handedOver = false;
   let standbyTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1207,19 +1210,19 @@ export async function startCentralMcpServer(
       standbyCoordinator = coordinator && Number.isSafeInteger(coordinator.pid) && Number.isSafeInteger(coordinator.startTime)
         ? { pid: Number(coordinator.pid), startTime: Number(coordinator.startTime) } : undefined;
       standbyHardDeadline = Date.now() + drainTimeoutMs + 120_000;
-      const started = Date.now(), deadline = started + drainTimeoutMs;
+      const started = drainNow(), deadline = started + drainTimeoutMs;
       let drain: CentralQuiesceDrain;
       for (;;) {
         drain = await app.quiesceDrain();
         if (drain.complete) break;
-        if (Date.now() >= deadline) {
+        if (drainNow() >= deadline) {
           gate.reopen();
           lastHandover = { handoverId, state: "DEFERRED_BUSY", at: Date.now() };
-          return respond(200, { ...snap(), state: "deferred_busy", drain, drainMs: Date.now() - started });
+          return respond(200, { ...snap(), state: "deferred_busy", drain, drainMs: drainNow() - started });
         }
         await sleep(25);
       }
-      const drainMs = Date.now() - started;
+      const drainMs = drainNow() - started;
       try {
         await withOwnMutation(() => {
           const control = administration!.control()!;
@@ -1453,6 +1456,7 @@ export async function startCentralMcpServer(
       }
     }, {
       evictUnresponsive: true,
+      startupCandidate: Boolean(options.automatic || options.handoverFrom),
       ...(options.handoverFrom ? { handoverFrom: options.handoverFrom } : {}),
       ...(options.probeOptions ? { probeOptions: options.probeOptions } : {}),
       ...(options.evictionOptions ? { evictionOptions: options.evictionOptions } : {})
