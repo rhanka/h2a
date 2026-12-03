@@ -56,7 +56,10 @@ test('real central should keep one activation past its lease and resume with fen
 });
 
 for (const cut of ['initialize', 'resume', 'initialized notification']) {
-  test(`real central should recover a lost ${cut} reply without creating another activation`, async t => {
+  const name = cut === 'initialize'
+    ? 'real central should resume an initialize reply lost after admission without creating another activation'
+    : `real central should recover a lost ${cut} reply without creating another activation`;
+  test(name, async t => {
     const dir = fs.mkdtempSync(join(tmpdir(), 'mh-l3-init-ack-')); let source, running, reader;
     const abort = new AbortController(), input = new PassThrough(), output = new PassThrough();
     let droppedInit = false, droppedResume = false, droppedNotification = false;
