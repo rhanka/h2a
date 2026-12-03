@@ -287,6 +287,8 @@ export type RightPanelSession = Readonly<{
    */
   unmanaged?: boolean | undefined;
   unmanagedProcess?: import("./unmanaged-sessions.js").UnmanagedLiveSession | undefined;
+  /** Running legacy session without a native PTY. Null when its conversation is unknown. */
+  readOnlyConversation?: import("./unmanaged-transcript.js").TranscriptTarget | null;
 }>;
 
 /** A dead session of the restore plan carried by the station (S2, plan 09-S2). */

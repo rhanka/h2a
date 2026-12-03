@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { UnmanagedTranscript, transcriptText } from "./unmanaged-transcript.js";
+import { claudeSubagentTranscripts, UnmanagedTranscript, transcriptText } from "./unmanaged-transcript.js";
 import { agentCliOfArgv } from "./unmanaged-sessions.js";
 
 const started = Date.UTC(2026, 1, 5, 12);
@@ -114,6 +114,18 @@ describe("unmanaged transcript sources", () => {
     expect(reader.refresh(0).messages).toEqual([]);
     write(path, jsonl({ agentId: "child-a", sessionId: "parent-a", cwd, type: "user", message: { content: "Inspect draft" } }));
     expect(reader.refresh(1_000).messages).toEqual(["User · Inspect draft"]);
+    expect(claudeSubagentTranscripts(cwd, "parent-a", undefined, { home })).toEqual([
+      { tool: "claude", cwd, parentConversationId: "parent-a", conversationId: "child-a" },
+    ]);
+  });
+
+  it("stops showing a legacy Antigravity log when another conversation begins in the same file", () => {
+    const { cwd, home, reader } = fixture("agy");
+    const path = join(home, ".gemini/tmp/grove/chats/session-orchard.jsonl");
+    write(path, jsonl({ sessionId: "orchard", cwd, startTime: timestamp }, { type: "user", content: "Check the orchard" }));
+    expect(reader.refresh(0).messages).toEqual(["User · Check the orchard"]);
+    appendFileSync(path, jsonl({ sessionId: "separate", cwd, startTime: timestamp }, { type: "user", content: "Another conversation" }));
+    expect(reader.refresh(250).messages).toEqual(["User · Check the orchard"]);
   });
 
   it("reads the Antigravity SQLite conversation and follows its existing WAL", () => {
