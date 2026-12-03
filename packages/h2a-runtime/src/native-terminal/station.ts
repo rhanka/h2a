@@ -177,6 +177,8 @@ import {
 import { TerminalUndoRegistry } from "./attach-recovery.js";
 import { TransitionKeystrokeFilter } from "./transition-input.js";
 import { isUnmanagedSessionId } from "./unmanaged-sessions.js";
+import { UnmanagedTranscript, type TranscriptTarget } from "./unmanaged-transcript.js";
+import { UnmanagedTranscriptView } from "./unmanaged-transcript-view.js";
 import {
   createBoundedSttySpawn,
   enterRawOutputTty,
@@ -851,7 +853,7 @@ class Station {
    * Pane selection in the session zone; `moved` once the drag left its cell,
    * `ctrl` when it started with Ctrl held (a Ctrl+click opens a link).
    */
-  #selection: { sel: SessionSelection; moved: boolean; ctrl: boolean } | undefined;
+  #selection: { sel: SessionSelection; moved: boolean; ctrl: boolean; dragging: boolean } | undefined;
   /** Last text copied by a pane selection (middle-click fallback). */
   #lastCopied = "";
   #outerFocus: "unknown" | "gained" | "lost" = "unknown";
@@ -971,6 +973,9 @@ class Station {
   #launch: LaunchCard | undefined;
   /** Pane display: history viewport of the displayed session, while open. */
   #history: HistoryViewport | undefined;
+  #transcript: UnmanagedTranscriptView | undefined;
+  #transcriptNextPoll = 0;
+  #activationVersion = 0;
 
   constructor(runtime: StationRuntime, options: StationOptions) {
     this.#runtime = runtime;
@@ -1841,8 +1846,8 @@ class Station {
     const state = this.#inventory?.sessions.find((session) => session.id === row.id);
     const link = state ? this.#links.get(state.socketPath) : undefined;
     const guard = this.#guards.get(row.id);
-    const displayedHere = row.id === this.#displayed?.id;
-    const ours = guard !== undefined || (displayedHere && this.#liveView()?.active !== undefined);
+    const displayedHere = row.id === (this.#transcript?.id ?? this.#displayed?.id);
+    const ours = guard !== undefined || (row.id === this.#displayed?.id && this.#liveView()?.active !== undefined);
     const status = this.#draftStatus.get(row.id);
     const manualPin = (state as { manualPin?: unknown } | undefined)?.manualPin === true;
     const draftCapability: RightPanelDraftCapabilityState | undefined =
@@ -2039,10 +2044,12 @@ class Station {
       pin.sessionId !== undefined
         ? this.#inventory?.sessions.find((s) => s.id === pin.sessionId && s.status === "running")
         : undefined;
-    const displayedHere = pin.sessionId !== undefined && pin.sessionId === this.#displayed?.id;
+    const displayedHere = this.#transcript
+      ? this.#transcript.id === `pinned:${pin.convId}`
+      : pin.sessionId !== undefined && pin.sessionId === this.#displayed?.id;
     const ours =
       (pin.sessionId !== undefined && this.#guards.has(pin.sessionId)) ||
-      (displayedHere && this.#liveView()?.active !== undefined);
+      (pin.sessionId !== undefined && pin.sessionId === this.#displayed?.id && this.#liveView()?.active !== undefined);
     const externalOverride =
       pin.sessionId === undefined ? this.#externalActivePinned.get(pin.convId)?.writer : undefined;
     const activeElsewhere = pin.activeElsewhere ?? externalOverride;
@@ -2971,7 +2978,7 @@ class Station {
 
   /** Switch to a watched relaunch target at its first running observation. */
   async #maybePendingDisplay(): Promise<void> {
-    if (this.#ended || !this.#inventory) return;
+    if (this.#ended || this.#transcript || !this.#inventory) return;
     const remaining: Array<{ sessionId?: string; name?: string; onlyIfIdle: boolean }> = [];
     for (const pending of this.#pendingDisplay) {
       const id = pending.sessionId ?? pending.name;
@@ -3012,16 +3019,17 @@ class Station {
   // --- input ----------------------------------------------------------------
 
   #inputContext() {
-    const view = this.#liveView();
+    const view = this.#transcript ? undefined : this.#liveView();
     return {
+      readOnlyMain: this.#transcript !== undefined,
       cliMouseEnabled: view?.modes.isMouseTrackingEnabled() ?? false,
       cliMouseMode: view?.modes.mouseTrackingMode() ?? null,
       cliMouseEncoding: view?.modes.mouseEncoding() ?? ("x10" as const),
-      bracketedPasteEnabled: view?.modes.isBracketedPasteEnabled() ?? false,
+      bracketedPasteEnabled: this.#transcript !== undefined || (view?.modes.isBracketedPasteEnabled() ?? false),
       kittyKeyboardEnabled: view?.modes.isKittyKeyboardEnabled() ?? false,
       statusBarActive: this.#bar?.isActive() ?? false,
       sessionLinkAt: (row: number, col: number): boolean =>
-        this.#history === undefined && this.#bar?.linkAt?.({ row, col }) !== undefined,
+        this.#transcript === undefined && this.#history === undefined && this.#bar?.linkAt?.({ row, col }) !== undefined,
     };
   }
 
@@ -3184,7 +3192,7 @@ class Station {
       chunk = rest;
     }
     if (this.#launch !== undefined && this.#launchInput(chunk)) return;
-    if (this.#history === undefined && this.#launch === undefined && !this.#panel.hasPanelFocus()) {
+    if (!this.#transcript && this.#history === undefined && this.#launch === undefined && !this.#panel.hasPanelFocus()) {
       const view = this.#liveView();
       // PgUp opens the history in the pane while the session shows its normal
       // screen; a full-screen application keeps its PgUp.
@@ -3205,6 +3213,7 @@ class Station {
   }
 
   #applyPanelResult(handled: RightPanelHandleResult): void {
+    const wasReadOnly = this.#transcript !== undefined;
     for (const action of handled.actions) {
       if (action.type === "detach") {
         this.#end("detach");
@@ -3213,7 +3222,16 @@ class Station {
       if (action.type === "toggle") {
         this.#bar?.onRightPanelGeometryChange();
         this.#liveView()?.sendChildResize();
+        this.#refreshTranscript(true);
+      } else if (action.type === "close-transcript") {
+        this.#closeTranscript();
+      } else if (action.type === "transcript-page") {
+        this.#scrollTranscript((action.up ? 1 : -1) * (this.#transcript?.pageSize ?? 1));
       } else if (action.type === "cli-wheel") {
+        if (this.#transcript) {
+          this.#scrollTranscript(action.up ? HISTORY_WHEEL_LINES : -HISTORY_WHEEL_LINES);
+          continue;
+        }
         // Subject 2: the wheel over a session that does not read the mouse
         // opens its history in the pane.
         const view = this.#liveView();
@@ -3254,6 +3272,7 @@ class Station {
         this.#bar?.onRightPanelGeometryChange();
         this.#liveView()?.sendChildResize();
         this.#panel.paint();
+        this.#refreshTranscript(true);
       } else if (
         action.type === "toggle-restorable-expander" ||
         action.type === "toggle-restorable-archive" ||
@@ -3303,7 +3322,7 @@ class Station {
         ? undefined
         : { button: mouse.button, x: mouse.x, y: mouse.y, mode: mouse.mode, encoding: mouse.encoding };
     }
-    if (handled.forwardBytes && handled.forwardBytes.length > 0) {
+    if (!wasReadOnly && handled.forwardBytes && handled.forwardBytes.length > 0) {
       this.#forwardToSession(handled.forwardBytes);
     }
   }
@@ -3319,29 +3338,33 @@ class Station {
   #sessionSelect(phase: "start" | "extend" | "end", point: SessionPoint, ctrl = false): void {
     const bar = this.#bar;
     // The history viewport owns the session area while it is open.
-    if (!this.#liveView() || !bar?.setSessionSelection || this.#history !== undefined) return;
+    const transcript = this.#transcript;
+    if (!transcript && (!this.#liveView() || !bar?.setSessionSelection || this.#history !== undefined)) return;
     if (phase === "start") {
       this.#clearSessionSelection();
-      this.#selection = { sel: { anchor: point, head: point }, moved: false, ctrl };
+      this.#selection = { sel: { anchor: point, head: point }, moved: false, ctrl, dragging: true };
       return;
     }
     const current = this.#selection;
     if (!current) return;
     const sel: SessionSelection = { anchor: current.sel.anchor, head: point };
     const moved = current.moved || point.row !== sel.anchor.row || point.col !== sel.anchor.col;
-    this.#selection = { sel, moved, ctrl: current.ctrl };
+    this.#selection = { sel, moved, ctrl: current.ctrl, dragging: phase !== "end" };
     if (!moved) {
       if (phase === "end") {
         this.#selection = undefined;
         // Ctrl+click without a drag: the link under the cell opens.
-        if (current.ctrl) this.#openSessionLink(point);
+        if (current.ctrl && !transcript) this.#openSessionLink(point);
       }
       return;
     }
-    const frame = bar.setSessionSelection(sel);
-    if (frame) this.#stdout.write(frame);
+    if (transcript) transcript.paintSelection(sel);
+    else {
+      const frame = bar?.setSessionSelection?.(sel);
+      if (frame) this.#stdout.write(frame);
+    }
     if (phase !== "end") return;
-    const text = bar.selectionText?.(sel) ?? "";
+    const text = (transcript ? transcript.copy(sel) : bar?.selectionText?.(sel)) ?? "";
     if (text.length === 0) return;
     this.#lastCopied = text;
     this.#stdout.write(osc52CopySequence(text));
@@ -3372,12 +3395,17 @@ class Station {
   #clearSessionSelection(): void {
     if (!this.#selection) return;
     this.#selection = undefined;
+    if (this.#transcript) {
+      this.#transcript.paintSelection();
+      return;
+    }
     const frame = this.#bar?.setSessionSelection?.(undefined) ?? "";
     if (frame) this.#stdout.write(frame);
   }
 
   /** Middle click in the session zone: paste the primary selection. */
   async #sessionPaste(): Promise<void> {
+    if (this.#transcript) return;
     let text: string | undefined;
     try {
       text = await this.#runtime.readPrimarySelection?.();
@@ -3395,6 +3423,7 @@ class Station {
   }
 
   #toChild(bytes: Buffer): void {
+    if (this.#transcript) return;
     const view = this.#liveView();
     if (!view) {
       this.#emit({ type: "input-dropped", bytes: bytes.length, reason: "no-session" });
@@ -4181,6 +4210,11 @@ class Station {
       parentSessionId,
       childId,
     );
+    const version = ++this.#activationVersion;
+    if (child?.transcriptTarget) {
+      this.#showTranscript(childId, child.transcriptTarget);
+      return;
+    }
     void this.#activateDelegatedChildAsync(
       parentSessionId,
       childId,
@@ -4188,6 +4222,7 @@ class Station {
       parentDegraded,
       parentReason,
       hintSessionId,
+      version,
     );
   }
 
@@ -4197,7 +4232,8 @@ class Station {
     child: RightPanelDelegatedChild | undefined,
     parentDegraded: boolean,
     parentReason: string | undefined,
-    _hintSessionId?: string,
+    _hintSessionId: string | undefined,
+    version: number,
   ): Promise<void> {
     if (this.#ended) return;
     const label = child?.label ?? childId;
@@ -4228,7 +4264,7 @@ class Station {
       this.#subagentProjector,
       snapshotOpts?.subagentProjectorOptions,
     );
-    if (this.#ended) return;
+    if (this.#ended || this.#activationVersion !== version) return;
     if (revCheck.state === "incomplete") {
       const cardText = `${label}: ${revCheck.reason}`;
       this.#emit({ type: "card", kind: "unknown-view", sessionId: childId, text: cardText });
@@ -4247,16 +4283,7 @@ class Station {
     // Logical sub-agent or child without a verified native binding: consultable
     // in read-only mode with ZERO host acquisition and ZERO terminal launch.
     if (!child || child.origin === "h2a-subagent" || child.nativeBinding === undefined) {
-      const stateLabel = child?.state ?? "registered";
-      const originLabel = child?.origin ?? "h2a-subagent";
-      const lines = [
-        `${label} (${originLabel} · ${stateLabel})`,
-        `id: ${childId}`,
-        `parent: ${parentSessionId}`,
-        "Consultation seule — aucun terminal natif attachable.",
-      ];
-      this.#emit({ type: "card", kind: "absent", sessionId: childId, text: lines.join(" | ") });
-      this.#showCard(lines, this.#t("station.card.dismiss"));
+      this.#showTranscript(childId, this.#delegatedTranscript(parentSessionId, childId, child));
       return;
     }
 
@@ -4355,7 +4382,7 @@ class Station {
       }
     }
 
-    this.#requestActivation(binding.sessionId, false);
+    if (this.#activationVersion === version) this.#requestActivation(binding.sessionId, false);
   }
 
   /**
@@ -4392,8 +4419,9 @@ class Station {
     ) {
       return;
     }
+    const version = ++this.#activationVersion;
     this.#pinnedActivationInFlight.add(convId);
-    void this.#activatePinnedSessionAsync(tab, convId, label, groupKey).finally(() => {
+    void this.#activatePinnedSessionAsync(tab, convId, label, groupKey, version).finally(() => {
       this.#pinnedActivationInFlight.delete(convId);
     });
   }
@@ -4403,6 +4431,7 @@ class Station {
     convId: string,
     label: string,
     groupKey: string,
+    version: number,
   ): Promise<void> {
     if (this.#ended) return;
 
@@ -4419,6 +4448,7 @@ class Station {
       if (this.#ended) return;
     }
 
+    if (this.#activationVersion !== version) return;
     const readCurrentPin = () =>
       this.#rawSnapshot?.workspaces
         .find((w) => workspaceKeyOf(w) === groupKey || w.title === tab)
@@ -4441,7 +4471,7 @@ class Station {
     }
 
     const probe = await this.#probeActiveWriterForConvId(convId, pin?.relaunch?.name);
-    if (this.#ended) return;
+    if (this.#ended || this.#activationVersion !== version) return;
 
     if (probe.kind === "native") {
       this.#requestActivation(probe.sessionId, false);
@@ -4456,7 +4486,16 @@ class Station {
       this.#redecorate();
       const cardText = `${label}: active ailleurs (${probe.writer.detail})`;
       this.#emit({ type: "card", kind: "controlled-elsewhere", sessionId: convId, text: cardText });
-      this.#showCard([cardText], this.#t("station.card.dismiss"));
+      if (probe.writer.source === "unknown") {
+        this.#showCard([cardText], this.#t("station.card.dismiss"));
+        return;
+      }
+      const registry = loadRegistry(this.#options.panel?.snapshotOptions?.registryPath);
+      const entries = registry.state === "ok" ? registry.entries.filter((entry) => entry.convId === convId) : [];
+      const entry = entries[0];
+      const target = entry && entries.every((candidate) => candidate.cwd === entry.cwd && candidate.tool === entry.tool)
+        ? { tool: entry.tool, cwd: entry.cwd, conversationId: convId } : undefined;
+      this.#showTranscript(`pinned:${convId}`, target);
       return;
     }
 
@@ -4901,11 +4940,17 @@ class Station {
 
   /** t0, synchronously with the gesture that asks for the switch. */
   #requestActivation(sessionId: string, takeover: boolean): void {
+    this.#activationVersion += 1;
     // S2: a human gesture activated a line: no initial auto-display afterwards.
     this.#humanActivatedLine = true;
-    // A session running outside h2a is listed read-only: never attached,
-    // never taken over, never driven (zero keystroke).
-    if (isUnmanagedSessionId(sessionId)) return;
+    const row = this.#rawSnapshot?.workspaces.flatMap((workspace) => workspace.sessions)
+      .find((candidate) => candidate.id === sessionId);
+    if (row?.unmanaged || isUnmanagedSessionId(sessionId) || row?.readOnlyConversation !== undefined) {
+      const target = row?.unmanagedProcess ? { process: row.unmanagedProcess } : row?.readOnlyConversation ?? undefined;
+      this.#showTranscript(sessionId, target);
+      return;
+    }
+    this.#closeTranscript();
     const view = this.#liveView();
     if (
       view !== undefined &&
@@ -5146,6 +5191,7 @@ class Station {
         view.active !== undefined &&
         !view.detached &&
         this.#history === undefined &&
+        this.#transcript === undefined &&
         this.#launch === undefined &&
         this.#selection === undefined &&
         this.#ended === undefined,
@@ -5449,7 +5495,7 @@ class Station {
       } finally {
         endSub.unsubscribe();
       }
-      if (snapshot === undefined || this.#ended || this.#view !== view) return "done";
+      if (snapshot === undefined || this.#ended || this.#view !== view || this.#transcript) return "done";
       this.#catchUpPending = false;
       if (
         snapshot.ageMs < STATION_LAUNCH_LIVE_AFTER_MS &&
@@ -5521,7 +5567,7 @@ class Station {
     try {
       snapshot = await link.client.snapshot(view.sessionId);
     } catch (error) {
-      if (this.#ended || this.#view !== view) return;
+      if (this.#ended || this.#view !== view || this.#transcript) return;
       this.#launch = undefined;
       this.#catchUpPending = true;
       if (isDefinitiveNativeTerminalAbsence(error)) {
@@ -5804,6 +5850,89 @@ class Station {
     return rest;
   }
 
+  #delegatedTranscript(parentId: string, childId: string, child: RightPanelDelegatedChild | undefined): TranscriptTarget | undefined {
+    const registry = loadRegistry(this.#options.panel?.snapshotOptions?.registryPath);
+    if (registry.state !== "ok" || !child) return undefined;
+    const entries = registry.entries;
+    const worker = entries.find((entry) => entry.id === childId);
+    if (worker?.convId) return { tool: worker.tool, cwd: worker.cwd, conversationId: worker.convId };
+    if (child.tool !== "claude" || child.origin !== "h2a-subagent") return undefined;
+    const parents = entries.filter((entry) => entry.tmuxSession === parentId && entry.convId);
+    const parent = parents[0];
+    if (!parent?.convId || !parents.every((entry) => entry.cwd === parent.cwd && entry.convId === parent.convId)) return undefined;
+    return { tool: "claude", cwd: parent.cwd, conversationId: childId, parentConversationId: parent.convId };
+  }
+
+  #showTranscript(id: string, target: TranscriptTarget | undefined): void {
+    if (this.#ended) return;
+    this.#clearSessionSelection();
+    if (this.#transcript?.id === id && (!target || !("process" in target) ||
+        (this.#transcript.reader?.target && "process" in this.#transcript.reader.target &&
+          this.#transcript.reader.target.process.startTimeTicks === target.process.startTimeTicks))) return;
+    this.#transcript?.dispose();
+    this.#history = undefined;
+    this.#launch = undefined;
+    this.#panel.setOverlay(undefined);
+    const options = this.#options.panel?.snapshotOptions;
+    const fr = this.#locale.startsWith("fr");
+    this.#transcript = new UnmanagedTranscriptView(
+      id,
+      target ? new UnmanagedTranscript(target, {
+        home: options?.home ?? homedir(),
+        env: options?.env ?? this.#options.panel?.env ?? process.env,
+        peers: this.#rawSnapshot?.workspaces.flatMap((workspace) => workspace.sessions.flatMap((row) => row.unmanagedProcess ? [row.unmanagedProcess] : [])) ?? [],
+      }) : undefined,
+      "no verified process or conversation for this row",
+      fr ? "Lecture seule · aucun terminal géré par h2a" : "Read-only · no h2a-managed terminal",
+      fr ? "PgUp / molette haut : anciens · Échap : retour" : "PgUp / wheel up: older · Esc: back",
+      (frame) => { if (!this.#ended) this.#stdout.write(frame); },
+    );
+    this.#redecorate();
+    this.#refreshTranscript(true);
+    this.#wakeLoop();
+  }
+
+  #refreshTranscript(force = false): void {
+    const transcript = this.#transcript;
+    const now = this.#runtime.now();
+    if (!transcript || (!force && now < this.#transcriptNextPoll)) return;
+    // Keep the cells stable until a drag finishes.
+    if (!force && this.#selection?.dragging) return;
+    this.#transcriptNextPoll = now + 250;
+    const geom = this.#panel.geometry(this.#stdout.columns ?? 80, this.#stdout.rows ?? 24);
+    transcript.refresh({ startCol: geom.childStartCol || 1, startRow: 1, cols: geom.childCols, rows: geom.childRows }, now, force);
+  }
+
+  #scrollTranscript(lines: number): void {
+    if (!this.#transcript) return;
+    this.#clearSessionSelection();
+    this.#transcript.scroll(lines);
+    this.#refreshTranscript(true);
+  }
+
+  #closeTranscript(): void {
+    const transcript = this.#transcript;
+    if (!transcript) return;
+    this.#activationVersion += 1;
+    this.#selection = undefined;
+    this.#transcript = undefined;
+    transcript.dispose();
+    const view = this.#liveView();
+    if (view) {
+      this.#catchUpPending = true;
+      view.sendChildResize();
+    } else {
+      const geom = this.#panel.geometry(this.#stdout.columns ?? 80, this.#stdout.rows ?? 24);
+      let clear = "\x1b[?6l\x1b[0m";
+      for (let row = 1; row <= geom.childRows; row += 1) {
+        clear += `\x1b[${row};${geom.childStartCol || 1}H\x1b[${geom.childCols}X`;
+      }
+      this.#stdout.write(clear + "\x1b[?25h");
+    }
+    this.#redecorate();
+    this.#wakeLoop();
+  }
+
   // --- following the displayed session -------------------------------------------
 
   /** The displayed session is over for this station: card, never an exit. */
@@ -5922,7 +6051,7 @@ class Station {
       } finally {
         endSub.unsubscribe();
       }
-      if (readRace.aborted || this.#ended || this.#view !== view) return;
+      if (readRace.aborted || this.#ended || this.#view !== view || this.#transcript) return;
       const replay = readRace.replay;
       // Retained bytes repainted at a switch (or after a gap) are a catch-up:
       // queries and one-shot side effects are filtered. Live output never is.
@@ -5943,7 +6072,7 @@ class Station {
           () => Boolean(this.#ended) || this.#view !== view,
         ).catch(() => undefined);
       }
-      if (this.#ended || this.#view !== view) return;
+      if (this.#ended || this.#view !== view || this.#transcript) return;
       if (frame !== undefined) this.#paintExact(view, frame);
       else view.feedReplay(replay, { catchUp });
       this.#flushPanelEscape();
@@ -6467,6 +6596,7 @@ class Station {
       view?.sendChildResize();
       view?.statusBar.onResize();
       this.#panel.onResize();
+      this.#refreshTranscript(true);
       view?.saveReset();
     };
 
@@ -6695,7 +6825,12 @@ class Station {
         }
         const view = this.#liveView();
         let pauseMs = this.#idlePollMs;
-        if (view !== undefined) {
+        if (this.#transcript) {
+          this.#flushPanelEscape();
+          this.#refreshTranscript();
+          void this.#refresher.maybeRefresh();
+          pauseMs = IDLE_POLL_MAX_MS;
+        } else if (view !== undefined) {
           if (view.active === undefined || view.transportFailure !== undefined) {
             const settled = await this.#reconnect(view);
             pauseMs = settled ? IDLE_POLL_MIN_MS : this.#reconnectDelayMs;
@@ -6750,6 +6885,7 @@ class Station {
         const view = this.#view;
         this.#refresher.dispose();
         this.#backgroundReads.abort();
+        this.#transcript?.dispose();
         this.#panel.dispose();
         if (view) {
           view.detached = true;

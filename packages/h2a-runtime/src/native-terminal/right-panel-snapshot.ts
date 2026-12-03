@@ -122,6 +122,7 @@ import {
   sharedUnmanagedScanCache,
   type UnmanagedSessionProbe,
 } from "./unmanaged-sessions.js";
+import { claudeSubagentTranscripts, type TranscriptEnvironment, type TranscriptTarget } from "./unmanaged-transcript.js";
 import {
   buildRightPanelSnapshot,
   classifyDossierRef,
@@ -1220,6 +1221,8 @@ export type PanelLiveSession = Readonly<{
   delegatedDegraded?: boolean;
   delegatedDegradedReason?: string | undefined;
   unmanaged?: boolean;
+  unmanagedProcess?: RightPanelSession["unmanagedProcess"];
+  readOnlyConversation?: RightPanelSession["readOnlyConversation"];
   identityDetails?: RightPanelSession["identityDetails"];
 }>;
 
@@ -1269,6 +1272,8 @@ export function groupPanelSessions(
     ...(s.project ? { workspace: formatWorkspaceRepoName(s.project) } : {}),
     tool: s.tool,
     ...(s.unmanaged === true ? { unmanaged: true } : {}),
+    ...(s.unmanagedProcess ? { unmanagedProcess: s.unmanagedProcess } : {}),
+    ...(s.readOnlyConversation !== undefined ? { readOnlyConversation: s.readOnlyConversation } : {}),
     ...(s.identityDetails !== undefined ? { identityDetails: s.identityDetails } : {}),
     ...(s.role !== undefined ? { role: s.role } : {}),
   });
@@ -3123,12 +3128,29 @@ export function resolveUnmanagedRows(args: {
         tool: s.tool,
         identityDetails: identityDetails(s.tool, s.model, age, mission ? worktree : undefined),
         unmanaged: true,
+        unmanagedProcess: s,
         displayedHere: false,
         controlledElsewhere: false,
       },
     });
   }
   return rows;
+}
+
+function registeredConversation(entry: RegistryEntry | undefined): TranscriptTarget | null {
+  return entry?.convId ? { tool: entry.tool, cwd: entry.cwd, conversationId: entry.convId } : null;
+}
+
+function localClaudeChildren(
+  tool: string | undefined, cwd: string | undefined, convId: string | undefined,
+  process: RightPanelSession["unmanagedProcess"], options: TranscriptEnvironment,
+): RightPanelDelegatedChild[] {
+  if (tool !== "claude" || !cwd) return [];
+  return claudeSubagentTranscripts(cwd, convId, process, options).map((target) => ({
+    id: `claude-subagent:${target.parentConversationId}:${target.conversationId}`,
+    label: `Claude · ${target.conversationId.slice(0, 10)}`,
+    tool: "claude", state: "registered", origin: "claude-subagent", transcriptTarget: target,
+  }));
 }
 
 function missionText(value: string | undefined): string | undefined {
@@ -3520,6 +3542,7 @@ export async function buildLiveRightPanelSnapshot(
             displayedHere: live.id === opts.currentSessionId,
             controlledElsewhere: live.controlled && live.id !== opts.currentSessionId,
             tool: entry.tool,
+            ...(entry.kind === "local-tmux" ? { readOnlyConversation: registeredConversation(entry) } : {}),
             mtimeMs: Number.isFinite(Date.parse(entry.lastSeenAt)) ? Date.parse(entry.lastSeenAt) : 0,
             },
           });
@@ -3584,9 +3607,7 @@ export async function buildLiveRightPanelSnapshot(
           const registeredParent = registryEntries.find((entry) => entry.convId === convId);
           const parentSessionId = live?.id ?? registeredParent?.tmuxSession;
           if (!parentSessionId) continue;
-          consultDelegBySession.set(
-            convId,
-            projectChildrenForConductor({
+          const deleg = projectChildrenForConductor({
               parentSessionId,
               parentConversationId: convId,
               parentInstances: consultPresenceBySession.get(parentSessionId) ?? [],
@@ -3600,14 +3621,17 @@ export async function buildLiveRightPanelSnapshot(
               subagentProjection: consultSubagentProjection,
               hasActiveDelegationCandidates: live !== undefined && consultHasDelegationCandidates,
               roleBySessionId: consultRoles.roleBySessionId,
-            }),
-          );
+          });
+          deleg.children.push(...localClaudeChildren(live?.tool ?? registeredParent?.tool, registeredParent?.cwd, convId, undefined, { home, env }));
+          consultDelegBySession.set(convId, deleg);
         }
         // Delegated workers of the unpinned live sessions stay folded under
         // them, exactly as under a pinned conductor (0 launches).
         for (const u of unpinnedLive) {
-          if (u.row.unmanaged === true) continue;
-          const deleg = projectChildrenForConductor({
+          const process = u.row.unmanagedProcess;
+          const cwd = process?.cwd ?? (u.registryId ? consultRegistryById.get(u.registryId)?.cwd : undefined);
+          const children = localClaudeChildren(u.row.tool, cwd, u.convId, process, { home, env });
+          const deleg = u.row.unmanaged === true ? { children, degraded: false } : projectChildrenForConductor({
             parentSessionId: u.row.id,
             ...(u.convId !== undefined ? { parentConversationId: u.convId } : {}),
             parentInstances: consultPresenceBySession.get(u.row.id) ?? [],
@@ -3622,6 +3646,7 @@ export async function buildLiveRightPanelSnapshot(
             hasActiveDelegationCandidates: consultHasDelegationCandidates,
             roleBySessionId: consultRoles.roleBySessionId,
           });
+          if (u.row.unmanaged !== true) deleg.children.push(...children);
           if (deleg.children.length > 0) {
             u.row = {
               ...u.row,
@@ -4091,6 +4116,8 @@ export async function buildLiveRightPanelSnapshot(
       instances: string[];
       /** Agent CLI outside h2a, listed read-only (process + cwd). */
       unmanaged?: boolean;
+      unmanagedProcess?: RightPanelSession["unmanagedProcess"];
+      readOnlyConversation?: RightPanelSession["readOnlyConversation"];
       identityDetails?: RightPanelSession["identityDetails"];
       /** Registry row of a session added beyond the restore discovery. */
       extraRegistryId?: string;
@@ -4143,6 +4170,7 @@ export async function buildLiveRightPanelSnapshot(
         project: projectForCwdInLayout(srcRoot, session.cwd, stationConfiguredProjects) ?? session.project,
         cwd: session.cwd,
         tool: session.tool,
+        ...(session.hostKind === "local-tmux" ? { readOnlyConversation: registeredConversation(registryEntry) } : {}),
         ...(resolvedRole !== undefined ? { role: resolvedRole } : {}),
         mtimeMs: session.mtimeMs,
         ambiguous,
@@ -4221,6 +4249,7 @@ export async function buildLiveRightPanelSnapshot(
         project: live.project,
         cwd: entry.cwd,
         tool: entry.tool,
+        ...(entry.kind === "local-tmux" ? { readOnlyConversation: registeredConversation(entry) } : {}),
         ...(role !== undefined ? { role } : {}),
         mtimeMs: Number.isFinite(seen) ? seen : 0,
         ambiguous: false,
@@ -4256,7 +4285,7 @@ export async function buildLiveRightPanelSnapshot(
         id: u.row.id,
         label: u.row.label,
         project: u.project,
-        cwd: join(srcRoot, u.project),
+        cwd: u.row.unmanagedProcess?.cwd ?? join(srcRoot, u.project),
         tool: u.row.tool ?? "unknown",
         mtimeMs: 0,
         ambiguous: false,
@@ -4265,6 +4294,7 @@ export async function buildLiveRightPanelSnapshot(
         resumeConversationVerified: false,
         instances: [],
         unmanaged: true,
+        unmanagedProcess: u.row.unmanagedProcess,
         identityDetails: u.row.identityDetails,
       });
     }
@@ -4380,8 +4410,8 @@ export async function buildLiveRightPanelSnapshot(
       { children: RightPanelDelegatedChild[]; degraded: boolean; degradedReason?: string }
     >();
     for (const c of liveCandidates) {
-      if (c.unmanaged === true) continue;
-      const projected = projectChildrenForConductor({
+      const children = localClaudeChildren(c.tool, c.cwd, c.convId, c.unmanagedProcess, { home, env });
+      const projected = c.unmanaged === true ? { children, degraded: false } : projectChildrenForConductor({
         parentSessionId: c.id,
         parentConversationId: c.convId,
         parentInstances: c.instances,
@@ -4396,6 +4426,7 @@ export async function buildLiveRightPanelSnapshot(
         hasActiveDelegationCandidates,
         roleBySessionId: roleMaps.roleBySessionId,
       });
+      if (c.unmanaged !== true) projected.children.push(...children);
       if (projected.degraded) unattributedDelegatedDegraded = true;
       delegatedByCandidate.set(c.id, projected);
     }
@@ -4515,6 +4546,8 @@ export async function buildLiveRightPanelSnapshot(
           ...(c.mission ? { mission: c.mission } : {}),
           project: c.project,
           ...(c.unmanaged === true ? { unmanaged: true } : {}),
+          ...(c.unmanagedProcess ? { unmanagedProcess: c.unmanagedProcess } : {}),
+          ...(c.readOnlyConversation !== undefined ? { readOnlyConversation: c.readOnlyConversation } : {}),
           ...(c.identityDetails !== undefined ? { identityDetails: c.identityDetails } : {}),
           cwd: c.cwd,
           tool: c.tool,

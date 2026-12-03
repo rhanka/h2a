@@ -1295,7 +1295,7 @@ describe("Increment 1.1 — Blocker 1: single-writer guard across tmux (h2a-*/re
     expect(badDead?.relaunch).toBeUndefined();
   });
 
-  it("blocks click launch in runStation when an external writer is active (tmux rc-*, /proc, TOCTOU) and displays 'active ailleurs' with 0 launches", async () => {
+  it("opens external writers in the read-only main zone after revalidation, with zero launches", async () => {
     const root = makeScratchDir("inc11-click-external");
     const home = join(root, "home");
     const h2aRoot = join(home, ".h2a");
@@ -1357,7 +1357,8 @@ describe("Increment 1.1 — Blocker 1: single-writer guard across tmux (h2a-*/re
     const stdin = new FakeInput();
     const stdout = new FakeTtyOut(120, 40);
     let stage = 0;
-    let terraceRowBeforeCard: number;
+    let viewStart = 0;
+    const plainOutput = () => stdout.text().replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
 
     const code = await runStation(
       {
@@ -1402,33 +1403,25 @@ describe("Increment 1.1 — Blocker 1: single-writer guard across tmux (h2a-*/re
             ev.snapshot.workspaces[0]?.pinned?.[0]?.activeElsewhere?.tmuxSession === "rc-orchard"
           ) {
             stage = 1;
-            // Keep the painted row positions before the card overlays the pane.
             setImmediate(() => {
               const orchardRow = findLeftPanelAgentRow(stdout.text(), "Orchard");
-              terraceRowBeforeCard = findLeftPanelAgentRow(stdout.text(), "Terrace");
               expect(orchardRow).toBeGreaterThan(1);
-              expect(terraceRowBeforeCard).toBeGreaterThan(1);
+              expect(findLeftPanelAgentRow(stdout.text(), "Terrace")).toBeGreaterThan(1);
               stdin.emit("data", Buffer.from(`\x1b[<0;12;${orchardRow}M\x1b[<0;12;${orchardRow}m`));
             });
           } else if (ev.type === "card") {
             cards.push(ev.text);
+          } else if (ev.type === "idle" && plainOutput().slice(viewStart).includes("Transcript not found")) {
             if (stage === 1) {
               stage = 2;
-              // Dismiss card, start external claude --resume for Terrace (TOCTOU!), then click Terrace row!
+              viewStart = plainOutput().length;
               toctouProcessRunning = true;
-              setImmediate(() => {
-                stdin.emit("data", Buffer.from("\x1b"));
-                setTimeout(() => {
-                  const repaintedRow = findLeftPanelAgentRow(stdout.text(), "Terrace");
-                  const rowToClick = repaintedRow > 1 ? repaintedRow : terraceRowBeforeCard;
-                  stdin.emit("data", Buffer.from(`\x1b[<0;12;${rowToClick}M\x1b[<0;12;${rowToClick}m`));
-                }, 70);
-              });
+              const row = findLeftPanelAgentRow(stdout.text(), "Terrace");
+              expect(row).toBeGreaterThan(1);
+              stdin.emit("data", Buffer.from(`\x1b[<0;12;${row}M\x1b[<0;12;${row}m`));
             } else if (stage === 2) {
               stage = 3;
-              setImmediate(() => {
-                stdin.emit("data", Buffer.from([0x1c]));
-              });
+              stdin.emit("data", Buffer.from([0x1c]));
             }
           }
         },
@@ -1439,8 +1432,8 @@ describe("Increment 1.1 — Blocker 1: single-writer guard across tmux (h2a-*/re
     expect(execCalls).toEqual([]);
     expect(cards.some((c) => c.includes("Orchard") && c.includes("active ailleurs") && c.includes("rc-orchard"))).toBe(true);
     expect(cards.some((c) => c.includes("Terrace") && c.includes("active ailleurs"))).toBe(true);
-    const plain = stdout.text().replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
-    expect(plain).toContain("active ailleurs");
+    expect(stage).toBe(3);
+    expect(plainOutput()).toContain("Lecture seule · aucun terminal géré par h2a");
   }, 10_000);
 });
 
