@@ -217,7 +217,8 @@ export type RightPanelDelegatedChild = Readonly<{
   project?: string | undefined;
   workspace?: string | undefined;
   state: "registered" | "pending" | "running" | "throttled" | "failed" | "done" | "unavailable";
-  origin: "mcp:h2a_run" | "cli:h2a-delegate" | "h2a-subagent";
+  origin: "mcp:h2a_run" | "cli:h2a-delegate" | "h2a-subagent" | "claude-subagent";
+  transcriptTarget?: import("./unmanaged-transcript.js").TranscriptTarget;
   /** Live terminal session id ONLY when uniquely bound to a verified native row, host & incarnation. */
   sessionId?: string | undefined;
   /** Verified native host + incarnation binding for click-time revalidation. */
@@ -285,6 +286,7 @@ export type RightPanelSession = Readonly<{
    * process and cwd: listed read-only, never attached, driven or relaunched.
    */
   unmanaged?: boolean | undefined;
+  unmanagedProcess?: import("./unmanaged-sessions.js").UnmanagedLiveSession | undefined;
 }>;
 
 /** A dead session of the restore plan carried by the station (S2, plan 09-S2). */
@@ -588,6 +590,8 @@ export type RightPanelAction =
   | { type: "scroll"; offset: number; delta: number }
   /** Pane display: a wheel notch over a session that does not read the mouse. */
   | { type: "cli-wheel"; up: boolean }
+  | { type: "transcript-page"; up: boolean }
+  | { type: "close-transcript" }
   /**
    * Drag in the session zone of a session that did not ask for the mouse:
    * pane selection, 0-based cell of the session zone. `end` copies; a
@@ -1488,6 +1492,7 @@ export interface RightPanelOverlay {
 
 export type RightPanelHandleInputOptions = Readonly<{
   cliMouseEnabled: boolean;
+  readOnlyMain?: boolean;
   cliMouseMode?: MouseTrackingMode | null;
   cliMouseEncoding?: MouseEncoding;
   bracketedPasteEnabled?: boolean;
@@ -4661,7 +4666,7 @@ export class RightPanelController {
   flushPending(opts: RightPanelHandleInputOptions): RightPanelHandleResult {
     const geom = this.geometry();
     const events = this.#parser.flushPending({
-      panelFocus: this.hasPanelFocus(),
+      panelFocus: this.hasPanelFocus() || opts.readOnlyMain === true,
       bracketedPasteEnabled: opts.bracketedPasteEnabled === true,
       kittyKeyboardEnabled: opts.kittyKeyboardEnabled === true,
       translateCursorReports: geom.childColOffset > 0,
@@ -4683,7 +4688,7 @@ export class RightPanelController {
     this.#parser.feed(
       chunk,
       () => ({
-        panelFocus: this.hasPanelFocus(),
+        panelFocus: this.hasPanelFocus() || opts.readOnlyMain === true,
         bracketedPasteEnabled: opts.bracketedPasteEnabled === true,
         kittyKeyboardEnabled: opts.kittyKeyboardEnabled === true,
         translateCursorReports: this.geometry().childColOffset > 0,
@@ -4782,6 +4787,12 @@ export class RightPanelController {
     }
     if (event.type === "sgr-mouse") {
       return this.#handleMouseEvent(event.event, event.raw, opts);
+    }
+    if (opts.readOnlyMain && !this.#overlay) {
+      if (event.type === "page") {
+        return { dirty: false, actions: [{ type: "transcript-page", up: event.direction === "up" }] };
+      }
+      if (event.type === "escape") return { dirty: false, actions: [{ type: "close-transcript" }] };
     }
 
     // Remaining events are panel-focus keyboard events.

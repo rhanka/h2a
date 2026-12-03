@@ -1,5 +1,6 @@
-import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { EventEmitter, once } from "node:events";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +10,7 @@ import xtermMod from "@xterm/headless";
 
 import type { RemoteCliConfig } from "../config.js";
 import type { RegistryEntry } from "../registry.js";
+import { readProcessStartTime } from "../proc-identity.js";
 import type { DiscoveredSession } from "../restore-plan.js";
 import type {
   NativeTerminalControllerIdentity,
@@ -35,6 +37,7 @@ import {
   type StationStatusBar,
 } from "./station.js";
 import { STATION_STATE_FILE_NAME, readStationState } from "./station-state.js";
+import type { UnmanagedSessionProbe } from "./unmanaged-sessions.js";
 
 const XtermTerminal = (
   (xtermMod as unknown as { default?: typeof xtermMod }).default ?? xtermMod
@@ -690,6 +693,7 @@ type HarnessOptions = {
   deadSessions?: readonly FixtureSession[];
   /** S2: transcript-scan reader injected into the snapshot options. */
   scanReader?: (maxAgeMs: number, home: string) => DiscoveredSession[];
+  unmanagedProbe?: UnmanagedSessionProbe;
   /** S2: layout config for the station snapshots (default `FIXTURE_CONFIG`). */
   layoutConfig?: RemoteCliConfig;
   statusBar?: (stdout: FakeOutput, sessionId: string) => StationStatusBar;
@@ -921,6 +925,7 @@ class Harness {
           ...(this.#options.scanReader !== undefined
             ? { scanReader: this.#options.scanReader }
             : {}),
+          ...(this.#options.unmanagedProbe ? { unmanagedProbe: this.#options.unmanagedProbe } : {}),
         },
       },
       onEvent: (event) => {
@@ -5674,6 +5679,64 @@ describe("L1 — portfolios open/close inside station", () => {
       },
     );
     expect(await h.run()).toBe(0);
+  });
+});
+
+describe("unmanaged agent transcript", () => {
+  it("clicks, follows, scrolls and copies an unmanaged agent without writing to either session", async () => {
+    const h = new Harness({ columns: 120, rows: 26, panelWidth: 44, layoutConfig: {
+      layout: { maxPerWindow: 12, sharedWindows: 2, groups: [{ title: "garden", projects: ["h2a", "orchard"] }] },
+    }, unmanagedProbe: {
+      listProcesses: () => processes,
+      readCwd: () => cwd,
+    } });
+    const processes: NonNullable<ReturnType<UnmanagedSessionProbe["listProcesses"]>>[number][] = [];
+    const cwd = join(h.home, "src", "orchard");
+    mkdirSync(cwd, { recursive: true });
+    const program = join(cwd, "codex.mjs");
+    writeFileSync(program, 'process.stdout.write("ready\\n"); setInterval(() => {}, 1000);');
+    const child = spawn(process.execPath, [program, "exec", "resume", "orchard-garden"], { cwd, stdio: ["pipe", "pipe", "ignore"] });
+    try {
+      await once(child.stdout, "data");
+      const pid = child.pid!;
+      const startTimeTicks = readProcessStartTime(pid);
+      expect(startTimeTicks).toBeDefined();
+      processes.push({ pid, ppid: process.pid, argv: [process.execPath, program], startTimeTicks });
+      const store = join(h.home, ".codex", "archived_sessions");
+      mkdirSync(store, { recursive: true });
+      const path = join(store, "rollout-fixture-orchard-garden.jsonl");
+      const message = (text: string) => JSON.stringify({ type: "response_item", payload: { type: "message", role: "assistant", content: text } }) + "\n";
+      writeFileSync(path, JSON.stringify({ type: "session_meta", payload: { cwd, id: "orchard-garden" } }) + "\n" +
+        Array.from({ length: 20 }, (_, i) => message(`Orchard entry ${i}`)).join(""));
+      let mark = 0;
+      h.step(
+        h.waitUntil((x) => plain(x.stdout.text()).includes("codex pid"), "unmanaged row"),
+        (x) => x.stdin.type(clickPanel(x, "codex pid")),
+        h.waitUntil((x) => plain(x.stdout.text()).includes("Assistant · Orchard entry 19"), "newest transcript message"),
+        (x) => {
+          expect(plain(x.stdout.text())).toContain("Read-only · no h2a-managed terminal");
+          x.stdin.type("\x1b[<0;45;2M\x1b[<32;72;2M\x1b[<0;72;2m");
+          expect(x.copied.at(-1)).toBe("Assistant · Orchard entry 19");
+          x.stdin.type("do not write\r\x1b[<1;50;3M\x1b[<1;50;3m");
+          mark = x.stdout.mark();
+          x.stdin.type("\x1b[<64;50;3M");
+        },
+        h.waitUntil((x) => plain(x.stdout.since(mark)).includes("Orchard entry 17"), "wheel over the main zone"),
+        (x) => { mark = x.stdout.mark(); x.stdin.type("\x1b[5"); x.stdin.type("~"); },
+        h.waitUntil((x) => plain(x.stdout.since(mark)).includes("Orchard entry 8"), "PgUp history"),
+        (x) => {
+          x.stdin.type("\x1b[6~".repeat(4));
+          appendFileSync(path, message("Irrigation continues"));
+        },
+        h.waitUntil((x) => plain(x.stdout.text()).includes("Assistant · Irrigation continues"), "appended message"),
+      );
+      expect(await h.run()).toBe(0);
+      expect(h.fleet.all().flatMap((session) => session.writes)).toEqual([]);
+      expect(h.execCalls).toEqual([]);
+      expect(child.exitCode).toBeNull();
+    } finally {
+      if (child.exitCode === null && child.kill()) await once(child, "exit");
+    }
   });
 });
 
