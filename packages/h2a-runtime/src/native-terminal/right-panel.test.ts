@@ -1307,14 +1307,15 @@ describe("L1 — collapsible portfolios (open: true|false)", () => {
 
 describe("repo role profiles", () => {
   it.each([
-    ["CONDUCTOR", "conductor", ""],
-    ["CONDUCTOR", "archi", " · archi"],
-    ["CONDUCTOR", "builder-generique", " · builder"],
-    ["CONDUCTOR", "swarm", " · swarm"],
-    ["CONDUCTOR", "assistant-activite", " · assistant"],
-    ["CONTROL", "controle-poste", " · contrôle poste"],
-    ["CONTROL", undefined, ""],
-  ])("should use the repo row for a %s with profile %s", (role, profile, suffix) => {
+    ["CONDUCTOR", "conductor", "lead", "lead"],
+    ["CONDUCTOR", "archi", "lead", "lead · archi"],
+    ["CONDUCTOR", "builder-generique", "lead", "lead · builder"],
+    ["CONDUCTOR", "swarm", "lead", "lead · swarm"],
+    ["CONDUCTOR", "swarm", "swarm", "swarm"],
+    ["CONDUCTOR", "assistant-activite", "lead", "lead · assistant"],
+    ["CONTROL", "controle-poste", "lead", "lead · contrôle poste"],
+    ["CONTROL", undefined, "lead", "lead"],
+  ])("should use the repo row for a %s with profile %s and name %s", (role, profile, label, title) => {
     const out = new FakeOut();
     const snapshot = buildRightPanelSnapshot({
       currentSessionId: "fixture-lead",
@@ -1322,7 +1323,7 @@ describe("repo role profiles", () => {
         title: "Example activity",
         members: ["orchard"],
         sessions: [{
-          id: "fixture-lead", label: "lead", project: "orchard",
+          id: "fixture-lead", label, project: "orchard",
           role, profile, status: "running", tool: "codex",
         }],
       }],
@@ -1334,8 +1335,8 @@ describe("repo role profiles", () => {
     });
     panel.setOpen(true, { focus: true });
     panel.paint();
-    const repoRow = paintedRows(out).get(rowOf(out, "orchard · lead"))!.trim();
-    expect(repoRow).toMatch(new RegExp(`^orchard · lead${suffix} +🌀▶$`, "u"));
+    const repoRow = paintedRows(out).get(rowOf(out, `orchard · ${label}`))!.trim();
+    expect(repoRow).toMatch(new RegExp(`^orchard · ${title} +🌀▶$`, "u"));
     const markColumns = out.text().match(/\x1b\[(\d+)G🌀\x1b\[(\d+)G/u);
     expect(Number(markColumns?.[2]) - Number(markColumns?.[1])).toBe(3);
   });

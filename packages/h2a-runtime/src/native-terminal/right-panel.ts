@@ -4209,7 +4209,7 @@ export class RightPanelController {
         const expanded = repo?.expanded ?? entry.delegatedExpanded;
         const foldSymbol = hasChildren ? (expanded ? "▾" : "▸") : undefined;
         const profile = repo ? repoProfileLabel(ag.profile) : undefined;
-        const countSuffix = profile
+        const countSuffix = profile && ag.label.toLowerCase() !== profile
           ? ` · ${profile}`
           : !repo && hasChildren && !ag.delegatedDegraded ? ` (${ag.delegatedChildren.length})` : "";
         const delegKey = ag.sessionId ?? ag.agentKey;
