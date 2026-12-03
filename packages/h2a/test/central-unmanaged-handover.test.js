@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -19,6 +19,7 @@ import { readCentralClientMarker } from "../dist/runtime/mcp-central-discovery.j
 import { startCentralMcpServer } from "../dist/runtime/mcp-central.js";
 import { centralOperator } from "../dist/runtime/mcp-central-operator.js";
 import { runUnmanagedHandover, handoverTracePath } from "../dist/runtime/unmanaged-handover.js";
+import { ColdAdministration } from "../dist/runtime/handover/administration.js";
 import { HandoverGate, handoverRefusal } from "../dist/runtime/handover/unmanaged-gate.js";
 import { DriftSensor } from "../dist/runtime/handover/unmanaged-install.js";
 import { CatalogueView, describeCatalogue } from "../dist/runtime/handover/catalogue.js";
@@ -379,6 +380,64 @@ test("shim catalogue adopts an unmanaged successor's catalogue", () => {
 });
 
 // ---------------------------------------------------------------- acceptance
+
+test("handover reports ALREADY_CURRENT only when the served version and entry digest match", async (t) => {
+  const version = "0.0.1-digest";
+  const steady = createWorld("digest-steady"), legacy = createWorld("digest-legacy");
+  t.after(() => Promise.all([cleanupWorld(steady), cleanupWorld(legacy)]));
+  for (const world of [steady, legacy]) install(world, version);
+  await startCliCentral(steady);
+  await startLegacyCentral(legacy);
+  const check = world => runUnmanagedHandover({ paths: { runtimeBase: world.runtime }, entry: world.entry, check: true });
+
+  const matching = await check(steady);
+  assert.equal(matching.state, "ALREADY_CURRENT", JSON.stringify(matching));
+  assert.match((await status(steady)).entryDigest, /^sha256:/);
+  appendFileSync(steady.entry, "\n");
+  const different = await check(steady);
+  assert.equal(different.state, "CHECKED", JSON.stringify(different));
+  assert.equal(different.servedVersion, version);
+  assert.equal(different.installedVersion, version);
+  assert.notEqual(different.target.entryDigest, matching.target.entryDigest);
+
+  assert.equal((await status(legacy)).entryDigest, undefined);
+  const missing = await check(legacy);
+  assert.equal(missing.state, "CHECKED", JSON.stringify(missing));
+  assert.equal(missing.path, "legacy");
+  assert.equal(missing.servedVersion, version);
+  assert.equal(missing.installedVersion, version);
+});
+
+test("legacy handover defers busy work at the coordinator's 120 second drain cap", async (t) => {
+  const world = createWorld("legacy-drain-cap");
+  let source;
+  try {
+    install(world, "0.0.1-legacy-drain-cap");
+    source = await startCentralMcpServer({ root: world.root, runtimeBase: world.runtime, physicalPrefix: world.prefix,
+      env: world.env, unmanagedHandover: false });
+    assert.equal(source.kind, "started");
+    const now = Date.now;
+    let samples = 0;
+    t.mock.method(Date, "now", () => now() + samples * 120_000);
+    const drain = ColdAdministration.prototype.drain;
+    t.mock.method(ColdAdministration.prototype, "drain", function () {
+      const sample = drain.call(this);
+      samples++;
+      return { ...sample, calls: 1, complete: false };
+    });
+
+    const result = await runUnmanagedHandover({ paths: { runtimeBase: world.runtime }, entry: world.entry, env: world.env,
+      drainTimeoutMs: 240_000 });
+    assert.equal(result.state, "DEFERRED_BUSY", JSON.stringify(result));
+    assert.equal(result.path, "legacy");
+    assert.equal(samples, 1, "the first busy sample reaches the drain cap");
+    assert.equal(readMarker(world).generation, source.generation);
+  } finally {
+    t.mock.restoreAll();
+    await source?.stop();
+    await cleanupWorld(world);
+  }
+});
 
 test("20 attached clients move to the installed version with 0 cut, no pause, durable trace; a second handover follows", { timeout: 1_200_000 }, async () => {
   const world = createWorld("twenty");
