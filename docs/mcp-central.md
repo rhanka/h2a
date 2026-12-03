@@ -102,14 +102,16 @@ with bounded root retention per family:
 Archival moves files reversibly (never deleting) into
 `<stateDirectory>/archive/batch-<YYYYMMDD>/` with an append-only
 `archive/manifest.jsonl`, scanning candidates outside the lock and committing
-in sub-lots of at most `32` files under `<canonicalRoot>/.h2a-writer-control/.mutation.lock`
+under `<canonicalRoot>/.h2a-writer-control/.mutation.lock`
 with `(dev, ino)` revalidation, directory + manifest `fsync`, and a
 `participant-revision.json` bump. When root contains more than `128` JSON files
-at startup, historical migration runs asynchronously in `<= 8 ms` slices while
-`ledgerMigrationComplete` transitions from `false` to `true`.
+at startup, historical migration runs asynchronously. It yields between scan
+slices with an `8 ms` budget and archive commits of at most `128` files, then
+sets `ledgerMigrationComplete` to `true`.
 
 `h2a central compact [--root <path>] [--runtime-base <dir>] [--dry-run] [--restore] [--json]`
-invokes the same locked compaction/restoration protocol locally without HTTP.
+invokes the same locked compaction/restoration protocol locally without HTTP,
+in sub-lots of at most `32` files.
 `--dry-run` reports eligible counts without modifying disk. `--restore` refuses
 with exit code `2` (`central_running_or_liveness_unknown`) unless central owner
 liveness is proven `dead`, restores files in sub-lots of at most `32`, skips

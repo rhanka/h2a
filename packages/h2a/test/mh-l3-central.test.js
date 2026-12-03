@@ -55,40 +55,61 @@ test('real central should keep one activation past its lease and resume with fen
   } finally { await central?.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('real central should resume an initialize reply lost after admission without creating another activation', async t => {
-  const dir = fs.mkdtempSync(join(tmpdir(), 'mh-l3-init-ack-')); let source, running, reader;
-  const abort = new AbortController(), input = new PassThrough(), output = new PassThrough();
-  let dropped = false; const original = http.createServer;
-  t.mock.method(http, 'createServer', handler => original((req, res) => {
-    const end = res.end.bind(res);
-    res.end = function(bytes, ...rest) {
-      if (!dropped && req.method === 'POST' && req.url === '/mcp' && bytes) {
-        try { if (JSON.parse(bytes.toString()).payload?.body?.result?.protocolVersion) { dropped = true; res.destroy(); return res; } } catch { /* not an initialize response */ }
+for (const cut of ['initialize', 'resume', 'initialized notification']) {
+  test(`real central should recover a lost ${cut} reply without creating another activation`, async t => {
+    const dir = fs.mkdtempSync(join(tmpdir(), 'mh-l3-init-ack-')); let source, running, reader;
+    const abort = new AbortController(), input = new PassThrough(), output = new PassThrough();
+    let droppedInit = false, droppedResume = false, droppedNotification = false;
+    const original = http.createServer;
+    t.mock.method(http, 'createServer', handler => original((req, res) => {
+      const end = res.end.bind(res);
+      res.end = function(bytes, ...rest) {
+        if (req.method === 'POST' && bytes) {
+          const body = JSON.parse(bytes.toString()).payload?.body;
+          if (cut !== 'initialized notification' && !droppedInit && req.url === '/mcp' && body?.result?.protocolVersion) {
+            droppedInit = true; res.destroy(); return res;
+          }
+          if (cut === 'resume' && !droppedResume && req.url === '/_h2a-central/resume' && body?.transportEpoch === 2) {
+            droppedResume = true; res.destroy(); return res;
+          }
+          if (cut === 'initialized notification' && !droppedNotification && req.url === '/mcp' && res.statusCode === 202) {
+            droppedNotification = true; res.destroy(); return res;
+          }
+        }
+        return end(bytes, ...rest);
+      };
+      handler(req, res);
+    })); syncBuiltinESMExports();
+    try {
+      const root = join(dir, 'store'), runtimeBase = join(dir, 'run'); fs.mkdirSync(runtimeBase, { mode: 0o700 });
+      source = await startCentralMcpServer({ root, runtimeBase, physicalPrefix: dir });
+      const attachment = captureCentralAttachment(root, dir, { host: 'claude' }, { CLAUDE_CODE_SESSION_ID: 'lost-initialize' });
+      const frames = []; reader = createInterface({ input: output }); reader.on('line', line => frames.push(JSON.parse(line)));
+      running = bridgeCentralMcpStdio({ endpoint: source.endpoint, runtimeBase, stdin: input, stdout: output, signal: abort.signal, attachment });
+      input.write(JSON.stringify({ jsonrpc: '2.0', id: 'init', method: 'initialize', params: { protocolVersion: '2025-06-18' } }) + '\n');
+      const deadline = Date.now() + 8_000;
+      let pingId = 0;
+      while (!frames.some(f => typeof f.id === 'number' && f.result) && Date.now() < deadline) {
+        if (pingId === 0 || frames.some(f => f.id === pingId)) {
+          input.write(JSON.stringify({ jsonrpc: '2.0', id: ++pingId, method: 'ping' }) + '\n');
+        }
+        await new Promise(r => setTimeout(r, 50));
       }
-      return end(bytes, ...rest);
-    };
-    handler(req, res);
-  })); syncBuiltinESMExports();
-  try {
-    const root = join(dir, 'store'), runtimeBase = join(dir, 'run'); fs.mkdirSync(runtimeBase, { mode: 0o700 });
-    source = await startCentralMcpServer({ root, runtimeBase, physicalPrefix: dir });
-    const attachment = captureCentralAttachment(root, dir, { host: 'claude' }, { CLAUDE_CODE_SESSION_ID: 'lost-initialize' });
-    const frames = []; reader = createInterface({ input: output }); reader.on('line', line => frames.push(JSON.parse(line)));
-    running = bridgeCentralMcpStdio({ endpoint: source.endpoint, runtimeBase, stdin: input, stdout: output, signal: abort.signal, attachment });
-    input.write(JSON.stringify({ jsonrpc: '2.0', id: 'init', method: 'initialize', params: { protocolVersion: '2025-06-18' } }) + '\n');
-    input.write(JSON.stringify({ jsonrpc: '2.0', id: 'ping', method: 'ping' }) + '\n');
-    for (let i = 0; !frames.some(f => f.id === 'ping') && i < 200; i++) await new Promise(r => setTimeout(r, 5));
-    assert.ok(frames.find(f => f.id === 'ping')?.result, JSON.stringify(frames));
-    assert.equal(dropped, true, 'the actual signed initialize result must have been lost');
-    const m = readState(source.markerPath, 'marker').value;
-    const status = await (await authenticatedHttpRequest(source.markerPath, m, new URL('/_h2a-central/status', source.endpoint))).json();
-    assert.equal(status.attachments, 1); assert.equal(status.transports[0].transportEpoch, 2);
-    assert.equal(fs.readdirSync(m.stateDirectory).filter(n => n.startsWith('ownership-')).length, 1);
-  } finally {
-    abort.abort(); input.end(); await running; reader?.close(); output.end();
-    t.mock.restoreAll(); syncBuiltinESMExports(); await source?.stop(); fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
+      assert.ok(frames.some(f => typeof f.id === 'number' && f.result), JSON.stringify(frames));
+      assert.equal(droppedInit, cut !== 'initialized notification');
+      assert.equal(droppedResume, cut === 'resume');
+      assert.equal(droppedNotification, cut === 'initialized notification');
+      const m = readState(source.markerPath, 'marker').value;
+      const status = await (await authenticatedHttpRequest(source.markerPath, m, new URL('/_h2a-central/status', source.endpoint))).json();
+      assert.equal(status.attachments, 1);
+      assert.equal(status.transports[0].transportEpoch, cut === 'initialized notification' ? 1 : 2);
+      assert.equal(fs.readdirSync(m.stateDirectory).filter(n => n.startsWith('ownership-')).length, 1);
+    } finally {
+      abort.abort(); input.end(); await running; reader?.close(); output.end();
+      t.mock.restoreAll(); syncBuiltinESMExports(); await source?.stop(); fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
 
 test('signed SSE should authenticate readiness promptly and release only its notification stream on disconnect', async () => {
   const dir = fs.mkdtempSync(join(tmpdir(), 'mh-l3-sse-close-')); let source;

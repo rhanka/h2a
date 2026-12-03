@@ -104,40 +104,53 @@ export async function launchCentral({ directory, root, installation, physicalPre
   } finally { await lock.release(); }
   // Scope placement is best-effort. It can wait on the user bus, while the
   // recorded candidate needs the preclaim to publish its ready marker.
-  if (ownerLiveness({ processIdentity: candidate }, identity) !== 'alive') throw new Error('successor_startup_failed');
-  const generationToken = `${ticket ? `t${ticket.transactionEpoch}-a${ticket.attempt}-` : ''}${child.pid}-${randomUUID().slice(0, 8)}`;
-  const scopeResult = await isolateCentralSystemdScope(child.pid, {
-    environment,
-    generation: generationToken,
-    ...(scopeOptions ?? {})
-  });
-  try { fs.appendFileSync(startupLog, `${scopeResult.message}\n`, { mode: 0o600 }); } catch { /* best-effort log diagnostic */ }
-  if (!scopeResult.isolated && environment?.H2A_MCP_CENTRAL_QUIET_SCOPE_FALLBACK !== '1') {
-    try { (stderr ?? process.stderr).write(`${scopeResult.message}\n`); } catch { /* best-effort fallback diagnostic */ }
+  if (ownerLiveness({ processIdentity: candidate }, identity) === 'alive') {
+    const generationToken = `${ticket ? `t${ticket.transactionEpoch}-a${ticket.attempt}-` : ''}${child.pid}-${randomUUID().slice(0, 8)}`;
+    const scopeResult = await isolateCentralSystemdScope(child.pid, {
+      environment,
+      generation: generationToken,
+      ...(scopeOptions ?? {})
+    });
+    try { fs.appendFileSync(startupLog, `${scopeResult.message}\n`, { mode: 0o600 }); } catch { /* best-effort log diagnostic */ }
+    if (!scopeResult.isolated && environment?.H2A_MCP_CENTRAL_QUIET_SCOPE_FALLBACK !== '1') {
+      try { (stderr ?? process.stderr).write(`${scopeResult.message}\n`); } catch { /* best-effort fallback diagnostic */ }
+    }
+    onSpawn?.(child, scopeResult);
+    const budget = startupBudgetMs ?? plan.manifest?.startupWaitBudgetMs ?? 10_000, deadline = Date.now() + budget;
+    while (Date.now() < deadline) {
+      const marker = readMarkerObservation(authority.domain.canonicalMarkerLocation);
+      const slot = readState(slotPath, 'startupReservation');
+      const transactionReady = !ticket || readState(plan.transactionPath, 'componentTransaction')?.value.state === 'READY';
+      if (marker?.value.pid === child.pid && marker.value.state === 'ready' && slot?.value.state === 'READY' && transactionReady) {
+        const ping = await centralMcpPing(marker.value.endpoint, 800);
+        if (ping.kind === 'generation' && ping.generation === marker.value.generation) {
+          return { reused: false, marker: marker.value, spawnedPid: child.pid };
+        }
+      }
+      if (ownerLiveness({ processIdentity: candidate }, identity) === 'dead') break;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
   }
-  onSpawn?.(child, scopeResult);
-  const budget = startupBudgetMs ?? plan.manifest?.startupWaitBudgetMs ?? 10_000, deadline = Date.now() + budget;
-  while (Date.now() < deadline) {
-    const marker = readMarkerObservation(authority.domain.canonicalMarkerLocation);
-    const slot = readState(slotPath, 'startupReservation');
-    const transactionReady = !ticket || readState(plan.transactionPath, 'componentTransaction')?.value.state === 'READY';
-    if (marker?.value.pid === child.pid && marker.value.state === 'ready' && slot?.value.state === 'READY' && transactionReady) {
-      const ping = await centralMcpPing(marker.value.endpoint, 800);
-      if (ping.kind === 'generation' && ping.generation === marker.value.generation) {
-        return { reused: false, marker: marker.value, spawnedPid: child.pid };
+  // A candidate can exit as preclaim is released, before it can publish.
+  // Settle that failure through the same locked path as a startup timeout.
+  if (ticket) {
+    const deadline = Date.now() + 10_000;
+    let again;
+    while (!again) {
+      try { again = await acquirePreclaim(authority.domain, identity, authority.lockKey, classifyDurableProcFrame); }
+      catch (error) {
+        if (error.cause?.code !== 'EADDRINUSE' || Date.now() >= deadline) throw error;
+        await new Promise(resolve => setTimeout(resolve, 25));
       }
     }
-    if (ownerLiveness({ processIdentity: readState(slotPath, 'startupReservation').value.candidateIdentity }, identity) === 'dead') break;
-    await new Promise(resolve => setTimeout(resolve, 25));
-  }
-  if (ticket) {
-    const again = await acquirePreclaim(authority.domain, identity, authority.lockKey, classifyDurableProcFrame);
     try {
-      const tx = readState(plan.transactionPath, 'componentTransaction').value;
-      const candidate = tx.successorReservation.candidateIdentity;
-      const liveness = candidate ? ownerLiveness({ processIdentity: candidate }, identity) : 'unknown';
-      if (liveness === 'dead') failSuccessor(plan.transactionPath, ticket, 'startup_failed', liveness);
-      else markSuccessorFailed(plan.transactionPath, ticket, 'startup_budget_expired_candidate_fenced');
+      const tx = readState(plan.transactionPath, 'componentTransaction')?.value;
+      if (tx?.state === 'STARTING' && tx.handoverId === ticket.handoverId && tx.transactionEpoch === ticket.transactionEpoch &&
+          tx.successorReservation.attempts === ticket.attempt) {
+        const liveness = ownerLiveness({ processIdentity: candidate }, identity);
+        if (liveness === 'dead') failSuccessor(plan.transactionPath, ticket, 'startup_failed', liveness);
+        else markSuccessorFailed(plan.transactionPath, ticket, 'startup_budget_expired_candidate_fenced');
+      }
     } finally { await again.release(); }
   }
   throw new Error('successor_startup_failed');

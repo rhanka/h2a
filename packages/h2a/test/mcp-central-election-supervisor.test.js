@@ -19,7 +19,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { PerformanceObserver } from "node:perf_hooks";
-import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -38,12 +37,11 @@ import { bridgeCentralMcpStdio } from "../dist/runtime/mcp-central-client.js";
 import { captureCentralAttachment } from "../dist/runtime/mcp-central-context.js";
 import { embeddedTools } from "../dist/runtime/mcp-central-descriptor.js";
 import { centralOperator } from "../dist/runtime/mcp-central-operator.js";
-import { centralDaemonEnvironment } from "../dist/runtime/mcp-central-start.js";
+import { ensureCentralForRoot } from "../dist/runtime/mcp-central-start.js";
 import { runCentralMcpServe } from "../dist/cli.js";
 import * as admission from "../dist/runtime/handover/admission.js";
 import { acquirePreclaim } from "../dist/runtime/handover/authority.js";
 import { authenticatedHttpRequest } from "../dist/runtime/handover/authenticated-http.js";
-import { launchCentral } from "../dist/runtime/handover/launch.js";
 import {
   establishWriterControl,
   updateWriterControl,
@@ -230,15 +228,10 @@ test("T3.1a: SIGSTOP central with 1 pending op and 15,500 files is evicted (< 7s
     );
     spawnedPids.add(child1.pid);
 
-    // The CLI reports "listening" only after it has published the ready marker.
-    const startupLog = [];
-    for await (const line of createInterface({ input: child1.stderr })) {
-      startupLog.push(line);
-      if (line.startsWith("h2a mcp-central-serve: listening on ")) break;
-    }
-    assert.match(startupLog.at(-1) ?? "", /^h2a mcp-central-serve: listening on /, startupLog.join("\n"));
-    const marker1 = JSON.parse(readFileSync(f.markerPath, "utf8"));
-    assert.equal(marker1.pid, child1.pid);
+    let startupLog = "";
+    child1.stderr.on("data", chunk => { startupLog += chunk; });
+    const marker1 = await waitForMarker(f.markerPath, 15_000, m => m.pid === child1.pid && m.state === "ready")
+      .catch(error => { throw new Error(`${error.message}\n${startupLog}`, { cause: error }); });
     const ping1 = await centralMcpPing(marker1.endpoint, 1_000);
     assert.deepEqual(ping1, { kind: "generation", generation: marker1.generation });
 
@@ -302,13 +295,10 @@ test("T3.1a: SIGSTOP central with 1 pending op and 15,500 files is evicted (< 7s
       ensure: async () => {
         inLauncher = true;
         try {
-          const { marker } = await launchCentral({
-            directory: f.stateDir,
-            root: f.root,
-            physicalPrefix: join(REPO_ROOT, "packages/h2a"),
-            fallbackEntry: BIN,
-            environment: {
-              ...centralDaemonEnvironment(f.env),
+          const marker = await ensureCentralForRoot(f.root, {
+            runtimeBase: f.runtimeBase,
+            env: {
+              ...f.env,
               H2A_MCP_CENTRAL_SYSTEMD_SCOPE: "1",
               DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(f.runtimeBase, "fixture-bus")}`
             },
@@ -318,7 +308,7 @@ test("T3.1a: SIGSTOP central with 1 pending op and 15,500 files is evicted (< 7s
             scopeOptions: {
               runBusctl: async () => {
                 // Force the ordering of the CI race without a real user bus.
-                const ready = await waitForMarker(f.markerPath, 15_000, m => m.generation !== marker1.generation);
+                const ready = await waitForMarker(f.markerPath, 15_000, m => m.generation !== marker1.generation && m.state === "ready");
                 scopeSawSuccessor = ready.generation;
                 throw new Error("fixture user bus unavailable");
               }
@@ -374,22 +364,24 @@ test("T3.1a: SIGSTOP central with 1 pending op and 15,500 files is evicted (< 7s
     assert.equal(partialLedger.drain().complete, false, "drain().complete must stay false while ledgerMigrationComplete === false");
 
     // Wait for successor's background migration to reach ledgerMigrationComplete === true on /_h2a-central/health
+    const migrationStarted = performance.now();
     const migDeadline = Date.now() + 45_000;
-    let health2, lastHealthError;
+    const healthSignal = AbortSignal.timeout(45_000);
+    let health2;
     while (Date.now() < migDeadline) {
-      const response = await fetch(new URL("/_h2a-central/health", marker2.endpoint)).catch(error => {
-        if (admission.ownerLiveness(marker2, admission.currentIdentity()) !== "alive") throw error;
-        lastHealthError = error.cause ?? error;
+      const response = await fetch(new URL("/_h2a-central/health", marker2.endpoint), {
+        signal: healthSignal,
+        headers: { connection: "close" }
       });
-      if (response) {
-        assert.equal(response.status, 200);
-        health2 = await response.json();
-        if (health2.ledgerMigrationComplete === true) break;
-      }
+      assert.equal(response.status, 200);
+      health2 = await response.json();
+      assert.equal(health2.ok, true);
+      assert.equal(health2.generation, marker2.generation);
+      if (health2.ledgerMigrationComplete === true) break;
       await delay(100);
     }
-    assert.equal(health2?.ledgerMigrationComplete, true,
-      `successor must reach ledgerMigrationComplete === true (last health transport error: ${lastHealthError ?? "none"})`);
+    console.error(`[L3 T3.1a] migrationWaitMs=${(performance.now() - migrationStarted).toFixed(1)}`);
+    assert.equal(health2?.ledgerMigrationComplete, true, "successor must reach ledgerMigrationComplete === true");
 
     // Now run successor OperationLedger.drain() and verify the dead owner's pending op is settled to 'unknown'
     // and drain().complete === true
