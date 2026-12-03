@@ -151,7 +151,7 @@ test('presents all option sets with their question and resolves labels across se
         { ...set.options[1], id: 'later', targetRef: 'later', label: 'Demain' }] };
     const firstSet = { ...set, options: [set.options[0]] };
     const splitSet = { ...set, id: 'other-formats', targetRef: 'other-formats', options: [set.options[1]] };
-    doc.sections = [question, secondQuestion, secondSet, firstSet, splitSet, doc.sections.find(s => s.kind === 'diagram')];
+    doc.sections = [doc.sections.find(s => s.kind === 'diagram'), question, secondQuestion, secondSet, firstSet, splitSet];
     const input = join(root, 'dossier.json'), output = join(root, 'decision.html');
     writeFileSync(input, JSON.stringify(doc));
     const result = spawnSync(process.execPath, [fileURLToPath(new URL('../../dist/bin.js', import.meta.url)), 'focus', 'build', input, '-o', output], {
@@ -176,8 +176,9 @@ test('presents all option sets with their question and resolves labels across se
       }
     });
     await t.test('linked sets follow their question once regardless of input order', async () => {
-      assert.deepEqual(await page.locator('.dossier-section').evaluateAll(nodes => nodes.slice(0, 5).map(n => n.id)),
-        ['format', 'formats', 'other-formats', 'timing', 'timing-options']);
+      // The dossier opens with its diagram, so the option-set order is read after it.
+      assert.deepEqual(await page.locator('.dossier-section').evaluateAll(nodes =>
+        nodes.map(n => n.id).filter(id => id !== 'ecosystem')), ['format', 'formats', 'other-formats', 'timing', 'timing-options']);
       assert.equal(await page.locator('#formats').count(), 1);
       assert.equal(await page.locator('#other-formats').count(), 1);
     });
@@ -246,8 +247,6 @@ test('artifact fragment renders at 390 and 800 px inside an artifact shell with 
   let browser;
   try {
     const doc = JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url), 'utf8'));
-    Object.assign(doc.sections.find(s => s.kind === 'diagram'), { alt: 'La rédaction transmet le dossier à la lecture.',
-      source: 'flowchart LR\nwriter["Rédaction"]\nreader["Lecture"]\nwriter -->|transmet| reader' });
     const { buildFocusDossier } = await import('../../dist/focus-build.js');
     const fragment = buildFocusDossier(doc, { target: 'artifact' });
     assert.doesNotMatch(fragment.replace(/(<script\b[^>]*>)[\s\S]*?<\/script>/gi, '$1</script>'), /<!doctype|<html[\s>]|<head[\s>]|<body[\s>]/i);
