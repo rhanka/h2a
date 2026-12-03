@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {OwnershipRegistry,OperationLedger} from '../src/runtime/handover/ownership.js';
 import {LaunchJournal} from '../src/runtime/handover/launch-memo.js';
+import {readState,replaceState} from '../src/runtime/handover/state.js';
 import {identity,marker} from './helpers/mh-l0-fixtures.js';
 
 function fixture(){
@@ -57,4 +58,48 @@ test('should reconcile token-bound existing launch.json without a second spawn o
   assert.equal(f.ledger.drain().complete,true);
   assert.equal((await f.journal.launch(request,()=>{spawns++;})).state,'stopped');assert.equal(spawns,1);
  }finally{fs.rmSync(f.directory,{recursive:true,force:true});}
+});
+
+test('should release child and brief admissions after terminal launches without a delivery receipt', async t => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.directory, { recursive: true, force: true }));
+  const results = [{ state: 'started', ok: true }, { state: 'started', ok: true, prompt: { delivered: false } }];
+  const requests = results.map((_, index) => ({ name: `worker-${index}`, workspace: f.directory, prompt: 'fixture brief' }));
+
+  assert.deepEqual(f.journal.launch(requests[0], () => results[0]), results[0]);
+  assert.deepEqual(await f.journal.launchAsync(requests[1], async () => results[1]), results[1]);
+
+  const { children, briefs, effects, complete } = f.ledger.drain();
+  assert.deepEqual({ children, briefs, effects, complete }, { children: 0, briefs: 0, effects: 0, complete: true });
+  for (const memo of f.journal.memos()) {
+    assert.equal(memo.briefReceipt, null);
+    assert.equal(memo.retrySafe, false);
+  }
+  assert.deepEqual(f.journal.reconcile(requests[0]), results[0]);
+  assert.deepEqual(f.journal.reconcile(requests[1]), results[1]);
+});
+
+test('should reconcile an existing unknown brief from the returned terminal launch result', t => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.directory, { recursive: true, force: true }));
+  const request = { name: 'worker', workspace: f.directory, prompt: 'fixture brief' };
+  const result = { state: 'started', ok: true };
+  assert.deepEqual(f.journal.launch(request, () => result), result);
+  const [memo] = f.journal.memos();
+  const path = f.ledger.path(`${memo.launchId}:brief`);
+  const brief = readState(path, 'admittedOperation');
+  // Restore the state persisted by older centrals for this exact result.
+  replaceState(path, { ...brief.value, revision: brief.value.revision + 1, state: 'unknown' }, 'admittedOperation', brief);
+  const registry = new OwnershipRegistry({ directory: f.directory, generation: f.token.ownerGeneration, processIdentity: identity });
+  const ledger = new OperationLedger(registry);
+  assert.equal(ledger.drain().briefs, 1);
+  assert.equal(ledger.drain().effects, 1);
+
+  LaunchJournal.reconcileAll(registry, ledger);
+  LaunchJournal.reconcileAll(registry, ledger);
+  assert.equal(ledger.drain().complete, true);
+  const recovered = new LaunchJournal({ registry, token: f.token, ledger, root: f.directory });
+  assert.deepEqual(recovered.launch(request, () => assert.fail('must not launch again')), result);
+  assert.equal(recovered.memos()[0].briefReceipt, null);
+  assert.equal(ledger.effects(f.token.attachmentId).filter(effect => effect.operationId === brief.value.operationId).length, 1);
 });

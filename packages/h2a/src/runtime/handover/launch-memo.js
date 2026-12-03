@@ -73,7 +73,9 @@ export class LaunchJournal {
       this.registry.bump();
       this.publishDelegation(memo, terminal);
       this.ledger.finish(reserved.child, terminal, !complete);
-      this.ledger.finish(reserved.brief, memo.briefReceipt ?? terminal, !complete || !briefKnown);
+      // The admission ends when the launcher returns a terminal result.
+      // briefReceipt records delivery evidence separately.
+      this.ledger.finish(reserved.brief, memo.briefReceipt ?? terminal, !complete);
       return terminal;
     });
     const fail = error => finish({ state: 'unknown', launchId: reserved.memo.launchId, retrySafe: false, error: String(error) });
@@ -150,7 +152,7 @@ export class LaunchJournal {
           try {
             this.publishDelegation(memo, terminal);
             this.ledger.finish(reserved.child, terminal, !complete);
-            this.ledger.finish(reserved.brief, memo.briefReceipt ?? terminal, !complete || !briefKnown);
+            this.ledger.finish(reserved.brief, memo.briefReceipt ?? terminal, !complete);
           } catch {
             // Terminal memo is already durable; reconciliation closes remaining ledger entries.
           }
@@ -176,11 +178,12 @@ export class LaunchJournal {
   }
   reconcileMemo(old) {
       const path = this.path(old.value.launchName);
-      if (old.value.state === 'completed') {
+      if (old.value.state === 'completed' || old.value.terminalResult?.state === 'started') {
         // Completion is persisted before ledger closure. Lost ACK/crash in that
-        // window is resolved from this exact terminal receipt, never by replay.
+        // window is resolved from the exact terminal result. This also closes
+        // briefs left active by older writers when delivery was unconfirmed.
         this.settleCompleted(old.value);
-        return old.value;
+        if (old.value.state === 'completed') return old.value;
       }
       const receiptPath = join(this.root, old.value.launchReceiptReference);
       let receipt;
