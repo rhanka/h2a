@@ -1432,6 +1432,22 @@ var validateDecisionDossierStructure = (value) => {
   return validateLegacyStructure(value);
 };
 var isArchitectureProfile = (profile) => profile === "archimate@2" || profile === "generic@2";
+var resolveDiagramProfiles = (section) => {
+  if (section.scene !== void 0) {
+    const { profileRefs, entities } = section.scene;
+    if (!Array.isArray(profileRefs)) return null;
+    return { profileRefs, entities: isRecord(entities) ? entities : {} };
+  }
+  if (section.syntax !== "mermaid" || typeof section.source !== "string") return null;
+  if (section.source.startsWith("ecosystem:")) {
+    return { profileRefs: ["generic@1"], entities: {} };
+  }
+  return isMermaidFlowchart(section.source) ? { profileRefs: ["process@1"], entities: {} } : null;
+};
+var isMermaidFlowchart = (source) => {
+  const header = source.trim().split(/\r?\n/).map((line) => line.trim()).find((line) => line && !line.startsWith("%%")) ?? "";
+  return /^flowchart (?:LR|TB|TD)$/.test(header);
+};
 var checkDecisionDossierDiagrams = (sections, issues) => {
   const firstDiagram = sections.findIndex((section) => section.kind === "diagram");
   if (firstDiagram === -1) return;
@@ -1445,11 +1461,12 @@ var checkDecisionDossierDiagrams = (sections, issues) => {
   let firstWorkflow = -1;
   let hasArchitecture = false;
   sections.forEach((section, index) => {
-    if (section.kind !== "diagram" || !section.scene) return;
-    const { profileRefs, entities } = section.scene;
-    if (!Array.isArray(profileRefs)) return;
+    if (section.kind !== "diagram") return;
+    const resolved = resolveDiagramProfiles(section);
+    if (resolved === null) return;
+    const { profileRefs, entities } = resolved;
     if (firstWorkflow === -1 && profileRefs.includes("process@1")) firstWorkflow = index;
-    if (isRecord(entities) && Object.values(entities).some(
+    if (Object.values(entities).some(
       (entity) => isRecord(entity) && isArchitectureProfile(entity.profile) && profileRefs.includes(entity.profile)
     )) {
       hasArchitecture = true;

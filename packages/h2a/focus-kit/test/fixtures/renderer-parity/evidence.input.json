@@ -31,8 +31,248 @@
       "id": "ecosystem",
       "targetRef": "ecosystem",
       "syntax": "mermaid",
-      "source": "ecosystem:overview",
-      "alt": "Les applications composent coordination, modèles, mémoire et composants visuels."
+      "source": "The embedded scene is authoritative.",
+      "alt": "Les quatre zones du jardin se répondent en colonnes.",
+      "scene": {
+        "documentId": "document:garden",
+        "schemaVersion": {
+          "major": 1,
+          "minor": 1
+        },
+        "revision": 0,
+        "profileRefs": [
+          "archimate@2"
+        ],
+        "typeDefinitions": {},
+        "entities": {
+          "entity:semis": {
+            "id": "entity:semis",
+            "profile": "archimate@2",
+            "type": "grouping",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "Semis"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "composite"
+              }
+            }
+          },
+          "entity:semis-service": {
+            "id": "entity:semis-service",
+            "profile": "archimate@2",
+            "type": "application-component",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "Semis"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "application"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
+              }
+            }
+          },
+          "entity:arrosage": {
+            "id": "entity:arrosage",
+            "profile": "archimate@2",
+            "type": "grouping",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "Arrosage"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "composite"
+              }
+            }
+          },
+          "entity:arrosage-service": {
+            "id": "entity:arrosage-service",
+            "profile": "archimate@2",
+            "type": "application-component",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "Arrosage"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "application"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
+              }
+            }
+          },
+          "entity:recolte": {
+            "id": "entity:recolte",
+            "profile": "archimate@2",
+            "type": "grouping",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "Récolte"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "composite"
+              }
+            }
+          },
+          "entity:recolte-service": {
+            "id": "entity:recolte-service",
+            "profile": "archimate@2",
+            "type": "application-component",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "Récolte"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "application"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
+              }
+            }
+          },
+          "entity:journal": {
+            "id": "entity:journal",
+            "profile": "archimate@2",
+            "type": "grouping",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "Journal"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "composite"
+              }
+            }
+          },
+          "entity:journal-service": {
+            "id": "entity:journal-service",
+            "profile": "archimate@2",
+            "type": "application-component",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "Journal"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "application"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
+              }
+            }
+          }
+        },
+        "relations": {
+          "relation:semis": {
+            "id": "relation:semis",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
+            "endpoints": [
+              {
+                "role": "parent",
+                "target": "entity:semis"
+              },
+              {
+                "role": "child",
+                "target": "entity:semis-service"
+              }
+            ],
+            "attributes": {}
+          },
+          "relation:arrosage": {
+            "id": "relation:arrosage",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
+            "endpoints": [
+              {
+                "role": "parent",
+                "target": "entity:arrosage"
+              },
+              {
+                "role": "child",
+                "target": "entity:arrosage-service"
+              }
+            ],
+            "attributes": {}
+          },
+          "relation:recolte": {
+            "id": "relation:recolte",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
+            "endpoints": [
+              {
+                "role": "parent",
+                "target": "entity:recolte"
+              },
+              {
+                "role": "child",
+                "target": "entity:recolte-service"
+              }
+            ],
+            "attributes": {}
+          },
+          "relation:journal": {
+            "id": "relation:journal",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
+            "endpoints": [
+              {
+                "role": "parent",
+                "target": "entity:journal"
+              },
+              {
+                "role": "child",
+                "target": "entity:journal-service"
+              }
+            ],
+            "attributes": {}
+          }
+        },
+        "ports": {},
+        "resources": {},
+        "extensions": [
+          {
+            "namespace": "sentropic:diagram-presentation",
+            "schemaVersion": "2",
+            "scope": {
+              "kind": "document"
+            },
+            "validation": "validated",
+            "contentHash": "fnv1a64:5b25b58394ef650c",
+            "source": "{\"anatomy\":\"v2\",\"entities\":{\"entity:semis-service\":{\"anatomy\":\"v2\",\"icon\":\"api\",\"text\":{\"kicker\":\"Zone\",\"body\":\"Prépare\"}},\"entity:arrosage-service\":{\"anatomy\":\"v2\",\"icon\":\"db\",\"text\":{\"kicker\":\"Zone\",\"body\":\"Alimente\"}},\"entity:recolte-service\":{\"anatomy\":\"v2\",\"icon\":\"web\",\"text\":{\"kicker\":\"Zone\",\"body\":\"Collecte\"}},\"entity:journal-service\":{\"anatomy\":\"v2\",\"icon\":\"identity\",\"text\":{\"kicker\":\"Zone\",\"body\":\"Trace\"}}}}"
+          },
+          {
+            "namespace": "sentropic:ds-layout-hints",
+            "schemaVersion": "2",
+            "scope": {
+              "kind": "document"
+            },
+            "validation": "validated",
+            "contentHash": "fnv1a64:63ae5ffee1e55ae0",
+            "source": "{\"vocabulary\":\"ds-layout-hints@2\",\"mode\":\"stage-columns\",\"grids\":{\"root\":{\"stage_columns\":[\"semis\",\"arrosage\",\"recolte\",\"journal\"],\"transverse_bands\":[{\"id\":\"cycle\",\"items\":[\"entity:semis\",\"entity:arrosage\",\"entity:recolte\",\"entity:journal\"]}],\"cells\":{\"entity:semis\":{\"column\":\"semis\"},\"entity:arrosage\":{\"column\":\"arrosage\"},\"entity:recolte\":{\"column\":\"recolte\"},\"entity:journal\":{\"column\":\"journal\"}}}}}"
+          }
+        ]
+      }
     },
     {
       "kind": "question",
