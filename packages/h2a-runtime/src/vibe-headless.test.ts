@@ -112,6 +112,9 @@ describe.runIf(process.platform === "linux")("delegated Vibe headless", () => {
     `);
     const launch = await launchVibeHeadless(fixture(), authorize);
     if (launch.state !== "started") throw new Error(launch.error);
+    expect(await launchVibeHeadless(fixture(lane, "concurrent"), authorize)).toMatchObject({
+      state: "not-started", error: expect.stringMatching(/worktree already has a Vibe run/),
+    });
     await delay(1250);
     expect(existsSync(launch.result.path)).toBe(false);
     expect(await receipt(launch.result.path)).toMatchObject({ state: "stalled", code: "vibe-stalled", signal: "SIGTERM" });

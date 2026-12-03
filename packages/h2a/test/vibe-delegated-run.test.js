@@ -32,6 +32,7 @@ test("headless Vibe is the detached build default and keeps explicit interactive
   assert.equal(request.h2aSidecar, false);
   assert.equal(request.model, "GLM");
   assert.throws(() => validateH2aRunRequest({ ...args, h2aSidecar: true }, root), /sidecar/);
+  assert.throws(() => validateH2aRunRequest({ ...args, role: "review", headless: true }, root), /delegated builds/);
   assert.throws(() => validateH2aRunRequest({ ...args, idleTimeoutMs: 1 }, root), /idleTimeoutMs/);
   assert.match(handleH2aRun(args, root, () => assert.fail("must not launch without delegation")).error, /authenticated conductor or swarm/);
   const interactive = validateH2aRunRequest({ ...args, headless: false }, root);

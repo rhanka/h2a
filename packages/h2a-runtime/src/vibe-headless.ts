@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { closeSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -25,9 +25,10 @@ type VibeRun = {
   idleTimeoutMs?: number;
   detached: boolean;
   h2aSidecar: boolean;
+  delegationEnv?: Readonly<NodeJS.ProcessEnv>;
 };
 
-export function vibeIdleTimeout(value: number = DEFAULT_IDLE_MS): number {
+function vibeIdleTimeout(value: number = DEFAULT_IDLE_MS): number {
   if (!Number.isSafeInteger(value) || value < 1_000 || value >= WALL_SECONDS * 1_000) {
     throw new Error("Vibe idle timeout must be an integer between 1000 and 899999 ms");
   }
@@ -85,9 +86,10 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
   let runDir: string | undefined;
   let active: string | undefined;
   try {
+    if (process.platform !== "linux") throw new Error("Vibe headless currently requires the Linux process watchdog");
     if (!run.detached) throw new Error("Vibe headless requires --no-attach");
     if (run.h2aSidecar) throw new Error("Vibe headless requires the h2a MCP to be disabled (--no-h2a)");
-    const depth = inheritedDepthBudget(undefined);
+    const depth = inheritedDepthBudget(undefined, run.delegationEnv);
     if (!authorize || !canDelegateAtDepth(depth)) throw new Error("Vibe headless requires an authorized conductor or swarm with delegation budget");
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(run.name)) throw new Error("Vibe headless requires a valid --name");
     assertAgentLaunchPrompt(run.prompt);
@@ -179,7 +181,7 @@ async function supervise(directory: string, idleMs: number, args: string[]): Pro
     const watchdog = setInterval(() => {
       if (!child.pid || stopReason) return;
       const now = performance.now();
-      const bytes = statSync(stdout).size + statSync(stderr).size;
+      const bytes = fstatSync(stdoutFd!).size + fstatSync(stderrFd!).size;
       const cpu = readProcessTreeCpuMs(child.pid, procReaderDeps(child.pid));
       // A missing CPU observation is unknown, and cannot certify inactivity.
       if (cpu === undefined || cpu !== previousCpu || bytes !== previousBytes) lastProgress = now;
@@ -207,7 +209,7 @@ async function supervise(directory: string, idleMs: number, args: string[]): Pro
       error = `Vibe stalled for ${idleMs} ms with no CPU or output progress`;
     } else if (stopReason) error = `Vibe stopped: ${stopReason}`;
     else if (exitCode !== 0) error = `Vibe exited with ${signal ?? `code ${exitCode}`}`;
-    else if (statSync(stdout).size === 0) error = "Vibe exited successfully without output";
+    else if (fstatSync(stdoutFd).size === 0) error = "Vibe exited successfully without output";
     else state = "done";
   } catch (cause) {
     error = (cause as Error).message;

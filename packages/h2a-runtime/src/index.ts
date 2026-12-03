@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-import { launchVibeHeadless, type VibeDelegationCheck } from "./vibe-headless.js";
-export { launchVibeHeadless } from "./vibe-headless.js";
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
@@ -19,6 +17,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { Command, Help } from "commander";
+import { launchVibeHeadless, type VibeDelegationCheck } from "./vibe-headless.js";
 import { resolveSeatEnrollmentProvider } from "./cli-seat-codecs.js";
 import { assertMuseRunDirectory, museIsolationOverride, MUSE_OUTER_FAILURE, MUSE_SANDBOX_VIOLATION } from "./muse-outer.js";
 import { agyClaudeQuotaError, assertAgyClaudeBuildAllowed, detectAgyClaudeQuotaExhaustion, isAgyClaudeModel, normalizeAgyEffort, readAgyClaudeQuotaStatus, resolveAgyModel, resolveLaunchModelAlias, writeAgyClaudeQuotaStatus } from "./agy-claude.js";
@@ -6797,6 +6796,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           interactive?: boolean;
         },
       ) => {
+        const vibeHeadless = profile === "vibe" && !opts.interactive && (opts.headless ||
+          (opts.promptStdin && opts.attach === false && opts.role !== "review" && opts.role !== "challenge"));
         const structuredLaunch =
           opts.promptStdin === true ||
           opts.agent !== undefined ||
@@ -6819,7 +6820,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             const model = resolveAgyModel(opts.model, rawEffort ?? effort);
             if (effort !== undefined) opts.effort = effort;
             if (model !== undefined) opts.model = model;
-          } else if (profile !== "vibe") {
+          } else if (!vibeHeadless) {
             const model = resolveLaunchModelAlias(opts.model);
             if (model !== undefined) opts.model = model;
           }
@@ -6899,14 +6900,17 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           process.exitCode = 2;
           return;
         }
-        const vibeHeadless = profile === "vibe" && !opts.interactive && (opts.headless ||
-          (opts.promptStdin && opts.attach === false && opts.role !== "review" && opts.role !== "challenge"));
         if (opts.idleTimeoutMs !== undefined && !vibeHeadless) {
           process.stderr.write("[h2a] --idle-timeout-ms requires a headless Vibe run\n");
           process.exitCode = 2;
           return;
         }
         if (vibeHeadless) {
+          if (opts.role !== undefined && opts.role !== "build") {
+            process.stderr.write("[h2a] Vibe headless is reserved for delegated builds\n");
+            process.exitCode = 2;
+            return;
+          }
           if (opts.json && (!path || !isAbsolute(path))) {
             process.stderr.write("[h2a] --json launch requires an explicit absolute workspace path\n");
             process.exitCode = 2;
@@ -12703,7 +12707,7 @@ if (isEntryPoint()) {
   });
 }
 
-export { main as dispatchH2a };
+export { main as dispatchH2a, launchVibeHeadless };
 /** @deprecated Compatibility for older h2a cores; new cores require dispatchH2a. */
 export { main as dispatch };
 export { ensureCentralMcp } from "./central-mcp.js";
