@@ -25,12 +25,14 @@ import { closeSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, re
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { bindingKeyHash, bindingLineId, type BindingCommitSlot } from "./binding-commit.js";
+import { isFallbackProviderSessionId } from "./resolver.js";
 import { digestBytes, receiptMismatch } from "./possession.js";
 import { appendDurable, ensureDurableDirectory, syncDirectory, writeComplete } from "./durable.js";
 import { withIdentityFenceSync } from "../local-files/identity-fence.js";
 
 export type IdentitySlotVerdict =
   | "REDUNDANT"
+  | "UNBOUND-FALLBACK"
   | "PENDING"
   | "SUPERSEDED"
   | "INVALID-RECEIPT"
@@ -166,7 +168,8 @@ export function inspectIdentitySlots(root: string): IdentitySlotInspection {
     const coherent = slot !== undefined && row !== undefined && slot.version === 1 && typeof slot.line === "string"
       && slot.line.endsWith("\n") && !slot.line.slice(0, -1).includes("\n") && typeof row.host === "string"
       && typeof row.providerSessionId === "string" && bindingKeyHash(row.host, row.providerSessionId) === slot.kh
-      && bindingLineId(slot.line) === slot.lineId && name === `${slot.kh}.${slot.pred}.json`;
+      && bindingLineId(slot.line) === slot.lineId && name === `${slot.kh}.${slot.pred}.json`
+      && /^[0-9a-f]{32}$/.test(slot.fenceEpoch);
     if (!coherent || !slot || !row) {
       findings.push({ name, kind: "slot", verdict: "INVALID-SLOT", movableByDefault: false, file,
         ...(slot && typeof slot.line === "string" ? { lineId: slot.lineId, lineIdRecomputed: bindingLineId(slot.line) } : {}),
@@ -188,7 +191,12 @@ export function inspectIdentitySlots(root: string): IdentitySlotInspection {
     const committed = byLineId.get(slot.lineId);
     if (committed && committed.bytes.equals(Buffer.from(slot.line, "utf8"))) {
       findings.push({ ...common, verdict: "REDUNDANT", movableByDefault: true, committedAt: ref(committed),
-        detail: `binding already durable: identity/bindings.jsonl line ${committed.line} (byte ${committed.byteOffset}) is byte-identical to the slot line (sha256 ${committed.lineId})` });
+        detail: `identity/bindings.jsonl line ${committed.line} (byte ${committed.byteOffset}) is byte-identical to the slot line (sha256 ${committed.lineId}). The slot can move even if its proof has expired.` });
+      continue;
+    }
+    if (typeof row.providerSessionId === "string" && isFallbackProviderSessionId(row.providerSessionId)) {
+      findings.push({ ...common, verdict: "UNBOUND-FALLBACK", movableByDefault: false,
+        detail: "This slot has no committed line. Fence repair skips it because a fallback id cannot bind a conversation. Keep it for inspection or move it with --include-slot." });
       continue;
     }
     const predIndex = keyRecords.findIndex((record) => record.lineId === slot!.pred);
