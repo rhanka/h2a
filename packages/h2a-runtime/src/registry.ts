@@ -2393,8 +2393,7 @@ export function markEnded(
     const now = new Date().toISOString();
     entry.endedAt = now;
     entry.lastSeenAt = now;
-    if (entry.tmuxSession) recordLane({ id, cwd: entry.cwd, created_at: entry.enrolledAt,
-      conductor: entry.delegatorInstance, close_reason: "session-ended" }, dirname(path));
+    if (entry.tmuxSession) recordLane({ ...entry, conductor: entry.delegatorInstance, created_at: entry.enrolledAt, close_reason: "session-ended" }, dirname(path));
     return { entries, result: true };
   });
 }
@@ -2632,7 +2631,6 @@ export function enrollFromRun(args: {
   registryPath?: string;
 }): void {
   const tool = coerceRegistryTool(args.profile);
-  if (!tool) return; // shell/opencode/… sessions stay tmux-only
   // Runtime twin of the required-parameter type: an untyped caller that omits
   // the host gets NO row rather than a row on a guessed host. Never default.
   if (args.hostKind !== "local-tmux" && args.hostKind !== "local-native") {
@@ -2643,6 +2641,7 @@ export function enrollFromRun(args: {
   }
   try {
     recordLane({ id: args.slug, cwd: args.cwd, conductor: args.delegatorInstance }, dirname(args.registryPath ?? resolveRegistryPath()));
+    if (!tool) return; // shell/opencode/… sessions stay tmux-only
     enroll({
       id: args.slug,
       tool,
