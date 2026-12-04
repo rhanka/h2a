@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, stat
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { resolveConfigPath } from "./config.js";
 import { guardTestStateWrite } from "./test-state-guard.js";
-type LaneEvent = { id: string; cwd: string | null } & Partial<Record<"conductor" | "scope" | "created_at" | "close_reason", string | undefined>>;
+export type LaneEvent = { id: string; cwd: string | null } & Partial<Record<"conductor" | "scope" | "created_at" | "close_reason", string | undefined>>;
 export function recordLane(event: LaneEvent, root?: string): void {
   try {
     const path = join(root ?? dirname(resolveConfigPath()), "lanes.jsonl");
@@ -23,14 +23,32 @@ export function recordLane(event: LaneEvent, root?: string): void {
 }
 type LaneRow = { id: string; owner: { conductor: string | null; scope: string | null };
   worktree: string | null; branch: string | null; pr: string | null; created_at: string; closed_at: string | null; close_reason: string | null; resume_possible: boolean };
+function parseLane(line: string): LaneRow | undefined {
+  try {
+    const row = JSON.parse(line);
+    if (typeof row?.id === "string" && row.owner && typeof row.owner === "object") return row;
+  } catch { /* Cut or foreign line. */ }
+  return undefined;
+}
 export function queryLanes(workspace?: string, root = dirname(resolveConfigPath())) {
   let contents: string;
   try { contents = readFileSync(join(root, "lanes.jsonl"), "utf8"); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; contents = ""; }
   const byLane = new Map<string, LaneRow>();
-  for (const line of contents.split("\n").slice(0, -1)) {
-    const row: LaneRow = JSON.parse(line);
+  let unknown = 0;
+  for (const line of contents.split("\n")) {
+    if (!line) continue;
+    let row = parseLane(line);
+    if (!row) {
+      // An interrupted append leaves a cut line and the next record lands right after it: count the cut, keep that record.
+      unknown++;
+      const next = line.lastIndexOf('{"id":');
+      if (next > 0) row = parseLane(line.slice(next));
+      if (!row) continue;
+    }
     const key = JSON.stringify([row.id, row.worktree]), prior = byLane.get(key);
+    // The first close is the lane's closing record: a later one (session end after the job outcome) must not rewrite it.
+    if (prior?.closed_at && row.closed_at) continue;
     byLane.set(key, prior && row.closed_at ? { ...row, owner: prior.owner, branch: row.branch ?? prior.branch, pr: row.pr ?? prior.pr, created_at: prior.created_at } : row);
   }
   const installs = new Set<string>();
@@ -45,5 +63,5 @@ export function queryLanes(workspace?: string, root = dirname(resolveConfigPath(
     } catch { /* Missing or inaccessible installation. */ }
     return [{ ...row, state: row.closed_at ? collected ? "closed" : "closed-uncollected" : "open", disposable: false }];
   });
-  return { installations: installs.size, lanes };
+  return { installations: installs.size, lanes, unknown };
 }

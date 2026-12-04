@@ -34,7 +34,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { getLayoutConfig, resolveConfigPath } from "./config.js";
-import { recordLane } from "./lane-journal.js";
+import { recordLane, type LaneEvent } from "./lane-journal.js";
 import { guardTestStateMove, guardTestStateWrite } from "./test-state-guard.js";
 import {
   acquireFileLock,
@@ -2335,7 +2335,9 @@ export function advanceJob(
   path: string = resolveRegistryPath(),
   closeReason: string = to,
 ): RegistryEntry | undefined {
-  return withRegistryLock(path, (entries) => {
+  // The lane journal spawns git and appends to disk: collected under the lock, written once it is released.
+  let lane: LaneEvent | undefined;
+  const advanced = withRegistryLock(path, (entries) => {
     const entry = entries.find((e) => e.id === id);
     if (!entry || entry.role !== "job") {
       return { entries, result: undefined, save: false };
@@ -2349,11 +2351,13 @@ export function advanceJob(
     if (to === "done" || to === "failed") {
       entry.endedAt = entry.endedAt ?? entry.lastSeenAt;
       if ((from !== to || closeReason === "reclaimed") && (entry.tmuxSession || entry.remoteId))
-        recordLane({ id, cwd: entry.kind === "remote" ? null : entry.cwd, scope: entry.originCwd,
-          conductor: entry.delegatorInstance ?? entry.callbackTo, created_at: entry.enrolledAt, close_reason: closeReason }, dirname(path));
+        lane = { id, cwd: entry.kind === "remote" ? null : entry.cwd, scope: entry.originCwd,
+          conductor: entry.delegatorInstance ?? entry.callbackTo, created_at: entry.enrolledAt, close_reason: closeReason };
     }
     return { entries, result: entry };
   });
+  if (lane) recordLane(lane, dirname(path));
+  return advanced;
 }
 
 /** Live job entries (role "job"), liveness reconciled like any other entry. */
@@ -2387,15 +2391,18 @@ export function markEnded(
   id: string,
   path: string = resolveRegistryPath(),
 ): boolean {
-  return withRegistryLock(path, (entries) => {
+  let lane: LaneEvent | undefined;
+  const ended = withRegistryLock(path, (entries) => {
     const entry = entries.find((e) => e.id === id);
     if (!entry) return { entries, result: false, save: false };
     const now = new Date().toISOString();
     entry.endedAt = now;
     entry.lastSeenAt = now;
-    if (entry.tmuxSession) recordLane({ ...entry, conductor: entry.delegatorInstance, created_at: entry.enrolledAt, close_reason: "session-ended" }, dirname(path));
+    if (entry.tmuxSession) lane = { id: entry.id, cwd: entry.cwd, conductor: entry.delegatorInstance, created_at: entry.enrolledAt, close_reason: "session-ended" };
     return { entries, result: true };
   });
+  if (lane) recordLane(lane, dirname(path));
+  return ended;
 }
 
 function defaultTmuxHasSession(name: string): boolean {
