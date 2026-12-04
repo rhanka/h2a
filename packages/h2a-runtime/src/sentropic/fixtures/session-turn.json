@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "cli": {
+    "request": {"method":"POST","path":"/api/v1/auth/session/turn/v1/submit","body":{"sessionId":"session-1","workspaceId":"workspace-1","generationId":"generation-1","turnId":"turn-1","task":"Where is the answer?","payloadDigest":"be9b31005a179c3cf871a7f672c73ed524a73a82a80342dc4edd51537d5bad54"}},
+    "response": {"status":200,"body":{"turnId":"turn-1","streamRef":"stream-1"}}
+  }
+}
