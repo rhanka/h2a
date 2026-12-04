@@ -11,7 +11,8 @@ import { executeH2aRun, validateH2aRunRequest, type H2aRunDelegation, type H2aRu
 import type { H2ASendSigner } from "../send.js";
 import { appendJsonlPrivate, h2aTrustAuditPath, readTrustAuditEventsStrict } from "../onboarding-core.js";
 import { codexHookAdapter, hookDefinition, isWorkspaceHook, type HookAdapter } from "./codex-hooks.js";
-import { authorizeHarnessOperation, operationDigest, readGrants, subcontractorPaths, type Capability, type Reserve } from "./grants.js";
+import { authorizeHarnessOperation, operationDigest, readGrants, subcontractorPaths, verifiesHarnessResult,
+  type Capability, type Reserve } from "./grants.js";
 
 export const TRUST_HOSTS = ["codex", "muse", "claude", "vibe", "agy"] as const;
 const capabilities: Readonly<Partial<Record<string, Capability>>> = {
@@ -26,7 +27,7 @@ interface Caller {
   delegation?: H2aRunDelegation;
 }
 
-interface Options {
+export interface SubcontractorOptions {
   store: LocalStore;
   caller: () => Caller | undefined;
   channel: "cli" | "mcp";
@@ -34,6 +35,7 @@ interface Options {
   trustDeps?: TrustCliDeps;
   hooks?: HookAdapter;
   launch?: H2aRunExecutor;
+  readPrompt?: () => string;
 }
 
 export interface HarnessAudit {
@@ -99,13 +101,24 @@ function unitsOf(value: unknown, label: string): number {
   return value;
 }
 
-function seatsFrom(history: readonly HarnessAudit[]): Map<string, Seat> {
+type SignedGrants = ReturnType<typeof readGrants>;
+const seatChanges = new Set(["seat.request", "seat.release", "seat.apply"]);
+
+function seatsFrom(history: readonly HarnessAudit[], grants: SignedGrants): Map<string, Seat> {
   const seats = new Map<string, Seat>();
+  const operations = new Set<string>();
   for (const event of history) {
-    if (event.phase === "applied" && ["seat.request", "seat.release", "seat.apply"].includes(event.action)) {
-      const seat = event.after as Seat;
-      seats.set(seat.id, seat);
+    const capability = seatChanges.has(event.action) ? capabilities[event.action] : undefined;
+    if (event.phase !== "applied" || !capability) continue;
+    const seat = event.after as Seat;
+    if (!seat?.id || !event.operationId || operations.has(event.operationId) || !event.proof ||
+        !verifiesHarnessResult(grants, event.proof, { id: event.operationId, action: event.action, target: event.target, capability,
+          digest: operationDigest({ before: event.before, after: event.after }) }) ||
+        operationDigest(event.before) !== operationDigest(seats.get(seat.id) ?? null)) {
+      throw new Error("seat audit state failed authentication");
     }
+    operations.add(event.operationId);
+    seats.set(seat.id, seat);
   }
   return seats;
 }
@@ -123,7 +136,7 @@ function admits(reserve: Reserve, seats: readonly Seat[], candidate: Seat): bool
     countUnits(seats.filter(seat => seat.scope === candidate.scope)) + candidate.units <= (reserve.caps[candidate.scope] ?? 0);
 }
 
-export function validateReserve(raw: unknown, history: readonly HarnessAudit[]): Reserve {
+export function validateReserve(raw: unknown, history: readonly HarnessAudit[], grants: SignedGrants): Reserve {
   const input = raw as Reserve;
   if (!input?.pools || !input.caps || Array.isArray(input.pools) || Array.isArray(input.caps) ||
       typeof input.pools !== "object" || typeof input.caps !== "object") throw new Error("reserve requires pools and caps objects");
@@ -135,7 +148,7 @@ export function validateReserve(raw: unknown, history: readonly HarnessAudit[]):
     if (!/^ws:[a-f0-9-]{36}$/.test(scope)) throw new Error("workspace cap must use a derived workspace ID");
     unitsOf(cap, scope);
   }
-  const active = activeSeats(seatsFrom(history));
+  const active = activeSeats(seatsFrom(history, grants));
   if (active.some(seat => !admits(input, active.filter(other => other.id !== seat.id), seat))) {
     throw new Error("reserve update would invalidate an active lease");
   }
@@ -180,7 +193,7 @@ function hookDiff(before: Record<string, unknown> | null, after: Record<string, 
   return changes.join("\n");
 }
 
-async function performOperation(options: Options, args: Record<string, unknown>) {
+async function performOperation(options: SubcontractorOptions, args: Record<string, unknown>, delegatedRun?: H2aRunRequest) {
   const { store } = options;
   const paths = subcontractorPaths(store);
   const trust = await import("@sentropic/h2a-runtime/conductor-trust");
@@ -199,11 +212,14 @@ async function performOperation(options: Options, args: Record<string, unknown>)
 
   function requireIdentity(): ConductorTrustContext {
     const live = options.caller();
-    if (!caller || !live || live.signer.instance !== caller.signer.instance || live.sessionId !== caller.sessionId) {
+    if (!caller || !live || live.signer.instance !== caller.signer.instance || live.sessionId !== caller.sessionId ||
+        (options.channel === "cli" && !caller.sessionId)) {
       throw new Error("a live signing session is required");
     }
-    if (options.channel === "cli" && (!trust.isInsideH2aSessionEnv(env) ||
-        (env.H2A_INSTANCE && env.H2A_INSTANCE !== caller.signer.instance))) throw new Error("the CLI caller must be its own h2a session");
+    if (delegatedRun?.delegation && (delegatedRun.delegation.delegatorInstance !== caller.signer.instance ||
+        live.delegation?.delegatorTmuxSession !== delegatedRun.delegation.delegatorTmuxSession)) {
+      throw new Error("the delegation must belong to the live signing session");
+    }
     const ctx = trust.resolveConductorTrustContextSync(env, caller.signer.instance, now(), paths.root, deps.machineId, false);
     if (!ctx.sessionId || (caller.sessionId && caller.sessionId !== ctx.sessionId)) throw new Error("the signing session was superseded");
     base.actor = { instance: ctx.instance, conductorName: ctx.conductorName ?? null, scope: ctx.workspaceId };
@@ -216,17 +232,23 @@ async function performOperation(options: Options, args: Record<string, unknown>)
       appendOperatorAudit(paths.audit, { ...base, id: randomUUID(), operationId: base.id, at: new Date(now()).toISOString(), phase, before, after });
     let admitted = false;
     try {
+      const delegatedGrants = delegatedRun ? readGrants(paths) : undefined;
+      const delegatedSeats = delegatedGrants ? seatsFrom(history, delegatedGrants) : undefined;
+      const delegatedSeat = delegatedRun && delegatedSeats && mostRecent([...delegatedSeats.values()], seat =>
+        seat.name === delegatedRun.name && seat.profile === delegatedRun.profile && seat.workspace === delegatedRun.workspace);
+      if (delegatedRun && !delegatedSeat) return undefined;
       const identity = requireIdentity();
       const workstation = action === "audit.workstation" || action === "seat.apply";
       if (!workstation) base.workspaceScope = identity.workspaceId;
-      const signed = readGrants(paths);
-      const authorize = (capability: Capability) => {
+      const signed = delegatedGrants ?? readGrants(paths);
+      const authorize = (capability: Capability, resultDigest?: string) => {
         const fresh = requireIdentity();
         if (fresh.sessionId !== identity.sessionId || fresh.workspaceId !== identity.workspaceId || fresh.conductorName !== identity.conductorName) {
           throw new Error("the conductor binding changed during the operation");
         }
         return authorizeHarnessOperation(store, paths, signed, caller!.signer, fresh, capability,
-          { id: base.id, at: new Date(now()).toISOString(), action, target: base.target, digest: operationDigest(args) });
+          { id: base.id, at: new Date(now()).toISOString(), action, target: base.target,
+            digest: operationDigest(args), ...(resultDigest ? { resultDigest } : {}) });
       };
       const capability = Object.hasOwn(capabilities, action) ? capabilities[action] : undefined;
       if (!capability) throw new Error("unsupported conductor operation. Purchases, cap changes and transfers are owner operations");
@@ -241,8 +263,13 @@ async function performOperation(options: Options, args: Record<string, unknown>)
         if (target !== startup && !target.startsWith(`${startup}/`)) throw new Error("target is outside the MCP startup workspace");
       }
       base.target = target;
+      if (action === "launch" && options.readPrompt) args = { ...args, prompt: options.readPrompt() };
       base.proof = authorize(capability);
-      const apply = <T>(before: unknown, after: T): T => { record("applied", before, after); return after; };
+      const apply = <T>(before: unknown, after: T): T => {
+        if (seatChanges.has(action)) base.proof = authorize(capability, operationDigest({ before, after }));
+        record("applied", before, after);
+        return after;
+      };
       const begin = (before: unknown, planned: unknown) => { record("admitted", before, planned); admitted = true; };
 
       if (action === "audit" || action === "audit.workstation") {
@@ -314,7 +341,7 @@ async function performOperation(options: Options, args: Record<string, unknown>)
 
       const reserveEvent = mostRecent(signed, event => event.kind === "RESERVE");
       const reserve = reserveEvent?.kind === "RESERVE" ? reserveEvent.reserve : { pools: {}, caps: {} };
-      const seats = seatsFrom(history);
+      const seats = delegatedSeats ?? seatsFrom(history, signed);
       const active = activeSeats(seats);
       if (action === "seat.read") {
         const view = { cap: reserve.caps[identity.workspaceId] ?? 0,
@@ -350,8 +377,7 @@ async function performOperation(options: Options, args: Record<string, unknown>)
         return apply(null, candidate);
       }
 
-      const leaseId = text(args, "lease", 64);
-      const seat = seats.get(leaseId);
+      const seat = delegatedSeat ?? seats.get(text(args, "lease", 64));
       if (!seat || (!workstation && (seat.scope !== identity.workspaceId || seat.holder !== identity.conductorName ||
           seat.holderUuid !== base.proof.admission.actor.agentUuid || seat.workspace !== target))) {
         throw new Error("seat request is outside the caller's authority");
@@ -378,9 +404,10 @@ async function performOperation(options: Options, args: Record<string, unknown>)
       }
 
       if (seat.state !== "assigned" || seat.profile !== "codex") throw new Error("a Swarm-assigned Codex seat is required");
-      const request = validateH2aRunRequest({ profile: seat.profile, name: seat.name, workspace: target,
+      const request = delegatedRun ?? validateH2aRunRequest({ profile: seat.profile, name: seat.name, workspace: target,
         prompt: text(args, "prompt", 120_000), background: true, gateway: "off" }, identity.workspaceReal);
-      const digest = operationDigest(request);
+      const { delegation: _delegation, ...launchArgs } = request;
+      const digest = operationDigest(launchArgs);
       const previous = lastLaunch(history, state => state.lease === seat.id);
       if (previous) {
         if (previous.digest !== digest) throw new Error("the seat already owns a different launch");
@@ -415,7 +442,10 @@ async function performOperation(options: Options, args: Record<string, unknown>)
     }
   });
 
-  if (!launched) return result ?? { error: "missing admission result" };
+  if (!launched) {
+    if (result || !delegatedRun) return result ?? { error: "missing admission result" };
+    return (options.launch ?? executeH2aRun)(delegatedRun) as Record<string, unknown>;
+  }
   const { request, state } = launched;
   let outcome: Record<string, unknown>;
   try {
@@ -438,9 +468,10 @@ async function performOperation(options: Options, args: Record<string, unknown>)
   return outcome;
 }
 
-export async function runSubcontractorOperation(options: Options, args: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+export async function runSubcontractorOperation(options: SubcontractorOptions, args: Record<string, unknown> = {},
+  delegatedRun?: H2aRunRequest): Promise<Record<string, unknown>> {
   try {
-    return { ...await performOperation(options, args) };
+    return { ...await performOperation(options, args, delegatedRun) };
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };
   }

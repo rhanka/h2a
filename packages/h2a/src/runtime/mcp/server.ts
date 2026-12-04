@@ -3,6 +3,8 @@ import { authorizeMcpVibeDelegation, liveWorkspaceSessions } from "../governance
 import { handleDriveConsent, CONSENT_TOOLS } from "../drive/consent-tools.js";
 import { resolve } from 'node:path';
 import { createLocalStore, type LocalStore } from "../local-files/store.js";
+import { hasSubcontractorJournal } from "../subcontractors/grants.js";
+import type { SubcontractorOptions } from "../subcontractors/service.js";
 
 import {
   handleAppendJournal,
@@ -125,6 +127,8 @@ export interface CreateMcpServerOptions {
   runExecutor?: H2aRunExecutor;
   /** Trusted context of this MCP sidecar, read only when a launch occurs. */
   delegationContext?: () => H2aRunDelegation | undefined;
+  /** Hermetic trust and hook adapters for the subcontractor harness. */
+  subcontractor?: Pick<SubcontractorOptions, "trustDeps" | "hooks">;
   /**
    * Optional pre-built store. If omitted, the server creates one with
    * `createLocalStore({ root })`. Useful for tests that want to share state
@@ -461,6 +465,21 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
           : options.participant.completeLaunch(request, result, (eventId: string) => recordMcpRunDelegation(store.paths.root, result, request.delegation, eventId)))
       : recordMcpRunDelegation(store.paths.root, result, request.delegation));
 
+  const workspaceRoot = options.workspaceRoot ?? process.cwd();
+  const subcontractorOptions: SubcontractorOptions = {
+    ...options.subcontractor, store, channel: "mcp", workspaceRoot, launch,
+    trustDeps: { env: options.focusEnv, ...options.subcontractor?.trustDeps },
+    caller: () => {
+      const identity = identityStatus();
+      const signer = options.getSendContext?.() ?? options.sendContext;
+      if (!signer || (options.identity && (identity.state !== "identity_ready" || !identity.signingAvailable ||
+          identity.instance !== signer.instance))) return undefined;
+      const delegation = options.delegationContext?.();
+      return { signer, ...(identity.state === "identity_ready" ? { sessionId: identity.sessionId } : {}),
+        ...(delegation ? { delegation } : {}) };
+    },
+  };
+
   const CENTRAL_SYNC_MUTATING_TOOLS = new Set<string>([
     "h2a_register_instance",
     "h2a_nhi_offboard",
@@ -644,30 +663,16 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
           toolName === "h2a_subcontractor_seats" ? `seat.${inputAction}` : toolName === "h2a_subcontractor_launch" ? "launch" :
           input.workstation === true ? "audit.workstation" : "audit";
         return import("../subcontractors/service.js").then(({ runSubcontractorOperation }) =>
-          runSubcontractorOperation({ store, channel: "mcp", workspaceRoot: options.workspaceRoot ?? process.cwd(),
-            caller: () => {
-              const identity = identityStatus();
-              const signer = options.getSendContext?.() ?? options.sendContext;
-              if (!signer || (options.identity && (identity.state !== "identity_ready" || !identity.signingAvailable ||
-                  identity.instance !== signer.instance))) return undefined;
-              const delegation = options.delegationContext?.();
-              return { signer, ...(identity.state === "identity_ready" ? { sessionId: identity.sessionId } : {}),
-                ...(delegation ? { delegation } : {}) };
-            },
-            ...(options.runExecutor ? { launch: options.runExecutor } : {})
-          }, { ...input, ...(toolName === "h2a_subcontractor_hooks" ? { profile: "codex" } : {}), action }));
+          runSubcontractorOperation(subcontractorOptions,
+            { ...input, ...(toolName === "h2a_subcontractor_hooks" ? { profile: "codex" } : {}), action }));
       }
       case "h2a_run":
-        {
-          const delegation = options.delegationContext?.();
-          const result = handleH2aRun(
-          args,
-          options.workspaceRoot ?? process.cwd(),
-          launch,
-            delegation,
-          );
-          return result;
-        }
+        return handleH2aRun(args, workspaceRoot, request => {
+          if (request.profile !== "codex" || !hasSubcontractorJournal(store)) return launch(request);
+          return import("../subcontractors/service.js").then(({ runSubcontractorOperation }) =>
+            runSubcontractorOperation(subcontractorOptions,
+              { ...request, action: "launch", reason: "h2a_run", workspace: args?.workspace }, request));
+        }, options.delegationContext?.());
       case "h2a_focus_build":
         return handleH2aFocusBuild(args, options.workspaceRoot ?? process.cwd(), focusBuildManager);
       case "h2a_focus_submit_build":

@@ -432,6 +432,8 @@ export interface H2ACliOptions {
   readonly env?: NodeJS.ProcessEnv;
   /** Terminal facts for owner-only verbs (default: process.stdin/stdout isTTY). */
   readonly ttys?: { readonly stdin: boolean; readonly stdout: boolean };
+  /** Machine identity seam for subcontractor CLI fixtures. */
+  readonly subcontractorMachineId?: string;
 }
 
 const CLI_HOSTS = [
@@ -8672,7 +8674,8 @@ export function runCli(
   if (command === "subcontractor") {
     const root = resolveRoot(flags, streams.cwd ?? (() => process.cwd()));
     return import("./runtime/subcontractors/cli.js").then(({ runSubcontractorCli }) =>
-      runSubcontractorCli(argv.slice(1), root, streams, options.env ?? process.env));
+      runSubcontractorCli(argv.slice(1), root, streams, { env: options.env, machineId: options.subcontractorMachineId,
+        stdinIsTTY: options.ttys?.stdin, stdoutIsTTY: options.ttys?.stdout }));
   }
   if (command === "conductor") return cmdConductor(argv.slice(1), streams);
   if (command === "conductor-launch-check") return cmdConductorLaunchCheck(argv.slice(1), streams);
