@@ -148,9 +148,10 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
     panel.setOpen(true);
     panel.paint();
     // Inc5-4 (B): the vertical separator takes one of the 20 columns.
-    // The blocking Track decision uses the far-right state column.
-    const row = paintedRows(out).get(rowOf(out, "long-runner")) ?? "";
-    expect(row).toMatch(/long-runner.*◐$/u);
+    // The blocking Track decision uses the far-right state column; PR 622
+    // reserves the two cells before it for a sign a terminal may draw wide.
+    const row = paintedRows(out).get(rowOf(out, "long-run")) ?? "";
+    expect(row).toMatch(/long-run.*◐$/u);
     expect(row).not.toContain("✖");
   });
 
