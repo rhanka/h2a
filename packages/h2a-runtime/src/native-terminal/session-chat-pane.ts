@@ -11,7 +11,7 @@ export function openSessionChat(cwd: string | undefined, env: NodeJS.ProcessEnv,
   let meter: SessionTurnMeter | undefined;
   let viewer: AbortController | undefined;
   let turn: SessionTurnAddress | undefined;
-  let cursor = 0, finished = false, attached = true;
+  let cursor = 0, finished = false, attached = true, expired = false;
   let pending: { turnId: string; task: string } | undefined;
   const connection = (async () => {
     const chat = stationSessionChat(cwd, env);
@@ -22,12 +22,13 @@ export function openSessionChat(cwd: string | undefined, env: NodeJS.ProcessEnv,
     return chat;
   })();
   const refused = (error: unknown) => {
+    // A generation refusal is terminal: the pane keeps the message and sends nothing more for that generation.
+    if (error instanceof SessionChatError && error.code === "generation") { expired = true; viewer?.abort(); viewer = undefined; }
     status = error instanceof Error ? error.message : "Session chat unavailable";
     paint();
   };
-  void connection.catch(refused);
   const follow = () => {
-    if (!attached || viewer || !turn || finished) return;
+    if (!attached || viewer || !turn || finished || expired) return;
     const active = turn;
     const controller = viewer = new AbortController();
     status = "Streaming · Ctrl-C to cancel · Esc to detach";
@@ -56,6 +57,12 @@ export function openSessionChat(cwd: string | undefined, env: NodeJS.ProcessEnv,
       if (viewer === controller) { viewer = undefined; paint(); }
     });
   };
+  void connection.then(({ address, reattach }) => {
+    if (!reattach) return;
+    turn = { ...address, turnId: reattach.turnId };
+    cursor = reattach.afterSequence;
+    follow();
+  }).catch(refused);
   return {
     detach() {
       attached = false;
@@ -77,6 +84,7 @@ export function openSessionChat(cwd: string | undefined, env: NodeJS.ProcessEnv,
     },
     handleKey(event) {
       if (event.type === "escape") { this.detach?.(); close(); return true; }
+      if (expired) return true;
       if (turn && !finished) {
         const active = turn;
         if (event.type === "enter") follow();
