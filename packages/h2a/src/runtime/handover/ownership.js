@@ -1062,23 +1062,37 @@ export class OperationLedger {
       }
       return currentId;
     };
+    // One /proc observation per distinct execution owner and per drain.
+    const livenessByOwner = new Map();
+    const executionOwnerLiveness = (executionOwner) => {
+      const key = digest(executionOwner);
+      let liveness = livenessByOwner.get(key);
+      if (liveness === undefined) {
+        const frame = getCurrentId();
+        try { liveness = frame ? ownerLiveness({ processIdentity: executionOwner }, frame) : 'unknown'; }
+        catch { liveness = 'unknown'; }
+        livenessByOwner.set(key, liveness);
+      }
+      return liveness;
+    };
     let settledAny = false;
     for (const op of [...this.activeById.values()]) {
       if (scope && (op.ownerGeneration !== scope.generation || digest(op.executionOwner) !== digest(scope.processIdentity))) continue;
       if (op.state === 'completed') continue;
-      if (op.ownerGeneration !== this.registry.generation) {
-        const frame = getCurrentId();
-        const liveness = frame ? ownerLiveness({ processIdentity: op.executionOwner }, frame) : 'unknown';
-        if (liveness === 'dead') {
-          if (op.state === 'pending' && !this.registry.readOnly) {
-            this._finishLocked(op, { state: 'unknown', reason: 'execution_owner_dead' }, true);
-            settledAny = true;
-          }
-          // Dead prior-generation operations settled to 'unknown' exit activeById
-          // and must not block the successor's drain().complete (R2-02, PR-02).
-          this.activeById.delete(op.operationId);
-          continue;
+      // The generation is not a liveness proof: an operation of the current
+      // generation whose execution owner is provably dead can never be
+      // finished by that owner. Only a proven death releases the drain; an
+      // alive or unknown owner keeps blocking it.
+      if (executionOwnerLiveness(op.executionOwner) === 'dead') {
+        if (op.state === 'pending' && !this.registry.readOnly) {
+          this._finishLocked(op, { state: 'unknown', reason: 'execution_owner_dead' }, true);
+          settledAny = true;
         }
+        // The settled file and its owner effect stay durable in the ledger.
+        // Dead-owner operations (pending, unknown or wake) exit activeById
+        // and must not block drain().complete (R2-02, PR-02).
+        this.activeById.delete(op.operationId);
+        continue;
       }
       value[keys[op.kind]]++;
       if (op.state === 'unknown' && op.kind !== 'wake') value.effects++;
