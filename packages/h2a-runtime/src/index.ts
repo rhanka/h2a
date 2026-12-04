@@ -20,6 +20,7 @@ import { pathToFileURL } from "node:url";
 import { Command, Help } from "commander";
 import { launchVibeHeadless, type VibeDelegationCheck } from "./vibe-headless.js";
 import { journalLaneIntent, queryLanes, recordLane } from "./lane-journal.js";
+import { attachLaneStore, probeLaneStore } from "./lane-store.js";
 import { resolveSeatEnrollmentProvider } from "./cli-seat-codecs.js";
 import { assertMuseRunDirectory, museIsolationOverride, MUSE_OUTER_FAILURE, MUSE_SANDBOX_VIOLATION } from "./muse-outer.js";
 import { agyClaudeQuotaError, assertAgyClaudeBuildAllowed, detectAgyClaudeQuotaExhaustion, isAgyClaudeModel, normalizeAgyEffort, readAgyClaudeQuotaStatus, resolveAgyModel, resolveLaunchModelAlias, writeAgyClaudeQuotaStatus } from "./agy-claude.js";
@@ -1763,6 +1764,8 @@ export async function startJob(job: RegistryEntry): Promise<StartJobResult> {
   // An explicit or non-Git cwd stays caller-owned: h2a never attaches to it or removes it.
   const lane = { id: job.id, cwd: runCwd, scope: originCwd, conductor, ownership: isolated ? "managed" as const : "caller" as const };
   recordLane(lane);
+  // Pin the shared dependency tree right after the checkout. An unavailable store keeps the private install.
+  await attachLaneStore(lane, probeLaneStore);
   if (job.tool === "agy") {
     try {
       const precheck = checkAgyTrustPrecheckSync({ cwd: runCwd });
