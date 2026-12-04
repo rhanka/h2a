@@ -12,7 +12,7 @@
  *    the host CLI (failing closed without dropping to an interactive login shell).
  */
 
-import { createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, sign, verify } from "node:crypto";
+import { createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, randomUUID, sign, verify } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -297,11 +297,127 @@ export function resolveRuntimeDirForLauncher(options: {
 }
 
 /**
- * Resolve an existing `(actorId, agentUuid)` pair from `identity/bindings.jsonl`
- * when resuming a pre-Lot-1 session whose `registry.json` row lacks identity
- * fields, only after proving local Ed25519 private-key possession (`keys/` and
- * active registration in `registry/instances.jsonl`). Returns `undefined` when
- * unbacked so callers fall back cleanly to minting a fresh canonical login.
+ * Core-side resume primitives. The h2a entry injects the readers of record
+ * (`bindings.ts` with its pending winner, `possession.ts` under the registry
+ * lock) before dispatching here; a standalone runtime uses the readers below.
+ */
+export interface ResumeIdentityProvider {
+  readonly findBinding: (
+    storeRoot: string,
+    host: string,
+    hostSessionId: string,
+  ) => { readonly instance: string; readonly agentUuid: string } | undefined;
+  readonly provesLocalKey: (storeRoot: string, instance: string) => boolean;
+}
+
+let resumeIdentityProvider: ResumeIdentityProvider | undefined;
+
+export function registerResumeIdentityProvider(provider: ResumeIdentityProvider | undefined): void {
+  resumeIdentityProvider = provider;
+}
+
+/**
+ * Complete (LF-terminated) JSONL rows that mention `value`, in file order.
+ * Only the candidate lines are parsed, so the cost no longer grows with the
+ * journal; a torn tail is never read.
+ */
+function jsonlRowsMentioning(file: string, value: string): Record<string, unknown>[] {
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(file);
+  } catch {
+    return [];
+  }
+  const probe = Buffer.from(JSON.stringify(value), "utf8");
+  const rows: Record<string, unknown>[] = [];
+  for (let at = bytes.indexOf(probe); at !== -1; ) {
+    const start = at === 0 ? 0 : bytes.lastIndexOf(10, at - 1) + 1;
+    const end = bytes.indexOf(10, at);
+    if (end === -1) break;
+    try {
+      const row: unknown = JSON.parse(bytes.toString("utf8", start, end));
+      if (row && typeof row === "object" && !Array.isArray(row)) rows.push(row as Record<string, unknown>);
+    } catch {
+      /* a malformed line never proves anything */
+    }
+    at = bytes.indexOf(probe, end + 1);
+  }
+  return rows;
+}
+
+/**
+ * Standalone proof of local key possession, same rule as `possession.ts`: the
+ * instance must be registered, its active keys are the registered ones plus
+ * the `added` minus the `revoked` key events, the public file must derive
+ * from the private one, and a fresh signature must verify against an active
+ * key. The private key is read as bytes and wiped. No registry lock is taken
+ * here: only complete lines are read, and a miss mints a fresh login.
+ */
+function provesLocalKeyStandalone(storeRoot: string, instance: string): boolean {
+  const keyBase = instance.replace(/[:/]/g, "-");
+  const privPath = join(storeRoot, "keys", `${keyBase}.key.pem`);
+  const pubPath = join(storeRoot, "keys", `${keyBase}.pub.pem`);
+  let privBytes: Buffer | undefined;
+  try {
+    const privStat = lstatSync(privPath);
+    const pubStat = lstatSync(pubPath);
+    if (!privStat.isFile() || privStat.isSymbolicLink() || !pubStat.isFile() || pubStat.isSymbolicLink()) {
+      return false;
+    }
+    const registration = jsonlRowsMentioning(join(storeRoot, "registry", "instances.jsonl"), instance)
+      .find((row) => row["id"] === instance);
+    if (!registration || registration["revoked"] === true || !Array.isArray(registration["publicKeys"])) {
+      return false;
+    }
+    const active = new Set<string>(
+      (registration["publicKeys"] as unknown[]).filter((pk): pk is string => typeof pk === "string"),
+    );
+    const events = jsonlRowsMentioning(join(storeRoot, "registry", "keys.jsonl"), instance)
+      .filter((row) => row["instance"] === instance && typeof row["publicKey"] === "string");
+    for (const row of events) if (row["type"] === "added") active.add(row["publicKey"] as string);
+    for (const row of events) if (row["type"] === "revoked") active.delete(row["publicKey"] as string);
+    privBytes = readFileSync(privPath);
+    const privateKey = createPrivateKey(privBytes);
+    const derived = createPublicKey(privateKey).export({ type: "spki", format: "der" });
+    if (!derived.equals(createPublicKey(readFileSync(pubPath)).export({ type: "spki", format: "der" }))) {
+      return false;
+    }
+    const nonce = randomBytes(32);
+    const signature = sign(null, nonce, privateKey);
+    return [...active].some((pem) => {
+      try {
+        return verify(null, nonce, pem, signature);
+      } catch {
+        return false;
+      }
+    });
+  } catch {
+    return false;
+  } finally {
+    privBytes?.fill(0);
+  }
+}
+
+/** Proof of local key possession for a resumed login; total, never throws. */
+export function provesResumeKey(storeRoot: string, instance: string): boolean {
+  if (!CANONICAL_LOGIN_RE.test(instance)) return false;
+  if (resumeIdentityProvider) {
+    try {
+      return resumeIdentityProvider.provesLocalKey(storeRoot, instance);
+    } catch {
+      // A contended registry lock must not cost the session its login: fall
+      // through to the lock-free read of complete lines.
+    }
+  }
+  return provesLocalKeyStandalone(storeRoot, instance);
+}
+
+/**
+ * Resolve an existing `(actorId, agentUuid)` pair from the conversation's
+ * latest identity binding when resuming a session whose registry row lacks
+ * identity fields, only after proving local key possession. Returns
+ * `undefined` when unbacked so callers fall back to minting a fresh login.
+ * As in `bindings.ts`, `workspaceId` is metadata and never a match key.
  */
 export function lookupBoundResumeIdentity(input: {
   readonly host: string;
@@ -312,87 +428,41 @@ export function lookupBoundResumeIdentity(input: {
   const convId = input.hostSessionId?.trim();
   if (!convId || input.host === "shell") return undefined;
   const storeRoot = resolveIdentityStoreRoot(input.storeRoot, input.env);
-  const bindingsPath = join(storeRoot, "identity", "bindings.jsonl");
-  if (!existsSync(bindingsPath)) return undefined;
-  let matched: { readonly instance: string; readonly agentUuid: string } | undefined;
+  let matched: { readonly instance?: unknown; readonly agentUuid?: unknown } | undefined;
   try {
-    const raw = readFileSync(bindingsPath, "utf8");
-    for (const line of raw.split("\n")) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      try {
-        const row = JSON.parse(trimmed) as {
-          host?: unknown;
-          providerSessionId?: unknown;
-          instance?: unknown;
-          agentUuid?: unknown;
-        };
-        if (
-          row.host === input.host &&
-          row.providerSessionId === convId &&
-          typeof row.instance === "string" &&
-          CANONICAL_LOGIN_RE.test(row.instance) &&
-          typeof row.agentUuid === "string" &&
-          UUID_V4_RE.test(row.agentUuid)
-        ) {
-          matched = { instance: row.instance, agentUuid: row.agentUuid };
-        }
-      } catch {
-        /* ignore torn lines */
-      }
-    }
+    matched = resumeIdentityProvider
+      ? resumeIdentityProvider.findBinding(storeRoot, input.host, convId)
+      : jsonlRowsMentioning(join(storeRoot, "identity", "bindings.jsonl"), convId)
+          .filter((row) => row["host"] === input.host && row["providerSessionId"] === convId)
+          .at(-1);
   } catch {
     return undefined;
   }
-  if (!matched) return undefined;
+  if (
+    !matched ||
+    typeof matched.instance !== "string" ||
+    typeof matched.agentUuid !== "string" ||
+    !UUID_V4_RE.test(matched.agentUuid) ||
+    !provesResumeKey(storeRoot, matched.instance)
+  ) {
+    return undefined;
+  }
+  return { actorId: matched.instance, agentUuid: matched.agentUuid };
+}
 
-  const keyBase = matched.instance.replace(/[:/]/g, "-");
-  const privPath = join(storeRoot, "keys", `${keyBase}.key.pem`);
-  const pubPath = join(storeRoot, "keys", `${keyBase}.pub.pem`);
+/** Identity of the live session fiche that already carries this conversation. */
+function liveFicheResumeIdentity(
+  host: string,
+  hostSessionId: string | undefined,
+  env: Readonly<Record<string, string | undefined>> | undefined,
+): { readonly actorId: string; readonly agentUuid: string } | undefined {
+  if (!hostSessionId) return undefined;
   try {
-    const privStat = lstatSync(privPath);
-    const pubStat = lstatSync(pubPath);
-    if (!privStat.isFile() || privStat.isSymbolicLink() || !pubStat.isFile() || pubStat.isSymbolicLink()) {
-      return undefined;
-    }
-    const privPem = readFileSync(privPath, "utf8");
-    const pubPem = readFileSync(pubPath, "utf8");
-    const instancesPath = join(storeRoot, "registry", "instances.jsonl");
-    if (existsSync(instancesPath)) {
-      const registeredKeys: string[] = [];
-      for (const line of readFileSync(instancesPath, "utf8").split("\n")) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        try {
-          const rec = JSON.parse(trimmed) as {
-            id?: unknown;
-            instance?: unknown;
-            publicKeys?: unknown;
-            revoked?: unknown;
-          };
-          if (
-            (rec.instance === matched.instance || rec.id === matched.instance) &&
-            rec.revoked !== true &&
-            Array.isArray(rec.publicKeys)
-          ) {
-            for (const pk of rec.publicKeys) {
-              if (typeof pk === "string") registeredKeys.push(pk);
-            }
-          }
-        } catch {
-          /* ignore malformed legacy lines */
-        }
-      }
-      if (registeredKeys.length === 0 || !registeredKeys.some((pk) => pk.trim() === pubPem.trim())) {
-        return undefined;
-      }
-    }
-    const nonce = Buffer.from(`resume-key-proof:${matched.instance}:${convId}`, "utf8");
-    const sig = sign(null, nonce, createPrivateKey(privPem));
-    if (!verify(null, nonce, createPublicKey(pubPem), sig)) {
-      return undefined;
-    }
-    return { actorId: matched.instance, agentUuid: matched.agentUuid };
+    const runtimeDir = resolveSessionRuntimeDir({ ...(env ? { env } : {}), createIfMissing: false }).dir;
+    const fiche = listSessionFiches(runtimeDir).find(
+      (candidate) => candidate.host === host && candidate.hostSessionId === hostSessionId,
+    );
+    return fiche ? { actorId: fiche.actorId, agentUuid: fiche.agentUuid } : undefined;
   } catch {
     return undefined;
   }
@@ -436,17 +506,25 @@ export function resolveLaunchSessionIdentity(input: {
     (trimmedHostSessionId && trimmedHostSessionId.length > 0) ||
     (input.actorId && input.agentUuid),
   );
-  const resolved =
+  // Order of DESIGN § 1.2.A: live fiche, then the registry row, then the
+  // conversation binding; a login is reused only once its local key is proven.
+  const storeRoot = resolveIdentityStoreRoot(input.storeRoot, input.env);
+  const recorded = [
+    liveFicheResumeIdentity(host, trimmedHostSessionId, input.env),
     input.actorId && input.agentUuid
       ? { actorId: input.actorId, agentUuid: input.agentUuid }
-      : trimmedHostSessionId
-        ? lookupBoundResumeIdentity({
-            host,
-            hostSessionId: trimmedHostSessionId,
-            storeRoot: input.storeRoot,
-            env: input.env,
-          })
-        : undefined;
+      : undefined,
+  ].find((candidate) => candidate !== undefined && provesResumeKey(storeRoot, candidate.actorId));
+  const resolved =
+    recorded ??
+    (trimmedHostSessionId
+      ? lookupBoundResumeIdentity({
+          host,
+          hostSessionId: trimmedHostSessionId,
+          storeRoot: input.storeRoot,
+          env: input.env,
+        })
+      : undefined);
 
   if (hasResumeTarget && callerIsAgent && caller.actorId) {
     const ownsByActor = resolved !== undefined && resolved.actorId === caller.actorId;

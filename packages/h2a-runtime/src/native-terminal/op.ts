@@ -559,7 +559,7 @@ export function prepareStationCliAuth(
       const issued = issueDaemonLaunchReceipt(runtimeDir, {
         daemonKind: "native-station",
         allowedVerb,
-        delegatorInstance: "native-station",
+        delegatorInstance: "daemon:native-station",
         delegationOrigin: "native-station",
         sessionClass: request.env?.["H2A_SESSION_CLASS"] === "human" ? "human" : "background",
       });
