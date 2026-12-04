@@ -6,6 +6,7 @@
  * Zero external dependencies: runnable on a cold checkout before `npm ci` or
  * any TypeScript build.
  */
+import { isSystemTempPath } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -30,8 +31,8 @@ import { isDeepStrictEqual } from "node:util";
 export const SANDBOX_MOUNT_ROOT = "/run/h2a-test/r";
 export const SANDBOX_RECEIPT_PATH = "/run/h2a-test/receipt.json";
 export const SANDBOX_RO_WITNESS_PATH = "/run/h2a-test/ro-witness";
+export const SYSTEM_TEMP_MASK_ARGS = Object.freeze(["--tmpfs", "/tmp", "--remount-ro", "/tmp"]);
 export const HOST_QUALIFICATION_ROOT = "/run/h2a-qualification";
-export const COMPAT_TMP_TARGET = "compat-tmp";
 
 export const SANDBOX_USAGE_EXIT = 2;
 export const QUALIFICATION_INCOMPLETE_EXIT = 3;
@@ -113,6 +114,15 @@ function isMountReadOnly(mount) {
     mount &&
       (mount.mountOptions.includes("ro") || mount.superOptions.includes("ro")),
   );
+}
+
+export function assertPrivateSystemTempMount(mounts, hostDevice) {
+  const mount = findCoveringMount(mounts, "/tmp");
+  if (!/^\d+:\d+$/.test(hostDevice) || mount?.mountPoint !== "/tmp" ||
+      mount.root !== "/" || mount.fsType !== "tmpfs" || mount.dev === hostDevice ||
+      !isMountReadOnly(mount)) {
+    throw new UnconfinedTestRunError("system /tmp must be a private read-only tmpfs");
+  }
 }
 
 function isMountReadWrite(mount) {
@@ -355,7 +365,7 @@ function runReadOnlyWitnessProbe(witnessPath, requireErofs) {
 /**
  * Full bootstrap confinement check shared by Node preload, Vitest setup,
  * IDLOCK guard, and runners. Verifies the read-only receipt, kernel mount
- * namespace, mountinfo, R dev/ino, aliases (including C5 compat-tmp), EROFS
+ * namespace, mountinfo, R dev/ino, aliases, EROFS
  * witness, and positive exclusive write in R (or canonical IDLOCK_LANE I).
  */
 export function verifySandboxConfinement(env = process.env, options = {}) {
@@ -443,22 +453,18 @@ export function verifySandboxConfinement(env = process.env, options = {}) {
       throw new UnconfinedTestRunError(`checkout ${receipt.checkout} is not mounted read-only`);
     }
 
-    // Verify the three required aliases: .qual-tmp, tmp/test-runtime, /tmp -> compat-tmp (C5).
+    assertPrivateSystemTempMount(mounts, receipt.hostTmpDevice);
+    // Verify both writable checkout aliases.
     const requiredVisible = [
       join(receipt.checkout, ".qual-tmp"),
       join(receipt.checkout, "tmp", "test-runtime"),
-      "/tmp",
     ];
     for (const visible of requiredVisible) {
       const entry = receipt.aliases.find((a) => resolve(a.visible) === resolve(visible));
       if (!entry) {
         throw new UnconfinedTestRunError(`receipt missing required alias entry: ${visible}`);
       }
-      if (visible === "/tmp" && entry.target !== COMPAT_TMP_TARGET) {
-        throw new UnconfinedTestRunError(
-          `receipt /tmp alias must target ${COMPAT_TMP_TARGET}, got ${entry.target}`,
-        );
-      }
+
     }
     for (const alias of receipt.aliases) {
       const backing = join(receipt.root, alias.target);
@@ -518,11 +524,12 @@ export function isSandboxConfined(env = process.env) {
 
 /**
  * Translate a destination under an attested alias (.qual-tmp, tmp/test-runtime,
- * /tmp -> compat-tmp) or writable mount declared in the read-only receipt into
+ * or writable mount declared in the read-only receipt into
  * its backing path under R, verifying live dev/ino identity first.
  */
 export function resolveAttestedAlias(destination, receipt) {
   const abs = resolve(destination);
+  if (isSystemTempPath(abs)) return null;
   const candidates = [
     ...(receipt.aliases ?? []),
     ...(receipt.writableMounts ?? []),
@@ -612,6 +619,7 @@ export function allocateWorkerRoot(receipt, env = process.env, options = {}) {
       TMPDIR: join(workerRoot, "tmp"),
       TMP: join(workerRoot, "tmp"),
       TEMP: join(workerRoot, "tmp"),
+      TMUX_TMPDIR: join(workerRoot, "runtime"),
       REMOTE_CLI_CONFIG_HOME: join(workerRoot, "config"),
       H2A_ROOT: join(workerRoot, "store"),
       H2A_NATIVE_SOCKET: join(workerRoot, "runtime", "host.sock"),
@@ -680,6 +688,7 @@ export function ensureWorkerEnvironment(receipt, targetEnv = process.env, option
     ...ISOLATED_ENV_KEYS,
     "TMP",
     "TEMP",
+    "TMUX_TMPDIR",
     "XDG_CACHE_HOME",
     "XDG_DATA_HOME",
     "REMOTE_CLI_CONFIG_HOME",

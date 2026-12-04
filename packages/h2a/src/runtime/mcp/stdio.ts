@@ -1,3 +1,4 @@
+import { tmuxSocketEnv } from "../scoped-temp.mjs";
 import { createInterface } from "node:readline";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -301,7 +302,7 @@ function currentTmuxSessionForSidecarAsync(env: NodeJS.ProcessEnv): Promise<stri
     try {
       child = spawn("tmux", ["display-message", "-p", "-t", pane, "#{session_name}"], {
         stdio: ["ignore", "pipe", "ignore"],
-        env
+        env: tmuxSocketEnv(env)
       });
     } catch {
       finish(undefined);
@@ -338,6 +339,7 @@ function recordTmuxOwnerAsync(session: string, instance: string): Promise<void> 
     let child;
     try {
       child = spawn("tmux", ["set-option", "-t", `=${session}`, "@h2a_owner_instance", instance], {
+        env: tmuxSocketEnv(),
         stdio: "ignore"
       });
     } catch {

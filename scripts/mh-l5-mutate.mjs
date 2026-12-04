@@ -1,9 +1,10 @@
+import { hasFixturePrefix } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 // Mutants are confined to a private built source copy and always restored.
 import fs from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-if (!fs.realpathSync('.').startsWith('/tmp/mh-l3-qualification-')) throw new Error('private_qualification_copy_required');
+if (!hasFixturePrefix(fs.realpathSync('.'), "mh-l3-qualification-")) throw new Error('private_qualification_copy_required');
 const group = process.argv[2] ?? 'transport', major = process.versions.node.split('.')[0];
 const v1 = 'packages/h2a/test/mh-l5-v1.test.js', cold = 'packages/h2a/test/mh-l5-cold.test.js';
 const m21 = 'packages/h2a/test/mh-l3-transfer.test.js', compensation = 'packages/h2a/test/mh-l5-compensation.test.js';

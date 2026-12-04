@@ -1,7 +1,8 @@
+import { hasFixturePrefix } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-if(!fs.realpathSync('.').startsWith('/tmp/mh-l3-qualification-'))throw Error('private_qualification_copy_required');
+if(!hasFixturePrefix(fs.realpathSync('.'), "mh-l3-qualification-"))throw Error('private_qualification_copy_required');
 const selection='packages/h2a/src/runtime/handover/selection.js',entry='packages/h2a/src/runtime/upgrade/image-entry.js',file='packages/h2a/test/mh-l6-entry.test.js';
 const cases=[
  ['direct-binding',selection,'await ensureManagedImageExecution(pathToFileURL(current.entrypoint));','','U12 should reject an external loading profile on the real direct image CLI before reporting its version'],

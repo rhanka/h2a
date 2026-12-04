@@ -1,3 +1,4 @@
+import { scopedMkdtemp } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 // Bounded review-finding proofs: explicit test files, private state, no skips.
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -9,7 +10,7 @@ if (![22, 24].includes(major)) throw new Error('Node 22/24 required');
 const evidence = 'docs/plan/mh-l2/evidence';
 fs.mkdirSync(evidence, { recursive: true });
 function execute(file, label, extra = {}, omitted = []) {
-  const directory = fs.mkdtempSync('/tmp/mh-l2-amendment-');
+  const directory = scopedMkdtemp("mh-l2-amendment-", process.cwd(), "tests");
   const env = { PATH: process.env.PATH, LANG: 'C.UTF-8', NODE_OPTIONS: '--max-old-space-size=768', ...extra };
   for (const key of ['HOME', 'XDG_RUNTIME_DIR', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME',
     'REMOTE_CLI_CONFIG_HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'TMPDIR', 'H2A_ROOT']) {

@@ -1,3 +1,4 @@
+import { hasFixturePrefix } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
@@ -6,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { buildManagedLauncher } from './build-managed-launcher.mjs';
-const source=fs.realpathSync(process.argv[2]);if(!source.startsWith('/tmp/mh-l3-qualification-'))throw Error('private_source_required');
+const source=fs.realpathSync(process.argv[2]);if(!hasFixturePrefix(source, "mh-l3-qualification-"))throw Error('private_source_required');
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const tests=[['mh-l6-entry',8],['mh-l6-launcher',25],['mh-l1-package',1],['mh-l2-image',1],['mh-l2-live-central',1],['mh-l3-transfer',1],['mh-l4-central',1],['mh-l5-cold-network',3],['mh-l5-compensation',1]];
 const paths=['packages/h2a/src/bin.ts',...['image-entry','image-execution','image-policy','managed-launcher'].map(n=>`packages/h2a/src/runtime/upgrade/${n}.js`),

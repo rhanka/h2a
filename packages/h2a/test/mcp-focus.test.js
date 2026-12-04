@@ -10,7 +10,6 @@ import {
   symlinkSync,
   writeFileSync
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
@@ -241,19 +240,13 @@ test("h2a_focus_build path policy enforces workspace containment, refuses /tmp, 
     assert.match(resTraversal.error, /within the MCP startup workspace/i);
 
     // 4. OS temporary directory / /tmp refused even if workspaceRoot itself is in temp.
-    const tempDir = mkdtempSync(join(tmpdir(), "h2a-focus-tmp-refuse-"));
-    try {
+    if (process.platform !== "win32") {
+      const tempDir = "/tmp/fictional-focus-workspace";
       const tempIn = join(tempDir, "in.json");
       const tempOut = join(tempDir, "out.html");
-      writeFileSync(tempIn, JSON.stringify(readFixture("dossier.template.json")), "utf8");
       const resTmpRoot = await handleH2aFocusBuild({ input: tempIn, output: tempOut }, tempDir);
       assert.equal(resTmpRoot.ok, false);
       assert.match(resTmpRoot.error, /temporary directory|\/tmp/i);
-      assert.equal(existsSync(tempOut), false);
-    } finally {
-      rmSync(tempDir, { recursive: true, force: true });
-    }
-    if (process.platform !== "win32") {
       const resSlashTmp = await handleH2aFocusBuild(
         { input: validInput, output: "/tmp/h2a-must-never-write.html" },
         workspaceRoot

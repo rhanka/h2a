@@ -1,3 +1,4 @@
+import { tmuxSocketEnv } from "./scoped-temp.mjs";
 /**
  * Live-session registry — the source of truth for `remote ls` / `remote
  * restore`, so they stop GUESSING sessions from filesystem mtimes.
@@ -245,6 +246,7 @@ export type RegistryEntry = {
   headless?: boolean;
   /** The cwd the delegate was invoked from (origin for the per-job worktree/logs). */
   originCwd?: string;
+  jobScratchpad?: string;
   /** Explicit `--cwd` override (local; used as-is, no worktree). */
   explicitCwd?: string;
   /** Remaining spawn-depth budget this job may spend if it re-delegates (P4 depth clamp). */
@@ -343,6 +345,7 @@ export type EnrollInput = {
   remoteTarget?: string;
   headless?: boolean;
   originCwd?: string;
+  jobScratchpad?: string;
   explicitCwd?: string;
   depthBudget?: number;
   trackWp?: string;
@@ -2107,6 +2110,8 @@ function applyEnroll(
   if (headless !== undefined) entry.headless = headless;
   const originCwd = input.originCwd ?? prev?.originCwd;
   if (originCwd !== undefined) entry.originCwd = originCwd;
+  const jobScratchpad = input.jobScratchpad ?? prev?.jobScratchpad;
+  if (jobScratchpad !== undefined) entry.jobScratchpad = jobScratchpad;
   const explicitCwd = input.explicitCwd ?? prev?.explicitCwd;
   if (explicitCwd !== undefined) entry.explicitCwd = explicitCwd;
   const depthBudget = input.depthBudget ?? prev?.depthBudget;
@@ -2392,6 +2397,7 @@ function defaultTmuxHasSession(name: string): boolean {
     // "=" prefix forces an exact session-name match (no prefix matching).
     return (
       spawnSync("tmux", ["has-session", "-t", `=${name}`], {
+        env: tmuxSocketEnv(),
         stdio: "ignore",
       }).status === 0
     );
@@ -2939,6 +2945,7 @@ export function probeTmuxSession(name: string): ManagedHostProbeResult {
   try {
     // "=" prefix forces an exact session-name match (no prefix matching).
     const r = spawnSync("tmux", ["has-session", "-t", `=${name}`], {
+        env: tmuxSocketEnv(),
       stdio: "ignore",
     });
     if (r.error) return "unknown";

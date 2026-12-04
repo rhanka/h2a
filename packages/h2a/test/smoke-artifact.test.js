@@ -566,7 +566,7 @@ test("R8.3: observation lab accepts an X.Y.Z-rc.N pinned literal as well as X.Y.
 });
 
 test("R8.3: the smoke stays isolated — temp parents only, no real host state", () => {
-  assert.ok(SMOKE_SOURCE.includes("mkdtempSync"), "the smoke must build its labs under mkdtemp'd parents");
+  assert.ok(SMOKE_SOURCE.includes("scopedMkdtemp"), "the smoke must build its labs under scoped temporary parents");
   for (const forbidden of ["/run/user/1000", '".config/sentropic"', '".local/state"']) {
     assert.ok(
       !SMOKE_SOURCE.includes(forbidden),
