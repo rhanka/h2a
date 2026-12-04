@@ -141,8 +141,11 @@ test("uses a fake home and keeps mktemp and the TSX cache in the selected lane",
 
   const sample = join(workspace, "fictional.ts");
   await writeFile(sample, 'const value: string = "fixture"; console.log(value);\n');
-  const tsx = import.meta.resolve("tsx/cli");
-  const result = spawnSync(process.execPath, [new URL(tsx).pathname, sample], { env, cwd: workspace, encoding: "utf8" });
+  // The loader still creates the TSX cache and works from deep worktrees,
+  // where the CLI's Unix socket may exceed the kernel path length limit.
+  const result = spawnSync(process.execPath, ["--import", import.meta.resolve("tsx"), sample], {
+    env, cwd: workspace, encoding: "utf8",
+  });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout.trim(), "fixture");
   assert.ok((await readdir(env.TMPDIR)).includes(`tsx-${process.geteuid()}`));
