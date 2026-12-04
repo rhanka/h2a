@@ -1,18 +1,19 @@
+import { EventSourceParserStream } from "eventsource-parser/stream";
 import { isExpired, readAuth } from "./auth-token.js";
 import { assertDeclaredResourceServer, configAuthScope, resolvePublishConfig } from "./publish-config.js";
 import { readBinding, resolveLocalWorkspaceId } from "./workspace-binding.js";
-import { sessionTurnPaths, sessionTurnPayloadDigest, type SessionTurnAddress, type SessionTurnReceipt, type SessionTurnSubmit } from "./session-turn-wire.js";
+import { sessionTurnPaths, sessionTurnPayloadDigest, type SessionTurnAddress, type SessionTurnEvent, type SessionTurnReceipt, type SessionTurnResume, type SessionTurnSubmit } from "./session-turn-wire.js";
 
 export class SessionChatError extends Error {
   constructor(readonly code: number | "unavailable", message: string) { super(message); }
 }
 
 export function sessionChatTransport(server: string, credential: () => string | undefined, post = fetch) {
-  async function request(operation: keyof typeof sessionTurnPaths, body: object) {
+  async function request(operation: keyof typeof sessionTurnPaths, body: object, signal = AbortSignal.timeout(10_000)) {
     const token = credential();
     if (!token) throw new SessionChatError(401, "Sentropic sign-in required");
     return post(`${server}/api/v1/auth${sessionTurnPaths[operation]}`, {
-      method: "POST", redirect: "error", signal: AbortSignal.timeout(10_000),
+      method: "POST", redirect: "error", signal,
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
@@ -31,6 +32,33 @@ export function sessionChatTransport(server: string, credential: () => string | 
       const receipt = await res.json() as SessionTurnReceipt | null;
       if (receipt?.turnId !== address.turnId || typeof receipt.streamRef !== "string") throw new Error("Invalid turn acknowledgement");
       return receipt;
+    },
+    async stream(body: SessionTurnResume, signal: AbortSignal, receive: (event: SessionTurnEvent) => void) {
+      const res = await request("stream", body, signal);
+      if (!res.ok || !res.body || res.headers.get("content-type")?.split(";")[0] !== "text/event-stream") {
+        await res.body?.cancel();
+        throw new SessionChatError(res.status, `Stream unavailable (HTTP ${res.status})`);
+      }
+      const reader = res.body.pipeThrough(new TextDecoderStream())
+        .pipeThrough(new EventSourceParserStream({ maxBufferSize: 1024 * 1024 })).getReader();
+      let cursor = body.afterSequence;
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) return "disconnected";
+          const event = JSON.parse(value.data) as SessionTurnEvent;
+          if (event.turnId !== body.turnId || !Number.isSafeInteger(event.sequence) || value.id !== String(event.sequence)) {
+            throw new Error("Invalid session turn event");
+          }
+          if (event.sequence <= cursor) continue;
+          if (event.sequence !== cursor + 1) return "gap";
+          cursor = event.sequence;
+          receive(event);
+          if (event.type === "terminal") return "terminal";
+        }
+      } finally {
+        await reader.cancel().catch(() => {});
+      }
     },
   };
 }
