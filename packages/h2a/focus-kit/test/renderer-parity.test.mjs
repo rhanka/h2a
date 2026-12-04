@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '../node_modules/playwright/index.mjs';
 import { buildFocusDossier } from '../../dist/focus-build.js';
+import { checkFocusArtifact } from '../validator.mjs';
 import { fixtureRoot, dimensions, observe } from './parity-capture.mjs';
 
 // Deliberately fails (never skips) when Vue is requested without qualified assets.
@@ -21,8 +22,11 @@ test(`portable ${backend}: frozen data, visible content and offline browser pari
       assert.equal(JSON.stringify(doc), before, 'input is not mutated');
       const payload = JSON.parse(html.match(/data-focus-document>([\s\S]*?)<\/script>/)[1]);
       const previous = JSON.parse(readFileSync(new URL(`${name}.prepared.json`, fixtureRoot), 'utf8'));
-      const withoutDiagrams = document => ({ ...document, sections: document.sections.filter(s => s.kind !== 'diagram') });
-      assert.deepEqual(withoutDiagrams(payload.document), withoutDiagrams(previous));
+      // The prepared dossier carries its fictitious architecture scene, so it is compared
+      // whole and must pass the same gate a real dossier does — diagrams included.
+      const prepared = checkFocusArtifact(previous);
+      assert.equal(prepared.ok, true, `${name}.prepared.json must validate: ${JSON.stringify(prepared.ok ? [] : prepared.issues)}`);
+      assert.deepEqual(payload.document, previous);
       const file = new URL(`${name}-${backend}.html`, output); writeFileSync(file, html);
       for (const width of dimensions) {
         const context = await browser.newContext({ offline: true, viewport: { width, height: 1000 }, colorScheme: 'light', reducedMotion: 'reduce' });
@@ -76,4 +80,26 @@ test(`portable ${backend}: frozen data, visible content and offline browser pari
       }
     }
   } finally { await browser.close(); }
+});
+
+// The distributed page and its portable validator are rebuilt assets: opening a dossier
+// whose first diagram sits after the questions must be refused by the shipped validator,
+// not only by the source tree. Both are rebuilt by scripts/build-focus-dossier.mjs.
+test('the shipped page and validator refuse a badly ordered dossier', async () => {
+  const { createHash } = await import('node:crypto');
+  const manifest = JSON.parse(readFileSync(new URL('../renderer-manifest.json', import.meta.url), 'utf8'));
+  const digest = name => createHash('sha256').update(readFileSync(new URL(`../${name}`, import.meta.url))).digest('hex');
+  assert.equal(manifest.validator, digest('validator.mjs'), 'the shipped validator is in phase with its manifest');
+  assert.equal(manifest.html, digest('renderer.html'), 'the shipped page is in phase with its manifest');
+  assert.ok(readFileSync(new URL('../renderer.html', import.meta.url), 'utf8').includes('diagram_architecture_required'),
+    'the shipped page carries the diagram rules');
+
+  // Same fictitious dossier as the corpus, with the architecture diagram moved after the question.
+  const doc = JSON.parse(readFileSync(new URL('decision.prepared.json', fixtureRoot), 'utf8'));
+  const [diagram] = doc.sections.splice(doc.sections.findIndex(section => section.kind === 'diagram'), 1);
+  doc.sections.push(diagram);
+  const refused = checkFocusArtifact(doc);
+  assert.equal(refused.ok, false);
+  assert.ok(refused.issues.some(issue => issue.code === 'diagram_placement'),
+    `Expected a diagram_placement refusal, got: ${JSON.stringify(refused.ok ? [] : refused.issues)}`);
 });
