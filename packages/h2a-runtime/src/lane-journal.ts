@@ -9,7 +9,7 @@ export function recordLane(event: LaneEvent, root?: string): void {
     const path = join(root ?? dirname(resolveConfigPath()), "lanes.jsonl");
     guardTestStateWrite(path);
     const git = event.cwd && existsSync(event.cwd) && spawnSync("git", ["rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD"],
-      { cwd: event.cwd, encoding: "utf8", windowsHide: true });
+      { cwd: event.cwd, encoding: "utf8", windowsHide: true, timeout: 1_000 });
     const [top, branch] = git && git.status === 0 ? git.stdout.trimEnd().split("\n") : [];
     const now = new Date().toISOString();
     const row = { id: event.id, owner: { conductor: event.conductor ?? process.env.H2A_LANE_CONDUCTOR ?? null,
@@ -23,8 +23,7 @@ export function recordLane(event: LaneEvent, root?: string): void {
   }
 }
 type LaneRow = { id: string; owner: { conductor: string | null; scope: string | null };
-  worktree: string | null; branch: string | null; pr: string | null; created_at: string;
-  closed_at: string | null; close_reason: string | null; resume_possible: boolean };
+  worktree: string | null; branch: string | null; pr: string | null; created_at: string; closed_at: string | null; close_reason: string | null; resume_possible: boolean };
 export function queryLanes(workspace?: string, root = dirname(resolveConfigPath())) {
   let contents: string;
   try { contents = readFileSync(join(root, "lanes.jsonl"), "utf8"); }
@@ -34,7 +33,7 @@ export function queryLanes(workspace?: string, root = dirname(resolveConfigPath(
     const row: LaneRow = JSON.parse(line);
     const key = JSON.stringify([row.id, row.worktree]);
     const prior = byLane.get(key);
-    byLane.set(key, prior && row.closed_at ? { ...prior, pr: prior.pr ?? row.pr, closed_at: row.closed_at, close_reason: row.close_reason } : row);
+    byLane.set(key, prior && row.closed_at ? { ...row, owner: prior.owner, branch: row.branch ?? prior.branch, pr: row.pr ?? prior.pr, created_at: prior.created_at } : row);
   }
   const installs = new Set<string>();
   const lanes = [...byLane.values()].flatMap(row => {
