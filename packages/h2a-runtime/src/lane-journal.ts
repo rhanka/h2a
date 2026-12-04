@@ -22,7 +22,6 @@ export function recordLane(event: LaneEvent, root = resolveConfigDir()): void {
     process.stderr.write(`[h2a] lane journal append failed: ${(error as Error).message}\n`);
   }
 }
-
 type LaneRow = { id: string; owner: { conductor: string | null; scope: string | null };
   worktree: string | null; branch: string | null; pr: string | null; created_at: string;
   closed_at: string | null; close_reason: string | null; resume_possible: boolean };
