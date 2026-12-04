@@ -1,10 +1,15 @@
 {
   "title": "Rapport de présentation",
-  "text": "Focus 1 question(s) · 4 minutes Votre demande Chaque dossier de décision doit utiliser Focus et montrer notre écosystème. Le propriétaire doit comprendre les choix et leurs effets sans dépendre d'un service en ligne. Glossaire (1 terme) Exemple à remplacer avant présentation. Cette demande illustrative provient de ce modèle. Les dossiers doivent rester lisibles sur téléphone et transmissibles en un fichier. D1 ·Quel format adopter pour les prochains dossiers ? Un fichier portable garde les schémas et les options disponibles hors connexion. Une page hébergée simplifie les mises à jour mais demande une connexion. Recommandation Fichier portable — Le fichier portable répond à la demande de partage et de lecture hors connexion. 1 minute(s) · Décision validée Réponse enregistrée : Le fichier portable est retenu pour la lecture hors connexion. Formats possibles A · Fichier portable Recommandée Lecture hors connexion, mais chaque révision demande un nouveau fichier. Coût d'une compilation par version. Retour : régénérer le fichier précédent. B · Page hébergée Une adresse toujours à jour, mais la lecture dépend du service et du réseau. Coût du maintien d'un hébergement. Retour : exporter une copie locale. Sélectionnez une option pour préparer votre réponse. La rédaction transmet le dossier à la lecture. 2 Lecture 1 Rédaction transmet Process steps and transitions Partage hors connexion Lecture sur téléphone. Le fichier portable répond à la demande. Le lecteur peut vérifier le dossier en mode avion. Coût des révisions. La compilation reste simple, mais des copies obsolètes peuvent circuler. Une mise à jour instantanée favorise la page hébergée. Conclusion proposée Le fichier portable permet de transmettre le dossier complet. Historique Votre réponse Les choix sans réponse sont indiqués par —. D1 — Copier Vos sélections restent dans cette page jusqu’à sa fermeture. Elles ne valent pas décision enregistrée. Source et version",
+  "text": "Focus 1 question(s) · 4 minutes Votre demande Chaque dossier de décision doit utiliser Focus et montrer notre écosystème. Le propriétaire doit comprendre les choix et leurs effets sans dépendre d'un service en ligne. Glossaire (1 terme) Exemple à remplacer avant présentation. Cette demande illustrative provient de ce modèle. Les dossiers doivent rester lisibles sur téléphone et transmissibles en un fichier. Les quatre zones du jardin se répondent en colonnes. Replier les conteneurs Arrosage Journal Récolte Semis ZONE Arrosage Alimente ZONE Journal Trace ZONE Récolte Collecte ZONE Semis Prépare D1 ·Quel format adopter pour les prochains dossiers ? Un fichier portable garde les schémas et les options disponibles hors connexion. Une page hébergée simplifie les mises à jour mais demande une connexion. Recommandation Fichier portable — Le fichier portable répond à la demande de partage et de lecture hors connexion. 1 minute(s) · Décision validée Réponse enregistrée : Le fichier portable est retenu pour la lecture hors connexion. Formats possibles A · Fichier portable Recommandée Lecture hors connexion, mais chaque révision demande un nouveau fichier. Coût d'une compilation par version. Retour : régénérer le fichier précédent. B · Page hébergée Une adresse toujours à jour, mais la lecture dépend du service et du réseau. Coût du maintien d'un hébergement. Retour : exporter une copie locale. Sélectionnez une option pour préparer votre réponse. Partage hors connexion Lecture sur téléphone. Le fichier portable répond à la demande. Le lecteur peut vérifier le dossier en mode avion. Coût des révisions. La compilation reste simple, mais des copies obsolètes peuvent circuler. Une mise à jour instantanée favorise la page hébergée. Conclusion proposée Le fichier portable permet de transmettre le dossier complet. Historique Votre réponse Les choix sans réponse sont indiqués par —. D1 — Copier Vos sélections restent dans cette page jusqu’à sa fermeture. Elles ne valent pas décision enregistrée. Source et version",
   "sections": [
     {
       "id": "context",
       "text": "Exemple à remplacer avant présentation. Cette demande illustrative provient de ce modèle. Les dossiers doivent rester lisibles sur téléphone et transmissibles en un fichier.",
+      "headings": []
+    },
+    {
+      "id": "ecosystem",
+      "text": "Les quatre zones du jardin se répondent en colonnes. Replier les conteneurs Arrosage Journal Récolte Semis ZONE Arrosage Alimente ZONE Journal Trace ZONE Récolte Collecte ZONE Semis Prépare",
       "headings": []
     },
     {
@@ -20,11 +25,6 @@
       "headings": [
         "Formats possibles"
       ]
-    },
-    {
-      "id": "ecosystem",
-      "text": "La rédaction transmet le dossier à la lecture. 2 Lecture 1 Rédaction transmet Process steps and transitions",
-      "headings": []
     },
     {
       "id": "rationale",
@@ -77,7 +77,7 @@
       "open": false
     },
     {
-      "summary": "Process steps and transitions",
+      "summary": "Replier les conteneurs",
       "open": false
     },
     {

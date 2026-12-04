@@ -101,6 +101,12 @@ questions. It is not a reason to produce a longer dossier.
   artefacts with unique `ref` values (including across a linked `prose` and
   `question` sharing `prose.questionId === question.id`), and optional
   `completionCriterion` states a short verifiable exit condition (1 sentence within the active limit, ≤ 160 characters).
+- Put the first diagram before the first question. Place it first in `sections`
+  or immediately after a single opening prose section.
+- Show components, architecture or deployment with `archimate@2` or
+  `generic@2`. Use `process@1` for supplementary workflows when the order
+  of steps matters. Focus refuses a decision dossier with a `process@1`
+  diagram unless the dossier also shows architecture.
 - In a portable `diagram` section, supply `kind`, `id`, `targetRef`, a one-sentence
   `alt`, and a diagram-core semantic document in `scene`. The Focus 0.6 inline
   envelope also requires `syntax: "mermaid"` and a non-empty `source`. Use a
