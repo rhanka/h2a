@@ -34,6 +34,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { getLayoutConfig, resolveConfigPath } from "./config.js";
+import { recordLane } from "./lane-journal.js";
 import { guardTestStateMove, guardTestStateWrite } from "./test-state-guard.js";
 import {
   acquireFileLock,
@@ -2332,6 +2333,7 @@ export function advanceJob(
   id: string,
   to: JobState,
   path: string = resolveRegistryPath(),
+  closeReason: string = to,
 ): RegistryEntry | undefined {
   return withRegistryLock(path, (entries) => {
     const entry = entries.find((e) => e.id === id);
@@ -2346,6 +2348,10 @@ export function advanceJob(
     entry.lastSeenAt = new Date().toISOString();
     if (to === "done" || to === "failed") {
       entry.endedAt = entry.endedAt ?? entry.lastSeenAt;
+      if ((from !== to || closeReason === "reclaimed") && (entry.tmuxSession || entry.remoteId)) {
+        recordLane({ id, cwd: entry.kind === "remote" ? null : entry.cwd, scope: entry.originCwd,
+          conductor: entry.delegatorInstance ?? entry.callbackTo, created_at: entry.enrolledAt, close_reason: closeReason }, dirname(path));
+      }
     }
     return { entries, result: entry };
   });
@@ -2388,6 +2394,8 @@ export function markEnded(
     const now = new Date().toISOString();
     entry.endedAt = now;
     entry.lastSeenAt = now;
+    if (entry.tmuxSession) recordLane({ id, cwd: entry.cwd, created_at: entry.enrolledAt,
+      conductor: entry.delegatorInstance, close_reason: "session-ended" }, dirname(path));
     return { entries, result: true };
   });
 }
@@ -2635,6 +2643,7 @@ export function enrollFromRun(args: {
     return;
   }
   try {
+    recordLane({ id: args.slug, cwd: args.cwd, conductor: args.delegatorInstance }, dirname(args.registryPath ?? resolveRegistryPath()));
     enroll({
       id: args.slug,
       tool,

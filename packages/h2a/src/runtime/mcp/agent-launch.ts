@@ -646,7 +646,8 @@ export function executeH2aRunWithSpawn(
     encoding: "utf8",
     stdio: ["pipe", "pipe", "pipe"],
     shell: false,
-    env: { ...spawnEnv, ...scopedLaunchEnv(spawnEnv, invocation.cwd, request.name), H2A_RUN_LAUNCH_TOKEN: launchToken },
+    env: { ...spawnEnv, ...scopedLaunchEnv(spawnEnv, invocation.cwd, request.name), H2A_RUN_LAUNCH_TOKEN: launchToken,
+      H2A_LANE_CONDUCTOR: request.delegation?.delegatorInstance },
     // Readiness + paste + activity + native RPCs + cleanup (agy includes start serialization queue).
     timeout: request.profile === "codex" || request.profile === "muse" ? 270_000 : request.profile === "agy" ? MCP_AGY_LAUNCH_BUDGET_MS : 180_000,
     maxBuffer: 1_048_576,
@@ -734,7 +735,8 @@ export async function executeH2aRunWithAsyncSpawn(
   const result = await new Promise<{ status: number | null; stdout: string; stderr: string; timedOut: boolean }>((resolve, reject) => {
     const child = spawnRuntime(invocation.command, invocation.args, {
       cwd: invocation.cwd, shell: false, stdio: ["pipe", "pipe", "pipe"],
-      env: { ...spawnEnv, ...scopedLaunchEnv(spawnEnv, invocation.cwd, request.name), H2A_RUN_LAUNCH_TOKEN: launchToken },
+      env: { ...spawnEnv, ...scopedLaunchEnv(spawnEnv, invocation.cwd, request.name), H2A_RUN_LAUNCH_TOKEN: launchToken,
+        H2A_LANE_CONDUCTOR: request.delegation?.delegatorInstance },
     });
     let stdout = "", stderr = "", timedOut = false, overflow = false;
     let escalation: ReturnType<typeof setTimeout> | undefined;

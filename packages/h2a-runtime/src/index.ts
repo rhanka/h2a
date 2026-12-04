@@ -19,6 +19,7 @@ import { pathToFileURL } from "node:url";
 
 import { Command, Help } from "commander";
 import { launchVibeHeadless, type VibeDelegationCheck } from "./vibe-headless.js";
+import { queryLanes, recordLane } from "./lane-journal.js";
 import { resolveSeatEnrollmentProvider } from "./cli-seat-codecs.js";
 import { assertMuseRunDirectory, museIsolationOverride, MUSE_OUTER_FAILURE, MUSE_SANDBOX_VIOLATION } from "./muse-outer.js";
 import { agyClaudeQuotaError, assertAgyClaudeBuildAllowed, detectAgyClaudeQuotaExhaustion, isAgyClaudeModel, normalizeAgyEffort, readAgyClaudeQuotaStatus, resolveAgyModel, resolveLaunchModelAlias, writeAgyClaudeQuotaStatus } from "./agy-claude.js";
@@ -771,6 +772,7 @@ async function startRemoteFanout(
         ...(spec.credentials ? { credentials: spec.credentials } : {}),
         ...(spec.llmGateway === true ? { llmGateway: true } : {}),
       });
+      recordLane({ id: session.id, cwd: null, scope: process.cwd() });
       return { name: member.name, sessionId: session.id, workspaceId: ws.id };
     },
   );
@@ -998,6 +1000,7 @@ async function runProfile(
       ...(opts.agentImage ? { agentImage: opts.agentImage } : {}),
       ...remoteGatewayChoice,
     });
+    recordLane({ id: session.id, cwd: null, scope: process.cwd() });
     if (archive) {
       await uploadWorkspaceArchive(opts.remote, session.id, archive);
       process.stderr.write(
@@ -1678,6 +1681,7 @@ export async function startJob(job: RegistryEntry): Promise<StartJobResult> {
           : {}),
         ...(jobCredentials ? { credentials: jobCredentials } : {}),
       });
+      recordLane({ id: job.id, cwd: null, scope: job.originCwd, conductor: job.delegatorInstance ?? job.callbackTo });
       enroll({
         id: job.id,
         tool: job.tool,
@@ -1754,6 +1758,8 @@ export async function startJob(job: RegistryEntry): Promise<StartJobResult> {
   } catch (err) {
     return { started: false, error: (err as Error).message };
   }
+  const lane = { id: job.id, cwd: runCwd, scope: originCwd, conductor: job.delegatorInstance ?? job.callbackTo };
+  recordLane(lane);
   if (job.tool === "agy") {
     try {
       const precheck = checkAgyTrustPrecheckSync({ cwd: runCwd });
@@ -1762,6 +1768,7 @@ export async function startJob(job: RegistryEntry): Promise<StartJobResult> {
         argv = { ...argv, args: [...argv.args, "--settings", precheck.settingsOverrideJson] };
       }
     } catch (err) {
+      recordLane({ ...lane, close_reason: "precheck-failed" });
       return { started: false, error: err instanceof Error ? err.message : String(err) };
     }
   }
@@ -1865,6 +1872,7 @@ export async function startJob(job: RegistryEntry): Promise<StartJobResult> {
       startH2aWindow(tmuxSession, runCwd, h2a.command);
     }
   } catch (err) {
+    recordLane({ ...lane, close_reason: "launch-failed" });
     return { started: false, error: (err as Error).message };
   } finally {
     restoreGatewayEnvironment();
@@ -7769,6 +7777,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               // The previous result was removed before this supervisor started.
               // Filesystem and wall-clock timestamps cannot prove generation.
               if (!["h2a.run.failure", "h2a.run.completion"].includes(completed.kind)) return false;
+              recordLane({ id: slug, cwd, close_reason: completed.state === "done" ? "done" : "failed" });
               launchGuard?.complete();
               if (opts.json) process.stdout.write(`${JSON.stringify({ ...completed, launchId: slug, result: { path: resultJson }, logs: { path: outputLog } })}\n`);
               else process.stderr.write(`[h2a] ${completed.error ?? (profile === "muse" ? "Muse" : "AGY") + " run completed"}\n`);
@@ -8700,7 +8709,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         return;
       }
       const job = listJobs().find((e) => e.id === id);
-      const advanced = job ? advanceJob(id, "failed") : undefined;
+      const advanced = job ? advanceJob(id, "failed", undefined, "reclaimed") : undefined;
+      if (!advanced || (!job?.tmuxSession && !job?.remoteId)) recordLane({ id, cwd: job?.kind === "remote" ? null : job?.cwd ?? lease.workspace ?? null, close_reason: "reclaimed" });
       try {
         store.release({ sessionId: id, token: lease.token });
       } catch (err) {
@@ -8718,6 +8728,9 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             : "The job is recorded terminal so the conductor can admit queued work.\n"),
       );
     });
+
+  jobsCommand.command("lanes").description("Read the workspace lane journal as JSON.")
+    .action(() => { process.stdout.write(`${JSON.stringify(queryLanes(), null, 2)}\n`); });
 
   jobsCommand
     .command("status <id>")
@@ -12100,6 +12113,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             process.stderr.write(
               `[h2a] ${nativeTarget ? "native" : "local"} session ${targetSlug} ${ok ? "killed" : "could not be killed"}\n`,
             );
+            if (ok) recordLane({ id: matchedRow?.id ?? targetSlug, cwd: resolvedCwd ?? null,
+              created_at: matchedRow?.enrolledAt, close_reason: opts.reason ?? "stopped" });
             if (!ok) process.exitCode = 1;
             return;
           }
@@ -12116,6 +12131,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         }
         const { url, sessionId } = resolveUrlAndSessionId(first, second);
         const result = await stopRemoteSession(url, sessionId, opts.reason);
+        if (result.accepted) recordLane({ id: listJobs().find(job => job.remoteId === sessionId)?.id ?? sessionId, cwd: null, close_reason: opts.reason ?? "stop-accepted" });
         process.stderr.write(
           `[h2a] stop ${result.accepted ? "accepted" : "rejected"} for ${sessionId}\n`,
         );
@@ -12760,7 +12776,7 @@ if (isEntryPoint()) {
   });
 }
 
-export { main as dispatchH2a, launchVibeHeadless };
+export { main as dispatchH2a, launchVibeHeadless, queryLanes };
 /** @deprecated Compatibility for older h2a cores; new cores require dispatchH2a. */
 export { main as dispatch };
 export { ensureCentralMcp } from "./central-mcp.js";
