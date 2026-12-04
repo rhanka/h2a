@@ -7,6 +7,7 @@ import { queryAgySteps, resolveAgyDatabase } from "./agy-transcript.js";
 import { inTranscriptStore, withTranscriptFile } from "./transcript-store.js";
 import { redactSecrets } from "../launch-context.js";
 import { readProcessStartTime } from "../proc-identity.js";
+import { TRANSCRIPT_READERS, TurnLog, turnText, type TranscriptReader, type TranscriptTurnV1 } from "../transcript/index.js";
 import { agentCliOfArgv, type UnmanagedLiveSession } from "./unmanaged-sessions.js";
 
 const MAX_BYTES = 256 * 1024;
@@ -474,28 +475,30 @@ type Tail = {
   pending: Buffer;
   skipLine: boolean;
   proof: Buffer;
-  messages: string[];
+  log: TurnLog;
   privateKey: boolean;
   conversation?: string;
 };
 
+/** A provider without a reader still yields text lines: keep their role, show the rest as is. */
 function appendMessage(tail: Tail, line: string): void {
-  const clean = transcriptText(line).trim().slice(0, 8_192);
-  if (clean) tail.messages.push(clean);
+  const [, label, text] = /^(User|Assistant) · ([\s\S]*)$/.exec(line) ?? [];
+  tail.log.push({ turn: label ? { role: label === "User" ? "user" : "assistant", text: text ?? "" } : { role: "output", text: line } });
 }
 
-function appendLine(tail: Tail, line: string, source: Source): void {
+function appendLine(tail: Tail, line: string, source: Source, reader: TranscriptReader | undefined): void {
   const record = parse(line);
   if (record) {
     if (source.conversationId && typeof record.sessionId === "string") tail.conversation = record.sessionId;
     if (source.conversationId && tail.conversation !== source.conversationId) return;
-    for (const line of messages(record)) appendMessage(tail, line);
+    if (reader) for (const event of reader.parse(record)) tail.log.push(event);
+    else for (const line of messages(record)) appendMessage(tail, line);
     return;
   }
   if (source.format !== "stdout" || /^\s*[\[{]/.test(line)) return;
   if (/-----BEGIN [^-]*PRIVATE KEY-----/.test(line)) {
     tail.privateKey = !/-----END [^-]*PRIVATE KEY-----/.test(line);
-    tail.messages.push("«redacted»");
+    appendMessage(tail, "«redacted»");
   } else if (tail.privateKey || /-----END [^-]*PRIVATE KEY-----/.test(line)) {
     if (/-----END [^-]*PRIVATE KEY-----/.test(line)) tail.privateKey = false;
   } else {
@@ -504,10 +507,10 @@ function appendLine(tail: Tail, line: string, source: Source): void {
 }
 
 function emptyTail(): Tail {
-  return { offset: 0, mtime: -1, pending: Buffer.alloc(0), proof: Buffer.alloc(0), skipLine: false, messages: [], privateKey: false };
+  return { offset: 0, mtime: -1, pending: Buffer.alloc(0), proof: Buffer.alloc(0), skipLine: false, log: new TurnLog(transcriptText, MAX_MESSAGES), privateKey: false };
 }
 
-function readTail(fd: number, stat: Stats, source: Source, before: Tail): Tail {
+function readTail(fd: number, stat: Stats, source: Source, before: Tail, reader?: TranscriptReader): Tail {
   const { format } = source;
   if (stat.size === before.offset && stat.mtimeMs === before.mtime) return before;
   if (format === "json" && stat.size > MAX_BYTES) return { ...emptyTail(), offset: stat.size, mtime: stat.mtimeMs };
@@ -516,7 +519,7 @@ function readTail(fd: number, stat: Stats, source: Source, before: Tail): Tail {
     textAt(fd, before.offset - before.proof.length, before.proof.length).equals(before.proof);
   const start = append ? before.offset : Math.max(0, stat.size - MAX_BYTES);
   const bytes = textAt(fd, start, stat.size - start);
-  const tail = append ? { ...before, messages: [...before.messages] } : emptyTail();
+  const tail = append ? { ...before } : emptyTail(); // an append extends the same turn log
   tail.offset = start + bytes.length;
   tail.mtime = stat.mtimeMs;
   tail.proof = textAt(fd, Math.max(0, tail.offset - 64), Math.min(64, tail.offset));
@@ -527,14 +530,13 @@ function readTail(fd: number, stat: Stats, source: Source, before: Tail): Tail {
     let cursor = 0;
     let skipLine = tail.skipLine || start > 0 && !append;
     for (let end = buffer.indexOf(10); end >= 0; end = buffer.indexOf(10, cursor)) {
-      if (!skipLine) appendLine(tail, buffer.subarray(cursor, end).toString("utf8"), source);
+      if (!skipLine) appendLine(tail, buffer.subarray(cursor, end).toString("utf8"), source, reader);
       skipLine = false;
       cursor = end + 1;
     }
     tail.pending = buffer.length - cursor <= MAX_BYTES ? buffer.subarray(cursor) : Buffer.alloc(0);
     tail.skipLine = skipLine || buffer.length - cursor > MAX_BYTES;
   }
-  tail.messages = tail.messages.slice(-MAX_MESSAGES);
   return tail;
 }
 
@@ -543,6 +545,7 @@ export class UnmanagedTranscript {
   #source: Source | undefined;
   #tail = emptyTail();
   #last: readonly string[] = [];
+  #turns: readonly TranscriptTurnV1[] = [];
   #nextLookup = 0;
   #reason = "waiting for a local transcript";
   #agyStamp = "";
@@ -550,6 +553,9 @@ export class UnmanagedTranscript {
   #agyLastIndex = 0;
 
   constructor(readonly target: TranscriptTarget, readonly options: TranscriptEnvironment) {}
+
+  /** Neutral turns of the same conversation, oldest first; `messages` is their text, newest first. */
+  get turns(): readonly TranscriptTurnV1[] { return this.#turns; }
 
   refresh(now: number): { messages: readonly string[]; reason: string } {
     const processRow = "process" in this.target ? this.target.process : undefined;
@@ -566,14 +572,18 @@ export class UnmanagedTranscript {
       if (source.format === "agy-db") return this.#refreshAgy(source, valid);
       const next = withTranscriptFile(source.path, source.roots, (fd, stat) => {
         if (stat.dev !== source.dev || stat.ino !== source.ino || !valid()) return undefined;
-        return readTail(fd, stat, source, this.#tail);
+        const tool = "process" in this.target ? this.target.process.tool : this.target.tool;
+        return readTail(fd, stat, source, this.#tail, TRANSCRIPT_READERS[tool]);
       }, source.viaProcessFd);
       if (next && valid()) {
         if (next !== this.#tail) {
           this.#tail = next;
-          if (next.messages.length) this.#last = [...next.messages].reverse();
+          if (next.log.turns.length) {
+            this.#turns = [...next.log.turns];
+            this.#last = this.#turns.map(turnText).reverse();
+          }
         }
-        return { messages: this.#last, reason: next.messages.length ? "" : "no readable messages yet" };
+        return { messages: this.#last, reason: next.log.turns.length ? "" : "no readable messages yet" };
       }
       this.#source = undefined;
       this.#tail = emptyTail();
