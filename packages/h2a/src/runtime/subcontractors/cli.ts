@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
+import type { TrustCliDeps } from "@sentropic/h2a-runtime/conductor-trust";
 import { identityKeyPaths } from "../identity/live.js";
 import { ensureDurableDirectory } from "../identity/durable.js";
 import { appendOperatorAudit, readOperatorJournal } from "../identity/operator-grant.js";
 import { withLockSync } from "../local-files/locks.js";
-import type { H2ASendSigner } from "../send.js";
 import { createLocalStore } from "../local-files/store.js";
-import { ALL_CAPABILITIES, readGrants, subcontractorPaths, writeHarnessGrant, type Capability } from "./grants.js";
+import { listPresence, localSessionOwner } from "../local-files/presence.js";
+import { findGrant, isGrantableCapability, readGrants, roleFor, subcontractorPaths, writeHarnessGrant } from "./grants.js";
 import { runSubcontractorOperation, validateReserve, type HarnessAudit } from "./service.js";
 
 export const SUBCONTRACTOR_USAGE = `Usage: h2a subcontractor <action> [options]
@@ -16,7 +17,7 @@ export const SUBCONTRACTOR_USAGE = `Usage: h2a subcontractor <action> [options]
   seat.read|request|release|apply [--profile <cli> --name <name> --units <n>] [--lease <id>]
   launch --lease <id> --workspace <path> --prompt-file <file>
   audit|audit.workstation [--limit <n>] [--before <cursor>]
-  For session acts use --as <instance> --reason <text> [--root <path>].
+  For session acts use --reason <text> [--as <own instance>] [--root <path>].
   Owner terminal only:
     grant --as <instance> --capability <id> --expires <iso-time> --owner-key <pem>
     revoke --grant-id <id> --owner-key <pem>
@@ -29,7 +30,7 @@ interface Streams {
 }
 
 export async function runSubcontractorCli(argv: readonly string[], root: string, streams: Streams,
-  env: NodeJS.ProcessEnv = process.env): Promise<number> {
+  deps: TrustCliDeps = {}): Promise<number> {
   try {
     if (!argv.length || argv[0] === "--help" || argv[0] === "-h") { streams.stdout.write(SUBCONTRACTOR_USAGE); return 0; }
     const action = argv[0]!;
@@ -40,17 +41,18 @@ export async function runSubcontractorCli(argv: readonly string[], root: string,
       before: { type: "string" }, "owner-key": { type: "string" }, capability: { type: "string" }, expires: { type: "string" },
       "grant-id": { type: "string" }, "reserve-file": { type: "string" },
     } });
+    const env = deps.env ?? process.env;
+    const trust = await import("@sentropic/h2a-runtime/conductor-trust");
     const store = createLocalStore({ root, initialize: false });
     if (["grant", "revoke", "reserve"].includes(action)) {
-      const trust = await import("@sentropic/h2a-runtime/conductor-trust");
       const paths = subcontractorPaths(store);
       ensureDurableDirectory(paths.dir);
       const output = withLockSync(paths.lock, () => {
         const at = new Date().toISOString();
-        const base = { id: randomUUID(), at, action: `owner.${action}`, target: paths.root, channel: "cli" as const,
-          actor: { instance: null as string | null, conductorName: null, scope: null }, before: null, after: null };
+        const base: HarnessAudit = { id: randomUUID(), at, action: `owner.${action}`, target: paths.root, channel: "cli",
+          actor: { instance: null, conductorName: null, scope: null }, phase: "denied", before: null, after: null };
         try {
-          trust.assertOwnerTerminalAccess({ env });
+          trust.assertOwnerTerminalAccess(deps);
           base.actor.instance = "owner-terminal";
           if (!values["owner-key"]) throw new Error("--owner-key is required");
           const ownerKey = readFileSync(values["owner-key"], "utf8");
@@ -58,18 +60,21 @@ export async function runSubcontractorCli(argv: readonly string[], root: string,
           let input: Parameters<typeof writeHarnessGrant>[4];
           let before: unknown = null;
           if (action === "grant") {
-            if (!values.as || !values.expires || !ALL_CAPABILITIES.some(id => id === values.capability)) {
-              throw new Error("grant requires --as, a known --capability and --expires");
+            if (!values.as || !values.expires || !isGrantableCapability(values.capability)) {
+              throw new Error("grant requires --as, an exercisable --capability and --expires");
             }
-            const identity = trust.resolveConductorTrustContextSync(env, values.as, Date.now(), paths.root, undefined, false);
-            input = { identity, capability: values.capability as Capability, expiresAt: values.expires };
+            const identity = trust.resolveConductorTrustContextSync(env, values.as, Date.now(), paths.root, deps.machineId, false);
+            if (roleFor(values.capability) === "CONDUCTOR") base.workspaceScope = identity.workspaceId;
+            input = { identity, capability: values.capability, expiresAt: values.expires };
           } else if (action === "revoke") {
             if (!values["grant-id"]) throw new Error("--grant-id is required");
             input = { revoke: values["grant-id"] };
-            before = events.find(event => event.kind === "GRANT" && event.id === values["grant-id"]) ?? null;
+            const grant = findGrant(events, input.revoke);
+            if (grant?.holder.role === "CONDUCTOR") base.workspaceScope = grant.holder.scope;
+            before = grant ?? null;
           } else {
             if (!values["reserve-file"]) throw new Error("--reserve-file is required");
-            input = { reserve: validateReserve(JSON.parse(readFileSync(values["reserve-file"], "utf8")), readOperatorJournal<HarnessAudit>(paths.audit)) };
+            input = { reserve: validateReserve(JSON.parse(readFileSync(values["reserve-file"], "utf8")), readOperatorJournal<HarnessAudit>(paths.audit), events) };
             before = [...events].reverse().find(event => event.kind === "RESERVE") ?? null;
           }
           appendOperatorAudit(paths.audit, { ...base, phase: "admitted", before });
@@ -84,19 +89,28 @@ export async function runSubcontractorCli(argv: readonly string[], root: string,
       streams.stdout.write(`${JSON.stringify(output, null, 2)}\n`);
       return 0;
     }
-    let signer: H2ASendSigner | undefined;
-    if (values.as) {
-      try { signer = { instance: values.as, privateKeyPem: readFileSync(identityKeyPaths(root, values.as).privateKeyPath, "utf8") }; }
-      catch { /* The evaluator journals refusals without an available key. */ }
-    }
+    const ownsSession = localSessionOwner(env);
+    const caller = () => {
+      try {
+        const sessions = listPresence(root, { sweep: false }).filter(ownsSession);
+        const own = sessions.length === 1 ? sessions[0] : undefined;
+        if (!own || (values.as !== undefined && own.instance !== values.as) ||
+            (env.H2A_INSTANCE?.trim() && own.instance !== env.H2A_INSTANCE.trim())) return undefined;
+        return { sessionId: own.sessionId, signer: { instance: own.instance,
+          privateKeyPem: readFileSync(identityKeyPaths(root, own.instance).privateKeyPath, "utf8") } };
+      } catch { return undefined; }
+    };
     const input = Object.fromEntries(Object.entries({ action, workspace: values.workspace, profile: values.profile,
       name: values.name, reason: values.reason, key: values.key, digest: values.digest, lease: values.lease,
       before: values.before, units: values.units === undefined ? undefined : Number(values.units),
       limit: values.limit === undefined ? undefined : Number(values.limit),
-      prompt: values["prompt-file"] && readFileSync(values["prompt-file"], "utf8"),
     }).filter(([, value]) => value !== undefined));
-    const result = await runSubcontractorOperation({ store, channel: "cli", trustDeps: { env },
-      caller: () => signer ? { signer } : undefined }, input);
+    const promptFile = values["prompt-file"];
+    const readPrompt = promptFile === undefined ? undefined : () => {
+      try { return readFileSync(promptFile, "utf8"); }
+      catch { throw new Error("could not read the instruction file"); }
+    };
+    const result = await runSubcontractorOperation({ store, channel: "cli", trustDeps: deps, caller, readPrompt }, input);
     streams.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     return result && "error" in result ? 1 : 0;
   } catch (error) {

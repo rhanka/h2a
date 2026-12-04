@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import type { ConductorTrustContext } from "@sentropic/h2a-runtime/conductor-trust";
 import { canonicalize } from "../../canonical.js";
+import { verifyCanonical } from "../../signature.js";
 import type { LocalStore } from "../local-files/store.js";
 import type { H2ASendSigner } from "../send.js";
 import { digestBytes } from "../identity/possession.js";
@@ -17,6 +18,9 @@ export const CONDUCTOR_CAPABILITIES = [
 export const SWARM_CAPABILITIES = ["seat.assign", "audit.workstation"] as const;
 export type Capability = typeof CONDUCTOR_CAPABILITIES[number] | typeof SWARM_CAPABILITIES[number];
 export const ALL_CAPABILITIES = [...CONDUCTOR_CAPABILITIES, ...SWARM_CAPABILITIES];
+export function isGrantableCapability(capability: unknown): capability is Capability {
+  return ALL_CAPABILITIES.some(id => id === capability && id !== "budget.spend" && !id.startsWith("publish."));
+}
 const policy = digestBytes("subcontractor-harness/v1:exact-workspaces:explicit-hook-activation:owner-capped-reserve");
 
 interface Grant {
@@ -44,10 +48,18 @@ export interface Reserve {
 type Event = Grant | { kind: "REVOKE"; version: 1; target: string; id: string; at: string } |
   { kind: "RESERVE"; version: 1; target: string; at: string; reserve: Reserve };
 
+function auditPath(root: string): string {
+  return join(root, "subcontractors", "audit.jsonl");
+}
+
+export function hasSubcontractorJournal(store: LocalStore): boolean {
+  return lstatSync(auditPath(store.paths.root), { throwIfNoEntry: false }) !== undefined;
+}
+
 export function subcontractorPaths(store: LocalStore) {
   const root = realpathSync(store.paths.root);
   const dir = join(root, "subcontractors");
-  return { root, dir, lock: join(dir, ".lock"), audit: join(dir, "audit.jsonl"), grants: join(dir, "grants.jsonl"),
+  return { root, dir, lock: join(dir, ".lock"), audit: auditPath(root), grants: join(dir, "grants.jsonl"),
     pin: join(root, "identity", "quarantine-grants", "owner.pub.pem") };
 }
 
@@ -62,7 +74,11 @@ export function readGrants(paths: Paths): Event[] {
   });
 }
 
-function roleFor(capability: Capability): Grant["holder"]["role"] {
+export function findGrant(events: readonly Event[], id: string): Grant | undefined {
+  return events.find((event): event is Grant => event.kind === "GRANT" && event.id === id);
+}
+
+export function roleFor(capability: Capability): Grant["holder"]["role"] {
   if (capability === "audit.workstation") return "CONTROL";
   if (capability === "seat.assign") return "AGENTS";
   return "CONDUCTOR";
@@ -75,12 +91,13 @@ export function writeHarnessGrant(store: LocalStore, paths: Paths, ownerKey: str
   const base = { version: 1 as const, target: paths.root };
   let event: Event;
   if ("revoke" in input) {
-    if (!events.some(entry => entry.kind === "GRANT" && entry.id === input.revoke)) throw new Error("unknown grant ID");
+    if (!findGrant(events, input.revoke)) throw new Error("unknown grant ID");
     event = { ...base, kind: "REVOKE", id: input.revoke, at: now };
   } else if ("reserve" in input) {
     event = { ...base, kind: "RESERVE", reserve: input.reserve, at: now };
   } else {
     const { capability, identity } = input;
+    if (!isGrantableCapability(capability)) throw new Error("capability cannot be exercised in this lot");
     const registration = store.findInstance(identity.instance);
     const active = store.listInstanceKeys(identity.instance);
     if (registration?.instance !== identity.instance || !registration.agentUuid || active.length !== 1 || !identity.conductorName) {
@@ -103,7 +120,8 @@ export function writeHarnessGrant(store: LocalStore, paths: Paths, ownerKey: str
 }
 
 export function authorizeHarnessOperation(store: LocalStore, paths: Paths, events: readonly Event[], signer: H2ASendSigner,
-  identity: ConductorTrustContext, capability: Capability, operation: { id: string; at: string; action: string; target: string; digest: string }) {
+  identity: ConductorTrustContext, capability: Capability, operation: { id: string; at: string; action: string; target: string;
+    digest: string; resultDigest?: string }) {
   const registration = store.findInstance(signer.instance);
   const role = roleFor(capability);
   const scope = role === "CONDUCTOR" ? identity.workspaceId : paths.root;
@@ -122,8 +140,22 @@ export function authorizeHarnessOperation(store: LocalStore, paths: Paths, event
   if (!grant) throw new Error(`an active owner-signed ${capability} grant is required`);
   const admission = { ...operation, actor: { ...grant.holder, instance: signer.instance },
     sessionId: identity.sessionId, grantId: grant.id, policy };
-  const signature = verifyOperatorPossession(admission, signer, grant.holder.keyId, active);
-  return { admission, signature };
+  const publicKey = active.find(key => operatorKeyId(key) === grant.holder.keyId)!;
+  const signature = verifyOperatorPossession(admission, signer, grant.holder.keyId, [publicKey]);
+  return { admission, signature, ...(operation.resultDigest ? { publicKey } : {}) };
+}
+
+/** Verify historical state against the key pinned by its original owner grant. */
+export function verifiesHarnessResult(events: readonly Event[], proof: ReturnType<typeof authorizeHarnessOperation>,
+  result: { id: string; action: string; target: string; capability: Capability; digest: string }): boolean {
+  const { admission, signature, publicKey } = proof;
+  const { instance, ...holder } = admission.actor;
+  const grant = findGrant(events, admission.grantId);
+  return grant !== undefined && grant.capability === result.capability && grant.policy === policy && admission.policy === policy &&
+    grant.startsAt <= admission.at && admission.at < grant.expiresAt && operationDigest(holder) === operationDigest(grant.holder) &&
+    admission.id === result.id && admission.action === result.action && admission.target === result.target &&
+    admission.resultDigest === result.digest && signature.by === instance && publicKey !== undefined &&
+    operatorKeyId(publicKey) === grant.holder.keyId && verifyCanonical(admission, signature, publicKey);
 }
 
 export function operationDigest(value: unknown): string {

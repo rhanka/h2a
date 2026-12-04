@@ -1568,7 +1568,7 @@ async function happyDrumbeatRelanceInbox() {
 
 async function happySubcontractor() {
   const { fixtureIdentity } = await import("./helpers/identity-proof-fixture.mjs");
-  const { deriveTrustWorkspaceId, readTrustMachineId } = await import("../dist/runtime/onboarding-core.js");
+  const { deriveTrustWorkspaceId } = await import("../dist/runtime/onboarding-core.js");
   const { subcontractorPaths, writeHarnessGrant } = await import("../dist/runtime/subcontractors/grants.js");
   const base = mkdtempSync(join(tmpdir(), "subcontractor-contract-"));
   const workspace = join(base, "workspace");
@@ -1577,7 +1577,8 @@ async function happySubcontractor() {
     const store = createLocalStore({ root });
     const instance = "codex:example:fixture0001";
     const conductorName = "Example";
-    const workspaceId = deriveTrustWorkspaceId(readTrustMachineId(), workspace);
+    const machineId = "0123456789abcdef0123456789abcdef";
+    const workspaceId = deriveTrustWorkspaceId(machineId, workspace);
     const sessionId = "subcontractor-contract-fixture";
     const at = new Date().toISOString();
     const key = generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" });
@@ -1587,13 +1588,15 @@ async function happySubcontractor() {
     const git = spawnSync("git", ["init", "--quiet", workspace], { encoding: "utf8" });
     assert.equal(git.status, 0, git.stderr);
     mkdirSync(join(root, "presence"), { recursive: true });
-    writeFileSync(join(root, "presence", `${sessionId}.json`), JSON.stringify({ instance, state: "active", sessionId,
-      heartbeatAt: at, name: conductorName, workspace: { id: workspaceId, path: workspace } }), { mode: 0o600 });
+    writeFileSync(join(root, "presence", `${sessionId}.json`), JSON.stringify({ instance, state: "live", sessionId,
+      startedAt: at, heartbeatAt: at, name: conductorName, workspace: { id: workspaceId, path: workspace, host: "codex", label: "example" },
+      interests: { scopes: [], negotiations: [] }, subscribedTopics: [], launchContext: { cwd: workspace, command: "fixture",
+        nativePty: { session: "fixture-terminal", cliPid: process.ppid } } }), { mode: 0o600 });
     writeHarnessGrant(store, subcontractorPaths(store), key, at, { capability: "seat.read",
       identity: { instance, conductorName, workspaceId }, expiresAt: new Date(Date.now() + 60_000).toISOString() });
     const streams = captureStreams(workspace);
     const result = await runCli(["subcontractor", "seat.read", "--root", root, "--as", instance, "--reason", "synthetic fixture"], streams,
-      { env: { HOME: home, H2A_SESSION_CLASS: "agent", H2A_INSTANCE: instance } });
+      { env: { HOME: home, H2A_SESSION_CLASS: "agent", H2A_INSTANCE: instance }, subcontractorMachineId: machineId });
     assert.equal(result, 0, streams.stderrText || streams.stdoutText);
     assert.deepEqual(JSON.parse(streams.stdoutText), { cap: 0, assigned: 0, free: {}, seats: [] });
   } finally {

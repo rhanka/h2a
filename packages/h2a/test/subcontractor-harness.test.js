@@ -10,9 +10,9 @@ import { identityKeyPaths } from '../dist/runtime/identity/live.js';
 import { ensureDurableDirectory } from '../dist/runtime/identity/durable.js';
 import { readOperatorJournal } from '../dist/runtime/identity/operator-grant.js';
 import { createMcpServer } from '../dist/runtime/mcp/server.js';
-import { deriveTrustWorkspaceId, readTrustMachineId } from '../dist/runtime/onboarding-core.js';
+import { deriveTrustWorkspaceId } from '../dist/runtime/onboarding-core.js';
 import { resolveConductorTrustContextSync } from '@sentropic/h2a-runtime/conductor-trust';
-import { subcontractorPaths, writeHarnessGrant } from '../dist/runtime/subcontractors/grants.js';
+import { ALL_CAPABILITIES, subcontractorPaths, writeHarnessGrant } from '../dist/runtime/subcontractors/grants.js';
 import { runSubcontractorOperation } from '../dist/runtime/subcontractors/service.js';
 import { fixtureIdentity } from './helpers/identity-proof-fixture.mjs';
 
@@ -26,7 +26,7 @@ const REASON = 'synthetic lot';
 const conductorCaps = ['folder.trust', 'hook.review', 'hook.activate', 'seat.read', 'seat.request', 'seat.release',
   'quota.reserve', 'agent.launch', 'audit.read'];
 
-function fixture(t, machineId = machine) {
+function fixture(t) {
   const stage = process.env.H2A_TEST_STATE_ROOT ?? resolve(import.meta.dirname, '../../../.tmp/subcontractor-tests');
   mkdirSync(stage, { recursive: true });
   const dir = mkdtempSync(join(stage, 'subcontractor-'));
@@ -51,14 +51,15 @@ function fixture(t, machineId = machine) {
   const at = new Date(now).toISOString();
   const expiresAt = new Date(now + 86400000).toISOString();
   const contexts = new Map();
-  const sessionPath = instance => join(root, 'presence', `${instance.split(':').at(-1)}.json`);
+  const sessionPath = instance => join(root, 'presence', `session-${instance.split(':').at(-1)}.json`);
   function addActor(instance, name, path) {
     fixtureIdentity(root, instance, `uuid-${name}`);
     mkdirSync(join(root, 'presence'), { recursive: true });
     const sessionId = `session-${instance.split(':').at(-1)}`;
-    writeFileSync(sessionPath(instance), JSON.stringify({ instance, name, state: 'active', sessionId, heartbeatAt: at,
-      workspace: { id: deriveTrustWorkspaceId(machineId, path), path } }), { mode: 0o600 });
-    const identity = resolveConductorTrustContextSync(env, instance, now, root, machineId, false);
+    writeFileSync(sessionPath(instance), JSON.stringify({ instance, name, state: 'live', sessionId, heartbeatAt: at,
+      startedAt: at, interests: { scopes: [], negotiations: [] }, subscribedTopics: [],
+      workspace: { id: deriveTrustWorkspaceId(machine, path), path, host: 'codex', label: name } }), { mode: 0o600 });
+    const identity = resolveConductorTrustContextSync(env, instance, now, root, machine, false);
     const signer = { instance, privateKeyPem: readFileSync(identityKeyPaths(root, instance).privateKeyPath, 'utf8') };
     contexts.set(instance, { signer, identity, sessionId });
     return signer;
@@ -66,6 +67,11 @@ function fixture(t, machineId = machine) {
   addActor(HOLDER, NAME, workspace);
   addActor(OTHER, 'Other-Conductor', foreign);
   addActor(OFFICER, 'Test-Swarm', control);
+  const attachCli = instance => {
+    const session = JSON.parse(readFileSync(sessionPath(instance), 'utf8'));
+    session.launchContext = { cwd: session.workspace.path, command: 'fixture', nativePty: { session: 'fixture-terminal', cliPid: process.ppid } };
+    writeFileSync(sessionPath(instance), JSON.stringify(session));
+  };
   ensureDurableDirectory(paths.dir);
   const issue = (instance, capability) => writeHarnessGrant(store, paths, owner, at, { identity: contexts.get(instance).identity, capability, expiresAt });
   for (const cap of conductorCaps) issue(HOLDER, cap);
@@ -91,7 +97,7 @@ function fixture(t, machineId = machine) {
       if (enabled) hook.trustStatus = 'trusted';
     },
   };
-  const options = { store, trustDeps: { env, machineId, now: () => now, startLockPath: join(env.XDG_RUNTIME_DIR, 'agy.lock') },
+  const options = { store, trustDeps: { env, machineId: machine, now: () => Date.now(), startLockPath: join(env.XDG_RUNTIME_DIR, 'agy.lock') },
     hooks, channel: 'mcp', launch: async () => {
       launched++;
       worker = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
@@ -100,7 +106,7 @@ function fixture(t, machineId = machine) {
     } };
   const act = (action, args = {}, instance = HOLDER, caller = contexts.get(instance)) =>
     runSubcontractorOperation({ ...options, caller: () => caller }, { action, reason: REASON, ...args });
-  return { dir, root, env, workspace, foreign, control, store, paths, owner, at, contexts, issue, scope, act,
+  return { dir, root, env, workspace, foreign, control, store, paths, owner, at, contexts, issue, scope, act, attachCli, options,
     addActor, sessionPath, get hook() { return hook; }, set hook(value) { hook = value; },
     get calls() { return calls; }, get launched() { return launched; }, get worker() { return worker; } };
 }
@@ -231,26 +237,116 @@ test('identity proof, stale presence, tampered grant and signed revocation all f
   await assertDenied(x.act('seat.read'), /no fresh presence/);
 });
 
-test('the CLI and MCP dispatch use the same evaluator and deny in-scope identity substitution', async t => {
-  const machineId = readTrustMachineId();
-  assert.ok(machineId);
-  const x = fixture(t, machineId);
+async function cli(x, args, options = {}) {
   let out = '';
   let stderr = '';
   const streams = { cwd: () => x.workspace, stdout: { write: value => { out += value; } }, stderr: { write: value => { stderr += value; } } };
-  const cli = await runCli(['subcontractor', 'trust', '--as', HOLDER, '--root', x.root, '--workspace', x.workspace,
-    '--reason', REASON, '--profile', 'codex'], streams, { env: x.env });
-  assert.equal(cli, 0, stdoutOrError(out, stderr));
-  assert.equal(JSON.parse(out).trust, 'trusted');
-  const saved = Object.fromEntries(Object.keys(x.env).map(key => [key, process.env[key]]));
-  Object.assign(process.env, x.env);
-  t.after(() => {
-    for (const [key, value] of Object.entries(saved)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  });
-  const server = createMcpServer({ root: x.root, workspaceRoot: x.workspace, store: x.store, sendContext: x.contexts.get(HOLDER).signer });
+  const code = await runCli(['subcontractor', ...args, '--root', x.root, '--reason', REASON], streams,
+    { env: x.env, subcontractorMachineId: machine, ...options });
+  return { code, out, stderr };
+}
+
+function ownerCli(x, args) {
+  const ownerFile = join(x.dir, 'fixture-owner.pem');
+  writeFileSync(ownerFile, x.owner, { mode: 0o600 });
+  return cli(x, [...args, '--owner-key', ownerFile], { env: { ...x.env, H2A_SESSION_CLASS: undefined },
+    ttys: { stdin: true, stdout: true } });
+}
+
+function mcp(x, options = {}) {
+  return createMcpServer({ root: x.root, workspaceRoot: x.workspace, store: x.store,
+    sendContext: x.contexts.get(HOLDER).signer, subcontractor: { trustDeps: x.options.trustDeps, hooks: x.options.hooks }, ...options });
+}
+
+test('the CLI signer belongs to the calling session even without H2A_INSTANCE', async t => {
+  const x = fixture(t);
+  x.attachCli(OTHER);
+  for (const env of [x.env, { ...x.env, H2A_INSTANCE: HOLDER }]) {
+    const refusal = await cli(x, ['seat.read', '--as', HOLDER], { env });
+    assert.equal(refusal.code, 1);
+    assert.match(JSON.parse(refusal.out).error, /live signing session/);
+  }
+  const own = await cli(x, ['audit']);
+  assert.equal(own.code, 0, own.stderr || own.out);
+  assert.deepEqual(JSON.parse(own.out).events, []);
+});
+
+test('h2a_run and subcontractor launch share seat, hook and journal admission', async t => {
+  const x = fixture(t);
+  const delegation = { origin: 'mcp:h2a_run', delegatorInstance: HOLDER, delegatorTmuxSession: 'fixture-terminal' };
+  const server = mcp(x, { delegationContext: () => delegation, runExecutor: request => {
+    assert.deepEqual(request.delegation, delegation);
+    return x.options.launch(request);
+  } });
+  const profile = 'codex';
+  const name = 'fixture-run';
+  assert.equal((await x.act('trust', { profile })).trust, 'trusted');
+  const seat = await x.act('seat.request', { profile, name });
+  const args = { profile, name, workspace: x.workspace, prompt: 'Fictitious instruction', background: true, gateway: 'off' };
+  await assertDenied(server.callTool('h2a_run', args), /Swarm-assigned/);
+  assert.equal((await x.act('seat.apply', { lease: seat.id }, OFFICER)).state, 'assigned');
+  await assertDenied(server.callTool('h2a_run', args), /review and activation/);
+  assert.equal(x.launched, 0);
+  const hook = { profile, key: x.hook.key, digest: x.hook.currentHash };
+  assert.equal((await x.act('hooks.approve', hook)).decision, 'approved');
+  assert.equal((await x.act('hooks.activate', hook)).native, 'trusted');
+  assert.equal((await server.callTool('h2a_run', args)).state, 'started');
+  assert.equal((await server.callTool('h2a_subcontractor_launch', { lease: seat.id, prompt: args.prompt, reason: REASON })).state, 'started');
+  assert.equal(x.launched, 1);
+  const events = (await x.act('audit')).events.filter(event => event.action === 'launch');
+  assert.deepEqual(events.map(event => event.phase), ['denied', 'denied', 'admitted', 'applied', 'applied']);
+  assert.ok(events.every(event => event.channel === 'mcp' && event.workspaceScope === x.scope));
+  assert.equal(events[3].after.lease, seat.id);
+});
+
+test('scoped audit shows owner changes and unreadable instructions and authenticates seat results', async t => {
+  const x = fixture(t);
+  x.attachCli(HOLDER);
+  const issued = await ownerCli(x, ['grant', '--as', HOLDER, '--capability', 'folder.trust', '--expires', new Date(Date.now() + 60_000).toISOString()]);
+  assert.equal(issued.code, 0, issued.stderr || issued.out);
+  const grant = JSON.parse(issued.out);
+  const revoked = await ownerCli(x, ['revoke', '--grant-id', grant.id]);
+  assert.equal(revoked.code, 0, revoked.stderr || revoked.out);
+  const missing = await cli(x, ['launch', '--lease', 'fixture-seat', '--prompt-file', join(x.dir, 'missing-instruction')]);
+  assert.equal(missing.code, 1);
+  assert.match(JSON.parse(missing.out).error, /instruction file/);
+  const audit = (await x.act('audit')).events;
+  assert.deepEqual(audit.filter(event => event.action.startsWith('owner.')).map(event => [event.action, event.phase, event.workspaceScope]), [
+    ['owner.grant', 'admitted', x.scope], ['owner.grant', 'applied', x.scope],
+    ['owner.revoke', 'admitted', x.scope], ['owner.revoke', 'applied', x.scope],
+  ]);
+  assert.match(audit.find(event => event.action === 'launch' && event.phase === 'denied').after.error, /instruction file/);
+  assert.deepEqual((await x.act('audit', {}, OTHER)).events, []);
+
+  const seat = await x.act('seat.request', { profile: 'codex', name: 'fixture-seat' });
+  assert.deepEqual((await x.act('seat.read')).seats, [seat]);
+  const events = readOperatorJournal(x.paths.audit);
+  events.find(event => event.action === 'seat.request' && event.phase === 'applied').after.units += 1;
+  writeFileSync(x.paths.audit, events.map(event => JSON.stringify(event)).join('\n') + '\n');
+  await assertDenied(x.act('seat.read'), /seat audit state failed authentication/);
+  await assertDenied(x.act('seat.apply', { lease: seat.id }, OFFICER), /seat audit state failed authentication/);
+});
+
+test('future spending and publication capabilities stay in the catalogue without signed exercise', async t => {
+  const x = fixture(t);
+  const catalogueOnly = ['budget.spend', 'publish.page', 'publish.artifact', 'publish.external'];
+  const before = readFileSync(x.paths.grants, 'utf8');
+  for (const capability of catalogueOnly) {
+    assert.ok(ALL_CAPABILITIES.includes(capability));
+    const result = await ownerCli(x, ['grant', '--as', HOLDER, '--capability', capability, '--expires', new Date(Date.now() + 60_000).toISOString()]);
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, /exercisable --capability/);
+  }
+  assert.equal(readFileSync(x.paths.grants, 'utf8'), before);
+});
+
+test('the CLI and MCP share the evaluator with a fictitious machine identity', async t => {
+  const x = fixture(t);
+  x.attachCli(HOLDER);
+  const result = await cli(x, ['trust', '--as', HOLDER, '--workspace', x.workspace, '--profile', 'codex']);
+  assert.equal(result.code, 0, result.stderr || result.out);
+  assert.equal(JSON.parse(result.out).trust, 'trusted');
+  const server = mcp(x);
   const names = server.listTools().map(tool => tool.name);
   assert.ok(names.includes('h2a_trust') && names.includes('h2a_subcontractor_launch'));
   await assertDenied(server.callTool('h2a_trust', { workspace: x.foreign, reason: REASON, profile: 'codex', as: OTHER }), /outside/);
@@ -258,5 +354,3 @@ test('the CLI and MCP dispatch use the same evaluator and deny in-scope identity
   assert.ok(audit.events.some(event => event.channel === 'cli' && event.phase === 'applied'));
   assert.ok(audit.events.some(event => event.channel === 'mcp' && event.phase === 'denied'));
 });
-
-function stdoutOrError(stdout, stderr) { return stderr || stdout; }
