@@ -1,5 +1,5 @@
 import {
-  opendirSync, readFileSync, readlinkSync, readSync, type Stats, statSync,
+  lstatSync, opendirSync, readFileSync, readlinkSync, readSync, type Stats, statSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -184,11 +184,11 @@ function procSources(row: UnmanagedLiveSession, base: string, roots: readonly st
   };
 }
 
-function usingEntries(path: string, visit: (name: string, directory: boolean) => void, deadline: number): boolean {
+function usingEntries(path: string, visit: (name: string, directory: boolean) => void, deadline: number, limit = 2_048): boolean {
   const dir = (() => { try { return opendirSync(path); } catch { return undefined; } })();
   if (!dir) return true;
   try {
-    for (let count = 0; count < 2_048 && performance.now() < deadline; count += 1) {
+    for (let count = 0; count < limit && performance.now() < deadline; count += 1) {
       const entry = dir.readSync();
       if (!entry) return true;
       if (entry.isFile() || entry.isDirectory() || entry.isSymbolicLink()) visit(entry.name, entry.isDirectory());
@@ -267,9 +267,17 @@ function claudePidConversation(row: UnmanagedLiveSession, started: number | unde
   return undefined;
 }
 
-export function claudeSubagentTranscripts(
+export type ClaudeSubagentTarget = Extract<TranscriptTarget, { conversationId: string }>;
+export type ClaudeSubagentEvidence = Readonly<{ target: ClaudeSubagentTarget; lastProgressAt: number }>;
+
+/**
+ * Collector (`pane-core/node`, subagent dirs): every child transcript of a
+ * parent conversation with its last write. It reads names and file times only;
+ * content goes through the store guard (`claudeSubagentMeta`, the reader).
+ */
+export function claudeSubagentEvidence(
   cwd: string, parentId: string | undefined, row: UnmanagedLiveSession | undefined, options: TranscriptEnvironment,
-): Array<Extract<TranscriptTarget, { conversationId: string }>> {
+): ClaudeSubagentEvidence[] {
   const proc = options.proc ?? "/proc";
   const roots = rootsFor("claude", cwd, options);
   if (!parentId && row && currentProcess(row, proc)) {
@@ -278,17 +286,28 @@ export function claudeSubagentTranscripts(
   }
   if (!parentId || !SAFE_ID.test(parentId)) return [];
   const parentConversationId = parentId;
-  const children: Array<Extract<TranscriptTarget, { conversationId: string }>> = [];
+  const children: ClaudeSubagentEvidence[] = [];
   for (const root of roots) {
     const dir = join(root, parentId, "subagents");
     usingEntries(dir, (name, directory) => {
       const id = /^agent-([a-z\d_-]{1,100})\.jsonl$/i.exec(name)?.[1];
-      if (!directory && id && children.length < 64 && sourceAt(join(dir, name), "jsonl", roots)) {
-        children.push({ tool: "claude", cwd, conversationId: id, parentConversationId });
+      if (directory || !id) return;
+      const stat = (() => { try { return lstatSync(join(dir, name)); } catch { return undefined; } })();
+      if (stat?.isFile() && stat.uid === process.getuid?.()) {
+        children.push({ target: { tool: "claude", cwd, conversationId: id, parentConversationId }, lastProgressAt: stat.mtimeMs });
       }
-    }, performance.now() + 25);
+    }, performance.now() + 25, 8_192);
   }
-  return children.sort((a, b) => a.conversationId.localeCompare(b.conversationId));
+  return children;
+}
+
+/** `agent-<id>.meta.json` beside a child transcript, read through the store guard. */
+export function claudeSubagentMeta(target: ClaudeSubagentTarget, options: TranscriptEnvironment): { description?: string; agentType?: string } {
+  const roots = rootsFor("claude", target.cwd, options);
+  const meta = header(join(roots[0]!, target.parentConversationId ?? "", "subagents", `agent-${target.conversationId}.meta.json`), roots, true);
+  const description = string(meta.description);
+  const agentType = string(meta.agentType);
+  return { ...(description ? { description } : {}), ...(agentType ? { agentType } : {}) };
 }
 
 function discover(
