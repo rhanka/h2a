@@ -8,7 +8,7 @@ type LaneFacts = { intent?: "create" | undefined; ownership?: "managed" | "calle
   lease?: { id: string; generation: number; tree: string; mount: unknown } | undefined;
   /** Host confirmations: `<leaseId>:<generation>` per detached reader, and the merge of the lane's last PR. */
   detached?: string[] | undefined; pr_merged?: boolean | undefined };
-type LaneEvent = { id: string; cwd: string | null } & Partial<Record<"conductor" | "scope" | "created_at" | "close_reason", string | undefined>> & LaneFacts;
+export type LaneEvent = { id: string; cwd: string | null } & Partial<Record<"conductor" | "scope" | "created_at" | "close_reason", string | undefined>> & LaneFacts;
 /** Journal key of a checkout that may not exist yet, spelled as Git will report it once created. */
 const plannedWorktree = (cwd: string) => { try { return join(realpathSync(dirname(cwd)), basename(cwd)); } catch { return cwd; } };
 export function recordLane(event: LaneEvent, root?: string): void {
@@ -40,19 +40,39 @@ export function journalLaneIntent(lane: LaneEvent & { cwd: string }, root?: stri
   if (!prior) recordLane({ ...lane, intent: "create", ownership: "managed", generation: 1 }, root);
   return prior !== undefined && existsSync(join(lane.cwd, ".git"));
 }
+function parseLane(line: string): LaneRow | undefined {
+  try {
+    const row = JSON.parse(line);
+    if (typeof row?.id === "string" && row.owner && typeof row.owner === "object") return row;
+  } catch { /* Cut or foreign line. */ }
+  return undefined;
+}
 export function queryLanes(workspace?: string, root = dirname(resolveConfigPath())) {
   let contents: string;
   try { contents = readFileSync(join(root, "lanes.jsonl"), "utf8"); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; contents = ""; }
   const byLane = new Map<string, LaneRow>();
-  for (const line of contents.split("\n").slice(0, -1)) {
-    const row: LaneRow = JSON.parse(line);
+  let unknown = 0;
+  for (const line of contents.split("\n")) {
+    if (!line) continue;
+    let row = parseLane(line);
+    if (!row) {
+      // An interrupted append leaves a cut line and the next record lands right after it: count the cut, keep that record.
+      unknown++;
+      const next = line.lastIndexOf('{"id":');
+      if (next > 0) row = parseLane(line.slice(next));
+      if (!row) continue;
+    }
     const key = JSON.stringify([row.id, row.worktree]), prior = byLane.get(key);
+    // The first close is the lane's closing record: a later one (session end after the job outcome, final close) keeps
+    // closed_at and close_reason and can only end resumability.
+    const first = prior?.closed_at && row.closed_at ? prior : undefined;
     // A lease or a confirmation adds a fact to the lane without reopening or closing it.
-    const fact = prior && (row.lease ?? row.detached ?? row.pr_merged) !== undefined ? prior : undefined;
+    const fact = first ?? (prior && (row.lease ?? row.detached ?? row.pr_merged) !== undefined ? prior : undefined);
     byLane.set(key, { ...(fact ?? (prior && row.closed_at ? { ...row, owner: prior.owner, branch: row.branch ?? prior.branch, pr: row.pr ?? prior.pr, created_at: prior.created_at } : row)),
       ownership: row.ownership ?? prior?.ownership, generation: row.generation ?? prior?.generation, lease: row.lease ?? prior?.lease,
-      detached: [...(prior?.detached ?? []), ...(row.detached ?? [])], pr_merged: row.pr_merged ?? prior?.pr_merged });
+      detached: [...(prior?.detached ?? []), ...(row.detached ?? [])], pr_merged: row.pr_merged ?? prior?.pr_merged,
+      ...(first && { resume_possible: first.resume_possible && row.resume_possible }) });
   }
   const installs = new Set<string>();
   const lanes = [...byLane.values()].flatMap(row => {
@@ -66,5 +86,5 @@ export function queryLanes(workspace?: string, root = dirname(resolveConfigPath(
     } catch { /* Missing or inaccessible installation. */ }
     return [{ ...row, state: row.closed_at ? collected ? "closed" : "closed-uncollected" : row.intent ? "intent" : "open", disposable: false }];
   });
-  return { installations: installs.size, lanes };
+  return { installations: installs.size, lanes, unknown };
 }
