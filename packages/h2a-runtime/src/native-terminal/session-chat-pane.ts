@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { stationSessionChat } from "../sentropic/session-chat.js";
+import { SessionChatError, stationSessionChat } from "../sentropic/session-chat.js";
 import type { SessionTurnAddress, SessionTurnEvent, SessionTurnMeter } from "../sentropic/session-turn-wire.js";
 import type { RightPanelOverlay } from "./right-panel.js";
 const terminalLabels = { final: "Completed", cancelled: "Cancelled", exhausted: "Limit exhausted", failed: "Failed" };
@@ -89,11 +89,19 @@ export function openSessionChat(cwd: string | undefined, env: NodeJS.ProcessEnv,
         return true;
       }
       if (!ready || busy) return true;
+      if (event.type === "interrupt" && pending) {
+        // The mesh may hold a turn it never acknowledged: abandoning it also cancels it, best effort (unknown turn = 404).
+        const { turnId } = pending;
+        pending = undefined;
+        status = "Submission abandoned · Enter to send";
+        void connection.then(({ transport, address }) => transport.cancel({ ...address, turnId })).catch(() => {});
+        return true;
+      }
       if (event.type === "char") draft += event.char;
       if (event.type === "backspace") draft = draft.slice(0, -1);
       if (event.type === "enter" && draft) {
         pending ??= { turnId: randomUUID(), task: draft };
-        if (pending.task !== draft) { status = "Turn input conflict"; return true; }
+        if (pending.task !== draft) { status = "Turn input conflict · Ctrl-C to abandon"; return true; }
         const { turnId, task } = pending;
         busy = true;
         void connection.then(async ({ transport, address }) => {
@@ -106,7 +114,13 @@ export function openSessionChat(cwd: string | undefined, env: NodeJS.ProcessEnv,
           draft = output = "";
           meter = undefined;
           follow();
-        }).catch(refused).finally(() => { busy = false; paint(); });
+        }).catch(error => {
+          // A typed 4xx is a definitive refusal: nothing was accepted, so the draft is free for a new turn.
+          if (error instanceof SessionChatError && typeof error.code === "number" && error.code >= 400 && error.code < 500) pending = undefined;
+          refused(error);
+          // Anything else may have been accepted: keep the turn id for an identical replay, or let the user abandon it.
+          if (pending) status += " · Enter to retry · Ctrl-C to abandon";
+        }).finally(() => { busy = false; paint(); });
       }
       return true;
     },
