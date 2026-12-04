@@ -819,6 +819,8 @@ export type ResolveCwdOpts = {
   /** Explicit cwd override (`--cwd`): used as-is, no worktree. */
   explicitCwd?: string;
   scratchpad?: string;
+  /** Journals the create intent before the checkout. True adopts the checkout a prior attempt journaled. */
+  intent?: (jobId: string, worktree: string) => boolean;
   isGitRepo?: GitProbe;
   runGit?: Runner;
   mkdir?: (p: string) => void;
@@ -858,6 +860,8 @@ export function resolveJobCwd(
   const dir = jobDir(originCwd, jobId, opts.scratchpad);
   const wt = assertWorkPath(join(dir, "wt"));
   (opts.mkdir ?? ((p) => mkdirSync(p, { recursive: true })))(dir);
+  // A replayed intent adopts its checkout: a retry never allocates a second lane.
+  if (opts.intent?.(jobId, wt)) return { runCwd: wt, isolated: true };
   const run = opts.runGit ?? defaultRunGit;
   // Detached worktree on current HEAD — a fresh, independent file tree.
   const r = run("git", ["worktree", "add", "--detach", wt, "HEAD"], originCwd);
