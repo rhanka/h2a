@@ -27,6 +27,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { NativeTerminalRequestTimeoutError } from "./client.js";
+import { openSessionChat } from "./session-chat-pane.js";
 import type { NativeTerminalClient } from "./client.js";
 import {
   collectNativeInventory,
@@ -3227,6 +3228,9 @@ class Station {
         this.#bar?.onRightPanelGeometryChange();
         this.#liveView()?.sendChildResize();
         this.#refreshTranscript(true);
+      } else if (action.type === "open-chat") {
+        const env = this.#options.panel?.env ?? process.env;
+        this.#panel.setOverlay(openSessionChat(action.cwd, env, () => this.#panel.paint(), () => this.#panel.setOverlay(undefined), wrapText));
       } else if (action.type === "close-transcript") {
         this.#closeTranscript();
       } else if (action.type === "transcript-page") {

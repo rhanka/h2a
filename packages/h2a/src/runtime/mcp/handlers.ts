@@ -1,5 +1,4 @@
-import { readFileSync, realpathSync } from "node:fs";
-import { hostname } from "node:os";
+import { readFileSync } from "node:fs";
 
 import {
   H2A_ACTIVITY_WINDOW_DEFAULT_MS,
@@ -15,7 +14,6 @@ import {
   canAttestComprehension,
   computeHash,
   createEnvelope,
-  deriveWorkspaceId,
   effectiveOrgInstances,
   isComprehensionAttestation,
   nhiAttestationEnvelope,
@@ -38,22 +36,13 @@ import {
   type H2AWorkspaceRef
 } from "@sentropic/h2a";
 
-function mcpReadMachineId(): string {
-  for (const p of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
-    try {
-      const id = readFileSync(p, "utf8").trim();
-      if (id.length > 0) return id;
-    } catch { /* try next */ }
-  }
-  return hostname() || "unknown-machine";
-}
-
 import {
   listBlockages,
   raiseBlockage,
   resolveBlockage
 } from "../blockage/registry.js";
 import { conductorFor } from "../governance/conductor.js";
+import { resolveLocalWorkspace } from "../identity/workspace-id.js";
 import { appendConductorClaim } from "../governance/claims.js";
 import {
   conductorLaunchCheck,
@@ -1229,6 +1218,14 @@ export function handleBlockageResolve(
   }
 }
 
+function conductorWorkspaceId(args?: { workspaceId?: string; workspacePath?: string }): string | undefined {
+  if (typeof args?.workspaceId === "string" && args.workspaceId.length > 0) return args.workspaceId;
+  if (typeof args?.workspacePath === "string" && args.workspacePath.length > 0) {
+    return resolveLocalWorkspace(args.workspacePath).id;
+  }
+  return undefined;
+}
+
 /**
  * h2a_conductor — resolve the live conductor/owner of a workspace (WP-G1).
  * Mirrors `h2a conductor` CLI. Read-only.
@@ -1237,15 +1234,7 @@ export function handleConductor(
   root: string,
   args: { workspaceId?: string; workspacePath?: string } | undefined
 ): McpToolResult | McpErrorResult {
-  let workspaceId: string | undefined;
-
-  if (typeof args?.workspaceId === "string" && args.workspaceId.length > 0) {
-    workspaceId = args.workspaceId;
-  } else if (typeof args?.workspacePath === "string" && args.workspacePath.length > 0) {
-    let realPath = args.workspacePath;
-    try { realPath = realpathSync(realPath); } catch { /* use as-is */ }
-    workspaceId = deriveWorkspaceId({ machineId: mcpReadMachineId(), path: realPath });
-  }
+  const workspaceId = conductorWorkspaceId(args);
 
   if (!workspaceId) {
     return { error: "h2a_conductor: provide workspaceId or workspacePath" };
@@ -1271,14 +1260,7 @@ export function handleConductorClaim(
     return { error: "h2a_conductor_claim: missing 'instance'" };
   }
 
-  let workspaceId: string | undefined;
-  if (typeof args.workspaceId === "string" && args.workspaceId.length > 0) {
-    workspaceId = args.workspaceId;
-  } else if (typeof args.workspacePath === "string" && args.workspacePath.length > 0) {
-    let realPath = args.workspacePath;
-    try { realPath = realpathSync(realPath); } catch { /* use as-is */ }
-    workspaceId = deriveWorkspaceId({ machineId: mcpReadMachineId(), path: realPath });
-  }
+  const workspaceId = conductorWorkspaceId(args);
 
   if (!workspaceId) {
     return { error: "h2a_conductor_claim: provide workspaceId or workspacePath" };
@@ -1310,14 +1292,7 @@ export function handleConductorRelease(
     return { error: "h2a_conductor_release: missing 'instance'" };
   }
 
-  let workspaceId: string | undefined;
-  if (typeof args.workspaceId === "string" && args.workspaceId.length > 0) {
-    workspaceId = args.workspaceId;
-  } else if (typeof args.workspacePath === "string" && args.workspacePath.length > 0) {
-    let realPath = args.workspacePath;
-    try { realPath = realpathSync(realPath); } catch { /* use as-is */ }
-    workspaceId = deriveWorkspaceId({ machineId: mcpReadMachineId(), path: realPath });
-  }
+  const workspaceId = conductorWorkspaceId(args);
 
   if (!workspaceId) {
     return { error: "h2a_conductor_release: provide workspaceId or workspacePath" };
@@ -1349,15 +1324,7 @@ export function handleConductorLaunchCheck(
   root: string,
   args: { workspaceId?: string; workspacePath?: string; idleMs?: number } | undefined
 ): McpToolResult | McpErrorResult {
-  let workspaceId: string | undefined;
-
-  if (typeof args?.workspaceId === "string" && args.workspaceId.length > 0) {
-    workspaceId = args.workspaceId;
-  } else if (typeof args?.workspacePath === "string" && args.workspacePath.length > 0) {
-    let realPath = args.workspacePath;
-    try { realPath = realpathSync(realPath); } catch { /* use as-is */ }
-    workspaceId = deriveWorkspaceId({ machineId: mcpReadMachineId(), path: realPath });
-  }
+  const workspaceId = conductorWorkspaceId(args);
 
   if (!workspaceId) {
     return { error: "h2a_conductor_launch_check: provide workspaceId or workspacePath" };
@@ -1385,15 +1352,7 @@ export async function handleConductorLaunchCheckAsync(
   root: string,
   args: { workspaceId?: string; workspacePath?: string; idleMs?: number } | undefined
 ): Promise<McpToolResult | McpErrorResult> {
-  let workspaceId: string | undefined;
-
-  if (typeof args?.workspaceId === "string" && args.workspaceId.length > 0) {
-    workspaceId = args.workspaceId;
-  } else if (typeof args?.workspacePath === "string" && args.workspacePath.length > 0) {
-    let realPath = args.workspacePath;
-    try { realPath = realpathSync(realPath); } catch { /* use as-is */ }
-    workspaceId = deriveWorkspaceId({ machineId: mcpReadMachineId(), path: realPath });
-  }
+  const workspaceId = conductorWorkspaceId(args);
 
   if (!workspaceId) {
     return { error: "h2a_conductor_launch_check: provide workspaceId or workspacePath" };
@@ -1424,14 +1383,7 @@ export async function handleConductorLaunchCheckAsync(
 export async function prefetchConductorTrackActivityAsync(
   args: { workspaceId?: string; workspacePath?: string; idleMs?: number } | undefined
 ): Promise<{ runTrackActivity: NonNullable<ConductorLaunchCheckOpts["runTrackActivity"]> } | undefined> {
-  let workspaceId: string | undefined;
-  if (typeof args?.workspaceId === "string" && args.workspaceId.length > 0) {
-    workspaceId = args.workspaceId;
-  } else if (typeof args?.workspacePath === "string" && args.workspacePath.length > 0) {
-    let realPath = args.workspacePath;
-    try { realPath = realpathSync(realPath); } catch { /* use as-is */ }
-    workspaceId = deriveWorkspaceId({ machineId: mcpReadMachineId(), path: realPath });
-  }
+  const workspaceId = conductorWorkspaceId(args);
   if (!workspaceId) return undefined;
 
   let idleMs = 86_400_000;
@@ -1468,14 +1420,7 @@ export function handleConductorLaunch(
 ): McpToolResult | McpErrorResult {
   const root = typeof storeOrRoot === "string" ? storeOrRoot : storeOrRoot.paths.root;
   // Resolve workspace id (mirrors handleConductorLaunchCheck)
-  let workspaceId: string | undefined;
-  if (typeof args?.workspaceId === "string" && args.workspaceId.length > 0) {
-    workspaceId = args.workspaceId;
-  } else if (typeof args?.workspacePath === "string" && args.workspacePath.length > 0) {
-    let realPath = args.workspacePath;
-    try { realPath = realpathSync(realPath); } catch { /* use as-is */ }
-    workspaceId = deriveWorkspaceId({ machineId: mcpReadMachineId(), path: realPath });
-  }
+  const workspaceId = conductorWorkspaceId(args);
 
   if (!workspaceId) {
     return { error: "h2a_conductor_launch: provide workspaceId or workspacePath" };

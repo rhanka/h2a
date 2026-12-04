@@ -297,7 +297,15 @@ export async function runNativeTerminalHostProcess(argv: ReadonlyArray<string>):
     cause = "startupError";
     journal.write({ event: "startupError", ...identity(), error: "[REDACTED]",
       stack: error instanceof Error ? error.stack : undefined, codePath });
+    // A losing publisher also owns a writer. Flush its exit observation and
+    // settle it before returning the refusal to the caller.
+    if (!exitJournalled) {
+      exitJournalled = true;
+      const exitCode = error instanceof NativeTerminalPublicationRefusal ? error.exitCode : 1;
+      journal.write({ event: "exit", ...identity(), exitCode, cause });
+    }
     await journal.flush();
+    await journal.settle({ terminate: true });
     throw error;
   }
 }

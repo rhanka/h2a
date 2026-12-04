@@ -16,8 +16,9 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -27,10 +28,13 @@ import {
   conductorFor,
   createLocalStore,
   createMcpServer,
+  deriveWorkspaceId,
   listConductorClaims,
   runCli,
   writePresence
 } from "../dist/index.js";
+import { durableWorkspaceId } from "../dist/runtime/identity/workspace-id.js";
+import { qualificationRoot, qualifiedEnvironment } from "./helpers/qual-env.js";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -81,6 +85,45 @@ function registerInstance(store, id, roles) {
     createdAt: new Date().toISOString()
   });
 }
+
+test("an rc.11 path claim keeps its rank after upgrade and a path release cancels it", t => {
+  mkdirSync(qualificationRoot, { recursive: true });
+  const checkout = realpathSync(mkdtempSync(join(qualificationRoot, "claim-upgrade-")));
+  t.after(() => rmSync(checkout, { recursive: true, force: true }));
+  const env = qualifiedEnvironment(checkout);
+  const git = (...args) => execFileSync("git", args, { cwd: checkout, env, stdio: "pipe" });
+  git("init", "-q");
+  git("-c", "user.name=Test Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "fixture");
+
+  const root = join(checkout, ".h2a");
+  const store = createLocalStore({ root });
+  const workspaceId = durableWorkspaceId(checkout);
+  assert.match(workspaceId, /^ws:[a-f0-9]{64}$/);
+  const machineId = ["/etc/machine-id", "/var/lib/dbus/machine-id"]
+    .map(path => {
+      try { return readFileSync(path, "utf8").trim(); } catch { return ""; }
+    })
+    .find(Boolean) || hostname() || "unknown-machine";
+  const legacyId = deriveWorkspaceId({ machineId, path: checkout });
+  const first = "claude:first:aaaaaaaaaaaa";
+  const second = "codex:second:bbbbbbbbbbbb";
+  for (const instance of [first, second]) {
+    writePresence(root, makeSession({ instance, workspace: { id: workspaceId, path: checkout, host: "claude", label: "fixture" } }));
+  }
+  appendConductorClaim(root, { type: "claim", workspaceId: legacyId, instance: first, at: "2026-01-01T00:01:00.000Z" });
+  appendConductorClaim(root, { type: "claim", workspaceId, instance: second, at: "2026-01-01T00:02:00.000Z" });
+  // A delayed older release cannot erase the first claim across ids.
+  appendConductorClaim(root, { type: "release", workspaceId, instance: first, at: "2026-01-01T00:00:00.000Z" });
+  const mcp = createMcpServer({ root, store });
+  const call = args => mcp.callTool("h2a_conductor", args);
+  assert.equal(call({ workspacePath: checkout }).conductor, first);
+  assert.equal(call({ workspaceId }).conductor, first);
+
+  const streams = captureStreams(checkout);
+  assert.equal(runCli(["conductor", "release", "--instance", first, "--workspace", checkout, "--root", root], streams), 0);
+  assert.equal(JSON.parse(streams.stdoutText).conductor, second);
+  assert.equal(call({ workspaceId }).conductor, second);
+});
 
 // ---------------------------------------------------------------------------
 // Test 1: Claim then release → no active claim
