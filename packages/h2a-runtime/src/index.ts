@@ -13207,6 +13207,12 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         return process.exitCode;
       }
     }
+    // Q2-1 on resume: an agent may only resume a conversation it owns.
+    if (err instanceof ForeignResumeRefusedError) {
+      process.stderr.write(`[h2a] ${err.message}\n`);
+      process.exitCode = 2;
+      return 2;
+    }
     throw err;
   }
   const code = process.exitCode;
@@ -13244,6 +13250,7 @@ export { main as dispatchH2a, launchVibeHeadless, queryLanes };
 /** @deprecated Compatibility for older h2a cores; new cores require dispatchH2a. */
 export { main as dispatch };
 export { ensureCentralMcp } from "./central-mcp.js";
+export { registerResumeIdentityProvider } from "./launch-identity.js";
 
 /** Offline five-CLI seat contract and run-scoped materialization. */
 export * from "./cli-seat-fixtures.js";

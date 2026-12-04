@@ -697,7 +697,7 @@ export function prepareLoopLaunchAuth(
     const issued = issueDaemonLaunchReceipt(runtimeDir, {
       daemonKind: "loop-engine",
       allowedVerb: invocation.args[insertAt] ?? "run",
-      delegatorInstance: "loop-engine",
+      delegatorInstance: "daemon:loop-engine",
       delegationOrigin: "loop-engine",
       sessionClass: "background",
       targetProfile: spec.profile,

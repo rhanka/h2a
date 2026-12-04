@@ -1071,7 +1071,7 @@ test("Criteria 21-22: MCP resolveMcpTransportAnchorAsync + live.ts sessionAnchor
     host: "claude",
     cwd: ws,
     sessionAnchor: anchorRes.anchor,
-    readers: { homedir: () => stateDir, env: () => ({}), now: () => Date.now() },
+    readers: { homedir: () => stateDir, env: () => undefined, now: () => Date.now() },
   });
   assert.equal(resolved.instance, actorId);
   assert.equal(resolved.action, "reclaim");
@@ -2002,7 +2002,8 @@ test("Criterion 25(c) & NB-1 & Criterion 26(f): --all refusal, forged /tmp runti
       issuerTty: "pts/0",
       expectedUid: uid,
     });
-    const startAt = Date.now() + 80;
+    // Above Node start plus dist import, so both children are waiting at the barrier.
+    const startAt = Date.now() + 700;
     const [r1, r2] = await Promise.all([raceWorker(startAt), raceWorker(startAt)]);
     const successes = [r1, r2].filter((r) => r.ok === true);
     const failures = [r1, r2].filter((r) => r.ok === false);

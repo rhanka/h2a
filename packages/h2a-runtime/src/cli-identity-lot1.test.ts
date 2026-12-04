@@ -55,8 +55,10 @@ import {
 import { buildSessionExecWrapperCommandLine } from "./session-exec-wrapper.js";
 import {
   checkCallerOwnsTargetSession,
+  ForeignResumeRefusedError,
   lookupBoundResumeIdentity,
   prepareSessionIdentityLaunch,
+  provesResumeKey,
   resolveLaunchSessionIdentity,
   resolveRuntimeDirForLauncher,
 } from "./launch-identity.js";
@@ -611,6 +613,87 @@ describe("CLI identity lot 1.1+1.2 runtime primitives", () => {
       storeRoot,
     });
     expect(unbacked.kind).toBe("mint");
+  });
+
+  it("fix2 & NB-r2-1/2/9: a resume reuses only a proven login and refuses a foreign conversation to an agent", () => {
+    const storeRoot = mkdtempSync(join(SCRATCH, "resume-own-store-"));
+    for (const dir of ["identity", "keys", "registry"]) {
+      mkdirSync(join(storeRoot, dir), { recursive: true, mode: 0o700 });
+    }
+    const env = { HOME: storeRoot, XDG_STATE_HOME: join(storeRoot, "state"), H2A_ROOT: storeRoot };
+    const enroll = (label: string) => {
+      const agentUuid = randomUUID();
+      const actorId = `claude:${label}:${agentUuid.replace(/-/g, "").slice(0, 12)}`;
+      const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+      const pubPem = publicKey.export({ format: "pem", type: "spki" }).toString();
+      const keyFile = join(storeRoot, "keys", `${actorId.replace(/[:/]/g, "-")}.key.pem`);
+      writeFileSync(keyFile, privateKey.export({ format: "pem", type: "pkcs8" }).toString(), { mode: 0o600 });
+      writeFileSync(keyFile.replace(/\.key\.pem$/, ".pub.pem"), pubPem, { mode: 0o600 });
+      writeFileSync(
+        join(storeRoot, "registry", "instances.jsonl"),
+        `${JSON.stringify({ id: actorId, instance: actorId, agentUuid, publicKeys: [pubPem] })}\n`,
+        { flag: "a" },
+      );
+      return { actorId, agentUuid, pubPem, keyFile };
+    };
+    const lead = enroll("lead");
+    const worker = enroll("worker");
+    const stranger = "claude:stranger:000000000000";
+    const base = {
+      host: "claude",
+      label: "sess",
+      sessionClass: "background" as const,
+      invocationMode: "interactive" as const,
+      storeRoot,
+      env,
+    };
+    const asLead = { actorId: lead.actorId, sessionKey: "sess_lead_key_00000001", isAgent: true };
+    const asOwner = { actorId: null, sessionKey: null, isAgent: false };
+
+    // Own conversation: the resolved login is the verified caller.
+    expect(
+      resolveLaunchSessionIdentity({
+        ...base, hostSessionId: "conv-lead", actorId: lead.actorId, agentUuid: lead.agentUuid, caller: asLead,
+      }),
+    ).toMatchObject({ kind: "reuse", actorId: lead.actorId });
+
+    // Own sub-agent: the recorded delegator is the caller, and it is kept.
+    const sub = resolveLaunchSessionIdentity({
+      ...base, hostSessionId: "conv-worker", actorId: worker.actorId, agentUuid: worker.agentUuid,
+      delegatorInstance: lead.actorId, delegatorSessionKey: "sess_first_launch_0001", caller: asLead,
+    });
+    expect(sub).toMatchObject({
+      kind: "reuse", actorId: worker.actorId,
+      delegatorInstance: lead.actorId, delegatorSessionKey: "sess_first_launch_0001",
+    });
+
+    // Foreign conversation: refused to an agent, open to the owner terminal,
+    // and the resuming caller never replaces the recorded delegator.
+    const foreign = {
+      ...base, hostSessionId: "conv-worker", actorId: worker.actorId, agentUuid: worker.agentUuid,
+      delegatorInstance: stranger,
+    };
+    expect(() => resolveLaunchSessionIdentity({ ...foreign, caller: asLead })).toThrow(ForeignResumeRefusedError);
+    expect(resolveLaunchSessionIdentity({ ...foreign, caller: asOwner })).toMatchObject({
+      kind: "reuse", actorId: worker.actorId, delegatorInstance: stranger,
+    });
+
+    // NB-r2-1: a revoked key event withdraws the proof (keys.jsonl is read).
+    writeFileSync(
+      join(storeRoot, "registry", "keys.jsonl"),
+      `${JSON.stringify({ instance: worker.actorId, type: "revoked", publicKey: worker.pubPem })}\n`,
+    );
+    expect(provesResumeKey(storeRoot, worker.actorId)).toBe(false);
+    expect(provesResumeKey(storeRoot, lead.actorId)).toBe(true);
+    // NB-r2-2: a registry row whose key is not proven is minted afresh, not reused.
+    expect(
+      resolveLaunchSessionIdentity({
+        ...base, hostSessionId: "conv-worker", actorId: worker.actorId, agentUuid: worker.agentUuid, caller: asOwner,
+      }).kind,
+    ).toBe("mint");
+    // NB-r2-1: registration is mandatory, an absent registry proves nothing.
+    rmSync(join(storeRoot, "registry", "instances.jsonl"));
+    expect(provesResumeKey(storeRoot, lead.actorId)).toBe(false);
   });
 
   it("B-2 & NB-3: localRelaunchCommand shape matches h2a-shell and startLocalSession prefix preserves tmux -e vars", () => {
