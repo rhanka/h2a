@@ -122,8 +122,8 @@ import {
   sharedUnmanagedScanCache,
   type UnmanagedSessionProbe,
 } from "./unmanaged-sessions.js";
-import { claudeSubagentEvidence, claudeSubagentMeta, type TranscriptEnvironment, type TranscriptTarget } from "./unmanaged-transcript.js";
-import { orderChildren, subagentDisplayName, subagentLifecycle } from "../pane-core/sessions.js";
+import { claudeSubagentEvidence, claudeSubagentMeta, type ClaudeSubagentEvidence, type TranscriptEnvironment, type TranscriptTarget } from "./unmanaged-transcript.js";
+import { foldAndAge, foldCounterLabel, subagentDisplayName, subagentLifecycle } from "../pane-core/sessions.js";
 import {
   buildRightPanelSnapshot,
   classifyDossierRef,
@@ -3198,17 +3198,30 @@ export function localClaudeChildren(
   process: RightPanelSession["unmanagedProcess"], options: TranscriptEnvironment, nowMs: number,
 ): RightPanelDelegatedChild[] {
   if (tool !== "claude" || !cwd) return [];
-  return orderChildren(claudeSubagentEvidence(cwd, convId, process, options), nowMs).map(({ target, lastProgressAt }) => {
+  const evidence = claudeSubagentEvidence(cwd, convId, process, options);
+  const fold = foldAndAge(evidence, nowMs);
+  const row = ({ target, lastProgressAt }: ClaudeSubagentEvidence, folded: boolean): RightPanelDelegatedChild => {
     const meta = claudeSubagentMeta(target, options);
     const name = { description: missionText(meta.description)?.slice(0, 80), agentType: missionText(meta.agentType)?.slice(0, 40) };
     return {
       id: `claude-subagent:${target.parentConversationId}:${target.conversationId}`,
       label: subagentDisplayName(name, target.conversationId),
       tool: "claude", state: subagentLifecycle({ lastProgressAt }, nowMs).lifecycle === "live" ? "registered" : "done",
-      origin: "claude-subagent", transcriptTarget: target,
+      origin: "claude-subagent", transcriptTarget: target, ...(folded ? { folded: true } : {}),
     };
-  });
+  };
+  const rows = fold.shown.map((child) => row(child, false));
+  if (fold.latestClosedAt === undefined) return rows;
+  // One counter stands for the children closed more than 24 h ago; they stay listed behind it.
+  return [...rows, {
+    id: `claude-subagent-fold:${evidence[0]?.target.parentConversationId}`,
+    label: foldCounterLabel(fold.closed, fold.latestClosedAt, nowMs),
+    tool: "claude", state: "done", origin: "claude-subagent", fold: true,
+  }, ...fold.folded.map((child) => row(child, true))];
 }
+
+/** The bottom bar names the children of the default view: neither the fold counter nor the rows behind it. */
+const inDefaultView = (child: RightPanelDelegatedChild): boolean => child.fold !== true && child.folded !== true;
 
 function missionText(value: string | undefined): string | undefined {
   return value?.replace(/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]+/gu, " ").trim().slice(0, 160) || undefined;
@@ -3711,7 +3724,7 @@ export async function buildLiveRightPanelSnapshot(
           if (deleg.children.length > 0) {
             u.row = {
               ...u.row,
-              delegatedNames: deleg.children.map((ch) => ch.label),
+              delegatedNames: deleg.children.filter(inDefaultView).map((ch) => ch.label),
               delegatedChildren: deleg.children,
             };
           }
@@ -3843,7 +3856,7 @@ export async function buildLiveRightPanelSnapshot(
                   ...(resolvedWs !== undefined ? { workspace: resolvedWs } : {}),
                   ...(children.length > 0
                     ? {
-                        delegatedNames: children.map((ch) => ch.label),
+                        delegatedNames: children.filter(inDefaultView).map((ch) => ch.label),
                         delegatedChildren: children,
                       }
                     : {}),
@@ -4631,7 +4644,7 @@ export async function buildLiveRightPanelSnapshot(
             opts.draftDoubles?.draftCapabilityForSession?.(c.id) ??
             "refused-no-capability",
           draftRecovery: opts.draftDoubles?.draftRecoveryForSession?.(c.id) ?? "none",
-          delegatedNames: deleg.children.map((ch) => ch.label),
+          delegatedNames: deleg.children.filter(inDefaultView).map((ch) => ch.label),
           delegatedChildren: deleg.children,
           delegatedDegraded: deleg.degraded,
           ...(deleg.degradedReason !== undefined

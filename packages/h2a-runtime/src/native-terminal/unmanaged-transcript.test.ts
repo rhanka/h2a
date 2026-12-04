@@ -136,6 +136,11 @@ describe("unmanaged transcript sources", () => {
     expect(rows[0]).toMatchObject({ label: "sub · Map the orchard · Explore", state: "registered", transcriptTarget: { conversationId: "zz-live" } });
     expect(rows[1]).toMatchObject({ label: "sub · closed0", state: "done" });
     expect(rows.some((row) => row.label.includes("linked"))).toBe(false);
+    // 30 hours later every child is closed for more than a day: one counter, the rows behind it.
+    const later = localClaudeChildren("claude", cwd, "parent-a", undefined, { home }, started + 30 * 3_600_000);
+    expect(later[0]).toMatchObject({ id: "claude-subagent-fold:parent-a", label: "▸ 71 closed · latest 1 d", fold: true });
+    expect(later.slice(1)).toHaveLength(64);
+    expect(later[1]).toMatchObject({ label: "sub · Map the orchard · Explore", state: "done", folded: true });
   });
 
   it("stops showing a legacy Antigravity log when another conversation begins in the same file", () => {

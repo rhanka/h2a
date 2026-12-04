@@ -31,6 +31,36 @@ export function orderChildren<T extends SubagentEvidence>(rows: readonly T[], no
   return [...rows].sort((a, b) => live(b) - live(a) || b.lastProgressAt - a.lastProgressAt).slice(0, cap);
 }
 
+/** Closed children leave the default view this long after closing. */
+export const CLOSED_FOLD_AFTER_MS = 24 * 3_600_000;
+
+export type ChildFold<T> = Readonly<{
+  /** Default view: live rows, then rows closed for less than 24 h. */
+  shown: T[];
+  /** Aged closed rows listed behind the counter, within the cap. */
+  folded: T[];
+  /** Every aged closed row, listed or not. */
+  closed: number;
+  latestClosedAt?: number | undefined;
+}>;
+
+/** Fold and age: one counter per parent stands for its children closed more than 24 h ago. */
+export function foldAndAge<T extends SubagentEvidence>(rows: readonly T[], nowMs: number, cap = PANE_CHILD_CAP): ChildFold<T> {
+  const aged = (row: T): boolean => {
+    const state = subagentLifecycle(row, nowMs);
+    return state.lifecycle === "closed" && nowMs - state.closedAt >= CLOSED_FOLD_AFTER_MS;
+  };
+  const sorted = orderChildren(rows, nowMs, rows.length);
+  const kept = sorted.slice(0, cap);
+  const all = sorted.filter(aged);
+  return { shown: kept.filter((row) => !aged(row)), folded: kept.filter(aged), closed: all.length, latestClosedAt: all[0]?.lastProgressAt };
+}
+
+/** The counter row: `▸ 91 closed · latest 12 d`. */
+export function foldCounterLabel(closed: number, latestClosedAt: number, nowMs: number): string {
+  return `▸ ${closed} closed · latest ${Math.floor((nowMs - latestClosedAt) / 86_400_000)} d`;
+}
+
 /** Derived display name, never written back: `sub · <description> · <agentType>`. */
 export function subagentDisplayName(
   meta: Readonly<{ description?: string | undefined; agentType?: string | undefined }>, id: string,
