@@ -53,6 +53,7 @@ import {
   SANDBOX_RECEIPT_PATH,
   SANDBOX_RO_WITNESS_PATH,
   SANDBOX_USAGE_EXIT,
+  SYSTEM_TEMP_MASK_ARGS,
   TEST_OWNER_HOME_ENV,
   TEST_SANDBOX_NONCE_ENV,
   TEST_STATE_BARRIER_ENV,
@@ -61,6 +62,7 @@ import {
   TEST_STATE_ROOT_ENV,
   TEST_STATE_STAGE_ROOT_ENV,
   detectSandboxRole,
+  findCoveringMount,
   isWithinDirectory,
   parseMountInfo,
 } from "./test-sandbox-contract.mjs";
@@ -138,6 +140,7 @@ function selectHostTempBase(env = process.env) {
 }
 
 function probeBwrapNamespace({ unshareNet = false, probeDir }) {
+  const hostTmpDevice = findCoveringMount(parseMountInfo(readFileSync("/proc/self/mountinfo", "utf8")), "/tmp")?.dev;
   const witness = join(probeDir, "probe-ro");
   rmSync(witness, { force: true });
   writeFileSync(witness, "ro\n", { mode: 0o644 });
@@ -155,16 +158,20 @@ function probeBwrapNamespace({ unshareNet = false, probeDir }) {
     "--ro-bind", "/", "/",
     "--dev", "/dev",
     "--proc", "/proc",
+    ...SYSTEM_TEMP_MASK_ARGS,
     "--tmpfs", "/run",
     "--dir", "/run/h2a-test",
     "--bind", rwDir, "/run/h2a-test/r",
     "--ro-bind", witness, "/run/h2a-test/ro-witness",
     "--",
     process.execPath,
+    "--input-type=module",
     "-e",
     `
-      const fs = require('node:fs');
-      const net = require('node:net');
+      import fs from 'node:fs';
+      import net from 'node:net';
+      import { assertPrivateSystemTempMount, parseMountInfo } from ${JSON.stringify(new URL("./test-sandbox-contract.mjs", import.meta.url).href)};
+      assertPrivateSystemTempMount(parseMountInfo(fs.readFileSync('/proc/self/mountinfo', 'utf8')), ${JSON.stringify(hostTmpDevice)});
       try { fs.openSync('/run/h2a-test/ro-witness', fs.constants.O_WRONLY); process.exit(41); }
       catch (e) { if (e.code !== 'EROFS') process.exit(42); }
       const p = '/run/h2a-test/r/.probe-' + process.pid;
@@ -985,7 +992,7 @@ async function main() {
           ? ["--dir", "/run/systemd", "--ro-bind", "/run/systemd/resolve", "/run/systemd/resolve"]
           : []),
         "--remount-ro", "/run",
-        "--tmpfs", "/tmp", "--remount-ro", "/tmp",
+        ...SYSTEM_TEMP_MASK_ARGS,
         ...checkoutArgs,
         ...maskArgs,
         "--chdir", REPO_ROOT,
@@ -1004,6 +1011,7 @@ async function main() {
 
       const hostMntNs = (() => { try { return readlinkSync("/proc/self/ns/mnt"); } catch { return null; } })();
       const hostNetNs = (() => { try { return readlinkSync("/proc/self/ns/net"); } catch { return null; } })();
+      const hostTmpDevice = findCoveringMount(parseMountInfo(readFileSync("/proc/self/mountinfo", "utf8")), "/tmp")?.dev;
 
       const hStat = statSync(hostH);
       const qualTmpStat = statSync(join(hostH, "aliases/qual-tmp"));
@@ -1074,6 +1082,7 @@ async function main() {
             uid: process.getuid(),
             mountNamespace: guestMntNs,
             hostMountNamespace: hostMntNs,
+            hostTmpDevice,
             netNamespace: guestNetNs,
             hostNetNamespace: hostNetNs,
             networkMode: unshareNet ? "isolated" : "vm-shared",

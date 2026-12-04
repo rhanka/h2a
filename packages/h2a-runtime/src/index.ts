@@ -7041,6 +7041,17 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
           }
         };
         try {
+        // A caller's tmux may live in host temporary storage. Select the
+        // managed server before inventory, and carry the same selection into
+        // subsequent probes and children.
+        if (process.env.TMUX || process.env.TMUX_TMPDIR) {
+          const tmuxEnv = tmuxSocketEnv();
+          if (!tmuxEnv.TMUX) {
+            process.env.TMUX_TMPDIR = tmuxEnv.TMUX_TMPDIR;
+            delete process.env.TMUX;
+            delete process.env.TMUX_PANE;
+          }
+        }
         // No separate preflight fork: the in-process name probe below prepares
         // the host for a native run. The single-shot launch still performs its
         // fenced admission with a fresh inventory before creating any session.

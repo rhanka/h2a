@@ -1750,8 +1750,7 @@ function setSessionOption(
   option: string,
   value: string,
 ): boolean {
-  return spawnSync(
-    TMUX,
+  return tmuxSync(
     ["set-option", "-t", exactSessionTarget(session), option, value],
     {
       stdio: "ignore",
@@ -1760,8 +1759,7 @@ function setSessionOption(
 }
 
 function unsetSessionOption(session: string, option: string): boolean {
-  return spawnSync(
-    TMUX,
+  return tmuxSync(
     ["set-option", "-u", "-t", exactSessionTarget(session), option],
     { stdio: "ignore" },
   ).status === 0;
@@ -2103,7 +2101,8 @@ export function currentNativePtySessionName(
 
 /** Exact current tmux session, only when this process is itself inside tmux. */
 export function currentTmuxSessionName(): string | undefined {
-  if (!process.env.TMUX) return undefined;
+  const env = tmuxSocketEnv();
+  if (!env.TMUX) return undefined;
   const result = tmuxSync(["display-message", "-p", "#{session_name}"], {
     encoding: "utf8",
   });
@@ -2452,7 +2451,8 @@ export async function startH2aWindowVerified(
 export function attachLocalSession(name: string): number {
   return withClientTerminalReset(() => {
     ensureScrollConfig();
-    const args = process.env.TMUX
+    const env = tmuxSocketEnv();
+    const args = env.TMUX
       ? ["switch-client", "-t", `=${name}`]
       : ["attach-session", "-t", `=${name}`];
     const r = tmuxSync(args, { stdio: "inherit" });
@@ -2461,7 +2461,8 @@ export function attachLocalSession(name: string): number {
 }
 
 export function currentTmuxSessionIs(name: string): boolean {
-  if (!process.env.TMUX) return false;
+  const env = tmuxSocketEnv();
+  if (!env.TMUX) return false;
   const r = tmuxSync(["display-message", "-p", "#S"], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],

@@ -320,6 +320,28 @@ test("should launch the ordinary CLI run path after a cold probe created the pri
   assert.equal((await f.run(["probe", "--id", "h2a-cold-cli"])).payload.verdict, "live");
 }));
 
+test("should create a native PTY when the caller inherited a host temp tmux socket", linux, () => fixture(async f => {
+  f.installCli();
+  const calls = join(f.root, "tmux-calls");
+  writeFileSync(join(f.home, "bin", "tmux"), `#!/bin/sh
+if [ "$1" = "-V" ]; then exit 0; fi
+printf '%s|%s|%s\\n' "$1" "\${TMUX-}" "$TMUX_TMPDIR" >> "${calls}"
+printf 'no server running\\n' >&2
+exit 1
+`, { mode: 0o700 });
+  const entry = pathToFileURL(join(repo, "packages/h2a-runtime/dist/index.js")).href;
+  const result = await f.run(`
+    import { main } from ${JSON.stringify(entry)};
+    process.env.TMUX = "/tmp/tmux-fictional/default,99999,0";
+    process.env.TMUX_PANE = "%1";
+    process.exitCode = await main([process.execPath, "h2a", "run", "codex",
+      "--name", "from-tmux", "--no-gw", "--no-attach", "--no-h2a"]);
+  `, true);
+  assert.equal(result.status, 0, JSON.stringify(result));
+  assert.ok(readFileSync(calls, "utf8").split("\n").includes(`list-sessions||${f.root}`));
+  assert.equal((await f.run(["probe", "--id", "h2a-from-tmux"])).payload.verdict, "live");
+}));
+
 test("should keep a missing endpoint unknown while its certified owner is alive", linux, () => fixture(async f => {
   const host = await f.start();
   unlinkSync(f.paths[0]);

@@ -8,7 +8,8 @@ export const NO_HOST_TEMP_POLICY = "No harness work may read or write the host's
 // System sockets may use the current user's XDG runtime location. This
 // exception is for sockets only and never selects a work or scratch directory.
 export const SYSTEM_SOCKET_ROOTS = ["/run/user"];
-const systemTemp = process.platform === "darwin" ? ["/tmp", "/private/tmp"] : ["/tmp"];
+const systemTemp = ["/tmp", "/var/tmp"];
+if (process.platform === "darwin") systemTemp.push("/private/tmp", "/private/var/tmp");
 
 /** @param {string} root @param {string} candidate */
 export function pathWithin(root, candidate) {
@@ -36,12 +37,13 @@ export function canonicalWorkPath(path) {
 
 /** @param {string} path */
 export function assertWorkPath(path) {
-  const refuse = () => {
-    throw new Error(`h2a: refusing work under /tmp (${path}). ${NO_HOST_TEMP_POLICY}`);
+  const rejectSystemTemp = candidate => {
+    const root = systemTemp.find(root => pathWithin(root, resolve(candidate)));
+    if (root) throw new Error(`h2a: refusing work under ${root} (${path}). ${NO_HOST_TEMP_POLICY}`);
   };
-  if (isSystemTempPath(path)) refuse();
+  rejectSystemTemp(path);
   const canonical = canonicalWorkPath(path);
-  if (isSystemTempPath(canonical)) refuse();
+  rejectSystemTemp(canonical);
   return canonical;
 }
 
@@ -120,10 +122,25 @@ export function hasFixturePrefix(path, prefix) {
 
 /** Route tmux's Unix socket independently of ordinary temporary files. */
 export function tmuxSocketEnv(env = process.env) {
-  const base = env.TMUX_TMPDIR
-    ? assertWorkPath(env.TMUX_TMPDIR)
-    : socketRuntimePath(env) ?? scopedTempDir(process.cwd(), "tmux-socket", env.H2A_SESSION_SCRATCHPAD);
+  const usableSocketPath = path => {
+    if (!path || isSystemTempPath(path)) return undefined;
+    const canonical = canonicalWorkPath(path);
+    return isSystemTempPath(canonical) ? undefined : canonical;
+  };
+  const configured = usableSocketPath(env.TMUX_TMPDIR);
+  const base = configured ?? socketRuntimePath(env)
+    ?? scopedTempDir(process.cwd(), "tmux-socket", env.H2A_SESSION_SCRATCHPAD);
+  /** @type {NodeJS.ProcessEnv & { TMUX_TMPDIR: string }} */
+  const selected = { ...env, TMUX_TMPDIR: base };
   const endpoint = env.TMUX?.split(",", 1)[0];
-  if (endpoint && isAbsolute(endpoint)) assertWorkPath(endpoint);
-  return { ...env, TMUX_TMPDIR: base };
+  if (endpoint) {
+    const callerSocket = isAbsolute(endpoint) ? usableSocketPath(endpoint) : undefined;
+    if (!callerSocket || (configured && !pathWithin(configured, callerSocket))) {
+      // TMUX overrides TMUX_TMPDIR in tmux itself. Drop both caller markers
+      // when selecting a different server.
+      delete selected.TMUX;
+      delete selected.TMUX_PANE;
+    }
+  }
+  return selected;
 }

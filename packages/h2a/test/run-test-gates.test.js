@@ -497,6 +497,7 @@ function assertM17CiGraph(source) {
 
   const commands = [...job.matchAll(/^[ ]+(?:- )?run: ([^\n]+)$/gm)].map((match) => match[1]).filter(line => line !== "|")
   assert.match(job, /H2A_TEST_STAGE_ROOT=\$DIR/);
+  assert.match(job, /scopedMkdtemp\("run-", process\.cwd\(\), "ci-tests", ""\)/);
   assert.deepEqual(
     commands,
     [
