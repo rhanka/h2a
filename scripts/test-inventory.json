@@ -1005,6 +1005,19 @@
     "the rehearsal carries no registry credentials",
     "rehearsal executes all five online dry-runs and propagates failures"
   ],
+  "packages/h2a/test/publish-version-guard.test.js": [
+    "B-6: on an ordinary PR, a version already published under next is ALLOWED (info, exit 0)",
+    "B-6: on the release path, an existing version at the target dist-tag is REFUSED",
+    "B-6: a release whose versions are new publishes, a superseded version is STILL REFUSED (backfill)",
+    "B-6: an absent registry read says not-published, an unreadable one blocks the release",
+    "B-6: an RC below its stable base is superseded, and prerelease identifiers sort per SemVer",
+    "B-6: blocksPublication is the single decision point — release only, existing or unknown",
+    "B-6: the guard is unwired from nothing — an invalid mode or spec fails closed",
+    "B-6: the CLI exits 0 on a PR equality and 1 on a release republish",
+    "B-6: an npm failure FAILS the release, only an explicit 404 publishes",
+    "B-6: release.yml runs the BLOCKING guard after the version gate and before any publish",
+    "B-6: the PR mirror runs the same script in pr mode and cannot fail on equality"
+  ],
   "packages/h2a/test/reach-guard.test.js": [],
   "packages/h2a/test/recall-doctrine-projection.test.js": [],
   "packages/h2a/test/recipient-hints-concurrency.test.js": [
