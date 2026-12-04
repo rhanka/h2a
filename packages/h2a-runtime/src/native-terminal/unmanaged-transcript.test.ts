@@ -98,7 +98,7 @@ describe("unmanaged transcript sources", () => {
     expect(initial.messages.at(-1)).toBe("User · Check the orchard");
     expect(initial.messages.some((entry) => entry.includes("Tool · inspect"))).toBe(true);
     // A provider with a neutral reader shows the main argument of a call, scrubbed and cut.
-    expect(initial.messages.join("\n").includes("private tool argument")).toBe(tool === "claude");
+    expect(initial.messages.join("\n").includes("private tool argument")).toBe(tool === "claude" || tool === "codex");
     expect(reader.turns.at(-1)).toMatchObject({ role: "assistant", text: "Orchard checked" });
     expect(reader.refresh(1_100).messages).toBe(initial.messages);
     const later = JSON.stringify(data.later);
