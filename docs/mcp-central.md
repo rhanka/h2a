@@ -182,6 +182,15 @@ every 30 s), `entryDigest`/`installedEntryDigest` and `driftDetected`.
    drain within `drainTimeoutMs` (default 10 s). Past it, the gate reopens and
    the outcome is `DEFERRED_BUSY`. `operator-stop.json` is never written; an
    active operator pause refuses with `DEFERRED_PAUSED`.
+   Work whose executor is provably dead never blocks this drain, whatever its
+   generation: an operation whose execution owner is proven dead
+   (`ownerLiveness` `dead`, never `unknown`) is settled to `unknown`
+   (`execution_owner_dead`) and no longer counted, and a failed `h2a_run`
+   launch (prompt undelivered, capture failure, refused start) has its `child`
+   and `brief` admissions closed with the same reason once its launcher
+   process is proven dead. The operation files, their owner effects and the
+   launch memo stay in the ledger as the durable trace. An alive or unknown
+   executor keeps blocking.
 3. **Standby.** The source writes `unmanaged-handover-standby.json` and closes
    its own component control (`ownerState: CLOSED`, same generation), then
    waits (default 5 s; it resolves itself if the coordinator vanishes: forward

@@ -827,3 +827,35 @@ describe("serialized agy starts and memory slice guard", () => {
     expect(unreadable).toMatchObject({ ok: false, code: "cli-memory-slice-unreadable" });
   });
 });
+
+describe("Vibe update modal", () => {
+  // Vibe 3.2.0, real pane capture (no key sent).
+  const modal = [
+    "                         ┌────────────────────────────────────────────────────────────────────┐",
+    "                         │                   A new Vibe release is available                  │",
+    "                         │                            3.2.0 → 3.2.1                           │",
+    "                         │                                                                    │",
+    "                         │            Update now      Continue with current version           │",
+    "                         │                                                                    │",
+    "                         │                      ←→ navigate  Enter select                     │",
+    "                         └────────────────────────────────────────────────────────────────────┘",
+  ].join("\n");
+
+  it("should name the modal and the documented way out, and never call the pane ready", () => {
+    for (const profile of ["vibe", undefined] as const) {
+      const detected = detectHostModal(modal, profile);
+      expect(detected?.code).toBe("cli-update-modal-blocking");
+      expect(detected?.reason).toContain("A new Vibe release is available");
+      expect(detected?.hint).toContain("vibe update");
+      expect(detected?.hint).toContain("enable_update_checks = false");
+      expect(paneIsReady(modal, profile)).toBe(false);
+    }
+    expect(guardPaneBeforeAutomatedInput(modal, "vibe", "cli-input")).toMatchObject({
+      ok: false, outcome: "blocked", reason: "cli-update-modal-blocking",
+    });
+  });
+
+  it("should not be claimed by another host's profile", () => {
+    expect(detectHostModal(modal, "codex")?.code).not.toBe("cli-update-modal-blocking");
+  });
+});
