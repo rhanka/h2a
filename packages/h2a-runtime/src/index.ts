@@ -19,7 +19,7 @@ import { pathToFileURL } from "node:url";
 
 import { Command, Help } from "commander";
 import { launchVibeHeadless, type VibeDelegationCheck } from "./vibe-headless.js";
-import { queryLanes, recordLane } from "./lane-journal.js";
+import { journalLaneIntent, queryLanes, recordLane } from "./lane-journal.js";
 import { resolveSeatEnrollmentProvider } from "./cli-seat-codecs.js";
 import { assertMuseRunDirectory, museIsolationOverride, MUSE_OUTER_FAILURE, MUSE_SANDBOX_VIOLATION } from "./muse-outer.js";
 import { agyClaudeQuotaError, assertAgyClaudeBuildAllowed, detectAgyClaudeQuotaExhaustion, isAgyClaudeModel, normalizeAgyEffort, readAgyClaudeQuotaStatus, resolveAgyModel, resolveLaunchModelAlias, writeAgyClaudeQuotaStatus } from "./agy-claude.js";
@@ -1748,9 +1748,11 @@ export async function startJob(job: RegistryEntry): Promise<StartJobResult> {
   }
   let runCwd: string;
   let isolated: boolean;
+  const conductor = job.delegatorInstance ?? job.callbackTo;
   try {
     ({ runCwd, isolated } = resolveJobCwd(originCwd, job.id, {
       scratchpad: jobScratchpad,
+      intent: (id, cwd) => journalLaneIntent({ id, cwd, scope: originCwd, conductor }),
       ...(job.explicitCwd !== undefined
         ? { explicitCwd: job.explicitCwd }
         : {}),
@@ -1758,7 +1760,8 @@ export async function startJob(job: RegistryEntry): Promise<StartJobResult> {
   } catch (err) {
     return { started: false, error: (err as Error).message };
   }
-  const lane = { id: job.id, cwd: runCwd, scope: originCwd, conductor: job.delegatorInstance ?? job.callbackTo };
+  // An explicit or non-Git cwd stays caller-owned: h2a never attaches to it or removes it.
+  const lane = { id: job.id, cwd: runCwd, scope: originCwd, conductor, ownership: isolated ? "managed" as const : "caller" as const };
   recordLane(lane);
   if (job.tool === "agy") {
     try {
