@@ -67,9 +67,50 @@ export function oneLine(text: string, max: number): string {
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 
+function summarize(result: string): string {
+  const lines = result.split("\n").filter((line) => line.trim());
+  if (lines.length === 0) return "(no output)";
+  return oneLine(lines[0]!, 120) + (lines.length > 1 ? ` (+${lines.length - 1} lines)` : "");
+}
+
 /** Plain text of a turn. A call and its result stay together on two lines. */
 export function turnText(turn: TranscriptTurnV1): string {
   if (!turn.tool) return turn.role === "output" ? turn.text ?? "" : `${LABEL[turn.role]} · ${turn.text ?? ""}`;
   const head = ["Tool", turn.tool.name, turn.tool.argument].filter(Boolean).join(" · ");
   return turn.tool.resultSummary ? `${head}\n  → ${turn.tool.resultSummary}` : head;
+}
+
+/**
+ * Bounded turn list of one conversation. Every text goes through `scrub`
+ * before it is cut, so a credential cannot survive as a truncated prefix.
+ */
+export class TurnLog {
+  readonly turns: TranscriptTurnV1[] = [];
+  readonly #calls = new Map<string, TranscriptTurnV1>();
+
+  constructor(readonly scrub: (text: string) => string = (text) => text, readonly limit = 240) {}
+
+  push(event: TurnEvent): void {
+    if ("result" in event) {
+      const call = this.#calls.get(event.callId);
+      if (!call?.tool) return; // its call is older than the retained window
+      this.#calls.delete(event.callId);
+      call.tool.resultSummary = (event.failed ? "error · " : "") + summarize(this.scrub(event.result.slice(0, RAW_LIMIT)));
+      return;
+    }
+    const { text, tool, ...rest } = event.turn;
+    const clean = text === undefined ? "" : this.scrub(text).trim().slice(0, 8_192);
+    if (!tool && !clean) return;
+    const argument = tool?.argument ? oneLine(this.scrub(tool.argument), 160) : "";
+    const turn: TranscriptTurnV1 = {
+      ...rest,
+      ...(clean ? { text: clean } : {}),
+      ...(tool ? { tool: { name: oneLine(this.scrub(tool.name), 64), ...(argument ? { argument } : {}) } } : {}),
+    };
+    this.turns.push(turn);
+    if (this.turns.length > this.limit) this.turns.splice(0, this.turns.length - this.limit);
+    if (!event.callId || !tool) return;
+    if (this.#calls.size >= 512) this.#calls.clear();
+    this.#calls.set(event.callId, turn);
+  }
 }
