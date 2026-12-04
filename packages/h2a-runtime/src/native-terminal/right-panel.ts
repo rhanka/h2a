@@ -556,6 +556,7 @@ export type RightPanelView = "sessions" | "decisions" | "track";
 export type RightPanelAction =
   | { type: "detach" }
   | { type: "toggle" }
+  | { type: "open-chat"; cwd: string | undefined }
   | { type: "select-tab"; index: number }
   | { type: "select-view"; view: RightPanelView }
   /** Suivi: show or hide the done and cancelled items (inc5-4 C). */
@@ -5125,8 +5126,9 @@ export class RightPanelController {
         }
         if (next === "/c") {
           this.#slashPrompt = undefined;
-          this.#notice = "/c: not in L0.5 (lot L7)";
-          return { dirty: true, actions: [] };
+          const projects = this.#resolveSelectedScope()?.workspaceProjectsInScope;
+          const cwd = projects ? (projects.size === 1 ? [...projects][0] : undefined) : process.cwd();
+          return { dirty: true, actions: [{ type: "open-chat", cwd }] };
         }
         if (next === "/g" || next === "/gw") {
           this.#slashPrompt = next;
