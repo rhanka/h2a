@@ -9,19 +9,20 @@
  * scripts/check-publish-version.mjs answers that single registry question in
  * two modes, and this file pins BOTH answers:
  *   - `--mode pr`      equality is informational and NEVER fails;
- *   - `--mode release` an existing version at the target dist-tag FAILS,
- *                      while a version merely superseded by a newer release
- *                      (idempotent re-run / backfill) is reported;
+ *   - `--mode release` ANY version already on the registry FAILS — including
+ *                      one a newer release supersedes, so a backfill dispatch
+ *                      can never re-upload existing bytes. A registry that
+ *                      cannot be read fails the release too: only an explicit
+ *                      404 or an empty version list counts as not-published;
  * plus the wiring: the blocking step runs on the release path before any
  * `npm publish`, and the PR mirror can never fail on equality.
  *
  * No network: the classifier is pure and the CLI is exercised against a fake
- * `npm view <pkg> versions --json` on PATH.
+ * `npm view <pkg> versions --json` on PATH, including simulated npm failures.
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -38,6 +39,8 @@ import {
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..", "..", "..");
 const GUARD = resolve(REPO_ROOT, "scripts", "check-publish-version.mjs");
+// Disposable labs live in the worktree's ignored .tmp/, never in /tmp.
+const WORKTREE_TMP = resolve(REPO_ROOT, ".tmp");
 const RELEASE = YAML.parse(readFileSync(resolve(REPO_ROOT, ".github", "workflows", "release.yml"), "utf8"));
 const REHEARSAL = YAML.parse(readFileSync(resolve(REPO_ROOT, ".github", "workflows", "publish-rehearsal.yml"), "utf8"));
 
@@ -95,7 +98,7 @@ test("B-6: on the release path, an existing version at the target dist-tag is RE
   assert.match(lines.join("\n"), /refusing to REPUBLISH an existing version/);
 });
 
-test("B-6: a release whose versions are new publishes, a superseded version is a no-op (backfill)", () => {
+test("B-6: a release whose versions are new publishes, a superseded version is STILL REFUSED (backfill)", () => {
   // Focus keeps its own train: in these fixtures it stays on the published
   // head of that train, so the lockstep legs are screened separately.
   const lockstep = (version) => packageSet(version).filter(({ name }) => name !== "@sentropic/focus");
@@ -110,6 +113,8 @@ test("B-6: a release whose versions are new publishes, a superseded version is a
   assert.equal(published.failed, false, "new versions must pass the release gate");
   assert.equal(published.outcomes["not-published"], 4);
 
+  // A backfill dispatch for a version that is already on the registry would
+  // re-upload existing bytes: an exact match is refused even when superseded.
   const backfill = collect();
   const superseded = checkPublishVersion({
     mode: "release",
@@ -117,19 +122,53 @@ test("B-6: a release whose versions are new publishes, a superseded version is a
     viewVersions: () => ["0.98.5", "0.98.6", "0.98.7"],
     log: backfill.log,
   });
-  assert.equal(superseded.failed, false, "a version superseded by a newer release is not a republish");
+  assert.equal(superseded.failed, true, "a version already on the registry is a republish, backfill or not");
+  assert.deepEqual(superseded.blocking, lockstep("0.98.6").map(({ name, version }) => ({ name, version })));
   assert.equal(superseded.outcomes.superseded, 4);
   assert.equal(superseded.outcomes.published, 0);
-  assert.match(backfill.lines.join("\n"), /::warning::@sentropic\/h2a@0\.98\.6 is already on the registry but 0\.98\.7 supersedes it/);
+  assert.match(backfill.lines.join("\n"), /::error::@sentropic\/h2a@0\.98\.6 is already on the registry \(0\.98\.7 supersedes it\)/);
+  assert.match(backfill.lines.join("\n"), /refusing to REPUBLISH an existing version, even from the backfill path/);
 });
 
-test("B-6: an RC below its stable base is superseded, never a blocking republish", () => {
-  // -rc.N sorts BELOW its base version: republishing 0.98.6-rc.1 after
-  // 0.98.6 shipped cannot move any dist-tag backwards.
+test("B-6: an absent registry read says not-published, an unreadable one blocks the release", () => {
+  // Absence is an affirmative answer: an explicit 404 or an empty list.
+  assert.equal(classifyPackage("@sentropic/h2a", "0.98.6", { status: "absent" }).outcome, "not-published");
+  assert.equal(classifyPackage("@sentropic/h2a", "0.98.6", { status: "listed", versions: [] }).outcome, "not-published");
+  // A network failure or unreadable JSON proves nothing: it must never read as
+  // "not published", and on the release path it must stop the job.
+  const unreadable = classifyPackage("@sentropic/h2a", "0.98.6", { status: "unreadable", reason: "EAI_AGAIN registry.npmjs.org" });
+  assert.equal(unreadable.outcome, "unreadable");
+  assert.equal(unreadable.reason, "EAI_AGAIN registry.npmjs.org");
+  assert.equal(blocksPublication("pr", unreadable), false, "a PR never publishes, so an unreadable registry is only a warning");
+  assert.equal(blocksPublication("release", unreadable), true, "a release must not publish on an unverified registry");
+
+  const { lines, log } = collect();
+  const summary = checkPublishVersion({
+    mode: "release",
+    packages: packageSet(),
+    readRegistry: () => ({ status: "unreadable", reason: "getaddrinfo ENOTFOUND registry.npmjs.org" }),
+    log,
+  });
+  assert.equal(summary.failed, true);
+  assert.equal(summary.outcomes.unreadable, packageSet().length);
+  assert.match(lines.join("\n"), /::error::@sentropic\/h2a@0\.98\.6: the registry could not be read/);
+  assert.match(lines.join("\n"), /Refusing to publish on an unverified registry/);
+});
+
+test("B-6: an RC below its stable base is superseded, and prerelease identifiers sort per SemVer", () => {
+  // -rc.N sorts BELOW its base version.
   assert.equal(compareVersions("0.98.6-rc.1", "0.98.6"), -1);
   assert.equal(compareVersions("0.98.6-rc.10", "0.98.6-rc.9"), 1);
   assert.equal(compareVersions("0.98.10", "0.98.9"), 1);
-  assert.deepEqual(classifyPackage("@sentropic/h2a", "0.98.6-rc.1", ["0.98.6-rc.1", "0.98.6"], { tag: "next" }), {
+  // Numeric identifiers sort BELOW alphanumeric ones: rc.2 < rc.1a.
+  assert.equal(compareVersions("1.2.0-rc.2", "1.2.0-rc.1a"), -1);
+  assert.equal(compareVersions("1.2.0-rc.1a", "1.2.0-rc.2"), 1);
+  // Identifiers past Number.MAX_SAFE_INTEGER keep their order and never tie.
+  assert.equal(compareVersions("1.2.0-rc.9007199254740993", "1.2.0-rc.9007199254740992"), 1);
+  assert.equal(compareVersions("1.2.0-rc.9007199254740992", "1.2.0-rc.9007199254740993"), -1);
+  assert.equal(compareVersions("1.2.0-rc.10", "1.2.0-rc.9007199254740993"), -1);
+  assert.equal(compareVersions("1.2.0-rc.9007199254740993", "1.2.0-rc.9007199254740993"), 0);
+  assert.deepEqual(classifyPackage("@sentropic/h2a", "0.98.6-rc.1", { status: "listed", versions: ["0.98.6-rc.1", "0.98.6"] }, { tag: "next" }), {
     name: "@sentropic/h2a",
     version: "0.98.6-rc.1",
     outcome: "superseded",
@@ -138,14 +177,17 @@ test("B-6: an RC below its stable base is superseded, never a blocking republish
   });
 });
 
-test("B-6: blocksPublication is the single decision point — release only, existing only", () => {
+test("B-6: blocksPublication is the single decision point — release only, existing or unknown", () => {
   const existing = classifyPackage("@sentropic/h2a", "0.98.6", ["0.98.6"]);
   const fresh = classifyPackage("@sentropic/h2a", "0.98.6", null);
   const superseded = classifyPackage("@sentropic/h2a", "0.98.6", ["0.98.6", "0.98.7"]);
-  assert.equal(blocksPublication("pr", existing), false);
+  const unreadable = { name: "@sentropic/h2a", version: "0.98.6", outcome: "unreadable", reason: "ETIMEDOUT" };
+  assert.equal(blocksPublication("pr", existing), false, "a PR publishes nothing, so a duplicate blocks nothing");
   assert.equal(blocksPublication("release", existing), true);
   assert.equal(blocksPublication("release", fresh), false);
-  assert.equal(blocksPublication("release", superseded), false);
+  assert.equal(blocksPublication("release", superseded), true, "a superseded version is still a republish");
+  assert.equal(blocksPublication("pr", unreadable), false);
+  assert.equal(blocksPublication("release", unreadable), true, "an unverified registry must stop the release");
 });
 
 test("B-6: the guard is unwired from nothing — an invalid mode or spec fails closed", () => {
@@ -154,37 +196,83 @@ test("B-6: the guard is unwired from nothing — an invalid mode or spec fails c
   assert.throws(() => classifyPackage("@sentropic/h2a", "not-a-version", null), /invalid version/);
 });
 
-test("B-6: the CLI exits 0 on a PR equality and 1 on a release republish", () => {
-  const lab = mkdtempSync(join(tmpdir(), "check-publish-version-"));
+/**
+ * A disposable lab inside the worktree (never /tmp) holding a fake `npm` whose
+ * behaviour is selected by FAKE_NPM_STATUS: "listed" echoes FAKE_VERSIONS,
+ * "e404" exits like npm on an unpublished package, "network" and "badjson"
+ * simulate the two failures the guard must not mistake for absence.
+ */
+function withFakeNpm(body) {
+  mkdirSync(WORKTREE_TMP, { recursive: true });
+  const lab = mkdtempSync(join(WORKTREE_TMP, "check-publish-version-"));
   try {
     const bin = join(lab, "bin");
     mkdirSync(bin);
-    // Fake registry: `npm view <pkg> versions --json` returns the published set.
     writeFileSync(
       join(bin, "npm"),
       [
         "#!/usr/bin/env node",
         "if (process.argv[2] !== 'view' || process.argv[4] !== 'versions') process.exit(80);",
-        "console.log(JSON.stringify(process.env.FAKE_VERSIONS.split(',')));",
+        "switch (process.env.FAKE_NPM_STATUS) {",
+        "  case 'e404':",
+        "    process.stderr.write('npm error code E404\\nnpm error 404 Not Found - GET https://registry.npmjs.org/@sentropic%2fnothing - Not found\\n');",
+        "    process.exit(1);",
+        "  case 'network':",
+        "    process.stderr.write('npm error code EAI_AGAIN\\nnpm error request to https://registry.npmjs.org/@sentropic%2fh2a failed, reason: getaddrinfo EAI_AGAIN registry.npmjs.org\\n');",
+        "    process.exit(1);",
+        "  case 'badjson':",
+        "    console.log('<html>502 Bad Gateway</html>');",
+        "    process.exit(0);",
+        "  default:",
+        "    console.log(JSON.stringify(process.env.FAKE_VERSIONS.split(',')));",
+        "}",
         "",
       ].join("\n"),
       { mode: 0o700 },
     );
-    const run = (mode) =>
-      spawnSync(process.execPath, [GUARD, "--mode", mode, ...packageSet().flatMap(({ name, version }) => ["--package", `${name}@${version}`])], {
-        cwd: lab,
-        encoding: "utf8",
-        env: { ...process.env, PATH: bin + ":" + process.env.PATH, FAKE_VERSIONS: "0.98.5,0.98.6,0.5.0" },
-      });
-    const pr = run("pr");
-    assert.equal(pr.status, 0, `a PR equality must exit 0:\n${pr.stdout}${pr.stderr}`);
-    assert.match(pr.stdout, /::notice::@sentropic\/h2a@0\.98\.6/);
-    const release = run("release");
-    assert.equal(release.status, 1, `a release republish must exit 1:\n${release.stdout}${release.stderr}`);
-    assert.match(release.stdout, /::error::@sentropic\/h2a@0\.98\.6/);
+    return body({ lab, bin });
   } finally {
     rmSync(lab, { recursive: true, force: true });
   }
+}
+
+const runGuard = (bin, cwd, mode, packages, env) =>
+  spawnSync(process.execPath, [GUARD, "--mode", mode, ...packages.flatMap(({ name, version }) => ["--package", `${name}@${version}`])], {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, PATH: bin + ":" + process.env.PATH, ...env },
+  });
+
+test("B-6: the CLI exits 0 on a PR equality and 1 on a release republish", () => {
+  withFakeNpm(({ lab, bin }) => {
+    const env = { FAKE_NPM_STATUS: "listed", FAKE_VERSIONS: "0.98.5,0.98.6,0.5.0" };
+    const pr = runGuard(bin, lab, "pr", packageSet(), env);
+    assert.equal(pr.status, 0, `a PR equality must exit 0:\n${pr.stdout}${pr.stderr}`);
+    assert.match(pr.stdout, /::notice::@sentropic\/h2a@0\.98\.6/);
+    const release = runGuard(bin, lab, "release", packageSet(), env);
+    assert.equal(release.status, 1, `a release republish must exit 1:\n${release.stdout}${release.stderr}`);
+    assert.match(release.stdout, /::error::@sentropic\/h2a@0\.98\.6/);
+  });
+});
+
+test("B-6: an npm failure FAILS the release, only an explicit 404 publishes", () => {
+  withFakeNpm(({ lab, bin }) => {
+    for (const status of ["network", "badjson"]) {
+      const release = runGuard(bin, lab, "release", packageSet(), { FAKE_NPM_STATUS: status });
+      assert.equal(release.status, 1, `a registry ${status} failure must fail the release job:\n${release.stdout}${release.stderr}`);
+      assert.match(release.stdout, /the registry could not be read/, "the failure must be reported as unreadable, never as absent");
+      assert.match(release.stdout, /Refusing to publish on an unverified registry/);
+      assert.ok(!release.stdout.includes("this publication is new"), "an unreadable registry must never read as not-published");
+      // On a PR the same failure is only a warning: nothing is published there.
+      const pr = runGuard(bin, lab, "pr", packageSet(), { FAKE_NPM_STATUS: status });
+      assert.equal(pr.status, 0, `a PR has no publication to guard:\n${pr.stdout}${pr.stderr}`);
+      assert.match(pr.stdout, /::warning::@sentropic\/h2a@0\.98\.6: the registry could not be read/);
+    }
+    // An explicit npm 404 is the one affirmative proof of absence.
+    const missing = runGuard(bin, lab, "release", packageSet(), { FAKE_NPM_STATUS: "e404" });
+    assert.equal(missing.status, 0, `an explicit 404 must let the release through:\n${missing.stdout}${missing.stderr}`);
+    assert.match(missing.stdout, /this publication is new/);
+  });
 });
 
 test("B-6: release.yml runs the BLOCKING guard after the version gate and before any publish", () => {
