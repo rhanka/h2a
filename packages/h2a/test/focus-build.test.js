@@ -858,21 +858,24 @@ test('F6: the portable builder refuses the removed field before writing output',
   assert.equal(readFileSync(output, 'utf8'), 'previous output')
 }))
 
-test('canvas-storage builds within 10 seconds with 24 and 36 entity scenes', () => {
+test('canvas-storage builds 24 and 36 entity scenes within the layout CPU budget', () => {
   const adapter = new URL('../dist/focus-build.js', import.meta.url).href
   const input = new URL('../focus-kit/test/fixtures/canvas-storage.dossier.json', import.meta.url)
-  // The child deadline can also interrupt a synchronous layout hang.
+  // Keep the 10 s regression budget in child CPU time so descheduling on a
+  // shared runner does not count as layout work. The separate wall watchdog
+  // only interrupts a stuck child, including one blocked outside JavaScript.
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
     import { readFileSync } from 'node:fs';
-    import { buildFocusDossierWithDiagnostics, buildFocusReleaseBundle } from ${JSON.stringify(adapter)};
+    const started = process.cpuUsage();
+    const { buildFocusDossierWithDiagnostics, buildFocusReleaseBundle } = await import(${JSON.stringify(adapter)});
     const doc = JSON.parse(readFileSync(new URL(${JSON.stringify(input.href)})));
     const diagrams = doc.sections.filter(section => section.kind === 'diagram');
     const packages = diagrams.find(section => section.id === 'd-paquets');
-    const process = diagrams.find(section => section.id === 'd-processus');
+    const processDiagram = diagrams.find(section => section.id === 'd-processus');
     assert.equal(Object.keys(packages.scene.entities).length, 24);
     assert.equal(Object.values(packages.scene.relations).filter(relation => relation.type === 'link').length, 26);
-    assert.equal(Object.keys(process.scene.entities).length, 36);
+    assert.equal(Object.keys(processDiagram.scene.entities).length, 36);
     const before = JSON.stringify(doc);
     // Keep the captured dossier verbatim under the configurable prose limits.
     const proseLimits = {
@@ -886,7 +889,7 @@ test('canvas-storage builds within 10 seconds with 24 and 36 entity scenes', () 
 
     // Keep the dense topology and give the 36-entity scene short display labels
     // so that the released views also exercise the successful DS layout path.
-    const dense = structuredClone(process);
+    const dense = structuredClone(processDiagram);
     for (const node of Object.values(dense.scene.entities)) {
       node.attributes.name.value = node.attributes.name.value.split(' · ')[0].slice(0, 24);
     }
@@ -903,7 +906,9 @@ test('canvas-storage builds within 10 seconds with 24 and 36 entity scenes', () 
       assert.equal(Object.keys(views[id].views.expanded.entityOccurrences).length, count);
       assert.notDeepEqual(views[id].views.folded, views[id].views.expanded);
     }
-  `], { timeout: 10_000, encoding: 'utf8' })
+    const { user, system } = process.cpuUsage(started);
+    assert.ok(user + system < 10_000_000, 'canvas-storage used ' + (user + system) / 1000 + ' ms CPU');
+  `], { timeout: 60_000, killSignal: 'SIGKILL', encoding: 'utf8' })
   assert.ifError(result.error)
   assert.equal(result.status, 0, result.stderr)
 })
