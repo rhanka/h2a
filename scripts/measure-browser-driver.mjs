@@ -11,8 +11,9 @@ if (!chromium || !playwright || process.platform !== "linux") {
 }
 const seconds = Number(process.env.H2A_BROWSER_BENCH_SECONDS ?? 60);
 const repetitions = 3;
+const intervalMs = Number(process.env.H2A_BROWSER_BENCH_INTERVAL_MS ?? 2500);
 const cases = (process.env.H2A_BROWSER_BENCH_CASES ?? "1:1,4:1,8:1,4:2,8:2").split(",").map(value => value.split(":").map(Number));
-assert.ok(Number.isFinite(seconds) && seconds > 0);
+assert.ok(Number.isFinite(seconds) && seconds > 0 && Number.isFinite(intervalMs) && intervalMs > 0);
 const ticksPerSecond = Number(execFileSync("getconf", ["CLK_TCK"], { encoding: "utf8" }).trim());
 const percentile = (values, fraction) => [...values].sort((a, b) => a - b)[Math.ceil(values.length * fraction) - 1];
 
@@ -43,7 +44,7 @@ function footprint(browserPids, driverPids, shimPids, centralPid) {
 }
 
 const call = async (session, name, args) => {
-  const result = await session.client.callTool({ name, arguments: args });
+  const result = await session.client.callTool({ name, arguments: args }, undefined, { timeout: 10000 });
   assert.ok(!result.isError, JSON.stringify(result.content));
 };
 
@@ -66,6 +67,9 @@ async function measure(agents, endpoints, mode) {
     const getFootprint = () => footprint(f.browsers.map(browser => browser.pid), mode === "legacy" ? users.map(user => user.pid) : [], shims, central.pid);
     const browserLatencies = [];
     const identityLatencies = [];
+    let identityFailures = 0;
+    let browserFailures = 0;
+    let missed = 0;
     async function sequence(user, i, record) {
       const before = performance.now();
       await call(user, "browser_navigate", { url: f.origin + `/agent-${i}`, ...(mode === "central" ? { endpoint: `browser-${i % endpoints}` } : {}) });
@@ -74,10 +78,15 @@ async function measure(agents, endpoints, mode) {
       await call(user, "browser_evaluate", { function: "() => document.querySelector('#output').textContent" });
       if (record) browserLatencies.push(performance.now() - before);
       const identityStart = performance.now();
-      await call(clients[i], "h2a_identity_status", {});
-      if (record) identityLatencies.push(performance.now() - identityStart);
+      try {
+        await call(clients[i], "h2a_identity_status", {});
+        if (record) identityLatencies.push(performance.now() - identityStart);
+      } catch (error) {
+        if (!record) throw error;
+        identityFailures++;
+      }
     }
-    await Promise.all(users.map((user, i) => sequence(user, i, false)));
+    for (const [i, user] of users.entries()) await sequence(user, i, false);
     await delay(1000);
     const idle = [];
     const active = [];
@@ -90,13 +99,25 @@ async function measure(agents, endpoints, mode) {
         await delay(500);
       }
       const before = getFootprint();
-      const activeEnd = performance.now() + seconds * 1000;
+      const activeStart = performance.now();
+      const activeEnd = activeStart + seconds * 1000;
       const record = setInterval(() => active.push(getFootprint().memory), 500);
       try {
         await Promise.all(users.map(async (user, i) => {
-          while (performance.now() < activeEnd) {
-            await sequence(user, i, true);
-            completed++;
+          // Stagger agents and use the same offered schedule in both modes.
+          for (let due = activeStart + i * intervalMs / agents; due < activeEnd; due += intervalMs) {
+            const now = performance.now();
+            if (now - due >= intervalMs) {
+              missed++;
+              continue;
+            }
+            if (now < due) await delay(due - now);
+            try {
+              await sequence(user, i, true);
+              completed++;
+            } catch {
+              browserFailures++;
+            }
           }
         }));
       } finally { clearInterval(record); }
@@ -112,7 +133,7 @@ async function measure(agents, endpoints, mode) {
         total: percentile(samples.map(row => Object.values(row).reduce((sum, rss) => sum + rss, 0)), 0.5)
       };
     };
-    return { agents, endpoints, mode, seconds, repetitions, baseline, idle: aggregate(idle), active: aggregate(active), completed,
+    return { agents, endpoints, mode, seconds, repetitions, intervalMs, baseline, missed, identityFailures, browserFailures, idle: aggregate(idle), active: aggregate(active), completed,
       cpuSecondsPerSequence: cpuSeconds / completed, browserP95Ms: percentile(browserLatencies, 0.95), identityP95Ms: percentile(identityLatencies, 0.95) };
   } finally {
     await Promise.allSettled(clients.map(client => client.close()));
