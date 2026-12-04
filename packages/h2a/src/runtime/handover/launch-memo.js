@@ -3,12 +3,21 @@ import { join, relative, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { digest } from './wire.js';
 import { readState, publishState, replaceState } from './state.js';
+import { ownerLiveness, currentIdentity } from './admission.js';
 
 function isTerminalResult(result) {
   return ['started', 'stopped', 'not-started'].includes(result?.state) ||
     (result?.kind === 'h2a.run.completion' && result.state === 'done' && result.exitCode === 0) ||
     (result?.kind === 'h2a.run.failure' && result.version === 1 && result.state === 'failed' &&
       Number.isInteger(result.exitCode) && result.exitCode >= 0);
+}
+
+// The launcher child is the delegated executor of both launch admissions.
+// Only a proven death counts: an unrecorded, alive or unknown launcher never does.
+function launcherProvablyDead(memo) {
+  if (!memo.childProcessIdentity) return false;
+  try { return ownerLiveness({ processIdentity: memo.childProcessIdentity }, currentIdentity()) === 'dead'; }
+  catch { return false; }
 }
 
 export class LaunchJournal {
@@ -59,7 +68,9 @@ export class LaunchJournal {
       return { path, memo, secret };
     });
     if (reserved.existing) return this.result(reserved.existing);
+    let spawned = null;
     const onSpawn = childProcessIdentity => this.registry.withLock(() => {
+      spawned = childProcessIdentity;
       const old = readState(reserved.path, 'launchMemo');
       const updated = { ...old.value, childProcessIdentity };
       replaceState(reserved.path, updated, 'launchMemo', old);
@@ -70,6 +81,7 @@ export class LaunchJournal {
       const old = readState(reserved.path, 'launchMemo');
       const terminal = result && typeof result === 'object' ? result : { state: 'unknown', retrySafe: false };
       const memo = { ...old.value, state: isTerminalResult(terminal) ? 'completed' : 'unknown',
+        childProcessIdentity: old.value.childProcessIdentity ?? spawned,
         terminalResult: terminal, briefReceipt: terminal.prompt?.delivered === true ? { delivered: true, launchId: old.value.launchId } : null,
         retrySafe: terminal.state === 'not-started' && terminal.retrySafe === true };
       // Persist the final reply before the HTTP/MCP response can be lost.
@@ -122,7 +134,10 @@ export class LaunchJournal {
     });
     if (reserved.existing) return this.result(reserved.existing);
     let spawnWrite = Promise.resolve();
+    // The memo write below is best effort; the final memo still records the launcher.
+    let spawned = null;
     const onSpawn = childProcessIdentity => {
+      spawned = childProcessIdentity;
       const p = this.registry.withLockAsync(() => {
         const old = readState(reserved.path, 'launchMemo');
         if (!old || old.value.state === 'completed') return;
@@ -142,6 +157,7 @@ export class LaunchJournal {
         return await this.registry.withLockAsync(() => {
           const old = readState(reserved.path, 'launchMemo');
           const memo = { ...old.value, state: isTerminalResult(terminal) ? 'completed' : 'unknown',
+            childProcessIdentity: old.value.childProcessIdentity ?? spawned,
             terminalResult: terminal, briefReceipt: terminal.prompt?.delivered === true ? { delivered: true, launchId: old.value.launchId } : null,
             retrySafe: terminal.state === 'not-started' && terminal.retrySafe === true };
           replaceState(reserved.path, memo, 'launchMemo', old);
@@ -181,18 +197,15 @@ export class LaunchJournal {
     }
     let terminalResult = memo.terminalResult;
     if (!isTerminalResult(terminalResult)) {
-      const receiptPath = join(this.root, memo.launchReceiptReference);
-      let receipt;
-      try {
-        if (!fs.lstatSync(receiptPath).isFile()) return memo;
-        receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
-      } catch { return memo; }
-      if (typeof receipt.token !== 'string' || digest(receipt.token) !== memo.launchTokenBinding) return memo;
-      if (receipt.state === 'started') {
+      const receipt = this.launchReceipt(memo);
+      if (receipt?.state === 'started') {
+        // A started receipt only settles the child admission.
         this.finishAdmission(memo, 'child', { state: receipt.state, receipt: memo.launchReceiptReference });
-        return memo; // A started receipt only settles the child admission.
       }
-      if (receipt.state !== 'stopped') return memo;
+      if (receipt?.state !== 'stopped') {
+        this.closeOrphanedAdmissions(memo);
+        return memo;
+      }
       terminalResult = { state: 'stopped', launchId: memo.launchId, retrySafe: false };
     }
     const path = this.path(memo.launchName);
@@ -204,11 +217,37 @@ export class LaunchJournal {
     this.settleAdmissions(completed);
     return completed;
   }
+  // The token-bound launch receipt; undefined when absent, unreadable or foreign.
+  launchReceipt(memo) {
+    try {
+      const receiptPath = join(this.root, memo.launchReceiptReference);
+      if (!fs.lstatSync(receiptPath).isFile()) return undefined;
+      const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+      return typeof receipt?.token === 'string' && digest(receipt.token) === memo.launchTokenBinding ? receipt : undefined;
+    } catch { return undefined; }
+  }
   settleAdmissions(memo) {
     this.publishDelegation(memo, memo.terminalResult);
+    if (this.closeOrphanedAdmissions(memo)) return;
     const unknown = memo.state !== 'completed';
     this.finishAdmission(memo, 'child', memo.terminalResult, unknown);
     this.finishAdmission(memo, 'brief', memo.briefReceipt ?? memo.terminalResult, unknown);
+  }
+  // A failed launch (prompt undelivered, capture failure, refused start) leaves
+  // a final reply whose outcome is unproven. Once its launcher is provably dead
+  // nobody can ever finish the child and brief admissions: close them with a
+  // durable trace instead of blocking every later drain. The memo keeps its
+  // unknown reply, so a later stopped receipt can still promote it. A launch
+  // still executing here (reserved, launching) is never closed this way.
+  closeOrphanedAdmissions(memo) {
+    if (memo.state !== 'unknown') return false;
+    // Journal callers hold the mutation lock across the read and the finish.
+    const open = ['child', 'brief'].map(kind => this.operation(memo, kind))
+      .filter(operation => operation && operation.state !== 'completed');
+    if (open.length === 0 || !launcherProvablyDead(memo)) return false;
+    const result = { state: 'unknown', reason: 'execution_owner_dead', launchId: memo.launchId };
+    for (const operation of open) this.ledger.finish(operation, result);
+    return true;
   }
   finishAdmission(memo, kind, result, unknown = false) {
     // Journal callers hold the mutation lock across the read and the finish.
