@@ -639,7 +639,7 @@ export function executeH2aRunWithSpawn(
 ): unknown {
   const invocation = buildH2aRunInvocation(request);
   const launchToken = request.launchAuthority?.token ?? randomUUID();
-  const spawnEnv = ensureH2aRunEnvPath(process.env, invocation.args[0] ?? "");
+  const spawnEnv = ensureH2aRunEnvPath({ ...process.env, H2A_LANE_CONDUCTOR: request.delegation?.delegatorInstance }, invocation.args[0] ?? "");
   const result = spawn(invocation.command, invocation.args, {
     cwd: invocation.cwd,
     input: invocation.input,
@@ -730,7 +730,7 @@ export async function executeH2aRunWithAsyncSpawn(
 ): Promise<Record<string, unknown>> {
   const invocation = buildH2aRunInvocation(request);
   const launchToken = request.launchAuthority?.token ?? randomUUID();
-  const spawnEnv = ensureH2aRunEnvPath(environment, invocation.args[0] ?? "");
+  const spawnEnv = ensureH2aRunEnvPath({ ...environment, H2A_LANE_CONDUCTOR: request.delegation?.delegatorInstance }, invocation.args[0] ?? "");
   const result = await new Promise<{ status: number | null; stdout: string; stderr: string; timedOut: boolean }>((resolve, reject) => {
     const child = spawnRuntime(invocation.command, invocation.args, {
       cwd: invocation.cwd, shell: false, stdio: ["pipe", "pipe", "pipe"],
