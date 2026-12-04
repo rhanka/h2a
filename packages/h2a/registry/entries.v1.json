@@ -83,7 +83,7 @@
           "role": "manifest",
           "path": "registry/manifest.h2a.json",
           "mediaType": "application/json",
-          "sha256": "8c6a830282631b2489eadc34d52a97cad8fd6bc8afcb419ec5448bce7a89c4d7"
+          "sha256": "c6efc6d86a87da5e168ee3b50d096bde13c403678a2ee57e60c49a6b6259c7e5"
         }
       ],
       "mcp": {

@@ -6742,6 +6742,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
     )
     .option("--interactive", "keep a detached Vibe prompt in interactive mode")
     .option("--idle-timeout-ms <ms>", "headless Vibe idle watchdog delay in milliseconds (default 120000)")
+    .option("--max-duration-ms <ms>", "headless Vibe total run budget in milliseconds (default 3600000, ceiling 10800000)")
     .option("--json", "emit one machine-readable h2a.run.result object")
     .option(
       "--llm-gateway",
@@ -6793,6 +6794,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           noBare?: boolean;
           launchBudgetMs?: string;
           idleTimeoutMs?: string;
+          maxDurationMs?: string;
           interactive?: boolean;
         },
       ) => {
@@ -6908,6 +6910,11 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           process.exitCode = 2;
           return;
         }
+        if (opts.maxDurationMs !== undefined && !vibeHeadless) {
+          process.stderr.write("[h2a] --max-duration-ms requires a headless Vibe run\n");
+          process.exitCode = 2;
+          return;
+        }
         if (vibeHeadless) {
           if (opts.role !== undefined && opts.role !== "build") {
             process.stderr.write("[h2a] Vibe headless is reserved for delegated builds\n");
@@ -6929,6 +6936,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             detached: opts.attach === false, h2aSidecar: opts.h2a === true,
             ...(opts.model ? { model: opts.model } : {}), ...(opts.effort ? { effort: opts.effort } : {}),
             ...(opts.idleTimeoutMs !== undefined ? { idleTimeoutMs: Number(opts.idleTimeoutMs) } : {}),
+            ...(opts.maxDurationMs !== undefined ? { maxDurationMs: Number(opts.maxDurationMs) } : {}),
           }, authorizeVibe);
           if (opts.json) process.stdout.write(`${JSON.stringify(result)}\n`);
           if (result.state === "not-started") {
