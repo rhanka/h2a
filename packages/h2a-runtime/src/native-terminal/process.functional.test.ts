@@ -410,12 +410,15 @@ async function createStubbornWorkload(
   id: string,
   directory: string,
 ): Promise<number[]> {
+  // Keep the two signal-resistant processes alive throughout the census.
+  // A loop that spawns short sleeps can lose a PID between the children
+  // snapshot and opening /proc, before the scenario even kills the host.
   const session = await client.create({
     id,
     command: "/bin/sh",
     args: [
       "-c",
-      `trap '' HUP TERM INT; /bin/sh -c "trap '' HUP TERM INT; while :; do sleep 1; done" & h2a_descendant=$!; printf '${id}-ready:%s\\r\\n' "$h2a_descendant"; while :; do sleep 1; done`,
+      `trap '' HUP TERM INT; /bin/sleep infinity & h2a_descendant=$!; printf '${id}-ready:%s\\r\\n' "$h2a_descendant"; exec /bin/sleep infinity`,
     ],
     cwd: directory,
     env: isolatedNativeTestEnvironment({ PATH: process.env.PATH ?? "/usr/bin:/bin", TERM: "xterm-256color" }),
@@ -768,7 +771,9 @@ describe.skipIf(process.platform !== "linux")("native terminal host process", ()
     const directory = await mkdtemp(join(tmpdir(), "n-"));
     directories.add(directory);
     const socketPath = join(directory, "host.sock");
-    const entry = fileURLToPath(new URL("./process.ts", import.meta.url));
+    // Use the shipped host entry. A cold tsx transform can consume the 5 s
+    // startup budget before the PTY and reaping scenario has even started.
+    const entry = fileURLToPath(new URL("../../dist/native-terminal/process.js", import.meta.url));
     let spawnCount = 0;
     const spawnedHosts: ChildProcess[] = [];
     const generations = ["parent-death-hard", "parent-death-reap"];
@@ -776,8 +781,6 @@ describe.skipIf(process.platform !== "linux")("native terminal host process", ()
     const spawnHost: NativeTerminalHostSpawn = (options) => {
       spawnCount += 1;
       const child = spawn(process.execPath, [
-        "--import",
-        "tsx",
         entry,
         "--socket",
         options.socketPath,
