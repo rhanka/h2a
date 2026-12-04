@@ -76,6 +76,7 @@ import { bodyLimit } from "hono/body-limit";
 import { currentCliVersion } from "./upgrade/index.js";
 import {
   createMcpServer,
+  createMcpRunExecutor,
   isMcpTransportResult,
   type McpCallContext,
   type McpServer
@@ -90,7 +91,7 @@ import { createLocalStore } from "./local-files/index.js";
 import { openCentralAttachment, type CentralAttachmentHandle } from "./mcp-central-attachment.js";
 import type { ComposeDaemonOptions } from "../registry/sentropic-daemon.js";
 import { parseCentralAttachment } from "./mcp-central-context.js";
-import { executeH2aRun, type H2aRunExecutor } from "./mcp/agent-launch.js";
+import type { H2aRunExecutor } from "./mcp/agent-launch.js";
 import { createFocusBuildManager, type FocusBuildManagerOptions } from "./mcp/focus-jobs.js";
 import { centralPausePath } from "./mcp-central-operator.js";
 
@@ -307,10 +308,12 @@ function createCentralApp(
   let unresolvedEffects = 0;
   // h2a_run launches still booting (background launches return before the
   // executor settles) are in-memory work an unmanaged quiesce must drain (R3).
-  const baseExecutor = options.runExecutor ?? executeH2aRun;
-  const runExecutor: H2aRunExecutor = async request => {
-    launches++; drainRevision++;
-    try { return await baseExecutor(request); } finally { launches--; drainRevision++; }
+  const makeRunExecutor = (env?: Readonly<NodeJS.ProcessEnv>): H2aRunExecutor => {
+    const execute = options.runExecutor ?? createMcpRunExecutor(root, env);
+    return async request => {
+      launches++; drainRevision++;
+      try { return await execute(request); } finally { launches--; drainRevision++; }
+    };
   };
   const focusBuildManager = createFocusBuildManager({
     stateRoot: root,
@@ -843,7 +846,7 @@ function createCentralApp(
             }
           } finally { callbacks--; drainRevision++; }
         }
-      }, runExecutor, participant, registry, { env: options.env, focusBuildManager }));
+      }, makeRunExecutor, participant, registry, { env: options.env, focusBuildManager }));
       try { await handle.ready; }
       catch (error) { await closeParticipantResilient(participant, () => handle.close()).catch(() => {}); await transport.close().catch(() => {}); throw error; }
       protocol = createCentralProtocolServer(handle.mcp, participant);
