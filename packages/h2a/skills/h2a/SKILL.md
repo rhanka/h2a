@@ -495,6 +495,16 @@ with `host setup`, disable that package-managed local entry rather than enabling
 - Session not open → suggest `/h2a connect` (do not silently bypass).
 - Peer not in `h2a_discover_sessions` → name it, suggest checking the spelling or that the peer ran `/h2a connect` against the same root.
 
+### MCP unreachable: the audited CLI fallback
+
+When the `h2a_*` tools themselves fail (central down, `CONNECTION_CLOSED`, lock rotation), an agent may keep its own messaging alive through the CLI, as its own instance only. `<self>` is the session's canonical instance (`<host>:<slug>:<uuid12>`):
+
+- `h2a send <peer> '<text>' --as <self>`
+- `h2a inbox read --as <self> --instance <self>` and `h2a inbox pop --as <self> --instance <self> --envelope <id>`
+- `h2a status --as <self>`, `h2a conductor claim --as <self> --instance <self>`, `h2a identity status --as <self>`
+
+The CLI proves `--as` against the calling session and refuses any other instance; every call lands in the CLI identity audit marked `mcp-fallback`. Arguments must be literal: single-quote free text, no `$(...)`, variables, `--root` or key flags. The path stays open when the MCP is up (the hook cannot observe the agent's MCP attachment), but the MCP tools remain the default. Every other verb or shape stays blocked by the plugin hook.
+
 ## Related commands shipped by `@sentropic/h2a-cli`
 
 These can be invoked directly from the shell at any time, outside the slash-command flow:
