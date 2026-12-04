@@ -4,8 +4,8 @@
  * Staging area of `@sentropic/pane-core` (fleet). Pure and browser-safe: probes emit
  * `AccountObservationV1` from evidence the CLIs already write; nothing here calls a provider.
  */
-/** `usage`: a quota window reading. `limit`: a provider limit message. `success`: a completed turn. `cleared`: an owner clear. */
-export type AccountSignal = "usage" | "limit" | "success" | "cooldown" | "reauth_required" | "banned" | "cleared";
+/** `usage`: a quota window reading. `limit`: a provider limit message. `success`: a completed turn. `cleared`: an owner clear. `usable`: a source that reports the account usable again. */
+export type AccountSignal = "usage" | "limit" | "success" | "cooldown" | "reauth_required" | "banned" | "cleared" | "usable";
 
 /** `window`: quota window kind (`five_hour`, `weekly`). `usedPercent`: 0 to 100. Times are ISO 8601. `evidenceRef`: where it was read. */
 export type AccountObservationV1 = Readonly<{
@@ -35,19 +35,21 @@ export function reduceAccount(key: string, observations: readonly AccountObserva
   const good = (o: AccountObservationV1): boolean => o.signal === "success" || (o.signal === "usage" && !full(o));
   const pending = (o: AccountObservationV1): boolean => o.resetsAt === undefined || !(Date.parse(o.resetsAt) <= now);
   const lastAt = (pick: (o: AccountObservationV1) => boolean): number => own.reduce((latest, o) => (pick(o) ? at(o) : latest), -Infinity);
-  // A blocking observation holds until a strictly later success on the same key; an owner clear lifts a ban only.
+  // A blocking observation holds until a strictly later success on the same key. An owner clear lifts a ban only;
+  // a source that reports the account usable again lifts its own cooldown or re-authentication, and proves no quota.
   const freedAt = lastAt(good);
-  const holds = (signal: AccountSignal, since = freedAt): boolean => own.some((o) => o.signal === signal) && lastAt((o) => o.signal === signal) >= since;
+  const standing = (signal: AccountSignal, since = freedAt): AccountObservationV1 | undefined => own.filter((o) => o.signal === signal && at(o) >= since
+    && !(signal !== "banned" && own.some((later) => later.signal === "usable" && later.source === o.source && at(later) > at(o)))).at(-1);
 
   const latest = new Map<string, AccountObservationV1>();
   for (const o of own) if (o.signal === "usage" || o.signal === "limit") latest.set(o.window ?? "", o);
   const blocks = [...latest.values()].filter((o) => full(o) && at(o) >= freedAt);
   const held = blocks.filter(pending);
-  const cooldown = holds("cooldown") ? own.filter((o) => o.signal === "cooldown").at(-1) : undefined;
+  const cooldown = standing("cooldown");
   const near = [...latest.values()].some((o) => !full(o) && pending(o) && (o.usedPercent ?? 0) > (settings.nearLimitPercent ?? 90));
   let state: AccountStateName = "unknown";
-  if (holds("banned", Math.max(freedAt, lastAt((o) => o.signal === "cleared")))) state = "banned";
-  else if (holds("reauth_required")) state = "reauth_required";
+  if (standing("banned", Math.max(freedAt, lastAt((o) => o.signal === "cleared")))) state = "banned";
+  else if (standing("reauth_required")) state = "reauth_required";
   else if (held.length > 0) state = "exhausted";
   else if (cooldown && pending(cooldown)) state = "cooldown";
   else if (blocks.length > 0 || cooldown) state = "unknown";
