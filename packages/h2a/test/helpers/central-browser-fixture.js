@@ -26,7 +26,7 @@ export async function eventually(action, message, timeout = 12_000) {
 }
 
 export async function stopChild(child, signal = "SIGTERM") {
-  if (child.exitCode !== null || child.signalCode !== null) return;
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
   const exited = once(child, "exit");
   child.kill(signal);
   const watchdog = setTimeout(() => child.kill("SIGKILL"), 3000);

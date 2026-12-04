@@ -32,11 +32,10 @@ test("central browser tools isolate Claude and Codex and release only the dead s
     await eventually(async () => await humanEval("document.title") === "human", "Human fixture did not load");
     await humanEval("document.cookie = 'owner=human'; window.before = { url: location.href, focus: document.hasFocus() }; window.events = []; for (const type of ['focus', 'blur', 'click', 'keydown']) addEventListener(type, () => events.push(type));");
     const central = await startFixtureCentral(f);
-    const [alice, bob] = await Promise.all([
-      connectFixtureClient(f, "alice", { plugin: true }),
-      connectFixtureClient(f, "bob", { host: "codex", plugin: true })
-    ]);
-    clients.push(alice, bob);
+    const alice = await connectFixtureClient(f, "alice", { plugin: true });
+    clients.push(alice);
+    const bob = await connectFixtureClient(f, "bob", { host: "codex", plugin: true });
+    clients.push(bob);
     assert.notEqual(alice.status.instance, bob.status.instance);
     const tools = (await alice.client.listTools()).tools.map(tool => tool.name);
     assert.ok(BROWSER_TOOL_NAMES.every(name => tools.includes(name)));
@@ -45,6 +44,9 @@ test("central browser tools isolate Claude and Codex and release only the dead s
       ok(bob, "navigate", { url: f.origin + "/bob" })
     ]);
     assert.equal((await browser.send("Target.getBrowserContexts")).browserContextIds.length, 2);
+    for (const url of [f.browsers[0].url + "/json/list", central.endpoint]) {
+      assert.ok((await call(alice, "navigate", { url })).isError);
+    }
     assert.match((await ok(alice, "tabs", { action: "list" })).text, /0: \(current\) \[alice\]/);
     assert.doesNotMatch((await ok(alice, "tabs", { action: "list" })).text, /bob|human/);
     assert.doesNotMatch((await ok(bob, "tabs", { action: "list" })).text, /alice|human/);

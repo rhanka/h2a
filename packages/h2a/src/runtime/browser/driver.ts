@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { open, readFile } from "node:fs/promises";
+import { open, readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { createRequire } from "node:module";
 import type { Ajv2020 } from "ajv/dist/2020.js";
@@ -16,7 +16,7 @@ export type BrowserPrincipal = { agent: string; session: string; workspace: stri
 type Endpoint = { alias: string; url: URL; scopes?: string[]; proxy?: string };
 type PoolEntry = { connection: Promise<BrowserConnection>; contexts: Map<string, Context>; pages: Map<string, BrowserPage> };
 type Context = { id: string; endpoint: Endpoint; pool: PoolEntry; connection: BrowserConnection; lease: Lease };
-type Tab = { index: number; id: string; context: Context; page?: BrowserPage; sessionId?: string };
+type Tab = { index: number; id: string; context: Context; page?: BrowserPage; sessionId?: string; url?: string; title?: string };
 type Artifact = { data: Buffer; mimeType: string; filename?: string };
 type Lease = {
   principal: BrowserPrincipal;
@@ -80,6 +80,7 @@ export async function readBrowserEndpoints(path: string): Promise<Endpoint[]> {
 }
 
 export interface BrowserAttachment {
+  readonly hasLease: boolean;
   call(name: BrowserToolName, args: Args, authenticated: () => boolean): Promise<BrowserResult>;
   release(): Promise<void>;
   sweep(): void;
@@ -91,7 +92,7 @@ export class BrowserDriver {
   private closed = false;
   private auditTail: Promise<unknown> = Promise.resolve();
 
-  constructor(private readonly endpoints: Endpoint[], private readonly stateRoot: string) {
+  constructor(private readonly endpoints: Endpoint[], private readonly stateRoot: string, private readonly centralEndpoint: () => string) {
     const { Ajv2020 } = createRequire(import.meta.url)("ajv/dist/2020.js") as typeof import("ajv/dist/2020.js");
     const validator = new Ajv2020({ strict: false });
     this.schemas = new Map(BROWSER_TOOL_DESCRIPTORS.map(tool => [tool.name, validator.compile(tool.inputSchema)]));
@@ -106,15 +107,23 @@ export class BrowserDriver {
     const { agent, scope } = lease.principal;
     const row = JSON.stringify({ time: new Date().toISOString(), agent, scope, origin, action }) + "\n";
     const write = this.auditTail.then(async () => {
-      const file = await open(join(this.stateRoot, "browser-audit.jsonl"),
-        constants.O_APPEND | constants.O_CREAT | constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+      const path = join(this.stateRoot, "browser-audit.jsonl");
+      const flags = constants.O_APPEND | constants.O_CREAT | constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+      const file = await open(path, flags, 0o600);
       try {
         const stat = await file.stat();
         if (!stat.isFile() || stat.nlink !== 1 || (stat.mode & 0o077) || stat.uid !== process.getuid?.()) throw new Error("invalid audit file");
-        await file.appendFile(row, "utf8");
+        if (stat.size + Buffer.byteLength(row) <= 5 * 1024 * 1024) {
+          await file.appendFile(row, "utf8");
+          return;
+        }
+        await rename(path, path + ".1");
       } finally {
         await file.close();
       }
+      const fresh = await open(path, flags | constants.O_EXCL, 0o600);
+      try { await fresh.appendFile(row, "utf8"); }
+      finally { await fresh.close(); }
     });
     this.auditTail = write.catch(() => { lease.auditHealthy = false; });
     return write.catch(() => { throw new BrowserError("browser_audit_unavailable", "The browser audit log is unavailable."); });
@@ -133,17 +142,27 @@ export class BrowserDriver {
       }
       return;
     }
-    if (method !== "Target.targetCreated") return;
+    if (method !== "Target.targetCreated" && method !== "Target.targetInfoChanged") return;
     const info = params.targetInfo;
     const context = pool.contexts.get(info.browserContextId);
-    if (!context || context.lease.released || info.type !== "page" || !info.openerId) return;
+    if (!context || context.lease.released || info.type !== "page") return;
     const lease = context.lease;
+    if (method === "Target.targetInfoChanged") {
+      const tab = [...lease.tabs.values()].find(candidate => candidate.context === context && candidate.id === info.targetId);
+      if (tab) {
+        if (!tab.sessionId && info.url && tab.url !== info.url) void this.record(lease, "navigation_commit", info.url).catch(() => {});
+        tab.url = info.url;
+        tab.title = info.title;
+      }
+      return;
+    }
+    if (!info.openerId) return;
     if (![...lease.tabs.values()].some(tab => tab.id === info.openerId && tab.context === context)) return;
     if (lease.tabs.size >= maxTabs) {
       void context.connection.send("Target.closeTarget", { targetId: info.targetId }).catch(() => {});
       return;
     }
-    const tab = { index: lease.nextIndex++, id: info.targetId, context };
+    const tab = { index: lease.nextIndex++, id: info.targetId, context, url: info.url, title: info.title };
     lease.tabs.set(tab.index, tab);
     void this.record(lease, "navigation_popup", info.url).catch(() => {});
   }
@@ -224,6 +243,7 @@ export class BrowserDriver {
       current && value.agent === current.agent && value.session === current.session &&
       value.scope === current.scope && value.workspace === current.workspace;
     return {
+      get hasLease() { return lease !== undefined; },
       release,
       sweep() {
         if (lease && !samePrincipal(lease.principal, principal())) void release().catch(() => {});
@@ -267,6 +287,18 @@ export class BrowserDriver {
         }
       }
     };
+  }
+
+  private protectedPorts(): Set<string> {
+    return new Set([...this.endpoints.map(endpoint => endpoint.url.port), new URL(this.centralEndpoint()).port]);
+  }
+
+  private navigationUrl(url: string): string {
+    const destination = pageUrl(url);
+    if (this.protectedPorts().has(new URL(destination).port)) {
+      throw new BrowserError("browser_navigation_failed", "The destination uses a protected browser infrastructure port.");
+    }
+    return destination;
   }
 
   private validate(name: BrowserToolName, args: Args): void {
@@ -347,7 +379,7 @@ export class BrowserDriver {
       await page.start();
       // Defense in depth in the renderer. Enrolled endpoints still need isolated egress.
       await page.command("Network.setBlockedURLs", {
-        urls: this.endpoints.map(endpoint => `*://*:${endpoint.url.port}/*`)
+        urls: [...this.protectedPorts()].map(port => `*://*:${port}/*`)
       });
       check();
       tab.page = page;
@@ -399,11 +431,11 @@ export class BrowserDriver {
     }
     let tab = lease.selected === undefined ? undefined : lease.tabs.get(lease.selected);
     const tabs = () => text("### Tabs\n" + [...lease.tabs.values()].map(entry =>
-      `${entry.index}: ${entry.index === lease.selected ? "(current) " : ""}[${entry.page?.title ?? ""}](${entry.page?.url ?? "about:blank"})`).join("\n"));
+      `${entry.index}: ${entry.index === lease.selected ? "(current) " : ""}[${entry.page?.title ?? entry.title ?? ""}](${entry.page?.url ?? entry.url ?? "about:blank"})`).join("\n"));
     if (name === "browser_tabs") {
       if (args.action === "list") return tabs();
       if (args.action === "new") {
-        if (args.url !== undefined) pageUrl(args.url);
+        if (args.url !== undefined) this.navigationUrl(args.url);
         const created = await this.newTab(lease, args, check, tab?.context.endpoint);
         const page = await this.readyTab(created, check);
         if (args.url) await page.navigate(args.url);
@@ -422,7 +454,7 @@ export class BrowserDriver {
       return tabs();
     }
     if (name === "browser_navigate") {
-      pageUrl(args.url);
+      this.navigationUrl(args.url);
       if (!tab || (args.endpoint && args.endpoint !== tab.context.endpoint.alias)) {
         tab = await this.newTab(lease, args, check);
       }

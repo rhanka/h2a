@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
-import { connectFixtureClient, makeBrowserFixture, startFixtureCentral } from "../test/helpers/central-browser-fixture.js";
+import { connectFixtureClient, makeBrowserFixture, startFixtureCentral } from "../packages/h2a/test/helpers/central-browser-fixture.js";
 
 const [chromium, playwright] = process.argv.slice(2);
 if (!chromium || !playwright || process.platform !== "linux") {

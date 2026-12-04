@@ -89,7 +89,7 @@ async function handshake(h) {
   // L3 adds seven ui-render tools to the sixty-eight core tools.
   const uiTools = ["list_components", "get_schema", "render", "render_BarChart",
     "render_BpmnCanvas", "render_DecisionDossier", "submit_intent"];
-  assert.equal(tools.length, 77);
+  assert.equal(tools.length, 95);
   assert.deepEqual(tools.filter(tool => uiTools.includes(tool.name)).map(tool => tool.name).sort(), uiTools.sort());
   assert.notEqual(parseToolJson(await callTool(h, "h2a_discover_instances", { limit: 5 }))?.code, "identity_pending");
 }

@@ -39,9 +39,16 @@ export class BrowserConnection {
         this.close();
         return;
       }
-      const frame = JSON.parse(data);
-      if (frame.id === undefined) {
-        if (typeof frame.method === "string") onEvent({ ...frame, params: frame.params ?? {} });
+      let frame;
+      try {
+        frame = JSON.parse(data);
+        if (!frame || typeof frame !== "object") throw unavailable();
+        if (frame.id === undefined) {
+          if (typeof frame.method === "string") onEvent({ ...frame, params: frame.params ?? {} });
+          return;
+        }
+      } catch {
+        this.close();
         return;
       }
       const waiter = this.pending.get(frame.id);
