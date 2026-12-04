@@ -8,8 +8,9 @@ import { appendConductorClaim } from "../dist/runtime/governance/claims.js";
 import { authorizeMcpVibeDelegation } from "../dist/runtime/governance/vibe-delegation.js";
 import { createLocalStore } from "../dist/runtime/local-files/store.js";
 import { listPresence, writePresence } from "../dist/runtime/local-files/presence.js";
+import { readCentralMcpMarker } from "../dist/runtime/mcp-central-discovery.js";
 import { buildH2aRunInvocation, createH2aRunLauncher, handleH2aRun, validateH2aRunRequest } from "../dist/runtime/mcp/agent-launch.js";
-import { callRpc, spawnMcp, stopChildren } from "./helpers/mcp-fix-lab.js";
+import { callRpc, spawnMcp, stopChildren, waitForIdentity } from "./helpers/mcp-fix-lab.js";
 import { qualificationRoot, qualifiedEnvironment } from "./helpers/qual-env.js";
 
 function fixture(t) {
@@ -30,7 +31,13 @@ const workspaceId = "ws:aaaaaaaa-aaaa-5aaa-8aaa-aaaaaaaaaaaa";
 
 test("MCP claims a Git workspace by path and delegates to its nested worktree from tmux", {
   skip: process.platform !== "linux",
-}, async () => {
+}, () => assertMcpDelegation(false));
+
+test("central MCP launches Vibe using the conductor attachment's terminal", {
+  skip: process.platform !== "linux",
+}, () => assertMcpDelegation(true));
+
+async function assertMcpDelegation(useCentral) {
   mkdirSync(qualificationRoot, { recursive: true });
   const fixtureRoot = realpathSync(mkdtempSync(join(qualificationRoot, "vibe-delegation-")));
   let server;
@@ -49,8 +56,17 @@ test("MCP claims a Git workspace by path and delegates to its nested worktree fr
       "#!/bin/sh\ncase \"$1:$4:$5\" in display-message:%42:'#{session_name}') echo h2a-fixture;; set-option:*) exit 0;; *) exit 1;; esac\n",
       { mode: 0o700 });
     writeFileSync(join(bin, "vibe"), "#!/bin/sh\necho 'Fictitious build complete'\n", { mode: 0o700 });
+    const shim = join(fixtureRoot, "central-shim.mjs");
+    if (useCentral) {
+      // Exercise the real shim after the native client qualification gate.
+      const entry = new URL("../dist/runtime/mcp-central-shim.js", import.meta.url);
+      writeFileSync(shim, `import { runCentralShim } from ${JSON.stringify(entry.href)};
+process.exitCode = await runCentralShim({ host: "claude", "auto-open": "true" }, process.env.H2A_ROOT);
+`);
+    }
     server = spawnMcp({
-      root, cwd: checkout, args: ["--auto-open", "--host", "claude"],
+      root, cwd: checkout, useCentral, args: ["--auto-open", "--host", "claude"],
+      ...(useCentral ? { bin: shim } : {}),
       env: {
         ...env, PATH: [bin, env.PATH].join(delimiter),
         TMUX: `${fixtureRoot}/fixture.sock,123,0`, TMUX_PANE: "%42",
@@ -64,20 +80,23 @@ test("MCP claims a Git workspace by path and delegates to its nested worktree fr
       });
       return JSON.parse(message.result.content[0].text);
     };
-    await callRpc(server, { jsonrpc: "2.0", id: ++id, method: "initialize" });
-    let identity;
-    for (let attempt = 0; attempt < 100; attempt++) {
-      identity = await call("h2a_identity_status");
-      if (identity.state !== "identity_pending") break;
-      await delay(25);
-    }
-    assert.equal(identity.state, "identity_ready", JSON.stringify(identity));
+    await callRpc(server, { jsonrpc: "2.0", id: ++id, method: "initialize", params: {
+      protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fixture", version: "1" },
+    } });
+    const identity = await waitForIdentity(server, status => status.state !== "identity_pending");
+    assert.equal(identity?.state, "identity_ready", JSON.stringify(identity));
     const { instance } = identity;
     assert.match(instance, /^claude:project:[a-f0-9]{12}$/);
     const presence = listPresence(root, { sweep: false }).find(session => session.instance === instance);
     assert.equal(presence.workspace.path, checkout);
     const { id: workspaceId } = presence.workspace;
     assert.match(workspaceId, /^ws:[a-f0-9]{64}$/);
+    if (useCentral) {
+      const daemon = readCentralMcpMarker({ runtimeBase: server.centralRuntimeBase });
+      assert.ok(daemon, server.stderr);
+      assert.equal(presence.pid, daemon.pid, "the daemon serves the attachment");
+      assert.notEqual(daemon.pid, server.pid, "the daemon is distinct from the conductor's shim");
+    }
 
     const claimByPath = await call("h2a_conductor_claim", { instance, workspacePath: checkout });
     const readByPath = await call("h2a_conductor", { workspacePath: checkout });
@@ -111,7 +130,7 @@ test("MCP claims a Git workspace by path and delegates to its nested worktree fr
     if (server) await stopChildren(server);
     rmSync(fixtureRoot, { recursive: true, force: true });
   }
-});
+}
 
 test("headless Vibe needs an explicit build role and keeps the interactive default", t => {
   const { root, workspace } = fixture(t);

@@ -37,10 +37,15 @@ function readMachineId(): string {
   return hostname() || "unknown-machine";
 }
 
+/** Reconstruct the rc.11 id from a canonical local workspace path. */
+export function legacyPathWorkspaceId(path: string): string {
+  return deriveWorkspaceId({ machineId: readMachineId(), path });
+}
+
 /** Resolve the workspace identity used by local presence and path-based governance. */
 export function resolveLocalWorkspace(path: string, workspaceHint?: string): { id: string; path: string } {
   try { path = realpathSync(path); } catch { /* retain the supplied path */ }
-  const id = durableWorkspaceId(path) ?? workspaceHint ?? deriveWorkspaceId({ machineId: readMachineId(), path });
+  const id = durableWorkspaceId(path) ?? workspaceHint ?? legacyPathWorkspaceId(path);
   return { id, path };
 }
 

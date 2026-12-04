@@ -352,6 +352,33 @@ function identityFailedError(
   };
 }
 
+/** Launch MCP headless Vibe with the attestation captured for this attachment. */
+export function createMcpRunExecutor(
+  root: string,
+  delegationEnv: Readonly<NodeJS.ProcessEnv> = process.env,
+): H2aRunExecutor {
+  return async request => {
+    if (request.profile !== "vibe" || !request.headless) return executeH2aRun(request);
+    const runtimePackage: string = "@sentropic/h2a-runtime";
+    const runtime = await import(runtimePackage) as {
+      launchVibeHeadless?: (
+        run: H2aRunRequest & { detached: boolean; delegationEnv: Readonly<NodeJS.ProcessEnv>; liveSessions: (lane: string) => readonly string[] },
+        authorize: (lane: string, main: string) => void,
+        onSpawn: (pid: number) => void,
+      ) => Promise<unknown>;
+    };
+    if (typeof runtime.launchVibeHeadless !== "function") throw new Error("h2a_run: runtime does not support headless Vibe");
+    return runtime.launchVibeHeadless({
+      ...request, detached: true, delegationEnv,
+      liveSessions: lane => liveWorkspaceSessions(root, lane)
+    }, (lane, main) => authorizeMcpVibeDelegation(root, lane, main, request.delegation), pid => {
+      if (!request.launchAuthority) return;
+      const startTime = observeProcess(pid).startTime;
+      if (Number.isSafeInteger(startTime)) request.launchAuthority.onSpawn({ ...currentIdentity(), pid, startTime });
+    });
+  };
+}
+
 /**
  * Build an in-process MCP server backed by the local-files runtime.
  *
@@ -478,21 +505,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     }
   }
 
-  const executor: H2aRunExecutor = options.runExecutor ?? (async request => {
-    if (request.profile !== "vibe" || !request.headless) return executeH2aRun(request);
-    const runtimePackage: string = "@sentropic/h2a-runtime";
-    const runtime = await import(runtimePackage) as {
-      launchVibeHeadless?: (run: H2aRunRequest & { detached: boolean; delegationEnv: Readonly<NodeJS.ProcessEnv>; liveSessions: (lane: string) => readonly string[] }, authorize: (lane: string, main: string) => void, onSpawn: (pid: number) => void) => Promise<unknown>;
-    };
-    if (typeof runtime.launchVibeHeadless !== "function") throw new Error("h2a_run: runtime does not support headless Vibe");
-    return runtime.launchVibeHeadless({ ...request, detached: true, delegationEnv: options.focusEnv ?? process.env,
-      liveSessions: (lane: string) => liveWorkspaceSessions(store.paths.root, lane) },
-      (lane, main) => authorizeMcpVibeDelegation(store.paths.root, lane, main, request.delegation), pid => {
-        if (!request.launchAuthority) return;
-        const startTime = observeProcess(pid).startTime;
-        if (Number.isSafeInteger(startTime)) request.launchAuthority.onSpawn({ ...currentIdentity(), pid, startTime });
-      });
-  });
+  const executor = options.runExecutor ?? createMcpRunExecutor(store.paths.root, options.focusEnv);
   const launch = createH2aRunLauncher(options.participant
     ? request => (typeof options.participant!.executeLaunchAsync === "function"
         ? options.participant!.executeLaunchAsync(request, executor)
