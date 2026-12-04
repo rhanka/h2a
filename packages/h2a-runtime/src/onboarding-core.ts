@@ -374,6 +374,24 @@ export const NAMED_HOST_MODALS: ReadonlyArray<{
     },
   },
   {
+    // Vibe draws this BEFORE its composer exists, with "Update now" selected:
+    // no composer is ever drawn until a human answers it. Vibe documents no
+    // non-interactive answer, so h2a never sends a key into it (Enter would
+    // install an update nobody asked for); it names the modal and the
+    // documented ways to keep it from being raised.
+    profiles: ["vibe"],
+    match:
+      /A\s+new\s+Vibe\s+release\s+is\s+available[\s\S]{0,480}(?:Update\s+now|Continue\s+with\s+current\s+version)/i,
+    modal: {
+      code: "cli-update-modal-blocking",
+      reason:
+        'Vibe is waiting on its "A new Vibe release is available" modal (Update now / Continue with current version), drawn before the composer',
+      hint:
+        "h2a does not answer this modal. Either update Vibe yourself (`vibe update`), or turn its update check off as Vibe documents: " +
+        "`enable_update_checks = false` in ~/.vibe/config.toml (or VIBE_ENABLE_UPDATE_CHECKS=false in the launch environment), then relaunch",
+    },
+  },
+  {
     profiles: ["claude", "codex", "gemini", "muse", "agy"],
     match:
       /update\s+available[\s\S]{0,240}(?:\b1\.\s+\S[\s\S]{0,120}(?:Enter|Return|esc)|Press\s+(?:Enter|Return)\s+to\s+(?:update|continue|confirm)|Enter\s+to\s+(?:update|continue|confirm)|\[y\/N\])/i,
@@ -474,6 +492,23 @@ function isRecognizableHostBanner(capture: string): "agy" | "codex" | undefined 
   return undefined;
 }
 
+/**
+ * Vibe (mistral-vibe) draws its composer as a `>` line, either bare or inside a
+ * rounded box, above a status/chrome line (`shift+tab`, `? for shortcuts`,
+ * model/effort, `ctrl+…`). Vibe also paints a welcome panel with drawn boxes
+ * BEFORE that composer exists, so "any drawn text" is not enough: the paste
+ * lands in a terminal that echoes it and the TUI then discards it.
+ */
+export function vibePaneHasComposer(capture: string): boolean {
+  const hasComposer =
+    /(?:^|\n)\s*>/.test(capture) ||
+    /(?:^|\n)\s*│\s*>/.test(capture);
+  if (!hasComposer) return false;
+  const chrome =
+    /(?:shift\+tab|\?\s*for shortcuts|ctrl\+[a-z]|(?:^|\s)\/(?:help|model|config)\b|deepseek|mistral|vibe)/i;
+  return chrome.test(captureTailLines(capture, 12));
+}
+
 export function paneIsReady(capture: string, profile?: string): boolean {
   if (paneHasBlockingActivity(capture)) return false;
   if (detectHostModal(capture, profile) !== undefined) return false;
@@ -486,6 +521,9 @@ export function paneIsReady(capture: string, profile?: string): boolean {
   }
   if (profile === "muse") {
     return /❯/.test(capture) && /·\s*(?:~|\/)/.test(capture);
+  }
+  if (profile === "vibe") {
+    return vibePaneHasComposer(capture);
   }
   if (profile === undefined) {
     const banner = isRecognizableHostBanner(capture);

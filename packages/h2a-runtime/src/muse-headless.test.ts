@@ -5,7 +5,15 @@ import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 
 import { runMuseHeadless } from "./muse-headless.js";
-import { headlessCommand, readInteractiveExitRecord, STRUCTURED_LOCAL_WRAPPER } from "./tmux.js";
+import {
+  ensureInteractiveExitRecordDir,
+  headlessCommand,
+  interactiveExitRecordDir,
+  readInteractiveExitRecord,
+  sessionExitOutput,
+  STRUCTURED_LOCAL_WRAPPER,
+  WINDOW_WRAPPER,
+} from "./tmux.js";
 
 // Admitted-TMPDIR scratch, like every other runtime suite (the sandbox admits
 // $TMPDIR; the checkout itself is never a scratch dir).
@@ -251,5 +259,87 @@ describe("interactive end-record (muse-v0-wave2-fix)", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("end-record of an earlier launch of the same slug", () => {
+  function staleRecord(cwd: string, slug: string, at: string): string {
+    const dir = interactiveExitRecordDir(cwd, slug);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "exit.json"), JSON.stringify({ state: "exited", exitCode: 1, at }));
+    writeFileSync(join(dir, "exit.tail"), "output of the PREVIOUS launch\n");
+    return dir;
+  }
+
+  it("should purge the previous launch's end-record when a new launch prepares its record dir", () => {
+    const cwd = scratch(".tmp-exit-stale");
+    try {
+      const dir = staleRecord(cwd, "lane", "2026-11-30T00:00:00Z");
+      expect(sessionExitOutput(cwd, "lane")).toContain("PREVIOUS launch");
+
+      expect(ensureInteractiveExitRecordDir(cwd, "lane")).toBe(dir);
+
+      expect(existsSync(join(dir, "exit.json"))).toBe(false);
+      expect(existsSync(join(dir, "exit.tail"))).toBe(false);
+      expect(sessionExitOutput(cwd, "lane", Date.now())).toBeUndefined();
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("should never show an end-record dated before the current launch", () => {
+    const cwd = scratch(".tmp-exit-dated");
+    try {
+      const launchedAtMs = Date.parse("2026-12-04T10:00:00.700Z");
+      staleRecord(cwd, "lane", "2026-12-04T09:59:59Z");
+      expect(sessionExitOutput(cwd, "lane", launchedAtMs)).toBeUndefined();
+
+      // Same second as the launch: the wrapper's stamp has no milliseconds.
+      staleRecord(cwd, "lane", "2026-12-04T10:00:00Z");
+      expect(sessionExitOutput(cwd, "lane", launchedAtMs)).toContain("PREVIOUS launch");
+
+      // A record without a readable date cannot be attributed to this launch.
+      staleRecord(cwd, "lane", "");
+      expect(sessionExitOutput(cwd, "lane", launchedAtMs)).toBeUndefined();
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("side-window wrapper with a sidecar log", () => {
+  it("should keep the exit notice on the window and send only the command's output to the log", () => {
+    const dir = scratch(".tmp-window-wrap");
+    try {
+      const log = join(dir, "logs", "lane.sidecar.log");
+      const r = spawnSync("bash", ["-c", WINDOW_WRAPPER, "h2a", "", 'echo "$((40+2))-out"; echo "$((40+2))-err" >&2; (exit 3)', log], {
+        encoding: "utf8",
+        cwd: dir,
+      });
+
+      // The command computes its output, so the notice (which quotes the command
+      // line) cannot be mistaken for it.
+      // stdin is not a terminal here, so the wrapper exits with the command's code.
+      expect(r.status).toBe(3);
+      // The notice is what the operator sees in the window: it is NOT in the log.
+      expect(r.stdout).toContain("exited (code 3)");
+      expect(r.stdout).toContain(log);
+      const logged = readFileSync(log, "utf8");
+      expect(logged).toContain("42-out");
+      expect(logged).toContain("42-err");
+      expect(logged).not.toContain("exited (code 3)");
+      // The command's own output never reaches the window.
+      expect(r.stdout).not.toContain("42-out");
+      expect(r.stderr).not.toContain("42-err");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("should leave the fallback shell on the window's terminal, not on the log", () => {
+    // The shell is exec'ed AFTER the command's redirection ended: the wrapper
+    // must not redirect itself, or the shell would inherit the log as its tty.
+    expect(WINDOW_WRAPPER).not.toMatch(/^\s*exec >>/m);
+    expect(WINDOW_WRAPPER.indexOf('>>"$log_file" 2>&1')).toBeLessThan(WINDOW_WRAPPER.indexOf("exec /bin/bash -l"));
   });
 });
