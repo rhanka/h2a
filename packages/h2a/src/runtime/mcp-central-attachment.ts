@@ -13,12 +13,14 @@ import type { createLocalStore } from "./local-files/index.js";
 import { createMcpServer, type McpCallContext, type McpServer } from "./mcp/server.js";
 import { createUiRenderModule, type UiRenderModule } from "./mcp/ui-render/index.js";
 import type { H2aRunExecutor } from "./mcp/agent-launch.js";
+import type { BrowserAttachment, BrowserDriver } from "./browser/driver.js";
+import type { McpIdentityStatus } from "./mcp/identity-state.js";
 import type { FocusBuildManager } from "./mcp/focus-jobs.js";
 import { CENTRAL_ATTACHMENT_ENV, type CentralMcpAttachment } from "./mcp-central-context.js";
 import type { AttachmentParticipant } from "./handover/participants.js";
 import type { ComposeDaemonOptions } from "../registry/sentropic-daemon.js";
 
-export type CentralAttachmentHandle = { mcp: McpServer; ready?: Promise<void>; close(): Promise<void> };
+export type CentralAttachmentHandle = { mcp: McpServer; browser?: BrowserAttachment; ready?: Promise<void>; close(): Promise<void> };
 
 /**
  * Install the Sentropic-registry dispatch route on an attachment server.
@@ -67,6 +69,8 @@ export function openCentralAttachment(
   attachmentOptions?: {
     env?: Readonly<Record<string, string | undefined>>;
     focusBuildManager?: FocusBuildManager;
+    browserDriver?: BrowserDriver;
+    browserLeaseLive?: () => boolean;
   }
 ): CentralAttachmentHandle {
   if (!context) {
@@ -147,9 +151,24 @@ export function openCentralAttachment(
     ...(attachmentOptions?.focusBuildManager ? { focusBuildManager: attachmentOptions.focusBuildManager } : {})
   });
   if (!mcp) { controller.abort(); input.end(); throw new Error("central attachment activation failed"); }
+  const attachmentServer = mcp as McpServer;
+  const browser = context.shimProcessIdentity && attachmentOptions?.browserDriver?.bind(() => {
+    if (!attachmentOptions.browserLeaseLive?.()) return undefined;
+    const reply = attachmentServer.callTool("h2a_identity_status", {}) as { content: Array<{ text: string }> };
+    const status = JSON.parse(reply.content[0].text) as McpIdentityStatus;
+    if (status.state !== "identity_ready" || !status.signingAvailable) return undefined;
+    const session = attachmentServer.sessions.list().find(entry => entry.sessionId === status.sessionId && entry.instance === status.instance);
+    if (!session) return undefined;
+    const scope = context.flags.scope ?? "scope:default";
+    const registration = store.findInstance(status.instance);
+    if (!registration || (!registration.scopes?.includes(scope) &&
+        !store.listOrgMembership().some(grant => grant.instance === status.instance && grant.scope === scope))) return undefined;
+    return { agent: status.instance, session: status.sessionId, workspace, scope };
+  }, attachmentServer.frameBudget.maxBytes);
   const ready = registry ? configureSelectedRegistry(mcp, root, workspace, registry, { context, participant }) : undefined;
   if (!registry) installRegistryDispatch(mcp, { root, workspaceRoot: workspace });
-  return { mcp, ready, async close() {
+  return { mcp, browser, ready, async close() {
+    await browser?.release();
     controller.abort();
     input.end();
     await serving;

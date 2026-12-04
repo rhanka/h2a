@@ -248,3 +248,85 @@ binary, run outside a plugin session.
   re-executes the installed image in place and parks in `STANDBY` behind the
   successor (exit 1 for the supervisor to restart it when `execve` is
   unavailable).
+
+## Browser driver
+
+The local central can serve the existing `browser_*` tool names through the
+h2a plugin. It opens one browser-level CDP connection per configured endpoint.
+Each authenticated h2a attachment uses disposable browser contexts. Its selected
+tab, cookies, snapshot references and artifacts belong to its live session and
+scope. Closing the browser tool closes the calling attachment's contexts. The
+central also disposes them when the attachment ends or loses its lease.
+
+Add the browser configuration alongside `h2a.central` in the workstation's
+h2a configuration. The first endpoint allowed for the attachment's scope is the
+default. `browser_navigate` and `browser_tabs` with action `new` accept an
+`endpoint` alias.
+
+```json
+{
+  "h2a": {
+    "browser": {
+      "enabled": true,
+      "endpoints": {
+        "pilot": { "url": "http://127.0.0.1:9222", "scopes": ["scope:default"] },
+        "headless": { "url": "http://127.0.0.1:9333", "scopes": ["scope:browser-lab"] }
+      }
+    }
+  }
+}
+```
+
+Use operator-managed Chromium profiles and keep debugger ports, the central
+runtime and profiles outside agent shell access. Enforce renderer and worker
+egress at the browser or network boundary so that browser traffic cannot
+reach those services, including through redirects and WebSockets. Each entry
+can set `proxy` to an operator-managed loopback HTTP egress proxy
+such as `http://127.0.0.1:9080`. Set `enabled` to `false` and restart the
+central to drain browser leases and disable the driver. The tool calls report
+`browser_disabled` when the driver is off. The central writes
+`browser-audit.jsonl` under its private state root, with time, agent, scope,
+action and origin. URLs in the audit omit paths, query strings and fragments.
+
+### Switch a Claude or Codex agent
+
+1. Deploy the matching h2a central and plugin packages and refresh the host's
+   registry bridge lock through the existing h2a plugin repair or rotation
+   workflow. Claude uses its native conversation binding. Launch Codex through
+   h2a with its native session binding so its plugin can attach to central.
+2. Update the agent's instructions and tool allowlist to the names reported by
+   the h2a plugin. The usual Claude prefix is `mcp__plugin_h2a_h2a__`. Hosts
+   with a plain MCP server named `h2a` use `mcp__h2a__`. Append these exact
+   suffixes as needed:
+
+   ```text
+   browser_navigate
+   browser_navigate_back
+   browser_snapshot
+   browser_click
+   browser_type
+   browser_press_key
+   browser_fill_form
+   browser_select_option
+   browser_hover
+   browser_wait_for
+   browser_take_screenshot
+   browser_evaluate
+   browser_tabs
+   browser_resize
+   browser_close
+   browser_console_messages
+   browser_network_requests
+   browser_read_artifact
+   ```
+
+3. Reconnect the host and use the h2a tools on a test page. Confirm that
+   `browser_tabs` shows the agent's tabs. Once verified, the workstation operator
+   can disable the separate Playwright MCP entry and remove its names from that
+   agent's allowlist.
+
+Snapshot references can be passed as either `target` or `ref`. Take a new
+snapshot after navigation. CSS selectors and accessibility references target
+the selected page's main document. Screenshots use CSS pixels. A tool
+`filename` labels a lease-scoped artifact. Read its base64 chunks using
+`browser_read_artifact` with the returned handle and each `nextOffset`.

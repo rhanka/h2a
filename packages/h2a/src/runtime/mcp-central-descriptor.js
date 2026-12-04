@@ -1572,6 +1572,526 @@ export const embeddedTools = [
     }
   },
   {
+    "name": "browser_navigate",
+    "description": "Navigate the selected tab to a URL.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "endpoint": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "url"
+      ]
+    }
+  },
+  {
+    "name": "browser_navigate_back",
+    "description": "Go back in the selected tab's history.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_snapshot",
+    "description": "Get an accessibility snapshot with element references.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "element": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "ref": {
+          "type": "string"
+        },
+        "filename": {
+          "type": "string"
+        },
+        "depth": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "boxes": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_click",
+    "description": "Click a snapshot reference or selector.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "element": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "ref": {
+          "type": "string"
+        },
+        "doubleClick": {
+          "type": "boolean"
+        },
+        "button": {
+          "type": "string",
+          "enum": [
+            "left",
+            "right",
+            "middle"
+          ]
+        },
+        "modifiers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "target"
+          ]
+        },
+        {
+          "required": [
+            "ref"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "browser_type",
+    "description": "Type into an editable element.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "element": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "ref": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "submit": {
+          "type": "boolean"
+        },
+        "slowly": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "text"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "target"
+          ]
+        },
+        {
+          "required": [
+            "ref"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "browser_press_key",
+    "description": "Press a key in the selected tab.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "key"
+      ]
+    }
+  },
+  {
+    "name": "browser_fill_form",
+    "description": "Fill multiple form controls.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "fields": {
+          "type": "array",
+          "maxItems": 40,
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "target": {
+                "type": "string"
+              },
+              "ref": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "textbox",
+                  "checkbox",
+                  "radio",
+                  "combobox",
+                  "slider"
+                ]
+              },
+              "value": {
+                "type": [
+                  "string",
+                  "boolean",
+                  "number"
+                ]
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ],
+            "anyOf": [
+              {
+                "required": [
+                  "target"
+                ]
+              },
+              {
+                "required": [
+                  "ref"
+                ]
+              }
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "fields"
+      ]
+    }
+  },
+  {
+    "name": "browser_select_option",
+    "description": "Select options in a dropdown.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "element": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "ref": {
+          "type": "string"
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "values"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "target"
+          ]
+        },
+        {
+          "required": [
+            "ref"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "browser_hover",
+    "description": "Hover over a snapshot reference or selector.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "element": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "ref": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "target"
+          ]
+        },
+        {
+          "required": [
+            "ref"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "browser_wait_for",
+    "description": "Wait for text to appear or disappear, or for a duration.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "time": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 30
+        },
+        "text": {
+          "type": "string"
+        },
+        "textGone": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_take_screenshot",
+    "description": "Take a screenshot of the tab or an element.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "element": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "ref": {
+          "type": "string"
+        },
+        "filename": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "png",
+            "jpeg",
+            "webp"
+          ]
+        },
+        "fullPage": {
+          "type": "boolean"
+        },
+        "scale": {
+          "type": "string",
+          "enum": [
+            "css",
+            "device"
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_evaluate",
+    "description": "Evaluate a JavaScript function in the selected page or on an element.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "element": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "ref": {
+          "type": "string"
+        },
+        "filename": {
+          "type": "string"
+        },
+        "function": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "function"
+      ]
+    }
+  },
+  {
+    "name": "browser_tabs",
+    "description": "List, open, select or close tabs in your browser context.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "new",
+            "select",
+            "close"
+          ]
+        },
+        "index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "url": {
+          "type": "string"
+        },
+        "isolatedContext": {
+          "type": "string"
+        },
+        "endpoint": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ]
+    }
+  },
+  {
+    "name": "browser_resize",
+    "description": "Resize the selected tab's viewport.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "width": {
+          "type": "number"
+        },
+        "height": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "width",
+        "height"
+      ]
+    }
+  },
+  {
+    "name": "browser_close",
+    "description": "Close all browser contexts held by this attachment.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_console_messages",
+    "description": "Read console messages from the selected tab.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "level": {
+          "type": "string",
+          "enum": [
+            "debug",
+            "info",
+            "warning",
+            "error"
+          ]
+        },
+        "all": {
+          "type": "boolean"
+        },
+        "filename": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_network_requests",
+    "description": "Read network requests from the selected tab.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "static": {
+          "type": "boolean"
+        },
+        "filter": {
+          "type": "string"
+        },
+        "all": {
+          "type": "boolean"
+        },
+        "filename": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_read_artifact",
+    "description": "Read a chunk of a browser artifact owned by this attachment.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "handle": {
+          "type": "string"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "handle"
+      ]
+    }
+  },
+  {
     "name": "track_report",
     "description": "Legacy deterministic backlog projection. JSON/text/Markdown outputs are compatibility reads and never invoke AI; use track_snapshot for the canonical factual contract and CLI `track report --wp --decisions` for the complete local conductor.",
     "inputSchema": {
