@@ -405,7 +405,7 @@ function createCentralApp(
       }
       const liveTransaction = administration()?.transaction()?.value;
       for (const [id, attachment] of sessions) {
-        if (attachment.handle.browser && attachment.browserTouched !== undefined) {
+        if (attachment.handle.browser?.hasLease && attachment.browserTouched !== undefined) {
           if (now - attachment.browserTouched > options.sessionLeaseMs ||
               ownerLiveness({ processIdentity: attachment.logical?.context.shimProcessIdentity }, currentIdentity()) === "dead") {
             attachment.browserTouched = undefined;
@@ -1403,7 +1403,7 @@ export async function startCentralMcpServer(
       });
       application = createCentralApp(root, () => sharedStore, endpoint, marker.generation, () => administration, () => participants, {
         precheck: options.precheck,
-        ...(browserEndpoints.length ? { browserDriver: new BrowserDriver(browserEndpoints, root) } : {}),
+        ...(browserEndpoints.length ? { browserDriver: new BrowserDriver(browserEndpoints, root, () => endpoint) } : {}),
         env: options.env,
         endpointPinned: Boolean(explicitEndpoint), managedImage: Boolean(installation),
         idleTimeoutMs: options.idleTimeoutMs ?? 60_000, sessionLeaseMs: options.sessionLeaseMs ?? 90_000,

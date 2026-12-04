@@ -286,7 +286,7 @@ such as `http://127.0.0.1:9080`. Set `enabled` to `false` and restart the
 central to drain browser leases and disable the driver. The tool calls report
 `browser_disabled` when the driver is off. The central writes
 `browser-audit.jsonl` under its private state root, with time, agent, scope,
-action and origin. URLs in the audit omit paths, query strings and fragments.
+action and origin, and rotates the file at five MiB. URLs in the audit omit paths, query strings and fragments.
 
 ### Switch a Claude or Codex agent
 
