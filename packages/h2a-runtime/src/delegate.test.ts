@@ -41,6 +41,10 @@ import {
   trackItemNewArgs,
   trackItemRealizeArgs,
 } from "./delegate.js";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { journalLaneIntent, queryLanes, recordLane } from "./lane-journal.js";
 import { AGY_DEFAULT_MODEL } from "./profiles.js";
 import type { RegistryEntry } from "./registry.js";
 
@@ -225,6 +229,32 @@ describe("resolveJobCwd (file-tree isolation, git mocked)", () => {
       ["worktree", "add", "--detach", wt, "HEAD"],
       "/repo",
     );
+  });
+
+  it("journals the create intent before the checkout and replays it onto the same lane", ({ onTestFinished }) => {
+    const root = mkdtempSync(join(process.env.H2A_TEST_STATE_ROOT!, "lane-intent-")), repo = join(root, "repo");
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", ...args], { cwd: repo, encoding: "utf8" });
+    mkdirSync(repo);
+    git("init", "-q");
+    git("commit", "-q", "--allow-empty", "-m", "fixture");
+    const lanes = () => queryLanes(undefined, root).lanes;
+    const atCheckout: unknown[] = [];
+    const start = () => resolveJobCwd(repo, "fixture-crash", { scratchpad: "", intent: (id, cwd) => {
+      const adopted = journalLaneIntent({ id, cwd, scope: repo, conductor: "fixture-owner" }, root);
+      atCheckout.push(lanes().map(lane => lane.state));
+      return adopted;
+    } });
+    const first = start(); // The controller crashes here: nothing after `git worktree add` reaches the journal.
+    expect(atCheckout).toEqual([["intent"]]);
+    expect(start()).toEqual(first);
+    expect(git("worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(2);
+    const recoverable = { id: "fixture-crash", ownership: "managed", generation: 1, worktree: first.runCwd, resume_possible: true, disposable: false };
+    expect(lanes()).toMatchObject([{ ...recoverable, state: "intent" }]);
+    recordLane({ id: "fixture-crash", cwd: first.runCwd, close_reason: "precheck-failed" }, root);
+    expect(start()).toEqual(first);
+    expect(lanes()).toMatchObject([{ ...recoverable, state: "closed-uncollected" }]);
+    expect(resolveJobCwd(repo, "fixture-caller", { explicitCwd: repo, intent: () => { throw new Error("caller-owned cwd"); } })).toEqual({ runCwd: repo, isolated: false });
   });
 
   it("refuses to create automatic worktrees under system /tmp", () => {
