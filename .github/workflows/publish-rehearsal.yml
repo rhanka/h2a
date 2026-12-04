@@ -90,6 +90,23 @@ jobs:
       - run: npm run build
         shell: bash
 
+      # The version-versus-registry question, answered for an ORDINARY PR:
+      # reporting only. Every open PR carries the version already published
+      # under `next` right after a release; that equality is expected (npm
+      # never receives a PR build), so this step reports it as a notice and
+      # exits 0 — a PR must never need a version bump or a main merge merely
+      # to pass. The identical guard on the release path (release.yml,
+      # required-publish-version) is the one that fails a REPUBLISH.
+      - name: Report the registry status of this checkout versions (PR, informational)
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          for name in track h2a-runtime h2a h2a-cli focus; do
+            args+=(--package "@sentropic/${name}@$(node -p "require('./packages/${name}/package.json').version")")
+          done
+          node scripts/check-publish-version.mjs --mode pr "${args[@]}"
+
       # Stamp only this disposable CI workspace, after npm ci/build and before
       # packing: npm rejects even --dry-run for already published versions.
       - name: Stamp unique rehearsal versions and internal dependency pins
