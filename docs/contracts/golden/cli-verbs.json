@@ -103,6 +103,7 @@
   "subagent register",
   "subagent revoke",
   "subagent route",
+  "subcontractor",
   "sysml verify",
   "thread",
   "track-mcp",
