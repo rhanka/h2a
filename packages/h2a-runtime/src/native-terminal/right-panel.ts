@@ -228,6 +228,10 @@ export type RightPanelDelegatedChild = Readonly<{
   activationSuspended?: boolean | undefined;
   /** Diagnostic detail for logical-only or suspended child inspection. */
   detail?: string | undefined;
+  /** Counter row standing for the parent's aged closed children; activating it lists or hides them. */
+  fold?: boolean | undefined;
+  /** Aged closed child, listed only while its parent's counter row is open. */
+  folded?: boolean | undefined;
 }>;
 
 /**
@@ -2461,6 +2465,8 @@ export class RightPanelController {
   #lastTotalBottomRows = 0;
   #focusZone: "tree" | "bottom" = "tree";
   #expandedDelegatedSessions = new Set<string>();
+  /** Parents whose counter row of aged closed children is open (panel-internal, never persisted). */
+  #openChildFolds = new Set<string>();
   /** Collapsed workspace keys (`${groupKey}\u0000${workspaceName}`); unfolded by default. */
   #collapsedWorkspaces = new Set<string>();
   /** S2: expanded restorable sections, by groupKey. */
@@ -3342,6 +3348,7 @@ export class RightPanelController {
         }
         if (delegExpanded) {
           for (const child of agent.delegatedChildren) {
+            if (child.folded === true && !this.#openChildFolds.has(delegKey)) continue;
             entries.push({
               nodeKey: `subagent:${groupKey}:${delegKey}:${child.id}`,
               kind: "subagent",
@@ -4097,6 +4104,14 @@ export class RightPanelController {
     return [truncateFit(fitting ?? first, width, false)];
   }
 
+  /** The counter row only lists or hides its parent's aged closed children: no action leaves the panel. */
+  #toggleChildFold(parentSessionId: string): { dirty: boolean; selectionChanged: boolean; actions: RightPanelAction[] } {
+    if (!this.#openChildFolds.delete(parentSessionId)) this.#openChildFolds.add(parentSessionId);
+    this.#clampSelection();
+    this.#ensureSelectedRowVisible();
+    return { dirty: true, selectionChanged: true, actions: [] };
+  }
+
   #childState(child: RightPanelDelegatedChild): TreeState {
     const ids = new Set<string>([child.id]);
     if (child.sessionId) ids.add(child.sessionId);
@@ -4300,7 +4315,7 @@ export class RightPanelController {
         const profile = repo ? repoProfileLabel(ag.profile) : undefined;
         const countSuffix = profile && ag.label.toLowerCase() !== profile
           ? ` · ${profile}`
-          : !repo && hasChildren && !ag.delegatedDegraded ? ` (${ag.delegatedChildren.length})` : "";
+          : !repo && hasChildren && !ag.delegatedDegraded ? ` (${ag.delegatedChildren.filter((child) => child.folded !== true).length})` : "";
         const delegKey = ag.sessionId ?? ag.agentKey;
         const state = repo && !repo.expanded
           ? this.#foldedBranchState(repo.agents, this.#scopeForEntry(entry, entries))
@@ -4390,6 +4405,15 @@ export class RightPanelController {
           : narrow
             ? "   "
             : "    ");
+        if (ch.fold === true) {
+          const label = this.#openChildFolds.has(entry.parentSessionId) ? ch.label.replace("▸", "▾") : ch.label;
+          rows.push({
+            text: this.#styleSgr(truncate(`${indent}${label}`, width), rowSgr),
+            hit: { type: "activate-delegated-child", parentSessionId: entry.parentSessionId, childId: ch.id },
+            isSelected,
+          });
+          return;
+        }
         const childTags = ch.state === "unavailable" ? ["indisponible"]
           : ch.activationSuspended ? ["suspendu"] : [];
         const formatted = formatStatusRow({
@@ -5684,6 +5708,7 @@ export class RightPanelController {
       };
     }
     if (cur.kind === "subagent") {
+      if (cur.child.fold === true) return this.#toggleChildFold(cur.parentSessionId);
       return {
         dirty: false,
         actions: [
@@ -6084,6 +6109,7 @@ export class RightPanelController {
           );
           if (entry) {
             this.#selectTreeNode(entry.nodeKey);
+            if (entry.kind === "subagent" && entry.child.fold === true) return this.#toggleChildFold(hit.parentSessionId);
             this.#ensureSelectedRowVisible();
             return { dirty: true, selectionChanged: true, actions: [hit] };
           }
