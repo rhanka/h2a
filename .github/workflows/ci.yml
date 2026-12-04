@@ -487,6 +487,19 @@ jobs:
           packages/h2a-runtime/src/native-terminal/session-view.test.ts
           packages/h2a-runtime/src/native-terminal/op.test.ts
           packages/h2a-runtime/src/native-terminal/pane-links.test.ts
+      # The read-only view of a delegated conversation (neutral turn model, one
+      # reader per provider, transcript locator) is covered by no other gate:
+      # `npm test` skips h2a-runtime and the leg above pins other suites. Every
+      # transcript in these suites is fictitious, written to match a provider layout.
+      - name: Exercise the transcript readers and the read-only view locator
+        run: >-
+          node scripts/test-sandbox.mjs --
+          npx --no-install vitest run
+          packages/h2a-runtime/src/transcript/turns.test.ts
+          packages/h2a-runtime/src/transcript/claude.test.ts
+          packages/h2a-runtime/src/transcript/codex.test.ts
+          packages/h2a-runtime/src/transcript/muse.test.ts
+          packages/h2a-runtime/src/native-terminal/unmanaged-transcript.test.ts
       # The suites that exercise the llm-mesh / llm-gateway dependency ranges live in
       # h2a-runtime, which `npm test` (packages/h2a + track, plus the
       # native-terminal leg above) does NOT cover. Without this step a range bump would
