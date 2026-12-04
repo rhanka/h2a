@@ -61,7 +61,7 @@ const BIN = join(REPO_ROOT, "packages", "h2a", "dist", "bin.js");
 // `, h2a_focus_submit_build, h2a_focus_build_result` (+47 bytes).
 // MCP robustness (01M89T9VJ6SWG9B8DSD6RKQJJ0): `h2a registry bootstrap` usage line
 // adds `|rotate`, `[--mechanism file|plugin]`, optional `--config`, and lock rotation (+53 bytes).
-const CORE_HELP_SHA256 = "83a43a1883a494cb25ad6ef010b52366c960e4addf040e77e9a0f3edba445c83";
+const CORE_HELP_SHA256 = "c1b14f7b5020c684baa8252edf9fa333fcc1c84f7ca3a5cbd78d64aa62d8e441";
 
 const RUNTIME_MISSING =
   "ce verbe requiert le runtime h2a (sessions / k8s / tunnel).\n" +
