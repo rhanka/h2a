@@ -27,6 +27,10 @@
       "types": "./dist/session-archive-alerts.d.ts",
       "import": "./dist/session-archive-alerts.js"
     },
+    "./conductor-trust": {
+      "types": "./dist/trust-cli.d.ts",
+      "import": "./dist/trust-cli.js"
+    },
     "./trust-alerts": {
       "types": "./dist/trust-alerts.d.ts",
       "import": "./dist/trust-alerts.js"
