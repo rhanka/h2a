@@ -11,7 +11,20 @@ import { readProcessTreeCpuMs } from "./proc-cpu.js";
 import { procReaderDeps } from "./tmux.js";
 
 const DEFAULT_IDLE_MS = 120_000;
-const WALL_SECONDS = 900;
+/**
+ * Common watchdog ceiling, shared with the MCP argument validator. It bounds
+ * the idle watchdog only: the total budget below is a separate limit.
+ */
+const MAX_IDLE_MS = 899_999;
+/** A delegated build is a real task, not a smoke test: it needs an hour by default. */
+const DEFAULT_BUILD_DURATION_MS = 60 * 60_000;
+/** Hard ceiling, independent of the caller: three hours bounds one run. */
+const MAX_DURATION_MS = 180 * 60_000;
+/**
+ * After SIGTERM at the deadline the supervisor waits this long before SIGKILL.
+ * The grace only bounds cleanup: it is never added to the budget, and a run
+ * that needed it still reports a time-limit failure.
+ */
 const KILL_GRACE_MS = 2_000;
 const FAILURE_CODE = "vibe-headless-refused";
 
@@ -40,6 +53,8 @@ type VibeRun = {
   model?: string;
   effort?: string;
   idleTimeoutMs?: number;
+  /** Total budget for the run; independent of the idle stall watchdog. */
+  maxDurationMs?: number;
   detached: boolean;
   h2aSidecar: boolean;
   delegationEnv?: Readonly<NodeJS.ProcessEnv>;
@@ -48,8 +63,25 @@ type VibeRun = {
 };
 
 function vibeIdleTimeout(value: number = DEFAULT_IDLE_MS): number {
-  if (!Number.isSafeInteger(value) || value < 1_000 || value >= WALL_SECONDS * 1_000) {
-    throw new Error("Vibe idle timeout must be an integer between 1000 and 899999 ms");
+  if (!Number.isSafeInteger(value) || value < 1_000 || value > MAX_IDLE_MS) {
+    throw new Error(`Vibe idle timeout must be an integer between 1000 and ${MAX_IDLE_MS} ms`);
+  }
+  return value;
+}
+
+/**
+ * The total budget is what stops a run that keeps making progress; the idle
+ * watchdog is what stops one that stopped. They answer different failures, so
+ * neither is derived from the other: a build may legitimately idle up to its
+ * watchdog delay many times inside a single hour.
+ */
+function vibeMaxDuration(value: number = DEFAULT_BUILD_DURATION_MS): number {
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new Error("Vibe max duration must be a positive integer number of milliseconds"
+      + ` (default ${DEFAULT_BUILD_DURATION_MS}, ceiling ${MAX_DURATION_MS})`);
+  }
+  if (value > MAX_DURATION_MS) {
+    throw new Error(`Vibe max duration ${value} ms exceeds the ${MAX_DURATION_MS} ms (180 minute) ceiling`);
   }
   return value;
 }
@@ -193,11 +225,21 @@ function reserveWorktree(lane: string, main: string, temp: string, depth: number
   return reservation;
 }
 
-export function buildVibeHeadlessArgs(promptFile: string, workspace: string, model?: string, effort?: string): string[] {
+/**
+ * Vibe's own `--time-limit` is expressed in whole seconds, so a budget that is
+ * not a whole number of seconds can only be bounded from below: rounding it up
+ * would let Vibe outlive the budget the caller was given.
+ */
+export function vibeTimeLimitSeconds(maxDurationMs: number): number {
+  return Math.max(1, Math.floor(vibeMaxDuration(maxDurationMs) / 1_000));
+}
+
+export function buildVibeHeadlessArgs(promptFile: string, workspace: string, model?: string, effort?: string,
+  maxDurationMs: number = DEFAULT_BUILD_DURATION_MS): string[] {
   if (model !== undefined) assertAgentLaunchModel(model);
   return ["--prompt-file", promptFile, ...(model ? ["--model", model] : []),
     ...(effort ? ["--thinking", effort] : []), "--workdir", workspace, "--auto-approve",
-    "--output", "streaming", "--time-limit", String(WALL_SECONDS)];
+    "--output", "streaming", "--time-limit", String(vibeTimeLimitSeconds(maxDurationMs))];
 }
 
 export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegationCheck, onSpawn?: (pid: number) => void) {
@@ -212,6 +254,7 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(run.name)) throw new Error("Vibe headless requires a valid --name");
     assertAgentLaunchPrompt(run.prompt);
     const idleMs = vibeIdleTimeout(run.idleTimeoutMs);
+    const maxDurationMs = vibeMaxDuration(run.maxDurationMs);
     const { lane, main } = dedicatedWorktree(run.workspace);
     authorize(lane, main);
     // An occupied worktree and a re-enabled MCP layer are both refused before
@@ -224,7 +267,7 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
     const runs = localDirectory(localDirectory(lane, ".h2a"), "runs");
     const directory = join(runs, run.name);
     const promptFile = join(directory, "prompt");
-    const args = buildVibeHeadlessArgs(promptFile, lane, run.model, run.effort);
+    const args = buildVibeHeadlessArgs(promptFile, lane, run.model, run.effort, maxDurationMs);
     const reservation = reserveWorktree(lane, main, temp, depth);
     reserved = join(temp, "vibe-active");
     // Exclusive name reservation shared by MCP and CLI. A prior receipt is immutable.
@@ -232,7 +275,7 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
     runDir = directory;
     writeFileSync(promptFile, run.prompt, { mode: 0o600, flag: "wx" });
     const child = spawn(process.execPath, [fileURLToPath(import.meta.url), directory, String(idleMs),
-      JSON.stringify(reservation), ...args], {
+      String(maxDurationMs), JSON.stringify(reservation), ...args], {
       cwd: lane, detached: true, env: buildEnvironment(lane, temp, depth), stdio: "ignore",
     });
     const pid = await new Promise<number>((resolvePid, reject) => {
@@ -248,7 +291,8 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
         background: true, gateway: "direct", h2aSidecar: false, pid,
         ...(run.model ? { model: run.model, modelSource: "launch-argument", effectiveModel: "unknown" } : {}) },
       attach: null, logs: { path: join(directory, "output.log"), stderr: join(directory, "stderr.log") },
-      result: { path: join(directory, "result.json") } } as const;
+      result: { path: join(directory, "result.json") },
+      limits: { maxDurationMs, effectiveMaxDurationMs: maxDurationMs, idleTimeoutMs: idleMs } } as const;
   } catch (error) {
     if (reserved) rmSync(reserved, { recursive: true, force: true });
     if (runDir) rmSync(runDir, { recursive: true, force: true });
@@ -308,7 +352,7 @@ function proveReservation(directory: string, serialized: string): { lane: string
   return { lane, main, active };
 }
 
-async function supervise(directory: string, idleMs: number, serialized: string, args: string[]): Promise<void> {
+async function supervise(directory: string, idleMs: number, maxDurationMs: number, serialized: string, args: string[]): Promise<void> {
   const stdout = join(directory, "output.log");
   const stderr = join(directory, "stderr.log");
   let state: "done" | "failed" | "stalled" = "failed";
@@ -354,7 +398,9 @@ async function supervise(directory: string, idleMs: number, serialized: string, 
       const cpu = readProcessTreeCpuMs(child.pid, procReaderDeps(child.pid));
       if (isStalled(performance.now(), cpu, bytes)) stop("stalled");
     }, Math.min(1_000, Math.floor(idleMs / 4)));
-    const wallTimer = setTimeout(() => stop("time-limit"), WALL_SECONDS * 1_000 + KILL_GRACE_MS);
+    // The stop happens AT the deadline: the grace delay below only bounds the
+    // cleanup of a process that ignored SIGTERM.
+    const wallTimer = setTimeout(() => stop("time-limit"), maxDurationMs);
     try {
       [exitCode, signal] = await new Promise<[number | null, NodeJS.Signals | null]>((resolveExit, reject) => {
         child.once("error", reject);
@@ -369,7 +415,12 @@ async function supervise(directory: string, idleMs: number, serialized: string, 
       // Reap any remaining command descendants in the Vibe process group.
       killGroup("SIGKILL");
     }
-    if (stopReason === "stalled") {
+    // A budget that is up is a failure even when the process exits cleanly
+    // while it is being stopped: only the deadline itself decides success.
+    if (stopReason === "time-limit") {
+      state = "failed";
+      error = `Vibe stopped: time-limit (maxDurationMs=${maxDurationMs})`;
+    } else if (stopReason === "stalled") {
       state = "stalled";
       error = `Vibe stalled for ${idleMs} ms with no CPU or output progress`;
     } else if (stopReason) error = `Vibe stopped: ${stopReason}`;
@@ -386,7 +437,7 @@ async function supervise(directory: string, idleMs: number, serialized: string, 
   const final = join(directory, "result.json");
   const temporary = `${final}.pending`;
   writeFileSync(temporary, `${JSON.stringify({ kind: state === "done" ? "h2a.run.completion" : "h2a.run.failure",
-    version: 1, state, exitCode, signal,
+    version: 1, state, exitCode, signal, maxDurationMs, idleTimeoutMs: idleMs,
     ...(error ? { error, code: state === "stalled" ? "vibe-stalled" : "vibe-process-failed", retrySafe: false } : {}) })}\n`,
   { mode: 0o600, flag: "wx" });
   renameSync(temporary, final);
@@ -394,6 +445,8 @@ async function supervise(directory: string, idleMs: number, serialized: string, 
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const [, , directory, idleMs, serialized, ...args] = process.argv;
-  if (directory && idleMs && serialized) await supervise(directory, Number(idleMs), serialized, args);
+  const [, , directory, idleMs, maxDurationMs, serialized, ...args] = process.argv;
+  if (directory && idleMs && maxDurationMs && serialized) {
+    await supervise(directory, Number(idleMs), vibeMaxDuration(Number(maxDurationMs)), serialized, args);
+  }
 }

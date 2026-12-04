@@ -1451,7 +1451,13 @@ export const embeddedTools = [
           "type": "integer",
           "minimum": 1000,
           "maximum": 899999,
-          "description": "Headless Vibe idle watchdog delay. Defaults to 120000 ms."
+          "description": "Headless Vibe idle watchdog delay. Defaults to 120000 ms. Independent of maxDurationMs: a run may idle up to this delay many times inside its total budget."
+        },
+        "maxDurationMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10800000,
+          "description": "Headless Vibe total run budget in milliseconds. Defaults to 3600000 (60 min) for role build. The hard ceiling is 10800000 (180 min) and longer or non-positive values are refused. Independent of idleTimeoutMs; the effective limit is reported in result.json and in every repeated h2a_run status."
         },
         "agent": {
           "type": "string",
