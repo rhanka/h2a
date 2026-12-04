@@ -870,7 +870,8 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
           description: "Run once; AGY maps this to stream-json input/output and keeps the prompt on stdin; Muse maps this to exec --prompt-file (0600 run-state file) + --json + --approval-mode never with supervisor-owned isolation. Vibe uses --prompt-file, streaming output and a bounded watchdog."
         },
         h2aSidecar: { type: "boolean" },
-        idleTimeoutMs: { type: "integer", minimum: 1000, maximum: 899999, description: "Headless Vibe idle watchdog delay. Defaults to 120000 ms." },
+        idleTimeoutMs: { type: "integer", minimum: 1000, maximum: 899999, description: "Headless Vibe idle watchdog delay. Defaults to 120000 ms. Independent of maxDurationMs: a run may idle up to this delay many times inside its total budget." },
+        maxDurationMs: { type: "integer", minimum: 1, maximum: 10800000, description: "Headless Vibe total run budget in milliseconds. Defaults to 3600000 (60 min) for role build. The hard ceiling is 10800000 (180 min) and longer or non-positive values are refused. Independent of idleTimeoutMs; the effective limit is reported in result.json and in every repeated h2a_run status." },
         agent: {
           type: "string",
           pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$",

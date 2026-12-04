@@ -47,6 +47,40 @@ test("headless Vibe needs an explicit build role and keeps the interactive defau
   assert.ok(buildH2aRunInvocation(interactive, "/fictional/h2a").args.includes("--interactive"));
 });
 
+test("a headless Vibe build budgets 60 minutes by default and honours an explicit total", t => {
+  const { root, workspace } = fixture(t);
+  const args = { profile: "vibe", name: "fixture-vibe", workspace, prompt: "Fictitious brief", background: true, model: "GLM", role: "build" };
+  // Omitted: the MCP request carries the effective default, so a later poll can
+  // report the real budget instead of an absent field. The stamp is applied by
+  // handleH2aRun, so assert it on the request the executor actually receives.
+  assert.equal(validateH2aRunRequest(args, root).maxDurationMs, undefined);
+  const seen = [];
+  handleH2aRun(args, root, request => { seen.push(buildH2aRunInvocation(request, "/fictional/h2a").args.slice(-2));
+    return { state: "started" }; }, delegation);
+  assert.deepEqual(seen[0], ["--max-duration-ms", "3600000"]);
+  const explicit = validateH2aRunRequest({ ...args, maxDurationMs: 90 * 60_000 }, root);
+  assert.equal(explicit.maxDurationMs, 90 * 60_000);
+  assert.deepEqual(buildH2aRunInvocation(explicit, "/fictional/h2a").args.slice(-2), ["--max-duration-ms", "5400000"]);
+  // The stall watchdog is untouched by the total budget.
+  assert.equal(validateH2aRunRequest({ ...args, maxDurationMs: 90 * 60_000, idleTimeoutMs: 120_000 }, root).idleTimeoutMs, 120_000);
+});
+
+test("the ceiling and invalid total durations are refused", t => {
+  const { root, workspace } = fixture(t);
+  const args = { profile: "vibe", name: "fixture-vibe", workspace, prompt: "Fictitious brief", background: true, role: "build" };
+  // The ceiling itself is allowed; one millisecond more is not.
+  assert.equal(validateH2aRunRequest({ ...args, maxDurationMs: 10800000 }, root).maxDurationMs, 10800000);
+  assert.throws(() => validateH2aRunRequest({ ...args, maxDurationMs: 10800001 }, root), /exceeds the 10800000 ms \(180 minute\) ceiling/);
+  for (const maxDurationMs of [0, -1]) {
+    assert.throws(() => validateH2aRunRequest({ ...args, maxDurationMs }, root), /positive integer/);
+  }
+  assert.throws(() => validateH2aRunRequest({ ...args, maxDurationMs: 1.5 }, root), /positive integer/);
+  assert.throws(() => validateH2aRunRequest({ ...args, maxDurationMs: "3600000" }, root), /positive integer/);
+  // A total budget only means something for a headless Vibe run.
+  assert.throws(() => validateH2aRunRequest({ ...args, headless: false, maxDurationMs: 60_000 }, root), /maxDurationMs/);
+  assert.throws(() => validateH2aRunRequest({ ...args, profile: "claude", maxDurationMs: 60_000 }, root), /maxDurationMs/);
+});
+
 for (const role of ["claim", "CONTROL"]) {
   test(`Vibe delegation resolves a live ${role} only in the authorized workspace`, t => {
     const { root, workspace, main, bus } = fixture(t);
@@ -85,4 +119,68 @@ test("the same MCP request returns the Vibe stalled receipt with output paths", 
     kind: "h2a.run.failure", version: 1, state: "stalled", code: "vibe-stalled", launchId: "fixture-vibe", logs, result,
   });
   assert.equal(starts, 1);
+});
+
+test("a repeated h2a_run status reports the effective total duration limit", t => {
+  const { root, workspace } = fixture(t);
+  const runDir = join(workspace, ".h2a", "runs", "fixture-vibe");
+  mkdirSync(runDir, { recursive: true });
+  const logs = { path: join(runDir, "output.log") };
+  const result = { path: join(runDir, "result.json") };
+  const args = { profile: "vibe", name: "fixture-vibe", workspace, prompt: "Fictitious brief", background: true, role: "build" };
+  // The executor records the budget it was actually handed, so the assertion
+  // pins the MCP-request contract rather than the runtime's own default.
+  const seen = [];
+  const launch = createH2aRunLauncher(request => {
+    seen.push(request.maxDurationMs);
+    return { state: "started", logs, result, limits: { maxDurationMs: request.maxDurationMs,
+      effectiveMaxDurationMs: request.maxDurationMs, idleTimeoutMs: request.idleTimeoutMs ?? 120_000 } };
+  });
+  const started = handleH2aRun(args, root, launch, delegation);
+  assert.equal(started.state, "started");
+  // Omitted by the caller, yet the request carries the 60-minute build default.
+  assert.equal(seen[0], 3600000);
+  // Still running: the repeated call returns the same status, limits included.
+  const polled = handleH2aRun(args, root, launch, delegation);
+  assert.equal(polled.limits.maxDurationMs, 3600000);
+  // Completed: the final receipt keeps carrying the effective limit.
+  writeFileSync(result.path, JSON.stringify({ kind: "h2a.run.completion", version: 1, state: "done", exitCode: 0 }));
+  const completed = handleH2aRun(args, root, launch, delegation);
+  assert.equal(completed.state, "done");
+  assert.equal(completed.limits.maxDurationMs, 3600000);
+  assert.equal(seen.length, 1);
+  // An explicit budget is what the poll reports, never the default.
+  const other = { ...args, name: "fixture-vibe-explicit", maxDurationMs: 45 * 60_000 };
+  assert.equal(handleH2aRun(other, root, launch, delegation).limits.maxDurationMs, 2700000);
+  assert.equal(seen[1], 2700000);
+});
+
+test("the idle watchdog keeps its common 899999 ms ceiling and refuses more", t => {
+  const { root, workspace } = fixture(t);
+  const args = { profile: "vibe", name: "fixture-vibe", workspace, prompt: "Fictitious brief", background: true, role: "build" };
+  // Same ceiling as the CLI runtime validator: the two must never drift apart.
+  assert.equal(validateH2aRunRequest({ ...args, idleTimeoutMs: 899_999 }, root).idleTimeoutMs, 899_999);
+  for (const idleTimeoutMs of [900_000, 1_800_000, 3_600_000]) {
+    assert.throws(() => validateH2aRunRequest({ ...args, idleTimeoutMs }, root), /idleTimeoutMs' requires headless Vibe and an integer between 1000 and 899999/);
+  }
+  // The watchdog ceiling is independent of the total budget: 2h stays launchable.
+  assert.equal(validateH2aRunRequest({ ...args, idleTimeoutMs: 899_999, maxDurationMs: 7_200_000 }, root).maxDurationMs, 7_200_000);
+});
+
+test("a status polled while the run is still launching already carries its limits", t => {
+  const { root, workspace } = fixture(t);
+  // A slow executor keeps the launch in flight while the caller polls again.
+  const launch = createH2aRunLauncher(() => new Promise(() => {}));
+  const args = { profile: "vibe", name: "fixture-vibe", workspace, prompt: "Fictitious brief", background: true, role: "build" };
+  assert.equal(handleH2aRun(args, root, launch, delegation) instanceof Promise, true);
+  // Second call during startup: only state, id and retrySafe were reported before.
+  assert.deepEqual(handleH2aRun(args, root, launch, delegation), {
+    state: "launching", launchId: "fixture-vibe", retrySafe: false,
+    limits: { maxDurationMs: 3600000, effectiveMaxDurationMs: 3600000, idleTimeoutMs: 120000 },
+  });
+  // An explicit budget and watchdog are the ones reported, never the defaults.
+  const explicit = { ...args, name: "fixture-vibe-explicit", maxDurationMs: 45 * 60_000, idleTimeoutMs: 600_000 };
+  handleH2aRun(explicit, root, launch, delegation);
+  assert.deepEqual(handleH2aRun(explicit, root, launch, delegation).limits,
+    { maxDurationMs: 2700000, effectiveMaxDurationMs: 2700000, idleTimeoutMs: 600_000 });
 });

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildVibeHeadlessArgs, createVibeIdleWatchdog, launchVibeHeadless } from "../dist/vibe-headless.js";
+import { buildVibeHeadlessArgs, createVibeIdleWatchdog, launchVibeHeadless, vibeTimeLimitSeconds } from "../dist/vibe-headless.js";
 
 let root: string;
 let checkout: string;
@@ -35,9 +35,42 @@ function fakeVibe(code: string) {
 it.each(["deepseek-4.1-flash", "GLM"])("passes the exact model alias %s and keeps the prompt in a file", model => {
   expect(buildVibeHeadlessArgs("/fictional/lane/prompt", "/fictional/lane", model, "high")).toEqual([
     "--prompt-file", "/fictional/lane/prompt", "--model", model, "--thinking", "high", "--workdir", "/fictional/lane",
-    "--auto-approve", "--output", "streaming", "--time-limit", "900",
+    "--auto-approve", "--output", "streaming", "--time-limit", "3600",
   ]);
   expect(() => buildVibeHeadlessArgs("/fictional/lane/prompt", "/fictional/lane", "--bad")).toThrow(/invalid model/);
+});
+
+it("defaults a build to 60 minutes and honours an explicit total budget", () => {
+  // Vibe's own --time-limit is in seconds and must match the supervisor budget.
+  expect(buildVibeHeadlessArgs("/fictional/lane/prompt", "/fictional/lane").slice(-2)).toEqual(["--time-limit", "3600"]);
+  expect(buildVibeHeadlessArgs("/fictional/lane/prompt", "/fictional/lane", "GLM", "high", 45 * 60_000).slice(-2))
+    .toEqual(["--time-limit", "2700"]);
+  // The hard ceiling is reachable and is still refused above it.
+  expect(buildVibeHeadlessArgs("/fictional/lane/prompt", "/fictional/lane", undefined, undefined, 180 * 60_000).slice(-2))
+    .toEqual(["--time-limit", "10800"]);
+  expect(() => buildVibeHeadlessArgs("/fictional/lane/prompt", "/fictional/lane", undefined, undefined, 180 * 60_000 + 1))
+    .toThrow(/exceeds the 10800000 ms/);
+});
+
+it("gives Vibe a time limit that can never outlive the budget", () => {
+  // Seconds are whole: rounding up would hand the child a longer budget than
+  // the supervisor enforces, so a sub-second budget is bounded from below.
+  expect(vibeTimeLimitSeconds(250)).toBe(1);
+  expect(vibeTimeLimitSeconds(1_500)).toBe(1);
+  expect(vibeTimeLimitSeconds(2_500)).toBe(2);
+  expect(buildVibeHeadlessArgs("/fictional/lane/prompt", "/fictional/lane", undefined, undefined, 250).slice(-2))
+    .toEqual(["--time-limit", "1"]);
+});
+
+it("keeps the stall watchdog independent of the total duration", () => {
+  // A one-hour budget never lengthens the idle threshold: a live build that
+  // stalls for two minutes still trips, however long its total budget is.
+  const stalled = createVibeIdleWatchdog(120_000);
+  expect(stalled(0, 10, 0)).toBe(false);
+  expect(stalled(120_000, 20, 5)).toBe(false);
+  expect(stalled(119_999, 20, 5)).toBe(false);
+  expect(stalled(239_999, 20, 5)).toBe(false);
+  expect(stalled(240_000, 20, 5)).toBe(true);
 });
 
 it("trips the Vibe watchdog only after a full interval without CPU or output progress", () => {
@@ -137,6 +170,75 @@ describe.runIf(process.platform === "linux")("delegated Vibe headless", () => {
     if (launch.state !== "started") throw new Error(launch.error);
     expect(await receipt(launch.result.path)).toMatchObject({ state: "failed", exitCode: 7 });
     expect(readFileSync(launch.logs.path, "utf8")).toMatch(/fixture failure/);
+  });
+
+  it("reports the effective total budget in the started receipt and in result.json", async () => {
+    fakeVibe("console.log('bounded build');");
+    for (const [name, maxDurationMs, expected] of [
+      ["default-budget", undefined, 60 * 60_000],
+      ["explicit-budget", 90 * 60_000, 90 * 60_000],
+    ] as const) {
+      const launch = await launchVibeHeadless({ ...fixture(lane, name), ...(maxDurationMs ? { maxDurationMs } : {}) }, authorize);
+      if (launch.state !== "started") throw new Error(launch.error);
+      expect(launch.limits).toEqual({ maxDurationMs: expected, effectiveMaxDurationMs: expected, idleTimeoutMs: 1000 });
+      expect(await receipt(launch.result.path)).toMatchObject({ state: "done", maxDurationMs: expected, idleTimeoutMs: 1000 });
+    }
+  });
+
+  it("refuses an absent, zero, negative and above-ceiling total budget", async () => {
+    for (const maxDurationMs of [0, -1, 180 * 60_000 + 1, 1.5, Number.NaN]) {
+      expect(await launchVibeHeadless({ ...fixture(), maxDurationMs }, authorize)).toMatchObject({
+        state: "not-started",
+        error: expect.stringMatching(/max duration must be a positive integer|exceeds the 10800000 ms/),
+      });
+    }
+    // Every refusal happens before anything is created in the lane.
+    expect(existsSync(join(lane, ".h2a"))).toBe(false);
+  });
+
+  it("stops a build at its deadline and reports a timeout, never a success", async () => {
+    const output = join(root, "kept-running.txt");
+    // The fake build ignores SIGTERM and would keep succeeding past its budget.
+    fakeVibe(`
+      import { appendFileSync } from 'node:fs';
+      process.on('SIGTERM', () => {});
+      process.stdout.write('working');
+      setInterval(() => appendFileSync(${JSON.stringify(output)}, 'still working\\n'), 50);
+    `);
+    const maxDurationMs = 1_500;
+    // The watchdog must outlast the deadline: this test is about the budget,
+    // and a 1000 ms idle threshold would trip first on a slow machine.
+    const launch = await launchVibeHeadless({ ...fixture(lane, "deadline"), maxDurationMs, idleTimeoutMs: 10_000 }, authorize);
+    if (launch.state !== "started") throw new Error(launch.error);
+    const record = await receipt(launch.result.path);
+    // Vibe was handed a budget that ends with the deadline, not a second more.
+    expect(record).toMatchObject({ kind: "h2a.run.failure", state: "failed", code: "vibe-process-failed",
+      maxDurationMs, error: `Vibe stopped: time-limit (maxDurationMs=${maxDurationMs})` });
+    expect(record.signal).toBe("SIGKILL");
+    // A process that survives SIGTERM is SIGKILLed inside the fixed grace delay.
+    const settled = readFileSync(output, "utf8").split("\n").filter(Boolean).length;
+    await delay(400);
+    expect(readFileSync(output, "utf8").split("\n").filter(Boolean).length).toBe(settled);
+  }, 20_000);
+
+  it("refuses an idle watchdog below the minimum", async () => {
+    expect(await launchVibeHeadless({ ...fixture(), idleTimeoutMs: 999 }, authorize)).toMatchObject({
+      state: "not-started", error: expect.stringMatching(/idle timeout must be an integer between 1000 and 899999 ms/),
+    });
+  });
+
+  it("accepts the common watchdog ceiling of 899999 ms", async () => {
+    fakeVibe("console.log('bounded watchdog');");
+    const launch = await launchVibeHeadless({ ...fixture(lane, "watchdog-ceiling"), idleTimeoutMs: 899_999 }, authorize);
+    if (launch.state !== "started") throw new Error(launch.error);
+    expect(launch.limits.idleTimeoutMs).toBe(899_999);
+    // The watchdog ceiling is not the run budget: idle 899999 is inside one hour.
+    expect(launch.limits.maxDurationMs).toBe(60 * 60_000);
+    for (const idleTimeoutMs of [900_000, 1_000_000, 1_800_000]) {
+      expect(await launchVibeHeadless({ ...fixture(lane, `watchdog-${idleTimeoutMs}`), idleTimeoutMs }, authorize))
+        .toMatchObject({ state: "not-started", error: expect.stringMatching(/between 1000 and 899999 ms/) });
+    }
+    expect(await receipt(launch.result.path)).toMatchObject({ state: "done", idleTimeoutMs: 899_999 });
   });
 
   it("refuses a worktree that already hosts a live session", async () => {
