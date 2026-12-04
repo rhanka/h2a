@@ -79,6 +79,7 @@
   "h2a_subcontractor_launch",
   "h2a_subcontractor_seats",
   "h2a_trust",
+  "h2a_workspace_lanes",
   "track_amendment_trace",
   "track_audit",
   "track_branch_provenance",

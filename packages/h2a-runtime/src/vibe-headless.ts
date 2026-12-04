@@ -2,13 +2,14 @@ import { randomBytes } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertAgentLaunchModel, assertAgentLaunchPrompt } from "./agent-launch-args.js";
 import { scrubCallerSessionEnv } from "./caller-session-env.js";
 import { canDelegateAtDepth, childDepthEnvValue, DEPTH_ENV, inheritedDepthBudget } from "./delegate.js";
 import { readProcessTreeCpuMs } from "./proc-cpu.js";
 import { procReaderDeps } from "./tmux.js";
+import { recordLane } from "./lane-journal.js";
 
 const DEFAULT_IDLE_MS = 120_000;
 /**
@@ -57,6 +58,7 @@ type VibeRun = {
   maxDurationMs?: number;
   detached: boolean;
   h2aSidecar: boolean;
+  delegation?: { delegatorInstance: string };
   delegationEnv?: Readonly<NodeJS.ProcessEnv>;
   /** Live-session probe used by the exclusive reservation; defaults to no occupant. */
   liveSessions?: (lane: string) => readonly string[];
@@ -276,7 +278,8 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
     writeFileSync(promptFile, run.prompt, { mode: 0o600, flag: "wx" });
     const child = spawn(process.execPath, [fileURLToPath(import.meta.url), directory, String(idleMs),
       String(maxDurationMs), JSON.stringify(reservation), ...args], {
-      cwd: lane, detached: true, env: buildEnvironment(lane, temp, depth), stdio: "ignore",
+      cwd: lane, detached: true, stdio: "ignore",
+      env: { ...buildEnvironment(lane, temp, depth), H2A_LANE_CONDUCTOR: run.delegation?.delegatorInstance ?? process.env.H2A_LANE_CONDUCTOR },
     });
     const pid = await new Promise<number>((resolvePid, reject) => {
       child.once("error", reject);
@@ -365,6 +368,7 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
   try {
     const proven = proveReservation(directory, serialized);
     active = proven.active;
+    recordLane({ id: basename(directory), cwd: proven.lane, scope: proven.main });
     const temp = join(proven.lane, ".tmp");
     if (realpathSync(temp) !== temp || [process.env.TMPDIR, process.env.TMP, process.env.TEMP].some(path => path !== temp) ||
         process.env.VIBE_ENABLE_MCP !== "false" || process.env.VIBE_MCP_SERVERS !== "[]") {
@@ -441,6 +445,7 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
     ...(error ? { error, code: state === "stalled" ? "vibe-stalled" : "vibe-process-failed", retrySafe: false } : {}) })}\n`,
   { mode: 0o600, flag: "wx" });
   renameSync(temporary, final);
+  if (active) recordLane({ id: basename(directory), cwd: process.cwd(), close_reason: state });
   if (active) rmSync(active, { recursive: true, force: true });
 }
 
