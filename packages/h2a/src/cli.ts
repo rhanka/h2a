@@ -434,6 +434,8 @@ export interface H2ACliOptions {
   readonly env?: NodeJS.ProcessEnv;
   /** Terminal facts for owner-only verbs (default: process.stdin/stdout isTTY). */
   readonly ttys?: { readonly stdin: boolean; readonly stdout: boolean };
+  /** Machine identity seam for subcontractor CLI fixtures. */
+  readonly subcontractorMachineId?: string;
 }
 
 const CLI_HOSTS = [
@@ -564,6 +566,7 @@ export function renderCliHelp(
     "",
     "High-level coordination (DEC-054):",
     "  h2a connect --host <codex|claude|gemini|agy|hermes|opencode|muse|vibe|remote> [--root <path>] [--instance <id>] [--name <display>]",
+    "  h2a subcontractor --help  (workspace trust, hooks, seats, launch and audit)",
     "  h2a conductor [--workspace <id|path>] [--root <path>]   (who is the live conductor/owner of a workspace — derived from presence; conductor=role CONDUCTOR if set, else null; candidates=in-workspace live agents)",
     "  h2a conductor-launch-check [--workspace <id|path>] [--root <path>] [--idle-ms <ms>]   (DRY-RUN: polls track workspace-activity; recommends launching a conductor if work is stalled and none is live — h2a does NOT spawn; launch parked pending spawn policy + remote)",
     "  h2a conductor-launch --workspace <id|path> [--root <path>] [--idle-ms <ms>] [--confirm] [--remote <instance>] [--instance <self>]   (D3 EMIT: if stalled+no conductor, emits a launch-REQUEST envelope to a live remote agent — gated by --confirm + 1/30min/workspace cap; h2a NEVER spawns; remote does the actual spawn)",
@@ -8685,6 +8688,12 @@ export function runCli(
   if (command === "doctor") return cmdDoctor(flags, streams, options);
   if (command === "presence-reap") return cmdPresenceReap(flags, streams);
   if (command === "connect") return cmdConnect(flags, streams);
+  if (command === "subcontractor") {
+    const root = resolveRoot(flags, streams.cwd ?? (() => process.cwd()));
+    return import("./runtime/subcontractors/cli.js").then(({ runSubcontractorCli }) =>
+      runSubcontractorCli(argv.slice(1), root, streams, { env: options.env, machineId: options.subcontractorMachineId,
+        stdinIsTTY: options.ttys?.stdin, stdoutIsTTY: options.ttys?.stdout }));
+  }
   if (command === "conductor") return cmdConductor(argv.slice(1), streams);
   if (command === "conductor-launch-check") return cmdConductorLaunchCheck(argv.slice(1), streams);
   if (command === "conductor-launch") return cmdConductorLaunch(argv.slice(1), streams);

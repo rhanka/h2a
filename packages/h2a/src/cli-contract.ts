@@ -984,6 +984,15 @@ export const H2A_CLI_VERB_CONTRACTS: readonly H2ACliVerbContract[] = [
 
   // --- governance layer (WP-G1 / WP-G1b) ---
   {
+    verb: "subcontractor",
+    outputShape: "resource",
+    exitCodes: [0, 1],
+    requiredFlags: [],
+    optionalFlags: ["help", "as", "root", "reason", "profile", "workspace", "key", "digest", "name", "units", "lease",
+      "prompt-file", "limit", "before", "owner-key", "capability", "expires", "grant-id", "reserve-file"],
+    description: "Manage a conductor's subcontractor folder trust, hook reviews, reserve requests, launches and scoped audit.",
+  },
+  {
     verb: "conductor",
     outputShape: "resource",
     exitCodes: [0, 1],

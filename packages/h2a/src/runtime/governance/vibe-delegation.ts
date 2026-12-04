@@ -1,9 +1,9 @@
-import { execFileSync } from "node:child_process";
-import { readFileSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { effectiveOrgInstances } from "../../org.js";
 import { canonicalAddress, listPresence } from "../local-files/index.js";
+import { localSessionOwner } from "../local-files/presence.js";
 import { createLocalStore } from "../local-files/store.js";
 import type { H2ASession } from "../../session.js";
 import { conductorFor } from "./conductor.js";
@@ -67,28 +67,5 @@ export function authorizeMcpVibeDelegation(root: string, lane: string, main: str
 
 export function authorizeCliVibeDelegation(lane: string, main: string): void {
   const root = process.env.H2A_ROOT || join(homedir(), "h2a-workspace", ".h2a");
-  const ancestors = new Set<number>();
-  // The local process ancestry ties the CLI to the live host. Session names
-  // and H2A_INSTANCE supplied through the environment do not prove ownership.
-  for (let pid = process.ppid; pid > 1 && !ancestors.has(pid);) {
-    ancestors.add(pid);
-    try {
-      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-      pid = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
-    } catch { break; }
-  }
-  const pane = process.env.TMUX_PANE;
-  let panePid: number | undefined;
-  if (/^%\d+$/.test(pane ?? "")) {
-    try {
-      panePid = Number(execFileSync("tmux", ["display-message", "-p", "-t", pane!, "#{pane_pid}"],
-        { encoding: "utf8", timeout: 250, stdio: ["ignore", "pipe", "ignore"] }).trim());
-    } catch { /* Fail closed if the pane cannot be resolved. */ }
-  }
-  checkDelegation(root, lane, main, session => {
-    if (session.mirroredAt !== undefined) return false;
-    const nativePid = session.launchContext?.nativePty?.cliPid;
-    if (nativePid !== undefined) return ancestors.has(nativePid);
-    return panePid !== undefined && ancestors.has(panePid) && session.launchContext?.tmux?.pane === pane;
-  });
+  checkDelegation(root, lane, main, localSessionOwner(process.env));
 }
