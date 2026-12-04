@@ -52,6 +52,7 @@ export type PanelInputEvent =
     }
   | { readonly type: "page"; readonly direction: "up" | "down" }
   | { readonly type: "enter" }
+  | { readonly type: "interrupt" }
   | { readonly type: "backspace" }
   | { readonly type: "char"; readonly char: string }
   | {
@@ -379,6 +380,10 @@ export class PanelInputParser {
             const mod = kCsiU[2] ? Number(kCsiU[2]) : 1;
             const evType = kCsiU[3] ? Number(kCsiU[3]) : 1;
             if (evType === 3) return true; // ignore key release
+            if (code === 99 && mod === 5) {
+              emit({ type: "interrupt" });
+              return true;
+            }
             if (code === 27 && mod === 1) {
               emit({ type: "escape" });
               return true;
@@ -426,6 +431,8 @@ export class PanelInputParser {
       // Panel focus single-byte keys.
       if (b === 0x09) {
         emit({ type: "tab", shift: false });
+      } else if (b === 0x03) {
+        emit({ type: "interrupt" });
       } else if (b === 0x0d || b === 0x0a) {
         emit({ type: "enter" });
       } else if (b === 0x7f || b === 0x08) {
