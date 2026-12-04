@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { scopedTempDir } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 /**
  * L0 byte-size baseline driver.
  *
@@ -45,7 +46,7 @@ function arg(name, fallback) {
 const has = (name) => process.argv.includes(`--${name}`);
 
 const seed = arg("seed", process.env.H2A_MCP_TEST_SEED);
-const out = arg("out", "/tmp/mcp-size-baseline.json");
+const out = arg("out", join(scopedTempDir(process.cwd(), "mcp-probe"), "mcp-size-baseline.json"));
 if (!seed) {
   console.error("mcp-size-baseline: --seed <dir> (or H2A_MCP_TEST_SEED) is required");
   process.exit(2);

@@ -1,3 +1,4 @@
+import { scopedMkdtemp } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 // Explicit files only, private state, bounded child lifetime, zero skipped tests.
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
@@ -6,7 +7,7 @@ process.umask(0o022);
 const [file, label = 'green', runner = 'node'] = process.argv.slice(2);
 if (!file || !/\.test\.(js|ts)$/.test(file) || !['node', 'vitest'].includes(runner)) throw new Error('explicit_test_file_required');
 if (![22, 24].includes(Number(process.versions.node.split('.')[0]))) throw new Error('Node 22/24 required');
-const directory = fs.mkdtempSync('/tmp/mh-l3-test-'), ledger = join(directory, 'spawned.jsonl'), hook = join(directory, 'spawn-hook.mjs');
+const directory = scopedMkdtemp("mh-l3-test-", process.cwd(), "tests"), ledger = join(directory, 'spawned.jsonl'), hook = join(directory, 'spawn-hook.mjs');
 fs.writeFileSync(hook, `import fs from 'node:fs'; import cp from 'node:child_process'; import { syncBuiltinESMExports } from 'node:module';
 try {const s=fs.readFileSync('/proc/self/stat','utf8'); const birth=Number(s.slice(s.lastIndexOf(') ')+2).split(' ')[19]); fs.appendFileSync(${JSON.stringify(ledger)},JSON.stringify({pid:process.pid,birth})+'\\n');}catch{}
 const original=cp.spawn; cp.spawn=function(...args) { const child=original.apply(this,args); child.once('spawn',()=>{try {const s=fs.readFileSync('/proc/'+child.pid+'/stat','utf8'); const birth=Number(s.slice(s.lastIndexOf(') ')+2).split(' ')[19]); fs.appendFileSync(${JSON.stringify(ledger)},JSON.stringify({pid:child.pid,birth})+'\\n');}catch{}});return child;};syncBuiltinESMExports();\n`);

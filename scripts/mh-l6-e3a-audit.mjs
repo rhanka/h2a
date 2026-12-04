@@ -1,10 +1,11 @@
+import { hasFixturePrefix } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { resolve, join } from 'node:path';
 import { digest } from '../packages/h2a/src/runtime/handover/wire.js';
 const worktree = resolve(new URL('../', import.meta.url).pathname), source = fs.realpathSync(process.argv[2]);
 const assets = fs.realpathSync(process.argv[3]);
-if (!source.startsWith('/tmp/mh-l3-qualification-') || !assets.startsWith('/tmp/mh-l6-toolchain-')) throw Error('private_qualification_required');
+if (!hasFixturePrefix(source, "mh-l3-qualification-") || !hasFixturePrefix(assets, "mh-l6-toolchain-")) throw Error('private_qualification_required');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const files = ['scripts/build-release-native.mjs', 'scripts/release/native-toolchain.lock.json',
   'scripts/release/artifacts/node-pty-linux-x64-gnu-napi8.tgz', 'packages/h2a/test/mh-l6-native.test.js',

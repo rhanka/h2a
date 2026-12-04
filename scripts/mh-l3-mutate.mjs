@@ -1,3 +1,4 @@
+import { hasFixturePrefix } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 // Run only in a private qualification copy. Each guard is restored in finally,
 // rebuilt when needed, and the same explicit oracle must pass after restoration.
 import fs from 'node:fs';
@@ -5,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { basename, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 process.umask(0o022);
-if (!resolve('.').startsWith('/tmp/mh-l3-qualification-')) throw new Error('private_qualification_copy_required');
+if (!hasFixturePrefix(resolve('.'), "mh-l3-qualification-")) throw new Error('private_qualification_copy_required');
 const prefix = 'packages/h2a/src/runtime/handover/';
 const state = 'packages/h2a/test/mh-l3-state.test.js', network = 'packages/h2a/test/mh-l3-network.test.js';
 const names = {

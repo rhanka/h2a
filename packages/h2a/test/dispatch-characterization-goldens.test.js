@@ -61,7 +61,7 @@ const BIN = join(REPO_ROOT, "packages", "h2a", "dist", "bin.js");
 // `, h2a_focus_submit_build, h2a_focus_build_result` (+47 bytes).
 // MCP robustness (01M89T9VJ6SWG9B8DSD6RKQJJ0): `h2a registry bootstrap` usage line
 // adds `|rotate`, `[--mechanism file|plugin]`, optional `--config`, and lock rotation (+53 bytes).
-const CORE_HELP_SHA256 = "ee43913a06b1dde3fa96c954bdff14caed8fd096935ecbc39a4824d8fe021d30";
+const CORE_HELP_SHA256 = "093cc2b77d1da7f29d9b5c4bd6d30c0353f35e07a9f42f70f780bc2d7cee98f4";
 
 const RUNTIME_MISSING =
   "ce verbe requiert le runtime h2a (sessions / k8s / tunnel).\n" +
@@ -177,7 +177,8 @@ function assertCoreHelp(result) {
   // `, h2a_central_status, h2a_central_handover` in the wrapped MCP tools line.
   // + 262 for the doctor `--identity-quarantine [--apply] [--include-slot]` usage wording.
   // + 345 for the browser tool names in the MCP tools line.
-  assert.equal(Buffer.byteLength(result.stdout), 16674);
+  // + 128 for `h2a doctor no-tmp [--audit]`.
+  assert.equal(Buffer.byteLength(result.stdout), 16802);
 }
 
 function assertMissingRuntime(result, firstToken) {

@@ -1,3 +1,4 @@
+import { assertWorkPath } from "./scoped-temp.mjs";
 // cli-seat-materialization.ts
 //
 // L2-s synthetic seat materialization (no real credential, no live call).
@@ -305,10 +306,10 @@ export function materializeSeatBundle(
 
   const runtimeBase = process.env.XDG_RUNTIME_DIR;
   if (!runtimeBase || !isAbsolute(runtimeBase)) throw new SeatMaterializationError("private XDG runtime base required", "runtime-unavailable");
-  ensurePrivateSeatDirectory(runtimeBase);
+  ensurePrivateSeatDirectory(assertWorkPath(runtimeBase));
   const parentRelative = relative(runtimeBase, options.parentDir);
   if (parentRelative === ".." || parentRelative.startsWith("../") || parentRelative.startsWith("..\\") || isAbsolute(parentRelative)) throw new SeatMaterializationError("credential parent must be inside private XDG runtime", "runtime-unavailable");
-  ensurePrivateSeatDirectory(options.parentDir);
+  ensurePrivateSeatDirectory(assertWorkPath(options.parentDir));
   if (bundle.credentialClass === "renewable") {
     try { writePrivateSeatFile(join(options.streamTicket!.lockDir, "materialized.json"), JSON.stringify({ streamOperationId: options.streamTicket!.streamOperationId })); }
     catch { throw new SeatMaterializationError("family delegation already materialized or fenced", "family-pending"); }
@@ -343,6 +344,7 @@ export function materializeSeatBundle(
     for (const [key, rel] of Object.entries({ TMPDIR: "tmp", XDG_CONFIG_HOME: "config", XDG_STATE_HOME: "state", XDG_CACHE_HOME: "cache", XDG_DATA_HOME: "data", XDG_RUNTIME_DIR: "runtime" })) {
       const dir = join(runDir, rel); ensurePrivateSeatDirectory(dir); childEnv[key] = dir;
     }
+    childEnv.TMP = childEnv.TEMP = childEnv.TMPDIR!;
     if (codec.homeEnvVar === "CODEX_HOME") childEnv.CODEX_HOME = join(homeDir, ".codex");
     else if (codec.homeEnvVar === "VIBE_HOME") childEnv.VIBE_HOME = join(configDir, "vibe");
     else if (codec.homeEnvVar === "CLAUDE_CONFIG_DIR") childEnv.CLAUDE_CONFIG_DIR = configDir;
@@ -357,6 +359,7 @@ export function materializeSeatBundle(
     for (const [key, rel] of Object.entries({ HOME: "home", TMPDIR: "tmp", XDG_CONFIG_HOME: "config", XDG_STATE_HOME: "state", XDG_CACHE_HOME: "cache", XDG_DATA_HOME: "data", XDG_RUNTIME_DIR: "runtime" })) {
       const dir = join(runDir, "mcp-profile", rel); ensurePrivateSeatDirectory(dir); mcpEnv[key] = dir;
     }
+    mcpEnv.TMP = mcpEnv.TEMP = mcpEnv.TMPDIR!;
     const mcpConfigPath = writeSeatMcpConfiguration(codec.cli, { homeDir, configDir }, {
       ...mcpEnv, CLAUDE_CONFIG_DIR: "", CODEX_HOME: "", VIBE_HOME: "", DBUS_SESSION_BUS_ADDRESS: "",
     });

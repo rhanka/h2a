@@ -6,11 +6,14 @@ import { createHash } from 'node:crypto';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
 import { spawnShim } from './mh-l1-shim.js';
+import { assertWorkPath, hasFixturePrefix, pathWithin } from '../../../h2a-runtime/src/scoped-temp.mjs';
 
 export function artifact(version) {
   const root = process.env.MH_L5_ARTIFACTS;
-  const alternate = process.env.MH_L5_ARTIFACTS_ROOT ? fs.realpathSync(process.env.MH_L5_ARTIFACTS_ROOT) : null;
-  assert.ok(root?.startsWith('/tmp/mh-l5-artifacts-') || (alternate && fs.realpathSync(root).startsWith(alternate)), 'verified temporary published v1 artifacts are mandatory; never skip');
+  const alternate = process.env.MH_L5_ARTIFACTS_ROOT;
+  assert.ok(hasFixturePrefix(root, 'mh-l5-artifacts-') &&
+    (!alternate || pathWithin(assertWorkPath(alternate), assertWorkPath(root))),
+  'verified temporary published v1 artifacts are mandatory; never skip');
   const receipt = JSON.parse(fs.readFileSync(join(root, 'receipt.json')));
   const profile = receipt.profiles.find(p => p.version === version);
   assert.ok(profile);
