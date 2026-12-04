@@ -29,18 +29,14 @@ export function canonicalWorkPath(path) {
   const absolute = resolve(path);
   let parent = absolute;
   for (;;) {
-    const info = lstatSync(parent, { throwIfNoEntry: false });
-    if (info) {
+    if (lstatSync(parent, { throwIfNoEntry: false })) {
       try {
         return resolve(realpathSync(parent), relative(parent, absolute));
       } catch (error) {
-        // A concurrent writer may unlink the entry between the two calls: a
-        // launcher reclaiming a stale endpoint removes the socket while other
-        // launchers resolve that same path. That path is now absent, not
-        // dangling, so walk up to the deepest surviving ancestor. An entry that
-        // still exists after the re-stat is a dangling symlink and stays fatal.
-        if (error?.code !== "ENOENT") throw error;
-        if (lstatSync(parent, { throwIfNoEntry: false })) throw error;
+        // A launcher can unlink a stale socket between the two lookups.
+        // Resolve its parent even if a new socket has already appeared.
+        if (error?.code !== "ENOENT" ||
+            lstatSync(parent, { throwIfNoEntry: false })?.isSymbolicLink()) throw error;
       }
     }
     parent = dirname(parent);
