@@ -5,13 +5,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { pathToFileURL } from 'node:url';
-import { reclaimOrMint, findBinding, runCli } from '../dist/index.js';
+import { createLocalStore, reclaimOrMint, findBinding, runCli } from '../dist/index.js';
+import { verifyCanonical } from '../dist/signature.js';
 import { bindingKeyHash, bindingLineId, prepareBindingSlots } from '../dist/runtime/identity/binding-commit.js';
+import { resolveLiveIdentity, resolveLiveIdentityAsync } from '../dist/runtime/identity/live.js';
 import { preparePossession } from '../dist/runtime/identity/possession.js';
 import { inspectIdentitySlots } from '../dist/runtime/identity/quarantine.js';
 import { fixtureIdentity, proofDeps } from './helpers/identity-proof-fixture.mjs';
@@ -66,6 +69,429 @@ function cli(args, options = {}) {
 const owner = { env: {}, ttys: { stdin: true, stdout: true } };
 const unrelatedKey = { host: 'claude', providerSessionId: 'unrelated-session', workspaceId: 'ws-fixture' };
 const unrelatedDeps = (x) => proofDeps(x.root, { verifyProof: () => false, mint: () => ({ instance: 'claude:unrelated:fixture00001', agentUuid: 'uuid-unrelated' }), now: () => Date.now() });
+
+const readers = (env = {}) => ({
+  env: name => env[name],
+  codexThreadForCwd: () => undefined,
+  geminiSessionForCwd: () => undefined,
+  agyConversationForCwd: () => undefined
+});
+
+test('direct Vibe without a provider session mints an unbound identity on each connection', async () => {
+  const x = setup('vibe-unbound');
+  try {
+    const request = { root: x.root, cwd: x.dir, host: 'vibe', readers: readers() };
+    const first = await resolveLiveIdentityAsync(request);
+    const fallback = { host: 'vibe', providerSessionId: `fallback:vibe:${first.workspace.id}`, workspaceId: first.workspace.id };
+    assert.equal(findBinding(x.root, fallback), undefined);
+    const second = resolveLiveIdentity(request);
+    assert.equal(second.action, 'mint');
+    assert.notEqual(first.instance, second.instance);
+    assert.ok(fs.existsSync(first.privateKeyPath));
+    assert.ok(fs.existsSync(second.privateKeyPath));
+    assert.equal(fs.existsSync(x.journal), false);
+    assert.equal(fs.existsSync(x.commits), false);
+  } finally { clean(x); }
+});
+
+test('a managed Vibe launch can reclaim its binding, but a resume with a fallback id cannot', async () => {
+  const x = setup('vibe-launch');
+  try {
+    const env = { H2A_NATIVE_PRESENCE_NAME: 'fixture', H2A_NATIVE_PTY_SESSION: 'h2a-fixture' };
+    const request = binding => ({ root: x.root, cwd: x.dir, host: 'vibe',
+      readers: readers({ ...env, H2A_NATIVE_PRESENCE_BINDING: binding }) });
+    const launch = request('vibe:00000000-0000-4000-8000-000000000001');
+    const first = await resolveLiveIdentityAsync(launch);
+    const resumed = await resolveLiveIdentityAsync({ ...launch, reclaimOnly: true, expectedInstance: first.instance });
+    assert.equal(resumed.action, 'reclaim');
+    assert.equal(resumed.instance, first.instance);
+
+    const fallback = request('vibe:resume:fallback:vibe:ws:fixture');
+    await assert.rejects(resolveLiveIdentityAsync({ ...fallback, reclaimOnly: true }), /resume requires the existing conversation binding/);
+    const unbound = await resolveLiveIdentityAsync(fallback);
+    assert.equal(unbound.providerSessionId, undefined);
+    assert.notEqual(unbound.instance, first.instance);
+    assert.equal(fs.readFileSync(x.journal, 'utf8').trim().split('\n').length, 1);
+  } finally { clean(x); }
+});
+
+test('Claude can bind with a redundant Vibe genesis slot whose proof source fails on re-read', async t => {
+  const x = setup('vibe-redundant');
+  try {
+    const vibe = row('vibe', 'fallback:vibe:ws:fixture', 'vibe:old:fixture00007', 'uuid-vibe');
+    const slot = writeSlot(x, vibe);
+    fs.writeFileSync(x.journal, slot.line);
+    assert.equal(inspectIdentitySlots(x.root).findings[0].verdict, 'REDUNDANT');
+
+    const readFileSync = fs.readFileSync;
+    const proofFile = join(x.root, 'keys', 'vibe-old-fixture00007.key.pem');
+    t.mock.method(fs, 'readFileSync', (path, ...args) => {
+      if (path === proofFile) throw Object.assign(new Error('fixture proof source became unreadable'), { code: 'EACCES' });
+      return readFileSync(path, ...args);
+    });
+    syncBuiltinESMExports();
+    const claude = await resolveLiveIdentityAsync({ root: x.root, cwd: x.dir, host: 'claude',
+      readers: readers({ CLAUDE_CODE_SESSION_ID: unrelatedKey.providerSessionId }) });
+    assert.equal(findBinding(x.root, unrelatedKey).instance, claude.instance);
+    assert.deepEqual(fs.readdirSync(x.commits), [slot.name]);
+
+    rewriteKeyInode(x, vibe.instance);
+    const journal = fs.readFileSync(x.journal, 'utf8');
+    const applied = cli(['doctor', '--identity-quarantine', '--apply', '--root', x.root], owner);
+    assert.equal(applied.code, 0, applied.stderr);
+    assert.deepEqual(JSON.parse(applied.stdout).moved, [{ name: slot.name, verdict: 'REDUNDANT', explicit: false }]);
+    assert.equal(fs.readFileSync(x.journal, 'utf8'), journal);
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); clean(x); }
+});
+
+test('a pending slot whose proof changes after preparation blocks only its own key', async t => {
+  const x = setup('proof-changed');
+  try {
+    const gemini = row('gemini', 'fixture-gemini-thread', 'gemini:old:fixture00008', 'uuid-gemini');
+    const slot = writeSlot(x, gemini);
+    const linkSync = fs.linkSync;
+    let changed = false;
+    t.mock.method(fs, 'linkSync', (from, to) => {
+      if (!changed && to === join(x.id, '.lock')) {
+        changed = true;
+        rewriteKeyInode(x, gemini.instance);
+      }
+      return linkSync(from, to);
+    });
+    syncBuiltinESMExports();
+    const claude = await resolveLiveIdentityAsync({ root: x.root, cwd: x.dir, host: 'claude',
+      readers: readers({ CLAUDE_CODE_SESSION_ID: unrelatedKey.providerSessionId }) });
+    assert.equal(changed, true, 'proof changed between preparation and fence publication');
+    assert.equal(findBinding(x.root, unrelatedKey).instance, claude.instance);
+    assert.equal(findBinding(x.root, gemini), undefined);
+    assert.deepEqual(fs.readdirSync(x.commits), [slot.name]);
+    assert.throws(() => reclaimOrMint(x.root, gemini, unrelatedDeps(x)),
+      /binding commit integrity: .*possession proof.*quarantine/i);
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); clean(x); }
+});
+
+test('quarantine reports an uncommitted legacy fallback without replaying it or moving it by default', () => {
+  const x = setup('vibe-pending');
+  try {
+    const slot = writeSlot(x, row('vibe', 'fallback:vibe:ws:fixture', 'vibe:pending:fixture00009', 'uuid-vibe'));
+    const dry = cli(['doctor', '--identity-quarantine', '--root', x.root]);
+    const finding = JSON.parse(dry.stdout).findings[0];
+    assert.equal(finding.verdict, 'UNBOUND-FALLBACK');
+    assert.equal(finding.receipt.valid, true);
+    assert.match(finding.detail, /fallback id cannot bind a conversation/);
+    const applied = cli(['doctor', '--identity-quarantine', '--apply', '--root', x.root], owner);
+    assert.equal(applied.code, 0, applied.stderr);
+    assert.deepEqual(JSON.parse(applied.stdout).retained, [{ name: slot.name, verdict: 'UNBOUND-FALLBACK' }]);
+    assert.equal(fs.existsSync(x.journal), false);
+    assert.deepEqual(fs.readdirSync(x.commits), [slot.name]);
+  } finally { clean(x); }
+});
+
+test('a repaired journal tail cannot certify a fallback slot or a slot with a stale receipt', () => {
+  for (const [host, session, verdict] of [
+    ['vibe', 'fallback:vibe:ws:fixture', 'UNBOUND-FALLBACK'],
+    ['claude', 'fixture-tail', 'INVALID-RECEIPT']
+  ]) {
+    const x = setup('unterminated-slot');
+    try {
+      const binding = row(host, session, `${host}:tail:fixture00001`, 'uuid-tail');
+      const slot = writeSlot(x, binding);
+      if (host === 'claude') rewriteKeyInode(x, binding.instance);
+      fs.writeFileSync(x.journal, slot.line.slice(0, -1));
+      for (let i = 0; i < 2; i++) {
+        const result = cli(['doctor', '--identity-quarantine', '--apply', '--root', x.root], owner);
+        assert.equal(result.code, 0, result.stderr);
+        assert.deepEqual(JSON.parse(result.stdout).retained, [{ name: slot.name, verdict }]);
+        assert.equal(inspectIdentitySlots(x.root).findings[0].verdict, verdict);
+        assert.deepEqual(fs.readdirSync(x.commits), [slot.name]);
+        assert.equal(findBinding(x.root, binding), undefined);
+        assert.equal(fs.readFileSync(x.journal, 'utf8'), slot.line);
+      }
+    } finally { clean(x); }
+  }
+});
+
+test('quarantine never replays a superseded slot and moves it only when explicitly named', () => {
+  for (const useGenesis of [true, false]) {
+    const x = setup('superseded-slot');
+    try {
+      const old = row('claude', 'fixture-thread', 'claude:old:fixture00001', 'uuid-old');
+      const prior = JSON.stringify({ ...old, instance: 'claude:prior:fixture00002' }) + '\n';
+      const latest = { ...old, instance: 'claude:current:fixture00003', agentUuid: 'uuid-current' };
+      fixtureIdentity(x.root, latest.instance, latest.agentUuid);
+      const journal = prior + JSON.stringify(latest) + '\n';
+      fs.writeFileSync(x.journal, journal);
+      const slot = writeSlot(x, old, useGenesis ? 'genesis' : bindingLineId(prior));
+      assert.equal(inspectIdentitySlots(x.root).findings[0].verdict, 'SUPERSEDED');
+      const args = ['doctor', '--identity-quarantine', '--apply', '--root', x.root];
+      const implicit = cli(args, owner);
+      assert.equal(implicit.code, 0, implicit.stderr);
+      assert.deepEqual(JSON.parse(implicit.stdout).retained, [{ name: slot.name, verdict: 'SUPERSEDED' }]);
+      const reclaimed = reclaimOrMint(x.root, latest, { ...unrelatedDeps(x), verifyProof: () => true });
+      assert.equal(reclaimed.instance, latest.instance);
+      const explicit = cli([...args, '--include-slot', slot.name], owner);
+      assert.equal(explicit.code, 0, explicit.stderr);
+      assert.deepEqual(JSON.parse(explicit.stdout).moved, [{ name: slot.name, verdict: 'SUPERSEDED', explicit: true }]);
+      assert.equal(fs.readFileSync(x.journal, 'utf8'), journal);
+    } finally { clean(x); }
+  }
+});
+
+test('a concurrent Vibe registration retries an in-flight Claude slot without reminting', async t => {
+  const x = setup('slot-registry-growth');
+  try {
+    const claude = row('claude', 'fixture-concurrent-thread', 'claude:pending:fixture00001', 'uuid-claude');
+    const slot = writeSlot(x, claude);
+    const linkSync = fs.linkSync;
+    let registrations = 0;
+    t.mock.method(fs, 'linkSync', (from, to) => {
+      if (to === join(x.id, '.lock') && registrations === 0) {
+        registrations++;
+        fixtureIdentity(x.root, 'vibe:concurrent:fixture00002', 'uuid-vibe');
+      }
+      return linkSync(from, to);
+    });
+    syncBuiltinESMExports();
+    const resumed = await resolveLiveIdentityAsync({ root: x.root, cwd: x.dir, host: 'claude',
+      readers: readers({ CLAUDE_CODE_SESSION_ID: claude.providerSessionId }) });
+    assert.equal(registrations, 1);
+    assert.equal(resumed.instance, claude.instance);
+    assert.equal(fs.readFileSync(x.journal, 'utf8'), slot.line);
+    assert.equal(fs.existsSync(join(x.id, '.lock')), false);
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); clean(x); }
+});
+
+const swarm = 'claude:swarm:fixture00001';
+const keyFile = (x, instance, suffix) => join(x.root, 'keys', `${instance.replace(/[:/]/g, '-')}.${suffix}.pem`);
+function operatorFixture() {
+  const x = setup('quarantine-operator');
+  const actor = fixtureIdentity(x.root, swarm, '00000000-0000-4000-8000-000000000001');
+  const ownerKey = join(x.dir, 'owner.pem');
+  const { privateKey } = generateKeyPairSync('ed25519');
+  fs.writeFileSync(ownerKey, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
+  const ownerArgs = ['doctor', '--identity-quarantine', '--root', x.root, '--owner-signing-key', ownerKey];
+  const grantArgs = [...ownerArgs, '--grant-operator', actor.instance, '--grant-until', new Date(Date.now() + 86_400_000).toISOString()];
+  const grant = () => {
+    const result = cli(grantArgs, owner);
+    assert.equal(result.code, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const signer = { instance: actor.instance, privateKeyPem: fs.readFileSync(keyFile(x, actor.instance, 'key'), 'utf8') };
+  const sessionId = 'sess:quarantine-operator';
+  let liveSigner = signer;
+  const server = createMcpServer({
+    root: x.root, storeInitialize: false,
+    identity: { status: () => ({ state: 'identity_ready', attemptId: 'fixture-generation', instance: actor.instance, sessionId, signingAvailable: true }) },
+    getSendContext: () => liveSigner
+  });
+  server.sessions.open({ instance: actor.instance, sessionId });
+  const call = args => server.callTool('h2a_identity_quarantine', args);
+  return { x, server, actor, call, signer, grant, grantArgs, ownerArgs, sessionId, setSigner: value => { liveSigner = value; },
+    audit: join(x.id, 'commits.quarantine', 'audit.jsonl') };
+}
+
+function redundantFixture(x) {
+  const slot = writeSlot(x, row('claude', 'fixture-redundant', 'claude:old:fixture00001', 'uuid-old'));
+  fs.writeFileSync(x.journal, slot.line);
+  return slot;
+}
+
+test('MCP apply is refused without a grant and the CLI remains guarded in an agent', async () => {
+  const f = operatorFixture();
+  try {
+    const slot = redundantFixture(f.x);
+    assert.ok(f.server.listTools().some(tool => tool.name === 'h2a_identity_quarantine'));
+    const preview = await f.call({});
+    assert.equal(preview.mode, 'dry-run');
+    assert.equal(preview.findings[0].name, slot.name);
+    assert.match((await f.call({ apply: true })).error, /requires an explicit owner-issued identity.quarantine grant/);
+    const agent = { ...owner, env: { H2A_NATIVE_TERMINAL: '1' } };
+    assert.match(cli(f.grantArgs, agent).stderr, /owner's interactive terminal.*H2A_NATIVE_TERMINAL/);
+    f.grant();
+    assert.match(cli(['doctor', '--identity-quarantine', '--apply', '--root', f.x.root], agent).stderr, /refused \(H2A_NATIVE_TERMINAL\)/);
+    assert.deepEqual(fs.readdirSync(f.x.commits), [slot.name]);
+    assert.equal(fs.existsSync(f.audit), false);
+  } finally { clean(f.x); }
+});
+
+test('MCP apply accepts an owner grant for the bound signer and an explicitly selected poisoned slot', async () => {
+  const f = operatorFixture();
+  try {
+    const slot = redundantFixture(f.x);
+    const poisoned = `${'d'.repeat(32)}.genesis.json`;
+    fs.writeFileSync(join(f.x.commits, poisoned), '{"incomplete');
+    f.grant();
+    const result = await f.call({ apply: true, slots: [slot.name, poisoned] });
+    assert.equal(result.ok, true, result.error);
+    assert.deepEqual(result.moved.map(move => move.verdict), ['REDUNDANT', 'INVALID-SLOT']);
+    assert.equal(fs.readFileSync(join(result.quarantineDir, poisoned), 'utf8'), '{"incomplete');
+  } finally { clean(f.x); }
+});
+
+test('MCP apply persists a verifiable audit with the caller, slot, time and before and after hashes', async () => {
+  const f = operatorFixture();
+  try {
+    const slot = redundantFixture(f.x);
+    const before = sha(fs.readFileSync(join(f.x.commits, slot.name)));
+    const grant = f.grant();
+    const result = await f.call({ apply: true });
+    assert.equal(result.ok, true, result.error);
+    assert.equal(result.auditFile, f.audit);
+    const [planned, completed] = fs.readFileSync(f.audit, 'utf8').trim().split('\n').map(JSON.parse);
+    assert.equal(planned.outcome, 'authorized');
+    assert.equal(completed.outcome, 'completed');
+    assert.equal(completed.operator, swarm);
+    assert.ok(Number.isFinite(Date.parse(completed.at)));
+    assert.equal(completed.admission.operation.grantId, grant.id);
+    assert.equal(completed.admission.operation.sessionId, f.sessionId);
+    assert.equal(planned.admission.operation.id, completed.admission.operation.id);
+    assert.deepEqual(completed.hashes, [{ name: slot.name, beforeSha256: before, afterSha256: before }]);
+    const { signature, ...record } = completed;
+    assert.equal(verifyCanonical(record, signature, fs.readFileSync(keyFile(f.x, swarm, 'pub'), 'utf8')), true);
+  } finally { clean(f.x); }
+});
+
+test('MCP apply moves rather than replacing or deleting the selected slot', async () => {
+  const f = operatorFixture();
+  try {
+    const slot = redundantFixture(f.x);
+    const path = join(f.x.commits, slot.name);
+    const before = fs.readFileSync(path);
+    const original = fs.statSync(path);
+    const journal = fs.readFileSync(f.x.journal);
+    f.grant();
+    const result = await f.call({ apply: true });
+    assert.equal(result.ok, true, result.error);
+    const destination = join(result.quarantineDir, slot.name);
+    assert.equal(fs.existsSync(path), false);
+    assert.equal(fs.statSync(destination).ino, original.ino);
+    assert.deepEqual(fs.readFileSync(destination), before);
+    assert.deepEqual(fs.readFileSync(f.x.journal), journal);
+  } finally { clean(f.x); }
+});
+
+test('MCP apply refuses a pending slot even when explicitly selected', async () => {
+  const f = operatorFixture();
+  try {
+    const slot = writeSlot(f.x, row('claude', 'fixture-pending', 'claude:pending:fixture00003', 'uuid-pending'));
+    f.grant();
+    const result = await f.call({ apply: true, slots: [slot.name] });
+    assert.match(result.error, /Only redundant or poisoned slots.*PENDING/);
+    assert.equal(fs.existsSync(f.x.journal), false, 'a pending slot was not replayed to make it eligible');
+    assert.deepEqual(fs.readdirSync(f.x.commits), [slot.name]);
+    assert.equal(fs.existsSync(f.audit), false);
+  } finally { clean(f.x); }
+});
+
+test('quarantine preserves stale lock archives on refusal and on apply', async () => {
+  const f = operatorFixture();
+  try {
+    const pending = writeSlot(f.x, row('claude', 'fixture-pending', 'claude:pending:fixture00003', 'uuid-pending'));
+    const redundant = redundantFixture(f.x);
+    const archive = join(f.x.id, '.lock.stale-fixture');
+    const bytes = JSON.stringify({ pid: 2_147_483_647 });
+    const old = new Date('2000-01-01T00:00:00.000Z');
+    fs.writeFileSync(archive, bytes);
+    fs.utimesSync(archive, old, old);
+    const original = fs.statSync(archive);
+    const checkArchive = () => {
+      assert.equal(fs.existsSync(archive), true, 'quarantine retained the stale lock archive');
+      assert.equal(fs.statSync(archive).ino, original.ino);
+      assert.equal(fs.readFileSync(archive, 'utf8'), bytes);
+    };
+    f.grant();
+    assert.equal((await f.call({ slots: [pending.name] })).mode, 'dry-run');
+    checkArchive();
+    assert.match((await f.call({ apply: true, slots: [pending.name] })).error, /Only redundant or poisoned slots.*PENDING/);
+    checkArchive();
+    assert.equal(fs.existsSync(f.audit), false);
+    const applied = await f.call({ apply: true, slots: [redundant.name] });
+    assert.equal(applied.ok, true, applied.error);
+    checkArchive();
+    const terminal = cli(['doctor', '--identity-quarantine', '--apply', '--include-slot', pending.name, '--root', f.x.root], owner);
+    assert.equal(terminal.code, 0, terminal.stderr);
+    checkArchive();
+  } finally { clean(f.x); }
+});
+
+test('MCP apply audits a verified partial move and resumes the same selection in the same process', async (t) => {
+  const f = operatorFixture();
+  try {
+    const first = redundantFixture(f.x);
+    const second = writeSlot(f.x, row('claude', 'fixture-second', 'claude:second:fixture00002', 'uuid-second'));
+    fs.appendFileSync(f.x.journal, second.line);
+    const names = [first.name, second.name].sort();
+    const sources = names.map(name => join(f.x.commits, name));
+    const original = sources.map(path => ({ ino: fs.statSync(path).ino, bytes: fs.readFileSync(path) }));
+    const publicKey = fs.readFileSync(keyFile(f.x, swarm, 'pub'), 'utf8');
+    const records = () => fs.readFileSync(f.audit, 'utf8').trim().split('\n').map(JSON.parse);
+    const apply = () => f.call({ apply: true, slots: names });
+    f.grant();
+    const renameSync = fs.renameSync;
+    const renames = [];
+    t.mock.method(fs, 'renameSync', (from, to) => {
+      if (sources.includes(from)) {
+        renames.push(from);
+        if (renames.length === 2) throw Object.assign(new Error('fixture rename failed'), { code: 'EIO' });
+      }
+      return renameSync(from, to);
+    });
+    syncBuiltinESMExports();
+    assert.match((await apply()).error, /EIO/);
+    const [planned, partial] = records();
+    assert.equal(planned.outcome, 'authorized');
+    assert.equal(partial?.outcome, 'partial');
+    assert.equal(partial.admission.operation.id, planned.admission.operation.id);
+    assert.deepEqual(partial.moved.map(move => move.name), [names[0]]);
+    assert.deepEqual(partial.hashes, [{ name: names[0], beforeSha256: sha(original[0].bytes), afterSha256: sha(original[0].bytes) }]);
+    const { signature, ...record } = partial;
+    assert.equal(verifyCanonical(record, signature, publicKey), true);
+    assert.equal(fs.existsSync(sources[0]), false);
+    assert.deepEqual(fs.readFileSync(sources[1]), original[1].bytes);
+    assert.equal(fs.existsSync(join(f.x.id, '.lock')), false);
+
+    const movedFile = join(f.x.id, partial.quarantineDir, names[0]);
+    fs.writeFileSync(movedFile, 'changed fixture contents');
+    assert.match((await apply()).error, /differs from its manifest/);
+    assert.equal(records().length, 2);
+    assert.equal(fs.existsSync(join(f.x.id, '.lock')), false);
+    fs.writeFileSync(movedFile, original[0].bytes);
+
+    const resumed = await apply();
+    assert.equal(resumed.ok, true, resumed.error);
+    assert.equal(resumed.quarantineDir, join(f.x.id, partial.quarantineDir));
+    assert.deepEqual(resumed.moved.map(move => move.name), names);
+    assert.deepEqual(renames, [sources[0], sources[1], sources[1]]);
+    for (const [index, name] of names.entries()) {
+      const destination = join(resumed.quarantineDir, name);
+      assert.equal(fs.statSync(destination).ino, original[index].ino);
+      assert.deepEqual(fs.readFileSync(destination), original[index].bytes);
+    }
+    const completed = records().at(-1);
+    assert.equal(completed.outcome, 'completed');
+    assert.deepEqual(completed.hashes.map(hash => hash.name), names);
+    assert.equal(fs.existsSync(join(f.x.id, '.lock')), false);
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); clean(f.x); }
+});
+
+test('MCP checks the pinned, active signer and the current grant on every apply', async () => {
+  const f = operatorFixture();
+  try {
+    const slot = redundantFixture(f.x);
+    const grant = f.grant();
+    const other = generateKeyPairSync('ed25519');
+    const otherPublic = other.publicKey.export({ type: 'spki', format: 'pem' });
+    const store = createLocalStore({ root: f.x.root });
+    store.addInstanceKey(swarm, otherPublic);
+    f.setSigner({ instance: swarm, privateKeyPem: other.privateKey.export({ type: 'pkcs8', format: 'pem' }) });
+    assert.match((await f.call({ apply: true })).error, /requires an explicit owner-issued/);
+    f.setSigner(f.signer);
+    const revoke = cli([...f.ownerArgs, '--revoke-operator', grant.id], owner);
+    assert.equal(revoke.code, 0, revoke.stderr);
+    assert.match((await f.call({ apply: true })).error, /requires an explicit owner-issued/);
+    assert.deepEqual(fs.readdirSync(f.x.commits), [slot.name]);
+  } finally { clean(f.x); }
+});
 
 test('canonical lineId: sha256 of the exact journal record bytes, trailing LF included', () => {
   const x = setup('canonical');

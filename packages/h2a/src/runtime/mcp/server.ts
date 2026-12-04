@@ -115,6 +115,8 @@ import {
 } from "./ui-render/types.js";
 import type { UiRenderModule } from "./ui-render/index.js";
 import type { AttachmentParticipant } from "../handover/participants.js";
+import { inspectIdentitySlots, operatorCanQuarantine, quarantineWithGrant, RECONNECT_HINT } from "../identity/quarantine.js";
+import type { QuarantineCaller } from "../identity/quarantine-grant.js";
 
 export interface CreateMcpServerOptions {
   /** In-memory notices captured/refreshed outside request handling. */
@@ -411,7 +413,9 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     name: string,
     args: Record<string, unknown> | undefined
   ): McpTransportResult | undefined {
-    if (!options.identity) return undefined;
+    // The quarantine adapter checks its own grant against the live signer;
+    // its dry-run does not schedule identity recovery or acquire a fence.
+    if (name === "h2a_identity_quarantine" || !options.identity) return undefined;
     const st = options.identity.status();
     if (st.state === "identity_ready" || st.state === "identity_disabled") return undefined;
     if (!KNOWN_TOOL_NAMES.has(name)) return undefined; // unknown → switch handles it
@@ -438,6 +442,40 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       return identityPendingError(st, fresh.state === "identity_pending" ? fresh.attemptId : undefined);
     }
     return identityFailedError(st.cause, false,undefined,st);
+  }
+
+  function quarantineCaller(): QuarantineCaller | undefined {
+    const status = identityStatus();
+    if (status.state !== "identity_ready" || !status.signingAvailable) return undefined;
+    const signer = options.getSendContext ? options.getSendContext() : options.sendContext;
+    if (!signer || signer.instance !== status.instance || !sessions.list().some(session =>
+      session.sessionId === status.sessionId && session.instance === status.instance && session.state === "live")) return undefined;
+    return { signer, sessionId: status.sessionId, generation: status.attemptId };
+  }
+
+  function callIdentityQuarantine(args: Record<string, unknown> = {}): McpToolResult | McpErrorResult {
+    const { apply, slots } = args;
+    if (Object.keys(args).some(key => key !== "apply" && key !== "slots") ||
+        (apply !== undefined && typeof apply !== "boolean") ||
+        (slots !== undefined && (!Array.isArray(slots) || slots.length === 0 || slots.length > 256 ||
+          new Set(slots).size !== slots.length || slots.some(name => typeof name !== "string" ||
+            !/^[0-9a-f]{32}\.(genesis|[0-9a-f]{64})\.json$/.test(name))))) {
+      return { error: "Expected an optional boolean apply and a list of unique identity slot names." };
+    }
+    const names = slots as string[] | undefined;
+    try {
+      if (!apply) {
+        const inspection = inspectIdentitySlots(store.paths.root);
+        return { ok: true, mode: "dry-run", findings: inspection.findings.map(f => ({
+          name: f.name, verdict: f.verdict, sha256: f.file.sha256,
+          eligible: (names === undefined || names.includes(f.name)) && operatorCanQuarantine(f, names?.includes(f.name) === true)
+        })) };
+      }
+      const { auditFile, quarantineDir, moved, retained } = quarantineWithGrant(store, quarantineCaller, names);
+      return { ok: true, mode: "apply", auditFile, quarantineDir, moved, retained, reconnect: RECONNECT_HINT };
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) };
+    }
   }
 
   const executor: H2aRunExecutor = options.runExecutor ?? (async request => {
@@ -558,6 +596,8 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     if ((CONSENT_TOOLS as readonly string[]).includes(name)) return handleDriveConsent(store, options.getSendContext ? options.getSendContext() : options.sendContext, name, args);
     const toolName = name as McpToolName;
     switch (toolName) {
+      case "h2a_identity_quarantine":
+        return callIdentityQuarantine(args);
       case "h2a_register_instance":
         return handleRegisterInstance(store, args as never);
       case "h2a_discover_instances":
