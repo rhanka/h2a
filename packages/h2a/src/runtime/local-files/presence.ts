@@ -5,6 +5,7 @@ import {
   withWriterMutation,
   withWriterMutationAsync
 } from '../handover/mutation.js';
+import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import {
   closeSync,
@@ -220,6 +221,32 @@ export function listPresence(
   options: ListPresenceOptions = {},
 ): H2ASession[] {
   return listPresenceWithDiagnostics(root, options).sessions;
+}
+
+/** Match presence against the calling process's local terminal ancestry. */
+export function localSessionOwner(env: NodeJS.ProcessEnv): (session: H2ASession) => boolean {
+  const ancestors = new Set<number>();
+  for (let pid = process.ppid; pid > 1 && !ancestors.has(pid);) {
+    ancestors.add(pid);
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      pid = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
+    } catch { break; }
+  }
+  const pane = env.TMUX_PANE;
+  let panePid: number | undefined;
+  if (pane && /^%\d+$/.test(pane)) {
+    try {
+      panePid = Number(execFileSync("tmux", ["display-message", "-p", "-t", pane, "#{pane_pid}"],
+        { encoding: "utf8", timeout: 250, env, stdio: ["ignore", "pipe", "ignore"] }).trim());
+    } catch { /* Fail closed if the pane cannot be resolved. */ }
+  }
+  return session => {
+    if (session.mirroredAt !== undefined) return false;
+    const nativePid = session.launchContext?.nativePty?.cliPid;
+    if (nativePid !== undefined) return ancestors.has(nativePid);
+    return panePid !== undefined && ancestors.has(panePid) && session.launchContext?.tmux?.pane === pane;
+  };
 }
 
 export function listRecipientEvidence(root: string) {
