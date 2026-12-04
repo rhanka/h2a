@@ -45,6 +45,20 @@ function readJournal(root: string): Array<Record<string, unknown>> {
 }
 
 describe("L5 pin writer", () => {
+  it("should change only the pin label when renaming an unversioned pin", () => {
+    const pin = {
+      convId: "f0000000-0000-4000-8000-000000000150", label: "Orchard lead",
+      role: "CONTROL", profile: "controle-poste",
+    };
+    const group = { title: "Example project", projects: ["orchard"], pinned: [pin] };
+    const { configPath } = configWith([group]);
+    const label = "Orchard supervisor";
+    expect(writePortfolioPin({
+      configPath, target: group.title, action: "pin", convId: pin.convId, label,
+    })).toMatchObject({ ok: true, changed: true });
+    expect(readGroups(configPath)).toEqual([{ ...group, pinned: [{ ...pin, label }] }]);
+  });
+
   it("pins and unpins with opId, revision journal, and preserved siblings", () => {
     const { root, configPath } = configWith([
       { title: "Sentropic", projects: ["sentropic"], open: true, pinned: [], extra: 1 },

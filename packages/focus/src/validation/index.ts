@@ -30,6 +30,7 @@ import type {
   ComprehensionEvidence,
   DecisionDossierDocument,
   DecisionDossierDocumentV1,
+  DiagramNode,
   DiagramSyntax,
   DossierReadability,
   FocusNode,
@@ -719,11 +720,81 @@ export const validateDecisionDossierStructure = (value: unknown): ValidationResu
   return validateLegacyStructure(value);
 };
 
-/** Semantic layer on a structurally valid dossier. Empty means valid. */
-export const validateDecisionDossierSemantics = (
+const isArchitectureProfile = (profile: unknown): boolean =>
+  profile === "archimate@2" || profile === "generic@2";
+
+/**
+ * Profiles a diagram section draws with, resolved the way the build resolves it.
+ *
+ * A section carrying a `scene` is read directly. A section carrying only a
+ * Mermaid `source` is resolved by the diagram-core DSL: an inline flowchart
+ * becomes a `process@1` scene, and an `ecosystem:<scene>` reference draws the
+ * catalog's components. `null` means the source is not resolvable here (another
+ * syntax, a host reference, or a macro this layer does not model), so the rule
+ * has no profile evidence for it and stays silent — the build still refuses it.
+ */
+const resolveDiagramProfiles = (section: DiagramNode): { profileRefs: readonly unknown[]; entities: Readonly<Record<string, unknown>> } | null => {
+  if (section.scene !== undefined) {
+    const { profileRefs, entities } = section.scene;
+    if (!Array.isArray(profileRefs)) return null;
+    return { profileRefs, entities: isRecord(entities) ? entities : {} };
+  }
+  if (section.syntax !== "mermaid" || typeof section.source !== "string") return null;
+  if (section.source.startsWith("ecosystem:")) {
+    // The ecosystem catalog ships with the kit, not with this pure validator:
+    // its scenes are `generic@1` component diagrams, never a bare workflow.
+    return { profileRefs: ["generic@1"], entities: {} };
+  }
+  return isMermaidFlowchart(section.source) ? { profileRefs: ["process@1"], entities: {} } : null;
+};
+
+/** True for the documented `flowchart LR|TB|TD` source profile the DSL lowers to `process@1`. */
+const isMermaidFlowchart = (source: string): boolean => {
+  const header = source.trim().split(/\r?\n/).map((line) => line.trim())
+    .find((line) => line && !line.startsWith("%%")) ?? "";
+  return /^flowchart (?:LR|TB|TD)$/.test(header);
+};
+
+const checkDecisionDossierDiagrams = (sections: readonly FocusNode[], issues: ValidationIssue[]): void => {
+  const firstDiagram = sections.findIndex((section) => section.kind === "diagram");
+  if (firstDiagram === -1) return;
+  if (firstDiagram !== 0 && !(firstDiagram === 1 && sections[0]?.kind === "prose")) {
+    issues.push(issue(
+      `$.sections[${firstDiagram}]`,
+      "diagram_placement",
+      "Place the first diagram before the first question, either as the first section or immediately after a single opening prose section.",
+    ));
+  }
+
+  let firstWorkflow = -1;
+  let hasArchitecture = false;
+  sections.forEach((section, index) => {
+    if (section.kind !== "diagram") return;
+    const resolved = resolveDiagramProfiles(section);
+    if (resolved === null) return;
+    const { profileRefs, entities } = resolved;
+    if (firstWorkflow === -1 && profileRefs.includes("process@1")) firstWorkflow = index;
+    if (Object.values(entities).some((entity) =>
+      isRecord(entity) && isArchitectureProfile(entity.profile) && profileRefs.includes(entity.profile)
+    )) {
+      hasArchitecture = true;
+    }
+  });
+  if (firstWorkflow !== -1 && !hasArchitecture) {
+    issues.push(issue(
+      `$.sections[${firstWorkflow}].scene.profileRefs`,
+      "diagram_architecture_required",
+      "Add a component, architecture or deployment diagram using archimate@2 or generic@2. Use process@1 for supplementary workflows.",
+    ));
+  }
+};
+
+const validateDocumentSemantics = (
   doc: DecisionDossierDocument,
+  kind: "decision" | "report",
 ): ValidationIssue[] => {
   const issues: ValidationIssue[] = [];
+  if (kind === "decision") checkDecisionDossierDiagrams(doc.sections, issues);
   const seen = new Map<string, string>();
   const registerId = (id: string, path: string): void => {
     const first = seen.get(id);
@@ -840,16 +911,24 @@ export const validateDecisionDossierSemantics = (
   return issues;
 };
 
-/** Full validation: structure first, then semantics. */
-export const validateDecisionDossierDocument = (
+/** Semantic layer on a structurally valid dossier. Empty means valid. */
+export const validateDecisionDossierSemantics = (doc: DecisionDossierDocument): ValidationIssue[] =>
+  validateDocumentSemantics(doc, "decision");
+
+const validateDocument = (
   value: unknown,
+  kind: "decision" | "report",
 ): ValidationResult<DecisionDossierDocument> => {
   const structural = validateDecisionDossierStructure(value);
   if (!structural.ok) return structural;
-  const semantic = validateDecisionDossierSemantics(structural.value);
+  const semantic = validateDocumentSemantics(structural.value, kind);
   if (semantic.length > 0) return { ok: false, issues: semantic };
   return structural;
 };
+
+/** Full validation: structure first, then semantics. */
+export const validateDecisionDossierDocument = (value: unknown): ValidationResult<DecisionDossierDocument> =>
+  validateDocument(value, "decision");
 
 /** Parse or throw {@link DecisionDossierValidationError}. */
 export const assertDecisionDossierDocument = (
@@ -889,7 +968,7 @@ export const validateFocusDocument = (value: unknown): ValidationResult<FocusDoc
   if (!isRecord(value) || value.kind !== 'report') return validateDecisionDossierDocument(value);
   if (value.schemaVersion !== 2) return { ok: false, issues: [issue('$.schemaVersion', 'unsupported_version', 'Reports require the evidence envelope schemaVersion: 2.')] };
   const { kind: _kind, ...base } = value;
-  const result = validateDecisionDossierDocument(base);
+  const result = validateDocument(base, "report");
   if (!result.ok) return result;
   const issues: ValidationIssue[] = [];
   result.value.sections.forEach((section, i) => {

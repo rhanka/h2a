@@ -245,56 +245,6 @@
       ]
     },
     {
-      "kind": "prose",
-      "id": "s-decide",
-      "targetRef": "s-decide",
-      "markdown": "Le douze novembre, vous avez retenu le magasin sous contrat maison et les signaux neutres partagés. Engram assure la continuité du sens. Vous avez choisi le BPMN enrichi, la vue des dépendances et la matrice d’état.",
-      "citationRefs": [
-        "cit-historique"
-      ]
-    },
-    {
-      "kind": "prose",
-      "id": "s-acquis",
-      "targetRef": "s-acquis",
-      "markdown": "Le douze novembre, l’accord avec immo plaçait le magasin après l’acceptation du portage à l’identique. Le cadre consigné ce jour-là confie le socle de stockage à cluster-mesh. Chaque application exploite sa base Postgres.",
-      "citationRefs": [
-        "cit-historique",
-        "cit-positions"
-      ]
-    },
-    {
-      "kind": "prose",
-      "id": "s-conversation",
-      "targetRef": "s-conversation",
-      "markdown": "Le quatorze novembre, vous avez attribué au design system la conversation côté navigateur. Le serveur de conversation revient à cluster-mesh avec un accès neutre aux bases. Vous avez confirmé Yjs pour le texte collaboratif du canvas.",
-      "citationRefs": [
-        "cit-historique"
-      ]
-    },
-    {
-      "kind": "prose",
-      "id": "s-reouverture",
-      "targetRef": "s-reouverture",
-      "markdown": "Vous avez rouvert le dossier le vingt-huit novembre. Pour le texte partagé, le design system relie l’éditeur à Yjs. L’hôte assure le transport, la persistance et le contrôle des droits. La répartition du magasin de champs structurés reste ouverte.",
-      "citationRefs": [
-        "cit-historique",
-        "cit-frontiere"
-      ]
-    },
-    {
-      "kind": "prose",
-      "id": "s-processus",
-      "targetRef": "s-processus",
-      "markdown": "Le modèle de novembre suit une personne et un agent jusqu’à l’écriture autorisée. Chaque tâche indique son exécutant. Les états associés montrent ce qu’il lit ou écrit. Le parcours du texte partagé passe par Yjs. La branche de publication illustre l’option de remise des jalons à engram.",
-      "citationRefs": [
-        "cit-processus",
-        "cit-positions",
-        "cit-frontiere"
-      ],
-      "questionId": "q-engram"
-    },
-    {
       "kind": "diagram",
       "id": "d-processus",
       "targetRef": "d-processus",
@@ -1999,6 +1949,56 @@
         "resources": {},
         "extensions": []
       }
+    },
+    {
+      "kind": "prose",
+      "id": "s-decide",
+      "targetRef": "s-decide",
+      "markdown": "Le douze novembre, vous avez retenu le magasin sous contrat maison et les signaux neutres partagés. Engram assure la continuité du sens. Vous avez choisi le BPMN enrichi, la vue des dépendances et la matrice d’état.",
+      "citationRefs": [
+        "cit-historique"
+      ]
+    },
+    {
+      "kind": "prose",
+      "id": "s-acquis",
+      "targetRef": "s-acquis",
+      "markdown": "Le douze novembre, l’accord avec immo plaçait le magasin après l’acceptation du portage à l’identique. Le cadre consigné ce jour-là confie le socle de stockage à cluster-mesh. Chaque application exploite sa base Postgres.",
+      "citationRefs": [
+        "cit-historique",
+        "cit-positions"
+      ]
+    },
+    {
+      "kind": "prose",
+      "id": "s-conversation",
+      "targetRef": "s-conversation",
+      "markdown": "Le quatorze novembre, vous avez attribué au design system la conversation côté navigateur. Le serveur de conversation revient à cluster-mesh avec un accès neutre aux bases. Vous avez confirmé Yjs pour le texte collaboratif du canvas.",
+      "citationRefs": [
+        "cit-historique"
+      ]
+    },
+    {
+      "kind": "prose",
+      "id": "s-reouverture",
+      "targetRef": "s-reouverture",
+      "markdown": "Vous avez rouvert le dossier le vingt-huit novembre. Pour le texte partagé, le design system relie l’éditeur à Yjs. L’hôte assure le transport, la persistance et le contrôle des droits. La répartition du magasin de champs structurés reste ouverte.",
+      "citationRefs": [
+        "cit-historique",
+        "cit-frontiere"
+      ]
+    },
+    {
+      "kind": "prose",
+      "id": "s-processus",
+      "targetRef": "s-processus",
+      "markdown": "Le modèle de novembre suit une personne et un agent jusqu’à l’écriture autorisée. Chaque tâche indique son exécutant. Les états associés montrent ce qu’il lit ou écrit. Le parcours du texte partagé passe par Yjs. La branche de publication illustre l’option de remise des jalons à engram.",
+      "citationRefs": [
+        "cit-processus",
+        "cit-positions",
+        "cit-frontiere"
+      ],
+      "questionId": "q-engram"
     },
     {
       "kind": "prose",
