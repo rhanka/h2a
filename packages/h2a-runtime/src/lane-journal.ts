@@ -1,14 +1,14 @@
 import { spawnSync } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, join, relative, sep } from "node:path";
-import { resolveConfigDir } from "./config.js";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { resolveConfigPath } from "./config.js";
 import { guardTestStateWrite } from "./test-state-guard.js";
 type LaneEvent = { id: string; cwd: string | null } & Partial<Record<"conductor" | "scope" | "created_at" | "close_reason", string | undefined>>;
-export function recordLane(event: LaneEvent, root = resolveConfigDir()): void {
+export function recordLane(event: LaneEvent, root?: string): void {
   try {
-    const path = join(root, "lanes.jsonl");
+    const path = join(root ?? dirname(resolveConfigPath()), "lanes.jsonl");
     guardTestStateWrite(path);
-    const git = event.cwd && spawnSync("git", ["rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD"],
+    const git = event.cwd && existsSync(event.cwd) && spawnSync("git", ["rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD"],
       { cwd: event.cwd, encoding: "utf8", windowsHide: true });
     const [top, branch] = git && git.status === 0 ? git.stdout.trimEnd().split("\n") : [];
     const now = new Date().toISOString();
@@ -16,7 +16,7 @@ export function recordLane(event: LaneEvent, root = resolveConfigDir()): void {
       scope: event.scope ?? top ?? event.cwd }, worktree: top ?? event.cwd, branch: branch === "HEAD" ? null : branch ?? null,
       pr: process.env.H2A_LANE_PR ?? null, created_at: event.created_at ?? now,
       closed_at: event.close_reason !== undefined ? now : null, close_reason: event.close_reason ?? null, resume_possible: true };
-    mkdirSync(root, { recursive: true, mode: 0o700 });
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     appendFileSync(path, `${JSON.stringify(row)}\n`, { mode: 0o600 });
   } catch (error) {
     process.stderr.write(`[h2a] lane journal append failed: ${(error as Error).message}\n`);
@@ -25,7 +25,7 @@ export function recordLane(event: LaneEvent, root = resolveConfigDir()): void {
 type LaneRow = { id: string; owner: { conductor: string | null; scope: string | null };
   worktree: string | null; branch: string | null; pr: string | null; created_at: string;
   closed_at: string | null; close_reason: string | null; resume_possible: boolean };
-export function queryLanes(workspace?: string, root = resolveConfigDir()) {
+export function queryLanes(workspace?: string, root = dirname(resolveConfigPath())) {
   let contents: string;
   try { contents = readFileSync(join(root, "lanes.jsonl"), "utf8"); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; contents = ""; }
