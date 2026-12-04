@@ -1,3 +1,4 @@
+import { BROWSER_TOOL_DESCRIPTORS } from "../browser/tools.js";
 import { H2A_CLI_MCP_TOOL_NAMES } from "../../mcp.js";
 import { TRACK_READ_TOOL_DESCRIPTORS } from "@sentropic/track/mcp";
 import { NATIVE_QUESTION_GUIDANCE } from "../../hosts/native-questions.js";
@@ -834,7 +835,8 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
     description: "Read-only check for processes and files using /tmp in the MCP startup workspace and its Git lanes. Returns OK, OFFENDERS or UNAVAILABLE. Same scope and output as h2a doctor no-tmp.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
-  { name: "h2a_workspace_lanes",
+  {
+    name: "h2a_workspace_lanes",
     description: "Read workspace lane states and count observed dependency installations in the MCP workspace.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
@@ -1130,6 +1132,7 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
  */
 export const H2A_CLI_MCP_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
   ...H2A_COORDINATION_TOOL_DESCRIPTORS,
+  ...BROWSER_TOOL_DESCRIPTORS,
   ...TRACK_READ_TOOL_DESCRIPTORS.map((tool) => ({
     name: tool.name,
     description: tool.description,
