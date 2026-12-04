@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { access, mkdir, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -39,6 +41,36 @@ test("anchors fixtures in the worktree without ambient temp settings or with a C
       else process.env[key] = value;
     }
   }
+});
+
+test("resolves a path removed during canonicalization and refuses dangling symlinks", async t => {
+  const { base, workspace } = await fixture(t);
+  const alias = join(base, "alias");
+  await symlink(workspace, alias);
+  const removed = join(alias, "removed");
+  const republished = join(alias, "republished");
+  await Promise.all([writeFile(removed, ""), writeFile(republished, "")]);
+  const dangling = join(workspace, "dangling");
+  await symlink("missing", dangling);
+  const realpath = fs.realpathSync;
+  t.mock.method(fs, "realpathSync", (path, options) => {
+    if (path !== removed && path !== republished) return realpath(path, options);
+    fs.unlinkSync(path);
+    try {
+      return realpath(path, options);
+    } finally {
+      if (path === republished) fs.writeFileSync(path, "");
+    }
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+
+  assert.equal(assertWorkPath(removed), join(realpath(workspace), "removed"));
+  assert.equal(assertWorkPath(republished), join(realpath(workspace), "republished"));
+  assert.throws(() => assertWorkPath(dangling), { code: "ENOENT" });
 });
 
 test("refuses direct and resolved paths into /var/tmp", { skip: process.platform !== "linux" }, async t => {
