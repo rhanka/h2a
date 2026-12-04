@@ -25,7 +25,6 @@ export function recordLane(event: LaneEvent, root = resolveConfigDir()): void {
 type LaneRow = { id: string; owner: { conductor: string | null; scope: string | null };
   worktree: string | null; branch: string | null; pr: string | null; created_at: string;
   closed_at: string | null; close_reason: string | null; resume_possible: boolean };
-
 export function queryLanes(workspace?: string, root = resolveConfigDir()) {
   let contents: string;
   try { contents = readFileSync(join(root, "lanes.jsonl"), "utf8"); }
@@ -35,8 +34,7 @@ export function queryLanes(workspace?: string, root = resolveConfigDir()) {
     const row: LaneRow = JSON.parse(line);
     const key = JSON.stringify([row.id, row.worktree]);
     const prior = byLane.get(key);
-    byLane.set(key, prior && row.closed_at ? { ...prior, pr: prior.pr ?? row.pr, closed_at: row.closed_at,
-      close_reason: row.close_reason, resume_possible: row.resume_possible } : row);
+    byLane.set(key, prior && row.closed_at ? { ...prior, pr: prior.pr ?? row.pr, closed_at: row.closed_at, close_reason: row.close_reason } : row);
   }
   const installs = new Set<string>();
   const lanes = [...byLane.values()].flatMap(row => {
