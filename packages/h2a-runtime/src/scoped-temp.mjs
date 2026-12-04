@@ -30,7 +30,19 @@ export function canonicalWorkPath(path) {
   let parent = absolute;
   for (;;) {
     const info = lstatSync(parent, { throwIfNoEntry: false });
-    if (info) return resolve(realpathSync(parent), relative(parent, absolute));
+    if (info) {
+      try {
+        return resolve(realpathSync(parent), relative(parent, absolute));
+      } catch (error) {
+        // A concurrent writer may unlink the entry between the two calls: a
+        // launcher reclaiming a stale endpoint removes the socket while other
+        // launchers resolve that same path. That path is now absent, not
+        // dangling, so walk up to the deepest surviving ancestor. An entry that
+        // still exists after the re-stat is a dangling symlink and stays fatal.
+        if (error?.code !== "ENOENT") throw error;
+        if (lstatSync(parent, { throwIfNoEntry: false })) throw error;
+      }
+    }
     parent = dirname(parent);
   }
 }
