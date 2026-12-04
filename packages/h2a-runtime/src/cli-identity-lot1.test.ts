@@ -55,6 +55,7 @@ import {
 import { buildSessionExecWrapperCommandLine } from "./session-exec-wrapper.js";
 import {
   checkCallerOwnsTargetSession,
+  describeVerifiedCaller,
   ForeignResumeRefusedError,
   lookupBoundResumeIdentity,
   prepareSessionIdentityLaunch,
@@ -694,6 +695,34 @@ describe("CLI identity lot 1.1+1.2 runtime primitives", () => {
     // NB-r2-1: registration is mandatory, an absent registry proves nothing.
     rmSync(join(storeRoot, "registry", "instances.jsonl"));
     expect(provesResumeKey(storeRoot, lead.actorId)).toBe(false);
+  });
+
+  it("no-MCP fallback: identity status reports the caller the CLI guard verified, never its session key", () => {
+    const slot = globalThis as Record<symbol, unknown>;
+    const symbol = Symbol.for("h2a.verifiedCallerContext");
+    const before = slot[symbol];
+    try {
+      delete slot[symbol];
+      expect(describeVerifiedCaller()).toEqual({
+        verified: false, mode: "unverified", instance: null, host: null,
+        agentUuid: null, delegatorInstance: null, channel: "cli",
+      });
+      slot[symbol] = {
+        verified: true, mode: "agent", isAgent: true, actorId: "claude:builder-demo:0123456789ab",
+        sessionKey: "session-key-demo", agentUuid: "01234567-89ab-4cde-8f01-23456789abcd",
+        host: "claude", delegatorInstance: "claude:lead-demo:ba9876543210",
+      };
+      const status = describeVerifiedCaller();
+      expect(status).toEqual({
+        verified: true, mode: "agent", instance: "claude:builder-demo:0123456789ab", host: "claude",
+        agentUuid: "01234567-89ab-4cde-8f01-23456789abcd",
+        delegatorInstance: "claude:lead-demo:ba9876543210", channel: "cli",
+      });
+      expect(JSON.stringify(status)).not.toContain("session-key-demo");
+    } finally {
+      if (before === undefined) delete slot[symbol];
+      else slot[symbol] = before;
+    }
   });
 
   it("B-2 & NB-3: localRelaunchCommand shape matches h2a-shell and startLocalSession prefix preserves tmux -e vars", () => {

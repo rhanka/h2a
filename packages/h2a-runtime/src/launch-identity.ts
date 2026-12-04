@@ -817,6 +817,36 @@ interface StoredVerifiedCallerContext {
   readonly isForeignPidNamespace?: boolean;
   readonly actorId?: string | null;
   readonly sessionKey?: string | null;
+  readonly mode?: string;
+  readonly host?: string | null;
+  readonly agentUuid?: string | null;
+  readonly delegatorInstance?: string | null;
+}
+
+/**
+ * `h2a identity status`: the caller the CLI guard verified for THIS process.
+ * It reports what was proved (never the session key or secret), so an agent
+ * can check which instance its `--as` login resolves to without the MCP.
+ */
+export function describeVerifiedCaller(): {
+  readonly verified: boolean;
+  readonly mode: string;
+  readonly instance: string | null;
+  readonly host: string | null;
+  readonly agentUuid: string | null;
+  readonly delegatorInstance: string | null;
+  readonly channel: "cli";
+} {
+  const ctx = readVerifiedGlobalCallerContext();
+  return {
+    verified: ctx?.verified === true,
+    mode: ctx?.mode ?? "unverified",
+    instance: ctx?.actorId ?? null,
+    host: ctx?.host ?? null,
+    agentUuid: ctx?.agentUuid ?? null,
+    delegatorInstance: ctx?.delegatorInstance ?? null,
+    channel: "cli",
+  };
 }
 
 export function writeRuntimeIdentitySecurityEvent(input: {
