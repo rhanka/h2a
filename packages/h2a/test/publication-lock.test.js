@@ -48,9 +48,30 @@ function fixtureCleanup(t, f, children) {
   return run;
 }
 
-// The watchdog covers cold child startup, the 5 s publication deadline and
-// teardown. CI took 8.8 s end to end with a valid timeout verdict. The verdict
-// and the still-held lock prove progress without bounding the parent's latency.
+// Product deadline: SOCKET_PUBLICATION_LOCK_TIMEOUT_MS in native-terminal/server.ts.
+const PUBLICATION_DEADLINE_MS = 5_000;
+
+// Cold startup, journal settle and exit of the same entry on this runner: an
+// invalid replay size is refused at argument parsing, before any lock. The
+// control keeps a fixture of its own, so the contender's journal stays alone.
+async function refusalOverhead(t) {
+  const f = fixture(), children = [], cleanup = fixtureCleanup(t, f, children);
+  try {
+    const begun = performance.now();
+    const control = child(process.execPath, [entry, "--socket", f.path, "--registry-path", join(f.root, "registry.json"),
+      "--replay-bytes", "0"], f.env);
+    children.push(control);
+    const [status] = await control.closed;
+    const overhead = performance.now() - begun;
+    assert.equal(status, 1, control.output().stderr);
+    assert.match(control.output().stderr, /--replay-bytes must be a positive safe integer/);
+    return overhead;
+  } finally { await cleanup(); }
+}
+
+// End to end, the contended run also pays cold startup and teardown (CI took
+// 8.8 s for a 5 s deadline). The lock wait is that run minus the overhead
+// measured on the control. The 30 s timeout is only a watchdog.
 test("should bound cross-process publication lock contention at 5 seconds and release only its own resources", { timeout: 30_000 }, async (t) => {
   const f = fixture(), secret = randomUUID();
   const children = [], cleanup = fixtureCleanup(t, f, children);
@@ -63,14 +84,22 @@ test("should bound cross-process publication lock contention at 5 seconds and re
   let contender;
   try {
     await ready(holder);
+    const overhead = await refusalOverhead(t);
     const begun = performance.now();
     contender = child(process.execPath, [entry, "--socket", f.path, "--registry-path", join(f.root, "registry.json")], f.env);
     children.push(contender);
     const [status] = await contender.closed;
+    const elapsed = performance.now() - begun;
     assert.equal(status, 3, contender.output().stderr);
     assert.match(contender.output().stderr, /H2A_SOCKET_PUBLICATION_TIMEOUT/);
     assert.match(contender.output().stderr, /terminal host socket publication timed out/);
-    assert.ok(performance.now() - begun >= 4_900, "publication must not time out early");
+    assert.ok(elapsed >= PUBLICATION_DEADLINE_MS - 100, "publication must not time out early");
+    // The allowance follows the overhead measured on this runner and never
+    // exceeds one deadline: a deadline moved to 20 s overshoots it by about 10 s.
+    const waited = elapsed - overhead;
+    const allowance = Math.min(PUBLICATION_DEADLINE_MS, 1_200 + overhead);
+    assert.ok(waited < PUBLICATION_DEADLINE_MS + allowance,
+      `publication waited ${Math.round(waited)} ms beyond a ${Math.round(overhead)} ms control, deadline ${PUBLICATION_DEADLINE_MS} ms`);
     assert.equal(holder.process.exitCode, null);
     assert.equal(readFileSync(identity, "utf8").trim(), secret);
     assert.equal(existsSync(f.path), false);
