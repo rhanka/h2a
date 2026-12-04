@@ -41,7 +41,9 @@ import { HandoverGate, handoverRefusal } from "./handover/unmanaged-gate.js";
 import { DriftSensor } from "./handover/unmanaged-install.js";
 import { acquirePreclaim } from "./handover/authority.js";
 import { classifyDurableProcFrame } from "./handover/proc-identity.js";
-import { centralSettings } from "./mcp-central-policy.js";
+import { centralConfigPath, centralSettings } from "./mcp-central-policy.js";
+import { BrowserDriver, browserDisabled, readBrowserEndpoints } from "./browser/driver.js";
+import { isBrowserTool } from "./browser/tools.js";
 import {
   existsSync,
   lstatSync,
@@ -149,7 +151,14 @@ async function centralToolResult(
   })) as CallToolResult;
 }
 
-export function createCentralProtocolServer(mcp: McpServer, participant: import('./handover/participants.js').AttachmentParticipant): Server {
+export function createCentralProtocolServer(
+  mcp: McpServer,
+  participant: import("./handover/participants.js").AttachmentParticipant,
+  browser?: {
+    view: NonNullable<CentralAttachmentHandle["browser"]>;
+    authenticate(headers: Record<string, string | string[] | undefined> | undefined): boolean;
+  }
+): Server {
   const server = new Server(
     { name: "@sentropic/h2a", version: currentCliVersion() },
     {
@@ -185,14 +194,22 @@ export function createCentralProtocolServer(mcp: McpServer, participant: import(
   });
   server.setRequestHandler(
     CallToolRequestSchema,
-    async (request): Promise<CallToolResult> => {
+    async (request, extra): Promise<CallToolResult> => {
       try {
         const invoke = typeof participant.callAsync === "function"
           ? (fn: () => Promise<CallToolResult>) => participant.callAsync(fn)
           : (fn: () => Promise<CallToolResult>) => participant.call(fn);
         return await invoke(async () => {
           for (const session of mcp.sessions.list()) mcp.sessions.markActivity(session.sessionId);
-          return centralToolResult(mcp, request.params.name, request.params.arguments ?? {}, connection);
+          const { name, arguments: args } = request.params;
+          // Browser authority is the authenticated shim and its live identity,
+          // independently of the registry's fixed local coordination principal.
+          if (isBrowserTool(name)) {
+            if (!browser) return browserDisabled();
+            const headers = extra.requestInfo?.headers;
+            return browser.view.call(name, args ?? {}, () => !extra.signal.aborted && browser.authenticate(headers));
+          }
+          return centralToolResult(mcp, name, args ?? {}, connection);
         });
       } catch (error) {
         if (isLockUnavailableError(error) || error instanceof LockTimeoutError) {
@@ -266,7 +283,7 @@ function createCentralApp(
   generation: string,
   administration: () => ColdAdministration | undefined,
   participants: () => Participants | undefined,
-  options: { requestStop(): void; idleTimeoutMs: number; sessionLeaseMs: number; maxAttachments: number; precheck?: boolean; endpointPinned?: boolean; managedImage?: boolean; runExecutor?: H2aRunExecutor; registry?: Pick<ComposeDaemonOptions, "lock" | "memory">; env?: Readonly<Record<string, string | undefined>>; focusBuild?: Partial<FocusBuildManagerOptions>; pendingHandshake?: () => boolean; clock?: CentralSweepClock; handover?: CentralHandoverHooks }
+  options: { requestStop(): void; idleTimeoutMs: number; sessionLeaseMs: number; maxAttachments: number; precheck?: boolean; endpointPinned?: boolean; managedImage?: boolean; runExecutor?: H2aRunExecutor; registry?: Pick<ComposeDaemonOptions, "lock" | "memory">; env?: Readonly<Record<string, string | undefined>>; focusBuild?: Partial<FocusBuildManagerOptions>; browserDriver?: BrowserDriver; pendingHandshake?: () => boolean; clock?: CentralSweepClock; handover?: CentralHandoverHooks }
 ): { app: Hono; ready(tools?: ReturnType<McpServer["listTools"]>): void; inventory(): { revision: number; transports: unknown[] }; drain(): { revision: number; calls: number; children: number; briefs: number; callbacks: number; effects: number }; quiesceDrain(): Promise<CentralQuiesceDrain>; attachments(): number; inFlight(): number; close(): Promise<void> } {
   const clock: CentralSweepClock = options.clock ?? {
     now: () => Date.now(),
@@ -277,7 +294,7 @@ function createCentralApp(
   const lag = monitorEventLoopDelay({ resolution: 20 });
   lag.enable();
   app.use(new URL(endpoint).pathname, bodyLimit({ maxSize: 4 * 1024 * 1024 }));
-  type Attachment = { participant: import("./handover/participants.js").AttachmentParticipant; transport: StreamableHTTPTransport; handle: CentralAttachmentHandle; touched: number; closing?: Promise<void>; logical?: any; disconnected?: boolean };
+  type Attachment = { participant: import("./handover/participants.js").AttachmentParticipant; transport: StreamableHTTPTransport; handle: CentralAttachmentHandle; touched: number; browserTouched?: number; closing?: Promise<void>; logical?: any; disconnected?: boolean };
   const sessions = new Map<string, Attachment>();
   const transports = new AttachmentTransports({ generation, capacity: options.maxAttachments });
   let descriptor = describeCatalogue(JSON.parse(JSON.stringify(H2A_CLI_MCP_TOOL_DESCRIPTORS)));
@@ -339,6 +356,7 @@ function createCentralApp(
   const closeAttachment = (id: string, attachment: Attachment): Promise<void> => {
     attachment.closing ??= (async () => {
       sessions.delete(id);
+      await attachment.handle.browser?.release();
       if (attachment.logical) transports.close(attachment.logical.id);
       inventoryRevision++;
       try {
@@ -387,6 +405,13 @@ function createCentralApp(
       }
       const liveTransaction = administration()?.transaction()?.value;
       for (const [id, attachment] of sessions) {
+        if (attachment.handle.browser && attachment.browserTouched !== undefined) {
+          if (now - attachment.browserTouched > options.sessionLeaseMs ||
+              ownerLiveness({ processIdentity: attachment.logical?.context.shimProcessIdentity }, currentIdentity()) === "dead") {
+            attachment.browserTouched = undefined;
+            void attachment.handle.browser.release().catch(() => {});
+          } else attachment.handle.browser.sweep();
+        }
         if (!(liveTransaction?.mode === 'live-transfer' && !['ABORTED', 'RETIRED'].includes(liveTransaction.state)) &&
             (attachment.disconnected || now - attachment.touched > options.sessionLeaseMs)) {
           const liveness = attachment.disconnected ? 'dead' : ownerLiveness({ processIdentity: attachment.logical?.context.shimProcessIdentity }, currentIdentity());
@@ -684,6 +709,9 @@ function createCentralApp(
     try { if (attachment.logical) transports.admit(attachment.logical.id, Number(context.req.header('x-h2a-auth-transport-epoch'))); }
     catch { return context.json({ error: 'transport_fenced' }, 409); }
     attachment.touched = clock.now();
+    if (context.req.header("x-h2a-auth-attachment-id") === attachment.logical?.id) {
+      attachment.browserTouched = attachment.touched;
+    }
     // Round 2: attachment dispatch routes through the registry plan, so the
     // status read is async; the answered bytes are unchanged (raw passthrough).
     const status = await attachment.handle.mcp.callTool("h2a_identity_status", {}) as { content: Array<{ text: string }> };
@@ -843,10 +871,23 @@ function createCentralApp(
             }
           } finally { callbacks--; drainRevision++; }
         }
-      }, runExecutor, participant, registry, { env: options.env, focusBuildManager }));
+      }, runExecutor, participant, registry, {
+        env: options.env, focusBuildManager, browserDriver: options.browserDriver,
+        browserLeaseLive: () => created?.browserTouched !== undefined &&
+          clock.now() - created.browserTouched <= options.sessionLeaseMs && !created.disconnected && !closing
+      }));
       try { await handle.ready; }
       catch (error) { await closeParticipantResilient(participant, () => handle.close()).catch(() => {}); await transport.close().catch(() => {}); throw error; }
-      protocol = createCentralProtocolServer(handle.mcp, participant);
+      protocol = createCentralProtocolServer(handle.mcp, participant, handle.browser && {
+        view: handle.browser,
+        authenticate(headers) {
+          if (headers?.["x-h2a-auth-attachment-id"] !== logicalId) return false;
+          try {
+            transports.admit(logicalId, Number(headers["x-h2a-auth-transport-epoch"]));
+            return true;
+          } catch { return false; }
+        }
+      });
       attachment = created = { participant, transport, handle, touched: clock.now() };
       everAttached = true;
       attachment.logical = transports.attach(logicalId, captured ?? { id: logicalId, workspace }, () => attachment!);
@@ -854,8 +895,12 @@ function createCentralApp(
       catch (error) { await closeParticipantResilient(participant, () => handle.close()).catch(() => {}); await transport.close().catch(() => {}); throw error; }
     }
     attachment.touched = clock.now();
+    if (context.req.header("x-h2a-auth-attachment-id") === attachment.logical?.id) {
+      attachment.browserTouched = attachment.touched;
+    }
     if (context.req.method === 'DELETE') {
       attachment.disconnected = true;
+      await attachment.handle.browser?.release();
       if (attachment.logical) transports.detach(attachment.logical.id, 'dead');
       attachment.transport.detachNotifications();
       const pending = participants()?.ledger.hasPendingForAttachment(attachment!.participant.token.attachmentId) ?? false;
@@ -911,6 +956,7 @@ function createCentralApp(
     lag.disable();
     await focusBuildManager.close().catch(() => {});
     await Promise.all([...sessions.entries()].map(([id, attachment]) => closeAttachment(id, attachment)));
+    await options.browserDriver?.close();
   } };
 }
 
@@ -1351,8 +1397,13 @@ export async function startCentralMcpServer(
           attachTransfer: false, liveCoordinator: false }, mcpProtocolVersions: ["2025-06-18"],
         descriptorDigest: digest({ tools: [] }), contractDigest: digest({ tools: [] }), state: "ready",
         token: randomUUID(), authKeyReference: authority.authKeyReference };
+      const browserEndpoints = options.precheck ? [] : await readBrowserEndpoints(centralConfigPath(env)).catch(() => {
+        process.stderr.write("h2a central: invalid browser configuration; browser tools disabled\n");
+        return [];
+      });
       application = createCentralApp(root, () => sharedStore, endpoint, marker.generation, () => administration, () => participants, {
         precheck: options.precheck,
+        ...(browserEndpoints.length ? { browserDriver: new BrowserDriver(browserEndpoints, root) } : {}),
         env: options.env,
         endpointPinned: Boolean(explicitEndpoint), managedImage: Boolean(installation),
         idleTimeoutMs: options.idleTimeoutMs ?? 60_000, sessionLeaseMs: options.sessionLeaseMs ?? 90_000,
