@@ -188,6 +188,16 @@ export type PromptDeliveryDeps = {
   readonly cpuMs: (pane: string) => number | undefined;
   readonly sleep: (ms: number) => void;
   readonly now: () => number;
+  /**
+   * Is the session behind this pane still ALIVE? `false` is the only value that
+   * ends the launch early: an unreadable pane whose session is gone is an agent
+   * that EXITED, and waiting the readiness budget for a composer nobody will
+   * ever draw reports the wrong failure. Omitted ⇒ liveness is unknown, which
+   * only permits waiting.
+   */
+  readonly sessionAlive?: (pane: string) => boolean | undefined;
+  /** Vibe's own exit record (tail of its last screen), once one was written. */
+  readonly exitedOutput?: (pane: string) => string | undefined;
 };
 
 export type PromptDeliveryOptions = {
@@ -250,6 +260,17 @@ export type PromptDeliveryResult =
       readonly reason: string;
       readonly waitedMs: number;
       readonly capture: string;
+    }
+  | {
+      /**
+       * The agent stopped before the brief could be typed: capture-pane failed
+       * because its session EXITED, which is not a pane-reading defect. The
+       * exit output is Vibe's own last screen when its end-record captured one.
+       */
+      readonly state: "exited";
+      readonly reason: string;
+      readonly waitedMs: number;
+      readonly capture: string;
     };
 
 const DEFAULTS = {
@@ -305,6 +326,11 @@ export function captureTail(capture: string, lines = 6): string {
  * genuinely waiting for input. Returns the idle CPU RATE (ms of CPU per ms of
  * wall clock) measured on the quiet window, which calibrates what counts as
  * real work later.
+ *
+ * A failed read is NOT immediately an unreadable pane. The pane becomes
+ * unreadable the moment its session ENDS, so the first failures ask whether the
+ * session is still alive: a gone session is its own outcome (the agent exited),
+ * and only a still-live session whose reads keep failing is a read failure.
  */
 function waitUntilReady(
   pane: string,
@@ -319,7 +345,7 @@ function waitUntilReady(
   },
 ):
   | { readonly ok: true; readonly idleRate: number }
-  | { readonly ok: false; readonly unreadable: boolean } {
+  | { readonly ok: false; readonly unreadable: boolean; readonly exited: boolean } {
   const deadline = deps.now() + options.timeoutMs;
   let unreadable = 0;
   let previousRate: number | undefined;
@@ -330,7 +356,9 @@ function waitUntilReady(
     if (capture !== undefined && detectHostModal(capture, options.profile)) return { ok: true, idleRate: 0 };
     if (capture === undefined) {
       unreadable += 1;
-      if (unreadable >= 3) return { ok: false, unreadable: true };
+      const alive = deps.sessionAlive?.(pane);
+      if (alive === false) return { ok: false, unreadable: false, exited: true };
+      if (unreadable >= 3) return { ok: false, unreadable: true, exited: false };
     } else if (paneIsReady(capture, options.profile)) {
       unreadable = 0;
       const before = deps.cpuMs(pane);
@@ -384,7 +412,7 @@ function waitUntilReady(
         previousRate = undefined; // unknown stays unknown
       }
     }
-    if (deps.now() >= deadline) return { ok: false, unreadable: false };
+    if (deps.now() >= deadline) return { ok: false, unreadable: false, exited: false };
     deps.sleep(options.pollMs);
   }
 }
@@ -423,12 +451,27 @@ export function deliverInitialPrompt(
     ...(options.profile !== undefined ? { profile: options.profile } : {}),
   });
   if (!ready.ok) {
+    const waitedMs = deps.now() - startedAt;
+    if (ready.exited) {
+      // The session is GONE: this is an agent exit, not a pane-reading defect,
+      // and no composer will ever be drawn for the brief. Vibe's own end-record
+      // is the exit output worth showing the operator.
+      const exitOutput = deps.exitedOutput?.(pane);
+      return {
+        state: "exited",
+        reason: exitOutput === undefined || exitOutput.trim().length === 0
+          ? "the agent session exited before the prompt could be typed (the agent is no longer running)"
+          : "the agent session exited before the prompt could be typed; the agent's own exit output is below",
+        waitedMs,
+        capture: captureTail(exitOutput ?? "", 12),
+      };
+    }
     return {
       state: "undelivered",
       reason: ready.unreadable
-        ? "the agent pane could not be read (tmux capture-pane failed)"
+        ? "the agent pane could not be read (tmux capture-pane failed) while its session was still alive"
         : "the host never finished starting up (no drawn interface at rest), so the prompt was never typed",
-      waitedMs: deps.now() - startedAt,
+      waitedMs,
       capture: captureTail(deps.capturePane(pane) ?? ""),
     };
   }
@@ -448,10 +491,12 @@ export function deliverInitialPrompt(
     return {
       state: "undelivered",
       reason: guard.reason === "capture-unavailable"
-        ? "capture-unavailable: pane capture failed before prompt delivery"
+        ? deps.sessionAlive?.(pane) === false
+          ? "the agent session exited before the prompt could be typed (the agent is no longer running)"
+          : "capture-unavailable: pane capture failed before prompt delivery"
         : "the host stopped accepting input before delivery, so the prompt was not typed",
       waitedMs: deps.now() - startedAt,
-      capture: rawBefore ? captureTail(rawBefore) : "",
+      capture: rawBefore ? captureTail(rawBefore) : captureTail(deps.exitedOutput?.(pane) ?? "", 12),
     };
   }
   const before = rawBefore!;
@@ -488,7 +533,20 @@ export function deliverInitialPrompt(
   let collapsed: CollapsedPaste | undefined;
   const landedDeadline = deps.now() + landedMs;
   for (;;) {
-    after = deps.capturePane(pane) ?? after;
+    const observed = deps.capturePane(pane);
+    // The host can DIE right after receiving the paste. Continuing to poll an
+    // unreadable pane for eight seconds and then blaming the paste hides the
+    // exit; say the agent exited, with its own output when it was captured.
+    if (observed === undefined && deps.sessionAlive?.(pane) === false) {
+      const exitOutput = deps.exitedOutput?.(pane);
+      return {
+        state: "exited",
+        reason: "the agent session exited right after the prompt was typed, before it could be proven in the composer",
+        waitedMs: deps.now() - startedAt,
+        capture: captureTail(exitOutput ?? after, 12),
+      };
+    }
+    after = observed ?? after;
     // A modal raised by the paste hides the composer: name that case rather
     // than blaming a lost paste.
     const pasteModal = detectHostModal(after, options.profile);
@@ -553,6 +611,14 @@ export function deliverInitialPrompt(
   const submittedAt = deps.now();
   recordInjectionBestEffort(options.sessionKey, prompt);
   if (!deps.submit(pane)) {
+    if (deps.sessionAlive?.(pane) === false) {
+      return {
+        state: "exited",
+        reason: "the agent session exited before the prompt could be submitted",
+        waitedMs: deps.now() - startedAt,
+        capture: captureTail(deps.exitedOutput?.(pane) ?? after, 12),
+      };
+    }
     return {
       state: "undelivered",
       reason: "the prompt reached the composer but tmux could not submit it",
@@ -586,6 +652,17 @@ export function deliverInitialPrompt(
   for (;;) {
     deps.sleep(pollMs);
     const cpuNow = deps.cpuMs(pane);
+    // A session that ENDED during the activity window produced no work to
+    // judge. Reporting it as "submitted-idle" would blame the agent for idling
+    // when it in fact exited.
+    if (cpuNow === undefined && deps.sessionAlive?.(pane) === false) {
+      return {
+        state: "exited",
+        reason: "the agent session exited after the prompt was submitted, before showing any work",
+        waitedMs: deps.now() - startedAt,
+        capture: captureTail(deps.exitedOutput?.(pane) ?? "", 12),
+      };
+    }
     // An unreadable sample proves nothing, and a NEGATIVE delta means the tree
     // lost a process rather than that work happened. Neither may advance the
     // evidence: keep the last provable delta and keep waiting.

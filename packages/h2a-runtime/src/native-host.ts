@@ -1657,5 +1657,10 @@ export function nativePromptDeliveryDeps(sleep: (ms: number) => void): PromptDel
     },
     sleep,
     now: () => Date.now(),
+    // A native session that stopped is an EXIT, not an unreadable pane.
+    sessionAlive: (name) => {
+      const probe = nativeSessionState(name);
+      return probe.state === "found" ? probe.session.status === "running" : undefined;
+    },
   };
 }

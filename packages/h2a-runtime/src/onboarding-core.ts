@@ -474,6 +474,23 @@ function isRecognizableHostBanner(capture: string): "agy" | "codex" | undefined 
   return undefined;
 }
 
+/**
+ * Vibe (mistral-vibe) draws its composer as a `>` line, either bare or inside a
+ * rounded box, above a status/chrome line (`shift+tab`, `? for shortcuts`,
+ * model/effort, `ctrl+…`). Vibe also paints a welcome panel with drawn boxes
+ * BEFORE that composer exists, so "any drawn text" is not enough: the paste
+ * lands in a terminal that echoes it and the TUI then discards it.
+ */
+export function vibePaneHasComposer(capture: string): boolean {
+  const hasComposer =
+    /(?:^|\n)\s*>/.test(capture) ||
+    /(?:^|\n)\s*│\s*>/.test(capture);
+  if (!hasComposer) return false;
+  const chrome =
+    /(?:shift\+tab|\?\s*for shortcuts|ctrl\+[a-z]|(?:^|\s)\/(?:help|model|config)\b|deepseek|mistral|vibe)/i;
+  return chrome.test(captureTailLines(capture, 12));
+}
+
 export function paneIsReady(capture: string, profile?: string): boolean {
   if (paneHasBlockingActivity(capture)) return false;
   if (detectHostModal(capture, profile) !== undefined) return false;
@@ -486,6 +503,9 @@ export function paneIsReady(capture: string, profile?: string): boolean {
   }
   if (profile === "muse") {
     return /❯/.test(capture) && /·\s*(?:~|\/)/.test(capture);
+  }
+  if (profile === "vibe") {
+    return vibePaneHasComposer(capture);
   }
   if (profile === undefined) {
     const banner = isRecognizableHostBanner(capture);
