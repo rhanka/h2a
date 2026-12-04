@@ -127,7 +127,7 @@ export function openSessionChat(cwd: string | undefined, env: NodeJS.ProcessEnv,
           if (error instanceof SessionChatError && typeof error.code === "number" && error.code >= 400 && error.code < 500) pending = undefined;
           refused(error);
           // Anything else may have been accepted: keep the turn id for an identical replay, or let the user abandon it.
-          if (pending) status += " · Enter to retry · Ctrl-C to abandon";
+          if (pending && !expired) status += " · Enter to retry · Ctrl-C to abandon";
         }).finally(() => { busy = false; paint(); });
       }
       return true;
