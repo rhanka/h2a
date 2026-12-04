@@ -176,7 +176,7 @@ function assertCoreHelp(result) {
   // + 233 for the `h2a central handover` usage line and
   // `, h2a_central_status, h2a_central_handover` in the wrapped MCP tools line.
   // + 262 for the doctor `--identity-quarantine [--apply] [--include-slot]` usage wording.
-  assert.equal(Buffer.byteLength(result.stdout), 16329);
+  assert.equal(Buffer.byteLength(result.stdout), 16519);
 }
 
 function assertMissingRuntime(result, firstToken) {

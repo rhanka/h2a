@@ -752,7 +752,7 @@ function readFreshConductorPresencesSync(root: string, nowMs: number): Conductor
     if (!parsed || typeof parsed !== "object") continue;
     const record = parsed as Record<string, unknown>;
     const instance = record["instance"];
-    if (typeof instance !== "string" || record["state"] === "closed") continue;
+    if (typeof instance !== "string" || record["state"] === "closed" || record["state"] === "expired") continue;
     if (typeof record["heartbeatAt"] !== "string") continue;
     const heartbeatMs = Date.parse(record["heartbeatAt"] as string);
     if (!Number.isFinite(heartbeatMs)) continue;
