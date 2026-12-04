@@ -18,7 +18,7 @@ const tools = {
   browser_type: ["Type into an editable element.", { ...target, text: string, submit: bool, slowly: bool }, ["text"], actionTarget],
   browser_press_key: ["Press a key in the selected tab.", { key: string }, ["key"]],
   browser_fill_form: ["Fill multiple form controls.", { fields: { type: "array", maxItems: 40, items: {
-    type: "object", properties: { name: string, target: string, ref: string, type: choice("textbox", "checkbox", "radio", "combobox", "slider"), value: { type: ["string", "boolean", "number"] } },
+    type: "object", properties: { name: string, ...target, type: choice("textbox", "checkbox", "radio", "combobox", "slider"), value: { type: ["string", "boolean", "number"] } },
     required: ["type", "value"], anyOf: actionTarget, additionalProperties: false
   } } }, ["fields"]],
   browser_select_option: ["Select options in a dropdown.", { ...target, values: strings }, ["values"], actionTarget],

@@ -221,8 +221,8 @@ export class BrowserDriver {
         if (response && !response.browserContextIds.includes(id)) return;
       }
     }
-    // disposeOnDetach reaps any allocation whose outcome is still ambiguous.
-    connection.close();
+    // Chromium can reap an unconfirmed disposal on detach. Keep the shared
+    // connection open so a failed cleanup cannot dispose another lease.
   }
 
   private async resetLease(lease: Lease): Promise<void> {
@@ -267,13 +267,15 @@ export class BrowserDriver {
           const run = current.queue.then(async () => {
             check();
             this.validate(name, args);
-            const selected = current.selected === undefined ? undefined : current.tabs.get(current.selected);
-            const origin = (name === "browser_navigate" || name === "browser_tabs") && args.url ? args.url : selected?.page?.url ?? "";
-            await this.record(current, name, origin);
+            const tabAction = name === "browser_tabs" ? args.action : undefined;
+            const index = tabAction === "select" ? args.index : tabAction === "close" ? args.index ?? current.selected : current.selected;
+            const tab = index === undefined ? undefined : current.tabs.get(index);
+            const url = name === "browser_navigate" || tabAction === "new" ? args.url : tab?.page?.url ?? tab?.url;
+            await this.record(current, tabAction ? `${name}_${tabAction}` : name, url ?? "");
             check();
             current.guard = check;
             try {
-              const result = await this.dispatch(current, name, args, maxFrameBytes, check);
+              const result = await this.dispatch(current, name, args, tab, maxFrameBytes, check);
               check();
               return result;
             } finally {
@@ -307,7 +309,6 @@ export class BrowserDriver {
       throw invalid("Use a simple filename for browser artifacts.");
     }
     if (name === "browser_type" && args.slowly && [...args.text].length > 500) throw invalid("Slow typing accepts at most 500 characters.");
-    if (name === "browser_take_screenshot" && args.scale === "device") throw invalid("Only CSS-pixel screenshots are supported.");
     if (name === "browser_network_requests" && args.filter?.length > 256) throw invalid("Network filter is too long.");
   }
 
@@ -323,17 +324,10 @@ export class BrowserDriver {
       const pool = await this.pool(endpoint);
       const connection = await pool.connection;
       check();
-      let id: string;
-      try {
-        const { browserContextId } = await connection.send("Target.createBrowserContext", {
-          disposeOnDetach: true,
-          ...(endpoint.proxy ? { proxyServer: endpoint.proxy, proxyBypassList: "<-loopback>" } : {})
-        });
-        id = browserContextId;
-      } catch (error) {
-        if (error instanceof BrowserError && error.code === "browser_outcome_unknown") connection.close();
-        throw error;
-      }
+      const { browserContextId: id } = await connection.send("Target.createBrowserContext", {
+        disposeOnDetach: true,
+        ...(endpoint.proxy ? { proxyServer: endpoint.proxy, proxyBypassList: "<-loopback>" } : {})
+      });
       context = { id, endpoint, pool, connection, lease };
       pool.contexts.set(id, context);
       lease.contexts.set(contextKey, context);
@@ -415,7 +409,7 @@ export class BrowserDriver {
     return text(JSON.stringify({ handle, mimeType, filename, bytes: data.length }));
   }
 
-  private async dispatch(lease: Lease, name: BrowserToolName, args: Args, maxFrameBytes: number, check: () => void): Promise<BrowserResult> {
+  private async dispatch(lease: Lease, name: BrowserToolName, args: Args, tab: Tab | undefined, maxFrameBytes: number, check: () => void): Promise<BrowserResult> {
     const out = (value: string) => this.output(lease, Buffer.from(value), "text/plain", maxFrameBytes, args.filename);
     if (name === "browser_read_artifact") {
       const artifact = lease.artifacts.get(args.handle);
@@ -429,7 +423,7 @@ export class BrowserDriver {
       await this.resetLease(lease);
       return text("Browser contexts closed.");
     }
-    let tab = lease.selected === undefined ? undefined : lease.tabs.get(lease.selected);
+    if (tab && !lease.tabs.has(tab.index)) tab = undefined;
     const tabs = () => text("### Tabs\n" + [...lease.tabs.values()].map(entry =>
       `${entry.index}: ${entry.index === lease.selected ? "(current) " : ""}[${entry.page?.title ?? entry.title ?? ""}](${entry.page?.url ?? entry.url ?? "about:blank"})`).join("\n"));
     if (name === "browser_tabs") {
@@ -442,13 +436,11 @@ export class BrowserDriver {
         await page.refresh();
         return tabs();
       }
-      const index = args.index ?? (args.action === "close" ? lease.selected : undefined);
-      const requested = index === undefined ? undefined : lease.tabs.get(index);
-      if (!requested) throw tabMissing();
-      if (args.action === "close") await this.closeTab(requested);
+      if (!tab) throw tabMissing();
+      if (args.action === "close") await this.closeTab(tab);
       else {
-        lease.selected = requested.index;
-        const page = await this.readyTab(requested, check);
+        lease.selected = tab.index;
+        const page = await this.readyTab(tab, check);
         await page.refresh();
       }
       return tabs();
@@ -463,7 +455,7 @@ export class BrowserDriver {
     const page = await this.readyTab(tab, check);
     const snapshot = async () => {
       await page.refresh();
-      const tree = await page.snapshot(targetOf(args), args.depth, args.boxes);
+      const tree = await page.snapshot(name === "browser_snapshot" ? targetOf(args) : undefined, args.depth, args.boxes);
       return out(`### Page\n- Page URL: ${page.url}\n- Page Title: ${page.title}\n### Snapshot\n\`\`\`yaml\n${tree}\n\`\`\``);
     };
     switch (name) {
@@ -488,7 +480,7 @@ export class BrowserDriver {
       case "browser_take_screenshot": {
         const extension = args.filename?.split(".").at(-1)?.toLowerCase();
         const format = args.type ?? (extension === "jpg" || extension === "jpeg" ? "jpeg" : extension === "webp" ? "webp" : "png");
-        return this.output(lease, await page.screenshot(format, Boolean(args.fullPage), targetOf(args)), `image/${format}`, maxFrameBytes, args.filename);
+        return this.output(lease, await page.screenshot(format, Boolean(args.fullPage), targetOf(args), args.scale), `image/${format}`, maxFrameBytes, args.filename);
       }
       case "browser_console_messages": return out(page.consoleMessages(Boolean(args.all), args.level ?? "info"));
       case "browser_network_requests": return out(page.networkRequests(Boolean(args.all), Boolean(args.static), args.filter));

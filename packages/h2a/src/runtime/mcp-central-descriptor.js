@@ -1750,6 +1750,9 @@ export const embeddedTools = [
               "name": {
                 "type": "string"
               },
+              "element": {
+                "type": "string"
+              },
               "target": {
                 "type": "string"
               },
