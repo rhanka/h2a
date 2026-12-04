@@ -29,8 +29,16 @@ export function canonicalWorkPath(path) {
   const absolute = resolve(path);
   let parent = absolute;
   for (;;) {
-    const info = lstatSync(parent, { throwIfNoEntry: false });
-    if (info) return resolve(realpathSync(parent), relative(parent, absolute));
+    if (lstatSync(parent, { throwIfNoEntry: false })) {
+      try {
+        return resolve(realpathSync(parent), relative(parent, absolute));
+      } catch (error) {
+        // A launcher can unlink a stale socket between the two lookups.
+        // Resolve its parent even if a new socket has already appeared.
+        if (error?.code !== "ENOENT" ||
+            lstatSync(parent, { throwIfNoEntry: false })?.isSymbolicLink()) throw error;
+      }
+    }
     parent = dirname(parent);
   }
 }
