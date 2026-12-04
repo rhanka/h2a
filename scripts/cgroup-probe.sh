@@ -3,6 +3,10 @@
 # Answers: can h2a enforce a hard per-scope memory cap + freeze, without root, on this host?
 # Creates a THROWAWAY transient --user scope, inspects it, then cleans up. Touches nothing real.
 set -uo pipefail
+repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+sandbox="$(node --input-type=module -e 'import { pathToFileURL } from "node:url"; const [repo, scope] = process.argv.slice(1); const { scopedMkdtemp } = await import(pathToFileURL(repo + "/packages/h2a-runtime/src/scoped-temp.mjs")); console.log(scopedMkdtemp("run-", repo, scope));' "$repo_root" "cgroup-probe")" || exit 2
+export TMPDIR="$sandbox" TMP="$sandbox" TEMP="$sandbox"
+trap 'rm -rf "$sandbox"' EXIT
 pass(){ echo "  PASS  $*"; }
 fail(){ echo "  FAIL  $*"; }
 info(){ echo "  ..    $*"; }
@@ -33,10 +37,10 @@ echo "== 3. create a transient --user scope with MemoryMax and inspect it =="
 UNIT="h2aprobe-$$"
 # Run a tiny, harmless sleeper inside a capped scope; capture its cgroup path.
 if systemd-run --user --scope -q --unit="$UNIT" -p MemoryMax=64M -p MemorySwapMax=0 \
-     bash -c 'cat /proc/self/cgroup; sleep 8' >/tmp/h2aprobe.cg 2>/tmp/h2aprobe.err & then
+     bash -c 'cat /proc/self/cgroup; sleep 8' >"$sandbox/h2aprobe.cg" 2>"$sandbox/h2aprobe.err" & then
   RUNPID=$!
   sleep 1.5
-  REL=$(sed 's/^0:://' /tmp/h2aprobe.cg 2>/dev/null | head -1)
+  REL=$(sed 's/^0:://' "$sandbox/h2aprobe.cg" 2>/dev/null | head -1)
   SCOPE="$CGROOT$REL"
   if [ -n "$REL" ] && [ -d "$SCOPE" ]; then
     pass "scope created: $REL"
@@ -55,14 +59,13 @@ if systemd-run --user --scope -q --unit="$UNIT" -p MemoryMax=64M -p MemorySwapMa
     info "memory.oom.group present: $([ -f "$SCOPE/memory.oom.group" ] && echo yes || echo no) (anti-partial-kill)"
   else
     fail "could not resolve the scope cgroup path (rel='$REL')"
-    info "stderr: $(head -2 /tmp/h2aprobe.err 2>/dev/null)"
+    info "stderr: $(head -2 "$sandbox/h2aprobe.err" 2>/dev/null)"
   fi
   wait "$RUNPID" 2>/dev/null
 else
-  fail "systemd-run --user --scope FAILED: $(head -2 /tmp/h2aprobe.err 2>/dev/null)"
+  fail "systemd-run --user --scope FAILED: $(head -2 "$sandbox/h2aprobe.err" 2>/dev/null)"
 fi
 systemctl --user stop "$UNIT.scope" >/dev/null 2>&1
-rm -f /tmp/h2aprobe.cg /tmp/h2aprobe.err
 
 echo "== 4. system-wide pressure signals (for the manager) =="
 [ -f /proc/pressure/memory ] && pass "PSI /proc/pressure/memory present: $(head -1 /proc/pressure/memory)" || fail "no PSI memory"

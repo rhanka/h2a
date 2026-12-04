@@ -31,7 +31,8 @@ OWNER_CLAUDE_COMPANION_BASE=${OWNER_CLAUDE_VALUE:-$OWNER_HOME}
 OWNER_CLAUDE_NATIVE=$OWNER_CLAUDE_COMPANION_BASE/.claude.json
 OWNER_CLAUDE_MCP=$OWNER_CLAUDE_COMPANION_BASE/.config/claude/mcp.json
 
-TMP_PARENT=${UAT_TMP_PARENT:-${TMPDIR:-/tmp}}
+repo_root="$(cd "$(dirname "$0")/../.." && pwd)"
+TMP_PARENT=$(node --input-type=module -e 'import { pathToFileURL } from "node:url"; const [repo, parent] = process.argv.slice(1); const { assertWorkPath, scopedTempDir } = await import(pathToFileURL(repo + "/packages/h2a-runtime/src/scoped-temp.mjs")); console.log(parent ? assertWorkPath(parent) : scopedTempDir(repo, "uat-doctor"));' "$repo_root" "${UAT_TMP_PARENT:-}") || exit 1
 mkdir -p -- "$TMP_PARENT" || {
   echo "ABANDON : impossible de preparer le parent temporaire '$TMP_PARENT'." >&2
   exit 1
@@ -70,6 +71,8 @@ case "$UAT" in
   "$TMP_PARENT"/*) [ -d "$UAT" ] || exit 1 ;;
   *) echo "ABANDON : mktemp a rendu un chemin inattendu '$UAT'." >&2; exit 1 ;;
 esac
+
+export TMPDIR="$UAT" TMP="$UAT" TEMP="$UAT"
 
 owner_snapshot() {
   local repairable_claude_native_keys

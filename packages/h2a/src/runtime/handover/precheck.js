@@ -1,6 +1,6 @@
+import { scopedMkdtemp } from "../scoped-temp.mjs";
 import fs from 'node:fs';
 import { join, dirname } from 'node:path';
-import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { verifyImage } from './image.js';
 import { digest } from './wire.js';
@@ -37,12 +37,14 @@ export function verifyPrecheckEvidence(directory, evidenceDigest, target, select
 // No shared store path or authority is passed into its neutral environment.
 export async function runIsolatedPrecheck(installation, target, selectionEpoch, evidenceDirectory) {
   const { root, manifest } = verifyTarget(installation, target, selectionEpoch);
-  const directory = fs.mkdtempSync(join(tmpdir(), 'h2a-mcp-precheck-'));
+  const scratchpad = process.env.H2A_SESSION_SCRATCHPAD ?? installation.managedRoot;
+  const directory = scopedMkdtemp("mcp-precheck-", installation.managedRoot, "handover", scratchpad);
   const env = { PATH: process.env.PATH, LANG: 'C.UTF-8' };
   for (const [name, leaf] of Object.entries({ HOME: 'home', XDG_RUNTIME_DIR: 'run', XDG_CONFIG_HOME: 'config',
     XDG_STATE_HOME: 'state', XDG_DATA_HOME: 'data', XDG_CACHE_HOME: 'cache', TMPDIR: 'tmp', H2A_ROOT: 'store' })) {
     env[name] = join(directory, leaf); fs.mkdirSync(env[name], { mode: 0o700 });
   }
+  env.TMP = env.TEMP = env.TMPDIR;
   const started = Date.now(); let child, output = '', trialIdentity;
   try {
     child = spawn(process.execPath, [target.entrypoint, 'mcp-central-precheck', '--root', env.H2A_ROOT,

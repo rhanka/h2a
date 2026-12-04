@@ -1,8 +1,8 @@
+import { scopedMkdtemp } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 /** Rebuild the shipped offline renderer, or check it without frontend dependencies. */
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync, readdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const kit = fileURLToPath(new URL('../packages/h2a/focus-kit/', import.meta.url));
@@ -55,7 +55,7 @@ if (process.argv.includes('--check')) {
   const { build } = await import(pathToFileURL(join(kit, 'node_modules/vite/dist/node/index.js')).href);
   const { svelte } = await import(pathToFileURL(join(kit, 'node_modules/@sveltejs/vite-plugin-svelte/src/index.js')).href);
   const { build: bundleWithEsbuild } = await import(pathToFileURL(join(kit, 'node_modules/esbuild/lib/main.js')).href);
-  const staging = mkdtempSync(join(tmpdir(), 'focus-renderer-'));
+  const staging = scopedMkdtemp('focus-renderer-', process.cwd(), "tools");
   try {
     const result = await build({ configFile: false, envDir: false, root: kit, plugins: [svelte()],
       define: { 'process.env.NODE_ENV': JSON.stringify('production') },

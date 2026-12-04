@@ -32,6 +32,7 @@ after(() => {
   rmSync(runtimeRoot, { recursive: true, force: true });
 });
 writeFileSync(join(compiled, "package.json"), JSON.stringify({ type: "module" }));
+writeFileSync(join(compiled, "scoped-temp.mjs"), readFileSync(new URL("../../h2a-runtime/src/scoped-temp.mjs", import.meta.url)));
 for (const name of ["cli-seat-fixtures", "cli-seat-codecs", "cli-seat-materialization"]) {
   const source = readFileSync(new URL(`../../h2a-runtime/src/${name}.ts`, import.meta.url), "utf8");
   writeFileSync(join(compiled, `${name}.js`), ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } }).outputText);

@@ -1,3 +1,4 @@
+import { scopedMkdtemp } from "./scoped-temp.mjs";
 /**
  * Shared fixtures for the L5 acceptance suites (`ARCH.md §2` + `§3 L5`).
  *
@@ -9,12 +10,10 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -79,7 +78,7 @@ export type OwnerCopies = {
  * defaults under the OS temp dir (honors the runner's isolated TMPDIR).
  */
 export function copyOwnerDataset(prefix = "l5-owner"): OwnerCopies {
-  const root = mkdtempSync(join(tmpdir(), `${prefix}-`));
+  const root = scopedMkdtemp(`${prefix}-`, process.cwd(), "tests");
   const portfoliosJson = join(root, "portfolios.json");
   const pinnedTsv = join(root, "pinned.tsv");
   const configJson = join(root, "config.json");

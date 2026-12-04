@@ -1,7 +1,7 @@
 #!/usr/bin/env node
+import { assertWorkPath, scopedLaunchEnv, scopedMkdtemp } from "./scoped-temp.mjs";
 // Opt-in native recipe. No native process is launched by doctor or upgrade.
 import fs from 'node:fs';
-import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
@@ -28,11 +28,15 @@ const plan = { host: flags.host, components, status: 'not executed', execution: 
   migration: 'bootstrap B and R5/R7 receipts remain external', notice: 'After every update run h2a doctor --repair; immediate visible relay is not guaranteed.' };
 if (!flags.execute) { process.stdout.write(JSON.stringify(plan, null, 2) + '\n'); process.exit(0); }
 if (!flags.home || !flags.output || !isAbsolute(flags.home) || !isAbsolute(flags.output)) throw new Error('--execute requires explicit absolute --home and --output paths');
+assertWorkPath(flags.home);
+assertWorkPath(flags.output);
 const phase = Number(flags.phase ?? 1); if (![1, 2].includes(phase)) throw new Error('--phase 1|2 required');
-const lane = fs.mkdtempSync(join(tmpdir(), 'h2a-qualification-'));
+const lane = scopedMkdtemp('h2a-qualification-', process.cwd(), "tools");
 const output = resolve(flags.output); fs.mkdirSync(output, { recursive: true, mode: 0o700 });
 for (const name of ['workspace-a', 'workspace-b', 'runtime', 'config', 'state']) fs.mkdirSync(join(lane, name), { mode: 0o700 });
-const env = { ...process.env, HOME: flags.home, VIBE_HOME: join(flags.home, '.vibe'), XDG_RUNTIME_DIR: join(lane, 'runtime'), XDG_CONFIG_HOME: join(flags.home, '.config'), XDG_STATE_HOME: join(flags.home, '.local/state') };
+const env = { ...process.env, ...scopedLaunchEnv({ ...process.env, HOME: flags.home }, lane, "qualification"),
+  VIBE_HOME: join(flags.home, '.vibe'), XDG_RUNTIME_DIR: join(lane, 'runtime'),
+  XDG_CONFIG_HOME: join(flags.home, '.config'), XDG_STATE_HOME: join(flags.home, '.local/state') };
 const busRoot = flags.root ? resolve(flags.root) : join(lane, 'bus');
 const instance = `h2a-qualification-${randomUUID()}`;
 const entrypoint = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
