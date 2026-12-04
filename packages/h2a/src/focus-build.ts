@@ -8,14 +8,13 @@ import {
   validateThemeCss,
   validateThemeId,
 } from '@sentropic/focus';
-import type { FocusDocument } from '@sentropic/focus';
+import type { ProseLengthOptions } from '@sentropic/focus/validate';
+import type { DiagramNode, FocusDocument } from '@sentropic/focus';
 import {
-  assertFocusArtifact,
   buildDerivedFileEntry,
   buildFocusArtifactManifest,
   buildFocusViewsDocument,
   canonicalJsonString,
-  checkFocusArtifact,
   rendererManifestDigest,
   validateFocusArtifactManifest,
   validateFocusViewsDocument,
@@ -26,77 +25,32 @@ import {
   type FocusManifestValidator,
 } from '@sentropic/focus/artifact';
 
-// Generated directly from @sentropic/focus/validate; no second validation implementation.
-const { assertFocusForPresentation, assertFocusDocument } =
-  await import(new URL('../focus-kit/validator.mjs', import.meta.url).href) as typeof import('@sentropic/focus/validate');
+// Generated directly from the Focus validation and artifact gate sources.
+const { assertFocusForPresentation, assertFocusArtifact, checkFocusArtifact } =
+  await import(new URL('../focus-kit/validator.mjs', import.meta.url).href) as
+    typeof import('@sentropic/focus/validate') & Pick<typeof import('@sentropic/focus/artifact'), 'assertFocusArtifact' | 'checkFocusArtifact'>;
 
-// Generated from the shared focus-kit DS bridge (`diagram-model.js` via `diagram-views.mjs`, backed by `@sentropic/diagram-canvas/focus-bridge`).
-export interface R7RenderedVariant {
-  readonly svg: string;
+/** One diagram drawn by the DS `renderDossierDiagramSvg` (narrow phone layout and wide layout). */
+export interface FocusDiagramDrawingVariant {
   readonly width: number;
-  readonly height: number;
-  readonly displayWidth?: number;
-  readonly displayScale?: number;
-  readonly orientation?: string;
-  readonly problems: readonly string[];
-  readonly cards: readonly string[];
-  readonly zones: readonly string[];
-  readonly steps?: readonly string[];
-  readonly panels: readonly string[];
-  readonly edges: readonly { readonly id: string; readonly from: string; readonly to: string; readonly style: string; readonly label: string }[];
+  readonly expandedSvg: string;
+  readonly foldedSvg?: string;
+  readonly foldedWidth?: number;
 }
-export interface R7RenderedDiagram {
-  readonly renderer: 'r7';
-  readonly profile?: string;
-  readonly wide: R7RenderedVariant;
-  readonly narrow: R7RenderedVariant;
-  readonly phone?: R7RenderedVariant;
-  readonly processTable?: string;
+export interface FocusDiagramDrawing {
+  readonly narrow: FocusDiagramDrawingVariant;
+  readonly wide: FocusDiagramDrawingVariant;
 }
-export interface DiagramViewRefusal { readonly code: string; readonly slot: string; readonly entityId: string; readonly neededPx: number; readonly allocatedPx: number; readonly text?: string }
-export class DiagramViewRefusalError extends Error {
-  readonly sectionId: string;
-  readonly diagnostics: readonly DiagramViewRefusal[];
-  constructor(sectionId: string, diagnostics: readonly DiagramViewRefusal[]) {
-    super(`Diagram view refused (${sectionId}): ${diagnostics.map(d =>
-      `${d.code} ${d.slot} ${d.entityId} needed ${d.neededPx}px > ${d.allocatedPx}px${d.text === undefined ? '' : ` « ${d.text} »`}`).join('; ')}`);
-    this.name = 'DiagramViewRefusalError';
-    this.sectionId = sectionId;
-    this.diagnostics = diagnostics;
-  }
-}
-const {
-  renderR7Diagram,
-  resolveDossierDiagramScene,
-  findLinearChainArchitectureWarning,
-} = await import(new URL('../focus-kit/diagram-views.mjs', import.meta.url).href) as {
-  renderR7Diagram: (
-    scene: Record<string, unknown>,
-    options?: {
-      id?: string;
-      title?: string;
-      alt?: string;
-      direction?: 'LR' | 'TB' | 'TD';
-      enrichment?: { description?: string; ecosystemIcons?: boolean };
-    },
-  ) =>
-    | ({ kind: 'rendered' } & R7RenderedDiagram)
-    | { kind: 'refused'; diagnostics: readonly DiagramViewRefusal[] };
-  resolveDossierDiagramScene: (
-    section: Record<string, unknown>,
-    options?: { ecosystemCatalog?: Record<string, unknown> },
-  ) => {
-    scene: Record<string, unknown>;
-    source: string;
-    renderedAsArchitecture: boolean;
-    direction: 'LR' | 'TB' | 'TD';
-    enrichment?: { title?: string; description?: string; ecosystemIcons?: boolean };
-  };
-  findLinearChainArchitectureWarning: (
-    sectionId: string,
-    scene: Record<string, unknown>,
-  ) => string | undefined;
+
+// Every diagram is drawn at build time by the DS renderDossierDiagramSvg pinned in the kit; the
+// gates refuse a generic-card fallback, a missing narrow view and DS refusals (label overflow,
+// workflow family guard), naming the section. No other diagram engine is used.
+const { resolveDiagramScene, drawDiagram, DIAGRAM_RENDERER } = await import(new URL('../focus-kit/diagram-views.mjs', import.meta.url).href) as {
+  resolveDiagramScene: (section: DiagramNode) => Readonly<Record<string, unknown>>;
+  drawDiagram: (section: DiagramNode) => { readonly drawing: FocusDiagramDrawing; readonly entry: FocusDiagramDerivedEntry };
+  DIAGRAM_RENDERER: { readonly name: string; readonly entry: string; readonly version: string };
 };
+export const FOCUS_DIAGRAM_RENDERER = DIAGRAM_RENDERER;
 
 const kit = new URL('../focus-kit/', import.meta.url);
 const readAsset = (name: string): string => readFileSync(new URL(name, kit), 'utf8');
@@ -108,6 +62,8 @@ const jsonForHtml = (value: unknown): string => JSON.stringify(value).replace(/<
 const escapeHtml = (value: string): string => value.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
 export interface FocusBuildOptions {
+  /** Host settings for the main text and explanatory annexes. */
+  readonly proseLimits?: ProseLengthOptions;
   /** Host-owned opt-in. Dossier fields cannot select executable code. */
   readonly renderer?: 'svelte' | 'vue';
   /** Report is a read-only presentation of the same validated dossier. */
@@ -208,9 +164,7 @@ export function buildFocusReleaseBundle(
   if (includeArtifact) {
     const checked = checkFocusArtifact(
       input,
-      options.previousManifest !== undefined
-        ? { previousManifest: options.previousManifest as FocusArtifactManifest }
-        : undefined
+      { previousManifest: options.previousManifest, readabilityOptions: { proseLimits: options.proseLimits } }
     );
     if (!checked.ok) {
       const summary = checked.issues.map((i) => `${i.path} ${i.code}: ${i.message}`).join('; ');
@@ -235,57 +189,26 @@ export function buildFocusReleaseBundle(
     canonicalDocumentDigest = artifactChecked.documentDigest;
   }
 
-  const catalog = JSON.parse(readAsset('ecosystem.json'));
-  const diagramDirections = new Map<string, 'LR' | 'TB' | 'TD'>();
-  const diagramEnrichments = new Map<string, { title?: string; description?: string; ecosystemIcons?: boolean }>();
-  const architectureRenderedIds = new Set<string>();
-  let diagramCount = 0;
-  const sections = inputDocument.sections.map(section => {
-    if (section.kind !== 'diagram') return section;
-    diagramCount++;
-    const resolved = resolveDossierDiagramScene(section as unknown as Record<string, unknown>, {
-      ecosystemCatalog: catalog,
-    });
-    diagramDirections.set(section.id, resolved.direction);
-    if (resolved.enrichment) diagramEnrichments.set(section.id, resolved.enrichment);
-    if (resolved.renderedAsArchitecture) architectureRenderedIds.add(section.id);
-    if (section.scene !== undefined) {
-      return { ...section, syntax: 'mermaid' as const, source: resolved.source };
-    }
-    return { ...section, scene: resolved.scene, source: resolved.source };
-  });
-  const validated: FocusDocument = assertFocusForPresentation({ ...inputDocument, sections });
-  if (!diagramCount && !('kind' in validated && validated.kind === 'report')) throw new Error('A Focus dossier needs an ecosystem diagram; add a diagram section with source ecosystem:overview');
-  const warnings: string[] = [];
-  for (const section of validated.sections) {
-    if (section.kind !== 'diagram' || section.scene === undefined) continue;
-    if (!architectureRenderedIds.has(section.id)) continue;
-    const warning = findLinearChainArchitectureWarning(section.id, section.scene as Record<string, unknown>);
-    if (warning !== undefined) warnings.push(warning);
+  const diagramSections = inputDocument.sections.filter(section => section.kind === 'diagram');
+  if (!diagramSections.length && !('kind' in inputDocument && inputDocument.kind === 'report')) {
+    throw new Error('A Focus dossier needs a diagram; add a diagram section with a diagram-core scene');
   }
-  // Static DS inline SVGs (wide + narrow + optional phone) are rendered here once and reused
-  // across both portable HTML emission and derived views.json creation.
-  const diagrams: Record<string, R7RenderedDiagram> = Object.create(null);
-  for (const section of validated.sections) {
-    if (backend === 'vue') break;
-    if (section.kind !== 'diagram' || section.scene === undefined) continue;
-    const enrichment = diagramEnrichments.get(section.id);
-    const outcome = renderR7Diagram(section.scene as Record<string, unknown>, {
-      id: section.id,
-      title: enrichment?.title ?? section.alt,
-      alt: section.alt,
-      direction: diagramDirections.get(section.id) ?? 'LR',
-      ...(enrichment ? { enrichment: { description: enrichment.description, ecosystemIcons: enrichment.ecosystemIcons } } : {}),
-    });
-    if (outcome.kind !== 'rendered') throw new DiagramViewRefusalError(section.id, outcome.diagnostics);
-    diagrams[section.id] = {
-      renderer: outcome.renderer,
-      ...(outcome.profile ? { profile: outcome.profile } : {}),
-      wide: outcome.wide,
-      narrow: outcome.narrow,
-      ...(outcome.phone ? { phone: outcome.phone } : {}),
-      ...(outcome.processTable ? { processTable: outcome.processTable } : {}),
-    };
+  const warnings: string[] = [];
+  const diagrams: Record<string, FocusDiagramDrawing> = Object.create(null);
+  const viewDiagrams: Record<string, FocusDiagramDerivedEntry> = Object.create(null);
+  const sections = new Map<string, DiagramNode>();
+  for (const section of diagramSections) {
+    sections.set(section.id, { ...section, scene: resolveDiagramScene(section) } as DiagramNode);
+  }
+  const document = assertFocusForPresentation({
+    ...inputDocument,
+    sections: inputDocument.sections.map(section => (section.kind === 'diagram' && section.source !== undefined ? sections.get(section.id) : undefined) ?? section),
+  }, { proseLimits: options.proseLimits });
+  // Blocking: a refused or degraded drawing stops the build before any output is written.
+  for (const section of diagramSections) {
+    const { drawing, entry } = drawDiagram(sections.get(section.id) as DiagramNode);
+    diagrams[section.id] = drawing;
+    if (includeArtifact) viewDiagrams[section.id] = entry;
   }
 
   let renderer = '';
@@ -312,12 +235,13 @@ export function buildFocusReleaseBundle(
       rendererVersion: manifest.rendererVersion,
       validatorVersion: manifest.validatorVersion,
       documentDigest: canonicalDocumentDigest,
-      envelopeSha256: digest(JSON.stringify(validated)),
+      envelopeSha256: digest(JSON.stringify(document)),
       rendererSha256: digest(renderer),
       validatorSha256: digest(validatorText),
     };
-    let html = renderer.replace('<!--FOCUS_TITLE-->', () => escapeHtml(validated.title))
-      .replace('<!--FOCUS_PAYLOAD-->', () => `<script type="application/json" data-focus-document>${jsonForHtml({ document: validated, diagrams, build, target,
+    let html = renderer.replace('<!--FOCUS_TITLE-->', () => escapeHtml(document.title))
+      .replace('<!--FOCUS_PAYLOAD-->', () => `<script type="application/json" data-focus-document>${jsonForHtml({ document, diagrams, build, target,
+        ...(options.proseLimits ? { proseLimits: options.proseLimits } : {}),
         ...(backend === 'vue' ? { mode: options.mode ?? 'decision' } : {}) })}</script>`);
     if (themeId !== undefined && !html.includes('<html lang="fr">')) {
       throw new Error('Invalid Focus renderer asset: missing root <html> element');
@@ -352,13 +276,11 @@ export function buildFocusReleaseBundle(
   if (includeArtifact) {
     const htmlAssetName = backend === 'vue' ? 'renderer-vue.html' : 'renderer.html';
     const htmlAssetText = includeHtml ? renderer : readAsset(htmlAssetName);
-    const diagramViewsText = backend === 'vue' ? undefined : readAsset('diagram-views.mjs');
+    const diagramViewsText = readAsset('diagram-views.mjs');
     const rendererFiles: FocusManifestFileEntry[] = [
       { path: htmlAssetName, digest: `sha256:${digest(htmlAssetText)}`, bytes: Buffer.byteLength(htmlAssetText, 'utf8') },
       { path: 'validator.mjs', digest: `sha256:${digest(validatorText)}`, bytes: Buffer.byteLength(validatorText, 'utf8') },
-      ...(diagramViewsText !== undefined
-        ? [{ path: 'diagram-views.mjs', digest: `sha256:${digest(diagramViewsText)}`, bytes: Buffer.byteLength(diagramViewsText, 'utf8') }]
-        : []),
+      { path: 'diagram-views.mjs', digest: `sha256:${digest(diagramViewsText)}`, bytes: Buffer.byteLength(diagramViewsText, 'utf8') },
     ];
     const staticDigest = rendererManifestDigest(manifest as Readonly<Record<string, unknown>>);
     const rendererSpec: FocusManifestRenderer = {
@@ -380,19 +302,6 @@ export function buildFocusReleaseBundle(
       name: '@sentropic/h2a',
       version: readPackageVersion(),
     };
-
-    const viewDiagrams: Record<string, FocusDiagramDerivedEntry> = Object.create(null);
-    for (const section of validated.sections) {
-      if (section.kind !== 'diagram' || section.scene === undefined) continue;
-      const rendered = diagrams[section.id];
-      if (!rendered) continue;
-      viewDiagrams[section.id] = JSON.parse(
-        JSON.stringify({
-          scene: section.scene,
-          views: rendered,
-        })
-      ) as FocusDiagramDerivedEntry;
-    }
 
     let viewsJson: string | undefined;
     const derived = [] as ReturnType<typeof buildDerivedFileEntry>[];

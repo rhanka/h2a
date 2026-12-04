@@ -133,14 +133,8 @@ export function buildAgentLaunchArgs(options: AgentLaunchArgsOptions): string[] 
 
   if (options.profile === "vibe") {
     if (options.headless) {
-      // Verified against `vibe --help`: `-p, --prompt [TEXT]` takes the prompt
-      // as an ARGV value; whether an omitted TEXT falls back to stdin is NOT
-      // measured. The framework never serializes prompts into argv, so refuse
-      // loudly instead of guessing; interactive/background launches paste via
-      // the PTY/tmux stdin path.
-      throw new Error(
-        "headless vibe launch is not supported: vibe -p takes the prompt as argv, and the stdin fallback is not measured",
-      );
+      // Headless Vibe is owned by the worktree-and-delegation supervisor.
+      throw new Error("headless Vibe requires the dedicated build supervisor");
     }
     return [
       // Model/effort are config/env concerns on vibe (VIBE_ACTIVE_MODEL,
@@ -151,14 +145,23 @@ export function buildAgentLaunchArgs(options: AgentLaunchArgsOptions): string[] 
 
   if (options.profile === "muse") {
     if (options.headless) {
-      // Verified against `muse exec --help`: the prompt travels as a positional
-      // argv or --prompt-file — there is NO stdin prompt contract (stdin
-      // "missing prompt" was measured), so headless would either leak the
-      // prompt into argv or need a tempfile. Refuse loudly instead of doing
-      // either silently; interactive/background launches paste via tmux.
-      throw new Error(
-        "headless muse launch is not supported: muse exec has no stdin prompt contract",
-      );
+      // Sanctioned headless contract (Track 01M8NF9RM39GEKM4VRD7YK1Z):
+      // `muse exec --prompt-file <PATH> --json` has no stdin prompt contract
+      // (verified: piped stdin reports "missing prompt"), so the prompt rides
+      // a private 0600 file in the run state dir (never /tmp, never argv).
+      // The file path is injected later by headlessCommand as
+      // `--prompt-file <runDir>/result.json.prompt`; this argv carries only
+      // the non-prompt options. The supervisor owns isolation selection.
+      // `exec` LEADS: Muse parses any option before it as a top-level TUI
+      // option and rejects `--json` there (Muse 1.4.25, exit 2).
+      return [
+        "exec",
+        ...(options.model ? ["--model", options.model] : []),
+        ...(options.effort ? ["--reasoning-effort", options.effort] : []),
+        "--json",
+        "--approval-mode",
+        "never",
+      ];
     }
     return [
       ...(options.model ? ["--model", options.model] : []),

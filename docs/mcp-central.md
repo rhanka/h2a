@@ -102,14 +102,16 @@ with bounded root retention per family:
 Archival moves files reversibly (never deleting) into
 `<stateDirectory>/archive/batch-<YYYYMMDD>/` with an append-only
 `archive/manifest.jsonl`, scanning candidates outside the lock and committing
-in sub-lots of at most `32` files under `<canonicalRoot>/.h2a-writer-control/.mutation.lock`
+under `<canonicalRoot>/.h2a-writer-control/.mutation.lock`
 with `(dev, ino)` revalidation, directory + manifest `fsync`, and a
 `participant-revision.json` bump. When root contains more than `128` JSON files
-at startup, historical migration runs asynchronously in `<= 8 ms` slices while
-`ledgerMigrationComplete` transitions from `false` to `true`.
+at startup, historical migration runs asynchronously. It yields between scan
+slices with an `8 ms` budget and archive commits of at most `128` files, then
+sets `ledgerMigrationComplete` to `true`.
 
 `h2a central compact [--root <path>] [--runtime-base <dir>] [--dry-run] [--restore] [--json]`
-invokes the same locked compaction/restoration protocol locally without HTTP.
+invokes the same locked compaction/restoration protocol locally without HTTP,
+in sub-lots of at most `32` files.
 `--dry-run` reports eligible counts without modifying disk. `--restore` refuses
 with exit code `2` (`central_running_or_liveness_unknown`) unless central owner
 liveness is proven `dead`, restores files in sub-lots of at most `32`, skips
@@ -143,3 +145,206 @@ principal. The central reuses stdio activation and its existing identity worker;
 it skips per-attachment auto-upgrade. Use an explicit upgrade and allow old
 daemons to exit idle. Claude `/clear`/resume must reopen the MCP attachment when
 the native conversation changes: a live attachment's context is immutable.
+
+## Sanctioned handover for unmanaged (`npm i -g`) installations
+
+`npm i -g @sentropic/h2a@<new>` replaces the files on disk, but a running
+central keeps serving the code it loaded at start, and its idle retirement
+never fires while conductors stay attached. The sanctioned way to move a live
+central onto the installed version, without closing any host stdio session, is
+the quiesce-and-swap handover:
+
+```
+h2a central handover [--runtime-base <dir>] [--drain-timeout-ms <n>] [--check] [--json]
+```
+
+or, from an attached MCP session,
+`h2a_central_handover({ mode: "check" | "execute" | "status", handoverId?, drainTimeoutMs? })`.
+`h2a central status` and `h2a_central_status` report the passive drift sensor:
+`servedVersion` (the version the central process runs), `installedVersion`
+(the version on disk, re-read only when `package.json` changes; one `lstat`
+every 30 s), `entryDigest`/`installedEntryDigest` and `driftDetected`.
+
+### Protocol
+
+1. **Precheck, source untouched.** The installed payload passes two identical
+   stat + SHA-256 passes (`nlink === 1`, SemVer, command link; group write is
+   accepted only for a proven exclusive User Private Group, the npm default
+   under `umask 0002`). A payload being rewritten is refused as
+   `legacy_installation_changed`. The installed entry then boots in a
+   disposable root (`mcp-central-precheck --unmanaged`): health, authenticated
+   catalogue and protocol 2. Any failure is `ABORTED_PRECHECK` with zero impact.
+2. **Quiesce without pause.** `POST /_h2a-central/handover {op:"begin"}`
+   (signed control request, same regime as `/_h2a-central/admin/:operation`)
+   closes an in-memory admission gate. New JSON-RPC work is *held* (not
+   admitted, not counted) while admitted calls, callbacks, `h2a_run` launch
+   memos still booting, effects, deferred finishes and in-memory Focus jobs
+   drain within `drainTimeoutMs` (default 10 s). Past it, the gate reopens and
+   the outcome is `DEFERRED_BUSY`. `operator-stop.json` is never written; an
+   active operator pause refuses with `DEFERRED_PAUSED`.
+3. **Standby.** The source writes `unmanaged-handover-standby.json` and closes
+   its own component control (`ownerState: CLOSED`, same generation), then
+   waits (default 5 s; it resolves itself if the coordinator vanishes: forward
+   when a healthy successor already published, rollback otherwise).
+4. **Swap.** The successor boots from the installed entry with
+   `--handover-from <generation>` and, under the preclaim lock, verifies the
+   standby proof and atomically *replaces* the live source's marker
+   (compare-and-rename). A marker is visible at every instant, so no shim sees
+   an absent marker and races `ensure()`.
+5. **Commit (point of no return).** After the successor's ping and
+   authenticated status (protocol 2, installed version) are verified, the
+   source writes its signed `generation-end-<G0>.json` and exits. Shims then
+   rebaseline their pinned `attachmentId` and `expectedInstance` onto the
+   successor (`generationEnded` path).
+6. **Rollback.** Any failure before commit kills an unhealthy successor
+   (verified process identity only), restores the source's marker and control
+   under preclaim and reopens the gate; held calls are then admitted on the
+   source. No generation end is written before commit.
+
+Every handover writes a trace `handover-<digest>.json` (state, drain, swap
+window, reattached count, outcome) next to the generation ends, and appends a
+terminal summary to `<root>/central-handover/history.jsonl` (survives reboot).
+Concurrent triggers converge on one `handoverId` (`handover-active.json`).
+
+### What a session observes
+
+"0 cut" means the host stdio stays open; the logical MCP session is
+re-initialized on the successor (`notifications/h2a/session_state_gap` with
+`reason: generation_replaced`). A call issued during the barrier is held; on
+commit the source refuses it with an authenticated `not_started` proof carrying
+a `handover` hint. Shims from this version re-dispatch it on the successor
+within the request deadline; older shims surface it as a retry-safe
+`admission_closed` error. Shims from this version also adopt the successor's
+catalogue (same unmanaged prefix, protocol 2, non-registry bridge) and emit
+`tools/list_changed`; older shims keep their catalogue and keep calling every
+tool whose contract is unchanged.
+
+### Day-1 bootstrap (source without the handover route)
+
+A central started before this protocol has no `/handover` route and no
+admission barrier. The coordinator then requires a quiet window (two complete
+`drain-status` samples with the same drain revision 200 ms apart), verifies the
+owner's process identity, sends `SIGTERM`, waits for its exit (the source writes
+its generation end when its final drain is empty), and starts the installed
+central (or adopts one a shim's `ensure()` already started). Residual, recorded
+as `quietToSignalMs` in the trace: a call admitted between the last quiet sample
+and the signal can end as `outcome_unknown`; once signalled, that source cannot
+be restored (precheck is its only rollback gate). The MCP tool is absent from a
+legacy central, so the Day-1 trigger is the owner CLI of the newly installed
+binary, run outside a plugin session.
+
+### Authorization and settings (`h2a.central` in the central config)
+
+- `handoverExecute` (default `"control"`): MCP `execute` is allowed only when
+  the attachment's resolved identity has, in the effective registry view
+  (registration roles plus provisioned org-membership grants), the role
+  `CONTROL`; `"conductor"` also admits `CONDUCTOR`. `check` and `status` are
+  open. `identity_pending`, `identity_failed` and `identity_disabled` callers
+  are refused. The owner CLI is always allowed.
+- `autoHandover` (default `false`) and `autoHandoverStableMs` (default 60000):
+  when enabled, a central whose drift has been stable for that long and whose
+  drain is complete spawns one detached coordinator per installed digest.
+- Under `mcp-central-serve --supervised`, a source that committed a handover
+  re-executes the installed image in place and parks in `STANDBY` behind the
+  successor (exit 1 for the supervisor to restart it when `execve` is
+  unavailable).
+
+## Browser driver
+
+The local central can serve the existing `browser_*` tool names through the
+h2a plugin. It opens one browser-level CDP connection per configured endpoint.
+Each authenticated h2a attachment uses disposable browser contexts. Its selected
+tab, cookies, snapshot references and artifacts belong to its live session and
+scope. Closing the browser tool closes the calling attachment's contexts. The
+central also disposes them when the attachment ends or loses its lease. If
+Chromium refuses both disposal attempts, the central discards that lease's
+handles. Chromium reaps the context when the connection detaches.
+
+The driver is disabled by default. Keep `h2a.browser.enabled` set to `false`
+on workstations until the lot 2 activation gate passes. Disposable tests opt in
+explicitly. `browser_navigate` and `browser_tabs` with action `new` accept an
+`endpoint` alias. The first endpoint allowed for the attachment's scope is the
+default.
+
+```json
+{
+  "h2a": {
+    "browser": {
+      "enabled": false,
+      "endpoints": {
+        "pilot": { "url": "http://127.0.0.1:9222", "scopes": ["scope:default"] },
+        "headless": { "url": "http://127.0.0.1:9333", "scopes": ["scope:browser-lab"] }
+      }
+    }
+  }
+}
+```
+
+Set `enabled` to `false` and restart the central to drain browser leases and
+disable the driver. Tool calls report `browser_disabled` when the driver is off.
+The central writes
+`browser-audit.jsonl` under its private state root, with time, agent, scope,
+action and origin, and rotates the file at five MiB. Tab selection and closure
+record `browser_tabs_select` and `browser_tabs_close` and the targeted tab's
+origin. URLs in the audit omit paths, query strings and fragments.
+
+### Lot 2 workstation activation gate
+
+1. Issue a separate credential to each shim, bound to its live attachment and
+   transport epoch. Verify that another shim cannot use it and that closing or
+   replacing the attachment revokes it. Keep the central's authority key
+   outside agent shells and shims.
+2. Keep raw CDP reachable only by the central. Verify on disposable profiles
+   that agent shells, pages and workers cannot reach debugger or central
+   infrastructure endpoints, including discovery requests, redirects and
+   WebSockets. Enforce shell isolation and network egress at their boundaries.
+3. Repeat the eight-agent benchmark. Lot 1 measured 2.02 s p95 per browser
+   sequence and 325 ms p95 for `h2a_identity_status`, above the respective
+   limits of 1.84 s and 62 ms. Meet the limits or obtain an explicit waiver
+   before enabling on a workstation.
+
+### Switch a Claude or Codex agent
+
+After the activation gate passes, enable the driver for the approved endpoints.
+
+1. Deploy the matching h2a central and plugin packages and refresh the host's
+   registry bridge lock through the existing h2a plugin repair or rotation
+   workflow. Claude uses its native conversation binding. Launch Codex through
+   h2a with its native session binding so its plugin can attach to central.
+2. Update the agent's instructions and tool allowlist to the names reported by
+   the h2a plugin. The usual Claude prefix is `mcp__plugin_h2a_h2a__`. Hosts
+   with a plain MCP server named `h2a` use `mcp__h2a__`. Append these exact
+   suffixes as needed:
+
+   ```text
+   browser_navigate
+   browser_navigate_back
+   browser_snapshot
+   browser_click
+   browser_type
+   browser_press_key
+   browser_fill_form
+   browser_select_option
+   browser_hover
+   browser_wait_for
+   browser_take_screenshot
+   browser_evaluate
+   browser_tabs
+   browser_resize
+   browser_close
+   browser_console_messages
+   browser_network_requests
+   browser_read_artifact
+   ```
+
+3. Reconnect the host and use the h2a tools on a test page. Confirm that
+   `browser_tabs` shows the agent's tabs. Once verified, the workstation operator
+   can disable the separate Playwright MCP entry and remove its names from that
+   agent's allowlist.
+
+Snapshot references can be passed as either `target` or `ref`. Take a new
+snapshot after navigation. CSS selectors and accessibility references target
+the selected page's main document. Screenshots default to CSS pixels and accept
+`scale: "device"` for device pixels. A tool
+`filename` labels a lease-scoped artifact. Read its base64 chunks using
+`browser_read_artifact` with the returned handle and each `nextOffset`.

@@ -1,3 +1,4 @@
+import { assertWorkPath, scopedMkdtemp, scopedLaunchEnv, tmuxSocketEnv } from "./scoped-temp.mjs";
 /**
  * tmux-backed session management.
  *
@@ -11,14 +12,19 @@
  *    middle — this is what fixes "I can't copy the code claude printed".
  */
 
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync, type SpawnSyncOptions, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 
 import { getTmuxProfileConfig } from "./config.js";
 import { APPLICATION_ROLE_ENV } from "./native-terminal/application-facet.js";
+import {
+  CALLER_SESSION_SCRUB_PRELUDE,
+  callerSessionEnvUnsetArgs,
+} from "./caller-session-env.js";
 import { defaultLocalH2aRoot } from "./h2a-bridge.js";
 import {
-  mkdtempSync,
+  existsSync,
+  mkdirSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -27,7 +33,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, join } from "node:path";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -97,6 +103,13 @@ import {
 
 const TMUX = "tmux";
 
+function tmuxSync(args: readonly string[], options: SpawnSyncOptionsWithStringEncoding): SpawnSyncReturns<string>;
+function tmuxSync(args: readonly string[], options?: SpawnSyncOptions): SpawnSyncReturns<Buffer>;
+function tmuxSync(args: readonly string[], options: SpawnSyncOptions = {}): SpawnSyncReturns<string | Buffer> {
+  const env = tmuxSocketEnv(options.env);
+  return spawnSync(TMUX, args, { ...options, env: { ...env, ...scopedLaunchEnv(env, process.cwd(), "tmux-client") } });
+}
+
 /** Canonical tmux session-name prefix for h2a-managed local sessions. */
 export const LOCAL_PREFIX = "h2a-";
 /** Legacy tmux session-name prefix accepted during the compatibility window. */
@@ -162,20 +175,56 @@ export const DIRECT_ROUTING_SCRUB_ENV = "H2A_DIRECT_ROUTING_SCRUB";
 export const DIRECT_ROUTING_SCRUB_PRELUDE =
   `if [ "\${${DIRECT_ROUTING_SCRUB_ENV}:-}" = "1" ]; then unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; fi`;
 
+const SCOPED_LAUNCH_PRELUDE = `if [ -n "$H2A_LAUNCH_TMPDIR" ]; then
+  export TMPDIR="$H2A_LAUNCH_TMPDIR" TMP="$H2A_LAUNCH_TMPDIR" TEMP="$H2A_LAUNCH_TMPDIR"
+  export HOME="$H2A_LAUNCH_HOME"
+fi`;
+
+// The MCP reader sees EOF when the foreground CLI exits. Its input writer
+// stays with the wrapper, so neither the CLI nor its children can prolong
+// presence. The CLI sends its PID before exec so the reader can publish the
+// terminal owner as well as its own PID. The CLI stays in the foreground.
+const NATIVE_PRESENCE_PRELUDE = `
+h2a_presence_profile="$1"; h2a_presence_name="$2"; h2a_presence_binding="$3"; shift 3
+h2a_run_native_agent() {
+  local presence_fd code
+  local -x H2A_NATIVE_PRESENCE_NAME="$h2a_presence_name" H2A_NATIVE_PRESENCE_BINDING="$h2a_presence_binding"
+  exec {presence_fd}> >(
+    IFS= read -r H2A_NATIVE_PRESENCE_PID || exit 0
+    export H2A_NATIVE_PRESENCE_PID
+    H2A_MCP_CENTRAL=0 H2A_NATIVE_TARGET_SESSION="$H2A_NATIVE_PTY_SESSION" \\
+      exec h2a mcp-serve --auto-open --host "$h2a_presence_profile" --wake native >/dev/null
+  )
+  (
+    export ${APPLICATION_ROLE_ENV}=cli:$BASHPID H2A_NATIVE_PRESENCE_PID="$BASHPID"
+    printf '%s\\n' "$H2A_NATIVE_PRESENCE_PID" >&"$presence_fd"
+    exec {presence_fd}>&-
+    exec "$@"
+  )
+  code=$?
+  exec {presence_fd}>&-
+  return "$code"
+}
+`;
+const RUN_NATIVE_AGENT = 'h2a_run_native_agent "$cli" "$@"';
+
 /**
  * Persistent-box wrapper (local twin of the Pod one): run the CLI, and when it
  * exits drop into a login shell on the workdir instead of ending the tmux
  * session. Invoked as `bash -lc WRAPPER <relaunch> <cli> <args…>`, so the FIRST
  * positional lands in `$0` (the relaunch hint), the CLI in `$1`, args in `$2…`.
  */
-export const LOCAL_WRAPPER = `${DIRECT_ROUTING_SCRUB_PRELUDE}
+function localWrapper(nativePresence: boolean): string {
+  return `${SCOPED_LAUNCH_PRELUDE}
+${DIRECT_ROUTING_SCRUB_PRELUDE}
+${CALLER_SESSION_SCRUB_PRELUDE}
 ${WAIT_FOR_FICHE_SHELL_PRELUDE}
-relaunch="$0"; cli="$1"; shift
-if [ "\${H2A_NATIVE_TERMINAL:-}" = 1 ]; then
+${nativePresence ? NATIVE_PRESENCE_PRELUDE : ""}relaunch="$0"; cli="$1"; shift
+${nativePresence ? RUN_NATIVE_AGENT : `if [ "\${H2A_NATIVE_TERMINAL:-}" = 1 ]; then
   (export ${APPLICATION_ROLE_ENV}=cli:$BASHPID; exec "$cli" "$@")
 else
   "$cli" "$@"
-fi
+fi`}
 code=$?
 if [ "\${H2A_NATIVE_TERMINAL:-}" = 1 ]; then
   printf '\\033]777;h2a-reset\\007'
@@ -193,18 +242,50 @@ else
 fi
 unset ${SESSION_REF_ENV} ${SESSION_PROOF_PATH_ENV}
 if [ -t 0 ]; then exec /bin/bash -l; else exit "$code"; fi`;
+}
+
+export const LOCAL_WRAPPER = localWrapper(false);
+export const NATIVE_LOCAL_WRAPPER = localWrapper(true);
 
 /**
  * Interactive structured-launch wrapper. Unlike LOCAL_WRAPPER it NEVER falls
  * back to a login shell: if the agent executable is absent or exits before it
  * consumes the injected prompt, the tmux pane terminates and the prompt cannot
  * become shell input.
+ *
+ * End-record (muse-v0-wave2-fix): when `H2A_EXIT_RECORD_DIR` names an existing
+ * run-state dir, the wrapper runs the CLI (no exec), captures its exit code,
+ * best-effort captures the last 50 pane lines, writes `exit.json` + `exit.tail`
+ * there, then exits with the same code. The session still ENDS exactly as
+ * before — the only lifecycle delta is the durable record. When the variable
+ * is unset/empty the wrapper keeps the historical `exec` path byte-for-byte.
  */
-export const STRUCTURED_LOCAL_WRAPPER = `${DIRECT_ROUTING_SCRUB_PRELUDE}
+function structuredLocalWrapper(nativePresence: boolean): string {
+  return `${SCOPED_LAUNCH_PRELUDE}
+${DIRECT_ROUTING_SCRUB_PRELUDE}
+${CALLER_SESSION_SCRUB_PRELUDE}
 ${WAIT_FOR_FICHE_SHELL_PRELUDE}
-cli="$0"
-if [ "\${H2A_NATIVE_TERMINAL:-}" = 1 ]; then export ${APPLICATION_ROLE_ENV}=cli:$BASHPID; fi
-exec "$cli" "$@"`;
+${nativePresence ? NATIVE_PRESENCE_PRELUDE : ""}cli="$0"
+${nativePresence ? "" : `if [ "\${H2A_NATIVE_TERMINAL:-}" = 1 ]; then export ${APPLICATION_ROLE_ENV}=cli:$BASHPID; fi\n`}if [ -n "\${H2A_EXIT_RECORD_DIR:-}" ]; then
+  ${nativePresence ? RUN_NATIVE_AGENT : '"$cli" "$@"'}; code=$?
+  tail=""
+  if [ -n "\${TMUX_PANE:-}" ] && command -v tmux >/dev/null 2>&1; then
+    tail="$(tmux capture-pane -p -t "$TMUX_PANE" -S -50 2>/dev/null | tail -n 50)"
+  fi
+  if [ -d "$H2A_EXIT_RECORD_DIR" ]; then
+    stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)"
+    printf '{"state":"exited","exitCode":%s,"at":"%s"}\\n' "$code" "$stamp" > "$H2A_EXIT_RECORD_DIR/exit.json.tmp" 2>/dev/null || true
+    mv -f "$H2A_EXIT_RECORD_DIR/exit.json.tmp" "$H2A_EXIT_RECORD_DIR/exit.json" 2>/dev/null || true
+    printf '%s\\n' "$tail" > "$H2A_EXIT_RECORD_DIR/exit.tail.tmp" 2>/dev/null || true
+    mv -f "$H2A_EXIT_RECORD_DIR/exit.tail.tmp" "$H2A_EXIT_RECORD_DIR/exit.tail" 2>/dev/null || true
+  fi
+  exit "$code"
+fi
+${nativePresence ? RUN_NATIVE_AGENT : 'exec "$cli" "$@"'}`;
+}
+
+export const STRUCTURED_LOCAL_WRAPPER = structuredLocalWrapper(false);
+export const NATIVE_STRUCTURED_LOCAL_WRAPPER = structuredLocalWrapper(true);
 
 /**
  * Run-once-exit wrapper for HEADLESS delegated jobs — the OPPOSITE of
@@ -216,7 +297,9 @@ exec "$cli" "$@"`;
  * `$3`=cli, `$4…`=cli args. The prompt file is opened and unlinked before
  * the CLI starts, so prompt content never appears in process argv.
  */
-export const HEADLESS_WRAPPER = `${DIRECT_ROUTING_SCRUB_PRELUDE}
+export const HEADLESS_WRAPPER = `${SCOPED_LAUNCH_PRELUDE}
+${DIRECT_ROUTING_SCRUB_PRELUDE}
+${CALLER_SESSION_SCRUB_PRELUDE}
 ${WAIT_FOR_FICHE_SHELL_PRELUDE}
 result="$0"; log="$1"; prompt="$2"; cli="$3"; shift 3
 if [ -n "$prompt" ]; then
@@ -242,6 +325,19 @@ export function headlessCommand(
     // Gemini launches resolve agy through the user's login PATH and scrub
     // gateway overrides after shell initialization, just as HEADLESS_WRAPPER does.
     return model?.startsWith("claude-") ? supervisor : ["/bin/bash", "-lc", STRUCTURED_LOCAL_WRAPPER, ...supervisor];
+  }
+  if (profile === "muse") {
+    // Sanctioned Muse headless: the prompt file path is appended as
+    // `--prompt-file` by the supervisor (never prompt content in argv, never
+    // /tmp — the file lives at `<runDir>/result.json.prompt`, 0600). The
+    // supervisor selects the isolation and writes the JSONL journal + result.json.
+    // `prompt` here is the prompt FILE path ("" when no prompt); the run cwd is
+    // derived from the result path's grandparent (`.h2a/runs/<name>` → workspace).
+    const runDirIndex = result.lastIndexOf("/.h2a/runs/");
+    const cwd = runDirIndex > 0 ? result.slice(0, runDirIndex) : "";
+    const supervisor = [process.execPath, fileURLToPath(new URL("./muse-headless.js", import.meta.url)),
+      result, log, prompt, model ?? "", cwd, command, ...args];
+    return supervisor;
   }
   return ["/bin/bash", "-lc", HEADLESS_WRAPPER, result, log, prompt, command, ...args];
 }
@@ -285,7 +381,8 @@ export function fanoutLabels(base: string, count: number): string[] {
  * `eval` so h2a's local-tmux wake driver targets the agent pane, not the h2a
  * side-window process.
  */
-const WINDOW_WRAPPER = `agent_pane="$1"; cmd="$2"
+const WINDOW_WRAPPER = `${CALLER_SESSION_SCRUB_PRELUDE}
+agent_pane="$1"; cmd="$2"
 if [ -n "$agent_pane" ]; then export TMUX_PANE="$agent_pane"; fi
 eval "$cmd"; code=$?
 unset ${SESSION_REF_ENV}
@@ -293,7 +390,8 @@ printf '\\n[h2a] %s exited (code %s) — shell on %s. Re-run it or Ctrl-D to end
 if [ -t 0 ]; then exec /bin/bash -l; else exit "$code"; fi`;
 
 /** Structured sidecar wrapper: publish the agent pane, then replace the shell. */
-export const STRUCTURED_WINDOW_WRAPPER = `agent_pane="$1"; cmd="$2"
+export const STRUCTURED_WINDOW_WRAPPER = `${CALLER_SESSION_SCRUB_PRELUDE}
+agent_pane="$1"; cmd="$2"
 if [ -n "$agent_pane" ]; then export TMUX_PANE="$agent_pane"; fi
 eval "exec $cmd"`;
 
@@ -353,7 +451,9 @@ export type LocalSessionResolution =
 
 export function tmuxAvailable(): boolean {
   try {
-    return spawnSync(TMUX, ["-V"], { stdio: "ignore" }).status === 0;
+    return spawnSync(TMUX, ["-V"], {
+      stdio: "ignore", env: { ...process.env, ...scopedLaunchEnv(process.env, process.cwd(), "tmux-client") },
+    }).status === 0;
   } catch {
     return false;
   }
@@ -417,6 +517,10 @@ export function stampDirectRoutingScrub(
 }
 
 /** Build the environment explicitly stamped into a newly-created tmux session. */
+export function tmuxTempEnvironmentArgs(cwd: string, scope: string): string[] {
+  return Object.entries({ ...scopedLaunchEnv(process.env, cwd, scope), TMUX_TMPDIR: tmuxSocketEnv().TMUX_TMPDIR }).flatMap(([key, value]) => ["-e", `${key}=${value}`]);
+}
+
 export function tmuxEnvironmentArgs(sessionClass?: SessionClass): string[] {
   const args: string[] = [];
   for (const key of ANTHROPIC_ENV_KEYS) {
@@ -428,18 +532,6 @@ export function tmuxEnvironmentArgs(sessionClass?: SessionClass): string[] {
   // list carries the session marker.
   if (sessionClass) args.push("-e", `${SESSION_CLASS_ENV}=${sessionClass}`);
   return args;
-}
-
-function anthopicEnvUnsetCommandPrefix(): string[] {
-  // tmux sessions inherit the tmux *server* environment too. A direct launch
-  // carries no h2a routing vars in its own process, so scrub the routing vars
-  // a stale tmux server may still carry — EVEN when the caller keeps a native
-  // ANTHROPIC_API_KEY (that key is stamped via -e and must survive). This is
-  // the EARLY scrub; the wrapper prologue re-scrubs after login/init scripts.
-  if (callerCarriesGatewayRouting()) return [];
-  const stale: string[] = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"];
-  if (!process.env.ANTHROPIC_API_KEY) stale.push("ANTHROPIC_API_KEY");
-  return ["env", ...stale.flatMap((key) => ["-u", key])];
 }
 
 export function tmuxClientEnv(
@@ -456,9 +548,11 @@ export function tmuxClientEnv(
 export function scrubTmuxGlobalEnv(tmuxBin: string = TMUX): string[] {
   const purged: string[] = [];
   try {
+    // Same server selection as `tmuxSync` (socket routed by `tmuxSocketEnv`).
+    const clientEnv = tmuxSocketEnv(tmuxClientEnv());
     const res = spawnSync(tmuxBin, ["show-environment", "-g"], {
       encoding: "utf8",
-      env: tmuxClientEnv(),
+      env: clientEnv,
     });
     if (res.status !== 0 || !res.stdout) return [];
     for (const line of res.stdout.split("\n")) {
@@ -469,7 +563,7 @@ export function scrubTmuxGlobalEnv(tmuxBin: string = TMUX): string[] {
       if (!SESSION_IDENTITY_SCRUB_KEY_SET.has(key)) continue;
       const unsetRes = spawnSync(tmuxBin, ["set-environment", "-g", "-u", key], {
         stdio: "ignore",
-        env: tmuxClientEnv(),
+        env: clientEnv,
       });
       if (unsetRes.status === 0) purged.push(key);
     }
@@ -503,7 +597,11 @@ export function tmuxPaneEnvPrefix(options: {
       unsetKeys.push("ANTHROPIC_API_KEY");
     }
   }
-  for (const key of SESSION_IDENTITY_SCRUB_KEYS) {
+  // Session identity (closed 51-key table) first, then the caller-session
+  // markers of every host family (`caller-session-env.ts`): a tmux server
+  // started from an agent session keeps both in its global environment.
+  const callerMarkers = callerSessionEnvUnsetArgs().filter((arg) => arg !== "-u");
+  for (const key of [...SESSION_IDENTITY_SCRUB_KEYS, ...callerMarkers]) {
     if (exclude?.has(key) || seen.has(key)) continue;
     seen.add(key);
     unsetKeys.push(key);
@@ -526,6 +624,19 @@ function shellSingleQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
+/**
+ * True when a tmux client error only says that no server is running. tmux 3.6
+ * reports a missing (or stale) socket as `error connecting to <socket> (No such
+ * file or directory)` / `(Connection refused)` instead of `no server running`.
+ * Any other connection error (permission denied…) stays an unknown state.
+ */
+export function isTmuxNoServerDetail(detail: string): boolean {
+  return (
+    /no server running|failed to connect to server/i.test(detail) ||
+    /error connecting to .*\((?:No such file or directory|Connection refused)\)/i.test(detail)
+  );
+}
+
 /** List h2a-managed local tmux sessions (best-effort; [] if no server). */
 export function listLocalSessionsWithDiagnostics(): {
   readonly sessions: LocalSession[];
@@ -535,9 +646,7 @@ export function listLocalSessionsWithDiagnostics(): {
   if (!tmuxAvailable()) {
     return { sessions: [], known: false, reason: "tmux is unavailable" };
   }
-  const r = spawnSync(
-    TMUX,
-    [
+  const r = tmuxSync([
       "list-sessions",
       "-F",
       "#{session_id}\t#{session_created}\t#{pid}\t#{socket_path}\t#{session_name}\t#{session_attached}\t#{session_path}\t#{@profile}\t#{@display_name}",
@@ -546,7 +655,7 @@ export function listLocalSessionsWithDiagnostics(): {
   );
   if (r.status !== 0) {
     const detail = `${r.stderr ?? ""}`.trim();
-    if (/no server running|failed to connect to server/i.test(detail)) {
+    if (isTmuxNoServerDetail(detail)) {
       return { sessions: [], known: true };
     }
     return {
@@ -704,9 +813,7 @@ export function setLocalSessionDisplayName(
   session: string,
   displayName: string,
 ): boolean {
-  const r = spawnSync(
-    TMUX,
-    [
+  const r = tmuxSync([
       "set-option",
       "-t",
       exactSessionTarget(session),
@@ -726,9 +833,7 @@ export function setLocalSessionDisplayName(
 export function getLocalSessionDisplayName(
   session: string,
 ): string | undefined {
-  const r = spawnSync(
-    TMUX,
-    ["show-options", "-qv", "-t", exactSessionTarget(session), "@display_name"],
+  const r = tmuxSync(["show-options", "-qv", "-t", exactSessionTarget(session), "@display_name"],
     { encoding: "utf8" },
   );
   if (r.status !== 0 || r.stdout === undefined) return undefined;
@@ -797,6 +902,7 @@ export type HeadlessTerminalResult =
     };
 
 export type EnsureHeadlessTerminalOptions = {
+  cwd?: string;
   /** How long to wait for tmux to observe the new client. */
   readonly timeoutMs?: number;
   /** Poll cadence while the script-owned client starts. */
@@ -854,7 +960,8 @@ export function ensureHeadlessTerminal(
         detached: true,
         stdio: "ignore",
         env: {
-          ...scrubSessionIdentityEnv(process.env),
+          ...scrubSessionIdentityEnv(tmuxSocketEnv()),
+          ...scopedLaunchEnv(process.env, options.cwd ?? process.cwd(), session),
           H2A_HEADLESS_TARGET: exactSessionTarget(session),
         },
       },
@@ -1136,7 +1243,7 @@ export function ensureManagedTmuxProfile(
   const cmds = buildTmuxGlobalOptions(detectClipboardCommand(), profile);
   for (const args of cmds) {
     // Best-effort: no server yet / old tmux must never fail the caller.
-    spawnSync(TMUX, [...args], { stdio: "ignore" });
+    tmuxSync([...args], { stdio: "ignore" });
   }
 }
 
@@ -1195,6 +1302,7 @@ export function startLocalSession(
   metadata: ManagedLaunchMetadata,
 ): StartLocalResult {
   const isAgy = profile === "agy" || classifyCliCommand([command, ...args]) === "agy";
+  assertWorkPath(cwd);
   const effectiveCwd = isAgy ? (safeRealpath(cwd) ?? cwd) : cwd;
   const slug = slugify(label ?? effectiveCwd);
   const name = localSessionName(slug);
@@ -1228,7 +1336,7 @@ export function startLocalSession(
       buildLaunchContext({ profile, cwd: effectiveCwd, label, ...launchMetadata, ...(metadataSessionClass ? { sessionClass: metadataSessionClass } : {}) }),
     );
     if (attachedTerminal) {
-      const terminal = ensureHeadlessTerminal(existing.session.name);
+      const terminal = ensureHeadlessTerminal(existing.session.name, { cwd: effectiveCwd });
       if (terminal.state === "unavailable") {
         throw new Error(
           `could not attach a persistent terminal to ${existing.session.slug}: ${terminal.reason}`,
@@ -1322,12 +1430,19 @@ export function startLocalSession(
       ...execRest,
     ];
   }
+  // Interactive end-record (muse-v0-wave2-fix): muse structured launches
+  // (terminateOnAgentExit) get a durable run-state dir; the wrapper writes
+  // exit.json + exit.tail there when H2A_EXIT_RECORD_DIR is set. Best-effort:
+  // a failed mkdir means no record, never a failed launch.
+  const exitRecordDir =
+    profile === "muse" && terminateOnAgentExit
+      ? ensureInteractiveExitRecordDir(effectiveCwd, slug)
+      : undefined;
   const clientEnv = tmuxClientEnv();
   const startFn = () => {
     try {
       onCreateAttempt?.();
-      const r = spawnSync(
-        TMUX,
+      const r = tmuxSync(
         [
           "new-session",
           "-d",
@@ -1336,6 +1451,8 @@ export function startLocalSession(
           "#{pane_id}",
           ...(isAgy ? ["-e", `PWD=${effectiveCwd}`] : []),
           ...tmuxEnvironmentArgs(sessionClass),
+          ...tmuxTempEnvironmentArgs(effectiveCwd, name),
+          ...(exitRecordDir ? ["-e", `H2A_EXIT_RECORD_DIR=${exitRecordDir}`] : []),
           "-s",
           name,
           // Launcher contract (a2a): the agent's window is NAMED after the profile
@@ -1370,15 +1487,14 @@ export function startLocalSession(
         throw new Error(`tmux did not return a live agent pane for ${slug}`);
       }
       if (attachedTerminal) {
-        const terminal = ensureHeadlessTerminal(name);
+        const terminal = ensureHeadlessTerminal(name, { cwd: effectiveCwd });
         if (terminal.state === "unavailable") {
           killLocalSession(name);
           throw new Error(
             `could not attach a persistent terminal to ${slug}: ${terminal.reason}`,
           );
         }
-        const respawned = spawnSync(
-          TMUX,
+        const respawned = tmuxSync(
           [
             "respawn-pane",
             "-k",
@@ -1388,6 +1504,7 @@ export function startLocalSession(
             effectiveCwd,
             ...(isAgy ? ["-e", `PWD=${effectiveCwd}`] : []),
             ...tmuxEnvironmentArgs(sessionClass),
+            ...tmuxTempEnvironmentArgs(effectiveCwd, name),
             ...agentCommand,
           ],
           { stdio: ["ignore", "ignore", "ignore"], env: clientEnv },
@@ -1398,7 +1515,7 @@ export function startLocalSession(
         }
       }
       // Record the profile as a session option so `remote ls` can show it.
-      spawnSync(TMUX, ["set-option", "-t", name, "@profile", profile], {
+      tmuxSync(["set-option", "-t", name, "@profile", profile], {
         stdio: "ignore",
         env: clientEnv,
       });
@@ -1441,7 +1558,7 @@ export function startLocalSession(
 /** PID for one exact tmux pane. Session/window targets are deliberately refused. */
 export function localSessionPanePid(agentPane: string): number | undefined {
   if (!validTmuxPaneId(agentPane)) return undefined;
-  const r = spawnSync(TMUX, ["display", "-p", "-t", agentPane, "#{pane_pid}"], {
+  const r = tmuxSync(["display", "-p", "-t", agentPane, "#{pane_pid}"], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
   });
@@ -1491,6 +1608,7 @@ export function startHeadlessSession(
   },
 ): StartLocalResult {
   const isAgy = profile === "agy" || classifyCliCommand([command, ...args]) === "agy";
+  assertWorkPath(cwd);
   const effectiveCwd = isAgy ? (safeRealpath(cwd) ?? cwd) : cwd;
   const slug = slugify(label);
   const name = localSessionName(slug);
@@ -1508,6 +1626,9 @@ export function startHeadlessSession(
     return { name: existing.session.name, slug: existing.session.slug };
   }
 
+  for (const path of [resultJson, outputLog, outputFile]) {
+    if (path) assertWorkPath(path);
+  }
   scrubTmuxGlobalEnv();
   const prepared = prepareSessionIdentityLaunch(identity, {
     ...(extra?.jobId !== undefined ? { jobId: extra.jobId } : {}),
@@ -1547,8 +1668,7 @@ export function startHeadlessSession(
       }
 
       onCreateAttempt?.();
-      const r = spawnSync(
-        TMUX,
+      const r = tmuxSync(
         [
           "new-session",
           "-d",
@@ -1557,6 +1677,7 @@ export function startHeadlessSession(
           "#{pane_id}",
           ...(isAgy ? ["-e", `PWD=${effectiveCwd}`] : []),
           ...tmuxEnvironmentArgs(effectiveSessionClass),
+          ...tmuxTempEnvironmentArgs(effectiveCwd, name),
           "-s",
           name,
           "-n",
@@ -1584,7 +1705,7 @@ export function startHeadlessSession(
         killLocalSession(name);
         throw new Error(`tmux did not return a live agent pane for ${slug}`);
       }
-      spawnSync(TMUX, ["set-option", "-t", name, "@profile", profile], {
+      tmuxSync(["set-option", "-t", name, "@profile", profile], {
         stdio: "ignore",
         env: clientEnv,
       });
@@ -1635,6 +1756,61 @@ export function cleanupHeadlessPromptFile(promptFile?: string): void {
   }
 }
 
+export type InteractiveExitRecord = {
+  exitCode: number;
+  at?: string;
+  tail?: string;
+};
+
+/**
+ * Durable end-record for interactive sessions (muse-v0-wave2-fix): the
+ * STRUCTURED wrapper writes `<runDir>/exit.json` + `<runDir>/exit.tail`
+ * when `H2A_EXIT_RECORD_DIR` is set. Read best-effort; undefined when absent
+ * or unreadable. Pure-ish (two file reads), injectable read for tests.
+ */
+export function readInteractiveExitRecord(
+  runDir: string,
+  read: (p: string) => string = (p) => readFileSync(p, "utf8"),
+): InteractiveExitRecord | undefined {
+  try {
+    const parsed = JSON.parse(read(join(runDir, "exit.json"))) as Partial<InteractiveExitRecord>;
+    if (typeof parsed.exitCode !== "number") return undefined;
+    let tail: string | undefined;
+    try {
+      tail = read(join(runDir, "exit.tail"));
+    } catch {
+      tail = undefined;
+    }
+    return {
+      exitCode: parsed.exitCode,
+      ...(typeof parsed.at === "string" ? { at: parsed.at } : {}),
+      ...(tail !== undefined ? { tail } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Run-state dir carrying an interactive end-record (`exit.json` + `exit.tail`). */
+export function interactiveExitRecordDir(cwd: string, slug: string): string {
+  return join(cwd, ".h2a", "runs", slug);
+}
+
+/**
+ * Best-effort creation of the interactive end-record dir for muse
+ * structured launches. Returns the dir, or undefined when creation fails
+ * (the launch proceeds without a record — never a hard failure).
+ */
+export function ensureInteractiveExitRecordDir(cwd: string, slug: string): string | undefined {
+  try {
+    const dir = interactiveExitRecordDir(cwd, slug);
+    mkdirSync(dir, { recursive: true });
+    return dir;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * The raw tmux `#{session_attached}` count for a session: 0 = DETACHED (no client
  * attached), ≥1 = a client (a human terminal) is attached. `undefined` when the
@@ -1643,9 +1819,7 @@ export function cleanupHeadlessPromptFile(promptFile?: string): void {
  * we never send keys into a session a human is driving. Best-effort.
  */
 export function sessionAttachedCount(name: string): number | undefined {
-  const r = spawnSync(
-    TMUX,
-    ["display", "-p", "-t", exactSessionTarget(name), "#{session_attached}"],
+  const r = tmuxSync(["display", "-p", "-t", exactSessionTarget(name), "#{session_attached}"],
     { encoding: "utf8" },
   );
   if (r.status !== 0 || r.stdout === undefined) return undefined;
@@ -1655,9 +1829,7 @@ export function sessionAttachedCount(name: string): number | undefined {
 
 /** Last `lines` of a session's main pane (interactive job logs). "" if gone. */
 export function capturePane(name: string, lines = 200): string {
-  const r = spawnSync(
-    TMUX,
-    ["capture-pane", "-p", "-t", name, "-S", `-${lines}`],
+  const r = tmuxSync(["capture-pane", "-p", "-t", name, "-S", `-${lines}`],
     { encoding: "utf8" },
   );
   if (r.status !== 0 || !r.stdout) return "";
@@ -1731,6 +1903,7 @@ export function buildStructuredSessionWindowArgs(
     readonly sessionKey?: string | undefined;
     readonly sessionClass?: SessionClass | undefined;
   },
+  tempArgs: readonly string[] = [],
 ): string[] {
   const paneEnv = tmuxPaneEnvPrefix({
     excludeUnset: new Set([H2A_MCP_READY_FILE_ENV, H2A_MCP_READY_NONCE_ENV]),
@@ -1755,6 +1928,7 @@ export function buildStructuredSessionWindowArgs(
     `${H2A_MCP_READY_FILE_ENV}=${readiness.file}`,
     "-e",
     `${H2A_MCP_READY_NONCE_ENV}=${readiness.nonce}`,
+    ...tempArgs,
     "-t",
     session,
     "-n",
@@ -1773,9 +1947,7 @@ export function buildStructuredSessionWindowArgs(
 
 /** Window names of a session (best-effort; [] if tmux/session is gone). */
 export function sessionWindowNames(session: string): string[] {
-  const r = spawnSync(
-    TMUX,
-    ["list-windows", "-t", session, "-F", "#{window_name}"],
+  const r = tmuxSync(["list-windows", "-t", session, "-F", "#{window_name}"],
     { encoding: "utf8" },
   );
   if (r.status !== 0 || !r.stdout) return [];
@@ -1796,33 +1968,36 @@ export function addSessionWindow(
     readonly sessionRuntimeDir?: string | undefined;
   },
 ): boolean {
-  const r = spawnSync(
-    TMUX,
-    buildSessionWindowArgs(
-      session,
-      windowName,
-      cwd,
-      commandLine,
-      agentPane,
-      envOptions?.sessionKey || envOptions?.scrubPane
-        ? {
-            capturePane: Boolean(envOptions.sessionKey),
-            scrubPane: envOptions.scrubPane,
-            sessionKey: envOptions.sessionKey,
-            sessionClass: envOptions.sessionClass,
-          }
-        : undefined,
-    ),
+  const r = tmuxSync(
+    [
+      "new-window",
+      ...tmuxTempEnvironmentArgs(cwd, session),
+      ...buildSessionWindowArgs(
+        session,
+        windowName,
+        cwd,
+        commandLine,
+        agentPane,
+        envOptions?.sessionKey || envOptions?.scrubPane
+          ? {
+              capturePane: Boolean(envOptions.sessionKey),
+              scrubPane: envOptions.scrubPane,
+              sessionKey: envOptions.sessionKey,
+              sessionClass: envOptions.sessionClass,
+            }
+          : undefined,
+      ).slice(1),
+    ],
     {
       ...(envOptions?.sessionKey
         ? { encoding: "utf8" as const, stdio: ["ignore", "pipe", "ignore"] as const }
         : { stdio: "ignore" as const }),
       env: tmuxClientEnv(),
-    },
+    } as SpawnSyncOptions,
   );
   if (r.status !== 0) return false;
   if (envOptions?.sessionKey) {
-    const pane = typeof r.stdout === "string" ? r.stdout.trim() : "";
+    const pane = String(r.stdout ?? "").trim();
     const sidecarPid = validTmuxPaneId(pane) ? localSessionPanePid(pane) : undefined;
     if (sidecarPid !== undefined) {
       publishLauncherSidecar(envOptions.sessionKey, sidecarPid, {
@@ -1839,7 +2014,9 @@ export function addSessionWindow(
 export function commandAvailable(cmd: string): boolean {
   try {
     return (
-      spawnSync("bash", ["-lc", `command -v -- ${cmd}`], { stdio: "ignore" })
+      spawnSync("bash", ["-lc", 'command -v -- "$1"', "h2a", cmd], {
+        stdio: "ignore", env: { ...process.env, ...scopedLaunchEnv(process.env, process.cwd(), "preflight") },
+      })
         .status === 0
     );
   } catch {
@@ -1876,9 +2053,7 @@ function readSessionOption(
   session: string,
   option: string,
 ): string | undefined {
-  const r = spawnSync(
-    TMUX,
-    ["show-options", "-qv", "-t", exactSessionTarget(session), option],
+  const r = tmuxSync(["show-options", "-qv", "-t", exactSessionTarget(session), option],
     { encoding: "utf8" },
   );
   if (r.status !== 0 || r.stdout === undefined) return undefined;
@@ -1890,9 +2065,7 @@ function readSessionOptionRaw(
   session: string,
   option: string,
 ): string | undefined {
-  const result = spawnSync(
-    TMUX,
-    ["show-options", "-qv", "-t", exactSessionTarget(session), option],
+  const result = tmuxSync(["show-options", "-qv", "-t", exactSessionTarget(session), option],
     { encoding: "utf8" },
   );
   if (result.status !== 0 || result.stdout === undefined) return undefined;
@@ -1904,8 +2077,7 @@ function setSessionOption(
   option: string,
   value: string,
 ): boolean {
-  return spawnSync(
-    TMUX,
+  return tmuxSync(
     ["set-option", "-t", exactSessionTarget(session), option, value],
     {
       stdio: "ignore",
@@ -1914,8 +2086,7 @@ function setSessionOption(
 }
 
 function unsetSessionOption(session: string, option: string): boolean {
-  return spawnSync(
-    TMUX,
+  return tmuxSync(
     ["set-option", "-u", "-t", exactSessionTarget(session), option],
     { stdio: "ignore" },
   ).status === 0;
@@ -2160,9 +2331,7 @@ export interface StatusBarTarget {
  * count — the writer must never pay a per-session subprocess per tick.
  */
 export function listStatusBarTargets(): StatusBarTarget[] {
-  const sessions = spawnSync(
-    TMUX,
-    [
+  const sessions = tmuxSync([
       "list-sessions",
       "-F",
       `#{session_name}\t#{${H2A_STATUS_INSTALLED_OPTION}}\t#{@h2a_owner_instance}`,
@@ -2171,9 +2340,7 @@ export function listStatusBarTargets(): StatusBarTarget[] {
   );
   if (sessions.status !== 0 || !sessions.stdout) return [];
   const widths = new Map<string, number>();
-  const clients = spawnSync(
-    TMUX,
-    ["list-clients", "-F", "#{client_session}\t#{client_width}"],
+  const clients = tmuxSync(["list-clients", "-F", "#{client_session}\t#{client_width}"],
     { encoding: "utf8" },
   );
   if (clients.status === 0 && clients.stdout) {
@@ -2250,10 +2417,23 @@ export function openH2aStatusWindow(
   );
 }
 
+/**
+ * Exact native PTY session that runs this process (`H2A_NATIVE_PTY_SESSION`,
+ * set by the native host on every child it spawns), or undefined outside one.
+ */
+export function currentNativePtySessionName(
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  const name = env["H2A_NATIVE_PTY_SESSION"]?.trim();
+  if (!name || !/^[A-Za-z0-9][A-Za-z0-9._:~-]{0,255}$/.test(name)) return undefined;
+  return name;
+}
+
 /** Exact current tmux session, only when this process is itself inside tmux. */
 export function currentTmuxSessionName(): string | undefined {
-  if (!process.env.TMUX) return undefined;
-  const result = spawnSync(TMUX, ["display-message", "-p", "#{session_name}"], {
+  const env = tmuxSocketEnv();
+  if (!env.TMUX) return undefined;
+  const result = tmuxSync(["display-message", "-p", "#{session_name}"], {
     encoding: "utf8",
   });
   if (result.status !== 0 || !result.stdout) return undefined;
@@ -2262,9 +2442,7 @@ export function currentTmuxSessionName(): string | undefined {
 }
 
 function firstNonH2aPane(session: string): string | undefined {
-  const r = spawnSync(
-    TMUX,
-    [
+  const r = tmuxSync([
       "list-panes",
       "-s",
       "-t",
@@ -2434,8 +2612,8 @@ export type StructuredReadinessChallenge = {
   nonce: string;
 };
 
-export function createStructuredReadinessChallenge(): StructuredReadinessChallenge {
-  const directory = mkdtempSync(join(tmpdir(), "h2a-mcp-ready-"));
+export function createStructuredReadinessChallenge(cwd = process.cwd()): StructuredReadinessChallenge {
+  const directory = scopedMkdtemp("ready-", cwd, "mcp");
   return {
     directory,
     file: join(directory, "ready.json"),
@@ -2495,7 +2673,7 @@ export function probeStructuredReadiness(
 }
 
 function stopStructuredSidecar(pane: string): void {
-  spawnSync(TMUX, ["kill-pane", "-t", pane], { stdio: "ignore" });
+  tmuxSync(["kill-pane", "-t", pane], { stdio: "ignore" });
 }
 
 /**
@@ -2530,7 +2708,7 @@ export async function startH2aWindowVerified(
     );
     return undefined;
   }
-  const challenge = createStructuredReadinessChallenge();
+  const challenge = createStructuredReadinessChallenge(cwd);
   scrubTmuxGlobalEnv();
   let sidecarPane: string | undefined;
   const cleanupPublishedSidecar = () => {
@@ -2547,9 +2725,7 @@ export async function startH2aWindowVerified(
     }
   };
   try {
-    const r = spawnSync(
-      TMUX,
-      buildStructuredSessionWindowArgs(
+    const r = tmuxSync(buildStructuredSessionWindowArgs(
         session,
         H2A_WINDOW_NAME,
         cwd,
@@ -2559,6 +2735,7 @@ export async function startH2aWindowVerified(
         options.sessionKey
           ? { sessionKey: options.sessionKey, sessionClass: options.sessionClass }
           : undefined,
+        tmuxTempEnvironmentArgs(cwd, session),
       ),
       {
         encoding: "utf8",
@@ -2654,17 +2831,19 @@ export async function startH2aWindowVerified(
 export function attachLocalSession(name: string): number {
   return withClientTerminalReset(() => {
     ensureScrollConfig();
-    const args = process.env.TMUX
+    const env = tmuxSocketEnv();
+    const args = env.TMUX
       ? ["switch-client", "-t", `=${name}`]
       : ["attach-session", "-t", `=${name}`];
-    const r = spawnSync(TMUX, args, { stdio: "inherit" });
+    const r = tmuxSync(args, { stdio: "inherit" });
     return statusFromSpawnResult(r);
   });
 }
 
 export function currentTmuxSessionIs(name: string): boolean {
-  if (!process.env.TMUX) return false;
-  const r = spawnSync(TMUX, ["display-message", "-p", "#S"], {
+  const env = tmuxSocketEnv();
+  if (!env.TMUX) return false;
+  const r = tmuxSync(["display-message", "-p", "#S"], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
   });
@@ -2674,14 +2853,14 @@ export function currentTmuxSessionIs(name: string): boolean {
 export function runLocalCliForeground(
   command: string,
   args: string[],
-  options?: { readonly env?: NodeJS.ProcessEnv | undefined },
+  cwdOrOptions: string | { readonly cwd?: string | undefined; readonly env?: NodeJS.ProcessEnv | undefined } = process.cwd(),
 ): number {
+  const options = typeof cwdOrOptions === "string" ? { cwd: cwdOrOptions } : cwdOrOptions;
+  const cwd = options.cwd ?? process.cwd();
+  const baseEnv = options.env ?? process.env;
   return withClientTerminalReset(() => {
     scrubTmuxGlobalEnv();
-    const r = spawnSync(command, args, {
-      stdio: "inherit",
-      ...(options?.env !== undefined ? { env: options.env } : {}),
-    });
+    const r = spawnSync(command, args, { cwd, env: { ...baseEnv, ...scopedLaunchEnv(baseEnv, cwd, "foreground") }, stdio: "inherit" });
     return statusFromSpawnResult(r);
   });
 }
@@ -2706,7 +2885,7 @@ export function killLocalSession(
       return false;
     }
   }
-  const r = spawnSync(TMUX, ["kill-session", "-t", exactSessionTarget(name)], {
+  const r = tmuxSync(["kill-session", "-t", exactSessionTarget(name)], {
     stdio: "ignore",
   });
   return r.status === 0;
@@ -2748,9 +2927,7 @@ export function conductorRunning(): boolean {
  * doubt returns false (treat as live → never disturbed).
  */
 export function localSessionIdle(name: string): boolean {
-  const disp = spawnSync(
-    TMUX,
-    ["display", "-p", "-t", name, "#{pane_pid} #{pane_current_command}"],
+  const disp = tmuxSync(["display", "-p", "-t", name, "#{pane_pid} #{pane_current_command}"],
     { encoding: "utf8" },
   );
   if (disp.status !== 0 || !disp.stdout) return false;
@@ -2783,9 +2960,7 @@ export type RelaunchSafetyProbe = {
 };
 
 function paneCurrentCommand(pane: string): string | undefined {
-  const result = spawnSync(
-    TMUX,
-    ["display", "-p", "-t", pane, "#{pane_current_command}"],
+  const result = tmuxSync(["display", "-p", "-t", pane, "#{pane_current_command}"],
     { encoding: "utf8" },
   );
   if (result.status !== 0 || result.stdout === undefined) return undefined;
@@ -2894,7 +3069,7 @@ export function localSessionGatewayEnvStatus(
   name: string,
   expected: { baseUrl: string; authToken: string },
 ): LocalSessionGatewayEnvStatus {
-  const disp = spawnSync(TMUX, ["display", "-p", "-t", name, "#{pane_pid}"], {
+  const disp = tmuxSync(["display", "-p", "-t", name, "#{pane_pid}"], {
     encoding: "utf8",
   });
   if (disp.status !== 0 || !disp.stdout) return "unknown";
@@ -2925,9 +3100,7 @@ function tmuxSessionNameFromTarget(target: string): string | undefined {
 function resolveTmuxSessionNameForLedger(target: string): string | undefined {
   const direct = tmuxSessionNameFromTarget(target);
   if (direct) return direct;
-  const res = spawnSync(
-    TMUX,
-    ["display-message", "-p", "-t", target, "#{session_name}"],
+  const res = tmuxSync(["display-message", "-p", "-t", target, "#{session_name}"],
     { encoding: "utf8" },
   );
   if (res.status !== 0 || typeof res.stdout !== "string") return undefined;
@@ -2971,7 +3144,7 @@ export function relaunchInSession(
     recordInjectionBestEffort(`tmux:${sessionName}`, command);
   }
   scrubTmuxGlobalEnv();
-  const r = spawnSync(TMUX, ["send-keys", "-t", name, command, "Enter"], {
+  const r = tmuxSync(["send-keys", "-t", name, command, "Enter"], {
     stdio: "ignore",
     env: tmuxClientEnv(),
   });
@@ -2988,9 +3161,7 @@ export function relaunchInSession(
  */
 export function sessionAttached(name: string): boolean {
   try {
-    const r = spawnSync(
-      TMUX,
-      ["display", "-p", "-t", exactSessionTarget(name), "#{session_attached}"],
+    const r = tmuxSync(["display", "-p", "-t", exactSessionTarget(name), "#{session_attached}"],
       { encoding: "utf8" },
     );
     if (r.status !== 0) return true; // can't tell → assume attached (never nudge)
@@ -3023,7 +3194,7 @@ export function sendKeysLiteral(name: string, keys: string): boolean {
       recordInjectionBestEffort(`tmux:${resolvedSession}`, keys);
     }
   }
-  const enter = spawnSync(TMUX, ["send-keys", "-t", name, "Enter"], {
+  const enter = tmuxSync(["send-keys", "-t", name, "Enter"], {
     stdio: "ignore",
   });
   return enter.status === 0;
@@ -3031,15 +3202,13 @@ export function sendKeysLiteral(name: string, keys: string): boolean {
 
 function loadAndPaste(name: string, keys: string, bracketed: boolean): boolean {
   const buffer = `h2a-${process.pid}-${randomUUID()}`;
-  const loaded = spawnSync(TMUX, ["load-buffer", "-b", buffer, "-"], {
+  const loaded = tmuxSync(["load-buffer", "-b", buffer, "-"], {
     input: keys,
     encoding: "utf8",
     stdio: ["pipe", "ignore", "ignore"],
   });
   if (loaded.status !== 0) return false;
-  const pasted = spawnSync(
-    TMUX,
-    [
+  const pasted = tmuxSync([
       "paste-buffer",
       ...(bracketed ? ["-p"] : []),
       "-b",
@@ -3051,7 +3220,7 @@ function loadAndPaste(name: string, keys: string, bracketed: boolean): boolean {
     { stdio: "ignore" },
   );
   if (pasted.status !== 0) {
-    spawnSync(TMUX, ["delete-buffer", "-b", buffer], { stdio: "ignore" });
+    tmuxSync(["delete-buffer", "-b", buffer], { stdio: "ignore" });
     return false;
   }
   return true;
@@ -3071,7 +3240,7 @@ export function pasteLiteralBlock(name: string, keys: string): boolean {
 
 /** Submit whatever the composer currently holds (one real Enter key event). */
 export function submitPane(name: string): boolean {
-  const r = spawnSync(TMUX, ["send-keys", "-t", name, "Enter"], {
+  const r = tmuxSync(["send-keys", "-t", name, "Enter"], {
     stdio: "ignore",
   });
   return r.status === 0;
@@ -3086,7 +3255,7 @@ export function submitPane(name: string): boolean {
 export function clearPaneComposer(name: string): boolean {
   let ok = true;
   for (let i = 0; i < 4; i += 1) {
-    const r = spawnSync(TMUX, ["send-keys", "-t", name, "C-u"], {
+    const r = tmuxSync(["send-keys", "-t", name, "C-u"], {
       stdio: "ignore",
     });
     ok = ok && r.status === 0;
@@ -3100,7 +3269,7 @@ export function clearPaneComposer(name: string): boolean {
  * difference: an unreadable pane is not an empty one.
  */
 export function capturePaneVisible(pane: string): string | undefined {
-  const r = spawnSync(TMUX, ["capture-pane", "-p", "-t", pane], {
+  const r = tmuxSync(["capture-pane", "-p", "-t", pane], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
   });

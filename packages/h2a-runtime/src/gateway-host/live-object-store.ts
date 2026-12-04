@@ -115,7 +115,7 @@ export function createLiveObjectStore(options: LiveObjectStoreOptions): LiveObje
   // credentials, templates and exec-path overrides must never reach Git.
   const env: NodeJS.ProcessEnv = {
     PATH: process.env.PATH, HOME: metadataDir, XDG_CONFIG_HOME: metadataDir,
-    XDG_RUNTIME_DIR: metadataDir, TMPDIR: metadataDir,
+    XDG_RUNTIME_DIR: metadataDir, TMPDIR: metadataDir, TMP: metadataDir, TEMP: metadataDir,
     GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_SYSTEM: noConfig, GIT_CONFIG_GLOBAL: noConfig,
     GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1",
     GIT_OPTIONAL_LOCKS: "0", GIT_ATTR_NOSYSTEM: "1", LC_ALL: "C",

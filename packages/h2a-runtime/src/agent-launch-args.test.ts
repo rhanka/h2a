@@ -188,14 +188,39 @@ describe("buildAgentLaunchArgs", () => {
     ).toEqual(["resume", "sess-1"]);
   });
 
-  it("rejects headless Muse launches (no stdin prompt contract)", () => {
-    expect(() =>
-      buildAgentLaunchArgs({
-        profile: "muse",
-        prompt: "challenge the plan",
-        headless: true,
-      }),
-    ).toThrow(/headless muse launch is not supported/i);
+  it("builds Muse headless argv with --prompt-file contract, sandbox kept", () => {
+    const prompt = "Review the branch; $(touch /tmp/must-not-run)";
+    const argv = buildAgentLaunchArgs({
+      profile: "muse",
+      prompt,
+      model: "muse-spark-1.3",
+      effort: "xhigh",
+      headless: true,
+    });
+    // `exec` leads: Muse 1.4.25 rejects exec options placed before it.
+    expect(argv).toEqual([
+      "exec",
+      "--model",
+      "muse-spark-1.3",
+      "--reasoning-effort",
+      "xhigh",
+      "--json",
+      "--approval-mode",
+      "never",
+    ]);
+    for (const token of argv) expect(token).not.toContain(prompt);
+    expect(argv).not.toContain("--disable-sandbox");
+    expect(argv).not.toContain("--disable-approval");
+    expect(argv).not.toContain("--yolo");
+    expect(argv).toContain("--json");
+    expect(argv).toContain("--approval-mode");
+  });
+
+  it("keeps the Muse headless prompt out of argv and on the stdin contract", () => {
+    const prompt = "challenge the plan";
+    expect(
+      buildAgentLaunchStdin({ profile: "muse", prompt, headless: true }),
+    ).toBe(prompt);
   });
 
   it("builds vibe interactive argv with no model/effort flags (config/env owns them)", () => {
@@ -221,14 +246,14 @@ describe("buildAgentLaunchArgs", () => {
     ).toEqual(["--resume", "sess-1"]);
   });
 
-  it("rejects headless vibe launches (-p takes argv; stdin fallback not measured)", () => {
+  it("leaves headless Vibe to the dedicated build supervisor", () => {
     expect(() =>
       buildAgentLaunchArgs({
         profile: "vibe",
         prompt: "challenge the plan",
         headless: true,
       }),
-    ).toThrow(/headless vibe launch is not supported/i);
+    ).toThrow(/headless Vibe requires the dedicated build supervisor/i);
   });
 
   it("frames AGY run-once prompts as one escaped stdin event", () => {

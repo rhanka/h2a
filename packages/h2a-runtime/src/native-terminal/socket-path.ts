@@ -1,6 +1,6 @@
+import { assertWorkPath, scopedTempPath, socketRuntimePath } from "../scoped-temp.mjs";
 import type { Stats } from "node:fs";
 import { lstat } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 
 export type NativeTerminalSocketIdentity = Readonly<{
@@ -41,11 +41,9 @@ function currentUid(): number | undefined {
 export function defaultNativeTerminalSocketPath(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): string {
-  const runtimeDir = env["XDG_RUNTIME_DIR"];
-  const base = runtimeDir !== undefined && isAbsolute(runtimeDir)
-    ? join(runtimeDir, "h2a-nt")
-    : join(tmpdir(), `h2a-nt-${currentUid() ?? "default"}`);
-  const socketPath = join(base, "native-terminal.sock");
+  const runtimeDir = socketRuntimePath(env);
+  const base = runtimeDir ? join(runtimeDir, "h2a-nt") : scopedTempPath(process.cwd(), "nt");
+  const socketPath = assertWorkPath(join(base, "native-terminal.sock"));
   assertNativeTerminalSocketPathWithinLimit(socketPath);
   return socketPath;
 }
@@ -62,6 +60,7 @@ export function knownNativeTerminalSocketPaths(
 ): readonly string[] {
   const explicit = env["H2A_NATIVE_SOCKET"];
   if (explicit) {
+    assertWorkPath(explicit);
     // A canonical endpoint override constrains launch selection, not the
     // ownership inventory of the two generations in that private directory.
     if (["native-terminal.sock", "native-terminal.lf1.sock"].includes(basename(explicit))) {

@@ -21,18 +21,17 @@
 import { validateDecisionDossierReadability } from "./readability.js";
 import type { ReadabilityOptions } from "./readability.js";
 import { checkEvidence } from './evidence.js';
-export { READABILITY_LIMITS, READABILITY_BUDGETS, validateDecisionDossierReadability } from "./readability.js";
-export type { ReadabilityOptions, ReadabilityProfile } from "./readability.js";
+export { PROSE_LIMITS, READABILITY_LIMITS, READABILITY_BUDGETS, validateDecisionDossierReadability } from "./readability.js";
+export type { ProseLimits, ProseLengthOptions, ReadabilityOptions, ReadabilityProfile } from "./readability.js";
 
-import { DIAGRAM_TYPES } from "../model.js";
 import type {
   Affordance,
   AmendmentStep,
   ComprehensionEvidence,
   DecisionDossierDocument,
   DecisionDossierDocumentV1,
+  DiagramNode,
   DiagramSyntax,
-  DiagramType,
   DossierReadability,
   FocusNode,
   FocusDocument,
@@ -65,15 +64,15 @@ export const DOSSIER_V1_1_SCHEMA_ID =
 export const DOSSIER_V2_1_SCHEMA_ID =
   "urn:sentropic:focus:DecisionDossierDocument:2.1.0";
 
-/** Additive v1.2.0 schema ID (closed Archify diagramType classification). */
+/** Decision dossier v1 schema ID. */
 export const DOSSIER_V1_2_SCHEMA_ID =
   "urn:sentropic:focus:DecisionDossierDocument:1.2.0";
 
-/** Additive v2.2.0 schema ID (v2 embedded evidence + 1.2.0 diagramType extension). */
+/** Decision dossier v2 schema ID with embedded evidence. */
 export const DOSSIER_V2_2_SCHEMA_ID =
   "urn:sentropic:focus:DecisionDossierDocument:2.2.0";
 
-/** Additive ReportDocument 1.1.0 schema ID (closed Archify diagramType classification). */
+/** Informational report schema ID. */
 export const REPORT_V1_1_SCHEMA_ID =
   "urn:sentropic:focus:ReportDocument:1.1.0";
 
@@ -434,19 +433,20 @@ const checkSectionNode = (
       };
     }
     case "diagram": {
+      if (Object.hasOwn(value, "diagramType")) {
+        issues.push(issue(`${path}.diagramType`, "unknown_field",
+          "diagramType was removed; remove the field and declare the diagram-core profile in scene.profileRefs"));
+        return undefined;
+      }
       const node = checkClosedObject(
         value, path,
-        ["kind", "id", "targetRef", "diagramType", "syntax", "source", "sourceRef", "renderComponent", "alt", "scene"],
+        ["kind", "id", "targetRef", "syntax", "source", "sourceRef", "renderComponent", "alt", "scene"],
         ["kind", "id", "targetRef", "alt"],
         ["id", "targetRef", "source", "sourceRef", "renderComponent", "alt"],
         issues,
       );
       if (node === undefined) return undefined;
       checkNonBlank(node["alt"], `${path}.alt`, issues);
-      const hasDiagramType = node["diagramType"] !== undefined;
-      if (hasDiagramType) {
-        checkEnum(node["diagramType"], `${path}.diagramType`, DIAGRAM_TYPES, issues);
-      }
       const hasSource = node["source"] !== undefined;
       const hasSourceRef = node["sourceRef"] !== undefined;
       const hasSyntax = node["syntax"] !== undefined;
@@ -464,7 +464,7 @@ const checkSectionNode = (
       if (hasRenderComponent && typeof node["renderComponent"] === "string" && !RENDER_COMPONENT_PATTERN.test(node["renderComponent"])) {
         issues.push(issue(`${path}.renderComponent`, "invalid_type", "expected a component identifier matching /^[A-Za-z][A-Za-z0-9-]*$/"));
       }
-      // Opaque diagram-core JSON; its authoritative schema will be pinned when published.
+      // The pinned DS renderer validates the diagram-core scene.
       if (hasScene && !isRecord(node["scene"])) {
         issues.push(issue(`${path}.scene`, "invalid_type", "expected a diagram-core SemanticDocument object"));
       }
@@ -499,7 +499,6 @@ const checkSectionNode = (
           kind: "diagram",
           id: node["id"] as string,
           targetRef: node["targetRef"] as string,
-          ...(hasDiagramType ? { diagramType: node["diagramType"] as DiagramType } : {}),
           syntax: node["syntax"] as DiagramSyntax,
           source: node["source"] as string,
           alt: node["alt"] as string,
@@ -510,7 +509,6 @@ const checkSectionNode = (
         kind: "diagram",
         id: node["id"] as string,
         targetRef: node["targetRef"] as string,
-        ...(hasDiagramType ? { diagramType: node["diagramType"] as DiagramType } : {}),
         sourceRef: node["sourceRef"] as string,
         renderComponent: node["renderComponent"] as string,
         alt: node["alt"] as string,
@@ -722,11 +720,81 @@ export const validateDecisionDossierStructure = (value: unknown): ValidationResu
   return validateLegacyStructure(value);
 };
 
-/** Semantic layer on a structurally valid dossier. Empty means valid. */
-export const validateDecisionDossierSemantics = (
+const isArchitectureProfile = (profile: unknown): boolean =>
+  profile === "archimate@2" || profile === "generic@2";
+
+/**
+ * Profiles a diagram section draws with, resolved the way the build resolves it.
+ *
+ * A section carrying a `scene` is read directly. A section carrying only a
+ * Mermaid `source` is resolved by the diagram-core DSL: an inline flowchart
+ * becomes a `process@1` scene, and an `ecosystem:<scene>` reference draws the
+ * catalog's components. `null` means the source is not resolvable here (another
+ * syntax, a host reference, or a macro this layer does not model), so the rule
+ * has no profile evidence for it and stays silent — the build still refuses it.
+ */
+const resolveDiagramProfiles = (section: DiagramNode): { profileRefs: readonly unknown[]; entities: Readonly<Record<string, unknown>> } | null => {
+  if (section.scene !== undefined) {
+    const { profileRefs, entities } = section.scene;
+    if (!Array.isArray(profileRefs)) return null;
+    return { profileRefs, entities: isRecord(entities) ? entities : {} };
+  }
+  if (section.syntax !== "mermaid" || typeof section.source !== "string") return null;
+  if (section.source.startsWith("ecosystem:")) {
+    // The ecosystem catalog ships with the kit, not with this pure validator:
+    // its scenes are `generic@1` component diagrams, never a bare workflow.
+    return { profileRefs: ["generic@1"], entities: {} };
+  }
+  return isMermaidFlowchart(section.source) ? { profileRefs: ["process@1"], entities: {} } : null;
+};
+
+/** True for the documented `flowchart LR|TB|TD` source profile the DSL lowers to `process@1`. */
+const isMermaidFlowchart = (source: string): boolean => {
+  const header = source.trim().split(/\r?\n/).map((line) => line.trim())
+    .find((line) => line && !line.startsWith("%%")) ?? "";
+  return /^flowchart (?:LR|TB|TD)$/.test(header);
+};
+
+const checkDecisionDossierDiagrams = (sections: readonly FocusNode[], issues: ValidationIssue[]): void => {
+  const firstDiagram = sections.findIndex((section) => section.kind === "diagram");
+  if (firstDiagram === -1) return;
+  if (firstDiagram !== 0 && !(firstDiagram === 1 && sections[0]?.kind === "prose")) {
+    issues.push(issue(
+      `$.sections[${firstDiagram}]`,
+      "diagram_placement",
+      "Place the first diagram before the first question, either as the first section or immediately after a single opening prose section.",
+    ));
+  }
+
+  let firstWorkflow = -1;
+  let hasArchitecture = false;
+  sections.forEach((section, index) => {
+    if (section.kind !== "diagram") return;
+    const resolved = resolveDiagramProfiles(section);
+    if (resolved === null) return;
+    const { profileRefs, entities } = resolved;
+    if (firstWorkflow === -1 && profileRefs.includes("process@1")) firstWorkflow = index;
+    if (Object.values(entities).some((entity) =>
+      isRecord(entity) && isArchitectureProfile(entity.profile) && profileRefs.includes(entity.profile)
+    )) {
+      hasArchitecture = true;
+    }
+  });
+  if (firstWorkflow !== -1 && !hasArchitecture) {
+    issues.push(issue(
+      `$.sections[${firstWorkflow}].scene.profileRefs`,
+      "diagram_architecture_required",
+      "Add a component, architecture or deployment diagram using archimate@2 or generic@2. Use process@1 for supplementary workflows.",
+    ));
+  }
+};
+
+const validateDocumentSemantics = (
   doc: DecisionDossierDocument,
+  kind: "decision" | "report",
 ): ValidationIssue[] => {
   const issues: ValidationIssue[] = [];
+  if (kind === "decision") checkDecisionDossierDiagrams(doc.sections, issues);
   const seen = new Map<string, string>();
   const registerId = (id: string, path: string): void => {
     const first = seen.get(id);
@@ -843,16 +911,24 @@ export const validateDecisionDossierSemantics = (
   return issues;
 };
 
-/** Full validation: structure first, then semantics. */
-export const validateDecisionDossierDocument = (
+/** Semantic layer on a structurally valid dossier. Empty means valid. */
+export const validateDecisionDossierSemantics = (doc: DecisionDossierDocument): ValidationIssue[] =>
+  validateDocumentSemantics(doc, "decision");
+
+const validateDocument = (
   value: unknown,
+  kind: "decision" | "report",
 ): ValidationResult<DecisionDossierDocument> => {
   const structural = validateDecisionDossierStructure(value);
   if (!structural.ok) return structural;
-  const semantic = validateDecisionDossierSemantics(structural.value);
+  const semantic = validateDocumentSemantics(structural.value, kind);
   if (semantic.length > 0) return { ok: false, issues: semantic };
   return structural;
 };
+
+/** Full validation: structure first, then semantics. */
+export const validateDecisionDossierDocument = (value: unknown): ValidationResult<DecisionDossierDocument> =>
+  validateDocument(value, "decision");
 
 /** Parse or throw {@link DecisionDossierValidationError}. */
 export const assertDecisionDossierDocument = (
@@ -892,7 +968,7 @@ export const validateFocusDocument = (value: unknown): ValidationResult<FocusDoc
   if (!isRecord(value) || value.kind !== 'report') return validateDecisionDossierDocument(value);
   if (value.schemaVersion !== 2) return { ok: false, issues: [issue('$.schemaVersion', 'unsupported_version', 'Reports require the evidence envelope schemaVersion: 2.')] };
   const { kind: _kind, ...base } = value;
-  const result = validateDecisionDossierDocument(base);
+  const result = validateDocument(base, "report");
   if (!result.ok) return result;
   const issues: ValidationIssue[] = [];
   result.value.sections.forEach((section, i) => {
@@ -911,15 +987,15 @@ export const assertFocusDocument = (value: unknown): FocusDocument => {
   return result.value;
 };
 
-export const validateFocusForPresentation = (value: unknown): ValidationResult<FocusDocument> => {
+export const validateFocusForPresentation = (value: unknown, options?: ReadabilityOptions): ValidationResult<FocusDocument> => {
   const result = validateFocusDocument(value);
   if (!result.ok) return result;
-  const issues = validateDecisionDossierReadability(result.value);
+  const issues = validateDecisionDossierReadability(result.value, options);
   return issues.length ? { ok: false, issues } : result;
 };
 
-export const assertFocusForPresentation = (value: unknown): FocusDocument => {
-  const result = validateFocusForPresentation(value);
+export const assertFocusForPresentation = (value: unknown, options?: ReadabilityOptions): FocusDocument => {
+  const result = validateFocusForPresentation(value, options);
   if (!result.ok) throw new DecisionDossierValidationError(result.issues);
   return result.value;
 };

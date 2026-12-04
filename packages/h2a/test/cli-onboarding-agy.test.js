@@ -59,15 +59,14 @@ function makeDisposableWorkspace() {
   return { root, home, config, state, runtime, ws, storeRoot };
 }
 
-test("MCP h2a_run exposes zero trust-approval tools and sets 240s launch budget on agy", () => {
+test("MCP keeps AGY trust behind a signed caller and sets a 240s launch budget", async () => {
   const { root, storeRoot, ws } = makeDisposableWorkspace();
   try {
     const server = createMcpServer({ root: storeRoot, workspaceRoot: ws });
-    const tools = server.listTools();
-    assert.ok(tools.length > 0);
-    for (const tool of tools) {
-      assert.doesNotMatch(tool.name, /trust|approve/i);
-    }
+    const trustTools = server.listTools().map(tool => tool.name).filter(name => /trust|approve/i.test(name));
+    assert.deepEqual(trustTools, ["h2a_trust"]);
+    const denied = await server.callTool("h2a_trust", { workspace: ws, profile: "agy", reason: "synthetic admission" });
+    assert.match(denied.error, /live signing session is required/);
 
     assert.equal(MCP_AGY_LAUNCH_BUDGET_MS, 240_000);
     const req = validateH2aRunRequest(

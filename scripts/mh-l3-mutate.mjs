@@ -1,3 +1,4 @@
+import { hasFixturePrefix } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 // Run only in a private qualification copy. Each guard is restored in finally,
 // rebuilt when needed, and the same explicit oracle must pass after restoration.
 import fs from 'node:fs';
@@ -5,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { basename, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 process.umask(0o022);
-if (!resolve('.').startsWith('/tmp/mh-l3-qualification-')) throw new Error('private_qualification_copy_required');
+if (!hasFixturePrefix(resolve('.'), "mh-l3-qualification-")) throw new Error('private_qualification_copy_required');
 const prefix = 'packages/h2a/src/runtime/handover/';
 const state = 'packages/h2a/test/mh-l3-state.test.js', network = 'packages/h2a/test/mh-l3-network.test.js';
 const names = {
@@ -59,7 +60,7 @@ const cases = [
     'real central should keep one activation past its lease and resume with fencing and idempotent attempts', true],
   ['cancel-post-cleanup', 'packages/h2a/src/runtime/mcp/transport/streamable-http.ts', 'const cancelled = () => { release(); resolve(ctx.body(null, 202)) }', 'const cancelled = () => {}', 'packages/h2a/test/mh-l3-transport.test.js',
     'cancelled JSON POST should release its response immediately and discard late results before ID reuse', true],
-  ['lost-initialize-activation', prefix+'shim-bridge.js', "          if (options.attachment) {\n            try {", "          if (false) {\n            try {", 'packages/h2a/test/mh-l3-central.test.js',
+  ['lost-initialize-activation', prefix+'shim-bridge.js', 'const resumed = await requestTransportResume(owner);', 'const resumed = { ok: false };', 'packages/h2a/test/mh-l3-central.test.js',
     'real central should resume an initialize reply lost after admission without creating another activation', true],
   ['control-challenge-reserve', prefix+'authentication.js', "[...this.connections.values()].filter(p => p.pool === pool).length >= this.capacity", 'this.connections.size >= this.capacity', 'packages/h2a/test/mh-l3-control.test.js',
     'control should retain separate challenge and nonce capacity when the application pool is full'],

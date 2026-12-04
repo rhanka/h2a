@@ -26,8 +26,9 @@ import {
 import { basename, dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { sweepOrphanFiles } from "./orphan-gc.js";
-import { repairBindingSlots, prepareBindingSlots, type PreparedBindingSlots } from "../identity/binding-commit.js";
-import { ensureDurableDirectory, syncDirectory, redactIdentityStorageError } from "../identity/durable.js";
+import { neutralizedBindingTails, repairBindingSlots, prepareBindingSlots, type PreparedBindingSlots } from "../identity/binding-commit.js";
+import { BindingCommitIntegrityError, BindingFenceStaleError } from "../identity/possession.js";
+import { appendDurable, ensureDurableDirectory, syncDirectory, redactIdentityStorageError } from "../identity/durable.js";
 import { captureLegacyLock, collectLegacyEvidence, legacyCaptureHeld, legacyCapacityExceeded, type LegacyCapture, type LegacyEvidenceResult } from './legacy-identity-evidence.js';
 
 import {
@@ -672,6 +673,18 @@ export interface IdentityFenceOptions {
   readonly signal?: AbortSignal;
   /** Diagnostic label (default: the lock path relative to the store root). */
   readonly relativeLockPath?: string;
+  /**
+   * Operator quarantine only (`doctor --identity-quarantine --apply`): entry
+   * names of identity/commits/ that this acquisition's journal repair leaves
+   * untouched because the caller moves them aside under the same fence.
+   */
+  readonly excludeSlotNames?: readonly string[];
+  /** Quarantine leaves historical lock archives untouched, including on refusal. */
+  readonly preserveLockArchives?: true;
+  /** Quarantine only renames selected slots and leaves the binding journal untouched. */
+  readonly preserveBindingJournal?: true;
+  /** The requesting binding, if any, which must wait for its own slot repair. */
+  readonly bindingKeyHash?: string;
 }
 
 export interface IdentityFenceLease extends PrefixLockLease {
@@ -812,7 +825,9 @@ function identityElectionIo(self: SelfIdent, lockPath?: string, ctx?: FenceLoopC
         if(electedPath && electedToken && target)abandonOwnSuccessor(lockPath,electedPath,electedToken,target);
         return false;
       }
-      repairIdentityJournal(dirname(lockPath), held,ctx!.slotReceipts!);
+      if (!ctx?.options.preserveBindingJournal) {
+        repairBeforeRetire(lockPath, held, ctx!.slotReceipts!, electedPath!, electedToken!, target!);
+      }
       return held();
     }, afterRetire: dir=>{syncDirectory(dir);if(ctx)ctx.recovered=true;} } : {}),
     lease: (_prefix, path, token) => makeIdentityLease(path, token, 'link', true)
@@ -1245,12 +1260,47 @@ function recoverProvablyDeadSuccessionChain(lockPath: string, self: SelfIdent): 
     : recoverExhaustedSuccessionChain(lockPath, self, true);
 }
 
-export function repairIdentityJournal(dir: string, held: () => boolean, slots:PreparedBindingSlots): void {
+export function repairIdentityJournal(dir: string, held: () => boolean, slots:PreparedBindingSlots): ReadonlySet<string> {
   if (!held()) throw new Error('identity repair election lost');
-  neutralizeBindingsTail(join(dir, 'bindings.jsonl'), held);
+  neutralizeBindingsTail(join(dir, 'bindings.jsonl'), held, ({ offset, sha256 }) => {
+    // Persist the distinction before the separator becomes visible. On retry,
+    // the same offset and digest give the same marker, even after a crash.
+    const markers = neutralizedBindingTails(dir);
+    ensureDurableDirectory(markers);
+    appendDurable(join(markers, `${offset}.${sha256}`), '', held);
+  });
   attestBindingsTailDurable(join(dir, 'bindings.jsonl'));
   if (!held()) throw new Error('identity repair election lost');
-  repairBindingSlots(dir, held,slots);
+  return repairBindingSlots(dir, held, slots);
+}
+
+function repairBeforeRetire(lockPath: string, held: () => boolean, slots: PreparedBindingSlots,
+  electionPath: string, electionToken: string, target: string): void {
+  try {
+    repairIdentityJournal(dirname(lockPath), held, slots);
+  } catch (error) {
+    if (error instanceof BindingFenceStaleError) abandonOwnSuccessor(lockPath, electionPath, electionToken, target);
+    throw error;
+  }
+}
+
+function repairForLease(ctx: FenceLoopContext, lease: IdentityFenceLease): void {
+  if (ctx.options.preserveBindingJournal) return;
+  lease.beginMutation();
+  let isolated: ReadonlySet<string>;
+  try {
+    isolated = repairIdentityJournal(ctx.dir, lease.stillHeld, ctx.slotReceipts!);
+  } catch (error) {
+    // Stale preparation is detected before replay starts. Any tail separator
+    // has already been synced, so release the fence and prepare again.
+    if (error instanceof BindingFenceStaleError) lease.endMutation();
+    throw error;
+  }
+  lease.endMutation();
+  const key = ctx.options.bindingKeyHash;
+  if (key && isolated.has(key)) {
+    throw new BindingCommitIntegrityError(`pending slot for binding ${key} lacks a valid possession proof. Inspect with doctor --identity-quarantine.`);
+  }
 }
 
 /** Identity operator uses the same election and repair barrier; upgrade stays separate. */
@@ -1275,7 +1325,7 @@ export function breakIdentityLockAsOperator(lockPath: string, options: BreakLock
   io.makeRec = (self,t,g) => ({...makeIdentityRecord(self,t,g),operator:true}) as unknown as LockRec;
   io.onElected = (path,t) => {electedPath=path;electedToken=t;};
   const slots=prepareBindingSlots(dirname(lockPath));
-  io.beforeRetire = () => {if(!held()){abandonOwnSuccessor(lockPath,electedPath,electedToken,token);return false;}repairIdentityJournal(dirname(lockPath),held,slots);return held();};
+  io.beforeRetire = () => {if(!held()){abandonOwnSuccessor(lockPath,electedPath,electedToken,token);return false;}repairBeforeRetire(lockPath,held,slots,electedPath,electedToken,token);return held();};
   io.afterRetire = syncDirectory;
   io.retireOnly = true;
   const next=succeedDeadToken(dirname(lockPath),lockPath,token,identitySelf(),io);
@@ -1325,7 +1375,7 @@ function acquireIdentityRound(lockPath: string, dir: string, self: SelfIdent, ct
     return { blocker: unreadableBlocker(read.code) };
   }
   if (read === "absent") {
-    ctx.slotReceipts=prepareBindingSlots(dir);
+    if (!ctx.options.preserveBindingJournal) ctx.slotReceipts=prepareBindingSlots(dir,ctx.options.excludeSlotNames);
     fenceTimedOut(ctx);
     const tok = newIdentityToken();
     const rec = makeIdentityRecord(self, tok);
@@ -1361,7 +1411,7 @@ function acquireIdentityRound(lockPath: string, dir: string, self: SelfIdent, ct
     if (evidence.dead && attempt.capture && !attempt.confirmed) {
       const scan=scanSuccession(lockPath,self,read,true);
       if(scan.blockingLink===undefined) {
-        ctx.slotReceipts=prepareBindingSlots(dir);
+        if (!ctx.options.preserveBindingJournal) ctx.slotReceipts=prepareBindingSlots(dir,ctx.options.excludeSlotNames);
         fenceTimedOut(ctx);
         const capture=attempt.capture;
         const g=read.holder.token;
@@ -1382,7 +1432,12 @@ function acquireIdentityRound(lockPath: string, dir: string, self: SelfIdent, ct
             return false;
           }
           try{fenceTimedOut(ctx);}catch(e){abandonOwnSuccessor(lockPath,electionPath,electionToken,g);throw e;}
-          repairIdentityJournal(dir,held,ctx.slotReceipts!);
+          try {
+            if (!ctx.options.preserveBindingJournal) repairBeforeRetire(lockPath, held, ctx.slotReceipts!, electionPath, electionToken, g);
+          } catch (error) {
+            if (error instanceof BindingFenceStaleError) attempt.confirmed = false;
+            throw error;
+          }
           return held();
         };
         io.afterRetire=dir=>{syncDirectory(dir);ctx.recovered=true;};
@@ -1415,7 +1470,7 @@ function acquireIdentityRound(lockPath: string, dir: string, self: SelfIdent, ct
     if (typeof read === "object" && (read.kind === "v2" || read.kind === "adapter")
       && identityVerdict(read, self) === "dead" && recoveryAuthorized(read, dir)) {
       const g = read.rec.token;
-      ctx.slotReceipts=prepareBindingSlots(dir);
+      if (!ctx.options.preserveBindingJournal) ctx.slotReceipts=prepareBindingSlots(dir,ctx.options.excludeSlotNames);
       fenceTimedOut(ctx);
       const next = succeedDeadToken(dir, lockPath, g, self, identityElectionIo(self, lockPath,ctx));
       if (next === "retry") return { retry: true };
@@ -1602,7 +1657,7 @@ interface FenceLoopContext {
 function newLoopContext(lockPath: string, options: IdentityFenceOptions): FenceLoopContext {
   const dir = dirname(lockPath);
   ensureIdentityDir(dir);
-  sweepOrphanFiles(dir, "identity");
+  if (!options.preserveLockArchives) sweepOrphanFiles(dir, "identity");
   const observe = options.observe;
   const quota=options.signal ? LEGACY_PASS_QUOTAS.get(options.signal) ?? {passes:0} : {passes:0};
   if(options.signal)LEGACY_PASS_QUOTAS.set(options.signal,quota);
@@ -1679,9 +1734,7 @@ function withIdentityFenceSyncInternal<T>(
   }
   const acquiredAt = performance.now();
   try {
-    lease.beginMutation();
-    repairIdentityJournal(ctx.dir, lease.stillHeld,ctx.slotReceipts!);
-    lease.endMutation();
+    repairForLease(ctx, lease);
     fenceTimedOut(ctx);
     const result=fn(lease);
     fenceTimedOut(ctx);
@@ -1753,9 +1806,7 @@ async function withIdentityFenceInternal<T>(
   }
   const acquiredAt = performance.now();
   try {
-    lease.beginMutation();
-    repairIdentityJournal(ctx.dir, lease.stillHeld,ctx.slotReceipts!);
-    lease.endMutation();
+    repairForLease(ctx, lease);
     fenceTimedOut(ctx);
     const result=await fn(lease);
     fenceTimedOut(ctx);
@@ -1824,7 +1875,8 @@ function readRange(fd: number, start: number, end: number): Buffer {
  * the operation is idempotent. `offset`/`length` are in bytes, `sha256` covers
  * the ORIGINAL suffix without the added separator; no content is exposed.
  */
-export function neutralizeBindingsTail(file: string, held: () => boolean = () => true): TailNeutralized | undefined {
+export function neutralizeBindingsTail(file: string, held: () => boolean = () => true,
+  beforeSeparate?: (tail: TailNeutralized) => void): TailNeutralized | undefined {
   let fd: number | undefined;
   try {
     fd = openSync(file, "r+");
@@ -1848,14 +1900,16 @@ export function neutralizeBindingsTail(file: string, held: () => boolean = () =>
     const st1 = fstatSync(fd);
     if (st1.dev !== before.dev || st1.ino !== before.ino || st1.size !== before.size) {
       // Possession/inode changed under us: re-read fresh, apply nothing stale.
-      return neutralizeBindingsTail(file, held);
+      return neutralizeBindingsTail(file, held, beforeSeparate);
     }
     if (suffixStart >= st1.size) return undefined; // already terminated: no-op
     const suffix = readRange(fd, suffixStart, st1.size);
     const st2 = fstatSync(fd);
     if (st2.dev !== st1.dev || st2.ino !== st1.ino || st2.size !== st1.size) {
-      return neutralizeBindingsTail(file, held);
+      return neutralizeBindingsTail(file, held, beforeSeparate);
     }
+    const tail = { offset: suffixStart, length: st2.size - suffixStart, sha256: sha256Bytes(suffix) };
+    beforeSeparate?.(tail);
     // Append exactly one separator, byte-count checked, then fsync file + dir.
     const appendFd = openSync(file, "a");
     try {
@@ -1876,11 +1930,7 @@ export function neutralizeBindingsTail(file: string, held: () => boolean = () =>
       }
     }
     fsyncDirectory(dirname(file));
-    return {
-      offset: suffixStart,
-      length: st2.size - suffixStart,
-      sha256: sha256Bytes(suffix)
-    };
+    return tail;
   } finally {
     if (fd !== undefined) {
       try {

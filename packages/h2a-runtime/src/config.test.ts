@@ -19,6 +19,13 @@ import {
   readRemoteConfig,
   writeRemoteConfig,
   DEFAULT_H2A_COMMAND,
+  getLayoutConfig,
+  isLayoutGroupOpen,
+  normalizeLayoutConfig,
+  formatPortfolioDisplayTitle,
+  sortLayoutGroups,
+  setLayoutConfig,
+  setLayoutGroupOpen,
   type PluginEntry,
 } from "./config.js";
 
@@ -250,5 +257,81 @@ describe("sentropic federations in user config (read-only for agents)", () => {
     setMaxConcurrent(16);
     expect(readRemoteConfig().sentropic).toEqual(rawSentropic);
     expect(readRemoteConfig().maxConcurrent).toBe(16);
+  });
+});
+
+describe("portfolio open/closed state in layout.groups (L1)", () => {
+  it("treats omitted open as true and respects explicit booleans", () => {
+    expect(isLayoutGroupOpen(undefined)).toBe(true);
+    expect(isLayoutGroupOpen({})).toBe(true);
+    expect(isLayoutGroupOpen({ open: true })).toBe(true);
+    expect(isLayoutGroupOpen({ open: false })).toBe(false);
+  });
+
+  it("persists open/false cleanly via setLayoutGroupOpen without clobbering unrelated config", () => {
+    writeRemoteConfig({
+      sentropic: { defaultFederation: "alpha", federations: [] },
+      layout: {
+        maxAgeHours: 72,
+        groups: [
+          { title: "portfolio 1", projects: ["h2a"] },
+          { title: "portfolio 2", projects: ["a05-abcdefgh"], open: false },
+        ],
+      },
+    });
+    expect(isLayoutGroupOpen(getLayoutConfig().groups[0])).toBe(true);
+    expect(isLayoutGroupOpen(getLayoutConfig().groups[1])).toBe(false);
+
+    const closed = setLayoutGroupOpen("portfolio 1", false);
+    expect(closed).toMatchObject({ found: true, changed: true, group: { title: "portfolio 1", open: false } });
+    expect(getLayoutConfig().groups[0]?.open).toBe(false);
+    expect(readRemoteConfig().layout?.maxAgeHours).toBe(72);
+    expect(readRemoteConfig().sentropic).toEqual({ defaultFederation: "alpha", federations: [] });
+
+    const opened = setLayoutGroupOpen("portfolio 2", true);
+    expect(opened).toMatchObject({ found: true, changed: true, group: { title: "portfolio 2", open: true } });
+    expect(setLayoutGroupOpen("portfolio 2", true)).toMatchObject({
+      ok: true,
+      status: "saved",
+      found: true,
+      changed: false,
+    });
+    expect(setLayoutGroupOpen("missing-portfolio", false)).toEqual({
+      ok: false,
+      status: "not-found",
+      found: false,
+      changed: false,
+    });
+  });
+
+  it("strips P<n> · prefix only when non-empty remainder and sorts portfolios by permanent + uint order", () => {
+    expect(formatPortfolioDisplayTitle("P0 · Transverse")).toBe("Transverse");
+    expect(formatPortfolioDisplayTitle("P2 · Portfolio infra")).toBe("Portfolio infra");
+    expect(formatPortfolioDisplayTitle("P0")).toBe("P0");
+    expect(formatPortfolioDisplayTitle("Transverse")).toBe("Transverse");
+
+    const normalized = normalizeLayoutConfig({
+      groups: [
+        { id: "01ARZ3NDEKTSV4RRFFQ69G5FA4", title: "Client", projects: ["p20-abcdefghijklm"], order: 4 },
+        { id: "01ARZ3NDEKTSV4RRFFQ69G5FA1", title: "Sentropic", projects: ["h2a"], order: 1 },
+        { id: "01ARZ3NDEKTSV4RRFFQ69G5FA0", title: "Transverse", projects: ["ubuntu"], permanent: true, order: 5 },
+        { id: "01ARZ3NDEKTSV4RRFFQ69G5FA2", title: "Portfolio infra", projects: ["p08-ab"], order: 2 },
+      ],
+    });
+    // Recognized permanent group comes first, followed by ascending uint `order`.
+    expect(normalized.groups.map((g) => g.title)).toEqual([
+      "Transverse",
+      "Sentropic",
+      "Portfolio infra",
+      "Client",
+    ]);
+    expect(normalized.groups.map((g) => g.order)).toEqual([5, 1, 2, 4]);
+
+    const sortedTie = sortLayoutGroups([
+      { id: "01ARZ3NDEKTSV4RRFFQ69G5FB9", title: "B", order: 2 },
+      { id: "01ARZ3NDEKTSV4RRFFQ69G5FA1", title: "A", order: 2 },
+      { title: "Tail" },
+    ]);
+    expect(sortedTie.map((g) => g.title)).toEqual(["A", "B", "Tail"]);
   });
 });

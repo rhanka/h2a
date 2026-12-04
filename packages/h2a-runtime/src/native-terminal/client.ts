@@ -7,13 +7,16 @@ import type {
   NativeTerminalControllerOptions,
   NativeTerminalControllerState,
   NativeTerminalCreateOptions,
+  NativeTerminalHistoryPage,
   NativeTerminalObserverAttachment,
+  NativeTerminalScreenSnapshot,
   NativeTerminalRemoteAcquireResult,
   NativeTerminalReplay,
   NativeTerminalSessionState,
 } from "./host.js";
 import {
   NATIVE_TERMINAL_DEFAULT_REQUEST_TIMEOUT_MS,
+  NATIVE_TERMINAL_INTERACTIVE_READ_TIMEOUT_MS,
   NATIVE_TERMINAL_MAX_FRAME_BYTES,
   NATIVE_TERMINAL_PROTOCOL_VERSION,
   NATIVE_TERMINAL_SOFT_RESPAWN_REQUEST_TIMEOUT_MS,
@@ -170,6 +173,26 @@ export class NativeTerminalClient {
       timeoutMs,
     ) as NativeTerminalReplay;
     return replay.state === undefined ? replay : { ...replay, state: withApplicationForeground(replay.state) };
+  }
+
+  /** Pane display: the current screen of a session (host `screenSnapshot`). */
+  async snapshot(
+    id: string,
+    timeoutMs = this.#requestTimeoutMs,
+  ): Promise<NativeTerminalScreenSnapshot & { readonly state?: NativeTerminalSessionState }> {
+    const snapshot = await this.#request("snapshot", { id }, timeoutMs) as NativeTerminalScreenSnapshot & {
+      readonly state?: NativeTerminalSessionState;
+    };
+    return snapshot.state === undefined ? snapshot : { ...snapshot, state: withApplicationForeground(snapshot.state) };
+  }
+
+  /** Pane display: a page of the history above the screen of a session. */
+  readHistory(
+    id: string,
+    options: { beforeLine?: number; count: number; atSeq?: number },
+    timeoutMs = NATIVE_TERMINAL_INTERACTIVE_READ_TIMEOUT_MS,
+  ): Promise<NativeTerminalHistoryPage> {
+    return this.#request("read-history", { id, ...options }, timeoutMs) as Promise<NativeTerminalHistoryPage>;
   }
 
   attachObserver(id: string): Promise<NativeTerminalObserverAttachment> {

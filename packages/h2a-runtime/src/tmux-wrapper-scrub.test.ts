@@ -14,6 +14,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { scopedLaunchEnv } from "./scoped-temp.mjs";
 
 import {
   DIRECT_ROUTING_SCRUB_ENV,
@@ -61,6 +62,28 @@ function runBash(
   });
   return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 }
+
+it("restores the scoped environment after login startup for CLI run and delegate wrappers", () => {
+  const home = cleanHome();
+  const env = scopedLaunchEnv({ HOME: home, H2A_SESSION_SCRATCHPAD: SCRATCH }, home, "fictional-lane");
+  writeFileSync(join(home, ".bash_profile"), [
+    "export HOME=/tmp TMPDIR=/tmp TMP=/tmp TEMP=/tmp",
+  ].join("\n"));
+  const result = join(home, "result.json");
+  const log = join(home, "output.log");
+  for (const [wrapper, ...args] of [
+    [LOCAL_WRAPPER, "relaunch-hint", "printenv"],
+    [STRUCTURED_LOCAL_WRAPPER, "printenv"],
+    [HEADLESS_WRAPPER, result, log, "", "printenv"],
+  ]) {
+    const out = runBash(["-lc", wrapper!, ...args], env);
+    expect(out.status).toBe(0);
+    const lines = (wrapper === HEADLESS_WRAPPER ? readFileSync(log, "utf8") : out.stdout).split("\n");
+    for (const key of ["HOME", "TMPDIR", "TMP", "TEMP"] as const) {
+      expect(lines).toContain(`${key}=${env[key]}`);
+    }
+  }
+});
 
 describe("CLI wrappers scrub post-init routing vars on direct launches", () => {
   it("the init fixture really contaminates an unguarded child", () => {

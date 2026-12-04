@@ -175,11 +175,13 @@ function labEnv(extra = {}) {
  * secret-free env. Returns a handle whose stdout is parsed into frames and
  * whose stderr is buffered (and split into trace events).
  */
-export function spawnMcp({ root, args = [], env = {}, trace = false, seed, nodeArgs = [], bin = H2A_BIN } = {}) {
+export function spawnMcp({ root, cwd, args = [], env = {}, trace = false, seed, nodeArgs = [], bin = H2A_BIN,
+  useCentral = process.env.H2A_MCP_TEST_CENTRAL === "1" } = {}) {
   if (!root) throw new Error("spawnMcp: an explicit --root is required");
   assertQualifiedPath(root);
+  if (cwd !== undefined) assertQualifiedPath(cwd);
   let central;
-  if (process.env.H2A_MCP_TEST_CENTRAL === "1") {
+  if (useCentral) {
     central = centralLabs.get(root);
     if (!central) {
       const home = labTemp("central-");
@@ -197,7 +199,7 @@ export function spawnMcp({ root, args = [], env = {}, trace = false, seed, nodeA
   const child = spawn(
     process.execPath,
     [...nodeArgs, bin, "mcp-serve", "--root", root, ...args],
-    { stdio: ["pipe", "pipe", "pipe"], env: childEnv }
+    { cwd, stdio: ["pipe", "pipe", "pipe"], env: childEnv }
   );
   children.add(child);
   central?.active.add(child);

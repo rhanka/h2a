@@ -1,13 +1,75 @@
 import { readFileSync } from 'node:fs';
 
+/** fnv1a64, the content hash the DS expects on a `sentropic:*` presentation extension. */
+const fnv1a64 = (content) => {
+  let hash = 0xcbf29ce484222325n;
+  const prime = 0x100000001b3n;
+  const mask = 0xffffffffffffffffn;
+  for (const byte of new TextEncoder().encode(content)) hash = ((hash ^ BigInt(byte)) * prime) & mask;
+  return `fnv1a64:${hash.toString(16).padStart(16, '0')}`;
+};
+
+/** A fictitious four-zone architecture: no real component of any product appears here. */
+const zones = [
+  { id: 'semis', name: 'Semis', icon: 'api', body: 'Prépare' },
+  { id: 'arrosage', name: 'Arrosage', icon: 'db', body: 'Alimente' },
+  { id: 'recolte', name: 'Récolte', icon: 'web', body: 'Collecte' },
+  { id: 'journal', name: 'Journal', icon: 'identity', body: 'Trace' },
+];
+
+const extension = (namespace, source) => ({
+  namespace, schemaVersion: '2', scope: { kind: 'document' }, validation: 'validated', contentHash: fnv1a64(source), source,
+});
+
+/**
+ * The architecture scene of the parity corpus, embedded in each prepared dossier.
+ *
+ * The corpus used to draw the real `ecosystem:overview` catalog, which describes
+ * actual product components and lowers to `generic@1` — not an architecture
+ * profile. It is a component diagram of a garden, so no product leaks into a
+ * public fixture and the dossier satisfies the architecture rule.
+ */
+export const parityArchitectureScene = () => {
+  const entities = {}, relations = {};
+  for (const zone of zones) {
+    const [group, component] = [`entity:${zone.id}`, `entity:${zone.id}-service`];
+    entities[group] = { id: group, profile: 'archimate@2', type: 'grouping',
+      attributes: { name: { kind: 'text', value: zone.name }, aspect: { kind: 'enum', value: 'composite' } } };
+    entities[component] = { id: component, profile: 'archimate@2', type: 'application-component',
+      attributes: { name: { kind: 'text', value: zone.name }, layer: { kind: 'enum', value: 'application' },
+        aspect: { kind: 'enum', value: 'active' } } };
+    relations[`relation:${zone.id}`] = { id: `relation:${zone.id}`, profile: 'archimate@2', type: 'groupingContainment',
+      endpoints: [{ role: 'parent', target: group }, { role: 'child', target: component }], attributes: {} };
+  }
+  const presentation = JSON.stringify({ anatomy: 'v2', entities: Object.fromEntries(zones.map(zone =>
+    [`entity:${zone.id}-service`, { anatomy: 'v2', icon: zone.icon, text: { kicker: 'Zone', body: zone.body } }])) });
+  const hints = JSON.stringify({ vocabulary: 'ds-layout-hints@2', mode: 'stage-columns', grids: { root: {
+    stage_columns: zones.map(zone => zone.id),
+    transverse_bands: [{ id: 'cycle', items: zones.map(zone => `entity:${zone.id}`) }],
+    cells: Object.fromEntries(zones.map(zone => [`entity:${zone.id}`, { column: zone.id }])) } } });
+  return {
+    documentId: 'document:garden', schemaVersion: { major: 1, minor: 1 }, revision: 0,
+    profileRefs: ['archimate@2'], typeDefinitions: {}, entities, relations, ports: {}, resources: {},
+    extensions: [extension('sentropic:diagram-presentation', presentation), extension('sentropic:ds-layout-hints', hints)],
+  };
+};
+
+/** Replace the document's architecture reference with the corpus scene. */
+const withParityArchitecture = (document) => {
+  const diagram = document.sections.find(section => section.kind === 'diagram');
+  Object.assign(diagram, {
+    scene: parityArchitectureScene(),
+    source: 'The embedded scene is authoritative.',
+    alt: 'Les quatre zones du jardin se répondent en colonnes.',
+  });
+  return document;
+};
+
 // Synthetic public examples only. Never capture a user's dossier in this corpus.
 export function parityCorpus() {
-  const decision = JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url)));
+  const decision = withParityArchitecture(JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url))));
   decision.ref = 'example:portable-decision';
   decision.provenance.source = 'example:parity';
-  const diagram = decision.sections.find(s => s.kind === 'diagram');
-  diagram.source = 'flowchart LR\nwriter["Rédaction"]\nreader["Lecture"]\nwriter -->|transmet| reader';
-  diagram.alt = 'La rédaction transmet le dossier à la lecture.';
   const report = structuredClone(decision);
   report.title = 'Rapport de présentation';
   const question = report.sections.find(s => s.kind === 'question');
@@ -16,8 +78,6 @@ export function parityCorpus() {
   report.sections.push({ kind: 'outcome', id: 'conclusion', targetRef: 'conclusion',
     modality: 'decision', questionId: question.id, statement: 'Le fichier portable permet de transmettre le dossier complet.' });
   report.amendmentTrace = [{ at: '2026-11-13T00:00:00Z', author: 'Présentation', summary: 'Le choix retenu est ajouté au rapport.' }];
-  const evidence = JSON.parse(readFileSync(new URL('../dossier.evidence.template.json', import.meta.url)));
-  evidence.sections.find(s => s.kind === 'diagram').source = diagram.source;
-  evidence.sections.find(s => s.kind === 'diagram').alt = diagram.alt;
+  const evidence = withParityArchitecture(JSON.parse(readFileSync(new URL('../dossier.evidence.template.json', import.meta.url))));
   return { decision, report, evidence };
 }

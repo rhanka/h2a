@@ -19,6 +19,7 @@ import { ConnectionAuthentication } from "../dist/runtime/handover/authenticatio
 import { currentIdentity, prepareAuthority } from "../dist/runtime/handover/admission.js";
 import { marker as fixtureMarker } from "./helpers/mh-l0-fixtures.js";
 import { runtimeBase } from "../dist/runtime/mcp-central-discovery.js";
+import { scopedTempPath } from "../dist/runtime/scoped-temp.mjs";
 import { identityKeyPaths } from "../dist/runtime/identity/live.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -539,8 +540,8 @@ for (const terminal of ["native", "tmux"])
     }
   });
 
-test("missing systemd runtime chooses a fixed UID fallback, with private namespaces for isolation", () => {
-  assert.equal(runtimeBase({}, {}, () => false), `/tmp/h2a-mcp-runtime-${process.getuid()}`);
+test("missing systemd runtime chooses a workspace-scoped fallback", () => {
+  assert.equal(runtimeBase({}, {}, () => false), scopedTempPath(process.cwd(), "mcp-central", ""));
   assert.equal(runtimeBase({}, { XDG_RUNTIME_DIR: "/private/test/runtime" }, () => false), "/private/test/runtime");
 });
 

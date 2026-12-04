@@ -16,7 +16,7 @@
 //   - `negotiate sign` with a missing private-key file → exit 3 (I/O error).
 
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { get } from "node:http";
@@ -340,6 +340,9 @@ function buildHappyArgv(verb, ctx) {
     case "central status":
     case "central stop":
       return [...verb.split(" "), "--runtime-base", dirname(root)];
+    case "central handover":
+      // No central runs under this runtime base: NOT_RUNNING is the happy path.
+      return ["central", "handover", "--runtime-base", dirname(root), "--json"];
     case "--help":
       return ["--help"];
     case "explain":
@@ -1590,6 +1593,44 @@ async function happyAuthorize() {
   }
 }
 
+async function happySubcontractor() {
+  const { fixtureIdentity } = await import("./helpers/identity-proof-fixture.mjs");
+  const { deriveTrustWorkspaceId } = await import("../dist/runtime/onboarding-core.js");
+  const { subcontractorPaths, writeHarnessGrant } = await import("../dist/runtime/subcontractors/grants.js");
+  const base = mkdtempSync(join(tmpdir(), "subcontractor-contract-"));
+  const workspace = join(base, "workspace");
+  try {
+    const root = join(base, "store");
+    const store = createLocalStore({ root });
+    const instance = "codex:example:fixture0001";
+    const conductorName = "Example";
+    const machineId = "0123456789abcdef0123456789abcdef";
+    const workspaceId = deriveTrustWorkspaceId(machineId, workspace);
+    const sessionId = "subcontractor-contract-fixture";
+    const at = new Date().toISOString();
+    const key = generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" });
+    fixtureIdentity(root, instance, "example-agent-uuid");
+    const home = join(base, "home");
+    mkdirSync(home);
+    const git = spawnSync("git", ["init", "--quiet", workspace], { encoding: "utf8" });
+    assert.equal(git.status, 0, git.stderr);
+    mkdirSync(join(root, "presence"), { recursive: true });
+    writeFileSync(join(root, "presence", `${sessionId}.json`), JSON.stringify({ instance, state: "live", sessionId,
+      startedAt: at, heartbeatAt: at, name: conductorName, workspace: { id: workspaceId, path: workspace, host: "codex", label: "example" },
+      interests: { scopes: [], negotiations: [] }, subscribedTopics: [], launchContext: { cwd: workspace, command: "fixture",
+        nativePty: { session: "fixture-terminal", cliPid: process.ppid } } }), { mode: 0o600 });
+    writeHarnessGrant(store, subcontractorPaths(store), key, at, { capability: "seat.read",
+      identity: { instance, conductorName, workspaceId }, expiresAt: new Date(Date.now() + 60_000).toISOString() });
+    const streams = captureStreams(workspace);
+    const result = await runCli(["subcontractor", "seat.read", "--root", root, "--as", instance, "--reason", "synthetic fixture"], streams,
+      { env: { HOME: home, H2A_SESSION_CLASS: "agent", H2A_INSTANCE: instance }, subcontractorMachineId: machineId });
+    assert.equal(result, 0, streams.stderrText || streams.stdoutText);
+    assert.deepEqual(JSON.parse(streams.stdoutText), { cap: 0, assigned: 0, free: {}, seats: [] });
+  } finally {
+    rmSync(base, { force: true, recursive: true });
+  }
+}
+
 /** Async happy paths keyed by verb; the sync loop below skips these. */
 const ASYNC_HAPPY_PATHS = new Map([
   ["loop tick", happyLoopTick],
@@ -1604,7 +1645,8 @@ const ASYNC_HAPPY_PATHS = new Map([
   ["drumbeat watch", happyDrumbeatWatch],
   ["sysml verify", happySysmlVerify],
   ["drumbeat relance-inbox", happyDrumbeatRelanceInbox],
-  ["authorize", happyAuthorize]
+  ["authorize", happyAuthorize],
+  ["subcontractor", happySubcontractor]
 ]);
 
 /**
@@ -1658,6 +1700,7 @@ test("H2A_CLI_VERB_CONTRACTS covers every dispatchable verb (smoke)", () => {
   // Hand-rolled list of verbs we know `runCli` will dispatch.
   const expected = [
     "central compact",
+    "central handover",
     "central status",
     "central stop",
     "--help",
@@ -1762,6 +1805,7 @@ test("H2A_CLI_VERB_CONTRACTS covers every dispatchable verb (smoke)", () => {
     "subagent inbox",
     "subagent audit",
     "subagent revoke",
+    "subcontractor",
     "thread",
     "keepalive",
     "conductor",

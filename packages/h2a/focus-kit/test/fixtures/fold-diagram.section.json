@@ -1,0 +1,97 @@
+{
+  "id": "fold-diagram",
+  "kind": "diagram",
+  "targetRef": "focus-test",
+  "alt": "Foldable review process",
+  "syntax": "mermaid",
+  "source": "The embedded scene is authoritative.",
+  "scene": {
+    "documentId": "document:review-process",
+    "schemaVersion": {
+      "major": 1,
+      "minor": 1
+    },
+    "revision": 0,
+    "profileRefs": [
+      "generic@1"
+    ],
+    "typeDefinitions": {},
+    "ports": {},
+    "resources": {},
+    "extensions": [],
+    "entities": {
+      "entity:group": {
+        "id": "entity:group",
+        "profile": "generic@1",
+        "type": "container",
+        "attributes": {
+          "name": {
+            "kind": "text",
+            "value": "Review team"
+          }
+        }
+      },
+      "entity:child": {
+        "id": "entity:child",
+        "profile": "generic@1",
+        "type": "node",
+        "attributes": {
+          "name": {
+            "kind": "text",
+            "value": "Editor"
+          }
+        }
+      },
+      "entity:outside": {
+        "id": "entity:outside",
+        "profile": "generic@1",
+        "type": "node",
+        "attributes": {
+          "name": {
+            "kind": "text",
+            "value": "Reader"
+          }
+        }
+      }
+    },
+    "relations": {
+      "relation:membership": {
+        "id": "relation:membership",
+        "profile": "generic@1",
+        "type": "contains",
+        "attributes": {},
+        "endpoints": [
+          {
+            "role": "parent",
+            "target": "entity:group"
+          },
+          {
+            "role": "child",
+            "target": "entity:child"
+          }
+        ]
+      },
+      "relation:delivery": {
+        "id": "relation:delivery",
+        "profile": "generic@1",
+        "type": "link",
+        "attributes": {
+          "label": {
+            "kind": "text",
+            "value": "shares draft"
+          }
+        },
+        "endpoints": [
+          {
+            "role": "source",
+            "target": "entity:child"
+          },
+          {
+            "role": "target",
+            "target": "entity:outside"
+          }
+        ]
+      }
+    }
+  }
+}

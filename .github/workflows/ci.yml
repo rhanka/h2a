@@ -315,8 +315,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p -m 0700 "$HOME/.cache-tmp/h2a-test"
-          DIR="$(mktemp -d "$HOME/.cache-tmp/h2a-test/run-XXXXXX")"
+          DIR="$(node --input-type=module -e 'import { scopedMkdtemp } from "./packages/h2a-runtime/src/scoped-temp.mjs"; console.log(scopedMkdtemp("run-", process.cwd(), "ci-tests", ""))')"
           echo "TMPDIR=$DIR" >> "$GITHUB_ENV"
           echo "TMP=$DIR" >> "$GITHUB_ENV"
           echo "TEMP=$DIR" >> "$GITHUB_ENV"
@@ -465,8 +464,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p -m 0700 "$HOME/.cache-tmp/h2a-test"
-          DIR="$(mktemp -d "$HOME/.cache-tmp/h2a-test/run-XXXXXX")"
+          DIR="$(node --input-type=module -e 'import { scopedMkdtemp } from "./packages/h2a-runtime/src/scoped-temp.mjs"; console.log(scopedMkdtemp("run-", process.cwd(), "ci-tests", ""))')"
           echo "TMPDIR=$DIR" >> "$GITHUB_ENV"
           echo "TMP=$DIR" >> "$GITHUB_ENV"
           echo "TEMP=$DIR" >> "$GITHUB_ENV"
@@ -488,6 +486,7 @@ jobs:
           packages/h2a-runtime/src/native-terminal/observer-input.test.ts
           packages/h2a-runtime/src/native-terminal/session-view.test.ts
           packages/h2a-runtime/src/native-terminal/op.test.ts
+          packages/h2a-runtime/src/native-terminal/pane-links.test.ts
       # The suites that exercise the llm-mesh / llm-gateway dependency ranges live in
       # h2a-runtime, which `npm test` (packages/h2a + track, plus the
       # native-terminal leg above) does NOT cover. Without this step a range bump would
@@ -595,8 +594,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p -m 0700 "$HOME/.cache-tmp/h2a-test"
-          DIR="$(mktemp -d "$HOME/.cache-tmp/h2a-test/run-XXXXXX")"
+          DIR="$(node --input-type=module -e 'import { scopedMkdtemp } from "./packages/h2a-runtime/src/scoped-temp.mjs"; console.log(scopedMkdtemp("run-", process.cwd(), "ci-tests", ""))')"
           echo "TMPDIR=$DIR" >> "$GITHUB_ENV"
           echo "TMP=$DIR" >> "$GITHUB_ENV"
           echo "TEMP=$DIR" >> "$GITHUB_ENV"

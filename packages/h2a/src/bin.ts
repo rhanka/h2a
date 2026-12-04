@@ -16,6 +16,15 @@ try {
   else if (argv[0] === "--version" || argv[0] === "-v" || argv[0] === "version") {
     process.stdout.write(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version + "\n");
     process.exitCode = 0;
+  } else if (
+    argv[0] !== "mcp-central-precheck" &&
+    argv[0] !== "mcp-serve" &&
+    argv[0] !== "mcp-central-connect" &&
+    !(argv[0] === "central" && ["status", "stop", "residues", "compact"].includes(argv[1]))
+  ) {
+    // ARCH.md §1 L3.2: non-MCP entrypoints (including bare `h2a` and `h2a restore`)
+    // skip loading MCP shim/discovery modules at startup (zero startup MCP overhead).
+    await import("./bin-heavy.js");
   } else {
   const guard = verifyCallerIdentity({ argv });
   if (!guard.ok) {
@@ -56,7 +65,13 @@ try {
   const { readCentralMcpMarker } = await import("./runtime/mcp-central-discovery.js");
   const { inspectFirstInitialize } = await import("./runtime/mcp-central-initialize.js");
   const { isSupportedCentralHost, qualifiedHostInitialize } = await import("./runtime/mcp-central-qualification.js");
-  if (guardedArgv[0] === "mcp-central-precheck") {
+  if (guardedArgv[0] === "mcp-central-precheck" && flags.unmanaged === "true") {
+    // Isolated trial of an unmanaged (npm -g) payload: disposable root and
+    // runtime base, admissions closed, health + catalogue + protocol checked.
+    const { runUnmanagedPrecheckTrial } = await import("./runtime/unmanaged-handover.js");
+    const result = await runUnmanagedPrecheckTrial({ root: flags.root, runtimeBase: flags["runtime-base"], prefix: flags.prefix });
+    process.stdout.write(JSON.stringify(result) + "\n");
+  } else if (guardedArgv[0] === "mcp-central-precheck") {
     const { readPrecheckManifest } = await import("./runtime/handover/precheck.js");
     const trial = readPrecheckManifest(flags["image-root"], flags["manifest-digest"]);
     const { startCentralMcpServer } = await import("./runtime/mcp-central.js");
@@ -119,6 +134,17 @@ try {
         }
       }
     }
+  } else if (guardedArgv[0] === "central" && guardedArgv[1] === "handover") {
+    // Sanctioned unmanaged handover (owner CLI trigger; the Day-1 trigger).
+    const { runCentralHandoverCli } = await import("./runtime/unmanaged-handover.js");
+    process.exitCode = await runCentralHandoverCli(flags, { stdout: process.stdout, stderr: process.stderr });
+  } else if (guardedArgv[0] === "central" && guardedArgv[1] === "status") {
+    // Status plus the passive drift view (servedVersion / installedVersion).
+    const { centralStatusReport } = await import("./runtime/unmanaged-handover.js");
+    const { centralOperatorExitCode } = await import("./runtime/mcp-central-operator.js");
+    const result = await centralStatusReport(flags["runtime-base"] ? { runtimeBase: flags["runtime-base"] } : {});
+    process.stdout.write(JSON.stringify(result, null, 2) + "\n");
+    process.exitCode = centralOperatorExitCode(result);
   } else if (guardedArgv[0] === "central" && ["status", "stop", "residues", "compact"].includes(guardedArgv[1])) {
     try {
       if (guardedArgv[1] === "stop" && flags.force !== undefined) throw new Error("central stop has no force mode");

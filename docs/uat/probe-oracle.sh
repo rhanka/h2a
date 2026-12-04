@@ -38,13 +38,15 @@ command -v codex >/dev/null || {
 INHERITED_CODEX_HOME="${CODEX_HOME-}"
 INHERITED_CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR-}"
 
-PROBE=$(mktemp -d "${TMPDIR:-/tmp}/uat-oracle-XXXXXX") || {
+repo_root="$(cd "$(dirname "$0")/../.." && pwd)"
+PROBE=$(node --input-type=module -e 'import { pathToFileURL } from "node:url"; const [repo, scope] = process.argv.slice(1); const { scopedMkdtemp } = await import(pathToFileURL(repo + "/packages/h2a-runtime/src/scoped-temp.mjs")); console.log(scopedMkdtemp("run-", repo, scope));' "$repo_root" "uat-oracle") || {
   echo "ABANDON : mktemp -d a echoue. Sans arbre jetable ce probe ecrirait ailleurs." >&2; exit 1; }
 case "$PROBE" in
   /*/*) [ -d "$PROBE" ] || { echo "ABANDON : '$PROBE' n'est pas un repertoire." >&2; exit 1; };;
   *) echo "ABANDON : mktemp a rendu un chemin inattendu ('$PROBE')." >&2; exit 1;;
 esac
 trap 'rm -rf "$PROBE"' EXIT
+export TMPDIR="$PROBE" TMP="$PROBE" TEMP="$PROBE"
 
 for pair in "CODEX_HOME=$INHERITED_CODEX_HOME" "CLAUDE_CONFIG_DIR=$INHERITED_CLAUDE_CONFIG_DIR"; do
   name="${pair%%=*}"; value="${pair#*=}"

@@ -9,6 +9,8 @@ export interface CentralMcpStdioBridgeOptions extends CentralMcpPathsOptions {
   pluginVersion?: string;
   warnedVersionPair?: string;
   stderr?: { write: (chunk: string) => unknown };
+  /** Test seam: wraps the upstream catalogue fetch (fault injection). */
+  fetchCatalogue?: (owner: { generation: string }, fetch: () => Promise<unknown>) => Promise<unknown>;
 }
 import { bridgeCentralMcpStdio as runBridge } from "./handover/shim-bridge.js";
 export function bridgeCentralMcpStdio(options: CentralMcpStdioBridgeOptions): Promise<void> { return runBridge(options); }

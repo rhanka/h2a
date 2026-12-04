@@ -872,6 +872,16 @@ export class FocusBuildManager {
     return formatTerminalRecord(latest);
   }
 
+  /**
+   * Jobs this process is running, dispatching or queueing in memory. An
+   * unmanaged central handover waits for them: a worker owned by a retiring
+   * generation would otherwise be orphaned mid-build.
+   */
+  activeJobCount(): number {
+    const ids = new Set<string>([...this.activeWorkers.keys(), ...this.dispatchingJobIds, ...this.pendingQueue.map(q => q.jobId)]);
+    return ids.size;
+  }
+
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;

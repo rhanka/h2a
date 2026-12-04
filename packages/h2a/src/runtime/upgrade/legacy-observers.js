@@ -86,7 +86,7 @@ export async function observeWorkersTerminated({ legacyRoot, version, workDir, q
         `const legacy = await import(${JSON.stringify(pathToFileURL(identity.upgradeIndexPath).href)});\n` +
         `if (!legacy?.defaultUpgradeRuntime || typeof legacy.defaultUpgradeRuntime.probeStagedVersion !== 'function') throw new Error('legacy_upgrade_runtime_missing');\n` +
         `fs.writeFileSync(${JSON.stringify(sentinel)}, JSON.stringify({ version: ${JSON.stringify(version)}, pid: process.pid }));\n`;
-    const child = cp.spawn(process.execPath, ['--input-type=module', '-e', script], { cwd: legacyRoot, env: { PATH: process.env.PATH, HOME: workDir, TMPDIR: workDir }, stdio: 'ignore' });
+    const child = cp.spawn(process.execPath, ['--input-type=module', '-e', script], { cwd: legacyRoot, env: { PATH: process.env.PATH, HOME: workDir, TMPDIR: workDir, TMP: workDir, TEMP: workDir }, stdio: 'ignore' });
     const outcome = await new Promise(resolve => {
         const deadline = setTimeout(() => resolve({ timeout: true }), 60000);
         child.once('close', (code, signal) => { clearTimeout(deadline); resolve({ timeout: false, code, signal }); });

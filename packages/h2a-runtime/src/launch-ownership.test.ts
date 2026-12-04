@@ -53,10 +53,10 @@ describe("ownership before native creation", () => {
       });
       const beforeCreate = (value: NonNullable<typeof ownership>) => { ownership = value; };
       if (sidecar) {
-        expect(startNativeH2aSidecar("h2a-worker", "/tmp", "h2a", { beforeCreate })).toBe(true);
+        expect(startNativeH2aSidecar("h2a-worker", tmpdir(), "h2a", { beforeCreate })).toBe(true);
         expect(ownership!.name).toBe("h2a-worker.h2a");
       } else {
-        startNativeSession("codex", "codex", "/tmp", [], "worker", {
+        startNativeSession("codex", "codex", tmpdir(), [], "worker", {
           identity: TEST_IDENTITY,
           sessionRuntimeDir: rtDir,
           beforeCreate,
@@ -69,7 +69,7 @@ describe("ownership before native creation", () => {
     op.mockImplementation((_command, argv) => ({ status: 0, stdout: JSON.stringify(argv[1] === "probe"
       ? { verdict: "dead" } : { hostPid: 1, socketPath: "/test", generation: "g" }), stderr: "" }));
     op.mockClear();
-    expect(() => startNativeSession("codex", "codex", "/tmp", [], "worker", {
+    expect(() => startNativeSession("codex", "codex", tmpdir(), [], "worker", {
       identity: TEST_IDENTITY,
       sessionRuntimeDir: rtDir,
       beforeCreate: vi.fn(),
@@ -86,7 +86,7 @@ describe("ownership before native creation", () => {
     const beforeCreate = vi.fn(), onCreateAttempt = vi.fn();
     let error: unknown;
     try {
-      startNativeSession("codex", "codex", "/tmp", [], "worker", {
+      startNativeSession("codex", "codex", tmpdir(), [], "worker", {
         identity: TEST_IDENTITY,
         sessionRuntimeDir: rtDir,
         beforeCreate,
@@ -125,8 +125,8 @@ describe("ownership before native creation", () => {
         beforeCreate: () => { events.push("ownership"); },
         onCreateAttempt: () => { events.push("creation-attempted"); },
       };
-      if (sidecar) startNativeH2aSidecar("h2a-worker", "/tmp", "h2a", metadata);
-      else startNativeSession("codex", "codex", "/tmp", [], "worker", metadata);
+      if (sidecar) startNativeH2aSidecar("h2a-worker", tmpdir(), "h2a", metadata);
+      else startNativeSession("codex", "codex", tmpdir(), [], "worker", metadata);
       const expected = ["probe", ...(sidecar ? ["probe"] : []), "ensure-host", "admit", "ownership", "creation-attempted", "create"];
       expect(events.slice(0, expected.length)).toEqual(expected);
     });
@@ -138,7 +138,7 @@ describe("ownership before native creation", () => {
       : { hostPid: 123, socketPath: "/test", generation: "g", launchFence: true }), stderr: "" }));
     op.mockClear();
     const onCreateAttempt = vi.fn();
-    expect(() => startNativeSession("codex", "codex", "/tmp", [], "worker", {
+    expect(() => startNativeSession("codex", "codex", tmpdir(), [], "worker", {
       identity: TEST_IDENTITY,
       sessionRuntimeDir: rtDir,
       beforeCreate: () => { throw new Error("ownership failed"); }, onCreateAttempt,
@@ -153,7 +153,7 @@ describe("ownership before native creation", () => {
       events.push(argv[1]);
       return { status: 0, stdout: JSON.stringify(argv[1] === "probe" ? { verdict: "dead" } : { pid: 124 }), stderr: "" };
     });
-    startNativeHeadlessSession("codex", "codex", "/tmp", [], "/tmp/result", "/tmp/output", "worker",
+    startNativeHeadlessSession("codex", "codex", tmpdir(), [], join(tmpdir(), "result"), join(tmpdir(), "output"), "worker",
       undefined, true, undefined, () => { events.push("creation-attempted"); },
       undefined, undefined, undefined, undefined, { identity: TEST_HEADLESS_IDENTITY, sessionRuntimeDir: rtDir });
     expect(events).toEqual(["probe", "creation-attempted", "create"]);

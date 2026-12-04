@@ -1,13 +1,12 @@
+import { scopedMkdtemp } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -17,7 +16,7 @@ const AUDIT_CLI = fileURLToPath(
 );
 
 function makeSandbox(t, prefix = "audit-identity-") {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
+  const dir = scopedMkdtemp(prefix, process.cwd(), "tests");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }

@@ -4,6 +4,7 @@ import {
   type RemoteEventEnvelope,
 } from "./protocol-local.js";
 
+import { scrubCallerSessionEnv } from "./caller-session-env.js";
 import { resolveProfile, withResume, type ProfileConfig } from "./profiles.js";
 import { nodePtySpawner, type PtyHandle, type PtySpawner } from "./pty.js";
 import { publishAttachReset } from "./native-terminal/attach-recovery.js";
@@ -115,6 +116,8 @@ export async function run(options: RunOptions): Promise<RunResult> {
     delete childEnv.ANTHROPIC_BASE_URL;
     delete childEnv.ANTHROPIC_AUTH_TOKEN;
   }
+  // Caller-session markers never reach the launched CLI (caller-session-env.ts).
+  scrubCallerSessionEnv(childEnv, options.profile);
 
   const handle = spawner({
     command: profile.command,

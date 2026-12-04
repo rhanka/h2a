@@ -43,7 +43,11 @@ export async function captureBaseline() {
         page.on('pageerror', e => errors.push(e.message));
         page.on('request', r => { if (/^https?:/.test(r.url())) network.push(r.url()); });
         await page.goto(pathToFileURL(fileURLToPath(file)).href);
-        await page.locator('[data-renderer="r7"][data-active="wide"] [data-variant="wide"] .ds-diagram-svg, [data-renderer="r7"][data-active="narrow"] [data-variant="narrow"] .ds-diagram-svg, [data-renderer="r7"][data-active="phone"] [data-variant="phone"] .ds-diagram-svg').first().waitFor({ state: 'visible' });
+        for (const host of await page.locator('[data-focus-diagram]').all()) {
+          await host.scrollIntoViewIfNeeded();
+          await host.locator('.focus-diagram-expanded > .focus-diagram-view:visible > svg').waitFor({ state: 'visible' });
+        }
+        await page.evaluate(() => scrollTo(0, 0));
         await page.evaluate(() => document.fonts.ready);
         const observation = await observe(page);
         assert.equal(observation.glossaryFolded, true); assert.equal(observation.overflow, false);
@@ -54,7 +58,7 @@ export async function captureBaseline() {
       }
     }
     writeFileSync(new URL('baseline.json', fixtureRoot), JSON.stringify({ renderer: 'Svelte', widths: dimensions, height: 1000,
-      theme: 'entropic/light', glossary: 'folded', numberedFlows: false, profiles: ['generic@1', 'process@1'],
+      theme: 'entropic/light', glossary: 'folded', numberedFlows: false, profiles: ['archimate@2'],
       report: 'Validated decision dossier; this baseline defines no ReportDocument schema or report mode.',
       pins: JSON.parse(readFileSync(new URL('../package.json', import.meta.url))).dependencies }, null, 2) + '\n');
   } finally { await browser.close(); }

@@ -1,9 +1,9 @@
 #!/usr/bin/env node
+import { scopedMkdtemp } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 // npm run build && node scripts/uat-h2a-run-launch.mjs [--mcp-delay-ms=45000]
 // Uses real provider CLIs. Each campaign owns its PTY host, bus and witnesses.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createH2aRunLauncher, executeH2aRun, executeH2aRunWithAsyncSpawn } from "../packages/h2a/dist/runtime/mcp/agent-launch.js";
@@ -51,7 +51,7 @@ if (process.argv.includes("--launch")) {
 } else {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const campaign = join(root, "tmp", `launch-uat-${Date.now()}`);
-  const socketDir = mkdtempSync(join(tmpdir(), "h2a-launch-uat-"));
+  const socketDir = scopedMkdtemp("h2a-launch-uat-", process.cwd(), "tools");
   const socket = join(socketDir, "host.sock");
   const wrappers = join(campaign, "bin");
   mkdirSync(wrappers, { recursive: true });

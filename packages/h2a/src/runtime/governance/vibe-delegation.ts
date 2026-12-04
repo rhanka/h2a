@@ -1,0 +1,71 @@
+import { realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { effectiveOrgInstances } from "../../org.js";
+import { canonicalAddress, listPresence } from "../local-files/index.js";
+import { localSessionOwner } from "../local-files/presence.js";
+import { createLocalStore } from "../local-files/store.js";
+import type { H2ASession } from "../../session.js";
+import { conductorFor } from "./conductor.js";
+
+const REFUSAL = "Vibe headless requires a live conductor or swarm (CONTROL) authorized in the target workspace";
+
+function processAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return false;
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+}
+
+function checkDelegation(root: string, lane: string, main: string, ownsSession: (session: H2ASession) => boolean): void {
+  const candidates = listPresence(root, { sweep: false }).filter(session => {
+    if (!session.workspace?.path || !ownsSession(session)) return false;
+    try {
+      const path = realpathSync(session.workspace.path);
+      return path === lane || path === main;
+    } catch { return false; }
+  });
+  const instances = new Set(candidates.map(session => canonicalAddress(session.instance)));
+  if (instances.size !== 1) throw new Error(REFUSAL);
+  const instance = [...instances][0];
+  if (candidates.some(session => {
+    const elected = conductorFor({ root, workspaceId: session.workspace!.id }).conductor;
+    return elected !== null && canonicalAddress(elected) === instance;
+  })) return;
+  // CONTROL is the registered swarm role used by the central MCP policy.
+  const store = createLocalStore({ root, allowVersionMismatch: true, initialize: false });
+  const swarm = effectiveOrgInstances(store.listInstances(), store.listOrgMembership()).some(entry =>
+    canonicalAddress(entry.instance) === instance && entry.roles.includes("CONTROL"));
+  if (!swarm) throw new Error(REFUSAL);
+}
+
+/**
+ * Sessions already living in the lane. A headless run is dispatched to a whole
+ * worktree, so an interactive session there is an occupant the reservation must
+ * refuse: two Vibe processes would otherwise share one `.tmp`, one run tree and
+ * one MCP-free premise.
+ */
+export function liveWorkspaceSessions(root: string, lane: string): readonly string[] {
+  let canonical: string;
+  try { canonical = realpathSync(lane); } catch { return []; }
+  return listPresence(root, { sweep: false }).filter(session => {
+    if (!session.workspace?.path) return false;
+    try { if (realpathSync(session.workspace.path) !== canonical) return false; } catch { return false; }
+    if (session.mirroredAt !== undefined) return false;
+    return session.pid === undefined || processAlive(session.pid);
+  }).map(session => session.sessionId);
+}
+
+export function authorizeMcpVibeDelegation(root: string, lane: string, main: string, caller?: {
+  delegatorInstance: string;
+  delegatorTmuxSession: string;
+}): void {
+  if (!caller) throw new Error(REFUSAL);
+  checkDelegation(root, lane, main, session => session.mirroredAt === undefined &&
+    canonicalAddress(session.instance) === canonicalAddress(caller.delegatorInstance) &&
+    (session.launchContext?.nativePty?.session ?? session.launchContext?.tmux?.session) === caller.delegatorTmuxSession);
+}
+
+export function authorizeCliVibeDelegation(lane: string, main: string): void {
+  const root = process.env.H2A_ROOT || join(homedir(), "h2a-workspace", ".h2a");
+  checkDelegation(root, lane, main, localSessionOwner(process.env));
+}

@@ -847,6 +847,7 @@ test("end-to-end 0.98.11 -> 0.98.12-rc.1 -> 0.98.12 release train simulation on 
   for (const scriptRel of [
     "scripts/release.mjs",
     "scripts/release-candidate.mjs",
+    "packages/h2a-runtime/src/scoped-temp.mjs",
     "scripts/rehearsal-version.mjs",
     "scripts/check-lockstep-versions.mjs",
     "scripts/check-plugin-version.mjs"

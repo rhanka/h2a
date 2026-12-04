@@ -1,15 +1,16 @@
+import { scopedMkdtemp } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 /** Candidate packaging only. Hosted compilation is owned by cluster-mesh (L2). */
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync, readdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { tmpdir } from 'node:os';
 const kit = fileURLToPath(new URL('../packages/h2a/focus-kit/', import.meta.url));
 const root = join(kit, 'vue');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const read = name => readFileSync(join(kit, name), 'utf8');
 const inputs = ['vue/package.json', 'vue/package-lock.json', ...readdirSync(root).filter(n => /\.(vue|js)$/.test(n)).sort().map(n => `vue/${n}`),
-  'src/style.css', 'src/evidence-search.js', '../../focus/src/render/presentation.ts', '../../focus-interactive/src/response-line.ts', '../../focus/src/render/evidence.ts',
+  'package-lock.json', 'src/style.css', 'src/evidence-search.js', 'src/takeaway.js', '../../focus/src/render/prose.ts', '../../focus/src/render/markdown-table.ts',
+  '../../focus/src/validation/readability.ts', '../../focus/src/validation/index.ts', '../../focus/src/render/presentation.ts', '../../focus-interactive/src/response-line.ts', '../../focus/src/render/evidence.ts',
   '../../focus/src/validation/evidence-bytes.ts', '../../../scripts/build-focus-vue.mjs'];
 const sources = () => Object.fromEntries(inputs.map(n => [n, hash(read(n))]));
 if (process.argv.includes('--check')) {
@@ -20,17 +21,18 @@ if (process.argv.includes('--check')) {
 } else {
   // Reject the tempting older-package overrides: they omit mandatory host exports.
   for (const [name, version] of Object.entries({ vue: '3.6.0-rc.15', '@vue/compiler-sfc': '3.6.0-rc.15',
-    '@sentropic/design-system-vue': '0.42.0-next.0', '@sentropic/diagram-canvas': '0.8.0', '@sentropic/design-system-themes': '0.16.1', '@sentropic/design-system-tokens': '0.16.1', '@sentropic/diagram-core': '0.6.1' })) {
+    '@sentropic/design-system-vue': '0.45.0-next.0', '@sentropic/diagram-canvas': '0.11.0', '@sentropic/design-system-themes': '0.19.0', '@sentropic/design-system-tokens': '0.19.0', '@sentropic/diagram-core': '0.8.0' })) {
     let installed;
     try { installed = JSON.parse(readFileSync(join(root, 'node_modules', name, 'package.json'))).version; } catch { /* Report the missing public package only. */ }
     if (installed !== version) throw new Error(`Vue dependency closure unavailable: requires ${name}@${version}`);
   }
   const { build } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')));
   const { default: vue } = await import(pathToFileURL(join(root, 'node_modules/@vitejs/plugin-vue/dist/index.mjs')));
-  const staging = mkdtempSync(join(tmpdir(), 'focus-vue-'));
+  const staging = scopedMkdtemp('focus-vue-', process.cwd(), "tools");
   try {
     const result = await build({ root, configFile: false, plugins: [vue()],
       define: { 'process.env.NODE_ENV': JSON.stringify('production') }, resolve: { dedupe: ['vue'] },
+      esbuild: { supported: { 'template-literal': false } },
       build: { outDir: staging, emptyOutDir: true, target: 'es2022', minify: true, cssCodeSplit: false,
         lib: { entry: join(root, 'main.js'), name: 'FocusVue', formats: ['iife'], fileName: () => 'renderer.js' },
         rollupOptions: { output: { inlineDynamicImports: true } } } });

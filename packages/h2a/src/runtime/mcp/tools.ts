@@ -1,3 +1,4 @@
+import { BROWSER_TOOL_DESCRIPTORS } from "../browser/tools.js";
 import { H2A_CLI_MCP_TOOL_NAMES } from "../../mcp.js";
 import { TRACK_READ_TOOL_DESCRIPTORS } from "@sentropic/track/mcp";
 import { NATIVE_QUESTION_GUIDANCE } from "../../hosts/native-questions.js";
@@ -122,6 +123,22 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
     inputSchema: {
       type: "object",
       properties: {},
+      additionalProperties: false
+    }
+  },
+  {
+    name: "h2a_identity_quarantine",
+    description: "Inspect identity commit slots in this MCP store. Dry-run by default. " +
+      "Apply requires an explicit owner-signed identity.quarantine grant for the live MCP signer. " +
+      "Without slots, apply moves redundant slots. Name poisoned slots explicitly to move them. " +
+      "Selected files keep their bytes and a signed audit records the move.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        apply: { type: "boolean", default: false },
+        slots: { type: "array", minItems: 1, maxItems: 256, uniqueItems: true,
+          items: { type: "string", pattern: "^[0-9a-f]{32}\\.(genesis|[0-9a-f]{64})\\.json$" } }
+      },
       additionalProperties: false
     }
   },
@@ -764,9 +781,69 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
     }
   },
   {
+    name: "h2a_trust",
+    description: "Approve exact folder trust in the signed conductor's workspace or a registered internal worktree.",
+    inputSchema: {
+      type: "object", additionalProperties: false, required: ["workspace", "profile", "reason"],
+      properties: { workspace: { type: "string" }, profile: { type: "string", enum: ["codex", "muse", "claude", "vibe", "agy"] }, reason: { type: "string" } }
+    }
+  },
+  {
+    name: "h2a_subcontractor_hooks",
+    description: "List Codex workspace hooks and their diffs, approve or refuse a listed digest, or activate it with a separate grant.",
+    inputSchema: {
+      type: "object", additionalProperties: false, required: ["action", "workspace", "reason"],
+      properties: {
+        action: { type: "string", enum: ["list", "approve", "refuse", "activate"] }, workspace: { type: "string" }, reason: { type: "string" },
+        key: { type: "string" }, digest: { type: "string" }
+      }
+    }
+  },
+  {
+    name: "h2a_subcontractor_seats",
+    description: "Read the common reserve or request and release a scoped seat. Only the signed Swarm operator may apply requests.",
+    inputSchema: {
+      type: "object", additionalProperties: false, required: ["action", "reason"],
+      properties: {
+        action: { type: "string", enum: ["read", "request", "release", "apply"] }, reason: { type: "string" }, workspace: { type: "string" },
+        lease: { type: "string" }, name: { type: "string" }, profile: { type: "string", enum: ["codex", "muse", "claude", "vibe", "agy"] },
+        units: { type: "integer", minimum: 1 }
+      }
+    }
+  },
+  {
+    name: "h2a_subcontractor_launch",
+    description: "Launch an admitted Codex subcontractor with its assigned seat, exact native folder trust and activated hook digests.",
+    inputSchema: {
+      type: "object", additionalProperties: false, required: ["workspace", "lease", "prompt", "reason"],
+      properties: { workspace: { type: "string" }, lease: { type: "string" }, prompt: { type: "string" }, reason: { type: "string" } }
+    }
+  },
+  {
+    name: "h2a_subcontractor_audit",
+    description: "Read the caller's workspace journal or, with the signed Swarm control grant, the workstation journal.",
+    inputSchema: {
+      type: "object", additionalProperties: false, required: ["reason"],
+      properties: {
+        reason: { type: "string" }, workspace: { type: "string" }, workstation: { type: "boolean" },
+        limit: { type: "integer", minimum: 1, maximum: 200 }, before: { type: "string" }
+      }
+    }
+  },
+  {
+    name: "h2a_doctor_no_tmp",
+    description: "Read-only check for processes and files using /tmp in the MCP startup workspace and its Git lanes. Returns OK, OFFENDERS or UNAVAILABLE. Same scope and output as h2a doctor no-tmp.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "h2a_workspace_lanes",
+    description: "Read workspace lane states and count observed dependency installations in the MCP workspace.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
     name: "h2a_run",
     description:
-      "Launch one background Claude, Codex, AGY, Muse or Vibe agent in an existing workspace through the canonical h2a run runtime. AGY, Muse and Vibe are direct (no llm-mesh gateway); AGY supports run-once mode through stream-json stdin/output. Claude models use a reserved review/challenge pool; build requires allowClaudeBuild:true. Quota failures never retry or fall back; repeat the same name to read a headless completion. Muse is interactive/background only (muse exec has no stdin prompt contract, so headless is rejected); Vibe is interactive/background only (vibe -p takes the prompt as argv, and prompts are never serialized into argv, so headless is rejected). Responds within 50 seconds: returns verified session metadata when finished, otherwise {state:\"launching\",launchId,retrySafe:false} while the server continues launching. Repeat h2a_run with the same name to read its current state; that name is idempotent for this MCP server lifetime, including after completion or caller cancellation, and never launches or delivers the brief again. Never creates a branch or worktree.\n\n" + NATIVE_QUESTION_GUIDANCE,
+      "Launch one background Claude, Codex, AGY, Muse or Vibe agent in an existing workspace through the canonical h2a run runtime. AGY, Muse and Vibe are direct (no llm-mesh gateway); AGY supports run-once mode through stream-json stdin/output; Muse supports run-once mode through exec --prompt-file (0600 run-state file, never argv) + --json + --approval-mode never with supervisor-owned isolation. Claude models use a reserved review/challenge pool; build requires allowClaudeBuild:true. Quota failures never retry or fall back; repeat the same name to read a headless completion. Vibe delegated builds run headless by default in a dedicated linked Git worktree with an authorized conductor or swarm, MCP disabled and a worktree-local temp directory. Pass headless:false for an interactive Vibe session. Responds within 50 seconds: returns verified session metadata when finished, otherwise {state:\"launching\",launchId,retrySafe:false} while the server continues launching. Repeat h2a_run with the same name to read its current state; that name is idempotent for this MCP server lifetime, including after completion or caller cancellation, and never launches or delivers the brief again. Never creates a branch or worktree.\n\n" + NATIVE_QUESTION_GUIDANCE,
     inputSchema: {
       type: "object",
       properties: {
@@ -785,7 +862,7 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
           minLength: 1,
           maxLength: 65536,
           description:
-            "Initial prompt. Forwarded on stdin and never serialized into agent argv."
+            "Initial prompt. Never serialized into agent argv (stdin for Claude/Codex/AGY, 0600 run-state prompt file for Muse or Vibe headless)."
         },
         background: { type: "boolean", const: true },
         gateway: {
@@ -795,9 +872,11 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
         },
         headless: {
           type: "boolean",
-          description: "Run once; AGY maps this to stream-json input/output and keeps the prompt on stdin. Muse rejects headless (muse exec has no stdin prompt contract). Vibe rejects headless (vibe -p takes the prompt as argv; prompts are never serialized into argv)."
+          description: "Run once; AGY maps this to stream-json input/output and keeps the prompt on stdin; Muse maps this to exec --prompt-file (0600 run-state file) + --json + --approval-mode never with supervisor-owned isolation. Vibe uses --prompt-file, streaming output and a bounded watchdog."
         },
         h2aSidecar: { type: "boolean" },
+        idleTimeoutMs: { type: "integer", minimum: 1000, maximum: 899999, description: "Headless Vibe idle watchdog delay. Defaults to 120000 ms. Independent of maxDurationMs: a run may idle up to this delay many times inside its total budget." },
+        maxDurationMs: { type: "integer", minimum: 1, maximum: 10800000, description: "Headless Vibe total run budget in milliseconds. Defaults to 3600000 (60 min) for role build. The hard ceiling is 10800000 (180 min) and longer or non-positive values are refused. Independent of idleTimeoutMs; the effective limit is reported in result.json and in every repeated h2a_run status." },
         agent: {
           type: "string",
           pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$",
@@ -1019,6 +1098,30 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
       properties: {},
       additionalProperties: false
     }
+  },
+  {
+    name: "h2a_central_status",
+    description:
+      "Shared MCP central status (read-only): running generation, attachments, durable operator pause, and the passive version drift of an unmanaged npm -g install (servedVersion = version the central process runs, installedVersion = version now on disk, driftDetected, entry digests), plus any unmanaged handover in progress. Same data as the `h2a central status` CLI verb.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false
+    }
+  },
+  {
+    name: "h2a_central_handover",
+    description:
+      "Sanctioned handover of the shared MCP central to the installed npm -g version without closing host stdio sessions (quiesce-and-swap). mode \"check\" (default, open to every caller): physical double-pass and isolated precheck of the installed payload; the running central is never touched. mode \"execute\": restricted to callers registered with an allowed role (default CONTROL, e.g. swarm; setting h2a.central.handoverExecute) and to the owner CLI `h2a central handover`; returns {state:\"handover_scheduled\",handoverId} at once while a detached coordinator drains admitted work (deferred_busy past drainTimeoutMs), swaps to the installed version and rolls back to the running central on any failure. Never writes the operator pause. mode \"status\": the durable trace of handoverId (or of the active one) plus central status. Calls issued during the swap window wait, or receive a retry-safe not_started refusal.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        mode: { type: "string", enum: ["check", "execute", "status"] },
+        handoverId: { type: "string", maxLength: 128 },
+        drainTimeoutMs: { type: "integer", minimum: 50, maximum: 120000 }
+      },
+      additionalProperties: false
+    }
   }
 ];
 
@@ -1029,6 +1132,7 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
  */
 export const H2A_CLI_MCP_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
   ...H2A_COORDINATION_TOOL_DESCRIPTORS,
+  ...BROWSER_TOOL_DESCRIPTORS,
   ...TRACK_READ_TOOL_DESCRIPTORS.map((tool) => ({
     name: tool.name,
     description: tool.description,

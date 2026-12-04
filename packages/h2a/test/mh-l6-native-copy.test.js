@@ -8,7 +8,8 @@ const test = (name, body) => { if (!process.env.MH_L6_CASE || process.env.MH_L6_
 async function fixture(t) {
   const root = fs.mkdtempSync(join(tmpdir(), 'mh-l6-native-copy-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const files = ['scripts/build-release-native.mjs', 'scripts/prepare-workspace-native.mjs', 'scripts/release/native-toolchain.lock.json', 'scripts/release/artifacts/node-pty-linux-x64-gnu-napi8.tgz', 'packages/h2a/src/runtime/handover/wire.js'];
+  const files = ['scripts/build-release-native.mjs', 'scripts/prepare-workspace-native.mjs', 'scripts/release/native-toolchain.lock.json', 'scripts/release/artifacts/node-pty-linux-x64-gnu-napi8.tgz', 'packages/h2a/src/runtime/handover/wire.js',
+    'packages/h2a-runtime/src/scoped-temp.mjs'];
   for (const path of files) { fs.mkdirSync(join(root, path, '..'), { recursive: true }); fs.copyFileSync(new URL('../../../' + path, import.meta.url), join(root, path)); }
   fs.writeFileSync(join(root, 'package.json'), '{"type":"module"}');
   const { copyReleaseNative } = await import(pathToFileURL(join(root, files[0])));

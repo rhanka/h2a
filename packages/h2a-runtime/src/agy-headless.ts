@@ -1,3 +1,4 @@
+import { assertWorkPath, scopedLaunchEnv } from "./scoped-temp.mjs";
 import { spawn } from "node:child_process";
 import { createWriteStream, existsSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -50,6 +51,9 @@ export async function runAgyHeadless(options: {
   command: string; args: string[]; model: string; resultPath: string; logPath: string;
   promptFile?: string | undefined; outputFile?: string | undefined;
 }): Promise<Record<string, unknown>> {
+  for (const path of [options.resultPath, options.logPath, options.promptFile, options.outputFile]) {
+    if (path) assertWorkPath(path);
+  }
   const priorOutput = options.outputFile && existsSync(options.outputFile) ? statSync(options.outputFile) : undefined;
   const input = options.promptFile ? readFileSync(options.promptFile) : undefined;
   if (options.promptFile) unlinkSync(options.promptFile);
@@ -109,7 +113,7 @@ export async function runAgyHeadless(options: {
     return { exitCode: 2, result: { state: "failed", exitCode: 2 } };
   }
   const completion = await new Promise<{ exitCode: number; spawnError?: string }>((done) => {
-    const child = spawn(options.command, options.args, { shell: false, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(options.command, options.args, { env: { ...process.env, ...scopedLaunchEnv(process.env, process.cwd(), process.env.H2A_TEMP_SCOPE ?? "agy") }, shell: false, stdio: ["pipe", "pipe", "pipe"] });
     const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
     const forward = (signal: NodeJS.Signals) => { child.kill(signal); };
     for (const signal of signals) process.on(signal, forward);

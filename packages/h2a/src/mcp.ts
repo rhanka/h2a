@@ -1,8 +1,11 @@
+import { BROWSER_TOOL_NAMES } from "./runtime/browser/tools.js";
+
 export const H2A_CLI_MCP_TOOL_NAMES = [
   "h2a_register_instance",
   "h2a_discover_instances",
   "h2a_read_payload",
   "h2a_identity_status",
+  "h2a_identity_quarantine",
   "h2a_open_negotiation",
   "h2a_offer",
   "h2a_counteroffer",
@@ -36,7 +39,14 @@ export const H2A_CLI_MCP_TOOL_NAMES = [
   "h2a_conductor_release",
   "h2a_conductor_launch_check",
   "h2a_conductor_launch",
+  "h2a_doctor_no_tmp",
+  "h2a_workspace_lanes",
   "h2a_run",
+  "h2a_trust",
+  "h2a_subcontractor_hooks",
+  "h2a_subcontractor_seats",
+  "h2a_subcontractor_launch",
+  "h2a_subcontractor_audit",
   "h2a_focus_build",
   "h2a_focus_submit_build",
   "h2a_focus_build_result",
@@ -54,6 +64,11 @@ export const H2A_CLI_MCP_TOOL_NAMES = [
   "h2a_remote_status",
   "h2a_remote_off",
   "h2a_remote_kill",
+  // Sanctioned unmanaged central handover: status/check are reads; execute is
+  // role-guarded (h2a.central.handoverExecute, default CONTROL only).
+  "h2a_central_status",
+  "h2a_central_handover",
+  ...BROWSER_TOOL_NAMES,
   // Track's read-only tool surface is composed into the selected h2a endpoint.
   // Keep this list aligned with @sentropic/track's exported descriptors.
   "track_report",

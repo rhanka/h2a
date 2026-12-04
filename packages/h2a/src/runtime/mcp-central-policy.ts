@@ -1,11 +1,6 @@
 /**
- * Registry-bridge shared-central attachment admission (LOT-3): the single
- * decision point for whether a bridge serve may attach to central. Requires
- * qualified Claude (linux host, explicit claude, no sidecar instance, live
- * session) AND an enabled central with a local protocol-2 marker pinned to
- * the served root. Instance (sidecar) requests are never admitted here: they
- * stay on stdio and the lane policy admits them per connection, if at all.
- * Anything else is refused by the caller — never substituted.
+ * Shared central admission is still the default Claude route. Codex enters the
+ * shared central only from a managed h2a native launch.
  */
 export interface BridgeCentralAdmissionDiagnosis {
   admitted: boolean;
@@ -37,11 +32,12 @@ export function diagnoseBridgeCentralAttachment(
       remediation: "use a stdio-capable profile on non-linux platforms"
     };
   }
-  if (flags.host !== "claude") {
+  const managedCodex = flags.host === "codex" && readNativeLaunchPresence("codex", key => env[key]);
+  if (flags.host !== "claude" && !managedCodex) {
     return {
       admitted: false,
       condition: 1,
-      reason: `condition 1 failed (host=${flags.host ?? "unset"}; shared-central bridge attachment requires --host claude)`,
+      reason: `condition 1 failed (host=${flags.host ?? "unset"}; shared-central bridge attachment requires --host claude or a managed Codex launch)`,
       remediation: "pass --host claude for shared-central bridge attachment"
     };
   }
@@ -53,7 +49,7 @@ export function diagnoseBridgeCentralAttachment(
       remediation: "omit --instance to attach to shared-central"
     };
   }
-  if (!env.CLAUDE_CODE_SESSION_ID?.trim()) {
+  if (flags.host === "claude" && !env.CLAUDE_CODE_SESSION_ID?.trim()) {
     return {
       admitted: false,
       condition: 2,
@@ -164,6 +160,7 @@ export function bridgeCentralAttachmentAdmitted(
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
+import { readNativeLaunchPresence } from "./identity/resolver.js";
 import { readState } from "./handover/state.js";
 import { centralMcpMarkerPath, centralStateDirectory, readCentralMcpMarker } from "./mcp-central-discovery.js";
 import { qualifiedHostInitialize, isSupportedCentralHost, claudeQualificationManifest, type ClaudeQualificationManifest } from "./mcp-central-qualification.js";
@@ -173,10 +170,26 @@ export function centralConfigPath(env: NodeJS.ProcessEnv = process.env): string 
   const parent = join(home, ".config", "sentropic");
   return join(parent, existsSync(join(parent, "h2a")) ? "h2a" : "remote-cli", "config.json");
 }
-export function centralSettings(env: NodeJS.ProcessEnv = process.env): { enabled?: boolean; endpoint?: string } {
+
+/**
+ * `h2a.central` settings. Unmanaged handover keys (owner decisions, defaults A):
+ * - `autoHandover` (default false): idle auto-handover once the drift is stable
+ *   for `autoHandoverStableMs` (default 60000) and the drain is complete.
+ * - `handoverExecute` (default "control"): which MCP callers may execute a
+ *   handover; "control" = instances registered with role CONTROL (swarm),
+ *   "conductor" = also any registered CONDUCTOR. The owner CLI is always allowed.
+ */
+export interface CentralSettings {
+  enabled?: boolean;
+  endpoint?: string;
+  autoHandover?: boolean;
+  autoHandoverStableMs?: number;
+  handoverExecute?: "control" | "conductor";
+}
+export function centralSettings(env: NodeJS.ProcessEnv = process.env): CentralSettings {
   const path = centralConfigPath(env);
   try {
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as { h2a?: { central?: { enabled?: boolean; endpoint?: string } } };
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as { h2a?: { central?: CentralSettings } };
     return parsed.h2a?.central ?? {};
   } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return {}; throw new Error(`cannot read central configuration ${path}: ${(error as Error).message}`); }
 }

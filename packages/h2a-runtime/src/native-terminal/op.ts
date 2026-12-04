@@ -79,11 +79,26 @@ import { defaultNativeTerminalSocketPath, knownNativeTerminalSocketPaths,
   inspectPrivateNativeTerminalSocket, sameNativeTerminalSocket } from "./socket-path.js";
 import { collectNativeInventory, publicationContenderObserved, readNativeTerminalSuccessor, resolveNativeOwner, type NativeInventory } from "./fleet.js";
 import { renderTerminalScreen } from "./screen.js";
+import { copyWithLocalTools, readPrimaryWithLocalTools } from "./clipboard.js";
+import { openLinkTarget } from "./link-opener.js";
+import {
+  renderSessionRows,
+  selectionText,
+  sgrSequenceFromAttr,
+  type SelectionTerminal,
+  type SessionArea,
+  type SessionPoint,
+  type SessionSelection,
+} from "./session-selection.js";
+import { MAX_LINK_LENGTH, OSC8_CLOSE, linkAt as sessionLinkAt, linkLookupOf, osc8Open, wrappedUrlSpans } from "./session-links.js";
 import {
   RightPanelController,
   buildRightPanelSnapshot,
+  computePanelGeometry,
   resolveRightPanelEnabled,
   resolveRightPanelWidth,
+  type PanelGeometry,
+  type PanelSide,
   type RightPanelSnapshot,
 } from "./right-panel.js";
 import {
@@ -92,7 +107,7 @@ import {
   buildLiveRightPanelSnapshot,
   type BuildLiveRightPanelSnapshotOptions,
 } from "./right-panel-snapshot.js";
-import { readRemoteConfig } from "../config.js";
+import { readRemoteConfig, resolvePanelSide } from "../config.js";
 import {
   CLIENT_TERMINAL_RESET_SEQUENCE,
   enterRawOutputTty,
@@ -110,6 +125,7 @@ import {
   sessionExitCrashEntry,
   type NativeTerminalAttachClient,
 } from "./session-view.js";
+import { CliQuestionWatcher } from "./cli-question.js";
 import {
   runStation,
   type StationCliRequest,
@@ -417,6 +433,12 @@ function nativeDriveInstruction(text: string): string | undefined {
 const delay = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
+const interactiveDelay = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
+
 export type NativeTerminalAttachRuntime = {
   connect(): Promise<NativeTerminalAttachClient>;
   stdin: NodeJS.ReadStream;
@@ -447,7 +469,7 @@ function defaultTerminalRuntime(): Omit<NativeTerminalAttachRuntime, "connect"> 
     stdin: process.stdin,
     stdout: process.stdout,
     now: () => Date.now(),
-    delay,
+    delay: interactiveDelay,
     onResize: (listener) => process.on("SIGWINCH", listener),
     offResize: (listener) => process.removeListener("SIGWINCH", listener),
     saveTerminalReset: publishAttachReset,
@@ -622,13 +644,16 @@ function stationExecH2a(request: StationCliRequest): Promise<StationCliResult> {
         },
       );
       // The child never reads the station terminal; closing the station
-      // never cuts a relaunch in flight.
+      // never cuts a relaunch in flight, and unrefing child stdio pipes lets
+      // `op.js station` exit cleanly on Ctrl-\ even when a relaunch is in flight.
       try {
         child.stdin?.end();
       } catch {
         /* already closed */
       }
       child.unref();
+      (child.stdout as { unref?: () => void } | null)?.unref?.();
+      (child.stderr as { unref?: () => void } | null)?.unref?.();
     } catch (error) {
       done({
         ok: false,
@@ -647,6 +672,9 @@ function defaultStationRuntime(pinnedSocket?: string): StationRuntime {
     connect: (socketPath) => connectExisting(socketPath, false),
     proveAbsent: proveNativeTerminalEndpointAbsent,
     execH2a: stationExecH2a,
+    copyToClipboard: (text) => copyWithLocalTools(text),
+    readPrimarySelection: () => readPrimaryWithLocalTools(),
+    openLink: (url) => openLinkTarget(url),
   };
 }
 
@@ -660,6 +688,7 @@ export type NativeAttachStatusBarOptions = Omit<
 
 export type NativeAttachRightPanelOptions = {
   readonly enabled?: boolean;
+  readonly side?: PanelSide;
   readonly width?: number;
   readonly env?: NodeJS.ProcessEnv;
   readonly snapshot?: RightPanelSnapshot;
@@ -674,6 +703,18 @@ export type NativeAttachRightPanelOptions = {
 const STATUS_BAR_MIN_ROWS = 10;
 const STATUS_BAR_REFRESH_MIN_MS = 1_000;
 const MAX_PENDING_SEQ_LEN = 4_096;
+const MAX_PENDING_OSC_LEN = MAX_PENDING_SEQ_LEN + MAX_LINK_LENGTH;
+const OSC_START = /^(?:\x1b\]|\x9d)/;
+const OSC_END = /[\x07\x18\x1a\x9c\x9d]|\x1b(?:\\|(?=[\s\S]))/g;
+const OSC_OR_SPLIT_ESCAPE = /\x1b\]|\x9d|\x1b$/g;
+
+function oscCommand(body: string): { separator: number; hyperlink: boolean; undecided: boolean } {
+  const separator = body.indexOf(";");
+  // Terminals can ignore C0 controls before the OSC command number.
+  // eslint-disable-next-line no-control-regex
+  const code = (separator < 0 ? body : body.slice(0, separator)).replace(/[\x00-\x1f]/g, "");
+  return { separator, hyperlink: /^0*8$/.test(code), undecided: separator < 0 && /^0*$/.test(code) };
+}
 // Amber/orange background (#7C2D12) with warm light foreground (#FEF3C7), plus 256-color fallback.
 const AMBER_BAR_SGR =
   "\x1b[48;5;166;38;5;231;48;2;124;45;18;38;2;254;243;199m";
@@ -740,6 +781,7 @@ interface HeadlessTerminal {
       };
     };
     readonly coreService: {
+      readonly isCursorHidden?: boolean;
       readonly modes: { readonly insertMode: boolean };
       readonly decPrivateModes: {
         readonly origin: boolean;
@@ -763,60 +805,20 @@ type HeadlessTerminalConstructor = new (options: {
   allowProposedApi: boolean;
 }) => HeadlessTerminal;
 
-function sgrSequenceFromAttr(attr: HeadlessAttrData): string {
-  if (attr.isAttributeDefault()) return "";
-  const codes: string[] = [];
-  if (attr.isBold()) codes.push("1");
-  if (attr.isDim()) codes.push("2");
-  if (attr.isItalic()) codes.push("3");
-  if (attr.isUnderline()) {
-    const style = attr.hasExtendedAttrs() ? attr.getUnderlineStyle() : 1;
-    codes.push(style > 1 ? `4:${style}` : "4");
-  }
-  if (attr.isBlink()) codes.push("5");
-  if (attr.isInverse()) codes.push("7");
-  if (attr.isInvisible()) codes.push("8");
-  if (attr.isStrikethrough()) codes.push("9");
-  if (attr.isOverline()) codes.push("53");
-  if (attr.isFgRGB()) {
-    const c = attr.getFgColor();
-    codes.push(`38;2;${(c >>> 16) & 0xff};${(c >>> 8) & 0xff};${c & 0xff}`);
-  } else if (attr.isFgPalette()) {
-    const c = attr.getFgColor();
-    if (attr.getFgColorMode() === 0x1000000 && c >= 0 && c < 16) {
-      codes.push(String(c < 8 ? 30 + c : 90 + (c - 8)));
-    } else {
-      codes.push(`38;5;${c}`);
-    }
-  }
-  if (attr.isBgRGB()) {
-    const c = attr.getBgColor();
-    codes.push(`48;2;${(c >>> 16) & 0xff};${(c >>> 8) & 0xff};${c & 0xff}`);
-  } else if (attr.isBgPalette()) {
-    const c = attr.getBgColor();
-    if (attr.getBgColorMode() === 0x1000000 && c >= 0 && c < 16) {
-      codes.push(String(c < 8 ? 40 + c : 100 + (c - 8)));
-    } else {
-      codes.push(`48;5;${c}`);
-    }
-  }
-  if (attr.hasExtendedAttrs() && !attr.isUnderlineColorDefault()) {
-    const c = attr.getUnderlineColor();
-    if (attr.isUnderlineColorRGB()) {
-      codes.push(`58;2;${(c >>> 16) & 0xff};${(c >>> 8) & 0xff};${c & 0xff}`);
-    } else if (attr.isUnderlineColorPalette()) {
-      codes.push(`58;5;${c}`);
-    }
-  }
-  return codes.length > 0 ? `\x1b[${codes.join(";")}m` : "";
-}
-
 type StatusBarRightPanelHost = {
   childCols(totalCols: number): number;
+  geometry?(totalCols?: number, totalRows?: number): PanelGeometry;
   isPaintActive(): boolean;
   isOpen(): boolean;
   paint(): void;
 };
+
+/**
+ * Quiet time after session output before the pane links the plain URLs a
+ * wrap cut across rows (the right panel breaks the terminal's soft wraps, so
+ * the terminal would only see the first row of such a URL).
+ */
+const LINKIFY_IDLE_MS = 150;
 
 function formatExactColumns(text: string, cols: number): string {
   const glyphs = Array.from(text);
@@ -855,6 +857,17 @@ class NativeStatusBarController {
     | undefined;
   #xtermCtor: HeadlessTerminalConstructor | undefined;
   #headless: HeadlessTerminal | undefined;
+  /** Pane selection currently highlighted in the session zone. */
+  #paintedSelection: SessionSelection | undefined;
+  /**
+   * OSC 8 hyperlink the session left open at the end of its last output: it
+   * is closed after each relayed chunk (panel and status bar paints never
+   * become part of it) and reopened before the next one.
+   */
+  #openHyperlink: string | undefined;
+  /** Idle pass that links wrapped plain URLs (station-gated). */
+  #linkifyTimer: ReturnType<typeof setTimeout> | undefined;
+  #linkifyGate: (() => boolean) | undefined;
 
   #linkState: NativeStatusBarLinkState = "attached";
   #snapshot: NativeStatusBarSnapshot;
@@ -868,9 +881,12 @@ class NativeStatusBarController {
   #pendingRegionReapply = false;
   #restored = false;
   #pendingSeq = "";
+  #discardingOsc = false;
   #lastGraphicChar = "";
   #observerBanner: string | undefined;
   #sawChildOutputInBatch = false;
+  #childCursorPositioned = false;
+  #lastChildStartCol = 1;
   #rightPanelMarkerProvider:
     | (() => NativeStatusBarRightPanelMarker | undefined)
     | undefined;
@@ -936,11 +952,45 @@ class NativeStatusBarController {
     );
   }
 
+  #panelGeometry(totalCols: number, totalRows?: number): PanelGeometry {
+    if (this.#rightPanel && this.#rightPanel.isPaintActive()) {
+      if (typeof this.#rightPanel.geometry === "function") {
+        return this.#rightPanel.geometry(totalCols, totalRows);
+      }
+      const childCols = Math.max(1, this.#rightPanel.childCols(totalCols));
+      const reserved = Math.max(0, totalCols - childCols);
+      return computePanelGeometry({
+        totalCols,
+        totalRows,
+        panelWidth: reserved,
+        side: "right",
+        enabled: reserved > 0,
+        open: reserved > 0,
+        statusBarActive: this.isActive(),
+        collapsedStripSupported: reserved > 0,
+      });
+    }
+    return computePanelGeometry({
+      totalCols,
+      totalRows,
+      panelWidth: 0,
+      side: "left",
+      enabled: false,
+      open: false,
+      statusBarActive: this.isActive(),
+    });
+  }
+
+  #outerCol(childCol1Based: number, geom: PanelGeometry): number {
+    const maxChild = Math.max(1, geom.childCols);
+    return geom.childColOffset + Math.max(1, Math.min(maxChild, childCol1Based));
+  }
+
   #panelActive(): boolean {
     if (!this.#rightPanel || !this.#rightPanel.isPaintActive()) return false;
     const cols = this.#stdout.columns ?? 0;
     if (cols <= 0) return false;
-    return this.#rightPanel.childCols(cols) < cols;
+    return this.#panelGeometry(cols, this.#stdout.rows).reservedCols > 0;
   }
 
   #containmentActive(): boolean {
@@ -949,7 +999,7 @@ class NativeStatusBarController {
 
   #childCols(totalCols: number): number {
     if (!this.#panelActive()) return totalCols;
-    return Math.max(1, this.#rightPanel!.childCols(totalCols));
+    return Math.max(1, this.#panelGeometry(totalCols, this.#stdout.rows).childCols);
   }
 
   childRows(): number | undefined {
@@ -961,11 +1011,18 @@ class NativeStatusBarController {
   onRightPanelGeometryChange(): void {
     const totalCols = this.#stdout.columns ?? 0;
     const totalRows = this.#stdout.rows ?? 0;
+    const geom = this.#panelGeometry(totalCols, totalRows || undefined);
+    if (geom.childStartCol !== this.#lastChildStartCol) {
+      this.#lastChildStartCol = geom.childStartCol;
+      this.#childCursorPositioned = false;
+    }
     if (totalCols > 0 && totalRows > 0 && this.#containmentActive()) {
       const childCols = this.#childCols(totalCols);
       const childRows = this.isActive() ? totalRows - 1 : totalRows;
       this.#ensureHeadless(childCols, childRows);
     }
+    // The session redraws at its new size: a highlight is forgotten.
+    this.#paintedSelection = undefined;
     if (this.isActive()) {
       this.paint(true);
     }
@@ -975,9 +1032,10 @@ class NativeStatusBarController {
     const totalCols = this.#stdout.columns ?? 0;
     const totalRows = this.#stdout.rows ?? 0;
     if (totalCols <= 0 || totalRows <= 0) return "";
-    const childCols = this.#childCols(totalCols);
+    const geom = this.#panelGeometry(totalCols, totalRows);
+    const childCols = Math.max(1, geom.childCols);
     const childRows = this.isActive() ? totalRows - 1 : totalRows;
-    return this.#restoreStateFromHeadless(childCols, childRows);
+    return this.#restoreStateFromHeadless(childCols, childRows, geom);
   }
 
   #ensureHeadless(cols: number, childRows: number): HeadlessTerminal | undefined {
@@ -1092,18 +1150,26 @@ class NativeStatusBarController {
   onResize(): void {
     const totalCols = this.#stdout.columns ?? 0;
     const totalRows = this.#stdout.rows ?? 0;
+    const geom = this.#panelGeometry(totalCols, totalRows || undefined);
+    if (geom.childStartCol !== this.#lastChildStartCol) {
+      this.#lastChildStartCol = geom.childStartCol;
+      this.#childCursorPositioned = false;
+    }
     if (totalCols > 0 && totalRows > 0 && this.#containmentActive()) {
       this.#ensureHeadless(
         this.#childCols(totalCols),
         this.isActive() ? totalRows - 1 : totalRows,
       );
     }
+    // The session redraws at its new size: a highlight is forgotten.
+    this.#paintedSelection = undefined;
     this.paint(true);
   }
 
   flushAfterOutputBatch(): void {
     const hadChildOutput = this.#sawChildOutputInBatch;
     this.#sawChildOutputInBatch = false;
+    if (hadChildOutput) this.#scheduleLinkify();
     if (this.#pendingSeq.length > 0) return;
     if (
       this.isActive() &&
@@ -1129,9 +1195,17 @@ class NativeStatusBarController {
   }
 
   flushPendingSequence(): string {
-    if (this.#pendingSeq.length === 0) return "";
-    const pending = this.#pendingSeq;
-    this.#pendingSeq = "";
+    if (this.#pendingSeq.length === 0 || this.#discardingOsc) return "";
+    const splitEscape = this.#pendingSeq.endsWith("\x1b");
+    const pending = splitEscape ? this.#pendingSeq.slice(0, -1) : this.#pendingSeq;
+    this.#pendingSeq = splitEscape ? "\x1b" : "";
+    const oscStart = OSC_START.exec(pending);
+    if (oscStart) {
+      const { hyperlink, undecided } = oscCommand(pending.slice(oscStart[0].length));
+      if (!hyperlink && !undecided) return pending;
+      this.#discardingOsc = true;
+      return "";
+    }
     return pending;
   }
 
@@ -1143,6 +1217,7 @@ class NativeStatusBarController {
     this.#panelDirty = this.#panelActive();
     this.#pendingRegionReapply = false;
     this.#lastGraphicChar = "";
+    this.#childCursorPositioned = false;
     this.#headless?.reset();
     this.paint(true);
     if (this.#panelActive()) {
@@ -1152,6 +1227,9 @@ class NativeStatusBarController {
   }
 
   dispose(): void {
+    if (this.#linkifyTimer !== undefined) clearTimeout(this.#linkifyTimer);
+    this.#linkifyTimer = undefined;
+    this.#linkifyGate = undefined;
     this.#headless?.dispose();
     this.#headless = undefined;
   }
@@ -1183,11 +1261,18 @@ class NativeStatusBarController {
     return seq;
   }
 
-  #restoreStateFromHeadless(cols: number, childRows: number): string {
+  #restoreStateFromHeadless(
+    cols: number,
+    childRows: number,
+    geom?: PanelGeometry,
+  ): string {
     const headless = this.#headless;
-    if (!headless) return "\x1b[1;1H\x1b[0m";
     const totalCols = this.#stdout.columns ?? cols;
-    const hasRightMargin = cols < totalCols;
+    const g = geom ?? this.#panelGeometry(totalCols, this.#stdout.rows);
+    this.#childCursorPositioned = true;
+    const childStartCol = g.childStartCol || 1;
+    if (!headless) return `\x1b[1;${childStartCol}H\x1b[0m`;
+    const hasHorizontalMargin = g.reservedCols > 0;
     const core = headless._core;
     const buf = core._bufferService.buffer;
     const originMode = core.coreService.decPrivateModes.origin === true;
@@ -1196,11 +1281,12 @@ class NativeStatusBarController {
     const top = Math.min(childRows - 1, Math.max(1, buf.scrollTop + 1));
     const row = Math.min(childRows, Math.max(1, buf.y + 1));
     const col = Math.min(cols, Math.max(1, buf.x + 1));
+    const outerCol = this.#outerCol(col, g);
     const targetRow = originMode ? Math.max(1, row - top + 1) : row;
     const originPrefix = originMode ? "\x1b[?6h" : "";
     const insertSuffix = insertMode ? "\x1b[4h" : "";
 
-    if (!hasRightMargin && buf.x >= cols && !insertMode) {
+    if (!hasHorizontalMargin && buf.x >= cols && !insertMode) {
       const line = headless.buffer.active.getLine(buf.ybase + buf.y);
       if (line) {
         let startCol = cols;
@@ -1217,10 +1303,10 @@ class NativeStatusBarController {
         }
       }
     }
-    return `${originPrefix}\x1b[${targetRow};${col}H\x1b[0m${activeSgr}${insertSuffix}`;
+    return `${originPrefix}\x1b[${targetRow};${outerCol}H\x1b[0m${activeSgr}${insertSuffix}`;
   }
 
-  #reapplyScrollRegionAndState(cols: number, childRows: number): string {
+  #reapplyScrollRegionAndState(cols: number, childRows: number, geom?: PanelGeometry): string {
     if (!this.isActive()) return "";
     const buf = this.#headless?._core._bufferService.buffer;
     const top = Math.min(childRows - 1, Math.max(1, (buf?.scrollTop ?? 0) + 1));
@@ -1228,13 +1314,13 @@ class NativeStatusBarController {
       childRows,
       Math.max(top + 1, (buf?.scrollBottom ?? childRows - 1) + 1),
     );
-    return `\x1b[?6l\x1b[${top};${bottom}r${this.#restoreStateFromHeadless(cols, childRows)}`;
+    return `\x1b[?6l\x1b[${top};${bottom}r${this.#restoreStateFromHeadless(cols, childRows, geom)}`;
   }
 
-  #flushPendingRegionReapply(cols: number, childRows: number): string {
+  #flushPendingRegionReapply(cols: number, childRows: number, geom?: PanelGeometry): string {
     if (!this.#pendingRegionReapply) return "";
     this.#pendingRegionReapply = false;
-    return this.#reapplyScrollRegionAndState(cols, childRows);
+    return this.#reapplyScrollRegionAndState(cols, childRows, geom);
   }
 
   paint(force = false): void {
@@ -1248,6 +1334,7 @@ class NativeStatusBarController {
       if (this.#wasActive && this.#activeRows >= STATUS_BAR_MIN_ROWS) {
         const currentRows = this.#stdout.rows ?? 1;
         const currentCols = this.#stdout.columns ?? 1;
+        const geom = this.#panelGeometry(currentCols, currentRows);
         const buf = this.#headless?._core._bufferService.buffer;
         const activeSgr = this.#headless
           ? sgrSequenceFromAttr(this.#headless._core._inputHandler._curAttrData)
@@ -1258,7 +1345,7 @@ class NativeStatusBarController {
         );
         const targetCol = Math.min(
           Math.max(1, currentCols),
-          Math.max(1, (buf?.x ?? 0) + 1),
+          this.#outerCol(Math.max(1, (buf?.x ?? 0) + 1), geom),
         );
         // Only clear the previous status row if the terminal did not shrink past it;
         // otherwise \x1b[activeRows;1H\x1b[2K clamps to the new bottom row and erases the child's last line.
@@ -1278,7 +1365,8 @@ class NativeStatusBarController {
 
     const rows = this.#stdout.rows!;
     const cols = this.#stdout.columns!;
-    const childCols = this.#childCols(cols);
+    const geom = this.#panelGeometry(cols, rows);
+    const childCols = Math.max(1, geom.childCols);
     const childRows = rows - 1;
     const headless = this.#ensureHeadless(childCols, childRows);
     const rowsChanged = !this.#wasActive || rows !== this.#activeRows;
@@ -1334,7 +1422,7 @@ class NativeStatusBarController {
       childRows,
       Math.max(top + 1, (buf?.scrollBottom ?? childRows - 1) + 1),
     );
-    const restoreSeq = this.#restoreStateFromHeadless(childCols, childRows);
+    const restoreSeq = this.#restoreStateFromHeadless(childCols, childRows, geom);
     const insertOff = this.#panelActive() ? "\x1b[4l" : "";
     // Publish the status-bar restore receipt BEFORE activating DECSTBM on stdout.
     this.#onBeforeActivate?.();
@@ -1343,37 +1431,263 @@ class NativeStatusBarController {
     );
   }
 
+  /** Session output; a pane selection highlight goes before it is relayed. */
   transformChildOutput(data: string): string {
-    if (data.length > 0) this.#sawChildOutputInBatch = true;
-    if (!this.#containmentActive()) {
-      if (this.#pendingSeq.length > 0) {
-        const flushed = this.#pendingSeq + data;
-        this.#pendingSeq = "";
-        return flushed;
-      }
-      return data;
+    // Live output moves cells: the highlight is removed first.
+    const prefix = this.#paintedSelection ? this.setSessionSelection(undefined) : "";
+    // A hyperlink left open by the previous chunk was closed after it: the
+    // session's text continues inside the same link.
+    const reopen = this.#openHyperlink ?? "";
+    const body = this.#relayChildOutput(data);
+    if (!this.#containmentActive()) this.#openHyperlink = undefined;
+    const close = this.#openHyperlink !== undefined ? OSC8_CLOSE : "";
+    return prefix + (body.length > 0 || close ? reopen : "") + body + close;
+  }
+
+  /**
+   * Link under a cell of the session zone (0-based), from the mirror of the
+   * live screen: its OSC 8 hyperlink, else a plain URL of its logical line
+   * (wrapped rows joined). Raw: the opener validates it.
+   */
+  linkAt(point: SessionPoint): string | undefined {
+    const term = this.#selectionTerminal();
+    const area = this.#sessionArea();
+    if (!term || !area) return undefined;
+    if (point.row < 0 || point.row >= Math.min(area.rows, term.rows)) return undefined;
+    const buf = term.buffer.active;
+    return sessionLinkAt(buf, buf.baseY + point.row, point.col, term.cols, linkLookupOf(term));
+  }
+
+  /**
+   * The station allows the idle linking pass only while it shows this live
+   * session undisturbed (no history, card, selection, switch).
+   */
+  setLinkifyGate(gate: (() => boolean) | undefined): void {
+    this.#linkifyGate = gate;
+    if (!gate && this.#linkifyTimer !== undefined) {
+      clearTimeout(this.#linkifyTimer);
+      this.#linkifyTimer = undefined;
     }
-    if (data.length === 0) return data;
-    const input = this.#pendingSeq.length > 0 ? this.#pendingSeq + data : data;
-    this.#pendingSeq = "";
-    const rows = this.#stdout.rows!;
-    const totalCols = this.#stdout.columns!;
-    const childCols = this.#childCols(totalCols);
-    const childRows = this.isActive() ? rows - 1 : rows;
-    const hasRightMargin = childCols < totalCols;
-    const headless = this.#ensureHeadless(childCols, childRows);
-    if (!headless) return input;
-    const ih = headless._core._inputHandler;
+  }
+
+  #scheduleLinkify(): void {
+    if (!this.#linkifyGate) return;
+    if (this.#linkifyTimer !== undefined) clearTimeout(this.#linkifyTimer);
+    const timer = setTimeout(() => {
+      this.#linkifyTimer = undefined;
+      const frame = this.linkifyWrappedUrls();
+      if (frame) this.#stdout.write(frame);
+    }, LINKIFY_IDLE_MS);
+    timer.unref?.();
+    this.#linkifyTimer = timer;
+  }
+
+  /**
+   * Repaint, as OSC 8 links, the plain URLs of the normal screen that a wrap
+   * cut across rows of the session zone. With a panel beside the session the
+   * terminal sees each row as a separate line: without this, its own
+   * Ctrl+click would open only the first row of the URL. Returns what to
+   * write ("" when there is nothing to link or the station disallows it).
+   */
+  linkifyWrappedUrls(): string {
+    if (!this.#linkifyGate?.()) return "";
+    const term = this.#selectionTerminal();
+    const area = this.#sessionArea();
+    const headless = this.#headless;
+    if (!term || !area || !headless) return "";
+    // A full-screen application keeps its own screen untouched.
+    if (headless.buffer.active.type !== "normal") return "";
+    const totalCols = this.#stdout.columns ?? 0;
+    const geom = this.#panelGeometry(totalCols, this.#stdout.rows);
+    const horizontalMargin = geom.childColOffset > 0 || (geom.reservedCols > 0 && geom.childEndCol < totalCols);
+    if (!horizontalMargin) return "";
+    const buf = term.buffer.active;
+    const rows = Math.min(area.rows, term.rows);
+    const spans = wrappedUrlSpans(buf, buf.baseY, buf.baseY + rows - 1, term.cols).map((span) => ({
+      ...span,
+      row: span.row - buf.baseY,
+    }));
+    if (spans.length === 0) return "";
+    const frame = renderSessionRows(term, area, {
+      fromRow: Math.min(...spans.map((span) => span.row)),
+      toRow: Math.max(...spans.map((span) => span.row)),
+      linkSpans: spans,
+      ...(this.#paintedSelection ? { selection: this.#paintedSelection } : {}),
+    });
+    return `\x1b[?2026h${frame}${this.#liveCursorSequence(area)}\x1b[?2026l`;
+  }
+
+  /**
+   * Paint `selection` (or none) over the live screen: only the rows of the
+   * previous and the new selection are repainted, from the mirror of the
+   * session screen. Returns what to write.
+   */
+  setSessionSelection(selection: SessionSelection | undefined): string {
+    const term = this.#selectionTerminal();
+    const area = this.#sessionArea();
+    const previous = this.#paintedSelection;
+    this.#paintedSelection = selection;
+    if (!term || !area || (!previous && !selection)) return "";
+    const rows = [previous, selection].flatMap((sel) => (sel ? [sel.anchor.row, sel.head.row] : []));
+    const frame = renderSessionRows(term, area, {
+      ...(selection ? { selection } : {}),
+      fromRow: Math.min(...rows),
+      toRow: Math.max(...rows),
+    });
+    return `\x1b[?2026h${frame}${this.#liveCursorSequence(area)}\x1b[?2026l`;
+  }
+
+  /** Exact text under `selection` on the live screen. */
+  selectionText(selection: SessionSelection): string {
+    const term = this.#selectionTerminal();
+    return term ? selectionText(term, selection) : "";
+  }
+
+  #selectionTerminal(): SelectionTerminal | undefined {
+    if (!this.#containmentActive() || this.#pendingSeq.length > 0) return undefined;
+    return this.#headless as unknown as SelectionTerminal | undefined;
+  }
+
+  #sessionArea(): SessionArea | undefined {
+    const totalCols = this.#stdout.columns ?? 0;
+    const totalRows = this.#stdout.rows ?? 0;
+    if (totalCols <= 0 || totalRows <= 0) return undefined;
+    const geom = this.#panelGeometry(totalCols, totalRows);
+    const cols = this.#childCols(totalCols);
+    const rows = this.isActive() ? totalRows - 1 : totalRows;
+    if (cols <= 0 || rows <= 0) return undefined;
+    return { startRow: 1, startCol: this.#panelActive() ? geom.childStartCol || 1 : 1, cols, rows };
+  }
+
+  /** Cursor, attributes, region and modes of the live screen, from the mirror. */
+  #liveCursorSequence(area: SessionArea): string {
+    const totalCols = this.#stdout.columns ?? area.cols;
+    const geom = this.#panelGeometry(totalCols, this.#stdout.rows);
+    return this.isActive()
+      ? this.#reapplyScrollRegionAndState(area.cols, area.rows, geom)
+      : this.#restoreStateFromHeadless(area.cols, area.rows, geom);
+  }
+
+  /** Keep a canonical OSC 8 sequence to reopen across output chunks. */
+  #relayHyperlink(paramsAndUri: string): string {
+    const sep = paramsAndUri.indexOf(";");
+    const id = sep >= 0 ? /(?:^|:)id=([A-Za-z0-9._+-]{1,64})(?=:|$)/.exec(paramsAndUri.slice(0, sep))?.[1] : undefined;
+    const uri = sep >= 0 ? paramsAndUri.slice(sep + 1) : "";
+    const open = osc8Open({ uri }, id);
+    this.#openHyperlink = open || undefined;
+    return open || OSC8_CLOSE;
+  }
+
+  #relayOsc(input: string, start: number, uncontained = false): { next: number; sequence: string } {
+    const bodyStart = start + (input[start] === "\x9d" ? 1 : 2);
+    OSC_END.lastIndex = bodyStart;
+    const end = OSC_END.exec(input);
+    const body = input.slice(bodyStart, end?.index);
+    const { separator, hyperlink, undecided } = oscCommand(body);
+    if (!end) {
+      const protect = hyperlink || undecided;
+      const maxPending = protect ? MAX_PENDING_OSC_LEN : MAX_PENDING_SEQ_LEN;
+      if (!protect && (uncontained || input.length - start > maxPending)) {
+        const splitEscape = input.endsWith("\x1b");
+        if (splitEscape) this.#pendingSeq = "\x1b";
+        return { next: input.length, sequence: input.slice(start, splitEscape ? -1 : undefined) };
+      }
+      if (input.length - start <= maxPending) {
+        this.#pendingSeq = input.slice(start);
+        return { next: input.length, sequence: "" };
+      }
+      // Discard an unfinished hyperlink across chunks once it exceeds the cap.
+      this.#discardingOsc = true;
+      if (input.endsWith("\x1b")) this.#pendingSeq = "\x1b";
+      return { next: input.length, sequence: this.#relayHyperlink("") };
+    }
+    const startsSequence = end[0] === "\x1b" || end[0] === "\x9d";
+    const cancelled = end[0] === "\x18" || end[0] === "\x1a";
+    const next = end.index + (startsSequence ? 0 : end[0].length);
+    const sequence = hyperlink
+      ? this.#relayHyperlink(!startsSequence && !cancelled && separator >= 0 ? body.slice(separator + 1) : "")
+      : input.slice(start, next);
+    return { next, sequence };
+  }
+
+  #relayWithoutContainment(input: string): string {
     let out = "";
     let i = 0;
     while (i < input.length) {
+      OSC_OR_SPLIT_ESCAPE.lastIndex = i;
+      const match = OSC_OR_SPLIT_ESCAPE.exec(input);
+      if (!match) return out + input.slice(i);
+      out += input.slice(i, match.index);
+      if (match[0] === "\x1b") {
+        this.#pendingSeq = match[0];
+        break;
+      }
+      const { next, sequence } = this.#relayOsc(input, match.index, true);
+      out += sequence;
+      i = next;
+    }
+    return out;
+  }
+
+  #relayChildOutput(data: string): string {
+    if (data.length > 0) this.#sawChildOutputInBatch = true;
+    if (data.length === 0) return data;
+    let input = this.#pendingSeq + data;
+    this.#pendingSeq = "";
+    if (this.#discardingOsc) {
+      OSC_END.lastIndex = 0;
+      const end = OSC_END.exec(input);
+      if (!end) {
+        if (input.endsWith("\x1b")) this.#pendingSeq = "\x1b";
+        return "";
+      }
+      this.#discardingOsc = false;
+      input = input.slice(end.index + (end[0] === "\x1b" || end[0] === "\x9d" ? 0 : end[0].length));
+    }
+    if (!this.#containmentActive()) return this.#relayWithoutContainment(input);
+    const rows = this.#stdout.rows!;
+    const totalCols = this.#stdout.columns!;
+    const geom = this.#panelGeometry(totalCols, rows);
+    const childCols = Math.max(1, geom.childCols);
+    const childRows = this.isActive() ? rows - 1 : rows;
+    const childStartCol = geom.childStartCol || 1;
+    const childEndCol = geom.childEndCol || totalCols;
+    const hasLeftMargin = geom.childColOffset > 0;
+    const hasRightMargin = geom.reservedCols > 0 && geom.childEndCol < totalCols;
+    const hasHorizontalMargin = hasLeftMargin || hasRightMargin;
+    const outerCol = (childCol1Based: number): number =>
+      this.#outerCol(childCol1Based, geom);
+    const cr = hasLeftMargin ? `\x1b[${childStartCol}G` : "\r";
+    const crlf = hasLeftMargin ? `\n\x1b[${childStartCol}G` : "\r\n";
+    const headless = this.#ensureHeadless(childCols, childRows);
+    if (!headless) return this.#relayWithoutContainment(input);
+    const ih = headless._core._inputHandler;
+    let out = "";
+    if (hasLeftMargin && !this.#childCursorPositioned) {
+      out += this.#restoreStateFromHeadless(childCols, childRows, geom);
+    }
+    let i = 0;
+    while (i < input.length) {
       const ch = input[i]!;
+      if (ch === "\x9d" || (ch === "\x1b" && input[i + 1] === "]")) {
+        const { next, sequence } = this.#relayOsc(input, i);
+        if (sequence) ih.parse(sequence);
+        out += sequence;
+        i = next;
+        continue;
+      }
       if (ch === "\x1b") {
         if (i + 1 >= input.length) {
           this.#pendingSeq = input.slice(i);
           break;
         }
         const next = input[i + 1]!;
+        if (next === "\x1b" || next === "\x9d") {
+          ih.parse(ch);
+          out += ch;
+          i += 1;
+          continue;
+        }
         if (next === "[") {
           let j = i + 2;
           while (
@@ -1416,7 +1730,7 @@ class NativeStatusBarController {
               rawSeq,
               childRows,
               childCols,
-              hasRightMargin,
+              geom,
             );
             i = j + 1;
             continue;
@@ -1426,7 +1740,6 @@ class NativeStatusBarController {
           i += 2;
           continue;
         } else if (
-          next === "]" ||
           next === "P" ||
           next === "X" ||
           next === "^" ||
@@ -1434,16 +1747,16 @@ class NativeStatusBarController {
         ) {
           let j = i + 2;
           let closed = false;
+          let interrupted = false;
           while (j < input.length) {
             const c = input[j]!;
-            if (next === "]" && c === "\x07") {
+            if (c === "\x9c") {
               j += 1;
               closed = true;
               break;
             }
-            if (c === "\x9c") {
-              j += 1;
-              closed = true;
+            if (c === "\x18" || c === "\x1a" || c === "\x9d") {
+              interrupted = true;
               break;
             }
             if (c === "\x1b") {
@@ -1455,16 +1768,18 @@ class NativeStatusBarController {
                 closed = true;
                 break;
               }
+              interrupted = true;
+              break;
             }
             j += 1;
           }
-          if (!closed && input.length - i <= MAX_PENDING_SEQ_LEN) {
+          if (!closed && !interrupted && input.length - i <= MAX_PENDING_SEQ_LEN) {
             this.#pendingSeq = input.slice(i);
             break;
           }
-          const rawSeq = input.slice(i, j);
-          ih.parse(rawSeq);
-          out += rawSeq;
+          const sequence = input.slice(i, j);
+          ih.parse(sequence);
+          out += sequence;
           i = j;
           continue;
         } else if (next.charCodeAt(0) >= 0x20 && next.charCodeAt(0) <= 0x2f) {
@@ -1485,13 +1800,14 @@ class NativeStatusBarController {
             out += input.slice(i);
             break;
           }
-          const rawSeq = input.slice(i, j + 1);
+          const end = input[j] === "\x1b" || input[j] === "\x9d" ? j : j + 1;
+          const rawSeq = input.slice(i, end);
           ih.parse(rawSeq);
-          if (hasRightMargin && rawSeq === "\x1b#8") {
+          if (hasHorizontalMargin && rawSeq === "\x1b#8") {
             this.#panelDirty = true;
           }
           out += rawSeq;
-          i = j + 1;
+          i = end;
           continue;
         } else {
           const rawSeq = input.slice(i, i + 2);
@@ -1501,7 +1817,7 @@ class NativeStatusBarController {
             rawSeq,
             childRows,
             childCols,
-            hasRightMargin,
+            geom,
           );
           i += 2;
           continue;
@@ -1517,7 +1833,7 @@ class NativeStatusBarController {
       const step = cp > 0xffff ? 2 : 1;
       const glyph = input.slice(i, i + step);
       if (cp !== 0x0d) {
-        out += this.#flushPendingRegionReapply(childCols, childRows);
+        out += this.#flushPendingRegionReapply(childCols, childRows, geom);
       }
       const buf = headless._core._bufferService.buffer;
       const prevY = buf.y;
@@ -1531,13 +1847,13 @@ class NativeStatusBarController {
         if (cp === 0x0a || cp === 0x0b || cp === 0x0c || cp === 0x84) {
           out +=
             prevX >= childCols
-              ? this.#restoreStateFromHeadless(childCols, childRows)
+              ? this.#restoreStateFromHeadless(childCols, childRows, geom)
               : "";
           i += step;
           continue;
         }
         if (cp === 0x85) {
-          out += "\r";
+          out += cr;
           i += step;
           continue;
         }
@@ -1548,41 +1864,43 @@ class NativeStatusBarController {
           buf.x <= prevX
         ) {
           this.#lastGraphicChar = glyph;
-          out += `\r${glyph}`;
-          if (hasRightMargin && buf.x >= childCols) {
-            out += `\x1b[${childCols}G`;
+          out += `${cr}${glyph}`;
+          if (hasHorizontalMargin && buf.x >= childCols) {
+            out += `\x1b[${childEndCol}G`;
           }
           i += step;
           continue;
         }
       }
 
-      if (!hasRightMargin) {
+      if (!hasHorizontalMargin) {
         out += glyph;
         i += step;
         continue;
       }
 
-      // Column-containment path (PANEL:182; outer terminal ignores ?69/DECSLRM).
+      // Column-containment path (PANEL:182, ARCH.md §3 L4; outer terminal ignores ?69/DECSLRM).
       if (cp < 0x20 || (cp >= 0x7f && cp <= 0x9f)) {
-        if (cp === 0x09) {
-          out += `\x1b[${Math.min(childCols, buf.x + 1)}G`;
-        } else if (cp === 0x08 && prevX >= childCols) {
-          out += `\x1b[${Math.min(childCols, buf.x + 1)}G`;
+        if (cp === 0x0d) {
+          out += cr;
+        } else if (cp === 0x09) {
+          out += `\x1b[${outerCol(buf.x + 1)}G`;
+        } else if (cp === 0x08 && (prevX >= childCols || (hasLeftMargin && prevX === 0))) {
+          out += `\x1b[${outerCol(buf.x + 1)}G`;
         } else if (cp === 0x0a || cp === 0x0b || cp === 0x0c || cp === 0x84) {
           if (prevY === prevScrollBottom) this.#panelDirty = true;
           out += glyph;
           if (prevX >= childCols) {
-            out += `\x1b[${Math.min(childCols, buf.x + 1)}G`;
+            out += `\x1b[${outerCol(buf.x + 1)}G`;
           }
         } else if (cp === 0x85) {
           if (prevY === prevScrollBottom) this.#panelDirty = true;
-          out += glyph;
+          out += hasLeftMargin ? crlf : glyph;
         } else if (cp === 0x8d) {
           if (prevY === prevScrollTop) this.#panelDirty = true;
           out += glyph;
           if (prevX >= childCols) {
-            out += `\x1b[${Math.min(childCols, buf.x + 1)}G`;
+            out += `\x1b[${outerCol(buf.x + 1)}G`;
           }
         } else {
           out += glyph;
@@ -1592,34 +1910,34 @@ class NativeStatusBarController {
       }
 
       this.#lastGraphicChar = glyph;
-      if (prevInsert) this.#panelDirty = true;
+      if (prevInsert && hasRightMargin) this.#panelDirty = true;
 
       if (prevX === childCols - 1 && buf.y === prevY && buf.x === prevX) {
         // Wide glyph at right boundary with autowrap disabled: clear boundary cell without writing glyph.
-        out += `\x1b[${childCols}G\x1b[1X`;
+        out += `\x1b[${childEndCol}G\x1b[1X`;
       } else if (prevX >= childCols - 1 && (buf.y !== prevY || buf.x < prevX)) {
         // Autowrap occurred at childCols (either pending-wrap or wide glyph straddling boundary).
         if (prevX === childCols - 1) {
-          out += `\x1b[${childCols}G\x1b[1X`;
+          out += `\x1b[${childEndCol}G\x1b[1X`;
         }
         if (prevY === prevScrollBottom) {
           this.#panelDirty = true;
-          out += `\r\n${glyph}`;
+          out += `${crlf}${glyph}`;
         } else if (prevY === childRows - 1 && prevScrollBottom < childRows - 1) {
-          out += `\r${glyph}`;
+          out += `${cr}${glyph}`;
         } else {
-          out += `\r\n${glyph}`;
+          out += `${crlf}${glyph}`;
         }
         if (buf.x >= childCols) {
-          out += `\x1b[${childCols}G`;
+          out += `\x1b[${childEndCol}G`;
         }
       } else if (prevX >= childCols && buf.y === prevY && buf.x >= childCols) {
         // Autowrap disabled at right boundary: overwrite last child cell and clamp cursor inside child area.
-        out += `\x1b[${childCols}G${glyph}\x1b[${childCols}G`;
+        out += `\x1b[${childEndCol}G${glyph}\x1b[${childEndCol}G`;
       } else {
         out += glyph;
         if (buf.x >= childCols) {
-          out += `\x1b[${childCols}G`;
+          out += `\x1b[${childEndCol}G`;
         }
       }
       i += step;
@@ -1633,9 +1951,18 @@ class NativeStatusBarController {
     rawSeq: string,
     childRows: number,
     cols: number,
-    hasRightMargin: boolean,
+    geom: PanelGeometry,
   ): string {
-    const prefix = this.#flushPendingRegionReapply(cols, childRows);
+    const hasLeftMargin = geom.childColOffset > 0;
+    const hasRightMargin = geom.reservedCols > 0 && geom.childEndCol < geom.totalCols;
+    const hasHorizontalMargin = hasLeftMargin || hasRightMargin;
+    const childStartCol = geom.childStartCol || 1;
+    const outerCol = (childCol1Based: number): number =>
+      this.#outerCol(childCol1Based, geom);
+    const cr = hasLeftMargin ? `\x1b[${childStartCol}G` : "\r";
+    const crlf = hasLeftMargin ? `\n\x1b[${childStartCol}G` : "\r\n";
+
+    const prefix = this.#flushPendingRegionReapply(cols, childRows, geom);
     const core = headless._core;
     const buf = core._bufferService.buffer;
     const prevY = buf.y;
@@ -1645,37 +1972,37 @@ class NativeStatusBarController {
     core._inputHandler.parse(rawSeq);
     if (next === "c") {
       this.#needsRepaint = true;
-      if (hasRightMargin) this.#panelDirty = true;
+      if (hasHorizontalMargin) this.#panelDirty = true;
       this.#pendingRegionReapply = this.isActive();
-      return `${prefix}${rawSeq}`;
+      return `${prefix}${rawSeq}${hasLeftMargin ? `\x1b[${childStartCol}G` : ""}`;
     }
     if (next === "8") {
-      return `${prefix}${rawSeq}${this.#restoreStateFromHeadless(cols, childRows)}`;
+      return `${prefix}${rawSeq}${this.#restoreStateFromHeadless(cols, childRows, geom)}`;
     }
     if (this.isActive() && prevY === childRows - 1 && prevScrollBottom < childRows - 1) {
       if (next === "D") {
         return `${prefix}${
           prevX >= cols
-            ? this.#restoreStateFromHeadless(cols, childRows)
+            ? this.#restoreStateFromHeadless(cols, childRows, geom)
             : ""
         }`;
       }
       if (next === "E") {
-        return `${prefix}\r`;
+        return `${prefix}${cr}`;
       }
     }
-    if (hasRightMargin) {
+    if (hasHorizontalMargin) {
       if (next === "D") {
         if (prevY === prevScrollBottom) this.#panelDirty = true;
-        return `${prefix}${rawSeq}${prevX >= cols ? `\x1b[${Math.min(cols, buf.x + 1)}G` : ""}`;
+        return `${prefix}${rawSeq}${prevX >= cols ? `\x1b[${outerCol(buf.x + 1)}G` : ""}`;
       }
       if (next === "E") {
         if (prevY === prevScrollBottom) this.#panelDirty = true;
-        return `${prefix}${rawSeq}`;
+        return `${prefix}${hasLeftMargin ? crlf : rawSeq}`;
       }
       if (next === "M") {
         if (prevY === prevScrollTop) this.#panelDirty = true;
-        return `${prefix}${rawSeq}${prevX >= cols ? `\x1b[${Math.min(cols, buf.x + 1)}G` : ""}`;
+        return `${prefix}${rawSeq}${prevX >= cols ? `\x1b[${outerCol(buf.x + 1)}G` : ""}`;
       }
     }
     return `${prefix}${rawSeq}`;
@@ -1690,7 +2017,13 @@ class NativeStatusBarController {
     childCols: number,
     childRows: number,
     wraparound: boolean,
+    geom: PanelGeometry,
   ): string {
+    const hasLeftMargin = geom.childColOffset > 0;
+    const childStartCol = geom.childStartCol || 1;
+    const childEndCol = geom.childEndCol || childCols;
+    const cr = hasLeftMargin ? `\x1b[${childStartCol}G` : "\r";
+    const crlf = hasLeftMargin ? `\n\x1b[${childStartCol}G` : "\r\n";
     let out = "";
     let curX = prevX;
     let curY = prevY;
@@ -1698,16 +2031,16 @@ class NativeStatusBarController {
     while (remaining > 0) {
       if (curX >= childCols) {
         if (!wraparound) {
-          out += `\x1b[${childCols}G${glyph}\x1b[${childCols}G`;
+          out += `\x1b[${childEndCol}G${glyph}\x1b[${childEndCol}G`;
           return out;
         }
         if (curY === prevScrollBottom) {
           this.#panelDirty = true;
-          out += "\r\n";
+          out += crlf;
         } else if (curY === childRows - 1 && prevScrollBottom < childRows - 1) {
-          out += "\r";
+          out += cr;
         } else {
-          out += "\r\n";
+          out += crlf;
           curY = Math.min(childRows - 1, curY + 1);
         }
         curX = 0;
@@ -1718,7 +2051,7 @@ class NativeStatusBarController {
       remaining -= take;
     }
     if (curX >= childCols) {
-      out += `\x1b[${childCols}G`;
+      out += `\x1b[${childEndCol}G`;
     }
     return out;
   }
@@ -1731,8 +2064,17 @@ class NativeStatusBarController {
     rawSeq: string,
     childRows: number,
     cols: number,
-    hasRightMargin: boolean,
+    geom: PanelGeometry,
   ): string {
+    const hasLeftMargin = geom.childColOffset > 0;
+    const hasRightMargin = geom.reservedCols > 0 && geom.childEndCol < geom.totalCols;
+    const hasHorizontalMargin = hasLeftMargin || hasRightMargin;
+    const childStartCol = geom.childStartCol || 1;
+    const childEndCol = geom.childEndCol || cols;
+    const outerCol = (childCol1Based: number): number =>
+      this.#outerCol(childCol1Based, geom);
+    const cr = hasLeftMargin ? `\x1b[${childStartCol}G` : "\r";
+
     const isPassthroughModeCsi =
       intermediates === "" &&
       ((final === "u" && /^[<>]\d*$/.test(params)) ||
@@ -1744,7 +2086,7 @@ class NativeStatusBarController {
             .some((m) => Number(m) === 6 || Number(m) === 1048)));
     const prefix = isPassthroughModeCsi
       ? ""
-      : this.#flushPendingRegionReapply(cols, childRows);
+      : this.#flushPendingRegionReapply(cols, childRows, geom);
 
     const core = headless._core;
     const prevBuf = core._bufferService.buffer;
@@ -1760,9 +2102,9 @@ class NativeStatusBarController {
 
     if (intermediates === "!" && final === "p" && params === "") {
       this.#needsRepaint = true;
-      if (hasRightMargin) this.#panelDirty = true;
+      if (hasHorizontalMargin) this.#panelDirty = true;
       this.#pendingRegionReapply = this.isActive();
-      return `${prefix}${rawSeq}`;
+      return `${prefix}${rawSeq}${hasLeftMargin ? `\x1b[${childStartCol}G` : ""}`;
     }
     if (intermediates !== "") return `${prefix}${rawSeq}`;
 
@@ -1780,12 +2122,13 @@ class NativeStatusBarController {
       if (bottom <= top) {
         return prefix;
       }
+      const leftShift = hasLeftMargin ? `\x1b[${outerCol(buf.x + 1)}G` : "";
       if (this.isActive()) {
         this.#needsRepaint = true;
         this.#pendingRegionReapply = false;
-        return `${prefix}\x1b[${buf.scrollTop + 1};${buf.scrollBottom + 1}r`;
+        return `${prefix}\x1b[${buf.scrollTop + 1};${buf.scrollBottom + 1}r${leftShift}`;
       }
-      return `${prefix}${rawSeq}`;
+      return `${prefix}${rawSeq}${leftShift}`;
     }
 
     if ((final === "H" || final === "f") && isStandardParams) {
@@ -1793,46 +2136,52 @@ class NativeStatusBarController {
       const rawRow = Number.parseInt(parts[0] || "1", 10) || 1;
       const rawCol = Number.parseInt(parts[1] || "1", 10) || 1;
       const rowClamped = !prevOrigin && rawRow > childRows;
-      const colClamped = hasRightMargin && rawCol > cols;
-      if (rowClamped || colClamped) {
+      const colClamped = hasHorizontalMargin && rawCol > cols;
+      if (rowClamped || colClamped || hasLeftMargin) {
         const targetRow = prevOrigin
           ? Math.max(1, buf.y - buf.scrollTop + 1)
           : buf.y + 1;
-        return `${prefix}\x1b[${targetRow};${Math.min(cols, buf.x + 1)}${final}`;
+        return `${prefix}\x1b[${targetRow};${outerCol(buf.x + 1)}${final}`;
       }
       return `${prefix}${rawSeq}`;
     }
 
     if ((final === "G" || final === "`") && isStandardParams) {
+      if (hasLeftMargin) {
+        return `${prefix}\x1b[${outerCol(buf.x + 1)}G`;
+      }
       if (hasRightMargin) {
         const rawCol = Number.parseInt(params || "1", 10) || 1;
         if (rawCol > cols || prevX >= cols) {
-          return `${prefix}\x1b[${Math.min(cols, buf.x + 1)}G`;
+          return `${prefix}\x1b[${outerCol(buf.x + 1)}G`;
         }
       }
       return `${prefix}${rawSeq}`;
     }
 
     if ((final === "C" || final === "a") && isStandardParams) {
-      if (hasRightMargin) {
+      if (hasHorizontalMargin) {
         const n = Math.max(1, Number.parseInt(params || "1", 10) || 1);
         if (prevX + n >= cols || prevX >= cols) {
-          return `${prefix}\x1b[${Math.min(cols, buf.x + 1)}G`;
+          return `${prefix}\x1b[${outerCol(buf.x + 1)}G`;
         }
       }
       return `${prefix}${rawSeq}`;
     }
 
     if (final === "D" && isStandardParams) {
-      if (hasRightMargin && prevX >= cols) {
-        return `${prefix}\x1b[${Math.min(cols, buf.x + 1)}G`;
+      if (hasHorizontalMargin) {
+        const n = Math.max(1, Number.parseInt(params || "1", 10) || 1);
+        if (prevX >= cols || (hasLeftMargin && prevX < n)) {
+          return `${prefix}\x1b[${outerCol(buf.x + 1)}G`;
+        }
       }
       return `${prefix}${rawSeq}`;
     }
 
     if ((final === "I" || final === "Z") && isStandardParams) {
-      if (hasRightMargin) {
-        return `${prefix}\x1b[${Math.min(cols, buf.x + 1)}G`;
+      if (hasHorizontalMargin) {
+        return `${prefix}\x1b[${outerCol(buf.x + 1)}G`;
       }
       return `${prefix}${rawSeq}`;
     }
@@ -1845,15 +2194,22 @@ class NativeStatusBarController {
           out = `\x1b[${buf.y + 1}d`;
         }
       }
-      if (hasRightMargin && prevX >= cols) {
-        out += `\x1b[${Math.min(cols, buf.x + 1)}G`;
+      if (hasHorizontalMargin && prevX >= cols) {
+        out += `\x1b[${outerCol(buf.x + 1)}G`;
       }
       return `${prefix}${out}`;
     }
 
     if (final === "A" && isStandardParams) {
-      if (hasRightMargin && prevX >= cols) {
-        return `${prefix}${rawSeq}\x1b[${Math.min(cols, buf.x + 1)}G`;
+      if (hasHorizontalMargin && prevX >= cols) {
+        return `${prefix}${rawSeq}\x1b[${outerCol(buf.x + 1)}G`;
+      }
+      return `${prefix}${rawSeq}`;
+    }
+
+    if (final === "F" && isStandardParams) {
+      if (hasLeftMargin) {
+        return `${prefix}${rawSeq}\x1b[${childStartCol}G`;
       }
       return `${prefix}${rawSeq}`;
     }
@@ -1867,19 +2223,21 @@ class NativeStatusBarController {
       if ((prevY > prevScrollBottom || final === "e") && prevY + n >= childRows) {
         const maxDown = Math.max(0, buf.y - prevY);
         if (final === "E") {
-          out = maxDown > 0 ? `\x1b[${maxDown}E` : "\r";
+          out = maxDown > 0 ? `\x1b[${maxDown}E` : cr;
         } else {
           out = maxDown > 0 ? `\x1b[${maxDown}${final}` : "";
         }
       }
-      if (hasRightMargin && final !== "E" && prevX >= cols) {
-        out += `\x1b[${Math.min(cols, buf.x + 1)}G`;
+      if (final === "E" && hasLeftMargin && out !== cr) {
+        out += `\x1b[${childStartCol}G`;
+      } else if (hasHorizontalMargin && final !== "E" && prevX >= cols) {
+        out += `\x1b[${outerCol(buf.x + 1)}G`;
       }
       return `${prefix}${out}`;
     }
 
     if (final === "K" && (params === "" || /^\??\d+$/.test(params))) {
-      if (hasRightMargin) {
+      if (hasHorizontalMargin) {
         const mode = Number.parseInt(params.replace(/^\?/, "") || "0", 10);
         if (mode === 0) {
           if (prevX >= cols) return prefix;
@@ -1887,17 +2245,21 @@ class NativeStatusBarController {
           return `${prefix}\x1b[${count}X`;
         }
         if (mode === 1) {
+          if (hasLeftMargin) {
+            const count = Math.min(cols, prevX + 1);
+            return `${prefix}\x1b[${childStartCol}G\x1b[${count}X\x1b[${outerCol(buf.x + 1)}G`;
+          }
           return `${prefix}${prevX >= cols ? `\x1b[${cols}G` : ""}\x1b[1K`;
         }
         if (mode === 2) {
-          return `${prefix}\x1b[1G\x1b[${cols}X\x1b[${Math.min(cols, buf.x + 1)}G`;
+          return `${prefix}\x1b[${childStartCol}G\x1b[${cols}X\x1b[${outerCol(buf.x + 1)}G`;
         }
       }
       return `${prefix}${rawSeq}`;
     }
 
     if (final === "X" && isStandardParams) {
-      if (hasRightMargin) {
+      if (hasHorizontalMargin) {
         const n = Math.max(1, Number.parseInt(params || "1", 10) || 1);
         const x = Math.min(prevX, cols - 1);
         const clamped = Math.min(n, Math.max(0, cols - x));
@@ -1907,37 +2269,37 @@ class NativeStatusBarController {
     }
 
     if (final === "@" && isStandardParams) {
-      if (hasRightMargin) {
-        this.#panelDirty = true;
+      if (hasHorizontalMargin) {
+        if (hasRightMargin) this.#panelDirty = true;
         const n = Math.max(1, Number.parseInt(params || "1", 10) || 1);
         const x = Math.min(prevX, cols - 1);
         const clamped = Math.min(n, Math.max(1, cols - x));
-        return `${prefix}\x1b[${x + 1}G\x1b[${clamped}@\x1b[${Math.min(cols, buf.x + 1)}G`;
+        return `${prefix}\x1b[${outerCol(x + 1)}G\x1b[${clamped}@\x1b[${outerCol(buf.x + 1)}G`;
       }
       return `${prefix}${rawSeq}`;
     }
 
     if (final === "P" && isStandardParams) {
-      if (hasRightMargin) {
-        this.#panelDirty = true;
+      if (hasHorizontalMargin) {
+        if (hasRightMargin) this.#panelDirty = true;
         const n = Math.max(1, Number.parseInt(params || "1", 10) || 1);
         const x = Math.min(prevX, cols - 1);
         const k = Math.min(n, Math.max(0, cols - x));
         if (k <= 0) return prefix;
-        // DCH on outer terminal pulls cells from [cols .. totalCols-1] into [cols-k .. cols-1].
+        // DCH on outer terminal pulls cells from rightward columns into [childEndCol-k .. childEndCol].
         // Immediately erase those rightmost k child cells so panel/overflow cells never enter the child area.
-        return `${prefix}\x1b[${x + 1}G\x1b[${k}P\x1b[${cols - k + 1}G\x1b[${k}X\x1b[${Math.min(cols, buf.x + 1)}G`;
+        return `${prefix}\x1b[${outerCol(x + 1)}G\x1b[${k}P\x1b[${outerCol(cols - k + 1)}G\x1b[${k}X\x1b[${outerCol(buf.x + 1)}G`;
       }
       return `${prefix}${rawSeq}`;
     }
 
     if (final === "b" && isStandardParams) {
-      if (hasRightMargin) {
+      if (hasHorizontalMargin) {
         const n = Math.max(1, Number.parseInt(params || "1", 10) || 1);
         if (buf.x === prevX && buf.y === prevY && !prevInsert) {
           return prefix;
         }
-        if (prevInsert) this.#panelDirty = true;
+        if (prevInsert && hasRightMargin) this.#panelDirty = true;
         if ((prevX + n >= cols || prevInsert) && this.#lastGraphicChar.length > 0) {
           return `${prefix}${this.#emitContainedRep(
             this.#lastGraphicChar,
@@ -1948,6 +2310,7 @@ class NativeStatusBarController {
             cols,
             childRows,
             prevWraparound,
+            geom,
           )}`;
         }
       }
@@ -1955,34 +2318,40 @@ class NativeStatusBarController {
     }
 
     if ((final === "L" || final === "M" || final === "S" || final === "T") && isStandardParams) {
-      if (hasRightMargin) {
+      if (hasHorizontalMargin) {
         this.#panelDirty = true;
-        if ((final === "S" || final === "T") && prevX >= cols) {
-          return `${prefix}${rawSeq}\x1b[${Math.min(cols, buf.x + 1)}G`;
+        if (hasLeftMargin || ((final === "S" || final === "T") && prevX >= cols)) {
+          return `${prefix}${rawSeq}\x1b[${outerCol(buf.x + 1)}G`;
         }
       }
       return `${prefix}${rawSeq}`;
     }
 
     if (final === "u" && params === "") {
-      return `${prefix}${rawSeq}${this.#restoreStateFromHeadless(cols, childRows)}`;
+      return `${prefix}${rawSeq}${this.#restoreStateFromHeadless(cols, childRows, geom)}`;
     }
 
     if (final === "J" && (params === "" || /^\??\d+$/.test(params))) {
       const mode = Number.parseInt(params.replace(/^\?/, "") || "0", 10);
-      if (hasRightMargin) {
+      if (hasHorizontalMargin) {
         this.#panelDirty = true;
       }
       if (mode === 0 || mode === 2 || mode === 3) {
         this.#needsRepaint = true;
         this.#pendingRegionReapply = this.isActive();
       }
-      if (hasRightMargin && mode === 0 && prevX >= cols) {
+      if (hasHorizontalMargin && mode === 0 && prevX >= cols) {
         // Under pendingWrap, ED 0 preserves cell cols-1 on prevY and only erases rows below.
         const targetRow = prevOrigin
           ? Math.max(1, prevY - buf.scrollTop + 1)
           : prevY + 1;
-        return `${prefix}\x1b[${targetRow};${cols + 1}H\x1b[J\x1b[${targetRow};${cols}H`;
+        if (hasRightMargin) {
+          return `${prefix}\x1b[${targetRow};${cols + 1}H\x1b[J\x1b[${targetRow};${cols}H`;
+        }
+        if (prevY + 1 < childRows) {
+          return `${prefix}\x1b[${targetRow + 1};${childStartCol}H\x1b[J\x1b[${targetRow};${childEndCol}H`;
+        }
+        return prefix;
       }
       return `${prefix}${rawSeq}`;
     }
@@ -1994,12 +2363,15 @@ class NativeStatusBarController {
       const modes = params.slice(1).split(";").map(Number);
       if (modes.some((m) => m === 47 || m === 1047 || m === 1049)) {
         this.#needsRepaint = true;
-        if (hasRightMargin) this.#panelDirty = true;
+        if (hasHorizontalMargin) this.#panelDirty = true;
         this.#pendingRegionReapply = this.isActive();
-        return `${prefix}${rawSeq}`;
+        return `${prefix}${rawSeq}${hasLeftMargin ? this.#restoreStateFromHeadless(cols, childRows, geom) : ""}`;
+      }
+      if (modes.includes(6) && hasLeftMargin) {
+        return `${prefix}${rawSeq}\x1b[${outerCol(buf.x + 1)}G`;
       }
       if (final === "l" && modes.includes(1048)) {
-        return `${prefix}${rawSeq}${this.#restoreStateFromHeadless(cols, childRows)}`;
+        return `${prefix}${rawSeq}${this.#restoreStateFromHeadless(cols, childRows, geom)}`;
       }
       return `${prefix}${rawSeq}`;
     }
@@ -2064,6 +2436,7 @@ export async function runAttach(
         write(chunk: string): boolean;
       },
       snapshot: initialSnapshot,
+      side: opt?.side ?? resolvePanelSide(config),
       width:
         opt?.width ??
         resolveRightPanelWidth(opt?.env ?? process.env, config),
@@ -2085,6 +2458,7 @@ export async function runAttach(
       const trackCache =
         opt?.snapshotOptions?.trackCache ??
         new TrackJournalCache({ env: panelEnv });
+      const cliQuestions = new CliQuestionWatcher();
       rightPanelRefresher = new RightPanelSnapshotRefresher({
         currentSessionId: id,
         initialSnapshot,
@@ -2106,6 +2480,7 @@ export async function runAttach(
             nowMs: runtime.now(),
             seenDecisionKeys,
             trackCache,
+            cliQuestions,
           });
         },
         onUpdate: (next) => {
@@ -2431,7 +2806,19 @@ export async function runAttach(
         if (replay.state !== undefined) {
           view.handleRemoteSwitchState(replay.state);
         }
-        view.feedReplay(replay);
+        // Inc5-4 (A): the first read of an attach repaints the current screen
+        // and a bounded history, never the whole retained byte stream.
+        const firstRead = view.seq === 0 && !view.observing;
+        const caughtUp = view.catchUpUntilSeq();
+        const painted = firstRead
+          ? await view.condenseCatchUp(
+              replay,
+              caughtUp > 0 ? caughtUp : Number.POSITIVE_INFINITY,
+              () => view.detached,
+            )
+          : replay;
+        if (view.detached) break;
+        view.feedReplay(painted);
         if (
           rightPanel &&
           pendingEscapeAt !== undefined &&
@@ -3234,6 +3621,9 @@ export async function runNativeTerminalOp(
         ...(group !== undefined ? { group } : {}),
         ...(lazy ? { lazy: true as const } : {}),
         ...(forceGateway === "gateway" || forceGateway === "direct" ? { forceGateway } : {}),
+        // L5: bounded legacy-tmux probe once after the first paint (deferred
+        // display, zero takeover). Unit tests omit it (no tmux touch).
+        legacyTmuxProbe: true,
         tty,
       });
     }
@@ -3285,5 +3675,11 @@ if (isEntryPoint()) {
     )
     .finally(() => {
       closeAllNativeTerminalOpClients();
+      // ARCH.md §1 L3.4: after station teardown finishes (TTY restored, active
+      // leases released, links closed), do not let detached background refresh
+      // probes keep the exiting station process alive past the <= 500 ms budget.
+      if (process.argv[2] === "station") {
+        setImmediate(() => process.exit(typeof process.exitCode === "number" ? process.exitCode : 0));
+      }
     });
 }

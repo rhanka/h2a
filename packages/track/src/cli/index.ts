@@ -1990,31 +1990,6 @@ function cmdWorkspaceActivity(args: string[], ctx: Ctx): number {
 }
 
 /**
- * Minimal HTML entity escape for the focus HTML render hook — escapes the five XML-significant chars so
- * markdown prose injected into the document can't break out of its `<pre>` wrapper. focus's own
- * `defaultHtmlHooks` are NOT exported, so track supplies its own (no markdown/sanitizer lib in core).
- */
-function htmlEscape(s: string): string {
-  return s
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
-}
-
-/**
- * Render hooks the focus HTML renderer requires (focus carries NO marked/DOMPurify, and its
- * `defaultHtmlHooks` is not exported). `renderMarkdown` emits prose verbatim inside an escaped
- * `<pre>` (no markdown engine in track core); `sanitizeHtml` is identity — track's HTML is for a
- * trusted local-CLI surface, not untrusted network output. An L4/web host would supply real hooks.
- */
-const HTML_HOOKS = {
-  renderMarkdown: (md: string): string => `<pre class="focus-md-raw">${htmlEscape(md)}</pre>`,
-  sanitizeHtml: (h: string): string => h,
-}
-
-/**
  * `track focus <decision-id> --workspace <w> [--format terminal|md|html|json] [--baseline-commit <sha>]` —
  * a READ-ONLY render of a track decision as a focus DecisionDossierDocument (focus@0.3.0 is itself
  * read-only). track resolves the store THE TRACK WAY (`ctx.eventsPath` — NO `--events-path`; track owns
@@ -2107,7 +2082,7 @@ async function cmdFocus(args: string[], ctx: Ctx, _noStore: boolean): Promise<nu
       return 0
     }
     const rendered =
-      format === 'md' ? core.renderMd(doc) : format === 'html' ? core.renderHtml(doc, HTML_HOOKS) : core.renderTerminal(doc)
+      format === 'md' ? core.renderMd(doc) : format === 'html' ? core.renderHtml(doc) : core.renderTerminal(doc)
     io.out(rendered.endsWith('\n') ? rendered : `${rendered}\n`)
     return 0
   } catch (error) {

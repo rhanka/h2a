@@ -1,0 +1,294 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
+import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { appendConductorClaim } from "../dist/runtime/governance/claims.js";
+import { authorizeMcpVibeDelegation } from "../dist/runtime/governance/vibe-delegation.js";
+import { createLocalStore } from "../dist/runtime/local-files/store.js";
+import { listPresence, writePresence } from "../dist/runtime/local-files/presence.js";
+import { readCentralMcpMarker } from "../dist/runtime/mcp-central-discovery.js";
+import { buildH2aRunInvocation, createH2aRunLauncher, handleH2aRun, validateH2aRunRequest } from "../dist/runtime/mcp/agent-launch.js";
+import { callRpc, spawnMcp, stopChildren, waitForIdentity } from "./helpers/mcp-fix-lab.js";
+import { qualificationRoot, qualifiedEnvironment } from "./helpers/qual-env.js";
+
+function fixture(t) {
+  const scratch = join(process.cwd(), ".tmp");
+  mkdirSync(scratch, { recursive: true });
+  const root = mkdtempSync(join(scratch, "vibe-mcp-fixture-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const workspace = join(root, "lane");
+  const main = join(root, "checkout");
+  const bus = join(root, "bus");
+  mkdirSync(workspace);
+  mkdirSync(main);
+  return { root, workspace, main, bus };
+}
+
+const delegation = { origin: "mcp:h2a_run", delegatorInstance: "codex:fixture:aaaaaaaaaaaa", delegatorTmuxSession: "h2a-fixture" };
+const workspaceId = "ws:aaaaaaaa-aaaa-5aaa-8aaa-aaaaaaaaaaaa";
+
+test("MCP claims a Git workspace by path and delegates to its nested worktree from tmux", {
+  skip: process.platform !== "linux",
+}, () => assertMcpDelegation(false));
+
+test("central MCP launches Vibe using the conductor attachment's terminal", {
+  skip: process.platform !== "linux",
+}, () => assertMcpDelegation(true));
+
+async function assertMcpDelegation(useCentral) {
+  mkdirSync(qualificationRoot, { recursive: true });
+  const fixtureRoot = realpathSync(mkdtempSync(join(qualificationRoot, "vibe-delegation-")));
+  let server;
+  try {
+    const checkout = join(fixtureRoot, "project");
+    const workspacePath = join(checkout, ".tmp", "builder");
+    const root = join(fixtureRoot, "bus", ".h2a");
+    const bin = join(fixtureRoot, "bin");
+    for (const dir of [checkout, root, bin]) mkdirSync(dir, { recursive: true });
+    const env = qualifiedEnvironment(fixtureRoot);
+    const git = (...args) => execFileSync("git", args, { cwd: checkout, env, stdio: "pipe" });
+    git("init", "-q");
+    git("-c", "user.name=Test Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "fixture");
+    git("worktree", "add", "-qb", "builder", workspacePath);
+    writeFileSync(join(bin, "tmux"),
+      "#!/bin/sh\ncase \"$1:$4:$5\" in display-message:%42:'#{session_name}') echo h2a-fixture;; set-option:*) exit 0;; *) exit 1;; esac\n",
+      { mode: 0o700 });
+    writeFileSync(join(bin, "vibe"), "#!/bin/sh\necho 'Fictitious build complete'\n", { mode: 0o700 });
+    const shim = join(fixtureRoot, "central-shim.mjs");
+    if (useCentral) {
+      // Exercise the real shim after the native client qualification gate.
+      const entry = new URL("../dist/runtime/mcp-central-shim.js", import.meta.url);
+      writeFileSync(shim, `import { runCentralShim } from ${JSON.stringify(entry.href)};
+process.exitCode = await runCentralShim({ host: "claude", "auto-open": "true" }, process.env.H2A_ROOT);
+`);
+    }
+    server = spawnMcp({
+      root, cwd: checkout, useCentral, args: ["--auto-open", "--host", "claude"],
+      ...(useCentral ? { bin: shim } : {}),
+      env: {
+        ...env, PATH: [bin, env.PATH].join(delimiter),
+        TMUX: `${fixtureRoot}/fixture.sock,123,0`, TMUX_PANE: "%42",
+        CLAUDE_CODE_SESSION_ID: "fixture-conversation", VIBE_HOME: join(fixtureRoot, "vibe-home"),
+      },
+    });
+    let id = 0;
+    const call = async (name, args = {}) => {
+      const { message } = await callRpc(server, {
+        jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name, arguments: args },
+      });
+      return JSON.parse(message.result.content[0].text);
+    };
+    await callRpc(server, { jsonrpc: "2.0", id: ++id, method: "initialize", params: {
+      protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fixture", version: "1" },
+    } });
+    const identity = await waitForIdentity(server, status => status.state !== "identity_pending");
+    assert.equal(identity?.state, "identity_ready", JSON.stringify(identity));
+    const { instance } = identity;
+    assert.match(instance, /^claude:project:[a-f0-9]{12}$/);
+    const presence = listPresence(root, { sweep: false }).find(session => session.instance === instance);
+    assert.equal(presence.workspace.path, checkout);
+    const { id: workspaceId } = presence.workspace;
+    assert.match(workspaceId, /^ws:[a-f0-9]{64}$/);
+    if (useCentral) {
+      const daemon = readCentralMcpMarker({ runtimeBase: server.centralRuntimeBase });
+      assert.ok(daemon, server.stderr);
+      assert.equal(presence.pid, daemon.pid, "the daemon serves the attachment");
+      assert.notEqual(daemon.pid, server.pid, "the daemon is distinct from the conductor's shim");
+    }
+
+    const claimByPath = await call("h2a_conductor_claim", { instance, workspacePath: checkout });
+    const readByPath = await call("h2a_conductor", { workspacePath: checkout });
+    const readById = await call("h2a_conductor", { workspaceId });
+    const run = { profile: "vibe", name: "fixture-build", workspace: workspacePath,
+      prompt: "Fictitious brief", background: true, role: "build", model: "deepseek-4.1-flash" };
+    const started = await call("h2a_run", run);
+    let result = started;
+    for (let attempt = 0; attempt < 100 && ["launching", "started"].includes(result.state); attempt++) {
+      await delay(25);
+      result = await call("h2a_run", run);
+    }
+    assert.deepEqual({
+      claimId: claimByPath.workspaceId, byPath: claimByPath.conductor, live: claimByPath.live,
+      readByPath: readByPath.conductor, readById: readById.conductor, terminal: presence.launchContext.tmux.session,
+      state: result.state, error: result.error, exitCode: result.exitCode,
+    }, {
+      claimId: workspaceId, byPath: instance, live: true, readByPath: instance, readById: instance, terminal: "h2a-fixture",
+      state: "done", error: undefined, exitCode: 0,
+    });
+    const plainDirectory = join(checkout, ".tmp", "not-a-worktree");
+    mkdirSync(plainDirectory);
+    const invalid = await call("h2a_run", { ...run, name: "fixture-invalid", workspace: plainDirectory });
+    assert.match(invalid.error, /dedicated linked Git worktree/);
+    const released = await call("h2a_conductor_release", { instance, workspacePath: checkout });
+    assert.equal(released.workspaceId, workspaceId);
+    assert.equal(released.conductor, null);
+    const unclaimed = await call("h2a_run", { ...run, name: "fixture-unclaimed" });
+    assert.match(unclaimed.error, /live conductor or swarm/);
+  } finally {
+    if (server) await stopChildren(server);
+    rmSync(fixtureRoot, { recursive: true, force: true });
+  }
+}
+
+test("headless Vibe needs an explicit build role and keeps the interactive default", t => {
+  const { root, workspace } = fixture(t);
+  const args = { profile: "vibe", name: "fixture-vibe", workspace, prompt: "Fictitious brief", background: true, model: "GLM" };
+  // No role: a plain detached session stays interactive, so a resume remains possible.
+  const plain = validateH2aRunRequest(args, root);
+  assert.equal(plain.headless, false);
+  assert.equal(plain.h2aSidecar, true);
+  assert.ok(buildH2aRunInvocation(plain, "/fictional/h2a").args.includes("--interactive"));
+  assert.equal(validateH2aRunRequest({ ...args, role: "review" }, root).headless, false);
+  const request = validateH2aRunRequest({ ...args, role: "build" }, root);
+  assert.equal(request.headless, true);
+  assert.equal(request.h2aSidecar, false);
+  assert.equal(request.model, "GLM");
+  assert.equal(validateH2aRunRequest({ ...args, role: "build", headless: false }, root).headless, false);
+  assert.throws(() => validateH2aRunRequest({ ...args, role: "build", h2aSidecar: true }, root), /sidecar/);
+  assert.throws(() => validateH2aRunRequest({ ...args, role: "review", headless: true }, root), /delegated builds/);
+  assert.throws(() => validateH2aRunRequest({ ...args, role: "build", idleTimeoutMs: 1 }, root), /idleTimeoutMs/);
+  assert.match(handleH2aRun({ ...args, role: "build" }, root, () => assert.fail("must not launch without delegation")).error, /authenticated conductor or swarm/);
+  const interactive = validateH2aRunRequest({ ...args, headless: false }, root);
+  assert.equal(interactive.h2aSidecar, true);
+  assert.ok(buildH2aRunInvocation(interactive, "/fictional/h2a").args.includes("--interactive"));
+});
+
+test("a headless Vibe build budgets 60 minutes by default and honours an explicit total", t => {
+  const { root, workspace } = fixture(t);
+  const args = { profile: "vibe", name: "fixture-vibe", workspace, prompt: "Fictitious brief", background: true, model: "GLM", role: "build" };
+  // Omitted: the MCP request carries the effective default, so a later poll can
+  // report the real budget instead of an absent field. The stamp is applied by
+  // handleH2aRun, so assert it on the request the executor actually receives.
+  assert.equal(validateH2aRunRequest(args, root).maxDurationMs, undefined);
+  const seen = [];
+  handleH2aRun(args, root, request => { seen.push(buildH2aRunInvocation(request, "/fictional/h2a").args.slice(-2));
+    return { state: "started" }; }, delegation);
+  assert.deepEqual(seen[0], ["--max-duration-ms", "3600000"]);
+  const explicit = validateH2aRunRequest({ ...args, maxDurationMs: 90 * 60_000 }, root);
+  assert.equal(explicit.maxDurationMs, 90 * 60_000);
+  assert.deepEqual(buildH2aRunInvocation(explicit, "/fictional/h2a").args.slice(-2), ["--max-duration-ms", "5400000"]);
+  // The stall watchdog is untouched by the total budget.
+  assert.equal(validateH2aRunRequest({ ...args, maxDurationMs: 90 * 60_000, idleTimeoutMs: 120_000 }, root).idleTimeoutMs, 120_000);
+});
+
+test("the ceiling and invalid total durations are refused", t => {
+  const { root, workspace } = fixture(t);
+  const args = { profile: "vibe", name: "fixture-vibe", workspace, prompt: "Fictitious brief", background: true, role: "build" };
+  // The ceiling itself is allowed; one millisecond more is not.
+  assert.equal(validateH2aRunRequest({ ...args, maxDurationMs: 10800000 }, root).maxDurationMs, 10800000);
+  assert.throws(() => validateH2aRunRequest({ ...args, maxDurationMs: 10800001 }, root), /exceeds the 10800000 ms \(180 minute\) ceiling/);
+  for (const maxDurationMs of [0, -1]) {
+    assert.throws(() => validateH2aRunRequest({ ...args, maxDurationMs }, root), /positive integer/);
+  }
+  assert.throws(() => validateH2aRunRequest({ ...args, maxDurationMs: 1.5 }, root), /positive integer/);
+  assert.throws(() => validateH2aRunRequest({ ...args, maxDurationMs: "3600000" }, root), /positive integer/);
+  // A total budget only means something for a headless Vibe run.
+  assert.throws(() => validateH2aRunRequest({ ...args, headless: false, maxDurationMs: 60_000 }, root), /maxDurationMs/);
+  assert.throws(() => validateH2aRunRequest({ ...args, profile: "claude", maxDurationMs: 60_000 }, root), /maxDurationMs/);
+});
+
+for (const role of ["claim", "CONTROL"]) {
+  test(`Vibe delegation resolves a live ${role} only in the authorized workspace`, t => {
+    const { root, workspace, main, bus } = fixture(t);
+    const store = createLocalStore({ root: bus });
+    const instance = delegation.delegatorInstance;
+    const at = new Date().toISOString();
+    writePresence(bus, {
+      sessionId: "sess:fixture", instance, startedAt: at, heartbeatAt: at, state: "live",
+      workspace: { id: workspaceId, path: main, host: "codex", label: "fixture" },
+      launchContext: { cwd: main, command: "fixture", nativePty: { session: delegation.delegatorTmuxSession } },
+      interests: { scopes: ["scope:default"], negotiations: [] }, subscribedTopics: [],
+    });
+    assert.throws(() => authorizeMcpVibeDelegation(bus, workspace, main, delegation), /authorized/);
+    if (role === "claim") appendConductorClaim(bus, { type: "claim", workspaceId, instance, at });
+    else store.registerInstance({ id: instance, instance, roles: [role], scopes: ["scope:default"], capabilities: [],
+      endpoints: [], publicKeys: [], acceptedPolicies: [], createdAt: at });
+    assert.doesNotThrow(() => authorizeMcpVibeDelegation(bus, workspace, main, delegation));
+    assert.throws(() => authorizeMcpVibeDelegation(bus, workspace, root, delegation), /authorized/);
+    assert.throws(() => authorizeMcpVibeDelegation(bus, workspace, main,
+      { ...delegation, delegatorTmuxSession: "h2a-other-fixture" }), /authorized/);
+  });
+}
+
+test("the same MCP request returns the Vibe stalled receipt with output paths", t => {
+  const { root, workspace } = fixture(t);
+  const runDir = join(workspace, ".h2a", "runs", "fixture-vibe");
+  mkdirSync(runDir, { recursive: true });
+  const logs = { path: join(runDir, "output.log") };
+  const result = { path: join(runDir, "result.json") };
+  let starts = 0;
+  const launch = createH2aRunLauncher(() => { starts++; return { state: "started", logs, result }; });
+  const args = { profile: "vibe", name: "fixture-vibe", workspace, prompt: "Fictitious brief", background: true, role: "build" };
+  assert.equal(handleH2aRun(args, root, launch, delegation).state, "started");
+  writeFileSync(result.path, JSON.stringify({ kind: "h2a.run.failure", version: 1, state: "stalled", code: "vibe-stalled" }));
+  assert.deepEqual(handleH2aRun(args, root, launch, delegation), {
+    kind: "h2a.run.failure", version: 1, state: "stalled", code: "vibe-stalled", launchId: "fixture-vibe", logs, result,
+  });
+  assert.equal(starts, 1);
+});
+
+test("a repeated h2a_run status reports the effective total duration limit", t => {
+  const { root, workspace } = fixture(t);
+  const runDir = join(workspace, ".h2a", "runs", "fixture-vibe");
+  mkdirSync(runDir, { recursive: true });
+  const logs = { path: join(runDir, "output.log") };
+  const result = { path: join(runDir, "result.json") };
+  const args = { profile: "vibe", name: "fixture-vibe", workspace, prompt: "Fictitious brief", background: true, role: "build" };
+  // The executor records the budget it was actually handed, so the assertion
+  // pins the MCP-request contract rather than the runtime's own default.
+  const seen = [];
+  const launch = createH2aRunLauncher(request => {
+    seen.push(request.maxDurationMs);
+    return { state: "started", logs, result, limits: { maxDurationMs: request.maxDurationMs,
+      effectiveMaxDurationMs: request.maxDurationMs, idleTimeoutMs: request.idleTimeoutMs ?? 120_000 } };
+  });
+  const started = handleH2aRun(args, root, launch, delegation);
+  assert.equal(started.state, "started");
+  // Omitted by the caller, yet the request carries the 60-minute build default.
+  assert.equal(seen[0], 3600000);
+  // Still running: the repeated call returns the same status, limits included.
+  const polled = handleH2aRun(args, root, launch, delegation);
+  assert.equal(polled.limits.maxDurationMs, 3600000);
+  // Completed: the final receipt keeps carrying the effective limit.
+  writeFileSync(result.path, JSON.stringify({ kind: "h2a.run.completion", version: 1, state: "done", exitCode: 0 }));
+  const completed = handleH2aRun(args, root, launch, delegation);
+  assert.equal(completed.state, "done");
+  assert.equal(completed.limits.maxDurationMs, 3600000);
+  assert.equal(seen.length, 1);
+  // An explicit budget is what the poll reports, never the default.
+  const other = { ...args, name: "fixture-vibe-explicit", maxDurationMs: 45 * 60_000 };
+  assert.equal(handleH2aRun(other, root, launch, delegation).limits.maxDurationMs, 2700000);
+  assert.equal(seen[1], 2700000);
+});
+
+test("the idle watchdog keeps its common 899999 ms ceiling and refuses more", t => {
+  const { root, workspace } = fixture(t);
+  const args = { profile: "vibe", name: "fixture-vibe", workspace, prompt: "Fictitious brief", background: true, role: "build" };
+  // Same ceiling as the CLI runtime validator: the two must never drift apart.
+  assert.equal(validateH2aRunRequest({ ...args, idleTimeoutMs: 899_999 }, root).idleTimeoutMs, 899_999);
+  for (const idleTimeoutMs of [900_000, 1_800_000, 3_600_000]) {
+    assert.throws(() => validateH2aRunRequest({ ...args, idleTimeoutMs }, root), /idleTimeoutMs' requires headless Vibe and an integer between 1000 and 899999/);
+  }
+  // The watchdog ceiling is independent of the total budget: 2h stays launchable.
+  assert.equal(validateH2aRunRequest({ ...args, idleTimeoutMs: 899_999, maxDurationMs: 7_200_000 }, root).maxDurationMs, 7_200_000);
+});
+
+test("a status polled while the run is still launching already carries its limits", t => {
+  const { root, workspace } = fixture(t);
+  // A slow executor keeps the launch in flight while the caller polls again.
+  const launch = createH2aRunLauncher(() => new Promise(() => {}));
+  const args = { profile: "vibe", name: "fixture-vibe", workspace, prompt: "Fictitious brief", background: true, role: "build" };
+  assert.equal(handleH2aRun(args, root, launch, delegation) instanceof Promise, true);
+  // Second call during startup: only state, id and retrySafe were reported before.
+  assert.deepEqual(handleH2aRun(args, root, launch, delegation), {
+    state: "launching", launchId: "fixture-vibe", retrySafe: false,
+    limits: { maxDurationMs: 3600000, effectiveMaxDurationMs: 3600000, idleTimeoutMs: 120000 },
+  });
+  // An explicit budget and watchdog are the ones reported, never the defaults.
+  const explicit = { ...args, name: "fixture-vibe-explicit", maxDurationMs: 45 * 60_000, idleTimeoutMs: 600_000 };
+  handleH2aRun(explicit, root, launch, delegation);
+  assert.deepEqual(handleH2aRun(explicit, root, launch, delegation).limits,
+    { maxDurationMs: 2700000, effectiveMaxDurationMs: 2700000, idleTimeoutMs: 600_000 });
+});

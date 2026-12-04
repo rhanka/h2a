@@ -39,6 +39,13 @@
  *
  * DEC-034 freezes this contract. Future breaking changes require a new DEC
  * and a major version bump on `@sentropic/h2a`.
+ *
+ * DEC-034 interactive amendment (ARCH.md §1 L3.2 / STUDY.md:598): bare `h2a`
+ * (no arguments) invoked from an interactive owner TTY (`stdin.isTTY &&
+ * stdout.isTTY`, agent proofs P1..P4 = 0, outside `h2a-shell` and daemon/
+ * internal modes) routes directly to the interactive pane launcher (`restore`).
+ * Pipes, scripts, agent contexts, `h2a-shell`, daemons, `--help`/`-h`/`help`,
+ * and programmatic `runCli([])` calls retain DEC-034 help output verbatim.
  */
 
 export type H2ACliOutputShape = "resource" | "list" | "action" | "text" | "stream";
@@ -67,9 +74,14 @@ export const H2A_CLI_VERB_CONTRACTS: readonly H2ACliVerbContract[] = [
     description: "Reversibly archive or restore terminal central handover state under the mutation lock."
   },
   {
+    verb: "central handover", outputShape: "resource", exitCodes: [0, 1, 2, 3],
+    requiredFlags: [], optionalFlags: ["runtime-base", "drain-timeout-ms", "check", "json", "execute-detached", "trigger"],
+    description: "Sanctioned unmanaged (npm -g) central handover: physical + isolated precheck, in-memory quiesce without operator pause, atomic marker swap to the installed version, rollback to the running central on any failure, durable trace."
+  },
+  {
     verb: "central status", outputShape: "resource", exitCodes: [0, 1, 2, 3],
     requiredFlags: [], optionalFlags: ["runtime-base", "json"],
-    description: "Read authenticated central status and durable MCP pause."
+    description: "Read authenticated central status, durable MCP pause and the passive version drift (servedVersion, installedVersion, driftDetected)."
   },
   {
     verb: "central stop", outputShape: "resource", exitCodes: [0, 1, 2, 3],
@@ -734,9 +746,10 @@ export const H2A_CLI_VERB_CONTRACTS: readonly H2ACliVerbContract[] = [
     outputShape: "action",
     exitCodes: [0, 2, 3],
     requiredFlags: [],
-    optionalFlags: ["root", "scan", "prune", "repair", "dry-run"],
+    optionalFlags: ["root", "scan", "prune", "repair", "dry-run", "identity-quarantine", "apply", "include-slot",
+      "grant-operator", "grant-until", "revoke-operator", "owner-signing-key"],
     description:
-      "Diagnose the h2a store: root provenance, split-brain repo-local bus, inbox hygiene (case-dup / host-less / phantom dirs), and (--scan <dir>) stray repo-local buses. Hard checks (rootExists, schemaSentinel, liveSessions, cliBinary) drive exit 2; soft checks surface as `warnings[]` without flipping ok. `--repair` is the single opt-in Claude/Codex installation convergence action: it detects and repairs plugin marketplace/cache/version drift plus singleton H2A/Track MCP configuration, removes stale H2A cache/config residue, and reports every native-host command failure as unrepaired. `--repair --dry-run` runs that full diagnosis and lists planned host actions without changing configuration, caches, markers, or native-host state. A live H2A session that predates a recorded repair remains not clean until restart. Doctor guarantees the coherence of repairs it performed; it does not detect external installation changes, for which the operator must restart sessions. If a native host CLI fails after it has already changed the installation, doctor reports the failure as host-command-failed and does not undo what that CLI already did. Doctor's own configuration writes are atomic. It has no snapshot of third-party state and does not simulate one: a partial restore would promise a recovery it cannot deliver. After a reported native failure, verify the host installation before relying on it. Without `--repair`, doctor remains the non-mutating bus-health probe and does not inspect personal host configuration. --prune (opt-in) DELETES the clearly-dead artifacts the report identifies: host-less inbox dirs, phantom 3-segment dirs, orphan-uuid inbox dirs, and (with --scan) stray buses — report.pruned lists what was removed. Each --scan bus is liveness-checked via listPresence(): a bus with ANY fresh presence heartbeat is `live` and is NEVER pruned, --prune or not; only `orphan` (no live presence) buses are deletion candidates. caseDuplicates and registered-offline dirs are NOT pruned (too risky). Default is dry-run — the report always lists what --prune would remove before anything is deleted. DEC-054."
+      "Diagnose the h2a store: root provenance, split-brain repo-local bus, inbox hygiene (case-dup / host-less / phantom dirs), and (--scan <dir>) stray repo-local buses. Hard checks (rootExists, schemaSentinel, liveSessions, cliBinary) drive exit 2; soft checks surface as `warnings[]` without flipping ok. `--repair` is the single opt-in Claude/Codex installation convergence action: it detects and repairs plugin marketplace/cache/version drift plus singleton H2A/Track MCP configuration, removes stale H2A cache/config residue, and reports every native-host command failure as unrepaired. `--repair --dry-run` runs that full diagnosis and lists planned host actions without changing configuration, caches, markers, or native-host state. A live H2A session that predates a recorded repair remains not clean until restart. Doctor guarantees the coherence of repairs it performed; it does not detect external installation changes, for which the operator must restart sessions. If a native host CLI fails after it has already changed the installation, doctor reports the failure as host-command-failed and does not undo what that CLI already did. Doctor's own configuration writes are atomic. It has no snapshot of third-party state and does not simulate one: a partial restore would promise a recovery it cannot deliver. After a reported native failure, verify the host installation before relying on it. Without `--repair`, doctor remains the non-mutating bus-health probe and does not inspect personal host configuration. --prune (opt-in) DELETES the clearly-dead artifacts the report identifies: host-less inbox dirs, phantom 3-segment dirs, orphan-uuid inbox dirs, and (with --scan) stray buses — report.pruned lists what was removed. Each --scan bus is liveness-checked via listPresence(): a bus with ANY fresh presence heartbeat is `live` and is NEVER pruned, --prune or not; only `orphan` (no live presence) buses are deletion candidates. caseDuplicates and registered-offline dirs are NOT pruned (too risky). Default is dry-run — the report always lists what --prune would remove before anything is deleted. DEC-054. `--identity-quarantine` (read-only by default, takes no lock) lists every entry of identity/commits/ with a verdict: REDUNDANT (its line is byte-identical to a bindings.jsonl record, proof shown), PENDING, SUPERSEDED, INVALID-RECEIPT, INVALID-SLOT, ORPHAN-TMP or UNKNOWN-ENTRY. `--identity-quarantine --apply` is restricted to the owner terminal (refused inside any agent or h2a session and without a TTY): under the identity fence it MOVES (never deletes) REDUNDANT slots and ORPHAN-TMP names, plus entries named by `--include-slot <name>[,<name>]`, into identity/commits.quarantine/<stamp>/ with a manifest and a durable audit line."
   },
   {
     verb: "authorize",
@@ -989,6 +1002,15 @@ export const H2A_CLI_VERB_CONTRACTS: readonly H2ACliVerbContract[] = [
   },
 
   // --- governance layer (WP-G1 / WP-G1b) ---
+  {
+    verb: "subcontractor",
+    outputShape: "resource",
+    exitCodes: [0, 1],
+    requiredFlags: [],
+    optionalFlags: ["help", "as", "root", "reason", "profile", "workspace", "key", "digest", "name", "units", "lease",
+      "prompt-file", "limit", "before", "owner-key", "capability", "expires", "grant-id", "reserve-file"],
+    description: "Manage a conductor's subcontractor folder trust, hook reviews, reserve requests, launches and scoped audit.",
+  },
   {
     verb: "conductor",
     outputShape: "resource",

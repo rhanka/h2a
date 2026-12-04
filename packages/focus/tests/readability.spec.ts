@@ -19,6 +19,7 @@ import {
   READABILITY_LIMITS,
   validateDecisionDossierForPresentation,
   validateDecisionDossierReadability,
+  validateDecisionDossierStructure,
 } from "../src/validation/index.js";
 
 const clone = (doc: DecisionDossierDocument): unknown =>
@@ -193,7 +194,7 @@ describe("presentation cannot bypass the public readability gate", () => {
     const text = render(accessibleDossierFixture);
     expect(text).toContain(accessibleDossierFixture.readability!.ownerRequestQuote!);
     expect(text).toContain(accessibleDossierFixture.readability!.stakes!);
-    expect(text).toContain("Three spots are possible");
+    expect(text).toContain("The 3 spots offer different walking distances");
     expect(text).toContain("Short walk with the mower and nothing to see from the terrace.");
     expect(text).toContain("The city permit file number for this garden work.");
     expect(text).toMatch(/2 min/);
@@ -255,7 +256,7 @@ describe("readability checks resist understated effort and hidden choices", () =
 
   it("accepts explanatory comparisons linked to an explicit question", () => {
     const doc = mutate((d) => {
-      d.sections[0].markdown = "En bref : choose the side wall rather than the terrace if the view matters most.";
+      d.sections[0].markdown = "Choose the side wall rather than the terrace if the view matters most.";
       d.sections[0].questionId = "q-spot";
     });
     expect(refusalCodes(doc)).toEqual([]);
@@ -316,13 +317,13 @@ describe("reviewed presentation boundaries", () => {
   it.each(["L06B", "M1L1", "R5A", "H2A", "S3B"])("refuses unexpanded %s", (code) => {
     expect(refusalCodes(mutate((d) => { d.sections[1].context += " Ratify " + code; }))).toContain("undefined_code");
   });
-  it("accepts an alphanumeric code explained independently in plain words under the legacy profile and digit-free codes in strict mode", () => {
+  it("accepts an alphanumeric code explained independently in plain words under both legacy and strict profiles", () => {
     const doc = mutate((d) => {
       d.sections[1].context += " Permit L06B covers both spots.";
       d.readability.glossary.push({ term: "L06B", definition: "The city permit for the garden shed." });
     });
     expect(validateDecisionDossierForPresentation(doc, { profile: "legacy" }).ok).toBe(true);
-    expect(refusalCodes(doc)).toContain("no_raw_count_or_number_in_prose");
+    expect(validateDecisionDossierForPresentation(doc).ok).toBe(true);
     const strictDoc = mutate((d) => {
       d.sections[1].context += " Permit MH-L covers both spots.";
       d.readability.glossary.push({ term: "MH-L", definition: "The city permit for the garden shed." });
@@ -427,34 +428,17 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
     expect(refusalCodes(overBudgetShared)).toContain("reading_budget_exceeded");
   });
 
-  it("A17: prose/question cell or block exceeding 60 words, input label >12 words/>100 chars, or completionCriterion >1 sentence/>22 words/>160 chars refuses", () => {
-    const longParagraph =
-      "En bref : we need a clear spot in the garden today. " +
-      "The shed should stay close to the back door for daily tools. ".repeat(5);
-    const doc = mutate((d) => {
-      d.sections[0].markdown = longParagraph;
+  it("bounds each paragraph and keeps structured inputs and completion criteria concise", () => {
+    const doc = mutate(d => {
+      d.sections[0].markdown = "The side wall is close. ".repeat(13);
     });
-    const codes = refusalCodes(doc);
-    expect(
-      codes.includes("block_combined_max_60_words") || codes.includes("cell_max_60_words"),
-    ).toBe(true);
+    expect(refusalCodes(doc)).toContain("block_word_limit");
 
-    // Lead + bullet block > 60 words combined in stakes and outcome.statement -> block_combined_max_60_words
-    const leadAndBullets =
-      "En bref : choosing the wrong corner creates lasting daily friction in the garden.\n" +
-      "- Walking across wet grass every morning with heavy garden tools takes extra effort.\n" +
-      "- Looking at a tall metal wall from the terrace blocks the sunset view all year.\n" +
-      "- Moving the concrete base later costs money and ruins the lawn for months.\n" +
-      "- Rebuilding the hedge along the neighbour fence delays spring planting across the yard.";
-    const stakesCombined = mutate((d) => {
-      d.readability.stakes = leadAndBullets;
-    });
-    expect(refusalCodes(stakesCombined)).toContain("block_combined_max_60_words");
-
-    const outcomeCombined = mutate((d) => {
-      d.sections[3].statement = leadAndBullets;
-    });
-    expect(refusalCodes(outcomeCombined)).toContain("block_combined_max_60_words");
+    const item = "Walking across wet grass every morning with heavy garden tools takes extra effort.";
+    const leadAndBullets = ["The wrong corner adds work. Moving the base costs money.",
+      ...Array(5).fill("- " + item)].join("\n");
+    expect(refusalCodes(mutate(d => { d.readability.stakes = leadAndBullets; }))).toEqual([]);
+    expect(refusalCodes(mutate(d => { d.sections[3].statement = leadAndBullets; }))).toEqual([]);
 
     const longInputLabel = mutate((d) => {
       d.sections[0].inputs = [
@@ -485,11 +469,11 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
     });
     expect(refusalCodes(twoSentenceCriterion)).toContain("completion_criterion_too_long");
 
-    const twentyThreeWordCriterion = mutate((d) => {
+    const twentyOneWordCriterion = mutate((d) => {
       d.sections[0].completionCriterion =
-        "The chosen garden shed location must be staked on the ground and approved by the neighbour before the builder starts pouring concrete tomorrow.";
+        "The chosen garden shed location must be staked on the ground and approved by the neighbour before the builder arrives tomorrow.";
     });
-    expect(refusalCodes(twentyThreeWordCriterion)).toContain("completion_criterion_too_long");
+    expect(refusalCodes(twentyOneWordCriterion)).toContain("completion_criterion_too_long");
 
     const over160CharCriterion = mutate((d) => {
       d.sections[0].completionCriterion =
@@ -502,37 +486,46 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
     expect(refusalCodes(over160CharCriterion)).toContain("completion_criterion_too_long");
   });
 
-  it("A18a: sentence of 25 words refuses with sentence_max_22_words", () => {
-    const doc = mutate((d) => {
-      d.sections[0].markdown =
-        "En bref : this single sentence deliberately contains twenty five plain words so that the readability validator refuses it for exceeding the twenty two word sentence limit.";
-    });
-    expect(refusalCodes(doc)).toContain("sentence_max_22_words");
+  it("applies independent limits per sentence, paragraph and continued list item", () => {
+    const sentence = (n: number) => Array(n).fill("mot").join(" ") + ".";
+    const check = (markdown: string) => refusalCodes(mutate(d => { d.sections[0].markdown = markdown; }));
+    expect(check("### 2. Mesures\n\nVoir [le relevé](https://example.org/WP1). Il compte 12 sites.")).toEqual([]);
+    expect(check(sentence(20))).toEqual([]);
+    expect(check(Array(20).fill("mot").join(" ") + " ?")).toEqual([]);
+    expect(check("M. Dupont confirme. Le bureau vérifie. Le groupe conclut.")).toEqual([]);
+    expect(check(Array(14).fill("mot").join(" ") + " 1 705.")).toEqual([]);
+    expect(check(sentence(21))).toEqual(["sentence_word_limit"]);
+    expect(check([20, 20, 20].map(sentence).join(" "))).toEqual([]);
+    expect(check([20, 20, 20].map(sentence).join("\n"))).toEqual([]);
+    expect(check([20, 20, 20, 1].map(sentence).join(" "))).toEqual(["block_word_limit", "paragraph_sentence_limit"]);
+    expect(check("- Fait. Cause.\n\n  Effet. Suite.")).toEqual([]);
+    expect(check("- " + sentence(20) + "\n\n  " + sentence(20) + " " + sentence(20) + " " + sentence(1))).toEqual(["block_word_limit"]);
+    expect(check("Fait. Cause. Effet. Suite.")).toEqual(["paragraph_sentence_limit"]);
+    expect(check("- " + sentence(20) + "\n  " + sentence(20) + "\n  " + sentence(20))).toEqual([]);
+    expect(check("- " + sentence(20) + "\n- " + sentence(20) + "\n- " + sentence(20))).toEqual([]);
+    expect(check("## Dossiers à vérifier\n\n**Tri local.** Sur 1 705 fiches, 126 sont classées vides. Elles représentent 82 copies distinctes.")).toEqual([]);
   });
 
-  it("A18b: sentence with semicolon, parentheses, two colons, or inline enumeration refuses with one_idea_per_sentence_* / no_enumeration_in_prose_sentence", () => {
-    const semiDoc = mutate((d) => {
-      d.sections[0].markdown = "En bref : the side wall is close; the back corner is far.";
+  it("renders real headings, connected paragraphs, list items and emphasis with the default HTML hooks", () => {
+    const doc = mutate(d => {
+      d.sections[0].markdown = "## Mesure\n\n### Portée\n\n**Résultat.** Le tri avance.\nIl reste local.\n\n1. Contrôler <b>le nombre</b>.\n2. Lire le relevé.";
     });
-    expect(refusalCodes(semiDoc)).toContain("one_idea_per_sentence_no_semicolon");
-
-    const parenDoc = mutate((d) => {
-      d.sections[0].markdown = "En bref : the side wall stays convenient (near the gate) all year.";
-    });
-    expect(refusalCodes(parenDoc)).toContain("one_idea_per_sentence_no_parentheses");
-
-    const colonDoc = mutate((d) => {
-      d.sections[0].markdown = "En bref : spot choice: side wall: best compromise.";
-    });
-    expect(refusalCodes(colonDoc)).toContain("one_idea_per_sentence_max_one_colon");
-
-    const enumDoc = mutate((d) => {
-      d.sections[0].markdown = "En bref : verify the roof, the door, the floor, the paint.";
-    });
-    expect(refusalCodes(enumDoc)).toContain("no_enumeration_in_prose_sentence");
+    const html = renderHtml(doc);
+    expect(html).toContain("<h2>Mesure</h2>");
+    expect(html).toContain("<h3>Portée</h3>");
+    expect(html).toContain("<p><strong>Résultat.</strong> Le tri avance. Il reste local.</p>");
+    expect(html).toContain("<ol><li>Contrôler &lt;b&gt;le nombre&lt;/b&gt;.</li><li>Lire le relevé.</li></ol>");
   });
 
-  it("A19: prose, completionCriterion and inputs[].label containing a ULID, SHA hash, internal lot/AC ID, or raw digit count refuse even when listed in glossary, while ownerRequestQuote and structured refs stay exempt", () => {
+  it("accepts punctuation that clarifies related facts in prose", () => {
+    for (const markdown of ["Le tri avance (en local).", "Le tri avance; le coût baisse.",
+      "Le relevé mentionne le toit, la porte, le sol, la peinture.",
+      "Fenêtre : 10:30 à 11:30. Le tri dure 60 minutes."]) {
+      expect(refusalCodes(mutate(d => { d.sections[0].markdown = markdown; }))).toEqual([]);
+    }
+  });
+
+  it("A19: prose, completionCriterion and inputs[].label containing a ULID, SHA hash, or internal lot/AC ID refuse even when listed in glossary, while ownerRequestQuote and structured refs stay exempt", () => {
     const ulidDoc = mutate((d) => {
       d.readability.glossary.push({
         term: "01KM92J996B2938P895G3N3K3R",
@@ -557,42 +550,21 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
     });
     expect(refusalCodes(lotDoc)).toContain("no_internal_id_or_lot_code_in_prose");
 
-    const countDoc = mutate((d) => {
-      d.readability.glossary.push({ term: "12", definition: "A dozen compared files." });
-      d.sections[0].markdown = "En bref : we compared 12 fichiers before choosing the wall.";
-    });
-    expect(refusalCodes(countDoc)).toContain("no_raw_count_or_number_in_prose");
-
-    // Uppercase alphanumeric token with digits (e.g. L06B, CI-4821) cannot bypass no_raw_count_or_number_in_prose via glossary
-    const alphaDigitGlossaryDoc = mutate((d) => {
-      d.readability.glossary.push(
-        { term: "L06B", definition: "The sixth garden shed sub-lot." },
-        { term: "CI-4821", definition: "The continuous integration build job." },
-      );
-      d.sections[0].markdown = "En bref : option L06B and job CI-4821 are ready.";
-    });
-    expect(refusalCodes(alphaDigitGlossaryDoc)).toContain("no_raw_count_or_number_in_prose");
-
-    // Same four bans apply in completionCriterion and inputs[].label even when listed in glossary
+    // Same three bans apply in completionCriterion and inputs[].label even when listed in glossary
     const criterionAndInputBans = mutate((d) => {
-      d.readability.glossary.push(
-        { term: "WP1", definition: "The first work package." },
-        { term: "L06B", definition: "The sixth garden shed sub-lot." },
-      );
+      d.readability.glossary.push({ term: "WP1", definition: "The first work package." });
       d.sections[0].inputs = [
         { ref: "in-ulid", kind: "artifact", label: "Note 01KM92J996B2938P895G3N3K3R" },
         { ref: "in-sha", kind: "artifact", label: "Commit a3f9c02d verified" },
         { ref: "in-lot", kind: "artifact", label: "Package WP1 signed" },
-        { ref: "in-count", kind: "artifact", label: "Permit L06B approved" },
       ];
-      d.sections[0].completionCriterion = "Package WP1 and 12 files approved under a3f9c02d and 01KM92J996B2938P895G3N3K3R.";
+      d.sections[0].completionCriterion = "Package WP1 approved under a3f9c02d and 01KM92J996B2938P895G3N3K3R.";
     });
     const banIssues = validateDecisionDossierReadability(criterionAndInputBans);
     for (const targetPath of [
       "$.sections[0].inputs[0].label",
       "$.sections[0].inputs[1].label",
       "$.sections[0].inputs[2].label",
-      "$.sections[0].inputs[3].label",
       "$.sections[0].completionCriterion",
     ]) {
       expect(banIssues.some((i) => i.path === targetPath), `expected refusal on ${targetPath}`).toBe(true);
@@ -617,6 +589,46 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
     expect(refusalCodes(quoteExemptDoc)).toEqual([]);
   });
 
+  it("A19b: prose containing ordinary numbers and dates such as '46 %', '48 s', '25 novembre' or '3 sur 66' passes the gate", () => {
+    for (const sentence of [
+      "Le gain atteint 46 % sur le lot mesuré.",
+      "La passe termine en 48 s sans erreur.",
+      "Le corpus contient 1234567 fiches.",
+      "La revue du 25 novembre confirme ce choix.",
+      "Seuls 3 sur 66 cas demandent une reprise.",
+    ]) {
+      const doc = mutate((d) => {
+        d.sections[0].markdown = sentence;
+      });
+      expect(refusalCodes(doc), sentence).toEqual([]);
+      expect(validateDecisionDossierForPresentation(doc).ok, sentence).toBe(true);
+    }
+
+    const combinedDigitsDoc = mutate((d) => {
+      d.readability.stakes =
+        "Le 25 novembre, le gain atteint 46 % en 48 s. Nous retenons 3 cas sur 66.";
+      d.sections[0].markdown =
+        "Le 25 novembre, 46 % du lot passe en 48 s. Nous retenons 3 cas sur 66.";
+      d.sections[0].inputs = [
+        { ref: "in-digits", kind: "artifact", label: "Bilan du 25 novembre : 46 % en 48 s" },
+      ];
+      d.sections[0].completionCriterion =
+        "Valider les 3 sur 66 cas mesurés en 48 s le 25 novembre.";
+      d.readability.glossary.push(
+        { term: "L06B", definition: "The sixth garden shed sub-lot." },
+        { term: "CI-4821", definition: "The continuous integration build job." },
+      );
+      d.sections[1].context =
+        "Le 25 novembre, L06B et CI-4821 passent 46 % des cas en 48 s.";
+    });
+    expect(refusalCodes(mutate(d => {
+      d.sections[1].recommendedAnswer = "Lire le [guide](https://example.org/PDF).";
+      d.sections[2].options[0].consequence = "Consulter le [plan](https://example.org/CI).";
+    }))).toEqual([]);
+    expect(refusalCodes(combinedDigitsDoc)).toEqual([]);
+    expect(validateDecisionDossierForPresentation(combinedDigitsDoc).ok).toBe(true);
+  });
+
   it("A20: multi-sentence block without an imposed takeaway label passes in strict mode (essential-first stays guidance only)", () => {
     const noTakeaway = mutate((d) => {
       d.sections[0].markdown =
@@ -628,19 +640,12 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
     expect(validateDecisionDossierForPresentation(noTakeaway, { profile: "legacy" }).ok).toBe(true);
   });
 
-  it("A22: SKILL.md and READABILITY.md document { ref, kind, label? }, completionCriterion <= 22 words / <= 160 chars, and essential-first guidance without an imposed label", () => {
-    const skillMd = readFileSync(new URL("../skills/focus/SKILL.md", import.meta.url), "utf8");
-    const readabilityMd = readFileSync(new URL("../READABILITY.md", import.meta.url), "utf8");
-    expect(skillMd).toContain("{ ref, kind, label? }");
-    expect(skillMd).not.toContain("{ ref, label, status }");
-    expect(skillMd).toContain("1 sentence, ≤ 22 words, ≤ 160 characters");
-    expect(skillMd).not.toContain("≤ 25 words");
-    expect(skillMd).not.toMatch(/En bref|In short/);
-    expect(skillMd).toMatch(/essential point first/);
-    expect(readabilityMd).toContain("{ ref, kind, label? }");
-    expect(readabilityMd).toContain("22 words (1 sentence, ≤ 160 characters)");
-    expect(readabilityMd).not.toContain("25 words");
-    expect(readabilityMd).not.toMatch(/En bref|In short/);
+  it("keeps the Focus writing guide in sync with the decision-dossier skill", () => {
+    const extract = (s: string) => s.split("<!-- FOCUS-WRITING-START -->")[1]?.split("<!-- FOCUS-WRITING-END -->")[0];
+    const source = readFileSync(new URL("../skills/focus/SKILL.md", import.meta.url), "utf8");
+    const copy = readFileSync(new URL("../../h2a/skills/decision-dossier/SKILL.md", import.meta.url), "utf8");
+    expect(extract(source)).toBeTruthy();
+    expect(extract(copy)).toBe(extract(source));
   });
 
   it("checks process@1 step subtitle and transition label text in readability", () => {
@@ -649,7 +654,6 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
         kind: "diagram",
         id: "workflow-diag",
         targetRef: "workflow-diag",
-        diagramType: "workflow",
         syntax: "mermaid",
         source: 'flowchart LR\na["Step one"]\nb["Step two"]\na -->|sends| b',
         alt: "Step one sends to step two.",
@@ -723,5 +727,47 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
         path: `$.sections[${badTransitionLabel.sections.length - 1}].scene.relations.relation:a.b.attributes.label.value`,
       }),
     );
+  });
+});
+
+// Owner 30/11 length profile (body 20/60/3, annexes 25/80/3): non-regression on
+// the real engram dossier r10, stored as a byte copy in fixtures. The copy
+// does not pass the gate yet: this test pins the exact remaining refusals so
+// any prose shortening (or limit change) is visible immediately.
+describe("engram r10 copy keeps only over-length sentences under the owner profile", () => {
+  const engramR10 = (): DecisionDossierDocument =>
+    JSON.parse(readFileSync(new URL("./fixtures/engram-r10.json", import.meta.url), "utf8"));
+  // The byte copy predates the diagram rules, so its first diagram sits after six
+  // prose sections. The presentation test runs on a reordered copy whose architecture
+  // diagram opens the dossier and is drawn with an architecture profile, so that the
+  // gate reaches the readability layer this test pins instead of refusing on placement.
+  const reorderedR10 = (): DecisionDossierDocument => {
+    const doc = engramR10();
+    const index = doc.sections.findIndex((section) => section.kind === "diagram");
+    const [architecture] = doc.sections.splice(index, 1) as [Extract<DecisionDossierDocument["sections"][number], { kind: "diagram" }>];
+    const scene = { ...architecture.scene, profileRefs: ["generic@2"], entities: Object.fromEntries(
+      Object.entries(architecture.scene?.entities ?? {}).map(([id, entity]) => [id, { ...entity, profile: "generic@2" }]),
+    ) };
+    return { ...doc, sections: [{ ...architecture, scene }, ...doc.sections] };
+  };
+  it("the r10 copy is structurally valid", () => {
+    expect(validateDecisionDossierStructure(engramR10()).ok).toBe(true);
+  });
+  it("pins the exact remaining refusals: 21 sentences over 20 words plus the reading budget", () => {
+    const doc = reorderedR10();
+    expect(validateDecisionDossierDocument(doc).ok).toBe(true);
+    const refused = validateDecisionDossierForPresentation(doc);
+    expect(refused.ok).toBe(false);
+    if (refused.ok) return;
+    expect(refused.issues).toHaveLength(22);
+    const byCode: Record<string, number> = {};
+    for (const issue of refused.issues) byCode[issue.code] = (byCode[issue.code] ?? 0) + 1;
+    expect(byCode).toEqual({ sentence_word_limit: 21, reading_budget_exceeded: 1 });
+    expect(refused.issues.some((issue) => issue.code === "block_word_limit")).toBe(false);
+    expect(refused.issues.some((issue) => issue.code === "paragraph_sentence_limit")).toBe(false);
+    for (const issue of refused.issues) {
+      if (issue.code !== "sentence_word_limit") continue;
+      expect(issue.message).toMatch(/within 20 words/);
+    }
   });
 });

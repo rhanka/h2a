@@ -11,7 +11,7 @@
       "entryVersion": "1.0.0",
       "publisher": {
         "packageName": "@sentropic/h2a",
-        "packageVersion": "0.98.11"
+        "packageVersion": "0.98.12-rc.13"
       },
       "compatibility": {
         "entryContract": "1.1.4",
@@ -83,7 +83,7 @@
           "role": "manifest",
           "path": "registry/manifest.h2a.json",
           "mediaType": "application/json",
-          "sha256": "195acbdc8bf86656461170d902aed01256e54d8bd2046c05a73213e1aab0092d"
+          "sha256": "9217bf261ef2554b6a398d399b53ea9e0ce424baa23c14b782110fbf17792b6d"
         }
       ],
       "mcp": {
@@ -130,6 +130,7 @@
               "h2a_discover_instances",
               "h2a_read_payload",
               "h2a_identity_status",
+              "h2a_identity_quarantine",
               "h2a_open_negotiation",
               "h2a_offer",
               "h2a_counteroffer",
@@ -165,6 +166,13 @@
               "h2a_loop_stop",
               "h2a_loop_list",
               "h2a_loop_status",
+              "h2a_trust",
+              "h2a_subcontractor_hooks",
+              "h2a_subcontractor_seats",
+              "h2a_subcontractor_launch",
+              "h2a_subcontractor_audit",
+              "h2a_doctor_no_tmp",
+              "h2a_workspace_lanes",
               "h2a_run",
               "h2a_focus_build",
               "h2a_focus_submit_build",
@@ -173,7 +181,27 @@
               "h2a_focus_template",
               "h2a_remote_status",
               "h2a_remote_off",
-              "h2a_remote_kill"
+              "h2a_remote_kill",
+              "h2a_central_status",
+              "h2a_central_handover",
+              "browser_navigate",
+              "browser_navigate_back",
+              "browser_snapshot",
+              "browser_click",
+              "browser_type",
+              "browser_press_key",
+              "browser_fill_form",
+              "browser_select_option",
+              "browser_hover",
+              "browser_wait_for",
+              "browser_take_screenshot",
+              "browser_evaluate",
+              "browser_tabs",
+              "browser_resize",
+              "browser_close",
+              "browser_console_messages",
+              "browser_network_requests",
+              "browser_read_artifact"
             ],
             "resources": [],
             "prompts": [],

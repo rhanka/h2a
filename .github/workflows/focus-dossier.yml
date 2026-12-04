@@ -37,8 +37,12 @@ jobs:
         run: node scripts/test-sandbox.mjs -- node --import ./packages/h2a/test/helpers/native-isolation.js --test packages/h2a/test/distribution-increments.test.js
       - run: npm --prefix packages/h2a/focus-kit ci --no-audit --no-fund
       - run: npm --prefix packages/h2a/focus-kit exec -- playwright install --with-deps chromium
-      - name: Offline desktop and phone, themes, selection and touch pinch
-        run: node scripts/test-sandbox.mjs -- node --import ./packages/h2a/test/helpers/native-isolation.js --test packages/h2a/focus-kit/test/browser.test.mjs packages/h2a/focus-kit/test/report-browser.test.mjs
+      - name: Qualify the central browser on pinned Chromium
+        run: |
+          export H2A_BROWSER_TEST_CHROMIUM="$(node -p 'require("./packages/h2a/focus-kit/node_modules/playwright").chromium.executablePath()')"
+          node scripts/test-sandbox.mjs -- node --test --test-concurrency=1 packages/h2a/test/mcp-central-browser.integration.js
+      - name: Offline desktop and phone, themes, selection and DS folding
+        run: node scripts/test-sandbox.mjs -- node --import ./packages/h2a/test/helpers/native-isolation.js --test packages/h2a/focus-kit/test/browser.test.mjs packages/h2a/focus-kit/test/report-browser.test.mjs packages/h2a/focus-kit/test/diagram-folding.test.mjs
       - name: Frozen Svelte baseline at desktop and phone widths
         run: node scripts/test-sandbox.mjs -- node --import ./packages/h2a/test/helpers/native-isolation.js --test packages/h2a/focus-kit/test/renderer-parity.test.mjs
       - name: Renderer opt-in and unavailable candidate refusal

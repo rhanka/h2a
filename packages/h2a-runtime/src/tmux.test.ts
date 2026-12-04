@@ -12,6 +12,9 @@ import { dirname, join } from "node:path";
 
 // Mock child_process at the module boundary so NOTHING here ever talks to the
 // user's real tmux server (or shells out at all).
+beforeEach(() => vi.stubEnv("H2A_SESSION_SCRATCHPAD", tmpdir()));
+afterEach(() => vi.unstubAllEnvs());
+
 const spawnSyncMock = vi.hoisted(() => vi.fn());
 const spawnMock = vi.hoisted(() => vi.fn());
 vi.mock("node:child_process", () => ({
@@ -234,12 +237,14 @@ describe("attachLocalSession", () => {
     expect(spawnSyncMock.mock.calls).toContainEqual([
       "tmux",
       ["attach-session", "-t", "=remote-projA"],
-      { stdio: "inherit" },
+      expect.objectContaining({ stdio: "inherit" }),
     ]);
   });
 
   it("uses tmux switch-client inside tmux and returns its status", () => {
-    process.env.TMUX = "/tmp/tmux-1000/default,1,0";
+    const base = join(tmpdir(), "intended-tmux");
+    vi.stubEnv("TMUX_TMPDIR", base);
+    vi.stubEnv("TMUX", `${base}/tmux-1000/default,1,0`);
     spawnSyncMock.mockImplementation((cmd: string, args: string[]) => {
       if (cmd === "tmux" && args[0] === "switch-client") {
         return { status: 7, stdout: "" };
@@ -253,7 +258,7 @@ describe("attachLocalSession", () => {
     expect(spawnSyncMock.mock.calls).toContainEqual([
       "tmux",
       ["switch-client", "-t", "=remote-projA"],
-      { stdio: "inherit" },
+      expect.objectContaining({ stdio: "inherit" }),
     ]);
   });
 });
@@ -307,7 +312,7 @@ describe("ensureHeadlessTerminal", () => {
         "@h2a_attached_terminal",
         "headless:160x48",
       ],
-      { stdio: "ignore" },
+      expect.objectContaining({ stdio: "ignore" }),
     ]);
   });
 
@@ -386,7 +391,7 @@ describe("killLocalSession", () => {
     expect(spawnSyncMock).toHaveBeenCalledWith(
       "tmux",
       ["kill-session", "-t", "=h2a-proj:"],
-      { stdio: "ignore" },
+      expect.objectContaining({ stdio: "ignore" }),
     );
   });
 });
@@ -394,20 +399,20 @@ describe("killLocalSession", () => {
 describe("buildSessionWindowArgs (pure)", () => {
   it("builds a detached NAMED window running the command line under the drop-to-shell wrapper", () => {
     const args = buildSessionWindowArgs(
-      "remote-surch",
+      "remote-p06-a",
       H2A_WINDOW_NAME,
-      "/home/u/src/surch",
+      "/home/u/src/p06-a",
       H2A_CMD,
     );
     expect(args.slice(0, 8)).toEqual([
       "new-window",
       "-d",
       "-t",
-      "remote-surch",
+      "remote-p06-a",
       "-n",
       "h2a",
       "-c",
-      "/home/u/src/surch",
+      "/home/u/src/p06-a",
     ]);
     expect(args[8]).toBe("/bin/bash");
     expect(args[9]).toBe("-lc");
@@ -420,9 +425,9 @@ describe("buildSessionWindowArgs (pure)", () => {
 
   it("exports the agent pane before eval when a wake target pane is provided", () => {
     const args = buildSessionWindowArgs(
-      "remote-surch",
+      "remote-p06-a",
       H2A_WINDOW_NAME,
-      "/home/u/src/surch",
+      "/home/u/src/p06-a",
       H2A_CMD,
       "%42",
     );
@@ -438,7 +443,7 @@ describe("buildSessionWindowArgs (pure)", () => {
 describe("buildStructuredSessionWindowArgs (pure)", () => {
   it("captures the exact pane and has no shell fallback", () => {
     const readiness = {
-      file: "/tmp/h2a-ready-test/ready.json",
+      file: join(tmpdir(), "h2a-ready-test", "ready.json"),
       nonce: "11111111-1111-4111-8111-111111111111",
     };
     const args = buildStructuredSessionWindowArgs(
@@ -478,27 +483,30 @@ describe("startLocalSession agent pane metadata", () => {
         return { status: 0, stdout: "" };
       });
       const onCreateAttempt = () => { events.push("creation-attempted"); };
-      if (headless) startHeadlessSession("codex", "codex", "/tmp", [], "/tmp/result", "/tmp/output", "worker",
+      if (headless) startHeadlessSession("codex", "codex", tmpdir(), [], join(tmpdir(), "result"), join(tmpdir(), "output"), "worker",
         TEST_CODEX_HEADLESS_IDENTITY, "remote", undefined, true, undefined, onCreateAttempt, undefined, undefined,
         { sessionRuntimeDir: testRuntimeDir });
-      else startLocalSession("codex", "codex", "/tmp", [], "worker", "remote", {
+      else startLocalSession("codex", "codex", tmpdir(), [], "worker", "remote", {
         identity: TEST_CODEX_IDENTITY,
         sessionRuntimeDir: testRuntimeDir,
         onCreateAttempt,
       });
       expect(events).toEqual(["creation-attempted", "new-session"]);
+      const scoped = join(tmpdir(), ".h2a-tmp", "h2a-worker");
+      const args = tmuxCalls("new-session")[0]?.[1];
+      for (const key of ["TMPDIR", "TMP", "TEMP"]) expect(args).toContain(`${key}=${scoped}`);
     });
   }
 
   it("should not mark creation when tmux refuses an existing session", () => {
     spawnSyncMock.mockImplementation((cmd: string, args: string[]) => {
       if (cmd === "tmux" && args[0] === "list-sessions") return {
-        status: 0, stdout: tmuxSessionRow("h2a-worker", 0, "/tmp", "codex", "worker"),
+        status: 0, stdout: tmuxSessionRow("h2a-worker", 0, tmpdir(), "codex", "worker"),
       };
       return { status: 0, stdout: "" };
     });
     const onCreateAttempt = vi.fn();
-    expect(() => startLocalSession("codex", "codex", "/tmp", [], "worker", "remote", {
+    expect(() => startLocalSession("codex", "codex", tmpdir(), [], "worker", "remote", {
       identity: TEST_CODEX_IDENTITY, sessionRuntimeDir: testRuntimeDir, refuseExisting: true, onCreateAttempt,
     })).toThrow(/already exists/);
     expect(onCreateAttempt).not.toHaveBeenCalled();
@@ -894,6 +902,45 @@ describe("startLocalSession agent pane metadata", () => {
     }
   });
 
+  it("unsets caller-session markers in the pane command, gateway or direct, and keeps the stamped class", () => {
+    const fake: Record<string, string> = {
+      CLAUDE_CODE_CHILD_SESSION: "1",
+      CLAUDE_CODE_SESSION_ID: "0c000000-0000-4000-8000-00000000c0de",
+      CLAUDE_CODE_MESSAGING_SOCKET: "/caller/msg.sock",
+      H2A_SESSION_REF: "caller-ref",
+    };
+    for (const gateway of [false, true]) {
+      spawnSyncMock.mockClear();
+      for (const [k, v] of Object.entries(fake)) process.env[k] = v;
+      if (gateway) {
+        process.env.ANTHROPIC_BASE_URL = "http://127.0.0.1:1";
+        process.env.ANTHROPIC_AUTH_TOKEN = "gw-fake";
+      }
+      try {
+        spawnSyncMock.mockImplementation((cmd: string, args: string[]) => {
+          if (cmd === "tmux" && args[0] === "-V") return { status: 0 };
+          if (cmd === "tmux" && args[0] === "list-sessions") return { status: 1, stdout: "" };
+          if (cmd === "tmux" && args[0] === "new-session") return { status: 0 };
+          return { status: 0, stdout: "" };
+        });
+        startLocalSession("claude", "claude", "/home/u/src/ws-alpha", [], "cond-fresh", undefined, {
+          sessionClass: "human",
+        });
+        const newSession = tmuxCalls("new-session")[0]![1] as string[];
+        const unset = new Set(newSession.filter((_, i) => newSession[i - 1] === "-u"));
+        for (const name of Object.keys(fake)) expect(unset.has(name), name).toBe(true);
+        expect(unset.has("H2A_SESSION_CLASS")).toBe(false);
+        expect(newSession).toContain("H2A_SESSION_CLASS=human");
+        // Gateway routing stays untouched on a gateway launch.
+        expect(unset.has("ANTHROPIC_BASE_URL")).toBe(!gateway);
+      } finally {
+        for (const k of Object.keys(fake)) delete process.env[k];
+        delete process.env.ANTHROPIC_BASE_URL;
+        delete process.env.ANTHROPIC_AUTH_TOKEN;
+      }
+    }
+  });
+
   it("stores the agent pane on the tmux session after creation", () => {
     spawnSyncMock.mockImplementation((cmd: string, args: string[]) => {
       if (cmd === "tmux" && args[0] === "-V") return { status: 0 };
@@ -925,12 +972,12 @@ describe("startLocalSession agent pane metadata", () => {
     expect(spawnSyncMock.mock.calls).toContainEqual([
       "tmux",
       ["set-option", "-t", "=h2a-h2a-target:", "@remote_agent_pane", "%7"],
-      { stdio: "ignore" },
+      expect.objectContaining({ stdio: "ignore" }),
     ]);
     expect(spawnSyncMock.mock.calls).toContainEqual([
       "tmux",
       ["set-option", "-t", "=h2a-h2a-target:", "@remote_agent_host", "codex"],
-      { stdio: "ignore" },
+      expect.objectContaining({ stdio: "ignore" }),
     ]);
     expect(spawnSyncMock.mock.calls).toContainEqual([
       "tmux",
@@ -941,7 +988,7 @@ describe("startLocalSession agent pane metadata", () => {
         "@remote_agent_cwd",
         "/home/u/src/remote",
       ],
-      { stdio: "ignore" },
+      expect.objectContaining({ stdio: "ignore" }),
     ]);
   });
 });
@@ -1252,8 +1299,8 @@ describe("startH2aWindow", () => {
     const err = fakeStderr();
 
     const ok = startH2aWindow(
-      "remote-surch",
-      "/home/u/src/surch",
+      "remote-p06-a",
+      "/home/u/src/p06-a",
       H2A_CMD,
       err,
     );
@@ -1280,8 +1327,8 @@ describe("startH2aWindow", () => {
     const err = fakeStderr();
 
     const ok = startH2aWindow(
-      "remote-surch",
-      "/home/u/src/surch",
+      "remote-p06-a",
+      "/home/u/src/p06-a",
       H2A_CMD,
       err,
     );
@@ -1290,11 +1337,15 @@ describe("startH2aWindow", () => {
     expect(err.text()).toBe("");
     const calls = tmuxCalls("new-window");
     expect(calls).toHaveLength(1);
-    expect(calls[0]?.[1]).toEqual(
+    const args = calls[0]?.[1] as string[];
+    const tempFlags = args.flatMap((argument, i) => i > 0 && args[i - 1] === "-e" ? [argument] : []);
+    const scoped = join(tmpdir(), ".h2a-tmp", "remote-p06-a");
+    for (const key of ["TMPDIR", "TMP", "TEMP"]) expect(tempFlags).toContain(`${key}=${scoped}`);
+    expect(args.filter((argument, i) => argument !== "-e" && args[i - 1] !== "-e")).toEqual(
       buildSessionWindowArgs(
-        "remote-surch",
+        "remote-p06-a",
         H2A_WINDOW_NAME,
-        "/home/u/src/surch",
+        "/home/u/src/p06-a",
         H2A_CMD,
         "%11",
       ),
@@ -1311,8 +1362,8 @@ describe("startH2aWindow", () => {
     const err = fakeStderr();
 
     const ok = startH2aWindow(
-      "remote-surch",
-      "/home/u/src/surch",
+      "remote-p06-a",
+      "/home/u/src/p06-a",
       H2A_CMD,
       err,
     );
@@ -1335,8 +1386,8 @@ describe("startH2aWindow", () => {
     const err = fakeStderr();
 
     const ok = startH2aWindow(
-      "remote-surch",
-      "/home/u/src/surch",
+      "remote-p06-a",
+      "/home/u/src/p06-a",
       H2A_CMD,
       err,
     );
@@ -1359,8 +1410,8 @@ describe("startH2aWindow", () => {
     const err = fakeStderr();
 
     const ok = startH2aWindow(
-      "remote-surch",
-      "/home/u/src/surch",
+      "remote-p06-a",
+      "/home/u/src/p06-a",
       H2A_CMD,
       err,
     );
@@ -1904,18 +1955,18 @@ describe("buildCodexImagePasteBinding", () => {
 
 describe("localRelaunchCommand", () => {
   it("includes profile, cwd and --name", () => {
-    expect(localRelaunchCommand("claude", "/home/u/src/surch", "surch")).toBe(
-      "h2a run claude /home/u/src/surch --name surch",
+    expect(localRelaunchCommand("claude", "/home/u/src/p06-a", "p06-a")).toBe(
+      "h2a run claude /home/u/src/p06-a --name p06-a",
     );
   });
 
   it("surfaces the conversation id as -r (claude resume argv)", () => {
     expect(
-      localRelaunchCommand("claude", "/home/u/src/surch", "surch", [
+      localRelaunchCommand("claude", "/home/u/src/p06-a", "p06-a", [
         "--resume",
         "conv-123",
       ]),
-    ).toBe("h2a run claude /home/u/src/surch --name surch -r conv-123");
+    ).toBe("h2a run claude /home/u/src/p06-a --name p06-a -r conv-123");
   });
 
   it("surfaces the conversation id as -r (codex resume subcommand argv)", () => {
@@ -2166,14 +2217,14 @@ describe("setLocalSessionDisplayName / getLocalSessionDisplayName (R1 — allow-
   it("stores display name via set-option @display_name WITHOUT calling rename-window", () => {
     spawnSyncMock.mockReturnValue({ status: 0, stdout: "" });
 
-    const ok = setLocalSessionDisplayName("remote-surch", "My Project");
+    const ok = setLocalSessionDisplayName("remote-p06-a", "My Project");
 
     expect(ok).toBe(true);
     // Must use set-option with the exact session target and @display_name key.
     expect(spawnSyncMock.mock.calls).toContainEqual([
       "tmux",
-      ["set-option", "-t", "=remote-surch:", "@display_name", "My Project"],
-      { stdio: "ignore" },
+      ["set-option", "-t", "=remote-p06-a:", "@display_name", "My Project"],
+      expect.objectContaining({ stdio: "ignore" }),
     ]);
     // Must NEVER call rename-window (which would disable allow-rename per-window).
     const renameWindowCalls = spawnSyncMock.mock.calls.filter(
@@ -2191,19 +2242,19 @@ describe("setLocalSessionDisplayName / getLocalSessionDisplayName (R1 — allow-
   it("reads back the stored display name via show-options -qv @display_name", () => {
     spawnSyncMock.mockReturnValue({ status: 0, stdout: "My Project\n" });
 
-    const v = getLocalSessionDisplayName("remote-surch");
+    const v = getLocalSessionDisplayName("remote-p06-a");
 
     expect(v).toBe("My Project");
     expect(spawnSyncMock.mock.calls[0]).toEqual([
       "tmux",
-      ["show-options", "-qv", "-t", "=remote-surch:", "@display_name"],
-      { encoding: "utf8" },
+      ["show-options", "-qv", "-t", "=remote-p06-a:", "@display_name"],
+      expect.objectContaining({ encoding: "utf8" }),
     ]);
   });
 
   it("returns undefined when no display name has been set (empty output)", () => {
     spawnSyncMock.mockReturnValue({ status: 0, stdout: "\n" });
-    expect(getLocalSessionDisplayName("remote-surch")).toBeUndefined();
+    expect(getLocalSessionDisplayName("remote-p06-a")).toBeUndefined();
   });
 
   it("returns undefined when show-options fails (session gone)", () => {
@@ -2213,11 +2264,11 @@ describe("setLocalSessionDisplayName / getLocalSessionDisplayName (R1 — allow-
 
   it("accepts a session name that already has the = prefix (exactSessionTarget idempotent)", () => {
     spawnSyncMock.mockReturnValue({ status: 0, stdout: "" });
-    setLocalSessionDisplayName("=remote-surch", "label");
+    setLocalSessionDisplayName("=remote-p06-a", "label");
     const call = spawnSyncMock.mock.calls[0]!;
     // exactSessionTarget must NOT double-prefix with ==
     // args: ["set-option", "-t", <target>, "@display_name", <value>]
-    expect((call[1] as string[])[2]).toBe("=remote-surch:");
+    expect((call[1] as string[])[2]).toBe("=remote-p06-a:");
   });
 });
 
@@ -2277,7 +2328,7 @@ describe("resolveAgentPaneForInstance", () => {
       const sub = Array.isArray(args) ? args[0] : "";
       if (sub === "-V") return { status: 0, stdout: "tmux 3.4\n" };
       if (sub === "list-sessions")
-        return { status: 0, stdout: tmuxSessionRow("remote-other", 0, "/tmp", "codex") };
+        return { status: 0, stdout: tmuxSessionRow("remote-other", 0, tmpdir(), "codex") };
       if (sub === "show-options") return { status: 0, stdout: "\n" };
       return { status: 0, stdout: "" };
     });
@@ -2291,7 +2342,7 @@ describe("resolveAgentPaneForInstance", () => {
       const sub = Array.isArray(args) ? args[0] : "";
       if (sub === "-V") return { status: 0, stdout: "tmux 3.4\n" };
       if (sub === "list-sessions")
-        return { status: 0, stdout: tmuxSessionRow("remote-remote", 0, "/tmp", "claude") };
+        return { status: 0, stdout: tmuxSessionRow("remote-remote", 0, tmpdir(), "claude") };
       if (sub === "show-options") {
         const option = (args as string[])[args.length - 1];
         if (option === "@remote_agent_host")
@@ -2316,14 +2367,18 @@ describe("resolveAgentPaneForInstance", () => {
 });
 
 describe("session-option targets (tmux 3.6 regression)", () => {
-  it("uses an exact session target for every status-surface option access", () => {
+  it("uses the exact session target on the selected server for every status option", () => {
+    const base = join(tmpdir(), "intended-tmux");
+    vi.stubEnv("TMUX_TMPDIR", base);
+    vi.stubEnv("TMUX", `${tmpdir()}/other-tmux/default,1234,0`);
+    vi.stubEnv("TMUX_PANE", "%1");
     spawnSyncMock.mockImplementation((cmd: string, args: string[]) => {
       if (cmd !== "tmux") return { status: 0, stdout: "" };
       if (args[0] === "list-sessions") {
         return {
           status: 0,
           stdout:
-            "$1\t1710000000\t1234\t/tmp/tmux-1000/default\th2a-worker\t0\t/work\tclaude\t\n",
+            `$1\t1710000000\t1234\t${base}/tmux-1000/default\th2a-worker\t0\t/work\tclaude\t\n`,
         };
       }
       return { status: 0, stdout: "" };
@@ -2337,17 +2392,19 @@ describe("session-option targets (tmux 3.6 regression)", () => {
           call[0] === "tmux" &&
           Array.isArray(call[1]) &&
           (["set-option", "show-options"] as string[]).includes(call[1][0]),
-      )
-      .map((call) => call[1] as string[]);
+      );
 
-    expect(sessionOptionCalls.some((args) => args[0] === "set-option")).toBe(
+    expect(sessionOptionCalls.some(([, args]) => args[0] === "set-option")).toBe(
       true,
     );
-    expect(sessionOptionCalls.some((args) => args[0] === "show-options")).toBe(
+    expect(sessionOptionCalls.some(([, args]) => args[0] === "show-options")).toBe(
       true,
     );
-    for (const args of sessionOptionCalls) {
+    for (const [, args, options] of sessionOptionCalls) {
       expect(args[args.indexOf("-t") + 1]).toBe("=h2a-worker:");
+      expect(options.env.TMUX_TMPDIR).toBe(base);
+      expect(options.env.TMUX).toBeUndefined();
+      expect(options.env.TMUX_PANE).toBeUndefined();
     }
   });
 });

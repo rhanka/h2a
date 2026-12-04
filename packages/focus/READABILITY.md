@@ -29,16 +29,31 @@ stakes and plain language; string validation cannot establish those properties.
 
 Opaque codes and acronyms in reader-facing content need definitions in the visible
 glossary. Transport IDs and provenance bindings are not interpreted as prose.
-The readability gate also enforces the 11/11 anti-wall-of-text rules: putting
-the essential point first stays author guidance, never an imposed opening label;
-each prose cell or lead-and-bullet block, question block and option block stays
-within 60 words; each sentence stays within 22 words and expresses a single idea
-(no semicolons, no parentheses, at most one colon, no inline enumerations); and
-prose excludes ULIDs, SHA hashes, internal lot/AC IDs and raw digit counts, even
-when listed in `glossary` (`ownerRequestQuote` is exempt as a literal quotation).
+The 11/11 review looks for walls of text. Give sections descriptive Markdown
+headings and give a paragraph a subheading or bold lead where it aids navigation.
+Develop one point across 2 connected sentences. A 3rd sentence can explain a
+condition. Use bullets for separate items, bold for a fact worth finding again,
+and digits for counts, measurements, percentages and dates. The essential point
+comes first in the author's words. Every heading and opening label is optional
+in the gate. Review their usefulness in the rendered document.
+
+The mobile profile C permits 20 words per sentence, 60 words per paragraph,
+list item or table cell, and 3 sentences per paragraph. Explanatory annexes use
+profile B, with limits of 25 words, 80 words and 3 sentences. Aim for 20 words
+per sentence in an annex. A soft line break continues the same paragraph or
+list item. Headings have their own 100-character allowance. A paragraph that
+introduces a list and each item have independent budgets. Three commas, a
+parenthetical detail or a semicolon can all express a single point.
+
+The defaults live in `PROSE_LIMITS`. A host can set the 3 positive integer
+limits separately for `proseLimits.body` and `proseLimits.annex` during
+validation and portable export. Both offline renderers receive the same
+settings. The owner quotation stays verbatim. Opaque tracking identifiers and
+hashes belong in structured references. The glossary explains needed acronyms.
+
 Optional `inputs[]` (`{ ref, kind, label? }`) labels and `completionCriterion` on
 `prose` and `question` sections are scanned for undefined codes, capped at 12 words
-(≤ 100 characters) and 22 words (1 sentence, ≤ 160 characters) respectively, and
+(≤ 100 characters) and 1 sentence within the active limit (≤ 160 characters) respectively, and
 counted toward both shared and per-question reading time. Diagram sections may use
 inline `source` or reference `sourceRef` + `renderComponent` (where no inline
 `source` exists to scan).

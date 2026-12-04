@@ -1,3 +1,4 @@
+import { assertWorkPath } from "../scoped-temp.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { chmod, link, lstat, mkdir, open, readFile, rename, unlink, writeFile, type FileHandle } from "node:fs/promises";
@@ -24,6 +25,7 @@ import {
   NATIVE_TERMINAL_MAX_PENDING_RESPONSE_BYTES_PER_CONNECTION,
   NATIVE_TERMINAL_MAX_PENDING_RESPONSE_BYTES_TOTAL,
   NATIVE_TERMINAL_MAX_PENDING_RESPONSES_PER_CONNECTION,
+  NATIVE_TERMINAL_MAX_HISTORY_PAGE_LINES,
   NATIVE_TERMINAL_PROTOCOL_VERSION,
   isNativeTerminalStopSignal,
   isRecord,
@@ -261,6 +263,7 @@ function dispatch(host: NativeTerminalHost, context: ConnectionContext, request:
         launchFence: true,
         softRespawn: true,
         hostIsolated: host.hostIsolated,
+        screenSnapshot: true,
         generation: host.generation,
         hostPid: process.pid,
         protocolVersion: NATIVE_TERMINAL_PROTOCOL_VERSION,
@@ -285,6 +288,35 @@ function dispatch(host: NativeTerminalHost, context: ConnectionContext, request:
     }
     case "attach-observer":
       return host.attachObserver(sessionId(params));
+    case "snapshot": {
+      const id = sessionId(params);
+      return host.snapshot(id).then((snapshot) => ({ ...snapshot, state: host.state(id) }));
+    }
+    case "read-history": {
+      const record = requiredRecord(params, "params");
+      const id = requiredIdentifier(record.id, "session id");
+      const count = record.count;
+      if (
+        !Number.isSafeInteger(count) ||
+        (count as number) <= 0 ||
+        (count as number) > NATIVE_TERMINAL_MAX_HISTORY_PAGE_LINES
+      ) {
+        throw new TypeError(
+          `history count must be between 1 and ${NATIVE_TERMINAL_MAX_HISTORY_PAGE_LINES}`,
+        );
+      }
+      for (const key of ["beforeLine", "atSeq"] as const) {
+        const value = record[key];
+        if (value !== undefined && (!Number.isSafeInteger(value) || (value as number) < 0)) {
+          throw new TypeError(`history ${key} must be a non-negative safe integer`);
+        }
+      }
+      return host.readHistory(id, {
+        count: count as number,
+        ...(record.beforeLine !== undefined ? { beforeLine: record.beforeLine as number } : {}),
+        ...(record.atSeq !== undefined ? { atSeq: record.atSeq as number } : {}),
+      });
+    }
     case "acquire-controller": {
       const record = requiredRecord(params, "params");
       if (record.takeover !== undefined && typeof record.takeover !== "boolean") {
@@ -1579,7 +1611,7 @@ async function initializeNativeTerminalHostServer(options: {
     directoryFd = openSync(dirname(stagedPath), constants.O_RDONLY | constants.O_DIRECTORY);
     await abortable(new Promise<void>((resolve, reject) => {
       server.once("error", reject);
-      server.listen(stagedPath, () => {
+      server.listen(assertWorkPath(stagedPath), () => {
         server.removeListener("error", reject);
         resolve();
       });

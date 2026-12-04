@@ -331,10 +331,16 @@ async function createStationFixture(opts: {
       /** Everything a child echoed back, whatever the way its reads were split. */
       echoed: (tag: string): string =>
         [...output.matchAll(new RegExp(`${tag}_RX:([0-9a-f]+)`, "g"))].map((m) => m[1]).join(""),
-      /** Give the panel the keyboard without changing any geometry. */
+      /**
+       * Give the panel the keyboard without changing any geometry: click an empty
+       * row of the portfolio tree. The panel sits on the left (ARCH.md §3 L4) and
+       * its lower 30 % is the Décisions/Suivi zone (owner, inc5-3), so the cell is
+       * column 2 at mid-height, inside the tree and below its rows.
+       */
       focusPanel: () => {
-        terminal.write(`\x1b[<0;${opts.cols};${opts.rows - 3}M`);
-        terminal.write(`\x1b[<0;${opts.cols};${opts.rows - 3}m`);
+        const y = Math.floor(opts.rows / 2);
+        terminal.write(`\x1b[<0;2;${y}M`);
+        terminal.write(`\x1b[<0;2;${y}m`);
       },
     };
   };
@@ -392,7 +398,7 @@ function p95(samples: readonly number[]): number {
 describe.skipIf(process.platform !== "linux")(
   "S1 station — real host, real PTYs, real bridge process",
   () => {
-    it("should list the live sessions, switch between real PTYs and never route a byte typed for A to B", async () => {
+    it("should keep --lazy a read-only consultation: no auto-attach, no relaunch of a resolved dead row (inc1, NB-18)", async () => {
       const f = await createStationFixture({
         cols: 120,
         rows: 30,
@@ -406,17 +412,51 @@ describe.skipIf(process.platform !== "linux")(
         ],
       });
       const before = await Promise.all(["h2a-alpha", "h2a-bravo"].map((id) => f.client.state(id)));
-      // NB-18: --lazy lists the resolved dead row without relaunching it.
+      // NB-18: --lazy never relaunches the resolved dead row. Since inc1 (ARCH.md §3 L4,
+      // `restore --lazy` read-only consultation) it also never auto-attaches a session:
+      // the panel lists the portfolios and waits for the owner's click.
       const outer = f.station(false, ["--lazy"]);
+      await until(() => outer.output().includes("▾ demo"), 20_000, "panel");
+      // No session is displayed, so no input sentinel: let the hydration settle.
+      await sleep(500);
+      outer.terminal.write("\x1c");
+      await until(outer.ended, 10_000, "close");
+      expect(outer.exitCode()).toBe(0);
+      expect(outer.output()).not.toContain("ALPHA_READY");
+      expect(outer.output()).not.toContain("BRAVO_READY");
+      // Zero launch: the dead row was not recreated and no live PTY was touched or leased.
+      await expect(f.client.state("h2a-dead")).rejects.toThrow();
+      const afterStates = await Promise.all(["h2a-alpha", "h2a-bravo"].map((id) => f.client.state(id)));
+      expect(afterStates.map((s) => [s.id, s.generation, s.incarnation, s.pid, s.status])).toEqual(
+        before.map((s) => [s.id, s.generation, s.incarnation, s.pid, s.status]),
+      );
+      expect(afterStates.map((s) => s.controlled)).toEqual([false, false]);
+      await assertMatchesFreshTerminal(outer.output(), 120, 30);
+    }, 60_000);
+
+    it("should list the live sessions, switch between real PTYs and never route a byte typed for A to B", async () => {
+      // No resolved dead row here: outside --lazy the station would relaunch it
+      // through the production port (NB-18); the consultation case is above.
+      const f = await createStationFixture({
+        cols: 120,
+        rows: 30,
+        sessions: [
+          { id: "h2a-alpha", label: "alpha", mtime: 1_700_000_900_000, script: echoChild("ALPHA") },
+          { id: "h2a-bravo", label: "bravo", mtime: 1_700_000_100_000, script: echoChild("BRAVO") },
+        ],
+      });
+      const before = await Promise.all(["h2a-alpha", "h2a-bravo"].map((id) => f.client.state(id)));
+      const outer = f.station();
       // Launch: the most recent session of the first group, panel open, one window.
       await until(() => outer.output().includes("ALPHA_READY"), 20_000, "launch");
-      await until(() => outer.output().includes("[demo]"), 10_000, "panel");
+      await until(() => outer.output().includes("▾ demo"), 10_000, "panel");
       expect(outer.output()).toContain("\x1b[?1000h\x1b[?1006h");
       // S2 retired the dead count: a registry row without convId lists its
-      // D1-unavailable motif instead of offering a gesture (plan 09-S2).
+      // D1-unavailable motif instead of offering a gesture (plan 09-S2). The
+      // portfolio hydrates asynchronously (ARCH.md §1 L3.2): the tree header can
+      // paint before the row, so wait for the row instead of sampling once.
+      await until(() => outer.output().includes("conversation not resolved"), 10_000, "unresolved row");
       expect(outer.output()).toContain("conversation not resolved");
-      // The dead row lists under `restorable` with its launch gesture (NB-17).
-      expect(outer.output()).toContain("1 restorable");
       // Panel open ⇒ the displayed PTY has the columns left of the panel.
       await until(() => outer.output().includes("ALPHA_WINCH:88x30"), 10_000, "child resize");
       await outer.inputOpen(1);
@@ -429,11 +469,13 @@ describe.skipIf(process.platform !== "linux")(
       outer.focusPanel();
       outer.terminal.write("2");
       await until(() => outer.since(switched).includes("BRAVO_READY"), 15_000, "switch to B");
-      // t4 in the fixed order, never a full reset.
+      // t4 in the fixed order, never a full reset, and (pane display) never an
+      // erase: B's screen is painted over A in place.
       const after = outer.since(switched);
       expect(after.indexOf("\x1b[!p")).toBeGreaterThan(-1);
-      expect(after.indexOf("\x1b[!p")).toBeLessThan(after.indexOf("\x1b[2J\x1b[3J\x1b[H"));
-      expect(after.indexOf("\x1b[2J\x1b[3J\x1b[H")).toBeLessThan(after.indexOf("BRAVO_READY"));
+      expect(after.indexOf("\x1b[!p")).toBeLessThan(after.indexOf("BRAVO_READY"));
+      expect(after).not.toContain("\x1b[2J");
+      expect(after).not.toContain("\x1b[3J");
       expect(outer.output()).not.toContain("\x1bc");
       await until(() => outer.since(switched).includes("BRAVO_WINCH:88x30"), 10_000, "resize of B");
       await outer.inputOpen(2);
@@ -467,7 +509,8 @@ describe.skipIf(process.platform !== "linux")(
       // Atomic 0600 state: tab, last session per tab, compatibility guards only.
       const persisted = JSON.parse(await readFile(f.statePath, "utf8"));
       expect(Object.keys(persisted).sort()).toEqual(["activeTab", "compatGuards", "lastSessionByTab", "version"]);
-      expect(persisted).toMatchObject({ activeTab: "demo", lastSessionByTab: { demo: "h2a-bravo" } });
+      // Canonical group key of an unversioned portfolio (ARCH.md §1 L1.1).
+      expect(persisted).toMatchObject({ activeTab: "title:demo", lastSessionByTab: { "title:demo": "h2a-bravo" } });
       expect(Object.keys(persisted.compatGuards)).toEqual(["h2a-alpha"]);
       await assertMatchesFreshTerminal(outer.output(), 120, 30);
     }, 60_000);
@@ -519,7 +562,9 @@ describe.skipIf(process.platform !== "linux")(
       const before = await Promise.all(["h2a-alpha", "h2a-bravo"].map((id) => f.client.state(id)));
       const outer = f.station(true);
       await until(() => outer.output().includes("ALPHA_READY"), 25_000, "launch");
-      await until(() => outer.output().includes("[demo]"), 10_000, "panel");
+      // A just started: its launch card first, then its screen (alternate) live.
+      await until(() => outer.output().includes("\x1b[?1049h"), 25_000, "A live");
+      await until(() => outer.output().includes("▾ demo"), 10_000, "panel");
       await outer.inputOpen(1);
       // One switch and back, so guards, bar, mouse, title and child modes are all live.
       const toBravo = outer.mark();
@@ -530,7 +575,7 @@ describe.skipIf(process.platform !== "linux")(
       const back = outer.mark();
       outer.focusPanel();
       outer.terminal.write("1");
-      await until(() => outer.since(back).includes("ALPHA_READY"), 15_000, "back to A");
+      await until(() => outer.since(back).includes("\x1b[?1049h"), 15_000, "back to A");
       await outer.inputOpen(3);
       expect(outer.output()).toContain("\x1b[?1049h");
 
@@ -607,7 +652,7 @@ describe.skipIf(process.platform !== "linux")(
       }
       const outer = f.station();
       await until(() => outer.output().includes("SMALL_READY"), 25_000, "launch");
-      await until(() => outer.output().includes("[demo]"), 10_000, "panel");
+      await until(() => outer.output().includes("▾ demo"), 10_000, "panel");
       await outer.inputOpen(1);
 
       // Rows of the tab, by label: k256 (1), m4 (2), small (3).
@@ -617,7 +662,7 @@ describe.skipIf(process.platform !== "linux")(
         // Wait causally for the station to process the focus click and repaint
         // the panel before starting the switch timer.
         await until(
-          () => outer.since(focusMark).includes("\x1b[1;129H"),
+          () => outer.since(focusMark).includes("\x1b[1;1H"),
           15_000,
           "panel focus",
         );
