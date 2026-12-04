@@ -834,8 +834,7 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
     description: "Read-only check for processes and files using /tmp in the MCP startup workspace and its Git lanes. Returns OK, OFFENDERS or UNAVAILABLE. Same scope and output as h2a doctor no-tmp.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
-  {
-    name: "h2a_workspace_lanes",
+  { name: "h2a_workspace_lanes",
     description: "Read workspace lane states and count observed dependency installations in the MCP workspace.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
