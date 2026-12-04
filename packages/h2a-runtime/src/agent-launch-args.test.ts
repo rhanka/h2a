@@ -225,14 +225,14 @@ describe("buildAgentLaunchArgs", () => {
     ).toEqual(["--resume", "sess-1"]);
   });
 
-  it("rejects headless vibe launches (-p takes argv; stdin fallback not measured)", () => {
+  it("leaves headless Vibe to the dedicated build supervisor", () => {
     expect(() =>
       buildAgentLaunchArgs({
         profile: "vibe",
         prompt: "challenge the plan",
         headless: true,
       }),
-    ).toThrow(/headless vibe launch is not supported/i);
+    ).toThrow(/headless Vibe requires the dedicated build supervisor/i);
   });
 
   it("frames AGY run-once prompts as one escaped stdin event", () => {

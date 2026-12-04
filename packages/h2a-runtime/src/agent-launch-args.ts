@@ -130,14 +130,8 @@ export function buildAgentLaunchArgs(options: AgentLaunchArgsOptions): string[] 
 
   if (options.profile === "vibe") {
     if (options.headless) {
-      // Verified against `vibe --help`: `-p, --prompt [TEXT]` takes the prompt
-      // as an ARGV value; whether an omitted TEXT falls back to stdin is NOT
-      // measured. The framework never serializes prompts into argv, so refuse
-      // loudly instead of guessing; interactive/background launches paste via
-      // the PTY/tmux stdin path.
-      throw new Error(
-        "headless vibe launch is not supported: vibe -p takes the prompt as argv, and the stdin fallback is not measured",
-      );
+      // Headless Vibe is owned by the worktree-and-delegation supervisor.
+      throw new Error("headless Vibe requires the dedicated build supervisor");
     }
     return [
       // Model/effort are config/env concerns on vibe (VIBE_ACTIVE_MODEL,
