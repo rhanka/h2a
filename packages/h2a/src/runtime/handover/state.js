@@ -20,6 +20,9 @@ function privateFile(info, uid) {
     throw new Error('private_state_required');
   }
 }
+export class StateIncarnationChangedError extends Error {
+  constructor() { super('state_compare_failed'); }
+}
 export function readState(path, schema, uid = process.getuid()) {
   privateDirectory(dirname(path), uid);
   let info;
@@ -28,7 +31,7 @@ export function readState(path, schema, uid = process.getuid()) {
   const fd = fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
   try {
     const opened = fs.fstatSync(fd); privateFile(opened, uid);
-    if (opened.dev !== info.dev || opened.ino !== info.ino) throw new Error('state_compare_failed');
+    if (opened.dev !== info.dev || opened.ino !== info.ino) throw new StateIncarnationChangedError();
     const bytes = fs.readFileSync(fd, 'utf8');
     const value = validate(schema, JSON.parse(bytes));
     if (`${canonicalBytes(value)}\n` !== bytes) throw new Error('noncanonical_state');

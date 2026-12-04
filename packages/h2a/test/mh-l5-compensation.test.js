@@ -14,10 +14,30 @@ import { launchCentral } from '../src/runtime/handover/launch.js';
 import { runIsolatedPrecheck } from '../src/runtime/handover/precheck.js';
 import { compensateCold } from '../src/runtime/handover/compensation.js';
 
-test('M25 explicit compensation must start the verified pinned source image under new H4 epochs and a new real generation', async () => {
+test('M25 explicit compensation must start the verified pinned source image under new H4 epochs and a new real generation', async t => {
   const f = await managedImage();
   try {
-    const source = await launchCentral(f.startOptions), g0 = source.marker;
+    let startingSlot, polling = false, raced = false;
+    const lstat = fs.lstatSync;
+    const observation = t.mock.method(fs, 'lstatSync', (path, ...args) => {
+      const current = lstat(path, ...args);
+      if (typeof path !== 'string' || !path.startsWith(f.state + '/') || !path.endsWith('/startup-reservation.json')) return current;
+      if (!polling) startingSlot = current;
+      // The child has replaced the genuine STARTING inode. Return the old
+      // snapshot once to model preemption between lstat and open in readState.
+      if (polling && !raced && startingSlot && current.ino !== startingSlot.ino) {
+        raced = true;
+        return startingSlot;
+      }
+      return current;
+    });
+    const source = await launchCentral({ ...f.startOptions, onSpawn(child, scope) {
+      f.startOptions.onSpawn(child, scope);
+      polling = true;
+    } });
+    observation.mock.restore();
+    assert.ok(raced, 'the reservation must be replaced during readiness polling');
+    const g0 = source.marker;
     const sourceChild = f.children[0]; sourceChild.ref(); sourceChild.kill('SIGTERM'); await sourceChild.closedForTest;
     const directory = g0.stateDirectory, previousPath = join(directory, 'previous.json'), destination = join(directory, 'compensated.json');
     const frame = currentIdentity();
