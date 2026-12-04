@@ -197,6 +197,7 @@ import {
   checkCallerOwnsTargetSession,
   cleanupFailedSessionIdentityLaunch,
   findActiveSessionKey,
+  ForeignResumeRefusedError,
   prepareSessionIdentityLaunch,
   resolveCurrentCallerSessionContext,
   resolveLaunchSessionIdentity,
@@ -6555,8 +6556,12 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
           sessionClass,
           ...(launched.actorId !== undefined ? { actorId: launched.actorId } : {}),
           ...(launched.agentUuid !== undefined ? { agentUuid: launched.agentUuid } : {}),
-          ...(resumeCaller.actorId !== null ? { delegatorInstance: resumeCaller.actorId } : {}),
-          ...(resumeCaller.sessionKey !== null ? { delegatorSessionKey: resumeCaller.sessionKey } : {}),
+          ...(resumeIdentity.kind !== "none-shell" && resumeIdentity.delegatorInstance
+            ? { delegatorInstance: resumeIdentity.delegatorInstance }
+            : {}),
+          ...(resumeIdentity.kind !== "none-shell" && resumeIdentity.delegatorSessionKey
+            ? { delegatorSessionKey: resumeIdentity.delegatorSessionKey }
+            : {}),
           ...(entry.convId ? { convId: entry.convId } : {}),
           // Only an explicit CLI choice becomes a new proven pin; otherwise
           // the previous pin (if any) is preserved untouched by the merge.
