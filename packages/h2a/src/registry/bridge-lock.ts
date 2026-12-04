@@ -216,6 +216,7 @@ export interface PriorShippedEntryDescriptor {
  */
 export const PRIOR_SHIPPED_ENTRY_DIGESTS: ReadonlyMap<string, PriorShippedEntryDescriptor> = new Map([
   // sentropic.h2a (@sentropic/h2a) historical published digests
+  ["3cd1c2ce6eab74d8986e03c653b1f69d5cba3f685772d16d6715c9111815b6e4", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.12-rc.11" }],
   ["ed02717f71fd6b196531fa1b7d722559f4eadaa7eec23a27034b4facb3508ab2", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.12-rc.10" }],
   ["0977d6bff4ce9b744dd49f43ebd573952008ecbd531fd64f0a4e9c5fd76a2929", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.12-rc.9" }],
   ["bf318a336fe5aa0d32825296f8dea5c17ed88d3c0879e9e6db950ecd04a3f09d", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.12-rc.5" }],
@@ -234,6 +235,7 @@ export const PRIOR_SHIPPED_ENTRY_DIGESTS: ReadonlyMap<string, PriorShippedEntryD
   ["7cb7fc68b8fa984c4a8022d25ed1932337dc100aa72f6fc27380868bb093226f", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.7" }],
   ["ba7f91bf40ef991c00478a264c90fbba508d93823948634305fb5873cb9843a9", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.7" }],
   // sentropic.track (@sentropic/track) historical published digests
+  ["13296702d9e07f4624bdcb87b0f2b3d3297b2099e44f4416ebae387bd9cea138", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.12-rc.11" }],
   ["3b46fa9d51d3ff4044c0824bea56cb29c8e17988d57d9c5b0e0844f8039b8272", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.12-rc.10" }],
   ["1fec063c4d22bba1c7d6e1e546201e52a8a673f1e7dc84cadac9fdeb5407023d", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.12-rc.9" }],
   ["156f445096bcf69098a6acdc2206839a31c139dcb8f4d723e47802c1b9421af3", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.12-rc.5" }],
