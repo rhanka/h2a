@@ -206,7 +206,9 @@ describe.runIf(process.platform === "linux")("delegated Vibe headless", () => {
       setInterval(() => appendFileSync(${JSON.stringify(output)}, 'still working\\n'), 50);
     `);
     const maxDurationMs = 1_500;
-    const launch = await launchVibeHeadless({ ...fixture(lane, "deadline"), maxDurationMs }, authorize);
+    // The watchdog must outlast the deadline: this test is about the budget,
+    // and a 1000 ms idle threshold would trip first on a slow machine.
+    const launch = await launchVibeHeadless({ ...fixture(lane, "deadline"), maxDurationMs, idleTimeoutMs: 10_000 }, authorize);
     if (launch.state !== "started") throw new Error(launch.error);
     const record = await receipt(launch.result.path);
     // Vibe was handed a budget that ends with the deadline, not a second more.
