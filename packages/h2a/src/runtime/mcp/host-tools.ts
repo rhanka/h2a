@@ -7,8 +7,8 @@
  * its bare names because the rendered resource itself calls `submit_intent`
  * by that name (`ui-render/resources.ts` bridge) and the cluster-mesh
  * registry manifest pins them (`registry/manifest.ui-render.json`). Those
- * names are the ONLY documented exception to the `h2a_` / `track_` tool
- * prefixes (see `isDocumentedUnprefixedToolName`).
+ * names and the browser driver's Playwright-compatible names are the
+ * documented exceptions to the `h2a_` / `track_` tool prefixes.
  *
  * A host listed in `UI_RENDER_UNSUPPORTED_HOSTS` does not get that set: the
  * Mistral Vibe CLI does not run MCP Apps ("Not supported in this app for
@@ -20,6 +20,7 @@
  */
 
 import { vibeToolRefusal, type VibeAdmissionTool } from "../../hosts/vibe-mcp-admission.js";
+import { isBrowserTool } from "../browser/tools.js";
 import { UI_RENDER_TOOL_NAMES } from "./ui-render/tools.js";
 
 /** Hosts whose MCP client does not support the ui:// render (MCP Apps) set. */
@@ -37,9 +38,9 @@ export function isUiRenderToolName(name: string): boolean {
   return (UI_RENDER_TOOL_NAMES as readonly string[]).includes(name) || /^render_[A-Za-z][A-Za-z0-9]*$/.test(name);
 }
 
-/** True when `name` is unprefixed but covered by the documented exception. */
+/** True when a name belongs to the documented UI-render or browser surface. */
 export function isDocumentedUnprefixedToolName(name: string): boolean {
-  return isUiRenderToolName(name);
+  return isUiRenderToolName(name) || isBrowserTool(name);
 }
 
 /** The `tools/list` a host gets from this server. Unknown/absent host: unchanged. */

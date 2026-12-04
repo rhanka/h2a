@@ -127,7 +127,7 @@ test("central browser tools isolate Claude and Codex and release only the dead s
 });
 
 test("central browser driver has an explicit disabled fallback", browserTest, async () => {
-  const f = await makeBrowserFixture(chromium, { enabled: false });
+  const f = await makeBrowserFixture(chromium, { endpoints: 0, enabled: false });
   let caller;
   try {
     await startFixtureCentral(f);

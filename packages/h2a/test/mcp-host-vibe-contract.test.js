@@ -8,13 +8,14 @@
  * in `src/hosts/vibe-mcp-admission.ts`; this file pins the port against
  * Vibe's documented semantics, then checks every tool actually served for
  * `--host vibe` passes it, and that the full tool list keeps the `h2a_` /
- * `track_` prefixes outside the documented ui-render exception.
+ * `track_` prefixes outside the documented UI-render and browser names.
  */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { BROWSER_TOOL_NAMES } from "../dist/runtime/browser/tools.js";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 
@@ -153,7 +154,7 @@ test("vibe contract: runMcpServe --host vibe serves only tools Vibe routes, with
   }
 });
 
-test("tool names: every tool carries h2a_/track_ except the documented ui-render set", async () => {
+test("tool names: every tool carries h2a_/track_ except the documented UI-render and browser sets", async () => {
   const root = freshRoot();
   try {
     const tools = await listTools((io) => runMcpStdio({ root, ...io }));
@@ -161,10 +162,10 @@ test("tool names: every tool carries h2a_/track_ except the documented ui-render
       .map((tool) => tool.name)
       .filter((name) => !H2A_TOOL_NAME_PREFIXES.some((prefix) => name.startsWith(prefix)));
     const undocumented = unprefixed.filter((name) => !isDocumentedUnprefixedToolName(name));
-    assert.deepEqual(undocumented, [], "no unprefixed tool outside the documented exception");
-    // The exception is exactly the ui-render module's own surface, no wider.
+    assert.deepEqual(undocumented, [], "no unprefixed tool outside the documented exceptions");
     const uiRenderNames = createUiRenderModule().tools.listTools().map((tool) => tool.name);
-    assert.deepEqual([...unprefixed].sort(), [...uiRenderNames].sort());
+    assert.deepEqual([...unprefixed].sort(), [...uiRenderNames, ...BROWSER_TOOL_NAMES].sort());
+    assert.equal(isDocumentedUnprefixedToolName("browser_unknown"), false);
     for (const name of UI_RENDER_TOOL_NAMES) assert.ok(unprefixed.includes(name), `${name} is served`);
   } finally {
     rmSync(root, { recursive: true, force: true });

@@ -25,12 +25,23 @@ export async function eventually(action, message, timeout = 12_000) {
   throw new Error(message);
 }
 
-export async function stopChild(child, signal = "SIGTERM") {
-  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
-  const exited = once(child, "exit");
-  child.kill(signal);
-  const watchdog = setTimeout(() => child.kill("SIGKILL"), 3000);
-  try { await exited; } finally { clearTimeout(watchdog); }
+export async function stopChild(child, ownGroup = false) {
+  if (!child.pid) return;
+  const signal = type => {
+    try {
+      if (ownGroup) process.kill(-child.pid, type);
+      else child.kill(type);
+    } catch (error) {
+      if (error.code !== "ESRCH") throw error;
+    }
+  };
+  if (child.exitCode === null && child.signalCode === null) {
+    const exited = once(child, "exit");
+    signal("SIGTERM");
+    const watchdog = setTimeout(() => signal("SIGKILL"), 3000);
+    try { await exited; } finally { clearTimeout(watchdog); }
+  }
+  if (ownGroup) signal("SIGKILL");
 }
 
 export async function makeBrowserFixture(chromium, { endpoints = 1, enabled = true } = {}) {
@@ -49,6 +60,7 @@ export async function makeBrowserFixture(chromium, { endpoints = 1, enabled = tr
     await mkdir(env[key], { recursive: true, mode: 0o700 });
   }
   const processes = [];
+  const browserGroups = new Set();
   const html = createServer((request, response) => {
     if (request.url.startsWith("/redirect")) {
       response.writeHead(302, { location: "/second?redirect-secret=hidden" }).end();
@@ -68,9 +80,9 @@ export async function makeBrowserFixture(chromium, { endpoints = 1, enabled = tr
   });
   html.listen(0, "127.0.0.1");
   const stop = async () => {
-    await Promise.allSettled(processes.reverse().map(child => stopChild(child)));
+    await Promise.allSettled(processes.reverse().map(child => stopChild(child, browserGroups.has(child))));
     if (html.listening) await new Promise(resolve => { html.close(resolve); html.closeAllConnections(); });
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   };
   try {
     if (!html.listening) await once(html, "listening");
@@ -78,6 +90,8 @@ export async function makeBrowserFixture(chromium, { endpoints = 1, enabled = tr
     const browsers = [];
     for (let i = 0; i < endpoints; i++) {
       const profile = join(dir, `chrome-${i}`);
+      const detached = process.platform === "linux";
+      const shortTemp = detached && Buffer.byteLength(env.TMPDIR) > 59 ? "/proc/self/cwd/temp" : env.TMPDIR;
       const child = spawn(chromium, [
         "--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--disable-background-networking",
         "--disable-component-update", "--disable-sync", "--disable-breakpad", "--disable-crash-reporter",
@@ -86,18 +100,31 @@ export async function makeBrowserFixture(chromium, { endpoints = 1, enabled = tr
         `--user-data-dir=${profile}`, "about:blank"
       ], {
         // Use a short spelling of this fixture's private temp directory for Chromium's Unix socket.
-        env: { ...env, TMPDIR: process.platform === "linux" ? "/proc/self/cwd/temp" : env.TMPDIR },
-        cwd: dir, stdio: ["ignore", "ignore", "pipe"]
+        env: { ...env, TMPDIR: shortTemp },
+        cwd: dir, detached, stdio: ["ignore", "ignore", "pipe"]
       });
-      child.on("error", () => {});
+      if (detached) browserGroups.add(child);
       processes.push(child);
       let diagnostic = "";
-      child.stderr.on("data", chunk => { diagnostic = (diagnostic + chunk).slice(-4000); });
+      let advertisedPort;
+      let spawnError;
+      child.on("error", error => { spawnError = error; });
+      child.stderr.on("data", chunk => {
+        diagnostic = (diagnostic + chunk).slice(-4000);
+        advertisedPort ??= /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)/.exec(diagnostic)?.[1];
+      });
       const version = await eventually(async () => {
-        if (child.exitCode !== null || child.signalCode !== null) throw new Error(diagnostic);
-        const port = await readFile(join(profile, "DevToolsActivePort"), "utf8").then(contents => contents.split("\n")[0], () => null);
-        return port && fetch(`http://127.0.0.1:${port}/json/version`).then(res => res.json().then(value => ({ ...value, url: `http://127.0.0.1:${port}` })), () => null);
-      }, "Disposable Chromium did not become ready");
+        if (spawnError) throw spawnError;
+        if (child.exitCode !== null || child.signalCode !== null) throw new Error("Disposable Chromium exited");
+        const port = advertisedPort ?? await readFile(join(profile, "DevToolsActivePort"), "utf8")
+          .then(contents => contents.split("\n")[0], () => null);
+        if (!port) return null;
+        const url = `http://127.0.0.1:${port}`;
+        return fetch(url + "/json/version", { signal: AbortSignal.timeout(1000) })
+          .then(async res => res.ok ? { ...await res.json(), url } : null).catch(() => null);
+      }, "Disposable Chromium did not become ready").catch(error => {
+        throw new Error(`${error.message}\n${diagnostic}`, { cause: error });
+      });
       browsers.push({ ...version, pid: child.pid });
     }
     const config = join(env.REMOTE_CLI_CONFIG_HOME, ".config", "sentropic", "h2a");
@@ -138,7 +165,7 @@ export async function startFixtureCentral(f) {
   return { ...ready, pid: child.pid, child };
 }
 
-export async function connectFixtureClient(f, id, { host = "claude", playwright, endpoint = f.browsers[0].url, plugin = false } = {}) {
+export async function connectFixtureClient(f, id, { host = "claude", playwright, endpoint = f.browsers[0]?.url, plugin = false } = {}) {
   const cwd = join(f.dir, `workspace-${id}`);
   await mkdir(cwd, { recursive: true });
   let args = playwright ? [playwright, "--cdp-endpoint", endpoint, "--isolated"] : ["--input-type=module", "-e", `
