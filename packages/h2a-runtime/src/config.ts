@@ -51,6 +51,8 @@ export const DEFAULT_PANEL_SIDE: PanelSide = "left";
 export type LocalPin = {
   convId: string;
   label: string;
+  role?: string;
+  profile?: string;
 };
 
 /**
@@ -70,6 +72,7 @@ export type H2aGroupManager = {
   tenantId: string;
   agentRef: string;
   roleRef: string;
+  profileRef?: string;
   assignmentRef: string;
   targetWorkspaceId: string | null;
   pinned: boolean;
@@ -82,6 +85,8 @@ export type H2aGroupManager = {
 export type LayoutGroup = {
   title: string;
   id?: string;
+  /** Parent group ULID for display in the native pane. */
+  parentGroupId?: string;
   projects?: string[];
   remote?: boolean;
   /** Portfolio state (`true`/absent = open, `false` = closed). */
@@ -96,6 +101,7 @@ export type LayoutGroup = {
   members?: H2aGroupMember[];
   /** Optional v1 portfolio managers & role bindings (`ARCH.md §2`). */
   managers?: H2aGroupManager[];
+  supervisorAssignmentRef?: string;
   /** Schema version (`1` for PaneV1; absent for unversioned groups). */
   schemaVersion?: number;
   /** Non-empty when validation refuses mutations on this group (`ARCH.md §2`). */
@@ -305,7 +311,12 @@ export function parseLocalPins(raw: unknown): LocalPin[] | undefined {
       typeof rec.label === "string" &&
       LABEL_RE.test(rec.label)
     ) {
-      pins.push({ convId: rec.convId, label: rec.label });
+      pins.push({
+        convId: rec.convId,
+        label: rec.label,
+        ...(isLabelString(rec.role) ? { role: rec.role } : {}),
+        ...(isLabelString(rec.profile) ? { profile: rec.profile } : {}),
+      });
     }
   }
   return pins;
@@ -1039,6 +1050,7 @@ const H2A_GROUP_V1_ALLOWED_KEYS = new Set<string>([
   "remote",
   "pinned",
   "managerConvId",
+  "parentGroupId",
 ]);
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -1080,6 +1092,9 @@ function validateV1H2aGroup(rec: Record<string, unknown>): string | undefined {
   }
   if (rec.schemaVersion !== 1) return "unsupported-schema-version";
   if (!isValidUlid(rec.id)) return "malformed-id";
+  if (rec.parentGroupId !== undefined && !isValidUlid(rec.parentGroupId)) {
+    return "malformed-parentGroupId";
+  }
   if (!isLabelString(rec.name)) return "invalid-v1-name";
   if (!isLabelString(rec.title)) return "invalid-v1-title";
   if (!isPlainRecord(rec.owner) || !hasExactKeys(rec.owner, ["iss", "sub"]) || !isRefString(rec.owner.iss) || !isRefString(rec.owner.sub)) {
@@ -1100,7 +1115,14 @@ function validateV1H2aGroup(rec: Record<string, unknown>): string | undefined {
   const seenPins = new Set<string>();
   const pinConvIds = new Set<string>();
   for (const p of rec.pinned) {
-    if (!isPlainRecord(p) || !hasExactKeys(p, ["convId", "label"]) || !isRefString(p.convId) || !isLabelString(p.label)) {
+    if (
+      !isPlainRecord(p) ||
+      !hasExactKeys(p, ["convId", "label"], ["role", "profile"]) ||
+      !isRefString(p.convId) ||
+      !isLabelString(p.label) ||
+      (p.role !== undefined && !isLabelString(p.role)) ||
+      (p.profile !== undefined && !isLabelString(p.profile))
+    ) {
       return "invalid-v1-pinned-item";
     }
     const sig = `${p.convId}\x00${p.label}`;
@@ -1134,11 +1156,12 @@ function validateV1H2aGroup(rec: Record<string, unknown>): string | undefined {
       !hasExactKeys(
         mgr,
         ["tenantId", "agentRef", "roleRef", "assignmentRef", "targetWorkspaceId", "pinned"],
-        ["restoreTarget"],
+        ["restoreTarget", "profileRef"],
       ) ||
       !isRefString(mgr.tenantId) ||
       !isRefString(mgr.agentRef) ||
       !isRefString(mgr.roleRef) ||
+      (mgr.profileRef !== undefined && !isLabelString(mgr.profileRef)) ||
       !isRefString(mgr.assignmentRef) ||
       !(mgr.targetWorkspaceId === null || isRefString(mgr.targetWorkspaceId)) ||
       typeof mgr.pinned !== "boolean"
@@ -1197,6 +1220,9 @@ function validateUnversionedGroup(rec: Record<string, unknown>): string | undefi
     }
   }
   if (rec.id !== undefined && !isValidUlid(rec.id)) return "malformed-id";
+  if (rec.parentGroupId !== undefined && !isValidUlid(rec.parentGroupId)) {
+    return "malformed-parentGroupId";
+  }
   if (rec.open !== undefined && typeof rec.open !== "boolean") return "invalid-open";
   if (rec.permanent !== undefined && typeof rec.permanent !== "boolean") return "invalid-permanent";
   if (

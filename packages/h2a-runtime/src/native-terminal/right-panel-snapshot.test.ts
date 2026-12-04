@@ -11,15 +11,138 @@ import type { RegistryEntry } from "../registry.js";
 import type { NativeInventory } from "./fleet.js";
 import type { NativeTerminalClient } from "./client.js";
 import type { NativeTerminalSessionState } from "./host.js";
+import type { RightPanelSession } from "./right-panel.js";
 import {
   RightPanelSnapshotRefresher,
   TrackJournalCache,
   TranscriptScanCache,
   buildLiveRightPanelSnapshot,
   resolveJournalOfRecord,
+  resolvePinnedRowsForGroup,
   type SiblingBinaryTarget,
   type SiblingExecFn,
 } from "./right-panel-snapshot.js";
+
+describe("pane role profiles", () => {
+  it("should resolve each pin field independently and keep the explicit CONTROL supervisor role", () => {
+    const home = makeTempDir("h2a-role-precedence-");
+    const supervisor = { convId: "f0000000-0000-4000-8000-000000000001", label: "Supervisor" };
+    const conductor = { convId: "f0000000-0000-4000-8000-000000000002", label: "Conductor" };
+    const observer = { convId: "f0000000-0000-4000-8000-000000000003", label: "Observer" };
+    const pinned = [{ ...supervisor, profile: "Contrôle de poste" }, { ...conductor, role: "PRINCIPAL" }, observer];
+    const liveByConvId = new Map<string, RightPanelSession>(pinned.map(({ convId, label }) => [convId, {
+      id: `fixture-${label.toLowerCase()}`, label, status: "running", role: "AGENTS", profile: "swarm",
+    }]));
+    const { pinned: rows } = resolvePinnedRowsForGroup({
+      home, liveByConvId, registryEntries: [], group: {
+        title: "Example projects", permanent: true, managerConvId: supervisor.convId,
+        supervisorAssignmentRef: "example-supervisor", pinned,
+        managers: [
+          {
+            tenantId: "example", agentRef: "example-observer", assignmentRef: "example-supervisor",
+            targetWorkspaceId: null, roleRef: "CONTROL", profileRef: "archi", pinned: true,
+            restoreTarget: { workspaceId: "orchard", scopeRef: "example-scope" },
+          },
+          {
+            tenantId: "example", agentRef: conductor.convId, assignmentRef: "example-conductor",
+            targetWorkspaceId: "orchard", roleRef: "CONDUCTOR", profileRef: "Assistant d’activité", pinned: false,
+          },
+        ],
+      },
+    });
+    expect(rows.map(({ role, profile }) => [role, profile])).toEqual([
+      ["control", "controle-poste"], ["principal", "assistant-activite"], ["agent", "swarm"],
+    ]);
+  });
+
+  it.each([false, true])(
+    "should prefer explicit pins, then manager bindings, then presence in consultation=%s",
+    async (consultationMode) => {
+      const home = makeTempDir("h2a-role-profiles-");
+      const registryPath = join(home, "registry.json");
+      const h2aRoot = join(home, ".h2a");
+      mkdirSync(join(h2aRoot, "presence"), { recursive: true });
+      const now = new Date("2026-01-01T00:00:00Z");
+      const inputs = [
+        { project: "orchard", role: "PRINCIPAL", profile: "archi" },
+        { project: "garden", role: "CONTROL", profile: "Contrôle de poste" },
+        { project: "greenhouse", role: "CONDUCTOR", profile: "swarm" },
+      ];
+      const entries: RegistryEntry[] = inputs.map(({ project, role, profile }, idx) => {
+        const id = `h2a-${project}`;
+        const cwd = join(home, "src", project);
+        mkdirSync(cwd, { recursive: true });
+        writeFileSync(join(h2aRoot, "presence", `${id}.json`), JSON.stringify({
+          instance: `fixture-${project}`,
+          heartbeatAt: now.toISOString(),
+          role,
+          profile,
+          launchContext: { nativePty: { session: id } },
+        }));
+        return {
+          id, cwd, label: project, tmuxSession: id, tool: "codex", kind: "local-native",
+          source: "run", sessionClass: "human",
+          enrolledAt: now.toISOString(), lastSeenAt: now.toISOString(),
+          convId: `f0000000-0000-4000-8000-00000000000${idx}`,
+        };
+      });
+      writeRegistry(registryPath, entries);
+
+      const parentId = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+      const group = {
+        schemaVersion: 1,
+        id: "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        parentGroupId: parentId,
+        title: "Example projects", name: "Example projects", order: 0, open: true,
+        permanent: false, owner: { iss: "test", sub: "example" }, nodeId: "example-node",
+        revision: "example-revision", members: [],
+        projects: inputs.map(({ project }) => project),
+        pinned: entries.map(({ convId, label }, idx) => ({
+          convId: convId!, label: label!,
+          ...(idx === 0 ? { role: "CONTROL", profile: "Contrôle de poste" } : {}),
+        })),
+        managers: entries.slice(0, 2).map(({ convId }, idx) => ({
+          tenantId: "example-tenant", agentRef: convId!, assignmentRef: `example-${idx}`,
+          roleRef: "CONDUCTOR", profileRef: "Assistant d’activité",
+          targetWorkspaceId: inputs[idx]!.project, pinned: false,
+        })),
+      };
+      const snapshot = await buildLiveRightPanelSnapshot({
+        currentSessionId: entries[0]!.id,
+        home, registryPath, h2aRoot, consultationMode,
+        nowMs: now.getTime(),
+        config: { layout: {
+          maxPerWindow: 12, sharedWindows: 2,
+          groups: [group, { id: parentId, title: "Example activity", order: 1 }],
+        } },
+        collectNative: async () => makeInventory(entries.map(({ id }) => makeNativeState(id))),
+        listTmux: async () => ({ known: true, sessions: [] }),
+        activeWriterProbes: {
+          listClaudeSessions: () => [],
+          listProcProcesses: () => [],
+          listTmuxPanes: async () => ({ known: true, panes: [] }),
+        },
+        trackSources: [],
+      });
+      const projects = snapshot.workspaces.find(({ title }) => title === group.title)!;
+      expect(projects).toMatchObject({ parentGroupId: parentId });
+      expect(projects.workspaceAssignments).toEqual(group.managers.map(({ targetWorkspaceId, agentRef, assignmentRef }) => ({
+        targetWorkspaceId, agentRef, assignmentRef,
+      })));
+      expect(projects.readOnlyReason).toBeUndefined();
+      const rolesAndProfiles = [
+        ["control", "controle-poste"],
+        ["conductor", "assistant-activite"],
+        ["conductor", "swarm"],
+      ];
+      expect(projects.pinned?.map(({ role, profile }) => [role, profile])).toEqual(rolesAndProfiles);
+      expect(entries.map(({ id }) => {
+        const session = projects.sessions.find((row) => row.id === id);
+        return [session?.role, session?.profile];
+      })).toEqual(rolesAndProfiles);
+    },
+  );
+});
 
 const execFile = promisify(execFileCb);
 const HERE = dirname(fileURLToPath(import.meta.url));
