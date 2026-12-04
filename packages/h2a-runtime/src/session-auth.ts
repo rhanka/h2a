@@ -42,6 +42,8 @@ export const IDENTITY_GUARD_ENFORCE_ENV = "H2A_IDENTITY_GUARD_ENFORCE";
 export const SESSION_KEY_RE = /^[a-zA-Z0-9_-]{16,64}$/;
 export const CANONICAL_LOGIN_RE = /^[a-z0-9-]+:[a-z0-9._-]+:[a-f0-9]{12}$/;
 export const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+/** Canonical default actor role for minted agent registrations (`H2A_ROLES`). */
+export const DEFAULT_AGENT_ROLE = "AGENTS" as const;
 
 const D16_LINUX_RECEIPT_PATH = "/run/h2a-test/receipt.json";
 const MAX_JSON_FILE_BYTES = 1_048_576;

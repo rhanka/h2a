@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { withFileLock } from "./file-lock.js";
 import {
   CANONICAL_LOGIN_RE,
+  DEFAULT_AGENT_ROLE,
   ensureSessionRuntimeDirForLauncher,
   mintSessionKeyAndSecret,
   purgeSessionArtifacts,
@@ -212,7 +213,7 @@ export function defaultMintLaunchActorIdentity(input: MintLaunchActorInput): Min
     const registration = {
       id: actorId,
       instance: actorId,
-      roles: ["agent"],
+      roles: [DEFAULT_AGENT_ROLE],
       scopes: ["default"],
       capabilities: [],
       endpoints: [{ kind: "local-files", uri: storeRoot }],
@@ -397,6 +398,15 @@ export function lookupBoundResumeIdentity(input: {
   }
 }
 
+export class ForeignResumeRefusedError extends Error {
+  readonly code = "session-not-owned-by-caller" as const;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "ForeignResumeRefusedError";
+  }
+}
+
 export function resolveLaunchSessionIdentity(input: {
   readonly host: string;
   readonly label: string;
@@ -407,7 +417,11 @@ export function resolveLaunchSessionIdentity(input: {
   readonly agentUuid?: string | undefined;
   readonly delegatorInstance?: string | undefined;
   readonly delegatorSessionKey?: string | undefined;
-  readonly caller?: { readonly actorId: string | null; readonly sessionKey: string | null } | undefined;
+  readonly caller?: {
+    readonly actorId: string | null;
+    readonly sessionKey: string | null;
+    readonly isAgent?: boolean | undefined;
+  } | undefined;
   readonly storeRoot?: string | undefined;
   readonly env?: Readonly<Record<string, string | undefined>> | undefined;
 }): LaunchSessionIdentity {
@@ -416,20 +430,53 @@ export function resolveLaunchSessionIdentity(input: {
   }
   const host = input.host;
   const caller = input.caller ?? resolveCurrentCallerSessionContext(input.env);
+  const callerIsAgent = caller.isAgent ?? (caller.actorId !== null);
+  const trimmedHostSessionId = input.hostSessionId?.trim();
+  const hasResumeTarget = Boolean(
+    (trimmedHostSessionId && trimmedHostSessionId.length > 0) ||
+    (input.actorId && input.agentUuid),
+  );
   const resolved =
     input.actorId && input.agentUuid
       ? { actorId: input.actorId, agentUuid: input.agentUuid }
-      : input.hostSessionId
+      : trimmedHostSessionId
         ? lookupBoundResumeIdentity({
             host,
-            hostSessionId: input.hostSessionId,
+            hostSessionId: trimmedHostSessionId,
             storeRoot: input.storeRoot,
             env: input.env,
           })
         : undefined;
-  const delegatorInstance = input.delegatorInstance ?? caller.actorId ?? undefined;
-  const delegatorSessionKey = input.delegatorSessionKey ?? caller.sessionKey ?? undefined;
+
+  if (hasResumeTarget && callerIsAgent && caller.actorId) {
+    const ownsByActor = resolved !== undefined && resolved.actorId === caller.actorId;
+    const ownsByDelegator =
+      input.delegatorInstance !== undefined && input.delegatorInstance === caller.actorId;
+    if (!ownsByActor && !ownsByDelegator) {
+      const message =
+        `session-not-owned-by-caller: refusing to resume conversation ` +
+        `"${trimmedHostSessionId || input.label}" as verified agent "${caller.actorId}" ` +
+        `(target actor="${resolved?.actorId ?? "unknown"}", target delegator="${input.delegatorInstance ?? "none"}")`;
+      writeRuntimeIdentitySecurityEvent({
+        reasonCode: "session-not-owned-by-caller",
+        commandVerb: "run",
+        message,
+        actorId: caller.actorId,
+        sessionKey: caller.sessionKey,
+        host,
+        sessionClass: input.sessionClass,
+        delegatorInstance: input.delegatorInstance ?? null,
+        alert: true,
+        ...(input.env !== undefined ? { env: input.env } : {}),
+      });
+      throw new ForeignResumeRefusedError(message);
+    }
+  }
+
   if (resolved) {
+    // Preserve recorded delegator provenance on resume rather than overwriting it with the resuming caller.
+    const delegatorInstance = input.delegatorInstance;
+    const delegatorSessionKey = input.delegatorSessionKey;
     return {
       kind: "reuse",
       host,
@@ -437,18 +484,24 @@ export function resolveLaunchSessionIdentity(input: {
       agentUuid: resolved.agentUuid,
       sessionClass: input.sessionClass,
       invocationMode: input.invocationMode,
-      ...(input.hostSessionId ? { hostSessionId: input.hostSessionId } : {}),
+      ...(trimmedHostSessionId ? { hostSessionId: trimmedHostSessionId } : {}),
       ...(delegatorInstance ? { delegatorInstance } : {}),
       ...(delegatorSessionKey ? { delegatorSessionKey } : {}),
     };
   }
+  const delegatorInstance = hasResumeTarget
+    ? input.delegatorInstance
+    : (input.delegatorInstance ?? caller.actorId ?? undefined);
+  const delegatorSessionKey = hasResumeTarget
+    ? input.delegatorSessionKey
+    : (input.delegatorSessionKey ?? caller.sessionKey ?? undefined);
   return {
     kind: "mint",
     host,
     label: input.label,
     sessionClass: input.sessionClass,
     invocationMode: input.invocationMode,
-    ...(input.hostSessionId ? { hostSessionId: input.hostSessionId } : {}),
+    ...(trimmedHostSessionId ? { hostSessionId: trimmedHostSessionId } : {}),
     ...(delegatorInstance ? { delegatorInstance } : {}),
     ...(delegatorSessionKey ? { delegatorSessionKey } : {}),
   };

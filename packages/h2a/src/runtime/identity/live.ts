@@ -35,6 +35,7 @@ import { syncFile, ensureDurableDirectory, redactIdentityStorageError } from './
 import type { IdentityBlockerInfo } from '../local-files/identity-fence.js';
 import { performance } from 'node:perf_hooks';
 import { recordMcpIdentitySecurityEvent, type McpSessionAnchor } from "./caller-guard.js";
+import { DEFAULT_AGENT_ROLE } from "./session-auth.js";
 
 export type SessionIdentityAnchor = McpSessionAnchor;
 
@@ -413,7 +414,7 @@ function ensureRegistered(input: {
   const buildRegistration = (): H2AActorRegistration => ({
     id: input.instance,
     instance: input.instance,
-    roles: ["AGENTS"],
+    roles: [DEFAULT_AGENT_ROLE],
     scopes: [...input.scopes],
     // AUTHORITY-BEARING and intentionally left EMPTY, exactly as before this
     // workstream: it is the subagent ceiling and the attestation right. A
