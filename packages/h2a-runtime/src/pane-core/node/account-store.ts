@@ -10,7 +10,7 @@ import { dirname } from "node:path";
 import type { AccountObservationV1, AccountSignal } from "../account.js";
 
 export const AGY_QUOTA_FILE_SOURCE = "agy-quota-file";
-const SIGNALS: readonly string[] = ["usage", "limit", "success", "cooldown", "reauth_required", "banned", "cleared"] satisfies readonly AccountSignal[];
+const SIGNALS: readonly string[] = ["usage", "limit", "success", "cooldown", "reauth_required", "banned", "cleared", "usable"] satisfies readonly AccountSignal[];
 const isTime = (value: unknown): value is string => typeof value === "string" && Number.isFinite(Date.parse(value));
 const parsed = (path: string): Record<string, unknown> | undefined => {
   try { return JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>; } catch { return undefined; }
@@ -35,11 +35,11 @@ export function readAccountObservations(path: string): AccountObservationV1[] {
   return file.observations.flatMap((value) => observationOf(value) ?? []);
 }
 
-/** Latest observation per account, signal and window. A full window and one with room are kept apart: `reduceAccount` then reads the file as it reads the whole history. */
+/** Latest observation per account, signal, source and window. A full window and one with room are kept apart: `reduceAccount` then reads the file as it reads the whole history. */
 export function mergeAccountObservations(kept: readonly AccountObservationV1[], fresh: readonly AccountObservationV1[]): AccountObservationV1[] {
   const slots = new Map<string, AccountObservationV1>();
   for (const seen of [...kept, ...fresh]) {
-    const slot = [seen.key, seen.signal, seen.window ?? "", seen.signal === "usage" && (seen.usedPercent ?? 0) >= 100].join("\u001f");
+    const slot = [seen.key, seen.signal, seen.source, seen.window ?? "", seen.signal === "usage" && (seen.usedPercent ?? 0) >= 100].join("\u001f");
     const held = slots.get(slot);
     if (!held || Date.parse(seen.observedAt) >= Date.parse(held.observedAt)) slots.set(slot, seen);
   }
