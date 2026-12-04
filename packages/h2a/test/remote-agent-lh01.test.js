@@ -1,12 +1,25 @@
-// LH-01 node key store, since LH-W22 increment 6 a keyring indexed by keyId.
+// LH-01 node key store, since LH-W22 increment 6 a keyring indexed by keyId,
+// and since increment 8 the advisory lock an agent holds on that keyring.
 // Every case runs under a temporary config dir derived from TMPDIR; no live
 // state, no real account and no network are ever touched.
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { spawn } from "node:child_process";
 import { createHash, createPublicKey, generateKeyPairSync } from "node:crypto";
-import { mkdtempSync, mkdirSync, rmSync, readFileSync, existsSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  mkdirSync,
+  rmSync,
+  readFileSync,
+  existsSync,
+  readdirSync,
+  statSync,
+  symlinkSync,
+  writeFileSync
+} from "node:fs";
 import { basename, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import * as remoteAgent from "../dist/runtime/remote-agent/index.js";
 import { computeExpectedWET2Fingerprint } from "./helpers/remote-trunk-peer.js";
@@ -553,4 +566,245 @@ test("R11 inc-2 nodeId: fresh key uses 32 hex chars, legacy node:<uuid> is taken
   } finally {
     cleanup(dirs);
   }
+});
+
+// ----------------------------------------------------------------------------
+// LH-W22 increment 8 — advisory lock of the keyring, held for the agent's life.
+// The two-process proofs run real child processes on one keyring dir.
+// ----------------------------------------------------------------------------
+
+const LOCK_CHILD = fileURLToPath(new URL("./helpers/remote-keyring-lock-child.js", import.meta.url));
+const LOCK_TEST = { timeout: 120_000 };
+
+// Starts a process that tries to take the agent lock of `configDir`.
+// `outcome` resolves with its first stdout line (`acquired` or
+// `refused:<reason>`), or with `ended:<exit>:<error>` when it ends without one. The
+// process then holds until `stop()` closes its stdin: it exits without release.
+function startLockChild(configDir, { env = process.env, execArgv = [] } = {}) {
+  const child = spawn(process.execPath, [...execArgv, LOCK_CHILD, configDir], { env, stdio: ["pipe", "pipe", "pipe"] });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk) => { stderr += chunk; });
+  const exited = new Promise((resolve) => child.once("exit", (code, signal) => resolve(signal ?? code)));
+  const outcome = new Promise((resolve) => {
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+      const end = stdout.indexOf("\n");
+      if (end >= 0) resolve(stdout.slice(0, end));
+    });
+    // no outcome line: name the end and the Node error code, when there is one
+    child.once("close", (code, signal) => {
+      resolve(`ended:${signal ?? code}:${/\bERR_[A-Z_]+\b/.exec(stderr)?.[0] ?? stderr.trim().split("\n").pop()}`);
+    });
+  });
+  return {
+    pid: child.pid,
+    outcome,
+    exited,
+    async stop() {
+      child.stdin.end();
+      return exited;
+    },
+    async kill() {
+      child.kill("SIGKILL");
+      return exited;
+    }
+  };
+}
+
+// Runs `fn` with a keyring dir and a starter that tracks every child, so that
+// none outlives its test whatever the outcome.
+async function withLockFixture(fn) {
+  const dirs = makeConfigDir();
+  const started = [];
+  const start = (configDir = dirs.configDir, options) => {
+    const child = startLockChild(configDir, options);
+    started.push(child);
+    return child;
+  };
+  try {
+    await fn({ dirs, start });
+  } finally {
+    await Promise.all(started.map((child) => child.kill()));
+    cleanup(dirs);
+  }
+}
+
+test("W22 inc-8 lock 1 exclusion: a second process on the same keyring dir is refused agent-already-running", LOCK_TEST, async () => {
+  await withLockFixture(async ({ start }) => {
+    const a = start();
+    assert.equal(await a.outcome, "acquired");
+    const b = start();
+    assert.equal(await b.outcome, "refused:agent-already-running");
+    assert.equal(await b.stop(), 0);
+    // the refused attempt took nothing away from the holder
+    const c = start();
+    assert.equal(await c.outcome, "refused:agent-already-running");
+  });
+});
+
+test("W22 inc-8 lock 2 release by the system: after SIGKILL of the holder the next process takes the lock at once", LOCK_TEST, async () => {
+  await withLockFixture(async ({ start }) => {
+    const a = start();
+    assert.equal(await a.outcome, "acquired");
+    assert.equal(await a.kill(), "SIGKILL");
+    // no cleanup step: the lock file and its journal are left as they are
+    const b = start();
+    assert.equal(await b.outcome, "acquired");
+  });
+});
+
+test("W22 inc-8 lock 3 normal exit: a holder that exits without calling release leaves the lock free", LOCK_TEST, async () => {
+  await withLockFixture(async ({ start }) => {
+    const a = start();
+    assert.equal(await a.outcome, "acquired");
+    assert.equal(await a.stop(), 0);
+    const b = start();
+    assert.equal(await b.outcome, "acquired");
+  });
+});
+
+test("W22 inc-8 lock 4 other environment, same keyring: another HOME, runtime dir and h2a root do not get around the lock", LOCK_TEST, async () => {
+  await withLockFixture(async ({ dirs, start }) => {
+    const a = start();
+    assert.equal(await a.outcome, "acquired");
+    const elsewhere = {
+      ...process.env,
+      HOME: join(dirs.base, "other-home"),
+      XDG_RUNTIME_DIR: join(dirs.base, "other-runtime"),
+      XDG_CONFIG_HOME: join(dirs.base, "other-config"),
+      XDG_STATE_HOME: join(dirs.base, "other-state"),
+      H2A_ROOT: join(dirs.base, "other-root")
+    };
+    for (const dir of [elsewhere.HOME, elsewhere.XDG_RUNTIME_DIR, elsewhere.H2A_ROOT]) mkdirSync(dir, { recursive: true });
+    const b = start(dirs.configDir, { env: elsewhere });
+    assert.equal(await b.outcome, "refused:agent-already-running");
+    // the same keyring dir reached through another path
+    const alias = join(dirs.base, "other-path-to-config");
+    symlinkSync(dirs.configDir, alias);
+    const c = start(alias, { env: elsewhere });
+    assert.equal(await c.outcome, "refused:agent-already-running");
+  });
+});
+
+test("W22 inc-8 lock 5 no re-entrance: a second take in the same process is refused", LOCK_TEST, async () => {
+  await withLockFixture(async ({ dirs, start }) => {
+    const first = await remoteAgent.acquireAgentLock({ configDir: dirs.configDir });
+    assert.equal(first.ok, true);
+    assert.deepEqual(await remoteAgent.acquireAgentLock({ configDir: dirs.configDir }), {
+      ok: false,
+      reason: "agent-already-running"
+    });
+    // the refused take did not drop the lock held by this process
+    const b = start();
+    assert.equal(await b.outcome, "refused:agent-already-running");
+    // release gives it back, once
+    first.release();
+    first.release();
+    const c = start();
+    assert.equal(await c.outcome, "acquired");
+    assert.deepEqual(await remoteAgent.acquireAgentLock({ configDir: dirs.configDir }), {
+      ok: false,
+      reason: "agent-already-running"
+    });
+    assert.equal(await c.stop(), 0);
+    const again = await remoteAgent.acquireAgentLock({ configDir: dirs.configDir });
+    assert.equal(again.ok, true);
+    again.release();
+  });
+});
+
+test("W22 inc-8 lock 6 unavailable: a failing lock port, or no node:sqlite, refuses the start with lock-unavailable", LOCK_TEST, async () => {
+  await withLockFixture(async ({ dirs, start }) => {
+    const failing = [
+      { acquire() { throw new Error("no lock on this filesystem"); } },
+      { acquire() { return Promise.reject(new Error("no lock on this filesystem")); } }
+    ];
+    for (const port of failing) {
+      assert.deepEqual(await remoteAgent.acquireAgentLock({ configDir: dirs.configDir, port }), {
+        ok: false,
+        reason: "lock-unavailable"
+      });
+    }
+    // only the port's own "held" signal means another agent
+    const held = { acquire() { throw new remoteAgent.AgentLockHeldError(); } };
+    assert.deepEqual(await remoteAgent.acquireAgentLock({ configDir: dirs.configDir, port: held }), {
+      ok: false,
+      reason: "agent-already-running"
+    });
+    // node:sqlite absent: the default port with a failing import ...
+    const absent = remoteAgent.createSqliteAgentLockPort(() =>
+      Promise.reject(Object.assign(new Error("No such built-in module: node:sqlite"), { code: "ERR_UNKNOWN_BUILTIN_MODULE" }))
+    );
+    assert.deepEqual(await remoteAgent.acquireAgentLock({ configDir: dirs.configDir, port: absent }), {
+      ok: false,
+      reason: "lock-unavailable"
+    });
+    // ... and a real process whose runtime does not have the module
+    const noSqlite = start(dirs.configDir, { execArgv: ["--no-experimental-sqlite"] });
+    assert.equal(await noSqlite.outcome, "refused:lock-unavailable");
+    // none of these refusals left a lock behind
+    const a = start();
+    assert.equal(await a.outcome, "acquired");
+  });
+});
+
+test("W22 inc-8 lock 7 content: the lock file sits in keyring/, in 0600, with no holder PID and no PEM marker", LOCK_TEST, async () => {
+  await withLockFixture(async ({ dirs, start }) => {
+    const key = generateNodeKey({ configDir: dirs.configDir });
+    const ring = keyringDir(dirs.configDir);
+    const lockFile = join(ring, "agent.lock");
+    // Read from this process, which never holds the lock: reading from the
+    // holder would open and close a descriptor on the locked file.
+    const readHeld = async () => {
+      const holder = start();
+      assert.equal(await holder.outcome, "acquired");
+      const names = readdirSync(ring).filter((name) => name.startsWith("agent.lock"));
+      assert.equal(names.includes("agent.lock"), true);
+      const files = {};
+      for (const name of names) {
+        const st = statSync(join(ring, name));
+        assert.equal(st.isFile(), true, name);
+        assert.equal(st.mode & 0o777, 0o600, `${name} must be 0600`);
+        files[name] = readFileSync(join(ring, name));
+        assert.equal(files[name].includes("-----BEGIN"), false, `${name} holds no PEM marker`);
+        // every run of decimal digits in the file, the format magic set aside
+        const digitRuns = files[name].toString("latin1").replace("SQLite format 3\0", "").match(/[0-9]+/g) ?? [];
+        assert.equal(digitRuns.includes(String(holder.pid)), false, `${name} holds no PID in clear`);
+      }
+      assert.equal(await holder.stop(), 0);
+      return { pid: holder.pid, files };
+    };
+    const first = await readHeld();
+    const second = await readHeld();
+    // Two holders, two PIDs, the same bytes: nothing about the holder is stored.
+    assert.notEqual(first.pid, second.pid);
+    assert.deepEqual(Object.keys(second.files), Object.keys(first.files));
+    for (const name of Object.keys(first.files)) {
+      assert.equal(second.files[name].equals(first.files[name]), true, `${name} does not depend on its holder`);
+    }
+    // the lock file is not a key: the keyring still lists the node key only
+    assert.deepEqual(remoteAgent.listKeyIds({ configDir: dirs.configDir }), [key.keyId]);
+    assert.equal(loadNodeKey({ configDir: dirs.configDir }).keyId, key.keyId);
+  });
+});
+
+test("W22 inc-8 lock 8 independence: the short keyring write lock stays usable while the agent lock is held", LOCK_TEST, async () => {
+  await withLockFixture(async ({ dirs, start }) => {
+    // the agent itself writes its keyring while it holds the agent lock
+    const lock = await remoteAgent.acquireAgentLock({ configDir: dirs.configDir });
+    assert.equal(lock.ok, true);
+    const key = generateNodeKey({ configDir: dirs.configDir });
+    assert.equal(key.state, "present");
+    const rotated = remoteAgent.rotateKey({ configDir: dirs.configDir });
+    assert.equal(rotated.ok, true);
+    assert.deepEqual(remoteAgent.listKeyIds({ configDir: dirs.configDir }), [key.keyId, rotated.key.keyId].sort());
+    assert.equal(existsSync(join(dirs.configDir, "remote", ".keyring-write.lock")), false, "the write lock is short");
+    // and the keyring writes did not cost the agent lock
+    const b = start();
+    assert.equal(await b.outcome, "refused:agent-already-running");
+    lock.release();
+  });
 });
