@@ -831,7 +831,7 @@ export async function cmdRegistryBridge(
   }
   if (modes.includes("shared-central") && flags["instance"] === undefined) {
     // Central attachment admission lives in the central policy file: a
-    // qualified Claude session AND an enabled central with a local
+    // qualified host session and an enabled central with a local
     // protocol-2 marker. Anything else is refused here — a missing lock is
     // never an inferred server. Instance (sidecar) requests skip this
     // refusal and stay on stdio through the plain shim; the lane policy
@@ -900,14 +900,12 @@ export async function cmdRegistryBridge(
       }
     }
     if (!centralDiagnosis.admitted) {
-      // TODO(R5-CA): non-Claude adapters (gemini/codex/copilot/opencode/agents, ESC lanes).
-      const adapter = (host as string) !== "claude" ? " (R5-CA owns non-Claude adapters)" : "";
       const why = centralDiagnosis.reason ?? "central admission failed";
       const remedyText = centralDiagnosis.remediation ?? "run: h2a mcp-central-serve (or h2a central status)";
       return refuse(
         "central_unavailable",
-        `shared-central has no qualified central route for host=${host}${adapter}: ${why} ` +
-        `(needs: [1] linux + --host claude + non-sidecar, [2] CLAUDE_CODE_SESSION_ID, [3] central enabled, [4] protocol-2 marker matching H2A_ROOT); ` +
+        `shared-central has no qualified central route for host=${host}: ${why} ` +
+        `(needs: [1] linux + --host claude or a managed Codex launch + non-sidecar, [2] the matching native session binding, [3] central enabled, [4] protocol-2 marker matching H2A_ROOT); ` +
         `${remedyText}; refusing instead of substituting a server`
       );
     }
