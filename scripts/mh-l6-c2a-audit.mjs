@@ -1,8 +1,9 @@
+import { hasFixturePrefix } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { resolve, join } from 'node:path';
 const worktree = resolve(new URL('../', import.meta.url).pathname), source = fs.realpathSync(process.argv[2]);
-if (!source.startsWith('/tmp/mh-l3-qualification-')) throw Error('private_qualification_copy_required');
+if (!hasFixturePrefix(source, "mh-l3-qualification-")) throw Error('private_qualification_copy_required');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const fail = message => { throw Error(message); };
 const files = ['packages/h2a/src/runtime/upgrade/physical-installation.js', 'packages/h2a/test/mh-l6-physical.test.js',

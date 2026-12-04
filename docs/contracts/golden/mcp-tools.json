@@ -16,6 +16,7 @@
   "h2a_declare_conflit_interet",
   "h2a_discover_instances",
   "h2a_discover_sessions",
+  "h2a_doctor_no_tmp",
   "h2a_drive_consent_cosign",
   "h2a_drive_consent_request",
   "h2a_drive_consent_respond",

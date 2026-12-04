@@ -1,3 +1,4 @@
+import { assertWorkPath } from "../scoped-temp.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { chmod, link, lstat, mkdir, open, readFile, rename, unlink, writeFile, type FileHandle } from "node:fs/promises";
@@ -1610,7 +1611,7 @@ async function initializeNativeTerminalHostServer(options: {
     directoryFd = openSync(dirname(stagedPath), constants.O_RDONLY | constants.O_DIRECTORY);
     await abortable(new Promise<void>((resolve, reject) => {
       server.once("error", reject);
-      server.listen(stagedPath, () => {
+      server.listen(assertWorkPath(stagedPath), () => {
         server.removeListener("error", reject);
         resolve();
       });

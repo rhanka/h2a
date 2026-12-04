@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { scopedMkdtemp } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 /**
  * Sync the pre-L7a vendored design-system elements build into
  * packages/h2a/vendor/design-system-elements (json-render L3, DS §8).
@@ -22,8 +23,7 @@
  * the per-file digests. 0 Python. Node only.
  */
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
@@ -67,7 +67,7 @@ if (buildManifestDigest !== previous.sourceTar.manifestSha256) {
 }
 
 // --- 2. Extract to a scratch dir and verify EVERY file digest ----------------
-const scratch = mkdtempSync(join(tmpdir(), "h2a-ds-elements-sync-"));
+const scratch = scopedMkdtemp("h2a-ds-elements-sync-", process.cwd(), "tools");
 try {
   execFileSync("tar", ["-xf", tarPath, "-C", scratch], { stdio: "ignore" });
   const buildManifestText = readFileSync(buildManifestPath, "utf8");

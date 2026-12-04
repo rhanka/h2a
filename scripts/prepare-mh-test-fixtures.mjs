@@ -1,3 +1,4 @@
+import { scopedMkdtemp } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 // Public immutable inputs, private roots, no installation lifecycle scripts.
 import fs from 'node:fs';
 import { homedir } from 'node:os';
@@ -66,7 +67,7 @@ try {
   // real /tmp); unset keeps the historical /tmp prefix.
   const native = process.env.MH_L6_NATIVE_ASSETS_ROOT
     ? fs.mkdtempSync(join(process.env.MH_L6_NATIVE_ASSETS_ROOT, 'mh-l6-toolchain-'))
-    : fs.mkdtempSync('/tmp/mh-l6-toolchain-');
+    : scopedMkdtemp("mh-l6-toolchain-", process.cwd(), "tests");
   owned.push(native);
   const lock = JSON.parse(fs.readFileSync('scripts/release/native-toolchain.lock.json'));
   // actions/cache for the native toolchain (CI run 45417614083: 8/8 shards

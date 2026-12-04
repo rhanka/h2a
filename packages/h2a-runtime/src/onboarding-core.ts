@@ -1343,9 +1343,11 @@ export function parseAgyVersionOutput(text: string): string | undefined {
 export function checkAgyQualifiedVersionWarning(
   command = "agy",
   spawnFn: typeof spawnSync = spawnSync,
+  env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
   try {
     const r = spawnFn(command, ["--version"], {
+      env,
       encoding: "utf8",
       timeout: 3_000,
       stdio: ["ignore", "pipe", "pipe"],

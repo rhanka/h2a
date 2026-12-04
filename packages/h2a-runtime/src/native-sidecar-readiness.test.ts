@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 
 const { op, proc } = vi.hoisted(() => ({ op: vi.fn(), proc: new Map<string, string>() }));
 vi.mock("node:child_process", () => ({ spawnSync: op }));
@@ -65,7 +66,7 @@ describe("native sidecar readiness", () => {
         return { status: 0, stdout: JSON.stringify(payload), stderr: "" };
       });
       op.mockClear();
-      expect(startNativeH2aSidecar("h2a-worker", "/synthetic", "h2a mcp-serve --auto-open", { verified: true }))
+      expect(startNativeH2aSidecar("h2a-worker", tmpdir(), "h2a mcp-serve --auto-open", { verified: true }))
         .toBe(scenario === "ready");
       expect(challengeFile).toBeDefined();
       expect(() => readFileSync(challengeFile!, "utf8")).toThrow();

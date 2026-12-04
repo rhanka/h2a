@@ -1,3 +1,4 @@
+import { scopedMkdtemp } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 // Source-only bounded mutation proofs. Each named oracle is registered alone;
 // zero tests, skips, syntax/loader errors and abnormal exits are failures.
 import fs from 'node:fs';
@@ -71,7 +72,7 @@ const selected = process.argv.slice(2), chosen = selected.length ? cases.filter(
 if (!chosen.length || selected.some(name => !cases.some(c => c.name === name))) throw new Error('unknown_mutation');
 const major = process.versions.node.split('.')[0], evidence = 'docs/plan/mh-l2/evidence'; fs.mkdirSync(evidence, { recursive: true });
 const execute = (oracle, label) => {
-  const root = fs.mkdtempSync('/tmp/mh-l2-live-mutation-');
+  const root = scopedMkdtemp("mh-l2-live-mutation-", process.cwd(), "tests");
   const env = { PATH: process.env.PATH, LANG: 'C.UTF-8', NODE_OPTIONS: '--max-old-space-size=768', MH_L2_LIVE_CASE: oracle };
   for (const [key, leaf] of Object.entries({ HOME:'home', XDG_RUNTIME_DIR:'run', XDG_CONFIG_HOME:'config', XDG_STATE_HOME:'state',
     XDG_DATA_HOME:'data', XDG_CACHE_HOME:'cache', REMOTE_CLI_CONFIG_HOME:'cli', CODEX_HOME:'codex', CLAUDE_CONFIG_DIR:'claude', TMPDIR:'tmp', H2A_ROOT:'store' })) {

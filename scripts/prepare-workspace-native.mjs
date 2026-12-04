@@ -1,7 +1,7 @@
+import { scopedMkdtemp } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 // Build/test prerequisite; no compiler or installation script is invoked.
 import fs from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
-import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import { copyReleaseNative } from './build-release-native.mjs';
@@ -10,7 +10,7 @@ const hash = bytes => 'sha256:' + createHash('sha256').update(bytes).digest('hex
 export async function prepareWorkspaceNative() {
   const target = fs.realpathSync(join(repo, 'node_modules/node-pty'));
   if (!target.startsWith(repo + sep)) throw Error('workspace_native_target_external');
-  const temporary = fs.mkdtempSync(join(tmpdir(), 'h2a-workspace-native-'));
+  const temporary = scopedMkdtemp('h2a-workspace-native-', process.cwd(), "tools");
   try {
     const payload = join(temporary, 'payload'); fs.mkdirSync(payload, { mode: 0o700 });
     const native = await copyReleaseNative(payload), packaged = join(payload, 'node_modules/node-pty');

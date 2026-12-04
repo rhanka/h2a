@@ -148,6 +148,7 @@ test('M17 producer seals only a successful same-run report after owned-process a
   const source = process.cwd();
   const copied = ['scripts/m17-ci-evidence.mjs', 'scripts/ci-m17-proof.mjs', 'scripts/ci-m17-temp.mjs',
     'scripts/test-sandbox.mjs', 'scripts/test-sandbox-contract.mjs', 'scripts/run-node-tests.mjs',
+    'packages/h2a-runtime/src/scoped-temp.mjs', 'scripts/historical-test-ref.mjs',
     'scripts/ci-owned-process.mjs', 'scripts/bulk-test-files.mjs', 'scripts/node-evidence-reporter.mjs',
     'scripts/cleanse-contract-ledger.mjs', 'scripts/test-execution-evidence.mjs',
     '.github/workflows/ci.yml', '.github/workflows/node-qualification.yml',

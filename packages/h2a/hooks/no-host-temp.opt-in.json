@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"/absolute/path/to/@sentropic/h2a/hooks/no-host-temp.mjs\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,3 +1,4 @@
+import { assertWorkPath, scopedMkdtemp } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 // Shared Node-suite fixture environment for run-tests.mjs and run-node-shard.mjs.
 //
 // WHY A SHARED MODULE. The CI node-shard jobs execute the same *.test.js files
@@ -66,7 +67,7 @@ function provisionLegacyHostDir(root) {
   const preset = process.env.H2A_TEST_LEGACY_HOST_DIR;
   if (preset && existsSync(join(preset, LEGACY_HOST_ENTRY))) return { dir: preset, owned: false };
   ensureHistoricalGitRef(root, LEGACY_HOST_REF);
-  const dir = mkdtempSync(join(tmpdir(), "h2a-legacy-host-"));
+  const dir = scopedMkdtemp("h2a-legacy-host-", root, "tests");
   const archive = spawnSync("git", ["archive", LEGACY_HOST_REF], {
     cwd: root,
     env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
@@ -100,7 +101,7 @@ function makeCleanTrackTempDir(parent) {
 }
 
 function makeTrackTempDir() {
-  const fallback = tmpdir();
+  const fallback = assertWorkPath(tmpdir());
   const parents = [fallback];
   let lastError;
   for (const parent of parents) {
