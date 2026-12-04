@@ -35,7 +35,7 @@ test("no-MCP fallback: the hook lets through only `h2a <fallback verb> --as <ins
   assert.deepEqual(MCP_FALLBACK_VERBS, [...H2A_MCP_FALLBACK_VERBS]);
   const allowed = [
     ...MCP_FALLBACK_VERBS.map((verb) => `h2a ${verb} --as ${ME}`),
-    `h2a --as ${ME} send --to ${OTHER} 'lot ready; see the PR'`,
+    `h2a --as ${ME} send ${OTHER} 'lot ready; see the PR'`,
     `h2a inbox read --as ${ME} --instance ${ME} | jq .`,
     `h2a status --as ${ME} && h2a inbox pop --as ${ME} --instance=${ME}`,
   ];
@@ -52,14 +52,14 @@ test("no-MCP fallback: any other verb, shape or instance flag stays blocked and 
     `h2a status --as=${ME}`,
     `h2a status --as ${ME} --as ${OTHER}`,
     `h2a inbox read --as ${ME} --instance ${OTHER}`, // another instance
-    `h2a send --as ${ME} --from=${OTHER} --to ${ME} hi`,
+    `h2a send ${ME} hi --as ${ME} --from=${OTHER}`,
     `h2a status --as ${ME} --root .tmp/elsewhere`,
     `h2a status --as ${ME} --private-key=key.pem`,
     `env H2A_ROOT=.tmp/x h2a status --as ${ME}`, // wrapper
     `h2a status --as ${ME}; h2a connect`, // one raw call spoils the line
-    `h2a send --as ${ME} --to ${OTHER} "$(cat notes)"`, // shell expansion
+    `h2a send ${OTHER} "$(cat notes)" --as ${ME}`, // shell expansion
     `h2a status --as ${ME} {--root,.tmp/x}`,
-    `h2a send --as ${ME} --to ${OTHER} 'unterminated`,
+    `h2a send ${OTHER} 'unterminated --as ${ME}`,
   ];
   for (const command of refused) {
     const r = invoke(command);

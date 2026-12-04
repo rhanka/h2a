@@ -32,7 +32,7 @@ For a decision with stakes, present a decision dossier with a diagram before the
 
 ## Hard rule: never call the raw `h2a` binary from Bash
 
-This plugin's PreToolUse hook (`packages/h2a/hooks/deny-manual-h2a-cli.mjs`) blocks any Bash command that invokes `h2a` — it prints *"Blocked manual `h2a` CLI use..."* and exits non-zero. As a Claude agent, always launch through the **`h2a_run` MCP tool**, never `h2a run` in Bash. The `h2a run` CLI form below exists for reference (a human at a real terminal, or a host without this guard) and to explain what the MCP tool does under the hood — do not run it yourself from Bash.
+This plugin's PreToolUse hook (`packages/h2a/hooks/deny-manual-h2a-cli.mjs`) blocks any Bash command that invokes `h2a` — it prints *"Blocked manual `h2a` CLI use..."* and exits non-zero. As a Claude agent, always launch through the **`h2a_run` MCP tool**, never `h2a run` in Bash. The `h2a run` CLI form below exists for reference (a human at a real terminal, or a host without this guard) and to explain what the MCP tool does under the hood — do not run it yourself from Bash. The only sanctioned Bash use of `h2a` is the audited own-instance fallback (`send`, `inbox read|pop`, `status`, `conductor claim`, `identity status` with `--as <self>`) described in the `h2a` skill's failure modes; it never covers `h2a run`.
 
 ## Step 1 — decode the intent into three independent axes
 
