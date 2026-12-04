@@ -27,7 +27,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { NativeTerminalRequestTimeoutError } from "./client.js";
-import { openSessionChat } from "./session-chat-pane.js";
+import { openSessionChat, type SessionChatPane } from "./session-chat-pane.js";
 import type { NativeTerminalClient } from "./client.js";
 import {
   collectNativeInventory,
@@ -836,6 +836,7 @@ class Station {
   #clock = 0;
   #state: StationState = EMPTY_STATION_STATE;
   #panel!: RightPanelController;
+  readonly #chats = new Map<string | undefined, SessionChatPane>();
   #refresher!: RightPanelSnapshotRefresher;
   #rawSnapshot: RightPanelSnapshot | undefined;
   #inventory: InventoryView | undefined;
@@ -3229,8 +3230,14 @@ class Station {
         this.#liveView()?.sendChildResize();
         this.#refreshTranscript(true);
       } else if (action.type === "open-chat") {
-        const env = this.#options.panel?.env ?? process.env;
-        this.#panel.setOverlay(openSessionChat(action.cwd, env, () => this.#panel.paint(), () => this.#panel.setOverlay(undefined)));
+        let pane = this.#chats.get(action.cwd);
+        if (!pane?.hasTurn()) {
+          const env = this.#options.panel?.env ?? process.env;
+          pane = openSessionChat(action.cwd, env, () => this.#panel.paint(), () => this.#panel.setOverlay(undefined), wrapText);
+          this.#chats.set(action.cwd, pane);
+        }
+        this.#panel.setOverlay(pane);
+        pane.resume();
       } else if (action.type === "close-transcript") {
         this.#closeTranscript();
       } else if (action.type === "transcript-page") {

@@ -214,7 +214,7 @@ export function appendHostJournal(entry: HostJournalEntry, logPath = resolveHost
 export function createHostJournalWriter(logPath = resolveHostJournalPath()): {
   write(entry: HostJournalEntry): void;
   flush(): Promise<void>;
-  settle(): Promise<void>;
+  settle(options?: { terminate?: boolean }): Promise<void>;
 } {
   let worker: ChildProcess | undefined, pending = 0;
   const flushes = new Set<() => void>();
@@ -265,15 +265,16 @@ export function createHostJournalWriter(logPath = resolveHostJournalPath()): {
    * its exit (bounded by WRITER_SETTLE_MS), so host close implies no further
    * journal I/O into host-owned paths. Later writes are counted as drops and
    * never touch storage. A wedged writer can no longer retain the host: the
-   * backstop unrefs the child and resolves, leaving the same orphan the host
-   * has always tolerated on the crash path.
+   * backstop unrefs the child and resolves during graceful shutdown. A
+   * refused startup leaves no running host to own cleanup, so it gives the
+   * writer its drain window and terminates it if that window expires.
    */
-  settle(): Promise<void> {
+  settle({ terminate = false } = {}): Promise<void> {
     const child = worker;
     worker = undefined;
     pending = 0;
     for (const finish of [...flushes]) finish();
-    if (child === undefined || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+    if (child?.pid === undefined || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
     try { child.ref(); child.channel?.ref(); } catch { /* Reaped already; the exit wait below still applies. */ }
     try { if (child.connected) child.disconnect(); } catch { /* Channel already gone; exit is imminent. */ }
     return new Promise<void>((resolve) => {
@@ -282,7 +283,14 @@ export function createHostJournalWriter(logPath = resolveHostJournalPath()): {
         child.off("exit", onExit);
         if (timedOut) { try { child.unref(); child.channel?.unref(); } catch { /* Orphan, as before. */ } }
       };
-      const timer = setTimeout(() => { cleanup(true); resolve(); }, WRITER_SETTLE_MS);
+      const timer = setTimeout(() => {
+        if (terminate) {
+          child.kill("SIGKILL");
+          return; // The direct child's exit is the quiescence boundary.
+        }
+        cleanup(true);
+        resolve();
+      }, terminate ? WRITER_DISCONNECT_DRAIN_MS + WRITER_SETTLE_MS : WRITER_SETTLE_MS);
       const onExit = () => { cleanup(false); resolve(); };
       child.once("exit", onExit);
     });

@@ -1398,6 +1398,15 @@ export const embeddedTools = [
     }
   },
   {
+    "name": "h2a_workspace_lanes",
+    "description": "Read workspace lane states and count observed dependency installations in the MCP workspace.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "h2a_run",
     "description": "Launch one background Claude, Codex, AGY, Muse or Vibe agent in an existing workspace through the canonical h2a run runtime. AGY, Muse and Vibe are direct (no llm-mesh gateway); AGY supports run-once mode through stream-json stdin/output; Muse supports run-once mode through exec --prompt-file (0600 run-state file, never argv) + --json + --approval-mode never with supervisor-owned isolation. Claude models use a reserved review/challenge pool; build requires allowClaudeBuild:true. Quota failures never retry or fall back; repeat the same name to read a headless completion. Vibe delegated builds run headless by default in a dedicated linked Git worktree with an authorized conductor or swarm, MCP disabled and a worktree-local temp directory. Pass headless:false for an interactive Vibe session. Responds within 50 seconds: returns verified session metadata when finished, otherwise {state:\"launching\",launchId,retrySafe:false} while the server continues launching. Repeat h2a_run with the same name to read its current state; that name is idempotent for this MCP server lifetime, including after completion or caller cancellation, and never launches or delivers the brief again. Never creates a branch or worktree.\n\n## Questions for the human\n\nWhen a useful clarification needs a human answer, use the native structured-question tool exposed in the current mode of the current host:\n\n| Host | Native question tool |\n| --- | --- |\n| claude | `AskUserQuestion` |\n| codex | `request_user_input` |\n| muse | `request_user_input` |\n| agy | `ask_question` |\n| gemini | `ask_user` |\n| vibe | `ask_user_question` |\n\nCodex may expose `request_user_input_async` instead; use the variant actually available. Gemini disallows `ask_user` in non-interactive mode; Muse removes `request_user_input` in `--yolo` or when disabled. For other hosts, use their exposed native question tool without guessing its name.\n\nOffer clear choices and preserve native free-text input. Do not change modes or permissions to obtain a tool. A preference is not authorization; existing authorization remains valid. Continue independent work when the mode allows.\n\nFor a decision with stakes, present a decision dossier with a diagram before the native question; never a bare text question or an unexplained option menu. If the native tool is unavailable, explain the limitation and leave the decision pending. Plain text is acceptable only for a low-stakes clarification when no native question tool is available.",
     "inputSchema": {
@@ -2657,4 +2666,4 @@ export const embeddedTools = [
     }
   }
 ];
-export const embeddedPackageVersion = "0.98.12-rc.12";
+export const embeddedPackageVersion = "0.98.12-rc.13";
