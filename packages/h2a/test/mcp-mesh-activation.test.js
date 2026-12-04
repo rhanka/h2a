@@ -86,11 +86,11 @@ async function fixture(t, mode = "ok") {
 async function handshake(h) {
   assert.equal((await callRpc(h, { jsonrpc: "2.0", id: 1, method: "initialize" })).message.result.serverInfo.name, "@sentropic/h2a");
   const tools = (await callRpc(h, { jsonrpc: "2.0", id: 2, method: "tools/list" })).message.result.tools;
-  // L3 adds seven ui-render tools to the sixty-eight core tools; the browser
-  // driver adds eighteen and the subcontractor harness seven.
+  // L3 adds seven ui-render tools to the core tools; the browser driver adds
+  // eighteen and the subcontractor harness seven.
   const uiTools = ["list_components", "get_schema", "render", "render_BarChart",
     "render_BpmnCanvas", "render_DecisionDossier", "submit_intent"];
-  assert.equal(tools.length, 101);
+  assert.equal(tools.length, 102);
   assert.deepEqual(tools.filter(tool => uiTools.includes(tool.name)).map(tool => tool.name).sort(), uiTools.sort());
   assert.notEqual(parseToolJson(await callTool(h, "h2a_discover_instances", { limit: 5 }))?.code, "identity_pending");
 }

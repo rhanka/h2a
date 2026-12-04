@@ -61,7 +61,7 @@ const BIN = join(REPO_ROOT, "packages", "h2a", "dist", "bin.js");
 // `, h2a_focus_submit_build, h2a_focus_build_result` (+47 bytes).
 // MCP robustness (01M89T9VJ6SWG9B8DSD6RKQJJ0): `h2a registry bootstrap` usage line
 // adds `|rotate`, `[--mechanism file|plugin]`, optional `--config`, and lock rotation (+53 bytes).
-const CORE_HELP_SHA256 = "aaf23c86222a65060af4602466a8405f51d1d8a36e84fdcb72d5f712bc737bb4";
+const CORE_HELP_SHA256 = "55785f8633cf0f8f404ab58b5af4d33b0459f8d5ca9eba477a0ad4ff3d0daf9c";
 
 const RUNTIME_MISSING =
   "ce verbe requiert le runtime h2a (sessions / k8s / tunnel).\n" +
@@ -181,7 +181,8 @@ function assertCoreHelp(result) {
   // + 190 for the subcontractor harness (B1c): the `h2a subcontractor --help` usage
   // line (+78) plus `, h2a_trust, h2a_subcontractor_hooks, h2a_subcontractor_seats,
   // h2a_subcontractor_launch, h2a_subcontractor_audit` in the wrapped MCP tools line (+112).
-  assert.equal(Buffer.byteLength(result.stdout), 16992);
+  // + 243 for the owner grant usage line and h2a_identity_quarantine tool name.
+  assert.equal(Buffer.byteLength(result.stdout), 17235);
 }
 
 function assertMissingRuntime(result, firstToken) {

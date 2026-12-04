@@ -23,8 +23,10 @@ A crash between steps leaves debris:
 | after 2/3, before 4 | slot whose line is not in the journal (pending) |
 | after 4, before 5 | slot whose line is already in the journal (redundant) |
 
-At every identity fence acquisition, `repairIdentityJournal` rolls every pending slot
-forward (appends its line) when its possession receipt still revalidates.
+`repairIdentityJournal` rolls a pending slot forward when its conversation binding
+and possession proof are valid. A direct host without a conversation id gets a
+fresh signing identity without a binding or a legacy inbox claim on each connection.
+Existing `fallback:` journal records remain available for diagnosis.
 
 ## Canonical form of `line` and `lineId`
 
@@ -64,8 +66,9 @@ Each entry of `identity/commits/` receives one verdict:
 
 | Verdict | Meaning | `--apply` |
 |---|---|---|
-| `REDUNDANT` | the slot `line` is byte-identical to journal record N (line number, byte offset and `lineId` shown) | moved |
+| `REDUNDANT` | the slot `line` is byte-identical to journal record N (line number, byte offset and `lineId` shown). A stale proof does not affect the move | moved |
 | `ORPHAN-TMP` | a `*.json.tmp.*` name; `linkedSlot` names the slot sharing its inode, if any. Repair ignores tmp names | moved |
+| `UNBOUND-FALLBACK` | uncommitted slot with a historical `fallback:` id. Repair skips it because the id cannot identify a conversation | only with `--include-slot` |
 | `PENDING` | not committed, receipt valid: the next fence acquisition rolls it forward. Moving it loses the binding of the named instance/session | only with `--include-slot` |
 | `INVALID-RECEIPT` | not committed and its possession receipt no longer revalidates (reason shown: inode/device change after a reboot, removed key, unregistered instance, rewritten registry). Moving it loses the binding of the named instance/session | only with `--include-slot` |
 | `SUPERSEDED` | not committed, and the key already has a later confirmed binding; rolling it forward would re-append an older binding | only with `--include-slot` |
@@ -88,6 +91,11 @@ again under the fence, writes `manifest.json`, then **renames** the selected ent
 `identity/commits.quarantine/audit.jsonl`. Nothing is deleted; restoring is a rename back.
 It never touches `bindings.jsonl`, `aliases.jsonl`, `keys/`, the registry or any `.stale-*`.
 
+If a rename fails, quarantine verifies both directories against the manifest, records
+the moves that took effect, and releases the fence once the audit is durable. Repeat
+the same selection to finish moving the remaining entries into that quarantine directory.
+An MCP retry still requires a current grant for the original signer.
+
 ### Open MCP connections: re-evaluation, otherwise reconnect
 
 An MCP connection memoizes its identity failure: `identity_storage_failed` is a permanent
@@ -109,15 +117,12 @@ the fence can still be moved aside under that fence.
 
 ## Per-key isolation in the fence repair
 
-Before this change, one slot whose receipt no longer revalidated made
-`repairBindingSlots` throw `slot possession proof missing` (non-retryable), so every
-identity resolution of the root failed. The repair now leaves such a slot in place and
-skips every slot of the same key: nothing of that key is rolled forward or collected, and
-`pendingBindingWinner` still forbids a remint of that key. Every other key resolves
-normally. This respects the Lot 4 deny-list
-(`docs/specs/2026-09-26-SPEC_lot4-identity-succession-lock.md` §4): no other key's
-commits are garbage-collected; skipping only withholds a roll-forward. Structural
-integrity failures (`INVALID-SLOT`, unsupported names) keep the global barrier.
+Repair skips proof preparation for exact journal matches. It leaves an unproved
+pending slot in place and skips replay of all pending slots for that key. This
+applies to proof source read failures and to a receipt that changes between
+preparation and repair. A request for the affected key receives an error pointing
+to quarantine after repair has finished. Other bindings can proceed.
 
-Registry lock contention while preparing slot receipts now surfaces as the retryable
-`LockTimeoutError` (`identity_timeout`) instead of a missing proof.
+Structural integrity failures (`INVALID-SLOT`, unsupported names) keep the global
+barrier. Contention on the shared registry lock remains a retryable `LockTimeoutError`
+(`identity_timeout`).

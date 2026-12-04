@@ -22,14 +22,14 @@ import { signCanonical } from "../../signature.js";
 
 import { createLocalStore } from "../local-files/store.js";
 import { getActiveMcpTrace } from "../mcp/phase-trace.js";
-import { findBinding, reclaimOrMint, reclaimOrMintAsync, verifyReclaimProof } from "./bindings.js";
+import { findBinding, reclaimOrMint, reclaimOrMintAsync, verifyReclaimProof, type IdentityBindingKey } from "./bindings.js";
 import {
   decideLegacyAdoption,
   legacyAliasAlreadyAdopted,
   recordIdentityAlias
 } from "./migration.js";
 import { defaultProviderSessionReaders, readHostSessionName } from "./readers.js";
-import { readNativeLaunchPresence, resolveProviderSession, type ProviderSessionReaders } from "./resolver.js";
+import { isFallbackProviderSessionId, readNativeLaunchPresence, resolveProviderSession, type ProviderSessionReaders } from "./resolver.js";
 import { durableWorkspaceId } from "./workspace-id.js";
 import { syncFile, ensureDurableDirectory, redactIdentityStorageError } from './durable.js';
 import type { IdentityBlockerInfo } from '../local-files/identity-fence.js';
@@ -138,6 +138,14 @@ export interface ResolvedLiveIdentity {
   readonly privateKeyPath?: string;
   readonly publicKeyPath?: string;
   readonly migrationNotice?: string;
+}
+
+function conversationBindingKey(host: string, workspaceId: string, id: string | undefined): IdentityBindingKey | undefined {
+  return id && !isFallbackProviderSessionId(id) ? { host, providerSessionId: id, workspaceId } : undefined;
+}
+
+function missingResumeBinding(): never {
+  throw new Error("identity proof failed: resume requires the existing conversation binding");
 }
 
 function safeKeyName(instance: string): string {
@@ -405,17 +413,13 @@ function resolveLiveIdentityInternal(input: ResolveLiveIdentityInput): ResolvedL
     return mintMemo;
   };
 
-  // Re-anchor: the conversation UUID is the identity unit. When no provider
-  // session id is readable, fall back to a per-workspace-STABLE id (no
-  // timestamp) so that degenerate case keeps the old per-workspace reclaim
-  // behavior instead of minting a fresh id on every connect.
-  const providerSessionId =
-    launch?.bindingId ?? provider.providerSessionId ?? `fallback:${host}:${workspace.id}`;
-  const key = { host, providerSessionId, workspaceId: workspace.id };
-  const legacyDecision = decideLegacyAdoption({
+  const key = conversationBindingKey(host, workspace.id, launch?.bindingId ?? provider.providerSessionId);
+  if (!key && input.reclaimOnly) missingResumeBinding();
+  // An unbound session cannot claim the legacy workspace inbox either.
+  const legacyDecision = (key || host === "remote") ? decideLegacyAdoption({
     legacyAlreadyAdopted: legacyAliasAlreadyAdopted(input.root, legacyInstance),
     provedLegacyPossession: provesLocalKey(input.root, legacyInstance)
-  });
+  }) : undefined;
   const declared = sanitizeDeclaredCapabilities(input.declaredCapabilities);
 
   // F2(b): publish keyring / registration / alias for an instance. Callers invoke
@@ -428,7 +432,7 @@ function resolveLiveIdentityInternal(input: ResolveLiveIdentityInput): ResolvedL
     action: "reclaim" | "mint",
     opts: { skipExistingCheck?: boolean } = {}
   ): { publicKeyPem: string; privateKeyPath: string; publicKeyPath: string } => {
-    const adoptedFrom = action === "mint" && legacyDecision.adopt ? legacyInstance : undefined;
+    const adoptedFrom = action === "mint" && legacyDecision?.adopt ? legacyInstance : undefined;
     const keypair = step("identity_keys", () => ensureKeypair(input.root, resolvedInstance, adoptedFrom));
     step("identity_register", () =>
       ensureRegistered({
@@ -447,7 +451,7 @@ function resolveLiveIdentityInternal(input: ResolveLiveIdentityInput): ResolvedL
         ...(opts.skipExistingCheck ? { skipExistingCheck: true } : {})
       })
     );
-    step("identity_alias", () =>
+    if (legacyDecision) step("identity_alias", () =>
       recordIdentityAlias(input.root, {
         instance: resolvedInstance,
         legacyInstance,
@@ -460,8 +464,8 @@ function resolveLiveIdentityInternal(input: ResolveLiveIdentityInput): ResolvedL
 
   let keypair: { publicKeyPem: string; privateKeyPath: string; publicKeyPath: string };
   let result: { action: "reclaim" | "mint"; instance: string; agentUuid: string };
-  if (host === "remote") {
-    result = { action: "mint" as const, ...mintRemote() };
+  if (host === "remote" || !key) {
+    result = { action: "mint", ...(host === "remote" ? mintRemote() : mint()) };
     keypair = publishIdentity(result.instance, result.agentUuid, "mint", { skipExistingCheck: true });
   } else {
     // Proof of the observed binding, computed before the lock; the binding write
@@ -509,23 +513,23 @@ function resolveLiveIdentityInternal(input: ResolveLiveIdentityInput): ResolvedL
   }
   trace?.phase("identity_action", { code: result.action });
 
-  const existingBinding = findBinding(input.root, key);
+  const existingBinding = key && findBinding(input.root, key);
 
   return {
     instance: result.instance,
     host,
     workspace,
     name,
-    legacyInstance,
+    ...(legacyDecision ? { legacyInstance } : {}),
     action: result.action,
     providerSessionSource: provider.source,
-    ...(provider.providerSessionId !== undefined
+    ...(provider.providerSessionId !== undefined && !isFallbackProviderSessionId(provider.providerSessionId)
       ? { providerSessionId: provider.providerSessionId }
       : {}),
     privateKeyPath: keypair.privateKeyPath,
     publicKeyPath: keypair.publicKeyPath,
     migrationNotice:
-      result.action === "mint" || !existingBinding
+      legacyDecision && (result.action === "mint" || !existingBinding)
         ? `identity migration: ${result.instance} reads legacy ${legacyInstance}; ${legacyDecision.reason}`
         : undefined
   };
@@ -574,10 +578,10 @@ interface AsyncPrepared {
   readonly legacyInstance: string;
   readonly scopes: readonly string[];
   readonly name: string;
-  readonly key: { readonly host: string; readonly providerSessionId: string; readonly workspaceId: string };
+  readonly key: IdentityBindingKey | undefined;
   readonly preBinding: ReturnType<typeof findBinding>;
   readonly preProof: boolean;
-  readonly legacyDecision: ReturnType<typeof decideLegacyAdoption>;
+  readonly legacyDecision: ReturnType<typeof decideLegacyAdoption> | undefined;
   readonly declared: readonly H2ADeclaredCapability[];
 }
 
@@ -654,18 +658,18 @@ async function resolveLiveIdentityAsyncInternal(
         ? readHostSessionName({ host, cwd: input.cwd, sessionId: provider.providerSessionId })
         : undefined;
     const name = input.name ?? launch?.name ?? hostName ?? label;
-    const providerSessionId = launch?.bindingId ?? provider.providerSessionId ?? `fallback:${host}:${workspace.id}`;
-    const key = { host, providerSessionId, workspaceId: workspace.id };
+    const key = conversationBindingKey(host, workspace.id, launch?.bindingId ?? provider.providerSessionId);
+    if (!key && input.reclaimOnly) missingResumeBinding();
     // The binding read (small file) + its proof-of-possession (keypair read +
     // registry keyring parse + ed25519 sign) done OUTSIDE the lock.
-    const preBinding = findBinding(input.root, key);
+    const preBinding = key && findBinding(input.root, key);
     const preProof = preBinding
       ? step("identity_proof", () => provesLocalKey(input.root, preBinding.instance))
       : false;
-    const legacyDecision = decideLegacyAdoption({
+    const legacyDecision = (key || host === "remote") ? decideLegacyAdoption({
       legacyAlreadyAdopted: legacyAliasAlreadyAdopted(input.root, legacyInstance),
       provedLegacyPossession: provesLocalKey(input.root, legacyInstance)
-    });
+    }) : undefined;
     cache.prepared = {
       provider,
       workspace,
@@ -707,7 +711,7 @@ async function resolveLiveIdentityAsyncInternal(
     action: "reclaim" | "mint",
     opts: { skipExistingCheck?: boolean } = {}
   ): { publicKeyPem: string; privateKeyPath: string; publicKeyPath: string } => {
-    const adoptedFrom = action === "mint" && P.legacyDecision.adopt ? P.legacyInstance : undefined;
+    const adoptedFrom = action === "mint" && P.legacyDecision?.adopt ? P.legacyInstance : undefined;
     const keypair = step("identity_keys", () => {
       const previous = cache.durableKeypair;
       if (previous?.root === input.root && previous.instance === resolvedInstance) {
@@ -741,7 +745,7 @@ async function resolveLiveIdentityAsyncInternal(
         ...(opts.skipExistingCheck ? { skipExistingCheck: true } : {})
       })
     );
-    step("identity_alias", () =>
+    if (P.legacyDecision) step("identity_alias", () =>
       recordIdentityAlias(input.root, {
         instance: resolvedInstance,
         legacyInstance: P.legacyInstance,
@@ -755,8 +759,8 @@ async function resolveLiveIdentityAsyncInternal(
   let keypair: { publicKeyPem: string; privateKeyPath: string; publicKeyPath: string };
   let result: { action: "reclaim" | "mint"; instance: string; agentUuid: string };
 
-  if (host === "remote") {
-    result = { action: "mint" as const, ...mintRemote() };
+  if (host === "remote" || !P.key) {
+    result = { action: "mint", ...(host === "remote" ? mintRemote() : mint()) };
     keypair = publishIdentity(result.instance, result.agentUuid, "mint", { skipExistingCheck: true });
   } else {
     const willReclaim = Boolean(P.preBinding && P.preProof);
@@ -808,9 +812,7 @@ async function resolveLiveIdentityAsyncInternal(
             ? true
             : step("identity_proof", () => provesLocalKey(input.root, binding.instance));
         },
-        mint: input.reclaimOnly
-          ? () => { throw new Error("identity proof failed: resume requires the existing conversation binding"); }
-          : mint,
+        mint: input.reclaimOnly ? missingResumeBinding : mint,
         now
       },
       {
@@ -838,23 +840,23 @@ async function resolveLiveIdentityAsyncInternal(
     }
   }
 
-  const existingBinding = findBinding(input.root, P.key);
+  const existingBinding = P.key && findBinding(input.root, P.key);
 
   return {
     instance: result.instance,
     host,
     workspace: P.workspace,
     name: P.name,
-    legacyInstance: P.legacyInstance,
+    ...(P.legacyDecision ? { legacyInstance: P.legacyInstance } : {}),
     action: result.action,
     providerSessionSource: P.provider.source,
-    ...(P.provider.providerSessionId !== undefined
+    ...(P.provider.providerSessionId !== undefined && !isFallbackProviderSessionId(P.provider.providerSessionId)
       ? { providerSessionId: P.provider.providerSessionId }
       : {}),
     privateKeyPath: keypair.privateKeyPath,
     publicKeyPath: keypair.publicKeyPath,
     migrationNotice:
-      result.action === "mint" || !existingBinding
+      P.legacyDecision && (result.action === "mint" || !existingBinding)
         ? `identity migration: ${result.instance} reads legacy ${P.legacyInstance}; ${P.legacyDecision.reason}`
         : undefined
   };

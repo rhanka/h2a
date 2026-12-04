@@ -14,6 +14,7 @@ import { readBridgeLock, provisionBridgeLock } from "../dist/registry/bridge-loc
 import { composeDaemonRegistry } from "../dist/registry/sentropic-daemon.js";
 import { cmdRegistryBridge } from "../dist/registry/cli-registry.js";
 import { openCentralAttachment } from "../dist/runtime/mcp-central-attachment.js";
+import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from "../dist/runtime/mcp/tools.js";
 import * as central from "../dist/runtime/mcp-central.js";
 import { createLocalStore } from "../dist/runtime/local-files/index.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -86,7 +87,7 @@ test("L2: selected memory discovers and calls all six tools through the Sentropi
 test("L2: unselected memory never loads or handles calls; h2a and Track remain available", async () => scratch(async root => {
   const f = fixture();
   const plan = await composeDaemonRegistry({ view: "combined", root, lock: lockFor(false), memory: f.memory });
-  assert.equal(plan.toolNames().length, 94);
+  assert.deepEqual([...plan.toolNames()].sort(), H2A_CLI_MCP_TOOL_DESCRIPTORS.map(tool => tool.name).sort());
   assert.equal(f.loads(), 0);
   for (const name of MEMORY_NAMES) await assert.rejects(plan.dispatch(name, {}), /unknown_tool/);
   assert.equal(f.calls.length, 0);
