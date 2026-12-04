@@ -4,7 +4,10 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { claudeSubagentTranscripts, registeredTranscriptTarget, UnmanagedTranscript, transcriptText } from "./unmanaged-transcript.js";
+import type { TranscriptHandleV1, TranscriptPageV1 } from "../transcript/index.js";
+import {
+  claudeSubagentTranscripts, localTranscriptPort, registeredTranscriptTarget, UnmanagedTranscript, transcriptText,
+} from "./unmanaged-transcript.js";
 import { agentCliOfArgv } from "./unmanaged-sessions.js";
 
 const started = Date.UTC(2026, 1, 5, 12);
@@ -260,6 +263,29 @@ describe("unmanaged transcript sources", () => {
     expect(registeredTranscriptTarget({ ...entry, source: "scan", convId: "h2a-orchard" })).toEqual({ tool: "muse", cwd, conversationId: "h2a-orchard" });
     expect(registeredTranscriptTarget({ id: "h2a-orchard", tool: "claude", cwd, source: "run", enrolledAt: entry.enrolledAt })).toBeNull();
     expect(registeredTranscriptTarget(undefined)).toBeNull();
+  });
+
+  it("serves the same turns through the transcript port", () => {
+    const { cwd, home, slug } = fixture("claude");
+    const path = join(home, ".claude/projects", slug, "orchard.jsonl");
+    const port = localTranscriptPort({ home }, () => 0);
+    const ref = { tool: "claude", cwd, conversationId: "orchard" };
+    expect(port.locate(ref)).toEqual({ unavailable: "no verified local transcript or readable stdout file" });
+    write(path, jsonl(
+      { type: "user", sessionId: "orchard", cwd, message: { role: "user", content: "Check the orchard" } },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "ls orchard" } }] } },
+    ));
+    const handle = port.locate(ref) as TranscriptHandleV1;
+    expect(handle.provider).toBe("claude");
+    const first = port.read(handle) as TranscriptPageV1;
+    expect(first.turns).toEqual([{ role: "user", text: "Check the orchard" }, { role: "tool", tool: { name: "Bash", argument: "ls orchard" } }]);
+    expect(port.read(handle, first.cursor)).toEqual({ turns: [], evidence: [], cursor: first.cursor });
+    appendFileSync(path, jsonl({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "cedar" }] } }));
+    const second = port.read(handle, first.cursor) as TranscriptPageV1;
+    expect(second.cursor).toBeGreaterThan(first.cursor);
+    expect(second.turns[1]).toEqual({ role: "tool", tool: { name: "Bash", argument: "ls orchard", resultSummary: "cedar" } });
+    port.close(handle);
+    expect(port.read(handle)).toEqual({ unavailable: "transcript handle closed" });
   });
 
   it("uses a verified Claude PID sidecar to resume a much older session", () => {

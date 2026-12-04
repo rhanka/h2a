@@ -7,7 +7,9 @@ import { queryAgySteps, resolveAgyDatabase } from "./agy-transcript.js";
 import { inTranscriptStore, withTranscriptFile } from "./transcript-store.js";
 import { redactSecrets } from "../launch-context.js";
 import { readProcessStartTime } from "../proc-identity.js";
-import { TRANSCRIPT_READERS, TurnLog, turnText, type TranscriptReader, type TranscriptTurnV1 } from "../transcript/index.js";
+import {
+  TRANSCRIPT_READERS, TurnLog, turnText, type TranscriptPort, type TranscriptReader, type TranscriptTurnV1,
+} from "../transcript/index.js";
 import { agentCliOfArgv, type UnmanagedLiveSession } from "./unmanaged-sessions.js";
 
 const MAX_BYTES = 256 * 1024;
@@ -607,6 +609,8 @@ export class UnmanagedTranscript {
 
   /** Neutral turns of the same conversation, oldest first; `messages` is their text, newest first. */
   get turns(): readonly TranscriptTurnV1[] { return this.#turns; }
+  get revision(): number { return this.#tail.log.revision; }
+  get located(): boolean { return this.#source !== undefined; }
 
   refresh(now: number): { messages: readonly string[]; reason: string } {
     const processRow = "process" in this.target ? this.target.process : undefined;
@@ -673,4 +677,28 @@ export class UnmanagedTranscript {
     }
     return { messages: this.#last, reason: this.#agySteps.size ? "" : "no readable messages yet" };
   }
+}
+
+/** `TranscriptPort` over the local stores. A handle keeps one tail reader until it is closed. */
+export function localTranscriptPort(options: TranscriptEnvironment, now: () => number = Date.now): TranscriptPort<TranscriptTarget> {
+  const readers = new Map<string, UnmanagedTranscript>();
+  let count = 0;
+  return {
+    locate(ref) {
+      const reader = new UnmanagedTranscript(ref, options);
+      const { reason } = reader.refresh(now());
+      if (!reader.located) return { unavailable: reason };
+      const handle = { id: `local-${count += 1}`, provider: "process" in ref ? ref.process.tool : ref.tool };
+      readers.set(handle.id, reader);
+      return handle;
+    },
+    read(handle, cursor) {
+      const reader = readers.get(handle.id);
+      if (!reader) return { unavailable: "transcript handle closed" };
+      const { reason } = reader.refresh(now());
+      if (!reader.located) return { unavailable: reason };
+      return { turns: cursor === reader.revision ? [] : reader.turns, evidence: [], cursor: reader.revision };
+    },
+    close(handle) { readers.delete(handle.id); },
+  };
 }

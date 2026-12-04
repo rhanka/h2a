@@ -86,6 +86,8 @@ export function turnText(turn: TranscriptTurnV1): string {
  */
 export class TurnLog {
   readonly turns: TranscriptTurnV1[] = [];
+  /** Moves each time a turn is added or a result joins its call. */
+  revision = 0;
   readonly #calls = new Map<string, TranscriptTurnV1>();
 
   constructor(readonly scrub: (text: string) => string = (text) => text, readonly limit = 240) {}
@@ -95,6 +97,7 @@ export class TurnLog {
       const call = this.#calls.get(event.callId);
       if (!call?.tool) return; // its call is older than the retained window
       this.#calls.delete(event.callId);
+      this.revision += 1;
       call.tool.resultSummary = (event.failed ? "error · " : "") + summarize(this.scrub(event.result.slice(0, RAW_LIMIT)));
       return;
     }
@@ -108,6 +111,7 @@ export class TurnLog {
       ...(tool ? { tool: { name: oneLine(this.scrub(tool.name), 64), ...(argument ? { argument } : {}) } } : {}),
     };
     this.turns.push(turn);
+    this.revision += 1;
     if (this.turns.length > this.limit) this.turns.splice(0, this.turns.length - this.limit);
     if (!event.callId || !tool) return;
     if (this.#calls.size >= 512) this.#calls.clear();
