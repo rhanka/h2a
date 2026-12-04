@@ -1413,11 +1413,11 @@ export function museTrustLockPath(env: Readonly<Record<string, string | undefine
 }
 
 export function codexConfigPath(env: Readonly<Record<string, string | undefined>> = process.env): string {
-  return join(resolveHomeDir(env), ".codex", "config.toml");
+  return join(env["CODEX_HOME"] || join(resolveHomeDir(env), ".codex"), "config.toml");
 }
 
 export function codexConfigLockPath(env: Readonly<Record<string, string | undefined>> = process.env): string {
-  return join(resolveHomeDir(env), ".codex", ".config.toml.lock");
+  return join(dirname(codexConfigPath(env)), ".config.toml.lock");
 }
 
 export function trustConductorsPath(env: Readonly<Record<string, string | undefined>> = process.env): string {
@@ -1524,6 +1524,10 @@ export interface TrustAuditEvent {
   readonly scope?: "subtree" | "exact";
   readonly actor: string;
   readonly workspaceId?: string;
+  readonly conductorName?: string;
+  readonly harnessOperationId?: string;
+  readonly before?: unknown;
+  readonly after?: unknown;
   readonly reason?: string;
   readonly settingsWritten?: boolean;
   readonly ackedAlertId?: string;

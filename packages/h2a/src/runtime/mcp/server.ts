@@ -282,7 +282,8 @@ const IDENTITY_INDEPENDENT_TOOLS = new Set<string>([
   // the caller identity and role inside the handler (identity_pending is
   // reported there as a retryable refusal).
   "h2a_central_status",
-  "h2a_central_handover"
+  "h2a_central_handover",
+  "h2a_trust", "h2a_subcontractor_hooks", "h2a_subcontractor_seats", "h2a_subcontractor_launch", "h2a_subcontractor_audit"
 ]);
 
 /** A bounded typed error emitted for a guarded tool while identity is pending. */
@@ -632,6 +633,30 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
           identity: identityStatus() as { state: string; instance?: string },
           rolesOf: instance => effectiveOrgInstances(store.listInstances(), store.listOrgMembership()).find(entry => entry.instance === instance)?.roles
         })).then(result => result, (error: unknown) => ({ error: `h2a_central_handover: ${error instanceof Error ? error.message : String(error)}` }));
+      case "h2a_trust":
+      case "h2a_subcontractor_hooks":
+      case "h2a_subcontractor_seats":
+      case "h2a_subcontractor_launch":
+      case "h2a_subcontractor_audit": {
+        const input = args ?? {};
+        const inputAction = typeof input.action === "string" ? input.action : "";
+        const action = toolName === "h2a_trust" ? "trust" : toolName === "h2a_subcontractor_hooks" ? `hooks.${inputAction}` :
+          toolName === "h2a_subcontractor_seats" ? `seat.${inputAction}` : toolName === "h2a_subcontractor_launch" ? "launch" :
+          input.workstation === true ? "audit.workstation" : "audit";
+        return import("../subcontractors/service.js").then(({ runSubcontractorOperation }) =>
+          runSubcontractorOperation({ store, channel: "mcp", workspaceRoot: options.workspaceRoot ?? process.cwd(),
+            caller: () => {
+              const identity = identityStatus();
+              const signer = options.getSendContext?.() ?? options.sendContext;
+              if (!signer || (options.identity && (identity.state !== "identity_ready" || !identity.signingAvailable ||
+                  identity.instance !== signer.instance))) return undefined;
+              const delegation = options.delegationContext?.();
+              return { signer, ...(identity.state === "identity_ready" ? { sessionId: identity.sessionId } : {}),
+                ...(delegation ? { delegation } : {}) };
+            },
+            ...(options.runExecutor ? { launch: options.runExecutor } : {})
+          }, { ...input, ...(toolName === "h2a_subcontractor_hooks" ? { profile: "codex" } : {}), action }));
+      }
       case "h2a_run":
         {
           const delegation = options.delegationContext?.();
