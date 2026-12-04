@@ -709,6 +709,8 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       }
       case "h2a_doctor_no_tmp":
         return inspectTempUsage(options.workspaceRoot ?? process.cwd());
+      case "h2a_workspace_lanes":
+        return import("@sentropic/h2a-runtime").then(runtime => runtime.queryLanes(workspaceRoot));
       case "h2a_run":
         return handleH2aRun(args, workspaceRoot, request => {
           if (request.profile !== "codex" || !hasSubcontractorJournal(store)) return launch(request);
