@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { claudeSubagentTranscripts, UnmanagedTranscript, transcriptText } from "./unmanaged-transcript.js";
+import { claudeSubagentTranscripts, registeredTranscriptTarget, UnmanagedTranscript, transcriptText } from "./unmanaged-transcript.js";
 import { agentCliOfArgv } from "./unmanaged-sessions.js";
 
 const started = Date.UTC(2026, 1, 5, 12);
@@ -237,6 +237,29 @@ describe("unmanaged transcript sources", () => {
       { payload_type: "runtime.session", payload: { event: { kind: "assistant_message_committed", text: "Dated session" } } },
     ));
     expect(new UnmanagedTranscript({ tool: "muse", cwd, conversationId: id }, { home }).refresh(0).messages).toEqual(["Assistant · Dated session"]);
+  });
+
+  it("binds a registered Muse run without a conversation ID to its workspace and enrollment time", () => {
+    const { cwd, home } = fixture("muse");
+    const session = (id: string, root: string, at: number) => write(
+      join(home, ".local/share/muse/sessions/2026/02/05", id, "session.jsonl"), jsonl(
+        { payload_type: "runtime.session.metadata", stream: { id }, recorded_at: at * 1_000, payload: { record: { workspace_root: root } } },
+        { payload_type: "runtime.session", payload: { event: { kind: "assistant_message_committed", text: `Session ${id}` } } },
+      ));
+    session("elsewhere", home, started + 1_500);
+    session("earlier", cwd, started - 60_000);
+    // The run recorded its label in place of a conversation ID: the row read "conversation not resolved".
+    const entry = { id: "h2a-orchard", tool: "muse", cwd, source: "run", label: "orchard", convId: "orchard", enrolledAt: new Date(started).toISOString() };
+    const target = registeredTranscriptTarget(entry)!;
+    expect(target).toEqual({ tool: "muse", cwd, startedAt: started });
+    expect(new UnmanagedTranscript(target, { home }).refresh(0).reason).toMatch(/no verified/);
+    session("orchard-run", cwd, started + 1_500);
+    expect(new UnmanagedTranscript(target, { home }).refresh(0).messages).toEqual(["Assistant · Session orchard-run"]);
+    // A resolved ID keeps the ID target; a provider with a session hook is never bound by time.
+    expect(registeredTranscriptTarget({ ...entry, convId: "orchard-run" })).toEqual({ tool: "muse", cwd, conversationId: "orchard-run" });
+    expect(registeredTranscriptTarget({ ...entry, source: "scan", convId: "h2a-orchard" })).toEqual({ tool: "muse", cwd, conversationId: "h2a-orchard" });
+    expect(registeredTranscriptTarget({ id: "h2a-orchard", tool: "claude", cwd, source: "run", enrolledAt: entry.enrolledAt })).toBeNull();
+    expect(registeredTranscriptTarget(undefined)).toBeNull();
   });
 
   it("uses a verified Claude PID sidecar to resume a much older session", () => {

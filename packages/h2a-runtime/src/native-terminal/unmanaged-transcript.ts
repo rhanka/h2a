@@ -28,7 +28,26 @@ type Source = Readonly<{
 }>;
 export type TranscriptTarget =
   | { process: UnmanagedLiveSession }
-  | { tool: string; cwd: string; conversationId: string; parentConversationId?: string };
+  | { tool: string; cwd: string; conversationId: string; parentConversationId?: string }
+  /** A registered session whose conversation ID is unknown: bound by workspace and start time. */
+  | { tool: string; cwd: string; startedAt: number };
+
+/**
+ * Target of a registered session. `h2a run` learns no conversation ID for
+ * Codex or Muse (they have no session hook), so such a run is bound by its
+ * workspace and enrollment time, the way an unmanaged process is.
+ */
+export function registeredTranscriptTarget(entry: Readonly<{
+  id: string; tool: string; cwd: string; source: string; enrolledAt: string; convId?: string; label?: string;
+}> | undefined): TranscriptTarget | null {
+  if (!entry) return null;
+  const startedAt = Date.parse(entry.enrolledAt);
+  const unresolved = entry.source === "run" && (!entry.convId || entry.convId === entry.label || entry.convId === entry.id);
+  if (unresolved && (entry.tool === "codex" || entry.tool === "muse") && Number.isFinite(startedAt)) {
+    return { tool: entry.tool, cwd: entry.cwd, startedAt };
+  }
+  return entry.convId ? { tool: entry.tool, cwd: entry.cwd, conversationId: entry.convId } : null;
+}
 
 export type TranscriptEnvironment = Readonly<{
   home: string;
@@ -375,6 +394,9 @@ function discover(
 function lookup(target: TranscriptTarget, options: TranscriptEnvironment): { source?: Source; reason: string } {
   const agyRoot = join(options.home, ".gemini", "antigravity-cli");
   if (!("process" in target)) {
+    if ("startedAt" in target) {
+      return discover(rootsFor(target.tool, target.cwd, options), target.tool, target.cwd, undefined, target.startedAt);
+    }
     if (!SAFE_ID.test(target.conversationId)) return { reason: "no verified conversation ID" };
     if (target.tool === "agy") {
       const db = resolveAgyDatabase(agyRoot, target.cwd, target.conversationId, undefined);

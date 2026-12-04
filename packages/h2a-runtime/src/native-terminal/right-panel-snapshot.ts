@@ -122,7 +122,7 @@ import {
   sharedUnmanagedScanCache,
   type UnmanagedSessionProbe,
 } from "./unmanaged-sessions.js";
-import { claudeSubagentTranscripts, type TranscriptEnvironment, type TranscriptTarget } from "./unmanaged-transcript.js";
+import { claudeSubagentTranscripts, registeredTranscriptTarget, type TranscriptEnvironment, type TranscriptTarget } from "./unmanaged-transcript.js";
 import {
   buildRightPanelSnapshot,
   classifyDossierRef,
@@ -3188,7 +3188,7 @@ export function resolveUnmanagedRows(args: {
 }
 
 function registeredConversation(entry: RegistryEntry | undefined): TranscriptTarget | null {
-  return entry?.convId ? { tool: entry.tool, cwd: entry.cwd, conversationId: entry.convId } : null;
+  return registeredTranscriptTarget(entry);
 }
 
 function localClaudeChildren(
