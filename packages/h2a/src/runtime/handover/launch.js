@@ -16,7 +16,7 @@ import {
 import { acquirePreclaim } from './authority.js';
 import { classifyDurableProcFrame } from './proc-identity.js';
 import { starterPlan } from './selection.js';
-import { readState, publishState, replaceState } from './state.js';
+import { readState, publishState, replaceState, StateIncarnationChangedError } from './state.js';
 import { reserveSuccessorAttempt, recordSuccessor, failSuccessor, markSuccessorFailed } from './successor.js';
 import { isolateCentralSystemdScope } from './central-scope.js';
 
@@ -119,13 +119,19 @@ export async function launchCentral({ directory, root, installation, physicalPre
     const budget = startupBudgetMs ?? plan.manifest?.startupWaitBudgetMs ?? 10_000, deadline = Date.now() + budget;
     while (Date.now() < deadline) {
       const marker = readMarkerObservation(authority.domain.canonicalMarkerLocation);
-      const slot = readState(slotPath, 'startupReservation');
-      const transactionReady = !ticket || readState(plan.transactionPath, 'componentTransaction')?.value.state === 'READY';
-      if (marker?.value.pid === child.pid && marker.value.state === 'ready' && slot?.value.state === 'READY' && transactionReady) {
-        const ping = await centralMcpPing(marker.value.endpoint, 800);
-        if (ping.kind === 'generation' && ping.generation === marker.value.generation) {
-          return { reused: false, marker: marker.value, spawnedPid: child.pid };
+      try {
+        const slot = readState(slotPath, 'startupReservation');
+        const transactionReady = !ticket || readState(plan.transactionPath, 'componentTransaction')?.value.state === 'READY';
+        if (marker?.value.pid === child.pid && marker.value.state === 'ready' && slot?.value.state === 'READY' && transactionReady) {
+          const ping = await centralMcpPing(marker.value.endpoint, 800);
+          if (ping.kind === 'generation' && ping.generation === marker.value.generation) {
+            return { reused: false, marker: marker.value, spawnedPid: child.pid };
+          }
         }
+      } catch (error) {
+        // The candidate can atomically replace either record while we poll
+        // without preclaim. Retry that observation within the same budget.
+        if (!(error instanceof StateIncarnationChangedError)) throw error;
       }
       if (ownerLiveness({ processIdentity: candidate }, identity) === 'dead') break;
       await new Promise(resolve => setTimeout(resolve, 25));

@@ -56,7 +56,7 @@ import {
   unlinkSync,
   writeFileSync
 } from "node:fs";
-import { homedir, hostname } from "node:os";
+import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
@@ -119,7 +119,6 @@ import {
   checkEnvelopeFreshness,
   computeHash,
   createEnvelope,
-  deriveWorkspaceId,
   diffOrgManifest,
   effectiveOrgInstances,
   isComprehensionAttestation,
@@ -321,6 +320,7 @@ import {
   type H2AEnrollmentChallenge
 } from "./runtime/enrollment/index.js";
 import { conductorFor } from "./runtime/governance/conductor.js";
+import { resolveLocalWorkspace } from "./runtime/identity/workspace-id.js";
 import { appendConductorClaim } from "./runtime/governance/claims.js";
 import { conductorLaunchCheck } from "./runtime/governance/launch-check.js";
 import {
@@ -6007,22 +6007,6 @@ function cmdStatus(
 }
 
 /**
- * Read the stable machine-id for workspace derivation (mirrors live.ts).
- * Used only by `cmdConductor` when the caller passes a filesystem path.
- */
-function cliReadMachineId(): string {
-  for (const p of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
-    try {
-      const id = readFileSync(p, "utf8").trim();
-      if (id.length > 0) return id;
-    } catch {
-      // try next source
-    }
-  }
-  return hostname() || "unknown-machine";
-}
-
-/**
  * Resolve a workspace id from CLI flags (workspace flag or cwd default).
  * Shared by `h2a conductor`, `h2a conductor claim`, and `h2a conductor release`.
  */
@@ -6031,20 +6015,7 @@ function resolveConductorWorkspaceId(
   cwd: () => string
 ): string {
   const wsFlag = flags.workspace;
-  if (!wsFlag) {
-    // Default to cwd
-    const cwdPath = cwd();
-    let realPath = cwdPath;
-    try { realPath = realpathSync(cwdPath); } catch { /* use cwd as-is */ }
-    return deriveWorkspaceId({ machineId: cliReadMachineId(), path: realPath });
-  } else if (wsFlag.startsWith("ws:")) {
-    return wsFlag;
-  } else {
-    // Treat as a filesystem path
-    let realPath = wsFlag;
-    try { realPath = realpathSync(wsFlag); } catch { /* use as-is */ }
-    return deriveWorkspaceId({ machineId: cliReadMachineId(), path: realPath });
-  }
+  return wsFlag?.startsWith("ws:") ? wsFlag : resolveLocalWorkspace(wsFlag || cwd()).id;
 }
 
 /**

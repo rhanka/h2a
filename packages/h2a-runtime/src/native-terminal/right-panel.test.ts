@@ -299,6 +299,8 @@ describe("right panel keyboard", () => {
     expect(panel.view).toBe("decisions");
     expect(panel.slashPrompt()).toBeUndefined();
 
+    expect(panel.handleInput("/c", { cliMouseEnabled: false }).actions[0]).toMatchObject({ type: "open-chat" });
+
     panel.handleInput("/", { cliMouseEnabled: false });
     panel.handleInput("z", { cliMouseEnabled: false });
     expect(panel.notice()).toBe("commande inconnue : /z");
@@ -1056,9 +1058,10 @@ describe("station panel click: one click switches, the help says so", () => {
     panel.paint();
     const rows = paintedRows(out);
     expect(rows.get(out.rows)!.trimEnd()).toBe("click: open the session");
-    // Every painted line holds exactly the panel width, less the column of the
-    // vertical separator (inc5-4 B).
-    for (const [, text] of rows) expect(panelDisplayColumns(text)).toBe(60 - 1);
+    // No painted line passes the column of the vertical separator (inc5-4 B).
+    // PR 622: a status row reserves the two cells before its sign, so it can
+    // stop short of the width; no row ever reaches it.
+    for (const [, text] of rows) expect(panelDisplayColumns(text)).toBeLessThanOrEqual(60 - 1);
 
     // Narrow panel still holds exact width without wrapping.
     out.columns = 100;
@@ -1066,7 +1069,9 @@ describe("station panel click: one click switches, the help says so", () => {
     panel.paint();
     const narrow = paintedRows(out, mark);
     expect(narrow.get(out.rows)!.trimEnd()).toBe("click: open the session");
-    for (const [, text] of narrow) expect(panelDisplayColumns(text)).toBe(RIGHT_PANEL_AUTO_MIN_WIDTH - 1);
+    for (const [, text] of narrow) {
+      expect(panelDisplayColumns(text)).toBeLessThanOrEqual(RIGHT_PANEL_AUTO_MIN_WIDTH - 1);
+    }
 
     // Under 16 rows hints are hidden.
     out.rows = 7;
@@ -1363,8 +1368,10 @@ describe("repo role profiles", () => {
     panel.paint();
     const repoRow = paintedRows(out).get(rowOf(out, `orchard · ${label}`))!.trim();
     expect(repoRow).toMatch(new RegExp(`^orchard · ${title} +🌀▶$`, "u"));
+    // PR 622: the sign keeps two cells of its own, so the mark sits two cells
+    // further from it than the mark's own advance (one cell for the space).
     const markColumns = out.text().match(/\x1b\[(\d+)G🌀\x1b\[(\d+)G/u);
-    expect(Number(markColumns?.[2]) - Number(markColumns?.[1])).toBe(3);
+    expect(Number(markColumns?.[2]) - Number(markColumns?.[1])).toBe(4);
   });
 
   it("should nest a project conductor below the activity assistant and fold both with the parent", () => {

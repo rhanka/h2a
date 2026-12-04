@@ -401,11 +401,12 @@ describe("native host life journal", () => {
   });
   it("should record a real startup failure without calling it an uncaught exception", async () => {
     const f = fixture(), preload = join(f.root, "ready-journal.mjs");
+    const hostExit = join(f.root, "host-exit");
     // Classification needs a healthy writer. A cold writer can legitimately
     // miss the host's 100 ms best-effort drain; qualify its real IPC/I/O first.
     writeFileSync(preload, `import cp from 'node:child_process';
       import { once } from 'node:events';
-      import { rmSync } from 'node:fs';
+      import { rmSync, writeFileSync } from 'node:fs';
       import { syncBuiltinESMExports } from 'node:module';
       import { isMainThread } from 'node:worker_threads';
       const file = ${JSON.stringify(fileURLToPath(journalModule))}, log = ${JSON.stringify(f.log)};
@@ -415,6 +416,8 @@ describe("native host life journal", () => {
       } else if (isMainThread && process.argv[1] === ${JSON.stringify(entry)}) {
         const fork = cp.fork, writer = fork(file, ['--native-host-journal-writer', log],
           { execArgv: process.execArgv, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+        process.once('exit', () => writeFileSync(${JSON.stringify(hostExit)},
+          writer.exitCode !== null || writer.signalCode !== null ? 'writer closed' : 'writer alive'));
         if ((await once(writer, 'message'))[0]?.fixtureReady !== true) throw Error('writer not ready');
         const written = once(writer, 'message');
         writer.send({ event: 'exit', pid: process.pid, startTime: '0', generation: 'fixture-warmup', exitCode: 0, cause: 'unknown' });
@@ -426,7 +429,7 @@ describe("native host life journal", () => {
       }`);
     const host = child(["--import", preload, entry, "--unknown-option"], f.env);
     expect((await host.closed)[0]).toBe(1);
-    await eventually(() => readHostJournal(f.log).at(-1)?.event === "exit");
+    expect(readFileSync(hostExit, "utf8")).toBe("writer closed");
     const events = readHostJournal(f.log);
     expect(events.map(row => row.event)).toEqual(["startupError", "exit"]);
     expect(events[0]).toMatchObject({ error: "[REDACTED]" });

@@ -236,15 +236,15 @@ function serverVersion(): string {
   return cachedServerVersion;
 }
 
+function validatedSidecarSession(value: string): string | undefined {
+  const name = value.trim();
+  return name && name.length <= 128 && !/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(name)
+    ? name
+    : undefined;
+}
+
 export function currentTmuxSessionForSidecar(env: NodeJS.ProcessEnv): string | undefined {
-  const nativeSession = (env.H2A_NATIVE_PTY_SESSION ?? "").trim();
-  if (
-    nativeSession &&
-    nativeSession.length <= 128 &&
-    !/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(nativeSession)
-  ) {
-    return nativeSession;
-  }
+  if (env.H2A_NATIVE_PTY_SESSION) return validatedSidecarSession(env.H2A_NATIVE_PTY_SESSION);
   const pane = env.TMUX_PANE;
   if (!pane || !/^%\d+$/.test(pane)) {
     return undefined;
@@ -255,21 +255,18 @@ export function currentTmuxSessionForSidecar(env: NodeJS.ProcessEnv): string | u
       ["display-message", "-p", "-t", pane, "#{session_name}"],
       { encoding: "utf8", timeout: 250, env },
     );
-    const name = result.status === 0 ? (result.stdout ?? "").trim() : "";
-    return name && name.length <= 128 && !/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(name)
-      ? name
-      : undefined;
+    return result.status === 0 ? validatedSidecarSession(result.stdout ?? "") : undefined;
   } catch {
     return undefined;
   }
 }
 
-function recordTmuxOwner(session: string, instance: string): void {
+function recordTmuxOwner(session: string, instance: string, env: NodeJS.ProcessEnv): void {
   try {
     spawnSync(
       "tmux",
       ["set-option", "-t", `=${session}`, "@h2a_owner_instance", instance],
-      { stdio: "ignore", timeout: 250 },
+      { stdio: "ignore", timeout: 250, env },
     );
   } catch {
     // A missing tmux server means the owner link stays unknown; never invent it.
@@ -277,14 +274,7 @@ function recordTmuxOwner(session: string, instance: string): void {
 }
 
 function currentTmuxSessionForSidecarAsync(env: NodeJS.ProcessEnv): Promise<string | undefined> {
-  const nativeSession = (env.H2A_NATIVE_PTY_SESSION ?? "").trim();
-  if (
-    nativeSession &&
-    nativeSession.length <= 128 &&
-    !/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(nativeSession)
-  ) {
-    return Promise.resolve(nativeSession);
-  }
+  if (env.H2A_NATIVE_PTY_SESSION) return Promise.resolve(validatedSidecarSession(env.H2A_NATIVE_PTY_SESSION));
   const pane = env.TMUX_PANE;
   if (!pane || !/^%\d+$/.test(pane)) {
     return Promise.resolve(undefined);
@@ -292,6 +282,7 @@ function currentTmuxSessionForSidecarAsync(env: NodeJS.ProcessEnv): Promise<stri
   return new Promise<string | undefined>((resolveSession) => {
     let settled = false;
     let out = "";
+    let timer: NodeJS.Timeout | undefined;
     const finish = (value: string | undefined) => {
       if (settled) return;
       settled = true;
@@ -300,36 +291,34 @@ function currentTmuxSessionForSidecarAsync(env: NodeJS.ProcessEnv): Promise<stri
     };
     let child;
     try {
+      const socketEnv = tmuxSocketEnv(env);
+      if (socketEnv.TMUX_PANE !== pane) {
+        finish(undefined);
+        return;
+      }
       child = spawn("tmux", ["display-message", "-p", "-t", pane, "#{session_name}"], {
         stdio: ["ignore", "pipe", "ignore"],
-        env: tmuxSocketEnv(env)
+        env: socketEnv
       });
     } catch {
       finish(undefined);
       return;
     }
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       try { child.kill("SIGKILL"); } catch { /* ignore */ }
       finish(undefined);
     }, 250);
     timer.unref?.();
     child.stdout?.on("data", (chunk) => { out += String(chunk); });
     child.once("error", () => finish(undefined));
-    child.once("exit", (code) => {
-      if (code !== 0) { finish(undefined); return; }
-      const name = out.trim();
-      finish(
-        name && name.length <= 128 && !/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(name)
-          ? name
-          : undefined
-      );
-    });
+    child.once("close", code => finish(code === 0 ? validatedSidecarSession(out) : undefined));
   });
 }
 
-function recordTmuxOwnerAsync(session: string, instance: string): Promise<void> {
+function recordTmuxOwnerAsync(session: string, instance: string, env: NodeJS.ProcessEnv): Promise<void> {
   return new Promise<void>((resolveOwner) => {
     let settled = false;
+    let timer: NodeJS.Timeout | undefined;
     const finish = () => {
       if (settled) return;
       settled = true;
@@ -339,14 +328,14 @@ function recordTmuxOwnerAsync(session: string, instance: string): Promise<void> 
     let child;
     try {
       child = spawn("tmux", ["set-option", "-t", `=${session}`, "@h2a_owner_instance", instance], {
-        env: tmuxSocketEnv(),
+        env: tmuxSocketEnv(env),
         stdio: "ignore"
       });
     } catch {
       finish();
       return;
     }
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       try { child.kill("SIGKILL"); } catch { /* ignore */ }
       finish();
     }, 250);
@@ -806,23 +795,31 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
   // resolved asynchronously in the worker) publish presence the same way. Throws
   // on open failure so each caller maps it to its own contract.
   type AutoOpenConfig = NonNullable<RunMcpStdioOptions["autoOpen"]>;
+  function sidecarLaunchContext(cfg: AutoOpenConfig, terminalSession: string | undefined) {
+    const context = detectLocalLaunchContext(
+      sessionEnv,
+      options.workspaceRoot ?? process.cwd(),
+      `h2a mcp-serve --host ${cfg.host ?? ""}`.trim()
+    );
+    if (terminalSession && context?.nativePty) {
+      return { ...context, nativePty: { ...context.nativePty, session: terminalSession } };
+    }
+    if (terminalSession && context?.tmux) {
+      return { ...context, tmux: { ...context.tmux, session: terminalSession } };
+    }
+    return context;
+  }
+
   function openAutoOpenSession(cfg: AutoOpenConfig): string {
+    const delegatorTmuxSession = currentTmuxSessionForSidecar(sessionEnv);
+    const lc = sidecarLaunchContext(cfg, delegatorTmuxSession);
     const opened = server.sessions.open({
       instance: cfg.instance,
       ...(cfg.host !== undefined ? { host: cfg.host } : {}),
       ...(cfg.workspace !== undefined ? { workspace: cfg.workspace } : {}),
       ...(cfg.name !== undefined ? { name: cfg.name } : {}),
       version: agentVersion(cfg.host),
-      // Auto-capture our owning local terminal (native session or inherited
-      // tmux pane) so loop scheduling has an explicit wake target.
-      ...((() => {
-        const lc = detectLocalLaunchContext(
-          sessionEnv,
-          options.workspaceRoot ?? process.cwd(),
-          `h2a mcp-serve --host ${cfg.host ?? ""}`.trim()
-        );
-        return lc ? { launchContext: lc } : {};
-      })()),
+      ...(lc ? { launchContext: lc } : {}),
       interests: {
         scopes: [...(cfg.scopes ?? ["scope:default"])],
         negotiations: []
@@ -835,16 +832,13 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     if (cfg.refreshDisplayName) {
       server.sessions.setDisplayNameResolver(opened.sessionId, cfg.refreshDisplayName);
     }
-    const delegatorTmuxSession = currentTmuxSessionForSidecar(sessionEnv);
-    if (delegatorTmuxSession && cfg.delegationEligible === true) {
+    if (lc && delegatorTmuxSession && cfg.delegationEligible === true) {
       delegation = {
         origin: "mcp:h2a_run",
         delegatorInstance: cfg.instance,
         delegatorTmuxSession
       };
-      if (!sessionEnv.H2A_NATIVE_PTY_SESSION?.trim() && sessionEnv.TMUX_PANE) {
-        recordTmuxOwner(delegatorTmuxSession, cfg.instance);
-      }
+      if (lc.tmux) recordTmuxOwner(delegatorTmuxSession, cfg.instance, sessionEnv);
     }
     if (options.participant) {
       options.participant.delegationReferences = delegation ? [delegation] : [];
@@ -867,11 +861,8 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
   }
 
   async function openAutoOpenSessionAsync(cfg: AutoOpenConfig): Promise<string> {
-    const lc = detectLocalLaunchContext(
-      sessionEnv,
-      options.workspaceRoot ?? process.cwd(),
-      `h2a mcp-serve --host ${cfg.host ?? ""}`.trim()
-    );
+    const delegatorTmuxSession = await currentTmuxSessionForSidecarAsync(sessionEnv);
+    const lc = sidecarLaunchContext(cfg, delegatorTmuxSession);
     const opened = await server.sessions.openAsync({
       instance: cfg.instance,
       ...(cfg.host !== undefined ? { host: cfg.host } : {}),
@@ -888,16 +879,13 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     if (cfg.refreshDisplayName) {
       server.sessions.setDisplayNameResolver(opened.sessionId, cfg.refreshDisplayName);
     }
-    const delegatorTmuxSession = await currentTmuxSessionForSidecarAsync(sessionEnv);
-    if (delegatorTmuxSession && cfg.delegationEligible === true) {
+    if (lc && delegatorTmuxSession && cfg.delegationEligible === true) {
       delegation = {
         origin: "mcp:h2a_run",
         delegatorInstance: cfg.instance,
         delegatorTmuxSession
       };
-      if (!sessionEnv.H2A_NATIVE_PTY_SESSION?.trim() && sessionEnv.TMUX_PANE) {
-        await recordTmuxOwnerAsync(delegatorTmuxSession, cfg.instance);
-      }
+      if (lc.tmux) await recordTmuxOwnerAsync(delegatorTmuxSession, cfg.instance, sessionEnv);
     }
     if (options.participant) {
       options.participant.delegationReferences = delegation ? [delegation] : [];
