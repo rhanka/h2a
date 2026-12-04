@@ -67,8 +67,8 @@ export function queryLanes(workspace?: string, root = dirname(resolveConfigPath(
     // The first close is the lane's closing record: a later one (session end after the job outcome, final close) keeps
     // closed_at and close_reason and can only end resumability.
     const first = prior?.closed_at && row.closed_at ? prior : undefined;
-    // A lease or a confirmation adds a fact to the lane without reopening or closing it.
-    const fact = first ?? (prior && (row.lease ?? row.detached ?? row.pr_merged) !== undefined ? prior : undefined);
+    // A lease, a confirmation or a bare generation adds a fact to the lane without reopening or closing it.
+    const fact = first ?? (prior && (row.lease ?? row.detached ?? row.pr_merged ?? (row.intent || row.closed_at ? undefined : row.generation)) !== undefined ? prior : undefined);
     byLane.set(key, { ...(fact ?? (prior && row.closed_at ? { ...row, owner: prior.owner, branch: row.branch ?? prior.branch, pr: row.pr ?? prior.pr, created_at: prior.created_at } : row)),
       ownership: row.ownership ?? prior?.ownership, generation: row.generation ?? prior?.generation, lease: row.lease ?? prior?.lease,
       detached: [...(prior?.detached ?? []), ...(row.detached ?? [])], pr_merged: row.pr_merged ?? prior?.pr_merged,

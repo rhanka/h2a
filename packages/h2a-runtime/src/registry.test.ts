@@ -127,6 +127,19 @@ it("lets a final close end resumability without rewriting the first closing reco
   expect(queryLanes(scratch, scratch).lanes).toMatchObject([
     { id: "fixture-final", close_reason: "done", closed_at: "2026-01-05T10:00:00.000Z", resume_possible: false }]);
 });
+it("keeps a closed lane, its owner and its creation date when a record carries only a generation", () => {
+  const lane = { id: "fixture-generation", cwd: null, conductor: "fixture-owner", scope: scratch };
+  vi.useFakeTimers({ now: new Date("2026-01-05T10:00:00.000Z") });
+  try {
+    recordLane({ ...lane, intent: "create", ownership: "managed", generation: 1 }, scratch);
+    recordLane({ ...lane, ownership: "managed" }, scratch);
+    recordLane({ ...lane, close_reason: "done" }, scratch);
+    vi.setSystemTime(new Date("2026-01-05T10:05:00.000Z"));
+    recordLane({ id: lane.id, cwd: null, scope: scratch, generation: 2 }, scratch);
+  } finally { vi.useRealTimers(); }
+  expect(queryLanes(scratch, scratch).lanes).toMatchObject([{ id: "fixture-generation", state: "closed-uncollected", close_reason: "done", closed_at: "2026-01-05T10:00:00.000Z",
+    created_at: "2026-01-05T10:00:00.000Z", owner: { conductor: "fixture-owner" }, ownership: "managed", generation: 2 }]);
+});
 it("should retain the registry's four-second best-effort boundary without releasing another writer's lock", async () => {
   const fd = acquireFileLock(regPath)!;
   vi.useFakeTimers();
