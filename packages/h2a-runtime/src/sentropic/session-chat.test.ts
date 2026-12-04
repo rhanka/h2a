@@ -165,6 +165,7 @@ test.each([
     await new Promise(resolve => setTimeout(resolve, 10));
     expect(post).toHaveBeenCalledTimes(requests);
     expect(pane.render(80, 24).join(" ")).toContain("Generation generation-1 refused");
+    expect(pane.render(80, 24).join(" ")).not.toContain("Ctrl-C to abandon");
     for (const [, init] of post.mock.calls.slice(1)) expect(JSON.parse(String(init?.body)).generationId).toBe("generation-1");
     if (refusedAt === "cancel") expect(post.mock.calls[2]![1]?.signal?.aborted).toBe(true);
   } finally {
