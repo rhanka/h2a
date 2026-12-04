@@ -394,6 +394,18 @@
       {
         "shell": "bash",
         "run": [
+          "set -euo pipefail",
+          "args=()",
+          "for name in track h2a-runtime h2a h2a-cli focus; do",
+          "  args+=(--package \"@sentropic/${name}@$(node -p \"require('./packages/${name}/package.json').version\")\")",
+          "done",
+          "node scripts/check-publish-version.mjs --mode release \"${args[@]}\"",
+          ""
+        ]
+      },
+      {
+        "shell": "bash",
+        "run": [
           "v=\"$(node -p \"require('./packages/track/package.json').version\")\"",
           "if npm view \"@sentropic/track@$v\" version >/dev/null 2>&1; then",
           "  echo \"@sentropic/track@$v already on registry; skipping.\"",
