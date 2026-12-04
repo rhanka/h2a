@@ -2188,7 +2188,11 @@ const trackBadgesFr: Readonly<Record<string, string>> = {
   working: "en cours",
 };
 
-function formatAgentOrSubagentLine(args: {
+function rowMarkColumns(mark: string): number {
+  return /^[ -~]$/.test(mark) ? 1 : 2;
+}
+
+export function formatStatusRow(args: {
   panelStartCol: number;
   width: number;
   indent: string;
@@ -2225,15 +2229,17 @@ function formatAgentOrSubagentLine(args: {
     monochrome || !ansi ? text : `${ansi}${text}\x1b[0m`;
 
   const { icons, labels } = iconizeRowTags(tags, glyphStyle);
-  let rightIcons = icons;
-  const markSlotWidth = cliMark ? 3 : 0; // Two emoji cells, then one blank cell.
-  const suffixWidth = markSlotWidth + 1;
+  let rightIcons = icons.map((icon) => ({ ...icon, width: rowMarkColumns(icon.plain) }));
+  const cliMarkWidth = cliMark ? rowMarkColumns(cliMark) : 0;
   const foldStr = foldSymbol ? `${foldSymbol} ` : reserveFold ? "  " : "";
   const foldEndRelCol = foldSymbol ? indent.length + panelDisplayColumns(foldSymbol) : 0;
   const prefix = `${indent}${foldStr}`;
   const tail = `${countSuffix}${labels.length > 0 ? ` [${labels.join(",")}]` : ""}`;
   const minGap = 1;
-  const rightWidth = () => suffixWidth + panelDisplayColumns(rightIcons.map((i) => i.plain).join(""));
+  const rightWidth = () => {
+    const marksWidth = rightIcons.reduce((sum, icon) => sum + icon.width, cliMarkWidth);
+    return marksWidth + (marksWidth > 0 ? 2 : 1); // Gap (when marked) and state sign.
+  };
   const availableLeft = () => width - minGap - rightWidth();
   const availableTitle = (suffix: string) =>
     availableLeft() - panelDisplayColumns(prefix + suffix);
@@ -2245,14 +2251,19 @@ function formatAgentOrSubagentLine(args: {
   const leftStyle = rowSgr + (elsewhere ? "\x1b[2m" : "");
   const usedCols = panelDisplayColumns(leftText);
   const gap = Math.max(minGap, width - usedCols - rightWidth());
-  // Paint clears the row first. Leave the gap untouched and position both
-  // glyphs absolutely: VTE can draw a two-cell emoji while advancing only one.
+  // Paint clears the row first. Position each mark and the sign absolutely:
+  // VTE can draw a two-cell grapheme while advancing only one cell.
   const signCol = panelStartCol + width - 1;
-  const mark = cliMark ? `\x1b[${signCol - markSlotWidth}G${cliMark}` : "";
-  const state = sign ? `\x1b[${signCol}G${sign.styled}` : applySgr(" ", rowSgr);
+  let markCol = signCol + 1 - rightWidth();
+  let marks = "";
+  for (const icon of rightIcons) {
+    marks += `\x1b[${markCol}G${icon.styled}`;
+    markCol += icon.width;
+  }
+  if (cliMark) marks += `\x1b[${markCol}G${cliMark}`;
+  const state = `\x1b[${signCol}G${sign?.styled ?? applySgr(" ", rowSgr)}`;
   return {
-    text: applySgr(leftText + " ".repeat(gap), leftStyle) +
-      rightIcons.map((i) => i.styled).join("") + mark + state,
+    text: applySgr(leftText + " ".repeat(gap), leftStyle) + marks + state,
     foldEndRelCol,
   };
 }
@@ -4105,8 +4116,9 @@ export class RightPanelController {
   #cliMark(tool: string | undefined): string | undefined {
     if (!this.#glyphStyle.emoji || !tool || !Object.hasOwn(CLI_MARKS, tool)) return undefined;
     const glyph = CLI_MARKS[tool]!;
+    if (!this.#glyphWidthOracle) return glyph;
     const width = checkedGlyphWidth(glyph, this.#glyphWidthOracle);
-    return width === 1 || width === 2 ? glyph : undefined;
+    return width >= 1 && width <= rowMarkColumns(glyph) ? glyph : undefined;
   }
 
   #buildTreeRows(width: number, panelStartCol: number): RenderedListRow[] {
@@ -4157,7 +4169,7 @@ export class RightPanelController {
         const loadingTag = ws.loaded === false || ws.hydrationState === "loading" ? " …" : "";
         const state = entry.expanded ? undefined
           : this.#foldedPortfolioState(ws, hierarchy.children);
-        const { text } = formatAgentOrSubagentLine({
+        const { text } = formatStatusRow({
           panelStartCol, width, indent: groupIndent, foldSymbol: arrow,
           title: entry.displayTitle + loadingTag, tags: [], rowSgr,
           sign: this.#stateSign(state), glyphStyle: this.#glyphStyle,
@@ -4198,7 +4210,7 @@ export class RightPanelController {
         const indent = groupIndent + (narrow ? " " : "  ");
         const { repo } = entry;
         const state = repo.expanded ? undefined : this.#foldedBranchState(repo.agents, this.#scopeForEntry(entry, entries));
-        const { text } = formatAgentOrSubagentLine({
+        const { text } = formatStatusRow({
           panelStartCol, width, indent, foldSymbol: repo.expanded ? "▾" : "▸",
           title: repo.name, tags: [], rowSgr,
           sign: this.#stateSign(state), glyphStyle: this.#glyphStyle,
@@ -4248,7 +4260,7 @@ export class RightPanelController {
           ? this.#foldedBranchState(repo.agents, this.#scopeForEntry(entry, entries))
           : this.#agentState(ag, !repo && !entry.delegatedExpanded);
         const title = repo && ag.label !== repo.name ? `${repo.name} · ${ag.label}` : ag.label;
-        const formatted = formatAgentOrSubagentLine({
+        const formatted = formatStatusRow({
           panelStartCol,
           width,
           indent,
@@ -4334,7 +4346,7 @@ export class RightPanelController {
             : "    ");
         const childTags = ch.state === "unavailable" ? ["indisponible"]
           : ch.activationSuspended ? ["suspendu"] : [];
-        const formatted = formatAgentOrSubagentLine({
+        const formatted = formatStatusRow({
           panelStartCol,
           width,
           indent,
@@ -4452,7 +4464,7 @@ export class RightPanelController {
       scoped.forEach((d, idx) => {
         const isSelected = this.#focusZone === "bottom" && idx === this.#selectedBottomIndex;
         const level = resolveDecisionLevel(d);
-        const { text } = formatAgentOrSubagentLine({
+        const { text } = formatStatusRow({
           panelStartCol,
           width,
           indent: "",

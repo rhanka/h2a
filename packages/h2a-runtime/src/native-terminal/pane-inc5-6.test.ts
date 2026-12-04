@@ -7,6 +7,7 @@ import {
   buildRightPanelSnapshot,
   stateSign,
   iconizeRowTags,
+  formatStatusRow,
   panelDisplayColumns,
   resolveDecisionLevel,
   type RightPanelDecision,
@@ -50,6 +51,29 @@ function rowWith(out: FakeTtyOut, needle: string, from = 0, raw = false): string
     if (text.includes(needle)) return raw ? (paintedRows(out, from, true).get(row) ?? "") : text;
   }
   throw new Error(`no painted row contains ${JSON.stringify(needle)}`);
+}
+
+const rowGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+function paintCells(text: string, startCol: number, nonAsciiMarks: ReadonlySet<string>, advance: number): string[] {
+  const cells: string[] = [];
+  let col = startCol;
+  for (const token of text.match(/\x1b\[[0-9;?]*[ -/]*[@-~]|[^\x1b]+/g) ?? []) {
+    if (token.startsWith("\x1b")) {
+      if (token.endsWith("G")) col = Number(token.slice(2, -1));
+      continue;
+    }
+    for (const { segment } of rowGraphemes.segment(token)) {
+      cells[col] = segment;
+      if (nonAsciiMarks.has(segment)) {
+        cells[col + 1] = segment;
+        col += advance;
+      } else {
+        col += panelDisplayColumns(segment);
+      }
+    }
+  }
+  return cells;
 }
 
 const NO_CLI = { cliMouseEnabled: false } as const;
@@ -413,6 +437,104 @@ describe("single tree state sign", () => {
         expect(stripAnsi(raw.split(signMove)[1] ?? ""), raw).toBe(sign);
       }
     }
+  });
+
+  it.each([1, 2])("keeps every right-hand mark clear of the next glyph with cursor advance %i", (advance) => {
+    const base = snapshot();
+    const ws = base.workspaces[0]!;
+    const snap: RightPanelSnapshot = {
+      ...base,
+      workspaces: [{
+        ...ws,
+        sessions: [
+          ...ws.sessions.map((session) => session.id === "s-lead" ? {
+            ...session,
+            delegatedChildren: [
+              ...session.delegatedChildren!,
+              { id: "unavailable", label: "Unavailable lane", tool: "gemini", state: "unavailable", origin: "mcp:h2a_run" },
+              { id: "suspended", label: "Suspended lane", tool: "claude", state: "registered", origin: "h2a-subagent", activationSuspended: true },
+            ],
+          } : session),
+          {
+            id: "elsewhere", label: "Elsewhere session", project: "ws-two", status: "running",
+            tool: "vibe", controlledElsewhere: true, extraBadges: ["ailleurs", "shell (CLI exited)"],
+          },
+          {
+            id: "draft", label: "Draft session", project: "ws-two", status: "idle",
+            draftRecovery: "saved-for-recovery", draftCapability: "refused-no-draft-adapter",
+          },
+          ...["DeepSeek", "GLM", "Fable"].map((model) => ({
+            id: model, label: `${model} session`, project: "ws-two", status: "idle" as const,
+            tool: "claude", identityDetails: [{ id: "identity", text: `claude · ${model}`, whenSelected: true }],
+          })),
+        ],
+        pinned: [
+          ...ws.pinned!,
+          { convId: "unknown-stop", label: "Unknown stop", project: "ws-two", stoppedByOwner: true, stopOutcome: "effect.unknown" },
+        ],
+      }],
+    };
+    const cases = [
+      ["▾ Alpha", [], [], " "],
+      ["▾ ws-two", [], [], " "],
+      ["▾ ws-one · lead", ["✴️"], [], "▶"],
+      ["helper", ["🌀"], [], "●"],
+      ["second", ["Ⓜ️"], [], "●"],
+      ["third", ["✨"], [], "●"],
+      ["fourth", ["🐱"], [], "○"],
+      ["Unavailable lane", ["⚠", "✨"], ["!"], "○"],
+      ["Suspended lane", ["⏸", "✴️"], ["="], "○"],
+      ["Elsewhere session", ["↗", "$", "🐱"], ["^", "$"], "▶"],
+      ["Draft session", ["✎", "⊘"], ["d", "-"], "○"],
+      ["Unknown stop", ["⚠"], ["!"], "■"],
+      ["DeepSeek session", ["✴️"], [], "○"],
+      ["GLM session", ["✴️"], [], "○"],
+      ["Fable session", ["✴️"], [], "○"],
+      ["Tout bloqué · Claude Code", [], [], "●"],
+    ] as const;
+    const nonAsciiMarks = new Set(cases.flatMap(([, marks]) => [...marks]).filter((mark) => mark !== "$"));
+
+    for (const side of ["left", "right"] as const) {
+      for (const emoji of [true, false]) {
+        const out = new FakeTtyOut(120, 40);
+        const p = panel(out, snap, { side, emoji });
+        const signCol = side === "left" ? 47 : 120;
+        const startCol = signCol - 46;
+        const check = (name: string, marks: readonly string[], sign: string) => {
+          const raw = rowWith(out, name, 0, true);
+          const cells = paintCells(raw, startCol, nonAsciiMarks, advance);
+          expect(cells[signCol] ?? " ", name).toBe(sign);
+          expect(cells[signCol + 1], name).toBeUndefined();
+          if (marks.length === 0) return;
+          const slots = marks.flatMap((mark) => nonAsciiMarks.has(mark) ? [mark, mark] : [mark]);
+          expect(Array.from(cells.slice(signCol - slots.length - 1, signCol), (cell) => cell ?? " "), name)
+            .toEqual([...slots, " "]);
+        };
+
+        for (const [name, marks, ascii, sign] of cases) check(name, emoji ? marks : ascii, sign);
+        for (const [name, marks, sign] of [
+          ["ws-one · lead", ["✴️"], "●"],
+          ["ws-two", [], "■"],
+        ] as const) {
+          const row = [...paintedRows(out)].find(([, text]) => text.includes(`▾ ${name}`))![0];
+          p.handleInput(`\x1b[<0;${startCol + 2};${row}M\x1b[<0;${startCol + 2};${row}m`, NO_CLI);
+          check(`▸ ${name}`, emoji ? marks : [], sign);
+        }
+        p.setSnapshot({ ...snap, workspaces: [{ ...snap.workspaces[0]!, open: false }] });
+        check("▸ Alpha", [], "●");
+      }
+    }
+  });
+
+  it.each([1, 2])("fits one ZWJ grapheme in a two-cell slot with cursor advance %i", (advance) => {
+    const cliMark = "👩‍💻";
+    const { text } = formatStatusRow({
+      panelStartCol: 10, width: 20, indent: "", title: "x".repeat(30), cliMark, tags: [],
+      rowSgr: "", sign: { plain: "●", styled: "●" },
+      glyphStyle: { emoji: true, monochrome: true, colors256: false },
+    });
+    const cells = paintCells(text, 10, new Set([cliMark]), advance);
+    expect(Array.from(cells.slice(25, 30), (cell) => cell ?? " ")).toEqual([" ", cliMark, cliMark, " ", "●"]);
   });
 
   it("keeps the sign in the last column with CLI emoji disabled by the environment", () => {
