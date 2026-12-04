@@ -285,6 +285,11 @@ jobs:
         run: node scripts/test-sandbox.mjs --prepare-ci
       - run: npm ci
       - run: npm run build
+      - name: Qualify the central browser on disposable Chromium
+        if: ${{ matrix.shard == 0 }}
+        env:
+          H2A_BROWSER_TEST_CHROMIUM: /usr/bin/google-chrome
+        run: node --test --test-concurrency=1 packages/h2a/test/mcp-central-browser.integration.js
       - name: Install the mandatory configuration oracles
         run: npm install --global @openai/codex@0.145.0 @anthropic-ai/claude-code@2.1.296
       - uses: actions/download-artifact@v4
