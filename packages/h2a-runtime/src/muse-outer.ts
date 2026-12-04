@@ -1,10 +1,10 @@
+import { assertWorkPath, scopedLaunchEnv, scopedMkdtemp } from "./scoped-temp.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync,
+  accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync,
   realpathSync, rmSync,
 } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -48,6 +48,7 @@ export function museOuterChildArgv(args: readonly string[]): string[] {
 
 /** Validate before the launcher creates or retires files, and again in the supervisor. */
 export function assertMuseRunDirectory(workspace: string, runDir: string): void {
+  assertWorkPath(runDir);
   if (dirname(runDir) !== join(workspace, ".h2a", "runs")) {
     throw new Error("Muse run directory must be inside the workspace run registry");
   }
@@ -75,9 +76,10 @@ export function probeMuseSandbox(): string | undefined {
   if (!ip) return "Muse sandbox unavailable to h2a: child-side loopback probe requires iproute2";
   const probe = spawnSync(BWRAP, [
     "--unshare-user", "--unshare-net", "--cap-add", "CAP_NET_ADMIN", "--ro-bind", "/", "/",
-    "--die-with-parent", "--", ip, "address", "add", "127.0.0.2/8", "dev", "lo",
+    "--tmpfs", "/tmp", "--die-with-parent", "--", ip, "address", "add", "127.0.0.2/8", "dev", "lo",
   ], {
-    cwd: "/", encoding: "utf8", stdio: ["ignore", "ignore", "pipe"],
+    cwd: "/", env: { ...process.env, ...scopedLaunchEnv(process.env, process.cwd(), "muse-probe") },
+    encoding: "utf8", stdio: ["ignore", "ignore", "pipe"],
     timeout: PROBE_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: 8_192,
   });
   if (probe.status === 0) return undefined;
@@ -162,9 +164,9 @@ export function ownInstallRoots(moduleFile: string = fileURLToPath(import.meta.u
  */
 export function museOuterMounts(options: {
   workspace: string; runDir: string; privateState: string; masks: readonly string[];
-  installRoots: readonly string[]; dockerSocket: boolean;
+  installRoots: readonly string[]; dockerSocket: boolean; scopedHome?: string;
 }): { isolationBinds: Bind[]; mounts: string[] } {
-  const { workspace, runDir, privateState, masks } = options;
+  const { workspace, runDir, privateState, masks, scopedHome } = options;
   const exposed = (mask: string) => options.installRoots.filter(root => root !== mask && contains(mask, root));
   const isolationBinds: Bind[] = [
     { source: "/", target: "/", mode: "ro" },
@@ -174,15 +176,17 @@ export function museOuterMounts(options: {
     { source: workspace, target: workspace, mode: "rw" },
     { source: runDir, target: runDir, mode: "ro" },
     { source: privateState, target: privateState, mode: "rw" },
+    ...(scopedHome ? [{ source: scopedHome, target: scopedHome, mode: "ro" as const }] : []),
     ...masks.flatMap(target => [
       { target, mode: "tmpfs" as const },
       ...exposed(target).map(root => ({ source: root, target: root, mode: "ro" as const })),
     ]),
   ];
   if (options.dockerSocket) isolationBinds.push({ source: "/dev/null", target: "/run/docker.sock", mode: "ro" });
-  const mounts = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
+  const mounts = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--remount-ro", "/tmp",
     "--bind", workspace, workspace, "--ro-bind", runDir, runDir,
     "--bind", privateState, privateState,
+    ...(scopedHome ? ["--ro-bind", scopedHome, scopedHome] : []),
     ...masks.flatMap(path => [
       "--tmpfs", path,
       ...exposed(path).flatMap(root => ["--ro-bind", root, root]),
@@ -196,38 +200,45 @@ export function museOuterMounts(options: {
 export function prepareMuseOuter(
   command: string, args: string[], cwd: string, runDir: string, reason: string,
 ): OuterLaunch {
-  const home = realpathSync(homedir());
   const workspace = realpathSync(cwd);
+  const launch = scopedLaunchEnv(process.env, workspace, process.env.H2A_TEMP_SCOPE ?? "muse");
+  const home = realpathSync(launch.HOME);
+  const scopedHome = contains(launch.TMPDIR, home) ? home : undefined;
   assertMuseRunDirectory(workspace, runDir);
   const dotGit = lstatSync(join(workspace, ".git"), { throwIfNoEntry: false });
-  if ((!dotGit?.isDirectory() && !dotGit?.isFile()) || contains(workspace, home) ||
+  if ((!dotGit?.isDirectory() && !dotGit?.isFile()) || (!scopedHome && contains(workspace, home)) ||
       ["/tmp", "/proc", "/dev", "/sys", "/run", "/etc", "/usr"].some(path => overlaps(path, workspace))) {
     throw new Error("Muse outer isolation requires a dedicated Git worktree");
   }
-  const env = { ...process.env, MUSE_NO_AUTO_UPDATE: "1" };
+  const env = { ...process.env, ...launch, MUSE_NO_AUTO_UPDATE: "1" };
   const masks = maskedDirectories(home, env);
   const self = realpathSync(fileURLToPath(import.meta.url));
   const installRoots = ownInstallRoots(self);
-  if (masks.some(path => overlaps(path, workspace) || contains(path, home))) {
+  if (masks.some(path => (overlaps(path, workspace) && !(scopedHome && contains(scopedHome, path))) || contains(path, home))) {
     throw new Error("Muse worktree or HOME overlaps protected state");
   }
   const parentPidNamespace = readlinkSync("/proc/self/ns/pid");
-  const privateState = mkdtempSync(join(runDir, "muse-outer-"));
+  const privateState = scopedMkdtemp("outer-", workspace, process.env.H2A_TEMP_SCOPE ?? "muse");
   const dispose = () => rmSync(privateState, { recursive: true, force: true });
   try {
+    if (masks.some(path => overlaps(path, privateState))) {
+      throw new Error("Muse scratchpad overlaps protected state");
+    }
     const cache = join(privateState, "cache");
     const data = join(privateState, "data");
     const state = join(privateState, "state");
     const runtime = join(privateState, "runtime");
-    for (const path of [cache, data, state, runtime]) mkdirSync(path, { mode: 0o700 });
+    const temp = join(privateState, "tmp");
+    for (const path of [cache, data, state, runtime, temp]) mkdirSync(path, { mode: 0o700 });
     const { isolationBinds, mounts } = museOuterMounts({
-      workspace, runDir, privateState, masks, installRoots,
+      workspace, runDir, privateState, masks, installRoots, ...(scopedHome ? { scopedHome } : {}),
       dockerSocket: lstatSync("/run/docker.sock", { throwIfNoEntry: false })?.isSocket() ?? false,
     });
     const bwrapArgs = [
       "--unshare-pid", "--new-session", "--die-with-parent", ...mounts,
       "--chdir", workspace,
-      "--setenv", "TMPDIR", "/tmp", "--setenv", "TMP", "/tmp", "--setenv", "TEMP", "/tmp",
+      "--setenv", "TMPDIR", temp, "--setenv", "TMP", temp, "--setenv", "TEMP", temp,
+      "--setenv", "H2A_LAUNCH_TMPDIR", temp,
       "--setenv", "XDG_DATA_HOME", data, "--setenv", "XDG_STATE_HOME", state,
       "--setenv", "XDG_CACHE_HOME", cache, "--setenv", "XDG_RUNTIME_DIR", runtime,
       "--setenv", "npm_config_cache", join(cache, "npm"),
@@ -263,14 +274,14 @@ function verifyOuter(parentPidNamespace: string, home: string, binds: Bind[]): v
       type: right!.split(" ", 1)[0],
     }];
   }));
-  if (!mounts.get("/")?.ro || mounts.get("/tmp")?.type !== "tmpfs" ||
+  if (!mounts.get("/")?.ro || mounts.get("/tmp")?.type !== "tmpfs" || !mounts.get("/tmp")?.ro ||
       mounts.get("/proc")?.type !== "proc") {
     throw new Error("read-only root, private temp, or proc mount missing");
   }
   for (const { target, mode } of binds) {
     const mount = mounts.get(target);
     if (!mount || (mode === "ro" && !mount.ro) || (mode === "rw" && mount.ro) ||
-        (mode === "tmpfs" && (mount.type !== "tmpfs" || mount.ro !== (target !== "/tmp")))) {
+        (mode === "tmpfs" && (mount.type !== "tmpfs" || !mount.ro))) {
       throw new Error(`unexpected mount for ${target}`);
     }
   }
@@ -304,13 +315,13 @@ function verifyOuter(parentPidNamespace: string, home: string, binds: Bind[]): v
   throw new Error("HOME is writable outside the run's binds");
 }
 
-export function readMuseModifiedFiles(cwd: string | undefined): string[] {
+export function readMuseModifiedFiles(cwd: string | undefined, env?: NodeJS.ProcessEnv): string[] {
   if (!cwd) return [];
   const result = spawnSync("git", [
     "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "--untracked-files=normal", "--no-renames",
   ], {
     cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000,
-    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+    env: { ...(env ?? { ...process.env, ...scopedLaunchEnv(process.env, cwd, process.env.H2A_TEMP_SCOPE ?? "muse") }), GIT_OPTIONAL_LOCKS: "0" },
   });
   if (result.status !== 0 || typeof result.stdout !== "string") return [];
   return result.stdout.split("\n").map(line => line.slice(3).trim()).filter(Boolean).slice(0, 200);
@@ -335,7 +346,7 @@ async function runInsideOuter(
     muse.on("close", code => done(code ?? 1));
   });
   // Git may run repository-configured programs. Keep the final status inside the same jail.
-  process.stdout.write(`\n${MUSE_OUTER_CONTROL} ${JSON.stringify({ modifiedFiles: readMuseModifiedFiles(process.cwd()) })}\n`);
+  process.stdout.write(`\n${MUSE_OUTER_CONTROL} ${JSON.stringify({ modifiedFiles: readMuseModifiedFiles(process.cwd(), process.env) })}\n`);
   return exitCode;
 }
 

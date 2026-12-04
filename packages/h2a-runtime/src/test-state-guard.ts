@@ -1,3 +1,4 @@
+import { isSystemTempPath } from "./scoped-temp.mjs";
 import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -18,7 +19,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
  *     mutation.
  *   - Under a valid marked run, every destination is validated at call time:
  *     existing ancestors, non-existing suffixes, symlink targets, and attested
- *     aliases (including C5 `/tmp` -> `R/compat-tmp` verified by `dev`/`ino`).
+ *     aliases verified by `dev`/`ino`.
  */
 
 export const TEST_STATE_ROOT_ENV = "H2A_TEST_STATE_ROOT";
@@ -29,7 +30,6 @@ export const TEST_SANDBOX_NONCE_ENV = "H2A_TEST_SANDBOX_NONCE";
 export const TEST_OWNER_HOME_ENV = "H2A_TEST_OWNER_HOME";
 
 const SANDBOX_LINUX_RECEIPT_PATH = "/run/h2a-test/receipt.json";
-const COMPAT_TMP_TARGET = "compat-tmp";
 
 const RESERVED_D16_COMPANION_ENVS = [
   TEST_STATE_BARRIER_ENV,
@@ -295,19 +295,18 @@ export function resolveEffectivePath(candidate: string): string {
 
 /**
  * Translate a candidate path under an attested alias (`.qual-tmp`,
- * `tmp/test-runtime`, or C5 `/tmp` -> `R/compat-tmp`) or writable mount entry
+ * `tmp/test-runtime`) or writable mount entry
  * into its backing path under `receipt.root`, verifying live `dev`/`ino` on
  * both the visible mount and the backing directory at call time.
  *
- * Returns `null` if the path sits under `/tmp` without a verified `compat-tmp`
- * alias, or if a matching alias fails its live `dev`/`ino` check.
+ * Returns `null` for forbidden system temporary paths or failed alias identity checks.
  */
 export function translateAttestedAlias(
   candidate: string,
   receipt: TestStateReceipt,
 ): string | null {
   const abs = resolve(candidate);
-  const isGuestTmp = abs === "/tmp" || abs.startsWith("/tmp/");
+  if (isSystemTempPath(abs)) return null;
 
   const table: TestStateAliasEntry[] = [
     ...receipt.aliases,
@@ -318,11 +317,6 @@ export function translateAttestedAlias(
     const visible = resolve(entry.visible);
     const rel = relative(visible, abs);
     if (rel !== "" && (rel.startsWith("..") || isAbsolute(rel))) continue;
-
-    // C5: `/tmp` MUST map to `compat-tmp`.
-    if (visible === "/tmp" && entry.target !== COMPAT_TMP_TARGET) {
-      return null;
-    }
 
     const backing = join(receipt.root, entry.target);
     try {
@@ -342,8 +336,6 @@ export function translateAttestedAlias(
     return rel ? join(backing, rel) : backing;
   }
 
-  // `/tmp` without an attested `compat-tmp` alias is always refused.
-  if (isGuestTmp) return null;
   return abs;
 }
 

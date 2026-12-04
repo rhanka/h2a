@@ -369,7 +369,7 @@
     "lot L0: test-state isolation by construction (D16) should write sess-livelock crash rows only under the isolated state root",
     "lot L0: test-state isolation by construction (D16) should allow writes inside the marked root and stay inert when unmarked",
     "lot L0: test-state isolation by construction (D16) should refuse partial or contradictory D16 environment tuples before mutation",
-    "lot L0: test-state isolation by construction (D16) should translate C5 compat-tmp alias only with matching dev/ino and refuse mismatches",
+    "lot L0: test-state isolation by construction (D16) should refuse system temporary paths before writing",
     "lot L0: test-state isolation by construction (D16) should refuse an in-process write outside the test state root",
     "lot L0: test-state isolation by construction (D16) should refuse an explicit writer path outside the test state root before creating anything",
     "lot L0: test-state isolation by construction (D16) should guard direct and worker host-journal writes (C4)",
@@ -1004,6 +1004,19 @@
     "the rehearsal drops node_modules before the dry-run publishes",
     "the rehearsal carries no registry credentials",
     "rehearsal executes all five online dry-runs and propagates failures"
+  ],
+  "packages/h2a/test/publish-version-guard.test.js": [
+    "B-6: on an ordinary PR, a version already published under next is ALLOWED (info, exit 0)",
+    "B-6: on the release path, an existing version at the target dist-tag is REFUSED",
+    "B-6: a release whose versions are new publishes, a superseded version is STILL REFUSED (backfill)",
+    "B-6: an absent registry read says not-published, an unreadable one blocks the release",
+    "B-6: an RC below its stable base is superseded, and prerelease identifiers sort per SemVer",
+    "B-6: blocksPublication is the single decision point — release only, existing or unknown",
+    "B-6: the guard is unwired from nothing — an invalid mode or spec fails closed",
+    "B-6: the CLI exits 0 on a PR equality and 1 on a release republish",
+    "B-6: an npm failure FAILS the release, only an explicit 404 publishes",
+    "B-6: release.yml runs the BLOCKING guard after the version gate and before any publish",
+    "B-6: the PR mirror runs the same script in pr mode and cannot fail on equality"
   ],
   "packages/h2a/test/reach-guard.test.js": [],
   "packages/h2a/test/recall-doctrine-projection.test.js": [],

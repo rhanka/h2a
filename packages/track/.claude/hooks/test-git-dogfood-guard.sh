@@ -2,7 +2,7 @@
 set -euo pipefail
 
 HOOK="${1:-$(pwd)/.claude/hooks/pre-bash-git-dogfood-guard.sh}"
-tmp="$(mktemp -d)"
+tmp="$(mktemp -d "${TMPDIR:?Set TMPDIR to the scoped test directory}/track-guard.XXXXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 
 cd "$tmp"
@@ -17,14 +17,14 @@ git commit -qm init
 run_hook() {
   local cmd="$1"
   # Zero-Python rule: JSON-encoding via Node (was a python3 heredoc).
-  printf '{"tool_input":{"command":%s}}' "$(node -e 'process.stdout.write(JSON.stringify(process.argv[1]))' "$cmd")" | "$HOOK" >/tmp/guard-test.out 2>/tmp/guard-test.err
+  printf '{"tool_input":{"command":%s}}' "$(node -e 'process.stdout.write(JSON.stringify(process.argv[1]))' "$cmd")" | "$HOOK" >"$tmp/guard-test.out" 2>"$tmp/guard-test.err"
 }
 
 expect_pass() {
   local cmd="$1"
   if ! run_hook "$cmd"; then
     echo "expected pass but blocked: $cmd" >&2
-    cat /tmp/guard-test.err >&2
+    cat "$tmp/guard-test.err" >&2
     exit 1
   fi
 }
@@ -35,8 +35,8 @@ expect_block() {
     echo "expected block but passed: $cmd" >&2
     exit 1
   fi
-  grep -q 'BLOCKED: destructive git command while .track has uncommitted changes' /tmp/guard-test.err
-  grep -q 'TRACK_ALLOW_DESTRUCTIVE_GIT=1' /tmp/guard-test.err
+  grep -q 'BLOCKED: destructive git command while .track has uncommitted changes' "$tmp/guard-test.err"
+  grep -q 'TRACK_ALLOW_DESTRUCTIVE_GIT=1' "$tmp/guard-test.err"
 }
 
 # Clean .track: destructive command is allowed by the guard.

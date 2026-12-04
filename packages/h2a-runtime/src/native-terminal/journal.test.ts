@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -95,13 +95,13 @@ describe("native host life journal", () => {
   });
   it("should reject an aliased fixture parent before any journal fixture writes", () => {
     const lab = createPrivateTestDirectory("a");
-    const outside = mkdtempSync("/tmp/h2a-r2-journal-canary-");
+    const outside = join(repo, "packages/h2a-runtime/src/native-terminal", "fictional-journal-parent");
     const alias = join(lab, "journal-alias");
     symlinkSync(outside, alias);
     try {
       expect(() => fixture(alias)).toThrow(/REFUSING/);
-      expect(readdirSync(outside), "refusal must precede the first mkdir/mkdtemp").toEqual([]);
-    } finally { rmSync(lab, { recursive: true, force: true }); rmSync(outside, { recursive: true, force: true }); }
+      expect(existsSync(outside), "refusal must precede the first mkdir/mkdtemp").toBe(false);
+    } finally { rmSync(lab, { recursive: true, force: true }); }
   });
   it("should reject all unsafe isolation variables including symlinks", () => {
     const f = fixture();

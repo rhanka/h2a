@@ -7,6 +7,7 @@
     "allowJs": true,
     "checkJs": false
   },
+  "references": [{ "path": "../h2a-runtime" }],
   "include": [
     "src"
   ],

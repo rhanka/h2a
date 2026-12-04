@@ -2,6 +2,7 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "declaration": true,
+    "allowJs": true,
     "declarationMap": true,
     "outDir": "dist",
     "rootDir": "src",
@@ -17,6 +18,7 @@
   ],
   "exclude": [
     "**/*.test.ts",
+    "**/fixtures/*.mjs",
     "src/vendor/engram-live/*.js"
   ]
 }

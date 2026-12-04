@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSyn
 import { isAbsolute, join } from "node:path";
 
 import { localStorePaths, safePathSegment } from "../local-files/paths.js";
-import { isOsTemporaryPath } from "../path-safety.js";
+import { isSystemTempPath, NO_HOST_TEMP_POLICY } from "../scoped-temp.mjs";
 
 export type H2ALoopStatus =
   | "created"
@@ -256,13 +256,15 @@ export function validateLoopLaunchSpec(value: unknown): H2ALoopLaunchSpec {
   }
   let workspace: string;
   try {
-    workspace = realpathSync(raw.workspace);
-    if (!statSync(workspace).isDirectory()) throw new Error("not-directory");
+    workspace = isSystemTempPath(raw.workspace) ? raw.workspace : realpathSync(raw.workspace);
   } catch {
     throw new Error("loop launch workspace must be an absolute existing directory");
   }
-  if (isOsTemporaryPath(workspace)) {
-    throw new Error("loop launch workspace must be durable and may not be under the OS temporary directory");
+  if (isSystemTempPath(workspace)) {
+    throw new Error(`loop launch workspace must be durable and may not be under the OS temporary directory. ${NO_HOST_TEMP_POLICY}`);
+  }
+  if (!statSync(workspace, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error("loop launch workspace must be an absolute existing directory");
   }
   if (typeof raw.prompt !== "string" || raw.prompt.trim().length === 0 || raw.prompt.includes("\0")) {
     throw new Error("loop launch prompt is required");

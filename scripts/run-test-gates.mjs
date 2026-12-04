@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { scopedMkdtemp } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 /**
  * `npm test` entry point: run EVERY gate, report ALL failures, exit non-zero if any failed.
  *
@@ -62,14 +63,13 @@
  * separate direct CI test enforces that the reporter cannot grade its own exam.
  */
 import { spawnSync } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, mkdirSync, mkdtempSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, mkdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { TEST_DIRS, discoverTestFiles, listNodeTrackSuiteFiles, NODE_TRACK_EXECUTION_REPORT, verifyNodeTrackExecution } from './run-tests.mjs'
 import { discoverSuites, verifyExecutionReport, readInventory, inventoryFailures } from './test-execution-evidence.mjs'
 import { policyFor, readDeclaredNonTests } from './test-inventory.mjs'
-import { tmpdir } from 'node:os'
 import { reportSuiteDurations } from './report-test-durations.mjs'
 import { isSandboxConfined } from './test-sandbox-contract.mjs'
 
@@ -409,7 +409,7 @@ export function runGates(steps, options = {}) {
     let evidenceDir
     let reportPath = step.reportPath
     if (step.invocationEvidence) {
-      evidenceDir = mkdtempSync(join(tmpdir(), 'test-evidence-'))
+      evidenceDir = scopedMkdtemp('test-evidence-', process.cwd(), "tests")
       reportPath = join(evidenceDir, 'report.json')
     }
     if (typeof reportPath === 'string') {

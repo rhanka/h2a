@@ -1,7 +1,7 @@
+import { scopedMkdtemp } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { fixture, lab, memorySampler } from './launch-perf-safety.mjs';
 
@@ -18,7 +18,7 @@ if (process.argv.includes('--worker')) {
   const baseline = existsSync(join(build, 'baseline-ref.txt'));
   const n = Number(process.argv[4] ?? 1);
   if (![1, 4, 17].includes(n)) throw new Error('Supported concurrency: 1, 4, 17');
-  const privateDir = mkdtempSync(join(tmpdir(), 'h2a-perf-'));
+  const privateDir = scopedMkdtemp('h2a-perf-', process.cwd(), "tools");
   const home = join(output, 'home'), bin = join(output, 'bin'), workspace = join(output, 'workspace');
   for (const dir of [home, bin, workspace, join(home, '.config/sentropic/h2a')]) mkdirSync(dir, { recursive: true, mode: 0o700 });
   const quote = s => "'" + s.replaceAll("'", "'\\''") + "'";

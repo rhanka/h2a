@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { assertWorkPath, scopedLaunchEnv, scopedTempDir, tmuxSocketEnv } from "./scoped-temp.mjs";
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
@@ -12,7 +13,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -354,6 +355,7 @@ import {
   isThrottleResumeDue,
   jitteredBackoffMs,
   JOB_ID_ENV,
+  jobArtifactPath,
   jobDir,
   planNextStarts,
   planThrottleStep,
@@ -882,6 +884,7 @@ async function runProfile(
   opts: ProfileOpts,
   commandArgs: readonly string[] = [],
 ): Promise<void> {
+  assertWorkPath(process.cwd());
   // WP6 — validate --count up front (a malformed value must fail loudly, not
   // silently fall through to a single session).
   if (opts.count !== undefined) {
@@ -1732,6 +1735,7 @@ export async function startJob(job: RegistryEntry): Promise<StartJobResult> {
     }
   }
   const originCwd = job.originCwd ?? process.cwd();
+  const jobScratchpad = job.jobScratchpad ?? process.env.H2A_SESSION_SCRATCHPAD ?? "";
   let argv: { command: string; args: string[] };
   try {
     argv = buildDelegateArgs(job.tool, task, headless, job.model, job.effort);
@@ -1742,6 +1746,7 @@ export async function startJob(job: RegistryEntry): Promise<StartJobResult> {
   let isolated: boolean;
   try {
     ({ runCwd, isolated } = resolveJobCwd(originCwd, job.id, {
+      scratchpad: jobScratchpad,
       ...(job.explicitCwd !== undefined
         ? { explicitCwd: job.explicitCwd }
         : {}),
@@ -1769,6 +1774,10 @@ export async function startJob(job: RegistryEntry): Promise<StartJobResult> {
   // not the job slug), so an interactive tmux job actually completes.
   const prevDepth = process.env[DEPTH_ENV];
   const prevJobId = process.env[JOB_ID_ENV];
+  const prevScratchpad = process.env.H2A_SESSION_SCRATCHPAD;
+  const selectedScratchpad = job.jobScratchpad ?? prevScratchpad;
+  if (selectedScratchpad) process.env.H2A_SESSION_SCRATCHPAD = selectedScratchpad;
+  else delete process.env.H2A_SESSION_SCRATCHPAD;
   process.env[DEPTH_ENV] = childDepthEnvValue(
     job.depthBudget ?? clampDepth(undefined),
   );
@@ -1787,7 +1796,8 @@ export async function startJob(job: RegistryEntry): Promise<StartJobResult> {
   let agentPane: string | undefined;
   try {
     if (headless) {
-      const dir = jobDir(originCwd, job.id);
+      const dir = jobDir(originCwd, job.id, jobScratchpad);
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
       if (jobHostKind === "local-native") {
         const launched = startNativeHeadlessSession(
           job.tool,
@@ -1862,6 +1872,8 @@ export async function startJob(job: RegistryEntry): Promise<StartJobResult> {
     else process.env[DEPTH_ENV] = prevDepth;
     if (prevJobId === undefined) delete process.env[JOB_ID_ENV];
     else process.env[JOB_ID_ENV] = prevJobId;
+    if (prevScratchpad === undefined) delete process.env.H2A_SESSION_SCRATCHPAD;
+    else process.env.H2A_SESSION_SCRATCHPAD = prevScratchpad;
   }
 
   enroll({
@@ -1879,6 +1891,7 @@ export async function startJob(job: RegistryEntry): Promise<StartJobResult> {
     // Persist originCwd (H2): result.json/output.log live under originCwd, read
     // by reconcile/status/logs no matter where the conductor runs from.
     originCwd,
+    jobScratchpad,
     ...(job.task !== undefined ? { task: job.task } : {}),
     ...(job.callbackTo !== undefined ? { callbackTo: job.callbackTo } : {}),
     ...(job.delegationOrigin !== undefined
@@ -2161,6 +2174,10 @@ export function resumeThrottledJob(job: RegistryEntry): StartJobResult {
   // credentials remain owned by the native CLI or by llm-mesh.
   const prevDepth = process.env[DEPTH_ENV];
   const prevJobId = process.env[JOB_ID_ENV];
+  const prevScratchpad = process.env.H2A_SESSION_SCRATCHPAD;
+  const selectedScratchpad = job.jobScratchpad ?? prevScratchpad;
+  if (selectedScratchpad) process.env.H2A_SESSION_SCRATCHPAD = selectedScratchpad;
+  else delete process.env.H2A_SESSION_SCRATCHPAD;
   process.env[DEPTH_ENV] = childDepthEnvValue(
     job.depthBudget ?? clampDepth(undefined),
   );
@@ -2168,7 +2185,8 @@ export function resumeThrottledJob(job: RegistryEntry): StartJobResult {
   let tmuxSession: string;
   let workerPid: number | undefined;
   try {
-    const dir = jobDir(originCwd, job.id);
+    const dir = jobDir(originCwd, job.id, job.jobScratchpad);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
     if (job.kind === "local-native") {
       const launched = startNativeHeadlessSession(
         job.tool,
@@ -2210,6 +2228,8 @@ export function resumeThrottledJob(job: RegistryEntry): StartJobResult {
     else process.env[DEPTH_ENV] = prevDepth;
     if (prevJobId === undefined) delete process.env[JOB_ID_ENV];
     else process.env[JOB_ID_ENV] = prevJobId;
+    if (prevScratchpad === undefined) delete process.env.H2A_SESSION_SCRATCHPAD;
+    else process.env.H2A_SESSION_SCRATCHPAD = prevScratchpad;
   }
 
   // throttled → running, keeping the throttle bookkeeping (attempts/firstAt) so a
@@ -3381,7 +3401,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         return;
       }
       const defRoot = opts.root ?? process.env.H2A_ROOT ?? defaultLocalH2aRoot();
-      const outputDir = opts.output ?? join(tmpdir(), `h2a-identity-cull-${randomUUID()}`);
+      const outputDir = assertWorkPath(opts.output ?? join(scopedTempDir(process.cwd(), "identity-cull"), randomUUID()));
       try {
         const result = cull.runIdentityCullDryRun({
           defRoot,
@@ -6435,7 +6455,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               process.stderr.write(
                 `[h2a] already inside ${displaySlug}; running ${profile} resume in this pane\n`,
               );
-              process.exitCode = runLocalCliForeground(command, args);
+              process.exitCode = runLocalCliForeground(command, args, entry.cwd);
               return;
             }
             process.stderr.write(
@@ -6595,7 +6615,9 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         let resumeCwd = entry.cwd;
         let resumeArgs = args;
         if (profile === "agy") {
-          const verWarn = checkAgyQualifiedVersionWarning(command);
+          const verWarn = checkAgyQualifiedVersionWarning(command, undefined, {
+            ...process.env, ...scopedLaunchEnv(process.env, resumeCwd, "agy-probe"),
+          });
           if (verWarn) process.stderr.write(`[h2a] ${verWarn}\n`);
           try {
             resumeCwd = canonicalizeWorkspacePath(entry.cwd);
@@ -7042,6 +7064,14 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           launchBudgetMs = parsedBudget;
         }
         let cwd = path ? resolve(path) : process.cwd();
+        try {
+          assertWorkPath(cwd);
+          if (opts.outputFile) assertWorkPath(resolve(cwd, opts.outputFile));
+        } catch (error) {
+          process.stderr.write(`[h2a] ${(error as Error).message}\n`);
+          process.exitCode = 2;
+          return;
+        }
         // count==1 keeps the exact prior behaviour (label = opts.name, which may
         // be undefined -> slug derives from cwd). count>1 fans out distinct
         // labels <base>#k from the name or the cwd basename.
@@ -7070,6 +7100,17 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           }
         };
         try {
+        // A caller's tmux may live in host temporary storage. Select the
+        // managed server before inventory, and carry the same selection into
+        // subsequent probes and children.
+        if (process.env.TMUX || process.env.TMUX_TMPDIR) {
+          const tmuxEnv = tmuxSocketEnv();
+          if (!tmuxEnv.TMUX) {
+            process.env.TMUX_TMPDIR = tmuxEnv.TMUX_TMPDIR;
+            delete process.env.TMUX;
+            delete process.env.TMUX_PANE;
+          }
+        }
         // No separate preflight fork: the in-process name probe below prepares
         // the host for a native run. The single-shot launch still performs its
         // fenced admission with a fresh inventory before creating any session.
@@ -7252,7 +7293,9 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               });
         let agyPrecheck: ReturnType<typeof checkAgyTrustPrecheckSync> | undefined;
         if (profile === "agy") {
-          const verWarn = checkAgyQualifiedVersionWarning(command);
+          const verWarn = checkAgyQualifiedVersionWarning(command, undefined, {
+            ...process.env, ...scopedLaunchEnv(process.env, cwd, "agy-probe"),
+          });
           if (verWarn) process.stderr.write(`[h2a] ${verWarn}\n`);
           try {
             cwd = canonicalizeWorkspacePath(cwd);
@@ -7429,7 +7472,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           let launchOwnership: LaunchOwnership | undefined;
           if (opts.headless) {
             if (profile === "muse") cwd = realpathSync(cwd);
-            const runDir = join(cwd, ".h2a", "runs", label!);
+            const runDir = assertWorkPath(join(cwd, ".h2a", "runs", label!));
             if (profile === "muse") {
               try {
                 assertMuseRunDirectory(cwd, runDir);
@@ -8107,6 +8150,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             task,
             headless: opts.headless === true,
             originCwd: process.cwd(),
+            ...(!isRemote ? { jobScratchpad: process.env.H2A_SESSION_SCRATCHPAD ?? "" } : {}),
             depthBudget: recordedDepthBudget,
             ...(remoteTarget !== undefined ? { remoteTarget } : {}),
             ...(explicitCwd !== undefined ? { explicitCwd } : {}),
@@ -8143,6 +8187,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           task,
           headless: opts.headless === true,
           originCwd: process.cwd(),
+          ...(!isRemote ? { jobScratchpad: process.env.H2A_SESSION_SCRATCHPAD ?? "" } : {}),
           depthBudget: recordedDepthBudget,
           ...(remoteTarget !== undefined ? { remoteTarget } : {}),
           ...(explicitCwd !== undefined ? { explicitCwd } : {}),
@@ -8197,6 +8242,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             task,
             headless: opts.headless === true,
             originCwd: process.cwd(),
+            ...(!isRemote ? { jobScratchpad: process.env.H2A_SESSION_SCRATCHPAD ?? "" } : {}),
             depthBudget: recordedDepthBudget,
             ...(remoteTarget !== undefined ? { remoteTarget } : {}),
             ...(explicitCwd !== undefined ? { explicitCwd } : {}),
@@ -8341,10 +8387,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
   // unreadable log returns "" (→ no throttle). Bounded read for the tail only.
   const readJobLogTail = (job: RegistryEntry): string => {
     try {
-      const logPath = join(
-        jobDir(job.originCwd ?? process.cwd(), job.id),
-        "output.log",
-      );
+      const logPath = jobArtifactPath(job.originCwd ?? process.cwd(), job.id, "output.log", job.jobScratchpad);
       const full = readFileSync(logPath, "utf8");
       const lines = full.split(/\r?\n/);
       return lines
@@ -8459,7 +8502,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
       // → jobDir(originCwd)); a conductor running from a DIFFERENT cwd must read
       // it there, not at its own process.cwd() (which would always miss → force
       // `failed` on a successful exit). Same fix at every readJobResult site.
-      const result = readJobResult(job.originCwd ?? process.cwd(), job.id);
+      const result = readJobResult(job.originCwd ?? process.cwd(), job.id, undefined, job.jobScratchpad);
 
       // Reliability slice 1 — RATE-LIMIT detection for HEADLESS LOCAL jobs. A
       // headless job that finished with a NON-success result may have hit a
@@ -8505,7 +8548,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         const live = await listRemoteSessions(url);
         const liveIds = new Set(live.map((s) => s.id));
         for (const t of reconcileRemoteJobs(remoteJobs, liveIds, (j) =>
-          readJobResult(j.originCwd ?? process.cwd(), j.id),
+          readJobResult(j.originCwd ?? process.cwd(), j.id, undefined, j.jobScratchpad),
         )) {
           const advanced = advanceJob(t.id, t.to);
           // Drop the callback into the LOCAL inbox; `h2a bridge` carries it to
@@ -8528,7 +8571,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
     for (const id of sweepStaleJobs(listJobs(), {
       isJobLive: jobLive,
       hasResult: (j) =>
-        readJobResult(j.originCwd ?? process.cwd(), j.id) !== undefined,
+        readJobResult(j.originCwd ?? process.cwd(), j.id, undefined, j.jobScratchpad) !== undefined,
       maxAgeMs,
     })) {
       const advanced = advanceJob(id, "failed");
@@ -8692,7 +8735,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
       const live = jobLive(job);
       // H2 — the job's artifacts (result.json/output.log) live under its ORIGIN
       // cwd, not the cwd `jobs status` happens to run from.
-      const dir = jobDir(job.originCwd ?? process.cwd(), id);
+      const origin = job.originCwd ?? process.cwd();
       // awaiting-decision is a DISPLAY state (an unanswered decision.requested
       // for this job in the local h2a inbox), surfaced over the persisted state
       // for a still-running job. Best-effort: a missing/unreadable inbox is no
@@ -8718,8 +8761,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         `parent:  ${parentInstance(job) ?? "-"}`,
         `started: ${job.enrolledAt}`,
       ];
-      const resultPath = join(dir, "result.json");
-      const logPath = join(dir, "output.log");
+      const resultPath = jobArtifactPath(origin, id, "result.json", job.jobScratchpad);
+      const logPath = jobArtifactPath(origin, id, "output.log", job.jobScratchpad);
       if (existsSync(resultPath)) lines.push(`result:  ${resultPath}`);
       if (existsSync(logPath)) lines.push(`output:  ${logPath}`);
       process.stdout.write(`${lines.join("\n")}\n`);
@@ -8820,10 +8863,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         return;
       }
       // H2 — output.log lives under the job's ORIGIN cwd, not this process's cwd.
-      const logPath = join(
-        jobDir(job.originCwd ?? process.cwd(), id),
-        "output.log",
-      );
+      const logPath = jobArtifactPath(job.originCwd ?? process.cwd(), id, "output.log", job.jobScratchpad);
       if (existsSync(logPath)) {
         process.stdout.write(readFileSync(logPath, "utf8"));
         return;
@@ -9593,9 +9633,11 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         recordInjectionBestEffort(`tmux:${tmuxSessionName}`, instructionLine);
       }
       spawnSync("tmux", ["send-keys", "-t", pane, "-l", instructionLine], {
+        env: tmuxSocketEnv(),
         stdio: "ignore",
       });
       spawnSync("tmux", ["send-keys", "-t", pane, "Enter"], {
+        env: tmuxSocketEnv(),
         stdio: "ignore",
       });
       // F2: mark envelope processed so it does not re-fire on future passes.
@@ -10308,7 +10350,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               const prepared = prepareGatewayRetypeCommand(action.cmd, {
                 ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL!,
                 ANTHROPIC_AUTH_TOKEN: process.env.ANTHROPIC_AUTH_TOKEN!,
-              });
+              }, retypeEntry?.cwd);
               retypeCmd = prepared.command;
               cleanupRetypeEnv = prepared.cleanup;
             } catch (error) {
@@ -10320,7 +10362,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               restoreRetypeEnv();
             }
           } else {
-            retypeCmd = scrubbedRetypeCommand(action.cmd);
+            retypeCmd = scrubbedRetypeCommand(action.cmd, retypeEntry?.cwd);
           }
           const sessionId = retypeEntry?.id;
           const isAgyRetype =
@@ -12745,6 +12787,7 @@ export function projectAgentsForH2a(): ReturnType<typeof projectRemoteAgents> {
 }
 
 export { projectStatusForH2a };
+export { loadRegistry as readTempAuditRegistry } from "./registry.js";
 
 export { NativeTerminalClient } from "./native-terminal/client.js";
 export {
