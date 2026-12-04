@@ -314,7 +314,7 @@ describe("single tree state sign", () => {
     const p = panel(out, snapshot());
     p.handleInput("\x1b[A", NO_CLI);
     expect(rowWith(out, "ws-one", 0, true)).toContain("\x1b[7m  ▾ ws-one");
-    expect(rowWith(out, "ws-one · lead", 0, true)).toContain("\x1b[0m\x1b[44G✴️\x1b[47G\x1b[32m▶\x1b[0m");
+    expect(rowWith(out, "ws-one · lead", 0, true)).toContain("\x1b[0m\x1b[43G✴️\x1b[47G\x1b[32m▶\x1b[0m");
     expect(rowWith(out, "Alpha", 0, true)).toContain("\x1b[4m▾ Alpha");
     expect(rowWith(out, "ws-one")).not.toContain("[ici]");
     const { icons, labels } = iconizeRowTags(
@@ -417,6 +417,8 @@ describe("single tree state sign", () => {
 
   it.each(["left", "right"] as const)("places all CLI marks and signs in fixed columns on the %s", (side) => {
     const signCol = side === "left" ? 47 : 120;
+    // The row always keeps two cells free for the sign, so a mark drawn two
+    // cells wide never reaches the sign column.
     for (const vs16Width of [1, 2]) {
       const out = new FakeTtyOut(120, 32);
       panel(out, snapshot(), {
@@ -433,7 +435,7 @@ describe("single tree state sign", () => {
       ] as const) {
         const raw = rowWith(out, mission, 0, true);
         const signMove = `\x1b[${signCol}G`;
-        if (mark) expect(raw).toContain(`\x1b[${signCol - 3}G${mark}${signMove}`);
+        if (mark) expect(raw).toContain(`\x1b[${signCol - 4}G${mark}${signMove}`);
         expect(stripAnsi(raw.split(signMove)[1] ?? ""), raw).toBe(sign);
       }
     }
@@ -506,9 +508,11 @@ describe("single tree state sign", () => {
           expect(cells[signCol] ?? " ", name).toBe(sign);
           expect(cells[signCol + 1], name).toBeUndefined();
           if (marks.length === 0) return;
+          // Each mark owns two cells and one spare cell separates it from the
+          // sign, so the two reserved sign cells stay free.
           const slots = marks.flatMap((mark) => nonAsciiMarks.has(mark) ? [mark, mark] : [mark]);
-          expect(Array.from(cells.slice(signCol - slots.length - 1, signCol), (cell) => cell ?? " "), name)
-            .toEqual([...slots, " "]);
+          expect(Array.from(cells.slice(signCol - slots.length - 2, signCol), (cell) => cell ?? " "), name)
+            .toEqual([...slots, " ", " "]);
         };
 
         for (const [name, marks, ascii, sign] of cases) check(name, emoji ? marks : ascii, sign);
@@ -534,7 +538,8 @@ describe("single tree state sign", () => {
       glyphStyle: { emoji: true, monochrome: true, colors256: false },
     });
     const cells = paintCells(text, 10, new Set([cliMark]), advance);
-    expect(Array.from(cells.slice(25, 30), (cell) => cell ?? " ")).toEqual([" ", cliMark, cliMark, " ", "●"]);
+    expect(Array.from(cells.slice(24, 30), (cell) => cell ?? " "))
+      .toEqual([" ", cliMark, cliMark, " ", " ", "●"]);
   });
 
   it("keeps the sign in the last column with CLI emoji disabled by the environment", () => {
@@ -560,10 +565,11 @@ describe("single tree state sign", () => {
       decisions: [],
     }));
     const raw = rowWith(out, "Calibrate", 0, true);
-    const [before, marks] = raw.split("\x1b[44G");
+    const [before, marks] = raw.split("\x1b[43G");
     const fitted = stripAnsi(before!);
     expect(fitted).toMatch(/Calibrate x+… $/u);
-    expect(panelDisplayColumns(fitted)).toBe(43);
+    // The title stops one cell short of the mark: the sign keeps two cells.
+    expect(panelDisplayColumns(fitted)).toBe(41);
     expect(stripAnsi(marks ?? "")).toBe("✴️○");
   });
 

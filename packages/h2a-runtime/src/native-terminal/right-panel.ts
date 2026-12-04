@@ -560,6 +560,8 @@ export type RightPanelAction =
   | { type: "select-view"; view: RightPanelView }
   /** Suivi: show or hide the done and cancelled items (inc5-4 C). */
   | { type: "toggle-track-closed"; shown: boolean }
+  /** Suivi: a click on an item row selects it (inc5-4 C). */
+  | { type: "select-track-item"; index: number }
   | { type: "select-workspace"; groupKey: string; workspace: string }
   | { type: "toggle-workspace"; groupKey: string; workspace: string; expanded: boolean }
   | { type: "select-session"; index: number; sessionId?: string }
@@ -2192,6 +2194,12 @@ function rowMarkColumns(mark: string): number {
   return /^[ -~]$/.test(mark) ? 1 : 2;
 }
 
+/**
+ * Cells a sign can cover: a terminal may draw a text glyph such as `●` on two
+ * cells, so the row always keeps two cells free for its status sign.
+ */
+const SIGN_MARK_COLUMNS = 2;
+
 export function formatStatusRow(args: {
   panelStartCol: number;
   width: number;
@@ -2229,7 +2237,11 @@ export function formatStatusRow(args: {
     monochrome || !ansi ? text : `${ansi}${text}\x1b[0m`;
 
   const { icons, labels } = iconizeRowTags(tags, glyphStyle);
-  let rightIcons = icons.map((icon) => ({ ...icon, width: rowMarkColumns(icon.plain) }));
+  let rightIcons = icons.map((icon) => ({
+    ...icon,
+    width: rowMarkColumns(icon.plain),
+    col: 0 as number,
+  }));
   const cliMarkWidth = cliMark ? rowMarkColumns(cliMark) : 0;
   const foldStr = foldSymbol ? `${foldSymbol} ` : reserveFold ? "  " : "";
   const foldEndRelCol = foldSymbol ? indent.length + panelDisplayColumns(foldSymbol) : 0;
@@ -2238,7 +2250,7 @@ export function formatStatusRow(args: {
   const minGap = 1;
   const rightWidth = () => {
     const marksWidth = rightIcons.reduce((sum, icon) => sum + icon.width, cliMarkWidth);
-    return marksWidth + (marksWidth > 0 ? 2 : 1); // Gap (when marked) and state sign.
+    return marksWidth + (marksWidth > 0 ? 2 : 1) + SIGN_MARK_COLUMNS;
   };
   const availableLeft = () => width - minGap - rightWidth();
   const availableTitle = (suffix: string) =>
@@ -2254,18 +2266,42 @@ export function formatStatusRow(args: {
   // Paint clears the row first. Position each mark and the sign absolutely:
   // VTE can draw a two-cell grapheme while advancing only one cell.
   const signCol = panelStartCol + width - 1;
-  let markCol = signCol + 1 - rightWidth();
-  let marks = "";
+  let markCol = signCol + SIGN_MARK_COLUMNS - rightWidth();
   for (const icon of rightIcons) {
-    marks += `\x1b[${markCol}G${icon.styled}`;
+    icon.col = markCol;
     markCol += icon.width;
   }
-  if (cliMark) marks += `\x1b[${markCol}G${cliMark}`;
-  const state = `\x1b[${signCol}G${sign?.styled ?? applySgr(" ", rowSgr)}`;
   return {
-    text: applySgr(leftText + " ".repeat(gap), leftStyle) + marks + state,
+    text:
+      applySgr(leftText + " ".repeat(gap), leftStyle) +
+      rightIcons.map((icon) => `\x1b[${icon.col}G${icon.styled}`).join("") +
+      (cliMark ? `\x1b[${markCol}G${cliMark}` : "") +
+      `\x1b[${signCol}G${sign?.styled ?? applySgr(" ", rowSgr)}`,
     foldEndRelCol,
   };
+}
+
+/**
+ * Paint a row from absolute columns: segments are placed at their own column,
+ * then the text runs on from there, and `rest` is cut to the cells left
+ * before `reserved`. A mark whose advance the cursor reports short (VTE draws
+ * a two-cell glyph and advances one) never shifts what follows it.
+ */
+export function paintFromColumns(
+  panelStartCol: number,
+  width: number,
+  segments: ReadonlyArray<{ text: string; col: number }>,
+  rest: string,
+  reserved: number,
+): string {
+  let text = "";
+  let next = panelStartCol;
+  for (const segment of segments) {
+    text += `\x1b[${segment.col}G${segment.text}`;
+    next = segment.col + panelDisplayColumns(segment.text);
+  }
+  const room = Math.max(0, panelStartCol + width - reserved - next);
+  return text + truncateFit(rest, room, false);
 }
 
 function decisionListMatchForAgent(
@@ -2775,6 +2811,11 @@ export class RightPanelController {
 
   bottomView(): "decisions" | "track" {
     return this.#bottomView;
+  }
+
+  /** Index of the selected row of the bottom list (Suivi items included). */
+  selectedBottomIndex(): number {
+    return this.#selectedBottomIndex;
   }
 
   selectedScope(): RightPanelScopeInfo | undefined {
@@ -4525,7 +4566,7 @@ export class RightPanelController {
     }
 
     scopedItems.forEach((item, idx) => {
-      const isSelected = this.#focusZone === "bottom" && idx === this.#selectedBottomIndex;
+      const isSelected = idx === this.#selectedBottomIndex;
       const st = (item.realization ?? item.status).toLowerCase();
       let glyph = "○";
       let ansi = "\x1b[37m";
@@ -4545,12 +4586,27 @@ export class RightPanelController {
         scope.info.kind === "portfolio" && item.workspace
           ? ` (${formatWorkspaceRepoName(item.workspace)})`
           : "";
-      const fitted = truncate(`${glyph} [${badge}] ${item.title}${wsSuffix}`, width);
+      // The status sign and the badge sit at absolute columns, so the badge
+      // never drifts with the advance the terminal reports for the sign.
+      const fitted = paintFromColumns(
+        panelStartCol,
+        width,
+        [
+          { text: this.#styleSgr(glyph, ansi), col: panelStartCol },
+          {
+            text: this.#styleSgr(`[${badge}]`, idx >= openCount ? "\x1b[2m" : ansi),
+            col: panelStartCol + SIGN_MARK_COLUMNS + 1,
+          },
+        ],
+        ` ${item.title}${wsSuffix}`,
+        SIGN_MARK_COLUMNS,
+      );
       if (idx === openCount && closedCount > 0) rows.push(this.#closedTrackRow(width, closedCount));
       rows.push({
         text: isSelected && !this.#monochrome
           ? `\x1b[7m${fitted}\x1b[0m`
           : this.#styleSgr(fitted, idx >= openCount ? "\x1b[2m" : ansi),
+        hit: { type: "select-track-item", index: idx },
         isSelected,
       });
     });
@@ -6142,6 +6198,13 @@ export class RightPanelController {
         if (hit.type === "toggle-track-closed") {
           this.#focusZone = "bottom";
           return this.#toggleClosedTrack();
+        }
+        if (hit.type === "select-track-item") {
+          // A row clicked on its title takes the keyboard, so that the arrows
+          // then walk the visible items from there.
+          this.#focusZone = "bottom";
+          this.#selectedBottomIndex = hit.index;
+          return { dirty: true, selectionChanged: true, actions: [hit] };
         }
         if (hit.type === "select-decision") {
           this.#focusZone = "bottom";
