@@ -22,8 +22,27 @@
 
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
+import { hostname } from "node:os";
 import { basename } from "node:path";
+import { deriveWorkspaceId } from "../../identity.js";
+
+function readMachineId(): string {
+  for (const path of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
+    try {
+      const id = readFileSync(path, "utf8").trim();
+      if (id) return id;
+    } catch { /* try the next source */ }
+  }
+  return hostname() || "unknown-machine";
+}
+
+/** Resolve the workspace identity used by local presence and path-based governance. */
+export function resolveLocalWorkspace(path: string, workspaceHint?: string): { id: string; path: string } {
+  try { path = realpathSync(path); } catch { /* retain the supplied path */ }
+  const id = durableWorkspaceId(path) ?? workspaceHint ?? deriveWorkspaceId({ machineId: readMachineId(), path });
+  return { id, path };
+}
 
 // ---------------------------------------------------------------------------
 // Pure (unit-testable, no I/O)
