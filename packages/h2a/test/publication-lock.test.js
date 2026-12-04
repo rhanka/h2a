@@ -100,14 +100,24 @@ test("should release the startup election when its launcher is SIGKILLed", { tim
   } finally { await cleanup(); }
 });
 
-test("should admit only one owning host under simultaneous cross-process publication", { timeout: 8_000 }, async (t) => {
+test("should admit only one owning host under simultaneous cross-process publication", async (t) => {
   const f = fixture(), children = [];
   const cleanup = fixtureCleanup(t, f, children);
   let client;
   try {
     for (let i = 0; i < 2; i++) children.push(child(process.execPath, [entry, "--socket", f.path, "--generation", `publisher-${i}`,
       "--registry-path", join(f.root, "registry.json")], f.env));
-    const [loser, status] = await Promise.race(children.map(async c => [c, (await c.closed)[0]]));
+    // Each publisher reports either readiness or an exit. A double admission
+    // fails on two readiness receipts, without a wall-clock startup budget
+    // that also counts cold imports and descheduling on the shared runner.
+    const verdicts = await Promise.all(children.map(candidate => {
+      const exited = candidate.closed.then(([status]) => ({ candidate, status, published: false }));
+      const published = ready(candidate, '"kind":"h2a.native-terminal.ready"')
+        .then(() => ({ candidate, published: true }), () => exited);
+      return Promise.race([exited, published]);
+    }));
+    assert.equal(verdicts.filter(verdict => verdict.published).length, 1);
+    const { candidate: loser, status } = verdicts.find(verdict => !verdict.published);
     assert.equal(status, 3, loser.output().stderr);
     // Scenario 9 v5: the losing publisher sees the LIVE winner through the
     // active scan and gets the coded double-publication refusal.
@@ -115,7 +125,6 @@ test("should admit only one owning host under simultaneous cross-process publica
     assert.match(loser.output().stderr, /endpoint owned by a live older host/);
     const winner = children.find(c => c !== loser);
     assert.equal(winner.process.exitCode, null);
-    await ready(winner, '"kind":"h2a.native-terminal.ready"');
     client = await NativeTerminalClient.connect(f.path);
     assert.equal((await client.ping()).hostPid, winner.process.pid);
     assert.equal((await client.ping()).generation, `publisher-${children.indexOf(winner)}`);
