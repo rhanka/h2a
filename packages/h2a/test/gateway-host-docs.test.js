@@ -31,21 +31,17 @@ test("launch and review skills keep the vibe surface documented at runtime parit
   for (const profile of ["claude", "codex", "agy", "muse", "vibe"]) {
     assert.match(skill, new RegExp(`\\*\\*Profile\\*\\*.*\\b${profile}\\b`));
   }
-  // The vibe facts mirror the measured runtime behavior (agent-launch-args.ts,
-  // agent-launch.ts): direct Mistral provider, "required" rejected, headless
-  // rejected, model/effort are config concerns rather than launch argv.
-  // Muse headless is sanctioned (prompt file + --json + --approval-mode never);
-  // only Vibe still rejects headless.
   assert.match(skill, /Vibe \(Mistral Vibe CLI\) talks to the Mistral provider directly/);
   assert.match(skill, /AGY, Muse and Vibe use `"off"`, `"required"` is rejected for them/);
-  assert.match(skill, /Vibe rejects `true`/);
+  assert.match(skill, /defaults to `true` for Vibe builds/);
   assert.match(skill, /Muse maps `true` to `exec --prompt-file/);
-  assert.match(skill, /no launch-argv effect for `profile: "vibe"`/);
+  assert.match(skill, /exact configured model alias via `--model`/);
   // The harness review workflow can select and dispatch a vibe reviewer leg.
   const review = source("../skills/harness/review/SKILL.md");
   assert.match(review, /`profile: "claude"\|"codex"\|"vibe"`/);
   assert.match(review, /reviewer-host: claude\|codex\|vibe/);
   assert.match(review, /A vibe leg is always direct/);
+  assert.match(review, /Pass `headless: false` for an interactive review leg/);
   // The tracked integration status names vibe with its real wiring.
   const matrix = source("../../../docs/host-integration-matrix.md");
   assert.match(matrix, /^\| Vibe \| shipped\/rendered/m);
