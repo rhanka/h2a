@@ -1,8 +1,9 @@
+import { hasFixturePrefix } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 // Mutate only the private qualification copy; never mutate a running test/build.
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-if (!fs.realpathSync('.').startsWith('/tmp/mh-l3-qualification-')) throw Error('private_qualification_copy_required');
+if (!hasFixturePrefix(fs.realpathSync('.'), "mh-l3-qualification-")) throw Error('private_qualification_copy_required');
 const path = 'packages/h2a/src/runtime/upgrade/physical-installation.js';
 const compiled = path.replace('/src/', '/dist/'), file = 'packages/h2a/test/mh-l6-physical.test.js';
 const name = suffix => 'U07 should ' + suffix;

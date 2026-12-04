@@ -208,7 +208,7 @@ describe("resolveJobCwd (file-tree isolation, git mocked)", () => {
     expect(runGit).not.toHaveBeenCalled();
   });
 
-  it("a repo cwd gets a dedicated worktree under workspace-local .h2a/jobs/<id>/wt", () => {
+  it("a repo cwd gets a dedicated worktree under workspace-local tmp/.h2a-tmp/<id>/wt", () => {
     const mkdir = vi.fn();
     const runGit = vi.fn().mockReturnValue({ status: 0 });
     const r = resolveJobCwd("/repo", "job1", {
@@ -217,7 +217,7 @@ describe("resolveJobCwd (file-tree isolation, git mocked)", () => {
       mkdir,
     });
     const wt = jobDir("/repo", "job1") + "/wt";
-    expect(wt).toBe("/repo/.h2a/jobs/job1/wt");
+    expect(wt).toBe("/repo/tmp/.h2a-tmp/job1/wt");
     expect(r).toEqual({ runCwd: wt, isolated: true });
     expect(mkdir).toHaveBeenCalledWith(jobDir("/repo", "job1"));
     expect(runGit).toHaveBeenCalledWith(
@@ -234,7 +234,7 @@ describe("resolveJobCwd (file-tree isolation, git mocked)", () => {
         runGit: () => ({ status: 0 }),
         mkdir: () => {},
       }),
-    ).toThrow("refusing to create an automatic h2a worktree under /tmp");
+    ).toThrow("refusing work under /tmp");
   });
 
   it("a failed worktree add throws (never silently shares the cwd)", () => {

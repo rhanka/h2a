@@ -1,9 +1,9 @@
+import { scopedMkdtemp } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 /** Candidate packaging only. Hosted compilation is owned by cluster-mesh (L2). */
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync, readdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { tmpdir } from 'node:os';
 const kit = fileURLToPath(new URL('../packages/h2a/focus-kit/', import.meta.url));
 const root = join(kit, 'vue');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -28,7 +28,7 @@ if (process.argv.includes('--check')) {
   }
   const { build } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')));
   const { default: vue } = await import(pathToFileURL(join(root, 'node_modules/@vitejs/plugin-vue/dist/index.mjs')));
-  const staging = mkdtempSync(join(tmpdir(), 'focus-vue-'));
+  const staging = scopedMkdtemp('focus-vue-', process.cwd(), "tools");
   try {
     const result = await build({ root, configFile: false, plugins: [vue()],
       define: { 'process.env.NODE_ENV': JSON.stringify('production') }, resolve: { dedupe: ['vue'] },

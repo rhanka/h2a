@@ -84,6 +84,8 @@ export const CALLER_SESSION_MARKER_FAMILIES = {
       "H2A_NATIVE_FOREGROUND_ROLE",
       "H2A_MCP_READY_FILE",
       "H2A_MCP_READY_NONCE",
+      "H2A_ATTACH_RESET_RECEIPT",
+      "H2A_CLIENT_RECOVERY_GUARD_ACTIVE",
     ],
     prefixes: [],
   },

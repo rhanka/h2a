@@ -1,7 +1,7 @@
 import { chmodSync, chownSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { homedir, tmpdir, userInfo } from "node:os";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ALLOWED_ENV_VARS,
   buildIsolatedEnvironment,
@@ -31,6 +31,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   if (savedXdgRuntime === undefined) delete process.env.XDG_RUNTIME_DIR;
   else process.env.XDG_RUNTIME_DIR = savedXdgRuntime;
   if (savedHome === undefined) delete process.env.HOME;
@@ -46,6 +47,29 @@ describe("claude-code-cli-isolation", () => {
     expiresAt: Date.now() + 3600000,
     scopes: ["user:inference", "user:profile"],
   };
+
+  it("uses the session scratchpad or worktree for all three CLI temp variables", () => {
+    const worktree = join(TEST_SCRATCH, "worktree");
+    mkdirSync(join(worktree, ".git"), { recursive: true, mode: 0o700 });
+    vi.stubEnv("H2A_TEMP_WORKSPACE", worktree);
+    vi.stubEnv("H2A_TEMP_SCOPE", "test-session");
+
+    const scratchpad = join(TEST_SCRATCH, "scratchpad");
+    for (const [configuredScratchpad, base] of [[undefined, join(worktree, "tmp")], [scratchpad, scratchpad]] as const) {
+      vi.stubEnv("H2A_SESSION_SCRATCHPAD", configuredScratchpad);
+      const sandbox = createClaudeRunSandbox({ access: fakeAccess });
+      try {
+        const env = buildIsolatedEnvironment(sandbox);
+        expect(dirname(env.TMPDIR)).toBe(join(base, ".h2a-tmp", "test-session"));
+        expect([env.TMP, env.TEMP]).toEqual([env.TMPDIR, env.TMPDIR]);
+        expect(basename(env.TMPDIR)).toMatch(/^claude-/);
+        expect(sandbox.runDir.startsWith(process.env.XDG_RUNTIME_DIR + "/")).toBe(true);
+      } finally {
+        cleanClaudeRunSandbox(sandbox);
+      }
+      expect(existsSync(sandbox.tmpDir)).toBe(false);
+    }
+  });
 
   it("creates private 0700 directory tree and 0600 exclusive credential file without refresh token", () => {
     const sandbox = createClaudeRunSandbox({

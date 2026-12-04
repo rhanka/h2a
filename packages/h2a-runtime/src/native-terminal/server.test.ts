@@ -4,7 +4,7 @@ import { createPrivateTestDirectory, spawnIsolatedNative as spawn, spawnSyncIsol
 
 setupNativeTestEnvironment(afterAll);
 import { once } from "node:events";
-import { mkdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, rm, stat, unlink } from "node:fs/promises";
 import { createConnection, createServer, Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -15,6 +15,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { PtyHandle, PtySpawner } from "../pty.js";
 import type { DurableProcFrame } from "../proc-identity.js";
 import { resolveRegistryPath } from "../registry.js";
+import { scopedTempPath } from "../scoped-temp.mjs";
 import { NativeTerminalClient } from "./client.js";
 import {
   NativeTerminalHost,
@@ -1277,8 +1278,9 @@ describe("native terminal socket path limits", () => {
     expect(defaultNativeTerminalSocketPath({ XDG_RUNTIME_DIR: "/run/user/1000" }))
       .toBe("/run/user/1000/h2a-nt/native-terminal.sock");
     const fallback = defaultNativeTerminalSocketPath({});
-    expect(fallback.startsWith(join(tmpdir(), "h2a-nt-"))).toBe(true);
-    expect(fallback.endsWith("/native-terminal.sock")).toBe(true);
+    const systemRuntime = process.getuid ? `/run/user/${process.getuid()}` : undefined;
+    const directory = systemRuntime && existsSync(systemRuntime) ? join(systemRuntime, "h2a-nt") : scopedTempPath(process.cwd(), "nt");
+    expect(fallback).toBe(join(directory, "native-terminal.sock"));
     expect(Buffer.byteLength(fallback)).toBeLessThanOrEqual(limit);
   });
 

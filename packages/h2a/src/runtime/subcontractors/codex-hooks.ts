@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { isAbsolute, relative, sep } from "node:path";
 import { createInterface } from "node:readline";
+import { scopedLaunchEnv } from "../scoped-temp.mjs";
 
 export type CodexHook = Record<string, unknown> & {
   key: string;
@@ -29,7 +30,11 @@ export function hookDefinition(hook: CodexHook): Record<string, unknown> {
 }
 
 async function codexRpc<T>(workspace: string, run: (call: (method: string, params: unknown) => Promise<unknown>) => Promise<T>): Promise<T> {
-  const client = spawn("codex", ["app-server"], { cwd: workspace, stdio: ["pipe", "pipe", "ignore"] });
+  const client = spawn("codex", ["app-server"], {
+    cwd: workspace,
+    stdio: ["pipe", "pipe", "ignore"],
+    env: { ...process.env, ...scopedLaunchEnv(process.env, workspace, "subcontractor-hooks") },
+  });
   const lines = createInterface({ input: client.stdout, crlfDelay: Infinity });
   let sequence = 0;
   let received = 0;

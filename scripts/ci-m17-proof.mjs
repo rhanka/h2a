@@ -1,3 +1,4 @@
+import { assertWorkPath } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 // Run exactly the original M17 case under D16 confinement; publish acceptance
 // on the host ONLY after real unmount and host cleanup (N3).
 import assert from 'node:assert/strict';
@@ -54,7 +55,7 @@ if (process.argv[2] === 'run') {
   const stateRel = process.env.H2A_TEST_M17_STATE_REL;
   const state = stateRel
     ? join(receipt.root, stateRel)
-    : fs.mkdtempSync(join(tmpdir(), 'm17-ci-run-'));
+    : fs.mkdtempSync(join(assertWorkPath(tmpdir()), 'm17-ci-run-'));
   fs.mkdirSync(state, { recursive: true, mode: 0o700 });
   const ledger = join(state, 'children.jsonl'), hook = join(state, 'owned-process.mjs');
   const ownedRows = () =>

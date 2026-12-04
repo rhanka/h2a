@@ -175,8 +175,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p -m 0700 "$HOME/.cache-tmp/h2a-test"
-          DIR="$(mktemp -d "$HOME/.cache-tmp/h2a-test/run-XXXXXX")"
+          DIR="$(node --input-type=module -e 'import { scopedMkdtemp } from "./packages/h2a-runtime/src/scoped-temp.mjs"; console.log(scopedMkdtemp("run-", process.cwd(), "ci-tests", ""))')"
           echo "TMPDIR=$DIR" >> "$GITHUB_ENV"
           echo "TMP=$DIR" >> "$GITHUB_ENV"
           echo "TEMP=$DIR" >> "$GITHUB_ENV"
@@ -410,6 +409,25 @@ jobs:
           fi
           echo "RELEASE_VERSION=$tag_version" >> "$GITHUB_ENV"
           echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+
+      # The ONE place where "this version is already on npm" is a FAILURE, and
+      # the reason the PR paths never need to fail on it: npm only receives a
+      # publication from here. A version that already EXISTS at the dist-tag
+      # this release would use is a REPUBLISH — refused before any `npm
+      # publish`. A version merely superseded by a newer release is the
+      # backfill/idempotent-rerun case and is reported, not refused.
+      # scripts/check-publish-version.mjs owns both decisions; the PR mirror
+      # (publish-rehearsal.yml) runs the same script with --mode pr, where
+      # equality is informational by design.
+      - name: Refuse to republish an existing version (release path)
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          for name in track h2a-runtime h2a h2a-cli focus; do
+            args+=(--package "@sentropic/${name}@$(node -p "require('./packages/${name}/package.json').version")")
+          done
+          node scripts/check-publish-version.mjs --mode release "${args[@]}"
 
       # Published first: @sentropic/track is a runtime dependency of
       # @sentropic/h2a, so its lockstep version must exist on the registry

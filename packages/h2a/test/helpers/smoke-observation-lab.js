@@ -6,6 +6,7 @@ import { join, dirname, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
+import { scopedTempDir } from '../../../h2a-runtime/src/scoped-temp.mjs'
 
 // Execute the smoke's complete orchestration. Only OS/packaged dependencies
 // are simulated. Assertions below observe their effects, not source tokens.
@@ -35,7 +36,7 @@ export async function observeSmoke(source, scriptPath, options = {}) {
   let resolvedFocusManifest
   let resolvedNestedFocusManifest = null
   let polls = 0
-  const fakeProcess = { ...process, argv: ['node', scriptPath, ...(options.prebuilt ? ['--tarballs', prebuilt] : [])], execPath: process.execPath,
+  const fakeProcess = { ...process, argv: ['node', scriptPath, ...(options.prebuilt ? ['--tarballs', prebuilt] : [])], execPath: process.execPath, cwd: () => root,
     env: { HOME: root, XDG_RUNTIME_DIR: root }, exit: (code) => { throw new Error(`premature exit ${code}`) } }
   const spawnSync = (command, args, spawnOptions) => {
     if (command === process.execPath && String(args[0]).endsWith("/scripts/pack-candidate.mjs")) {
@@ -202,9 +203,9 @@ export async function observeSmoke(source, scriptPath, options = {}) {
     .replace(/\bimport\(/g, 'loadModule(')
     .replaceAll('20_000', '200').replaceAll('30_000', '200')
   const deps = { spawn, spawnSync, createConnection, once, existsSync: (path) => path === '/etc/machine-id' || fs.existsSync(path),
-    mkdirSync: fs.mkdirSync, mkdtempSync: (prefix) => fs.mkdtempSync(join(root, prefix.split('/').at(-1))),
+    mkdirSync: fs.mkdirSync, scopedMkdtemp: (prefix, cwd, scope) => fs.mkdtempSync(join(scopedTempDir(cwd, scope, root), prefix)),
     readFileSync, readdirSync: fs.readdirSync, rmSync: fs.rmSync, writeFileSync: fs.writeFileSync,
-    tmpdir: () => root, dirname, join, resolve, fileURLToPath, pathToFileURL, createHash,
+    dirname, join, resolve, fileURLToPath, pathToFileURL, createHash,
     process: fakeProcess, loadModule, setTimeout: timer, clearTimeout, console: { log: () => {} } }
   try {
     await new AsyncFunction(...Object.keys(deps), code)(...Object.values(deps))

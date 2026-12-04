@@ -159,6 +159,7 @@ test('bulk producer runs every case and seals only after successful execution an
       'scripts/m17-ci-evidence.mjs','scripts/ci-m17-proof.mjs','scripts/ci-m17-temp.mjs','scripts/test-sandbox.mjs','scripts/test-sandbox-contract.mjs',
       'scripts/run-node-tests.mjs','scripts/node-evidence-reporter.mjs','scripts/cleanse-contract-ledger.mjs','scripts/test-execution-evidence.mjs','scripts/test-inventory.mjs',
       'scripts/ci-owned-process.mjs','packages/h2a/test/helpers/native-isolation.js','packages/h2a/test/helpers/native-isolation-core.js',
+      'packages/h2a-runtime/src/scoped-temp.mjs','scripts/historical-test-ref.mjs',
       '.github/workflows/ci.yml','.github/workflows/node-qualification.yml','packages/h2a/test/bulk-ci-evidence.test.js',
       ...['image','wire','formats','schemas'].map(n=>`packages/h2a/src/runtime/handover/${n}.js`)]) {
       fs.mkdirSync(join(root,file,'..'),{recursive:true});fs.copyFileSync(join(source,file),join(root,file));
