@@ -299,6 +299,8 @@ describe("right panel keyboard", () => {
     expect(panel.view).toBe("decisions");
     expect(panel.slashPrompt()).toBeUndefined();
 
+    expect(panel.handleInput("/c", { cliMouseEnabled: false }).actions[0]).toMatchObject({ type: "open-chat" });
+
     panel.handleInput("/", { cliMouseEnabled: false });
     panel.handleInput("z", { cliMouseEnabled: false });
     expect(panel.notice()).toBe("commande inconnue : /z");
