@@ -196,19 +196,24 @@ export function createCentralProtocolServer(
     CallToolRequestSchema,
     async (request, extra): Promise<CallToolResult> => {
       try {
+        const { name, arguments: args } = request.params;
+        const markActivity = () => {
+          for (const session of mcp.sessions.list()) mcp.sessions.markActivity(session.sessionId);
+        };
+        if (isBrowserTool(name)) {
+          if (!browser) return browserDisabled();
+          const headers = extra.requestInfo?.headers;
+          const authenticated = () => !extra.signal.aborted && browser.authenticate(headers);
+          if (authenticated()) markActivity();
+          // HTTP drain counts the call. Browser intents are persisted by the
+          // driver, and leased Chromium state is disposed on generation loss.
+          return browser.view.call(name, args ?? {}, authenticated);
+        }
         const invoke = typeof participant.callAsync === "function"
           ? (fn: () => Promise<CallToolResult>) => participant.callAsync(fn)
           : (fn: () => Promise<CallToolResult>) => participant.call(fn);
         return await invoke(async () => {
-          for (const session of mcp.sessions.list()) mcp.sessions.markActivity(session.sessionId);
-          const { name, arguments: args } = request.params;
-          // Browser authority is the authenticated shim and its live identity,
-          // independently of the registry's fixed local coordination principal.
-          if (isBrowserTool(name)) {
-            if (!browser) return browserDisabled();
-            const headers = extra.requestInfo?.headers;
-            return browser.view.call(name, args ?? {}, () => !extra.signal.aborted && browser.authenticate(headers));
-          }
+          markActivity();
           return centralToolResult(mcp, name, args ?? {}, connection);
         });
       } catch (error) {
@@ -884,6 +889,7 @@ function createCentralApp(
           if (headers?.["x-h2a-auth-attachment-id"] !== logicalId) return false;
           try {
             transports.admit(logicalId, Number(headers["x-h2a-auth-transport-epoch"]));
+            participant.manager.registry.assertOwner(participant.token);
             return true;
           } catch { return false; }
         }
