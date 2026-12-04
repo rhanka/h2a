@@ -7,6 +7,7 @@ import {
   collapsedPasteMatches,
   countOccurrences,
   deliverInitialPrompt,
+  exitedLaunchReport,
   detectCollapsedPaste,
   detectHostModal,
   isClaudeLongContextConfirm,
@@ -843,4 +844,299 @@ describe("readiness lost before paste",()=>{
   expect(calls.pastes).toEqual([]);
   expect(calls.submits).toBe(0);
  });
+});
+
+// ---------------------------------------------------------------------------
+// Vibe interactive launches, 2026-04-12. Two measured defects on the SAME
+// launch shape (profile vibe, background, not headless):
+//   - the composer was hidden behind the sidecar's own log lines, so the brief
+//     "never appeared in the composer";
+//   - with the sidecar off, the agent exited and the launch reported
+//     "tmux capture-pane failed" plus a surviving partial session.
+// These cases pin the OBSERVATIONS, not the wording of the fix.
+// ---------------------------------------------------------------------------
+
+/** Vibe's drawn composer: a `>` line above its status chrome. */
+const VIBE_COMPOSER = `╭──────────────────────────────────────────────╮
+│ Vibe                                         │
+╰──────────────────────────────────────────────╯
+>
+  shift+tab to cycle · ? for shortcuts · deepseek-4.1-flash`;
+
+/** What Vibe draws before its composer exists (welcome panel only). */
+const VIBE_WELCOME_ONLY = `╭──────────────────────────────────────────────╮
+│ Vibe                                         │
+│ Starting session…                            │
+╰──────────────────────────────────────────────╯`;
+
+/** The sidecar's mcp-serve output, drawn OVER the agent pane. */
+const SIDECAR_OVERDRAW = `[h2a] mcp-serve listening on ~/h2a-workspace/.h2a
+[h2a] mcp-serve heartbeat ok`;
+
+describe("Vibe composer readiness (bounded wait)", () => {
+  it("should wait for the Vibe composer instead of typing into a drawn welcome panel", () => {
+    const pasted: string[] = [];
+    let captures = 0;
+    let composerText = "";
+    let submitted = false;
+    let clock = 0;
+    const deps: PromptDeliveryDeps = {
+      // The first six reads show only the welcome panel, then Vibe draws its
+      // composer. Typing before that is what lost the brief.
+      capturePane: () => {
+        captures += 1;
+        if (captures <= 6) return VIBE_WELCOME_ONLY;
+        // The composer REPAINTS what it holds, one line below the `>` marker.
+        return composerText === ""
+          ? VIBE_COMPOSER
+          : `${VIBE_COMPOSER}\n${composerText}`;
+      },
+      clearComposer: () => {
+        composerText = "";
+        return true;
+      },
+      pasteBlock: (_pane, text) => {
+        pasted.push(text);
+        composerText = text;
+        return true;
+      },
+      submit: () => {
+        submitted = true;
+        composerText = "";
+        return true;
+      },
+      // A submitted request is real work: the tree keeps burning CPU.
+      cpuMs: () => (submitted ? 10 + clock * 2 : 10),
+      sleep: () => undefined,
+      now: () => (clock += 50),
+    };
+
+    const result = deliverInitialPrompt("vibe", "brief text", deps, {
+      profile: "vibe",
+      timeoutMs: 30_000,
+      quietMs: 100,
+      pollMs: 50,
+    });
+
+    expect(result.state).toBe("working");
+    // Typed ONCE, and only after the composer existed.
+    expect(pasted).toEqual(["brief text"]);
+    expect(captures).toBeGreaterThan(6);
+  });
+
+  it("should never type when Vibe never draws a composer within the budget", () => {
+    const pasted: string[] = [];
+    const deps: PromptDeliveryDeps = {
+      capturePane: () => VIBE_WELCOME_ONLY,
+      clearComposer: () => true,
+      pasteBlock: (_pane, text) => {
+        pasted.push(text);
+        return true;
+      },
+      submit: () => true,
+      cpuMs: () => 10,
+      sleep: () => undefined,
+      now: (() => {
+        let clock = 0;
+        return () => (clock += 1_000);
+      })(),
+    };
+
+    const result = deliverInitialPrompt("vibe", "brief text", deps, {
+      profile: "vibe",
+      timeoutMs: 3_000,
+      quietMs: 100,
+      pollMs: 50,
+    });
+
+    expect(result.state).toBe("undelivered");
+    expect(pasted).toEqual([]);
+  });
+});
+
+describe("agent exit while delivering", () => {
+  it("should report the session exit and Vibe's exit output, not a pane read failure", () => {
+    const deps: PromptDeliveryDeps = {
+      // The session ended: tmux can no longer capture the pane at all.
+      capturePane: () => undefined,
+      clearComposer: () => true,
+      pasteBlock: () => true,
+      submit: () => true,
+      cpuMs: () => undefined,
+      sleep: () => undefined,
+      now: (() => {
+        let clock = 0;
+        return () => (clock += 10);
+      })(),
+      sessionAlive: () => false,
+      exitedOutput: () => "Error: MISTRAL_API_KEY is not set\nvibe exited (code 1)",
+    };
+
+    const result = deliverInitialPrompt("vibe", "brief text", deps, {
+      profile: "vibe",
+      timeoutMs: 30_000,
+    });
+
+    expect(result.state).toBe("exited");
+    if (result.state !== "exited") throw new Error("expected an exit report");
+    expect(result.reason).toContain("exited");
+    // Vibe's own last screen, not a capture-pane complaint.
+    expect(result.capture).toContain("MISTRAL_API_KEY is not set");
+    expect(result.reason).not.toContain("capture-pane");
+  });
+
+  it("should still name the pane read failure when the session is alive", () => {
+    const deps: PromptDeliveryDeps = {
+      capturePane: () => undefined,
+      clearComposer: () => true,
+      pasteBlock: () => true,
+      submit: () => true,
+      cpuMs: () => undefined,
+      sleep: () => undefined,
+      now: (() => {
+        let clock = 0;
+        return () => (clock += 10);
+      })(),
+      sessionAlive: () => true,
+    };
+
+    const result = deliverInitialPrompt("vibe", "brief text", deps, {
+      profile: "vibe",
+      timeoutMs: 30_000,
+    });
+
+    expect(result.state).toBe("undelivered");
+    expect(result.state === "undelivered" && result.reason).toContain("capture-pane failed");
+  });
+
+  it("should report the exit when the host dies right after the paste", () => {
+    let captures = 0;
+    const deps: PromptDeliveryDeps = {
+      capturePane: () => {
+        captures += 1;
+        // Ready, then the paste lands and the pane becomes unreadable.
+        if (captures <= 4) return VIBE_COMPOSER;
+        return undefined;
+      },
+      clearComposer: () => true,
+      pasteBlock: () => true,
+      submit: () => true,
+      cpuMs: () => 10,
+      sleep: () => undefined,
+      now: (() => {
+        let clock = 0;
+        return () => (clock += 100);
+      })(),
+      sessionAlive: () => false,
+      exitedOutput: () => "fatal: out of memory",
+    };
+
+    const result = deliverInitialPrompt("vibe", "brief text", deps, {
+      profile: "vibe",
+      timeoutMs: 30_000,
+      quietMs: 100,
+      pollMs: 50,
+      landedMs: 8_000,
+    });
+
+    expect(result.state).toBe("exited");
+    expect(result.state === "exited" && result.capture).toContain("out of memory");
+  });
+});
+
+describe("sidecar overdraw", () => {
+  it("should not treat the sidecar's log lines as a Vibe composer", () => {
+    // The reported last screen: sidecar output over the agent pane, no composer.
+    const deps: PromptDeliveryDeps = {
+      capturePane: () => `${VIBE_WELCOME_ONLY}\n${SIDECAR_OVERDRAW}`,
+      clearComposer: () => true,
+      pasteBlock: () => true,
+      submit: () => true,
+      cpuMs: () => 10,
+      sleep: () => undefined,
+      now: (() => {
+        let clock = 0;
+        return () => (clock += 1_000);
+      })(),
+    };
+
+    const result = deliverInitialPrompt("vibe", "brief text", deps, {
+      profile: "vibe",
+      timeoutMs: 3_000,
+      quietMs: 100,
+      pollMs: 50,
+    });
+
+    expect(result.state).toBe("undelivered");
+  });
+});
+
+// Vibe 3.2.0, captured on a real pane (120 columns, no key sent): the update
+// modal is drawn BEFORE the composer, with "Update now" as the first choice.
+const VIBE_UPDATE_MODAL = `
+                         ┌────────────────────────────────────────────────────────────────────┐
+                         │                                                                    │
+                         │                   A new Vibe release is available                  │
+                         │                            3.2.0 → 3.2.1                           │
+                         │                                                                    │
+                         │            Update now      Continue with current version           │
+                         │                                                                    │
+                         │                      ←→ navigate  Enter select                     │
+                         │                                                                    │
+                         │                                                                    │
+                         └────────────────────────────────────────────────────────────────────┘
+`;
+
+describe("Vibe update modal before the composer", () => {
+  it("should refuse at once, name the modal and its documented remedy, and send no key", () => {
+    const sent: string[] = [];
+    let clock = 0;
+    const deps: PromptDeliveryDeps = {
+      capturePane: () => VIBE_UPDATE_MODAL,
+      clearComposer: () => { sent.push("clear"); return true; },
+      pasteBlock: () => { sent.push("paste"); return true; },
+      submit: () => { sent.push("submit"); return true; },
+      cpuMs: () => 10,
+      sleep: (ms) => { clock += ms; },
+      now: () => clock,
+      sessionAlive: () => true,
+    };
+
+    const result = deliverInitialPrompt("vibe", "brief text", deps, { profile: "vibe" });
+
+    expect(result.state).toBe("host-modal");
+    if (result.state !== "host-modal") throw new Error("expected a host-modal refusal");
+    expect(result.code).toBe("cli-update-modal-blocking");
+    expect(result.reason).toContain("A new Vibe release is available");
+    expect(result.hint).toContain("vibe update");
+    expect(result.hint).toContain("enable_update_checks = false");
+    // FAST: the 90 s readiness budget is never spent waiting for a composer.
+    expect(clock).toBeLessThan(1_000);
+    // Never answered for the operator: Enter would select "Update now".
+    expect(sent).toEqual([]);
+    // The last screen shown to the operator carries the choices it is stuck on.
+    expect(result.capture).toContain("Update now");
+  });
+});
+
+describe("report of an agent that exited before its brief", () => {
+  const base = { slug: "lane", sessionName: "h2a-lane", reason: "the agent session exited", capture: "boom", waitedMs: 1_200 };
+
+  it("should report a stop that could not be confirmed as NOT stopped", () => {
+    const report = exitedLaunchReport({ ...base, stopped: false });
+
+    expect(report.json.stopped).toBe(false);
+    expect(report.stderr).toContain("could NOT be confirmed");
+    expect(report.stderr).toContain("h2a stop lane --reason failed-launch");
+    expect(report.stderr).not.toContain("nothing is left running");
+  });
+
+  it("should claim that nothing is left running only when the cleanup confirmed it", () => {
+    const report = exitedLaunchReport({ ...base, stopped: true });
+
+    expect(report.json).toMatchObject({ kind: "h2a.run.failure", state: "exited", launchId: "lane",
+      stopped: true, retrySafe: false, exit: { captured: true, output: "boom" } });
+    expect(report.stderr).toContain("nothing is left running for lane");
+    expect(report.stderr).not.toContain("WARNING");
+  });
 });

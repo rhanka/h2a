@@ -62,4 +62,22 @@ describe("launch guard lifecycle", () => {
       expect(JSON.parse(readFileSync(join(directory, "launch.json"), "utf8")).state).toBe("stopped");
     } finally { rmSync(directory, { recursive: true, force: true }); }
   });
+
+  it("should record a launch as stopped once its absent tmux session was released from ownership", () => {
+    // The launcher releases an owned tmux session that is provably gone before
+    // it asks the guard to stop: the guard's pane-and-pid fence cannot attest a
+    // pane that no longer exists, and would otherwise record "cleanup-failed".
+    const directory = mkdtempSync(join(tmpdir(), "launch-guard-test-"));
+    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), unref() {} });
+    try {
+      const guard = startLaunchGuard(directory, { host: "tmux", sessions: [
+        { name: "h2a-lane", pane: "%7", pid: 4242 },
+      ] }, (() => child) as never);
+      guard.own({ host: "tmux", sessions: [] });
+      expect(guard.stop()).toBe(true);
+      const receipt = JSON.parse(readFileSync(join(directory, "launch.json"), "utf8"));
+      expect(receipt.state).toBe("stopped");
+      expect(receipt.ownership.sessions).toEqual([]);
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  });
 });
