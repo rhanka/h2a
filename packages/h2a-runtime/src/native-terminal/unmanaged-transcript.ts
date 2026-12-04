@@ -130,6 +130,26 @@ function transcriptName(tool: string, path: string): boolean {
   return tool === "claude" && /^[a-z0-9][a-z0-9_-]*\.jsonl$/i.test(name);
 }
 
+/** A Codex sub-agent thread has its own rollout, and its header names the root session. */
+function codexChildRollout(path: string, roots: readonly string[]): boolean {
+  const meta = obj(header(path, roots).payload);
+  return typeof meta.id === "string" && typeof meta.session_id === "string" && meta.session_id !== meta.id;
+}
+
+/** Codex and Muse IDs are UUIDv7: their first 48 bits are the creation time in milliseconds. */
+function idTime(id: string | undefined): number | undefined {
+  const hex = /^([\da-f]{8})-([\da-f]{4})-7[\da-f]{3}-[\da-f]{4}-[\da-f]{12}$/i.exec(id ?? "");
+  return hex ? Number.parseInt(hex[1]! + hex[2]!, 16) : undefined;
+}
+
+/** Codex names the file after the conversation and Muse its directory: skip the others unread. */
+function namedFor(tool: string, path: string, id: string | undefined, started: number | undefined): boolean {
+  if (tool !== "codex" && tool !== "muse") return true;
+  if (id) return tool === "codex" ? basename(path).endsWith(`-${id}.jsonl`) : basename(dirname(path)) === id;
+  const born = idTime(tool === "codex" ? basename(path, ".jsonl").slice(-36) : basename(dirname(path)));
+  return born === undefined || started === undefined || Math.abs(born - started) <= MATCH_WINDOW_MS + 2_000;
+}
+
 function sourceAt(path: string, format: Source["format"], roots: readonly string[], viaProcessFd = false): Source | undefined {
   return withTranscriptFile(path, roots, (_fd, stat) => ({ path, format, roots, viaProcessFd, dev: stat.dev, ino: stat.ino }), viaProcessFd);
 }
@@ -165,6 +185,8 @@ function procSources(row: UnmanagedLiveSession, base: string, roots: readonly st
       if (transcriptName(row.tool, target) && inTranscriptStore(target, roots)) {
         // Claude may hold both the main transcript and a child's file open.
         if (row.tool === "claude" && !roots.includes(dirname(target))) return;
+        // One Codex process writes the root rollout and one per sub-agent thread.
+        if (row.tool === "codex" && codexChildRollout(target, roots)) return;
         if (row.tool === "muse" && !roots.some((root) => target.slice(root.length + 1).split("/").length === 5)) return;
         const candidate = sourceAt(path, sourceFormat(target), roots, true);
         if (!candidate) return;
@@ -185,11 +207,11 @@ function procSources(row: UnmanagedLiveSession, base: string, roots: readonly st
   };
 }
 
-function usingEntries(path: string, visit: (name: string, directory: boolean) => void, deadline: number): boolean {
+function usingEntries(path: string, visit: (name: string, directory: boolean) => void, deadline: number, limit = 2_048): boolean {
   const dir = (() => { try { return opendirSync(path); } catch { return undefined; } })();
   if (!dir) return true;
   try {
-    for (let count = 0; count < 2_048 && performance.now() < deadline; count += 1) {
+    for (let count = 0; count < limit && performance.now() < deadline; count += 1) {
       const entry = dir.readSync();
       if (!entry) return true;
       if (entry.isFile() || entry.isDirectory() || entry.isSymbolicLink()) visit(entry.name, entry.isDirectory());
@@ -209,7 +231,8 @@ function metadata(tool: string, path: string, roots: readonly string[]): { id?: 
     tool === "claude" ? (r) => typeof r.cwd === "string" && typeof r.sessionId === "string" : undefined);
   const payload = obj(record.payload ?? record.data ?? record.session);
   const meta = { ...record, ...payload };
-  const id = string(meta.session_id, meta.sessionId, meta.id);
+  // A Codex sub-agent header carries its own `id` and the root `session_id`.
+  const id = string(tool === "codex" ? meta.id : undefined, meta.session_id, meta.sessionId, meta.id);
   const cwd = string(meta.cwd, meta.workdir, meta.working_directory, meta.workingDirectory, meta.projectPath,
     meta.workspaceRoot, obj(meta.environment).working_directory, obj(meta.workspace).cwd) ??
     (isAgyChat(tool) ? headerProjectRoot(path, roots) : undefined);
@@ -299,11 +322,15 @@ function discover(
   const deadline = performance.now() + 110;
   const matches: Source[] = [];
   let complete = true;
+  // A name check costs no read, so a busy day of a dated store still fits.
+  const dated = tool === "codex" || tool === "muse";
+  const born = id ? idTime(id) : started;
   function consider(path: string): void {
     const info = metadata(tool, path, roots);
     if (info.cwd !== cwd) return;
     if (id ? info.id !== id : (started === undefined || info.started === undefined ||
         info.started < started - 1_000 || info.started > started + MATCH_WINDOW_MS)) return;
+    if (tool === "codex" && !id && codexChildRollout(path, roots)) return;
     const source = sourceAt(path, sourceFormat(path), roots);
     if (source) matches.push(isAgyChat(tool) && info.id ? { ...source, conversationId: info.id } : source);
   }
@@ -312,8 +339,8 @@ function discover(
     complete = usingEntries(dir, (name, directory) => {
       const path = join(dir, name);
       if (directory && depth > 0) visit(path, depth - 1);
-      else if (!directory && transcriptName(tool, path)) consider(path);
-    }, deadline) && complete;
+      else if (!directory && transcriptName(tool, path) && namedFor(tool, path, id, started)) consider(path);
+    }, deadline, dated ? 16_384 : 2_048) && complete;
   }
 
   if (tool === "claude" && parentId && id && SAFE_ID.test(parentId) && SAFE_ID.test(id)) {
@@ -330,8 +357,8 @@ function discover(
   } else {
     for (const root of roots) {
       if (tool === "claude" && id) consider(join(root, `${id}.jsonl`));
-      else if ((tool === "codex" || tool === "muse") && !id && started !== undefined && basename(root) === "sessions") {
-        for (const day of dateDirectories(started)) visit(join(root, day), 1);
+      else if (dated && born !== undefined && basename(root) === "sessions") {
+        for (const day of dateDirectories(born)) visit(join(root, day), 1);
       } else if (id || tool !== "codex" || basename(root) !== "archived_sessions") {
         visit(root, tool === "claude" ? 0 : 4);
       }

@@ -197,6 +197,48 @@ describe("unmanaged transcript sources", () => {
     });
   });
 
+  it("binds a Codex process to its root rollout while its sub-agent rollouts are open", () => {
+    const { base, cwd, home, reader } = fixture("codex");
+    const rollout = (id: string, time: string, text: string) => {
+      const path = join(home, ".codex/sessions/2026/02/05", `rollout-2026-02-05T12-00-01-${id}.jsonl`);
+      write(path, jsonl(
+        { type: "session_meta", payload: { id, session_id: "root-a", cwd, timestamp: time } },
+        { type: "response_item", payload: { type: "message", role: "assistant", content: text } },
+      ));
+      return path;
+    };
+    // The root session began before this process (a resumed run): only its open descriptor binds it.
+    const open = [rollout("root-a", new Date(started - 60_000).toISOString(), "Root thread"), rollout("child-b", timestamp, "Sub-agent thread")];
+    mkdirSync(join(base, "fd"));
+    open.forEach((path, index) => {
+      symlinkSync(path, join(base, "fd", String(index + 7)));
+      write(join(base, "fdinfo", String(index + 7)), "flags:\t0102001\n");
+    });
+    expect(reader.refresh(0)).toEqual({ messages: ["Assistant · Root thread"], reason: "" });
+    // By conversation ID the file name selects the rollout; a child header repeats the root session ID.
+    const byId = (conversationId: string) => new UnmanagedTranscript({ tool: "codex", cwd, conversationId }, { home }).refresh(0);
+    expect(byId("root-a")).toEqual({ messages: ["Assistant · Root thread"], reason: "" });
+    expect(byId("child-b").messages).toEqual(["Assistant · Sub-agent thread"]);
+  });
+
+  it("finds a dated Codex or Muse conversation from the creation time in its ID", () => {
+    const { cwd, home } = fixture("codex");
+    const born = started + 1_500;
+    const id = `${born.toString(16).padStart(12, "0").replace(/^(.{8})/, "$1-")}-7000-8000-00000000000a`;
+    const meta = { type: "session_meta", payload: { id, session_id: id, cwd, timestamp } };
+    const say = (text: string) => ({ type: "response_item", payload: { type: "message", role: "assistant", content: text } });
+    write(join(home, ".codex/sessions/2026/02/05", `rollout-2026-02-05T12-00-01-${id}.jsonl`), jsonl(meta, say("Dated rollout")));
+    // Another day is never opened: the ID already names the day of the conversation.
+    write(join(home, ".codex/sessions/2025/01/01", `rollout-2025-01-01T00-00-00-${id}.jsonl`), jsonl(meta, say("Stale copy")));
+    expect(new UnmanagedTranscript({ tool: "codex", cwd, conversationId: id }, { home }).refresh(0))
+      .toEqual({ messages: ["Assistant · Dated rollout"], reason: "" });
+    write(join(home, ".local/share/muse/sessions/2026/02/05", id, "session.jsonl"), jsonl(
+      { payload_type: "runtime.session.metadata", stream: { id }, recorded_at: born * 1_000, payload: { record: { workspace_root: cwd } } },
+      { payload_type: "runtime.session", payload: { event: { kind: "assistant_message_committed", text: "Dated session" } } },
+    ));
+    expect(new UnmanagedTranscript({ tool: "muse", cwd, conversationId: id }, { home }).refresh(0).messages).toEqual(["Assistant · Dated session"]);
+  });
+
   it("uses a verified Claude PID sidecar to resume a much older session", () => {
     const { cwd, home, slug, row, reader } = fixture("claude");
     write(join(home, ".claude/sessions", `${row.pid}.json`), JSON.stringify({ pid: row.pid, cwd, startedAt: started, sessionId: "orchard" }));
