@@ -16,7 +16,10 @@ export interface SessionTurnAddress {
 
 export type SessionTurnSubmit = SessionTurnAddress & { readonly task: string; readonly payloadDigest: string };
 export type SessionTurnResume = SessionTurnAddress & { readonly afterSequence: number };
-export type SessionTurnReceipt = { readonly turnId: string; readonly streamRef: string };
+// TODO: v1 is kept until sentropic `.tmp/simple-loop/lot1/WIRE-CONTRACT-DELTA.md` exists; apply its delta and SHA here
+// and to the fixture. Until then the owning generation (sentropic #1125 review) is optional on receipts and refusals.
+export type SessionTurnReceipt = { readonly turnId: string; readonly streamRef: string; readonly generationId?: string };
+export type SessionTurnRefusal = { readonly error?: string; readonly generationId?: string };
 export type SessionTurnTerminal = "final" | "cancelled" | "exhausted" | "failed";
 
 export interface SessionTurnMeter {
