@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { appendConductorClaim } from "../dist/runtime/governance/claims.js";
 import { authorizeMcpVibeDelegation } from "../dist/runtime/governance/vibe-delegation.js";
 import { createLocalStore } from "../dist/runtime/local-files/store.js";
-import { writePresence } from "../dist/runtime/local-files/presence.js";
+import { listPresence, writePresence } from "../dist/runtime/local-files/presence.js";
+import { readCentralMcpMarker } from "../dist/runtime/mcp-central-discovery.js";
 import { buildH2aRunInvocation, createH2aRunLauncher, handleH2aRun, validateH2aRunRequest } from "../dist/runtime/mcp/agent-launch.js";
+import { callRpc, spawnMcp, stopChildren, waitForIdentity } from "./helpers/mcp-fix-lab.js";
+import { qualificationRoot, qualifiedEnvironment } from "./helpers/qual-env.js";
 
 function fixture(t) {
   const scratch = join(process.cwd(), ".tmp");
@@ -23,6 +28,109 @@ function fixture(t) {
 
 const delegation = { origin: "mcp:h2a_run", delegatorInstance: "codex:fixture:aaaaaaaaaaaa", delegatorTmuxSession: "h2a-fixture" };
 const workspaceId = "ws:aaaaaaaa-aaaa-5aaa-8aaa-aaaaaaaaaaaa";
+
+test("MCP claims a Git workspace by path and delegates to its nested worktree from tmux", {
+  skip: process.platform !== "linux",
+}, () => assertMcpDelegation(false));
+
+test("central MCP launches Vibe using the conductor attachment's terminal", {
+  skip: process.platform !== "linux",
+}, () => assertMcpDelegation(true));
+
+async function assertMcpDelegation(useCentral) {
+  mkdirSync(qualificationRoot, { recursive: true });
+  const fixtureRoot = realpathSync(mkdtempSync(join(qualificationRoot, "vibe-delegation-")));
+  let server;
+  try {
+    const checkout = join(fixtureRoot, "project");
+    const workspacePath = join(checkout, ".tmp", "builder");
+    const root = join(fixtureRoot, "bus", ".h2a");
+    const bin = join(fixtureRoot, "bin");
+    for (const dir of [checkout, root, bin]) mkdirSync(dir, { recursive: true });
+    const env = qualifiedEnvironment(fixtureRoot);
+    const git = (...args) => execFileSync("git", args, { cwd: checkout, env, stdio: "pipe" });
+    git("init", "-q");
+    git("-c", "user.name=Test Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "fixture");
+    git("worktree", "add", "-qb", "builder", workspacePath);
+    writeFileSync(join(bin, "tmux"),
+      "#!/bin/sh\ncase \"$1:$4:$5\" in display-message:%42:'#{session_name}') echo h2a-fixture;; set-option:*) exit 0;; *) exit 1;; esac\n",
+      { mode: 0o700 });
+    writeFileSync(join(bin, "vibe"), "#!/bin/sh\necho 'Fictitious build complete'\n", { mode: 0o700 });
+    const shim = join(fixtureRoot, "central-shim.mjs");
+    if (useCentral) {
+      // Exercise the real shim after the native client qualification gate.
+      const entry = new URL("../dist/runtime/mcp-central-shim.js", import.meta.url);
+      writeFileSync(shim, `import { runCentralShim } from ${JSON.stringify(entry.href)};
+process.exitCode = await runCentralShim({ host: "claude", "auto-open": "true" }, process.env.H2A_ROOT);
+`);
+    }
+    server = spawnMcp({
+      root, cwd: checkout, useCentral, args: ["--auto-open", "--host", "claude"],
+      ...(useCentral ? { bin: shim } : {}),
+      env: {
+        ...env, PATH: [bin, env.PATH].join(delimiter),
+        TMUX: `${fixtureRoot}/fixture.sock,123,0`, TMUX_PANE: "%42",
+        CLAUDE_CODE_SESSION_ID: "fixture-conversation", VIBE_HOME: join(fixtureRoot, "vibe-home"),
+      },
+    });
+    let id = 0;
+    const call = async (name, args = {}) => {
+      const { message } = await callRpc(server, {
+        jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name, arguments: args },
+      });
+      return JSON.parse(message.result.content[0].text);
+    };
+    await callRpc(server, { jsonrpc: "2.0", id: ++id, method: "initialize", params: {
+      protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fixture", version: "1" },
+    } });
+    const identity = await waitForIdentity(server, status => status.state !== "identity_pending");
+    assert.equal(identity?.state, "identity_ready", JSON.stringify(identity));
+    const { instance } = identity;
+    assert.match(instance, /^claude:project:[a-f0-9]{12}$/);
+    const presence = listPresence(root, { sweep: false }).find(session => session.instance === instance);
+    assert.equal(presence.workspace.path, checkout);
+    const { id: workspaceId } = presence.workspace;
+    assert.match(workspaceId, /^ws:[a-f0-9]{64}$/);
+    if (useCentral) {
+      const daemon = readCentralMcpMarker({ runtimeBase: server.centralRuntimeBase });
+      assert.ok(daemon, server.stderr);
+      assert.equal(presence.pid, daemon.pid, "the daemon serves the attachment");
+      assert.notEqual(daemon.pid, server.pid, "the daemon is distinct from the conductor's shim");
+    }
+
+    const claimByPath = await call("h2a_conductor_claim", { instance, workspacePath: checkout });
+    const readByPath = await call("h2a_conductor", { workspacePath: checkout });
+    const readById = await call("h2a_conductor", { workspaceId });
+    const run = { profile: "vibe", name: "fixture-build", workspace: workspacePath,
+      prompt: "Fictitious brief", background: true, role: "build", model: "deepseek-4.1-flash" };
+    const started = await call("h2a_run", run);
+    let result = started;
+    for (let attempt = 0; attempt < 100 && ["launching", "started"].includes(result.state); attempt++) {
+      await delay(25);
+      result = await call("h2a_run", run);
+    }
+    assert.deepEqual({
+      claimId: claimByPath.workspaceId, byPath: claimByPath.conductor, live: claimByPath.live,
+      readByPath: readByPath.conductor, readById: readById.conductor, terminal: presence.launchContext.tmux.session,
+      state: result.state, error: result.error, exitCode: result.exitCode,
+    }, {
+      claimId: workspaceId, byPath: instance, live: true, readByPath: instance, readById: instance, terminal: "h2a-fixture",
+      state: "done", error: undefined, exitCode: 0,
+    });
+    const plainDirectory = join(checkout, ".tmp", "not-a-worktree");
+    mkdirSync(plainDirectory);
+    const invalid = await call("h2a_run", { ...run, name: "fixture-invalid", workspace: plainDirectory });
+    assert.match(invalid.error, /dedicated linked Git worktree/);
+    const released = await call("h2a_conductor_release", { instance, workspacePath: checkout });
+    assert.equal(released.workspaceId, workspaceId);
+    assert.equal(released.conductor, null);
+    const unclaimed = await call("h2a_run", { ...run, name: "fixture-unclaimed" });
+    assert.match(unclaimed.error, /live conductor or swarm/);
+  } finally {
+    if (server) await stopChildren(server);
+    rmSync(fixtureRoot, { recursive: true, force: true });
+  }
+}
 
 test("headless Vibe needs an explicit build role and keeps the interactive default", t => {
   const { root, workspace } = fixture(t);
