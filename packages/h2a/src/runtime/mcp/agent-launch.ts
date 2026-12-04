@@ -61,6 +61,9 @@ export const H2A_RUN_API_VERSION = "h2a.run/v1";
 export const H2A_RUN_DEFAULT_MAX_DURATION_MS = 60 * 60_000;
 /** Hard ceiling: the runtime refuses anything longer. */
 export const H2A_RUN_MAX_DURATION_MS = 180 * 60_000;
+/** Idle watchdog default and common ceiling, shared with the runtime validator. */
+export const H2A_RUN_DEFAULT_IDLE_MS = 120_000;
+export const H2A_RUN_MAX_IDLE_MS = 899_999;
 
 export type H2aRunRequest = {
   /** Private participant seam, never accepted from MCP arguments. */
@@ -305,8 +308,8 @@ export function validateH2aRunRequest(
   }
   const idleTimeoutMs = args.idleTimeoutMs;
   if (idleTimeoutMs !== undefined && (profile !== "vibe" || !headless || typeof idleTimeoutMs !== "number" ||
-      !Number.isSafeInteger(idleTimeoutMs) || idleTimeoutMs < 1_000 || idleTimeoutMs > 899_999)) {
-    throw new Error("h2a_run: 'idleTimeoutMs' requires headless Vibe and an integer between 1000 and 899999");
+      !Number.isSafeInteger(idleTimeoutMs) || idleTimeoutMs < 1_000 || idleTimeoutMs > H2A_RUN_MAX_IDLE_MS)) {
+    throw new Error(`h2a_run: 'idleTimeoutMs' requires headless Vibe and an integer between 1000 and ${H2A_RUN_MAX_IDLE_MS}`);
   }
   const maxDurationMs = args.maxDurationMs;
   if (maxDurationMs !== undefined && (profile !== "vibe" || !headless || typeof maxDurationMs !== "number" ||
@@ -387,6 +390,22 @@ export function validateH2aRunRequest(
 function withEffectiveDuration(request: H2aRunRequest): H2aRunRequest {
   if (request.profile !== "vibe" || !request.headless || request.maxDurationMs !== undefined) return request;
   return { ...request, maxDurationMs: H2A_RUN_DEFAULT_MAX_DURATION_MS };
+}
+
+/**
+ * The limits block of a headless Vibe run. The launcher publishes it on the
+ * `launching` receipt already, so a poll answered while the runtime is still
+ * starting reports the same budget as the started receipt and the final
+ * result.json instead of an absent field.
+ */
+export function vibeRunLimits(request: H2aRunRequest): Record<string, number> | undefined {
+  if (request.profile !== "vibe" || !request.headless) return undefined;
+  const effective = withEffectiveDuration(request);
+  return {
+    maxDurationMs: effective.maxDurationMs!,
+    effectiveMaxDurationMs: effective.maxDurationMs!,
+    idleTimeoutMs: request.idleTimeoutMs ?? H2A_RUN_DEFAULT_IDLE_MS,
+  };
 }
 
 export type H2aRunInvocation = {
@@ -840,7 +859,11 @@ export function createH2aRunLauncher(
       return existing;
     }
     argumentsByName.set(request.name, digest);
-    const launching = { state: "launching", launchId: request.name, retrySafe: false };
+    // Limits are known from the request alone, so they are on the very first
+    // status a second call can observe, not only on the started receipt.
+    const limits = vibeRunLimits(request);
+    const launching = { state: "launching", launchId: request.name, retrySafe: false,
+      ...(limits ? { limits } : {}) };
     const canonicalResultPath = join(request.workspace, ".h2a", "runs", request.name, "result.json");
     if (runOnceHeadless && !vibeHeadless) {
       // Vibe reserves its run directory exclusively, including across handover.

@@ -154,3 +154,33 @@ test("a repeated h2a_run status reports the effective total duration limit", t =
   assert.equal(handleH2aRun(other, root, launch, delegation).limits.maxDurationMs, 2700000);
   assert.equal(seen[1], 2700000);
 });
+
+test("the idle watchdog keeps its common 899999 ms ceiling and refuses more", t => {
+  const { root, workspace } = fixture(t);
+  const args = { profile: "vibe", name: "fixture-vibe", workspace, prompt: "Fictitious brief", background: true, role: "build" };
+  // Same ceiling as the CLI runtime validator: the two must never drift apart.
+  assert.equal(validateH2aRunRequest({ ...args, idleTimeoutMs: 899_999 }, root).idleTimeoutMs, 899_999);
+  for (const idleTimeoutMs of [900_000, 1_800_000, 3_600_000]) {
+    assert.throws(() => validateH2aRunRequest({ ...args, idleTimeoutMs }, root), /idleTimeoutMs' requires headless Vibe and an integer between 1000 and 899999/);
+  }
+  // The watchdog ceiling is independent of the total budget: 2h stays launchable.
+  assert.equal(validateH2aRunRequest({ ...args, idleTimeoutMs: 899_999, maxDurationMs: 7_200_000 }, root).maxDurationMs, 7_200_000);
+});
+
+test("a status polled while the run is still launching already carries its limits", t => {
+  const { root, workspace } = fixture(t);
+  // A slow executor keeps the launch in flight while the caller polls again.
+  const launch = createH2aRunLauncher(() => new Promise(() => {}));
+  const args = { profile: "vibe", name: "fixture-vibe", workspace, prompt: "Fictitious brief", background: true, role: "build" };
+  assert.equal(handleH2aRun(args, root, launch, delegation) instanceof Promise, true);
+  // Second call during startup: only state, id and retrySafe were reported before.
+  assert.deepEqual(handleH2aRun(args, root, launch, delegation), {
+    state: "launching", launchId: "fixture-vibe", retrySafe: false,
+    limits: { maxDurationMs: 3600000, effectiveMaxDurationMs: 3600000, idleTimeoutMs: 120000 },
+  });
+  // An explicit budget and watchdog are the ones reported, never the defaults.
+  const explicit = { ...args, name: "fixture-vibe-explicit", maxDurationMs: 45 * 60_000, idleTimeoutMs: 600_000 };
+  handleH2aRun(explicit, root, launch, delegation);
+  assert.deepEqual(handleH2aRun(explicit, root, launch, delegation).limits,
+    { maxDurationMs: 2700000, effectiveMaxDurationMs: 2700000, idleTimeoutMs: 600_000 });
+});
