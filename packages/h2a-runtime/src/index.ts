@@ -157,6 +157,7 @@ import {
   localSessionIdle,
   localSessionPanePid,
   localSessionName,
+  ownedTmuxSessionsLeftToStop,
   paneProcessObservation,
   paneSessionAlive,
   paneTreeCpuMs,
@@ -195,6 +196,7 @@ import {
 } from "./tmux.js";
 import {
   deliverInitialPrompt,
+  exitedLaunchReport,
   sleepSync,
   type PromptDeliveryResult,
 } from "./prompt-delivery.js";
@@ -7486,6 +7488,24 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           let promptDelivery: PromptDeliveryResult | undefined;
           let launchGuard: LaunchGuard | undefined;
           let launchOwnership: LaunchOwnership | undefined;
+          // Taken before any session is created: an end-record dated earlier
+          // belongs to a previous launch of the same slug.
+          const launchStartedAtMs = Date.now();
+          // Stop what this launch owns. An owned tmux session that is provably
+          // GONE is already stopped: it is released from the guard's ownership
+          // first, because the guard's pane-and-pid fence cannot attest a pane
+          // that no longer exists and would record "cleanup-failed" for a
+          // session nobody can find. Whatever is still present stays fenced.
+          const stopOwnedLaunch = (guard: LaunchGuard): boolean => {
+            if (launchOwnership?.host === "tmux") {
+              const left = ownedTmuxSessionsLeftToStop(launchOwnership.sessions);
+              if (left.length !== launchOwnership.sessions.length) {
+                launchOwnership = { host: "tmux", sessions: left };
+                guard.own(launchOwnership);
+              }
+            }
+            return guard.stop();
+          };
           if (opts.headless) {
             if (profile === "muse") cwd = realpathSync(cwd);
             const runDir = assertWorkPath(join(cwd, ".h2a", "runs", label!));
@@ -7646,7 +7666,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               // OWN-CLEANUP, deliberately NOT resolver-derived (F1 sorting):
               // this kills the session THIS command just created on the host
               // it chose; the resolver could refuse and leak the partial.
-              if (launchGuard) launchGuard.stop(); else killNativeSessionTree(name);
+              if (launchGuard) stopOwnedLaunch(launchGuard); else killNativeSessionTree(name);
               process.stderr.write(
                 `[h2a] required h2a sidecar failed for ${slug}; the partial session was stopped\n`,
               );
@@ -7683,7 +7703,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               // OWN-CLEANUP, deliberately NOT resolver-derived (F1 sorting):
               // this kills the session THIS command just created on the host
               // it chose; the resolver could refuse and leak the partial.
-              if (launchGuard) launchGuard.stop(); else killLocalSession(name);
+              if (launchGuard) stopOwnedLaunch(launchGuard); else killLocalSession(name);
               process.stderr.write(
                 `[h2a] required h2a sidecar failed for ${slug}; the partial session was stopped\n`,
               );
@@ -7721,7 +7741,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                   // A pane whose session is GONE is an agent exit, not a
                   // capture-pane defect; its own end-record is the exit output.
                   sessionAlive: paneSessionAlive,
-                  exitedOutput: () => sessionExitOutput(cwd, slug),
+                  exitedOutput: () => sessionExitOutput(cwd, slug, launchStartedAtMs),
                 }, { profile, sessionKey: `tmux:${name}` });
             if (promptDelivery.state !== "working") {
               const quotaDiagnostic = promptDelivery.state === "submitted-idle" ? "" : `${promptDelivery.reason}\n${promptDelivery.capture ?? ""}`;
@@ -7742,7 +7762,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               // `name`/`sessionHost` are the session and host THIS command
               // just created; re-resolving could refuse and leak the partial.
               const stopped =
-                launchGuard ? launchGuard.stop() : sessionHost === "native"
+                launchGuard ? stopOwnedLaunch(launchGuard) : sessionHost === "native"
                   ? killNativeSessionTree(name)
                   : killLocalSession(name);
               const detail =
@@ -7750,14 +7770,16 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                   ? `the brief was submitted but the agent never started working ` +
                     `(${Math.round(promptDelivery.cpuDeltaMs)}ms of CPU): it is not "started"`
                   : promptDelivery.reason;
-              // An EXITED agent gets its own report: the session is already
-              // gone, so "the brief did not reach it" and a stop warning would
-              // both describe a session that no longer exists.
+              // An EXITED agent gets its own report, but never an assumed stop:
+              // a vanished agent pane does not prove the session ended (its side
+              // window can outlive it), so `stopped` is the cleanup's real result.
+              const exitedReport = promptDelivery.state === "exited"
+                ? exitedLaunchReport({ slug, sessionName: name, reason: promptDelivery.reason,
+                    capture: promptDelivery.capture, waitedMs: promptDelivery.waitedMs, stopped })
+                : undefined;
               process.stderr.write(
-                promptDelivery.state === "exited"
-                  ? `[h2a] the agent session exited before the initial prompt reached ${slug}: ${detail}\n` +
-                    (promptDelivery.capture ? `[h2a] agent exit output:\n${promptDelivery.capture}\n` : "") +
-                    `[h2a] nothing is left running for ${slug}\n`
+                exitedReport
+                  ? exitedReport.stderr
                   : `[h2a] the initial prompt did not reach ${slug}: ${detail}\n` +
                     (promptDelivery.state === "host-modal"
                       ? `[h2a] fix: ${promptDelivery.hint}\n`
@@ -7785,15 +7807,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                   ...(quotaFailure ? { code: quotaFailure.code, error: quotaFailure.message, quota: quotaFailure.quota,
                     resetsAt: quotaFailure.resetsAt, retryable: false, model: opts.model } : {}),
                 })}\n`);
-              } else if (opts.json && promptDelivery.state === "exited") {
-                // The session is already gone: no stop was needed, and there is
-                // nothing left to list or clean up. Retry safety is NOT claimed:
-                // the exit cause is unknown here, only its output was observed.
-                process.stdout.write(`${JSON.stringify({ kind: "h2a.run.failure", version: 1,
-                  state: "exited", launchId: slug, error: promptDelivery.reason,
-                  stopped: true, retrySafe: false, prompt: { delivered: false, waitedMs: promptDelivery.waitedMs },
-                  exit: { captured: promptDelivery.capture.length > 0, output: promptDelivery.capture },
-                })}\n`);
+              } else if (opts.json && exitedReport) {
+                process.stdout.write(`${JSON.stringify(exitedReport.json)}\n`);
               }
               return;
             }
@@ -7843,7 +7858,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             // OWN-CLEANUP, deliberately NOT resolver-derived (F1 sorting):
             // `name`/`sessionHost` are the session and host THIS command
             // just created; re-resolving could refuse and leak the partial.
-            if (launchGuard) launchGuard.stop();
+            if (launchGuard) stopOwnedLaunch(launchGuard);
             else if (sessionHost === "native") killNativeSessionTree(name);
             else killLocalSession(name);
             process.stderr.write(

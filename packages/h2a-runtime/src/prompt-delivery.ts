@@ -273,6 +273,39 @@ export type PromptDeliveryResult =
       readonly capture: string;
     };
 
+/**
+ * The operator-facing report of a launch whose agent EXITED before its brief
+ * was delivered. `stopped` is the REAL result of the cleanup that ran, never an
+ * assumption: the agent pane being gone does not prove that the session ended
+ * (a side window can outlive it), so a cleanup that could not confirm the stop
+ * is reported as such, on stderr and in the JSON alike. Retry safety is not
+ * claimed either: only the exit output was observed, not its cause.
+ */
+export function exitedLaunchReport(input: {
+  readonly slug: string;
+  readonly sessionName: string;
+  readonly reason: string;
+  readonly capture: string;
+  readonly waitedMs: number;
+  readonly stopped: boolean;
+}): { readonly stderr: string; readonly json: Record<string, unknown> } {
+  const { slug, sessionName, reason, capture, waitedMs, stopped } = input;
+  return {
+    stderr:
+      `[h2a] the agent session exited before the initial prompt reached ${slug}: ${reason}\n` +
+      (capture ? `[h2a] agent exit output:\n${capture}\n` : "") +
+      (stopped
+        ? `[h2a] the cleanup confirmed that nothing is left running for ${slug}\n`
+        : `[h2a] WARNING: the agent exited but stopping the session could NOT be confirmed — ${sessionName} may still be alive; ` +
+          `list it with h2a ls and stop it with h2a stop ${slug} --reason failed-launch\n`),
+    json: {
+      kind: "h2a.run.failure", version: 1, state: "exited", launchId: slug, error: reason,
+      stopped, retrySafe: false, prompt: { delivered: false, waitedMs },
+      exit: { captured: capture.length > 0, output: capture },
+    },
+  };
+}
+
 const DEFAULTS = {
   pollMs: 750,
   activityMs: 30_000,

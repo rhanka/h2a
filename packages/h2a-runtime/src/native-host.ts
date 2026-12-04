@@ -1657,10 +1657,14 @@ export function nativePromptDeliveryDeps(sleep: (ms: number) => void): PromptDel
     },
     sleep,
     now: () => Date.now(),
-    // A native session that stopped is an EXIT, not an unreadable pane.
+    // A native session that stopped is an EXIT, not an unreadable pane. Only
+    // "exited" says so: a session still "stopping" has not ended yet, and that
+    // unknown permits waiting, never an exit report.
     sessionAlive: (name) => {
       const probe = nativeSessionState(name);
-      return probe.state === "found" ? probe.session.status === "running" : undefined;
+      if (probe.state !== "found") return undefined;
+      if (probe.session.status === "running") return true;
+      return probe.session.status === "exited" ? false : undefined;
     },
   };
 }

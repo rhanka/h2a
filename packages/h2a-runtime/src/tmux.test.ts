@@ -58,6 +58,7 @@ import {
   localRelaunchCommand,
   localSessionName,
   localSessionPanePid,
+  ownedTmuxSessionsLeftToStop,
   resolveAgentPaneForInstance,
   resolveLocalSession,
   managedSessionCandidates,
@@ -389,7 +390,7 @@ describe("buildSessionWindowArgs (pure)", () => {
     expect(args[10]).toContain('eval "$cmd"');
     expect(args[10]).toContain("exec /bin/bash -l");
     // the command line and the sidecar log are passed VERBATIM as the final
-    // wrapper args, so nothing the sidecar prints is drawn on the agent pane.
+    // wrapper args.
     expect(args[args.length - 2]).toBe(H2A_CMD);
     expect(args[args.length - 1]).toBe("");
   });
@@ -2506,5 +2507,74 @@ describe("stop of a partial session", () => {
 
     expect(killLocalSession("h2a-lane")).toBe(true);
     expect(tmuxCalls("kill-session")).toHaveLength(1);
+  });
+});
+
+describe("owned tmux sessions left to stop after a failed launch", () => {
+  const owned = [{ name: "h2a-lane", pane: "%7", pid: 4242 }];
+
+  function tmuxAnswers(answers: {
+    pane: { status: number; stderr?: string };
+    session?: { status: number; stderr?: string };
+    recordedPane?: string;
+    afterKill?: { status: number; stderr?: string };
+  }): void {
+    let killed = false;
+    spawnSyncMock.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd !== "tmux") return { status: 0 };
+      if (args[0] === "has-session") {
+        if (args[2] === "%7") return answers.pane;
+        return killed && answers.afterKill ? answers.afterKill : answers.session ?? { status: 0 };
+      }
+      if (args[0] === "show-options") return { status: 0, stdout: `${answers.recordedPane ?? ""}\n` };
+      if (args[0] === "kill-session") { killed = true; return { status: 0 }; }
+      return { status: 0 };
+    });
+  }
+
+  it("should count an absent session as already stopped", () => {
+    tmuxAnswers({
+      pane: { status: 1, stderr: "can't find pane: %7\n" },
+      session: { status: 1, stderr: "can't find session: h2a-lane\n" },
+    });
+
+    expect(ownedTmuxSessionsLeftToStop(owned)).toEqual([]);
+    expect(tmuxCalls("kill-session")).toHaveLength(0);
+  });
+
+  it("should keep a session whose agent pane is still there for the guard to stop", () => {
+    tmuxAnswers({ pane: { status: 0 } });
+
+    expect(ownedTmuxSessionsLeftToStop(owned)).toEqual(owned);
+    expect(tmuxCalls("kill-session")).toHaveLength(0);
+  });
+
+  it("should keep a session when tmux cannot be asked, because unknown is not stopped", () => {
+    tmuxAnswers({ pane: { status: 1, stderr: "permission denied\n" } });
+
+    expect(ownedTmuxSessionsLeftToStop(owned)).toEqual(owned);
+  });
+
+  it("should stop a session that outlived its agent pane when it still records that pane", () => {
+    tmuxAnswers({
+      pane: { status: 1, stderr: "can't find pane: %7\n" },
+      session: { status: 0 },
+      recordedPane: "%7",
+      afterKill: { status: 1, stderr: "can't find session: h2a-lane\n" },
+    });
+
+    expect(ownedTmuxSessionsLeftToStop(owned)).toEqual([]);
+    expect(tmuxCalls("kill-session")).toHaveLength(1);
+  });
+
+  it("should not touch a same-named session that records another agent pane", () => {
+    tmuxAnswers({
+      pane: { status: 1, stderr: "can't find pane: %7\n" },
+      session: { status: 0 },
+      recordedPane: "%9",
+    });
+
+    expect(ownedTmuxSessionsLeftToStop(owned)).toEqual(owned);
+    expect(tmuxCalls("kill-session")).toHaveLength(0);
   });
 });

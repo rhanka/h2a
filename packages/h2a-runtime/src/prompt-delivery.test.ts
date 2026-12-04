@@ -7,6 +7,7 @@ import {
   collapsedPasteMatches,
   countOccurrences,
   deliverInitialPrompt,
+  exitedLaunchReport,
   detectCollapsedPaste,
   detectHostModal,
   isClaudeLongContextConfirm,
@@ -1067,5 +1068,75 @@ describe("sidecar overdraw", () => {
     });
 
     expect(result.state).toBe("undelivered");
+  });
+});
+
+// Vibe 3.2.0, captured on a real pane (120 columns, no key sent): the update
+// modal is drawn BEFORE the composer, with "Update now" as the first choice.
+const VIBE_UPDATE_MODAL = `
+                         ┌────────────────────────────────────────────────────────────────────┐
+                         │                                                                    │
+                         │                   A new Vibe release is available                  │
+                         │                            3.2.0 → 3.2.1                           │
+                         │                                                                    │
+                         │            Update now      Continue with current version           │
+                         │                                                                    │
+                         │                      ←→ navigate  Enter select                     │
+                         │                                                                    │
+                         │                                                                    │
+                         └────────────────────────────────────────────────────────────────────┘
+`;
+
+describe("Vibe update modal before the composer", () => {
+  it("should refuse at once, name the modal and its documented remedy, and send no key", () => {
+    const sent: string[] = [];
+    let clock = 0;
+    const deps: PromptDeliveryDeps = {
+      capturePane: () => VIBE_UPDATE_MODAL,
+      clearComposer: () => { sent.push("clear"); return true; },
+      pasteBlock: () => { sent.push("paste"); return true; },
+      submit: () => { sent.push("submit"); return true; },
+      cpuMs: () => 10,
+      sleep: (ms) => { clock += ms; },
+      now: () => clock,
+      sessionAlive: () => true,
+    };
+
+    const result = deliverInitialPrompt("vibe", "brief text", deps, { profile: "vibe" });
+
+    expect(result.state).toBe("host-modal");
+    if (result.state !== "host-modal") throw new Error("expected a host-modal refusal");
+    expect(result.code).toBe("cli-update-modal-blocking");
+    expect(result.reason).toContain("A new Vibe release is available");
+    expect(result.hint).toContain("vibe update");
+    expect(result.hint).toContain("enable_update_checks = false");
+    // FAST: the 90 s readiness budget is never spent waiting for a composer.
+    expect(clock).toBeLessThan(1_000);
+    // Never answered for the operator: Enter would select "Update now".
+    expect(sent).toEqual([]);
+    // The last screen shown to the operator carries the choices it is stuck on.
+    expect(result.capture).toContain("Update now");
+  });
+});
+
+describe("report of an agent that exited before its brief", () => {
+  const base = { slug: "lane", sessionName: "h2a-lane", reason: "the agent session exited", capture: "boom", waitedMs: 1_200 };
+
+  it("should report a stop that could not be confirmed as NOT stopped", () => {
+    const report = exitedLaunchReport({ ...base, stopped: false });
+
+    expect(report.json.stopped).toBe(false);
+    expect(report.stderr).toContain("could NOT be confirmed");
+    expect(report.stderr).toContain("h2a stop lane --reason failed-launch");
+    expect(report.stderr).not.toContain("nothing is left running");
+  });
+
+  it("should claim that nothing is left running only when the cleanup confirmed it", () => {
+    const report = exitedLaunchReport({ ...base, stopped: true });
+
+    expect(report.json).toMatchObject({ kind: "h2a.run.failure", state: "exited", launchId: "lane",
+      stopped: true, retrySafe: false, exit: { captured: true, output: "boom" } });
+    expect(report.stderr).toContain("nothing is left running for lane");
+    expect(report.stderr).not.toContain("WARNING");
   });
 });

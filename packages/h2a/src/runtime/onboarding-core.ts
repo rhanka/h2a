@@ -374,6 +374,24 @@ export const NAMED_HOST_MODALS: ReadonlyArray<{
     },
   },
   {
+    // Vibe draws this BEFORE its composer exists, with "Update now" selected:
+    // no composer is ever drawn until a human answers it. Vibe documents no
+    // non-interactive answer, so h2a never sends a key into it (Enter would
+    // install an update nobody asked for); it names the modal and the
+    // documented ways to keep it from being raised.
+    profiles: ["vibe"],
+    match:
+      /A\s+new\s+Vibe\s+release\s+is\s+available[\s\S]{0,480}(?:Update\s+now|Continue\s+with\s+current\s+version)/i,
+    modal: {
+      code: "cli-update-modal-blocking",
+      reason:
+        'Vibe is waiting on its "A new Vibe release is available" modal (Update now / Continue with current version), drawn before the composer',
+      hint:
+        "h2a does not answer this modal. Either update Vibe yourself (`vibe update`), or turn its update check off as Vibe documents: " +
+        "`enable_update_checks = false` in ~/.vibe/config.toml (or VIBE_ENABLE_UPDATE_CHECKS=false in the launch environment), then relaunch",
+    },
+  },
+  {
     profiles: ["claude", "codex", "gemini", "muse", "agy"],
     match:
       /update\s+available[\s\S]{0,240}(?:\b1\.\s+\S[\s\S]{0,120}(?:Enter|Return|esc)|Press\s+(?:Enter|Return)\s+to\s+(?:update|continue|confirm)|Enter\s+to\s+(?:update|continue|confirm)|\[y\/N\])/i,

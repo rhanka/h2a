@@ -351,30 +351,35 @@ export function fanoutLabels(base: string, count: number): string[] {
  * `eval` so h2a's local-tmux wake driver targets the agent pane, not the h2a
  * side-window process.
  *
- * `$3` is the sidecar log file. The sidecar's stdout and stderr are redirected
- * into it BEFORE the eval: the sidecar is pinned to the agent pane's tty through
- * `TMUX_PANE` (that is how the wake driver finds its target), so anything it
- * prints lands OVER the agent TUI. Measured on 2026-04-12 with a Vibe lane: the
- * `mcp-serve` log lines covered the composer and the brief "never appeared in
- * the composer" — the paste went to a pane whose bottom was the sidecar's own
- * log. Redirecting first keeps the wake target and stops the draw.
+ * `$3` is the sidecar log file. Only the COMMAND's stdout and stderr go into
+ * it, so the sidecar keeps a durable log and prints nothing in a tmux pane. The
+ * redirection is scoped to the command on purpose: the exit notice and the
+ * fallback shell stay on the window's own terminal. Redirecting the whole
+ * wrapper (`exec >>log`) sent both into the log, which left an EMPTY h2a
+ * window and a shell without a prompt once the sidecar died.
+ *
+ * What this does NOT establish: a side window owns its own pty, so its output
+ * was never drawn on the agent pane. The log is kept for diagnosis; it is not
+ * the cause of a brief missing from the agent's composer.
  */
-const WINDOW_WRAPPER = `${CALLER_SESSION_SCRUB_PRELUDE}
+export const WINDOW_WRAPPER = `${CALLER_SESSION_SCRUB_PRELUDE}
 agent_pane="$1"; cmd="$2"; log_file="$3"
+if [ -n "$agent_pane" ]; then export TMUX_PANE="$agent_pane"; fi
 if [ -n "$log_file" ]; then
   mkdir -p -- "$(dirname -- "$log_file")" 2>/dev/null || true
-  exec >>"$log_file" 2>&1
+  { eval "$cmd"; } >>"$log_file" 2>&1; code=$?
+else
+  eval "$cmd"; code=$?
 fi
-if [ -n "$agent_pane" ]; then export TMUX_PANE="$agent_pane"; fi
-eval "$cmd"; code=$?
 printf '\\n[h2a] %s exited (code %s) — shell on %s. Re-run it or Ctrl-D to end this window.\\n' "$cmd" "$code" "$PWD"
+if [ -n "$log_file" ]; then printf '[h2a] its output is in %s\\n' "$log_file"; fi
 if [ -t 0 ]; then exec /bin/bash -l; else exit "$code"; fi`;
 
 /**
- * Structured sidecar wrapper: publish the agent pane, redirect the sidecar's
- * output to its log file, then replace the shell. The redirection must come
- * FIRST for the same reason as WINDOW_WRAPPER: the process is attached to the
- * agent pane's tty, so its own stdout would be drawn over the agent's composer.
+ * Structured sidecar wrapper: redirect the sidecar's output to its log file,
+ * publish the agent pane, then replace the shell. There is no notice and no
+ * fallback shell here (the window ends with the sidecar), so the whole wrapper
+ * may be redirected; the log is the sidecar's durable trace.
  */
 export const STRUCTURED_WINDOW_WRAPPER = `${CALLER_SESSION_SCRUB_PRELUDE}
 agent_pane="$1"; cmd="$2"; log_file="$3"
@@ -1594,10 +1599,35 @@ export function ensureInteractiveExitRecordDir(cwd: string, slug: string): strin
   try {
     const dir = interactiveExitRecordDir(cwd, slug);
     mkdirSync(dir, { recursive: true });
+    // The dir is keyed by SLUG, so an earlier launch of the same slug may have
+    // left its end-record here. It is purged before this launch starts: the
+    // only record a reader can then find is the one THIS launch wrote. A failed
+    // purge means no record dir at all (the launch proceeds without one), and
+    // the date check in `sessionExitOutput` still rejects the leftover.
+    for (const stale of INTERACTIVE_EXIT_RECORD_FILES) {
+      rmSync(join(dir, stale), { force: true });
+    }
     return dir;
   } catch {
     return undefined;
   }
+}
+
+const INTERACTIVE_EXIT_RECORD_FILES = ["exit.json", "exit.tail", "exit.json.tmp", "exit.tail.tmp"] as const;
+
+/**
+ * Was this end-record written by the launch that started at `launchedAtMs`?
+ * The wrapper stamps `at` with ONE-SECOND resolution, so the launch time is
+ * floored to its second before comparing. A record without a readable date
+ * cannot be attributed to this launch and is treated as not belonging to it.
+ */
+export function exitRecordBelongsToLaunch(
+  record: InteractiveExitRecord,
+  launchedAtMs: number,
+): boolean {
+  const at = record.at === undefined ? Number.NaN : Date.parse(record.at);
+  if (!Number.isFinite(at)) return false;
+  return at >= Math.floor(launchedAtMs / 1000) * 1000;
 }
 
 /**
@@ -1626,8 +1656,8 @@ export function capturePane(name: string, lines = 200): string {
 }
 
 /**
- * Where a sidecar window writes its own output. The window is pinned to the
- * agent pane's tty, so this file is the ONLY place its stdout/stderr may go.
+ * Where a sidecar window's command writes its stdout and stderr: a durable log
+ * under the session workdir, kept for diagnosis after the window is gone.
  */
 export function sidecarLogPath(cwd: string, session: string): string {
   return join(cwd, ".h2a", "logs", `${session}.sidecar.log`);
@@ -2977,9 +3007,58 @@ export function paneSessionAlive(pane: string): boolean | undefined {
   return isTmuxSessionGoneDetail(`${r.stderr ?? ""}`.trim()) ? false : undefined;
 }
 
-/** Vibe's own exit record for a session: the tail it captured when it exited. */
-export function sessionExitOutput(cwd: string, slug: string): string | undefined {
-  return readInteractiveExitRecord(interactiveExitRecordDir(cwd, slug))?.tail;
+/**
+ * The agent's own exit record for a session: the tail it captured when it
+ * exited. With `launchedAtMs`, a record dated BEFORE that launch is a previous
+ * launch's exit and is never returned as this one's output.
+ */
+export function sessionExitOutput(
+  cwd: string,
+  slug: string,
+  launchedAtMs?: number,
+): string | undefined {
+  const record = readInteractiveExitRecord(interactiveExitRecordDir(cwd, slug));
+  if (record === undefined) return undefined;
+  if (launchedAtMs !== undefined && !exitRecordBelongsToLaunch(record, launchedAtMs)) return undefined;
+  return record.tail;
+}
+
+/**
+ * Which of the tmux sessions a launch OWNS still have to be stopped by its
+ * launch guard? A session that is provably GONE is already stopped and is
+ * dropped from the list; everything else is kept, so the guard's pane-and-pid
+ * fence still decides it.
+ *
+ * "Gone" needs both facts: tmux reports the owned pane as absent, AND no
+ * session of that name exists. A session that outlived its agent pane (its
+ * side window is still open) is NOT gone: it is killed here only when it still
+ * records the owned pane as its agent pane, which identifies it as the session
+ * this launch created. An unreadable tmux is an unknown and keeps the session.
+ */
+export function ownedTmuxSessionsLeftToStop<T extends { readonly name: string; readonly pane: string }>(
+  sessions: ReadonlyArray<T>,
+): T[] {
+  return sessions.filter((session) => {
+    if (paneSessionAlive(session.pane) !== false) return true;
+    const present = localSessionPresent(session.name);
+    if (present === false) return false;
+    if (present === undefined) return true;
+    if (readSessionOption(session.name, AGENT_PANE_OPTION) !== session.pane) return true;
+    return !(killLocalSession(session.name) && localSessionPresent(session.name) === false);
+  });
+}
+
+/**
+ * Does a session with exactly this NAME exist? `false` only when tmux says it
+ * is absent (or has no server); `undefined` when tmux cannot be asked.
+ */
+export function localSessionPresent(name: string): boolean | undefined {
+  const r = tmuxSync(["has-session", "-t", exactSessionTarget(name)], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (r.status === 0) return true;
+  return isTmuxSessionGoneDetail(`${r.stderr ?? ""}`.trim()) ? false : undefined;
 }
 
 /** CPU + worker identity from one /proc snapshot at acquire time. */
