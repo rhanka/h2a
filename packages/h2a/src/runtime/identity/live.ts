@@ -4,12 +4,10 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  realpathSync,
   statSync,
   unlinkSync,
   writeFileSync
 } from "node:fs";
-import { hostname } from "node:os";
 import { basename, join } from "node:path";
 
 // Worker boot must not initialize the unrelated runtime exported by the public barrel.
@@ -17,7 +15,7 @@ import type {
   H2AActorRegistration,
   H2AWorkspaceRef
 } from "@sentropic/h2a";
-import { deriveInstanceId, deriveWorkspaceId, mintAgentUuid } from "../../identity.js";
+import { deriveInstanceId, mintAgentUuid } from "../../identity.js";
 import { signCanonical } from "../../signature.js";
 
 import { createLocalStore } from "../local-files/store.js";
@@ -30,7 +28,7 @@ import {
 } from "./migration.js";
 import { defaultProviderSessionReaders, readHostSessionName } from "./readers.js";
 import { isFallbackProviderSessionId, readNativeLaunchPresence, resolveProviderSession, type ProviderSessionReaders } from "./resolver.js";
-import { durableWorkspaceId } from "./workspace-id.js";
+import { resolveLocalWorkspace } from "./workspace-id.js";
 import { syncFile, ensureDurableDirectory, redactIdentityStorageError } from './durable.js';
 import type { IdentityBlockerInfo } from '../local-files/identity-fence.js';
 import { performance } from 'node:perf_hooks';
@@ -158,26 +156,6 @@ export function identityKeyPaths(root: string, instance: string): { privateKeyPa
     privateKeyPath: join(keysDir, `${safeKeyName(instance)}.key.pem`),
     publicKeyPath: join(keysDir, `${safeKeyName(instance)}.pub.pem`)
   };
-}
-
-function readMachineId(): string {
-  for (const path of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
-    try {
-      const id = readFileSync(path, "utf8").trim();
-      if (id.length > 0) return id;
-    } catch {
-      // try the next source
-    }
-  }
-  return hostname() || "unknown-machine";
-}
-
-function realWorkspacePath(cwd: string): string {
-  try {
-    return realpathSync(cwd);
-  } catch {
-    return cwd;
-  }
 }
 
 function labelFromCwd(cwd: string): string {
@@ -371,14 +349,8 @@ function resolveLiveIdentityInternal(input: ResolveLiveIdentityInput): ResolvedL
   const provider = step("identity_provider", () =>
     resolveProviderSession({ host, cwd: input.cwd, readers })
   );
-  const realPath = realWorkspacePath(input.cwd);
-  const workspaceId =
-    durableWorkspaceId(realPath) ??
-    provider.workspaceHint ??
-    deriveWorkspaceId({ machineId: readMachineId(), path: realPath });
   const workspace: H2AWorkspaceRef = {
-    id: workspaceId,
-    path: realPath,
+    ...resolveLocalWorkspace(input.cwd, provider.workspaceHint),
     host,
     label
   };
@@ -645,12 +617,7 @@ async function resolveLiveIdentityAsyncInternal(
     const provider = step("identity_provider", () =>
       resolveProviderSession({ host, cwd: input.cwd, readers })
     );
-    const realPath = realWorkspacePath(input.cwd);
-    const workspaceId =
-      durableWorkspaceId(realPath) ??
-      provider.workspaceHint ??
-      deriveWorkspaceId({ machineId: readMachineId(), path: realPath });
-    const workspace: H2AWorkspaceRef = { id: workspaceId, path: realPath, host, label };
+    const workspace: H2AWorkspaceRef = { ...resolveLocalWorkspace(input.cwd, provider.workspaceHint), host, label };
     const legacyInstance = `${host}:${label}`;
     const scopes = input.scopes?.length ? input.scopes : ["scope:default"];
     const hostName =

@@ -13,6 +13,7 @@
 
 import { canonicalAddress, listPresence } from "../local-files/index.js";
 import { createLocalStore } from "../local-files/store.js";
+import { legacyPathWorkspaceId } from "../identity/workspace-id.js";
 import { activeConductorClaims } from "./claims.js";
 
 /** One live in-workspace agent. */
@@ -130,7 +131,15 @@ export function conductorFor(opts: ConductorForOptions): ConductorResolution {
   let conductor: string | null = null;
   let claimedBy: string | null = null;
   try {
-    const claims = activeConductorClaims(root, targetId);
+    // rc.11 presence already used the Git id, but path-based claims used a
+    // local machine/path UUID. Only local presence can supply those paths.
+    const localPaths = new Set<string>();
+    if (/^ws:[a-f0-9]{64}$/.test(targetId)) {
+      for (const session of inWorkspace) {
+        if (session.mirroredAt === undefined && session.workspace?.path) localPaths.add(session.workspace.path);
+      }
+    }
+    const claims = activeConductorClaims(root, targetId, [...localPaths].map(legacyPathWorkspaceId));
     for (const claim of claims) {
       if (liveSet.has(canonicalAddress(claim.instance))) {
         conductor = claim.instance;

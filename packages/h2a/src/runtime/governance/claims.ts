@@ -76,38 +76,38 @@ export function listConductorClaims(root: string): ConductorClaimEvent[] {
 }
 
 /**
- * Fold the claim/release log to find active claimants for a workspace.
+ * Fold the claim/release log to find active claimants for a workspace and its
+ * legacy ids together. A release under any id cancels an older claim.
  *
- * An instance has an **active** claim for `workspaceId` iff its latest event
- * (by `at`) for the pair `(workspaceId, instance)` is a `claim` (a subsequent
- * `release` cancels it).
+ * A claimant is active when its latest event by `at` is a `claim`.
  *
  * Returns active claimants sorted by their claim `at` ASCENDING (earliest
  * claimant first — the tiebreaker for the conductor election).
  */
 export function activeConductorClaims(
   root: string,
-  workspaceId: string
+  workspaceId: string,
+  legacyIds: readonly string[] = []
 ): Array<{ instance: string; at: string }> {
   const events = listConductorClaims(root);
 
   // Compare workspace ids CANONICALLY so a claim stored raw still matches a
   // canonicalized lookup (conductorFor passes canonicalAddress(workspaceId)).
-  const wantWs = canonicalAddress(workspaceId);
+  const workspaceIds = new Set([workspaceId, ...legacyIds].map(canonicalAddress));
 
-  // Build a map: instance → { type, at } of the LATEST event for this workspaceId.
-  const latest = new Map<string, { type: "claim" | "release"; at: string }>();
+  const latest = new Map<string, ConductorClaimEvent>();
   for (const ev of events) {
-    if (canonicalAddress(ev.workspaceId) !== wantWs) continue;
-    const prev = latest.get(ev.instance);
+    if (!workspaceIds.has(canonicalAddress(ev.workspaceId))) continue;
+    const instance = canonicalAddress(ev.instance);
+    const prev = latest.get(instance);
     if (!prev || ev.at >= prev.at) {
-      latest.set(ev.instance, { type: ev.type, at: ev.at });
+      latest.set(instance, ev);
     }
   }
 
   // Retain only instances whose latest event is a `claim`.
   const active: Array<{ instance: string; at: string }> = [];
-  for (const [instance, { type, at }] of latest) {
+  for (const { instance, type, at } of latest.values()) {
     if (type === "claim") {
       active.push({ instance, at });
     }
