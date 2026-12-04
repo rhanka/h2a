@@ -256,18 +256,21 @@ h2a plugin. It opens one browser-level CDP connection per configured endpoint.
 Each authenticated h2a attachment uses disposable browser contexts. Its selected
 tab, cookies, snapshot references and artifacts belong to its live session and
 scope. Closing the browser tool closes the calling attachment's contexts. The
-central also disposes them when the attachment ends or loses its lease.
+central also disposes them when the attachment ends or loses its lease. If
+Chromium refuses both disposal attempts, the central discards that lease's
+handles. Chromium reaps the context when the connection detaches.
 
-Add the browser configuration alongside `h2a.central` in the workstation's
-h2a configuration. The first endpoint allowed for the attachment's scope is the
-default. `browser_navigate` and `browser_tabs` with action `new` accept an
-`endpoint` alias.
+The driver is disabled by default. Keep `h2a.browser.enabled` set to `false`
+on workstations until the lot 2 activation gate passes. Disposable tests opt in
+explicitly. `browser_navigate` and `browser_tabs` with action `new` accept an
+`endpoint` alias. The first endpoint allowed for the attachment's scope is the
+default.
 
 ```json
 {
   "h2a": {
     "browser": {
-      "enabled": true,
+      "enabled": false,
       "endpoints": {
         "pilot": { "url": "http://127.0.0.1:9222", "scopes": ["scope:default"] },
         "headless": { "url": "http://127.0.0.1:9333", "scopes": ["scope:browser-lab"] }
@@ -277,18 +280,32 @@ default. `browser_navigate` and `browser_tabs` with action `new` accept an
 }
 ```
 
-Use operator-managed Chromium profiles and keep debugger ports, the central
-runtime and profiles outside agent shell access. Enforce renderer and worker
-egress at the browser or network boundary so that browser traffic cannot
-reach those services, including through redirects and WebSockets. Each entry
-can set `proxy` to an operator-managed loopback HTTP egress proxy
-such as `http://127.0.0.1:9080`. Set `enabled` to `false` and restart the
-central to drain browser leases and disable the driver. The tool calls report
-`browser_disabled` when the driver is off. The central writes
+Set `enabled` to `false` and restart the central to drain browser leases and
+disable the driver. Tool calls report `browser_disabled` when the driver is off.
+The central writes
 `browser-audit.jsonl` under its private state root, with time, agent, scope,
-action and origin, and rotates the file at five MiB. URLs in the audit omit paths, query strings and fragments.
+action and origin, and rotates the file at five MiB. Tab selection and closure
+record `browser_tabs_select` and `browser_tabs_close` and the targeted tab's
+origin. URLs in the audit omit paths, query strings and fragments.
+
+### Lot 2 workstation activation gate
+
+1. Issue a separate credential to each shim, bound to its live attachment and
+   transport epoch. Verify that another shim cannot use it and that closing or
+   replacing the attachment revokes it. Keep the central's authority key
+   outside agent shells and shims.
+2. Keep raw CDP reachable only by the central. Verify on disposable profiles
+   that agent shells, pages and workers cannot reach debugger or central
+   infrastructure endpoints, including discovery requests, redirects and
+   WebSockets. Enforce shell isolation and network egress at their boundaries.
+3. Repeat the eight-agent benchmark. Lot 1 measured 2.02 s p95 per browser
+   sequence and 325 ms p95 for `h2a_identity_status`, above the respective
+   limits of 1.84 s and 62 ms. Meet the limits or obtain an explicit waiver
+   before enabling on a workstation.
 
 ### Switch a Claude or Codex agent
+
+After the activation gate passes, enable the driver for the approved endpoints.
 
 1. Deploy the matching h2a central and plugin packages and refresh the host's
    registry bridge lock through the existing h2a plugin repair or rotation
@@ -327,6 +344,7 @@ action and origin, and rotates the file at five MiB. URLs in the audit omit path
 
 Snapshot references can be passed as either `target` or `ref`. Take a new
 snapshot after navigation. CSS selectors and accessibility references target
-the selected page's main document. Screenshots use CSS pixels. A tool
+the selected page's main document. Screenshots default to CSS pixels and accept
+`scale: "device"` for device pixels. A tool
 `filename` labels a lease-scoped artifact. Read its base64 chunks using
 `browser_read_artifact` with the returned handle and each `nextOffset`.

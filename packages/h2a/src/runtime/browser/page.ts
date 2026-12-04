@@ -322,20 +322,25 @@ export class BrowserPage {
     if (submit) await this.press("Enter");
   }
 
-  async select(target: string, values: string[]): Promise<void> {
-    await this.onElement(target, `function (values) {
+  async select(target: string, values: string[], by: "value" | "label" = "value"): Promise<void> {
+    await this.onElement(target, `function (values, by) {
       if (!(this instanceof HTMLSelectElement) || this.disabled || (!this.multiple && values.length > 1)) return;
-      if (!values.every(value => [...this.options].some(option => option.value === value && !option.disabled))) return;
-      for (const option of this.options) option.selected = values.includes(option.value);
-      if (!values.length) this.selectedIndex = -1;
+      const options = [...this.options].filter(option => !option.matches(":disabled"));
+      if (!values.every(value => options.some(option => option[by] === value))) return;
+      const selected = options.filter(option => values.includes(option[by]));
+      if (this.multiple) {
+        for (const option of this.options) option.selected = selected.includes(option);
+      } else {
+        this.selectedIndex = selected[0]?.index ?? -1;
+      }
       for (const type of ["input", "change"]) this.dispatchEvent(new Event(type, {bubbles: true}));
       return true;
-    }`, [values], true);
+    }`, [values, by], true);
   }
 
   async fill(target: string, type: string, value: string | boolean | number): Promise<void> {
     if (type === "textbox") return this.type(target, String(value));
-    if (type === "combobox") return this.select(target, [String(value)]);
+    if (type === "combobox") return this.select(target, [String(value)], "label");
     await this.onElement(target, `function (type, value) {
       if (!(this instanceof HTMLInputElement) || this.disabled) return;
       if (type === "slider") {
@@ -376,19 +381,25 @@ export class BrowserPage {
     await this.command("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
   }
 
-  async screenshot(format: string, fullPage: boolean, target?: string): Promise<Buffer> {
+  async screenshot(format: string, fullPage: boolean, target?: string, scale: "css" | "device" = "css"): Promise<Buffer> {
     if (target && fullPage) throw new BrowserError("browser_invalid_arguments", "Choose either an element or a full-page screenshot.");
-    const { cssContentSize, cssVisualViewport } = await this.command("Page.getLayoutMetrics");
+    const { contentSize, cssContentSize, cssVisualViewport } = await this.command("Page.getLayoutMetrics");
     const clip: Rect = target ? await this.onElement(target, `function () {
       const {x, y, width, height} = this.getBoundingClientRect();
       if (width && height) return {x: x + scrollX, y: y + scrollY, width, height};
     }`, [], true) : fullPage ? cssContentSize : {
       x: cssVisualViewport.pageX, y: cssVisualViewport.pageY, width: cssVisualViewport.clientWidth, height: cssVisualViewport.clientHeight
     };
-    if (clip.x < 0 || clip.y < 0 || clip.width * clip.height > 8_000_000 || clip.width > 4096 || clip.height > 4096) {
+    const deviceScaleFactor = contentSize.width / cssContentSize.width || 1;
+    const pixelScale = scale === "device" ? deviceScaleFactor : 1;
+    const width = clip.width * pixelScale;
+    const height = clip.height * pixelScale;
+    if (clip.x < 0 || clip.y < 0 || width * height > 8_000_000 || width > 4096 || height > 4096) {
       throw new BrowserError("browser_capture_limit", "Screenshot area exceeds the capture limit.");
     }
-    const { data } = await this.command("Page.captureScreenshot", { format, captureBeyondViewport: !!target || fullPage, clip: { ...clip, scale: 1 } });
+    const { data } = await this.command("Page.captureScreenshot", {
+      format, captureBeyondViewport: !!target || fullPage, clip: { ...clip, scale: pixelScale / deviceScaleFactor }
+    });
     return Buffer.from(data, "base64");
   }
 

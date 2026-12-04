@@ -44,7 +44,7 @@ export async function stopChild(child, ownGroup = false) {
   if (ownGroup) signal("SIGKILL");
 }
 
-export async function makeBrowserFixture(chromium, { endpoints = 1, enabled = true } = {}) {
+export async function makeBrowserFixture(chromium, { endpoints = 1, enabled = true, deviceScaleFactor = 1 } = {}) {
   const parent = process.env.H2A_TEST_STATE_ROOT ?? join(worktree, ".tmp");
   await mkdir(parent, { recursive: true, mode: 0o700 });
   const dir = await mkdtemp(join(parent, "cdp-"));
@@ -72,9 +72,10 @@ export async function makeBrowserFixture(chromium, { endpoints = 1, enabled = tr
     response.setHeader("Content-Type", "text/html");
     response.end(`<!DOCTYPE html><title>${title}</title><h1>${title}</h1>
       <label>Name <input id="name"></label>
-      <label>Choice <select id="choice"><option>one</option><option>two</option></select></label>
+      <label>Choice <select id="choice"><option>one</option><option>two</option><option value="three">Third choice</option></select></label>
       <label>Check <input id="check" type="checkbox"></label>
       <button onclick="output.textContent='clicked'; console.info('fixture log'); fetch('/api');" onmouseover="this.dataset.hovered='yes'">Click me</button>
+      <button id="remove" onclick="this.remove(); output.textContent='Removed'">Remove me</button>
       <output id="output"></output><a href="/second">Next</a>
       <a href="/popup" target="_blank" rel="opener">Open popup</a>`);
   });
@@ -87,6 +88,7 @@ export async function makeBrowserFixture(chromium, { endpoints = 1, enabled = tr
   try {
     if (!html.listening) await once(html, "listening");
     const origin = `http://127.0.0.1:${html.address().port}`;
+    const alternateOrigin = `http://fixture-alt.test:${html.address().port}`;
     const browsers = [];
     for (let i = 0; i < endpoints; i++) {
       const profile = join(dir, `chrome-${i}`);
@@ -96,7 +98,8 @@ export async function makeBrowserFixture(chromium, { endpoints = 1, enabled = tr
         "--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--disable-background-networking",
         "--disable-component-update", "--disable-sync", "--disable-breakpad", "--disable-crash-reporter",
         "--no-first-run", "--no-default-browser-check", "--remote-debugging-address=127.0.0.1",
-        "--remote-debugging-port=0", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+        "--remote-debugging-port=0", `--force-device-scale-factor=${deviceScaleFactor}`,
+        "--host-resolver-rules=MAP fixture-alt.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
         `--user-data-dir=${profile}`, "about:blank"
       ], {
         // Use a short spelling of this fixture's private temp directory for Chromium's Unix socket.
@@ -132,7 +135,7 @@ export async function makeBrowserFixture(chromium, { endpoints = 1, enabled = tr
     await writeFile(join(config, "config.json"), JSON.stringify({ h2a: { browser: {
       enabled, endpoints: Object.fromEntries(browsers.map((browser, i) => [`browser-${i}`, { url: browser.url, scopes: ["scope:default"] }]))
     } } }));
-    return { dir, env, root, runtimeBase, origin, browsers, stop, processes };
+    return { dir, env, root, runtimeBase, origin, alternateOrigin, browsers, stop, processes, configPath: join(config, "config.json") };
   } catch (error) {
     await stop();
     throw error;
