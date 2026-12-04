@@ -11,7 +11,7 @@
       "entryVersion": "1.0.0",
       "publisher": {
         "packageName": "@sentropic/h2a",
-        "packageVersion": "0.98.12-rc.11"
+        "packageVersion": "0.98.12-rc.12"
       },
       "compatibility": {
         "entryContract": "1.1.4",
@@ -83,7 +83,7 @@
           "role": "manifest",
           "path": "registry/manifest.h2a.json",
           "mediaType": "application/json",
-          "sha256": "450288cdd6881f789cdd6818426c78ce425a218aa61f880a4292addb8ef8f682"
+          "sha256": "ebd7cd89daea2b3adf4ac45bc40f7687d7e92305d8847eb880631b5f90a8f53d"
         }
       ],
       "mcp": {
