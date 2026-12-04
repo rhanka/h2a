@@ -19,6 +19,7 @@ import {
   READABILITY_LIMITS,
   validateDecisionDossierForPresentation,
   validateDecisionDossierReadability,
+  validateDecisionDossierStructure,
 } from "../src/validation/index.js";
 
 const clone = (doc: DecisionDossierDocument): unknown =>
@@ -736,11 +737,24 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
 describe("engram r10 copy keeps only over-length sentences under the owner profile", () => {
   const engramR10 = (): DecisionDossierDocument =>
     JSON.parse(readFileSync(new URL("./fixtures/engram-r10.json", import.meta.url), "utf8"));
+  // The byte copy predates the diagram rules, so its first diagram sits after six
+  // prose sections. The presentation test runs on a reordered copy whose architecture
+  // diagram opens the dossier and is drawn with an architecture profile, so that the
+  // gate reaches the readability layer this test pins instead of refusing on placement.
+  const reorderedR10 = (): DecisionDossierDocument => {
+    const doc = engramR10();
+    const index = doc.sections.findIndex((section) => section.kind === "diagram");
+    const [architecture] = doc.sections.splice(index, 1) as [Extract<DecisionDossierDocument["sections"][number], { kind: "diagram" }>];
+    const scene = { ...architecture.scene, profileRefs: ["generic@2"], entities: Object.fromEntries(
+      Object.entries(architecture.scene?.entities ?? {}).map(([id, entity]) => [id, { ...entity, profile: "generic@2" }]),
+    ) };
+    return { ...doc, sections: [{ ...architecture, scene }, ...doc.sections] };
+  };
   it("the r10 copy is structurally valid", () => {
-    expect(validateDecisionDossierDocument(engramR10()).ok).toBe(true);
+    expect(validateDecisionDossierStructure(engramR10()).ok).toBe(true);
   });
   it("pins the exact remaining refusals: 21 sentences over 20 words plus the reading budget", () => {
-    const doc = engramR10();
+    const doc = reorderedR10();
     expect(validateDecisionDossierDocument(doc).ok).toBe(true);
     const refused = validateDecisionDossierForPresentation(doc);
     expect(refused.ok).toBe(false);

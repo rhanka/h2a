@@ -58,7 +58,7 @@ export async function captureBaseline() {
       }
     }
     writeFileSync(new URL('baseline.json', fixtureRoot), JSON.stringify({ renderer: 'Svelte', widths: dimensions, height: 1000,
-      theme: 'entropic/light', glossary: 'folded', numberedFlows: false, profiles: ['generic@1', 'process@1'],
+      theme: 'entropic/light', glossary: 'folded', numberedFlows: false, profiles: ['archimate@2'],
       report: 'Validated decision dossier; this baseline defines no ReportDocument schema or report mode.',
       pins: JSON.parse(readFileSync(new URL('../package.json', import.meta.url))).dependencies }, null, 2) + '\n');
   } finally { await browser.close(); }

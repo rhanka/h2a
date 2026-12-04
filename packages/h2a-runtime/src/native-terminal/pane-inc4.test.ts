@@ -26,7 +26,7 @@ import {
   RightPanelSnapshotRefresher,
   TrackJournalCache,
   buildLiveRightPanelSnapshot,
-  buildManagerRoleByConvId,
+  buildManagerRoleMaps,
   resolvePanelLayout,
   resolvePinnedRowsForGroup,
 } from "./right-panel-snapshot.js";
@@ -240,6 +240,7 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
       autoWidth: true,
       showPortfolios: true,
       monochrome: true,
+      emoji: true,
     });
     panel.setOpen(true, { focus: true });
     panel.paint();
@@ -1230,15 +1231,15 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
       ],
     };
 
-    const roles = buildManagerRoleByConvId([group] as never);
-    expect(roles.get(h2aConvId!)).toBe("conductor");
-    expect(roles.get("builder-conv")).toBe("builder");
+    const roles = buildManagerRoleMaps([group] as never);
+    expect(roles.roleByConvId.get(h2aConvId!)).toBe("conductor");
+    expect(roles.roleByConvId.get("builder-conv")).toBe("builder");
 
     const { pinned } = resolvePinnedRowsForGroup({
       group: group as never,
       home,
       registryEntries: [],
-      roleByConvId: roles,
+      ...roles,
     });
     expect(pinned.length).toBe(3);
     const h2aPin = pinned.find((p) => p.convId === h2aConvId)!;
