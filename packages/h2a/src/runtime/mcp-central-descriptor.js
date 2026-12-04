@@ -213,6 +213,30 @@ export const embeddedTools = [
     }
   },
   {
+    "name": "h2a_identity_quarantine",
+    "description": "Inspect identity commit slots in this MCP store. Dry-run by default. Apply requires an explicit owner-signed identity.quarantine grant for the live MCP signer. Without slots, apply moves redundant slots. Name poisoned slots explicitly to move them. Selected files keep their bytes and a signed audit records the move.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "apply": {
+          "type": "boolean",
+          "default": false
+        },
+        "slots": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}\\.(genesis|[0-9a-f]{64})\\.json$"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "h2a_open_negotiation",
     "description": "Open a new negotiation. The record is persisted under negotiations/<id>/state.json.",
     "inputSchema": {
@@ -1188,6 +1212,180 @@ export const embeddedTools = [
       "required": [
         "loopId"
       ]
+    }
+  },
+  {
+    "name": "h2a_trust",
+    "description": "Approve exact folder trust in the signed conductor's workspace or a registered internal worktree.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "workspace",
+        "profile",
+        "reason"
+      ],
+      "properties": {
+        "workspace": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string",
+          "enum": [
+            "codex",
+            "muse",
+            "claude",
+            "vibe",
+            "agy"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "name": "h2a_subcontractor_hooks",
+    "description": "List Codex workspace hooks and their diffs, approve or refuse a listed digest, or activate it with a separate grant.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action",
+        "workspace",
+        "reason"
+      ],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "approve",
+            "refuse",
+            "activate"
+          ]
+        },
+        "workspace": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "digest": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "name": "h2a_subcontractor_seats",
+    "description": "Read the common reserve or request and release a scoped seat. Only the signed Swarm operator may apply requests.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action",
+        "reason"
+      ],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "read",
+            "request",
+            "release",
+            "apply"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "workspace": {
+          "type": "string"
+        },
+        "lease": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string",
+          "enum": [
+            "codex",
+            "muse",
+            "claude",
+            "vibe",
+            "agy"
+          ]
+        },
+        "units": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    }
+  },
+  {
+    "name": "h2a_subcontractor_launch",
+    "description": "Launch an admitted Codex subcontractor with its assigned seat, exact native folder trust and activated hook digests.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "workspace",
+        "lease",
+        "prompt",
+        "reason"
+      ],
+      "properties": {
+        "workspace": {
+          "type": "string"
+        },
+        "lease": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "name": "h2a_subcontractor_audit",
+    "description": "Read the caller's workspace journal or, with the signed Swarm control grant, the workstation journal.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reason"
+      ],
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "workspace": {
+          "type": "string"
+        },
+        "workstation": {
+          "type": "boolean"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "before": {
+          "type": "string"
+        }
+      }
     }
   },
   {

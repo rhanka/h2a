@@ -4,6 +4,8 @@ import { authorizeMcpVibeDelegation, liveWorkspaceSessions } from "../governance
 import { handleDriveConsent, CONSENT_TOOLS } from "../drive/consent-tools.js";
 import { resolve } from 'node:path';
 import { createLocalStore, type LocalStore } from "../local-files/store.js";
+import { hasSubcontractorJournal } from "../subcontractors/grants.js";
+import type { SubcontractorOptions } from "../subcontractors/service.js";
 
 import {
   handleAppendJournal,
@@ -113,6 +115,8 @@ import {
 } from "./ui-render/types.js";
 import type { UiRenderModule } from "./ui-render/index.js";
 import type { AttachmentParticipant } from "../handover/participants.js";
+import { inspectIdentitySlots, operatorCanQuarantine, quarantineWithGrant, RECONNECT_HINT } from "../identity/quarantine.js";
+import type { QuarantineCaller } from "../identity/quarantine-grant.js";
 
 export interface CreateMcpServerOptions {
   /** In-memory notices captured/refreshed outside request handling. */
@@ -126,6 +130,8 @@ export interface CreateMcpServerOptions {
   runExecutor?: H2aRunExecutor;
   /** Trusted context of this MCP sidecar, read only when a launch occurs. */
   delegationContext?: () => H2aRunDelegation | undefined;
+  /** Hermetic trust and hook adapters for the subcontractor harness. */
+  subcontractor?: Pick<SubcontractorOptions, "trustDeps" | "hooks">;
   /**
    * Optional pre-built store. If omitted, the server creates one with
    * `createLocalStore({ root })`. Useful for tests that want to share state
@@ -283,7 +289,8 @@ const IDENTITY_INDEPENDENT_TOOLS = new Set<string>([
   // the caller identity and role inside the handler (identity_pending is
   // reported there as a retryable refusal).
   "h2a_central_status",
-  "h2a_central_handover"
+  "h2a_central_handover",
+  "h2a_trust", "h2a_subcontractor_hooks", "h2a_subcontractor_seats", "h2a_subcontractor_launch", "h2a_subcontractor_audit"
 ]);
 
 /** A bounded typed error emitted for a guarded tool while identity is pending. */
@@ -406,7 +413,9 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     name: string,
     args: Record<string, unknown> | undefined
   ): McpTransportResult | undefined {
-    if (!options.identity) return undefined;
+    // The quarantine adapter checks its own grant against the live signer;
+    // its dry-run does not schedule identity recovery or acquire a fence.
+    if (name === "h2a_identity_quarantine" || !options.identity) return undefined;
     const st = options.identity.status();
     if (st.state === "identity_ready" || st.state === "identity_disabled") return undefined;
     if (!KNOWN_TOOL_NAMES.has(name)) return undefined; // unknown → switch handles it
@@ -435,6 +444,40 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     return identityFailedError(st.cause, false,undefined,st);
   }
 
+  function quarantineCaller(): QuarantineCaller | undefined {
+    const status = identityStatus();
+    if (status.state !== "identity_ready" || !status.signingAvailable) return undefined;
+    const signer = options.getSendContext ? options.getSendContext() : options.sendContext;
+    if (!signer || signer.instance !== status.instance || !sessions.list().some(session =>
+      session.sessionId === status.sessionId && session.instance === status.instance && session.state === "live")) return undefined;
+    return { signer, sessionId: status.sessionId, generation: status.attemptId };
+  }
+
+  function callIdentityQuarantine(args: Record<string, unknown> = {}): McpToolResult | McpErrorResult {
+    const { apply, slots } = args;
+    if (Object.keys(args).some(key => key !== "apply" && key !== "slots") ||
+        (apply !== undefined && typeof apply !== "boolean") ||
+        (slots !== undefined && (!Array.isArray(slots) || slots.length === 0 || slots.length > 256 ||
+          new Set(slots).size !== slots.length || slots.some(name => typeof name !== "string" ||
+            !/^[0-9a-f]{32}\.(genesis|[0-9a-f]{64})\.json$/.test(name))))) {
+      return { error: "Expected an optional boolean apply and a list of unique identity slot names." };
+    }
+    const names = slots as string[] | undefined;
+    try {
+      if (!apply) {
+        const inspection = inspectIdentitySlots(store.paths.root);
+        return { ok: true, mode: "dry-run", findings: inspection.findings.map(f => ({
+          name: f.name, verdict: f.verdict, sha256: f.file.sha256,
+          eligible: (names === undefined || names.includes(f.name)) && operatorCanQuarantine(f, names?.includes(f.name) === true)
+        })) };
+      }
+      const { auditFile, quarantineDir, moved, retained } = quarantineWithGrant(store, quarantineCaller, names);
+      return { ok: true, mode: "apply", auditFile, quarantineDir, moved, retained, reconnect: RECONNECT_HINT };
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
   const executor: H2aRunExecutor = options.runExecutor ?? (async request => {
     if (request.profile !== "vibe" || !request.headless) return executeH2aRun(request);
     const runtimePackage: string = "@sentropic/h2a-runtime";
@@ -460,6 +503,21 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
           ? options.participant.completeLaunchAsync(request, result, (eventId: string) => recordMcpRunDelegationAsync(store.paths.root, result, request.delegation, eventId))
           : options.participant.completeLaunch(request, result, (eventId: string) => recordMcpRunDelegation(store.paths.root, result, request.delegation, eventId)))
       : recordMcpRunDelegation(store.paths.root, result, request.delegation));
+
+  const workspaceRoot = options.workspaceRoot ?? process.cwd();
+  const subcontractorOptions: SubcontractorOptions = {
+    ...options.subcontractor, store, channel: "mcp", workspaceRoot, launch,
+    trustDeps: { env: options.focusEnv, ...options.subcontractor?.trustDeps },
+    caller: () => {
+      const identity = identityStatus();
+      const signer = options.getSendContext?.() ?? options.sendContext;
+      if (!signer || (options.identity && (identity.state !== "identity_ready" || !identity.signingAvailable ||
+          identity.instance !== signer.instance))) return undefined;
+      const delegation = options.delegationContext?.();
+      return { signer, ...(identity.state === "identity_ready" ? { sessionId: identity.sessionId } : {}),
+        ...(delegation ? { delegation } : {}) };
+    },
+  };
 
   const CENTRAL_SYNC_MUTATING_TOOLS = new Set<string>([
     "h2a_register_instance",
@@ -538,6 +596,8 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     if ((CONSENT_TOOLS as readonly string[]).includes(name)) return handleDriveConsent(store, options.getSendContext ? options.getSendContext() : options.sendContext, name, args);
     const toolName = name as McpToolName;
     switch (toolName) {
+      case "h2a_identity_quarantine":
+        return callIdentityQuarantine(args);
       case "h2a_register_instance":
         return handleRegisterInstance(store, args as never);
       case "h2a_discover_instances":
@@ -633,19 +693,29 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
           identity: identityStatus() as { state: string; instance?: string },
           rolesOf: instance => effectiveOrgInstances(store.listInstances(), store.listOrgMembership()).find(entry => entry.instance === instance)?.roles
         })).then(result => result, (error: unknown) => ({ error: `h2a_central_handover: ${error instanceof Error ? error.message : String(error)}` }));
+      case "h2a_trust":
+      case "h2a_subcontractor_hooks":
+      case "h2a_subcontractor_seats":
+      case "h2a_subcontractor_launch":
+      case "h2a_subcontractor_audit": {
+        const input = args ?? {};
+        const inputAction = typeof input.action === "string" ? input.action : "";
+        const action = toolName === "h2a_trust" ? "trust" : toolName === "h2a_subcontractor_hooks" ? `hooks.${inputAction}` :
+          toolName === "h2a_subcontractor_seats" ? `seat.${inputAction}` : toolName === "h2a_subcontractor_launch" ? "launch" :
+          input.workstation === true ? "audit.workstation" : "audit";
+        return import("../subcontractors/service.js").then(({ runSubcontractorOperation }) =>
+          runSubcontractorOperation(subcontractorOptions,
+            { ...input, ...(toolName === "h2a_subcontractor_hooks" ? { profile: "codex" } : {}), action }));
+      }
       case "h2a_doctor_no_tmp":
         return inspectTempUsage(options.workspaceRoot ?? process.cwd());
       case "h2a_run":
-        {
-          const delegation = options.delegationContext?.();
-          const result = handleH2aRun(
-          args,
-          options.workspaceRoot ?? process.cwd(),
-          launch,
-            delegation,
-          );
-          return result;
-        }
+        return handleH2aRun(args, workspaceRoot, request => {
+          if (request.profile !== "codex" || !hasSubcontractorJournal(store)) return launch(request);
+          return import("../subcontractors/service.js").then(({ runSubcontractorOperation }) =>
+            runSubcontractorOperation(subcontractorOptions,
+              { ...request, action: "launch", reason: "h2a_run", workspace: args?.workspace }, request));
+        }, options.delegationContext?.());
       case "h2a_focus_build":
         return handleH2aFocusBuild(args, options.workspaceRoot ?? process.cwd(), focusBuildManager);
       case "h2a_focus_submit_build":

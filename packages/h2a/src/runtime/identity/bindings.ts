@@ -13,9 +13,7 @@ import { withWriterMutation } from "../handover/mutation.js";
  * (the prior design) collapsed concurrent agents in one repo onto one inbox; the
  * per-session granularity is intended now, with dead ids reaped via presence TTL
  * + discover=live-only rather than prevented. An agent with no readable
- * conversation UUID is given a per-workspace fallback id
- * (`fallback:<host>:<workspaceId>` by the caller), so that degenerate case keeps
- * the old per-workspace behavior.
+ * conversation id uses an unbound identity.
  *
  * **RECLAIM requires proof-of-possession**: the connector must sign a fresh
  * nonce with the ed25519 key already bound to that identity (verified against
@@ -26,12 +24,13 @@ import { withWriterMutation } from "../handover/mutation.js";
  * (no reclaim/mint race, F3).
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
-import { commitBinding, pendingBindingWinner, bindingKeyHash } from "./binding-commit.js";
+import { commitBinding, pendingBindingWinner, bindingKeyHash, neutralizedBindingTails, readBindingJournal } from "./binding-commit.js";
 import { BindingCommitIntegrityError, BindingFenceStaleError, preparePossession, receiptMatches, withPossession } from "./possession.js";
 import { ensureDurableDirectory } from "./durable.js";
+import { isFallbackProviderSessionId } from "./resolver.js";
 import { LockTimeoutError } from "../local-files/locks.js";
 import type { IdentityFenceOptions } from "../local-files/identity-fence.js";
 
@@ -84,10 +83,9 @@ function bindingsLock(root: string): string {
 }
 
 export function listBindings(root: string): H2AIdentityBinding[] {
-  const f = bindingsFile(root);
-  if (!existsSync(f)) return [];
   const out: H2AIdentityBinding[] = [];
-  for (const line of readFileSync(f, "utf8").split("\n").slice(0, -1)) {
+  for (const { bytes } of readBindingJournal(identityDir(root)).records) {
+    const line = bytes.toString("utf8");
     if (!line.trim()) continue;
     try {
       const row=JSON.parse(line);
@@ -104,7 +102,7 @@ export function listBindings(root: string): H2AIdentityBinding[] {
  * `(host, providerSessionId)` (append-only → last wins), or undefined.
  *
  * The match is the provider **conversation UUID** (`CLAUDE_CODE_SESSION_ID`, the
- * Codex session id, or a `fallback:<host>:<workspaceId>` when none is readable).
+ * Codex session id). Historical `fallback:` rows remain readable for diagnosis.
  * `workspaceId` is recorded on the binding for audit but is NOT part of the
  * match: keying on it collapsed two concurrent conversations in one repo onto a
  * single id + inbox (the BR25 collision). Two conversations → two ids; a resumed
@@ -113,7 +111,9 @@ export function listBindings(root: string): H2AIdentityBinding[] {
  */
 export function findBinding(root: string, key: IdentityBindingKey): H2AIdentityBinding | undefined {
   const indexed = lookupLaunchRows<H2AIdentityBinding>(bindingsFile(root), "bindings", launchLookupKey(key.host, key.providerSessionId));
-  if (indexed !== undefined) return indexed.at(-1);
+  // The index stores only the latest offset. Once repair has separated a
+  // tail, the journal reader must check which records were actually committed.
+  if (indexed !== undefined && !existsSync(neutralizedBindingTails(identityDir(root)))) return indexed.at(-1);
   let found: H2AIdentityBinding | undefined;
   for (const b of listBindings(root)) {
     if (b.host === key.host && b.providerSessionId === key.providerSessionId) {
@@ -170,6 +170,7 @@ export interface ReclaimOrMintOptions extends IdentityFenceOptions {
 
 function prepareTransaction(root: string, key: IdentityBindingKey, deps: ReclaimOrMintDeps,
   options: ReclaimOrMintOptions, memo: { value?: ReclaimOrMintResult }) {
+  if (isFallbackProviderSessionId(key.providerSessionId)) throw new BindingCommitIntegrityError('fallback session ids cannot bind');
   const binding = findBinding(root, key);
   let pending:H2AIdentityBinding|undefined;
   try{pending=pendingBindingWinner(identityDir(root),bindingKeyHash(key.host,key.providerSessionId)) as unknown as H2AIdentityBinding|undefined;}
@@ -207,7 +208,7 @@ export function reclaimOrMint(root: string, key: IdentityBindingKey, deps: Recla
   ensureDurableDirectory(identityDir(root));
   const end = performance.now() + (options.deadlineMs ?? options.timeoutMs ?? 5000);
   const memo: {value?: ReclaimOrMintResult} = {};
-  options={...options,signal:options.signal ?? new AbortController().signal};
+  options={...options,bindingKeyHash:bindingKeyHash(key.host,key.providerSessionId),signal:options.signal ?? new AbortController().signal};
   for (;;) {
     try {
       const prepared = prepareTransaction(root, key, deps, options, memo);
@@ -226,7 +227,7 @@ export async function reclaimOrMintAsync(root: string, key: IdentityBindingKey, 
   ensureDurableDirectory(identityDir(root));
   const end = performance.now() + (options.deadlineMs ?? options.timeoutMs ?? 5000);
   const memo: {value?: ReclaimOrMintResult} = {};
-  options={...options,signal:options.signal ?? new AbortController().signal};
+  options={...options,bindingKeyHash:bindingKeyHash(key.host,key.providerSessionId),signal:options.signal ?? new AbortController().signal};
   for (;;) {
     try {
       const prepared = prepareTransaction(root,key,deps,options,memo);

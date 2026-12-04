@@ -13,8 +13,7 @@
  *  - codex / gemini / agy → NOT in the env; read the provider's on-disk
  *    transcript/cache, matched by cwd (codex rollout `payload.cwd`, gemini
  *    `.project_root`, agy `last_conversations.json`).
- *  - none found → `{ source: "none" }`; the caller mints a UUID keyed by the
- *    agent's keypair fingerprint (so reconnect-same-key reclaims, new-key mints).
+ *  - none found → `{ source: "none" }`; the caller can mint an unbound identity.
  *
  * The per-host *dispatch* is pure and tested with injected `readers`; the real
  * filesystem scans live in `defaultProviderSessionReaders`.
@@ -44,6 +43,11 @@ export interface ResolveProviderSessionInput {
   readonly host: string;
   readonly cwd: string;
   readonly readers: ProviderSessionReaders;
+}
+
+/** Historical workspace-scoped hint, which cannot identify a conversation. */
+export function isFallbackProviderSessionId(id: string): boolean {
+  return id.startsWith("fallback:");
 }
 
 /** The launch-owned reader and the provider's MCP child share this binding. */
