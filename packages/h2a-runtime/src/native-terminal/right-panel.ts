@@ -1556,6 +1556,7 @@ export type RightPanelHandleResult = Readonly<{
 export interface RightPanelOverlay {
   render(width: number, rows: number): readonly string[];
   handleKey(event: PanelInputEvent): boolean;
+  detach?(): void;
   handleWheel?(deltaRows: number): boolean;
   /** 0-based row inside the overlay viewport. */
   handleClick?(row: number): boolean;
@@ -2695,6 +2696,7 @@ export class RightPanelController {
 
   /** Show or clear the overlay that replaces the list (cards, recovery view). */
   setOverlay(overlay: RightPanelOverlay | undefined): void {
+    if (this.#overlay !== overlay) this.#overlay?.detach?.();
     this.#overlay = overlay;
     this.paint();
   }
@@ -3830,6 +3832,7 @@ export class RightPanelController {
       this.#open = false;
       this.#focus = false;
       this.#barSelectionActive = false;
+      if (this.#overlay?.detach) this.setOverlay(undefined);
     }
     this.paint();
     this.#onSelectionChange?.();
@@ -3856,6 +3859,7 @@ export class RightPanelController {
   }
 
   dispose(): void {
+    this.#overlay?.detach?.();
     this.#open = false;
     this.#focus = false;
     this.#barSelectionActive = false;
