@@ -3276,7 +3276,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
   // compat symlink). Best-effort: never let it break a command. Runs once
   // (idempotent) before any config/registry read.
   try {
-    const m = migrateConfigHomeIfNeeded(Date.now());
+    const m = argv[2] === "jobs" && argv[3] === "lanes" ? { migrated: false, reason: "" } : migrateConfigHomeIfNeeded(Date.now());
     if (m.migrated) process.stderr.write(`[h2a] config home ${m.reason}\n`);
   } catch {
     /* legacy fallback keeps everything working */
@@ -8731,7 +8731,6 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
 
   jobsCommand.command("lanes").description("Read the workspace lane journal as JSON.")
     .action(() => { process.stdout.write(`${JSON.stringify(queryLanes(), null, 2)}\n`); });
-
   jobsCommand
     .command("status <id>")
     .description(
