@@ -1,3 +1,5 @@
+import { BROWSER_TOOL_NAMES } from "./runtime/browser/tools.js";
+
 export const H2A_CLI_MCP_TOOL_NAMES = [
   "h2a_register_instance",
   "h2a_discover_instances",
@@ -66,6 +68,7 @@ export const H2A_CLI_MCP_TOOL_NAMES = [
   // role-guarded (h2a.central.handoverExecute, default CONTROL only).
   "h2a_central_status",
   "h2a_central_handover",
+  ...BROWSER_TOOL_NAMES,
   // Track's read-only tool surface is composed into the selected h2a endpoint.
   // Keep this list aligned with @sentropic/track's exported descriptors.
   "track_report",

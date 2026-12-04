@@ -83,7 +83,7 @@
           "role": "manifest",
           "path": "registry/manifest.h2a.json",
           "mediaType": "application/json",
-          "sha256": "61f65973b96f12983cf7b0c75261503f9bde8bce365b395d96a2d4485ea9413f"
+          "sha256": "9217bf261ef2554b6a398d399b53ea9e0ce424baa23c14b782110fbf17792b6d"
         }
       ],
       "mcp": {
@@ -183,7 +183,25 @@
               "h2a_remote_off",
               "h2a_remote_kill",
               "h2a_central_status",
-              "h2a_central_handover"
+              "h2a_central_handover",
+              "browser_navigate",
+              "browser_navigate_back",
+              "browser_snapshot",
+              "browser_click",
+              "browser_type",
+              "browser_press_key",
+              "browser_fill_form",
+              "browser_select_option",
+              "browser_hover",
+              "browser_wait_for",
+              "browser_take_screenshot",
+              "browser_evaluate",
+              "browser_tabs",
+              "browser_resize",
+              "browser_close",
+              "browser_console_messages",
+              "browser_network_requests",
+              "browser_read_artifact"
             ],
             "resources": [],
             "prompts": [],

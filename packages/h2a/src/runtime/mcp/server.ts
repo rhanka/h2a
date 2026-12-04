@@ -104,6 +104,7 @@ import { createDiscoveryPager, type DiscoveryPager } from "./discovery-paginatio
 import { createPayloadStore, type PayloadStore } from "./payload-store.js";
 import { resolveFrameBudget, type FrameBudget } from "./frame-budget.js";
 import { PAYLOAD_MAX_READ_BYTES } from "./payload-store.js";
+import { isBrowserTool } from "../browser/tools.js";
 import { H2A_CLI_MCP_TOOL_NAMES } from "../../mcp.js";
 import { MCP_IDENTITY_RETRY_MIN_MS } from "./identity-state.js";
 import type { McpIdentityController, McpIdentityStatus } from "./identity-state.js";
@@ -562,6 +563,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     }
     if (IDENTITY_INDEPENDENT_TOOLS.has(name) || TRACK_READ_TOOL_NAMES.has(name) ||
         (name === "h2a_inbox" && args?.action === "read")) options.identity?.retry();
+    if (isBrowserTool(name)) return { error: "browser_disabled: Browser tools require an authenticated central attachment." };
     const guard = guardIdentity(name, args);
     if (guard) return guard;
     // L3: the ui:// render tools compose behind the same dispatch; the
