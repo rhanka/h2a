@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { ChildProcess, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -16,6 +16,7 @@ import { centralOperator } from "../dist/runtime/mcp-central-operator.js";
 import { trackRegistryPackageManifest } from "@sentropic/track/registry/manifest";
 
 const BIN = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
+const IDENTITY_WORKER = fileURLToPath(new URL("../dist/runtime/identity/worker.js", import.meta.url));
 const SHIM_SCRIPT = fileURLToPath(new URL("../scripts/h2a-bridge-shim.mjs", import.meta.url));
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -49,7 +50,9 @@ function createManualClock(startMs = Date.now()) {
         if (!earliest) break;
         currentMs = earliest.nextAt;
         earliest.nextAt += earliest.period;
-        earliest.fn();
+        // A sweep may wait for real lock I/O. Complete it before advancing
+        // virtual time so the next tick can observe its work under CPU load.
+        await earliest.fn();
         await new Promise((resolve) => setImmediate(resolve));
       }
       currentMs = target;
@@ -78,6 +81,7 @@ async function waitForCentralStatus(
 async function advanceClockUntilClosed(
   clock,
   closedPromise,
+  runtimeBase,
   { stepMs = 500, maxVirtualMs = 16_000, realTimeoutMs = 15_000 } = {}
 ) {
   let isClosed = false;
@@ -94,8 +98,9 @@ async function advanceClockUntilClosed(
     const remainingMs = Math.min(5_000, Math.max(0, deadline - Date.now()));
     await Promise.race([
       closedPromise,
-      delay(remainingMs).then(() => {
-        throw new Error(`central did not idle-exit after advancing ${advanced}ms virtual time`);
+      delay(remainingMs).then(async () => {
+        const status = await centralOperator("status", { runtimeBase });
+        throw new Error(`central did not idle-exit after advancing ${advanced}ms virtual time (status=${JSON.stringify(status)})`);
       })
     ]);
   }
@@ -111,7 +116,7 @@ function streams() {
   };
 }
 
-function createIsolatedEnv() {
+function createIsolatedEnv(t) {
   const dir = mkdtempSync(join(tmpdir(), "h2a-bridge-resilience-"));
   chmodSync(dir, 0o700);
   const home = join(dir, "home");
@@ -143,6 +148,18 @@ function createIsolatedEnv() {
     TMP: tmpdir(),
     TEMP: tmpdir()
   };
+  const workers = new Set();
+  const waitForIdentityWorkers = () => Promise.all(workers);
+  const spawnChild = ChildProcess.prototype.spawn;
+  t.mock.method(ChildProcess.prototype, "spawn", function (options) {
+    const result = spawnChild.call(this, options);
+    if (options.args.includes(IDENTITY_WORKER) && options.envPairs.includes(`H2A_ROOT=${root}`)) {
+      const closed = new Promise(resolve => this.once("close", resolve));
+      workers.add(closed);
+      void closed.then(() => workers.delete(closed));
+    }
+    return result;
+  });
   return {
     dir,
     home,
@@ -153,7 +170,11 @@ function createIsolatedEnv() {
     prefix,
     binDir,
     env,
-    cleanup() {
+    waitForIdentityWorkers,
+    async cleanup() {
+      // Transport close requests cooperative cancellation. An identity
+      // transaction already under its fence can write until the worker exits.
+      await waitForIdentityWorkers();
       rmSync(dir, { recursive: true, force: true });
     }
   };
@@ -323,8 +344,8 @@ function spawnBridge(iso, sessionId, extraEnv = {}) {
   };
 }
 
-test("registry-bridge serve --auto-upgrade refreshes a verified prior-version plugin lock while tampered locks fail closed", async () => {
-  const iso = createIsolatedEnv();
+test("registry-bridge serve --auto-upgrade refreshes a verified prior-version plugin lock while tampered locks fail closed", async (t) => {
+  const iso = createIsolatedEnv(t);
   try {
     const configPath = join(iso.home, ".claude.json");
     writeFileSync(configPath, JSON.stringify({ mcpServers: {} }, null, 2));
@@ -410,12 +431,12 @@ test("registry-bridge serve --auto-upgrade refreshes a verified prior-version pl
       assert.equal(readFileSync(lockPath, "utf8"), tamperedBytes, "tampered lock bytes must remain untouched");
     });
   } finally {
-    iso.cleanup();
+    await iso.cleanup();
   }
 });
 
-test("registry-bridge serve --auto-open auto-starts an absent central while still refusing an operator-paused central", async () => {
-  const iso = createIsolatedEnv();
+test("registry-bridge serve --auto-open auto-starts an absent central while still refusing an operator-paused central", async (t) => {
+  const iso = createIsolatedEnv(t);
   try {
     await withProcessEnv({
       HOME: iso.home,
@@ -474,12 +495,15 @@ test("registry-bridge serve --auto-open auto-starts an absent central while stil
       assert.match(pausedIo.text().stderr, /operator-stop\.json/);
     });
   } finally {
-    iso.cleanup();
+    await iso.cleanup();
   }
 });
 
-test("connected registry-bridge keeps central alive past idleTimeoutMs even while host is idle", { timeout: 60_000 }, async () => {
-  const iso = createIsolatedEnv();
+// The RPCs and status polls have phase-specific watchdogs. An aggregate
+// deadline can cancel the test while a cooperatively cancelled writer is
+// still draining, even when the bridge met every protocol assertion.
+test("connected registry-bridge keeps central alive past idleTimeoutMs even while host is idle", async (t) => {
+  const iso = createIsolatedEnv(t);
   let central;
   let bridge;
   try {
@@ -518,10 +542,10 @@ test("connected registry-bridge keeps central alive past idleTimeoutMs even whil
 
     await waitForCentralStatus(
       iso.xdgRuntime,
-      (s) => s.running === true && s.attachments === 1,
+      (s) => s.running === true && s.attachments === 1 && s.ledgerMigrationComplete === true,
       {
         timeoutMs: 20_000,
-        describe: "initial bridge attachment on central",
+        describe: "initial bridge attachment and central ledger migration",
         assertAlive: () => {
           assert.equal(centralClosed, false, "central closed before bridge attached");
           assert.equal(bridge.child.exitCode, null, `bridge exited unexpectedly: ${bridge.getStderr()}`);
@@ -547,18 +571,20 @@ test("connected registry-bridge keeps central alive past idleTimeoutMs even whil
     // Once the last bridge disconnects, central must idle-exit cleanly
     await bridge.close();
     bridge = undefined;
-    await advanceClockUntilClosed(clock, central.closed);
+    // Let cooperative identity writes finish before advancing quiet ticks.
+    await iso.waitForIdentityWorkers();
+    await advanceClockUntilClosed(clock, central.closed, iso.xdgRuntime);
     assert.equal(centralClosed, true, "central should idle-exit once all bridges disconnect");
     central = undefined;
   } finally {
     await bridge?.close();
     await central?.stop();
-    iso.cleanup();
+    await iso.cleanup();
   }
 });
 
-test("connected registry-bridge transparently survives central restart on a new port and generation", { timeout: 60_000 }, async () => {
-  const iso = createIsolatedEnv();
+test("connected registry-bridge transparently survives central restart on a new port and generation", { timeout: 60_000 }, async (t) => {
+  const iso = createIsolatedEnv(t);
   let c1;
   let c2;
   let bridge;
@@ -642,8 +668,8 @@ test("connected registry-bridge transparently survives central restart on a new 
     assert.equal(after.instance, before.instance, "reconnected bridge must reclaim the exact same identity");
     const status = await waitForCentralStatus(
       iso.xdgRuntime,
-      (s) => s.running === true && s.generation === c2.generation && s.attachments === 1,
-      { timeoutMs: 15_000, describe: "C2 status after identity reclaim" }
+      (s) => s.running === true && s.generation === c2.generation && s.attachments === 1 && s.ledgerMigrationComplete === true,
+      { timeoutMs: 15_000, describe: "C2 attachment and ledger migration after identity reclaim" }
     );
     assert.equal(status.running, true);
     assert.equal(status.generation, c2.generation);
@@ -652,19 +678,20 @@ test("connected registry-bridge transparently survives central restart on a new 
     // Prove C2's idleTimeoutMs is armed: disconnecting the reconnected bridge lets C2 idle-exit cleanly
     await bridge.close();
     bridge = undefined;
-    await advanceClockUntilClosed(c2Clock, c2.closed);
+    await iso.waitForIdentityWorkers();
+    await advanceClockUntilClosed(c2Clock, c2.closed, iso.xdgRuntime);
     assert.equal(c2Closed, true, "C2 should idle-exit once the reconnected bridge disconnects");
     c2 = undefined;
   } finally {
     await bridge?.close();
     await c2?.stop();
     await c1?.stop();
-    iso.cleanup();
+    await iso.cleanup();
   }
 });
 
-test("connected registry-bridge completes identity cleanly when central restarts before identity_ready landed", { timeout: 60_000 }, async () => {
-  const iso = createIsolatedEnv();
+test("connected registry-bridge completes identity cleanly when central restarts before identity_ready landed", { timeout: 60_000 }, async (t) => {
+  const iso = createIsolatedEnv(t);
   let c1;
   let c2;
   let bridge;
@@ -734,6 +761,6 @@ test("connected registry-bridge completes identity cleanly when central restarts
     await bridge?.close();
     await c2?.stop();
     await c1?.stop();
-    iso.cleanup();
+    await iso.cleanup();
   }
 });
