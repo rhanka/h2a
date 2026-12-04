@@ -350,17 +350,43 @@ export function fanoutLabels(base: string, count: number): string[] {
  * command line. When present, `TMUX_PANE` is deliberately overridden before
  * `eval` so h2a's local-tmux wake driver targets the agent pane, not the h2a
  * side-window process.
+ *
+ * `$3` is the sidecar log file. Only the COMMAND's stdout and stderr go into
+ * it, so the sidecar keeps a durable log and prints nothing in a tmux pane. The
+ * redirection is scoped to the command on purpose: the exit notice and the
+ * fallback shell stay on the window's own terminal. Redirecting the whole
+ * wrapper (`exec >>log`) sent both into the log, which left an EMPTY h2a
+ * window and a shell without a prompt once the sidecar died.
+ *
+ * What this does NOT establish: a side window owns its own pty, so its output
+ * was never drawn on the agent pane. The log is kept for diagnosis; it is not
+ * the cause of a brief missing from the agent's composer.
  */
-const WINDOW_WRAPPER = `${CALLER_SESSION_SCRUB_PRELUDE}
-agent_pane="$1"; cmd="$2"
+export const WINDOW_WRAPPER = `${CALLER_SESSION_SCRUB_PRELUDE}
+agent_pane="$1"; cmd="$2"; log_file="$3"
 if [ -n "$agent_pane" ]; then export TMUX_PANE="$agent_pane"; fi
-eval "$cmd"; code=$?
+if [ -n "$log_file" ]; then
+  mkdir -p -- "$(dirname -- "$log_file")" 2>/dev/null || true
+  { eval "$cmd"; } >>"$log_file" 2>&1; code=$?
+else
+  eval "$cmd"; code=$?
+fi
 printf '\\n[h2a] %s exited (code %s) — shell on %s. Re-run it or Ctrl-D to end this window.\\n' "$cmd" "$code" "$PWD"
+if [ -n "$log_file" ]; then printf '[h2a] its output is in %s\\n' "$log_file"; fi
 if [ -t 0 ]; then exec /bin/bash -l; else exit "$code"; fi`;
 
-/** Structured sidecar wrapper: publish the agent pane, then replace the shell. */
+/**
+ * Structured sidecar wrapper: redirect the sidecar's output to its log file,
+ * publish the agent pane, then replace the shell. There is no notice and no
+ * fallback shell here (the window ends with the sidecar), so the whole wrapper
+ * may be redirected; the log is the sidecar's durable trace.
+ */
 export const STRUCTURED_WINDOW_WRAPPER = `${CALLER_SESSION_SCRUB_PRELUDE}
-agent_pane="$1"; cmd="$2"
+agent_pane="$1"; cmd="$2"; log_file="$3"
+if [ -n "$log_file" ]; then
+  mkdir -p -- "$(dirname -- "$log_file")" 2>/dev/null || true
+  exec >>"$log_file" 2>&1
+fi
 if [ -n "$agent_pane" ]; then export TMUX_PANE="$agent_pane"; fi
 eval "exec $cmd"`;
 
@@ -536,6 +562,20 @@ export function isTmuxNoServerDetail(detail: string): boolean {
   return (
     /no server running|failed to connect to server/i.test(detail) ||
     /error connecting to .*\((?:No such file or directory|Connection refused)\)/i.test(detail)
+  );
+}
+
+/**
+ * True when a tmux error only says that the targeted SESSION is gone — the
+ * target already exited, or the server that hosted it is down. A `kill-session`
+ * that reports this succeeded at the only thing stopping can mean: nothing is
+ * left alive. Any other error (permission denied, bad target syntax) stays an
+ * unknown, so it is never reported as stopped.
+ */
+export function isTmuxSessionGoneDetail(detail: string): boolean {
+  return (
+    isTmuxNoServerDetail(detail) ||
+    /can't find (?:session|window|pane)|no such session|session not found|unknown session/i.test(detail)
   );
 }
 
@@ -1260,12 +1300,14 @@ export function startLocalSession(
         ]),
     ...execRest,
   ];
-  // Interactive end-record (muse-v0-wave2-fix): muse structured launches
-  // (terminateOnAgentExit) get a durable run-state dir; the wrapper writes
-  // exit.json + exit.tail there when H2A_EXIT_RECORD_DIR is set. Best-effort:
+  // Interactive end-record (muse-v0-wave2-fix, extended to vibe): structured
+  // interactive launches (terminateOnAgentExit) get a durable run-state dir; the
+  // wrapper writes exit.json + exit.tail there when H2A_EXIT_RECORD_DIR is set.
+  // Vibe needs it too: a launch whose agent exits before the brief lands must
+  // report the agent's own exit output, not a pane read failure. Best-effort:
   // a failed mkdir means no record, never a failed launch.
   const exitRecordDir =
-    profile === "muse" && terminateOnAgentExit
+    (profile === "muse" || profile === "vibe") && terminateOnAgentExit
       ? ensureInteractiveExitRecordDir(effectiveCwd, slug)
       : undefined;
   const startFn = () => {
@@ -1557,10 +1599,35 @@ export function ensureInteractiveExitRecordDir(cwd: string, slug: string): strin
   try {
     const dir = interactiveExitRecordDir(cwd, slug);
     mkdirSync(dir, { recursive: true });
+    // The dir is keyed by SLUG, so an earlier launch of the same slug may have
+    // left its end-record here. It is purged before this launch starts: the
+    // only record a reader can then find is the one THIS launch wrote. A failed
+    // purge means no record dir at all (the launch proceeds without one), and
+    // the date check in `sessionExitOutput` still rejects the leftover.
+    for (const stale of INTERACTIVE_EXIT_RECORD_FILES) {
+      rmSync(join(dir, stale), { force: true });
+    }
     return dir;
   } catch {
     return undefined;
   }
+}
+
+const INTERACTIVE_EXIT_RECORD_FILES = ["exit.json", "exit.tail", "exit.json.tmp", "exit.tail.tmp"] as const;
+
+/**
+ * Was this end-record written by the launch that started at `launchedAtMs`?
+ * The wrapper stamps `at` with ONE-SECOND resolution, so the launch time is
+ * floored to its second before comparing. A record without a readable date
+ * cannot be attributed to this launch and is treated as not belonging to it.
+ */
+export function exitRecordBelongsToLaunch(
+  record: InteractiveExitRecord,
+  launchedAtMs: number,
+): boolean {
+  const at = record.at === undefined ? Number.NaN : Date.parse(record.at);
+  if (!Number.isFinite(at)) return false;
+  return at >= Math.floor(launchedAtMs / 1000) * 1000;
 }
 
 /**
@@ -1589,6 +1656,14 @@ export function capturePane(name: string, lines = 200): string {
 }
 
 /**
+ * Where a sidecar window's command writes its stdout and stderr: a durable log
+ * under the session workdir, kept for diagnosis after the window is gone.
+ */
+export function sidecarLogPath(cwd: string, session: string): string {
+  return join(cwd, ".h2a", "logs", `${session}.sidecar.log`);
+}
+
+/**
  * tmux args adding a detached NAMED window to an existing session, running
  * `commandLine` (a shell line, quoting preserved) under the drop-to-shell
  * wrapper. Pure — exported for tests.
@@ -1599,6 +1674,7 @@ export function buildSessionWindowArgs(
   cwd: string,
   commandLine: string,
   agentPane?: string,
+  logFile?: string,
 ): string[] {
   return [
     "new-window",
@@ -1615,6 +1691,7 @@ export function buildSessionWindowArgs(
     "remote-window",
     agentPane ?? "",
     commandLine,
+    logFile ?? "",
   ];
 }
 
@@ -1630,6 +1707,7 @@ export function buildStructuredSessionWindowArgs(
   agentPane: string,
   readiness: { readonly file: string; readonly nonce: string },
   tempArgs: readonly string[] = [],
+  logFile?: string,
 ): string[] {
   return [
     "new-window",
@@ -1654,6 +1732,7 @@ export function buildStructuredSessionWindowArgs(
     "structured-window",
     agentPane,
     commandLine,
+    logFile ?? "",
   ];
 }
 
@@ -1673,10 +1752,11 @@ export function addSessionWindow(
   cwd: string,
   commandLine: string,
   agentPane?: string,
+  logFile?: string,
 ): boolean {
   const r = tmuxSync([
       "new-window", ...tmuxTempEnvironmentArgs(cwd, session),
-      ...buildSessionWindowArgs(session, windowName, cwd, commandLine, agentPane).slice(1),
+      ...buildSessionWindowArgs(session, windowName, cwd, commandLine, agentPane, logFile).slice(1),
     ],
     { stdio: "ignore" },
   );
@@ -2241,7 +2321,14 @@ export function startH2aWindow(
     return false;
   }
   if (
-    !addSessionWindow(session, H2A_WINDOW_NAME, cwd, commandLine, agentPane)
+    !addSessionWindow(
+      session,
+      H2A_WINDOW_NAME,
+      cwd,
+      commandLine,
+      agentPane,
+      sidecarLogPath(cwd, session),
+    )
   ) {
     stderr.write(
       `[h2a] h2a window failed to start (tmux new-window error on ${session})\n`,
@@ -2380,6 +2467,7 @@ export async function startH2aWindowVerified(
         agentPane,
         challenge,
         tmuxTempEnvironmentArgs(cwd, session),
+        sidecarLogPath(cwd, session),
       ),
       {
         encoding: "utf8",
@@ -2498,9 +2586,16 @@ export function killLocalSession(
     }
   }
   const r = tmuxSync(["kill-session", "-t", exactSessionTarget(name)], {
-    stdio: "ignore",
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
   });
-  return r.status === 0;
+  if (r.status === 0) return true;
+  // `kill-session` on a session that is already gone exits non-zero. That is
+  // not a failure to stop it: measured on 2026-04-12, an agent that exited on
+  // its own made the cleanup print "may still be alive" while `tmux ls` was
+  // empty. An ABSENT session is already stopped; an unreadable tmux is still an
+  // unknown, and an unknown is never reported as stopped.
+  return isTmuxSessionGoneDetail(`${r.stderr ?? ""}`.trim());
 }
 
 /**
@@ -2895,6 +2990,75 @@ export function paneTreeCpuMs(pane: string): number | undefined {
   const pid = localSessionPanePid(pane);
   if (pid === undefined) return undefined;
   return readProcessTreeCpuMs(pid, procReaderDeps());
+}
+
+/**
+ * Is the tmux session behind this pane still ALIVE? `false` when tmux has no
+ * such pane any more (the agent's process ended and the session went with it),
+ * `true` while the pane resolves, `undefined` when tmux itself cannot be asked —
+ * an unreadable tmux is an unknown, never an exit.
+ */
+export function paneSessionAlive(pane: string): boolean | undefined {
+  const r = tmuxSync(["has-session", "-t", pane], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (r.status === 0) return true;
+  return isTmuxSessionGoneDetail(`${r.stderr ?? ""}`.trim()) ? false : undefined;
+}
+
+/**
+ * The agent's own exit record for a session: the tail it captured when it
+ * exited. With `launchedAtMs`, a record dated BEFORE that launch is a previous
+ * launch's exit and is never returned as this one's output.
+ */
+export function sessionExitOutput(
+  cwd: string,
+  slug: string,
+  launchedAtMs?: number,
+): string | undefined {
+  const record = readInteractiveExitRecord(interactiveExitRecordDir(cwd, slug));
+  if (record === undefined) return undefined;
+  if (launchedAtMs !== undefined && !exitRecordBelongsToLaunch(record, launchedAtMs)) return undefined;
+  return record.tail;
+}
+
+/**
+ * Which of the tmux sessions a launch OWNS still have to be stopped by its
+ * launch guard? A session that is provably GONE is already stopped and is
+ * dropped from the list; everything else is kept, so the guard's pane-and-pid
+ * fence still decides it.
+ *
+ * "Gone" needs both facts: tmux reports the owned pane as absent, AND no
+ * session of that name exists. A session that outlived its agent pane (its
+ * side window is still open) is NOT gone: it is killed here only when it still
+ * records the owned pane as its agent pane, which identifies it as the session
+ * this launch created. An unreadable tmux is an unknown and keeps the session.
+ */
+export function ownedTmuxSessionsLeftToStop<T extends { readonly name: string; readonly pane: string }>(
+  sessions: ReadonlyArray<T>,
+): T[] {
+  return sessions.filter((session) => {
+    if (paneSessionAlive(session.pane) !== false) return true;
+    const present = localSessionPresent(session.name);
+    if (present === false) return false;
+    if (present === undefined) return true;
+    if (readSessionOption(session.name, AGENT_PANE_OPTION) !== session.pane) return true;
+    return !(killLocalSession(session.name) && localSessionPresent(session.name) === false);
+  });
+}
+
+/**
+ * Does a session with exactly this NAME exist? `false` only when tmux says it
+ * is absent (or has no server); `undefined` when tmux cannot be asked.
+ */
+export function localSessionPresent(name: string): boolean | undefined {
+  const r = tmuxSync(["has-session", "-t", exactSessionTarget(name)], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (r.status === 0) return true;
+  return isTmuxSessionGoneDetail(`${r.stderr ?? ""}`.trim()) ? false : undefined;
 }
 
 /** CPU + worker identity from one /proc snapshot at acquire time. */

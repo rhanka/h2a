@@ -20,6 +20,8 @@ vi.mock("./tmux.js", async original => ({
   ...await original<object>(), tmuxAvailable: () => true, existingLocalSessionSlugs: () => [],
   ensureManagedTmuxProfile: () => {}, startLocalSession: fake.start, startHeadlessSession: fake.headless,
   localSessionPanePid: fake.pid, paneWorkerPid: () => undefined, killLocalSession: fake.stop,
+  // The fake host's session is still there: nothing is released before the guard's stop.
+  ownedTmuxSessionsLeftToStop: <T,>(sessions: ReadonlyArray<T>) => [...sessions],
 }));
 vi.mock("./native-host.js", async original => ({
   ...await original<object>(), nativeHostAvailable: () => ({ok:true}), preflightNativeLaunch: () => {},
