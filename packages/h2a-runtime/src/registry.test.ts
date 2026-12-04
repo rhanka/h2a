@@ -34,6 +34,7 @@ import {
 } from "./registry.js";
 import { resolveStopTargetMetadata } from "./index.js";
 import { DEFAULT_LAYOUT } from "./config.js";
+import { queryLanes, recordLane } from "./lane-journal.js";
 import { readMachineId } from "./proc-identity.js";
 import { acquireFileLock, releaseFileLock } from "./file-lock.js";
 
@@ -68,6 +69,18 @@ const baseInput = {
   sessionClass: "background" as const,
 };
 
+it("counts seven private installs and keeps a reclaimed lane resumable", ({ onTestFinished }) => {
+  const root = mkdtempSync(join(process.env.H2A_TEST_STATE_ROOT!, "lane-journal-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  for (let n = 0; n < 7; n++) {
+    const lane = { id: `fixture-${n}`, cwd: join(root, `lane-${n}`), conductor: "fixture-owner", scope: root };
+    mkdirSync(join(lane.cwd, "node_modules"), { recursive: true });
+    recordLane(lane, root);
+    if (n === 0) recordLane({ ...lane, close_reason: "reclaimed" }, root);
+  }
+  const { installations, lanes: [first] } = queryLanes(root, root);
+  expect({ installations, first }).toMatchObject({ installations: 7, first: { state: "closed-uncollected", resume_possible: true, disposable: false, close_reason: "reclaimed" } });
+});
 it("should retain the registry's four-second best-effort boundary without releasing another writer's lock", async () => {
   const fd = acquireFileLock(regPath)!;
   vi.useFakeTimers();
