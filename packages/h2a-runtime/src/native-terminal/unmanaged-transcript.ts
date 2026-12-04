@@ -338,8 +338,10 @@ function discover(
     if (matches.length > 1 || !complete) return;
     complete = usingEntries(dir, (name, directory) => {
       const path = join(dir, name);
-      if (directory && depth > 0) visit(path, depth - 1);
-      else if (!directory && transcriptName(tool, path) && namedFor(tool, path, id, started)) consider(path);
+      if (directory && depth > 0) {
+        // A Muse session directory is named after its conversation: enter only one that can match.
+        if (tool !== "muse" || /^\d{2,4}$/.test(name) || namedFor(tool, join(path, "session.jsonl"), id, started)) visit(path, depth - 1);
+      } else if (!directory && transcriptName(tool, path) && namedFor(tool, path, id, started)) consider(path);
     }, deadline, dated ? 16_384 : 2_048) && complete;
   }
 

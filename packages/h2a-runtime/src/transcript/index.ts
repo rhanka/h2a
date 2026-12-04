@@ -1,5 +1,6 @@
 import { claudeReader } from "./claude.js";
 import { codexReader } from "./codex.js";
+import { museReader } from "./muse.js";
 import type { TranscriptReader } from "./turns.js";
 
 export * from "./turns.js";
@@ -8,4 +9,5 @@ export * from "./turns.js";
 export const TRANSCRIPT_READERS: Readonly<Record<string, TranscriptReader>> = {
   claude: claudeReader,
   codex: codexReader,
+  muse: museReader,
 };
