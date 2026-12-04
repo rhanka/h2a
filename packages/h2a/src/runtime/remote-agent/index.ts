@@ -144,6 +144,24 @@ export {
   type NodeKeyOptions
 } from "./node-key.js";
 export {
+  KEYRING_DIR,
+  KEYRING_NODE_FILE,
+  KEYRING_WRITE_LOCK_FILE,
+  isKeyId,
+  loadKeyring,
+  loadKey,
+  listKeyIds,
+  generateDefaultKey,
+  rotateKey,
+  type KeyPairPem,
+  type KeyringOptions,
+  type KeyringKey,
+  type KeyringLoadResult,
+  type KeyLoadResult,
+  type KeyCreateRefusal,
+  type KeyCreateResult
+} from "./keyring.js";
+export {
   REMOTE_CONTROL_VERBS,
   REMOTE_CONTROL_GATED_VERBS,
   REMOTE_CONTROL_GROUP,
