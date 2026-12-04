@@ -1,3 +1,4 @@
+import { BROWSER_TOOL_DESCRIPTORS } from "../browser/tools.js";
 import { H2A_CLI_MCP_TOOL_NAMES } from "../../mcp.js";
 import { TRACK_READ_TOOL_DESCRIPTORS } from "@sentropic/track/mcp";
 import { NATIVE_QUESTION_GUIDANCE } from "../../hosts/native-questions.js";
@@ -1126,6 +1127,7 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
  */
 export const H2A_CLI_MCP_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
   ...H2A_COORDINATION_TOOL_DESCRIPTORS,
+  ...BROWSER_TOOL_DESCRIPTORS,
   ...TRACK_READ_TOOL_DESCRIPTORS.map((tool) => ({
     name: tool.name,
     description: tool.description,
