@@ -1,3 +1,4 @@
+import { inspectTempUsage } from "../temp-usage.js";
 import { currentIdentity, observeProcess } from "../handover/admission.js";
 import { authorizeMcpVibeDelegation, liveWorkspaceSessions } from "../governance/vibe-delegation.js";
 import { handleDriveConsent, CONSENT_TOOLS } from "../drive/consent-tools.js";
@@ -666,6 +667,8 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
           runSubcontractorOperation(subcontractorOptions,
             { ...input, ...(toolName === "h2a_subcontractor_hooks" ? { profile: "codex" } : {}), action }));
       }
+      case "h2a_doctor_no_tmp":
+        return inspectTempUsage(options.workspaceRoot ?? process.cwd());
       case "h2a_run":
         return handleH2aRun(args, workspaceRoot, request => {
           if (request.profile !== "codex" || !hasSubcontractorJournal(store)) return launch(request);

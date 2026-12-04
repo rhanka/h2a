@@ -33,6 +33,8 @@ function installGlobally(base: string) {
   writeFileSync(guard, ts.transpileModule(readFileSync(SOURCE, "utf8"), {
     compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
   }).outputText);
+  writeFileSync(join(runtime, "dist/scoped-temp.mjs"),
+    readFileSync(new URL("./scoped-temp.mjs", import.meta.url)));
   mkdirSync(join(scope, "other"), { recursive: true });
   writeFileSync(join(scope, "other/secret.txt"), "scope secret");
   mkdirSync(join(home, ".ssh"), { recursive: true });

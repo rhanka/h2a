@@ -1,9 +1,9 @@
 #!/usr/bin/env node
+import { scopedMkdtemp } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 // CI-only release preparation and promotion proof. No registry writes here.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
@@ -417,7 +417,7 @@ function requireRc(ctx) {
       .filter(artifact => artifact.name === `release-attestation-${run.run_attempt}` && artifact.expired === false &&
         artifact.workflow_run?.id === run.id && artifact.workflow_run?.head_sha === run.head_sha)
     if (artifacts.length !== 1) continue
-    const dir = mkdtempSync(join(tmpdir(), 'release-rc-proof-'))
+    const dir = scopedMkdtemp('release-rc-proof-', process.cwd(), "tools")
     try {
       command('gh', ['run', 'download', String(run.id), '--repo', repository,
         '--name', artifacts[0].name, '--dir', dir])

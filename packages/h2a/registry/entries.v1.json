@@ -83,7 +83,7 @@
           "role": "manifest",
           "path": "registry/manifest.h2a.json",
           "mediaType": "application/json",
-          "sha256": "dfaaba89c54a0c315907a6d998aa5b6b7145f5f4655f8f871f6c0c7e0a4cd6cc"
+          "sha256": "06d38ddcd788493ea757299c7e64cec890fc1171665ca3a399744900c45feafe"
         }
       ],
       "mcp": {
@@ -170,6 +170,7 @@
               "h2a_subcontractor_seats",
               "h2a_subcontractor_launch",
               "h2a_subcontractor_audit",
+              "h2a_doctor_no_tmp",
               "h2a_run",
               "h2a_focus_build",
               "h2a_focus_submit_build",

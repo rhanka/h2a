@@ -1,8 +1,9 @@
+import { hasFixturePrefix } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 // Mutants exist only in the private qualification copy and are always restored.
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-if(!fs.realpathSync('.').startsWith('/tmp/mh-l3-qualification-'))throw Error('private_qualification_copy_required');
+if(!hasFixturePrefix(fs.realpathSync('.'), "mh-l3-qualification-"))throw Error('private_qualification_copy_required');
 const base='packages/h2a/',policy=base+'src/runtime/upgrade/image-execution.js',cli=base+'src/cli.ts',boot=base+'src/runtime/upgrade/boot-worker.js',file=base+'test/mh-l6-components.test.js';
 const cases=[
  ['boot-file',cli,'fileURLToPath(new URL("./runtime/upgrade/boot-worker.js", import.meta.url)),','"--input-type=module", "--eval", MCP_UPGRADE_WORKER_SOURCE, "--", new URL("./runtime/upgrade/index.js", import.meta.url).href,','U12 should prevent the real MCP boot worker from executing code changed after its parent verified the image'],

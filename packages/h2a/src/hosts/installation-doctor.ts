@@ -1,3 +1,4 @@
+import { scopedMkdtemp, scopedLaunchEnv } from "../runtime/scoped-temp.mjs";
 /**
  * Host-installation convergence for `h2a doctor`.
  *
@@ -19,8 +20,7 @@ import {
   existsSync,
   fsyncSync,
   lstatSync,
-  mkdtempSync,
-  mkdirSync,
+    mkdirSync,
   openSync,
   readFileSync,
   readdirSync,
@@ -31,7 +31,7 @@ import {
   unlinkSync,
   writeFileSync
 } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative } from "node:path";
 
 import { trackRegistryPackageManifest } from "@sentropic/track/registry/manifest";
@@ -306,7 +306,7 @@ function defaultHostCommand(
       encoding: "utf8",
       timeout: 120_000,
       ...(context?.cwd ? { cwd: context.cwd } : {}),
-      ...(context?.env ? { env: context.env } : {})
+      env: { ...(context?.env ?? process.env), ...scopedLaunchEnv(context?.env ?? process.env, context?.cwd ?? process.cwd(), "host-doctor") }
     });
     if (result.status === 0) return { ok: true };
     const detail = [result.stderr, result.stdout, result.error?.message]
@@ -2223,7 +2223,7 @@ function verifyCodexOracleKnownGood(
   let oracleHome: string | undefined;
   let oracleResult: HostCommandResult;
   try {
-    oracleHome = mkdtempSync(join(tmpdir(), "h2a-codex-config-oracle-"));
+    oracleHome = scopedMkdtemp("codex-config-oracle-", process.cwd(), "host-doctor");
     writeFileSync(join(oracleHome, "config.toml"), "# known-good empty Codex configuration\n");
     oracleResult = defaultHostCommand("codex", ["mcp", "list"], codexOracleContext(oracleHome));
   } catch (error) {
@@ -2302,7 +2302,7 @@ function verifyClaudeOracleKnownGood(
   let oracleHome: string | undefined;
   let oracleResult: HostCommandResult;
   try {
-    oracleHome = mkdtempSync(join(tmpdir(), "h2a-claude-config-oracle-"));
+    oracleHome = scopedMkdtemp("claude-config-oracle-", process.cwd(), "host-doctor");
     writeFileSync(join(oracleHome, ".claude.json"), "{}\n");
     oracleResult = defaultHostCommand("claude", ["mcp", "list"], claudeOracleContext(oracleHome));
   } catch (error) {
@@ -2361,7 +2361,7 @@ function verifyClaudeConfiguration(
   let verificationError: string | undefined;
   const sources: ClaudeOracleSource[] = [];
   try {
-    oracleHome = mkdtempSync(join(tmpdir(), "h2a-claude-config-oracle-"));
+    oracleHome = scopedMkdtemp("claude-config-oracle-", process.cwd(), "host-doctor");
     for (const path of configPaths) {
       const destination = join(oracleHome, relative(configBase, path));
       const raw = readFileSync(path);

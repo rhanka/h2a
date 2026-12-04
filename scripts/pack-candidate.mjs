@@ -1,6 +1,6 @@
+import { scopedMkdtemp } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 import fs from 'node:fs';
 import { join, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -16,7 +16,7 @@ export async function packCandidate(output, { buildId } = {}) {
   output = resolve(output);
   fs.mkdirSync(output, { recursive: true });
   buildId ??= (await exec('git', ['rev-parse', 'HEAD'], { cwd: repo })).stdout.trim();
-  const stage = fs.mkdtempSync(join(tmpdir(), 'h2a-candidate-'));
+  const stage = scopedMkdtemp('h2a-candidate-', process.cwd(), "tools");
   try {
     // The two verified payloads are independent (separate stage directories
     // and per-call npm profiles/caches): pack them concurrently so the slow

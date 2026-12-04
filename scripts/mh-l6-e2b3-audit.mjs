@@ -1,3 +1,4 @@
+import { hasFixturePrefix } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 // E2b3 tranche audit: exact files, compiled emission, 10 tests and 3
 // killed/restored mutation pairs per Node profile. Runs in the worktree,
 // reads evidence from the private qualification copy.
@@ -7,7 +8,7 @@ import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 const alternate = process.env.MH_L3_QUALIFICATION_ROOT ? fs.realpathSync(process.env.MH_L3_QUALIFICATION_ROOT) : null;
 const source = fs.realpathSync(process.argv[2]);
-if (!source.startsWith('/tmp/mh-l3-qualification-') && !(alternate && source.startsWith(alternate))) throw new Error('private_source_required');
+if (!hasFixturePrefix(source, "mh-l3-qualification-") && !(alternate && source.startsWith(alternate))) throw new Error('private_source_required');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const paths = ['packages/h2a/src/runtime/upgrade/image-execution.js', 'packages/h2a/test/mh-l6-entrypoints.test.js',
   'packages/h2a/test/helpers/mh-l6-entrypoints-harness.mjs', 'scripts/mh-l6-entrypoints-mutate.mjs', 'scripts/mh-l6-test.mjs'];

@@ -1,9 +1,10 @@
+import { hasFixturePrefix } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 const source = fs.realpathSync(process.argv[2]);
-if (!source.startsWith('/tmp/mh-l3-qualification-')) throw new Error('private_source_required');
+if (!hasFixturePrefix(source, "mh-l3-qualification-")) throw new Error('private_source_required');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const paths = ['packages/h2a/test/mh-l6-delegation.test.js', 'packages/h2a/test/helpers/mh-l6-controller.mjs', 'packages/h2a/src/runtime/upgrade/h4-store.js', 'packages/h2a/test/mh-l6-selection.test.js',
   'packages/h2a/test/helpers/mh-l6-installation.js', 'scripts/mh-l6-test.mjs', 'scripts/mh-l6-mutate.mjs'];

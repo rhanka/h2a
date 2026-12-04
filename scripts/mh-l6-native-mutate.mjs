@@ -1,7 +1,8 @@
+import { hasFixturePrefix } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-if (!fs.realpathSync('.').startsWith('/tmp/mh-l3-qualification-')) throw Error('private_qualification_copy_required');
+if (!hasFixturePrefix(fs.realpathSync('.'), "mh-l3-qualification-")) throw Error('private_qualification_copy_required');
 const path = 'scripts/build-release-native.mjs', original = fs.readFileSync(path), file = 'packages/h2a/test/mh-l6-native.test.js';
 const name = suffix => 'U10 should ' + suffix;
 const cases = [

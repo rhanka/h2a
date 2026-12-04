@@ -1,5 +1,6 @@
+import { scopedMkdtemp } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 import { spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 
 process.umask(0o022);
@@ -8,7 +9,7 @@ if (!file || !/\.test\.(js|ts)$/.test(file) || !['node', 'vitest'].includes(runn
   throw new Error('usage: mh-l2-test.mjs <test file> <evidence label> [node|vitest] [runner args]');
 }
 if (![22, 24].includes(Number(process.versions.node.split('.')[0]))) throw new Error('Node 22/24 required');
-const directory = mkdtempSync('/tmp/mh-l2-test-');
+const directory = scopedMkdtemp("mh-l2-test-", process.cwd(), "tests");
 const env = { PATH: process.env.PATH, LANG: 'C.UTF-8', NODE_OPTIONS: '--max-old-space-size=768' };
 for (const [key, leaf] of Object.entries({ HOME: 'home', XDG_RUNTIME_DIR: 'run',
   XDG_CONFIG_HOME: 'config', XDG_STATE_HOME: 'state', XDG_DATA_HOME: 'data',

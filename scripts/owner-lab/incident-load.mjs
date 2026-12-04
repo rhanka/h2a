@@ -1,9 +1,10 @@
+import { scopedMkdtemp } from "../../packages/h2a-runtime/src/scoped-temp.mjs";
 // Targeted qualification of concurrent resume storms. Pin this parent with
 // taskset so all test processes and their children share the same CPUs.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { availableParallelism, tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
 import { join, resolve } from 'node:path';
 
 assert.ok(process.env.TMPDIR && resolve(process.env.TMPDIR) !== '/tmp', 'Supply a disposable TMPDIR');
@@ -11,7 +12,7 @@ const rounds = Number(process.argv[2] ?? 5);
 const instances = Number(process.argv[3] ?? 4);
 for (const value of [rounds, instances]) assert.ok(Number.isSafeInteger(value) && value > 0);
 const repo = resolve(import.meta.dirname, '../..');
-const logs = mkdtempSync(join(tmpdir(), 'incident-load-'));
+const logs = scopedMkdtemp('incident-load-', process.cwd(), "tools");
 const loadProfile = instances === 8 && availableParallelism() === 8 ? '8x20/8cpu' : '';
 let failed = false;
 for (let round = 1; round <= rounds; round++) {

@@ -31,7 +31,8 @@ fi
 # which INHERITS the whole environment. A throwaway HOME alone therefore does NOT keep them away from
 # your real installation — my earlier claim that it did was false, and an independent review measured it.
 # Pin both roots inside the throwaway tree, and refuse to run if anything still points outside it.
-PROBE=$(mktemp -d "${TMPDIR:-/tmp}/uat-probe-XXXXXX") || {
+repo_root="$(cd "$(dirname "$0")/../.." && pwd)"
+PROBE=$(node --input-type=module -e 'import { pathToFileURL } from "node:url"; const [repo] = process.argv.slice(1); const { scopedMkdtemp } = await import(pathToFileURL(repo + "/packages/h2a-runtime/src/scoped-temp.mjs")); console.log(scopedMkdtemp("run-", repo, "uat-live"));' "$repo_root") || {
   echo "ABANDON : mktemp -d a echoue. Sans arbre jetable ce probe ecrirait ailleurs." >&2; exit 1; }
 # Sans cette verification, un PROBE vide donnerait HOME_DIR=/home, BUS=/bus et un `rm -rf ""` au
 # piege de sortie. Une revue independante a mesure exactement ce fail-open.
@@ -40,6 +41,7 @@ case "$PROBE" in
   *) echo "ABANDON : mktemp a rendu un chemin inattendu ('$PROBE')." >&2; exit 1;;
 esac
 trap 'rm -rf "$PROBE"' EXIT
+export TMPDIR="$PROBE" TMP="$PROBE" TEMP="$PROBE"
 HOME_DIR="$PROBE/home"
 BUS="$PROBE/bus"
 # Read the INHERITED values FIRST and refuse on them. My previous version exported before checking,

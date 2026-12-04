@@ -1157,7 +1157,7 @@ describe("h2a resume <slug>", () => {
     expect(runLocalCliForeground).toHaveBeenCalledWith("claude", [
       "--resume",
       "claude-last",
-    ]);
+    ], process.cwd());
     expect(stderrText()).toContain("already inside remote-cli");
   });
 
