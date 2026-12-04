@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { assertWorkPath, scopedLaunchEnv, scopedTempDir, tmuxSocketEnv } from "./scoped-temp.mjs";
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
@@ -6,17 +7,22 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { Command, Help } from "commander";
+import { launchVibeHeadless, type VibeDelegationCheck } from "./vibe-headless.js";
+import { journalLaneIntent, queryLanes, recordLane } from "./lane-journal.js";
+import { attachLaneStore, probeLaneStore } from "./lane-store.js";
 import { resolveSeatEnrollmentProvider } from "./cli-seat-codecs.js";
+import { assertMuseRunDirectory, museIsolationOverride, MUSE_OUTER_FAILURE, MUSE_SANDBOX_VIOLATION } from "./muse-outer.js";
 import { agyClaudeQuotaError, assertAgyClaudeBuildAllowed, detectAgyClaudeQuotaExhaustion, isAgyClaudeModel, normalizeAgyEffort, readAgyClaudeQuotaStatus, resolveAgyModel, resolveLaunchModelAlias, writeAgyClaudeQuotaStatus } from "./agy-claude.js";
 
 import {
@@ -136,6 +142,7 @@ import {
   clearPaneComposer,
   conductorRunning,
   currentTmuxSessionName,
+  currentNativePtySessionName,
   currentTmuxSessionIs,
   ensureManagedTmuxProfile,
   ensureHeadlessTerminal,
@@ -283,15 +290,36 @@ import {
   type LegacySessionEvidence,
   type RestoreOptions,
 } from "./restore.js";
-import { getLayoutConfig } from "./config.js";
+import {
+  getLayoutConfig,
+  isLayoutGroupOpen,
+  layoutGroupKey,
+  matchLayoutGroupsByQuery,
+  setLayoutGroupOpen,
+} from "./config.js";
 import { humanOutputText } from "./human-output.js";
+import { writePortfolioPin } from "./portfolio-pin-writer.js";
 import { resolvePinnedLaunchEntries } from "./resume-launch-options.js";
+import {
+  defaultListClaudeSessions,
+  defaultListProcProcesses,
+  defaultListTmuxPanes,
+  extractConvIdsFromCommandString,
+  extractResumedConvIdFromArgv,
+  isClaudeProcessArgv,
+  type ClaudeSessionRecord,
+  type ProcProcessInfo,
+  type TmuxPaneProbeResult,
+} from "./native-terminal/active-writers.js";
 import {
   isManagedLocalKind,
   advanceJob,
+  checkOwnerStopUnderLock,
   coerceRegistryTool,
   enroll,
   enrollFromRun,
+  finalizeOwnerStopIntent,
+  isExactConversationId,
   isLive,
   listJobs,
   listLocalForLs,
@@ -299,7 +327,9 @@ import {
   loadRegistryWithDiagnostics,
   probeNativeSession,
   probeTmuxSession,
+  recordOwnerStopIntent,
   registryEntriesForNativeTarget,
+  selectActiveStopRow,
   type ManagedHostProbeResult,
   resolveLocalTmuxSessionForName,
   resolveManagedHost,
@@ -346,6 +376,7 @@ import {
   isThrottleResumeDue,
   jitteredBackoffMs,
   JOB_ID_ENV,
+  jobArtifactPath,
   jobDir,
   planNextStarts,
   planThrottleStep,
@@ -359,6 +390,7 @@ import {
   trackItemNewArgs,
   trackItemRealizeArgs,
   type DelegateType,
+  resolveDelegateLinks,
 } from "./delegate.js";
 import { detectThrottle, THROTTLE_TAIL_LINES } from "./throttle-signatures.js";
 import {
@@ -760,6 +792,7 @@ async function startRemoteFanout(
         ...(spec.credentials ? { credentials: spec.credentials } : {}),
         ...(spec.llmGateway === true ? { llmGateway: true } : {}),
       });
+      recordLane({ id: session.id, cwd: null, scope: process.cwd() });
       return { name: member.name, sessionId: session.id, workspaceId: ws.id };
     },
   );
@@ -873,6 +906,7 @@ async function runProfile(
   opts: ProfileOpts,
   commandArgs: readonly string[] = [],
 ): Promise<void> {
+  assertWorkPath(process.cwd());
   // WP6 — validate --count up front (a malformed value must fail loudly, not
   // silently fall through to a single session).
   if (opts.count !== undefined) {
@@ -986,6 +1020,7 @@ async function runProfile(
       ...(opts.agentImage ? { agentImage: opts.agentImage } : {}),
       ...remoteGatewayChoice,
     });
+    recordLane({ id: session.id, cwd: null, scope: process.cwd() });
     if (archive) {
       await uploadWorkspaceArchive(opts.remote, session.id, archive);
       process.stderr.write(
@@ -1666,6 +1701,7 @@ export async function startJob(job: RegistryEntry): Promise<StartJobResult> {
           : {}),
         ...(jobCredentials ? { credentials: jobCredentials } : {}),
       });
+      recordLane({ id: job.id, cwd: null, scope: job.originCwd, conductor: job.delegatorInstance ?? job.callbackTo });
       enroll({
         id: job.id,
         tool: job.tool,
@@ -1723,6 +1759,7 @@ export async function startJob(job: RegistryEntry): Promise<StartJobResult> {
     }
   }
   const originCwd = job.originCwd ?? process.cwd();
+  const jobScratchpad = job.jobScratchpad ?? process.env.H2A_SESSION_SCRATCHPAD ?? "";
   let argv: { command: string; args: string[] };
   try {
     argv = buildDelegateArgs(job.tool, task, headless, job.model, job.effort);
@@ -1731,8 +1768,11 @@ export async function startJob(job: RegistryEntry): Promise<StartJobResult> {
   }
   let runCwd: string;
   let isolated: boolean;
+  const conductor = job.delegatorInstance ?? job.callbackTo;
   try {
     ({ runCwd, isolated } = resolveJobCwd(originCwd, job.id, {
+      scratchpad: jobScratchpad,
+      intent: (id, cwd) => journalLaneIntent({ id, cwd, scope: originCwd, conductor }),
       ...(job.explicitCwd !== undefined
         ? { explicitCwd: job.explicitCwd }
         : {}),
@@ -1740,6 +1780,11 @@ export async function startJob(job: RegistryEntry): Promise<StartJobResult> {
   } catch (err) {
     return { started: false, error: (err as Error).message };
   }
+  // An explicit or non-Git cwd stays caller-owned: h2a never attaches to it or removes it.
+  const lane = { id: job.id, cwd: runCwd, scope: originCwd, conductor, ownership: isolated ? "managed" as const : "caller" as const };
+  recordLane(lane);
+  // Pin the shared dependency tree right after the checkout. An unavailable store keeps the private install.
+  await attachLaneStore(lane, probeLaneStore);
   if (job.tool === "agy") {
     try {
       const precheck = checkAgyTrustPrecheckSync({ cwd: runCwd });
@@ -1748,6 +1793,7 @@ export async function startJob(job: RegistryEntry): Promise<StartJobResult> {
         argv = { ...argv, args: [...argv.args, "--settings", precheck.settingsOverrideJson] };
       }
     } catch (err) {
+      recordLane({ ...lane, close_reason: "precheck-failed" });
       return { started: false, error: err instanceof Error ? err.message : String(err) };
     }
   }
@@ -1760,6 +1806,10 @@ export async function startJob(job: RegistryEntry): Promise<StartJobResult> {
   // not the job slug), so an interactive tmux job actually completes.
   const prevDepth = process.env[DEPTH_ENV];
   const prevJobId = process.env[JOB_ID_ENV];
+  const prevScratchpad = process.env.H2A_SESSION_SCRATCHPAD;
+  const selectedScratchpad = job.jobScratchpad ?? prevScratchpad;
+  if (selectedScratchpad) process.env.H2A_SESSION_SCRATCHPAD = selectedScratchpad;
+  else delete process.env.H2A_SESSION_SCRATCHPAD;
   process.env[DEPTH_ENV] = childDepthEnvValue(
     job.depthBudget ?? clampDepth(undefined),
   );
@@ -1805,7 +1855,8 @@ export async function startJob(job: RegistryEntry): Promise<StartJobResult> {
   let launchedAgentUuid: string | undefined;
   try {
     if (headless) {
-      const dir = jobDir(originCwd, job.id);
+      const dir = jobDir(originCwd, job.id, jobScratchpad);
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
       if (jobHostKind === "local-native") {
         const launched = startNativeHeadlessSession(
           job.tool,
@@ -1905,6 +1956,7 @@ export async function startJob(job: RegistryEntry): Promise<StartJobResult> {
       );
     }
   } catch (err) {
+    recordLane({ ...lane, close_reason: "launch-failed" });
     return { started: false, error: (err as Error).message };
   } finally {
     restoreGatewayEnvironment();
@@ -1912,6 +1964,8 @@ export async function startJob(job: RegistryEntry): Promise<StartJobResult> {
     else process.env[DEPTH_ENV] = prevDepth;
     if (prevJobId === undefined) delete process.env[JOB_ID_ENV];
     else process.env[JOB_ID_ENV] = prevJobId;
+    if (prevScratchpad === undefined) delete process.env.H2A_SESSION_SCRATCHPAD;
+    else process.env.H2A_SESSION_SCRATCHPAD = prevScratchpad;
   }
 
   enroll({
@@ -1929,6 +1983,7 @@ export async function startJob(job: RegistryEntry): Promise<StartJobResult> {
     // Persist originCwd (H2): result.json/output.log live under originCwd, read
     // by reconcile/status/logs no matter where the conductor runs from.
     originCwd,
+    jobScratchpad,
     ...(job.task !== undefined ? { task: job.task } : {}),
     ...(job.callbackTo !== undefined ? { callbackTo: job.callbackTo } : {}),
     ...(job.delegationOrigin !== undefined
@@ -2216,6 +2271,10 @@ export function resumeThrottledJob(job: RegistryEntry): StartJobResult {
   // credentials remain owned by the native CLI or by llm-mesh.
   const prevDepth = process.env[DEPTH_ENV];
   const prevJobId = process.env[JOB_ID_ENV];
+  const prevScratchpad = process.env.H2A_SESSION_SCRATCHPAD;
+  const selectedScratchpad = job.jobScratchpad ?? prevScratchpad;
+  if (selectedScratchpad) process.env.H2A_SESSION_SCRATCHPAD = selectedScratchpad;
+  else delete process.env.H2A_SESSION_SCRATCHPAD;
   process.env[DEPTH_ENV] = childDepthEnvValue(
     job.depthBudget ?? clampDepth(undefined),
   );
@@ -2250,7 +2309,8 @@ export function resumeThrottledJob(job: RegistryEntry): StartJobResult {
   let launchedActorId: string | undefined;
   let launchedAgentUuid: string | undefined;
   try {
-    const dir = jobDir(originCwd, job.id);
+    const dir = jobDir(originCwd, job.id, job.jobScratchpad);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
     if (job.kind === "local-native") {
       const launched = startNativeHeadlessSession(
         job.tool,
@@ -2307,6 +2367,8 @@ export function resumeThrottledJob(job: RegistryEntry): StartJobResult {
     else process.env[DEPTH_ENV] = prevDepth;
     if (prevJobId === undefined) delete process.env[JOB_ID_ENV];
     else process.env[JOB_ID_ENV] = prevJobId;
+    if (prevScratchpad === undefined) delete process.env.H2A_SESSION_SCRATCHPAD;
+    else process.env.H2A_SESSION_SCRATCHPAD = prevScratchpad;
   }
 
   // throttled → running, keeping the throttle bookkeeping (attempts/firstAt) so a
@@ -2941,6 +3003,289 @@ function resolveManagedLocalTarget(
   return { kind: "missing" };
 }
 
+export type ResolveStopTargetMetadataOptions = Readonly<{
+  resolution: {
+    readonly state: "recorded" | "discovered";
+    readonly kind: "local-native" | "local-tmux";
+    readonly name: string;
+  };
+  first: string;
+  targetSlug: string;
+  localPath?: string;
+  entries: readonly RegistryEntry[];
+  home?: string;
+  env?: NodeJS.ProcessEnv;
+  probes?: Readonly<{
+    reconcile?: (entries: readonly RegistryEntry[]) => { readonly resolvedSid: ReadonlyMap<string, string> };
+    nativeSessionPid?: (name: string) => Promise<number | undefined>;
+    listTmuxPanes?: (env: NodeJS.ProcessEnv) => Promise<TmuxPaneProbeResult>;
+    listProcProcesses?: () => readonly ProcProcessInfo[] | undefined;
+    listClaudeSessions?: (home: string, env: NodeJS.ProcessEnv) => readonly ClaudeSessionRecord[];
+    readProcCwd?: (pid: number) => string | undefined;
+    bootTimeMs?: number | undefined;
+  }>;
+}>;
+
+export type ResolvedStopTargetMetadata = Readonly<{
+  matchedRow?: RegistryEntry;
+  convId?: string;
+  cwd?: string;
+}>;
+
+function readBootTimeMsForStop(): number | undefined {
+  try {
+    const raw = readFileSync("/proc/uptime", "utf8");
+    const uptimeSec = Number.parseFloat(raw.split(/\s+/)[0] ?? "");
+    if (!Number.isFinite(uptimeSec) || uptimeSec < 0) return undefined;
+    return Date.now() - uptimeSec * 1000;
+  } catch {
+    return undefined;
+  }
+}
+
+function defaultReadProcCwd(pid: number): string | undefined {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return undefined;
+  try {
+    const target = readlinkSync(`/proc/${pid}/cwd`);
+    return target.length > 0 ? target : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Resolve the active target row, live `convId`, and real `cwd` for `h2a stop`
+ * BEFORE recording the durable `stopped-by-owner` intent and BEFORE signalling
+ * (`ARCH.md §1 L3.1`).
+ *
+ * - Filters active rows strictly by `e.kind === resolution.kind && e.endedAt === undefined`
+ *   so an old ended homonym with another `convId` can never hijack the stop.
+ * - Preserves `localTarget.local?.path` for discovered sessions instead of falling
+ *   back to `homedir()`.
+ * - When a `run` row lacks `convId` or a session was discovered outside the
+ *   registry, resolves the active `convId` via `reconcileRunConvIds`,
+ *   `~/.claude/sessions/*.json`, `/proc` argv descendants, tmux pane start
+ *   commands, and active PID-linked hook rows.
+ */
+export async function resolveStopTargetMetadata(
+  opts: ResolveStopTargetMetadataOptions,
+): Promise<ResolvedStopTargetMetadata> {
+  const home = opts.home ?? homedir();
+  const env = opts.env ?? process.env;
+  const probes = opts.probes ?? {};
+
+  const matchedRow = selectActiveStopRow(opts.entries, opts.resolution, opts.targetSlug);
+  let convId: string | undefined =
+    matchedRow && isExactConversationId(matchedRow.convId, matchedRow.label)
+      ? matchedRow.convId
+      : undefined;
+  let cwd: string | undefined = matchedRow?.cwd ?? opts.localPath;
+
+  if (convId === undefined && matchedRow !== undefined && matchedRow.source === "run") {
+    try {
+      const reconciled = (
+        probes.reconcile ??
+        ((rows: readonly RegistryEntry[]) =>
+          reconcileRunConvIds(rows, (entryCwd, cid) =>
+            readConversationCustomTitle(home, entryCwd, cid),
+          ))
+      )(opts.entries);
+      const resolved = reconciled.resolvedSid.get(matchedRow.id);
+      if (isExactConversationId(resolved, matchedRow.label)) {
+        convId = resolved;
+      }
+    } catch {
+      // Best-effort reconciliation; live process probes follow below.
+    }
+  }
+
+  if (convId === undefined || cwd === undefined) {
+    const rootPids = new Set<number>();
+    const paneStartCommands: string[] = [];
+    if (matchedRow?.pid !== undefined && Number.isSafeInteger(matchedRow.pid) && matchedRow.pid > 1) {
+      rootPids.add(matchedRow.pid);
+    }
+
+    if (opts.resolution.kind === "local-native") {
+      try {
+        const pid = await (
+          probes.nativeSessionPid ??
+          (async (name: string) => {
+            const probe = await nativeSessionStateAsync(name);
+            return probe.state === "found" && probe.session.status !== "exited"
+              ? probe.session.pid
+              : undefined;
+          })
+        )(opts.resolution.name);
+        if (pid !== undefined && Number.isSafeInteger(pid) && pid > 1) {
+          rootPids.add(pid);
+        }
+      } catch {
+        // Best-effort native PID lookup.
+      }
+    } else if (opts.resolution.kind === "local-tmux") {
+      try {
+        const tmuxResult = await (probes.listTmuxPanes ?? defaultListTmuxPanes)(env);
+        if (tmuxResult.known) {
+          for (const pane of tmuxResult.panes) {
+            if (pane.sessionName !== opts.resolution.name) continue;
+            if (pane.panePid !== undefined && Number.isSafeInteger(pane.panePid) && pane.panePid > 1) {
+              rootPids.add(pane.panePid);
+            }
+            if (cwd === undefined && pane.panePath) {
+              cwd = pane.panePath;
+            }
+            if (pane.paneStartCommand) {
+              paneStartCommands.push(pane.paneStartCommand);
+            }
+          }
+        }
+      } catch {
+        // Best-effort tmux pane lookup.
+      }
+    }
+
+    const procList =
+      probes.listProcProcesses !== undefined
+        ? probes.listProcProcesses()
+        : defaultListProcProcesses();
+    const procByPid = new Map<number, ProcProcessInfo>();
+    const childrenByPpid = new Map<number, number[]>();
+    if (procList !== undefined) {
+      for (const proc of procList) {
+        if (proc.state === "Z" || proc.state === "X") continue;
+        procByPid.set(proc.pid, proc);
+        const list = childrenByPpid.get(proc.ppid);
+        if (list) list.push(proc.pid);
+        else childrenByPpid.set(proc.ppid, [proc.pid]);
+      }
+    }
+
+    const sessionPids = new Set<number>();
+    const queue = [...rootPids];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      if (sessionPids.has(cur)) continue;
+      sessionPids.add(cur);
+      const children = childrenByPpid.get(cur);
+      if (children) {
+        for (const child of children) {
+          if (!sessionPids.has(child)) queue.push(child);
+        }
+      }
+    }
+
+    const readCwd = probes.readProcCwd ?? defaultReadProcCwd;
+    const bootTimeMs =
+      probes.bootTimeMs !== undefined ? probes.bootTimeMs : readBootTimeMsForStop();
+    const PID_REUSE_DRIFT_MS = 12 * 3600 * 1000;
+    const CLOCK_TICKS_PER_SECOND = 100;
+
+    if (sessionPids.size > 0) {
+      // Source 1: `~/.claude/sessions/*.json` matched by exact session PID ancestry.
+      const claudeSessions = (probes.listClaudeSessions ?? defaultListClaudeSessions)(home, env);
+      const matchingClaude = claudeSessions
+        .filter((rec) => {
+          if (!sessionPids.has(rec.pid)) return false;
+          if (procList !== undefined) {
+            const proc = procByPid.get(rec.pid);
+            if (proc === undefined) return false;
+            if (proc.argv.length > 0 && !isClaudeProcessArgv(proc.argv)) return false;
+            if (
+              rec.startedAt !== undefined &&
+              bootTimeMs !== undefined &&
+              proc.startTimeTicks !== undefined
+            ) {
+              const procStartMs = bootTimeMs + (proc.startTimeTicks / CLOCK_TICKS_PER_SECOND) * 1000;
+              if (Math.abs(procStartMs - rec.startedAt) > PID_REUSE_DRIFT_MS) return false;
+            }
+          }
+          return true;
+        })
+        .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
+      if (matchingClaude.length > 0) {
+        const best = matchingClaude[0]!;
+        if (convId === undefined && best.sessionId.length > 0) {
+          convId = best.sessionId;
+        }
+        if (cwd === undefined && best.cwd) {
+          cwd = best.cwd;
+        }
+      }
+
+      // Source 2: `/proc` argv of Claude processes inside this session tree.
+      if (convId === undefined) {
+        for (const pid of sessionPids) {
+          const proc = procByPid.get(pid);
+          if (!proc || !isClaudeProcessArgv(proc.argv)) continue;
+          const extracted = extractResumedConvIdFromArgv(proc.argv);
+          if (extracted !== undefined) {
+            convId = extracted;
+            if (cwd === undefined) cwd = readCwd(pid);
+            break;
+          }
+        }
+      }
+    }
+
+    // Source 3: tmux pane start command (for `local-tmux`).
+    if (convId === undefined) {
+      for (const cmd of paneStartCommands) {
+        const ids = extractConvIdsFromCommandString(cmd);
+        if (ids.length > 0) {
+          convId = ids[0];
+          break;
+        }
+      }
+    }
+
+    // Source 4: active `local` hook rows with PID inside this session tree.
+    if (convId === undefined && sessionPids.size > 0) {
+      for (const e of opts.entries) {
+        if (
+          e.endedAt === undefined &&
+          e.pid !== undefined &&
+          sessionPids.has(e.pid) &&
+          isExactConversationId(e.convId, e.label)
+        ) {
+          convId = e.convId;
+          if (cwd === undefined && e.cwd) cwd = e.cwd;
+          break;
+        }
+      }
+    }
+
+    // Source 5: real working directory from `/proc/<pid>/cwd` (prefer Claude process, then roots).
+    if (cwd === undefined && sessionPids.size > 0) {
+      for (const pid of sessionPids) {
+        const proc = procByPid.get(pid);
+        if (proc && isClaudeProcessArgv(proc.argv)) {
+          const found = readCwd(pid);
+          if (found !== undefined) {
+            cwd = found;
+            break;
+          }
+        }
+      }
+      if (cwd === undefined) {
+        for (const pid of rootPids) {
+          const found = readCwd(pid);
+          if (found !== undefined) {
+            cwd = found;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    ...(matchedRow !== undefined ? { matchedRow } : {}),
+    ...(convId !== undefined ? { convId } : {}),
+    ...(cwd !== undefined ? { cwd } : {}),
+  };
+}
+
 function reportAmbiguousLocalTarget(
   target: string,
   action: "attach" | "stop" | "resume" | "jobs attach" | "jobs logs",
@@ -3049,7 +3394,16 @@ function isCommanderNonErrorCode(code: string): boolean {
   );
 }
 
-export async function main(argv: ReadonlyArray<string>): Promise<number> {
+export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDelegationCheck): Promise<number> {
+  if (argv[2] === "run" && (argv.includes("muse") || argv.includes("muse-code")) && museIsolationOverride(argv.slice(3))) {
+    const error = "Muse isolation settings are owned by the h2a supervisor";
+    process.stderr.write(`[h2a] ${MUSE_SANDBOX_VIOLATION}: ${error}\n`);
+    if (argv.includes("--json")) process.stdout.write(`${JSON.stringify({
+      kind: "h2a.run.failure", version: 1, state: "not-started",
+      code: MUSE_SANDBOX_VIOLATION, error, retrySafe: false,
+    })}\n`);
+    return 2;
+  }
   // Passive fatal-path witness on the real entry path (see
   // installCliWitnessOnce): observes via uncaughtExceptionMonitor, so the
   // default crash/exit behavior is unchanged.
@@ -3058,7 +3412,7 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
   // compat symlink). Best-effort: never let it break a command. Runs once
   // (idempotent) before any config/registry read.
   try {
-    const m = migrateConfigHomeIfNeeded(Date.now());
+    const m = argv[2] === "jobs" && argv[3] === "lanes" ? { migrated: false, reason: "" } : migrateConfigHomeIfNeeded(Date.now());
     if (m.migrated) process.stderr.write(`[h2a] config home ${m.reason}\n`);
   } catch {
     /* legacy fallback keeps everything working */
@@ -3191,7 +3545,7 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
         return;
       }
       const defRoot = opts.root ?? process.env.H2A_ROOT ?? defaultLocalH2aRoot();
-      const outputDir = opts.output ?? join(tmpdir(), `h2a-identity-cull-${randomUUID()}`);
+      const outputDir = assertWorkPath(opts.output ?? join(scopedTempDir(process.cwd(), "identity-cull"), randomUUID()));
       try {
         const result = cull.runIdentityCullDryRun({
           defRoot,
@@ -6305,13 +6659,14 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
                   process.exitCode = runLocalCliForeground(
                     wrapperCmd[0]!,
                     wrapperCmd.slice(1),
-                    { env: scrubSessionIdentityEnv(process.env) },
+                    { cwd: entry.cwd, env: scrubSessionIdentityEnv(process.env) },
                   );
                 } finally {
                   cleanupFailedSessionIdentityLaunch(fgPrepared);
                 }
               } else {
                 process.exitCode = runLocalCliForeground(command, args, {
+                  cwd: entry.cwd,
                   env: scrubSessionIdentityEnv(process.env),
                 });
               }
@@ -6474,7 +6829,9 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
         let resumeCwd = entry.cwd;
         let resumeArgs = args;
         if (profile === "agy") {
-          const verWarn = checkAgyQualifiedVersionWarning(command);
+          const verWarn = checkAgyQualifiedVersionWarning(command, undefined, {
+            ...process.env, ...scopedLaunchEnv(process.env, resumeCwd, "agy-probe"),
+          });
           if (verWarn) process.stderr.write(`[h2a] ${verWarn}\n`);
           try {
             resumeCwd = canonicalizeWorkspacePath(entry.cwd);
@@ -6569,6 +6926,8 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
             ? { gatewayMode, gatewayProvenance: "explicit" as const }
             : {}),
           bare: useBare,
+          // ARCH.md §1 L3.1: ONLY a successful explicit human named Resume rearms `auto`.
+          rearmRestorePolicy: sessionClass === "human",
         });
         process.stderr.write(
           `[h2a] resumed local session ${resumeSlug} (${profile} resume${entry.convId ? ` ${entry.convId}` : ""} in ${entry.cwd})\n`,
@@ -6627,10 +6986,10 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
     .option("--no-h2a", "do not start the h2a MCP side window, overriding config")
     .option(
       "--prompt-stdin",
-      "read the initial Claude/Codex/AGY prompt from stdin (keeps it out of process argv)",
+      "read the launch prompt from stdin (keeps it out of process argv)",
     )
     .option("--agent <agent>", "AGY agent override (for example: stp)")
-    .option("--model <model>", "Claude/Codex/AGY model override (e.g. claude-fable-5-2, gemini-4-carbon, gemini-4-argon-high, gpt-5.6-terra)")
+    .option("--model <model>", "Claude/Codex/AGY or headless Vibe model override (e.g. claude-fable-5-2, gemini-4-carbon, gemini-4-argon-high, gpt-5.6-terra)")
     .option("--role <role>", "launch purpose: review|challenge|build; AGY Claude builds require explicit opt-in")
     .option("--allow-claude-build", "explicitly spend the reserved AGY Claude pool on a build")
     .option("--output-file <path>", "expected AGY Claude headless artifact; report missing or unchanged output at exit")
@@ -6640,12 +6999,15 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
     )
     .option(
       "--headless",
-      "run once and exit (Claude -p / Codex exec / AGY stream-json), recording output under .h2a/runs/<name>",
+      "run once and exit (Claude -p / Codex exec / AGY stream-json / Muse exec --prompt-file --json / Vibe --prompt-file), recording output under .h2a/runs/<name>",
     )
     .option(
       "--background",
       "classify this detached session as a background worker excluded from human restore",
     )
+    .option("--interactive", "keep a detached Vibe prompt in interactive mode")
+    .option("--idle-timeout-ms <ms>", "headless Vibe idle watchdog delay in milliseconds (default 120000)")
+    .option("--max-duration-ms <ms>", "headless Vibe total run budget in milliseconds (default 3600000, ceiling 10800000)")
     .option("--json", "emit one machine-readable h2a.run.result object")
     .option(
       "--llm-gateway",
@@ -6696,8 +7058,16 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
           bare?: boolean;
           noBare?: boolean;
           launchBudgetMs?: string;
+          idleTimeoutMs?: string;
+          maxDurationMs?: string;
+          interactive?: boolean;
         },
       ) => {
+        // Vibe headless is opt-in (--headless) or an explicit build role. A
+        // detached brief without a role keeps the interactive default so a CLI
+        // resume stays possible.
+        const vibeHeadless = profile === "vibe" && !opts.interactive &&
+          (opts.headless || (opts.promptStdin && opts.attach === false && opts.role === "build"));
         const structuredLaunch =
           opts.promptStdin === true ||
           opts.agent !== undefined ||
@@ -6720,7 +7090,7 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
             const model = resolveAgyModel(opts.model, rawEffort ?? effort);
             if (effort !== undefined) opts.effort = effort;
             if (model !== undefined) opts.model = model;
-          } else {
+          } else if (!vibeHeadless) {
             const model = resolveLaunchModelAlias(opts.model);
             if (model !== undefined) opts.model = model;
           }
@@ -6793,6 +7163,53 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
             `[h2a] --llm-gateway/--gw is unsupported for ${profile}; this gateway is Anthropic-compatible and only Claude profiles consume it.\n`,
           );
           process.exitCode = 2;
+          return;
+        }
+        if (opts.interactive && (profile !== "vibe" || opts.headless)) {
+          process.stderr.write("[h2a] --interactive is supported only for Vibe without --headless\n");
+          process.exitCode = 2;
+          return;
+        }
+        if (opts.idleTimeoutMs !== undefined && !vibeHeadless) {
+          process.stderr.write("[h2a] --idle-timeout-ms requires a headless Vibe run\n");
+          process.exitCode = 2;
+          return;
+        }
+        if (opts.maxDurationMs !== undefined && !vibeHeadless) {
+          process.stderr.write("[h2a] --max-duration-ms requires a headless Vibe run\n");
+          process.exitCode = 2;
+          return;
+        }
+        if (vibeHeadless) {
+          if (opts.role !== undefined && opts.role !== "build") {
+            process.stderr.write("[h2a] Vibe headless is reserved for delegated builds\n");
+            process.exitCode = 2;
+            return;
+          }
+          if (opts.json && (!path || !isAbsolute(path))) {
+            process.stderr.write("[h2a] --json launch requires an explicit absolute workspace path\n");
+            process.exitCode = 2;
+            return;
+          }
+          if (!opts.promptStdin || opts.resume || (opts.count !== undefined && opts.count !== "1")) {
+            process.stderr.write("[h2a] Vibe headless requires one new session with --prompt-stdin\n");
+            process.exitCode = 2;
+            return;
+          }
+          const result = await launchVibeHeadless({
+            workspace: path ? resolve(path) : process.cwd(), name: opts.name ?? "", prompt: readFileSync(0, "utf8"),
+            detached: opts.attach === false, h2aSidecar: opts.h2a === true,
+            ...(opts.model ? { model: opts.model } : {}), ...(opts.effort ? { effort: opts.effort } : {}),
+            ...(opts.idleTimeoutMs !== undefined ? { idleTimeoutMs: Number(opts.idleTimeoutMs) } : {}),
+            ...(opts.maxDurationMs !== undefined ? { maxDurationMs: Number(opts.maxDurationMs) } : {}),
+          }, authorizeVibe);
+          if (opts.json) process.stdout.write(`${JSON.stringify(result)}\n`);
+          if (result.state === "not-started") {
+            process.stderr.write(`[h2a] ${result.error}\n`);
+            process.exitCode = 2;
+          } else if (!opts.json) {
+            process.stderr.write(`[h2a] Vibe headless ${opts.name} started\nOutput: ${result.logs.path}\nResult: ${result.result.path}\n`);
+          }
           return;
         }
         if (opts.json && opts.name) {
@@ -6890,6 +7307,14 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
           launchBudgetMs = parsedBudget;
         }
         let cwd = path ? resolve(path) : process.cwd();
+        try {
+          assertWorkPath(cwd);
+          if (opts.outputFile) assertWorkPath(resolve(cwd, opts.outputFile));
+        } catch (error) {
+          process.stderr.write(`[h2a] ${(error as Error).message}\n`);
+          process.exitCode = 2;
+          return;
+        }
         // count==1 keeps the exact prior behaviour (label = opts.name, which may
         // be undefined -> slug derives from cwd). count>1 fans out distinct
         // labels <base>#k from the name or the cwd basename.
@@ -6918,6 +7343,17 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
           }
         };
         try {
+        // A caller's tmux may live in host temporary storage. Select the
+        // managed server before inventory, and carry the same selection into
+        // subsequent probes and children.
+        if (process.env.TMUX || process.env.TMUX_TMPDIR) {
+          const tmuxEnv = tmuxSocketEnv();
+          if (!tmuxEnv.TMUX) {
+            process.env.TMUX_TMPDIR = tmuxEnv.TMUX_TMPDIR;
+            delete process.env.TMUX;
+            delete process.env.TMUX_PANE;
+          }
+        }
         // No separate preflight fork: the in-process name probe below prepares
         // the host for a native run. The single-shot launch still performs its
         // fenced admission with a fresh inventory before creating any session.
@@ -7100,7 +7536,9 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
               });
         let agyPrecheck: ReturnType<typeof checkAgyTrustPrecheckSync> | undefined;
         if (profile === "agy") {
-          const verWarn = checkAgyQualifiedVersionWarning(command);
+          const verWarn = checkAgyQualifiedVersionWarning(command, undefined, {
+            ...process.env, ...scopedLaunchEnv(process.env, cwd, "agy-probe"),
+          });
           if (verWarn) process.stderr.write(`[h2a] ${verWarn}\n`);
           try {
             cwd = canonicalizeWorkspacePath(cwd);
@@ -7251,6 +7689,29 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
             process.exitCode = 1;
             return;
           }
+          // ARCH.md §1 L3.1: recheck durable `stopped-by-owner` under registry lock
+          // immediately before creating any PTY. Only explicit `h2a resume <name>`
+          // lifts an owner stop (including on P0).
+          if (opts.resume !== undefined) {
+            const stopCheck = checkOwnerStopUnderLock({
+              convId: opts.resume,
+              ...(label !== undefined ? { id: slugify(label), managedName: clientSessionId } : {}),
+            });
+            if (stopCheck.state === "unknown") {
+              process.stderr.write(
+                `[h2a] cannot launch ${label ?? opts.resume}: local registry state is unknown (${stopCheck.reason}); refusing resume (fail closed).\n`,
+              );
+              process.exitCode = 1;
+              return;
+            }
+            if (stopCheck.stoppedByOwner) {
+              process.stderr.write(
+                `[h2a] cannot launch ${label ?? opts.resume}: conversation ${opts.resume} is stopped-by-owner (use \`h2a resume <name>\` to explicitly resume it).\n`,
+              );
+              process.exitCode = 1;
+              return;
+            }
+          }
           let name: string;
           let slug: string;
           // R3 P1: pid/identity returned by the single-shot launch; the
@@ -7268,13 +7729,27 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
           let launchGuard: LaunchGuard | undefined;
           let launchOwnership: LaunchOwnership | undefined;
           if (opts.headless) {
-            const runDir = join(cwd, ".h2a", "runs", label!);
+            if (profile === "muse") cwd = realpathSync(cwd);
+            const runDir = assertWorkPath(join(cwd, ".h2a", "runs", label!));
+            if (profile === "muse") {
+              try {
+                assertMuseRunDirectory(cwd, runDir);
+              } catch (error) {
+                process.stderr.write(`[h2a] ${MUSE_OUTER_FAILURE}: ${(error as Error).message}\n`);
+                if (opts.json) process.stdout.write(`${JSON.stringify({
+                  kind: "h2a.run.failure", version: 1, state: "not-started",
+                  code: MUSE_OUTER_FAILURE, error: (error as Error).message, retrySafe: false,
+                })}\n`);
+                process.exitCode = 2;
+                return;
+              }
+            }
             mkdirSync(runDir, { recursive: true });
             outputLog = join(runDir, "output.log");
             resultJson = join(runDir, "result.json");
             // Name admission above has completed. Retire the previous result
             // before returning a path or starting the new run-once supervisor.
-            if (profile === "agy") rmSync(resultJson, { force: true });
+            if (profile === "agy" || profile === "muse") rmSync(resultJson, { force: true });
             const headlessPromptInput =
               structuredLaunch && isAgentLaunchProfile(profile)
                 ? buildAgentLaunchStdin({
@@ -7562,25 +8037,26 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
               return;
             }
           }
-          const reportAgyCompletion = (): boolean => {
-            if (!(profile === "agy" && opts.headless && resultJson)) return false;
+          const reportHeadlessCompletion = (): boolean => {
+            if (!((profile === "agy" || profile === "muse") && opts.headless && resultJson)) return false;
             try {
               const completed = JSON.parse(readFileSync(resultJson, "utf8"));
               // The previous result was removed before this supervisor started.
               // Filesystem and wall-clock timestamps cannot prove generation.
               if (!["h2a.run.failure", "h2a.run.completion"].includes(completed.kind)) return false;
+              recordLane({ id: slug, cwd, close_reason: completed.state === "done" ? "done" : "failed" });
               launchGuard?.complete();
               if (opts.json) process.stdout.write(`${JSON.stringify({ ...completed, launchId: slug, result: { path: resultJson }, logs: { path: outputLog } })}\n`);
-              else process.stderr.write(`[h2a] ${completed.error ?? "AGY run completed"}\n`);
+              else process.stderr.write(`[h2a] ${completed.error ?? (profile === "muse" ? "Muse" : "AGY") + " run completed"}\n`);
               process.exitCode = completed.state === "done" ? 0 : 1;
               return true;
             } catch { return false; } // Still running; the durable result may appear later.
           };
-          if (profile === "agy" && opts.headless && resultJson) {
+          if ((profile === "agy" || profile === "muse") && opts.headless && resultJson) {
             // A fast provider refusal may finish before the host PID probe.
             // Return that typed completion rather than a misleading PID error.
             for (let attempt = 0; attempt < 5; attempt++) {
-              if (reportAgyCompletion()) return;
+              if (reportHeadlessCompletion()) return;
               sleepSync(50);
             }
           }
@@ -7601,7 +8077,7 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
                 : undefined;
           if (structuredLaunch && pid === undefined) {
             // The supervisor can publish and exit DURING the PID probe.
-            if (reportAgyCompletion()) return;
+            if (reportHeadlessCompletion()) return;
             cleanupHeadlessPromptFile(promptFile);
             // OWN-CLEANUP, deliberately NOT resolver-derived (F1 sorting):
             // `name`/`sessionHost` are the session and host THIS command
@@ -7861,14 +8337,18 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
         }
         const jobId =
           opts.name ?? `${jobType}-${Math.random().toString(36).slice(2, 8)}`;
-        // Parent h2a instance to notify on done + answer decisions (best-effort).
-        const callbackTo = opts.onDone ?? opts.parent;
-        // A CLI delegation is attributable only when the caller explicitly
-        // names its callback owner AND tmux can identify the exact delegating
-        // session.  Do not infer either value from a job name or cwd.
-        const delegatorTmuxSession = callbackTo
-          ? currentTmuxSessionName()
-          : undefined;
+        // Parent h2a instance to notify on done + answer decisions (best-effort),
+        // exact delegating session (tmux, or the native PTY host running this
+        // process) and the parent link, written inside or outside tmux
+        // (inc5-5 gap 5). See resolveDelegateLinks.
+        const {
+          callbackTo,
+          delegatorTmuxSession,
+          parent: parentLink,
+        } = resolveDelegateLinks(opts, {
+          tmuxSession: currentTmuxSessionName(),
+          nativeSession: currentNativePtySessionName(),
+        });
         try {
           assertSafeName(jobId);
         } catch (err) {
@@ -7950,10 +8430,12 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
             task,
             headless: opts.headless === true,
             originCwd: process.cwd(),
+            ...(!isRemote ? { jobScratchpad: process.env.H2A_SESSION_SCRATCHPAD ?? "" } : {}),
             depthBudget: recordedDepthBudget,
             ...(remoteTarget !== undefined ? { remoteTarget } : {}),
             ...(explicitCwd !== undefined ? { explicitCwd } : {}),
             ...(callbackTo !== undefined ? { callbackTo } : {}),
+            ...(parentLink !== undefined ? { parent: parentLink } : {}),
             ...(callbackTo !== undefined && delegatorTmuxSession !== undefined
               ? {
                   delegationOrigin: "cli:h2a-delegate" as const,
@@ -7985,10 +8467,12 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
           task,
           headless: opts.headless === true,
           originCwd: process.cwd(),
+          ...(!isRemote ? { jobScratchpad: process.env.H2A_SESSION_SCRATCHPAD ?? "" } : {}),
           depthBudget: recordedDepthBudget,
           ...(remoteTarget !== undefined ? { remoteTarget } : {}),
           ...(explicitCwd !== undefined ? { explicitCwd } : {}),
           ...(callbackTo !== undefined ? { callbackTo } : {}),
+          ...(parentLink !== undefined ? { parent: parentLink } : {}),
           ...(callbackTo !== undefined && delegatorTmuxSession !== undefined
             ? {
                 delegationOrigin: "cli:h2a-delegate" as const,
@@ -8038,10 +8522,12 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
             task,
             headless: opts.headless === true,
             originCwd: process.cwd(),
+            ...(!isRemote ? { jobScratchpad: process.env.H2A_SESSION_SCRATCHPAD ?? "" } : {}),
             depthBudget: recordedDepthBudget,
             ...(remoteTarget !== undefined ? { remoteTarget } : {}),
             ...(explicitCwd !== undefined ? { explicitCwd } : {}),
             ...(callbackTo !== undefined ? { callbackTo } : {}),
+            ...(parentLink !== undefined ? { parent: parentLink } : {}),
             ...(callbackTo !== undefined && delegatorTmuxSession !== undefined
               ? {
                   delegationOrigin: "cli:h2a-delegate" as const,
@@ -8181,10 +8667,7 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
   // unreadable log returns "" (→ no throttle). Bounded read for the tail only.
   const readJobLogTail = (job: RegistryEntry): string => {
     try {
-      const logPath = join(
-        jobDir(job.originCwd ?? process.cwd(), job.id),
-        "output.log",
-      );
+      const logPath = jobArtifactPath(job.originCwd ?? process.cwd(), job.id, "output.log", job.jobScratchpad);
       const full = readFileSync(logPath, "utf8");
       const lines = full.split(/\r?\n/);
       return lines
@@ -8299,7 +8782,7 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
       // → jobDir(originCwd)); a conductor running from a DIFFERENT cwd must read
       // it there, not at its own process.cwd() (which would always miss → force
       // `failed` on a successful exit). Same fix at every readJobResult site.
-      const result = readJobResult(job.originCwd ?? process.cwd(), job.id);
+      const result = readJobResult(job.originCwd ?? process.cwd(), job.id, undefined, job.jobScratchpad);
 
       // Reliability slice 1 — RATE-LIMIT detection for HEADLESS LOCAL jobs. A
       // headless job that finished with a NON-success result may have hit a
@@ -8345,7 +8828,7 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
         const live = await listRemoteSessions(url);
         const liveIds = new Set(live.map((s) => s.id));
         for (const t of reconcileRemoteJobs(remoteJobs, liveIds, (j) =>
-          readJobResult(j.originCwd ?? process.cwd(), j.id),
+          readJobResult(j.originCwd ?? process.cwd(), j.id, undefined, j.jobScratchpad),
         )) {
           const advanced = advanceJob(t.id, t.to);
           // Drop the callback into the LOCAL inbox; `h2a bridge` carries it to
@@ -8368,7 +8851,7 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
     for (const id of sweepStaleJobs(listJobs(), {
       isJobLive: jobLive,
       hasResult: (j) =>
-        readJobResult(j.originCwd ?? process.cwd(), j.id) !== undefined,
+        readJobResult(j.originCwd ?? process.cwd(), j.id, undefined, j.jobScratchpad) !== undefined,
       maxAgeMs,
     })) {
       const advanced = advanceJob(id, "failed");
@@ -8497,7 +8980,8 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
         return;
       }
       const job = listJobs().find((e) => e.id === id);
-      const advanced = job ? advanceJob(id, "failed") : undefined;
+      const advanced = job ? advanceJob(id, "failed", undefined, "reclaimed") : undefined;
+      if (!advanced || (!job?.tmuxSession && !job?.remoteId)) recordLane({ id, cwd: job?.kind === "remote" ? null : job?.cwd ?? lease.workspace ?? null, close_reason: "reclaimed" });
       try {
         store.release({ sessionId: id, token: lease.token });
       } catch (err) {
@@ -8516,6 +9000,8 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
       );
     });
 
+  jobsCommand.command("lanes").description("Read the workspace lane journal as JSON.")
+    .action(() => { process.stdout.write(`${JSON.stringify(queryLanes(), null, 2)}\n`); });
   jobsCommand
     .command("status <id>")
     .description(
@@ -8532,7 +9018,7 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
       const live = jobLive(job);
       // H2 — the job's artifacts (result.json/output.log) live under its ORIGIN
       // cwd, not the cwd `jobs status` happens to run from.
-      const dir = jobDir(job.originCwd ?? process.cwd(), id);
+      const origin = job.originCwd ?? process.cwd();
       // awaiting-decision is a DISPLAY state (an unanswered decision.requested
       // for this job in the local h2a inbox), surfaced over the persisted state
       // for a still-running job. Best-effort: a missing/unreadable inbox is no
@@ -8558,8 +9044,8 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
         `parent:  ${parentInstance(job) ?? "-"}`,
         `started: ${job.enrolledAt}`,
       ];
-      const resultPath = join(dir, "result.json");
-      const logPath = join(dir, "output.log");
+      const resultPath = jobArtifactPath(origin, id, "result.json", job.jobScratchpad);
+      const logPath = jobArtifactPath(origin, id, "output.log", job.jobScratchpad);
       if (existsSync(resultPath)) lines.push(`result:  ${resultPath}`);
       if (existsSync(logPath)) lines.push(`output:  ${logPath}`);
       process.stdout.write(`${lines.join("\n")}\n`);
@@ -8660,10 +9146,7 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
         return;
       }
       // H2 — output.log lives under the job's ORIGIN cwd, not this process's cwd.
-      const logPath = join(
-        jobDir(job.originCwd ?? process.cwd(), id),
-        "output.log",
-      );
+      const logPath = jobArtifactPath(job.originCwd ?? process.cwd(), id, "output.log", job.jobScratchpad);
       if (existsSync(logPath)) {
         process.stdout.write(readFileSync(logPath, "utf8"));
         return;
@@ -9446,9 +9929,11 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
         recordInjectionBestEffort(`tmux:${tmuxSessionName}`, instructionLine);
       }
       spawnSync("tmux", ["send-keys", "-t", pane, "-l", instructionLine], {
+        env: tmuxSocketEnv(),
         stdio: "ignore",
       });
       spawnSync("tmux", ["send-keys", "-t", pane, "Enter"], {
+        env: tmuxSocketEnv(),
         stdio: "ignore",
       });
       // F2: mark envelope processed so it does not re-fire on future passes.
@@ -10255,7 +10740,7 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
               const prepared = prepareGatewayRetypeCommand(action.cmd, {
                 ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL!,
                 ANTHROPIC_AUTH_TOKEN: process.env.ANTHROPIC_AUTH_TOKEN!,
-              });
+              }, retypeEntry?.cwd);
               retypeCmd = prepared.command;
               cleanupRetypeEnv = prepared.cleanup;
             } catch (error) {
@@ -10267,7 +10752,7 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
               restoreRetypeEnv();
             }
           } else {
-            retypeCmd = scrubbedRetypeCommand(action.cmd);
+            retypeCmd = scrubbedRetypeCommand(action.cmd, retypeEntry?.cwd);
           }
           const sessionId = retypeEntry?.id;
           const retypeCaller = resolveCurrentCallerSessionContext();
@@ -11053,32 +11538,28 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
           process.exitCode = 1;
           return;
         }
-        // S6 amendment (B-1): off a TTY (stdin or stdout not a TTY) and
-        // without --windows or --dry-run, reach the station BEFORE
-        // getLayoutConfig, the central MCP preparation and the --gw prewarm.
-        // The no-display refusal is then free of any effect, and the window
-        // process runs its own preparation with its own TTY. The TTY path
-        // below keeps the S2 order.
-        if (
-          !opts.windows &&
-          !opts.dryRun &&
-          (process.stdin.isTTY !== true || process.stdout.isTTY !== true)
-        ) {
+        // ARCH.md §1 L3.2 & §3 L5: interactive `h2a restore` (without
+        // --windows or --dry-run) MUST reach the station IMMEDIATELY with ZERO
+        // startup network, MCP, gateway prewarm, remote probe, or Track calls.
+        // L5 delivers pinning & native hosting: the default station queues
+        // eligible pins in startup order (swarm -> k8s -> portfolios) AFTER
+        // the first paint (zero launches at render, clickable in <= 1 s),
+        // while `--lazy` stays in safe consultation mode (all pins displayed,
+        // zero automatic launches, `[active ailleurs]` guard on every click).
+        if (!opts.windows && !opts.dryRun) {
           process.exitCode = restoreStation({
             ...(group ? { group } : {}),
-            ...(opts.lazy ? { lazy: true } : {}),
+            ...(opts.lazy === true ? { lazy: true as const } : {}),
             ...(forceGateway ? { forceGateway } : {}),
           });
           return;
         }
-        const norm = (s: string) =>
-          s
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, "-")
-            .replace(/^-+|-+$/g, "");
         const cfg = getLayoutConfig();
-        const needRemote = cfg.groups.some(
-          (g) => g.remote && (!group || norm(g.title) === norm(group)),
+        // ARCH.md §1 L1.2: select requested OPEN remote groups before probing
+        // so a closed remote group never triggers a remote connection.
+        const candidateGroups = group ? matchLayoutGroupsByQuery(cfg.groups, group) : cfg.groups;
+        const needRemote = candidateGroups.some(
+          (g) => g.remote && isLayoutGroupOpen(g),
         );
 
         const restoreOpts: RestoreOptions = {};
@@ -11128,21 +11609,6 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
             return;
           }
         }
-        // S6 default: on a TTY the station opens after the central MCP
-        // preparation and the gateway prewarm (a station relaunch may carry
-        // a gateway pin), at the place of the window-layout call. Off a TTY
-        // the station was already reached above, before any effect.
-        // --station stays accepted without effect; --windows keeps the
-        // historical mode below. With --dry-run the usual plan preview is
-        // printed instead (same plan).
-        if (!opts.windows && !opts.dryRun) {
-          process.exitCode = restoreStation({
-            ...(group ? { group } : {}),
-            ...(opts.lazy ? { lazy: true } : {}),
-            ...(forceGateway ? { forceGateway } : {}),
-          });
-          return;
-        }
         const restoreResult = restoreLayout(restoreOpts);
         const { total } = restoreResult;
         const ledger = Array.isArray(restoreResult.ledger) ? restoreResult.ledger : undefined;
@@ -11188,6 +11654,17 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
         if (total === 0) {
           process.stderr.write(
             `[h2a] rien à relancer${group ? ` pour le groupe "${group}"` : ""}\n`,
+          );
+        } else if (
+          !opts.dryRun &&
+          ledger !== undefined &&
+          ledger.length > 0 &&
+          ledger.every((entry) => entry.outcome.startsWith("deferred:"))
+        ) {
+          // L5: pin layouts defer to the unique native station (zero OS
+          // windows here); say deferred, never "relaunched".
+          process.stderr.write(
+            `[h2a] ${total} onglet(s) différé(s) vers la station native (lancez \`h2a restore\`)\n`,
           );
         } else {
           process.stderr.write(
@@ -11332,6 +11809,133 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
           process.stdout.write(`  - ${t.label}  ${t.cwd}\n      ${t.cmd}\n`);
         }
       }
+    });
+
+  layoutCommand
+    .command("ls")
+    .alias("portfolios")
+    .description("List configured portfolios (`layout.groups`) and their open/closed state")
+    .option("--json", "emit structured JSON")
+    .action((opts: { json?: boolean }) => {
+      const cfg = getLayoutConfig();
+      const rows = cfg.groups.map((g, idx) => ({
+        key: layoutGroupKey(g, idx),
+        ...(g.id !== undefined ? { id: g.id } : {}),
+        title: g.title,
+        open: isLayoutGroupOpen(g),
+        permanent: g.permanent === true,
+        remote: g.remote === true,
+        projects: g.projects ?? [],
+        ...(g.readOnlyReason !== undefined ? { readOnlyReason: g.readOnlyReason } : {}),
+      }));
+      if (opts.json) {
+        process.stdout.write(JSON.stringify({ kind: "h2a.layout.portfolios", groups: rows }, null, 2) + "\n");
+        return;
+      }
+      if (rows.length === 0) {
+        process.stdout.write("[h2a] no portfolios configured\n");
+        return;
+      }
+      for (const row of rows) {
+        const state = row.open ? "open" : "closed";
+        const flags = [
+          state,
+          ...(row.permanent ? ["permanent"] : []),
+          ...(row.remote ? ["remote"] : []),
+          ...(row.readOnlyReason ? [`read-only:${row.readOnlyReason}`] : []),
+        ].join(" ");
+        const idTag = row.id ? ` [${row.id}]` : "";
+        process.stdout.write(`${row.open ? "▾" : "▸"} ${row.title}${idTag} [${flags}] (${row.projects.length} project(s))\n`);
+      }
+    });
+
+  const emitPortfolioMutationResult = (
+    portfolio: string,
+    open: boolean,
+    res: ReturnType<typeof setLayoutGroupOpen>,
+  ): void => {
+    const status = res.status ?? (res.found ? "saved" : "not-found");
+    if (status === "saved") {
+      const label = res.group?.title ?? portfolio;
+      const actionWord = open ? "opened" : "closed";
+      const alreadyWord = open ? "already open" : "already closed";
+      process.stdout.write(
+        `[h2a] portfolio "${label}" ${actionWord}${res.changed ? " (saved)" : ` (${alreadyWord})`}\n`,
+      );
+      return;
+    }
+    process.exitCode = 1;
+    if (status === "not-found") {
+      process.stderr.write(`[h2a] portfolio not found: "${portfolio}"\n`);
+      return;
+    }
+    if (status === "ambiguous") {
+      const detail = res.matches && res.matches.length > 0 ? ` (${res.matches.join(", ")})` : "";
+      process.stderr.write(`[h2a] portfolio key ambiguous: "${portfolio}"${detail}\n`);
+      return;
+    }
+    if (status === "permanent") {
+      const label = res.group?.title ?? portfolio;
+      process.stderr.write(`[h2a] portfolio "${label}" is permanent and cannot be closed\n`);
+      return;
+    }
+    process.stderr.write(
+      `[h2a] failed to update portfolio "${portfolio}": ${res.reason ?? "write error"}\n`,
+    );
+  };
+
+  layoutCommand
+    .command("open <portfolio>")
+    .description("Open a configured portfolio (`layout.groups[].open = true`) and persist to config")
+    .action((portfolio: string) => {
+      emitPortfolioMutationResult(portfolio, true, setLayoutGroupOpen(portfolio, true));
+    });
+
+  layoutCommand
+    .command("close <portfolio>")
+    .description("Close a configured portfolio (`layout.groups[].open = false`) so restore skips it and persist to config")
+    .action((portfolio: string) => {
+      emitPortfolioMutationResult(portfolio, false, setLayoutGroupOpen(portfolio, false));
+    });
+
+  const emitPinMutationResult = (
+    action: "pin" | "unpin",
+    res: ReturnType<typeof writePortfolioPin>,
+  ): void => {
+    if (res.ok) {
+      process.stdout.write(
+        `[h2a] ${action === "pin" ? "pinned" : "unpinned"}${res.changed ? " (saved)" : " (no change)"} (op=${res.opId})\n`,
+      );
+      return;
+    }
+    process.exitCode = 1;
+    process.stderr.write(`[h2a] ${action} failed (${res.status}): ${res.reason}\n`);
+  };
+
+  layoutCommand
+    .command("pin <portfolio> <convId> [label]")
+    .description("Pin a conversation to a portfolio via the atomic L5 writer (same locked writer as the import)")
+    .action((portfolio: string, convId: string, label?: string) => {
+      emitPinMutationResult(
+        "pin",
+        writePortfolioPin({
+          configPath: resolveConfigPath(),
+          target: portfolio,
+          action: "pin",
+          convId,
+          ...(label !== undefined ? { label } : {}),
+        }),
+      );
+    });
+
+  layoutCommand
+    .command("unpin <portfolio> <convId>")
+    .description("Unpin a conversation (cancels its queued relaunch without killing its live PTY; never lifts an owner stop)")
+    .action((portfolio: string, convId: string) => {
+      emitPinMutationResult(
+        "unpin",
+        writePortfolioPin({ configPath: resolveConfigPath(), target: portfolio, action: "unpin", convId }),
+      );
     });
 
   program
@@ -11850,9 +12454,10 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
             // process swallow the kill: F2), probes only DISCOVER a session
             // with no registry row, and dual rows / probe failures FAIL
             // CLOSED — stop is destructive, so it never guesses a host.
+            const stopRegistryRead = loadRegistry();
             const resolution = resolveManagedHost(
               localTarget.name,
-              loadRegistry(),
+              stopRegistryRead,
             );
             if (resolution.state === "ambiguous") {
               process.stderr.write(
@@ -11875,15 +12480,104 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
               process.exitCode = 1;
               return;
             }
+            // ARCH.md §1 L3.1: durably persist versioned `stopped-by-owner`
+            // intent under strict lock BEFORE sending the stop signal (creating
+            // the entry if absent). Filter active rows strictly by host kind +
+            // `endedAt === undefined`, preserve `localTarget.local?.path`, and
+            // resolve active `convId` (`reconcileRunConvIds` / `~/.claude/sessions`
+            // / `/proc` / tmux start command) BEFORE recording intent and killing.
+            // A write failure MUST fail the stop before signalling.
+            const nativeTarget = resolution.kind === "local-native";
+            const targetSlug = localTarget.local?.slug ?? first;
+            const stopMeta = await resolveStopTargetMetadata({
+              resolution,
+              first,
+              targetSlug,
+              ...(localTarget.local?.path !== undefined
+                ? { localPath: localTarget.local.path }
+                : {}),
+              entries: stopRegistryRead.state === "ok" ? stopRegistryRead.entries : [],
+            });
+            const matchedRow = stopMeta.matchedRow;
+            const exactConvId = stopMeta.convId;
+            const resolvedCwd = stopMeta.cwd;
+            let stopIntentReceipt: ReturnType<typeof recordOwnerStopIntent>;
+            try {
+              stopIntentReceipt = recordOwnerStopIntent({
+                id: matchedRow?.id ?? targetSlug,
+                managedName: resolution.name,
+                ...(exactConvId !== undefined ? { convId: exactConvId } : {}),
+                ...(matchedRow?.tool !== undefined ? { tool: matchedRow.tool } : {}),
+                kind: resolution.kind,
+                ...(resolvedCwd !== undefined ? { cwd: resolvedCwd } : {}),
+                label: matchedRow?.label ?? targetSlug,
+                ...(opts.reason !== undefined ? { reason: opts.reason } : {}),
+              });
+            } catch (error) {
+              const reason = error instanceof Error ? error.message : String(error);
+              process.stderr.write(
+                `[h2a] cannot stop ${first}: failed to durably record stopped-by-owner intent (${reason}); stop aborted before sending signal.\n`,
+              );
+              process.exitCode = 1;
+              return;
+            }
+
             // The kill derives from the RESOLVED kind + name only (F1) —
             // never the pre-resolution lookup's name.
-            const nativeTarget = resolution.kind === "local-native";
-            const ok = nativeTarget
-              ? killNativeSessionTree(resolution.name)
-              : killLocalSession(resolution.name);
+            let ok = false;
+            let unknownError: string | undefined;
+            try {
+              ok = nativeTarget
+                ? killNativeSessionTree(resolution.name)
+                : killLocalSession(resolution.name);
+            } catch (error) {
+              unknownError = error instanceof Error ? error.message : String(error);
+            }
+
+            const finalizeTarget = {
+              id: matchedRow?.id ?? targetSlug,
+              managedName: resolution.name,
+              kind: resolution.kind,
+              ...(exactConvId !== undefined ? { convId: exactConvId } : {}),
+            };
+            try {
+              if (unknownError !== undefined) {
+                finalizeOwnerStopIntent(finalizeTarget, {
+                  opId: stopIntentReceipt.opId,
+                  state: "effect.unknown",
+                  detail: unknownError,
+                });
+              } else if (ok) {
+                finalizeOwnerStopIntent(finalizeTarget, {
+                  opId: stopIntentReceipt.opId,
+                  state: "effect.succeeded",
+                });
+              } else {
+                finalizeOwnerStopIntent(finalizeTarget, {
+                  opId: stopIntentReceipt.opId,
+                  state: "effect.failed",
+                  detail: "stop signal returned false",
+                });
+              }
+            } catch (error) {
+              // Durable `pending` + `manual` intent is already on disk from before the signal.
+              process.stderr.write(
+                `[h2a] warning: stopped-by-owner intent recorded (op=${stopIntentReceipt.opId}) but outcome finalization failed: ${error instanceof Error ? error.message : String(error)}\n`,
+              );
+            }
+
+            if (unknownError !== undefined) {
+              process.stderr.write(
+                `[h2a] ${nativeTarget ? "native" : "local"} session ${targetSlug} stop outcome unknown (${unknownError}); suspension remains active (op=${stopIntentReceipt.opId})\n`,
+              );
+              process.exitCode = 1;
+              return;
+            }
             process.stderr.write(
-              `[h2a] ${nativeTarget ? "native" : "local"} session ${localTarget.local?.slug ?? first} ${ok ? "killed" : "could not be killed"}\n`,
+              `[h2a] ${nativeTarget ? "native" : "local"} session ${targetSlug} ${ok ? "killed" : "could not be killed"}\n`,
             );
+            if (ok) recordLane({ id: matchedRow?.id ?? targetSlug, cwd: resolvedCwd ?? null,
+              created_at: matchedRow?.enrolledAt, close_reason: opts.reason ?? "stopped" });
             if (!ok) process.exitCode = 1;
             return;
           }
@@ -11900,6 +12594,7 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
         }
         const { url, sessionId } = resolveUrlAndSessionId(first, second);
         const result = await stopRemoteSession(url, sessionId, opts.reason);
+        if (result.accepted) recordLane({ id: listJobs().find(job => job.remoteId === sessionId)?.id ?? sessionId, cwd: null, close_reason: opts.reason ?? "stop-accepted" });
         process.stderr.write(
           `[h2a] stop ${result.accepted ? "accepted" : "rejected"} for ${sessionId}\n`,
         );
@@ -12545,7 +13240,7 @@ if (isEntryPoint()) {
   });
 }
 
-export { main as dispatchH2a };
+export { main as dispatchH2a, launchVibeHeadless, queryLanes };
 /** @deprecated Compatibility for older h2a cores; new cores require dispatchH2a. */
 export { main as dispatch };
 export { ensureCentralMcp } from "./central-mcp.js";
@@ -12572,6 +13267,7 @@ export function projectAgentsForH2a(): ReturnType<typeof projectRemoteAgents> {
 }
 
 export { projectStatusForH2a };
+export { loadRegistry as readTempAuditRegistry } from "./registry.js";
 
 export { NativeTerminalClient } from "./native-terminal/client.js";
 export {

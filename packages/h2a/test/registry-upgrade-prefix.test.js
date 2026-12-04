@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { defaultPluginBridgeLockPath, provisionBridgeLock } from "../dist/registry/bridge-lock.js";
+import { compareSemverDesc, defaultPluginBridgeLockPath, provisionBridgeLock } from "../dist/registry/bridge-lock.js";
 import { validateRegistryEntry } from "../dist/registry/descriptors.js";
 import { registryPackageManifest } from "../dist/registry/manifest.js";
 import { trackRegistryPackageManifest } from "@sentropic/track/registry/manifest";
@@ -105,7 +105,7 @@ async function stdioProbe(bin, args, env, host) {
   }
 }
 
-test("B-6 upgrade: N-1 (next tag) upgrades to built package (host+bridge+central for real)", { timeout: 600_000 }, async (t) => {
+test("B-6 upgrade: published predecessor upgrades to built package (host+bridge+central for real)", { timeout: 600_000 }, async (t) => {
   const isoBase = mkdtempSync(join(tmpdir(), "h2a-l5-upgrade-"));
   t.after(() => rmSync(isoBase, { recursive: true, force: true }));
   const iso = {
@@ -119,11 +119,20 @@ test("B-6 upgrade: N-1 (next tag) upgrades to built package (host+bridge+central
   };
   for (const d of [iso.prefix, iso.home, iso.runtime, iso.root, iso.npmCache, iso.tmp]) mkdirSync(d, { recursive: true, mode: 0o700 });
   const env = binEnv(iso);
-  // 1. Resolve N-1 via the `next` dist-tag (not a hardcoded rc).
+  // 1. Prefer the `next` dist-tag while it points to an older RC. It can
+  // advance while this branch is open, so then select from published versions.
   const view = npmWithRetry(["view", "@sentropic/h2a", "dist-tags.next", "--json"], isoBase, env);
   assert.equal(view.status, 0, `npm view next must succeed: ${(view.stderr ?? "").slice(0, 1000)}`);
-  const n1ver = JSON.parse(view.stdout.trim());
-  assert.match(String(n1ver), /^\d+\.\d+\.\d+-rc\.\d+/, `next tag resolves to an rc (got ${n1ver})`);
+  const rc = /^\d+\.\d+\.\d+-rc\.\d+$/;
+  let n1ver = JSON.parse(view.stdout.trim());
+  assert.match(n1ver, rc, `next tag resolves to an rc (got ${n1ver})`);
+  if (compareSemverDesc(n1ver, CANDIDATE_VERSION) <= 0) {
+    const published = npmWithRetry(["view", "@sentropic/h2a", "versions", "--json"], isoBase, env);
+    assert.equal(published.status, 0, `npm view versions must succeed: ${(published.stderr ?? "").slice(0, 1000)}`);
+    n1ver = JSON.parse(published.stdout).filter(version => rc.test(version) && compareSemverDesc(version, CANDIDATE_VERSION) > 0)
+      .sort(compareSemverDesc)[0];
+    assert.ok(n1ver, `no published rc precedes ${CANDIDATE_VERSION}`);
+  }
   const prev = npmWithRetry(["install", "-g", `@sentropic/h2a@${n1ver}`, "--prefix", iso.prefix], isoBase, env);
   assert.equal(prev.status, 0, `N-1 ${n1ver} install must succeed: ${(prev.stderr ?? "").slice(0, 2000)}`);
   const bin = join(iso.prefix, "bin", "h2a");
@@ -131,6 +140,7 @@ test("B-6 upgrade: N-1 (next tag) upgrades to built package (host+bridge+central
   const n1out = spawnSync(bin, ["--version"], { encoding: "utf8", timeout: 30_000, env });
   assert.equal(n1out.status, 0);
   const n1installed = n1out.stdout.trim();
+  assert.equal(n1installed, n1ver, "installed baseline matches the selected predecessor");
   // 2. Provision N-1 bridge locks with the N-1 binary (real binary, real plugin cache).
   writePluginCaches(iso.home, n1ver);
   const claudeCfg = join(iso.home, ".claude.json");
@@ -148,10 +158,9 @@ test("B-6 upgrade: N-1 (next tag) upgrades to built package (host+bridge+central
   const n1Entry = JSON.parse(readFileSync(n1EntriesPath, "utf8")).entries[0];
   const n1Digest = validateRegistryEntry(n1Entry).digest;
   const candidateDigest = validateRegistryEntry(registryPackageManifest.entries[0]).digest;
-  // Note (NB-2): when a PR adds MCP tools relative to `dist-tags.next` (e.g.
-  // 66 -> 68 tools), `nextEntriesUnchanged` is `false` until the next release
-  // publishes the updated descriptor, so step 5a exercises the drifted-N-1 path.
-  const nextEntriesUnchanged = n1Digest === candidateDigest;
+  // Descriptor changes since the published predecessor exercise the drifted
+  // lock path in step 5a.
+  const entriesUnchanged = n1Digest === candidateDigest;
 
   // 3. Reuse the once-per-run candidate, upgrade the prefix.
   // Cause (run 45379165388 job 138401159720): the private
@@ -196,9 +205,7 @@ test("B-6 upgrade: N-1 (next tag) upgrades to built package (host+bridge+central
   assert.equal(ver.stdout.trim(), CANDIDATE_VERSION, `upgraded --version equals candidate ${CANDIDATE_VERSION} (got ${ver.stdout.trim()})`);
   assert.notEqual(ver.stdout.trim(), n1installed, "upgraded version differs from N-1");
   // 5. Bridge for real, with real prefix binaries throughout.
-  // Measured ground truth: h2a entries.v1.json is byte-identical between
-  // N-1 (next) and the candidate, so a next-provisioned lock is already valid
-  // for N — the upgrade must not raise a false integrity_mismatch (5a).
+  // An unchanged N-1 descriptor leaves the lock valid after the upgrade (5a).
   // The drifted-lock heal/quarantine path (production 0.98.10 -> N) is then
   // proven with genuinely drifted 0.98.10-digest locks (5b).
   const noCentralEnv = { ...env, H2A_MCP_CENTRAL: "0" };
@@ -208,7 +215,7 @@ test("B-6 upgrade: N-1 (next tag) upgrades to built package (host+bridge+central
   const codexPackaged = JSON.parse(readFileSync(join(REPO, "packages", "h2a", ".codex-plugin", "registry.mcp.json"), "utf8"));
   const codexArgs = codexPackaged?.mcpServers?.h2a?.args;
   assert.ok(Array.isArray(codexArgs) && !codexArgs.includes("--instance"), "packaged codex serve carries no --instance");
-  // 5a. N-1 (next) lock check after upgrade:
+  // 5a. N-1 lock check after upgrade:
   // If N-1 and candidate share the same descriptor digest, both survive untouched
   // to central admission (`central_unavailable`); if candidate added/changed MCP
   // descriptors (e.g. new tools), Claude auto-heals via `--auto-upgrade` while
@@ -220,7 +227,7 @@ test("B-6 upgrade: N-1 (next tag) upgrades to built package (host+bridge+central
   assert.match(claudeValidOut, /central_unavailable/, "claude passes the lock check and refuses only at central admission");
   assert.doesNotMatch(claudeValidOut, /integrity_mismatch/, "claude upgrade path must not stall at integrity_mismatch");
   const claudeValidQuarantines = readdirSync(lockDir("claude")).filter((n) => n.startsWith("default.lock.json.quarantine-"));
-  if (nextEntriesUnchanged) {
+  if (entriesUnchanged) {
     assert.equal(readFileSync(claudeLock, "utf8"), claudeValidPrior, "valid claude lock untouched");
     assert.equal(claudeValidQuarantines.length, 0, "no quarantine for valid lock");
   } else {
@@ -232,7 +239,7 @@ test("B-6 upgrade: N-1 (next tag) upgrades to built package (host+bridge+central
   const codexValidServe = spawnSync(bin, [...codexArgs, "--root", iso.root, "--runtime-base", iso.runtime], { encoding: "utf8", timeout: 60_000, env: noCentralEnv });
   const codexValidOut = `${codexValidServe.stdout ?? ""}\n${codexValidServe.stderr ?? ""}`;
   assert.equal(codexValidServe.status, 2, `codex lock refuses at preflight/admission (got ${codexValidServe.status}: ${codexValidOut.slice(0, 600)})`);
-  if (nextEntriesUnchanged) {
+  if (entriesUnchanged) {
     assert.match(codexValidOut, /central_unavailable/, "valid codex lock refuses at R5-CA admission (host!=claude)");
   } else {
     assert.match(codexValidOut, /integrity_mismatch/, "drifted N-1 codex lock refuses closed with integrity_mismatch (B-2)");
@@ -262,7 +269,7 @@ test("B-6 upgrade: N-1 (next tag) upgrades to built package (host+bridge+central
   h2aPrior.publisher.packageVersion = "0.98.10";
   trackPrior.publisher.packageVersion = "0.98.10";
   // provisionBridgeLock is create-only (already-present is a no-op): remove
-  // the valid next-locks first so the drifted 0.98.10 digests land on disk.
+  // the predecessor's locks first so the drifted 0.98.10 digests land on disk.
   rmSync(claudeLock, { force: true });
   rmSync(codexLock, { force: true });
   provisionBridgeLock({ lockPath: claudeLock, host: "claude", profile: "default", h2aEntry: h2aPrior, trackEntry: trackPrior });

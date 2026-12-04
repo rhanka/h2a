@@ -37,6 +37,13 @@ import { checkStartupReservation, markStartupReady } from "./handover/launch.js"
 import { recordSuccessor, readySuccessor } from "./handover/successor.js";
 import { verifyTarget, verifyPrecheckEvidence } from "./handover/precheck.js";
 import { captureManagedEntry, checkManagedEntry } from "./handover/entry.js";
+import { HandoverGate, handoverRefusal } from "./handover/unmanaged-gate.js";
+import { DriftSensor } from "./handover/unmanaged-install.js";
+import { acquirePreclaim } from "./handover/authority.js";
+import { classifyDurableProcFrame } from "./handover/proc-identity.js";
+import { centralConfigPath, centralSettings } from "./mcp-central-policy.js";
+import { BrowserDriver, browserDisabled, readBrowserEndpoints } from "./browser/driver.js";
+import { isBrowserTool } from "./browser/tools.js";
 import {
   existsSync,
   lstatSync,
@@ -71,6 +78,7 @@ import { bodyLimit } from "hono/body-limit";
 import { currentCliVersion } from "./upgrade/index.js";
 import {
   createMcpServer,
+  createMcpRunExecutor,
   isMcpTransportResult,
   type McpCallContext,
   type McpServer
@@ -85,7 +93,7 @@ import { createLocalStore } from "./local-files/index.js";
 import { openCentralAttachment, type CentralAttachmentHandle } from "./mcp-central-attachment.js";
 import type { ComposeDaemonOptions } from "../registry/sentropic-daemon.js";
 import { parseCentralAttachment } from "./mcp-central-context.js";
-import { executeH2aRun, type H2aRunExecutor } from "./mcp/agent-launch.js";
+import type { H2aRunExecutor } from "./mcp/agent-launch.js";
 import { createFocusBuildManager, type FocusBuildManagerOptions } from "./mcp/focus-jobs.js";
 import { centralPausePath } from "./mcp-central-operator.js";
 
@@ -144,7 +152,14 @@ async function centralToolResult(
   })) as CallToolResult;
 }
 
-export function createCentralProtocolServer(mcp: McpServer, participant: import('./handover/participants.js').AttachmentParticipant): Server {
+export function createCentralProtocolServer(
+  mcp: McpServer,
+  participant: import("./handover/participants.js").AttachmentParticipant,
+  browser?: {
+    view: NonNullable<CentralAttachmentHandle["browser"]>;
+    authenticate(headers: Record<string, string | string[] | undefined> | undefined): boolean;
+  }
+): Server {
   const server = new Server(
     { name: "@sentropic/h2a", version: currentCliVersion() },
     {
@@ -180,14 +195,27 @@ export function createCentralProtocolServer(mcp: McpServer, participant: import(
   });
   server.setRequestHandler(
     CallToolRequestSchema,
-    async (request): Promise<CallToolResult> => {
+    async (request, extra): Promise<CallToolResult> => {
       try {
+        const { name, arguments: args } = request.params;
+        const markActivity = () => {
+          for (const session of mcp.sessions.list()) mcp.sessions.markActivity(session.sessionId);
+        };
+        if (isBrowserTool(name)) {
+          if (!browser) return browserDisabled();
+          const headers = extra.requestInfo?.headers;
+          const authenticated = () => !extra.signal.aborted && browser.authenticate(headers);
+          if (authenticated()) markActivity();
+          // HTTP drain counts the call. Browser intents are persisted by the
+          // driver, and leased Chromium state is disposed on generation loss.
+          return browser.view.call(name, args ?? {}, authenticated);
+        }
         const invoke = typeof participant.callAsync === "function"
           ? (fn: () => Promise<CallToolResult>) => participant.callAsync(fn)
           : (fn: () => Promise<CallToolResult>) => participant.call(fn);
         return await invoke(async () => {
-          for (const session of mcp.sessions.list()) mcp.sessions.markActivity(session.sessionId);
-          return centralToolResult(mcp, request.params.name, request.params.arguments ?? {}, connection);
+          markActivity();
+          return centralToolResult(mcp, name, args ?? {}, connection);
         });
       } catch (error) {
         if (isLockUnavailableError(error) || error instanceof LockTimeoutError) {
@@ -236,6 +264,24 @@ export interface CentralSweepClock {
   clearInterval(handle: ReturnType<typeof setInterval>): void;
 }
 
+/** Drain observed by an unmanaged quiesce: durable ledger plus in-memory work. */
+export interface CentralQuiesceDrain {
+  revision: number; calls: number; launches: number; children: number; briefs: number; callbacks: number; effects: number;
+  focusJobs: number; pendingFinishes: number; held: number; complete: boolean; reason?: string;
+}
+
+interface CentralHandoverApi {
+  quiesceDrain(): Promise<CentralQuiesceDrain>;
+  attachments(): number;
+}
+
+/** Hooks of the unmanaged quiesce-and-swap (owned by startCentralMcpServer). */
+interface CentralHandoverHooks {
+  gate: HandoverGate;
+  handle(body: unknown, api: CentralHandoverApi): Promise<{ status: number; body: Record<string, unknown> }>;
+  status(): Record<string, unknown>;
+}
+
 function createCentralApp(
   root: string,
   store: () => ReturnType<typeof createLocalStore> | undefined,
@@ -243,8 +289,8 @@ function createCentralApp(
   generation: string,
   administration: () => ColdAdministration | undefined,
   participants: () => Participants | undefined,
-  options: { requestStop(): void; idleTimeoutMs: number; sessionLeaseMs: number; maxAttachments: number; precheck?: boolean; endpointPinned?: boolean; managedImage?: boolean; runExecutor?: H2aRunExecutor; registry?: Pick<ComposeDaemonOptions, "lock" | "memory">; env?: Readonly<Record<string, string | undefined>>; focusBuild?: Partial<FocusBuildManagerOptions>; pendingHandshake?: () => boolean; clock?: CentralSweepClock }
-): { app: Hono; ready(tools?: ReturnType<McpServer["listTools"]>): void; inventory(): { revision: number; transports: unknown[] }; drain(): { revision: number; calls: number; children: number; briefs: number; callbacks: number; effects: number }; close(): Promise<void> } {
+  options: { requestStop(): void; idleTimeoutMs: number; sessionLeaseMs: number; maxAttachments: number; precheck?: boolean; endpointPinned?: boolean; managedImage?: boolean; runExecutor?: H2aRunExecutor; registry?: Pick<ComposeDaemonOptions, "lock" | "memory">; env?: Readonly<Record<string, string | undefined>>; focusBuild?: Partial<FocusBuildManagerOptions>; browserDriver?: BrowserDriver; pendingHandshake?: () => boolean; clock?: CentralSweepClock; handover?: CentralHandoverHooks }
+): { app: Hono; ready(tools?: ReturnType<McpServer["listTools"]>): void; inventory(): { revision: number; transports: unknown[] }; drain(): { revision: number; calls: number; children: number; briefs: number; callbacks: number; effects: number }; quiesceDrain(): Promise<CentralQuiesceDrain>; attachments(): number; inFlight(): number; close(): Promise<void> } {
   const clock: CentralSweepClock = options.clock ?? {
     now: () => Date.now(),
     setInterval: (fn, ms) => setInterval(fn, ms),
@@ -254,7 +300,7 @@ function createCentralApp(
   const lag = monitorEventLoopDelay({ resolution: 20 });
   lag.enable();
   app.use(new URL(endpoint).pathname, bodyLimit({ maxSize: 4 * 1024 * 1024 }));
-  type Attachment = { participant: import("./handover/participants.js").AttachmentParticipant; transport: StreamableHTTPTransport; handle: CentralAttachmentHandle; touched: number; closing?: Promise<void>; logical?: any; disconnected?: boolean };
+  type Attachment = { participant: import("./handover/participants.js").AttachmentParticipant; transport: StreamableHTTPTransport; handle: CentralAttachmentHandle; touched: number; browserTouched?: number; closing?: Promise<void>; logical?: any; disconnected?: boolean };
   const sessions = new Map<string, Attachment>();
   const transports = new AttachmentTransports({ generation, capacity: options.maxAttachments });
   let descriptor = describeCatalogue(JSON.parse(JSON.stringify(H2A_CLI_MCP_TOOL_DESCRIPTORS)));
@@ -276,12 +322,21 @@ function createCentralApp(
   let ready = false;
   let closing = false;
   let activeCalls = 0;
+  let refusing = 0;
   let drainRevision = 1;
   let inventoryRevision = 1;
   let launches = 0;
   let callbacks = 0;
   let unresolvedEffects = 0;
-  const runExecutor = options.runExecutor;
+  // h2a_run launches still booting (background launches return before the
+  // executor settles) are in-memory work an unmanaged quiesce must drain (R3).
+  const makeRunExecutor = (env?: Readonly<NodeJS.ProcessEnv>): H2aRunExecutor => {
+    const execute = options.runExecutor ?? createMcpRunExecutor(root, env);
+    return async request => {
+      launches++; drainRevision++;
+      try { return await execute(request); } finally { launches--; drainRevision++; }
+    };
+  };
   const focusBuildManager = createFocusBuildManager({
     stateRoot: root,
     ...(options.env ? { env: options.env } : {}),
@@ -309,6 +364,7 @@ function createCentralApp(
   const closeAttachment = (id: string, attachment: Attachment): Promise<void> => {
     attachment.closing ??= (async () => {
       sessions.delete(id);
+      await attachment.handle.browser?.release();
       if (attachment.logical) transports.close(attachment.logical.id);
       inventoryRevision++;
       try {
@@ -357,6 +413,13 @@ function createCentralApp(
       }
       const liveTransaction = administration()?.transaction()?.value;
       for (const [id, attachment] of sessions) {
+        if (attachment.handle.browser?.hasLease && attachment.browserTouched !== undefined) {
+          if (now - attachment.browserTouched > options.sessionLeaseMs ||
+              ownerLiveness({ processIdentity: attachment.logical?.context.shimProcessIdentity }, currentIdentity()) === "dead") {
+            attachment.browserTouched = undefined;
+            void attachment.handle.browser.release().catch(() => {});
+          } else attachment.handle.browser.sweep();
+        }
         if (!(liveTransaction?.mode === 'live-transfer' && !['ABORTED', 'RETIRED'].includes(liveTransaction.state)) &&
             (attachment.disconnected || now - attachment.touched > options.sessionLeaseMs)) {
           const liveness = attachment.disconnected ? 'dead' : ownerLiveness({ processIdentity: attachment.logical?.context.shimProcessIdentity }, currentIdentity());
@@ -455,6 +518,29 @@ function createCentralApp(
   };
   const sweep = clock.setInterval(() => runSweep(), sweepPeriodMs);
   sweep?.unref?.();
+  // Quiesce drain (R3): admitted HTTP calls and callbacks, the durable ledger
+  // (pending calls, h2a_run launch memos still booting their child/brief,
+  // effects), deferred finishes and the off-loop Focus jobs. Held requests
+  // are reported but never admitted, so they cannot block completion.
+  const quiesceDrain = async (): Promise<CentralQuiesceDrain> => {
+    const owner = participants();
+    if (owner && owner.pendingFinishes.length > 0) await owner.flushPendingFinishesAsync({ nonBlocking: true }).catch(() => {});
+    let durable: { revision: number; calls: number; children: number; briefs: number; callbacks: number; effects: number; complete?: boolean };
+    try {
+      durable = owner ? await owner.drainAsync({ nonBlocking: true }) : { revision: 1, calls: 0, children: 0, briefs: 0, callbacks: 0, effects: 0, complete: true };
+    } catch (error) {
+      if (!isLockUnavailableError(error)) throw error;
+      return { revision: drainRevision, calls: activeCalls, launches, children: 0, briefs: 0, callbacks, effects: 0, focusJobs: focusBuildManager.activeJobCount(),
+        pendingFinishes: owner?.pendingFinishes.length ?? 0, held: options.handover?.gate.held() ?? 0, complete: false, reason: "mutation_lock_unavailable" };
+    }
+    const value: CentralQuiesceDrain = { revision: drainRevision + durable.revision, calls: activeCalls + durable.calls, launches, children: durable.children,
+      briefs: durable.briefs, callbacks: callbacks + durable.callbacks, effects: durable.effects, focusJobs: focusBuildManager.activeJobCount(),
+      pendingFinishes: owner?.pendingFinishes.length ?? 0, held: options.handover?.gate.held() ?? 0, complete: false };
+    value.complete = durable.complete !== false &&
+      (["calls", "launches", "children", "briefs", "callbacks", "effects", "focusJobs", "pendingFinishes"] as const).every(k => value[k] === 0);
+    if (!value.complete && durable.complete === false && (["calls", "children", "briefs", "callbacks", "effects"] as const).every(k => value[k] === 0)) value.reason = "ledger_incomplete";
+    return value;
+  };
   app.use("*", async (context, next) => {
     const host = context.req.header("host");
     if (!host || !loopbackHostHeader(host) || !sameHttpOrigin(context.req.header("origin"), host)) {
@@ -466,8 +552,25 @@ function createCentralApp(
   app.get("/_h2a-central/status", context => context.json({ generation, root, pid: process.pid, attachments: sessions.size, attachmentLimit: options.maxAttachments, protocol: 2,
     ledgerMigrationComplete: options.precheck ? true : Boolean(participants()?.ledger.ledgerMigrationComplete),
     transports: [...transports.attachments.values()].map(a => ({ attachmentId: a.id, transportEpoch: a.transportEpoch, state: a.state })),
-    eventLoopLagMs: { p99: lag.percentile(99) / 1e6, max: lag.max / 1e6 }
+    eventLoopLagMs: { p99: lag.percentile(99) / 1e6, max: lag.max / 1e6 },
+    ...(options.handover ? options.handover.status() : {})
   }));
+  // Unmanaged quiesce-and-swap control. Same authenticated regime as
+  // /_h2a-central/admin/:operation (signed proof over the private root key),
+  // and restricted to the control principal: an attachment cannot drive it.
+  app.post("/_h2a-central/handover", async context => {
+    if (!options.handover) return context.json({ error: "handover_unavailable" }, 404);
+    if (context.req.header("x-h2a-auth-attachment-id") !== "control") return context.json({ error: "handover_control_required" }, 403);
+    let body: unknown;
+    try { body = await context.req.json(); } catch { return context.json({ error: "handover_body_invalid" }, 400); }
+    try {
+      const result = await options.handover.handle(body, { quiesceDrain: () => quiesceDrain(), attachments: () => sessions.size });
+      return context.json(result.body, result.status as 200);
+    } catch (error) {
+      if (isLockUnavailableError(error)) return context.json({ error: "mutation_lock_unavailable", retrySafe: true }, 503);
+      return context.json({ error: (error as Error).message }, 409);
+    }
+  });
   app.get("/_h2a-central/catalogue", context => context.json({ ...descriptor, revision: 1 }));
   app.get('/_h2a-central/shim/:id/status', context => {
     try {
@@ -614,6 +717,9 @@ function createCentralApp(
     try { if (attachment.logical) transports.admit(attachment.logical.id, Number(context.req.header('x-h2a-auth-transport-epoch'))); }
     catch { return context.json({ error: 'transport_fenced' }, 409); }
     attachment.touched = clock.now();
+    if (context.req.header("x-h2a-auth-attachment-id") === attachment.logical?.id) {
+      attachment.browserTouched = attachment.touched;
+    }
     // Round 2: attachment dispatch routes through the registry plan, so the
     // status read is async; the answered bytes are unchanged (raw passthrough).
     const status = await attachment.handle.mcp.callTool("h2a_identity_status", {}) as { content: Array<{ text: string }> };
@@ -622,6 +728,27 @@ function createCentralApp(
     return context.json(value);
   });
   app.all(new URL(endpoint).pathname, async context => {
+    // Unmanaged quiesce: hold new JSON-RPC work outside the drain count
+    // instead of refusing it. Rollback admits it here; a committed swap
+    // refuses it with an authenticated not_started proof (retry-safe).
+    const gate = options.handover?.gate;
+    if (gate?.closed() && context.req.method === "POST") {
+      let message: unknown = null;
+      try { message = await context.req.json(); } catch { message = null; }
+      const frames = Array.isArray(message) ? message : [message];
+      const work = frames.some(frame => frame && typeof frame === "object" && "id" in (frame as object));
+      if (work) {
+        const outcome = await gate.wait(gate.maxHoldMs ?? 20_000, context.req.raw.signal);
+        if (outcome === "aborted") return context.json({ error: "cancelled", accepted: false, execution: "not_started" }, 409);
+        if (outcome !== "reopened") {
+          refusing++;
+          // Released on the next turn: the authenticated layer frames and
+          // writes this body after the handler returns.
+          setTimeout(() => { refusing--; }, 250).unref?.();
+          return context.json(handoverRefusal(gate), 409);
+        }
+      }
+    }
     activeCalls++; drainRevision++;
     try {
     if (options.precheck) return context.json({ error: "precheck_admission_closed" }, 409);
@@ -752,10 +879,24 @@ function createCentralApp(
             }
           } finally { callbacks--; drainRevision++; }
         }
-      }, runExecutor, participant, registry, { env: options.env, focusBuildManager }));
+      }, makeRunExecutor, participant, registry, {
+        env: options.env, focusBuildManager, browserDriver: options.browserDriver,
+        browserLeaseLive: () => created?.browserTouched !== undefined &&
+          clock.now() - created.browserTouched <= options.sessionLeaseMs && !created.disconnected && !closing
+      }));
       try { await handle.ready; }
       catch (error) { await closeParticipantResilient(participant, () => handle.close()).catch(() => {}); await transport.close().catch(() => {}); throw error; }
-      protocol = createCentralProtocolServer(handle.mcp, participant);
+      protocol = createCentralProtocolServer(handle.mcp, participant, handle.browser && {
+        view: handle.browser,
+        authenticate(headers) {
+          if (headers?.["x-h2a-auth-attachment-id"] !== logicalId) return false;
+          try {
+            transports.admit(logicalId, Number(headers["x-h2a-auth-transport-epoch"]));
+            participant.manager.registry.assertOwner(participant.token);
+            return true;
+          } catch { return false; }
+        }
+      });
       attachment = created = { participant, transport, handle, touched: clock.now() };
       everAttached = true;
       attachment.logical = transports.attach(logicalId, captured ?? { id: logicalId, workspace }, () => attachment!);
@@ -763,8 +904,12 @@ function createCentralApp(
       catch (error) { await closeParticipantResilient(participant, () => handle.close()).catch(() => {}); await transport.close().catch(() => {}); throw error; }
     }
     attachment.touched = clock.now();
+    if (context.req.header("x-h2a-auth-attachment-id") === attachment.logical?.id) {
+      attachment.browserTouched = attachment.touched;
+    }
     if (context.req.method === 'DELETE') {
       attachment.disconnected = true;
+      await attachment.handle.browser?.release();
       if (attachment.logical) transports.detach(attachment.logical.id, 'dead');
       attachment.transport.detachNotifications();
       const pending = participants()?.ledger.hasPendingForAttachment(attachment!.participant.token.attachmentId) ?? false;
@@ -811,12 +956,16 @@ function createCentralApp(
       const durable = participants()?.drain() ?? { revision: 1, calls: 0, children: 0, briefs: 0, callbacks: 0, effects: 0 };
       return { ...durable, revision: drainRevision + durable.revision, calls: activeCalls + durable.calls, callbacks: callbacks + durable.callbacks };
     },
+    quiesceDrain,
+    attachments: () => sessions.size,
+    inFlight: () => activeCalls + refusing,
     async close() {
     closing = true;
     clock.clearInterval(sweep);
     lag.disable();
     await focusBuildManager.close().catch(() => {});
     await Promise.all([...sessions.entries()].map(([id, attachment]) => closeAttachment(id, attachment)));
+    await options.browserDriver?.close();
   } };
 }
 
@@ -845,10 +994,28 @@ export interface StartCentralMcpServerOptions extends CentralMcpPathsOptions {
   beforeExclusiveMarkerPublish?: () => Promise<void>;
   /** Test seam for deterministic idle-sweep and lease-expiry progression. */
   clock?: CentralSweepClock;
+  /** Clock for the unmanaged handover drain budget and its reported duration. */
+  drainNow?: () => number;
   /** Optional probe tuning passed to probeOwnerHealth (L3 §3.1). */
   probeOptions?: Record<string, unknown>;
   /** Optional eviction tuning passed to evictUnresponsiveOwnerLocked (L3 §3.1). */
   evictionOptions?: Record<string, unknown>;
+  /**
+   * Unmanaged quiesce-and-swap successor: atomically replace the marker of a
+   * live source that durably declared STANDBY for this handover.
+   */
+  handoverFrom?: { handoverId: string; sourceGeneration: string };
+  /** Drift sensor period (default 30 s; `H2A_CENTRAL_DRIFT_POLL_MS`). */
+  driftPollMs?: number;
+  /** Opt-in idle auto-handover override (default: `h2a.central.autoHandover`, off). */
+  autoHandover?: { enabled: boolean; stableMs?: number };
+  /**
+   * Test seam: false emulates a central that predates the unmanaged handover
+   * protocol (no /_h2a-central/handover route, no handoverProtocol in status).
+   */
+  unmanagedHandover?: boolean;
+  /** Test seam: replaces the detached coordinator spawn of an auto-handover. */
+  spawnAutoHandover?: (request: { installedEntry: string; runtimeBase: string }) => void;
 }
 
 export type StartedCentralMcpServer =
@@ -900,7 +1067,7 @@ export async function startCentralMcpServer(
   const stateDirectory = authority.stateDirectory;
   const pausePath = join(stateDirectory, "operator-stop.json");
   const pause = readState(pausePath, "pause");
-  if (pause?.value.paused && options.automatic) throw new Error("deferred_paused");
+  if (pause?.value.paused && (options.automatic || options.handoverFrom)) throw new Error("deferred_paused");
   const reuseCompatibleMarker = (candidate: any): StartedCentralMcpServer => {
     if (candidate.root !== root || candidate.protocol !== 2) throw new Error("owner_alive_incompatible");
     if (explicitEndpoint && candidate.endpoint !== parseCentralMcpEndpoint(explicitEndpoint)) {
@@ -909,7 +1076,8 @@ export async function startCentralMcpServer(
     return { kind: "reused", endpoint: candidate.endpoint, generation: candidate.generation, markerPath };
   };
   const current = readMarkerObservation(markerPath);
-  if (current) {
+  if (options.handoverFrom && current?.value.generation !== options.handoverFrom.sourceGeneration) throw new Error("handover_source_not_standby");
+  if (current && !options.handoverFrom) {
     // Site 1 (before preclaim, L3 §3.1 B-08): non-destructive health probe only;
     // never signal and never acquirePreclaim here — delegate dead/unresponsive to admitGeneration.
     const probe = await probeOwnerHealth(markerPath, current, authority, options.probeOptions);
@@ -954,6 +1122,257 @@ export async function startCentralMcpServer(
   let selectedCatalogue: ReturnType<McpServer["listTools"]> | undefined;
   let claim: ReturnType<typeof readMarkerObservation>;
   let plan: ReturnType<typeof starterPlan>;
+  // ---- Unmanaged quiesce-and-swap (source side) ----------------------------
+  // operator-stop.json is never written here. Point of no return: the signed
+  // generation end, recorded only after the successor published its marker
+  // and answered its ping (commit). Before that, rollback restores this
+  // generation's marker and control and reopens the in-memory gate.
+  const gate = new HandoverGate();
+  const drainNow = options.drainNow ?? Date.now;
+  const standbyPath = join(stateDirectory, "unmanaged-handover-standby.json");
+  let handedOver = false;
+  let standbyTimer: ReturnType<typeof setTimeout> | undefined;
+  let drift: DriftSensor | undefined;
+  let lastHandover: { handoverId: string; state: string; at: number; reason?: string } | undefined;
+  // The coordinator owns the swap while it is alive; standby expiry only
+  // resolves a swap whose coordinator vanished (or after a hard cap).
+  let standbyCoordinator: { pid: number; startTime: number } | undefined;
+  let standbyHardDeadline = 0;
+  const autoHandover = (() => {
+    if (options.autoHandover) return { enabled: options.autoHandover.enabled, stableMs: options.autoHandover.stableMs ?? 60_000 };
+    try {
+      const settings = centralSettings(env as NodeJS.ProcessEnv) as { autoHandover?: unknown; autoHandoverStableMs?: unknown };
+      return { enabled: settings.autoHandover === true,
+        stableMs: typeof settings.autoHandoverStableMs === "number" && settings.autoHandoverStableMs >= 1_000 ? settings.autoHandoverStableMs : 60_000 };
+    } catch { return { enabled: false, stableMs: 60_000 }; }
+  })();
+  const autoAttempted = new Set<string>();
+  let autoChecking = false;
+  const sleep = (ms: number) => new Promise<void>(resolveSleep => { const t = setTimeout(resolveSleep, ms); t.unref?.(); });
+  const respond = (status: number, body: Record<string, unknown>) => ({ status, body });
+  const withOwnMutation = async (fn: () => void): Promise<void> => {
+    if (participants) await participants.registry.withLockAsync(fn, { bothLocks: true });
+    else fn();
+  };
+  const preclaim = async (budgetMs: number) => {
+    const deadline = Date.now() + budgetMs;
+    for (;;) {
+      try { return await acquirePreclaim(authority.domain, authority.frame, authority.lockKey, classifyDurableProcFrame); }
+      catch (error) {
+        if ((error as Error).message !== "authority_lock_unavailable" || Date.now() >= deadline) throw error;
+        await sleep(50);
+      }
+    }
+  };
+  const clearStandbyRecord = () => { try { unlinkSync(standbyPath); } catch { /* absent or already removed */ } };
+  const restoreSource = async (): Promise<{ markerRestored: boolean; controlRestored: boolean }> => {
+    const lock = await preclaim(15_000);
+    try {
+      const observed = readMarkerObservation(markerPath);
+      let markerRestored = false;
+      if (!observed || observed.value.generation !== marker.generation) {
+        if (observed) {
+          const liveness = ownerLiveness(observed.value, identity);
+          if (liveness !== "dead") throw new Error(liveness === "alive" ? "successor_alive" : "successor_liveness_unknown");
+          removeMarker(markerPath, observed);
+        }
+        claim = publishState(markerPath, authentication!.marker, "marker") as typeof claim;
+        markerRestored = true;
+      } else claim = observed;
+      let controlRestored = false;
+      await withOwnMutation(() => {
+        const control = administration!.control()!;
+        if (control.value.sourceGeneration === marker.generation && control.value.ownerState === "ACTIVE" &&
+            digest(control.value.ownerIdentity) === digest(identity)) return;
+        replaceState(join(stateDirectory, "component-control.json"), { ...control.value, revision: control.value.revision + 1,
+          sourceGeneration: marker.generation, ownerIdentity: identity, ownerState: "ACTIVE",
+          operatorStopCommitted: false, operatorStopped: false }, "componentControl", control);
+        controlRestored = true;
+      });
+      clearStandbyRecord();
+      return { markerRestored, controlRestored };
+    } finally { await lock.release(); }
+  };
+  const verifySuccessor = async (expected: unknown) => {
+    const observed = readMarkerObservation(markerPath);
+    if (!observed || observed.value.generation === marker.generation) return { ok: false, reason: "successor_not_published" } as const;
+    if (typeof expected === "string" && observed.value.generation !== expected) return { ok: false, reason: "successor_generation_mismatch" } as const;
+    if (observed.value.prefixId !== marker.prefixId || observed.value.root !== marker.root || observed.value.protocol !== 2) {
+      return { ok: false, reason: "successor_authority_mismatch" } as const;
+    }
+    const ping = await centralMcpPing(observed.value.endpoint, 1_500);
+    if (ping.kind !== "generation" || ping.generation !== observed.value.generation) return { ok: false, reason: "successor_unresponsive" } as const;
+    return { ok: true, marker: observed.value } as const;
+  };
+  const armStandbyTimer = (ms: number) => {
+    if (standbyTimer) clearTimeout(standbyTimer);
+    standbyTimer = setTimeout(() => void standbyExpired(ms), ms);
+    standbyTimer.unref?.();
+  };
+  // A coordinator that vanished mid-swap must not strand this generation.
+  // Forward if a healthy successor already published, otherwise roll back.
+  const standbyExpired = async (ms: number): Promise<void> => {
+    if (gate.state !== "STANDBY" || !gate.handoverId) return;
+    const handoverId = gate.handoverId;
+    if (standbyCoordinator && Date.now() < standbyHardDeadline &&
+        ownerLiveness({ processIdentity: { ...identity, ...standbyCoordinator } }, identity) === "alive") {
+      armStandbyTimer(ms);
+      return;
+    }
+    const successor = await verifySuccessor(undefined).catch(() => ({ ok: false } as const));
+    const result = successor.ok
+      ? await handleHandover({ op: "commit", handoverId, successorGeneration: successor.marker.generation, reason: "standby_expired_forward" }, undefined)
+      : await handleHandover({ op: "rollback", handoverId, reason: "standby_expired" }, undefined);
+    if (result.status !== 200 && gate.state === "STANDBY") {
+      process.stderr.write(`h2a central: handover_standby_unresolved ${handoverId}: ${String(result.body.error ?? "")}\n`);
+      armStandbyTimer(ms);
+    }
+  };
+  const handleHandover = async (raw: unknown, api: CentralHandoverApi | undefined): Promise<{ status: number; body: Record<string, unknown> }> => {
+    const body = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+    const handoverId = body.handoverId;
+    const op = body.op;
+    if (typeof handoverId !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(handoverId)) return respond(400, { error: "handover_id_required" });
+    const app = api ?? (application ? { quiesceDrain: () => application!.quiesceDrain(), attachments: () => application!.attachments() } : undefined);
+    if (!app || !administration) return respond(503, { error: "central MCP is starting" });
+    const snap = () => ({ handoverId, generation: marker.generation, gate: gate.snapshot(), attachments: app.attachments() });
+    if (op === "status") return respond(200, { ...snap(), last: lastHandover ?? null });
+    if (op === "begin") {
+      if (gate.state !== "OPEN" && gate.handoverId === handoverId) {
+        // Replayed begin (the first answer was lost): report the settled
+        // outcome of the same handover, never an intermediate QUIESCING.
+        const settleBy = Date.now() + 130_000;
+        while (gate.state === "QUIESCING" && gate.handoverId === handoverId && Date.now() < settleBy) await sleep(25);
+        if (gate.handoverId === handoverId && gate.state !== "OPEN") return respond(200, { ...snap(), state: gate.state });
+      }
+      if (gate.state === "OPEN" && lastHandover?.handoverId === handoverId && lastHandover.state === "DEFERRED_BUSY") {
+        return respond(200, { ...snap(), state: "deferred_busy" });
+      }
+      if (gate.state !== "OPEN") {
+        return gate.handoverId === handoverId ? respond(200, { ...snap(), state: gate.state })
+          : respond(409, { error: "handover_conflict", activeHandoverId: gate.handoverId });
+      }
+      if (options.precheck) return respond(409, { error: "precheck_admission_closed" });
+      if (administration.pause()) return respond(409, { error: "deferred_paused" });
+      const tx = administration.transaction()?.value;
+      if (tx && !["ABORTED", "READY"].includes(tx.state)) return respond(409, { error: "transaction_reserved" });
+      if (!(await administration.admissionsOpenAsync())) return respond(409, { error: "admission_closed" });
+      const drainTimeoutMs = Math.min(120_000, Math.max(50, Number.isSafeInteger(body.drainTimeoutMs) ? Number(body.drainTimeoutMs) : 10_000));
+      const standbyMs = Math.min(60_000, Math.max(500, Number.isSafeInteger(body.standbyTimeoutMs) ? Number(body.standbyTimeoutMs) : 5_000));
+      gate.close(handoverId);
+      gate.maxHoldMs = drainTimeoutMs + standbyMs + 2_000;
+      const coordinator = body.coordinator as { pid?: unknown; startTime?: unknown } | undefined;
+      standbyCoordinator = coordinator && Number.isSafeInteger(coordinator.pid) && Number.isSafeInteger(coordinator.startTime)
+        ? { pid: Number(coordinator.pid), startTime: Number(coordinator.startTime) } : undefined;
+      standbyHardDeadline = Date.now() + drainTimeoutMs + 120_000;
+      const started = drainNow(), deadline = started + drainTimeoutMs;
+      let drain: CentralQuiesceDrain;
+      for (;;) {
+        drain = await app.quiesceDrain();
+        if (drain.complete) break;
+        if (drainNow() >= deadline) {
+          gate.reopen();
+          lastHandover = { handoverId, state: "DEFERRED_BUSY", at: Date.now() };
+          return respond(200, { ...snap(), state: "deferred_busy", drain, drainMs: drainNow() - started });
+        }
+        await sleep(25);
+      }
+      const drainMs = drainNow() - started;
+      try {
+        await withOwnMutation(() => {
+          const control = administration!.control()!;
+          if (control.value.sourceGeneration !== marker.generation || control.value.ownerState !== "ACTIVE" ||
+              control.value.operatorStopCommitted) throw new Error("handover_source_not_active");
+          const record = { schemaVersion: 1, handoverId, sourceGeneration: marker.generation, sourceProcessIdentity: identity,
+            enteredAt: Date.now(), deadline: Date.now() + standbyMs };
+          const previous = readState(standbyPath, "unmanagedHandoverStandby");
+          if (previous) replaceState(standbyPath, record, "unmanagedHandoverStandby", previous);
+          else publishState(standbyPath, record, "unmanagedHandoverStandby");
+          replaceState(join(stateDirectory, "component-control.json"), { ...control.value, revision: control.value.revision + 1,
+            ownerState: "CLOSED" }, "componentControl", control);
+        });
+      } catch (error) {
+        clearStandbyRecord();
+        gate.reopen();
+        lastHandover = { handoverId, state: "ROLLED_BACK", at: Date.now(), reason: (error as Error).message };
+        return respond(409, { ...snap(), error: (error as Error).message });
+      }
+      gate.standby();
+      armStandbyTimer(standbyMs);
+      lastHandover = { handoverId, state: "STANDBY", at: Date.now() };
+      return respond(200, { ...snap(), state: "STANDBY", drain, drainMs, standbyDeadline: Date.now() + standbyMs,
+        source: { generation: marker.generation, pid: process.pid, packageVersion: marker.packageVersion } });
+    }
+    if (op === "commit") {
+      if (gate.state === "COMMITTED") {
+        return gate.handoverId === handoverId ? respond(200, { ...snap(), state: "COMMITTED" }) : respond(409, { error: "stop_irreversible" });
+      }
+      if (gate.state !== "STANDBY" || gate.handoverId !== handoverId) return respond(409, { ...snap(), error: "handover_state_invalid" });
+      const successor = await verifySuccessor(body.successorGeneration);
+      if (!successor.ok) return respond(409, { ...snap(), error: successor.reason });
+      let drain = await app.quiesceDrain();
+      for (let i = 0; !drain.complete && i < 40; i++) { await sleep(50); drain = await app.quiesceDrain(); }
+      if (!drain.complete) return respond(409, { ...snap(), error: "drain_blocked", drain });
+      // Point of no return (R1): the signed, append-only generation end is
+      // what lets shims and rebaseline leave this generation. It is written
+      // only now, after the successor's publication and ping were verified.
+      recordGenerationEnd(authentication!.marker, authority.rootKey);
+      handedOver = true;
+      if (standbyTimer) clearTimeout(standbyTimer);
+      gate.commit(successor.marker.generation);
+      clearStandbyRecord();
+      lastHandover = { handoverId, state: "COMMITTED", at: Date.now(), ...(typeof body.reason === "string" ? { reason: body.reason } : {}) };
+      // Let the authenticated response leave before connections close.
+      const t = setTimeout(() => void stopServer(), 100); t.unref?.();
+      return respond(200, { ...snap(), state: "COMMITTED", successorGeneration: successor.marker.generation, drain });
+    }
+    if (op === "rollback") {
+      if (gate.state === "OPEN") {
+        return lastHandover?.handoverId === handoverId ? respond(200, { ...snap(), state: lastHandover.state === "DEFERRED_BUSY" ? "DEFERRED_BUSY" : "ROLLED_BACK" })
+          : respond(409, { error: "handover_unknown" });
+      }
+      if (gate.state === "COMMITTED") return respond(409, { ...snap(), error: "stop_irreversible" });
+      if (gate.handoverId !== handoverId) return respond(409, { error: "handover_conflict", activeHandoverId: gate.handoverId });
+      let restored;
+      try { restored = await restoreSource(); }
+      catch (error) { return respond(409, { ...snap(), error: (error as Error).message }); }
+      if (standbyTimer) clearTimeout(standbyTimer);
+      gate.reopen();
+      lastHandover = { handoverId, state: "ROLLED_BACK", at: Date.now(), ...(typeof body.reason === "string" ? { reason: body.reason } : {}) };
+      return respond(200, { ...snap(), state: "ROLLED_BACK", ...restored });
+    }
+    return respond(400, { error: "handover_operation_unknown" });
+  };
+  // Opt-in idle auto-handover (owner decision 1, default A = off): drift
+  // stable for `stableMs`, drain complete, one attempt per installed digest.
+  const maybeAutoHandover = async (snapshot: ReturnType<DriftSensor["snapshot"]>) => {
+    if (!autoHandover.enabled || autoChecking || handedOver || gate.state !== "OPEN" || !snapshot.driftDetected ||
+        (snapshot.stableForMs ?? 0) < autoHandover.stableMs || !snapshot.installedEntryDigest || autoAttempted.has(snapshot.installedEntryDigest)) return;
+    if (!application || administration?.pause()) return;
+    autoChecking = true;
+    try {
+      const drain = await application.quiesceDrain();
+      if (!drain.complete) return;
+      autoAttempted.add(snapshot.installedEntryDigest);
+      const installedEntry = drift?.layout?.entrypoint;
+      if (!installedEntry) return;
+      const request = { installedEntry, runtimeBase: base };
+      if (options.spawnAutoHandover) options.spawnAutoHandover(request);
+      else {
+        const { spawnDetachedCoordinator } = await import("./unmanaged-handover.js");
+        spawnDetachedCoordinator({ entry: installedEntry, runtimeBase: base, stateDirectory, trigger: "auto", env: env as NodeJS.ProcessEnv });
+      }
+    } catch (error) {
+      process.stderr.write(`h2a central: auto_handover_error: ${(error as Error).message}\n`);
+    } finally { autoChecking = false; }
+  };
+  const handoverStatus = () => ({
+    handoverProtocol: 1,
+    handover: { ...gate.snapshot(), last: lastHandover ?? null },
+    autoHandover: autoHandover.enabled,
+    ...(drift ? drift.snapshot() : { installation: "unsupported", servedVersion: marker?.packageVersion ?? null, installedVersion: null,
+      entryDigest: null, installedEntryDigest: null, driftDetected: false, checkedAt: null, stableForMs: null })
+  });
   try {
     claim = await admitGeneration(authority, async (publicationEpoch: { bootId: string; counter: number }) => {
       plan = starterPlan({ installation, directory: stateDirectory, kind: options.automatic ? "auto-serve" : "explicit-serve", fallbackEntry: entrypoint,
@@ -987,8 +1406,13 @@ export async function startCentralMcpServer(
           attachTransfer: false, liveCoordinator: false }, mcpProtocolVersions: ["2025-06-18"],
         descriptorDigest: digest({ tools: [] }), contractDigest: digest({ tools: [] }), state: "ready",
         token: randomUUID(), authKeyReference: authority.authKeyReference };
+      const browserEndpoints = options.precheck ? [] : await readBrowserEndpoints(centralConfigPath(env)).catch(() => {
+        process.stderr.write("h2a central: invalid browser configuration; browser tools disabled\n");
+        return [];
+      });
       application = createCentralApp(root, () => sharedStore, endpoint, marker.generation, () => administration, () => participants, {
         precheck: options.precheck,
+        ...(browserEndpoints.length ? { browserDriver: new BrowserDriver(browserEndpoints, root, () => endpoint) } : {}),
         env: options.env,
         endpointPinned: Boolean(explicitEndpoint), managedImage: Boolean(installation),
         idleTimeoutMs: options.idleTimeoutMs ?? 60_000, sessionLeaseMs: options.sessionLeaseMs ?? 90_000,
@@ -1000,6 +1424,7 @@ export async function startCentralMcpServer(
         // Read lazily: authentication is created below, after the app, but the
         // sweep only consults this once the server is ready to serve anyway.
         pendingHandshake: () => authentication?.hasLiveChallenges() ?? false,
+        ...(options.unmanagedHandover === false ? {} : { handover: { gate, handle: handleHandover, status: handoverStatus } }),
         requestStop() { setImmediate(() => void stopServer()); }
       });
       const auth = new ConnectionAuthentication(marker, authority.rootKey);
@@ -1083,8 +1508,16 @@ export async function startCentralMcpServer(
       markStartupReady(stateDirectory, identity);
       application!.ready(selectedCatalogue);
       (authentication as any).ready = true;
+      if (!options.precheck) {
+        const pollFromEnv = Number(env.H2A_CENTRAL_DRIFT_POLL_MS);
+        drift = new DriftSensor({ entry: entrypoint, servedVersion: marker.packageVersion,
+          pollMs: options.driftPollMs ?? (Number.isSafeInteger(pollFromEnv) && pollFromEnv >= 100 ? pollFromEnv : 30_000),
+          onObserve: (snapshot: ReturnType<DriftSensor["snapshot"]>) => { void maybeAutoHandover(snapshot); } }).start();
+      }
     }, {
       evictUnresponsive: true,
+      startupCandidate: Boolean(options.automatic || options.handoverFrom),
+      ...(options.handoverFrom ? { handoverFrom: options.handoverFrom } : {}),
       ...(options.probeOptions ? { probeOptions: options.probeOptions } : {}),
       ...(options.evictionOptions ? { evictionOptions: options.evictionOptions } : {})
     });
@@ -1105,7 +1538,22 @@ export async function startCentralMcpServer(
     stopping ??= (async () => {
       try {
         participants?.ledger.stopMigration?.();
-        await application!.close(); httpServer!.closeAllConnections();
+        drift?.stop();
+        if (standbyTimer) clearTimeout(standbyTimer);
+        // A stop that is not a committed swap reopens held work as refusals.
+        if (gate.state !== "OPEN" && gate.state !== "COMMITTED") gate.commit(null);
+        await application!.close();
+        if (handedOver) {
+          // A committed swap answers every held or late request with an
+          // authenticated not_started refusal. Let those answers leave before
+          // cutting sockets (bounded), or a shim would read a dispatched
+          // request without answer as outcome_unknown.
+          const quiet = Date.now() + 2_000;
+          while ((gate.held() > 0 || application!.inFlight() > 0) && Date.now() < quiet) await sleep(25);
+          httpServer!.closeIdleConnections();
+          await sleep(50);
+        }
+        httpServer!.closeAllConnections();
         await new Promise<void>((resolve, reject) => httpServer!.close(error => error ? reject(error) : resolve()));
         let drained: { calls: number; children: number; briefs: number; callbacks: number; effects: number } | undefined;
         try {
@@ -1122,7 +1570,8 @@ export async function startCentralMcpServer(
         }
         if (drained && ['calls', 'children', 'briefs', 'callbacks', 'effects'].every(k => drained[k as keyof typeof drained] === 0)) recordGenerationEnd(authentication!.marker, authority.rootKey);
         const retiring = administration?.transaction()?.value;
-        if (claim && !(retiring?.mode === 'live-transfer' && retiring.state === 'RETIRED')) removeMarker(markerPath, claim);
+        // After a committed unmanaged swap the marker belongs to the successor.
+        if (claim && !handedOver && !(retiring?.mode === 'live-transfer' && retiring.state === 'RETIRED')) removeMarker(markerPath, claim);
         const closeOwnControl = () => {
           const stoppedControl = administration!.control()!;
           if (stoppedControl.value.sourceGeneration !== marker.generation ||
@@ -1148,6 +1597,7 @@ export async function startCentralMcpServer(
     return stopping;
   };
   return { kind: "started", endpoint: marker.endpoint, generation: marker.generation, markerPath, closed, stop: stopServer,
+    handoverCommitted: () => handedOver,
     // Test-only hook (injected-clock suites): lets B-1 indeterminate/pause
     // tests observe and set the in-memory flags without touching prod paths.
     __test: { administration: () => administration, participants: () => participants } } as unknown as

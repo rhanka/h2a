@@ -112,7 +112,7 @@ describe("right panel snapshot projection", () => {
     expect(snap.attentionCount).toBe(2);
     expect(sessionStatusGlyph("blocked").symbol).toBe("✖");
     expect(sessionStatusGlyph("question").attention).toBe(true);
-    expect(sessionStatusGlyph("running").symbol).toBe("●");
+    expect(sessionStatusGlyph("running").symbol).toBe("▶");
     // PANEL §10: unknown uses distinct glyph `·` (never `?`)
     expect(sessionStatusGlyph("unknown").symbol).toBe("·");
   });
@@ -223,18 +223,24 @@ describe("right panel snapshot projection", () => {
 });
 
 describe("right panel rendering", () => {
-  it("renders tabs on top, status symbol + colour + * and the dossier link", () => {
+  it("renders status symbols, portfolio header, ANSI colour and attention dossier link", () => {
     const out = new FakeOut();
     const panel = new RightPanelController({
       stdout: out as unknown as NodeJS.WriteStream,
       snapshot: fixtureSnapshot(),
+      side: "right",
     });
+    // Collapsed strip shows attention `*` when another session/decision needs owner attention.
+    panel.paint();
+    expect(out.text()).toContain("*");
     panel.toggle();
+    // Move selection to `beta` (`s-blocked`, owner of d1) so scoped Decisions surface `docs/decisions/d1.md`.
+    panel.handleInput("\x1b[B", { cliMouseEnabled: false });
     const text = out.text();
     expect(text).toContain("core");
     expect(text).toContain("docs");
     expect(text).toContain("beta");
-    expect(text).toContain("*");
+    expect(text).toContain("docs/decisions/d1.md");
     expect(text).toContain("\x1b[");
     expect(panel.isOpen()).toBe(true);
     expect(panel.childCols(100)).toBe(68);
@@ -293,9 +299,11 @@ describe("right panel keyboard", () => {
     expect(panel.view).toBe("decisions");
     expect(panel.slashPrompt()).toBeUndefined();
 
+    expect(panel.handleInput("/c", { cliMouseEnabled: false }).actions[0]).toMatchObject({ type: "open-chat" });
+
     panel.handleInput("/", { cliMouseEnabled: false });
     panel.handleInput("z", { cliMouseEnabled: false });
-    expect(panel.notice()).toBe("unknown: /z");
+    expect(panel.notice()).toBe("commande inconnue : /z");
 
     panel.handleInput("/", { cliMouseEnabled: false });
     panel.handleInput("g", { cliMouseEnabled: false });
@@ -344,7 +352,7 @@ describe("right panel keyboard", () => {
     expect(renderNativeStatusBarLine(base, 100)).not.toContain("▸▸");
 
     // Panel on + lit: `▸▸*` rendered at exact rightPanelStatusBarHitSpan columns
-    const marker = { enabled: true, lit: true, degraded: false };
+    const marker = { enabled: true, lit: true, degraded: false, side: "right" as const };
     expect(formatRightPanelBarMarker(marker)).toBe("▸▸*");
     const line = renderNativeStatusBarLine({ ...base, rightPanelMarker: marker }, 100);
     expect(line.endsWith(" ▸▸* ")).toBe(true);
@@ -353,32 +361,40 @@ describe("right panel keyboard", () => {
     expect(
       routePanelMouse(
         { button: 0, x: span.startCol, y: 30, release: false, wheel: false, shift: false },
-        { totalCols: 100, totalRows: 30, childCols: 99, open: false, statusBarMarker: marker },
+        { totalCols: 100, totalRows: 30, childCols: 99, open: false, side: "right", statusBarMarker: marker },
         { cliMouseEnabled: false },
       ).zone,
     ).toBe("status-marker");
     expect(
       routePanelMouse(
         { button: 0, x: span.startCol - 1, y: 30, release: false, wheel: false, shift: false },
-        { totalCols: 100, totalRows: 30, childCols: 99, open: false, statusBarMarker: marker },
+        { totalCols: 100, totalRows: 30, childCols: 99, open: false, side: "right", statusBarMarker: marker },
         { cliMouseEnabled: false },
       ).zone,
     ).toBe("status-bar");
   });
 
-  it("/s /d /t switch views and Tab cycles meta-workspace tabs only in panel focus", () => {
+  it("/s /d /t switch views and Tab cycles portfolios only in panel focus while keeping tree visible", () => {
     const out = new FakeOut();
     const panel = new RightPanelController({
       stdout: out as unknown as NodeJS.WriteStream,
       snapshot: fixtureSnapshot(),
+      side: "right",
     });
     panel.toggle();
-    expect(panel.view).toBe("sessions");
-    panel.handleInput("/d", { cliMouseEnabled: false });
+    // Move selection to `beta` (owner of d1) before toggling /d <-> /t
+    panel.handleInput("\x1b[B", { cliMouseEnabled: false });
     expect(panel.view).toBe("decisions");
+    expect(panel.bottomView()).toBe("decisions");
     expect(out.text()).toContain("docs/decisions/d1.md");
     panel.handleInput("/t", { cliMouseEnabled: false });
     expect(panel.view).toBe("track");
+    expect(panel.bottomView()).toBe("track");
+    panel.handleInput("/d", { cliMouseEnabled: false });
+    expect(panel.view).toBe("decisions");
+    expect(panel.bottomView()).toBe("decisions");
+    // Tree remains selected on `beta` across /d <-> /t
+    expect(panel.selectedScope()?.id).toBe("s-blocked");
     panel.handleInput("/s", { cliMouseEnabled: false });
     expect(panel.view).toBe("sessions");
     expect(panel.activeTabIndex).toBe(0);
@@ -397,7 +413,7 @@ describe("right panel mouse (SGR)", () => {
   });
 
   it("routes panel clicks to tab/session/link and CLI clicks by CLI mouse state", () => {
-    const geom = { totalCols: 100, totalRows: 30, childCols: 68, open: true };
+    const geom = { totalCols: 100, totalRows: 30, childCols: 68, open: true, side: "right" as const };
     expect(
       routePanelMouse({ button: 0, x: 70, y: 1, release: false, wheel: false, shift: false }, geom, { cliMouseEnabled: false }).zone,
     ).toBe("panel");
@@ -427,6 +443,7 @@ describe("right panel mouse (SGR)", () => {
     const panel = new RightPanelController({
       stdout: out as unknown as NodeJS.WriteStream,
       snapshot: fixtureSnapshot(),
+      side: "right",
     });
     const click = panel.handleInput("\x1b[<0;99;30M", { cliMouseEnabled: false });
     expect(click.consumed).toBe(true);
@@ -438,11 +455,14 @@ describe("right panel mouse (SGR)", () => {
     const panel = new RightPanelController({
       stdout: out as unknown as NodeJS.WriteStream,
       snapshot: fixtureSnapshot(),
+      side: "right",
     });
     panel.toggle();
+    panel.handleInput("\x1b[B", { cliMouseEnabled: false }); // select beta (owns d1)
     panel.handleInput("/d", { cliMouseEnabled: false });
+    const linkRow = rowOf(out, "docs/decisions/d1.md");
     out.chunks.length = 0;
-    const result = panel.handleInput("\x1b[<0;80;3M", { cliMouseEnabled: false });
+    const result = panel.handleInput(`\x1b[<0;80;${linkRow}M`, { cliMouseEnabled: false });
     expect(result.consumed).toBe(true);
     expect(result.actions).toContainEqual({ type: "open-link", target: "docs/decisions/d1.md" });
   });
@@ -452,6 +472,7 @@ describe("right panel mouse (SGR)", () => {
     const panel = new RightPanelController({
       stdout: out as unknown as NodeJS.WriteStream,
       snapshot: fixtureSnapshot(),
+      side: "right",
     });
     // SGR (1006) verbatim
     const sgr = panel.handleInput("\x1b[<0;10;5M\x1b[<0;10;5m", {
@@ -513,6 +534,7 @@ describe("right panel mouse (SGR)", () => {
       totalRows: 30,
       childCols: 99,
       open: false,
+      side: "right" as const,
       statusBarActive: false,
     };
     // Last row, CLI columns => CLI zone (not status-marker!)
@@ -547,6 +569,7 @@ describe("right panel mouse (SGR)", () => {
     const panel = new RightPanelController({
       stdout: out as unknown as NodeJS.WriteStream,
       snapshot: fixtureSnapshot(),
+      side: "right",
     });
     const part1 = panel.handleInput("\x1b[<0;100;", { cliMouseEnabled: true, cliMouseMode: 1000, cliMouseEncoding: "sgr" });
     expect(part1.consumed).toBe(true);
@@ -574,25 +597,30 @@ describe("child mouse tracking detection", () => {
 });
 
 describe("PANEL L1 unit helpers (hit spans, expander state, wheel step, width accounting)", () => {
-  it("exposes exact tab hit spans matching rendered columns and falls back cleanly on glyph oracle disagreement", () => {
+  it("exposes exact mode hit spans matching rendered columns and falls back cleanly on glyph oracle disagreement", () => {
     expect(RIGHT_PANEL_WHEEL_STEP).toBe(3);
     expect(panelDisplayColumns("a\u0301中文")).toBe(5);
-    expect(panelDisplayColumns("\x1b[33m⏸\x1b[0m")).toBe(1);
-    expect(resolveStatusGlyph("paused").symbol).toBe("⏸");
-    expect(resolveStatusGlyph("paused", () => 2).symbol).toBe("||");
-    expect(resolveStatusGlyph("running", () => 2).symbol).toBe("o");
+    expect(panelDisplayColumns("■")).toBe(1);
+    expect(resolveStatusGlyph("paused").symbol).toBe("■");
+    expect(resolveStatusGlyph("paused", () => 2).symbol).toBe("#");
+    expect(resolveStatusGlyph("running", () => 2).symbol).toBe(">");
 
     const out = new FakeOut();
     const panel = new RightPanelController({
       stdout: out as unknown as NodeJS.WriteStream,
       snapshot: fixtureSnapshot(),
       width: 32,
+      side: "right",
     });
     panel.toggle();
-    // [core] (6 cols: 69..74), space (75), docs (4 cols: 76..79)
-    expect(panel.tabHitSpans()).toEqual([
-      { index: 0, startCol: 69, endCol: 74 },
-      { index: 1, startCol: 76, endCol: 79 },
+    expect(out.text()).toContain("▾ core");
+    expect(out.text()).toContain("▾ docs");
+    expect(out.text()).not.toContain("core (");
+    // Inc5-4 (B): on the right, column 69 holds the vertical separator and the
+    // content starts at 70: [Décisions] (70..80), space (81), Suivi (82..86).
+    expect(panel.viewHitSpans()).toEqual([
+      { view: "decisions", startCol: 70, endCol: 80 },
+      { view: "track", startCol: 82, endCol: 86 },
     ]);
   });
 
@@ -630,6 +658,7 @@ describe("PANEL L1 unit helpers (hit spans, expander state, wheel step, width ac
       stdout: out as unknown as NodeJS.WriteStream,
       snapshot: snap,
       width: 32,
+      side: "right",
     });
     // Closed: undefined (byte-identical count form)
     expect(panel.selectedDelegatedNamesForBar()).toBeUndefined();
@@ -640,7 +669,7 @@ describe("PANEL L1 unit helpers (hit spans, expander state, wheel step, width ac
     expect(exp.actions).toEqual([
       { type: "toggle-delegated-expander", sessionId: "s-1", expanded: true },
     ]);
-    expect(out.text()).toContain("w-1 (claude · running)");
+    expect(out.text()).toContain("w-1");
     const col = panel.handleInput("\x1b[D", { cliMouseEnabled: false }); // Left arrow
     expect(col.actions).toEqual([
       { type: "toggle-delegated-expander", sessionId: "s-1", expanded: false },
@@ -722,6 +751,7 @@ describe("S2 restorable expander (plan 09-S2)", () => {
       stdout: out as unknown as NodeJS.WriteStream,
       snapshot: restorableSnapshot(),
       width: 60,
+      side: "right",
     });
     const mark = out.chunks.length;
     panel.toggle();
@@ -738,6 +768,7 @@ describe("S2 restorable expander (plan 09-S2)", () => {
     expect(toggled.actions).toContainEqual({
       type: "toggle-restorable-expander",
       tab: "core",
+      groupKey: "title:core",
       expanded: true,
     });
     const expanded = plainish(out.chunks.slice(mark).join(""));
@@ -773,15 +804,16 @@ describe("S2 restorable expander (plan 09-S2)", () => {
       stdout: out as unknown as NodeJS.WriteStream,
       snapshot: restorableSnapshot(),
       width: 60,
+      side: "right",
     });
     panel.toggle();
     // Down from the live session lands on the collapsed expander.
     const down = panel.handleInput("j", { cliMouseEnabled: false });
     expect(down.actions).toEqual([]);
-    // A further Down leaves the collapsed section instead of selecting a
-    // hidden row: no gesture fires, and Enter returns to the live session.
+    // A further Down stays clamped instead of selecting any hidden row; Up + Enter returns to live session.
     const hidden = panel.handleInput("j", { cliMouseEnabled: false });
     expect(hidden.actions).toEqual([]);
+    panel.handleInput("k", { cliMouseEnabled: false });
     const enter = panel.handleInput("\r", { cliMouseEnabled: false });
     expect(enter.actions).toContainEqual({
       type: "activate-session",
@@ -813,6 +845,7 @@ describe("S2 restorable expander (plan 09-S2)", () => {
       stdout: out as unknown as NodeJS.WriteStream,
       snapshot,
       width: 60,
+      side: "right",
     });
     panel.toggle();
     // Walk down to the expander and open it.
@@ -832,22 +865,20 @@ describe("S2 restorable expander (plan 09-S2)", () => {
       stdout: out as unknown as NodeJS.WriteStream,
       snapshot: restorableSnapshot(),
       width: 60,
+      side: "right",
     });
     panel.toggle();
-    // Open the expander by keyboard, then click the first row twice. The
-    // panel paints by cursor positioning, so read the row from its CUP.
+    // Open the expander by keyboard, then click the first row twice.
     panel.handleInput("j", { cliMouseEnabled: false });
     const mark = out.chunks.length;
     panel.handleInput("\r", { cliMouseEnabled: false });
-    const painted = out.chunks.slice(mark).join("");
-    const cells = [...painted.matchAll(/\x1b\[(\d+);41H([^\x1b]*)/g)];
-    const rowY = Number(cells.find((cell) => cell[2].includes("dead-one"))?.[1] ?? 0);
+    const rowY = rowOf(out, "dead-one", mark);
     expect(rowY).toBeGreaterThan(1);
-    const click = (y: number) =>
+    const clickRow = (y: number) =>
       panel.handleInputBytes(Buffer.from(`\x1b[<0;90;${y}M`), { cliMouseEnabled: false });
-    const first = click(rowY);
+    const first = clickRow(rowY);
     expect(first.actions).toEqual([]);
-    const second = click(rowY);
+    const second = clickRow(rowY);
     expect(second.actions).toContainEqual({
       type: "activate-restorable-row",
       key: "registry:dead-1",
@@ -897,7 +928,7 @@ describe("station panel width: a bounded share of the terminal, adjustable by ha
   it("should take 30 % of the terminal between 32 and 64 columns", () => {
     expect(autoRightPanelWidth(250)).toBe(RIGHT_PANEL_AUTO_MAX_WIDTH);
     expect(autoRightPanelWidth(160)).toBe(48);
-    expect(autoRightPanelWidth(120)).toBe(36);
+    expect(autoRightPanelWidth(120)).toBe(44);
     expect(autoRightPanelWidth(100)).toBe(RIGHT_PANEL_AUTO_MIN_WIDTH);
     expect(autoRightPanelWidth(0)).toBe(RIGHT_PANEL_DEFAULT_WIDTH);
   });
@@ -930,7 +961,7 @@ describe("station panel width: a bounded share of the terminal, adjustable by ha
     expect(auto.width()).toBe(60);
     expect(auto.childCols(200)).toBe(140);
     out.columns = 120;
-    expect(auto.width()).toBe(36);
+    expect(auto.width()).toBe(44);
     const fixed = new RightPanelController({ stdout: out, snapshot: fixtureSnapshot(), width: 40, autoWidth: true });
     out.columns = 200;
     expect(fixed.width()).toBe(40);
@@ -969,7 +1000,7 @@ describe("station panel width: a bounded share of the terminal, adjustable by ha
     const out = new FakeOut();
     out.columns = 200;
     const panel = new RightPanelController({
-      stdout: out, snapshot: fixtureSnapshot(), autoWidth: true, resizable: true, isStatusBarActive: () => false,
+      stdout: out, snapshot: fixtureSnapshot(), autoWidth: true, resizable: true, side: "right", isStatusBarActive: () => false,
     });
     panel.setOpen(true);
     panel.paint();
@@ -980,13 +1011,10 @@ describe("station panel width: a bounded share of the terminal, adjustable by ha
     expect(plus.actions).toEqual([{ type: "resize-panel", width: 64 }]);
     const minus = panel.handleInput(click(200 - 6, out.rows), INPUT);
     expect(minus.actions).toEqual([{ type: "resize-panel", width: 60 }]);
-    // The view tokens of the footer still answer.
-    const mark = out.chunks.length;
-    panel.paint();
-    const footerNow = paintedRows(out, mark).get(out.rows)!;
-    const dCol = 200 - 60 + 1 + footerNow.indexOf("/d");
-    expect(panel.handleInput(click(dCol, out.rows), INPUT).actions).toEqual([
-      { type: "select-view", view: "decisions" },
+    // Mode bar Tracking/Décisions buttons respond on viewFooterRow().
+    const trkSpan = panel.viewHitSpans().find((s) => s.view === "track")!;
+    expect(panel.handleInput(click(trkSpan.startCol + 1, panel.viewFooterRow()!), INPUT).actions).toEqual([
+      { type: "select-view", view: "track" },
     ]);
   });
 });
@@ -995,7 +1023,7 @@ describe("station panel click: one click switches, the help says so", () => {
   it("should activate a session on its first click when the station asks for it", () => {
     const out = new FakeOut();
     const panel = new RightPanelController({
-      stdout: out, snapshot: fixtureSnapshot(), clickActivates: true, isStatusBarActive: () => false,
+      stdout: out, snapshot: fixtureSnapshot(), clickActivates: true, side: "right", isStatusBarActive: () => false,
     });
     panel.setOpen(true);
     panel.paint();
@@ -1007,7 +1035,7 @@ describe("station panel click: one click switches, the help says so", () => {
 
   it("should keep the two-click rule without the option (attach panel unchanged)", () => {
     const out = new FakeOut();
-    const panel = new RightPanelController({ stdout: out, snapshot: fixtureSnapshot(), isStatusBarActive: () => false });
+    const panel = new RightPanelController({ stdout: out, snapshot: fixtureSnapshot(), side: "right", isStatusBarActive: () => false });
     panel.setOpen(true);
     panel.paint();
     const row = rowOf(out, "beta");
@@ -1019,31 +1047,33 @@ describe("station panel click: one click switches, the help says so", () => {
     ]);
   });
 
-  it("should paint the help above the footer, on at most two lines, and none on a short panel", () => {
+  it("should paint the compact help on the footer without encroaching on Décisions/Tracking and hide it on a short panel", () => {
     const out = new FakeOut();
     out.columns = 200;
-    const hints = ["click: open the session", "▸: unfold", "[-] [+]: width", "F12: keyboard ↑↓ Enter", "Ctrl-\\: quit"];
+    const hints = ["click: open the session", "▸: unfold", "[-] [+]: width"];
     const panel = new RightPanelController({
-      stdout: out, snapshot: fixtureSnapshot(), autoWidth: true, labels: { hints }, isStatusBarActive: () => false,
+      stdout: out, snapshot: fixtureSnapshot(), autoWidth: true, side: "right", labels: { hints }, isStatusBarActive: () => false,
     });
     panel.setOpen(true);
     panel.paint();
     const rows = paintedRows(out);
-    expect(rows.get(out.rows - 2)!.trimEnd()).toBe("click: open the session · ▸: unfold · [-] [+]: width");
-    expect(rows.get(out.rows - 1)!.trimEnd()).toBe("F12: keyboard ↑↓ Enter · Ctrl-\\: quit");
-    expect(rows.get(out.rows)!).toContain("[/s]");
-    // Every painted line holds exactly the panel width.
-    for (const [, text] of rows) expect(panelDisplayColumns(text)).toBe(60);
+    expect(rows.get(out.rows)!.trimEnd()).toBe("click: open the session");
+    // No painted line passes the column of the vertical separator (inc5-4 B).
+    // PR 622: a status row reserves the two cells before its sign, so it can
+    // stop short of the width; no row ever reaches it.
+    for (const [, text] of rows) expect(panelDisplayColumns(text)).toBeLessThanOrEqual(60 - 1);
 
-    // A narrow panel keeps the most useful hints, still on two lines at most.
+    // Narrow panel still holds exact width without wrapping.
     out.columns = 100;
     const mark = out.chunks.length;
     panel.paint();
     const narrow = paintedRows(out, mark);
-    expect(narrow.get(out.rows - 2)!.trimEnd()).toBe("click: open the session");
-    expect(narrow.get(out.rows - 1)!.trimEnd()).toBe("▸: unfold · [-] [+]: width");
+    expect(narrow.get(out.rows)!.trimEnd()).toBe("click: open the session");
+    for (const [, text] of narrow) {
+      expect(panelDisplayColumns(text)).toBeLessThanOrEqual(RIGHT_PANEL_AUTO_MIN_WIDTH - 1);
+    }
 
-    // Under 8 rows the list keeps every line.
+    // Under 16 rows hints are hidden.
     out.rows = 7;
     const shortMark = out.chunks.length;
     panel.paint();
@@ -1053,7 +1083,7 @@ describe("station panel click: one click switches, the help says so", () => {
   it("should keep a clicked row on its painted line when help lines are shown", () => {
     const out = new FakeOut();
     const panel = new RightPanelController({
-      stdout: out, snapshot: fixtureSnapshot(), clickActivates: true,
+      stdout: out, snapshot: fixtureSnapshot(), clickActivates: true, side: "right",
       labels: { hints: ["click: open"] }, isStatusBarActive: () => false,
     });
     panel.setOpen(true);
@@ -1102,7 +1132,7 @@ describe("station restorable list: useful rows first, scans folded and counted",
     out.columns = 200;
     out.rows = 40;
     const panel = new RightPanelController({
-      stdout: out, snapshot: noisySnapshot(), autoWidth: true, clickActivates: true, groupRestorable: true,
+      stdout: out, snapshot: noisySnapshot(), autoWidth: true, clickActivates: true, groupRestorable: true, side: "right",
       labels: { archivedHeader: (count, groups) => `${count} scans (${groups} labels) [a]` },
       isStatusBarActive: () => false,
     });
@@ -1143,16 +1173,15 @@ describe("station restorable list: useful rows first, scans folded and counted",
     const mark = out.chunks.length;
     panel.handleInput(click(150, rowOf(out, "3 restorable")), INPUT);
     const open = [...paintedRows(out, mark).values()].map((line) => line.trimEnd()).filter((line) => line !== "");
-    expect(open).toEqual([
-      "[core]",
-      "●  alpha",
-      "  ▾ 3 restorable + 341 scans",
-      "    · muse (queued)",
-      "    · capped (launch-cap · deferred)",
-      "    · blocked (ended · unresolved-conversation)",
-      "    ▸ 341 scans (3 labels) [a]",
-      "[/s] /d /t",
-    ]);
+    expect(open).toContain("Portefeuilles");
+    expect(open).toContain("▾ core");
+    expect(open.some((l) => l.includes("alpha") && l.endsWith("▶"))).toBe(true);
+    expect(open).toContain("  ▾ 3 restorable + 341 scans");
+    expect(open).toContain("    · muse (queued)");
+    expect(open).toContain("    · capped (launch-cap · deferred)");
+    expect(open).toContain("    · blocked (ended · unresolved-conversation)");
+    expect(open).toContain("    ▸ 341 scans (3 labels) [a]");
+    expect(open.some((l) => l.includes("[Décisions]  Suivi"))).toBe(true);
   });
 
   it("should unfold the scans with a click or the a key, one line per label with its count", () => {
@@ -1161,7 +1190,7 @@ describe("station restorable list: useful rows first, scans folded and counted",
     panel.handleInput(click(150, rowOf(out, "3 restorable")), INPUT);
     let mark = out.chunks.length;
     const unfolded = panel.handleInput(click(150, rowOf(out, "341 scans (")), INPUT);
-    expect(unfolded.actions).toEqual([{ type: "toggle-restorable-archive", tab: "core", expanded: true }]);
+    expect(unfolded.actions).toEqual([{ type: "toggle-restorable-archive", tab: "core", groupKey: "title:core", expanded: true }]);
     const lines = [...paintedRows(out, mark).values()].map((line) => line.trimEnd());
     expect(lines).toContain("    ▾ 341 scans (3 labels) [a]");
     expect(lines).toContain("      · graphify ×300 (ended · unclassified-scan)");
@@ -1171,7 +1200,7 @@ describe("station restorable list: useful rows first, scans folded and counted",
 
     mark = out.chunks.length;
     expect(panel.handleInput("a", INPUT).actions).toEqual([
-      { type: "toggle-restorable-archive", tab: "core", expanded: false },
+      { type: "toggle-restorable-archive", tab: "core", groupKey: "title:core", expanded: false },
     ]);
     expect([...paintedRows(out, mark).values()].join("\n")).not.toContain("graphify");
   });
@@ -1201,21 +1230,280 @@ describe("station restorable list: useful rows first, scans folded and counted",
     expect(panel.handleInput("\r", INPUT).actions).toEqual([
       { type: "activate-restorable-row", key: "registry:capped" },
     ]);
-    // Past the last useful row the cursor stops while the scans are folded.
-    panel.handleInput("jjjj", INPUT);
-    expect(panel.handleInput("\r", INPUT).actions).toEqual([]);
+    // Past the last useful row (on blocked then ▸ 341 scans), Enter toggles scan archive rather than launching scans.
+    panel.handleInput("jj", INPUT);
+    expect(panel.handleInput("\r", INPUT).actions[0]?.type).toBe("toggle-restorable-archive");
   });
 
   it("should keep the plain uncapped list without the option (attach panel unchanged)", () => {
     const out = new FakeOut();
     out.columns = 200;
-    out.rows = 400;
-    const panel = new RightPanelController({ stdout: out, snapshot: noisySnapshot(), width: 60, isStatusBarActive: () => false });
+    out.rows = 520;
+    const panel = new RightPanelController({ stdout: out, snapshot: noisySnapshot(), width: 60, side: "right", isStatusBarActive: () => false });
     panel.setOpen(true, { focus: true });
     panel.paint();
     const mark = out.chunks.length;
     panel.handleInput(click(150, rowOf(out, "3 restorable")), INPUT);
     const lines = [...paintedRows(out, mark).values()];
     expect(lines.filter((line) => line.includes("graphify"))).toHaveLength(300);
+  });
+});
+
+describe("L1 — collapsible portfolios (open: true|false)", () => {
+  it("renders a closed portfolio on one line without count and toggles open/closed on one click", () => {
+    const out = new FakeOut();
+    out.columns = 180;
+    out.rows = 30;
+    const snap = buildRightPanelSnapshot({
+      currentSessionId: "s-live",
+      groups: [
+        {
+          title: "portfolio 1",
+          open: true,
+          sessions: [{ id: "s-live", label: "swarm", status: "running" }],
+          restorable: [
+            { key: "k-1", label: "h2a", project: "h2a", reason: "launch", state: "queued" },
+            { key: "scan-1", label: "old", project: "h2a", reason: "unclassified-scan", state: "ended" },
+          ],
+        },
+        {
+          title: "portfolio 4",
+          open: false,
+          sessionCount: 11,
+          sessions: [{ id: "hidden-live", label: "a12-abcdefgh", status: "running" }],
+          restorable: [],
+        },
+      ],
+      decisions: [],
+      degraded: false,
+    });
+
+    const panel = new RightPanelController({
+      stdout: out,
+      snapshot: snap,
+      width: 48,
+      side: "right",
+      clickActivates: true,
+      groupRestorable: true,
+      showPortfolios: true,
+      labels: { portfoliosHeader: "Portefeuilles" },
+      isStatusBarActive: () => false,
+    });
+    panel.setOpen(true, { focus: true });
+    panel.paint();
+    const rendered = [...paintedRows(out, 0).values()].map((l) => l.trimEnd());
+    expect(rendered.some((l) => l.includes("▾ portfolio 1"))).toBe(true);
+    expect(rendered.some((l) => l.includes("▸ portfolio 4"))).toBe(true);
+    expect(rendered.some((l) => l.includes("portfolio 1 ("))).toBe(false);
+    expect(rendered.some((l) => l.includes("a12-abcdefgh"))).toBe(false);
+
+    // One click on closed portfolio 4 opens it and selects its tab.
+    const yClosed = rowOf(out, "▸ portfolio 4");
+    const openRes = panel.handleInput(click(150, yClosed), INPUT);
+    expect(openRes.actions).toEqual([{ type: "toggle-portfolio", tab: "portfolio 4", open: true }]);
+    expect(panel.activeTabIndex).toBe(1);
+
+    // One click on open portfolio 1 closes it.
+    const yOpen = rowOf(out, "▾ portfolio 1");
+    const closeRes = panel.handleInput(click(150, yOpen), INPUT);
+    expect(closeRes.actions).toEqual([{ type: "toggle-portfolio", tab: "portfolio 1", open: false }]);
+  });
+});
+
+describe("repo role profiles", () => {
+  it("should put the explicit workspace assignee on the repo row in either pin order", () => {
+    const control = { convId: "fixture-control", label: "post control", project: "orchard", role: "CONTROL" };
+    const conductor = { convId: "fixture-conductor", label: "project lead", project: "orchard", role: "CONDUCTOR" };
+    for (const pinned of [[control, conductor], [conductor, control], [control]]) {
+      const out = new FakeOut();
+      const snapshot = buildRightPanelSnapshot({
+        groups: [{
+          title: "Example project", members: ["orchard"], pinned,
+          sessions: pinned.includes(conductor) ? [] : [{ ...conductor, id: "s-lead", status: "running" }],
+          workspaceAssignments: [{
+            targetWorkspaceId: "orchard", agentRef: conductor.convId, assignmentRef: "example-lead",
+          }],
+        }],
+        decisions: [],
+      });
+      const panel = new RightPanelController({
+        stdout: out, snapshot, width: 46, side: "left", consultationMode: true,
+        isStatusBarActive: () => false,
+      });
+      panel.setOpen(true, { focus: true });
+      panel.paint();
+      const repo = rowOf(out, "orchard · project lead");
+      expect(rowOf(out, "post control")).toBe(repo + 1);
+    }
+  });
+
+  it.each([
+    ["CONDUCTOR", "conductor", "lead", "lead"],
+    ["CONDUCTOR", "archi", "lead", "lead · archi"],
+    ["CONDUCTOR", "builder-generique", "lead", "lead · builder"],
+    ["CONDUCTOR", "swarm", "lead", "lead · swarm"],
+    ["CONDUCTOR", "swarm", "swarm", "swarm"],
+    ["CONDUCTOR", "assistant-activite", "lead", "lead · assistant"],
+    ["CONTROL", "controle-poste", "lead", "lead · contrôle poste"],
+    ["CONTROL", undefined, "lead", "lead"],
+  ])("should use the repo row for a %s with profile %s and name %s", (role, profile, label, title) => {
+    const out = new FakeOut();
+    const snapshot = buildRightPanelSnapshot({
+      currentSessionId: "fixture-lead",
+      groups: [{
+        title: "Example activity",
+        members: ["orchard"],
+        sessions: [{
+          id: "fixture-lead", label, project: "orchard",
+          role, profile, status: "running", tool: "codex",
+        }],
+      }],
+      decisions: [],
+    });
+    const panel = new RightPanelController({
+      stdout: out, snapshot, width: 46, side: "left",
+      env: { TERM: "xterm-256color" }, isStatusBarActive: () => false,
+    });
+    panel.setOpen(true, { focus: true });
+    panel.paint();
+    const repoRow = paintedRows(out).get(rowOf(out, `orchard · ${label}`))!.trim();
+    expect(repoRow).toMatch(new RegExp(`^orchard · ${title} +🌀▶$`, "u"));
+    // PR 622: the sign keeps two cells of its own, so the mark sits two cells
+    // further from it than the mark's own advance (one cell for the space).
+    const markColumns = out.text().match(/\x1b\[(\d+)G🌀\x1b\[(\d+)G/u);
+    expect(Number(markColumns?.[2]) - Number(markColumns?.[1])).toBe(4);
+  });
+
+  it("should nest a project conductor below the activity assistant and fold both with the parent", () => {
+    const out = new FakeOut();
+    const id = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    const snapshot = buildRightPanelSnapshot({
+      currentSessionId: "fixture-assistant",
+      groups: [
+        {
+          title: "Example project", order: 0, parentGroupId: id, isConfiguredGroup: true,
+          sessions: [{
+            id: "fixture-conductor", label: "project lead", project: "orchard",
+            role: "conductor", status: "idle",
+          }],
+        },
+        {
+          title: "Example activity", order: 1, groupId: id, isConfiguredGroup: true,
+          sessions: [{
+            id: "fixture-assistant", label: "activity lead", project: "garden",
+            role: "conductor", profile: "assistant-activite", status: "running",
+          }],
+        },
+      ],
+      decisions: [],
+    });
+    const panel = new RightPanelController({
+      stdout: out, snapshot, width: 46, side: "left", consultationMode: true,
+      isStatusBarActive: () => false,
+    });
+    panel.setOpen(true, { focus: true });
+    panel.paint();
+    const rows = paintedRows(out);
+    const parent = rowOf(out, "▾ Example activity");
+    const assistant = rowOf(out, "garden · activity lead · assistant");
+    const child = rowOf(out, "▾ Example project");
+    const conductor = rowOf(out, "orchard · project lead");
+    expect([assistant, child, conductor]).toEqual([parent + 1, parent + 2, parent + 3]);
+    expect(rows.get(child)).toMatch(/^ {2}▾ Example project/u);
+    expect(rows.get(conductor)).toMatch(/^ {6}orchard · project lead/u);
+
+    const beforeFold = out.chunks.length;
+    expect(panel.handleInput(click(10, parent), INPUT).actions).toContainEqual({
+      type: "toggle-portfolio", tab: "Example activity", open: false,
+    });
+    const folded = [...paintedRows(out, beforeFold).values()].join("\n");
+    expect(folded).toContain("▸ Example activity");
+    expect(folded).not.toContain("Example project");
+    expect(folded).not.toContain("project lead");
+  });
+});
+
+describe("L2 — collapsed sub-agents under conductors", () => {
+  it("shows conductor sub-agents collapsed with count on the conductor row and activates only when an expanded child is clicked", () => {
+    const out = new FakeOut();
+    out.columns = 180;
+    out.rows = 30;
+    const snap = buildRightPanelSnapshot({
+      currentSessionId: "h2a-swarm",
+      groups: [
+        {
+          title: "portfolio 1",
+          sessions: [
+            {
+              id: "h2a-swarm",
+              label: "swarm",
+              role: "conductor",
+              status: "running",
+              delegatedNames: ["worker-1", "researcher"],
+              delegatedChildren: [
+                {
+                  id: "job-1",
+                  label: "worker-1",
+                  tool: "claude",
+                  state: "running",
+                  origin: "cli:h2a-delegate",
+                  sessionId: "h2a-worker-1",
+                },
+                {
+                  id: "sub-2",
+                  label: "researcher",
+                  tool: "claude",
+                  state: "running",
+                  origin: "h2a-subagent",
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      decisions: [],
+      degraded: false,
+    });
+
+    const panel = new RightPanelController({
+      stdout: out,
+      snapshot: snap,
+      width: 48,
+      side: "right",
+      clickActivates: true,
+      isStatusBarActive: () => false,
+    });
+    panel.setOpen(true, { focus: true });
+    panel.paint();
+    const collapsedLines = [...paintedRows(out, 0).values()].map((l) => l.trimEnd());
+    expect(collapsedLines.some((l) => l.includes("▸ swarm (2)"))).toBe(true);
+    expect(collapsedLines.some((l) => l.includes("worker-1"))).toBe(false);
+    expect(collapsedLines.some((l) => l.includes("researcher"))).toBe(false);
+
+    // Click fold icon (`▸`) on conductor row -> expands child list without activating any child terminal.
+    const expandMark = out.chunks.length;
+    const swarmRow = rowOf(out, "▸ swarm (2)");
+    // indent = "  " (no workspace parent), after the separator column (inc5-4 B).
+    const foldX = panel.geometry().panelStartCol + 1 + 2;
+    const expandRes = panel.handleInput(click(foldX, swarmRow), INPUT);
+    expect(expandRes.actions).toEqual([
+      { type: "toggle-delegated-expander", sessionId: "h2a-swarm", expanded: true },
+    ]);
+    panel.paint();
+    const expandedLines = [...paintedRows(out, expandMark).values()].map((l) => l.trimEnd());
+    expect(expandedLines.some((l) => l.includes("▾ swarm (2)"))).toBe(true);
+    expect(expandedLines.some((l) => l.includes("worker-1"))).toBe(true);
+    expect(expandedLines.some((l) => l.includes("researcher"))).toBe(true);
+
+    // Explicit click on child emits activate-delegated-child.
+    const clickChild = panel.handleInput(click(150, rowOf(out, "worker-1")), INPUT);
+    expect(clickChild.actions).toEqual([
+      {
+        type: "activate-delegated-child",
+        parentSessionId: "h2a-swarm",
+        childId: "job-1",
+        sessionId: "h2a-worker-1",
+      },
+    ]);
   });
 });

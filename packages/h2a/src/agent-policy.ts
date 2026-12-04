@@ -92,7 +92,9 @@ export const H2A_CONTRACT_VERB_POLICIES: Readonly<Record<string, H2AAgentVerbPol
   "doctor": {
     agentPolicy: "allow",
     isolatedRootSafe: false,
-    ownerOnlyFlags: ["--repair", "--prune"],
+    // `--identity-quarantine` alone is a read-only diagnosis; moving slots and
+    // operator grants stay with the owner terminal.
+    ownerOnlyFlags: ["--repair", "--prune", "--apply", "--grant-operator", "--revoke-operator", "--owner-signing-key"],
     scriptServiceAllowed: true,
     h2aShellAllowed: true,
   },
@@ -122,6 +124,8 @@ export const H2A_CONTRACT_VERB_POLICIES: Readonly<Record<string, H2AAgentVerbPol
   "authorize": { ...OWNER_ONLY },
 
   "central status": { ...READ_ALLOW },
+  // Swaps the served central for the installed version: owner trigger only.
+  "central handover": { ...OWNER_ONLY },
   "central stop": {
     agentPolicy: "owner-authorized",
     ownerAuthorizedAct: "central-stop",
@@ -363,6 +367,14 @@ export const H2A_CONTRACT_VERB_POLICIES: Readonly<Record<string, H2AAgentVerbPol
     callerFlags: ["--as"],
   },
   "coach ratify": { ...OWNER_ONLY },
+  // Conductor session acts run as the caller's own instance; grant, revoke and
+  // reserve carry `--owner-key` and stay with the owner terminal.
+  "subcontractor": {
+    agentPolicy: "allow",
+    isolatedRootSafe: false,
+    callerFlags: ["--as"],
+    ownerOnlyFlags: ["--owner-key"],
+  },
 
   "blockage raise": {
     agentPolicy: "allow",
@@ -895,6 +907,10 @@ export function resolveVerbAgentPolicy(
 
   if (first === "run" && second === "shell") {
     return finalizeResolution("run shell", OWNER_ONLY, argv);
+  }
+
+  if (first === "subcontractor" && (second === "grant" || second === "revoke" || second === "reserve")) {
+    return finalizeResolution(`subcontractor ${second}`, OWNER_ONLY, argv);
   }
 
   if (first === "central" && second === "residues") {

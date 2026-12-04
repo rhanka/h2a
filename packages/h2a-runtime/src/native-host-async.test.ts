@@ -54,6 +54,8 @@ it("should return the direct operation's session identity without a launch helpe
   expect(await launch(onCreateAttempt)).toMatchObject({ name: "h2a-async-target", pid: 123, generation: "g" });
   expect(capturedEnv["H2A_NATIVE_TERMINAL"]).toBe("1");
   expect(capturedEnv["H2A_NATIVE_PTY_SESSION"]).toBe("h2a-async-target");
+  const temp = join(root, "tmp", ".h2a-tmp", "h2a-async-target");
+  expect(capturedEnv).toMatchObject({ TMPDIR: temp, TMP: temp, TEMP: temp });
   expect(onCreateAttempt).toHaveBeenCalledOnce();
   expect(procReaderDeps).toHaveBeenCalledExactlyOnceWith(123);
   expect(native.close).toHaveBeenCalled();

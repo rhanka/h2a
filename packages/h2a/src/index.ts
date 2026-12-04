@@ -695,6 +695,11 @@ export {
   UI_MIME_TYPE,
   UI_RENDER_RESOURCE_URI,
   UI_RENDER_TOOL_NAMES,
+  H2A_TOOL_NAME_PREFIXES,
+  UI_RENDER_UNSUPPORTED_HOSTS,
+  isDocumentedUnprefixedToolName,
+  isUiRenderToolName,
+  toolsForHost,
   DEFAULT_EXTERNAL_UI_SCHEMAS,
   DEFAULT_MAX_TOOL_SCHEMA_BYTES,
   MCP_HOST_SCHEMA_PROFILES,
@@ -781,6 +786,19 @@ export {
   type UiRenderValidator,
   type UiResourceHostConfig
 } from "./runtime/mcp/index.js";
+
+export {
+  VIBE_MCP_NAMING_VERSION,
+  vibeDisplayNames,
+  vibeIsIdentifier,
+  vibeNormalizeIdentifier,
+  vibeProgrammaticNames,
+  vibeToolRefusal,
+  vibeToolVisibility,
+  vibeTypeIsNotObject,
+  type VibeAdmissionTool,
+  type VibeToolRefusal
+} from "./hosts/vibe-mcp-admission.js";
 
 export {
   renderK8sSidecar,
@@ -1185,6 +1203,10 @@ export * from "./runtime/reporting/index.js";
 // model-eval: pick h2a launch targets from the Artificial Analysis index.
 // Pure selection logic + dated cache — no CLI verb, no MCP surface change.
 export * from "./model-eval/index.js";
+
+// delegation-router (lot 1): local routing decision by model class and live
+// capacity. Pure selector + versioned h-cond rules — no CLI verb, no MCP.
+export * from "./delegation-router/index.js";
 
 export const H2A_CLI_HOSTS = [
   H2A_CODEX_HOST,

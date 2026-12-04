@@ -1,8 +1,8 @@
+import { scopedMkdtemp } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 // Synthetic acceptance fixture and authored contextual synthesis; no model/provider calls.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { EventStore, Track, TrackReader, runCli, auditNextActions, describeRowNextActions, describeStatusProposals, auditStatusProposals } from '../packages/track/dist/index.js';
 const NOW_ISO = '2026-10-18T12:00:00.000Z';
@@ -296,7 +296,7 @@ function markdown(report, lang) {
 }
 
 const outputDir = resolve(process.argv[2] ?? 'docs/specs/examples');
-const fixtureDir = mkdtempSync(join(tmpdir(), 'track-contextual-uat-'));
+const fixtureDir = scopedMkdtemp('track-contextual-uat-', process.cwd(), "tools");
 const priorRuntimeDir = process.env.XDG_RUNTIME_DIR;
 process.env.XDG_RUNTIME_DIR = fixtureDir;
 try {

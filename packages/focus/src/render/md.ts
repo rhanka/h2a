@@ -133,7 +133,7 @@ export const renderMd = (
   doc: FocusDocument,
   hooks: MdRenderHooks = {},
 ): string => {
-  doc = preparePresentation(doc);
+  doc = preparePresentation(doc, hooks.proseLimits);
   const r = doc.readability!;
   const blocks: string[] = [
     `# ${doc.title}`,

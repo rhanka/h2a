@@ -20,7 +20,10 @@ import type {
   SectionInput,
 } from "../model.js";
 
+import type { ProseLengthOptions } from "../validation/index.js";
+
 export interface TerminalRenderOptions {
+  readonly proseLimits?: ProseLengthOptions;
   /** Column width hint for rule lines. Default 72. */
   readonly width?: number;
 }
@@ -128,7 +131,7 @@ export const renderTerminal = (
   doc: FocusDocument,
   opts: TerminalRenderOptions = {},
 ): string => {
-  doc = preparePresentation(doc);
+  doc = preparePresentation(doc, opts.proseLimits);
   const r = doc.readability!;
   const width = opts.width ?? 72;
   const blocks: string[] = [

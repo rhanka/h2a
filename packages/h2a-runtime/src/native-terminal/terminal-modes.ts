@@ -92,6 +92,11 @@ export class TerminalModeTracker {
     return (stack[stack.length - 1] ?? 0) !== 0;
   }
 
+  /** True while the child shows its alternate screen (47/1047/1049). */
+  isAlternateScreen(): boolean {
+    return this.#alternate;
+  }
+
   /** True when the child enabled application cursor keys (DECCKM, DECSET 1). */
   isApplicationCursorKeysEnabled(): boolean {
     return this.#enabled.has(1);
@@ -392,6 +397,25 @@ export class TerminalModeTracker {
       if (this.#enabled.has(mode)) result += `${ESC}[?${mode}h`;
     }
     if (this.#alternate) result += this.#keyboardRestore(this.#alternateKeyboard);
+    if (this.#cursorHidden) result += `${ESC}[?25l`;
+    if (this.#keypad) result += `${ESC}=`;
+    if (this.#modifyOtherKeys !== 0) result += `${ESC}[>4;${this.#modifyOtherKeys}m`;
+    return result;
+  }
+
+  /**
+   * Modes of a condensed catch-up (`catch-up-screen.ts`). The alternate
+   * screen is not re-entered by its mode: `alternateScreen` (switch and
+   * content) takes its place, between the main and alternate keyboard
+   * stacks. Synchronized output is left to the caller's own frame.
+   */
+  catchUpRestoreSequence(alternateScreen = ""): string {
+    let result = this.#keyboardRestore(this.#mainKeyboard);
+    for (const mode of DEC_MODES) {
+      if (mode === 2026 || ALTERNATE_MODES.has(mode)) continue;
+      if (this.#enabled.has(mode)) result += `${ESC}[?${mode}h`;
+    }
+    if (this.#alternate) result += alternateScreen + this.#keyboardRestore(this.#alternateKeyboard);
     if (this.#cursorHidden) result += `${ESC}[?25l`;
     if (this.#keypad) result += `${ESC}=`;
     if (this.#modifyOtherKeys !== 0) result += `${ESC}[>4;${this.#modifyOtherKeys}m`;

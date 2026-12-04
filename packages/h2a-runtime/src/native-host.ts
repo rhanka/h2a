@@ -1,3 +1,4 @@
+import { assertWorkPath, scopedMkdtemp, scopedLaunchEnv } from "./scoped-temp.mjs";
 /**
  * Native-PTY-backed session management — the tmux.ts twin for sessions hosted
  * by the native terminal host (native-terminal/*) instead of a tmux server.
@@ -15,8 +16,7 @@
 import { spawnSync } from "node:child_process";
 import { sanitizeEnvJson, type MaterializedSeat } from "./cli-seat-materialization.js";
 import { randomUUID } from "node:crypto";
-import { accessSync, constants, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -50,6 +50,8 @@ import {
   headlessCommand,
   LOCAL_WRAPPER,
   STRUCTURED_LOCAL_WRAPPER,
+  NATIVE_LOCAL_WRAPPER,
+  NATIVE_STRUCTURED_LOCAL_WRAPPER,
   localRelaunchCommand,
   localSessionName,
   procReaderDeps,
@@ -68,6 +70,7 @@ import {
   type PromptDeliveryDeps,
 } from "./prompt-delivery.js";
 import { SESSION_CLASS_ENV, type SessionClass } from "./session-class.js";
+import { scrubCallerSessionEnv } from "./caller-session-env.js";
 import { withAttachTerminalRecovery } from "./native-terminal/attach-recovery.js";
 import { appendCrashLog } from "./crash-log.js";
 import { recordInjectionBestEffort } from "./injection-ledger.js";
@@ -351,11 +354,15 @@ function runOp(
   args: ReadonlyArray<string>,
   options: { allowFailure?: boolean; onCreateAttempt?: (() => void) | undefined; socketPath?: string | undefined; timeoutMs?: number | undefined } = {},
 ): { status: number | null; payload: unknown } {
+  const cwdIndex = args[0] === "create" || args[0] === "respawn" ? args.indexOf("--cwd") : -1;
+  const cwd = (cwdIndex < 0 ? undefined : args[cwdIndex + 1]) ?? process.cwd();
+  const env = { ...process.env, ...scopedLaunchEnv(process.env, cwd, "native-client") };
   options.onCreateAttempt?.();
   const r = spawnSync(process.execPath, [opEntryPath(), ...args, ...(options.socketPath ? ["--socket", options.socketPath] : [])], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
     timeout: options.timeoutMs ?? OP_TIMEOUT_MS,
+    env,
   });
   if (r.error) {
     // The op child never started: a startup failure, not a child exit.
@@ -648,11 +655,14 @@ function buildNativeChildEnv(
     readonly effectiveCwd: string;
     readonly nativeTerminalSessionName?: string | undefined;
     readonly prepared: PreparedSessionIdentity;
+    readonly profile?: string | undefined;
     readonly fallbackSessionClass?: SessionClass | undefined;
   },
 ): Record<string, string> {
   const env = scrubSessionIdentityEnv(baseEnv);
   if (!options.hasSeat) ensureH2aBinOnPath(env);
+  // Caller-session markers never reach the new session (caller-session-env.ts).
+  scrubCallerSessionEnv(env, options.profile);
   if (options.isAgy) env["PWD"] = options.effectiveCwd;
   env["TERM"] = "xterm-256color";
   if (options.nativeTerminalSessionName) {
@@ -725,6 +735,7 @@ export function startNativeSession(
         ...args,
       ];
   const isAgy = isAgyNativeLaunch(profile, command, args);
+  assertWorkPath(cwd);
   const effectiveCwd = isAgy ? (safeRealpath(cwd) ?? cwd) : cwd;
   const effectiveSessionClass =
     prepared.kind === "verified" ? prepared.sessionClass : (metadata.sessionClass ?? "background");
@@ -734,10 +745,24 @@ export function startNativeSession(
     effectiveCwd,
     nativeTerminalSessionName: name,
     prepared,
+    profile,
     fallbackSessionClass: metadata.sessionClass,
   });
+  // Interactive end-record (muse-v0-wave2-fix): muse structured launches get a
+  // durable run-state dir; the wrapper writes exit.json + exit.tail there.
+  // Best-effort: a failed mkdir means no record, never a failed launch.
+  if (profile === "muse" && metadata.terminateOnAgentExit) {
+    try {
+      const dir = assertWorkPath(join(effectiveCwd, ".h2a", "runs", slug));
+      mkdirSync(dir, { recursive: true });
+      env["H2A_EXIT_RECORD_DIR"] = dir;
+    } catch {
+      // No record; the session still starts.
+    }
+  }
   const runCreate = () => {
-    const envDir = mkdtempSync(join(tmpdir(), "h2a-native-env-"));
+    Object.assign(env, scopedLaunchEnv(env, effectiveCwd, name));
+    const envDir = scopedMkdtemp("env-", effectiveCwd, name);
     const envFile = join(envDir, "env.json");
     try {
       // Private IPC payload consumed by the PTY child, including its auth.
@@ -836,22 +861,35 @@ export async function startNativeSessionSingleShot(
     ...(metadata.sessionRuntimeDir !== undefined ? { sessionRuntimeDir: metadata.sessionRuntimeDir } : {}),
     ...(metadata.storeRoot !== undefined ? { storeRoot: metadata.storeRoot } : {}),
   });
+  const advertisePresence = ["codex", "muse", "agy", "vibe"].includes(profile);
+  const presenceArgs = advertisePresence
+    ? [profile, label ?? slug, `${profile}:${metadata.resumeId ? `resume:${metadata.resumeId}` : randomUUID()}`]
+    : [];
   const agentCommand = metadata.terminateOnAgentExit
-    ? ["/bin/bash", "-lc", STRUCTURED_LOCAL_WRAPPER, command, ...args]
+    ? [
+        "/bin/bash",
+        "-lc",
+        advertisePresence ? NATIVE_STRUCTURED_LOCAL_WRAPPER : STRUCTURED_LOCAL_WRAPPER,
+        command,
+        ...presenceArgs,
+        ...args,
+      ]
     : [
         "/bin/bash",
         "-lc",
-        LOCAL_WRAPPER,
+        advertisePresence ? NATIVE_LOCAL_WRAPPER : LOCAL_WRAPPER,
         localRelaunchCommand(
           profile,
           cwd,
           label,
           metadata.resumeId ? ["--resume", metadata.resumeId] : [],
         ),
+        ...presenceArgs,
         command,
         ...args,
       ];
   const isAgy = isAgyNativeLaunch(profile, command, args);
+  assertWorkPath(cwd);
   const effectiveCwd = isAgy ? (safeRealpath(cwd) ?? cwd) : cwd;
   const effectiveSessionClass =
     prepared.kind === "verified" ? prepared.sessionClass : (metadata.sessionClass ?? "background");
@@ -861,10 +899,24 @@ export async function startNativeSessionSingleShot(
     effectiveCwd,
     nativeTerminalSessionName: name,
     prepared,
+    profile,
     fallbackSessionClass: metadata.sessionClass,
   });
+  // Interactive end-record (muse-v0-wave2-fix): muse structured launches get a
+  // durable run-state dir; the wrapper writes exit.json + exit.tail there.
+  // Best-effort: a failed mkdir means no record, never a failed launch.
+  if (profile === "muse" && metadata.terminateOnAgentExit) {
+    try {
+      const dir = assertWorkPath(join(effectiveCwd, ".h2a", "runs", slug));
+      mkdirSync(dir, { recursive: true });
+      env["H2A_EXIT_RECORD_DIR"] = dir;
+    } catch {
+      // No record; the session still starts.
+    }
+  }
   const runSingleShot = async () => {
-    const envDir = mkdtempSync(join(tmpdir(), "h2a-native-env-"));
+    Object.assign(env, scopedLaunchEnv(env, effectiveCwd, name));
+    const envDir = scopedMkdtemp("env-", effectiveCwd, name);
     const envFile = join(envDir, "env.json");
     try {
       writeFileSync(envFile, JSON.stringify(env), { mode: 0o600, flag: "wx" });
@@ -1150,9 +1202,11 @@ export function softRespawnNativeSessionIfIncarnation(
     effectiveCwd: cwd,
     nativeTerminalSessionName: name,
     prepared,
+    profile,
     fallbackSessionClass: metadata.sessionClass,
   });
-  const envDir = mkdtempSync(join(tmpdir(), "h2a-native-env-"));
+  Object.assign(env, scopedLaunchEnv(env, cwd, name));
+  const envDir = scopedMkdtemp("env-", cwd, name);
   const envFile = join(envDir, "env.json");
   try {
     writeFileSync(envFile, JSON.stringify(env), { mode: 0o600, flag: "wx" });
@@ -1462,6 +1516,9 @@ export function startNativeHeadlessSession(
     readonly storeRoot?: string | undefined;
   },
 ): NativeStartResult & { promptFile?: string } {
+  for (const path of [cwd, resultJson, outputLog, outputFile]) {
+    if (path) assertWorkPath(path);
+  }
   const slug = slugify(label);
   const name = localSessionName(slug);
   const existing = nativeSessionState(name);
@@ -1486,6 +1543,7 @@ export function startNativeHeadlessSession(
     ...(extra?.storeRoot !== undefined ? { storeRoot: extra.storeRoot } : {}),
   });
   const isAgy = isAgyNativeLaunch(profile, command, args);
+  assertWorkPath(cwd);
   const effectiveCwd = isAgy ? (safeRealpath(cwd) ?? cwd) : cwd;
   const effectiveSessionClass =
     prepared.kind === "verified" ? prepared.sessionClass : (sessionClass ?? "background");
@@ -1495,6 +1553,7 @@ export function startNativeHeadlessSession(
     isAgy,
     effectiveCwd,
     prepared,
+    profile,
     fallbackSessionClass: sessionClass,
   });
   const runHeadlessCreate = () => {
@@ -1506,7 +1565,8 @@ export function startNativeHeadlessSession(
         flag: "wx",
       });
     }
-    const envDir = mkdtempSync(join(tmpdir(), "h2a-native-env-"));
+    Object.assign(env, scopedLaunchEnv(env, effectiveCwd, name));
+    const envDir = scopedMkdtemp("env-", effectiveCwd, name);
     const envFile = join(envDir, "env.json");
     try {
       writeFileSync(envFile, JSON.stringify(env), { mode: 0o600, flag: "wx" });
@@ -1604,6 +1664,8 @@ export function startNativeH2aSidecar(
   }
   const env = scrubSessionIdentityEnv(options.seat?.mcpEnv ?? process.env);
   if (!options.seat) ensureH2aBinOnPath(env);
+  // The sidecar serves the NEW session: the caller identity never leaks in.
+  scrubCallerSessionEnv(env);
   env["TERM"] = "xterm-256color";
   // Native twin of the tmux wrapper's TMUX_PANE override: the sidecar owns a
   // different PTY, so publish the main agent session as its wake target. The
@@ -1616,9 +1678,10 @@ export function startNativeH2aSidecar(
   if (options.sessionKey) {
     env[SESSION_REF_ENV] = options.sessionKey;
   }
-  const envDir = mkdtempSync(join(tmpdir(), "h2a-native-env-"));
+  Object.assign(env, scopedLaunchEnv(env, cwd, name));
+  const envDir = scopedMkdtemp("env-", cwd, name);
   const envFile = join(envDir, "env.json");
-  const challenge = options.verified ? createStructuredReadinessChallenge() : undefined;
+  const challenge = options.verified ? createStructuredReadinessChallenge(cwd) : undefined;
   if (challenge) {
     env["H2A_MCP_READY_FILE"] = challenge.file;
     env["H2A_MCP_READY_NONCE"] = challenge.nonce;

@@ -55,6 +55,14 @@ export type OnboardingFailureCode =
   | "cli-trust-audit-mismatch"
   | "cli-trust-unsupported-cwd"
   | "cli-trust-refused"
+  | "trust-caller-not-conductor"
+  | "trust-caller-subagent-forbidden"
+  | "trust-caller-unverified"
+  | "trust-scope-foreign-workspace"
+  | "trust-scope-symlink-escape"
+  | "trust-scope-foreign-repo"
+  | "trust-audit-unwritable"
+  | "owner-only-command"
   | "agy-auth-required"
   | "cli-auth-required"
   | "cli-permission-prompt-required"
@@ -1335,9 +1343,11 @@ export function parseAgyVersionOutput(text: string): string | undefined {
 export function checkAgyQualifiedVersionWarning(
   command = "agy",
   spawnFn: typeof spawnSync = spawnSync,
+  env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
   try {
     const r = spawnFn(command, ["--version"], {
+      env,
       encoding: "utf8",
       timeout: 3_000,
       stdio: ["ignore", "pipe", "pipe"],
@@ -1392,6 +1402,80 @@ export function h2aTrustWriteLockPath(env: Readonly<Record<string, string | unde
   return join(resolveXdgStateHome(env), "h2a", "trust-write.lock");
 }
 
+// Lot T0 — per-CLI trust config paths (Muse + Codex writers) and the
+// declared-role conductor grant log. All resolve under disposable HOME /
+// XDG overrides so tests never touch the live `~/.config` or `~/.codex`.
+export function museTrustConfigPath(env: Readonly<Record<string, string | undefined>> = process.env): string {
+  return join(resolveXdgConfigHome(env), "muse", "trust.json");
+}
+
+export function museTrustLockPath(env: Readonly<Record<string, string | undefined>> = process.env): string {
+  return join(resolveXdgConfigHome(env), "muse", ".trust.json.lock");
+}
+
+export function codexConfigPath(env: Readonly<Record<string, string | undefined>> = process.env): string {
+  return join(env["CODEX_HOME"] || join(resolveHomeDir(env), ".codex"), "config.toml");
+}
+
+export function codexConfigLockPath(env: Readonly<Record<string, string | undefined>> = process.env): string {
+  return join(dirname(codexConfigPath(env)), ".config.toml.lock");
+}
+
+export function trustConductorsPath(env: Readonly<Record<string, string | undefined>> = process.env): string {
+  return join(resolveXdgConfigHome(env), "sentropic", "h2a", "trust-conductors.jsonl");
+}
+
+/** Freshness window for a conductor presence heartbeat (Lot T0 garde, point 3). */
+export const TRUST_CONDUCTOR_PRESENCE_FRESHNESS_MS = 90_000;
+
+/**
+ * This machine's persistent identity for workspace-id derivation (machine-id(5)).
+ * Local re-implementation kept `node:`-only so both onboarding-core copies stay
+ * decoupled (same semantics as the runtime proc-identity reader).
+ */
+export function readTrustMachineId(): string | undefined {
+  if (process.platform !== "linux") return undefined;
+  for (const candidate of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
+    try {
+      const raw = readFileSync(candidate, "utf8").trim();
+      if (/^[0-9a-f]{32}$/.test(raw) && !/^0+$/.test(raw)) return raw;
+    } catch {
+      /* try the next location */
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Deterministic `ws:<uuid>` over `machineId \\0 path` (same folding as the
+ * agent-identity derivation: version/variant nibbles set, purely a shape).
+ * Re-implemented here so the trust kernel stays `node:`-only in both copies.
+ */
+export function deriveTrustWorkspaceId(machineId: string, realPath: string): string {
+  const digest = createHash("sha256").update(machineId, "utf8").update("\0", "utf8").update(realPath, "utf8").digest("hex");
+  const hex = digest.slice(0, 32).split("");
+  hex[12] = "5";
+  const variant = parseInt(hex[16]!, 16);
+  hex[16] = ((variant & 0x3) | 0x8).toString(16);
+  const h = hex.join("");
+  return `ws:${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+}
+
+/** Stable owner-alert id for a conductor approval notice (dedupes replays). */
+export function conductorGrantNoticeId(cli: string, actor: string, realPath: string): string {
+  return `conductor-grant-${cli}-${createHash("sha256").update(`${actor}\0${realPath}`).digest("hex").slice(0, 12)}`;
+}
+
+/** Stable owner-alert id for a conductor delegation notice (acked on revoke). */
+export function conductorDelegationNoticeId(instance: string, workspaceReal: string): string {
+  return `conductor-delegation-${createHash("sha256").update(`${instance}\0${workspaceReal}`).digest("hex").slice(0, 12)}`;
+}
+
+/** Stable owner-alert id for a denied conductor attempt (dedupes replays). */
+export function trustDeniedNoticeId(cli: string, actor: string, realPath: string): string {
+  return `trust-denied-${cli}-${createHash("sha256").update(`${actor}\0${realPath}`).digest("hex").slice(0, 12)}`;
+}
+
 export function safeRealpath(targetPath: string): string | undefined {
   try {
     return realpathSync(resolve(targetPath));
@@ -1427,11 +1511,25 @@ export interface TrustApprovalsFile {
 export interface TrustAuditEvent {
   readonly id: string;
   readonly timestamp: string;
-  readonly cli: "agy";
-  readonly action: "approve" | "baseline-import" | "remove" | "refuse" | "ack";
+  readonly cli: "agy" | "muse" | "codex";
+  readonly action:
+    | "approve"
+    | "baseline-import"
+    | "remove"
+    | "refuse"
+    | "ack"
+    | "denied"
+    | "grant-conductor"
+    | "revoke-conductor";
   readonly path: string;
   readonly scope?: "subtree" | "exact";
-  readonly actor: "owner-tty";
+  readonly actor: string;
+  readonly workspaceId?: string;
+  readonly conductorName?: string;
+  readonly harnessOperationId?: string;
+  readonly before?: unknown;
+  readonly after?: unknown;
+  readonly reason?: string;
   readonly settingsWritten?: boolean;
   readonly ackedAlertId?: string;
 }
@@ -1439,8 +1537,13 @@ export interface TrustAuditEvent {
 export interface TrustOwnerAlert {
   readonly id: string;
   readonly severity: "warning" | "error";
-  readonly kind: "out-of-band-trust" | "trust-audit-mismatch" | "trust-config-unreadable";
-  readonly cli: "agy";
+  readonly kind:
+    | "out-of-band-trust"
+    | "trust-audit-mismatch"
+    | "trust-config-unreadable"
+    | "trust-denied-attempt"
+    | "conductor-grant";
+  readonly cli: "agy" | "muse" | "codex";
   readonly path?: string;
   readonly message: string;
 }
@@ -1559,7 +1662,7 @@ function readTrustApprovalsStrict(filePath: string): {
   };
 }
 
-function readTrustAuditEventsStrict(auditPath: string): TrustAuditEvent[] {
+export function readTrustAuditEventsStrict(auditPath: string): TrustAuditEvent[] {
   if (!existsSync(auditPath)) return [];
   let raw: string;
   try {
@@ -1664,7 +1767,7 @@ export function isPathUnderPrefix(candidateReal: string, rootReal: string): bool
   return candidateReal.startsWith(`${rootReal}/`);
 }
 
-function findEnclosingGitRoot(realPath: string): string | undefined {
+export function findEnclosingGitRoot(realPath: string): string | undefined {
   let cursor = realPath;
   for (;;) {
     const gitMarker = join(cursor, ".git");

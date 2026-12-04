@@ -1,0 +1,77 @@
+import { canonicalJson } from '@sentropic/focus/editing';
+// renderDossierDiagramSvg (./diagram-svg) is these two DS calls; they are composed here so the wide
+// layout also yields the views.json companion without laying the scene out a second time.
+// A test asserts the drawings are byte-identical to renderDossierDiagramSvg (generic@1 reuses its wide
+// drawing for the narrow view, see below).
+import { FOCUS_NARROW_TARGET_WIDTH, prepareDossierDiagram } from '../node_modules/@sentropic/design-system-elements/dist/focus-diagrams/diagram-layout.js';
+import { resolveDossierScene } from '../node_modules/@sentropic/design-system-elements/dist/focus-diagrams/diagram-source.js';
+import { checkDiagramDrawing, explainDiagramError, scopeSvgIds } from './diagram-gates.js';
+
+export { renderDossierDiagramSvg } from '@sentropic/design-system-elements/diagram-svg';
+export { FocusDiagramGateError, checkDiagramDrawing, diagramCards, svgViewBox, PHONE_MAX_WIDTH, NARROW_MAX_WIDTH } from './diagram-gates.js';
+
+/** The DS package that draws every dossier diagram (pinned in the kit lockfile). */
+export const DIAGRAM_RENDERER = { name: '@sentropic/design-system-elements', entry: './diagram-svg', version: __DS_ELEMENTS_VERSION__ };
+
+/** Resolve and validate the section scene (Mermaid, ecosystem macro or embedded scene), without layout. */
+export function resolveDiagramScene(section) {
+  try {
+    return JSON.parse(canonicalJson(resolveDossierScene(section)));
+  } catch (error) {
+    throw explainDiagramError(section, error);
+  }
+}
+
+const isGeneric1 = scene => Array.isArray(scene?.profileRefs) && scene.profileRefs.length === 1 && scene.profileRefs[0] === 'generic@1';
+
+/** The renderDossierDiagramSvg result shape, plus the DS views of the wide layout. */
+function layoutDiagram(section) {
+  const wide = prepareDossierDiagram(section.id, section.alt, section.scene);
+  // generic@1 refuses extensions, so it never carries the ds-layout-hints stage columns that enable
+  // the DS phone restack: its DS narrow layout is the wide layout at another zoom. Reuse the wide
+  // drawing (scaled to the phone column by the page) instead of laying the scene out twice more.
+  const narrow = isGeneric1(section.scene) ? wide
+    : prepareDossierDiagram(section.id, section.alt, section.scene, { targetWidth: FOCUS_NARROW_TARGET_WIDTH });
+  return {
+    result: {
+      narrow: { expandedSvg: narrow.expanded.svg, foldedSvg: narrow.folded.svg },
+      wide: { expandedSvg: wide.expanded.svg, foldedSvg: wide.folded.svg },
+    },
+    views: { expanded: wide.expanded.result.view, folded: wide.folded.result.view },
+  };
+}
+
+/**
+ * Draw one resolved section with the DS renderer (narrow and wide, expanded and
+ * folded) and run the blocking gates. Throws a FocusDiagramGateError naming the
+ * section; nothing falls back to another engine. Returns the page drawing and
+ * the views.json entry.
+ */
+export function drawDiagram(section) {
+  let laid;
+  try {
+    laid = layoutDiagram(section);
+  } catch (error) {
+    throw explainDiagramError(section, error);
+  }
+  const { result } = laid;
+  const { views } = checkDiagramDrawing(section.id, section.scene, result);
+  const scope = section.id.replace(/[^A-Za-z0-9_-]/gu, '_');
+  const variant = name => {
+    const foldable = result[name].foldedSvg !== result[name].expandedSvg;
+    return {
+      width: views[`${name}.expandedSvg`].width,
+      expandedSvg: scopeSvgIds(result[name].expandedSvg, `${scope}-${name}-e`),
+      ...(foldable ? { foldedSvg: scopeSvgIds(result[name].foldedSvg, `${scope}-${name}-f`), foldedWidth: views[`${name}.foldedSvg`].width } : {}),
+    };
+  };
+  return {
+    drawing: { narrow: variant('narrow'), wide: variant('wide') },
+    entry: { scene: section.scene, views: laid.views },
+  };
+}
+
+/** Raw DS drawings of one resolved section, for parity checks against renderDossierDiagramSvg. */
+export function layoutDiagramSvg(section) {
+  return layoutDiagram(section).result;
+}

@@ -41,6 +41,10 @@ import {
   trackItemNewArgs,
   trackItemRealizeArgs,
 } from "./delegate.js";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { journalLaneIntent, queryLanes, recordLane } from "./lane-journal.js";
 import { AGY_DEFAULT_MODEL } from "./profiles.js";
 import type { RegistryEntry } from "./registry.js";
 import { codexSupportsNoDaemon } from "./session-auth.js";
@@ -77,6 +81,13 @@ describe("buildDelegateArgs (pure, task is a single argv token)", () => {
     expect(buildDelegateArgs("codex", "ship it", true)).toEqual({
       command: "codex",
       args: ["exec", "ship it"],
+    });
+  });
+
+  it("headless muse: every exec option follows the exec subcommand", () => {
+    expect(buildDelegateArgs("muse", "ship it", true, "muse-ember-1.0", "high")).toEqual({
+      command: "muse",
+      args: ["exec", "--model", "muse-ember-1.0", "--reasoning-effort", "high", "ship it"],
     });
   });
 
@@ -218,7 +229,7 @@ describe("resolveJobCwd (file-tree isolation, git mocked)", () => {
     expect(runGit).not.toHaveBeenCalled();
   });
 
-  it("a repo cwd gets a dedicated worktree under workspace-local .h2a/jobs/<id>/wt", () => {
+  it("a repo cwd gets a dedicated worktree under workspace-local tmp/.h2a-tmp/<id>/wt", () => {
     const mkdir = vi.fn();
     const runGit = vi.fn().mockReturnValue({ status: 0 });
     const r = resolveJobCwd("/repo", "job1", {
@@ -227,7 +238,7 @@ describe("resolveJobCwd (file-tree isolation, git mocked)", () => {
       mkdir,
     });
     const wt = jobDir("/repo", "job1") + "/wt";
-    expect(wt).toBe("/repo/.h2a/jobs/job1/wt");
+    expect(wt).toBe("/repo/tmp/.h2a-tmp/job1/wt");
     expect(r).toEqual({ runCwd: wt, isolated: true });
     expect(mkdir).toHaveBeenCalledWith(jobDir("/repo", "job1"));
     expect(runGit).toHaveBeenCalledWith(
@@ -237,6 +248,32 @@ describe("resolveJobCwd (file-tree isolation, git mocked)", () => {
     );
   });
 
+  it("journals the create intent before the checkout and replays it onto the same lane", ({ onTestFinished }) => {
+    const root = mkdtempSync(join(process.env.H2A_TEST_STATE_ROOT!, "lane-intent-")), repo = join(root, "repo");
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", ...args], { cwd: repo, encoding: "utf8" });
+    mkdirSync(repo);
+    git("init", "-q");
+    git("commit", "-q", "--allow-empty", "-m", "fixture");
+    const lanes = () => queryLanes(undefined, root).lanes;
+    const atCheckout: unknown[] = [];
+    const start = () => resolveJobCwd(repo, "fixture-crash", { scratchpad: "", intent: (id, cwd) => {
+      const adopted = journalLaneIntent({ id, cwd, scope: repo, conductor: "fixture-owner" }, root);
+      atCheckout.push(lanes().map(lane => lane.state));
+      return adopted;
+    } });
+    const first = start(); // The controller crashes here: nothing after `git worktree add` reaches the journal.
+    expect(atCheckout).toEqual([["intent"]]);
+    expect(start()).toEqual(first);
+    expect(git("worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(2);
+    const recoverable = { id: "fixture-crash", ownership: "managed", generation: 1, worktree: first.runCwd, resume_possible: true, disposable: false };
+    expect(lanes()).toMatchObject([{ ...recoverable, state: "intent" }]);
+    recordLane({ id: "fixture-crash", cwd: first.runCwd, close_reason: "precheck-failed" }, root);
+    expect(start()).toEqual(first);
+    expect(lanes()).toMatchObject([{ ...recoverable, state: "closed-uncollected" }]);
+    expect(resolveJobCwd(repo, "fixture-caller", { explicitCwd: repo, intent: () => { throw new Error("caller-owned cwd"); } })).toEqual({ runCwd: repo, isolated: false });
+  });
+
   it("refuses to create automatic worktrees under system /tmp", () => {
     expect(() =>
       resolveJobCwd("/tmp/bad-repo", "job1", {
@@ -244,7 +281,7 @@ describe("resolveJobCwd (file-tree isolation, git mocked)", () => {
         runGit: () => ({ status: 0 }),
         mkdir: () => {},
       }),
-    ).toThrow("refusing to create an automatic h2a worktree under /tmp");
+    ).toThrow("refusing work under /tmp");
   });
 
   it("a failed worktree add throws (never silently shares the cwd)", () => {

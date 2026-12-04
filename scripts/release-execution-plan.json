@@ -141,8 +141,7 @@
         "shell": "bash",
         "run": [
           "set -euo pipefail",
-          "mkdir -p -m 0700 \"$HOME/.cache-tmp/h2a-test\"",
-          "DIR=\"$(mktemp -d \"$HOME/.cache-tmp/h2a-test/run-XXXXXX\")\"",
+          "DIR=\"$(node --input-type=module -e 'import { scopedMkdtemp } from \"./packages/h2a-runtime/src/scoped-temp.mjs\"; console.log(scopedMkdtemp(\"run-\", process.cwd(), \"ci-tests\", \"\"))')\"",
           "echo \"TMPDIR=$DIR\" >> \"$GITHUB_ENV\"",
           "echo \"TMP=$DIR\" >> \"$GITHUB_ENV\"",
           "echo \"TEMP=$DIR\" >> \"$GITHUB_ENV\"",
@@ -388,6 +387,18 @@
           "fi",
           "echo \"RELEASE_VERSION=$tag_version\" >> \"$GITHUB_ENV\"",
           "echo \"RELEASE_TAG=$tag\" >> \"$GITHUB_ENV\"",
+          ""
+        ]
+      },
+      {
+        "shell": "bash",
+        "run": [
+          "set -euo pipefail",
+          "args=()",
+          "for name in track h2a-runtime h2a h2a-cli focus; do",
+          "  args+=(--package \"@sentropic/${name}@$(node -p \"require('./packages/${name}/package.json').version\")\")",
+          "done",
+          "node scripts/check-publish-version.mjs --mode release \"${args[@]}\"",
           ""
         ]
       },

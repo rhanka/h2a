@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 // @ts-ignore Shared JS qualification helper; tests are outside the production build.
 import { assertIsolatedEnvironment, createPrivateTestDirectory, nativeQualificationRoot } from "../../../h2a/test/helpers/native-isolation.js";
 import { NativeTerminalClient } from "./client.js";
@@ -14,6 +14,11 @@ import { appendHostJournal, getDroppedJournalEntriesCount, getRuntimeVersion, MA
 // .ts module dies with ERR_UNKNOWN_FILE_EXTENSION. Production always forks
 // the compiled module, so the dist factory is the faithful unit under test.
 import { createHostJournalWriter, WRITER_SETTLE_MS } from "../../dist/native-terminal/journal.js";
+
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, openSync: vi.fn(fs.openSync) };
+});
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const qualRoot = nativeQualificationRoot;
@@ -90,22 +95,22 @@ describe("native host life journal", () => {
   });
   it("should reject an aliased fixture parent before any journal fixture writes", () => {
     const lab = createPrivateTestDirectory("a");
-    const outside = mkdtempSync("/tmp/h2a-r2-journal-canary-");
+    const outside = join(repo, "packages/h2a-runtime/src/native-terminal", "fictional-journal-parent");
     const alias = join(lab, "journal-alias");
     symlinkSync(outside, alias);
     try {
       expect(() => fixture(alias)).toThrow(/REFUSING/);
-      expect(readdirSync(outside), "refusal must precede the first mkdir/mkdtemp").toEqual([]);
-    } finally { rmSync(lab, { recursive: true, force: true }); rmSync(outside, { recursive: true, force: true }); }
+      expect(existsSync(outside), "refusal must precede the first mkdir/mkdtemp").toBe(false);
+    } finally { rmSync(lab, { recursive: true, force: true }); }
   });
   it("should reject all unsafe isolation variables including symlinks", () => {
     const f = fixture();
     for (const key of ["HOME", "XDG_RUNTIME_DIR", "XDG_STATE_HOME", "XDG_CONFIG_HOME"]) {
-      for (const path of ["/home/antoinefa", "/home/antoinefa/.local/state", "/home/antoinefa/.config",
-        "/home/antoinefa/.cache-tmp/h2a-test", "/run/user/1000/h2a-nt"]) {
+      for (const path of ["/home/owner", "/home/owner/.local/state", "/home/owner/.config",
+        "/home/owner/.cache-tmp/h2a-test", "/run/user/1000/h2a-nt"]) {
         expect(() => assertIsolatedEnvironment({ ...f.env, [key]: path }, qualRoot)).toThrow(/REFUSING/);
       }
-      const link = join(f.root, key); symlinkSync("/home/antoinefa/.local/state", link);
+      const link = join(f.root, key); symlinkSync("/home/owner/.local/state", link);
       expect(() => assertIsolatedEnvironment({ ...f.env, [key]: join(link, "h2a") }, qualRoot)).toThrow(/REFUSING/);
     }
   });
@@ -396,11 +401,12 @@ describe("native host life journal", () => {
   });
   it("should record a real startup failure without calling it an uncaught exception", async () => {
     const f = fixture(), preload = join(f.root, "ready-journal.mjs");
+    const hostExit = join(f.root, "host-exit");
     // Classification needs a healthy writer. A cold writer can legitimately
     // miss the host's 100 ms best-effort drain; qualify its real IPC/I/O first.
     writeFileSync(preload, `import cp from 'node:child_process';
       import { once } from 'node:events';
-      import { rmSync } from 'node:fs';
+      import { rmSync, writeFileSync } from 'node:fs';
       import { syncBuiltinESMExports } from 'node:module';
       import { isMainThread } from 'node:worker_threads';
       const file = ${JSON.stringify(fileURLToPath(journalModule))}, log = ${JSON.stringify(f.log)};
@@ -410,6 +416,8 @@ describe("native host life journal", () => {
       } else if (isMainThread && process.argv[1] === ${JSON.stringify(entry)}) {
         const fork = cp.fork, writer = fork(file, ['--native-host-journal-writer', log],
           { execArgv: process.execArgv, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+        process.once('exit', () => writeFileSync(${JSON.stringify(hostExit)},
+          writer.exitCode !== null || writer.signalCode !== null ? 'writer closed' : 'writer alive'));
         if ((await once(writer, 'message'))[0]?.fixtureReady !== true) throw Error('writer not ready');
         const written = once(writer, 'message');
         writer.send({ event: 'exit', pid: process.pid, startTime: '0', generation: 'fixture-warmup', exitCode: 0, cause: 'unknown' });
@@ -421,7 +429,7 @@ describe("native host life journal", () => {
       }`);
     const host = child(["--import", preload, entry, "--unknown-option"], f.env);
     expect((await host.closed)[0]).toBe(1);
-    await eventually(() => readHostJournal(f.log).at(-1)?.event === "exit");
+    expect(readFileSync(hostExit, "utf8")).toBe("writer closed");
     const events = readHostJournal(f.log);
     expect(events.map(row => row.event)).toEqual(["startupError", "exit"]);
     expect(events[0]).toMatchObject({ error: "[REDACTED]" });
@@ -491,12 +499,17 @@ describe("native host life journal", () => {
       }
     });
   }
-  it("should never wait for or reclaim a live writer lock including an old lock", () => {
+  it("should try a live writer lock once per append, even when the lock is old", () => {
     const f = fixture(), lock = `${f.log}.lock`, token = `${process.pid}:live`;
     writeFileSync(lock, token); utimesSync(lock, new Date(0), new Date(0));
-    const before = getDroppedJournalEntriesCount(), started = performance.now();
-    for (let i = 0; i < 5; i++) appendHostJournal(startEntry(), f.log);
-    expect(performance.now() - started).toBeLessThan(100);
+    const before = getDroppedJournalEntriesCount();
+    const open = vi.mocked(openSync);
+    const entry = startEntry();
+    for (let i = 0; i < 5; i++) {
+      open.mockClear();
+      expect(appendHostJournal(entry, f.log)).toBe(false);
+      expect(open.mock.calls.filter(([path]) => path === lock)).toHaveLength(1);
+    }
     expect(readFileSync(lock, "utf8")).toBe(token); expect(existsSync(f.log)).toBe(false);
     expect(getDroppedJournalEntriesCount() - before).toBe(5);
     rmSync(lock); appendHostJournal(startEntry(), f.log);

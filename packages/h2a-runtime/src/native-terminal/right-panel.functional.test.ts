@@ -270,27 +270,30 @@ describe.skipIf(process.platform !== "linux")(
       await until(() => outer.output().includes("▸▸"));
       expect(outer.output()).toContain("\x1b[?1000h\x1b[?1006h");
 
+      // The panel sits on the left (ARCH.md §3 L4): collapsed, it is the 1-col strip at
+      // column 1 and the bar marker is " ▸▸ " at columns 1-4 of row 20; open (32 cols),
+      // its separator is column 32 and the child starts at column 33 (childX = outerX - R).
       // 2) Click CLI zone BEFORE child subscribes => dropped (zero RX)
-      outer.terminal.write("\x1b[<0;10;5M");
-      // 3) Click bottom-bar visible marker (x=98, y=20) while collapsed => opens panel (paints at col 69)!
-      const openPaintsBefore = outer.output().split("\x1b[1;69H").length - 1;
-      outer.terminal.write("\x1b[<0;98;20M");
-      await until(() => outer.output().split("\x1b[1;69H").length - 1 > openPaintsBefore);
+      outer.terminal.write("\x1b[<0;11;5M");
+      // 3) Click bottom-bar visible marker (x=2, y=20) while collapsed => opens panel (separator at col 32)!
+      const openPaintsBefore = outer.output().split("\x1b[1;32H").length - 1;
+      outer.terminal.write("\x1b[<0;2;20M");
+      await until(() => outer.output().split("\x1b[1;32H").length - 1 > openPaintsBefore);
       expect(outer.output()).not.toContain("RX:");
 
-      // 4) Close panel by clicking bar marker again => collapsed strip repaints at col 100, outer mouse stays ON
-      const stripPaintsBefore = outer.output().split("\x1b[1;100H│").length - 1;
-      outer.terminal.write("\x1b[<0;98;20M");
-      await until(() => outer.output().split("\x1b[1;100H│").length - 1 > stripPaintsBefore);
+      // 4) Close panel by clicking bar marker again => collapsed strip repaints at col 1, outer mouse stays ON
+      const stripPaintsBefore = outer.output().split("\x1b[1;1H│").length - 1;
+      outer.terminal.write("\x1b[<0;2;20M");
+      await until(() => outer.output().split("\x1b[1;1H│").length - 1 > stripPaintsBefore);
 
       // 5) Enable urxvt mouse subscription in child
       outer.terminal.write("S");
       await until(() => outer.output().includes("SUB_URXVT"));
 
       // 6) Shift+click in CLI zone => native selection, NEVER forwarded
-      outer.terminal.write("\x1b[<4;10;5M");
-      // 7) Normal click in CLI zone => transcoded to urxvt "\x1b[32;10;5M"
-      outer.terminal.write("\x1b[<0;10;5M");
+      outer.terminal.write("\x1b[<4;11;5M");
+      // 7) Normal click in CLI zone (outer column 11 = child column 10) => transcoded to urxvt "\x1b[32;10;5M"
+      outer.terminal.write("\x1b[<0;11;5M");
       const expectedHex = Buffer.from("\x1b[32;10;5M", "utf8").toString("hex");
       await until(() => outer.output().includes(`RX:${expectedHex}`));
       // Confirm Shift+click produced no extra RX
@@ -299,9 +302,9 @@ describe.skipIf(process.platform !== "linux")(
       // 8) Child toggles 1000l + 1006l mid-attach => outer mouse stays intact, collapsed marker click STILL opens panel!
       outer.terminal.write("D");
       await until(() => outer.output().includes("UNSUB_DONE"));
-      const openPaintsBeforeReopen = outer.output().split("\x1b[1;69H").length - 1;
-      outer.terminal.write("\x1b[<0;100;10M");
-      await until(() => outer.output().split("\x1b[1;69H").length - 1 > openPaintsBeforeReopen);
+      const openPaintsBeforeReopen = outer.output().split("\x1b[1;32H").length - 1;
+      outer.terminal.write("\x1b[<0;1;10M");
+      await until(() => outer.output().split("\x1b[1;32H").length - 1 > openPaintsBeforeReopen);
 
       // 9) Detach cleanly => terminal matches fresh terminal oracle
       outer.terminal.write("\x1c");
@@ -328,13 +331,15 @@ describe.skipIf(process.platform !== "linux")(
       await until(() => outer.output().includes("BAR_OFF_READY"));
       outer.pin();
 
-      // Click on last row y=20 inside CLI zone (x=96 <= childCols=99) => forwarded to CLI (NOT treated as status-marker!)
-      outer.terminal.write("\x1b[<0;96;20M");
+      // Left strip (ARCH.md §3 L4): column 1 is the panel marker, the CLI zone is
+      // columns 2-100 and the child sees column x - 1.
+      // Click on last row y=20 inside CLI zone (x=97 > 1) => forwarded to CLI as child column 96 (NOT treated as status-marker!)
+      outer.terminal.write("\x1b[<0;97;20M");
       await until(() => outer.output().includes("CLI_GOT:\x1b[<0;96;20M"));
 
-      // Click on last row y=20 in marker column (x=100 > childCols=99) => opens panel!
-      outer.terminal.write("\x1b[<0;100;20M");
-      await until(() => outer.output().includes("sessions"));
+      // Click on last row y=20 in marker column (x=1) => opens panel ("Portefeuilles", inc5-2 labels)!
+      outer.terminal.write("\x1b[<0;1;20M");
+      await until(() => outer.output().includes("Portefeuilles"));
 
       outer.terminal.write("\x1c");
       await until(outer.ended);
@@ -360,7 +365,8 @@ describe.skipIf(process.platform !== "linux")(
 
       // Open the right panel so mouse, status bar scroll region, alt screen, and child modes are all active
       outer.terminal.write("\x1b[24~");
-      await until(() => outer.output().includes("\x1b[1;69H"));
+      // Left panel open: its separator is column 32 (ARCH.md §3 L4).
+      await until(() => outer.output().includes("\x1b[1;32H"));
       expect(outer.output()).toContain("\x1b[?1000h\x1b[?1006h");
       expect(outer.output()).toContain("\x1b[?1049h");
 

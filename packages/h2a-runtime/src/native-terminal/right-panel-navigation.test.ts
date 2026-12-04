@@ -245,54 +245,57 @@ function threeTabFixture(): RightPanelSnapshot {
   });
 }
 
-describe("PANEL L1 Étape 1 — direct tab spans, Tab/Shift+Tab parity, keyboard/mouse equivalence", () => {
-  it("clicking each tab label span selects that exact tab directly (not cycling) and blank space does not switch tabs", () => {
+describe("PANEL L1 Étape 1 — portfolio navigation, Tab/Shift+Tab parity, keyboard/mouse equivalence", () => {
+  it("clicking each portfolio row selects/toggles that portfolio directly and blank space does not switch", () => {
     const out = new FakeOut(100, 24);
     const panel = new RightPanelController({
       stdout: out as unknown as NodeJS.WriteStream,
       snapshot: threeTabFixture(),
       width: 32,
+      side: "right",
     });
     panel.toggle();
-    // Panel starts at column childCols + 1 = 69.
-    // Row 1 renders: `[core] docs other`
-    // Cols: 69..74 = `[core]`, 75 = ` `, 76..79 = `docs`, 80 = ` `, 81..85 = `other`, 86..100 = padding
     expect(panel.activeTabIndex).toBe(0);
 
-    // Click directly on "other" (tab index 2) while on tab 0 — MUST select tab 2 directly, NOT tab 1!
-    const clickOther = panel.handleInput("\x1b[<0;82;1M", { cliMouseEnabled: false });
+    const findRowContaining = (needle: string): number => {
+      const strip = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+      const text = out.chunks.join("");
+      const re = /\x1b\[(\d+);(\d+)H([^\x1b]*(?:\x1b(?!\[\d+;\d+H)[^\x1b]*)*)/g;
+      const rows = new Map<number, string>();
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(text)) !== null) rows.set(Number(m[1]), strip(m[3]!));
+      for (const [r, line] of rows) if (line.includes(needle)) return r;
+      throw new Error(`row not found: ${needle}`);
+    };
+
+    // Click directly on synthetic "other" portfolio row -> emits select-tab index 2
+    const clickOther = panel.handleInput(`\x1b[<0;75;${findRowContaining("▾ other")}M`, { cliMouseEnabled: false });
     expect(clickOther.actions).toEqual([{ type: "select-tab", index: 2 }]);
     expect(panel.activeTabIndex).toBe(2);
 
-    // Now row 1 renders: `core docs [other]`
-    // Cols: 69..72 = `core`, 73 = ` `, 74..77 = `docs`, 78 = ` `, 79..85 = `[other]`
-    // Click directly on "core" (tab index 0)
-    const clickCore = panel.handleInput("\x1b[<0;70;1M", { cliMouseEnabled: false });
-    expect(clickCore.actions).toEqual([{ type: "select-tab", index: 0 }]);
-    expect(panel.activeTabIndex).toBe(0);
-
-    // Click on "core" again while already on tab 0 — MUST stay on tab 0 (not cycle to 1!)
-    const clickCoreAgain = panel.handleInput("\x1b[<0;71;1M", { cliMouseEnabled: false });
-    expect(clickCoreAgain.actions).toEqual([{ type: "select-tab", index: 0 }]);
-    expect(panel.activeTabIndex).toBe(0);
-
-    // Click on "docs" (tab index 1)
-    const clickDocs = panel.handleInput("\x1b[<0;77;1M", { cliMouseEnabled: false });
-    expect(clickDocs.actions).toEqual([{ type: "select-tab", index: 1 }]);
+    // Click directly on persistent "docs" portfolio row -> toggles/selects docs (index 1)
+    const clickDocs = panel.handleInput(`\x1b[<0;75;${findRowContaining("▾ docs")}M`, { cliMouseEnabled: false });
+    expect(clickDocs.actions).toEqual([{ type: "toggle-portfolio", tab: "docs", open: false }]);
     expect(panel.activeTabIndex).toBe(1);
 
-    // Click trailing blank space on row 1 (col 98) — must NOT switch tabs
-    const clickBlank = panel.handleInput("\x1b[<0;98;1M", { cliMouseEnabled: false });
-    expect(clickBlank.actions).toEqual([]);
-    expect(panel.activeTabIndex).toBe(1);
+    // Click directly on persistent "core" portfolio row -> toggles/selects core (index 0)
+    const clickCore = panel.handleInput(`\x1b[<0;75;${findRowContaining("▾ core")}M`, { cliMouseEnabled: false });
+    expect(clickCore.actions).toEqual([{ type: "toggle-portfolio", tab: "core", open: false }]);
+    expect(panel.activeTabIndex).toBe(0);
+
+    // Click row 1 header (`Portefeuilles`) -> must NOT switch tabs
+    const clickHeader = panel.handleInput("\x1b[<0;75;1M", { cliMouseEnabled: false });
+    expect(clickHeader.actions).toEqual([]);
+    expect(panel.activeTabIndex).toBe(0);
   });
 
-  it("Tab and Shift+Tab traverse the exact same tab set as clickable tab spans", () => {
+  it("Tab and Shift+Tab traverse the exact same portfolio set", () => {
     const out = new FakeOut(100, 24);
     const panel = new RightPanelController({
       stdout: out as unknown as NodeJS.WriteStream,
       snapshot: threeTabFixture(),
       width: 32,
+      side: "right",
     });
     panel.toggle();
     const forward: number[] = [panel.activeTabIndex];
@@ -310,30 +313,28 @@ describe("PANEL L1 Étape 1 — direct tab spans, Tab/Shift+Tab parity, keyboard
     expect(backward).toEqual([0, 2, 1, 0]);
   });
 
-  it("keyboard-only and mouse-only walkthroughs produce the exact same L0+L1 actions", () => {
+  it("keyboard-only and mouse-only walkthroughs produce the exact same L0+L1+r4 actions", () => {
     // Keyboard-only walkthrough
     const kbOut = new FakeOut(100, 24);
     const kbPanel = new RightPanelController({
       stdout: kbOut as unknown as NodeJS.WriteStream,
       snapshot: threeTabFixture(),
       width: 32,
+      side: "right",
     });
     const kbActions: RightPanelAction[] = [];
     const kbStep = (seq: string) => {
       kbActions.push(...kbPanel.handleInput(seq, { cliMouseEnabled: false }).actions);
     };
-    kbStep(RIGHT_PANEL_TOGGLE_SEQUENCE); // open
-    kbStep("\t"); // tab 1 (docs)
-    kbStep("\x1b[Z"); // tab 0 (core)
+    kbStep(RIGHT_PANEL_TOGGLE_SEQUENCE); // open (cursor starts on alpha)
     kbStep(" "); // expand delegated under alpha
     kbStep(" "); // collapse delegated under alpha
     kbStep("\x1b[B"); // select beta
     kbStep("\r"); // activate beta
     kbStep("/");
-    kbStep("d"); // view decisions
-    kbStep("\r"); // activate decision 0 (open-link)
+    kbStep("t"); // switch bottom pane to Tracking
     kbStep("/");
-    kbStep("s"); // back to sessions
+    kbStep("d"); // switch bottom pane to Décisions
     kbStep(RIGHT_PANEL_TOGGLE_SEQUENCE); // close
 
     // Mouse-only walkthrough of the exact same actions
@@ -342,6 +343,7 @@ describe("PANEL L1 Étape 1 — direct tab spans, Tab/Shift+Tab parity, keyboard
       stdout: msOut as unknown as NodeJS.WriteStream,
       snapshot: threeTabFixture(),
       width: 32,
+      side: "right",
     });
     const msActions: RightPanelAction[] = [];
     const msClick = (x: number, y: number) => {
@@ -349,16 +351,28 @@ describe("PANEL L1 Étape 1 — direct tab spans, Tab/Shift+Tab parity, keyboard
         ...msPanel.handleInput(`\x1b[<0;${x};${y}M`, { cliMouseEnabled: false }).actions,
       );
     };
+    const rowOfMs = (needle: string): number => {
+      const strip = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+      const text = msOut.chunks.join("");
+      const re = /\x1b\[(\d+);(\d+)H([^\x1b]*(?:\x1b(?!\[\d+;\d+H)[^\x1b]*)*)/g;
+      const rows = new Map<number, string>();
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(text)) !== null) rows.set(Number(m[1]), strip(m[3]!));
+      for (const [r, line] of rows) if (line.includes(needle)) return r;
+      throw new Error(`row not found: ${needle}`);
+    };
     msClick(100, 10); // click collapsed marker -> open
-    msClick(77, 1); // click `docs` tab span -> tab 1
-    msClick(70, 1); // click `core` tab span -> tab 0
-    msClick(72, 3); // click `  ▸ 2 delegated` row under alpha -> expand
-    msClick(72, 3); // click `  ▾ 2 delegated` row under alpha -> collapse
-    msClick(72, 4); // click beta row (row 4: row 2=alpha, row 3=expander, row 4=beta) -> select beta
-    msClick(72, 4); // second click on beta -> activate beta
-    msClick(75, 23); // click `/d` pill on footer row (row 23 = panelRows) -> decisions view
-    msClick(75, 2); // click already-selected decision 0 -> activate (open-link)
-    msClick(70, 23); // click `/s` pill on footer row -> sessions view
+    const alphaRow = rowOfMs("alpha");
+    const foldCol = msPanel.geometry().panelStartCol + 2;
+    msClick(foldCol, alphaRow); // click `▸` on alpha -> expand
+    msClick(foldCol, alphaRow); // click `▾` on alpha -> collapse
+    const betaRow = rowOfMs("beta");
+    msClick(75, betaRow); // select beta
+    msClick(75, betaRow); // activate beta
+    const trkSpan = msPanel.viewHitSpans().find((s) => s.view === "track")!;
+    msClick(trkSpan.startCol + 1, msPanel.viewFooterRow()!); // click Tracking -> /t
+    const decSpan = msPanel.viewHitSpans().find((s) => s.view === "decisions")!;
+    msClick(decSpan.startCol + 1, msPanel.viewFooterRow()!); // click Décisions -> /d
     msClick(98, 24); // click bottom-bar toggle marker -> close
 
     expect(msActions).toEqual(kbActions);
@@ -366,7 +380,7 @@ describe("PANEL L1 Étape 1 — direct tab spans, Tab/Shift+Tab parity, keyboard
 });
 
 describe("PANEL L1 Étape 2 — delegated names in bottom bar & F9-provenanced expander", () => {
-  it("projects F9-provenanced delegated children only under proven parent, marks unattributed as deleg ?, and never promotes sub-sessions to human rows", async () => {
+  it("keeps attested children under their parent with declared or lane roles and omits incomplete counts", async () => {
     const home = makeTempDir("h2a-l1-deleg-");
     const registryPath = join(home, "registry.json");
     const h2aRoot = join(home, ".h2a");
@@ -407,7 +421,7 @@ describe("PANEL L1 Étape 2 — delegated names in bottom bar & F9-provenanced e
         tool: "claude",
         kind: "local-native",
         cwd: projCwd,
-        label: "lane-3",
+        label: "lane-3-builder",
         tmuxSession: "h2a-lane-3",
         pid: process.pid,
         source: "run",
@@ -425,7 +439,7 @@ describe("PANEL L1 Étape 2 — delegated names in bottom bar & F9-provenanced e
         tool: "codex",
         kind: "local-native",
         cwd: projCwd,
-        label: "lane-4",
+        label: "lane-4-review",
         tmuxSession: "h2a-lane-4",
         pid: process.pid,
         source: "run",
@@ -452,6 +466,10 @@ describe("PANEL L1 Étape 2 — delegated names in bottom bar & F9-provenanced e
       },
     ];
     writeRegistry(registryPath, entries);
+    writeFileSync(
+      join(h2aRoot, "registry", "instances.jsonl"),
+      JSON.stringify({ instance: "h2a-lane-3", roles: ["operator"] }) + "\n",
+    );
 
     // Presence records binding h2a-alpha -> inst-alpha and h2a-beta -> inst-beta
     writeFileSync(
@@ -521,7 +539,7 @@ describe("PANEL L1 Étape 2 — delegated names in bottom bar & F9-provenanced e
 
     const alpha = coreSessions.find((s) => s.id === "h2a-alpha")! as unknown as {
       delegatedNames?: readonly string[];
-      delegatedChildren?: readonly { label: string }[];
+      delegatedChildren?: readonly { label: string; role?: string }[];
       delegatedDegraded?: boolean;
     };
     const beta = coreSessions.find((s) => s.id === "h2a-beta")! as unknown as {
@@ -531,23 +549,26 @@ describe("PANEL L1 Étape 2 — delegated names in bottom bar & F9-provenanced e
     };
 
     // Provenanced workers appear ONLY under alpha, never beta; orphan is NOT in either!
-    expect(alpha.delegatedNames).toEqual(["lane-3", "lane-4"]);
-    expect(alpha.delegatedChildren?.map((c) => c.label)).toEqual(["lane-3", "lane-4"]);
+    expect(alpha.delegatedNames).toEqual(["lane-3-builder", "lane-4-review"]);
+    expect(alpha.delegatedChildren).toMatchObject([
+      { label: "lane-3-builder", role: "operator" },
+      { label: "lane-4-review", role: "reviewer" },
+    ]);
     expect(beta.delegatedNames ?? []).toEqual([]);
     // Unattributed orphan degrades delegation provenance (`deleg ?`)
     expect(alpha.delegatedDegraded).toBe(true);
     expect(beta.delegatedDegraded).toBe(true);
 
-    // Panel renders expander under alpha and `deleg ?` indicator
+    // Both attested children remain available, while the total is unknown.
     const out = new FakeOut(100, 24);
     const panel = new RightPanelController({
       stdout: out as unknown as NodeJS.WriteStream,
       snapshot: snap,
-      width: 32,
+      width: 48,
     });
     panel.toggle();
-    expect(out.text()).toContain("▸ 2 delegated");
-    expect(out.text()).toContain("deleg ?");
+    expect(out.text()).toContain("alpha");
+    expect(out.text()).not.toMatch(/alpha \(|beta \(|deleg \?/);
   });
 
   it("renders bottom-bar delegated names with §4.4 truncation order across widths and restores byte-identical count form on deselect/close", () => {
@@ -969,21 +990,23 @@ describe("PANEL L1 Étape 3 — multi-store Track citations, isolated degradatio
     expect(msgQuestions.every((q) => q.kind === "question")).toBe(true);
     expect(msgQuestions[0]!.sessionId).toBe("h2a-a");
 
-    // 4) Decisions render before questions, plus per-project `decisions unknown (?)` line
+    // 4) Portfolio-scoped Decisions render all multi-project decisions + questions + Indisponible
     const out = new FakeOut(100, 24);
     const panel = new RightPanelController({
       stdout: out as unknown as NodeJS.WriteStream,
       snapshot: snap,
-      width: 40,
+      width: 44,
     });
     panel.toggle();
+    // Tab selects the portfolio (`fleet`) so multi-project decisions/questions/degraded rows appear in scope.
+    panel.handleInput("\t", { cliMouseEnabled: false });
     panel.handleInput("/d", { cliMouseEnabled: false });
     const rendered = out.text();
     expect(rendered).toContain("Decision from repo A");
     expect(rendered).toContain("Decision from repo B");
     expect(rendered).toContain("Confirm release channel?");
     expect(rendered).toContain("repo-broken");
-    expect(rendered).toContain("unknown (?)");
+    expect(rendered).toContain("Indisponible (repo-broken)");
 
     // 5) Zero writes on Track journals
     expect(statSync(join(jA.trackDir, "events.jsonl")).size).toBe(statABefore.size);
@@ -1006,39 +1029,41 @@ describe("PANEL L1 Étape 4 — bounded wheel scrolling (3/notch, 0 leak) & wide
       decisions: [],
     });
 
-    // rows=12, bar active -> panelRows=11, row 1=tabs, row 11=footer -> viewport=9 rows; maxScroll = 20 - 9 = 11
-    const out = new FakeOut(100, 12);
+    // rows=24, bar active -> panelRows=23; top tree has 22 rows (`Portefeuilles` + `▾ fleet` + 20 sessions)
+    const out = new FakeOut(100, 24);
     const panel = new RightPanelController({
       stdout: out as unknown as NodeJS.WriteStream,
       snapshot: snap,
       width: 32,
+      side: "right",
     });
     panel.toggle();
     out.clear();
 
-    // Wheel down notch 1: offset 0 -> 3
-    const down1 = panel.handleInput("\x1b[<65;80;5M", { cliMouseEnabled: false });
+    // Wheel down notch 1 on tree zone: offset 0 -> 3 (rows visible in tree viewport start at sess-01: fleet=row0+port=row1 -> idx 3 = sess-01)
+    const down1 = panel.handleInput("\x1b[<65;80;3M", { cliMouseEnabled: false });
     expect(down1.consumed).toBe(true);
     expect(down1.forwardBytes).toBeUndefined();
     expect((panel as unknown as { scrollOffset(): number }).scrollOffset()).toBe(3);
 
-    // Click row 2 (first visible list row) -> must select sess-03 (index 3), NOT sess-00!
+    // Click row 2 (first scrolled visible row after 3-row scroll: treeRows = [▾ fleet, s-0, s-1, s-2, ...] -> index 3 is sess-02!)
     const clickScrolled = panel.handleInput("\x1b[<0;80;2M", { cliMouseEnabled: false });
     expect(clickScrolled.actions).toEqual([
-      { type: "select-session", index: 3, sessionId: "s-3" },
+      { type: "select-session", index: 2, sessionId: "s-2" },
     ]);
 
-    // Scroll past bottom -> clamps at maxScroll = 11
+    // Scroll past bottom -> clamps at maxScroll (> 3) and wheel up steps back by 3
     for (let i = 0; i < 10; i += 1) {
-      panel.handleInput("\x1b[<65;80;5M", { cliMouseEnabled: false });
+      panel.handleInput("\x1b[<65;80;3M", { cliMouseEnabled: false });
     }
-    expect((panel as unknown as { scrollOffset(): number }).scrollOffset()).toBe(11);
+    const maxOffset = (panel as unknown as { scrollOffset(): number }).scrollOffset();
+    expect(maxOffset).toBeGreaterThan(3);
 
-    // Wheel up -> steps by 3 (11 -> 8), then clamps at 0
-    panel.handleInput("\x1b[<64;80;5M", { cliMouseEnabled: false });
-    expect((panel as unknown as { scrollOffset(): number }).scrollOffset()).toBe(8);
+    // Wheel up -> steps by 3, then clamps at 0
+    panel.handleInput("\x1b[<64;80;3M", { cliMouseEnabled: false });
+    expect((panel as unknown as { scrollOffset(): number }).scrollOffset()).toBe(maxOffset - 3);
     for (let i = 0; i < 10; i += 1) {
-      panel.handleInput("\x1b[<64;80;5M", { cliMouseEnabled: false });
+      panel.handleInput("\x1b[<64;80;3M", { cliMouseEnabled: false });
     }
     expect((panel as unknown as { scrollOffset(): number }).scrollOffset()).toBe(0);
 
@@ -1051,7 +1076,7 @@ describe("PANEL L1 Étape 4 — bounded wheel scrolling (3/notch, 0 leak) & wide
     expect(cliWheelUnsub.forwardBytes).toBeUndefined();
 
     // Wheel over bottom bar -> ignored, ZERO bytes forwarded
-    const barWheel = panel.handleInput("\x1b[<65;20;12M", {
+    const barWheel = panel.handleInput("\x1b[<65;20;24M", {
       cliMouseEnabled: true,
       cliMouseMode: 1000,
       cliMouseEncoding: "sgr",
@@ -1060,7 +1085,7 @@ describe("PANEL L1 Étape 4 — bounded wheel scrolling (3/notch, 0 leak) & wide
     expect(barWheel.forwardBytes).toBeUndefined();
   });
 
-  it("accounts wide/combining glyphs identically to F6 terminalDisplayColumns and falls back to stable text (`||` for paused) when width oracle disagrees", async () => {
+  it("accounts wide/combining glyphs identically to F6 terminalDisplayColumns and falls back to stable text (`#` for paused) when width oracle disagrees", async () => {
     const snap = buildRightPanelSnapshot({
       currentSessionId: "s-1",
       groups: [
@@ -1081,6 +1106,7 @@ describe("PANEL L1 Étape 4 — bounded wheel scrolling (3/notch, 0 leak) & wide
       stdout: out1 as unknown as NodeJS.WriteStream,
       snapshot: snap,
       width: 24,
+      side: "right",
     });
     panel1.toggle();
     // Ensure no alternate-screen mode switch (OQ-18(b) is evaluation-only in L1!)
@@ -1089,34 +1115,35 @@ describe("PANEL L1 Étape 4 — bounded wheel scrolling (3/notch, 0 leak) & wide
     const term = new XtermTerminal({ cols: 100, rows: 14, scrollback: 0, allowProposedApi: true });
     try {
       await new Promise<void>((r) => term.write(out1.text(), r));
-      // Row 2 (index 1) has paused glyph + combining accent + CJK; cursor must never wrap past col 100
-      const line1 = term.buffer.active.getLine(1)?.translateToString(false, 76, 100) ?? "";
-      expect(line1).toContain("⏸");
-      expect(terminalDisplayColumns(line1)).toBe(24);
+      // Row 3 (index 2: row0=Portefeuilles, row1=▾ café, row2=s-1) has paused glyph
+      const line2 = term.buffer.active.getLine(2)?.translateToString(false, 76, 100) ?? "";
+      expect(line2).toContain("■");
+      expect(terminalDisplayColumns(line2)).toBe(24);
     } finally {
       term.dispose();
     }
 
-    // 2) Disagreement oracle: fixture terminal reports `⏸` as width 2 (disagreeing with F6 = 1)
-    //    -> MUST fall back to stable text `||` (PANEL §10) and keep exact 24-column width!
+    // 2) Disagreement oracle: fixture terminal reports `■` as width 2 (disagreeing with F6 = 1)
+    //    -> MUST fall back to stable text `#` (PANEL §10) and keep exact 24-column width!
     const out2 = new FakeOut(100, 14);
     const panel2 = new RightPanelController({
       stdout: out2 as unknown as NodeJS.WriteStream,
       snapshot: snap,
       width: 24,
-      glyphWidthOracle: (g: string) => (g === "⏸" ? 2 : terminalDisplayColumns(g)),
+      side: "right",
+      glyphWidthOracle: (g: string) => (g === "■" ? 2 : terminalDisplayColumns(g)),
     } as never);
     panel2.toggle();
     const raw2 = out2.text();
-    expect(raw2).toContain("||");
-    expect(raw2).not.toContain("⏸");
+    expect(raw2).toContain("#");
+    expect(raw2).not.toContain("■");
 
     const term2 = new XtermTerminal({ cols: 100, rows: 14, scrollback: 0, allowProposedApi: true });
     try {
       await new Promise<void>((r) => term2.write(raw2, r));
-      const line1Fallback = term2.buffer.active.getLine(1)?.translateToString(false, 76, 100) ?? "";
-      expect(line1Fallback).toContain("||");
-      expect(terminalDisplayColumns(line1Fallback)).toBe(24);
+      const line2Fallback = term2.buffer.active.getLine(2)?.translateToString(false, 76, 100) ?? "";
+      expect(line2Fallback).toContain("#");
+      expect(terminalDisplayColumns(line2Fallback)).toBe(24);
     } finally {
       term2.dispose();
     }

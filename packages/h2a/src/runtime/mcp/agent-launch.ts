@@ -1,3 +1,4 @@
+import { isSystemTempPath, NO_HOST_TEMP_POLICY, scopedLaunchEnv } from "../scoped-temp.mjs";
 import { digest as argumentsDigest } from "../handover/wire.js";
 import {
   MutationLockUnavailableError,
@@ -65,6 +66,13 @@ export type H2aRunEffort = (typeof H2A_RUN_EFFORTS)[number] | "max";
 export const H2A_RUN_GATEWAYS = ["auto", "required", "off"] as const;
 export type H2aRunGateway = (typeof H2A_RUN_GATEWAYS)[number];
 export const H2A_RUN_API_VERSION = "h2a.run/v1";
+/** A headless Vibe build needs an hour of real work, not a smoke-test budget. */
+export const H2A_RUN_DEFAULT_MAX_DURATION_MS = 60 * 60_000;
+/** Hard ceiling: the runtime refuses anything longer. */
+export const H2A_RUN_MAX_DURATION_MS = 180 * 60_000;
+/** Idle watchdog default and common ceiling, shared with the runtime validator. */
+export const H2A_RUN_DEFAULT_IDLE_MS = 120_000;
+export const H2A_RUN_MAX_IDLE_MS = 899_999;
 
 export type H2aRunRequest = {
   /** Private participant seam, never accepted from MCP arguments. */
@@ -77,6 +85,9 @@ export type H2aRunRequest = {
   gateway: H2aRunGateway;
   headless: boolean;
   h2aSidecar: boolean;
+  idleTimeoutMs?: number;
+  /** Headless Vibe total budget; independent of the idle stall watchdog. */
+  maxDurationMs?: number;
   /** Claude-under-gateway only: opt into bare mode; omitted keeps native tools. */
   bare?: boolean;
   agent?: string;
@@ -106,6 +117,8 @@ const ALLOWED_KEYS = new Set([
   "gateway",
   "headless",
   "h2aSidecar",
+  "idleTimeoutMs",
+  "maxDurationMs",
   "bare",
   "agent",
   "model",
@@ -201,6 +214,13 @@ export function validateH2aRunRequest(
 ): H2aRunRequest {
   if (!args) throw new Error("h2a_run: missing arguments");
   const unknown = Object.keys(args).filter((key) => !ALLOWED_KEYS.has(key));
+  // Muse accepts no passthrough launch arguments or isolation policy.
+  const museIsolationField = /^(?:args|argv|extraargs|(?:disable|no)?(?:sandbox|(?:outer)?isolation)|sandboxnetwork|disableapproval|yolo)$/i;
+  if (args.profile === "muse" && unknown.some(key => museIsolationField.test(key.replace(/[-_]/g, "")))) {
+    throw Object.assign(new Error("h2a_run: Muse isolation settings are owned by the h2a supervisor"), {
+      code: "muse-sandbox-violation",
+    });
+  }
   if (unknown.length > 0) {
     throw new Error(`h2a_run: unknown field(s): ${unknown.join(", ")}`);
   }
@@ -230,6 +250,9 @@ export function validateH2aRunRequest(
   if (!isAbsolute(rawWorkspace)) {
     throw new Error("h2a_run: 'workspace' must be absolute");
   }
+  if (isSystemTempPath(rawWorkspace)) {
+    throw new Error(`h2a_run: durable agent workspaces may not be under the OS temporary directory (/tmp is refused). ${NO_HOST_TEMP_POLICY}`);
+  }
   let workspace: string;
   let root: string;
   try {
@@ -245,7 +268,7 @@ export function validateH2aRunRequest(
     throw new Error("h2a_run: workspace must stay within the MCP startup workspace");
   }
   if (isOsTemporaryPath(workspace)) {
-    throw new Error("h2a_run: durable agent workspaces may not be under the OS temporary directory");
+    throw new Error(`h2a_run: durable agent workspaces may not be under the OS temporary directory. ${NO_HOST_TEMP_POLICY}`);
   }
 
   const gateway = args.gateway ?? "auto";
@@ -278,9 +301,15 @@ export function validateH2aRunRequest(
       "h2a_run: gateway 'required' is unsupported for vibe (vibe talks to the Mistral provider directly, not the Anthropic-compatible llm-mesh)",
     );
   }
-  const headless = args.headless ?? false;
+  // Vibe only turns headless for an explicit build role. Without a role the
+  // caller asked for a plain detached session and keeps the interactive
+  // default: the implicit switch made a re-attachable CLI resume impossible.
+  const headless = args.headless ?? (profile === "vibe" && args.role === "build");
   if (typeof headless !== "boolean") {
     throw new Error("h2a_run: 'headless' must be boolean");
+  }
+  if (profile === "vibe" && headless && args.role !== undefined && args.role !== "build") {
+    throw new Error("h2a_run: headless Vibe is reserved for delegated builds");
   }
   const h2aSidecar = args.h2aSidecar ?? !headless;
   if (typeof h2aSidecar !== "boolean") {
@@ -288,6 +317,19 @@ export function validateH2aRunRequest(
   }
   if (headless && h2aSidecar) {
     throw new Error("h2a_run: headless sessions cannot keep an h2a sidecar");
+  }
+  const idleTimeoutMs = args.idleTimeoutMs;
+  if (idleTimeoutMs !== undefined && (profile !== "vibe" || !headless || typeof idleTimeoutMs !== "number" ||
+      !Number.isSafeInteger(idleTimeoutMs) || idleTimeoutMs < 1_000 || idleTimeoutMs > H2A_RUN_MAX_IDLE_MS)) {
+    throw new Error(`h2a_run: 'idleTimeoutMs' requires headless Vibe and an integer between 1000 and ${H2A_RUN_MAX_IDLE_MS}`);
+  }
+  const maxDurationMs = args.maxDurationMs;
+  if (maxDurationMs !== undefined && (profile !== "vibe" || !headless || typeof maxDurationMs !== "number" ||
+      !Number.isSafeInteger(maxDurationMs) || maxDurationMs < 1)) {
+    throw new Error("h2a_run: 'maxDurationMs' requires headless Vibe and a positive integer number of milliseconds");
+  }
+  if (typeof maxDurationMs === "number" && maxDurationMs > H2A_RUN_MAX_DURATION_MS) {
+    throw new Error(`h2a_run: 'maxDurationMs' ${maxDurationMs} exceeds the ${H2A_RUN_MAX_DURATION_MS} ms (180 minute) ceiling`);
   }
   const bare = args.bare;
   if (bare !== undefined && typeof bare !== "boolean") {
@@ -312,7 +354,7 @@ export function validateH2aRunRequest(
     const rawEffort = effort as string | undefined;
     effort = normalizeAgyEffort(rawEffort, model);
     model = resolveAgyModel(model, rawEffort ?? (effort as string | undefined));
-  } else {
+  } else if (profile !== "vibe" || !headless) {
     model = resolveLaunchModelAlias(model);
   }
   if (
@@ -340,6 +382,8 @@ export function validateH2aRunRequest(
     gateway: gateway as H2aRunGateway,
     headless,
     h2aSidecar,
+    ...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {}),
+    ...(maxDurationMs !== undefined ? { maxDurationMs } : {}),
     ...(bare !== undefined ? { bare } : {}),
     ...(agent !== undefined ? { agent } : {}),
     ...(model !== undefined ? { model } : {}),
@@ -347,6 +391,32 @@ export function validateH2aRunRequest(
     ...(role !== undefined ? { role: role as H2aRunRequest["role"] } : {}),
     ...(allowClaudeBuild !== undefined ? { allowClaudeBuild: allowClaudeBuild as boolean } : {}),
     ...(outputFile !== undefined ? { outputFile: outputFile as string } : {}),
+  };
+}
+
+/**
+ * The caller omits `maxDurationMs` on most launches, so the request has to
+ * carry the limit that will actually apply: the runtime default for a headless
+ * build. Omitting it would leave a poll unable to report the real budget.
+ */
+function withEffectiveDuration(request: H2aRunRequest): H2aRunRequest {
+  if (request.profile !== "vibe" || !request.headless || request.maxDurationMs !== undefined) return request;
+  return { ...request, maxDurationMs: H2A_RUN_DEFAULT_MAX_DURATION_MS };
+}
+
+/**
+ * The limits block of a headless Vibe run. The launcher publishes it on the
+ * `launching` receipt already, so a poll answered while the runtime is still
+ * starting reports the same budget as the started receipt and the final
+ * result.json instead of an absent field.
+ */
+export function vibeRunLimits(request: H2aRunRequest): Record<string, number> | undefined {
+  if (request.profile !== "vibe" || !request.headless) return undefined;
+  const effective = withEffectiveDuration(request);
+  return {
+    maxDurationMs: effective.maxDurationMs!,
+    effectiveMaxDurationMs: effective.maxDurationMs!,
+    idleTimeoutMs: request.idleTimeoutMs ?? H2A_RUN_DEFAULT_IDLE_MS,
   };
 }
 
@@ -388,11 +458,13 @@ export function buildH2aRunInvocation(
       ...(request.agent ? ["--agent", request.agent] : []),
       ...(request.model ? ["--model", request.model] : []),
       ...(request.effort ? ["--effort", request.effort] : []),
-      ...(request.headless ? ["--headless"] : []),
+      ...(request.headless ? ["--headless"] : request.profile === "vibe" ? ["--interactive"] : []),
       ...(request.role ? ["--role", request.role] : []),
       ...(request.allowClaudeBuild ? ["--allow-claude-build"] : []),
       ...(request.outputFile ? ["--output-file", request.outputFile] : []),
       ...(request.profile === "agy" ? ["--launch-budget-ms", String(MCP_AGY_LAUNCH_BUDGET_MS)] : []),
+      ...(request.profile === "vibe" && request.headless && request.maxDurationMs !== undefined
+        ? ["--max-duration-ms", String(request.maxDurationMs)] : []),
     ],
     cwd: request.workspace,
     input: request.prompt,
@@ -408,6 +480,11 @@ function contractResult(value: unknown, request: H2aRunRequest): unknown {
       result.version === 1 && result.state === "done" && result.exitCode === 0 &&
       result.modelSource === (request.model ? "launch-argument" : undefined) &&
       result.model === resolveAgyModel(request.model, request.effort) &&
+      (result.effectiveModel === "unknown" || result.effectiveModel === result.model)) return result;
+  if (result.kind === "h2a.run.completion" && request.profile === "muse" && request.headless &&
+      result.version === 1 && result.state === "done" && result.exitCode === 0 &&
+      result.modelSource === (request.model ? "launch-argument" : undefined) &&
+      result.model === request.model &&
       (result.effectiveModel === "unknown" || result.effectiveModel === result.model)) return result;
   const session = result.session as Record<string, unknown> | undefined;
   const expectedMode = request.headless ? "headless" : "interactive";
@@ -576,10 +653,14 @@ export function prepareH2aRunAuth(
   },
 ): { readonly env: NodeJS.ProcessEnv; readonly launchToken: string; readonly cleanup: () => void } {
   const cleanedBase = scrubSessionIdentityEnv(baseEnv);
-  const spawnEnv = ensureH2aRunEnvPath(cleanedBase, invocation.args[0] ?? "");
+  const spawnEnv = ensureH2aRunEnvPath(
+    { ...cleanedBase, H2A_LANE_CONDUCTOR: request.delegation?.delegatorInstance },
+    invocation.args[0] ?? "",
+  );
   const launchToken = request.launchAuthority?.token ?? randomUUID();
   const env: NodeJS.ProcessEnv = {
     ...spawnEnv,
+    ...scopedLaunchEnv(spawnEnv, invocation.cwd, request.name),
     [RUN_LAUNCH_TOKEN_ENV]: launchToken,
   };
   const delegatorInstance = request.delegation?.delegatorInstance?.trim();
@@ -683,6 +764,9 @@ function interpretH2aRunResult(
       if (failure.kind === "h2a.run.failure" && request.profile === "agy" &&
           failure.retrySafe === false && typeof failure.code === "string" &&
           ["agy-effort-unsupported", "agy-claude-build-requires-opt-in", "agy-claude-quota-exhausted", "agy-output-missing", "agy-model-mismatch", "agy-process-failed"].includes(failure.code)) return failure;
+      if (failure.kind === "h2a.run.failure" && request.profile === "muse" &&
+          failure.retrySafe === false && typeof failure.code === "string" &&
+          ["muse-process-failed", "muse-prompt-missing", "muse-model-mismatch", "muse-sandbox-violation", "muse-outer-isolation-failed"].includes(failure.code)) return failure;
       const prompt = failure.prompt as Record<string, unknown> | undefined;
       if (failure.kind === "h2a.run.failure" && failure.version === 1 &&
           failure.state === "provider-blocked" && failure.launchId === request.name &&
@@ -808,6 +892,7 @@ export const executeH2aRun: H2aRunExecutor = executeH2aRunWithAsyncSpawn;
 
 // Older Gemini supervisors wrote only the exit state and status. Accept the
 // exact shell receipt after the existing file-generation check on a same-name poll.
+// Muse headless completions already carry kind h2a.run.* and pass through here.
 function agyRunCompletion(value: Record<string, unknown>, model?: string): Record<string, unknown> | undefined {
   if (value.kind === "h2a.run.failure" || value.kind === "h2a.run.completion") return value;
   const { exitCode } = value;
@@ -817,6 +902,11 @@ function agyRunCompletion(value: Record<string, unknown>, model?: string): Recor
   if (exitCode === 0) return { ...value, kind: "h2a.run.completion", version: 1 };
   return { ...value, kind: "h2a.run.failure", version: 1,
     code: "agy-process-failed", error: `AGY exited with code ${exitCode}`, retrySafe: false };
+}
+
+function headlessRunCompletion(value: Record<string, unknown>): Record<string, unknown> | undefined {
+  if (value.kind === "h2a.run.failure" || value.kind === "h2a.run.completion") return value;
+  return undefined;
 }
 
 /** Server lifetime registry: a caller cancellation never owns the runtime. */
@@ -830,6 +920,9 @@ export function createH2aRunLauncher(
   const argumentsByName = new Map<string, string>();
   return request => {
     const agyHeadless = request.profile === "agy" && request.headless;
+    const museHeadless = request.profile === "muse" && request.headless;
+    const vibeHeadless = request.profile === "vibe" && request.headless;
+    const runOnceHeadless = agyHeadless || museHeadless || vibeHeadless;
     const { launchAuthority: _authority, ...initialArguments } = request;
     const digest = argumentsDigest(initialArguments);
     const existing = launches.get(request.name);
@@ -837,7 +930,7 @@ export function createH2aRunLauncher(
       if (argumentsByName.get(request.name) !== digest) throw new Error("launch_arguments_conflict");
       // A run-once launch outlives the initial MCP response. Read its durable
       // completion on polling; never launch again or return stale "started".
-      if (agyHeadless && existing.state === "started") {
+      if (runOnceHeadless && existing.state === "started") {
         const resultPath = (existing.result as { path?: unknown } | undefined)?.path;
         if (typeof resultPath === "string") try {
           // Bind bytes and freshness to the same inode: a supervisor publishes
@@ -848,9 +941,13 @@ export function createH2aRunLauncher(
             const previous = previousResults.get(request.name);
             const unchanged = previous && previous.dev === current.dev && previous.ino === current.ino &&
               previous.mtimeMs === current.mtimeMs && previous.ctimeMs === current.ctimeMs && previous.size === current.size;
-            const completed = unchanged ? undefined : agyRunCompletion(JSON.parse(readFileSync(fd, "utf8")), request.model);
+            const completed = unchanged ? undefined : (!agyHeadless
+              ? headlessRunCompletion(JSON.parse(readFileSync(fd, "utf8")))
+              : agyRunCompletion(JSON.parse(readFileSync(fd, "utf8")), request.model));
             if (completed) {
-              const final = { ...completed, launchId: request.name, result: existing.result, logs: existing.logs };
+              const previousLimits = existing.limits;
+              const final = { ...completed, launchId: request.name, result: existing.result, logs: existing.logs,
+                ...(previousLimits !== undefined ? { limits: previousLimits } : {}) };
               launches.set(request.name, final);
               return final;
             }
@@ -860,9 +957,14 @@ export function createH2aRunLauncher(
       return existing;
     }
     argumentsByName.set(request.name, digest);
-    const launching = { state: "launching", launchId: request.name, retrySafe: false };
+    // Limits are known from the request alone, so they are on the very first
+    // status a second call can observe, not only on the started receipt.
+    const limits = vibeRunLimits(request);
+    const launching = { state: "launching", launchId: request.name, retrySafe: false,
+      ...(limits ? { limits } : {}) };
     const canonicalResultPath = join(request.workspace, ".h2a", "runs", request.name, "result.json");
-    if (agyHeadless) {
+    if (runOnceHeadless && !vibeHeadless) {
+      // Vibe reserves its run directory exclusively, including across handover.
       // Compare file generations, never filesystem timestamps with Date.now():
       // a newly written inode can legitimately lag the wall clock on Linux.
       try { previousResults.set(request.name, statSync(canonicalResultPath)); }
@@ -873,7 +975,7 @@ export function createH2aRunLauncher(
       const current = result && typeof result === "object" ? result as Record<string, unknown>
         : { error: "h2a_run: launcher returned no structured result", state: "unknown", launchId: request.name, retrySafe: false };
       const resultPath = (current.result as { path?: unknown } | undefined)?.path;
-      if (agyHeadless &&
+      if (runOnceHeadless &&
           current.state === "started" && typeof resultPath === "string" && resultPath !== canonicalResultPath) {
         // An injected executor's custom path is first known at handoff. Treat
         // any file already there as its baseline; an already finished executor
@@ -970,9 +1072,12 @@ export function handleH2aRun(
     const base = validateH2aRunRequest(args, workspaceRoot);
     // Provenance comes from the local MCP server's own auto-opened session,
     // never from a tool argument that a caller could merely assert.
-    const request: H2aRunRequest = delegation
+    if (base.profile === "vibe" && base.headless && !delegation) {
+      throw new Error("h2a_run: headless Vibe requires an authenticated conductor or swarm attachment");
+    }
+    const request: H2aRunRequest = withEffectiveDuration(delegation
       ? { ...base, delegation }
-      : base;
+      : base);
     const result = execute(request);
     if (result instanceof Promise) return result.then(value => value as Record<string, unknown>, error =>
       ({ error: error instanceof Error ? error.message : String(error) }));

@@ -1,11 +1,15 @@
 {
   "name": "@sentropic/h2a-runtime",
-  "version": "0.98.11",
+  "version": "0.98.12-rc.13",
   "type": "module",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./scoped-temp": {
+      "types": "./dist/scoped-temp.d.mts",
+      "import": "./dist/scoped-temp.mjs"
     },
     "./status": {
       "types": "./dist/status-projection.d.ts",
@@ -27,6 +31,10 @@
       "types": "./dist/session-archive-alerts.d.ts",
       "import": "./dist/session-archive-alerts.js"
     },
+    "./conductor-trust": {
+      "types": "./dist/trust-cli.d.ts",
+      "import": "./dist/trust-cli.js"
+    },
     "./trust-alerts": {
       "types": "./dist/trust-alerts.d.ts",
       "import": "./dist/trust-alerts.js"
@@ -43,9 +51,10 @@
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
     "commander": "^15.0.0",
+    "eventsource-parser": "^3.1.1",
     "hono": "^4.13.16",
     "node-pty": "^1.1.0",
-    "ws": "^8.20.1"
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@types/node": "^22.19.18",

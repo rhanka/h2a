@@ -13,8 +13,7 @@
  *  - codex / gemini / agy → NOT in the env; read the provider's on-disk
  *    transcript/cache, matched by cwd (codex rollout `payload.cwd`, gemini
  *    `.project_root`, agy `last_conversations.json`).
- *  - none found → `{ source: "none" }`; the caller mints a UUID keyed by the
- *    agent's keypair fingerprint (so reconnect-same-key reclaims, new-key mints).
+ *  - none found → `{ source: "none" }`; the caller can mint an unbound identity.
  *
  * The per-host *dispatch* is pure and tested with injected `readers`; the real
  * filesystem scans live in `defaultProviderSessionReaders`.
@@ -46,6 +45,29 @@ export interface ResolveProviderSessionInput {
   readonly readers: ProviderSessionReaders;
 }
 
+/** Historical workspace-scoped hint, which cannot identify a conversation. */
+export function isFallbackProviderSessionId(id: string): boolean {
+  return id.startsWith("fallback:");
+}
+
+/** The launch-owned reader and the provider's MCP child share this binding. */
+export function readNativeLaunchPresence(host: string, env: ProviderSessionReaders["env"]) {
+  const profile = host.toLowerCase();
+  if (!["codex", "muse", "agy", "vibe"].includes(profile)) return undefined;
+  const name = env("H2A_NATIVE_PRESENCE_NAME");
+  const binding = env("H2A_NATIVE_PRESENCE_BINDING");
+  if (!name?.trim() || !binding?.startsWith(`${profile}:`) ||
+      !env("H2A_NATIVE_PTY_SESSION")?.startsWith("h2a-")) return undefined;
+  const id = binding.slice(profile.length + 1);
+  if (id.startsWith("resume:")) {
+    const resumeId = id.slice("resume:".length);
+    if (!resumeId.trim() || resumeId.length > 256 || /[\u0000-\u001f\u007f]/u.test(resumeId)) return undefined;
+    return { name, resumeId };
+  }
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)) return undefined;
+  return { name, bindingId: `native-launch:${id}` };
+}
+
 /**
  * Resolve the provider's native session id for `host` (a routing hint for
  * de-collision). Total — never throws; an unknown host or an absent source
@@ -53,6 +75,10 @@ export interface ResolveProviderSessionInput {
  */
 export function resolveProviderSession(input: ResolveProviderSessionInput): ProviderSession {
   const { host, cwd, readers } = input;
+  // The explicit conversation id belongs to both attachments. Looking up
+  // the newest transcript by cwd on resume can select a different thread.
+  const resumeId = readNativeLaunchPresence(host, readers.env)?.resumeId;
+  if (resumeId !== undefined) return { providerSessionId: resumeId, source: "env" };
   switch (host) {
     case "claude": {
       const id = readers.env("CLAUDE_CODE_SESSION_ID");

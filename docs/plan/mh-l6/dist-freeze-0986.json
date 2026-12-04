@@ -421,19 +421,19 @@
     },
     {
       "name": "native-host.js",
-      "local": "43a1ff2540938339",
+      "local": "99d19f2664e541ff",
       "published": "91ea3d984755a64e",
       "outcome": "differing"
     },
     {
       "name": "native-terminal/op.js",
-      "local": "cb1f369b65bcca63",
+      "local": "235ee70f20569fb8",
       "published": "e0f4efc4318ef16d",
       "outcome": "differing"
     },
     {
       "name": "native-terminal/process.js",
-      "local": "d3e295db35de66e7",
+      "local": "01f9b65fcb4d81af",
       "published": "328df5a1668cba5e",
       "outcome": "differing"
     },
@@ -445,13 +445,13 @@
     },
     {
       "name": "native-terminal/journal.js",
-      "local": "2e28ec527e52c1d1",
+      "local": "6c3c94bd75345dba",
       "published": "f7af111f70bcbf67",
       "outcome": "differing"
     }
   ],
   "localCounts": {
-    "runtimeDist": 746,
+    "runtimeDist": 802,
     "upgradeClosure": 100
   },
   "regen": "MH_L5_ARTIFACTS=$root node scripts/mh-l6-e3c-freeze.mjs (after deliberate local dist change only)"

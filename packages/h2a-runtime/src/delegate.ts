@@ -1,3 +1,4 @@
+import { assertWorkPath, scopedLaunchEnv, scopedTempPath } from "./scoped-temp.mjs";
 /**
  * `h2a delegate <type> "<task>"` — P1 of cross-type agent delegation.
  *
@@ -45,7 +46,7 @@ const DELEGATE_BIN: Readonly<Record<DelegateType, string>> = {
 };
 
 const CLAUDE_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
-const MUSE_EFFORTS = new Set(["low", "medium", "high", "xhigh"]);
+const MUSE_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
 
 /** Refuse an effort the selected CLI cannot honor instead of dropping it. */
 export function assertDelegateEffort(
@@ -60,7 +61,7 @@ export function assertDelegateEffort(
     throw new Error("invalid Codex effort (use low|medium|high|xhigh|max)");
   }
   if (type === "muse" && !MUSE_EFFORTS.has(effort)) {
-    throw new Error("invalid Muse effort (use low|medium|high|xhigh)");
+    throw new Error("invalid Muse effort (use low|medium|high|xhigh|max)");
   }
 }
 
@@ -113,6 +114,32 @@ export function assertSafeName(name: string): void {
   }
 }
 
+/**
+ * Links recorded on a delegated job (`h2a delegate`):
+ *  - `callbackTo`: the h2a instance to notify on done (`--on-done`, else `--parent`);
+ *  - `delegatorTmuxSession`: the exact session that runs the delegating process,
+ *    tmux first, else the native PTY host (`H2A_NATIVE_PTY_SESSION`); recorded
+ *    only with an explicit callback owner, never inferred from a job name or cwd;
+ *  - `parent` (inc5-5 gap 5): written in every case, inside or outside tmux:
+ *    the explicit `--parent`, else the exact delegating session. The panel
+ *    lists a job under its conductor through this link.
+ */
+export function resolveDelegateLinks(
+  opts: { parent?: string | undefined; onDone?: string | undefined },
+  current: { tmuxSession?: string | undefined; nativeSession?: string | undefined },
+): { callbackTo?: string; delegatorTmuxSession?: string; parent?: string } {
+  const callbackTo = opts.onDone ?? opts.parent;
+  const delegatorSession = current.tmuxSession ?? current.nativeSession;
+  const parent = opts.parent ?? delegatorSession;
+  return {
+    ...(callbackTo !== undefined ? { callbackTo } : {}),
+    ...(callbackTo !== undefined && delegatorSession !== undefined
+      ? { delegatorTmuxSession: delegatorSession }
+      : {}),
+    ...(parent !== undefined ? { parent } : {}),
+  };
+}
+
 export function isDelegateType(value: string): value is DelegateType {
   return value === "claude" || value === "codex" || value === "agy" || value === "muse" || value === "vibe";
 }
@@ -124,8 +151,9 @@ export function isDelegateType(value: string): value is DelegateType {
  *    initial prompt (claude/codex/agy/muse all accept a bare positional prompt —
  *    `muse [PROMPT]`);
  *  - headless: a run-once-exit print mode — claude `-p`, codex `exec`,
- *    muse `exec <task>` (positional prompt IS the documented exec contract,
- *    unlike `h2a run`'s no-prompt-in-argv rule which rejects headless muse).
+ *    muse `exec <task>` (positional prompt IS the documented exec contract
+ *    on this delegate surface; `h2a run` instead uses the sanctioned
+ *    `--prompt-file` headless contract so the prompt stays out of argv).
  *    agy has no confirmed headless mode (design R3), so headless agy throws.
  *
  * Returns `{ command, args }` where args ends with the task token.
@@ -161,7 +189,9 @@ export function buildDelegateArgs(
     case "codex":
       return { command, args: [...modelFlags, "exec", task] };
     case "muse":
-      return { command, args: [...modelFlags, "exec", task] };
+      // Muse parses options before `exec` as top-level TUI options and then
+      // takes `exec` as the prompt: every exec option follows the subcommand.
+      return { command, args: ["exec", ...modelFlags, task] };
     case "vibe":
       // Verified against `vibe --help`: `-p, --prompt [TEXT]` is the documented
       // one-shot programmatic mode — the same prompt-as-trailing-argv-token
@@ -659,6 +689,7 @@ function defaultWhich(bin: string): string | undefined {
   const r = spawnSync("sh", ["-lc", `command -v ${bin}`], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
+    env: { ...process.env, ...scopedLaunchEnv(process.env, process.cwd(), "delegate") },
   });
   const out = r.status === 0 ? r.stdout.trim() : "";
   return out.length > 0 ? out : undefined;
@@ -681,26 +712,24 @@ export function runTrackMirror(
     }
     const bin = resolveTrackBin();
     if (!bin) return false;
-    spawnSync(bin.command, [...bin.prefix, ...args], { cwd, stdio: "ignore" });
+    spawnSync(bin.command, [...bin.prefix, ...args], { cwd, env: { ...process.env, ...scopedLaunchEnv(process.env, cwd, "delegate") }, stdio: "ignore" });
     return true;
   } catch {
     return false;
   }
 }
 
-/** Per-job directory under the ORIGIN cwd (where worktree + logs live).
- *
- * Worktrees are intentionally kept in the workspace-local .h2a tree (gitignored),
- * never in the system /tmp tmpfs. /tmp is RAM on common developer hosts and large
- * worktrees there can starve the machine; keeping them under .h2a preserves the
- * existing hidden workspace scratch convention while making it h2a-owned.
- */
-export function jobDir(originCwd: string, jobId: string): string {
-  return join(originCwd, ".h2a", "jobs", jobId);
+/** Durable local worktree and result directory, isolated per delegated job. */
+export function jobDir(originCwd: string, jobId: string, scratchpad = process.env.H2A_SESSION_SCRATCHPAD): string {
+  return scopedTempPath(originCwd, jobId, scratchpad);
 }
 
-function isUnderSystemTmp(path: string): boolean {
-  return path === "/tmp" || path.startsWith("/tmp/");
+/** Read artifact paths from current and pre-scoped local jobs. */
+export function jobArtifactPath(originCwd: string, jobId: string, file: "output.log" | "result.json", scratchpad?: string): string {
+  const current = assertWorkPath(join(jobDir(originCwd, jobId, scratchpad), file));
+  if (existsSync(current)) return current;
+  const legacy = assertWorkPath(join(originCwd, ".h2a", "jobs", jobId, file));
+  return existsSync(legacy) ? legacy : current;
 }
 
 export type JobResult = { state: "done" | "failed"; exitCode: number };
@@ -715,18 +744,23 @@ export function readJobResult(
   originCwd: string,
   jobId: string,
   read: (p: string) => string = (p) => readFileSync(p, "utf8"),
+  scratchpad?: string,
 ): JobResult | undefined {
-  const path = join(jobDir(originCwd, jobId), "result.json");
+  let current: string;
   try {
-    const parsed = JSON.parse(read(path)) as Partial<JobResult>;
-    if (
-      (parsed.state === "done" || parsed.state === "failed") &&
-      typeof parsed.exitCode === "number"
-    ) {
-      return { state: parsed.state, exitCode: parsed.exitCode };
-    }
+    current = join(jobDir(originCwd, jobId, scratchpad), "result.json");
   } catch {
-    // missing / unreadable / malformed → no result yet
+    return undefined;
+  }
+  for (const path of [current, join(originCwd, ".h2a", "jobs", jobId, "result.json")]) {
+    try {
+      const parsed = JSON.parse(read(assertWorkPath(path))) as Partial<JobResult>;
+      if ((parsed.state === "done" || parsed.state === "failed") && typeof parsed.exitCode === "number") {
+        return { state: parsed.state, exitCode: parsed.exitCode };
+      }
+    } catch {
+      // Missing, unreadable or malformed result.
+    }
   }
   return undefined;
 }
@@ -744,6 +778,7 @@ function defaultIsGitRepo(cwd: string): boolean {
     cwd,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
+    env: { ...process.env, ...scopedLaunchEnv(process.env, cwd, "delegate") },
   });
   return r.status === 0 && r.stdout.trim() === "true";
 }
@@ -753,7 +788,7 @@ function defaultRunGit(
   args: ReadonlyArray<string>,
   cwd: string,
 ): { status: number | null } {
-  const r = spawnSync(cmd, [...args], { cwd, stdio: "inherit" });
+  const r = spawnSync(cmd, [...args], { cwd, env: { ...process.env, ...scopedLaunchEnv(process.env, cwd, "delegate") }, stdio: "inherit" });
   return { status: r.status };
 }
 
@@ -792,6 +827,9 @@ export async function retainBeforeJobRemoval(
 export type ResolveCwdOpts = {
   /** Explicit cwd override (`--cwd`): used as-is, no worktree. */
   explicitCwd?: string;
+  scratchpad?: string;
+  /** Journals the create intent before the checkout. True adopts the checkout a prior attempt journaled. */
+  intent?: (jobId: string, worktree: string) => boolean;
   isGitRepo?: GitProbe;
   runGit?: Runner;
   mkdir?: (p: string) => void;
@@ -808,7 +846,7 @@ export type ResolvedCwd = {
  * Decide WHERE the job runs and create isolation if warranted:
  *  - `--cwd <path>` → that path, as-is (caller owns isolation).
  *  - else if the origin cwd is a git repo → a dedicated worktree at
- *    `<originCwd>/.h2a/jobs/<jobId>/wt` (workspace-local, gitignored; never /tmp),
+ *    `<repo>/tmp/.h2a-tmp/<jobId>/wt` (workspace-local, gitignored; never /tmp),
  *    so concurrent jobs never clobber the working tree; the single-writer guard
  *    only protects the `.jsonl`.
  *  - else → the origin cwd, as-is (non-repo: nothing to isolate cheaply).
@@ -822,20 +860,17 @@ export function resolveJobCwd(
   opts: ResolveCwdOpts = {},
 ): ResolvedCwd {
   if (opts.explicitCwd !== undefined) {
+    assertWorkPath(opts.explicitCwd);
     return { runCwd: opts.explicitCwd, isolated: false };
   }
+  assertWorkPath(originCwd);
   const isRepo = (opts.isGitRepo ?? defaultIsGitRepo)(originCwd);
   if (!isRepo) return { runCwd: originCwd, isolated: false };
-  if (isUnderSystemTmp(originCwd)) {
-    throw new Error(
-      `refusing to create an automatic h2a worktree under /tmp for job ${jobId} — ` +
-        `run h2a from a real workspace/repo so isolation can live under .h2a, or pass --cwd explicitly`,
-    );
-  }
-
-  const dir = jobDir(originCwd, jobId);
-  const wt = join(dir, "wt");
+  const dir = jobDir(originCwd, jobId, opts.scratchpad);
+  const wt = assertWorkPath(join(dir, "wt"));
   (opts.mkdir ?? ((p) => mkdirSync(p, { recursive: true })))(dir);
+  // A replayed intent adopts its checkout: a retry never allocates a second lane.
+  if (opts.intent?.(jobId, wt)) return { runCwd: wt, isolated: true };
   const run = opts.runGit ?? defaultRunGit;
   // Detached worktree on current HEAD — a fresh, independent file tree.
   const r = run("git", ["worktree", "add", "--detach", wt, "HEAD"], originCwd);

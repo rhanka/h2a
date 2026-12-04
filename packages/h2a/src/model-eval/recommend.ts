@@ -133,8 +133,9 @@ function gatewayFor(profile: ModelEvalProfile): "auto" | "required" | "off" {
 }
 
 function headlessFor(profile: ModelEvalProfile): boolean {
-  // muse/vibe reject headless launches (verified: no stdin prompt contract).
-  return profile !== "muse" && profile !== "vibe";
+  // Vibe rejects headless launches (vibe -p takes the prompt as argv).
+  // Muse headless is sanctioned via --prompt-file + --json + --approval-mode never.
+  return profile !== "vibe";
 }
 
 /**

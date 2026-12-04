@@ -59,48 +59,61 @@ Do not duplicate `present-decision`'s owner-criteria table or self-audit here; f
   `readability.glossary` with a meaning the owner understands. The renderers show
   this glossary. Each definition must stand alone in plain words, with no
   self-reference or other code, even one defined elsewhere in the glossary.
-- Enforce the 11/11 anti-wall-of-text rules: put the essential point first
-  (plain guidance, never an imposed opening label); keep each prose
-  cell or lead-and-bullet block, question block and option block to at most 60
-  words; keep each sentence to at most 22 words and one idea (no `;`, no `(...)`,
-  at most one `:`, and no inline enumeration); never place ULIDs, SHA hashes,
-  internal lot/AC codes or raw digit counts in prose, even if listed in
-  `glossary` (`ownerRequestQuote` is exempt as verbatim).
+- Give each section a descriptive Markdown heading. Use a short subheading or
+  a bold lead when a paragraph needs a title. Develop one point across 2
+  connected sentences, with a 3rd when it adds a condition or consequence.
+  Use bullets for distinct items and bold for the fact or choice to find again.
+- Write quantities, dates, durations and percentages in digits, with units.
+  Put the essential point first in your own words. Choose headings and leads
+  for the subject. No opening label is required.
+- Focus's mobile profile C allows 20 words per sentence, 60 per paragraph
+  or individual list item and 3 sentences per paragraph. Aim for 2 sentences.
+  An introductory paragraph and each bullet have independent budgets. Use
+  profile B in explanatory annexes (25 words per sentence, 80 per block,
+  3 sentences per paragraph, aim for 20 words per sentence). Table cells
+  each have their own budget. Keep conditions that affect the choice beside it.
+- Choose punctuation for meaning. Keep opaque identifiers and hashes in
+  structured references. Preserve the owner's quotation exactly.
 - On `prose` and `question` sections, optional `inputs[]` (`{ ref, kind, label? }`,
   non-blank strings, `label` ≤ 12 words and ≤ 100 characters) declare prerequisite
   artefacts with unique `ref` values (including across a linked `prose` and
   `question` sharing `prose.questionId === question.id`), and optional
-  `completionCriterion` states a short verifiable exit condition (1 sentence, ≤ 22 words, ≤ 160 characters).
-- A `diagram` section supports either inline mode (`syntax` + `source`, optional
-  `diagramType` and `scene`) or reference mode (`sourceRef` + `renderComponent`,
-  mutually exclusive with `source`, `syntax` and `scene`). Reference diagrams are
-  resolved by the host `diagramResolver`; offline standalone exports bundle inline
-  diagrams only.
+  `completionCriterion` states a short verifiable exit condition (1 sentence within the active limit, ≤ 160 characters).
+- Put the first diagram before the first question. Place it first in `sections`
+  or immediately after a single opening prose section.
+- Show components, architecture or deployment with `archimate@2` or
+  `generic@2`. Use `process@1` for supplementary workflows when the order
+  of steps matters. Focus refuses a decision dossier with a `process@1`
+  diagram unless the dossier also shows architecture.
+- In a portable `diagram` section, supply `kind`, `id`, `targetRef`, a one-sentence
+  `alt`, and a diagram-core semantic document in `scene`. The Focus 0.6 inline
+  envelope also requires `syntax: "mermaid"` and a non-empty `source`. Use a
+  textual fallback for other readers. The portable renderer reads `scene`.
+  A host can resolve a reference section with `sourceRef` and `renderComponent`.
 
-### Choose the right `diagramType` for every diagram section
+### Author a diagram-core scene
 
-| Content | `diagramType` | Mode / DS profile | Expected rendering | Forbidden |
-| --- | --- | --- | --- | --- |
-| Ordered steps, runbook, validation circuit, CI/CD pipeline, agent loop | `workflow` | Mode A (`process@1` / `flowchart`) | Rounded centered simple boxes, clean arrows, zero component icons, zero fold buttons | Architecture component cards |
-| Normative BPMN 2.0 process | *(outside inline Focus)* | A2UI `BpmnCanvas` | Dedicated BPMN 2.0 notation | Simulating BPMN with `generic@1` |
-| Services, components, deployment, network zones, numbered flows | `architecture` | Mode A (`generic@2`, `archimate@2`, `ecosystem:*`, `flows`, or raw `flowchart` with `"diagramType": "architecture"`) | Compact r7 `v2` cards (opt-in), zones, visible links + legend | Simple process boxes without boundaries |
-| Data model, tables, PK/FK, cardinalities | `erd` | Mode A (`erd@1` / `erDiagram`, upcoming lot) | ERD tables with PK/FK rows and crow's feet | Generic cards |
-| Chronological exchanges between actors or services | `sequence` | Mode A (`sequence@1` / `sequenceDiagram`, upcoming lot) | Lifelines, sync/async/reply messages, `alt`/`loop` blocks | Flattened flowchart |
-| ETL/ELT pipeline, stores, lineage | `dataflow` | Mode A (`dataflow@1`, upcoming lot) | Pipeline steps with store cylinders and documents | Uniform cards |
-| Weighted flow distribution (volumes) | `dataflow` | Mode B (`SankeyChart`, later Focus lot) | Proportional ribbons | Unweighted flowchart |
-| Entity states, guards, retries | `lifecycle` | Mode A (`state@1` / `stateDiagram-v2`, upcoming lot) | Initial/final states and guarded transitions | Cards lacking initial/final states |
-| Classes, interfaces, attributes, inheritance | `class` | Mode A (`uml@2` / `classDiagram`, upcoming lot) | Three compartments and UML connectors | Cards without compartments |
-| Hierarchy or single-parent taxonomy | `tree` | Mode B (`TreegraphChart`, upcoming lot) | Node-link tree | Card grid |
-| Dated milestones or incident chronology | `timeline` | Mode B (`TimelineChart`, upcoming lot) | Time axis with lanes and milestones | Horizontal flowchart |
-| Nested latencies, execution trace | `waterfall` | Mode B (`TraceWaterfallChart`, upcoming lot) | Indented spans with statuses | Flat bars |
-| Cumulative numeric bridge (variances) | `waterfall` | Mode B (`WaterfallChart`, Focus only, upcoming lot) | Cumulative increase/decrease/total bars | Trace spans |
-
-Diagram authoring rules:
-1. Always declare `diagramType` on every new `diagram` section. Lot 1: the offline Focus builder accepts `diagramType` `"workflow"` and `"architecture"` only.
-2. For a `workflow`, aim for 3 to 8 steps with short labels (at most 5 words per box).
-3. If a builder warns `linear_chain_as_architecture_cards`, inspect intent and switch to `"diagramType": "workflow"` when the diagram represents steps rather than components.
-4. Untyped Mermaid `flowchart` sources without `scene` render as `workflow` (`process@1`) boxes by default; set `"diagramType": "architecture"` explicitly to retain architecture component cards.
-5. Write a standalone single-sentence `alt` description and never encode states by color alone.
+- Set `documentId` to `document:<id>`, `schemaVersion` to
+  `{ "major": 1, "minor": 1 }`, and `revision` to a nonnegative integer.
+  Declare the profile in `profileRefs`. Supply maps for `entities`, `relations`,
+  `ports`, `typeDefinitions` and `resources`, and an `extensions` array.
+  Leave unused maps empty. Omit views, positions, sizes and route coordinates.
+- Key entities by `entity:<id>` and relations by `relation:<id>`. Each record
+  carries its matching `id`, `profile`, `type` and typed `attributes`. For
+  example, use `{ "kind": "text", "value": "Reader" }` for the `name` attribute.
+  A relation adds `endpoints` whose `role` and `target` follow its profile.
+- Use `generic@1` for nodes and explicit containers. A `contains` relation
+  uses `parent` and `child`, and a `link` uses `source` and `target`.
+  Use `process@1` for steps and transitions, `erd@1` for tables and
+  relationships, and `generic@2` or `archimate@2` for architecture. The
+  architecture profiles can be combined and support optional
+  `diagram-presentation@2` and `ds-layout-hints@2` document extensions.
+- Follow the [diagram-core profiles](https://github.com/rhanka/sent-tech-design-system/tree/69769139/packages/diagram-core/src/profiles)
+  for entity and relation types, endpoint roles, and typed attributes. Use
+  `buildDossierViews` from `@sentropic/design-system-elements/dossier-views`
+  to validate and lay out the scenes. Use `mountDossier` or
+  `assembleStandaloneDossier` from the same package for live folding.
+  Use short labels and check the rendered result in the intended surface.
 
 Bad: “Ratify L06b under MH-L3? A: migrate, with a/b variants. B: defer.”
 The request, stakes, consequences and recommendation are missing; several
@@ -137,7 +150,7 @@ Use **MCP tools only** for every Focus, artifact, review, and coordination step.
   - **Decision dossier (v1, `1.2.0`):** `ref`, `subject`, `title`, `hash`, `cursor`, `readability` (`ownerRequestQuote` or `noOwnerRequest`, `stakes`, `stakesLevel`, `readingBudgetMinutes`, optional `glossary`), `sections` (`prose`, `question`, `optionSet`, `outcome`, `amendmentTrace`, `diagram`), `interactions: []`, `provenance` (`source`, `readAt`), `amendmentTrace: []`.
   - **Decision dossier with embedded evidence (v2, `2.2.0`):** same as v1 plus `schemaVersion: 2`, `sources[]` (base64 `data`, exact decoded `sha256` hex and byte `size`, frozen `origin`, plus `width`/`height`/`alt` for images), `citations[]`, `evidenceGroups[]`, and `annexes[]`.
   - **Informational report (`ReportDocument:1.1.0`):** `kind: "report"`, `schemaVersion: 2`, `sources`, `citations`, `evidenceGroups`, `annexes`, `interactions: []`, `readability`, and `sections` restricted strictly to `prose`, `diagram`, and `amendmentTrace` (no `question`, `optionSet`, or `outcome`).
-  - **Diagrams:** inline `diagram` section with `diagramType` (closed 10-value Archify classification from the table above — always declare it on new sections), `syntax: "mermaid"` (or `"plantuml"`), non-empty `source` (`flowchart LR|TB|TD` for `workflow`, `ecosystem:overview` / `ecosystem:models` / `ecosystem:knowledge` / `ecosystem:interfaces` for `architecture`), and non-empty `alt`. Untyped Mermaid `flowchart` sources render as `workflow` simple boxes; add `"diagramType": "architecture"` explicitly to retain architecture component cards.
+  - **Diagrams:** follow the diagram-core scene grammar above.
 
 ### 2. Validate through the gate
 
@@ -151,7 +164,7 @@ Use **MCP tools only** for every Focus, artifact, review, and coordination step.
   1. Call `h2a_focus_submit_build` (`{ input, output?, publish?, mode?, target?, renderer?, themeCss?, themeId? }`) — `output` writes the standalone `.html` file inside the workspace, `publish` (`{}` or `{ federation?, workspaceRef?, previousManifest?, expectedCurrentReleaseId?, title? }`) publishes the immutable `focus-dossier/1` release (`dossier.json`, `focus.manifest.json`, and derived `views.json`) via `publishFocusRelease` (`artifacts_ensure` + `artifacts_publish` on the bound Sentropic artifact surface), or pass **both** in one job. Validation runs immediately and returns `{ ok: true, jobId, state: "queued" }` right away; heavy diagram routing and rendering run in a dedicated child worker off the central event loop and survive client reconnects in central MCP mode (in direct stdio mode, closing the server cancels active jobs).
   2. Retrieve the result with `h2a_focus_build_result` (`{ jobId, waitMs? }`, bounded up to `20000` ms, default `15000` ms). If `state` is `"queued"` or `"running"`, call `h2a_focus_build_result` again with the same `jobId` until `state` is `"succeeded"` (`output`, `bytes`, `warnings`, `publish`) or `"failed"` (`error`, structured `refusals`).
 - **Offline standalone export & compatibility fallback:**
-  - `h2a_focus_submit_build({ input, output })` + `h2a_focus_build_result({ jobId })` (or bounded compatibility wrapper `h2a_focus_build({ input, output })`, which uses the same off-loop worker and returns `{ ok: true, pending: true, jobId, state, output }` instead of dropping or aborting if its bounded wait expires) builds portable offline HTML. Check the returned `warnings` array: if `linear_chain_as_architecture_cards` appears on a sequential workflow, set `"diagramType": "workflow"`.
+  - `h2a_focus_submit_build({ input, output })` + `h2a_focus_build_result({ jobId })` (or bounded compatibility wrapper `h2a_focus_build({ input, output })`, which uses the same off-loop worker and returns `{ ok: true, pending: true, jobId, state, output }` instead of dropping or aborting if its bounded wait expires) builds portable offline HTML. Check `warnings` for DS layout refusals and correct the affected scenes before publication.
 - **Central / bound publication rules (`h2a_focus_submit_build` with `publish`):**
   - **Announce federation and space first:** before the first publication of a dossier, explicitly tell the owner which federation and space/workspace will receive it. Never publish without an explicit session and space binding.
   - **Keep access `restricted`:** preserve `restricted` access on every publication; never widen artifact access automatically.

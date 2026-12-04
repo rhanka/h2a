@@ -906,7 +906,8 @@ test("Point 3b (NB-a & NB-b): git plugin.json RC bumps, shallow failure, RC->sta
   mkdirSync(join(lab, "scripts"), { recursive: true });
   writeRepoVersions(initVer);
   writeFileSync(join(lab, "packages/h2a/skills/h2a/SKILL.md"), "# initial skill\n");
-  for (const rel of ["scripts/check-lockstep-versions.mjs", "scripts/check-plugin-version.mjs", "scripts/release-candidate.mjs"]) {
+  for (const rel of ["scripts/check-lockstep-versions.mjs", "scripts/check-plugin-version.mjs", "scripts/release-candidate.mjs",
+    "packages/h2a-runtime/src/scoped-temp.mjs"]) {
     cpSync(join(REPO_ROOT, rel), join(lab, rel));
   }
 

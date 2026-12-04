@@ -15,7 +15,7 @@ import { evidenceFixture } from '../../h2a/focus-kit/test/evidence-fixtures.mjs'
 
 import { describe, expect, it } from "vitest";
 
-import { DIAGRAM_TYPES, type DecisionDossierDocument } from "../src/model.js";
+import { type DecisionDossierDocument } from "../src/model.js";
 import {
   DOSSIER_SCHEMA_ID,
   DOSSIER_SCHEMA_VERSION,
@@ -79,7 +79,7 @@ describe('evidence schema version boundary', () => {
     expect(createHash('sha256').update(readFileSync(new URL('../schemas/decision-dossier-document.v2.0.schema.json', import.meta.url))).digest('hex'))
       .toBe('1a8059e5264785cd15c74b7fcfc04cbe42c575203b4232af43819e094846f5a9');
     expect(createHash('sha256').update(readFileSync(new URL('../schemas/decision-dossier-document.v1.schema.json', import.meta.url))).digest('hex'))
-      .toBe('3cd38dafe839a71f5f4b2d6e29008d884612580039f032e1e6b56e6d76d3eb60');
+      .toBe('ce666588e36f1387818f1be6a2dd0f9b1285d6c1f7a18b695228eea8e2df2a16');
   });
   it('should reject new evidence through the frozen old validator rather than dropping it', async () => {
     const old = await import('./fixtures/validator.v1.mjs');
@@ -126,6 +126,14 @@ const allFamiliesFixture = (): DecisionDossierDocument => ({
   cursor: "count:7",
   sections: [
     { kind: "prose", id: "s-prose", targetRef: "s-prose", markdown: "# Hi" },
+    {
+      kind: "diagram",
+      id: "s-diagram",
+      targetRef: "s-diagram",
+      syntax: "plantuml",
+      source: "@startuml\nA -> B\n@enduml",
+      alt: "A to B.",
+    },
     {
       kind: "question",
       id: "s-question",
@@ -221,14 +229,6 @@ const allFamiliesFixture = (): DecisionDossierDocument => ({
       id: "s-trace",
       targetRef: "s-trace",
       steps: [{ at: "2026-01-01T00:00:00Z", author: "owner", summary: "Init." }],
-    },
-    {
-      kind: "diagram",
-      id: "s-diagram",
-      targetRef: "s-diagram",
-      syntax: "plantuml",
-      source: "@startuml\nA -> B\n@enduml",
-      alt: "A to B.",
     },
   ],
   interactions: [
@@ -501,7 +501,7 @@ describe("published JSON Schema parity with the TS validator (rev352-F3)", () =>
     });
     checkClosedObjectDef(doc, "outcomeNode", ["kind", "id", "targetRef", "modality", "statement"], ["kind", "id", "targetRef", "modality", "statement", "questionId"]);
     checkClosedObjectDef(doc, "amendmentTraceNode", ["kind", "id", "targetRef", "steps"], ["kind", "id", "targetRef", "steps"]);
-    checkClosedObjectDef(doc, "diagramNode", ["kind", "id", "targetRef", "alt"], ["kind", "id", "targetRef", "diagramType", "syntax", "source", "alt", "scene", "sourceRef", "renderComponent"]);
+    checkClosedObjectDef(doc, "diagramNode", ["kind", "id", "targetRef", "alt"], ["kind", "id", "targetRef", "syntax", "source", "alt", "scene", "sourceRef", "renderComponent"]);
     checkClosedObjectDef(doc, "interaction", ["name", "targetRef", "label", "enabled"], ["name", "targetRef", "label", "enabled"]);
     expect(propsOf(doc, "interaction")["enabled"]).toEqual({ const: false });
     checkClosedObjectDef(doc, "comprehensionEvidence", ["subject", "dossierHash"], ["subject", "dossierHash", "signature"]);
@@ -523,7 +523,6 @@ describe("published JSON Schema parity with the TS validator (rev352-F3)", () =>
     checkEnum(doc, "optionNode", "annotation", ["none", "accept", "reject", "comment"]);
     checkEnum(doc, "outcomeNode", "modality", ["decision", "orientation", "amendment", "comment"]);
     checkEnum(doc, "diagramNode", "syntax", ["mermaid", "plantuml"]);
-    checkEnum(doc, "diagramNode", "diagramType", [...DIAGRAM_TYPES]);
   };
 
   it("published asset matches the validator contract", () => {
@@ -620,25 +619,25 @@ describe("published JSON Schema parity with the TS validator (rev352-F3)", () =>
     readonly mutate: (doc: Record<string, unknown>) => void;
   }
 
-  // allFamiliesFixture sections: 0 prose, 1 question, 4 optionSet, 6 outcome, 10 diagram.
+  // allFamiliesFixture sections: 0 prose, 1 diagram, 2 question, 5 optionSet, 7 outcome.
   const enumMutants: readonly DossierEnumMutant[] = [
     {
       name: "question state",
-      mutate: (doc) => { ((doc["sections"] as Array<Record<string, unknown>>)[1]!)["state"] = "draft"; },
+      mutate: (doc) => { ((doc["sections"] as Array<Record<string, unknown>>)[2]!)["state"] = "draft"; },
     },
     {
       name: "option annotation",
       mutate: (doc) => {
-        (((doc["sections"] as Array<Record<string, unknown>>)[4]!)["options"] as Array<Record<string, unknown>>)[0]!["annotation"] = "maybe";
+        (((doc["sections"] as Array<Record<string, unknown>>)[5]!)["options"] as Array<Record<string, unknown>>)[0]!["annotation"] = "maybe";
       },
     },
     {
       name: "outcome modality",
-      mutate: (doc) => { ((doc["sections"] as Array<Record<string, unknown>>)[6]!)["modality"] = "verdict"; },
+      mutate: (doc) => { ((doc["sections"] as Array<Record<string, unknown>>)[7]!)["modality"] = "verdict"; },
     },
     {
       name: "diagram syntax",
-      mutate: (doc) => { ((doc["sections"] as Array<Record<string, unknown>>)[10]!)["syntax"] = "dot"; },
+      mutate: (doc) => { ((doc["sections"] as Array<Record<string, unknown>>)[1]!)["syntax"] = "dot"; },
     },
   ];
 
@@ -770,10 +769,10 @@ describe("1.1.0 / 2.1.0 diagram reference mode, inputs[] and completionCriterion
       { ref: "engram:audit-n3", kind: "engram" },
     ];
     doc.sections[0]!["completionCriterion"] = "Décision tranchée et signée";
-    doc.sections[1]!["inputs"] = [
+    doc.sections[2]!["inputs"] = [
       { ref: "bench-q1", kind: "benchmark", label: "Mesures latence" },
     ];
-    doc.sections[1]!["completionCriterion"] = "Option retenue par le propriétaire";
+    doc.sections[2]!["completionCriterion"] = "Option retenue par le propriétaire";
     expect(ajvV1(doc), JSON.stringify(ajvV1.errors)).toBe(true);
     const res = validateDecisionDossierDocument(doc);
     expect(res.ok).toBe(true);
@@ -979,7 +978,7 @@ describe("1.1.0 / 2.1.0 diagram reference mode, inputs[] and completionCriterion
     const crossNodeDup = clone(allFamiliesFixture()) as { sections: Array<Record<string, unknown>> };
     crossNodeDup.sections[0]!["questionId"] = "s-question";
     crossNodeDup.sections[0]!["inputs"] = [{ ref: "shared-ref", kind: "artifact", label: "In prose" }];
-    crossNodeDup.sections[1]!["inputs"] = [{ ref: "shared-ref", kind: "artifact", label: "In question" }];
+    crossNodeDup.sections[2]!["inputs"] = [{ ref: "shared-ref", kind: "artifact", label: "In question" }];
     const resCross = validateDecisionDossierDocument(crossNodeDup);
     expect(resCross.ok).toBe(false);
     if (!resCross.ok) expect(resCross.issues.some((i) => i.code === "duplicate_input_ref")).toBe(true);
@@ -988,8 +987,8 @@ describe("1.1.0 / 2.1.0 diagram reference mode, inputs[] and completionCriterion
     const unlinkedSharedTarget = clone(allFamiliesFixture()) as { sections: Array<Record<string, unknown>> };
     unlinkedSharedTarget.sections[0]!["targetRef"] = "shared-target";
     unlinkedSharedTarget.sections[0]!["inputs"] = [{ ref: "shared-ref", kind: "artifact", label: "In prose" }];
-    unlinkedSharedTarget.sections[1]!["targetRef"] = "shared-target";
-    unlinkedSharedTarget.sections[1]!["inputs"] = [{ ref: "shared-ref", kind: "artifact", label: "In question" }];
+    unlinkedSharedTarget.sections[2]!["targetRef"] = "shared-target";
+    unlinkedSharedTarget.sections[2]!["inputs"] = [{ ref: "shared-ref", kind: "artifact", label: "In question" }];
     expect(validateDecisionDossierDocument(unlinkedSharedTarget).ok).toBe(true);
   });
 
@@ -1092,47 +1091,18 @@ describe("1.1.0 / 2.1.0 diagram reference mode, inputs[] and completionCriterion
     }
   });
 
-  it("1.2.0 / 2.2.0: accepts all 10 Archify diagramType values and rejects unknown diagramType or Mode B data", () => {
-    for (const diagramType of DIAGRAM_TYPES) {
-      const inlineDoc = clone(allFamiliesFixture()) as { sections: Array<Record<string, unknown>> };
-      const idx = inlineDoc.sections.findIndex((s) => s.kind === "diagram");
-      inlineDoc.sections[idx]!["diagramType"] = diagramType;
-      expect(ajvV1(inlineDoc), diagramType).toBe(true);
-      const validated = validateDecisionDossierDocument(inlineDoc);
-      expect(validated.ok).toBe(true);
-      if (validated.ok) expect(validated.value.sections[idx]).toMatchObject({ diagramType });
-
-      const v2Ref = evidenceFixture();
-      v2Ref.sections.push({
-        kind: "diagram",
-        id: "diag-typed-ref",
-        targetRef: "diag-typed-ref",
-        diagramType,
-        alt: "Typed ref diagram.",
-        sourceRef: "engram:diag-ref",
-        renderComponent: "TreegraphChart",
-      });
-      expect(ajvV2(v2Ref), diagramType).toBe(true);
-      expect(validateDecisionDossierDocument(v2Ref).ok).toBe(true);
+  it("rejects the removed diagramType with the same field path in v1 and v2", () => {
+    for (const [doc, schema] of [[allFamiliesFixture(), ajvV1], [evidenceFixture(), ajvV2]] as const) {
+      const input = clone(doc) as { sections: Array<Record<string, unknown>> };
+      const index = input.sections.findIndex(section => section.kind === "diagram");
+      input.sections[index]!["diagramType"] = "architecture";
+      expect(schema(input)).toBe(false);
+      const result = validateDecisionDossierDocument(input);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.issues).toContainEqual(expect.objectContaining({
+        path: `$.sections[${index}].diagramType`,
+        message: expect.stringContaining("scene.profileRefs"),
+      }));
     }
-
-    const badType = clone(allFamiliesFixture()) as { sections: Array<Record<string, unknown>> };
-    badType.sections.find((s) => s.kind === "diagram")!["diagramType"] = "bpmn";
-    expect(ajvV1(badType)).toBe(false);
-    expect(validateDecisionDossierDocument(badType).ok).toBe(false);
-
-    const modeB = clone(allFamiliesFixture()) as { sections: Array<Record<string, unknown>> };
-    const dIdx = modeB.sections.findIndex((s) => s.kind === "diagram");
-    modeB.sections[dIdx] = {
-      kind: "diagram",
-      id: "s-diagram",
-      targetRef: "s-diagram",
-      diagramType: "tree",
-      renderComponent: "TreegraphChart",
-      alt: "Inline chart excluded from Lot 1",
-      data: { nodes: [{ id: "root", parentId: null, label: "Root" }] },
-    };
-    expect(ajvV1(modeB)).toBe(false);
-    expect(validateDecisionDossierDocument(modeB).ok).toBe(false);
   });
 });

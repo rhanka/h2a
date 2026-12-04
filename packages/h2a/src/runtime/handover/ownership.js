@@ -11,7 +11,10 @@ export const MAX_RETAINED_TERMINAL_PER_FAMILY = 64;
 export const MAX_EFFECTS_PER_ACTIVE_ATTACHMENT = 256;
 export const SYNC_HYDRATE_FILE_CEILING = 128;
 export const MIGRATION_SCAN_BATCH_SIZE = 100;
-export const MIGRATION_COMMIT_BATCH_SIZE = 32;
+// Amortize the directory, manifest and participant revision fsyncs across
+// startup migration. Manual compaction and restore keep their 32-file batches.
+export const MIGRATION_COMMIT_BATCH_SIZE = 128;
+const COMPACTION_COMMIT_BATCH_SIZE = 32;
 export const MIGRATION_MAX_SLICE_MS = 8;
 export const MIGRATION_SLICE_MEASURE_NAME = 'h2a:ledger-migration:slice';
 
@@ -1309,12 +1312,15 @@ export class OperationLedger {
     const activeLaunchesByAtt = new Map();
     const seenLaunchIds = new Set();
     for (const c of launchMemos) {
-      seenLaunchIds.add(c.value.launchId);
-      if (c.value.state !== 'completed') continue;
+      const { launchId, state } = c.value;
+      seenLaunchIds.add(launchId);
+      // The terminal memo is durable before its admissions close. Keep it
+      // available for reconciliation if a writer stopped in that window.
+      if (state !== 'completed' || pendingOpIds.has(`${launchId}:child`) || pendingOpIds.has(`${launchId}:brief`)) continue;
       const owner = ownersByAtt.get(c.value.attachmentId);
       if (!owner || owner.state === 'CLOSED') {
         addCandidate(c);
-        const loc = launchLocations.get(c.value.launchId);
+        const loc = launchLocations.get(launchId);
         if (loc) addCandidate(loc);
       } else {
         let arr = activeLaunchesByAtt.get(c.value.attachmentId);
@@ -1441,8 +1447,10 @@ export class OperationLedger {
         if (cand.value.state !== 'CLOSED' || pendingAttachments.has(cand.value.attachmentId)) continue;
       } else if (cand.family === 'checkpoints') {
         if (referencedCheckpoints.has(cand.name)) continue;
-      } else if (cand.family === 'launches' && cand.schema === 'launchMemo') {
-        if (cand.value.state !== 'completed') continue;
+      } else if (cand.family === 'launches') {
+        const { launchId, state } = cand.value;
+        if (this.activeById.has(`${launchId}:child`) || this.activeById.has(`${launchId}:brief`)) continue;
+        if (cand.schema === 'launchMemo' && state !== 'completed') continue;
       } else if (cand.family === 'wakes') {
         if (cand.value.state === 'intent' || cand.value.state === 'unknown') continue;
       }
@@ -1572,8 +1580,8 @@ export class OperationLedger {
     }
 
     const batchName = utcBatchDirName();
-    for (let i = 0; i < candidates.length; i += MIGRATION_COMMIT_BATCH_SIZE) {
-      const subLot = candidates.slice(i, i + MIGRATION_COMMIT_BATCH_SIZE);
+    for (let i = 0; i < candidates.length; i += COMPACTION_COMMIT_BATCH_SIZE) {
+      const subLot = candidates.slice(i, i + COMPACTION_COMMIT_BATCH_SIZE);
       const moved = this._commitArchiveSubLot(subLot, reason, batchName);
       for (const k of Object.keys(counts)) counts[k] += moved[k].length;
     }
@@ -1684,7 +1692,7 @@ export class OperationLedger {
           return;
         }
 
-        // Phase 2: commit archive sub-lots of <= 32 files under async lock, yielding with a 1 ms timer so
+        // Phase 2: commit archive sub-lots under async lock, yielding with a 1 ms timer so
         // foreground HTTP I/O (ping/initialize) and writer lock acquisitions never starve behind migration.
         if (commitIndex < archiveQueue.length) {
           const subLot = archiveQueue.slice(commitIndex, commitIndex + MIGRATION_COMMIT_BATCH_SIZE);
@@ -1764,8 +1772,8 @@ export class OperationLedger {
     let skippedIdentical = 0;
     const conflicts = [];
 
-    for (let i = 0; i < items.length; i += MIGRATION_COMMIT_BATCH_SIZE) {
-      const subLot = items.slice(i, i + MIGRATION_COMMIT_BATCH_SIZE);
+    for (let i = 0; i < items.length; i += COMPACTION_COMMIT_BATCH_SIZE) {
+      const subLot = items.slice(i, i + COMPACTION_COMMIT_BATCH_SIZE);
       this.registry.withLock(() => {
         this.registry.syncIfExternalChange();
         const moved = {

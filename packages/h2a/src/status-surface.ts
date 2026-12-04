@@ -314,10 +314,10 @@ function isStoredMcpDelegationAttestation(
     Number.isFinite(Date.parse(row.recordedAt));
 }
 
-function readMcpDelegationAttestations(
+export function readMcpDelegationAttestations(
   root: string,
   warnings: string[],
-): { values: StatusMcpDelegationAttestation[]; known: boolean } {
+): { values: StoredMcpDelegationAttestation[]; known: boolean } {
   const paths = localStorePaths(root);
   const records = readJsonLines(
     join(paths.registry, "mcp-delegations.jsonl"),

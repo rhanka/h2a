@@ -1176,7 +1176,7 @@ describe("h2a resume <slug>", () => {
     expect(runLocalCliForeground).toHaveBeenCalledWith(
       process.execPath,
       expect.arrayContaining(["claude", "--resume", "claude-last"]),
-      expect.objectContaining({ env: expect.any(Object) }),
+      expect.objectContaining({ cwd: process.cwd(), env: expect.any(Object) }),
     );
     expect(stderrText()).toContain("already inside remote-cli");
   });

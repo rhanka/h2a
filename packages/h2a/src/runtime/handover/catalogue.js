@@ -59,6 +59,13 @@ export class CatalogueView {
     if (next.contractDigest !== this.served.contractDigest && !proven) { this.state = 'DEGRADED_CATALOGUE'; return false; }
     this.served = next; this.state = 'CURRENT'; return true;
   }
+  // Unmanaged succession (generation ended or proved dead, same prefixId,
+  // protocol 2, unmanaged image): the successor's catalogue IS the installed
+  // version's contract. Serve it and let the host re-list (tools/list_changed).
+  adopt(descriptor) {
+    const next = checkCatalogue(descriptor); this.upstream = next;
+    this.served = next; this.state = 'CURRENT'; return true;
+  }
   canCall(name, protocolVersion = this.served.protocolVersions[0]) {
     const old = this.served.tools.find(t => t.name === name), next = this.upstream?.tools.find(t => t.name === name);
     return Boolean(old && next && this.upstream.protocolVersions.includes(protocolVersion) && digest(toolContract(old)) === digest(toolContract(next)) &&

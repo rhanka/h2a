@@ -11,6 +11,7 @@ import * as portableValidator from '../focus-kit/validator.mjs'
 
 const kit = fileURLToPath(new URL('../focus-kit/', import.meta.url))
 const bin = fileURLToPath(new URL('../dist/bin.js', import.meta.url))
+const withoutScripts = html => html.replace(/(<script\b[^>]*>)[\s\S]*?<\/script>/gi, '$1</script>')
 const fixture = () => JSON.parse(readFileSync(join(kit, 'dossier.template.json'), 'utf8'))
 const isolated = (fn) => {
   const root = mkdtempSync(join(tmpdir(), 'focus-build-'))
@@ -19,6 +20,25 @@ const isolated = (fn) => {
 const run = (root, ...args) => spawnSync(process.execPath, [bin, 'focus', ...args], {
   cwd: root, encoding: 'utf8', env: { ...process.env, HOME: root, XDG_RUNTIME_DIR: root,
     XDG_CONFIG_HOME: root, XDG_STATE_HOME: root, H2A_ROOT: join(root, 'store') },
+})
+
+
+test('Focus, the portable kit and the Track copy apply the same prose profiles', async () => {
+  const core = await import('@sentropic/focus/validate')
+  const track = await import('../../track/src/focus-vendor/validation/index.js')
+  const doc = fixture()
+  const gate = (input, options) => {
+    const expected = core.validateFocusForPresentation(input, options)
+    for (const copy of [portableValidator, track]) {
+      assert.deepEqual(copy.validateFocusForPresentation(input, options), expected)
+    }
+    return expected
+  }
+  doc.sections[0].markdown = '## Fiches\n\n**Observation.** Le corpus contient 1 705 fiches. Le tri en classe 126 comme vides.\n\n- Vérifier les 82 copies.\n- Estimer le coût du navigateur.'
+  assert.equal(gate(doc).ok, true)
+  doc.sections[0].markdown = Array(21).fill('mot').join(' ') + '.'
+  assert.equal(gate(doc).issues[0].code, 'sentence_word_limit')
+  assert.equal(gate(doc, { proseLimits: { body: { maxSentenceWords: 21 } } }).ok, true)
 })
 
 test('builds an explicit benchmark report and preserves output on report gate failures', () => isolated(root => {
@@ -43,11 +63,11 @@ test('builds an explicit benchmark report and preserves output on report gate fa
   oversized.sections[1].markdown += `\n| Mesure | ${'Mesure stable. '.repeat(15)}\\| ${'Mesure stable. '.repeat(20)} |`
   const refused = portableValidator.validateFocusForPresentation(oversized)
   assert.equal(refused.ok, false)
-  assert.ok(refused.issues.some(issue => issue.code === 'cell_max_60_words' && issue.message.includes('found 71 words')))
+  assert.ok(refused.issues.some(issue => issue.code === 'block_word_limit' && issue.message.includes('found 70 words')))
   writeFileSync(input, JSON.stringify(oversized))
   const rejected = run(root, 'build', input, '-o', output)
   assert.equal(rejected.status, 1)
-  assert.match(rejected.stderr, /cell_max_60_words/)
+  assert.match(rejected.stderr, /block_word_limit/)
   assert.equal(readFileSync(output, 'utf8'), html)
 }))
 
@@ -103,10 +123,13 @@ test('builds the shipped template into one portable validated HTML file', () => 
   assert.match(html, /data-focus-document/)
   const embedded = JSON.parse(html.match(/<script type="application\/json" data-focus-document>([\s\S]*?)<\/script>/)[1])
   assert.equal(validateDecisionDossierForPresentation(embedded.document).ok, true)
-  assert.match(embedded.document.sections.find(s => s.kind === 'diagram').source, /^flowchart LR/)
+  assert.equal(embedded.document.sections.find(s => s.kind === 'diagram').scene.profileRefs[0], 'generic@1')
   writeFileSync(input, JSON.stringify(embedded.document))
   assert.equal(run(root, 'build', input, '-o', output).status, 0, 'the embedded canonical document can be rebuilt')
-  assert.match(html, /ds-diagram-svg/)
+  const drawing = embedded.diagrams.ecosystem
+  assert.match(drawing.wide.expandedSvg, /data-scene-occurrence/, 'the DS renderDossierDiagramSvg drawing is embedded')
+  assert.match(drawing.narrow.expandedSvg, /^<svg\b/)
+  assert.doesNotMatch(html, /st-dossier__diagramViewport|mountDossier/, 'the page bundles no diagram engine')
   assert.doesNotMatch(html, /<(?:script|link|img)[^>]+(?:src|href)=["'](?:https?:|\/|\.\/)/i)
   assert.doesNotMatch(html, /@import\s|url\(["']?https?:/i)
 }))
@@ -178,6 +201,7 @@ test('validates every catalog scene and a custom flowchart through the canonical
   const profile = 'flowchart LR\nhub["h2a"]\nwork["track"]\nhub -->|travail| work'
   for (const source of [...Object.keys(catalog.scenes).map(n => `ecosystem:${n}`), profile]) {
     const doc = fixture(); doc.sections.find(s => s.kind === 'diagram').source = source
+    if (source === profile) doc.sections.push(r7Section())
     const input = join(root, 'dossier.json'), output = join(root, 'decision.html')
     writeFileSync(input, JSON.stringify(doc))
     const result = run(root, 'build', input, '-o', output)
@@ -251,9 +275,7 @@ test('uses supplied diagram-core semantics instead of the Mermaid fallback or ec
   const diagram = payload.document.sections.find(s => s.kind === 'diagram')
   assert.deepEqual(diagram.scene, scene)
   assert.equal(diagram.syntax, 'mermaid')
-  assert.match(diagram.source, /^flowchart LR\n/)
-  for (const entity of Object.values(scene.entities)) assert.ok(diagram.source.includes(entity.attributes.name.value))
-  assert.doesNotMatch(diagram.source, /ecosystem:overview/)
+  assert.equal(diagram.source, 'ecosystem:overview')
   writeFileSync(input, JSON.stringify(payload.document))
   assert.equal(run(root, 'build', input, '-o', output).status, 0)
 }))
@@ -281,7 +303,7 @@ test('refuses nested layout hints and malformed semantic records without replaci
       writeFileSync(input, JSON.stringify(doc)); writeFileSync(output, 'previous dossier')
       const result = run(root, 'build', input, '-o', output)
       assert.equal(result.status, 1, `${name}: ${result.stderr}`)
-      assert.match(result.stderr, /Unsupported diagram-core document/, name)
+      assert.match(result.stderr, /Diagram "ecosystem":/, name)
       assert.equal(readFileSync(output, 'utf8'), 'previous dossier', name)
     }))
   }
@@ -324,11 +346,11 @@ test('A22: buildFocusDossier refuses a reference diagram (sourceRef) with a clea
   writeFileSync(output, 'previous portable bundle')
   const result = run(root, 'build', input, '-o', output)
   assert.equal(result.status, 1)
-  assert.match(result.stderr, /Reference diagram "architecture" \(GanttChart -> engram:diag-lot-map\) requires a host diagramResolver; offline portable bundles support inline diagrams only/)
+  assert.match(result.stderr, /Reference GanttChart -> engram:diag-lot-map requires a host diagram resolver/)
   assert.equal(readFileSync(output, 'utf8'), 'previous portable bundle')
 }))
 
-test('A24: focus-kit schema copies match packages/focus/schemas and renderer.html sha256 stays unchanged', () => {
+test('A24: focus-kit copies match the schemas and renderer manifest', () => {
   const v1Kit = readFileSync(join(kit, 'dossier.schema.json'))
   const v1Focus = readFileSync(join(kit, '../../focus/schemas/decision-dossier-document.v1.schema.json'))
   const v2Kit = readFileSync(join(kit, 'dossier.v2.schema.json'))
@@ -543,14 +565,14 @@ test('artifact target emits a shell-safe fragment without document shell or CSP 
   const built = run(root, 'build', input, '-o', frag, '--target', 'artifact')
   assert.equal(built.status, 0, built.stderr)
   const fragment = readFileSync(frag, 'utf8')
-  assert.doesNotMatch(fragment, /<!doctype/i)
-  assert.doesNotMatch(fragment, /<html[\s>]/i)
-  assert.doesNotMatch(fragment, /<head[\s>]/i)
-  assert.doesNotMatch(fragment, /<\/head>/i)
-  assert.doesNotMatch(fragment, /<body[\s>]/i)
-  assert.doesNotMatch(fragment, /<\/body>/i)
-  assert.doesNotMatch(fragment, /<\/html>/i)
-  assert.doesNotMatch(fragment, /Content-Security-Policy/)
+  assert.doesNotMatch(withoutScripts(fragment), /<!doctype/i)
+  assert.doesNotMatch(withoutScripts(fragment), /<html[\s>]/i)
+  assert.doesNotMatch(withoutScripts(fragment), /<head[\s>]/i)
+  assert.doesNotMatch(withoutScripts(fragment), /<\/head>/i)
+  assert.doesNotMatch(withoutScripts(fragment), /<body[\s>]/i)
+  assert.doesNotMatch(withoutScripts(fragment), /<\/body>/i)
+  assert.doesNotMatch(withoutScripts(fragment), /<\/html>/i)
+  assert.doesNotMatch(withoutScripts(fragment), /Content-Security-Policy/)
   assert.match(fragment, /<title>[^<]+<\/title>/)
   assert.match(fragment, /<style>[\s\S]+<\/style>/)
   assert.match(fragment, /data-focus-document/)
@@ -568,8 +590,8 @@ test('artifact fragment offers an open-in-new-tab alternative where download is 
   const built = run(root, 'build', input, '-o', frag, '--target', 'artifact')
   assert.equal(built.status, 0, built.stderr)
   const fragment = readFileSync(frag, 'utf8')
-  assert.doesNotMatch(fragment, /<!doctype/i)
-  assert.doesNotMatch(fragment, /Content-Security-Policy/)
+  assert.doesNotMatch(withoutScripts(fragment), /<!doctype/i)
+  assert.doesNotMatch(withoutScripts(fragment), /Content-Security-Policy/)
   assert.match(fragment, /nouvel onglet/)
   assert.match(fragment, /target="_blank"/)
   const payload = JSON.parse(fragment.match(/<script type="application\/json" data-focus-document>([\s\S]*?)<\/script>/)[1])
@@ -577,40 +599,13 @@ test('artifact fragment offers an open-in-new-tab alternative where download is 
   assert.ok(payload.document.sources.length > 0)
 }))
 
-test('kit CSS keeps diagrams at natural size, DS container width, measured per-diagram variant and semantic fallbacks', () => {
+test('kit shell keeps a single DS container gutter', () => {
   const css = readFileSync(join(kit, 'src/style.css'), 'utf8')
-  const diagramRule = css.match(/\.ds-diagram-svg\s*\{([\s\S]*?)\}/)
-  assert.ok(diagramRule, 'ds-diagram-svg rule must exist')
-  assert.match(diagramRule[1], /width\s*:\s*auto/)
-  assert.match(diagramRule[1], /max-width\s*:\s*100%/)
-  assert.match(diagramRule[1], /margin\s*:\s*0\s+auto/)
-  assert.doesNotMatch(diagramRule[1], /(?:^|[{;\s])width\s*:\s*100%/)
-  const mainRule = css.match(/(^|\n)main\s*\{([\s\S]*?)\}/)
-  assert.ok(mainRule, 'main rule must exist')
-  // The DS Container owns the width and the single side gutter: main only centers and pads vertically.
-  assert.doesNotMatch(mainRule[2], /max-width/)
-  assert.doesNotMatch(mainRule[2], /--st-container-lg/)
-  assert.doesNotMatch(mainRule[2], /--st-spacing-4/)
+  const mainRule = css.match(/(^|\n)main\s*\{([^}]+)\}/)
+  assert.ok(mainRule)
+  assert.doesNotMatch(mainRule[2], /max-width|padding-inline|--st-container-lg/)
   assert.match(mainRule[2], /padding-block/)
-  assert.doesNotMatch(mainRule[2], /72rem/)
-  assert.match(css, /\.ds-diagram-stage\[data-active="wide"\]/)
-  assert.match(css, /\.ds-diagram-stage\[data-active="narrow"\]/)
-  assert.doesNotMatch(css, /1199px/)
-  assert.doesNotMatch(css, /599px/)
-  const bare = [...css.matchAll(/var\(--st-semantic-[a-z-]+\)/g)].map(m => m[0])
-  assert.deepEqual(bare, [], `semantic vars without fallback: ${[...new Set(bare)].join(', ')}`)
-  // The built portable bundle carries the same fixes.
-  const bundle = readFileSync(join(kit, 'renderer.html'), 'utf8')
-  const style = bundle.match(/<style>([\s\S]*?)<\/style>/)[1]
-  assert.match(style, /\.ds-diagram-svg\{[^}]*width:auto[^}]*max-width:100%/)
-  assert.ok(!/\.ds-diagram-svg\{[^}]*(?:^|[;{])width:100%/.test(style))
-  assert.ok(style.includes('data-active'))
-  assert.ok(!style.includes('599px'))
-  assert.ok(!style.includes('1199px'))
-  // The rebuilt bundle carries the single-gutter main rule (no max-width, no side padding on main).
-  assert.ok(/main\{margin:auto;padding-block:1rem 2rem\}/.test(style), 'bundle main rule has no double gutter')
 })
-
 test('theme CSS: omitted option preserves byte-identical portable HTML and CSP against main 581c63eede (document & artifact)', async () => {
   const { createHash } = await import('node:crypto')
   const { buildFocusDossier } = await import('../dist/focus-build.js')
@@ -715,7 +710,7 @@ test('theme CSS: artifact target keeps <body> and <script> comments in CSS stric
         'theme CSS must not introduce any <script> outside <style data-focus-theme>',
       )
       assert.doesNotMatch(outsideThemeStyle, /window\.__injected|theme-css-script-ran/i)
-      assert.doesNotMatch(outsideThemeStyle, /<!doctype|<html[\s>]|<head[\s>]|<\/head>|<body[\s>]|<\/body>|<\/html>|Content-Security-Policy/i)
+      assert.doesNotMatch(withoutScripts(outsideThemeStyle), /<!doctype|<html[\s>]|<head[\s>]|<\/head>|<body[\s>]|<\/body>|<\/html>|Content-Security-Policy/i)
       if (expectedId) {
         assert.ok(outsideThemeStyle.includes(`<div data-theme="${expectedId}">`))
       }
@@ -762,7 +757,7 @@ test('theme CSS: inlines valid CSS after base styles, sets data-theme only with 
 
     // Artifact target retains theme CSS after base styles and applies data-theme on root container.
     const frag = buildFocusDossier(doc, { target: 'artifact', themeCss: css, themeId: 'devmtl' })
-    assert.doesNotMatch(frag, /<!doctype|<html[\s>]|<head[\s>]|<body[\s>]|Content-Security-Policy/i)
+    assert.doesNotMatch(withoutScripts(frag), /<!doctype|<html[\s>]|<head[\s>]|<body[\s>]|Content-Security-Policy/i)
     assert.ok(frag.indexOf('<style data-focus-theme>') > frag.indexOf('</style>'))
     assert.ok(frag.includes(`<style data-focus-theme>${css}</style>`))
     assert.ok(frag.includes('<div data-theme="devmtl">'))
@@ -848,257 +843,216 @@ test('theme CSS: refuses @import, external/non-data url(), </style, oversized fi
   })
 })
 
-test('Lot 1: buildFocusDossierWithDiagnostics, linear_chain_as_architecture_cards cycle-free predicate, D2 A workflow default & stable relation IDs', async () => {
-  const { buildFocusDossierWithDiagnostics } = await import('../dist/focus-build.js')
-  const baseFlow = (edges, extra = {}) => {
-    const doc = fixture()
-    Object.assign(doc.sections.find(s => s.kind === 'diagram'), {
-      alt: 'Enchaînement des étapes principales du traitement.',
-      source: [
-        'flowchart LR',
-        's1["Réception"]',
-        's2["Tri"]',
-        's3["Revue"]',
-        's4["Validation"]',
-        's5["Archive"]',
-        ...edges,
-      ].join('\n'),
-      ...extra,
-    })
-    return doc
-  }
+test('F6: the portable builder refuses the removed field before writing output', () => isolated(root => {
+  const doc = fixture()
+  doc.sections.find(section => section.kind === 'diagram').diagramType = 'architecture'
+  const input = join(root, 'dossier.json'), output = join(root, 'decision.html')
+  writeFileSync(input, JSON.stringify(doc))
+  writeFileSync(output, 'previous output')
+  const checked = run(root, 'check', input)
+  assert.equal(checked.status, 1)
+  assert.match(checked.stderr, /diagramType was removed.*scene\.profileRefs/)
+  const result = run(root, 'build', input, '-o', output)
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /diagramType was removed.*scene\.profileRefs/)
+  assert.equal(readFileSync(output, 'utf8'), 'previous output')
+}))
 
-  // 1. Default untyped flowchart -> process@1 (D2 A), stable relation:<from>.<to> IDs (.2/.3 parallel), 0 warnings.
-  const wfDoc = baseFlow([
-    's1 -->|brut| s2',
-    's2 -->|qualifié| s3',
-    's3 -->|conforme| s4',
-    's4 -->|validé| s5',
-    's4 -->|copie| s5',
-  ])
-  const wfOut = buildFocusDossierWithDiagnostics(wfDoc)
-  assert.deepEqual(wfOut.warnings, [])
-  const wfPayload = JSON.parse(wfOut.html.match(/<script type="application\/json" data-focus-document>([\s\S]*?)<\/script>/)[1])
-  const wfSection = wfPayload.document.sections.find(s => s.kind === 'diagram')
-  assert.equal(wfSection.scene.profileRefs[0], 'process@1')
-  assert.deepEqual(Object.keys(wfSection.scene.relations), [
-    'relation:s1.s2',
-    'relation:s2.s3',
-    'relation:s3.s4',
-    'relation:s4.s5',
-    'relation:s4.s5.2',
-  ])
-  assert.equal(wfPayload.diagrams[wfSection.id].profile, 'process@1')
-  assert.match(wfPayload.diagrams[wfSection.id].processTable ?? '', /<details class="st-diagramProcessTable">/)
+test('canvas-storage builds 24 and 36 entity scenes within the layout CPU budget', () => {
+  const adapter = new URL('../dist/focus-build.js', import.meta.url).href
+  const input = new URL('../focus-kit/test/fixtures/canvas-storage.dossier.json', import.meta.url)
+  // Keep the 10 s regression budget in child CPU time so descheduling on a
+  // shared runner does not count as layout work. The separate wall watchdog
+  // only interrupts a stuck child, including one blocked outside JavaScript.
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { readFileSync } from 'node:fs';
+    const started = process.cpuUsage();
+    const { buildFocusDossierWithDiagnostics, buildFocusReleaseBundle } = await import(${JSON.stringify(adapter)});
+    const doc = JSON.parse(readFileSync(new URL(${JSON.stringify(input.href)})));
+    const diagrams = doc.sections.filter(section => section.kind === 'diagram');
+    const packages = diagrams.find(section => section.id === 'd-paquets');
+    const processDiagram = diagrams.find(section => section.id === 'd-processus');
+    assert.equal(Object.keys(packages.scene.entities).length, 24);
+    assert.equal(Object.values(packages.scene.relations).filter(relation => relation.type === 'link').length, 26);
+    assert.equal(Object.keys(processDiagram.scene.entities).length, 36);
+    const before = JSON.stringify(doc);
+    // Keep the captured dossier verbatim under the configurable prose limits.
+    const proseLimits = {
+      body: { maxSentenceWords: 22, maxBlockWords: 60, maxParagraphSentences: 6 },
+      annex: { maxSentenceWords: 22, maxBlockWords: 60, maxParagraphSentences: 6 },
+    };
+    // Label overflow is blocking: no preview with a refused diagram.
+    assert.throws(() => buildFocusDossierWithDiagnostics(doc, { proseLimits }),
+      /Diagram "d-processus": the DS refuses labels that overflow their card or zone: card-overflow .*Shorten these labels and rebuild/);
+    assert.equal(JSON.stringify(doc), before);
 
-  // 2. Opt-out diagramType: "architecture" on a 5-step linear chain emits exact §2.1 B warning & CLI exits 0 on stderr.
-  const archChainDoc = baseFlow([
-    's1 -->|brut| s2',
-    's2 -->|qualifié| s3',
-    's3 -->|conforme| s4',
-    's4 -->|validé| s5',
-  ], { diagramType: 'architecture' })
-  const archChainOut = buildFocusDossierWithDiagnostics(archChainDoc)
-  assert.deepEqual(archChainOut.warnings, [
-    'linear_chain_as_architecture_cards: ecosystem (5 nodes, 0 containers) — set diagramType "workflow" if this describes a process',
-  ])
-  isolated(root => {
-    const input = join(root, 'chain.json'), output = join(root, 'chain.html')
-    writeFileSync(input, JSON.stringify(archChainDoc))
-    const cli = run(root, 'build', input, '-o', output)
-    assert.equal(cli.status, 0, cli.stderr)
-    assert.match(cli.stderr, /h2a focus build: warning: linear_chain_as_architecture_cards: ecosystem \(5 nodes, 0 containers\)/)
-  })
-
-  // 3. §2.1 B cycle-free predicate: [s1 -> s2] + [s3 -> s4 -> s5 -> s3] has 5 nodes, 4..5 links, zero containers -> 0 warnings!
-  const cycleDoc = baseFlow([
-    's1 -->|init| s2',
-    's3 -->|boucle| s4',
-    's4 -->|retour| s5',
-    's5 -->|relance| s3',
-  ], { diagramType: 'architecture' })
-  assert.deepEqual(buildFocusDossierWithDiagnostics(cycleDoc).warnings, [])
-
-  // 4. Branching, 2-node, and container generic@1 scenes produce 0 linear-chain warnings; grandfathered generic@1 linear chain warns.
-  const branchDoc = baseFlow([
-    's1 -->|a| s2',
-    's2 -->|b| s3',
-    's2 -->|c| s4',
-    's4 -->|d| s5',
-  ], { diagramType: 'architecture' })
-  assert.deepEqual(buildFocusDossierWithDiagnostics(branchDoc).warnings, [])
-
-  const grandfatheredLinear = fixture()
-  grandfatheredLinear.sections.find(s => s.kind === 'diagram').scene = {
-    documentId: 'document:gf',
-    schemaVersion: { major: 1, minor: 1 },
-    revision: 0,
-    profileRefs: ['generic@1'],
-    typeDefinitions: {},
-    entities: {
-      'entity:a': { id: 'entity:a', profile: 'generic@1', type: 'node', attributes: { name: { kind: 'text', value: 'Un' } } },
-      'entity:b': { id: 'entity:b', profile: 'generic@1', type: 'node', attributes: { name: { kind: 'text', value: 'Deux' } } },
-      'entity:c': { id: 'entity:c', profile: 'generic@1', type: 'node', attributes: { name: { kind: 'text', value: 'Trois' } } },
-    },
-    relations: {
-      'relation:a.b': { id: 'relation:a.b', profile: 'generic@1', type: 'link', endpoints: [{ role: 'source', target: 'entity:a' }, { role: 'target', target: 'entity:b' }], attributes: { label: { kind: 'text', value: 'vers' } } },
-      'relation:b.c': { id: 'relation:b.c', profile: 'generic@1', type: 'link', endpoints: [{ role: 'source', target: 'entity:b' }, { role: 'target', target: 'entity:c' }], attributes: { label: { kind: 'text', value: 'vers' } } },
-    },
-    ports: {},
-    resources: {},
-    extensions: [],
-  }
-  assert.deepEqual(buildFocusDossierWithDiagnostics(grandfatheredLinear).warnings, [
-    'linear_chain_as_architecture_cards: ecosystem (3 nodes, 0 containers) — set diagramType "workflow" if this describes a process',
-  ])
-
-  // 5. Future diagramType enum values validate cleanly in @sentropic/focus schema and fail explicitly in Lot 1 offline builder.
-  const erdDoc = baseFlow(['s1 -->|a| s2'], { diagramType: 'erd' })
-  assert.throws(() => buildFocusDossierWithDiagnostics(erdDoc), /diagramType "erd" is not supported by the offline Focus builder in Lot 1/)
+    // Keep the dense topology and give the 36-entity scene short display labels
+    // so that the released views also exercise the successful DS layout path.
+    const dense = structuredClone(processDiagram);
+    for (const node of Object.values(dense.scene.entities)) {
+      node.attributes.name.value = node.attributes.name.value.split(' · ')[0].slice(0, 24);
+    }
+    const releaseDoc = structuredClone(doc);
+    releaseDoc.sections = releaseDoc.sections.flatMap(section => {
+      if (section.id === dense.id) return [dense];
+      return section.kind !== 'diagram' || section.id === packages.id ? [section] : [];
+    });
+    const sectionIds = new Set(releaseDoc.sections.map(section => section.id));
+    releaseDoc.annexes.forEach(annex => { annex.backRefs = annex.backRefs.filter(id => sectionIds.has(id)); });
+    const { artifact } = buildFocusReleaseBundle(releaseDoc, { includeHtml: false, includeArtifact: true, proseLimits });
+    const views = JSON.parse(artifact.viewsJson).diagrams;
+    for (const [id, count] of [['d-paquets', 24], ['d-processus', 36]]) {
+      assert.equal(Object.keys(views[id].views.expanded.entityOccurrences).length, count);
+      assert.notDeepEqual(views[id].views.folded, views[id].views.expanded);
+    }
+    const { user, system } = process.cpuUsage(started);
+    assert.ok(user + system < 10_000_000, 'canvas-storage used ' + (user + system) / 1000 + ' ms CPU');
+  `], { timeout: 60_000, killSignal: 'SIGKILL', encoding: 'utf8' })
+  assert.ifError(result.error)
+  assert.equal(result.status, 0, result.stderr)
 })
 
-test('Lot 1: anonymized + root-cause lock, focus-views/1 frozen bytes non-regression, identical Svelte/Vue pins and bundle size ceiling', async () => {
-  const {
-    focusSceneRegistry,
-    focusSceneBindings,
-    foldableGenericProfile,
-    layoutScene,
-    renderZoneSvg,
-    cardLineMeasurer,
-    sceneCardMeasure,
-    defaultCardMeasure,
-  } = await import('../focus-kit/diagram-views.mjs')
-  const { buildFocusDossier } = await import('../dist/focus-build.js')
-  const { canonicalJson } = await import('@sentropic/focus/editing')
-  const { validateFocusViewsDocument } = await import('@sentropic/focus/artifact')
-  const { gzipSync } = await import('node:zlib')
-  const measureLines = cardLineMeasurer(sceneCardMeasure(defaultCardMeasure))
-
-  // Part A: Anonymized reproduction of the `+` glyph root cause (containers in generic@1 vs flat steps in process@1).
-  assert.equal(foldableGenericProfile.entityTypes.find(t => t.id === 'container')?.container, true)
-  const zoneFolded = renderZoneSvg(
-    { entityId: 'entity:stage', title: 'Étape 1', kicker: 'Phase', collapsed: true, toggleLabel: 'Déplier : Étape 1' },
-    { children: [] },
-  )
-  assert.equal(zoneFolded.kind, 'rendered')
-  assert.match(zoneFolded.svg, /data-toggle="true" data-collapsed="true"/, 'collapsed generic@1 containers emit the + glyph toggle')
-  assert.match(zoneFolded.svg, /M 16 9 V 23/, '+ glyph vertical arm present when collapsed container is rendered')
-
-  const tkmProcessDoc = fixture()
-  Object.assign(tkmProcessDoc.sections.find(s => s.kind === 'diagram'), {
-    diagramType: 'workflow',
-    alt: 'Cinq étapes anonymisées du circuit d’analyse.',
-    source: [
-      'flowchart LR',
-      's1["Étape 1 · Collecte"]',
-      's2["Étape 2 · Préparation"]',
-      's3["Étape 3 · Mesure"]',
-      's4["Étape 4 · Vérification"]',
-      's5["Étape 5 · Livraison"]',
-      's1 -->|entrée| s2',
-      's2 -->|lot| s3',
-      's3 -->|résultat| s4',
-      's4 -->|rapport| s5',
-    ].join('\n'),
-  })
-  const builtProcess = buildFocusDossier(tkmProcessDoc)
-  const payload = JSON.parse(builtProcess.match(/<script type="application\/json" data-focus-document>([\s\S]*?)<\/script>/)[1])
-  const d = Object.values(payload.diagrams)[0]
-  assert.equal(d.profile, 'process@1')
-  assert.doesNotMatch(d.wide.svg, /data-toggle|st-diagramCard-toggle|st-diagramCard-icon/)
-  assert.doesNotMatch(d.narrow.svg, /data-toggle|st-diagramCard-toggle|st-diagramCard-icon/)
-
-  // Part B: Non-regression on frozen focus-views/1 (kit 0.5.0 companion captured from @sentropic/design-system-elements@0.3.3 + @sentropic/diagram-canvas@0.5.0 over origin/main inputs).
+test('the DS views closure remains portable and the older focus-views/1 companion stays readable', async () => {
+  const { canonicalJsonString, validateFocusViewsDocument } = await import('@sentropic/focus/artifact')
   const { createHash } = await import('node:crypto')
-  const { renderDossierDiagram } = await import('../focus-kit/diagram-views.mjs')
-  const { DiagramViewRefusalError } = await import('../dist/focus-build.js')
-  const ecoScenes = JSON.parse(readFileSync(join(kit, 'ecosystem.json'), 'utf8')).scenes
-  const genericContainers = JSON.parse(readFileSync(join(kit, '../../focus/tests/diagram-core-generic.fixture.json'), 'utf8'))
-  const frozenViewsPath = new URL('./fixtures/focus-views-0.5.0.frozen.json', import.meta.url)
-  const frozenViewsCompanion = JSON.parse(readFileSync(frozenViewsPath, 'utf8'))
-  assert.equal(
-    createHash('sha256').update(canonicalJson(frozenViewsCompanion)).digest('hex'),
-    '662dcb830e735b1171e8d0982a4b9e02b78a28eb5e48dda6913bee036c5424fb',
-    'frozen kit 0.5.0 focus-views/1 fixture digest must stay pinned',
-  )
-  assert.equal(canonicalJson(frozenViewsCompanion.diagrams['models-map'].scene), canonicalJson(ecoScenes.models.document))
-  assert.equal(canonicalJson(frozenViewsCompanion.diagrams['overview-map'].scene), canonicalJson(ecoScenes.overview.document))
-  assert.equal(canonicalJson(frozenViewsCompanion.diagrams['nested-containers'].scene), canonicalJson(genericContainers))
+  const { gzipSync } = await import('node:zlib')
+  const frozen = JSON.parse(readFileSync(new URL('./fixtures/focus-views-0.5.0.frozen.json', import.meta.url)))
+  assert.equal(createHash('sha256').update(canonicalJsonString(frozen)).digest('hex'),
+    '662dcb830e735b1171e8d0982a4b9e02b78a28eb5e48dda6913bee036c5424fb')
+  assert.equal(validateFocusViewsDocument(frozen).ok, true)
+  const svelte = JSON.parse(readFileSync(join(kit, 'package.json'))).dependencies
+  const vue = JSON.parse(readFileSync(join(kit, 'vue/package.json'))).dependencies
+  // The DS renderer and its companions are pinned exactly; the Vue page draws no diagram.
+  assert.equal(svelte['@sentropic/design-system-elements'], '0.12.0')
+  assert.equal(svelte['@sentropic/diagram-canvas'], '0.16.0')
+  assert.equal(svelte['@sentropic/diagram-core'], '0.13.0')
+  for (const dep of ['design-system-themes', 'design-system-tokens']) {
+    assert.equal(svelte['@sentropic/' + dep], vue['@sentropic/' + dep])
+  }
+  // The DS drawing engine moved from the page (renderer.html) to the build-time Node closure (diagram-views.mjs).
+  for (const [asset, limit] of [['diagram-views.mjs', 200 * 1024], ['renderer.html', 120 * 1024]]) {
+    const bytes = gzipSync(readFileSync(join(kit, asset)), { level: 9 }).byteLength
+    assert.ok(bytes <= limit, `${asset} gzip size ${bytes} exceeds ${limit} bytes`)
+  }
+})
 
-  const computeViews = (scene) => {
-    const entities = Object.fromEntries(Object.values(scene.entities).map(e => [
-      `occurrence:e.${e.id.slice(7)}`,
-      { form: e.type === 'container' ? 'container' : 'card', text: { title: e.attributes.name.value } },
-    ]))
-    const containers = Object.entries(entities).filter(([, v]) => v.form === 'container').map(([k]) => k)
-    const baseInput = {
-      document: scene,
-      registry: focusSceneRegistry,
-      bindings: focusSceneBindings,
-      presentation: { contractPin: { id: 'diagram-presentation', version: '1', contentDigest: '74dadb9c31fff7653ca31692d8db3cfea782baea8d9268a3c20982ea8ab0aeae' }, entities, legends: {}, categoryTokens: [] },
-      measureLines,
-      containers,
-    }
-    const expanded = layoutScene({ ...baseInput, collapsed: [] })
-    const folded = containers.length === 0 ? expanded : layoutScene({ ...baseInput, collapsed: containers })
-    assert.equal(expanded.status, 'laid-out')
-    assert.equal(folded.status, 'laid-out')
-    return { expanded: expanded.view, folded: folded.view }
-  }
-  assert.equal(validateFocusViewsDocument(frozenViewsCompanion).ok, true)
-  for (const [id, entry] of Object.entries(frozenViewsCompanion.diagrams)) {
-    const recomputed = computeViews(entry.scene)
-    assert.equal(canonicalJson(recomputed.expanded), canonicalJson(entry.views.expanded), `${id}: expanded view byte-identical to frozen 0.5.0`)
-    assert.equal(canonicalJson(recomputed.folded), canonicalJson(entry.views.folded), `${id}: folded view byte-identical to frozen 0.5.0`)
-  }
-  assert.notEqual(
-    canonicalJson(frozenViewsCompanion.diagrams['nested-containers'].views.folded),
-    canonicalJson(frozenViewsCompanion.diagrams['nested-containers'].views.expanded),
-    'nested generic@1 container folding stays active',
-  )
+// Owner rejection (02/12): an archimate@2 component scene rendered as one generic card, without the
+// two r7 card types, the r7 connectors or a phone layout. Every diagram is now drawn by the DS
+// renderDossierDiagramSvg at build time and the build refuses any degraded drawing.
+const r7Section = () => JSON.parse(readFileSync(join(kit, 'test/fixtures/r7-components.section.json'), 'utf8'))
+const withR7 = (change = () => {}) => {
+  const doc = fixture(), section = r7Section()
+  change(section)
+  doc.sections = doc.sections.map(s => s.kind === 'diagram' ? section : s)
+  return doc
+}
+const embeddedPayload = html => JSON.parse(html.match(/<script type="application\/json" data-focus-document>([\s\S]*?)<\/script>/)[1])
+const refusedBuild = (root, doc) => {
+  const input = join(root, 'dossier.json'), output = join(root, 'decision.html')
+  writeFileSync(input, JSON.stringify(doc)); writeFileSync(output, 'previous dossier')
+  const result = run(root, 'build', input, '-o', output)
+  assert.equal(result.status, 1, result.stderr)
+  assert.equal(readFileSync(output, 'utf8'), 'previous dossier', 'no dossier is produced')
+  return result.stderr
+}
 
-  // Part B2 (B-3 lock): layout refusal inside renderSceneSvg must surface structured diagnostics via layoutScene (never ReferenceError).
-  const processRefusal = renderDossierDiagram(payload.document.sections.find(s => s.kind === 'diagram').scene, { targetWidth: 0 })
-  assert.equal(processRefusal.kind, 'refused')
-  assert.equal(processRefusal.diagnostics[0]?.code, 'target-width-invalid')
-  const docWithUnsupportedRel = fixture()
-  docWithUnsupportedRel.sections.find(s => s.kind === 'diagram').scene = {
-    documentId: 'document:assoc-refusal',
-    schemaVersion: { major: 1, minor: 1 },
-    revision: 0,
-    profileRefs: ['generic@1'],
-    typeDefinitions: {},
-    entities: {
-      'entity:a': { id: 'entity:a', profile: 'generic@1', type: 'node', attributes: { name: { kind: 'text', value: 'Service A' } } },
-      'entity:b': { id: 'entity:b', profile: 'generic@1', type: 'node', attributes: { name: { kind: 'text', value: 'Service B' } } },
-    },
-    relations: {
-      'relation:a.b': {
-        id: 'relation:a.b',
-        profile: 'generic@1',
-        type: 'association',
-        endpoints: [{ role: 'member', target: 'entity:a' }, { role: 'member', target: 'entity:b' }],
-        attributes: { label: { kind: 'text', value: 'relates' } },
-      },
-    },
-    ports: {},
-    resources: {},
-    extensions: [],
-  }
-  assert.throws(
-    () => buildFocusDossier(docWithUnsupportedRel),
-    (err) => err instanceof DiagramViewRefusalError && err.diagnostics.some(diag => diag.code === 'relation-type-unsupported'),
-  )
+test('an archimate@2 component scene renders both r7 card types with DS markup and r7 connectors', async () => {
+  const { buildFocusDossier } = await import('../dist/focus-build.js')
+  const { diagramCards } = await import('../focus-kit/diagram-views.mjs')
+  const payload = embeddedPayload(buildFocusDossier(withR7()))
+  const wide = payload.diagrams['r7-components'].wide.expandedSvg
+  const cards = diagramCards(wide)
+  assert.equal(cards.get('entity:api').size, '460x200', 'v1 card')
+  for (const id of ['entity:nav', 'entity:auth', 'entity:store']) assert.equal(cards.get(id).size, '352x154', `${id} v2 card`)
+  assert.match(wide, /class="st-diagramCard" data-entity="entity:api" width="460" height="200"/)
+  assert.match(wide, /class="st-diagramCard" data-entity="entity:nav" width="352" height="154"/)
+  assert.deepEqual(new Set([...cards.values()].map(card => card.icon)), new Set(['api', 'web', 'identity', 'db']))
+  assert.ok([...cards.values()].every(card => card.kicker && card.body), 'kicker and body are drawn')
+  assert.match(wide, /data-connector-mode="r7"/)
+  assert.match(wide, /var\(--st-component-diagramCard-border, var\(--st-semantic-border-strong\)\)/, 'DS theme tokens')
+  assert.ok(payload.diagrams['r7-components'].wide.foldedSvg, 'folded variant')
+})
 
-  // Part C: Identical pins across Svelte and Vue focus-kit packages, plus offline gzipped bundle size checks.
-  const sveltePkg = JSON.parse(readFileSync(join(kit, 'package.json'), 'utf8'))
-  const vuePkg = JSON.parse(readFileSync(join(kit, 'vue/package.json'), 'utf8'))
-  for (const dep of ['@sentropic/diagram-core', '@sentropic/diagram-canvas', '@sentropic/design-system-themes', '@sentropic/design-system-tokens']) {
-    assert.equal(sveltePkg.dependencies[dep], vuePkg.dependencies[dep], `exact pin match required for ${dep}`)
-    assert.match(sveltePkg.dependencies[dep], /^\d+\.\d+\.\d+(?:-[\w.]+)?$/)
+test('a component scene has a real narrow phone view (<= 430 px) distinct from the wide view', async () => {
+  const { buildFocusDossier } = await import('../dist/focus-build.js')
+  const { svgViewBox, PHONE_MAX_WIDTH } = await import('../focus-kit/diagram-views.mjs')
+  const drawing = embeddedPayload(buildFocusDossier(withR7())).diagrams['r7-components']
+  const narrow = svgViewBox(drawing.narrow.expandedSvg), wide = svgViewBox(drawing.wide.expandedSvg)
+  assert.ok(narrow.width <= PHONE_MAX_WIDTH && PHONE_MAX_WIDTH === 430, `narrow width ${narrow.width}`)
+  assert.notEqual(narrow.raw, wide.raw)
+  assert.equal(drawing.narrow.width, narrow.width)
+})
+
+test('the generic-card fallback blocks the build and names the section', () => isolated(root => {
+  // Without its presentation extension every component falls back to the same generic card.
+  const stderr = refusedBuild(root, withR7(section => {
+    section.scene.extensions = section.scene.extensions.filter(e => e.namespace !== 'sentropic:diagram-presentation')
+  }))
+  assert.match(stderr, /Diagram "r7-components": generic-card fallback, the r7 card types are not rendered: all 4 components are the same generic card \(icon "base", empty body\)/)
+}))
+
+test('the gate refuses a drawing whose authored card type fell back to another card', async () => {
+  const { buildFocusDossier } = await import('../dist/focus-build.js')
+  const { checkDiagramDrawing } = await import('../focus-kit/diagram-views.mjs')
+  const section = r7Section()
+  const drawing = embeddedPayload(buildFocusDossier(withR7())).diagrams[section.id]
+  const result = variant => ({ expandedSvg: variant.expandedSvg, foldedSvg: variant.foldedSvg ?? variant.expandedSvg })
+  const good = { narrow: result(drawing.narrow), wide: result(drawing.wide) }
+  assert.equal(checkDiagramDrawing(section.id, section.scene, good).r7Cards, true)
+  const degraded = structuredClone(good)
+  degraded.wide.expandedSvg = degraded.wide.expandedSvg
+    .replace('data-entity="entity:nav" width="352" height="154"', 'data-entity="entity:nav" width="460" height="200"')
+    .replace(/(data-entity="entity:auth"[\s\S]*?)class="st-diagramCard-body"/, '$1class="st-diagramCard-other"')
+  assert.throws(() => checkDiagramDrawing(section.id, section.scene, degraded), error =>
+    error.code === 'diagram-generic-card' && /entity:nav « Navigateur » is drawn 460x200 instead of the v2 card/.test(error.message) &&
+    /entity:auth « Session » lost its body text/.test(error.message))
+})
+
+test('the narrow-view gate refuses a component scene whose phone view is the wide drawing', () => isolated(root => {
+  const stderr = refusedBuild(root, withR7(section => {
+    section.scene.extensions = section.scene.extensions.filter(e => e.namespace !== 'sentropic:ds-layout-hints')
+  }))
+  assert.match(stderr, /Diagram "r7-components": the narrow \(phone\) view is \d+ px wide, identical to the wide view/)
+}))
+
+test('a label overflow refusal from the DS stays blocking and tells the author what to shorten', () => isolated(root => {
+  const stderr = refusedBuild(root, withR7(section => {
+    section.scene.entities['entity:store'].attributes.name.value = 'Dossiers partagés du poste'
+  }))
+  assert.match(stderr, /Diagram "r7-components": the DS refuses labels that overflow their card or zone: card-overflow entity:store « Dossiers partagés du poste » \(title\)\. Shorten these labels and rebuild\./)
+}))
+
+test('the DS workflow family guard refuses a workflow drawn over components', () => isolated(root => {
+  const doc = fixture()
+  doc.sections.push(r7Section())
+  Object.assign(doc.sections.find(s => s.kind === 'diagram'), {
+    source: 'flowchart LR\nweb["Application web"]\nstore["Base de données"]\nweb -->|lit| store',
+  })
+  const stderr = refusedBuild(root, doc)
+  assert.match(stderr, /Diagram "ecosystem": Workflow \(process@1\) describes components .*use an architecture scene/)
+}))
+
+test('the kit records the pinned DS renderer and the page bundles no diagram engine', () => {
+  const manifest = JSON.parse(readFileSync(join(kit, 'renderer-manifest.json'), 'utf8'))
+  assert.deepEqual(manifest.diagramRenderer, { name: '@sentropic/design-system-elements', entry: './diagram-svg', version: '0.12.0' })
+  const lock = JSON.parse(readFileSync(join(kit, 'package-lock.json'), 'utf8')).packages
+  assert.equal(lock['node_modules/@sentropic/design-system-elements'].integrity,
+    'sha512-wBHblZJFAPX4CqssMdudVpt2xkf8Wof9iARu6SaB0dZqdndMF6cNcWd8VY5sq08BYUeXo1x0tM6aot08/tbmbQ==')
+  assert.equal(lock['node_modules/@sentropic/diagram-canvas'].integrity,
+    'sha512-kBpo1gqcbAqHDClsUgv1+LmzqqNYsaIixgbOB8tWBvrxocy8osBCPjbbuJ1rFQcm4Df8zUtlJCBnLRlBSCi/vA==')
+  for (const asset of ['renderer.html', 'renderer-vue.html']) {
+    assert.doesNotMatch(readFileSync(join(kit, asset), 'utf8'), /st-dossier__diagramViewport|layoutScene/, `${asset} draws no diagram itself`)
   }
-  const viewsGzipBytes = gzipSync(readFileSync(join(kit, 'diagram-views.mjs')), { level: 9 }).byteLength
-  assert.ok(viewsGzipBytes > 0 && viewsGzipBytes <= 153_600, `diagram-views.mjs gzip ${viewsGzipBytes} must stay <= 150 KiB (153600 bytes)`)
-  const rendererGzipBytes = gzipSync(readFileSync(join(kit, 'renderer.html')), { level: 9 }).byteLength
-  assert.ok(rendererGzipBytes > 0 && rendererGzipBytes <= 215_000, `renderer.html gzip ${rendererGzipBytes} stays bounded (carries afafccd3 client fallback)`)
+})
+
+test('the kit drawings are byte-identical to the DS renderDossierDiagramSvg', async () => {
+  const { renderDossierDiagramSvg, layoutDiagramSvg, resolveDiagramScene } = await import('../focus-kit/diagram-views.mjs')
+  const section = r7Section()
+  const scene = resolveDiagramScene(section)
+  const expected = renderDossierDiagramSvg({ id: section.id, alt: section.alt, scene })
+  const actual = layoutDiagramSvg({ ...section, scene })
+  for (const variant of ['narrow', 'wide']) {
+    for (const state of ['expandedSvg', 'foldedSvg']) assert.equal(actual[variant][state], expected[variant][state], `${variant}.${state}`)
+  }
 })

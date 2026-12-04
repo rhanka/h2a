@@ -10,7 +10,6 @@ import {
   symlinkSync,
   writeFileSync
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
@@ -241,19 +240,13 @@ test("h2a_focus_build path policy enforces workspace containment, refuses /tmp, 
     assert.match(resTraversal.error, /within the MCP startup workspace/i);
 
     // 4. OS temporary directory / /tmp refused even if workspaceRoot itself is in temp.
-    const tempDir = mkdtempSync(join(tmpdir(), "h2a-focus-tmp-refuse-"));
-    try {
+    if (process.platform !== "win32") {
+      const tempDir = "/tmp/fictional-focus-workspace";
       const tempIn = join(tempDir, "in.json");
       const tempOut = join(tempDir, "out.html");
-      writeFileSync(tempIn, JSON.stringify(readFixture("dossier.template.json")), "utf8");
       const resTmpRoot = await handleH2aFocusBuild({ input: tempIn, output: tempOut }, tempDir);
       assert.equal(resTmpRoot.ok, false);
       assert.match(resTmpRoot.error, /temporary directory|\/tmp/i);
-      assert.equal(existsSync(tempOut), false);
-    } finally {
-      rmSync(tempDir, { recursive: true, force: true });
-    }
-    if (process.platform !== "win32") {
       const resSlashTmp = await handleH2aFocusBuild(
         { input: validInput, output: "/tmp/h2a-must-never-write.html" },
         workspaceRoot
@@ -566,7 +559,7 @@ test("FA-H1: h2a_focus_check descriptor, identity-independence, R2-R6/bounds, pa
   });
 });
 
-test("h2a_focus_build returns linear_chain_as_architecture_cards warnings on architecture chains and [] on workflows", async () => {
+test("h2a_focus_build refuses the removed diagramType and keeps DS layout diagnostics structured", async () => {
   await withWorkspaceAsync(async ({ workspaceRoot, workspace, storeRoot }) => {
     const server = createMcpServer({ root: storeRoot, workspaceRoot });
     const base = readFixture("dossier.template.json");
@@ -586,6 +579,15 @@ test("h2a_focus_build returns linear_chain_as_architecture_cards warnings on arc
     const wfInput = join(workspace, "workflow.json");
     const wfOutput = join(workspace, "workflow.html");
     writeFileSync(wfInput, JSON.stringify(wfDoc), "utf8");
+    // A workflow alone is refused by the check, exactly as the build refuses it.
+    const wfChecked = await server.callTool("h2a_focus_check", { input: wfInput });
+    assert.equal(wfChecked.ok, false, JSON.stringify(wfChecked));
+    assert.ok(wfChecked.refusals.some((r) => r.code === "diagram_architecture_required"));
+
+    // The same workflow is accepted once a component diagram carries the architecture.
+    const wfWithArchitecture = structuredClone(wfDoc);
+    wfWithArchitecture.sections.unshift(readFixture("test/fixtures/r7-components.section.json"));
+    writeFileSync(wfInput, JSON.stringify(wfWithArchitecture), "utf8");
     const wfRes = await server.callTool("h2a_focus_build", { input: wfInput, output: wfOutput });
     assert.equal(wfRes.ok, true, JSON.stringify(wfRes));
     assert.deepEqual(wfRes.warnings, []);
@@ -598,11 +600,13 @@ test("h2a_focus_build returns linear_chain_as_architecture_cards warnings on arc
     const archInput = join(workspace, "arch-chain.json");
     const archOutput = join(workspace, "arch-chain.html");
     writeFileSync(archInput, JSON.stringify(archDoc), "utf8");
+    const checked = await server.callTool("h2a_focus_check", { input: archInput });
+    assert.equal(checked.ok, false);
+    assert.match(checked.error, /diagramType was removed.*scene\.profileRefs/);
     const archRes = await server.callTool("h2a_focus_build", { input: archInput, output: archOutput });
-    assert.equal(archRes.ok, true, JSON.stringify(archRes));
-    assert.deepEqual(archRes.warnings, [
-      'linear_chain_as_architecture_cards: ecosystem (4 nodes, 0 containers) — set diagramType "workflow" if this describes a process'
-    ]);
+    assert.equal(archRes.ok, false);
+    assert.match(archRes.error, /diagramType was removed.*scene\.profileRefs/);
+    assert.equal(existsSync(archOutput), false);
 
     const refusedDoc = structuredClone(base);
     refusedDoc.sections.find((s) => s.kind === "diagram").scene = {

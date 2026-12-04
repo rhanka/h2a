@@ -1,16 +1,20 @@
+import { scopedMkdtemp, hasFixturePrefix } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 // Serial, explicitly enumerated qualification files. Run only in the private copy.
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-if (!fs.realpathSync('.').startsWith('/tmp/mh-l3-qualification-')) throw Error('private_qualification_copy_required');
+if (!hasFixturePrefix(fs.realpathSync('.'), "mh-l3-qualification-")) throw Error('private_qualification_copy_required');
+const legacyArtifacts = process.env.MH_L5_ARTIFACTS;
+if (!hasFixturePrefix(legacyArtifacts, "mh-l5-artifacts-")) throw Error("private_legacy_artifacts_required");
+const legacyNodeBin = join(legacyArtifacts, "node-v24.21.0-linux-x64", "bin");
 const profiles = [
   { major: 22, node: '/usr/bin/node', path: '/usr/local/bin:/usr/bin:/bin' },
-  { major: 24, node: '/tmp/mh-l5-artifacts-shD7Sf/node-v24.21.0-linux-x64/bin/node', path: '/tmp/mh-l5-artifacts-shD7Sf/node-v24.21.0-linux-x64/bin:/usr/local/bin:/usr/bin:/bin' },
+  { major: 24, node: join(legacyNodeBin, "node"), path: `${legacyNodeBin}:/usr/local/bin:/usr/bin:/bin` },
 ];
 const selected = process.argv[2];
 if (selected !== undefined && !['22', '24'].includes(selected)) throw Error('invalid_profile');
 for (const profile of profiles.filter(profile => selected === undefined || profile.major === Number(selected))) {
-  const env = { ...process.env, PATH: profile.path, MH_L5_ARTIFACTS: '/tmp/mh-l5-artifacts-shD7Sf' };
+  const env = { ...process.env, PATH: profile.path, MH_L5_ARTIFACTS: legacyArtifacts };
   const run = args => {
     const result = spawnSync(profile.node, args, { env, encoding: 'utf8', maxBuffer: 12 * 1024 * 1024 });
     if (result.status !== 0 || result.signal) {
@@ -20,7 +24,7 @@ for (const profile of profiles.filter(profile => selected === undefined || profi
     const tail = (result.stdout ?? '').trim().split('\n').slice(-1).join('\n');
     console.log(`Node ${profile.major}: ${args.join(' ')}: exit 0: ${tail}`);
   };
-  const temporary = fs.mkdtempSync('/tmp/mh-l6-build-');
+  const temporary = scopedMkdtemp("mh-l6-build-", process.cwd(), "tests");
   try {
     const buildEnv = { PATH: profile.path, LANG: 'C.UTF-8' };
     for (const name of ['HOME', 'XDG_RUNTIME_DIR', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'TMPDIR']) {

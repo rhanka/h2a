@@ -1,6 +1,11 @@
+import { inspectTempUsage } from "../temp-usage.js";
+import { currentIdentity, observeProcess } from "../handover/admission.js";
+import { authorizeMcpVibeDelegation, liveWorkspaceSessions } from "../governance/vibe-delegation.js";
 import { handleDriveConsent, CONSENT_TOOLS } from "../drive/consent-tools.js";
 import { resolve } from 'node:path';
 import { createLocalStore, type LocalStore } from "../local-files/store.js";
+import { hasSubcontractorJournal } from "../subcontractors/grants.js";
+import type { SubcontractorOptions } from "../subcontractors/service.js";
 
 import {
   handleAppendJournal,
@@ -77,6 +82,7 @@ import {
   recordMcpRunDelegation,
   recordMcpRunDelegationAsync,
   type H2aRunDelegation,
+  type H2aRunRequest,
   type H2aRunExecutor
 } from "./agent-launch.js";
 import { withoutLockOwnership } from "../handover/mutation.js";
@@ -98,6 +104,7 @@ import { createDiscoveryPager, type DiscoveryPager } from "./discovery-paginatio
 import { createPayloadStore, type PayloadStore } from "./payload-store.js";
 import { resolveFrameBudget, type FrameBudget } from "./frame-budget.js";
 import { PAYLOAD_MAX_READ_BYTES } from "./payload-store.js";
+import { isBrowserTool } from "../browser/tools.js";
 import { H2A_CLI_MCP_TOOL_NAMES } from "../../mcp.js";
 import { MCP_IDENTITY_RETRY_MIN_MS } from "./identity-state.js";
 import type { McpIdentityController, McpIdentityStatus } from "./identity-state.js";
@@ -109,6 +116,8 @@ import {
 } from "./ui-render/types.js";
 import type { UiRenderModule } from "./ui-render/index.js";
 import type { AttachmentParticipant } from "../handover/participants.js";
+import { inspectIdentitySlots, operatorCanQuarantine, quarantineWithGrant, RECONNECT_HINT } from "../identity/quarantine.js";
+import type { QuarantineCaller } from "../identity/quarantine-grant.js";
 
 export interface CreateMcpServerOptions {
   /** In-memory notices captured/refreshed outside request handling. */
@@ -124,6 +133,8 @@ export interface CreateMcpServerOptions {
   delegationContext?: () => H2aRunDelegation | undefined;
   /** Refuse h2a_run when the caller login is unknown / unverified (`--instance`, pending identity, etc.). */
   requireVerifiedDelegation?: boolean;
+  /** Hermetic trust and hook adapters for the subcontractor harness. */
+  subcontractor?: Pick<SubcontractorOptions, "trustDeps" | "hooks">;
   /**
    * Optional pre-built store. If omitted, the server creates one with
    * `createLocalStore({ root })`. Useful for tests that want to share state
@@ -276,7 +287,13 @@ const IDENTITY_INDEPENDENT_TOOLS = new Set<string>([
   "h2a_focus_template",
   // LH-03: remote-control status is a read; off and kill stay
   // identity-gated.
-  "h2a_remote_status"
+  "h2a_remote_status",
+  // Unmanaged central handover: status and check are reads. execute guards
+  // the caller identity and role inside the handler (identity_pending is
+  // reported there as a retryable refusal).
+  "h2a_central_status",
+  "h2a_central_handover",
+  "h2a_trust", "h2a_subcontractor_hooks", "h2a_subcontractor_seats", "h2a_subcontractor_launch", "h2a_subcontractor_audit"
 ]);
 
 /** A bounded typed error emitted for a guarded tool while identity is pending. */
@@ -321,9 +338,12 @@ function identityFailedError(
           error: "identity_failed",
           code: "identity_failed",
           cause,
-          message: failure?.message ?? (retryable
+          message: (failure?.message ?? (retryable
             ? "identity initialization failed transiently; retry — a new attempt runs on a later tool call once the retry interval elapses"
-            : "identity initialization failed; reconnect after correcting the cause"),
+            : "identity initialization failed"))
+            + (retryable ? "" : cause === "identity_storage_failed"
+              ? "; correct the store (operator: `h2a doctor --identity-quarantine`, owner terminal for --apply) — this connection re-evaluates once identity/commits/ changes; otherwise reconnect the h2a MCP server (/mcp -> reconnect)"
+              : "; reconnect the h2a MCP server (/mcp -> reconnect) after correcting the cause"),
           retryable,
           ...(failure?.diagnostic ? {diagnostic:failure.diagnostic} : {}),
           ...(failure?.retryCondition ? {retryCondition:failure.retryCondition} : {}),
@@ -332,6 +352,39 @@ function identityFailedError(
       }
     ],
     isError: true
+  };
+}
+
+/** Launch MCP headless Vibe with the attestation captured for this attachment. */
+export function createMcpRunExecutor(
+  root: string,
+  delegationEnv: Readonly<NodeJS.ProcessEnv> = process.env,
+): H2aRunExecutor {
+  return async request => {
+    if (request.profile !== "vibe" || !request.headless) return executeH2aRun(request);
+    const runtimePackage: string = "@sentropic/h2a-runtime";
+    const runtime = await import(runtimePackage) as {
+      launchVibeHeadless?: (
+        run: H2aRunRequest & { detached: boolean; delegationEnv: Readonly<NodeJS.ProcessEnv>; liveSessions: (lane: string) => readonly string[] },
+        authorize: (lane: string, main: string) => void,
+        onSpawn: (pid: number) => void,
+      ) => Promise<unknown>;
+    };
+    if (typeof runtime.launchVibeHeadless !== "function") throw new Error("h2a_run: runtime does not support headless Vibe");
+    return runtime.launchVibeHeadless({
+      ...request, detached: true, delegationEnv,
+      liveSessions: lane => liveWorkspaceSessions(root, lane)
+    }, (lane, main) => {
+      // The Vibe lane check matches the caller terminal: no terminal, no delegation.
+      const caller = request.delegation;
+      authorizeMcpVibeDelegation(root, lane, main, caller?.delegatorTmuxSession
+        ? { delegatorInstance: caller.delegatorInstance, delegatorTmuxSession: caller.delegatorTmuxSession }
+        : undefined);
+    }, pid => {
+      if (!request.launchAuthority) return;
+      const startTime = observeProcess(pid).startTime;
+      if (Number.isSafeInteger(startTime)) request.launchAuthority.onSpawn({ ...currentIdentity(), pid, startTime });
+    });
   };
 }
 
@@ -396,7 +449,9 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     name: string,
     args: Record<string, unknown> | undefined
   ): McpTransportResult | undefined {
-    if (!options.identity) return undefined;
+    // The quarantine adapter checks its own grant against the live signer;
+    // its dry-run does not schedule identity recovery or acquire a fence.
+    if (name === "h2a_identity_quarantine" || !options.identity) return undefined;
     const st = options.identity.status();
     if (st.state === "identity_ready" || st.state === "identity_disabled") return undefined;
     if (!KNOWN_TOOL_NAMES.has(name)) return undefined; // unknown → switch handles it
@@ -416,10 +471,50 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       }
       return identityFailedError(st.cause, true, st.retryCondition==='blocker-change' ? undefined : st.retryAfterMs ?? MCP_IDENTITY_RETRY_MIN_MS,st);
     }
+    // A permanent storage failure re-evaluates once after identity/commits/
+    // changed (operator quarantine); the controller keeps every other one terminal.
+    if (options.identity.retry()) {
+      const fresh = options.identity.status();
+      return identityPendingError(st, fresh.state === "identity_pending" ? fresh.attemptId : undefined);
+    }
     return identityFailedError(st.cause, false,undefined,st);
   }
 
-  const executor = options.runExecutor ?? executeH2aRun;
+  function quarantineCaller(): QuarantineCaller | undefined {
+    const status = identityStatus();
+    if (status.state !== "identity_ready" || !status.signingAvailable) return undefined;
+    const signer = options.getSendContext ? options.getSendContext() : options.sendContext;
+    if (!signer || signer.instance !== status.instance || !sessions.list().some(session =>
+      session.sessionId === status.sessionId && session.instance === status.instance && session.state === "live")) return undefined;
+    return { signer, sessionId: status.sessionId, generation: status.attemptId };
+  }
+
+  function callIdentityQuarantine(args: Record<string, unknown> = {}): McpToolResult | McpErrorResult {
+    const { apply, slots } = args;
+    if (Object.keys(args).some(key => key !== "apply" && key !== "slots") ||
+        (apply !== undefined && typeof apply !== "boolean") ||
+        (slots !== undefined && (!Array.isArray(slots) || slots.length === 0 || slots.length > 256 ||
+          new Set(slots).size !== slots.length || slots.some(name => typeof name !== "string" ||
+            !/^[0-9a-f]{32}\.(genesis|[0-9a-f]{64})\.json$/.test(name))))) {
+      return { error: "Expected an optional boolean apply and a list of unique identity slot names." };
+    }
+    const names = slots as string[] | undefined;
+    try {
+      if (!apply) {
+        const inspection = inspectIdentitySlots(store.paths.root);
+        return { ok: true, mode: "dry-run", findings: inspection.findings.map(f => ({
+          name: f.name, verdict: f.verdict, sha256: f.file.sha256,
+          eligible: (names === undefined || names.includes(f.name)) && operatorCanQuarantine(f, names?.includes(f.name) === true)
+        })) };
+      }
+      const { auditFile, quarantineDir, moved, retained } = quarantineWithGrant(store, quarantineCaller, names);
+      return { ok: true, mode: "apply", auditFile, quarantineDir, moved, retained, reconnect: RECONNECT_HINT };
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  const executor = options.runExecutor ?? createMcpRunExecutor(store.paths.root, options.focusEnv);
   const launch = createH2aRunLauncher(options.participant
     ? request => (typeof options.participant!.executeLaunchAsync === "function"
         ? options.participant!.executeLaunchAsync(request, executor)
@@ -430,6 +525,21 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
           ? options.participant.completeLaunchAsync(request, result, (eventId: string) => recordMcpRunDelegationAsync(store.paths.root, result, request.delegation, eventId))
           : options.participant.completeLaunch(request, result, (eventId: string) => recordMcpRunDelegation(store.paths.root, result, request.delegation, eventId)))
       : recordMcpRunDelegation(store.paths.root, result, request.delegation));
+
+  const workspaceRoot = options.workspaceRoot ?? process.cwd();
+  const subcontractorOptions: SubcontractorOptions = {
+    ...options.subcontractor, store, channel: "mcp", workspaceRoot, launch,
+    trustDeps: { env: options.focusEnv, ...options.subcontractor?.trustDeps },
+    caller: () => {
+      const identity = identityStatus();
+      const signer = options.getSendContext?.() ?? options.sendContext;
+      if (!signer || (options.identity && (identity.state !== "identity_ready" || !identity.signingAvailable ||
+          identity.instance !== signer.instance))) return undefined;
+      const delegation = options.delegationContext?.();
+      return { signer, ...(identity.state === "identity_ready" ? { sessionId: identity.sessionId } : {}),
+        ...(delegation ? { delegation } : {}) };
+    },
+  };
 
   const CENTRAL_SYNC_MUTATING_TOOLS = new Set<string>([
     "h2a_register_instance",
@@ -465,7 +575,8 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       // when an interval-only retry starts (existing deadline discovery).
       const before = identityStatus();
       const kicked = options.identity?.retry() ?? false;
-      const status = kicked && before.state === "identity_failed" && before.diagnostic?.lock === "identity/.lock"
+      const status = kicked && before.state === "identity_failed"
+        && (before.diagnostic?.lock === "identity/.lock" || before.cause === "identity_storage_failed")
         ? identityStatus() : before;
       const notices = options.operatorNotices?.() ?? [];
       return { content: [{ type: "text", text: JSON.stringify({ ...status, root: store.paths.root,
@@ -473,6 +584,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     }
     if (IDENTITY_INDEPENDENT_TOOLS.has(name) || TRACK_READ_TOOL_NAMES.has(name) ||
         (name === "h2a_inbox" && args?.action === "read")) options.identity?.retry();
+    if (isBrowserTool(name)) return { error: "browser_disabled: Browser tools require an authenticated central attachment." };
     const guard = guardIdentity(name, args);
     if (guard) return guard;
     // L3: the ui:// render tools compose behind the same dispatch; the
@@ -507,6 +619,8 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     if ((CONSENT_TOOLS as readonly string[]).includes(name)) return handleDriveConsent(store, options.getSendContext ? options.getSendContext() : options.sendContext, name, args);
     const toolName = name as McpToolName;
     switch (toolName) {
+      case "h2a_identity_quarantine":
+        return callIdentityQuarantine(args);
       case "h2a_register_instance":
         return handleRegisterInstance(store, args as never);
       case "h2a_discover_instances":
@@ -591,6 +705,34 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
         return handleRemoteOff(store.paths.root, args as never);
       case "h2a_remote_kill":
         return handleRemoteKill(store.paths.root);
+      case "h2a_central_status":
+        return import("../unmanaged-handover.js").then(({ centralStatusReport }) => centralStatusReport({}))
+          .then(result => result, (error: unknown) => ({ error: `h2a_central_status: ${error instanceof Error ? error.message : String(error)}` }));
+      case "h2a_central_handover":
+        // R5: the role is read from the EFFECTIVE registry view (registration
+        // roles ∪ provisioned org-membership grants, DEC-109/110) of the
+        // identity this attachment resolved; never from tool arguments.
+        return Promise.all([import("../unmanaged-handover.js"), import("../../org.js")]).then(([{ centralHandoverTool }, { effectiveOrgInstances }]) => centralHandoverTool(args, {
+          identity: identityStatus() as { state: string; instance?: string },
+          rolesOf: instance => effectiveOrgInstances(store.listInstances(), store.listOrgMembership()).find(entry => entry.instance === instance)?.roles
+        })).then(result => result, (error: unknown) => ({ error: `h2a_central_handover: ${error instanceof Error ? error.message : String(error)}` }));
+      case "h2a_trust":
+      case "h2a_subcontractor_hooks":
+      case "h2a_subcontractor_seats":
+      case "h2a_subcontractor_launch":
+      case "h2a_subcontractor_audit": {
+        const input = args ?? {};
+        const inputAction = typeof input.action === "string" ? input.action : "";
+        const action = toolName === "h2a_trust" ? "trust" : toolName === "h2a_subcontractor_hooks" ? `hooks.${inputAction}` :
+          toolName === "h2a_subcontractor_seats" ? `seat.${inputAction}` : toolName === "h2a_subcontractor_launch" ? "launch" :
+          input.workstation === true ? "audit.workstation" : "audit";
+        return import("../subcontractors/service.js").then(({ runSubcontractorOperation }) =>
+          runSubcontractorOperation(subcontractorOptions,
+            { ...input, ...(toolName === "h2a_subcontractor_hooks" ? { profile: "codex" } : {}), action }));
+      }
+      case "h2a_doctor_no_tmp":
+        return inspectTempUsage(options.workspaceRoot ?? process.cwd());
+      case "h2a_workspace_lanes": return import("@sentropic/h2a-runtime").then(runtime => runtime.queryLanes(workspaceRoot));
       case "h2a_run":
         {
           const delegation = options.delegationContext?.();
@@ -600,13 +742,12 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
                 "h2a_run requires a verified MCP caller login (delegatorInstance is unknown)",
             };
           }
-          const result = handleH2aRun(
-            args,
-            options.workspaceRoot ?? process.cwd(),
-            launch,
-            delegation,
-          );
-          return result;
+          return handleH2aRun(args, workspaceRoot, request => {
+            if (request.profile !== "codex" || !hasSubcontractorJournal(store)) return launch(request);
+            return import("../subcontractors/service.js").then(({ runSubcontractorOperation }) =>
+              runSubcontractorOperation(subcontractorOptions,
+                { ...request, action: "launch", reason: "h2a_run", workspace: args?.workspace }, request));
+          }, delegation);
         }
       case "h2a_focus_build":
         return handleH2aFocusBuild(args, options.workspaceRoot ?? process.cwd(), focusBuildManager);

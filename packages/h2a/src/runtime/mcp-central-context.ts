@@ -8,8 +8,9 @@ import { isSupportedCentralHost, type SupportedCentralHost } from "./mcp-central
 export const CENTRAL_ATTACHMENT_ENV = [
   "CLAUDE_CODE_SESSION_ID", "TMUX", "TMUX_PANE", "H2A_NATIVE_TARGET_SESSION",
   "H2A_NATIVE_PTY_SESSION", "H2A_NATIVE_SOCKET", "H2A_MCP_READY_FILE",
+  "H2A_NATIVE_PRESENCE_NAME", "H2A_NATIVE_PRESENCE_BINDING", "H2A_NATIVE_PRESENCE_PID",
   "H2A_MCP_READY_NONCE", "H2A_SESSION_REF", "H2A_IDENTITY_RETRY_MIN_MS", "H2A_HEARTBEAT_INTERVAL_MS",
-  "H2A_NOTIFY_INTERVAL_MS", "H2A_SESSION_EXPIRY_MS"
+  "H2A_NOTIFY_INTERVAL_MS", "H2A_SESSION_EXPIRY_MS", "REMOTE_DELEGATE_DEPTH"
 ] as const;
 const FLAGS = new Set(["host", "auto-open", "wake", "name", "scope", "auto-upgrade", "upgrade-check", "registry-lock-digest"]);
 export type CentralMcpAttachment = {

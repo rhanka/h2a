@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
 import test from "node:test";
 
 // 0.98.6 regression: the identity binding lock must be recoverable when its
@@ -99,13 +100,21 @@ function deps() {
   };
 }
 
-test("recovery: a previous-boot holder is recovered automatically (stale boot)", async () => {
+test("recovery: a previous-boot holder is recovered automatically (stale boot)", async (t) => {
   const { dir, root, identityDir } = freshRoot();
   try {
+    // Like the previous-boot namespace test, advance the budget by logical
+    // ticks while keeping proof generation and the durable recovery real.
+    let tick = 0;
+    t.mock.method(performance, "now", () => tick++);
     const otherBoot = "00000000-0000-4000-8000-000000000001";
     assert.match(otherBoot, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
     writeLock(identityDir, v2Record({ boot: otherBoot, pid: process.pid }));
-    const r = await reclaimOrMintAsync(root, KEY, deps(), { deadlineMs: 1500 });
+    const r = await reclaimOrMintAsync(root, KEY, deps(), {
+      deadlineMs: 1500,
+      pollMs: 1,
+      onBlocker: (blocker) => assert.fail(`previous-boot recovery waited on ${blocker.reasonCode}`)
+    });
     assert.equal(r.action, "mint");
     // The recovered fence is fully released: no lock, no succession debris.
     assert.equal(existsSync(join(identityDir, ".lock")), false, "fence must be released after the transaction");
@@ -118,12 +127,21 @@ test("recovery: a previous-boot holder is recovered automatically (stale boot)",
   }
 });
 
-test("recovery: a same-boot dead PID is recovered automatically", async () => {
+test("recovery: a same-boot dead PID is recovered automatically", async (t) => {
   const { dir, root, identityDir } = freshRoot();
   try {
+    // Same logical budget as the previous-boot sibling: the recovery deadline is
+    // read on both sides of a real liveness probe, and a descheduled runner can
+    // otherwise report it exhausted before the fence ever observes a holder.
+    let tick = 0;
+    t.mock.method(performance, "now", () => tick++);
     const pid = deadPid();
     writeLock(identityDir, v2Record({ pid, start: `proc:${pid}` }));
-    const r = await reclaimOrMintAsync(root, KEY, deps(), { deadlineMs: 1500 });
+    const r = await reclaimOrMintAsync(root, KEY, deps(), {
+      deadlineMs: 1500,
+      pollMs: 1,
+      onBlocker: (blocker) => assert.fail(`dead-PID recovery waited on ${blocker.reasonCode}`)
+    });
     assert.equal(r.action, "mint");
     assert.equal(existsSync(join(identityDir, ".lock")), false, "fence must be released after the transaction");
     assert.ok(

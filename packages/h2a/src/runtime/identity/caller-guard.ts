@@ -917,8 +917,10 @@ export function verifyCallerIdentity(
 
   const normalizedForPolicy = asParse.stripAsFromArgv(false);
   const policy = resolveVerbAgentPolicy(normalizedForPolicy);
+  // These verbs read `--as` themselves; the guard has already matched it.
   const keepAsFlag =
-    normalizedForPolicy[0] === "coach" && normalizedForPolicy[1] === "propose";
+    (normalizedForPolicy[0] === "coach" && normalizedForPolicy[1] === "propose") ||
+    normalizedForPolicy[0] === "subcontractor";
   const forwardedArgv = asParse.stripAsFromArgv(keepAsFlag);
   const { values: parsedFlags } = parseSimpleCliFlags(forwardedArgv);
 
