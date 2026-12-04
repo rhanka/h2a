@@ -57,6 +57,10 @@ export type H2aRunEffort = (typeof H2A_RUN_EFFORTS)[number] | "max";
 export const H2A_RUN_GATEWAYS = ["auto", "required", "off"] as const;
 export type H2aRunGateway = (typeof H2A_RUN_GATEWAYS)[number];
 export const H2A_RUN_API_VERSION = "h2a.run/v1";
+/** A headless Vibe build needs an hour of real work, not a smoke-test budget. */
+export const H2A_RUN_DEFAULT_MAX_DURATION_MS = 60 * 60_000;
+/** Hard ceiling: the runtime refuses anything longer. */
+export const H2A_RUN_MAX_DURATION_MS = 180 * 60_000;
 
 export type H2aRunRequest = {
   /** Private participant seam, never accepted from MCP arguments. */
@@ -70,6 +74,8 @@ export type H2aRunRequest = {
   headless: boolean;
   h2aSidecar: boolean;
   idleTimeoutMs?: number;
+  /** Headless Vibe total budget; independent of the idle stall watchdog. */
+  maxDurationMs?: number;
   /** Claude-under-gateway only: opt into bare mode; omitted keeps native tools. */
   bare?: boolean;
   agent?: string;
@@ -100,6 +106,7 @@ const ALLOWED_KEYS = new Set([
   "headless",
   "h2aSidecar",
   "idleTimeoutMs",
+  "maxDurationMs",
   "bare",
   "agent",
   "model",
@@ -301,6 +308,14 @@ export function validateH2aRunRequest(
       !Number.isSafeInteger(idleTimeoutMs) || idleTimeoutMs < 1_000 || idleTimeoutMs > 899_999)) {
     throw new Error("h2a_run: 'idleTimeoutMs' requires headless Vibe and an integer between 1000 and 899999");
   }
+  const maxDurationMs = args.maxDurationMs;
+  if (maxDurationMs !== undefined && (profile !== "vibe" || !headless || typeof maxDurationMs !== "number" ||
+      !Number.isSafeInteger(maxDurationMs) || maxDurationMs < 1)) {
+    throw new Error("h2a_run: 'maxDurationMs' requires headless Vibe and a positive integer number of milliseconds");
+  }
+  if (typeof maxDurationMs === "number" && maxDurationMs > H2A_RUN_MAX_DURATION_MS) {
+    throw new Error(`h2a_run: 'maxDurationMs' ${maxDurationMs} exceeds the ${H2A_RUN_MAX_DURATION_MS} ms (180 minute) ceiling`);
+  }
   const bare = args.bare;
   if (bare !== undefined && typeof bare !== "boolean") {
     throw new Error("h2a_run: 'bare' must be boolean");
@@ -353,6 +368,7 @@ export function validateH2aRunRequest(
     headless,
     h2aSidecar,
     ...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {}),
+    ...(maxDurationMs !== undefined ? { maxDurationMs } : {}),
     ...(bare !== undefined ? { bare } : {}),
     ...(agent !== undefined ? { agent } : {}),
     ...(model !== undefined ? { model } : {}),
@@ -361,6 +377,16 @@ export function validateH2aRunRequest(
     ...(allowClaudeBuild !== undefined ? { allowClaudeBuild: allowClaudeBuild as boolean } : {}),
     ...(outputFile !== undefined ? { outputFile: outputFile as string } : {}),
   };
+}
+
+/**
+ * The caller omits `maxDurationMs` on most launches, so the request has to
+ * carry the limit that will actually apply: the runtime default for a headless
+ * build. Omitting it would leave a poll unable to report the real budget.
+ */
+function withEffectiveDuration(request: H2aRunRequest): H2aRunRequest {
+  if (request.profile !== "vibe" || !request.headless || request.maxDurationMs !== undefined) return request;
+  return { ...request, maxDurationMs: H2A_RUN_DEFAULT_MAX_DURATION_MS };
 }
 
 export type H2aRunInvocation = {
@@ -406,6 +432,8 @@ export function buildH2aRunInvocation(
       ...(request.allowClaudeBuild ? ["--allow-claude-build"] : []),
       ...(request.outputFile ? ["--output-file", request.outputFile] : []),
       ...(request.profile === "agy" ? ["--launch-budget-ms", String(MCP_AGY_LAUNCH_BUDGET_MS)] : []),
+      ...(request.profile === "vibe" && request.headless && request.maxDurationMs !== undefined
+        ? ["--max-duration-ms", String(request.maxDurationMs)] : []),
     ],
     cwd: request.workspace,
     input: request.prompt,
@@ -800,7 +828,9 @@ export function createH2aRunLauncher(
               ? headlessRunCompletion(JSON.parse(readFileSync(fd, "utf8")))
               : agyRunCompletion(JSON.parse(readFileSync(fd, "utf8")), request.model));
             if (completed) {
-              const final = { ...completed, launchId: request.name, result: existing.result, logs: existing.logs };
+              const previousLimits = existing.limits;
+              const final = { ...completed, launchId: request.name, result: existing.result, logs: existing.logs,
+                ...(previousLimits !== undefined ? { limits: previousLimits } : {}) };
               launches.set(request.name, final);
               return final;
             }
@@ -915,9 +945,9 @@ export function handleH2aRun(
     if (base.profile === "vibe" && base.headless && !delegation) {
       throw new Error("h2a_run: headless Vibe requires an authenticated conductor or swarm attachment");
     }
-    const request: H2aRunRequest = delegation
+    const request: H2aRunRequest = withEffectiveDuration(delegation
       ? { ...base, delegation }
-      : base;
+      : base);
     const result = execute(request);
     if (result instanceof Promise) return result.then(value => value as Record<string, unknown>, error =>
       ({ error: error instanceof Error ? error.message : String(error) }));

@@ -35,9 +35,32 @@ function fakeVibe(code: string) {
 it.each(["deepseek-4.1-flash", "GLM"])("passes the exact model alias %s and keeps the prompt in a file", model => {
   expect(buildVibeHeadlessArgs("/fictional/lane/prompt", "/fictional/lane", model, "high")).toEqual([
     "--prompt-file", "/fictional/lane/prompt", "--model", model, "--thinking", "high", "--workdir", "/fictional/lane",
-    "--auto-approve", "--output", "streaming", "--time-limit", "900",
+    "--auto-approve", "--output", "streaming", "--time-limit", "3600",
   ]);
   expect(() => buildVibeHeadlessArgs("/fictional/lane/prompt", "/fictional/lane", "--bad")).toThrow(/invalid model/);
+});
+
+it("defaults a build to 60 minutes and honours an explicit total budget", () => {
+  // Vibe's own --time-limit is in seconds and must match the supervisor budget.
+  expect(buildVibeHeadlessArgs("/fictional/lane/prompt", "/fictional/lane").slice(-2)).toEqual(["--time-limit", "3600"]);
+  expect(buildVibeHeadlessArgs("/fictional/lane/prompt", "/fictional/lane", "GLM", "high", 45 * 60_000).slice(-2))
+    .toEqual(["--time-limit", "2700"]);
+  // The hard ceiling is reachable and is still refused above it.
+  expect(buildVibeHeadlessArgs("/fictional/lane/prompt", "/fictional/lane", undefined, undefined, 180 * 60_000).slice(-2))
+    .toEqual(["--time-limit", "10800"]);
+  expect(() => buildVibeHeadlessArgs("/fictional/lane/prompt", "/fictional/lane", undefined, undefined, 180 * 60_000 + 1))
+    .toThrow(/exceeds the 10800000 ms/);
+});
+
+it("keeps the stall watchdog independent of the total duration", () => {
+  // A one-hour budget never lengthens the idle threshold: a live build that
+  // stalls for two minutes still trips, however long its total budget is.
+  const stalled = createVibeIdleWatchdog(120_000);
+  expect(stalled(0, 10, 0)).toBe(false);
+  expect(stalled(120_000, 20, 5)).toBe(false);
+  expect(stalled(119_999, 20, 5)).toBe(false);
+  expect(stalled(239_999, 20, 5)).toBe(false);
+  expect(stalled(240_000, 20, 5)).toBe(true);
 });
 
 it("trips the Vibe watchdog only after a full interval without CPU or output progress", () => {
@@ -137,6 +160,36 @@ describe.runIf(process.platform === "linux")("delegated Vibe headless", () => {
     if (launch.state !== "started") throw new Error(launch.error);
     expect(await receipt(launch.result.path)).toMatchObject({ state: "failed", exitCode: 7 });
     expect(readFileSync(launch.logs.path, "utf8")).toMatch(/fixture failure/);
+  });
+
+  it("reports the effective total budget in the started receipt and in result.json", async () => {
+    fakeVibe("console.log('bounded build');");
+    for (const [name, maxDurationMs, expected] of [
+      ["default-budget", undefined, 60 * 60_000],
+      ["explicit-budget", 90 * 60_000, 90 * 60_000],
+    ] as const) {
+      const launch = await launchVibeHeadless({ ...fixture(lane, name), ...(maxDurationMs ? { maxDurationMs } : {}) }, authorize);
+      if (launch.state !== "started") throw new Error(launch.error);
+      expect(launch.limits).toEqual({ maxDurationMs: expected, effectiveMaxDurationMs: expected, idleTimeoutMs: 1000 });
+      expect(await receipt(launch.result.path)).toMatchObject({ state: "done", maxDurationMs: expected, idleTimeoutMs: 1000 });
+    }
+  });
+
+  it("refuses an absent, zero, negative and above-ceiling total budget", async () => {
+    for (const maxDurationMs of [0, -1, 180 * 60_000 + 1, 1.5, Number.NaN]) {
+      expect(await launchVibeHeadless({ ...fixture(), maxDurationMs }, authorize)).toMatchObject({
+        state: "not-started",
+        error: expect.stringMatching(/max duration must be a positive integer|exceeds the 10800000 ms/),
+      });
+    }
+    // Every refusal happens before anything is created in the lane.
+    expect(existsSync(join(lane, ".h2a"))).toBe(false);
+  });
+
+  it("refuses an idle watchdog that no longer fits under the default budget", async () => {
+    expect(await launchVibeHeadless({ ...fixture(), idleTimeoutMs: 60 * 60_000 }, authorize)).toMatchObject({
+      state: "not-started", error: expect.stringMatching(/idle timeout must be an integer between 1000 and 3599999/),
+    });
   });
 
   it("refuses a worktree that already hosts a live session", async () => {
