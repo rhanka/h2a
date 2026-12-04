@@ -2348,10 +2348,9 @@ export function advanceJob(
     entry.lastSeenAt = new Date().toISOString();
     if (to === "done" || to === "failed") {
       entry.endedAt = entry.endedAt ?? entry.lastSeenAt;
-      if ((from !== to || closeReason === "reclaimed") && (entry.tmuxSession || entry.remoteId)) {
+      if ((from !== to || closeReason === "reclaimed") && (entry.tmuxSession || entry.remoteId))
         recordLane({ id, cwd: entry.kind === "remote" ? null : entry.cwd, scope: entry.originCwd,
           conductor: entry.delegatorInstance ?? entry.callbackTo, created_at: entry.enrolledAt, close_reason: closeReason }, dirname(path));
-      }
     }
     return { entries, result: entry };
   });

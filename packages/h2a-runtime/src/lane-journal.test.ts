@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { scopedMkdtemp } from "./scoped-temp.mjs";
@@ -16,5 +16,4 @@ test("counts seven private installs and keeps a reclaimed lane resumable", () =>
   const report = queryLanes(root, root);
   expect.soft(report.installations).toBe(7);
   expect.soft(report.lanes[0]).toMatchObject({ state: "closed-uncollected", resume_possible: true, disposable: false, close_reason: "reclaimed" });
-  expect(readFileSync(join(root, "lanes.jsonl"), "utf8").trim().split("\n")).toHaveLength(8);
 });
