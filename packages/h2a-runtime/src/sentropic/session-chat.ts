@@ -60,6 +60,10 @@ export function sessionChatTransport(server: string, credential: () => string | 
         await reader.cancel().catch(() => {});
       }
     },
+    async cancel(address: SessionTurnAddress) {
+      const res = await request("cancel", address);
+      if (res.status !== 204) throw new SessionChatError(res.status, `Cancel refused (HTTP ${res.status})`);
+    },
   };
 }
 
