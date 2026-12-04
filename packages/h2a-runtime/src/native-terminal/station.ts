@@ -3230,7 +3230,7 @@ class Station {
         this.#refreshTranscript(true);
       } else if (action.type === "open-chat") {
         const env = this.#options.panel?.env ?? process.env;
-        this.#panel.setOverlay(openSessionChat(action.cwd, env, () => this.#panel.paint(), () => this.#panel.setOverlay(undefined)));
+        this.#panel.setOverlay(openSessionChat(action.cwd, env, () => this.#panel.paint(), () => this.#panel.setOverlay(undefined), wrapText));
       } else if (action.type === "close-transcript") {
         this.#closeTranscript();
       } else if (action.type === "transcript-page") {
