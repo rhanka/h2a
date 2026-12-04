@@ -1410,6 +1410,21 @@ test("CI hardening regressions: optional native identity, h2a_run allowedVerb, a
   assert.equal(existsSync(staleTmp), false);
 });
 
+test("entrypoint: the caller guard runs before a non-MCP verb is routed to the CLI", () => {
+  // Conflicting --as values are refused in every caller mode, so this exit
+  // proves the guard ran: a verb routed past it would never report it.
+  const state = mkdtempSync(join(SCRATCH, "entry-state-"));
+  for (const verb of [["status"], ["inbox", "read"], ["mcp-serve"]]) {
+    const r = spawnSync(
+      process.execPath,
+      [H2A_BIN, ...verb, "--as", "claude:builder-demo:0123456789ab", "--as", "codex:reviewer-demo:ba9876543210"],
+      { encoding: "utf8", env: { ...process.env, XDG_STATE_HOME: state }, timeout: 60_000 },
+    );
+    assert.equal(r.status, 2, `${verb.join(" ")}: ${r.stderr}`);
+    assert.match(r.stderr, /^h2a: cli-identity-mismatch: conflicting --as values/);
+  }
+});
+
 test("Criterion 12(a) & B-2: h2a-shell permits localRelaunchCommand and relaunch while blocking run shell, relaunch --all, trust, and central stop", () => {
   const uid = typeof process.getuid === "function" ? process.getuid() : 1000;
   const baseDir = mkdtempSync(join(SCRATCH, "c12a-"));
