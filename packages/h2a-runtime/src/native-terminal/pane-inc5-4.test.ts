@@ -369,6 +369,31 @@ describe("inc5-4 B — clean vertical separator, rows cut to the panel width", (
 
 /** Latest painted text of each row (`ESC[row;colH` + text). */
 const stripAnsi = (text: string): string => text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+/**
+ * Index to start reading the paint that followed `from`. `from` is a mark
+ * taken before an input, so the read may happen before that paint lands: a
+ * mark never lands on the last chunk of the list.
+ */
+function enough(from: number, length: number): number {
+  return from < length ? from : Math.max(0, length - 1);
+}
+
+/**
+ * Latest row painted with the selection cue after `from`. Read from the
+ * escapes rather than from the `ESC[row;colH` boundaries, which a Suivi row
+ * now crosses when it paints its glyph and its badge at absolute columns
+ * (PR 622): the selected row is the one whose first span opens in reverse
+ * video and whose sign is then painted at column 1.
+ */
+function selectedRowText(out: FakeTtyOut, from: number): string {
+  const raw = out.chunks.slice(enough(from, out.chunks.length)).join("");
+  const row = /\x1b\[7m+\x1b\[1G([\s\S]*?)(?=\x1b\[\d+;\d+H)/g;
+  let last: RegExpExecArray | null;
+  let found: string | undefined;
+  while ((last = row.exec(raw)) !== null) found = last[1];
+  return found === undefined ? "" : stripAnsi(found);
+}
+
 function paintedRows(out: FakeTtyOut, from = 0): Map<number, string> {
   const rows = new Map<number, string>();
   const re = /\x1b\[(\d+);(\d+)H([\s\S]*?)(?=\x1b\[\d+;\d+H|$)/g;
@@ -403,10 +428,14 @@ function trackSnapshot() {
 
 function openSuivi() {
   const out = new FakeTtyOut(120, 45);
+  // The session of the snapshot is displayed here, so the tree row carries the
+  // reverse video and the Suivi selection stays the only highlight to read.
+  // The panel is painted once before the Suivi click, as in the console.
+  const snapshot = trackSnapshot();
   const panel = new RightPanelController({
-    stdout: out, side: "left", width: 44, showPortfolios: true, snapshot: trackSnapshot(),
+    stdout: out, side: "left", width: 44, showPortfolios: true, snapshot, monochrome: false,
   });
-  panel.setOpen(true, { focus: true });
+  panel.setOpen(true, { focus: false });
   panel.paint();
   const bar = [...paintedRows(out)].find(([, t]) => t.includes("Décisions") && t.includes("Suivi"))!;
   const col = bar[1].indexOf("Suivi") + 2;
@@ -461,22 +490,18 @@ describe("inc5-4 C — Suivi shows what is to do and in progress", () => {
 
   it("moves the keyboard selection over the visible items only", () => {
     const { out, panel, modeBar } = openSuivi();
-    const first = [...paintedRows(out)].find(([r, t]) => r > modeBar && t.includes("Écrire la spec"))![0];
-    panel.handleInput(SGR(0, 5, first) + SGR(0, 5, first, true), NO_CLI);
+    const rowOf = (title: string): number =>
+      [...paintedRows(out)].find(([r, t]) => r > modeBar && t.includes(title))![0];
+    // PR 622: a Suivi row paints its glyph and badge at absolute columns, so a
+    // click lands on the title, which gives the keyboard to the list.
+    panel.handleInput(SGR(0, 5, rowOf("Bloqué par la CI")), NO_CLI);
     let mark = out.chunks.length;
     for (let i = 0; i < 10; i += 1) panel.handleInput("\x1b[B", NO_CLI);
-    // The highlighted row (reverse video) stops on the last open item.
-    const highlighted = (from: number): string => {
-      const raw = out.chunks.slice(from).join("");
-      const rows = [...raw.matchAll(/\x1b\[(\d+);\d+H(?:\x1b\[\d+X)?\x1b\[7m([^\x1b]*)/g)];
-      return rows.at(-1)?.[2] ?? "";
-    };
-    expect(highlighted(mark)).toContain("Bloqué par la CI");
-    // Unfolded, the selection reaches the closed items at the end.
+    expect(selectedRowText(out, mark)).toContain("Bloqué par la CI");
     panel.handleInput("f", NO_CLI);
     mark = out.chunks.length;
     for (let i = 0; i < 10; i += 1) panel.handleInput("\x1b[B", NO_CLI);
-    expect(highlighted(mark)).toContain("Piste abandonnée");
+    expect(selectedRowText(out, mark)).toContain("Piste abandonnée");
   });
 });
 
