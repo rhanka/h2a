@@ -127,12 +127,21 @@ test("recovery: a previous-boot holder is recovered automatically (stale boot)",
   }
 });
 
-test("recovery: a same-boot dead PID is recovered automatically", async () => {
+test("recovery: a same-boot dead PID is recovered automatically", async (t) => {
   const { dir, root, identityDir } = freshRoot();
   try {
+    // Same logical budget as the previous-boot sibling: the recovery deadline is
+    // read on both sides of a real liveness probe, and a descheduled runner can
+    // otherwise report it exhausted before the fence ever observes a holder.
+    let tick = 0;
+    t.mock.method(performance, "now", () => tick++);
     const pid = deadPid();
     writeLock(identityDir, v2Record({ pid, start: `proc:${pid}` }));
-    const r = await reclaimOrMintAsync(root, KEY, deps(), { deadlineMs: 1500 });
+    const r = await reclaimOrMintAsync(root, KEY, deps(), {
+      deadlineMs: 1500,
+      pollMs: 1,
+      onBlocker: (blocker) => assert.fail(`dead-PID recovery waited on ${blocker.reasonCode}`)
+    });
     assert.equal(r.action, "mint");
     assert.equal(existsSync(join(identityDir, ".lock")), false, "fence must be released after the transaction");
     assert.ok(
