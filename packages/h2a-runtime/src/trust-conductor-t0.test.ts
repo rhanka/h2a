@@ -161,7 +161,7 @@ function clearPresence(box: T0Box): void {
 
 function writePresence(
   box: T0Box,
-  input: { instance?: string; workspacePath: string; workspaceId?: string; ageMs?: number },
+  input: { instance?: string; workspacePath: string; workspaceId?: string; ageMs?: number; name?: string },
 ): void {
   const instance = input.instance ?? CONDUCTOR_INSTANCE;
   const workspaceReal = realpathSync(resolve(input.workspacePath));
@@ -170,6 +170,7 @@ function writePresence(
   const record = {
     sessionId: `sess-t0-${Date.now()}-${Math.floor(Math.random() * 1e9)}`,
     instance,
+    ...(input.name === undefined ? {} : { name: input.name }),
     heartbeatAt: new Date(box.now - (input.ageMs ?? 0)).toISOString(),
     state: "active",
     interests: [],
@@ -407,7 +408,7 @@ describe("lot T0 point 7 — succès déclaré (Muse + Codex)", () => {
     const box = makeBox();
     const ws = join(box.home, "ws");
     gitInitRepo(ws);
-    const wt = join(box.home, "wt-w0");
+    const wt = join(ws, "wt-w0");
     gitWorktreeAdd(ws, wt);
     writePresence(box, { workspacePath: ws });
     await grantConductor(box, CONDUCTOR_INSTANCE, ws);
@@ -422,6 +423,67 @@ describe("lot T0 point 7 — succès déclaré (Muse + Codex)", () => {
     } else {
       expect(readFileSync(codexConfigPath(box.env), "utf8")).toContain(`[projects."${targetReal}"]`);
     }
+  });
+
+  it("refuses a registered worktree physically outside the conductor workspace", async () => {
+    const box = makeBox();
+    const workspace = join(box.home, "repository");
+    const outside = join(box.home, "external-worktree");
+    gitInitRepo(workspace);
+    gitWorktreeAdd(workspace, outside);
+    writePresence(box, { workspacePath: workspace });
+    await grantConductor(box, CONDUCTOR_INSTANCE, workspace);
+    await expectConductorRefusal(box, "codex", outside, {}, "trust-scope-foreign-workspace");
+  });
+
+  it.each(["muse", "codex"] as const)("stable conductor grants restore and relaunch on %s", async cli => {
+    const box = makeBox();
+    const workspace = join(box.home, "repository");
+    gitInitRepo(workspace);
+    const name = "Conductor-Test";
+    const owner = ownerDeps(box, [basename(workspace)]);
+    expect(await runTrustGrantConductorCommand(name, workspace, { name: true }, owner)).toBe(0);
+    const run = cli === "codex" ? runTrustCodexCommand : runTrustMuseCommand;
+    const restarted = "h2a:conductor:restoredabcd";
+    writePresence(box, { workspacePath: workspace, name });
+    expect(await run(workspace, { asInstance: CONDUCTOR_INSTANCE, reason: CONDUCTOR_REASON }, conductorDeps(box))).toBe(0);
+    clearPresence(box);
+    writePresence(box, { workspacePath: workspace, name, instance: restarted });
+    expect(await run(workspace, { asInstance: restarted, reason: CONDUCTOR_REASON }, conductorDeps(box))).toBe(0);
+  });
+
+  it("uses the latest stable withdrawal across stable and legacy grants", async () => {
+    const box = makeBox();
+    const workspace = join(box.home, "repository");
+    gitInitRepo(workspace);
+    const name = "Conductor-Test";
+    const stable = { name: true };
+    writePresence(box, { workspacePath: workspace, name });
+    await grantConductor(box, CONDUCTOR_INSTANCE, workspace);
+    expect(await runTrustGrantConductorCommand(name, workspace, stable, ownerDeps(box, [basename(workspace)]))).toBe(0);
+    expect(await runTrustGrantConductorCommand(name, workspace, { ...stable, revoke: true }, ownerDeps(box, [basename(workspace)]))).toBe(0);
+    await expectConductorRefusal(box, "codex", workspace, {}, "trust-caller-not-conductor");
+    const restarted = "h2a:conductor:restoredabcd";
+    clearPresence(box);
+    writePresence(box, { workspacePath: workspace, name, instance: restarted });
+    await expectConductorRefusal(box, "codex", workspace, { asInstance: restarted }, "trust-caller-not-conductor");
+  });
+
+  it("refuses absent, mismatched and ambiguous conductor names", async () => {
+    const box = makeBox();
+    const workspace = join(box.home, "repository");
+    gitInitRepo(workspace);
+    const name = "Conductor-Test";
+    expect(await runTrustGrantConductorCommand(name, workspace, { name: true }, ownerDeps(box, [basename(workspace)]))).toBe(0);
+    for (const claim of [undefined, name.toLowerCase()]) {
+      clearPresence(box);
+      writePresence(box, { workspacePath: workspace, ...(claim === undefined ? {} : { name: claim }) });
+      await expectConductorRefusal(box, "muse", workspace, {}, "trust-caller-not-conductor");
+    }
+    clearPresence(box);
+    writePresence(box, { workspacePath: workspace, name });
+    writePresence(box, { workspacePath: workspace, name, instance: "h2a:conductor:secondabcd" });
+    await expectConductorRefusal(box, "muse", workspace, {}, "trust-caller-not-conductor");
   });
 
   it("codex préserve commentaires et [plugins] (trusted_content_hash intact)", async () => {
