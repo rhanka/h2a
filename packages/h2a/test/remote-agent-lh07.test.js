@@ -1042,7 +1042,7 @@ test("idle, watch, ping/pong, backoff with jitter, revoked, kill, bye and 512-ro
       fx.client.start();
       const conn = fx.peer.allConnections()[0];
       const t0 = fx.clock.now();
-      fx.peer.sendRevoked(conn, "admin-revoked");
+      fx.peer.sendRevoked(conn, "revoked");
       assert.equal(conn.closed, true);
       assert.ok(fx.clock.now() - t0 <= 1000);
       assert.equal(fx.client.getState(), "revoked");

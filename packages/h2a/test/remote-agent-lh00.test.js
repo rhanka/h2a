@@ -4,6 +4,7 @@ import { createHash, generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 
 import {
   REMOTE_CONTROL_ENV,
@@ -653,4 +654,194 @@ test("WET-2.2 gate 6: single contractVersion WET-2.2 across all fakes providers"
   const fakesSrc = readFileSync(FAKES_PATH, "utf8");
   assert.equal(fakesSrc.includes('"WET-2"'), false, 'fakes.js must not contain standalone "WET-2"');
   assert.equal(fakesSrc.includes('"WET-2.1"'), false, 'fakes.js must not contain "WET-2.1"');
+});
+
+// ---------------------------------------------------------------------------
+// LH-W22 increment 2 — WET-2.2 wire shapes (spec r16 §7.2). The validator and
+// the simulated peer move together; the client behaviour is unchanged here.
+// ---------------------------------------------------------------------------
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const WIRE_SHAPES_TYPED_PATH = resolve(HERE, "fixtures/wet2/wire-shapes-typed.ts");
+const ISO_A = "2026-12-05T10:00:00.000Z";
+const ISO_B = "2026-12-18T10:00:00.000Z";
+const ISO_C = "2027-03-04T10:00:00.000Z";
+const PROBE_22 = "AbCdEfGhIjKlMnOpQrSt_-";
+
+function wireRecord(t, fields = {}, ch = 0) {
+  return { v: 1, t, ch, s: 1, ...fields };
+}
+
+function authRecord(clientMeta) {
+  return wireRecord("auth", {
+    nodeId: NODE,
+    enrolmentRef: REF,
+    protocolVersions: VERSIONS,
+    clientTime: SERVER_TIME,
+    signature: "c2lnbmF0dXJl",
+    ...(clientMeta === undefined ? {} : { clientMeta })
+  });
+}
+
+function readyRecord(overrides = {}) {
+  const rec = wireRecord("ready", {
+    linkGeneration: 1,
+    serverTime: ISO_A,
+    bindNonce: PROBE_22,
+    syncGeneration: 1,
+    stateSync: "full",
+    linkAuthExpiresAt: ISO_A,
+    refreshExpiresAt: ISO_B,
+    hardExpiresAt: ISO_C,
+    stepUpRequired: false,
+    ...overrides
+  });
+  for (const [key, value] of Object.entries(rec)) {
+    if (value === undefined) delete rec[key];
+  }
+  return rec;
+}
+
+test("WET-2.2 wire shapes: auth requires clientMeta with three bounded printable ASCII fields", () => {
+  const meta = { clientVersion: "h2a/0.98.12", platform: "linux", arch: "x64" };
+  assert.equal(isTrunkRecord(authRecord(undefined)), false, "auth without clientMeta is invalid");
+  assert.equal(isTrunkRecord(authRecord(meta)), true);
+  assert.equal(isTrunkRecord(authRecord({ ...meta, clientVersion: "v".repeat(32) })), true, "32 bytes is the upper bound");
+  assert.equal(isTrunkRecord(authRecord({ ...meta, platform: "!#$%&'()*+,-./:;<=>?@[]^_`{|}~" })), true, "0x21..0x7E without quote and backslash");
+  for (const field of ["clientVersion", "platform", "arch"]) {
+    assert.equal(isTrunkRecord(authRecord({ ...meta, [field]: "x".repeat(33) })), false, `${field} of 33 bytes`);
+    assert.equal(isTrunkRecord(authRecord({ ...meta, [field]: "" })), false, `${field} empty`);
+    const missing = { ...meta };
+    delete missing[field];
+    assert.equal(isTrunkRecord(authRecord(missing)), false, `${field} missing`);
+    assert.equal(isTrunkRecord(authRecord({ ...meta, [field]: 7 })), false, `${field} not a string`);
+    assert.equal(isTrunkRecord(authRecord({ ...meta, [field]: 'a"b' })), false, `${field} with a double quote`);
+    assert.equal(isTrunkRecord(authRecord({ ...meta, [field]: "a\\b" })), false, `${field} with a backslash`);
+    assert.equal(isTrunkRecord(authRecord({ ...meta, [field]: "a b" })), false, `${field} with a space`);
+    assert.equal(isTrunkRecord(authRecord({ ...meta, [field]: "a\tb" })), false, `${field} with a control byte`);
+    assert.equal(isTrunkRecord(authRecord({ ...meta, [field]: "café" })), false, `${field} with a non-ASCII byte`);
+  }
+  assert.equal(isTrunkRecord(authRecord("h2a/0.98.12")), false, "clientMeta must be an object");
+  assert.equal(isTrunkRecord(authRecord([meta])), false, "clientMeta must not be an array");
+  assert.equal(isTrunkRecord(authRecord(null)), false, "clientMeta must not be null");
+});
+
+test("WET-2.2 wire shapes: ready carries the five lifecycle scalars", () => {
+  const r11Ready = wireRecord("ready", { linkGeneration: 1, serverTime: ISO_A, bindNonce: PROBE_22, syncGeneration: 1, stateSync: "full" });
+  assert.equal(isTrunkRecord(r11Ready), false, "the r11 ready shape is no longer valid");
+  assert.equal(isTrunkRecord(readyRecord()), true);
+  assert.equal(isTrunkRecord(readyRecord({ stepUpRequired: true, expiryWarningDays: 7 })), true);
+  assert.equal(isTrunkRecord(readyRecord({ expiryWarningDays: 0 })), true);
+  for (const field of ["linkAuthExpiresAt", "refreshExpiresAt", "hardExpiresAt"]) {
+    assert.equal(isTrunkRecord(readyRecord({ [field]: undefined })), false, `${field} missing`);
+    assert.equal(isTrunkRecord(readyRecord({ [field]: "2026-12-05T10:00:00Z" })), false, `${field} of 20 bytes`);
+    assert.equal(isTrunkRecord(readyRecord({ [field]: "2026-12-05T10:00:00.000+00" })), false, `${field} not UTC Z`);
+    assert.equal(isTrunkRecord(readyRecord({ [field]: Date.parse(ISO_A) })), false, `${field} as a number`);
+  }
+  assert.equal(isTrunkRecord(readyRecord({ stepUpRequired: undefined })), false, "stepUpRequired missing");
+  assert.equal(isTrunkRecord(readyRecord({ stepUpRequired: "false" })), false, "stepUpRequired must be a boolean");
+  assert.equal(isTrunkRecord(readyRecord({ expiryWarningDays: -1 })), false);
+  assert.equal(isTrunkRecord(readyRecord({ expiryWarningDays: 1.5 })), false);
+  assert.equal(isTrunkRecord(readyRecord({ expiryWarningDays: "7" })), false);
+});
+
+test("WET-2.2 wire shapes: ping and pong echo an optional 22-character base64url probeId", () => {
+  for (const t of ["ping", "pong"]) {
+    assert.equal(isTrunkRecord(wireRecord(t, { at: SERVER_TIME })), true, `${t} without probeId`);
+    assert.equal(isTrunkRecord(wireRecord(t, { at: SERVER_TIME, probeId: PROBE_22 })), true, `${t} with 22 characters`);
+    assert.equal(isTrunkRecord(wireRecord(t, { at: SERVER_TIME, probeId: PROBE_22.slice(0, 21) })), false, `${t} with 21 characters`);
+    assert.equal(isTrunkRecord(wireRecord(t, { at: SERVER_TIME, probeId: `${PROBE_22}A` })), false, `${t} with 23 characters`);
+    assert.equal(isTrunkRecord(wireRecord(t, { at: SERVER_TIME, probeId: `${PROBE_22}==` })), false, `${t} with padding`);
+    assert.equal(isTrunkRecord(wireRecord(t, { at: SERVER_TIME, probeId: `${PROBE_22.slice(0, 21)}+` })), false, `${t} with a base64 (not url) character`);
+    assert.equal(isTrunkRecord(wireRecord(t, { at: SERVER_TIME, probeId: 42 })), false, `${t} with a numeric probeId`);
+    assert.equal(isTrunkRecord(wireRecord(t, { at: SERVER_TIME, probeId: null })), false, `${t} with a null probeId`);
+  }
+});
+
+test("WET-2.2 wire shapes: revoked names its reason, superseded and kill keep a free one", () => {
+  assert.equal(isTrunkRecord(wireRecord("revoked", { reason: "proven-custody" })), true);
+  assert.equal(isTrunkRecord(wireRecord("revoked", { reason: "revoked" })), true);
+  assert.equal(isTrunkRecord(wireRecord("revoked")), false, "revoked without a reason");
+  for (const reason of ["admin-revoked", "owner-revoke", "enrolment-revoked", "rev", "", "Proven-Custody", 1]) {
+    assert.equal(isTrunkRecord(wireRecord("revoked", { reason })), false, `revoked with reason ${JSON.stringify(reason)}`);
+  }
+  for (const t of ["superseded", "kill"]) {
+    assert.equal(isTrunkRecord(wireRecord(t)), true, `${t} without a reason`);
+    assert.equal(isTrunkRecord(wireRecord(t, { reason: "newer-link" })), true, `${t} with a free reason`);
+  }
+});
+
+test("WET-2.2 wire shapes: enrol.lifecycle is a channel-0 record with a closed kind vocabulary", () => {
+  for (const kind of ["expiry-warning", "step-up-required", "step-up-cleared", "hard-expired"]) {
+    assert.equal(isTrunkRecord(wireRecord("enrol.lifecycle", { kind, hardExpiresAt: ISO_C })), true, kind);
+    assert.equal(isTrunkRecord(wireRecord("enrol.lifecycle", { kind, hardExpiresAt: ISO_C, daysRemaining: 0, reason: "policy" })), true, `${kind} with options`);
+    assert.equal(isTrunkRecord(wireRecord("enrol.lifecycle", { kind })), false, `${kind} without hardExpiresAt`);
+    assert.equal(isTrunkRecord(wireRecord("enrol.lifecycle", { kind, hardExpiresAt: ISO_C }, 1)), false, `${kind} on channel 1`);
+    assert.equal(isTrunkRecord(wireRecord("enrol.lifecycle", { kind, hardExpiresAt: ISO_C }, 2)), false, `${kind} on channel 2`);
+  }
+  const warning = { kind: "expiry-warning", hardExpiresAt: ISO_C };
+  assert.equal(isTrunkRecord(wireRecord("enrol.lifecycle", { ...warning, kind: "reenrol-required" })), false, "reenrol-required is not a kind");
+  assert.equal(isTrunkRecord(wireRecord("enrol.lifecycle", { ...warning, kind: "expired" })), false);
+  assert.equal(isTrunkRecord(wireRecord("enrol.lifecycle", { hardExpiresAt: ISO_C })), false, "kind missing");
+  assert.equal(isTrunkRecord(wireRecord("enrol.lifecycle", { ...warning, hardExpiresAt: "2027-03-04" })), false);
+  assert.equal(isTrunkRecord(wireRecord("enrol.lifecycle", { ...warning, daysRemaining: 14 })), true);
+  assert.equal(isTrunkRecord(wireRecord("enrol.lifecycle", { ...warning, daysRemaining: -1 })), false);
+  assert.equal(isTrunkRecord(wireRecord("enrol.lifecycle", { ...warning, daysRemaining: 0.5 })), false);
+  assert.equal(isTrunkRecord(wireRecord("enrol.lifecycle", { ...warning, reason: "" })), false, "reason must be non-empty when present");
+  assert.equal(isTrunkRecord(wireRecord("enrol.lifecycle", { ...warning, reason: 3 })), false);
+  // The reason size is bounded by the provider's record limit, not by this validator.
+  assert.equal(isTrunkRecord(wireRecord("enrol.lifecycle", { ...warning, reason: "r".repeat(4000) })), true);
+});
+
+test("WET-2.2 wire shapes: err may carry serverTime and keeps the provisional retryAfterMs", () => {
+  const err = { code: "handshake_busy", retryable: true };
+  assert.equal(isTrunkRecord(wireRecord("err", err)), true);
+  assert.equal(isTrunkRecord(wireRecord("err", { ...err, serverTime: ISO_A })), true);
+  assert.equal(isTrunkRecord(wireRecord("err", { ...err, retryAfterMs: 1000 })), true, "retryAfterMs stays admitted (P-29)");
+  assert.equal(isTrunkRecord(wireRecord("err", { ...err, serverTime: ISO_A, retryAfterMs: 1000 })), true);
+  assert.equal(isTrunkRecord(wireRecord("err", { ...err, serverTime: Date.parse(ISO_A) })), false, "serverTime as a number");
+  assert.equal(isTrunkRecord(wireRecord("err", { ...err, serverTime: "2026-12-05T10:00:00Z" })), false, "serverTime of 20 bytes");
+  assert.equal(isTrunkRecord(wireRecord("err", { ...err, serverTime: ISO_A }, 2)), true, "channel errors may carry it too");
+});
+
+test("WET-2.2 wire shapes: the typed fixture compiles, refused-step-up-required is a ControlState", () => {
+  const program = ts.createProgram([WIRE_SHAPES_TYPED_PATH], {
+    noEmit: true,
+    strict: true,
+    skipLibCheck: true,
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.NodeNext,
+    moduleResolution: ts.ModuleResolutionKind.NodeNext
+  });
+  const diagnostics = ts.getPreEmitDiagnostics(program);
+  assert.deepEqual(
+    diagnostics.map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")),
+    []
+  );
+  assert.equal(
+    isTrunkRecord(wireRecord("term.ctl.state", { sid: "sess-1", state: "refused-step-up-required" }, 2)),
+    true
+  );
+});
+
+test("WET-2.2 wire shapes: no clock-skew code exists in the agent or in the test doubles", () => {
+  // Witness kept green from the base: r16 never refuses on clock drift (clause 17, clause 25).
+  const banned = [["auth", "clock", "skew"].join("-"), ["refresh", "clock", "skew"].join("-")];
+  const roots = [resolve(HERE, "../src"), resolve(HERE, "helpers")];
+  const offenders = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile()) {
+        const content = readFileSync(full, "utf8");
+        for (const code of banned) {
+          if (content.includes(code)) offenders.push(`${full}: ${code}`);
+        }
+      }
+    }
+  };
+  for (const root of roots) walk(root);
+  assert.deepEqual(offenders, []);
 });
