@@ -1,3 +1,4 @@
+import { hasFixturePrefix } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 // Audit the reserve closure separately from the historical MH-L5 qualification.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -6,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 
 const copy = fs.realpathSync(process.argv[2]);
-if (!copy.startsWith('/tmp/mh-l3-qualification-') || !copy.endsWith('/source')) throw new Error('private_copy_required');
+if (!hasFixturePrefix(copy, "mh-l3-qualification-") || !copy.endsWith('/source')) throw new Error('private_copy_required');
 const base = '4a4ca76c88aa47f49a780f63242680dbbc499d48';
 const hash = path => createHash('sha256').update(fs.readFileSync(path)).digest('hex');
 const changed = new Set([

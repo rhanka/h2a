@@ -1,6 +1,6 @@
+import { scopedMkdtemp } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 import fs from 'node:fs';
 import { dirname, join, resolve, basename } from 'node:path';
-import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -104,7 +104,7 @@ async function main() {
   if (values.all && values.package) throw Error('release_package_options_conflict');
   let buildId = values['build-id'];
   if (!buildId) buildId = (await exec('git', ['rev-parse', 'HEAD'], { cwd: repo })).stdout.trim();
-  const base = values.output ? resolve(values.output) : fs.mkdtempSync(join(tmpdir(), 'h2a-release-'));
+  const base = values.output ? resolve(values.output) : scopedMkdtemp('h2a-release-', process.cwd(), "tools");
   const names = values.all ? ['@sentropic/h2a-runtime', '@sentropic/h2a'] : [values.package ?? '@sentropic/h2a'];
   if (values.all && values.output) fs.mkdirSync(base, { mode: 0o700 });
   const results = [];

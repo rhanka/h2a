@@ -1,3 +1,4 @@
+import { scopedMkdtemp, hasFixturePrefix } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 // Explicit files only, private state, bounded child lifetime, zero skipped tests.
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
@@ -6,7 +7,7 @@ process.umask(0o022);
 const [file, label = 'green', runner = 'node'] = process.argv.slice(2);
 if (!file || !/\.test\.(js|ts)$/.test(file) || !['node', 'vitest'].includes(runner)) throw new Error('explicit_test_file_required');
 if (![22, 24].includes(Number(process.versions.node.split('.')[0]))) throw new Error('Node 22/24 required');
-const directory = fs.mkdtempSync('/tmp/mh-l6-test-'), ledger = join(directory, 'spawned.jsonl'), hook = join(directory, 'spawn-hook.mjs');
+const directory = scopedMkdtemp("mh-l6-test-", process.cwd(), "tests"), ledger = join(directory, 'spawned.jsonl'), hook = join(directory, 'spawn-hook.mjs');
 fs.writeFileSync(hook, `import fs from 'node:fs'; import cp from 'node:child_process'; import { syncBuiltinESMExports } from 'node:module';
 try {const s=fs.readFileSync('/proc/self/stat','utf8'); const birth=Number(s.slice(s.lastIndexOf(') ')+2).split(' ')[19]); fs.appendFileSync(${JSON.stringify(ledger)},JSON.stringify({pid:process.pid,birth})+'\\n');}catch{}
 const original=cp.spawn; cp.spawn=function(...args) { const child=original.apply(this,args); child.once('spawn',()=>{try {const s=fs.readFileSync('/proc/'+child.pid+'/stat','utf8'); const birth=Number(s.slice(s.lastIndexOf(') ')+2).split(' ')[19]); fs.appendFileSync(${JSON.stringify(ledger)},JSON.stringify({pid:child.pid,birth})+'\\n');}catch{}});return child;};syncBuiltinESMExports();\n`);
@@ -21,14 +22,14 @@ if (process.env.MH_L6_CASE) env.MH_L6_CASE = process.env.MH_L6_CASE;
 if (process.env.MH_L6_NATIVE_ASSETS) {
   const root = fs.realpathSync(process.env.MH_L6_NATIVE_ASSETS);
   const alternate = process.env.MH_L6_NATIVE_ASSETS_ROOT ? fs.realpathSync(process.env.MH_L6_NATIVE_ASSETS_ROOT) : null;
-  if (!root.startsWith('/tmp/mh-l6-toolchain-') && !(alternate && root.startsWith(alternate))) throw new Error('private_native_assets_required');
+  if (!hasFixturePrefix(root, "mh-l6-toolchain-") && !(alternate && root.startsWith(alternate))) throw new Error('private_native_assets_required');
   env.MH_L6_NATIVE_ASSETS = root;
   if (alternate) env.MH_L6_NATIVE_ASSETS_ROOT = alternate;
 }
 if (process.env.MH_L5_ARTIFACTS) {
   const root = fs.realpathSync(process.env.MH_L5_ARTIFACTS);
   const alternate = process.env.MH_L5_ARTIFACTS_ROOT ? fs.realpathSync(process.env.MH_L5_ARTIFACTS_ROOT) : null;
-  if (!root.startsWith('/tmp/mh-l5-artifacts-') && !(alternate && root.startsWith(alternate))) throw new Error('private_artifacts_required');
+  if (!hasFixturePrefix(root, "mh-l5-artifacts-") && !(alternate && root.startsWith(alternate))) throw new Error('private_artifacts_required');
   env.MH_L5_ARTIFACTS = root;
   if (alternate) env.MH_L5_ARTIFACTS_ROOT = alternate;
 }

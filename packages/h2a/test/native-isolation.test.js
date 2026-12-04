@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { createPrivateTestDirectory, assertIsolatedEnvironment, nativeQualificationRoot, nativeTestEnvironment, spawnIsolatedNative } from "./helpers/native-isolation.js";
@@ -121,7 +121,7 @@ test("should refuse unsafe child environments before executing the operation", (
 });
 
 test("should refuse direct paths and aliases before inspecting metadata outside the private root", () => {
-  const root = createPrivateTestDirectory("i"), outside = mkdtempSync("/tmp/h2a-r2-metadata-canary-");
+  const root = createPrivateTestDirectory("i"), outside = import.meta.dirname;
   const env = nativeTestEnvironment(root), alias = join(root, "alias");
   symlinkSync(outside, alias);
   const original = fs.lstatSync, inspected = [];
@@ -136,7 +136,7 @@ test("should refuse direct paths and aliases before inspecting metadata outside 
     assert.deepEqual(inspected, [], "guard must not inspect the refused target's metadata");
   } finally {
     fs.lstatSync = original; syncBuiltinESMExports();
-    rmSync(root, { recursive: true, force: true }); rmSync(outside, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

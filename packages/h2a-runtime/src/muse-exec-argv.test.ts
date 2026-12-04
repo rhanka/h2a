@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync,
+  chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -57,6 +57,7 @@ if (args[0] !== "exec") {
 }
 const prompt = fs.readFileSync(args[args.indexOf("--prompt-file") + 1], "utf8");
 console.log(JSON.stringify({ type: "result", model: args[args.indexOf("--model") + 1], message: "ran " + prompt }));
+console.log(JSON.stringify({ temp: [process.env.TMPDIR, process.env.TMP, process.env.TEMP] }));
 `);
   // A shell launcher, like the real ~/.local/bin/muse; the script stays CommonJS
   // whatever package.json type governs the scratch directory.
@@ -122,10 +123,13 @@ describe("Muse headless argv: every exec option after the exec subcommand", () =
       writeFileSync(guard, ts.transpileModule(readFileSync(OUTER_SOURCE, "utf8"), {
         compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
       }).outputText);
+      copyFileSync(new URL("./scoped-temp.mjs", import.meta.url), join(install, "scoped-temp.mjs"));
       const workspace = join(base, "ws");
       const runDir = join(workspace, ".h2a/runs/muse-toy");
       const privateState = join(runDir, "muse-outer-state");
       mkdirSync(privateState, { recursive: true });
+      const temp = join(workspace, "tmp", ".h2a-tmp", "muse-toy");
+      mkdirSync(temp, { recursive: true });
       const { bin, argvFile } = fakeMuse(workspace);
       const promptFile = join(runDir, "result.json.prompt");
       writeFileSync(promptFile, "toy prompt", { mode: 0o600 });
@@ -138,7 +142,10 @@ describe("Muse headless argv: every exec option after the exec subcommand", () =
         "--unshare-pid", "--new-session", "--die-with-parent", ...mounts, "--chdir", workspace,
         "--", process.execPath, guard, readlinkSync("/proc/self/ns/pid"), home,
         JSON.stringify(isolationBinds), bin, ...execArgv,
-      ], { cwd: workspace, env: { PATH: process.env.PATH, HOME: home }, encoding: "utf8", timeout: 20_000 });
+      ], {
+        cwd: workspace, env: { PATH: process.env.PATH, HOME: home, TMPDIR: temp, TMP: temp, TEMP: temp },
+        encoding: "utf8", timeout: 20_000,
+      });
       expect(run.stderr).toBe("");
       expect(run.status).toBe(0);
       expect(JSON.parse(readFileSync(argvFile, "utf8"))).toEqual([
@@ -146,6 +153,7 @@ describe("Muse headless argv: every exec option after the exec subcommand", () =
         "--prompt-file", promptFile, "--json", "--approval-mode", "never", "--disable-sandbox",
       ]);
       expect(run.stdout).toContain('"message":"ran toy prompt"');
+      expect(run.stdout).toContain(JSON.stringify({ temp: [temp, temp, temp] }));
     } finally {
       rmSync(base, { recursive: true, force: true });
     }

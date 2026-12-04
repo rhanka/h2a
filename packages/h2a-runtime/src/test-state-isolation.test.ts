@@ -146,31 +146,11 @@ describe("lot L0: test-state isolation by construction (D16)", () => {
     ).toThrow(TestStateRefusalError);
   });
 
-  it("should translate C5 compat-tmp alias only with matching dev/ino and refuse mismatches", () => {
+  it("should refuse system temporary paths before writing", () => {
     const receipt = assertConfinedTestEnvironment(process.env);
-    const tmpAlias = receipt.aliases.find((a) => a.visible === "/tmp");
-    expect(tmpAlias).toBeDefined();
-    expect(tmpAlias!.target).toBe("compat-tmp");
-    const visStat = statSync("/tmp");
-    const backStat = statSync(join(receipt.root, "compat-tmp"));
-    expect(String(visStat.dev)).toBe(tmpAlias!.dev);
-    expect(String(visStat.ino)).toBe(tmpAlias!.ino);
-    expect(String(backStat.dev)).toBe(tmpAlias!.dev);
-    expect(String(backStat.ino)).toBe(tmpAlias!.ino);
-
-    // Valid compat-tmp path resolves into R/compat-tmp.
-    const translated = translateAttestedAlias("/tmp/mh-l6-probe/file.txt", receipt);
-    expect(translated).toBe(join(receipt.root, "compat-tmp", "mh-l6-probe", "file.txt"));
-    expect(() => guardTestStateWrite("/tmp/mh-l6-probe/file.txt")).not.toThrow();
-
-    // Missing compat-tmp entry or mismatched inode -> refused before effect.
-    const noTmpReceipt = { ...receipt, aliases: receipt.aliases.filter((a) => a.visible !== "/tmp") };
-    expect(translateAttestedAlias("/tmp/mh-l6-probe/file.txt", noTmpReceipt)).toBeNull();
-    const badInoReceipt = {
-      ...receipt,
-      aliases: receipt.aliases.map((a) => (a.visible === "/tmp" ? { ...a, ino: "999999999999" } : a)),
-    };
-    expect(translateAttestedAlias("/tmp/mh-l6-probe/file.txt", badInoReceipt)).toBeNull();
+    const forbidden = "/tmp/h2a-test-fixture.txt";
+    expect(translateAttestedAlias(forbidden, receipt)).toBeNull();
+    expect(() => guardTestStateWrite(forbidden)).toThrow(TestStateRefusalError);
   });
 
   it("should refuse an in-process write outside the test state root", () => {
