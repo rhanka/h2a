@@ -1,0 +1,261 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { marker, identity as foreignIdentity } from './helpers/mh-l0-fixtures.js';
+import { OwnershipRegistry, OperationLedger } from '../src/runtime/handover/ownership.js';
+import { LaunchJournal } from '../src/runtime/handover/launch-memo.js';
+import { Participants } from '../src/runtime/handover/participants.js';
+import { currentIdentity, observeProcess, ownerLiveness } from '../src/runtime/handover/admission.js';
+import { readState } from '../src/runtime/handover/state.js';
+
+const GENERATION = marker().generation;
+const liveness = value => ownerLiveness({ processIdentity: value }, currentIdentity());
+
+/** A real fixture process recorded with its start time, kept alive until stop(). */
+async function fixtureProcess() {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  await once(child, 'spawn');
+  const { startTime } = observeProcess(child.pid);
+  assert.ok(Number.isSafeInteger(startTime));
+  const value = { ...currentIdentity(), pid: child.pid, startTime };
+  assert.equal(liveness(value), 'alive');
+  return {
+    identity: value,
+    async stop() {
+      if (child.exitCode === null && child.signalCode === null) {
+        const exited = once(child, 'exit');
+        child.kill('SIGKILL');
+        await exited;
+      }
+      assert.equal(liveness(value), 'dead');
+    },
+  };
+}
+
+async function deadIdentity() {
+  const fixture = await fixtureProcess();
+  await fixture.stop();
+  return fixture.identity;
+}
+
+function stateDirectory(t, name) {
+  const directory = fs.mkdtempSync(join(tmpdir(), `mh-l4-drain-${name}-`));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  return directory;
+}
+
+/** Opens the ledger of the current generation as the process `processIdentity`. */
+function open(directory, processIdentity) {
+  const registry = new OwnershipRegistry({ directory, generation: GENERATION, processIdentity });
+  return { registry, ledger: new OperationLedger(registry) };
+}
+
+function counts(drain) {
+  const { calls, children, briefs, callbacks, effects, complete } = drain;
+  return { calls, children, briefs, callbacks, effects, complete };
+}
+
+const DRAINED = { calls: 0, children: 0, briefs: 0, callbacks: 0, effects: 0, complete: true };
+const operationOnDisk = (ledger, operationId) => readState(ledger.path(operationId), 'admittedOperation')?.value;
+
+/** Admits the stuck shapes seen on a long-lived central, all owned by `owner`. */
+function admitStuckWork(directory, owner) {
+  const { registry, ledger } = open(directory, owner);
+  const token = registry.claim({ attachmentId: 'fixture-attachment', presenceSessionId: 'fixture-session', expectedInstance: 'fixture-instance' });
+  ledger.begin(token, 'fixture-launch-a:child', 'child');
+  ledger.begin(token, 'fixture-launch-a:brief', 'brief');
+  const child = ledger.begin(token, 'fixture-launch-b:child', 'child');
+  const brief = ledger.begin(token, 'fixture-launch-b:brief', 'brief');
+  ledger.finish(child, { error: 'fixture launch failed' }, true);
+  ledger.finish(brief, { error: 'fixture launch failed' }, true);
+  const wake = ledger.begin(token, 'wake:fixture:1', 'wake');
+  ledger.finish(wake, { state: 'unknown', error: 'fixture wake lost' }, true);
+  return { token, pending: ['fixture-launch-a:child', 'fixture-launch-a:brief'],
+    unknown: ['fixture-launch-b:child', 'fixture-launch-b:brief', 'wake:fixture:1'] };
+}
+
+test('should complete the drain when current-generation children and briefs have a provably dead execution owner', async t => {
+  const directory = stateDirectory(t, 'dead');
+  const deadOwner = await deadIdentity();
+  const work = admitStuckWork(directory, deadOwner);
+
+  // Same generation, another process: the generation alone proves nothing.
+  const { registry, ledger } = open(directory, currentIdentity());
+  for (const operationId of [...work.pending, ...work.unknown]) {
+    assert.equal(operationOnDisk(ledger, operationId).ownerGeneration, registry.generation);
+  }
+  const drained = ledger.drain();
+  assert.deepEqual(counts(drained), DRAINED);
+
+  // Durable trace: nothing is deleted, pending work is settled with its reason.
+  for (const operationId of work.pending) {
+    const settled = operationOnDisk(ledger, operationId);
+    assert.equal(settled.state, 'unknown');
+    assert.deepEqual(settled.result, { state: 'unknown', reason: 'execution_owner_dead' });
+    assert.equal(ledger.effects(work.token.attachmentId).filter(effect => effect.operationId === operationId &&
+      effect.result.reason === 'execution_owner_dead').length, 1);
+  }
+  for (const operationId of work.unknown) {
+    const kept = operationOnDisk(ledger, operationId);
+    assert.equal(kept.state, 'unknown');
+    assert.match(kept.result.error, /^fixture /);
+  }
+
+  // Idempotent: a second drain and a fresh reader settle nothing more.
+  const again = ledger.drain();
+  assert.deepEqual(counts(again), DRAINED);
+  assert.equal(again.revision, drained.revision);
+  assert.deepEqual(counts(open(directory, currentIdentity()).ledger.drain()), DRAINED);
+});
+
+test('should keep blocking the drain while the execution owner of current-generation work is alive', async t => {
+  const directory = stateDirectory(t, 'alive');
+  const owner = await fixtureProcess();
+  t.after(() => owner.stop());
+  const work = admitStuckWork(directory, owner.identity);
+
+  const { ledger } = open(directory, currentIdentity());
+  const blocked = ledger.drain();
+  assert.deepEqual(counts(blocked), { calls: 0, children: 2, briefs: 2, callbacks: 0, effects: 3, complete: false });
+  for (const operationId of work.pending) {
+    assert.equal(operationOnDisk(ledger, operationId).state, 'pending');
+    assert.equal(operationOnDisk(ledger, operationId).result, null);
+  }
+  assert.equal(ledger.drain().revision, blocked.revision);
+
+  // The very same work is released only once that owner is proven dead.
+  await owner.stop();
+  assert.deepEqual(counts(ledger.drain()), DRAINED);
+});
+
+test('should keep blocking the drain when the liveness of the execution owner is unknown', async t => {
+  const current = currentIdentity();
+  const unknownOwners = {
+    'foreign machine': foreignIdentity,
+    'other network namespace': { ...(await deadIdentity()), nsNet: String(Number(current.nsNet) + 1) },
+  };
+  for (const [label, owner] of Object.entries(unknownOwners)) {
+    assert.equal(liveness(owner), 'unknown', label);
+    const directory = stateDirectory(t, 'unknown');
+    const work = admitStuckWork(directory, owner);
+    const { ledger } = open(directory, current);
+    const blocked = ledger.drain();
+    assert.deepEqual(counts(blocked), { calls: 0, children: 2, briefs: 2, callbacks: 0, effects: 3, complete: false }, label);
+    for (const operationId of work.pending) assert.equal(operationOnDisk(ledger, operationId).state, 'pending', label);
+    for (const operationId of [...work.pending, ...work.unknown]) assert.ok(ledger.activeById.has(operationId), label);
+  }
+});
+
+function launchFixture(t) {
+  const directory = stateDirectory(t, 'launch');
+  const { registry, ledger } = open(directory, currentIdentity());
+  const token = registry.claim({ attachmentId: 'fixture-attachment', presenceSessionId: 'fixture-session', expectedInstance: 'fixture-instance' });
+  return { directory, registry, ledger, token, journal: new LaunchJournal({ registry, token, ledger, root: directory }) };
+}
+
+const launchOperations = (f, name) => {
+  const memo = f.journal.memos().find(entry => entry.launchName === name);
+  return { memo, child: f.journal.operation(memo, 'child'), brief: f.journal.operation(memo, 'brief') };
+};
+
+test('should close the child and brief admissions of a failed launch once its launcher is provably dead', async t => {
+  const f = launchFixture(t);
+  for (const method of ['launch', 'launchAsync']) {
+    const launcher = await deadIdentity();
+    const request = { name: `fixture-${method}`, workspace: f.directory, prompt: 'fixture brief' };
+    let spawns = 0;
+    const failed = await f.journal[method](request, enriched => {
+      spawns++;
+      enriched.launchAuthority.onSpawn(launcher);
+      throw new Error('fixture launcher exited 1: the initial prompt did not reach the fixture agent');
+    });
+    assert.equal(failed.state, 'unknown');
+    assert.equal(failed.retrySafe, false);
+    assert.deepEqual(counts(f.ledger.drain()), DRAINED, method);
+
+    const { memo, child, brief } = launchOperations(f, request.name);
+    // The reply stays unproven and replayable; only the admissions are closed.
+    assert.equal(memo.state, 'unknown');
+    assert.deepEqual(memo.childProcessIdentity, launcher);
+    assert.match(memo.terminalResult.error, /initial prompt did not reach/);
+    for (const operation of [child, brief]) {
+      assert.equal(operation.state, 'completed');
+      assert.deepEqual(operation.result, { state: 'unknown', reason: 'execution_owner_dead', launchId: memo.launchId });
+      assert.equal(f.ledger.effects(f.token.attachmentId).filter(effect => effect.operationId === operation.operationId).length, 1);
+    }
+    assert.equal(f.ledger.hasPendingForAttachment(f.token.attachmentId), false);
+    assert.deepEqual(await f.journal[method](request, () => { spawns++; }), failed);
+    assert.equal(spawns, 1);
+  }
+});
+
+test('should keep a failed launch blocking while its launcher is alive, then close it on reconciliation', async t => {
+  const f = launchFixture(t);
+  const launcher = await fixtureProcess();
+  t.after(() => launcher.stop());
+  const request = { name: 'fixture-stuck', workspace: f.directory, prompt: 'fixture brief' };
+  await f.journal.launchAsync(request, async enriched => {
+    await enriched.launchAuthority.onSpawn(launcher.identity);
+    throw new Error('fixture capture failure');
+  });
+  // The state left by a central that could not prove the launcher death.
+  const blocked = { calls: 0, children: 1, briefs: 1, callbacks: 0, effects: 2, complete: false };
+  assert.deepEqual(counts(f.ledger.drain()), blocked);
+  LaunchJournal.reconcileAll(f.registry, f.ledger);
+  assert.deepEqual(counts(f.ledger.drain()), blocked);
+  assert.equal(launchOperations(f, request.name).brief.state, 'unknown');
+
+  await launcher.stop();
+  LaunchJournal.reconcileAll(f.registry, f.ledger);
+  LaunchJournal.reconcileAll(f.registry, f.ledger);
+  assert.deepEqual(counts(f.ledger.drain()), DRAINED);
+  const { memo, child, brief } = launchOperations(f, request.name);
+  assert.equal(memo.state, 'unknown');
+  for (const operation of [child, brief]) {
+    assert.equal(operation.state, 'completed');
+    assert.equal(operation.result.reason, 'execution_owner_dead');
+  }
+});
+
+test('should never close a launch still executing in a live central, even with a dead launcher', async t => {
+  const f = launchFixture(t);
+  const launcher = await deadIdentity();
+  const request = { name: 'fixture-executing', workspace: f.directory, prompt: 'fixture brief' };
+  let fail;
+  const settled = new Promise((_, reject) => { fail = reject; });
+  const launched = f.journal.launchAsync(request, async enriched => {
+    await enriched.launchAuthority.onSpawn(launcher);
+    return settled;
+  });
+  while (!f.journal.memos()[0]?.childProcessIdentity) await new Promise(resolve => setTimeout(resolve, 5));
+  // The launcher exited, but this central still holds the unpersisted reply.
+  LaunchJournal.reconcileAll(f.registry, f.ledger);
+  assert.deepEqual(counts(f.ledger.drain()), { calls: 0, children: 1, briefs: 1, callbacks: 0, effects: 0, complete: false });
+  assert.equal(launchOperations(f, request.name).child.state, 'pending');
+
+  fail(new Error('fixture launcher exited 2'));
+  assert.equal((await launched).state, 'unknown');
+  assert.deepEqual(counts(f.ledger.drain()), DRAINED);
+});
+
+test('should let the central drain complete after a failed h2a_run launch', async t => {
+  const directory = stateDirectory(t, 'central');
+  const state = join(directory, 'state');
+  fs.mkdirSync(state, { mode: 0o700 });
+  const participants = new Participants({ directory: state, root: directory,
+    marker: { ...marker(), pid: process.pid, processIdentity: currentIdentity() } });
+  const attachment = participants.attach('fixture-attachment', { workspace: directory });
+  const launcher = await deadIdentity();
+  const result = await attachment.executeLaunchAsync({ name: 'fixture-vibe', workspace: directory, prompt: 'fixture brief' }, async enriched => {
+    await enriched.launchAuthority.onSpawn(launcher);
+    throw new Error('fixture launcher exited 2: headless start refused');
+  });
+  assert.equal(result.state, 'unknown');
+  assert.deepEqual(counts(participants.drain()), DRAINED);
+  assert.deepEqual(counts(await participants.drainAsync({ nonBlocking: true })), DRAINED);
+  assert.equal(participants.ledger.hasPendingForAttachment('fixture-attachment'), false);
+});
