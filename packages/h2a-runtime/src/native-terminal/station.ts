@@ -22,7 +22,7 @@
  * every relaunch goes through the `execH2a` effect port of its runtime
  * (`nt/op.ts`), one call at a time, as detached `h2a` tokens.
  */
-import { mkdirSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -181,6 +181,7 @@ import { TransitionKeystrokeFilter } from "./transition-input.js";
 import { isUnmanagedSessionId } from "./unmanaged-sessions.js";
 import { UnmanagedTranscript, type TranscriptTarget } from "./unmanaged-transcript.js";
 import { UnmanagedTranscriptView } from "./unmanaged-transcript-view.js";
+import { decisionTargetOf, runDecisionAction, type DecisionRunV1 } from "../pane-core/decisions.js";
 import {
   createBoundedSttySpawn,
   enterRawOutputTty,
@@ -499,6 +500,8 @@ export type StationEvent =
   | { type: "history"; sessionId: string; action: "open" | "close" | "pour"; lines?: number }
   /** Pane link fix: a Ctrl+click on a link of the session (the URL is never in the event). */
   | { type: "link"; outcome: "opened" | "refused" }
+  /** A decision row was run: shown, opened, focused, or refused with its reason. */
+  | ({ type: "decision-action" } & DecisionRunV1)
   | { type: "closed"; reason: "detach" | "stdin-end" | "terminate" };
 
 export type StationPanelOptions = {
@@ -719,6 +722,15 @@ function isStaleLease(error: unknown): boolean {
 /** A remote refusal is an answer of a live host; anything else is transport. */
 function isHostAnswer(error: unknown): boolean {
   return error instanceof NativeTerminalRemoteError;
+}
+
+/** A sanctioned markdown file as viewer text: regular file under 512 KiB, control characters dropped. */
+function readMarkdownDocument(path: string): string | undefined {
+  try {
+    const stat = statSync(path);
+    // eslint-disable-next-line no-control-regex
+    return !stat.isFile() || stat.size > 512 * 1024 ? undefined : readFileSync(path, "utf8").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
+  } catch { return undefined; }
 }
 
 function singleLine(text: string, max = 96): string {
@@ -3329,6 +3341,11 @@ class Station {
       } else if (action.type === "activate-restorable-row") {
         this.#humanActivatedLine = true;
         this.#relaunchFromRow(action.key);
+      } else if (action.type === "open-link" || action.type === "activate-decision") {
+        const rows = this.#rawSnapshot?.decisions ?? [];
+        this.#runDecision(action.type === "open-link"
+          ? rows.find((row) => row.dossierLink === action.target) ?? { dossierLink: action.target }
+          : rows.find((row) => row.id === action.decisionId) ?? {});
       }
     }
     for (const mouse of handled.forwardedMouse ?? []) {
@@ -5878,7 +5895,32 @@ class Station {
     return { tool: "claude", cwd: parent.cwd, conversationId: childId, parentConversationId: parent.convId };
   }
 
-  #showTranscript(id: string, target: TranscriptTarget | undefined): void {
+  /** A decision row's action, typed by pane-core, run through the host ports; a refusal says why nothing opened. */
+  #runDecision(row: Partial<RightPanelSnapshot["decisions"][number]>): void {
+    const real = (path: string): string | undefined => { try { return realpathSync(path); } catch { return undefined; } };
+    const root = row.journalOfRecord ? real(dirname(row.journalOfRecord)) : undefined;
+    const live = this.#rawSnapshot?.workspaces.some((ws) => ws.sessions.some((session) => session.id === row.sessionId));
+    const hosts = (this.#options.panel?.env ?? process.env).H2A_PANE_DOSSIER_HOSTS?.split(",").map((host) => host.trim()) ?? [];
+    const run = runDecisionAction(decisionTargetOf(
+      { ref: row.dossierLink, question: row.kind === "question", liveAsker: live ? row.sessionId : undefined },
+      { roots: root ? [root] : [], hosts: ["claude.ai", ...hosts], realpath: real },
+    ), {
+      view: (path) => {
+        const text = readMarkdownDocument(path);
+        if (text !== undefined) this.#showTranscript(`markdown:${path}`, undefined, text);
+        return text !== undefined;
+      },
+      open: (url) => { try { return this.#runtime.openLink?.(url) ?? false; } catch { return false; } },
+      focus: (sessionRef) => this.#requestActivation(sessionRef, false),
+    });
+    this.#emit({ type: "decision-action", ...run });
+    if (run.outcome !== "refused") return;
+    const fr = this.#locale.startsWith("fr");
+    this.#showCard([run.reason === "no-target" ? (fr ? "Rien à ouvrir pour cette ligne" : "Nothing to open for this row")
+      : `${fr ? "Refusé" : "Refused"}: ${run.reason} · ${singleLine(row.dossierLink ?? row.title ?? "")}`], this.#t("station.card.dismiss"));
+  }
+
+  #showTranscript(id: string, target: TranscriptTarget | undefined, document?: string): void {
     if (this.#ended) return;
     this.#clearSessionSelection();
     if (this.#transcript?.id === id && (!target || !("process" in target) ||
@@ -5890,16 +5932,19 @@ class Station {
     this.#panel.setOverlay(undefined);
     const options = this.#options.panel?.snapshotOptions;
     const fr = this.#locale.startsWith("fr");
+    const messages = document !== undefined ? [document] : undefined;
     this.#transcript = new UnmanagedTranscriptView(
       id,
-      target ? new UnmanagedTranscript(target, {
+      messages ? { refresh: () => ({ messages, reason: "" }) } : target ? new UnmanagedTranscript(target, {
         home: options?.home ?? homedir(),
         env: options?.env ?? this.#options.panel?.env ?? process.env,
         peers: this.#rawSnapshot?.workspaces.flatMap((workspace) => workspace.sessions.flatMap((row) => row.unmanagedProcess ? [row.unmanagedProcess] : [])) ?? [],
       }) : undefined,
       "no verified process or conversation for this row",
-      fr ? "Lecture seule · aucun terminal géré par h2a" : "Read-only · no h2a-managed terminal",
-      fr ? "PgUp / molette haut : anciens · Échap : retour" : "PgUp / wheel up: older · Esc: back",
+      messages ? `${fr ? "Lecture seule" : "Read-only"} · ${id.slice("markdown:".length)}`
+        : fr ? "Lecture seule · aucun terminal géré par h2a" : "Read-only · no h2a-managed terminal",
+      messages ? (fr ? "PgDn / molette bas : suite · Échap : retour" : "PgDn / wheel down: next · Esc: back")
+        : fr ? "PgUp / molette haut : anciens · Échap : retour" : "PgUp / wheel up: older · Esc: back",
       (frame) => { if (!this.#ended) this.#stdout.write(frame); },
     );
     this.#redecorate();
@@ -5921,7 +5966,8 @@ class Station {
   #scrollTranscript(lines: number): void {
     if (!this.#transcript) return;
     this.#clearSessionSelection();
-    this.#transcript.scroll(lines);
+    // A document reads top-down: the wheel and the page keys are not reversed as for a transcript.
+    this.#transcript.scroll(this.#transcript.id.startsWith("markdown:") ? -lines : lines);
     this.#refreshTranscript(true);
   }
 
