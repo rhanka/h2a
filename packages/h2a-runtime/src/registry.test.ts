@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -34,6 +34,8 @@ import {
 } from "./registry.js";
 import { resolveStopTargetMetadata } from "./index.js";
 import { DEFAULT_LAYOUT } from "./config.js";
+import * as laneJournal from "./lane-journal.js";
+import { queryLanes, recordLane } from "./lane-journal.js";
 import { readMachineId } from "./proc-identity.js";
 import { acquireFileLock, releaseFileLock } from "./file-lock.js";
 
@@ -68,6 +70,51 @@ const baseInput = {
   sessionClass: "background" as const,
 };
 
+it("counts seven private installs and keeps a reclaimed lane resumable", ({ onTestFinished }) => {
+  const root = mkdtempSync(join(process.env.H2A_TEST_STATE_ROOT!, "lane-journal-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  for (let n = 0; n < 7; n++) {
+    const lane = { id: `fixture-${n}`, cwd: join(root, `lane-${n}`), conductor: "fixture-owner", scope: root };
+    mkdirSync(join(lane.cwd, "node_modules"), { recursive: true });
+    recordLane(lane, root);
+    if (n === 0) recordLane({ ...lane, close_reason: "reclaimed" }, root);
+  }
+  const { installations, lanes: [first] } = queryLanes(root, root);
+  expect({ installations, first }).toMatchObject({ installations: 7, first: { state: "closed-uncollected", resume_possible: true, disposable: false, close_reason: "reclaimed" } });
+});
+it("skips and counts a cut lane journal line and keeps the record appended after it", () => {
+  const lane = { id: "fixture-before", cwd: null, conductor: "fixture-owner", scope: scratch };
+  recordLane(lane, scratch);
+  // An append interrupted mid-line (stopped process, full disk): no newline, so the next record lands right after it.
+  appendFileSync(join(scratch, "lanes.jsonl"), '{"id":"fixture-cut","owner":{"condu');
+  expect(queryLanes(scratch, scratch)).toMatchObject({ unknown: 1, lanes: [{ id: "fixture-before", state: "open" }] });
+  recordLane({ ...lane, id: "fixture-after" }, scratch);
+  const { unknown, lanes } = queryLanes(scratch, scratch);
+  expect({ unknown, ids: lanes.map(row => row.id) }).toEqual({ unknown: 1, ids: ["fixture-before", "fixture-after"] });
+});
+const laneJob = { ...baseInput, id: "job-lane", role: "job" as const, jobState: "running" as const };
+it("journals a lane close only after the registry lock is released", () => {
+  enroll(laneJob, regPath);
+  const lockHeld: boolean[] = [];
+  const journal = vi.spyOn(laneJournal, "recordLane").mockImplementation(() => { lockHeld.push(existsSync(`${regPath}.lock`)); });
+  try {
+    advanceJob(laneJob.id, "done", regPath);
+    markEnded(laneJob.id, regPath);
+  } finally { journal.mockRestore(); }
+  expect(lockHeld).toEqual([false, false]);
+});
+it("keeps the first close of a lane when the session end follows the job outcome", () => {
+  vi.useFakeTimers({ now: new Date("2026-01-05T10:00:00.000Z") });
+  try {
+    enroll(laneJob, regPath);
+    advanceJob(laneJob.id, "done", regPath);
+    vi.setSystemTime(new Date("2026-01-05T10:05:00.000Z"));
+    markEnded(laneJob.id, regPath);
+  } finally { vi.useRealTimers(); }
+  const { lanes } = queryLanes(undefined, scratch);
+  expect(lanes).toHaveLength(1);
+  expect(lanes[0]).toMatchObject({ id: laneJob.id, state: "closed", close_reason: "done", closed_at: "2026-01-05T10:00:00.000Z" });
+});
 it("should retain the registry's four-second best-effort boundary without releasing another writer's lock", async () => {
   const fd = acquireFileLock(regPath)!;
   vi.useFakeTimers();
