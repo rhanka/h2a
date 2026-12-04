@@ -7,9 +7,9 @@ import { authenticatedHttpRequest } from "../dist/runtime/handover/authenticated
 import { BROWSER_TOOL_NAMES } from "../dist/runtime/browser/tools.js";
 import { connectFixtureClient, eventually, makeBrowserFixture, rawBrowser, startFixtureCentral } from "./helpers/central-browser-fixture.js";
 
-const chromium = process.env.H2A_BROWSER_TEST_CHROMIUM ??
-  (process.env.CI && existsSync("/usr/bin/google-chrome") ? "/usr/bin/google-chrome" : undefined);
-const browserTest = { timeout: 60_000, skip: chromium ? false : "Set H2A_BROWSER_TEST_CHROMIUM to an installed Chromium binary." };
+const chromium = process.env.H2A_BROWSER_TEST_CHROMIUM;
+assert.ok(chromium && existsSync(chromium), "Set H2A_BROWSER_TEST_CHROMIUM to an installed Chromium binary.");
+const browserTest = { timeout: 60_000 };
 const call = (session, name, args = {}) => session.client.callTool({ name: `browser_${name}`, arguments: args });
 async function ok(session, name, args) {
   const result = await call(session, name, args);
