@@ -70,6 +70,7 @@ export type H2aRunRequest = {
   gateway: H2aRunGateway;
   headless: boolean;
   h2aSidecar: boolean;
+  idleTimeoutMs?: number;
   /** Claude-under-gateway only: opt into bare mode; omitted keeps native tools. */
   bare?: boolean;
   agent?: string;
@@ -99,6 +100,7 @@ const ALLOWED_KEYS = new Set([
   "gateway",
   "headless",
   "h2aSidecar",
+  "idleTimeoutMs",
   "bare",
   "agent",
   "model",
@@ -281,9 +283,15 @@ export function validateH2aRunRequest(
       "h2a_run: gateway 'required' is unsupported for vibe (vibe talks to the Mistral provider directly, not the Anthropic-compatible llm-mesh)",
     );
   }
-  const headless = args.headless ?? false;
+  // Vibe only turns headless for an explicit build role. Without a role the
+  // caller asked for a plain detached session and keeps the interactive
+  // default: the implicit switch made a re-attachable CLI resume impossible.
+  const headless = args.headless ?? (profile === "vibe" && args.role === "build");
   if (typeof headless !== "boolean") {
     throw new Error("h2a_run: 'headless' must be boolean");
+  }
+  if (profile === "vibe" && headless && args.role !== undefined && args.role !== "build") {
+    throw new Error("h2a_run: headless Vibe is reserved for delegated builds");
   }
   const h2aSidecar = args.h2aSidecar ?? !headless;
   if (typeof h2aSidecar !== "boolean") {
@@ -291,6 +299,11 @@ export function validateH2aRunRequest(
   }
   if (headless && h2aSidecar) {
     throw new Error("h2a_run: headless sessions cannot keep an h2a sidecar");
+  }
+  const idleTimeoutMs = args.idleTimeoutMs;
+  if (idleTimeoutMs !== undefined && (profile !== "vibe" || !headless || typeof idleTimeoutMs !== "number" ||
+      !Number.isSafeInteger(idleTimeoutMs) || idleTimeoutMs < 1_000 || idleTimeoutMs > 899_999)) {
+    throw new Error("h2a_run: 'idleTimeoutMs' requires headless Vibe and an integer between 1000 and 899999");
   }
   const bare = args.bare;
   if (bare !== undefined && typeof bare !== "boolean") {
@@ -315,7 +328,7 @@ export function validateH2aRunRequest(
     const rawEffort = effort as string | undefined;
     effort = normalizeAgyEffort(rawEffort, model);
     model = resolveAgyModel(model, rawEffort ?? (effort as string | undefined));
-  } else {
+  } else if (profile !== "vibe" || !headless) {
     model = resolveLaunchModelAlias(model);
   }
   if (
@@ -343,6 +356,7 @@ export function validateH2aRunRequest(
     gateway: gateway as H2aRunGateway,
     headless,
     h2aSidecar,
+    ...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {}),
     ...(bare !== undefined ? { bare } : {}),
     ...(agent !== undefined ? { agent } : {}),
     ...(model !== undefined ? { model } : {}),
@@ -391,7 +405,7 @@ export function buildH2aRunInvocation(
       ...(request.agent ? ["--agent", request.agent] : []),
       ...(request.model ? ["--model", request.model] : []),
       ...(request.effort ? ["--effort", request.effort] : []),
-      ...(request.headless ? ["--headless"] : []),
+      ...(request.headless ? ["--headless"] : request.profile === "vibe" ? ["--interactive"] : []),
       ...(request.role ? ["--role", request.role] : []),
       ...(request.allowClaudeBuild ? ["--allow-claude-build"] : []),
       ...(request.outputFile ? ["--output-file", request.outputFile] : []),
@@ -766,7 +780,8 @@ export function createH2aRunLauncher(
   return request => {
     const agyHeadless = request.profile === "agy" && request.headless;
     const museHeadless = request.profile === "muse" && request.headless;
-    const runOnceHeadless = agyHeadless || museHeadless;
+    const vibeHeadless = request.profile === "vibe" && request.headless;
+    const runOnceHeadless = agyHeadless || museHeadless || vibeHeadless;
     const { launchAuthority: _authority, ...initialArguments } = request;
     const digest = argumentsDigest(initialArguments);
     const existing = launches.get(request.name);
@@ -785,7 +800,7 @@ export function createH2aRunLauncher(
             const previous = previousResults.get(request.name);
             const unchanged = previous && previous.dev === current.dev && previous.ino === current.ino &&
               previous.mtimeMs === current.mtimeMs && previous.ctimeMs === current.ctimeMs && previous.size === current.size;
-            const completed = unchanged ? undefined : (museHeadless
+            const completed = unchanged ? undefined : (!agyHeadless
               ? headlessRunCompletion(JSON.parse(readFileSync(fd, "utf8")))
               : agyRunCompletion(JSON.parse(readFileSync(fd, "utf8")), request.model));
             if (completed) {
@@ -801,7 +816,8 @@ export function createH2aRunLauncher(
     argumentsByName.set(request.name, digest);
     const launching = { state: "launching", launchId: request.name, retrySafe: false };
     const canonicalResultPath = join(request.workspace, ".h2a", "runs", request.name, "result.json");
-    if (runOnceHeadless) {
+    if (runOnceHeadless && !vibeHeadless) {
+      // Vibe reserves its run directory exclusively, including across handover.
       // Compare file generations, never filesystem timestamps with Date.now():
       // a newly written inode can legitimately lag the wall clock on Linux.
       try { previousResults.set(request.name, statSync(canonicalResultPath)); }
@@ -900,6 +916,9 @@ export function handleH2aRun(
     const base = validateH2aRunRequest(args, workspaceRoot);
     // Provenance comes from the local MCP server's own auto-opened session,
     // never from a tool argument that a caller could merely assert.
+    if (base.profile === "vibe" && base.headless && !delegation) {
+      throw new Error("h2a_run: headless Vibe requires an authenticated conductor or swarm attachment");
+    }
     const request: H2aRunRequest = delegation
       ? { ...base, delegation }
       : base;

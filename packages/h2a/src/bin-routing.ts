@@ -375,7 +375,7 @@ export const shouldDispatchRemote = shouldDispatchRuntime;
 /** Capability contract between the leaf core and the optional heavy runtime. */
 export const H2A_RUNTIME_CLI_API_VERSION = 1;
 
-export type H2aRuntimeDispatch = (argv: readonly string[]) => Promise<number>;
+export type H2aRuntimeDispatch = (argv: readonly string[], authorizeVibe?: (lane: string, main: string) => void) => Promise<number>;
 
 /**
  * Resolve the canonical runtime dispatcher without executing it. Missing,
@@ -641,5 +641,10 @@ export async function dispatchRuntime(
   // falls back to `h2a` on PATH when unset: standalone runtime + separately
   // installed core, or a clean refusal without core).
   process.env.H2A_CORE_ENTRY = fileURLToPath(new URL("./bin.js", import.meta.url));
-  return dispatch(deps.argv ?? process.argv);
+  const argv = deps.argv ?? process.argv;
+  if (verb === "run") {
+    const { authorizeCliVibeDelegation } = await import("./runtime/governance/vibe-delegation.js");
+    return dispatch(argv, authorizeCliVibeDelegation);
+  }
+  return dispatch(argv);
 }

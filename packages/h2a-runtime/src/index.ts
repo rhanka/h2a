@@ -18,6 +18,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { Command, Help } from "commander";
+import { launchVibeHeadless, type VibeDelegationCheck } from "./vibe-headless.js";
 import { resolveSeatEnrollmentProvider } from "./cli-seat-codecs.js";
 import { assertMuseRunDirectory, museIsolationOverride, MUSE_OUTER_FAILURE, MUSE_SANDBOX_VIOLATION } from "./muse-outer.js";
 import { agyClaudeQuotaError, assertAgyClaudeBuildAllowed, detectAgyClaudeQuotaExhaustion, isAgyClaudeModel, normalizeAgyEffort, readAgyClaudeQuotaStatus, resolveAgyModel, resolveLaunchModelAlias, writeAgyClaudeQuotaStatus } from "./agy-claude.js";
@@ -3249,7 +3250,7 @@ function isCommanderNonErrorCode(code: string): boolean {
   );
 }
 
-export async function main(argv: ReadonlyArray<string>): Promise<number> {
+export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDelegationCheck): Promise<number> {
   if (argv[2] === "run" && (argv.includes("muse") || argv.includes("muse-code")) && museIsolationOverride(argv.slice(3))) {
     const error = "Muse isolation settings are owned by the h2a supervisor";
     process.stderr.write(`[h2a] ${MUSE_SANDBOX_VIOLATION}: ${error}\n`);
@@ -6742,10 +6743,10 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
     .option("--no-h2a", "do not start the h2a MCP side window, overriding config")
     .option(
       "--prompt-stdin",
-      "read the initial Claude/Codex/AGY prompt from stdin (keeps it out of process argv)",
+      "read the launch prompt from stdin (keeps it out of process argv)",
     )
     .option("--agent <agent>", "AGY agent override (for example: stp)")
-    .option("--model <model>", "Claude/Codex/AGY model override (e.g. claude-fable-5-2, gemini-4-carbon, gemini-4-argon-high, gpt-5.6-terra)")
+    .option("--model <model>", "Claude/Codex/AGY or headless Vibe model override (e.g. claude-fable-5-2, gemini-4-carbon, gemini-4-argon-high, gpt-5.6-terra)")
     .option("--role <role>", "launch purpose: review|challenge|build; AGY Claude builds require explicit opt-in")
     .option("--allow-claude-build", "explicitly spend the reserved AGY Claude pool on a build")
     .option("--output-file <path>", "expected AGY Claude headless artifact; report missing or unchanged output at exit")
@@ -6755,12 +6756,14 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
     )
     .option(
       "--headless",
-      "run once and exit (Claude -p / Codex exec / AGY stream-json / Muse exec --prompt-file --json), recording output under .h2a/runs/<name>",
+      "run once and exit (Claude -p / Codex exec / AGY stream-json / Muse exec --prompt-file --json / Vibe --prompt-file), recording output under .h2a/runs/<name>",
     )
     .option(
       "--background",
       "classify this detached session as a background worker excluded from human restore",
     )
+    .option("--interactive", "keep a detached Vibe prompt in interactive mode")
+    .option("--idle-timeout-ms <ms>", "headless Vibe idle watchdog delay in milliseconds (default 120000)")
     .option("--json", "emit one machine-readable h2a.run.result object")
     .option(
       "--llm-gateway",
@@ -6811,8 +6814,15 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
           bare?: boolean;
           noBare?: boolean;
           launchBudgetMs?: string;
+          idleTimeoutMs?: string;
+          interactive?: boolean;
         },
       ) => {
+        // Vibe headless is opt-in (--headless) or an explicit build role. A
+        // detached brief without a role keeps the interactive default so a CLI
+        // resume stays possible.
+        const vibeHeadless = profile === "vibe" && !opts.interactive &&
+          (opts.headless || (opts.promptStdin && opts.attach === false && opts.role === "build"));
         const structuredLaunch =
           opts.promptStdin === true ||
           opts.agent !== undefined ||
@@ -6835,7 +6845,7 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
             const model = resolveAgyModel(opts.model, rawEffort ?? effort);
             if (effort !== undefined) opts.effort = effort;
             if (model !== undefined) opts.model = model;
-          } else {
+          } else if (!vibeHeadless) {
             const model = resolveLaunchModelAlias(opts.model);
             if (model !== undefined) opts.model = model;
           }
@@ -6908,6 +6918,47 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
             `[h2a] --llm-gateway/--gw is unsupported for ${profile}; this gateway is Anthropic-compatible and only Claude profiles consume it.\n`,
           );
           process.exitCode = 2;
+          return;
+        }
+        if (opts.interactive && (profile !== "vibe" || opts.headless)) {
+          process.stderr.write("[h2a] --interactive is supported only for Vibe without --headless\n");
+          process.exitCode = 2;
+          return;
+        }
+        if (opts.idleTimeoutMs !== undefined && !vibeHeadless) {
+          process.stderr.write("[h2a] --idle-timeout-ms requires a headless Vibe run\n");
+          process.exitCode = 2;
+          return;
+        }
+        if (vibeHeadless) {
+          if (opts.role !== undefined && opts.role !== "build") {
+            process.stderr.write("[h2a] Vibe headless is reserved for delegated builds\n");
+            process.exitCode = 2;
+            return;
+          }
+          if (opts.json && (!path || !isAbsolute(path))) {
+            process.stderr.write("[h2a] --json launch requires an explicit absolute workspace path\n");
+            process.exitCode = 2;
+            return;
+          }
+          if (!opts.promptStdin || opts.resume || (opts.count !== undefined && opts.count !== "1")) {
+            process.stderr.write("[h2a] Vibe headless requires one new session with --prompt-stdin\n");
+            process.exitCode = 2;
+            return;
+          }
+          const result = await launchVibeHeadless({
+            workspace: path ? resolve(path) : process.cwd(), name: opts.name ?? "", prompt: readFileSync(0, "utf8"),
+            detached: opts.attach === false, h2aSidecar: opts.h2a === true,
+            ...(opts.model ? { model: opts.model } : {}), ...(opts.effort ? { effort: opts.effort } : {}),
+            ...(opts.idleTimeoutMs !== undefined ? { idleTimeoutMs: Number(opts.idleTimeoutMs) } : {}),
+          }, authorizeVibe);
+          if (opts.json) process.stdout.write(`${JSON.stringify(result)}\n`);
+          if (result.state === "not-started") {
+            process.stderr.write(`[h2a] ${result.error}\n`);
+            process.exitCode = 2;
+          } else if (!opts.json) {
+            process.stderr.write(`[h2a] Vibe headless ${opts.name} started\nOutput: ${result.logs.path}\nResult: ${result.result.path}\n`);
+          }
           return;
         }
         if (opts.json && opts.name) {
@@ -12701,7 +12752,7 @@ if (isEntryPoint()) {
   });
 }
 
-export { main as dispatchH2a };
+export { main as dispatchH2a, launchVibeHeadless };
 /** @deprecated Compatibility for older h2a cores; new cores require dispatchH2a. */
 export { main as dispatch };
 export { ensureCentralMcp } from "./central-mcp.js";
