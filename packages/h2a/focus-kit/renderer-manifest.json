@@ -15,8 +15,8 @@
   "rendererVersion": "0.98.12-rc.10",
   "validatorVersion": "0.6.1",
   "sources": {
-    "package.json": "3330914c443f3bdc60352652c0cbfa4ef4e0227f2792eec8ff0aa3b8bcd9a6d9",
-    "package-lock.json": "ab7a4a14c61fe0146975fb94d365f1cad6d3282e3204acd38a0f5f5e77d4966c",
+    "package.json": "7aaf03d16df67de90e05aaafa8ad758178be1e0e2289d4fafc6e1ebd91b40b7b",
+    "package-lock.json": "f0375dcf47c919dc0c1e72ed8b28e4168b28671c851ab9024062482cd4d34cb1",
     "dossier.template.json": "7ad4bbb6fe0bb7c6a0cb040d920f9b0ea8116422f5557da1ce6f64412a1fc477",
     "ecosystem.json": "f28ebf603131cbb0388dfb04f09db4991110af5e40c18873056aad9bd974f2df",
     "dossier.evidence.template.json": "3cf812a5241151e7ee531b96ae360b62132ce34287c0a6200845f9d6db6aafe4",
