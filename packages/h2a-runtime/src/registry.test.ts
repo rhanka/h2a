@@ -115,6 +115,18 @@ it("keeps the first close of a lane when the session end follows the job outcome
   expect(lanes).toHaveLength(1);
   expect(lanes[0]).toMatchObject({ id: laneJob.id, state: "closed", close_reason: "done", closed_at: "2026-01-05T10:00:00.000Z" });
 });
+it("lets a final close end resumability without rewriting the first closing record", () => {
+  const lane = { id: "fixture-final", cwd: null, conductor: "fixture-owner", scope: scratch };
+  vi.useFakeTimers({ now: new Date("2026-01-05T10:00:00.000Z") });
+  try {
+    recordLane(lane, scratch);
+    recordLane({ ...lane, close_reason: "done" }, scratch);
+    vi.setSystemTime(new Date("2026-01-05T10:05:00.000Z"));
+    recordLane({ ...lane, close_reason: "merged", resume_possible: false }, scratch);
+  } finally { vi.useRealTimers(); }
+  expect(queryLanes(scratch, scratch).lanes).toMatchObject([
+    { id: "fixture-final", close_reason: "done", closed_at: "2026-01-05T10:00:00.000Z", resume_possible: false }]);
+});
 it("should retain the registry's four-second best-effort boundary without releasing another writer's lock", async () => {
   const fd = acquireFileLock(regPath)!;
   vi.useFakeTimers();
