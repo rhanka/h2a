@@ -1,9 +1,10 @@
+import { hasFixturePrefix } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 const copy = process.argv[2];
-if (!copy?.startsWith('/tmp/mh-l3-qualification-')) throw new Error('private_copy_required');
+if (!hasFixturePrefix(copy, "mh-l3-qualification-")) throw new Error('private_copy_required');
 const base = '513312b88766852572f515b3d3a7b71a0fcc2c27';
 const hash = path => createHash('sha256').update(fs.readFileSync(path)).digest('hex');
 const paths = [...new Set([...execFileSync('git', ['diff', '--name-only', base], { encoding:'utf8' }).trim().split('\n'),

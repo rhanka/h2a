@@ -83,7 +83,7 @@
           "role": "manifest",
           "path": "registry/manifest.h2a.json",
           "mediaType": "application/json",
-          "sha256": "0886fc3a3e08c2ab1b2acc3182f02a1199037d93230618c5e933cf8e1a10bb7b"
+          "sha256": "c59aa64ad583c68e03cc5c72d4d9cf75e427b2b9517e33436a978da0b946b334"
         }
       ],
       "mcp": {
@@ -166,6 +166,7 @@
               "h2a_loop_stop",
               "h2a_loop_list",
               "h2a_loop_status",
+              "h2a_doctor_no_tmp",
               "h2a_run",
               "h2a_focus_build",
               "h2a_focus_submit_build",

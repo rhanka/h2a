@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # End-to-end test for the commit-msg guard and worktree-safe installer.
-# Uses a disposable sandbox under TMPDIR / RUNNER_TEMP / $HOME/.cache-tmp (never bare /tmp).
+# Uses a disposable repo-local sandbox.
 # Run: bash .githooks/test.sh
 set -uo pipefail
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 
 hook_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 hook="$hook_dir/commit-msg"
-tmp_base="${TMPDIR:-${RUNNER_TEMP:-$HOME/.cache-tmp/h2a-test}}"
-mkdir -p "$tmp_base"
-sandbox="$(mktemp -d "$tmp_base/hook-test.XXXXXX")"
+repo_root="$(cd "$hook_dir/.." && pwd)"
+sandbox="$(node --input-type=module -e 'import { pathToFileURL } from "node:url"; const [repo, scope] = process.argv.slice(1); const { scopedMkdtemp } = await import(pathToFileURL(repo + "/packages/h2a-runtime/src/scoped-temp.mjs")); console.log(scopedMkdtemp("run-", repo, scope));' "$repo_root" "hook-test")" || exit 2
+export TMPDIR="$sandbox" TMP="$sandbox" TEMP="$sandbox"
 trap 'rm -rf "$sandbox"' EXIT
 
 git init -q "$sandbox/repo"

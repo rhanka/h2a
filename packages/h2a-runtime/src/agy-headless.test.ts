@@ -37,6 +37,8 @@ describe("AGY Claude run-once supervisor with an offline binary", () => {
         const provider = join(dir, "provider.mjs");
         writeFileSync(prompt, "reply with OK");
         writeFileSync(provider, `
+          if (!process.env.TMPDIR?.endsWith("/tmp/.h2a-tmp/agy") ||
+              process.env.TMP !== process.env.TMPDIR || process.env.TEMP !== process.env.TMPDIR) process.exit(48);
           process.on("SIGTERM", () => process.exit(1));
           process.stderr.write("Authentication required. Please visit ");
           setTimeout(() => process.stderr.write("the URL to log in:\\nprivate-login-link\\n"), 10);

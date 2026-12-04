@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { scopedTempDir, assertWorkPath } from "./scoped-temp.mjs";
 /**
  * Lot 3q hook qualification probe harness.
  *
@@ -29,7 +30,7 @@ import {
   statSync,
   writeFileSync
 } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { TRAILER_RULES } from "./attribution-trailer-guard.mjs";
@@ -908,7 +909,7 @@ export function runCaptureProbe({
   block = true,
   timeoutMs = 45000,
   keepWorkspace = false,
-  baseTmpDir = process.env.TMPDIR || tmpdir(),
+  baseTmpDir = scopedTempDir(process.cwd(), "qualification"),
   transcriptPaths = [],
   env = process.env,
   startLockOptions
@@ -918,7 +919,7 @@ export function runCaptureProbe({
   if (!existedBefore) {
     chmodSync(baseTmpDir, 0o700);
   }
-  const projectDir = mkdtempSync(join(baseTmpDir, `h2a-3q-${cli}-`));
+  const projectDir = mkdtempSync(join(assertWorkPath(baseTmpDir), `h2a-3q-${cli}-`));
   chmodSync(projectDir, 0o700);
   try {
     if (cli === "codex") {

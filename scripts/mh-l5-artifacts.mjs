@@ -1,3 +1,4 @@
+import { assertWorkPath, scopedMkdtemp } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 // Public registry artifacts only. No installed h2a, lifecycle scripts or native host.
 import fs from 'node:fs';
 import net from 'node:net';
@@ -225,11 +226,10 @@ export async function downloadWithResume(url, {
 
 async function main() {
   process.umask(0o022);
-  // MH_L5_ARTIFACTS_ROOT overrides the private root (owner rule: never the
-  // real /tmp); unset keeps the historical /tmp prefix.
+  // MH_L5_ARTIFACTS_ROOT can select another private parent for the fixtures.
   const root = process.env.MH_L5_ARTIFACTS_ROOT
-    ? fs.mkdtempSync(join(process.env.MH_L5_ARTIFACTS_ROOT, 'mh-l5-artifacts-'))
-    : fs.mkdtempSync('/tmp/mh-l5-artifacts-');
+    ? fs.mkdtempSync(join(assertWorkPath(process.env.MH_L5_ARTIFACTS_ROOT), 'mh-l5-artifacts-'))
+    : scopedMkdtemp("mh-l5-artifacts-", process.cwd(), "tests");
   try {
     const env = {
       PATH: process.env.PATH,
@@ -244,6 +244,7 @@ async function main() {
     for (const key of ['HOME', 'XDG_RUNTIME_DIR', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_DATA_HOME', 'TMPDIR']) {
       env[key] = join(root, key); fs.mkdirSync(env[key], { mode: 0o700 });
     }
+    env.TMP = env.TEMP = env.TMPDIR;
     fs.writeFileSync(env.npm_config_userconfig, ''); fs.writeFileSync(env.npm_config_globalconfig, '');
     const run = (command, args, cwd) => {
       const r = spawnSync(command, args, { cwd, env, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });

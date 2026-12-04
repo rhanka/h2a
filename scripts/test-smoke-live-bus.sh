@@ -5,7 +5,10 @@
 set -euo pipefail
 
 SCRIPT="$(cd "$(dirname "$0")" && pwd)/smoke-live-bus.sh"
-lab="$(mktemp -d)"
+repo_root="$(cd "$(dirname "$SCRIPT")/.." && pwd)"
+sandbox="$(node --input-type=module -e 'import { pathToFileURL } from "node:url"; const [repo, scope] = process.argv.slice(1); const { scopedMkdtemp } = await import(pathToFileURL(repo + "/packages/h2a-runtime/src/scoped-temp.mjs")); console.log(scopedMkdtemp("run-", repo, scope));' "$repo_root" "smoke-live-test")" || exit 2
+export TMPDIR="$sandbox" TMP="$sandbox" TEMP="$sandbox"
+lab="$sandbox"
 trap 'rm -rf "$lab"' EXIT
 mkdir -p "$lab/bin"
 # NOTE: shebang and canary name kept on separate lines so this test does not
@@ -64,10 +67,7 @@ grep -q 'doctor OK (live sessions: ?)' "$lab/out" || { echo "missing ? line" >&2
 if grep -q 'undefined' "$lab/out"; then echo "leaked undefined in output" >&2; cat "$lab/out" >&2; exit 1; fi
 if [ -f "$lab/calls" ]; then echo "python3 was invoked (forbidden)" >&2; exit 1; fi
 
-# No fixed temp file may survive: the script must use mktemp, not /tmp/_doc.json.
-rm -f /tmp/_doc.json
 write_stub "$lab/doctor-ok.json" "$lab/mcp.json"
 if ! run_smoke; then echo "expected pass but failed:" >&2; cat "$lab/out" >&2; exit 1; fi
-if [ -e /tmp/_doc.json ]; then echo "fixed temp file /tmp/_doc.json was used" >&2; exit 1; fi
 
 echo 'smoke-live-bus tests: ok'

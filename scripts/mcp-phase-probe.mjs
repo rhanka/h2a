@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { scopedMkdtemp, scopedTempDir } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 /**
  * L0 external import-envelope probe (dual mode).
  *
@@ -54,8 +55,8 @@ if (!isMain) {
 async function runDriver() {
   const { spawn } = await import("node:child_process");
   const { createHash } = await import("node:crypto");
-  const { readFileSync, writeFileSync, mkdtempSync } = await import("node:fs");
-  const { tmpdir, cpus, type: osType, release: osRelease, arch } = await import("node:os");
+  const { readFileSync, writeFileSync } = await import("node:fs");
+  const { cpus, type: osType, release: osRelease, arch } = await import("node:os");
   const os = await import("node:os");
   const { join, dirname } = await import("node:path");
   const { fileURLToPath } = await import("node:url");
@@ -70,7 +71,7 @@ async function runDriver() {
       ? process.argv[i + 1]
       : fb;
   };
-  const out = argOf("out", "/tmp/mcp-phase-probe.json");
+  const out = argOf("out", join(scopedTempDir(process.cwd(), "mcp-probe"), "mcp-phase-probe.json"));
   const seed = argOf("seed", process.env.H2A_MCP_TEST_SEED);
 
   let root;
@@ -78,13 +79,13 @@ async function runDriver() {
     const { copySeed } = await import("../packages/h2a/test/helpers/mcp-fix-lab.js");
     root = copySeed(seed);
   } else {
-    root = mkdtempSync(join(tmpdir(), "h2a-probe-root-"));
+    root = scopedMkdtemp("h2a-probe-root-", process.cwd(), "tools");
   }
 
   const binSha = createHash("sha256").update(readFileSync(BIN)).digest("hex");
 
   // Secret-free env: throwaway HOME, explicit root, no inherited tokens.
-  const home = mkdtempSync(join(tmpdir(), "h2a-probe-home-"));
+  const home = scopedMkdtemp("h2a-probe-home-", process.cwd(), "tools");
   const env = {
     PATH: process.env.PATH ?? "",
     HOME: home,

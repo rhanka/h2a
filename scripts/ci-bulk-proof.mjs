@@ -1,3 +1,4 @@
+import { assertWorkPath } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 // Execute all nine original files under D16 confinement; seal only after
 // process/state/fixture cleanup. Host launcher publishes after barrier exit.
 import assert from 'node:assert/strict';
@@ -7,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { BULK_FILES, bulkContext, bulkInventory, verifyBulkEnvelope } from './bulk-ci-evidence.mjs';
-import { COMPAT_TMP_TARGET, verifySandboxConfinement } from './test-sandbox-contract.mjs';
+import { verifySandboxConfinement } from './test-sandbox-contract.mjs';
 
 process.umask(0o022);
 const receipt = verifySandboxConfinement(process.env);
@@ -17,7 +18,7 @@ const output = process.env.H2A_TEST_CI_BULK_OUTPUT;
 assert.ok(output && resolve(output).startsWith(join(root, 'tmp') + '/'));
 assert.ok(!fs.existsSync(output), 'stale bulk output refused');
 fs.mkdirSync(output, { recursive: true, mode: 0o700 });
-const inventory = bulkInventory(root), state = fs.mkdtempSync(join(tmpdir(), 'bulk-ci-run-'));
+const inventory = bulkInventory(root), state = fs.mkdtempSync(join(assertWorkPath(tmpdir()), 'bulk-ci-run-'));
 const ledger = join(state, 'children.jsonl');
 const rows = () => fs.existsSync(ledger) ? fs.readFileSync(ledger, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
 function alive(row) {
@@ -42,6 +43,8 @@ try {
     env[name] = join(state, name.toLowerCase());
     fs.mkdirSync(env[name], { mode: 0o700 });
   }
+  env.MH_L5_ARTIFACTS_ROOT = state;
+  env.MH_L6_NATIVE_ASSETS_ROOT = state;
   const prepared = spawnSync(process.execPath, ['scripts/prepare-mh-test-fixtures.mjs'], {
     // 1800 s admits a first-time throttled population (zig 49 MB: ~650 s
     // typical, ~1300 s worst observed 2026-11-24); cache hits after that take
@@ -57,13 +60,6 @@ try {
     const info = fs.lstatSync(path);
     assert.ok(info.isDirectory() && !info.isSymbolicLink() && info.uid === process.getuid() && (info.mode & 0o777) === 0o700);
     if (path.startsWith(state + '/')) {
-      fixtures.push(path);
-    } else if (/^\/tmp\/mh-l[56]-[A-Za-z0-9-]+$/.test(path)) {
-      // C5: verify the /tmp legacy MH fixture shares dev/ino with R/compat-tmp/<name>.
-      const backed = join(receipt.root, COMPAT_TMP_TARGET, path.slice('/tmp/'.length));
-      const backedInfo = fs.lstatSync(backed);
-      assert.equal(info.dev, backedInfo.dev, 'bulk /tmp fixture must be backed by R/compat-tmp');
-      assert.equal(info.ino, backedInfo.ino, 'bulk /tmp fixture inode must match R/compat-tmp');
       fixtures.push(path);
     } else {
       assert.fail('unowned bulk fixture refused: ' + path);

@@ -1,3 +1,4 @@
+import { scopedMkdtemp } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 // Maintained tests for scripts/check-no-python.mjs (zero-python rule).
 // Positive fixtures (must flag) and negative fixtures (must stay silent) for
 // every case of the independent review: shebangs, py/-c, heredocs, absolute
@@ -8,8 +9,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { copyFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -424,7 +424,7 @@ describe('classifier', () => {
 
 describe('symlinks (CI dangling-link case)', () => {
   it('a dangling link with a neutral name is silent', () => {
-    const lab = mkdtempSync(join(tmpdir(), 'check-no-python-link-'));
+    const lab = scopedMkdtemp('check-no-python-link-', process.cwd(), "tests");
     try {
       symlinkSync('/nonexistent-target-xyz/4d257e5f.json', join(lab, 'odd.json'));
       assert.equal(readScanEntry(lab, 'odd.json').status, 'skipped');
@@ -433,7 +433,7 @@ describe('symlinks (CI dangling-link case)', () => {
     }
   });
   it('a link NAMED like an interpreter is a hit even when dangling', () => {
-    const lab = mkdtempSync(join(tmpdir(), 'check-no-python-link-'));
+    const lab = scopedMkdtemp('check-no-python-link-', process.cwd(), "tests");
     try {
       symlinkSync('/nonexistent-target-xyz/real', join(lab, 'python3'));
       const e = readScanEntry(lab, 'python3');
@@ -443,7 +443,7 @@ describe('symlinks (CI dangling-link case)', () => {
     }
   });
   it('a link TARGETING an interpreter is a hit', () => {
-    const lab = mkdtempSync(join(tmpdir(), 'check-no-python-link-'));
+    const lab = scopedMkdtemp('check-no-python-link-', process.cwd(), "tests");
     try {
       symlinkSync('/usr/bin/python3', join(lab, 'tool'));
       assert.equal(readScanEntry(lab, 'tool').status, 'hit');
@@ -452,7 +452,7 @@ describe('symlinks (CI dangling-link case)', () => {
     }
   });
   it('a readable link is content-scanned', () => {
-    const lab = mkdtempSync(join(tmpdir(), 'check-no-python-link-'));
+    const lab = scopedMkdtemp('check-no-python-link-', process.cwd(), "tests");
     try {
       writeFileSync(join(lab, 'real.sh'), '#!/bin/sh\npy -c "print(1)"\n');
       symlinkSync(join(lab, 'real.sh'), join(lab, 'link.sh'));
@@ -475,7 +475,7 @@ describe('symlinks (CI dangling-link case)', () => {
 
 describe('symlinked entry point runs the guard (no silent pass)', () => {
   it('node <symlink-to-guard> prints ZERO PYTHON OK', () => {
-    const lab = mkdtempSync(join(tmpdir(), 'check-no-python-main-'));
+    const lab = scopedMkdtemp('check-no-python-main-', process.cwd(), "tests");
     try {
       mkdirSync(join(lab, 'scripts'), { recursive: true });
       copyFileSync(join(HERE, 'check-no-python.mjs'), join(lab, 'scripts', 'check-no-python.mjs'));
@@ -495,7 +495,7 @@ describe('symlinked entry point runs the guard (no silent pass)', () => {
 
 describe('real files in a temp dir', () => {
   it('one dirty shell file among clean neighbours yields one hit', () => {
-    const lab = mkdtempSync(join(tmpdir(), 'check-no-python-'));
+    const lab = scopedMkdtemp('check-no-python-', process.cwd(), "tests");
     try {
       writeFileSync(join(lab, 'clean.sh'), '#!/bin/sh\necho "python3 was invoked"\n');
       writeFileSync(join(lab, 'dirty.sh'), '#!/bin/sh\npy -c "print(1)"\n');

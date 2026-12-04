@@ -1,3 +1,4 @@
+import { scopedMkdtemp } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 // Private umask-022 source copy; never tests the installed package or mutates
 // the owner's prefix to relax a guard. The caller runs explicit test files.
 import fs from 'node:fs';
@@ -8,7 +9,7 @@ process.umask(0o022);
 // real /tmp); unset keeps the historical /tmp prefix.
 const directory = process.env.MH_L3_QUALIFICATION_ROOT
   ? fs.mkdtempSync(join(fs.realpathSync(process.env.MH_L3_QUALIFICATION_ROOT), 'mh-l3-qualification-'))
-  : fs.mkdtempSync('/tmp/mh-l3-qualification-'), source = join(directory, 'source');
+  : scopedMkdtemp("mh-l3-qualification-", process.cwd(), "tests"), source = join(directory, 'source');
 fs.mkdirSync(source, { mode: 0o755 });
 const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], { encoding: 'utf8' }).split('\0').filter(Boolean);
 for (const path of files) {

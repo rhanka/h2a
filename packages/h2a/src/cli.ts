@@ -1,3 +1,5 @@
+import { tmuxSocketEnv } from "./runtime/scoped-temp.mjs";
+import { inspectTempUsage } from "./runtime/temp-usage.js";
 /**
  * `h2a` CLI dispatcher — stable JSON output contract + exit-code table (DEC-034).
  *
@@ -566,6 +568,7 @@ export function renderCliHelp(
     "  h2a conductor [--workspace <id|path>] [--root <path>]   (who is the live conductor/owner of a workspace — derived from presence; conductor=role CONDUCTOR if set, else null; candidates=in-workspace live agents)",
     "  h2a conductor-launch-check [--workspace <id|path>] [--root <path>] [--idle-ms <ms>]   (DRY-RUN: polls track workspace-activity; recommends launching a conductor if work is stalled and none is live — h2a does NOT spawn; launch parked pending spawn policy + remote)",
     "  h2a conductor-launch --workspace <id|path> [--root <path>] [--idle-ms <ms>] [--confirm] [--remote <instance>] [--instance <self>]   (D3 EMIT: if stalled+no conductor, emits a launch-REQUEST envelope to a live remote agent — gated by --confirm + 1/30min/workspace cap; h2a NEVER spawns; remote does the actual spawn)",
+    "  h2a doctor no-tmp [--audit]   (check lane processes; audit recent host temp entries and notify conductors)",
     "  h2a doctor [--root <path>] [--scan <dir>] [--prune] [--repair] [--dry-run] [--host <name>] [--skip-hosts] [--guard on|off] [--lifecycle on|off] [--workspace-scope on|off] [--identity-quarantine [--apply] [--include-slot <name>[,<name>]]]   (--identity-quarantine diagnoses crash-orphaned identity binding slots read-only; --apply, owner terminal only, moves redundant slots and orphan tmp names to identity/commits.quarantine/<stamp>/; --repair converges detected host components; --repair --dry-run reports host findings/actions without changing them; --prune deletes host-less/phantom/orphan inbox dirs + stray buses; dry-run by default)",
     "  h2a doctor --identity-quarantine [--root <path>] --owner-signing-key <pem> (--grant-operator <instance> --grant-until <ISO date> | --revoke-operator <grant-id>)   (owner terminal only; manage the MCP operator grant)",
     "  h2a keepalive [--root <path>] [--interval <ms>] [--once]   (external keepalive prober — refreshes presence for agents whose tmux pane is still alive)",
@@ -8253,6 +8256,7 @@ export async function cmdKeepalive(
   function getLivePanes(): Set<string> {
     try {
       const out = execFileSync("tmux", ["list-panes", "-aF", "#{pane_id}"], {
+        env: tmuxSocketEnv(),
         encoding: "utf8",
         timeout: 5000
       });
@@ -8693,6 +8697,19 @@ export function runCli(
   if (command === "thread") return cmdThread(flags, streams);
   if (command === "sessions") return cmdSessions(flags, streams);
   if (command === "status") return cmdStatus(flags, streams);
+  if (command === "doctor" && argv[1] === "no-tmp") {
+    const cwd = streams.cwd ?? process.cwd;
+    const reportPromise = flags.audit === "true"
+      ? import("./runtime/temp-audit.js").then(({ auditTempUsage }) => auditTempUsage(cwd(), resolveRoot(flags, cwd)))
+      : inspectTempUsage(cwd());
+    return reportPromise.then(report => {
+      streams.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+      return report.ok ? 0 : report.status === "OFFENDERS" ? 1 : 2;
+    }).catch((error: unknown) => {
+      streams.stderr.write(`h2a doctor no-tmp: ${(error as Error).message}\n`);
+      return 2;
+    });
+  }
   if (command === "doctor") return cmdDoctor(flags, streams, options);
   if (command === "presence-reap") return cmdPresenceReap(flags, streams);
   if (command === "connect") return cmdConnect(flags, streams);

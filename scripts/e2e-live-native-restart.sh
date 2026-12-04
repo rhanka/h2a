@@ -135,7 +135,9 @@ export H2A_E2E_NATIVE_OP="${H2A_E2E_NATIVE_OP:-$repo_root/packages/h2a-runtime/d
 export H2A_E2E_REAL_CLAUDE="$(command -v claude)"
 export H2A_E2E_REAL_CODEX="$(command -v codex)"
 export H2A_E2E_TIMEOUT_SECONDS="${H2A_E2E_TIMEOUT_SECONDS:-240}"
-export H2A_E2E_RUN_DIR="${H2A_E2E_RUN_DIR:-/tmp/h2a-pr231-live-$(date -u +%Y%m%dT%H%M%SZ)}"
+H2A_E2E_RUN_DIR="$(node --input-type=module -e 'import { pathToFileURL } from "node:url"; const [repo, explicit] = process.argv.slice(1); const { assertWorkPath, scopedMkdtemp } = await import(pathToFileURL(repo + "/packages/h2a-runtime/src/scoped-temp.mjs")); console.log(explicit ? assertWorkPath(explicit) : scopedMkdtemp("run-", repo, "live-native-restart"));' "$repo_root" "${H2A_E2E_RUN_DIR:-}")" || exit 2
+export H2A_E2E_RUN_DIR
+export TMPDIR="$H2A_E2E_RUN_DIR" TMP="$H2A_E2E_RUN_DIR" TEMP="$H2A_E2E_RUN_DIR"
 export H2A_E2E_PORT="${H2A_E2E_PORT:-37651}"
 export H2A_MCP_CENTRAL=1
 export H2A_MCP_CENTRAL_ENDPOINT="http://127.0.0.1:${H2A_E2E_PORT}/mcp"

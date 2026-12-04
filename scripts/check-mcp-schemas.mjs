@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { scopedMkdtemp } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 /**
  * CI & local guard: validates 100% of exported MCP tool schemas and ui-render
  * `get_schema` outputs against the 6 qualified CLI host profiles (`claude`,
@@ -10,9 +11,8 @@
  * Exits 1 if `dist/` is missing or on any schema violation.
  */
 
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -44,7 +44,7 @@ const {
   MCP_HOST_SCHEMA_PROFILES
 } = h2a;
 
-const tempRoot = mkdtempSync(join(tmpdir(), "h2a-check-mcp-schemas-"));
+const tempRoot = scopedMkdtemp("h2a-check-mcp-schemas-", process.cwd(), "tools");
 let failed = false;
 
 try {
