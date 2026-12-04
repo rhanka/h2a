@@ -76,3 +76,53 @@ test.each([["final", "Completed"], ["cancelled", "Cancelled"], ["exhausted", "Li
     connect.mockRestore();
   }
 });
+
+test("frees the draft after a definitive refusal and abandons a submission that was never acknowledged", async () => {
+  const terminal = fixture.stream.response.events[0]!;
+  const sent = (call: number) => JSON.parse(String(post.mock.calls[call]![1]?.body));
+  const post = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ error: "invalid_session_turn" }, { status: 400 }))
+    .mockResolvedValueOnce(new Response(null, { status: 422 }))
+    .mockRejectedValueOnce(new TypeError("lost acknowledgement"))
+    .mockResolvedValueOnce(new Response(null, { status: 404 }))
+    .mockImplementationOnce(async (_url, init) => Response.json({ ...fixture.cli.response.body, turnId: JSON.parse(String(init?.body)).turnId }))
+    .mockImplementationOnce(async (_url, init) => new Response(
+      `id: 1\ndata: ${JSON.stringify({ ...terminal, sequence: 1, turnId: JSON.parse(String(init?.body)).turnId })}\n\n`,
+      { headers: { "Content-Type": "text/event-stream" } }));
+  const transport = mesh.sessionChatTransport("https://mesh.example", () => "fixture-token", post);
+  const { turnId: _, ...address } = fixture.cancel.request.body;
+  const connect = vi.spyOn(mesh, "stationSessionChat").mockReturnValue({ transport, address });
+  try {
+    const pane = openSessionChat(undefined, {}, () => {}, () => {}, line => [line]);
+    const screen = () => pane.render(80, 24).join(" ");
+    await vi.waitFor(() => expect(screen()).toContain("Enter to send"));
+    pane.handleKey({ type: "char", char: "First" });
+    pane.handleKey({ type: "enter" });
+    await vi.waitFor(() => expect(screen()).toContain("Submit refused (HTTP 422)"));
+    // The mesh refused the turn for good: the pane holds nothing and the edited draft is a new turn.
+    expect(pane.hasTurn()).toBe(false);
+    pane.handleKey({ type: "char", char: "!" });
+    pane.handleKey({ type: "enter" });
+    await vi.waitFor(() => expect(screen()).toContain("Ctrl-C to abandon"));
+    expect(sent(2)).toMatchObject({ task: "First!" });
+    expect(sent(2).turnId).not.toBe(sent(1).turnId);
+    // Never acknowledged: the same turn stays replayable, and an edited draft is refused until the user abandons it.
+    expect(pane.hasTurn()).toBe(true);
+    pane.handleKey({ type: "backspace" });
+    pane.handleKey({ type: "enter" });
+    expect(screen()).toContain("Turn input conflict · Ctrl-C to abandon");
+    expect(post).toHaveBeenCalledTimes(3);
+    pane.handleKey({ type: "interrupt" });
+    expect(pane.hasTurn()).toBe(false);
+    expect(screen()).toContain("Submission abandoned");
+    await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(4));
+    expect(post.mock.calls[3]![0]).toBe(`https://mesh.example${fixture.cancel.request.path}`);
+    expect(sent(3)).toEqual({ ...address, turnId: sent(2).turnId });
+    pane.handleKey({ type: "enter" });
+    await vi.waitFor(() => expect(screen()).toContain("Completed"));
+    expect(sent(4)).toMatchObject({ task: "First" });
+    expect([sent(1).turnId, sent(2).turnId]).not.toContain(sent(4).turnId);
+  } finally {
+    connect.mockRestore();
+  }
+});
