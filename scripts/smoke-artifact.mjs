@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { scopedMkdtemp } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 /**
  * SPEC 0.98.5 R8.3 — smoke the PACKAGED artifact before any publish.
  *
@@ -42,14 +43,12 @@ import { once } from 'node:events'
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { verifyPublishablePayload } from './check-publish-payload.mjs'
@@ -111,9 +110,10 @@ if (focusVersion !== PINNED_FOCUS_VERSION) {
 }
 const providedTarballs = process.argv[2] === '--tarballs' ? resolve(process.argv[3]) : null
 if (process.argv.length > 2 && (!providedTarballs || process.argv.length !== 4)) fail('expected --tarballs <candidate directory>')
-const staging = providedTarballs ?? mkdtempSync(join(tmpdir(), 'h2a-smoke-staging-'))
-const prefix = mkdtempSync(join(tmpdir(), 'h2a-smoke-prefix-'))
-const sandbox = mkdtempSync(join(tmpdir(), 'h2a-smoke-sandbox-'))
+const staging = providedTarballs ?? scopedMkdtemp('h2a-smoke-staging-', process.cwd(), "tools")
+const prefix = scopedMkdtemp('h2a-smoke-prefix-', process.cwd(), "tools")
+// Reserve space for the packaged host's default Unix socket below this root.
+const sandbox = scopedMkdtemp('s-', process.cwd(), "smoke")
 const ownedHosts = new Set()
 const tarballName = (name) =>
   `${name.replace(/^@/, '').replace(/\//, '-')}-${name === FOCUS_PACKAGE ? focusVersion : runtimeVersion}.tgz`

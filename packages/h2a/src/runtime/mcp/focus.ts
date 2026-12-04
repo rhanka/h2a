@@ -159,19 +159,6 @@ function isWithin(root: string, candidate: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 
-function isTemporaryLocation(canonicalExistingPath: string): boolean {
-  if (isOsTemporaryPath(canonicalExistingPath)) return true;
-  if (process.platform !== "win32") {
-    try {
-      const systemTmp = realpathSync("/tmp");
-      if (isWithin(systemTmp, canonicalExistingPath)) return true;
-    } catch {
-      if (isWithin("/tmp", canonicalExistingPath)) return true;
-    }
-  }
-  return false;
-}
-
 function assertSymlinksStayWithin(
   canonicalRoot: string,
   rawRoot: string,
@@ -223,7 +210,7 @@ function assertSymlinksStayWithin(
           `${toolName}: '${field}' must not follow symbolic links outside the MCP startup workspace`
         );
       }
-      if (isTemporaryLocation(target)) {
+      if (isOsTemporaryPath(target)) {
         throw new FocusGuardError(
           "path_policy",
           `${toolName}: '${field}' may not resolve under the OS temporary directory`
@@ -264,18 +251,18 @@ function resolveWorkspaceRoot(workspaceRoot: string, toolName: string): { rawRoo
   const rawRoot = resolve(workspaceRoot);
   let canonicalRoot: string;
   try {
-    canonicalRoot = realpathSync(rawRoot);
+    canonicalRoot = isOsTemporaryPath(rawRoot) ? rawRoot : realpathSync(rawRoot);
   } catch {
     throw new FocusGuardError("path_policy", `${toolName}: MCP workspace root must exist`);
   }
-  if (!statSync(canonicalRoot).isDirectory()) {
-    throw new FocusGuardError("path_policy", `${toolName}: MCP workspace root must be a directory`);
-  }
-  if (isTemporaryLocation(canonicalRoot)) {
+  if (isOsTemporaryPath(canonicalRoot)) {
     throw new FocusGuardError(
       "path_policy",
       `${toolName}: Focus dossier paths may not be under the OS temporary directory (/tmp is refused)`
     );
+  }
+  if (!statSync(canonicalRoot).isDirectory()) {
+    throw new FocusGuardError("path_policy", `${toolName}: MCP workspace root must be a directory`);
   }
   return { rawRoot, canonicalRoot };
 }
@@ -301,7 +288,7 @@ function resolveExistingInputFile(
       `${toolName}: '${field}' must stay within the MCP startup workspace`
     );
   }
-  if (isTemporaryLocation(canonicalPath)) {
+  if (isOsTemporaryPath(canonicalPath)) {
     throw new FocusGuardError(
       "path_policy",
       `${toolName}: '${field}' may not be under the OS temporary directory (/tmp is refused)`
@@ -373,7 +360,7 @@ function resolveWritableHtmlOutput(
       `${toolName}: 'output' must stay within the MCP startup workspace`
     );
   }
-  if (isTemporaryLocation(canonicalOutputParent)) {
+  if (isOsTemporaryPath(canonicalOutputParent)) {
     throw new FocusGuardError(
       "path_policy",
       `${toolName}: 'output' may not be under the OS temporary directory (/tmp is refused)`

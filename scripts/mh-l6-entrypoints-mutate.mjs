@@ -1,3 +1,4 @@
+import { hasFixturePrefix } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 // E2b3 mutants: every new guard dies by assertion on its own oracle, then
 // is restored byte-identical. Runs only inside the private qualification
 // copy (MH_L3_QUALIFICATION_ROOT override allowed); forwards the
@@ -6,7 +7,7 @@ import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 const qualAlternate = process.env.MH_L3_QUALIFICATION_ROOT ? fs.realpathSync(process.env.MH_L3_QUALIFICATION_ROOT) : null;
-if (!fs.realpathSync('.').startsWith('/tmp/mh-l3-qualification-') && !(qualAlternate && fs.realpathSync('.').startsWith(qualAlternate))) throw Error('private_qualification_copy_required');
+if (!hasFixturePrefix(fs.realpathSync('.'), "mh-l3-qualification-") && !(qualAlternate && fs.realpathSync('.').startsWith(qualAlternate))) throw Error('private_qualification_copy_required');
 const base = 'packages/h2a/', policy = base + 'src/runtime/upgrade/image-execution.js';
 const file = base + 'test/mh-l6-entrypoints.test.js';
 const cases = [

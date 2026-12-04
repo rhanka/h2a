@@ -9,7 +9,9 @@ rc=0
 # Always qualify this checkout's build, never an installed h2a fallback.
 H2A_BIN="$ROOT/packages/h2a/dist/bin.js"
 if [ ! -f "$H2A_BIN" ]; then echo "✗ build local absent (npm run build)"; exit 1; fi
-contract_temp="$(mktemp -d)"
+sandbox="$(node --input-type=module -e 'import { pathToFileURL } from "node:url"; const [repo, scope] = process.argv.slice(1); const { scopedMkdtemp } = await import(pathToFileURL(repo + "/packages/h2a-runtime/src/scoped-temp.mjs")); console.log(scopedMkdtemp("run-", repo, scope));' "$ROOT" "public-contract")" || exit 2
+export TMPDIR="$sandbox" TMP="$sandbox" TEMP="$sandbox"
+contract_temp="$sandbox"
 trap 'rm -rf "$contract_temp"' EXIT
 export HOME="$contract_temp/home" XDG_RUNTIME_DIR="$contract_temp/run"
 export XDG_CONFIG_HOME="$contract_temp/config" XDG_STATE_HOME="$contract_temp/state"

@@ -14,6 +14,7 @@
  *
  * Pure Node stdlib only (no external packages, runnable before build or npm ci).
  */
+import { assertWorkPath, scopedTempDir } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -47,12 +48,12 @@ import { fileURLToPath } from "node:url";
 
 import {
   CI_IMPORT_ENV_VARS,
-  COMPAT_TMP_TARGET,
   QUALIFICATION_INCOMPLETE_EXIT,
   SANDBOX_MOUNT_ROOT,
   SANDBOX_RECEIPT_PATH,
   SANDBOX_RO_WITNESS_PATH,
   SANDBOX_USAGE_EXIT,
+  SYSTEM_TEMP_MASK_ARGS,
   TEST_OWNER_HOME_ENV,
   TEST_SANDBOX_NONCE_ENV,
   TEST_STATE_BARRIER_ENV,
@@ -61,6 +62,7 @@ import {
   TEST_STATE_ROOT_ENV,
   TEST_STATE_STAGE_ROOT_ENV,
   detectSandboxRole,
+  findCoveringMount,
   isWithinDirectory,
   parseMountInfo,
 } from "./test-sandbox-contract.mjs";
@@ -91,6 +93,8 @@ const STRIPPED_ENV_KEYS = new Set([
   "NPM_TOKEN",
   "NODE_AUTH_TOKEN",
   "NODE_OPTIONS",
+  "H2A_ATTACH_RESET_RECEIPT",
+  "H2A_CLIENT_RECOVERY_GUARD_ACTIVE",
   "LD_PRELOAD",
   "LD_LIBRARY_PATH",
 ]);
@@ -122,42 +126,21 @@ function assertNoSymlinkAncestors(dirPath) {
   }
 }
 
-function isGlobalTmp(dirPath) {
-  const norm = resolve(dirPath);
-  return norm === "/tmp" || norm.startsWith("/tmp/") || norm === "/var/tmp" || norm.startsWith("/var/tmp/");
-}
-
 function selectHostTempBase(env = process.env) {
-  const candidates = [];
-  if (env.GITHUB_ACTIONS === "true" && env.RUNNER_TEMP) {
-    candidates.push(env.RUNNER_TEMP);
+  const base = env[TEST_STATE_STAGE_ROOT_ENV]
+    ? assertWorkPath(env[TEST_STATE_STAGE_ROOT_ENV])
+    : scopedTempDir(REPO_ROOT, "test-sandbox", env.H2A_SESSION_SCRATCHPAD);
+  mkdirSync(base, { recursive: true, mode: 0o700 });
+  assertNoSymlinkAncestors(base);
+  const st = lstatSync(base);
+  if (!st.isDirectory() || (typeof process.getuid === "function" && st.uid !== process.getuid())) {
+    failIncomplete("cannot establish private repo-local test temp directory");
   }
-  if (env[TEST_STATE_STAGE_ROOT_ENV]) {
-    candidates.push(env[TEST_STATE_STAGE_ROOT_ENV]);
-  }
-  if (env.TMPDIR && !isGlobalTmp(env.TMPDIR)) {
-    candidates.push(env.TMPDIR);
-  }
-  candidates.push(join(homedir(), ".cache-tmp", "h2a-test"));
-
-  for (const candidate of candidates) {
-    const abs = resolve(candidate);
-    if (isGlobalTmp(abs)) continue;
-    try {
-      mkdirSync(abs, { recursive: true, mode: 0o700 });
-      assertNoSymlinkAncestors(abs);
-      const st = lstatSync(abs);
-      if (!st.isDirectory() || st.isSymbolicLink()) continue;
-      if (typeof process.getuid === "function" && st.uid !== process.getuid()) continue;
-      return abs;
-    } catch {
-      continue;
-    }
-  }
-  failIncomplete("cannot establish private non-global host temp directory");
+  return base;
 }
 
 function probeBwrapNamespace({ unshareNet = false, probeDir }) {
+  const hostTmpDevice = findCoveringMount(parseMountInfo(readFileSync("/proc/self/mountinfo", "utf8")), "/tmp")?.dev;
   const witness = join(probeDir, "probe-ro");
   rmSync(witness, { force: true });
   writeFileSync(witness, "ro\n", { mode: 0o644 });
@@ -175,16 +158,20 @@ function probeBwrapNamespace({ unshareNet = false, probeDir }) {
     "--ro-bind", "/", "/",
     "--dev", "/dev",
     "--proc", "/proc",
+    ...SYSTEM_TEMP_MASK_ARGS,
     "--tmpfs", "/run",
     "--dir", "/run/h2a-test",
     "--bind", rwDir, "/run/h2a-test/r",
     "--ro-bind", witness, "/run/h2a-test/ro-witness",
     "--",
     process.execPath,
+    "--input-type=module",
     "-e",
     `
-      const fs = require('node:fs');
-      const net = require('node:net');
+      import fs from 'node:fs';
+      import net from 'node:net';
+      import { assertPrivateSystemTempMount, parseMountInfo } from ${JSON.stringify(new URL("./test-sandbox-contract.mjs", import.meta.url).href)};
+      assertPrivateSystemTempMount(parseMountInfo(fs.readFileSync('/proc/self/mountinfo', 'utf8')), ${JSON.stringify(hostTmpDevice)});
       try { fs.openSync('/run/h2a-test/ro-witness', fs.constants.O_WRONLY); process.exit(41); }
       catch (e) { if (e.code !== 'EROFS') process.exit(42); }
       const p = '/run/h2a-test/r/.probe-' + process.pid;
@@ -770,6 +757,7 @@ function sanitizeGuestEnv(rawEnv, { runRootVisible, nonce, receiptPath, roleInfo
   }
   // Never expose host physical temp paths to the guest.
   delete clean.RUNNER_TEMP;
+  delete clean.H2A_SESSION_SCRATCHPAD;
   delete clean[TEST_STATE_STAGE_ROOT_ENV];
   delete clean.H2A_TEST_M17_HOST_RECEIPT;
   delete clean.H2A_TEST_M17_CONTROL_DIR;
@@ -778,6 +766,8 @@ function sanitizeGuestEnv(rawEnv, { runRootVisible, nonce, receiptPath, roleInfo
   clean.XDG_STATE_HOME = join(runRootVisible, "state");
   clean.XDG_CONFIG_HOME = join(runRootVisible, "config");
   clean.XDG_RUNTIME_DIR = join(runRootVisible, "runtime");
+  clean.TMUX_TMPDIR = clean.XDG_RUNTIME_DIR;
+  delete clean.TMUX;
   clean.XDG_CACHE_HOME = join(runRootVisible, "cache");
   clean.XDG_DATA_HOME = join(runRootVisible, "data");
   clean.TMPDIR = join(runRootVisible, "tmp");
@@ -942,7 +932,6 @@ async function main() {
       "tmp",
       "store",
       "reports",
-      COMPAT_TMP_TARGET,
       "aliases/qual-tmp",
       "aliases/test-runtime",
       ...(roleInfo.role === "m17-run" ? ["m17"] : []),
@@ -1003,7 +992,7 @@ async function main() {
           ? ["--dir", "/run/systemd", "--ro-bind", "/run/systemd/resolve", "/run/systemd/resolve"]
           : []),
         "--remount-ro", "/run",
-        "--bind", join(hostH, COMPAT_TMP_TARGET), "/tmp",
+        ...SYSTEM_TEMP_MASK_ARGS,
         ...checkoutArgs,
         ...maskArgs,
         "--chdir", REPO_ROOT,
@@ -1022,11 +1011,11 @@ async function main() {
 
       const hostMntNs = (() => { try { return readlinkSync("/proc/self/ns/mnt"); } catch { return null; } })();
       const hostNetNs = (() => { try { return readlinkSync("/proc/self/ns/net"); } catch { return null; } })();
+      const hostTmpDevice = findCoveringMount(parseMountInfo(readFileSync("/proc/self/mountinfo", "utf8")), "/tmp")?.dev;
 
       const hStat = statSync(hostH);
       const qualTmpStat = statSync(join(hostH, "aliases/qual-tmp"));
       const testRuntimeStat = statSync(join(hostH, "aliases/test-runtime"));
-      const compatTmpStat = statSync(join(hostH, COMPAT_TMP_TARGET));
 
       const aliases = [
         {
@@ -1040,12 +1029,6 @@ async function main() {
           target: "aliases/test-runtime",
           dev: String(testRuntimeStat.dev),
           ino: String(testRuntimeStat.ino),
-        },
-        {
-          visible: "/tmp",
-          target: COMPAT_TMP_TARGET,
-          dev: String(compatTmpStat.dev),
-          ino: String(compatTmpStat.ino),
         },
       ];
 
@@ -1099,6 +1082,7 @@ async function main() {
             uid: process.getuid(),
             mountNamespace: guestMntNs,
             hostMountNamespace: hostMntNs,
+            hostTmpDevice,
             netNamespace: guestNetNs,
             hostNetNamespace: hostNetNs,
             networkMode: unshareNet ? "isolated" : "vm-shared",

@@ -27,6 +27,8 @@ describe("muse headless supervisor (sanctioned contract)", () => {
       const fake = join(dir, "fake-muse.mjs");
       writeFileSync(fake, `
 import fs from "node:fs";
+if (!process.env.TMPDIR?.endsWith("/tmp/.h2a-tmp/muse") ||
+    process.env.TMP !== process.env.TMPDIR || process.env.TEMP !== process.env.TMPDIR) process.exit(48);
 const args = process.argv.slice(2);
 const idx = args.indexOf("--prompt-file");
 if (idx < 0) { console.error("missing --prompt-file"); process.exit(2); }

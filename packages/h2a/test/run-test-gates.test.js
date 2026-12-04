@@ -497,6 +497,7 @@ function assertM17CiGraph(source) {
 
   const commands = [...job.matchAll(/^[ ]+(?:- )?run: ([^\n]+)$/gm)].map((match) => match[1]).filter(line => line !== "|")
   assert.match(job, /H2A_TEST_STAGE_ROOT=\$DIR/);
+  assert.match(job, /scopedMkdtemp\("run-", process\.cwd\(\), "ci-tests", ""\)/);
   assert.deepEqual(
     commands,
     [
@@ -1201,6 +1202,7 @@ function sentinelRunnerSource({ brokenId, dropInLoop, dropAtEntry, executionProo
     "const TEST_DIRS = ['(trust-root sentinel stub)']\nconst discoverTestFiles = () => []\nconst listNodeTrackSuiteFiles = () => []\nconst NODE_TRACK_EXECUTION_REPORT = 'unused'\nconst verifyNodeTrackExecution = () => []",
   )
   assert.notEqual(source, beforeImport, 'the import splice must apply to the real runner source')
+  source = source.replace('"../packages/h2a-runtime/src/scoped-temp.mjs"', JSON.stringify(pathToFileURL(resolve(REPO_ROOT, 'packages/h2a-runtime/src/scoped-temp.mjs')).href))
   source = source.replaceAll("'./test-execution-evidence.mjs'", JSON.stringify(pathToFileURL(resolve(REPO_ROOT, 'scripts/test-execution-evidence.mjs')).href))
   source = source.replaceAll("'./test-inventory.mjs'", JSON.stringify(pathToFileURL(resolve(REPO_ROOT, 'scripts/test-inventory.mjs')).href))
   source = source.replaceAll("'./report-test-durations.mjs'", JSON.stringify(pathToFileURL(resolve(REPO_ROOT, 'scripts/report-test-durations.mjs')).href))

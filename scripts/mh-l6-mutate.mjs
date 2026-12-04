@@ -1,9 +1,10 @@
+import { hasFixturePrefix } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 // Exact single-guard mutants, private qualified copy only, byte restoration in finally.
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 const qualAlternate = process.env.MH_L3_QUALIFICATION_ROOT ? fs.realpathSync(process.env.MH_L3_QUALIFICATION_ROOT) : null;
-if (!fs.realpathSync('.').startsWith('/tmp/mh-l3-qualification-') && !(qualAlternate && fs.realpathSync('.').startsWith(qualAlternate))) throw new Error('private_qualification_copy_required');
+if (!hasFixturePrefix(fs.realpathSync('.'), "mh-l3-qualification-") && !(qualAlternate && fs.realpathSync('.').startsWith(qualAlternate))) throw new Error('private_qualification_copy_required');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const group = process.argv[2] ?? 'selection', major = process.versions.node.split('.')[0];
 const nominal = 'U05 should select once with canonical journal, history and pins across HOME changes';

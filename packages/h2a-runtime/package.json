@@ -7,6 +7,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./scoped-temp": {
+      "types": "./dist/scoped-temp.d.mts",
+      "import": "./dist/scoped-temp.mjs"
+    },
     "./status": {
       "types": "./dist/status-projection.d.ts",
       "import": "./dist/status-projection.js"

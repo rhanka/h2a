@@ -1,5 +1,5 @@
-import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { assertWorkPath, scopedLaunchEnv, scopedMkdtemp } from "../scoped-temp.mjs";
+import { readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { restoreTtyState, saveTtyState, statusFromSpawnResult } from "../terminal-reset.js";
@@ -71,17 +71,33 @@ export class TerminalUndoRegistry {
  * The launch parent creates the private directory; only this attach writes it.
  */
 export function publishAttachReset(sequence: string): void {
-  const path = process.env[RECEIPT_ENV];
+  const path = attachReceipt(process.env);
   if (!path) return;
+  assertWorkPath(`${path}.tmp`);
   writeFileSync(`${path}.tmp`, sequence, { mode: 0o600 });
   renameSync(`${path}.tmp`, path);
+}
+
+function attachReceipt(env: NodeJS.ProcessEnv): string | undefined {
+  const path = env[RECEIPT_ENV];
+  if (!path) return undefined;
+  try {
+    return assertWorkPath(path);
+  } catch {
+    // Existing interactive sessions can still carry a pre-guard receipt.
+    return undefined;
+  }
+}
+
+function hasRecoveryGuard(env: NodeJS.ProcessEnv): boolean {
+  return env[RECEIPT_ENV] ? attachReceipt(env) !== undefined : Boolean(env[GUARD_ENV]);
 }
 
 /** A surviving h2a launch parent can recover even an uncatchable attach death.
  * No host query is needed: the receipt describes output this attach relayed.
  */
 export function withAttachTerminalRecovery<T>(launch: (env: NodeJS.ProcessEnv) => T): T {
-  const directory = mkdtempSync(join(tmpdir(), "h2a-attach-"));
+  const directory = scopedMkdtemp("h2a-attach-", process.cwd(), "attach");
   const receipt = join(directory, "reset");
   writeFileSync(receipt, "", { mode: 0o600 });
   // Capture baseline termios and register as "guard" BEFORE the child changes it.
@@ -91,6 +107,7 @@ export function withAttachTerminalRecovery<T>(launch: (env: NodeJS.ProcessEnv) =
   try {
     return launch({
       ...process.env,
+      ...scopedLaunchEnv(process.env, process.cwd(), "attach"),
       [RECEIPT_ENV]: receipt,
       [GUARD_ENV]: "1",
     });
@@ -136,8 +153,7 @@ export function withClientTerminalRecoverySubprocess<T>(
   const entry = (options?.argv ?? process.argv)[1] ?? "";
   if (
     !isTty ||
-    env[RECEIPT_ENV] ||
-    env[GUARD_ENV] ||
+    hasRecoveryGuard(env) ||
     /\bvitest\b/i.test(entry)
   ) {
     return runDirect();
@@ -177,8 +193,7 @@ export async function runRemoteAttachInRecoverySubprocess(
   const entry = (options?.argv ?? process.argv)[1] ?? "";
   if (
     !isTty ||
-    env[RECEIPT_ENV] ||
-    env[GUARD_ENV] ||
+    hasRecoveryGuard(env) ||
     /\bvitest\b/i.test(entry)
   ) {
     await attachFn();
