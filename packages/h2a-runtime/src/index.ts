@@ -156,6 +156,7 @@ import {
   localSessionPanePid,
   localSessionName,
   paneProcessObservation,
+  paneSessionAlive,
   paneTreeCpuMs,
   paneWorkerAttribution,
   paneWorkerAttributionFromView,
@@ -181,6 +182,7 @@ import {
   setLocalSessionDisplayName,
   slugify,
   cleanupHeadlessPromptFile,
+  sessionExitOutput,
   startH2aWindow,
   startH2aWindowVerified,
   startHeadlessSession,
@@ -7702,6 +7704,10 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                   cpuMs: paneTreeCpuMs,
                   sleep: sleepSync,
                   now: () => Date.now(),
+                  // A pane whose session is GONE is an agent exit, not a
+                  // capture-pane defect; its own end-record is the exit output.
+                  sessionAlive: paneSessionAlive,
+                  exitedOutput: () => sessionExitOutput(cwd, slug),
                 }, { profile, sessionKey: `tmux:${name}` });
             if (promptDelivery.state !== "working") {
               const quotaDiagnostic = promptDelivery.state === "submitted-idle" ? "" : `${promptDelivery.reason}\n${promptDelivery.capture ?? ""}`;
@@ -7730,19 +7736,26 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                   ? `the brief was submitted but the agent never started working ` +
                     `(${Math.round(promptDelivery.cpuDeltaMs)}ms of CPU): it is not "started"`
                   : promptDelivery.reason;
+              // An EXITED agent gets its own report: the session is already
+              // gone, so "the brief did not reach it" and a stop warning would
+              // both describe a session that no longer exists.
               process.stderr.write(
-                `[h2a] the initial prompt did not reach ${slug}: ${detail}\n` +
-                  (promptDelivery.state === "host-modal"
-                    ? `[h2a] fix: ${promptDelivery.hint}\n`
-                    : "") +
-                  (stopped
-                    ? `[h2a] the partial session was stopped, so nothing is left running idle\n`
-                    : `[h2a] WARNING: stopping the partial session FAILED — ${name} may still be alive; ` +
-                      `list it with h2a ls and stop it with h2a stop ${slug} --reason failed-launch\n`) +
-                  (promptDelivery.state !== "submitted-idle" &&
-                  promptDelivery.capture
-                    ? `[h2a] last screen:\n${promptDelivery.capture}\n`
-                    : ""),
+                promptDelivery.state === "exited"
+                  ? `[h2a] the agent session exited before the initial prompt reached ${slug}: ${detail}\n` +
+                    (promptDelivery.capture ? `[h2a] agent exit output:\n${promptDelivery.capture}\n` : "") +
+                    `[h2a] nothing is left running for ${slug}\n`
+                  : `[h2a] the initial prompt did not reach ${slug}: ${detail}\n` +
+                    (promptDelivery.state === "host-modal"
+                      ? `[h2a] fix: ${promptDelivery.hint}\n`
+                      : "") +
+                    (stopped
+                      ? `[h2a] the partial session was stopped, so nothing is left running idle\n`
+                      : `[h2a] WARNING: stopping the partial session FAILED — ${name} may still be alive; ` +
+                        `list it with h2a ls and stop it with h2a stop ${slug} --reason failed-launch\n`) +
+                    (promptDelivery.state !== "submitted-idle" &&
+                    promptDelivery.capture
+                      ? `[h2a] last screen:\n${promptDelivery.capture}\n`
+                      : ""),
               );
               process.exitCode = 1;
               if (opts.json && promptDelivery.state === "host-modal" && promptDelivery.code) {
@@ -7757,6 +7770,15 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                   stopped, retrySafe: false, prompt: { delivered: promptDelivery.state === "provider-blocked", ...("waitedMs" in promptDelivery ? { waitedMs: promptDelivery.waitedMs } : {}) },
                   ...(quotaFailure ? { code: quotaFailure.code, error: quotaFailure.message, quota: quotaFailure.quota,
                     resetsAt: quotaFailure.resetsAt, retryable: false, model: opts.model } : {}),
+                })}\n`);
+              } else if (opts.json && promptDelivery.state === "exited") {
+                // The session is already gone: no stop was needed, and there is
+                // nothing left to list or clean up. Retry safety is NOT claimed:
+                // the exit cause is unknown here, only its output was observed.
+                process.stdout.write(`${JSON.stringify({ kind: "h2a.run.failure", version: 1,
+                  state: "exited", launchId: slug, error: promptDelivery.reason,
+                  stopped: true, retrySafe: false, prompt: { delivered: false, waitedMs: promptDelivery.waitedMs },
+                  exit: { captured: promptDelivery.capture.length > 0, output: promptDelivery.capture },
                 })}\n`);
               }
               return;

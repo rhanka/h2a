@@ -360,7 +360,7 @@ describe("killLocalSession", () => {
     expect(spawnSyncMock).toHaveBeenCalledWith(
       "tmux",
       ["kill-session", "-t", "=h2a-proj:"],
-      expect.objectContaining({ stdio: "ignore" }),
+      expect.objectContaining({ stdio: ["ignore", "pipe", "pipe"] }),
     );
   });
 });
@@ -388,8 +388,10 @@ describe("buildSessionWindowArgs (pure)", () => {
     // wrapper: runs the command line, then drops to a shell instead of dying
     expect(args[10]).toContain('eval "$cmd"');
     expect(args[10]).toContain("exec /bin/bash -l");
-    // the command line is passed VERBATIM as the final wrapper arg.
-    expect(args[args.length - 1]).toBe(H2A_CMD);
+    // the command line and the sidecar log are passed VERBATIM as the final
+    // wrapper args, so nothing the sidecar prints is drawn on the agent pane.
+    expect(args[args.length - 2]).toBe(H2A_CMD);
+    expect(args[args.length - 1]).toBe("");
   });
 
   it("exports the agent pane before eval when a wake target pane is provided", () => {
@@ -404,8 +406,9 @@ describe("buildSessionWindowArgs (pure)", () => {
     expect(args[10]!.indexOf("export TMUX_PANE")).toBeLessThan(
       args[10]!.indexOf('eval "$cmd"'),
     );
-    expect(args[args.length - 2]).toBe("%42");
-    expect(args[args.length - 1]).toBe(H2A_CMD);
+    expect(args[args.length - 3]).toBe("%42");
+    expect(args[args.length - 2]).toBe(H2A_CMD);
+    expect(args[args.length - 1]).toBe("");
   });
 });
 
@@ -435,7 +438,7 @@ describe("buildStructuredSessionWindowArgs (pure)", () => {
     expect(STRUCTURED_WINDOW_WRAPPER).not.toContain("exec /bin/bash -l");
     expect(args).toContain(`H2A_MCP_READY_FILE=${readiness.file}`);
     expect(args).toContain(`H2A_MCP_READY_NONCE=${readiness.nonce}`);
-    expect(args.slice(-2)).toEqual(["%7", H2A_CMD]);
+    expect(args.slice(-3)).toEqual(["%7", H2A_CMD, ""]);
   });
 });
 
@@ -1278,6 +1281,7 @@ describe("startH2aWindow", () => {
         "/home/u/src/p06-a",
         H2A_CMD,
         "%11",
+        "/home/u/src/p06-a/.h2a/logs/remote-p06-a.sidecar.log",
       ),
     );
   });
@@ -2382,5 +2386,125 @@ describe("status surface per-refresh spawn ban (2026-07-31 storm)", () => {
         expect(command).toMatch(/^cat /);
       }
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Sidecar output and partial-session stop, 2026-04-12.
+//
+// Reported on a Vibe interactive launch (background, not headless):
+//   - the sidecar's mcp-serve log lines were drawn OVER the agent pane, hiding
+//     the composer, so the brief "never appeared in the composer";
+//   - with the sidecar off, the agent pane became unreadable and the stop of the
+//     partial session reported FAILED although `tmux ls` showed nothing.
+// ---------------------------------------------------------------------------
+
+describe("sidecar output never reaches the agent pane tty", () => {
+  it("should redirect the structured sidecar's stdout and stderr to its log file before running it", () => {
+    const args = buildStructuredSessionWindowArgs(
+      "h2a-lane",
+      H2A_WINDOW_NAME,
+      "/work/lane",
+      H2A_CMD,
+      "%7",
+      { file: "/work/lane/.h2a/ready/ready.json", nonce: "n" },
+      [],
+      "/work/lane/.h2a/logs/h2a-lane.sidecar.log",
+    );
+    const wrapper = STRUCTURED_WINDOW_WRAPPER;
+    // Both streams, one destination.
+    expect(wrapper).toContain('exec >>"$log_file" 2>&1');
+    // The redirection comes BEFORE the command is started, and before the
+    // TMUX_PANE override that points the sidecar at the agent pane.
+    expect(wrapper.indexOf('exec >>"$log_file" 2>&1')).toBeLessThan(
+      wrapper.indexOf('eval "exec $cmd"'),
+    );
+    expect(wrapper.indexOf('exec >>"$log_file" 2>&1')).toBeLessThan(
+      wrapper.indexOf('export TMUX_PANE="$agent_pane"'),
+    );
+    // No line may print to the pane once the redirection is in place.
+    expect(wrapper).not.toContain(">&2");
+    // The log path reaches the wrapper as $3.
+    expect(args.slice(-1)).toEqual(["/work/lane/.h2a/logs/h2a-lane.sidecar.log"]);
+  });
+
+  it("should redirect the drop-to-shell sidecar window too", () => {
+    const args = buildSessionWindowArgs(
+      "h2a-lane",
+      H2A_WINDOW_NAME,
+      "/work/lane",
+      H2A_CMD,
+      "%11",
+      "/work/lane/.h2a/logs/h2a-lane.sidecar.log",
+    );
+    expect(args.slice(-2)).toEqual([
+      H2A_CMD,
+      "/work/lane/.h2a/logs/h2a-lane.sidecar.log",
+    ]);
+  });
+
+  it("should give every sidecar window a log file under the session workdir", () => {
+    spawnSyncMock.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "bash") return { status: 0 }; // command -v ok
+      if (cmd === "tmux" && args[0] === "list-windows")
+        return { status: 0, stdout: "vibe\n" }; // no h2a window yet
+      if (cmd === "tmux" && args[0] === "show-options")
+        return { status: 0, stdout: "%11\n" }; // stored agent pane
+      return { status: 0 };
+    });
+    const err = fakeStderr();
+
+    expect(
+      startH2aWindow("h2a-lane", "/work/lane", H2A_CMD, err),
+    ).toBe(true);
+
+    const args = tmuxCalls("new-window")[0]?.[1] as string[];
+    expect(args).toContain("/work/lane/.h2a/logs/h2a-lane.sidecar.log");
+  });
+});
+
+describe("stop of a partial session", () => {
+  it("should treat an absent tmux session as already stopped", () => {
+    spawnSyncMock.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "tmux" && args[0] === "kill-session") {
+        // What tmux 3.6 prints for a session an exited agent already took.
+        return { status: 1, stderr: "can't find session: h2a-lane\n" };
+      }
+      return { status: 0 };
+    });
+
+    expect(killLocalSession("h2a-lane")).toBe(true);
+  });
+
+  it("should treat a downed tmux server as already stopped", () => {
+    spawnSyncMock.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "tmux" && args[0] === "kill-session") {
+        return { status: 1, stderr: "no server running on /tmp/tmux-1000/default\n" };
+      }
+      return { status: 0 };
+    });
+
+    expect(killLocalSession("h2a-lane")).toBe(true);
+  });
+
+  it("should still refuse to claim a stop when tmux cannot be asked", () => {
+    spawnSyncMock.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "tmux" && args[0] === "kill-session") {
+        return { status: 1, stderr: "permission denied\n" };
+      }
+      return { status: 0 };
+    });
+
+    expect(killLocalSession("h2a-lane")).toBe(false);
+  });
+
+  it("should report a live session as stopped only when the kill succeeded", () => {
+    spawnSyncMock.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "tmux" && args[0] === "kill-session") return { status: 0 };
+      return { status: 0 };
+    });
+
+    expect(killLocalSession("h2a-lane")).toBe(true);
+    expect(tmuxCalls("kill-session")).toHaveLength(1);
   });
 });
