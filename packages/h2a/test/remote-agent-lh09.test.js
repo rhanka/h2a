@@ -2228,7 +2228,7 @@ test("LH-09a #25: onLinkTerminated fires on all 6 causes after onClose, and flag
         await clk.advance(10);
         peer.sendTermOpen(conn, { ch: 2, sid: nativeCatalogueSid("h2a-lt"), mode: "observe", afterSeq: null, receivedSegBytes: 0 });
         await clk.advance(20);
-        peer.sendRevoked(conn, "owner-revoke");
+        peer.sendRevoked(conn, "revoked");
         await clk.advance(10);
       });
       assert.deepEqual(ev, ["close:2", "term:revoked"]);
@@ -2806,7 +2806,7 @@ test("LH-09b sim #16/#17: Fin de lien définitive (live & en grâce), et Raison 
 
       const t0 = clock.now();
       if (action === "superseded") stack.peer.sendRecord(stack.conn, { t: "superseded", ch: 0, reason: "newer" });
-      else if (action === "revoked") stack.peer.sendRevoked(stack.conn, "rev");
+      else if (action === "revoked") stack.peer.sendRevoked(stack.conn, "revoked");
       else if (action === "kill") stack.peer.sendKill(stack.conn, "k");
       else stack.client.stop();
       await clock.advance(10);
