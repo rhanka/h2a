@@ -223,8 +223,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p -m 0700 "$HOME/.cache-tmp/h2a-test"
-          DIR="$(mktemp -d "$HOME/.cache-tmp/h2a-test/run-XXXXXX")"
+          DIR="$(node --input-type=module -e 'import { scopedMkdtemp } from "./packages/h2a-runtime/src/scoped-temp.mjs"; console.log(scopedMkdtemp("run-", process.cwd(), "ci-tests", ""))')"
           echo "TMPDIR=$DIR" >> "$GITHUB_ENV"
           echo "TMP=$DIR" >> "$GITHUB_ENV"
           echo "TEMP=$DIR" >> "$GITHUB_ENV"

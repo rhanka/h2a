@@ -31,6 +31,7 @@ import { isDeepStrictEqual } from "node:util";
 export const SANDBOX_MOUNT_ROOT = "/run/h2a-test/r";
 export const SANDBOX_RECEIPT_PATH = "/run/h2a-test/receipt.json";
 export const SANDBOX_RO_WITNESS_PATH = "/run/h2a-test/ro-witness";
+export const SYSTEM_TEMP_MASK_ARGS = Object.freeze(["--tmpfs", "/tmp", "--remount-ro", "/tmp"]);
 export const HOST_QUALIFICATION_ROOT = "/run/h2a-qualification";
 
 export const SANDBOX_USAGE_EXIT = 2;
@@ -113,6 +114,15 @@ function isMountReadOnly(mount) {
     mount &&
       (mount.mountOptions.includes("ro") || mount.superOptions.includes("ro")),
   );
+}
+
+export function assertPrivateSystemTempMount(mounts, hostDevice) {
+  const mount = findCoveringMount(mounts, "/tmp");
+  if (!/^\d+:\d+$/.test(hostDevice) || mount?.mountPoint !== "/tmp" ||
+      mount.root !== "/" || mount.fsType !== "tmpfs" || mount.dev === hostDevice ||
+      !isMountReadOnly(mount)) {
+    throw new UnconfinedTestRunError("system /tmp must be a private read-only tmpfs");
+  }
 }
 
 function isMountReadWrite(mount) {
@@ -443,10 +453,7 @@ export function verifySandboxConfinement(env = process.env, options = {}) {
       throw new UnconfinedTestRunError(`checkout ${receipt.checkout} is not mounted read-only`);
     }
 
-    const tempMount = findCoveringMount(mounts, "/tmp");
-    if (!tempMount || tempMount.mountPoint !== "/tmp" || !isMountReadOnly(tempMount)) {
-      throw new UnconfinedTestRunError("system /tmp must be mounted read-only");
-    }
+    assertPrivateSystemTempMount(mounts, receipt.hostTmpDevice);
     // Verify both writable checkout aliases.
     const requiredVisible = [
       join(receipt.checkout, ".qual-tmp"),

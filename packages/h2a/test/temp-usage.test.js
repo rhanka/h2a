@@ -1,23 +1,68 @@
 import assert from "node:assert/strict";
-import { access, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { basename, dirname, join } from "node:path";
-import { tmpdir } from "node:os";
 import test from "node:test";
-import { assertWorkPath, NO_HOST_TEMP_POLICY, scopedLaunchEnv, scopedTempEnv } from "../dist/runtime/scoped-temp.mjs";
+import { fileURLToPath } from "node:url";
+import { assertWorkPath, NO_HOST_TEMP_POLICY, scopedLaunchEnv, scopedMkdtemp, scopedTempEnv, scopedTempPath } from "../dist/runtime/scoped-temp.mjs";
 import { createMcpServer } from "../dist/index.js";
 import { createLocalStore } from "../dist/runtime/local-files/store.js";
 import { auditTempUsage } from "../dist/runtime/temp-audit.js";
 import { inspectTempUsage } from "../dist/runtime/temp-usage.js";
+import { assertPrivateSystemTempMount, parseMountInfo } from "../../../scripts/test-sandbox-contract.mjs";
+
+const fixtureWorkspace = fileURLToPath(new URL("..", import.meta.url));
 
 async function fixture(t) {
-  const base = await mkdtemp(join(tmpdir(), "h2a-temp-fixture-"));
+  const base = scopedMkdtemp("h2a-temp-fixture-", fixtureWorkspace, "temp-usage-tests", "");
   t.after(() => rm(base, { recursive: true, force: true }));
   const workspace = join(base, "repo");
   const proc = join(base, "proc-fixture");
   await Promise.all([mkdir(join(workspace, ".git"), { recursive: true }), mkdir(proc)]);
   return { workspace, proc, base };
 }
+
+test("anchors fixtures in the worktree without ambient temp settings or with a CI stage", async t => {
+  const keys = ["TMPDIR", "TMP", "TEMP", "H2A_SESSION_SCRATCHPAD", "H2A_TEST_STAGE_ROOT"];
+  const previous = new Map(keys.map(key => [key, process.env[key]]));
+  try {
+    for (const key of keys) delete process.env[key];
+    const direct = await fixture(t);
+    for (const key of keys) process.env[key] = direct.base;
+    const staged = await fixture(t);
+    const expected = scopedTempPath(fixtureWorkspace, "temp-usage-tests", "");
+    assert.equal(dirname(direct.base), expected);
+    assert.equal(dirname(staged.base), expected);
+  } finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test("refuses direct and resolved paths into /var/tmp", { skip: process.platform !== "linux" }, async t => {
+  const { base, workspace } = await fixture(t);
+  const alias = join(base, "system-var");
+  await symlink("/var", alias);
+  for (const scratchpad of ["/var/tmp", join(alias, "tmp")]) {
+    assert.throws(() => scopedTempPath(workspace, "fictional", scratchpad), /refusing work under \/var\/tmp/);
+  }
+});
+
+test("the bubblewrap temp mask requires a different, read-only tmpfs device", () => {
+  const hostDevice = "0:20";
+  const tmpfs = "20 1 0:21 / /tmp ro - tmpfs tmpfs rw";
+  assert.doesNotThrow(() => assertPrivateSystemTempMount(parseMountInfo(tmpfs), hostDevice));
+  for (const mount of [
+    tmpfs.replace("0:21", hostDevice),
+    tmpfs.replace("tmpfs tmpfs", "ext4 /dev/sda"),
+    tmpfs.replace(" / /tmp", " /host-temp /tmp"),
+    tmpfs.replace("/tmp ro", "/tmp rw"),
+  ]) {
+    assert.throws(() => assertPrivateSystemTempMount(parseMountInfo(mount), hostDevice), /private read-only tmpfs/);
+  }
+});
 
 test("refuses a system temp workspace and routes all three variables to a supplied session scratchpad", async t => {
   const { base, workspace } = await fixture(t);

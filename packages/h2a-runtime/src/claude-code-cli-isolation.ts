@@ -1,4 +1,4 @@
-import { assertWorkPath } from "./scoped-temp.mjs";
+import { assertWorkPath, scopedMkdtemp } from "./scoped-temp.mjs";
 /**
  * Claude Code CLI isolation: private filesystem root, clean environment,
  * and exclusive credential creation.
@@ -119,8 +119,11 @@ export function resolvePrivateRuntimeRoot(customRoot?: string): string {
   const xdgBase = process.env.XDG_RUNTIME_DIR;
   if (xdgBase) {
     try {
+      assertWorkPath(xdgBase);
       verifyUserBaseDir(xdgBase);
-      return ensurePrivateDir(join(xdgBase, "h2a-claude-runtime"));
+      const root = join(xdgBase, "h2a-claude-runtime");
+      assertWorkPath(root);
+      return ensurePrivateDir(root);
     } catch {
       // Fall through to the next per-user candidate.
     }
@@ -159,12 +162,10 @@ export function createClaudeRunSandbox(options: {
   const homeDir = join(runDir, "home");
   const configDir = join(runDir, "config");
   const cwdDir = join(runDir, "cwd");
-  const tmpDir = join(runDir, "tmp");
 
   mkdirSync(homeDir, { recursive: true, mode: 0o700 });
   mkdirSync(configDir, { recursive: true, mode: 0o700 });
   mkdirSync(cwdDir, { recursive: true, mode: 0o700 });
-  mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
 
   // Identity-anchored run metadata for orphan sweeps: pid plus start-time
   // and boot discriminants, so a later sweep can prove death instead of
@@ -211,6 +212,18 @@ export function createClaudeRunSandbox(options: {
   if (lstat.isSymbolicLink()) {
     rmSync(runDir, { recursive: true, force: true });
     throw new Error("Credential file must not be a symbolic link");
+  }
+
+  let tmpDir: string;
+  try {
+    tmpDir = scopedMkdtemp(
+      "claude-",
+      process.env.H2A_TEMP_WORKSPACE ?? process.cwd(),
+      process.env.H2A_TEMP_SCOPE ?? "claude-gateway",
+    );
+  } catch (error) {
+    rmSync(runDir, { recursive: true, force: true });
+    throw error;
   }
 
   return {
@@ -319,13 +332,15 @@ export function verifyCredentialNotRewritten(
  */
 export function cleanClaudeRunSandbox(sandbox: ClaudeRunSandbox): void {
   try {
-    if (existsSync(sandbox.runDir)) {
+    try {
       rmSync(sandbox.runDir, { recursive: true, force: true });
+    } finally {
+      rmSync(sandbox.tmpDir, { recursive: true, force: true });
     }
   } catch {
     throw new Error("Claude run sandbox cleanup failed");
   }
-  if (existsSync(sandbox.runDir)) {
+  if (existsSync(sandbox.runDir) || existsSync(sandbox.tmpDir)) {
     throw new Error("Claude run sandbox cleanup failed");
   }
 }

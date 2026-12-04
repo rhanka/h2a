@@ -211,7 +211,9 @@ describe("attachLocalSession", () => {
   });
 
   it("uses tmux switch-client inside tmux and returns its status", () => {
-    process.env.TMUX = `${tmpdir()}/tmux-1000/default,1,0`;
+    const base = join(tmpdir(), "intended-tmux");
+    vi.stubEnv("TMUX_TMPDIR", base);
+    vi.stubEnv("TMUX", `${base}/tmux-1000/default,1,0`);
     spawnSyncMock.mockImplementation((cmd: string, args: string[]) => {
       if (cmd === "tmux" && args[0] === "switch-client") {
         return { status: 7, stdout: "" };
@@ -2295,14 +2297,18 @@ describe("resolveAgentPaneForInstance", () => {
 });
 
 describe("session-option targets (tmux 3.6 regression)", () => {
-  it("uses an exact session target for every status-surface option access", () => {
+  it("uses the exact session target on the selected server for every status option", () => {
+    const base = join(tmpdir(), "intended-tmux");
+    vi.stubEnv("TMUX_TMPDIR", base);
+    vi.stubEnv("TMUX", `${tmpdir()}/other-tmux/default,1234,0`);
+    vi.stubEnv("TMUX_PANE", "%1");
     spawnSyncMock.mockImplementation((cmd: string, args: string[]) => {
       if (cmd !== "tmux") return { status: 0, stdout: "" };
       if (args[0] === "list-sessions") {
         return {
           status: 0,
           stdout:
-            "$1\t1710000000\t1234\t/tmp/tmux-1000/default\th2a-worker\t0\t/work\tclaude\t\n",
+            `$1\t1710000000\t1234\t${base}/tmux-1000/default\th2a-worker\t0\t/work\tclaude\t\n`,
         };
       }
       return { status: 0, stdout: "" };
@@ -2316,17 +2322,19 @@ describe("session-option targets (tmux 3.6 regression)", () => {
           call[0] === "tmux" &&
           Array.isArray(call[1]) &&
           (["set-option", "show-options"] as string[]).includes(call[1][0]),
-      )
-      .map((call) => call[1] as string[]);
+      );
 
-    expect(sessionOptionCalls.some((args) => args[0] === "set-option")).toBe(
+    expect(sessionOptionCalls.some(([, args]) => args[0] === "set-option")).toBe(
       true,
     );
-    expect(sessionOptionCalls.some((args) => args[0] === "show-options")).toBe(
+    expect(sessionOptionCalls.some(([, args]) => args[0] === "show-options")).toBe(
       true,
     );
-    for (const args of sessionOptionCalls) {
+    for (const [, args, options] of sessionOptionCalls) {
       expect(args[args.indexOf("-t") + 1]).toBe("=h2a-worker:");
+      expect(options.env.TMUX_TMPDIR).toBe(base);
+      expect(options.env.TMUX).toBeUndefined();
+      expect(options.env.TMUX_PANE).toBeUndefined();
     }
   });
 });
