@@ -409,6 +409,79 @@ test("Criteria 1-6: Proof 1 lineage, Proof 2 OR-rule, secret O_NOFOLLOW/0600, Q1
   assert.equal(foreignNsOk.actorId, actorId);
 });
 
+test("no-MCP fallback: an agent acts through the CLI as its own instance only, and every call is audited as mcp-fallback", async () => {
+  const { H2A_MCP_FALLBACK_VERBS, resolveVerbAgentPolicy } = await import("../dist/agent-policy.js");
+  const storeRoot = mkdtempSync(join(SCRATCH, "store-"));
+  const stateDir = mkdtempSync(join(SCRATCH, "state-"));
+  const rtDir = mkdtempSync(join(SCRATCH, "rt-"), { mode: 0o700 });
+  chmodSync(rtDir, 0o700);
+  const fakeBin = mkdtempSync(join(SCRATCH, "bin-"));
+  for (const name of ["zsh", "bash", "node"]) writeFileSync(join(fakeBin, name), "");
+  const { procRoot, bootId, pidNs } = makeProcTree({
+    procs: [
+      { pid: 100, ppid: 1, comm: "zsh", startTime: "100", exe: join(fakeBin, "zsh"), argv: ["zsh"] },
+      { pid: 200, ppid: 100, comm: "node", startTime: "200", exe: join(fakeBin, "node"), argv: ["node", "/opt/bin/codex.js"] },
+      { pid: 300, ppid: 200, comm: "bash", startTime: "300", exe: join(fakeBin, "bash"), argv: ["bash"] },
+      { pid: 400, ppid: 300, comm: "node", startTime: "400", exe: join(fakeBin, "node"), argv: ["node", "bin.js"] },
+    ],
+  });
+  const own = "codex:work:aabbccddeeff";
+  const other = "codex:peer:112233445566";
+  writeKeypairForActor(storeRoot, own);
+  seedVerifiedFiche(rtDir, { actorId: own, host: "codex", bootId, pidNamespace: pidNs, leaderPid: 100, leaderStartTime: "100", cliPid: 200 });
+  const env = makeFakeEnv(storeRoot, stateDir, rtDir);
+  const call = (argv) => verifyCallerIdentity({ argv, procRoot, pid: 400, stdinIsTTY: false, sessionRuntimeDir: rtDir, env });
+  const invocations = {
+    "send": ["send", other, "central is down, status by CLI"],
+    "inbox read": ["inbox", "read", "--instance", own],
+    "inbox pop": ["inbox", "pop", "--instance", own, "--envelope", "fixture-envelope"],
+    "status": ["status"],
+    "conductor claim": ["conductor", "claim", "--instance", own],
+    "identity status": ["identity", "status"],
+  };
+  assert.deepEqual(Object.keys(invocations), [...H2A_MCP_FALLBACK_VERBS]);
+
+  // Own instance: every fallback verb passes, with the session's own login.
+  for (const [verb, argv] of Object.entries(invocations)) {
+    assert.equal(resolveVerbAgentPolicy(argv).commandVerb, verb);
+    const ok = call([...argv, "--as", own]);
+    assert.equal(ok.ok, true, `${verb}: ${ok.message ?? ""}`);
+    assert.equal(ok.mode, "agent");
+    assert.equal(ok.actorId, own);
+    assert.equal(ok.forwardedArgv.includes("--as"), false);
+  }
+  // Another instance: refused, alerted, and pointed back to the MCP tools.
+  const forged = call(["send", own, "hello", "--as", other]);
+  assert.equal(forged.ok, false);
+  assert.equal(forged.reasonCode, "cli-identity-mismatch");
+  assert.equal(forged.alertWritten, true);
+  assert.match(forged.hint, /h2a_\* MCP tools/);
+  // The own login cannot read another instance's inbox either.
+  const foreignInbox = call(["inbox", "read", "--instance", other, "--as", own]);
+  assert.equal(foreignInbox.ok, false);
+  assert.equal(foreignInbox.reasonCode, "cli-identity-mismatch");
+  // No login at all: refused with the exact retry form.
+  const noAs = call(["status"]);
+  assert.equal(noAs.reasonCode, "missing-login");
+
+  const audit = readFileSync(join(stateDir, "xdg-state", "h2a", "cli-identity-audit.jsonl"), "utf8")
+    .trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(audit.length, Object.keys(invocations).length + 3);
+  assert.ok(audit.every((row) => row.channel === "mcp-fallback" && row.stage === "cli"));
+  const allowed = audit.filter((row) => row.outcome === "allowed");
+  assert.deepEqual(allowed.map((row) => row.commandVerb), [...H2A_MCP_FALLBACK_VERBS]);
+  assert.ok(allowed.every((row) => row.verifiedLogin === own && row.claimedLogin === own && row.reasonCode === "agent-identity-verified"));
+  const denied = audit.filter((row) => row.outcome === "denied");
+  assert.deepEqual(denied.map((row) => [row.commandVerb, row.claimedLogin]), [["send", other], ["inbox read", other], ["status", null]]);
+
+  // A verb outside the list is still audited, without the fallback channel.
+  const otherVerb = call(["sessions", "--as", own]);
+  assert.equal(otherVerb.ok, true);
+  const last = JSON.parse(readFileSync(join(stateDir, "xdg-state", "h2a", "cli-identity-audit.jsonl"), "utf8").trim().split("\n").at(-1));
+  assert.equal(last.commandVerb, "sessions");
+  assert.equal("channel" in last, false);
+});
+
 test("Criteria 7-15 & NB-2/NB-3/NB-4/NB-6/NB-7: Q2-2 grants, pre-grant checks, owner/script without grants, h2a-shell, and isolated-tmp boundaries", () => {
   const storeRoot = mkdtempSync(join(SCRATCH, "q22-store-"));
   const stateDir = mkdtempSync(join(SCRATCH, "q22-state-"));
