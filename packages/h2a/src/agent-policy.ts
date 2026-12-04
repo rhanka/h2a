@@ -541,6 +541,25 @@ export const H2A_RUNTIME_AGENT_POLICIES: Readonly<Record<string, H2AAgentVerbPol
   help: { ...INTERNAL_ENTRY },
 };
 
+/**
+ * Verbs an agent session may run through the CLI, as its own instance, when
+ * its MCP attachment is unusable: `h2a <verb> --as <own instance>`. Closed
+ * list, mirrored by the plugin hook (`hooks/mcp-fallback.mjs`). The caller
+ * guard audits each of these calls with `channel: "mcp-fallback"`.
+ */
+export const H2A_MCP_FALLBACK_VERBS: readonly string[] = [
+  "send",
+  "inbox read",
+  "inbox pop",
+  "status",
+  "conductor claim",
+  "identity status",
+];
+
+export function isMcpFallbackVerb(commandVerb: string): boolean {
+  return H2A_MCP_FALLBACK_VERBS.includes(commandVerb);
+}
+
 /** Closed set of verbs eligible for `/tmp` isolated-root testing outside D16. */
 export const H2A_ISOLATED_ROOT_SAFE_VERBS: ReadonlySet<string> = new Set(
   Object.entries({ ...H2A_CONTRACT_VERB_POLICIES, ...H2A_TRACK_VERB_POLICIES })
