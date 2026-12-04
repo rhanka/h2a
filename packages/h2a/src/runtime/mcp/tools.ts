@@ -782,7 +782,7 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
   {
     name: "h2a_run",
     description:
-      "Launch one background Claude, Codex, AGY, Muse or Vibe agent in an existing workspace through the canonical h2a run runtime. AGY, Muse and Vibe are direct (no llm-mesh gateway); AGY supports run-once mode through stream-json stdin/output; Muse supports run-once mode through exec --prompt-file (0600 run-state file, never argv) + --json + --approval-mode never with supervisor-owned isolation. Claude models use a reserved review/challenge pool; build requires allowClaudeBuild:true. Quota failures never retry or fall back; repeat the same name to read a headless completion. Vibe is interactive/background only (vibe -p takes the prompt as argv, and prompts are never serialized into argv, so headless is rejected). Responds within 50 seconds: returns verified session metadata when finished, otherwise {state:\"launching\",launchId,retrySafe:false} while the server continues launching. Repeat h2a_run with the same name to read its current state; that name is idempotent for this MCP server lifetime, including after completion or caller cancellation, and never launches or delivers the brief again. Never creates a branch or worktree.\n\n" + NATIVE_QUESTION_GUIDANCE,
+      "Launch one background Claude, Codex, AGY, Muse or Vibe agent in an existing workspace through the canonical h2a run runtime. AGY, Muse and Vibe are direct (no llm-mesh gateway); AGY supports run-once mode through stream-json stdin/output; Muse supports run-once mode through exec --prompt-file (0600 run-state file, never argv) + --json + --approval-mode never with supervisor-owned isolation. Claude models use a reserved review/challenge pool; build requires allowClaudeBuild:true. Quota failures never retry or fall back; repeat the same name to read a headless completion. Vibe delegated builds run headless by default in a dedicated linked Git worktree with an authorized conductor or swarm, MCP disabled and a worktree-local temp directory. Pass headless:false for an interactive Vibe session. Responds within 50 seconds: returns verified session metadata when finished, otherwise {state:\"launching\",launchId,retrySafe:false} while the server continues launching. Repeat h2a_run with the same name to read its current state; that name is idempotent for this MCP server lifetime, including after completion or caller cancellation, and never launches or delivers the brief again. Never creates a branch or worktree.\n\n" + NATIVE_QUESTION_GUIDANCE,
     inputSchema: {
       type: "object",
       properties: {
@@ -801,7 +801,7 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
           minLength: 1,
           maxLength: 65536,
           description:
-            "Initial prompt. Never serialized into agent argv (stdin for Claude/Codex/AGY, 0600 run-state prompt file for Muse headless)."
+            "Initial prompt. Never serialized into agent argv (stdin for Claude/Codex/AGY, 0600 run-state prompt file for Muse or Vibe headless)."
         },
         background: { type: "boolean", const: true },
         gateway: {
@@ -811,9 +811,10 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
         },
         headless: {
           type: "boolean",
-          description: "Run once; AGY maps this to stream-json input/output and keeps the prompt on stdin; Muse maps this to exec --prompt-file (0600 run-state file) + --json + --approval-mode never with supervisor-owned isolation. Vibe rejects headless (vibe -p takes the prompt as argv; prompts are never serialized into argv)."
+          description: "Run once; AGY maps this to stream-json input/output and keeps the prompt on stdin; Muse maps this to exec --prompt-file (0600 run-state file) + --json + --approval-mode never with supervisor-owned isolation. Vibe uses --prompt-file, streaming output and a bounded watchdog."
         },
         h2aSidecar: { type: "boolean" },
+        idleTimeoutMs: { type: "integer", minimum: 1000, maximum: 899999, description: "Headless Vibe idle watchdog delay. Defaults to 120000 ms." },
         agent: {
           type: "string",
           pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$",

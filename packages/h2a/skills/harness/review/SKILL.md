@@ -52,10 +52,7 @@ The MCP call requires `profile: "claude"|"codex"|"vibe"`, a unique `name`, `prom
 absolute existing directory `workspace` that realpaths inside the MCP startup root and outside the OS temp
 directory. It optionally accepts `model`, `effort: low|medium|high|xhigh`, `gateway: auto|required|off`,
 `headless`, and `h2aSidecar`; `required` is Claude-only, so Codex and Vibe use `auto|off`.
-A vibe leg is always direct (its own plan-billed Mistral credential), is interactive/background only
-(`headless` is rejected — `vibe -p` takes the prompt as argv), and does not carry `model`/`effort` on the
-launch argv (they are vibe config concerns: `VIBE_ACTIVE_MODEL`, `/thinking`), so a vibe candidate records
-the model id resolved through the live mesh catalog and never attests an enforced effort.
+A vibe leg is always direct (its own plan-billed Mistral credential). Pass `headless: false` for an interactive review leg. Its model and effort are Vibe configuration concerns (`VIBE_ACTIVE_MODEL` and `/thinking`), so a vibe candidate records the model id resolved through the live mesh catalog and never attests an enforced effort.
 Use no other profile or field. Never embed an endpoint or credential: h2a and the llm-mesh own accounts,
 reachability, routing, and fallback.
 
