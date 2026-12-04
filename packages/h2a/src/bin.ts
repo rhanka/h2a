@@ -16,16 +16,9 @@ try {
   else if (argv[0] === "--version" || argv[0] === "-v" || argv[0] === "version") {
     process.stdout.write(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version + "\n");
     process.exitCode = 0;
-  } else if (
-    argv[0] !== "mcp-central-precheck" &&
-    argv[0] !== "mcp-serve" &&
-    argv[0] !== "mcp-central-connect" &&
-    !(argv[0] === "central" && ["status", "stop", "residues", "compact"].includes(argv[1]))
-  ) {
-    // ARCH.md §1 L3.2: non-MCP entrypoints (including bare `h2a` and `h2a restore`)
-    // skip loading MCP shim/discovery modules at startup (zero startup MCP overhead).
-    await import("./bin-heavy.js");
   } else {
+  // The caller guard runs before ANY verb is routed: no entrypoint, MCP or
+  // not, reaches the CLI unverified.
   const guard = verifyCallerIdentity({ argv });
   if (!guard.ok) {
     process.stderr.write(`h2a: ${guard.reasonCode}: ${guard.message}\n`);
@@ -52,6 +45,16 @@ try {
   });
   const guardedArgv = guard.forwardedArgv;
   process.argv = [process.argv[0]!, process.argv[1]!, ...guardedArgv];
+  if (
+    guardedArgv[0] !== "mcp-central-precheck" &&
+    guardedArgv[0] !== "mcp-serve" &&
+    guardedArgv[0] !== "mcp-central-connect" &&
+    !(guardedArgv[0] === "central" && ["status", "stop", "residues", "compact"].includes(guardedArgv[1] ?? ""))
+  ) {
+    // ARCH.md §1 L3.2: non-MCP entrypoints (including bare `h2a` and `h2a restore`)
+    // skip loading MCP shim/discovery modules at startup (zero startup MCP overhead).
+    await import("./bin-heavy.js");
+  } else {
   const flags: Record<string, string> = {};
   for (let i = 1; i < guardedArgv.length; i++) {
     if (!guardedArgv[i].startsWith("--")) continue;
@@ -172,6 +175,7 @@ try {
     guard.recordGrantOutcome?.(typeof process.exitCode === "number" ? process.exitCode : 0);
   } else {
     await import("./bin-heavy.js");
+  }
   }
   }
   }
