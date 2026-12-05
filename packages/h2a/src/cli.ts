@@ -210,7 +210,8 @@ import { isRemoteControlEnabled } from "./runtime/remote-agent/flag.js";
 import {
   isRemoteControlVerb,
   remoteControlUnknownMessage,
-  runRemoteControlVerb
+  runRemoteControlVerb,
+  runRemoteControlVerbAsync
 } from "./runtime/remote-agent/service.js";
 import {
   buildInstanceMirror,
@@ -2985,6 +2986,13 @@ export async function runCentralMcpConnect(
     io.stderr.write(`h2a mcp-central-connect: ${(error as Error).message}\n`);
     return 1;
   }
+}
+
+/** `h2a remote up` and `down` (rc2 L3): async, `up` stays in the foreground, so both are dispatched from bin.ts. */
+export async function runRemoteAgent(verb: "up" | "down", flags: Record<string, string>): Promise<number> {
+  const result = await runRemoteControlVerbAsync(verb, { root: resolveRoot(flags, () => process.cwd()), ...(flags.confirm !== undefined ? { confirm: flags.confirm } : {}) });
+  (result.ok ? process.stdout : process.stderr).write(`${result.ok ? JSON.stringify(result, null, 2) : result.message}\n`);
+  return result.ok ? 0 : 1;
 }
 
 /**

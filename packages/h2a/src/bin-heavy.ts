@@ -99,7 +99,7 @@ const [__cliMod, __focusMod, __ptMod] = __needsNativeHandlers
   : [undefined, undefined, undefined] as const;
 const {
   cmdKeepalive, runCli, runCentralMcpConnect, runCentralMcpServe, runDriveServe,
-  runMcpServe, runRemoteSend, runRemoteServe, runMirrorServe, runMirrorPush,
+  runMcpServe, runRemoteAgent, runRemoteSend, runRemoteServe, runMirrorServe, runMirrorPush,
   runCanevasServeCli, runTrackMcpServe, runDrumbeatRelanceInbox, runDrumbeatWatch,
   runLoopEngineCli, runSysmlVerify,
 } = (__cliMod ?? {}) as unknown as CliModule;
@@ -212,6 +212,8 @@ if (argv[0] === "__operator-break") {
   );
 } else if (argv[0] === "remote" && argv[1] === "serve") {
   runAsync("remote serve", runRemoteServe(parseFlagsFrom(2)));
+} else if (argv[0] === "remote" && (argv[1] === "up" || argv[1] === "down")) {
+  runAsync(`remote ${argv[1]}`, runRemoteAgent(argv[1], parseFlagsFrom(2)));
 } else if (argv[0] === "remote" && argv[1] === "send") {
   runAsync("remote send", runRemoteSend(parseFlagsFrom(2)));
 } else if (argv[0] === "remote" && argv[1] === "mirror-serve") {

@@ -25,6 +25,7 @@ import {
   setSessionExcludedAsync,
   validateSessionTarget
 } from "./exclusions.js";
+import { runPilotAgentVerb } from "./pilot-agent.js";
 import { readLinkStatusFile, type TrunkLinkRefusal, type TrunkLinkStatus } from "./trunk-client.js";
 
 export const REMOTE_CONTROL_VERBS = [
@@ -227,6 +228,11 @@ export async function runRemoteControlVerbAsync(
   verb: string,
   options: RemoteControlRunOptions
 ): Promise<RemoteControlResult> {
+  if (verb === "up" || verb === "down") {
+    // The synchronous path checks the flag, the terminal gate and the typed confirmation of `up`, and starts nothing.
+    const gated = runRemoteControlVerb(verb, options);
+    return gated.ok ? runPilotAgentVerb(verb, options) : gated;
+  }
   if (verb !== "off" && verb !== "on") {
     return runRemoteControlVerb(verb, options);
   }
