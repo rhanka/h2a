@@ -924,9 +924,9 @@ test('the DS views closure remains portable and the older focus-views/1 companio
   const svelte = JSON.parse(readFileSync(join(kit, 'package.json'))).dependencies
   const vue = JSON.parse(readFileSync(join(kit, 'vue/package.json'))).dependencies
   // The DS renderer and its companions are pinned exactly; the Vue page draws no diagram.
-  assert.equal(svelte['@sentropic/design-system-elements'], '0.12.0')
-  assert.equal(svelte['@sentropic/diagram-canvas'], '0.16.0')
-  assert.equal(svelte['@sentropic/diagram-core'], '0.13.0')
+  assert.equal(svelte['@sentropic/design-system-elements'], '0.15.1')
+  assert.equal(svelte['@sentropic/diagram-canvas'], '0.26.0')
+  assert.equal(svelte['@sentropic/diagram-core'], '0.16.0')
   for (const dep of ['design-system-themes', 'design-system-tokens']) {
     assert.equal(svelte['@sentropic/' + dep], vue['@sentropic/' + dep])
   }
@@ -1035,7 +1035,7 @@ test('the DS workflow family guard refuses a workflow drawn over components', ()
 
 test('the kit records the pinned DS renderer and the page bundles no diagram engine', () => {
   const manifest = JSON.parse(readFileSync(join(kit, 'renderer-manifest.json'), 'utf8'))
-  assert.deepEqual(manifest.diagramRenderer, { name: '@sentropic/design-system-elements', entry: './diagram-svg', version: '0.12.0' })
+  assert.deepEqual(manifest.diagramRenderer, { name: '@sentropic/design-system-elements', entry: './diagram-svg', version: '0.15.1' })
   const lock = JSON.parse(readFileSync(join(kit, 'package-lock.json'), 'utf8')).packages
   assert.equal(lock['node_modules/@sentropic/design-system-elements'].integrity,
     'sha512-wBHblZJFAPX4CqssMdudVpt2xkf8Wof9iARu6SaB0dZqdndMF6cNcWd8VY5sq08BYUeXo1x0tM6aot08/tbmbQ==')
