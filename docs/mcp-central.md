@@ -117,6 +117,15 @@ at startup, historical migration runs asynchronously. It yields between scan
 slices with an `8 ms` budget and archive commits of at most `128` files, then
 sets `ledgerMigrationComplete` to `true`.
 
+The archive lives in tmpfs, so its retention is bounded. One minute after start
+and then hourly, the central deletes the archived `operation-*.json` and
+`effect-*.json` of the batches older than `2` days, then of the oldest remaining
+batches while the archive exceeds `128 MiB` (one page per file); the batch of the
+current UTC day is never pruned. Launch-delegation effects, launch memos and
+locations, generation ends, ownerships, wakes and checkpoints are kept. Pruning is
+not reversible: a pruned operation can neither be restored by `--restore` nor read
+back by operation id, and `archive/manifest.jsonl` is rewritten without its name.
+
 `h2a central compact [--root <path>] [--runtime-base <dir>] [--dry-run] [--restore] [--json]`
 invokes the same locked compaction/restoration protocol locally without HTTP,
 in sub-lots of at most `32` files.
