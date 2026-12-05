@@ -1410,6 +1410,35 @@ test("CI hardening regressions: optional native identity, h2a_run allowedVerb, a
   assert.equal(existsSync(staleTmp), false);
 });
 
+test("MCP transport without a fiche starts at once and its fiche-absent audit row lands off the startup path", async () => {
+  const stateDir = mkdtempSync(join(SCRATCH, "mcp-audit-state-"));
+  const rtDir = mkdtempSync(join(SCRATCH, "mcp-audit-rt-"), { mode: 0o700 });
+  const env = makeFakeEnv(mkdtempSync(join(SCRATCH, "mcp-audit-store-")), stateDir, rtDir);
+  const { procRoot } = makeProcTree({
+    procs: [
+      { pid: 1, ppid: 0, comm: "systemd", startTime: "1" },
+      { pid: 300, ppid: 1, comm: "node", startTime: "300", argv: ["node", "bin.js", "mcp-serve"] },
+    ],
+  });
+  const res = verifyCallerIdentity({
+    argv: ["mcp-serve"], procRoot, pid: 300, stdinIsTTY: false, sessionRuntimeDir: rtDir, env,
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.mode, "internal");
+  assert.equal(res.actorId, null);
+  const auditPath = join(env.XDG_STATE_HOME, "h2a", "cli-identity-audit.jsonl");
+  let rows = [];
+  for (let i = 0; i < 200 && rows.length === 0; i++) {
+    await new Promise((done) => setTimeout(done, 10));
+    if (existsSync(auditPath)) rows = readFileSync(auditPath, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  }
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].outcome, "audit-only");
+  assert.equal(rows[0].reasonCode, "fiche-absent");
+  assert.equal(rows[0].commandVerb, "mcp-serve");
+  assert.equal(lstatSync(auditPath).mode & 0o777, 0o600);
+});
+
 test("entrypoint: the caller guard runs before a non-MCP verb is routed to the CLI", () => {
   // Conflicting --as values are refused in every caller mode, so this exit
   // proves the guard ran: a verb routed past it would never report it.
