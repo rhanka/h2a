@@ -162,7 +162,7 @@ describe("live-key-fence Linux safety, monotonic fencing, and cross-process loan
     const me = currentProcessIdentity();
     expect(isProcessIdentityAlive(me)).toBe(true);
     expect(isProcessIdentityAlive({ ...me, startTimeTicks: "999999999999" })).toBe(false);
-    expect(isProcessIdentityAlive({ ...me, bootId: "00000000-0000-0000-0000-000000000000" })).toBe(false);
+    expect(isProcessIdentityAlive({ ...me, bootId: "fixture-different-boot-id" })).toBe(false);
 
     // Spawn a child that acquires lock and gets SIGKILLed without releasing -> next caller reclaims immediately!
     const isTs = import.meta.url.endsWith(".ts");
