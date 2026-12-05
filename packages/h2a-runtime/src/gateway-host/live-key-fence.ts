@@ -204,6 +204,7 @@ export interface FileFenceCoordinator {
     options: { readonly expectedFenceToken?: number },
     body: (ctx: LockContext) => T | Promise<T>,
   ): Promise<T>;
+  tryRunWithLockSync<T>(body: () => T): { readonly acquired: true; readonly value: T } | { readonly acquired: false };
   tryStartupOrphanRecovery(): boolean;
   registerLoan(loan: Omit<LoanDescriptor, "loanId" | "pid" | "startTimeTicks" | "bootId">): RegisteredLoan;
   listAndReapLoans(matches: (loan: LoanDescriptor) => boolean): { readonly active: readonly LoanDescriptor[]; readonly reapedDead: number };
@@ -562,6 +563,22 @@ export function openPinnedCustodyRoot(
     });
   };
 
+  const hasMatchingRetiringLink = (dirFd: number, at: (name: string) => string, targetStat: Stats): boolean => {
+    for (const entry of readdirSync(`/proc/self/fd/${dirFd}`)) {
+      if (!entry.endsWith(RETIRING_FILE_SUFFIX) || !isSafeEntryName(entry)) continue;
+      try {
+        const st = lstatSync(at(entry));
+        if (
+          !st.isSymbolicLink() && st.isFile() && st.uid === uid &&
+          (st.mode & 0o7777) === 0o600 && st.dev === targetStat.dev && st.ino === targetStat.ino
+        ) {
+          return true;
+        }
+      } catch { /* entry vanished between readdir and lstat */ }
+    }
+    return false;
+  };
+
   const readVerifiedFile = (
     name: string,
   ): { readonly kind: "ok"; readonly bytes: Buffer } | { readonly kind: "absent" } | { readonly kind: "insecure" } | { readonly kind: "corrupt" } => {
@@ -569,13 +586,25 @@ export function openPinnedCustodyRoot(
       return withDirFd((dirFd, at) => {
         let fd: number;
         try {
-          fd = openRegularFile(dirFd, at, name, constants.O_RDONLY);
+          fd = openSync(at(name), constants.O_RDONLY | constants.O_NOFOLLOW);
         } catch (error) {
-          if (error instanceof LiveKeyCustodyError && error.code === "insecure_root") return { kind: "insecure" } as const;
-          if ((error as NodeJS.ErrnoException).code === "ENOENT") return { kind: "absent" } as const;
+          const errno = (error as NodeJS.ErrnoException).code;
+          if (errno === "ELOOP" || errno === "EISDIR") return { kind: "insecure" } as const;
+          if (errno === "ENOENT") return { kind: "absent" } as const;
           return { kind: "corrupt" } as const;
         }
         try {
+          const st = fstatSync(fd);
+          if (!st.isFile() || st.uid !== uid || (st.mode & 0o7777) !== 0o600) {
+            return { kind: "insecure" } as const;
+          }
+          if (st.nlink !== 1) {
+            // During an atomic key replacement between linkSync(key, retiring) and renameSync(tmp, key),
+            // a live `.key` file legitimately has nlink===2 with a matching `.retiring` inside this 0700 root.
+            if (!(st.nlink === 2 && name.endsWith(KEY_FILE_SUFFIX) && hasMatchingRetiringLink(dirFd, at, st))) {
+              return { kind: "insecure" } as const;
+            }
+          }
           return { kind: "ok", bytes: readFileSync(fd) } as const;
         } catch {
           return { kind: "corrupt" } as const;
@@ -1215,30 +1244,27 @@ export function createFileFenceCoordinator(
     }
   }
 
-  function tryStartupOrphanRecovery(): boolean {
+  function tryRunWithLockSync<T>(body: () => T): { readonly acquired: true; readonly value: T } | { readonly acquired: false } {
     const identity = currentProcessIdentity();
-    const held = tryAcquireLockOnce(identity);
+    let held = tryAcquireLockOnce(identity);
     if (held === null) {
-      tryReclaimDeadLock(identity);
-      const retried = tryAcquireLockOnce(identity);
-      if (retried === null) return false;
-      try {
-        pinnedRoot.verifyEntries({ allowRetiringHardlink: true });
-        pinnedRoot.recoverOrphansLocked();
-        pinnedRoot.verifyEntries({ allowRetiringHardlink: false });
-        return true;
-      } finally {
-        releaseLock(retried);
+      if (tryReclaimDeadLock(identity)) {
+        held = tryAcquireLockOnce(identity);
       }
+      if (held === null) return { acquired: false };
     }
     try {
       pinnedRoot.verifyEntries({ allowRetiringHardlink: true });
       pinnedRoot.recoverOrphansLocked();
       pinnedRoot.verifyEntries({ allowRetiringHardlink: false });
-      return true;
+      return { acquired: true, value: body() };
     } finally {
       releaseLock(held);
     }
+  }
+
+  function tryStartupOrphanRecovery(): boolean {
+    return tryRunWithLockSync(() => true).acquired;
   }
 
   function currentFenceToken(): number {
@@ -1360,6 +1386,7 @@ export function createFileFenceCoordinator(
     acquireFenceToken,
     currentFenceToken,
     withLock,
+    tryRunWithLockSync,
     tryStartupOrphanRecovery,
     registerLoan,
     listAndReapLoans,

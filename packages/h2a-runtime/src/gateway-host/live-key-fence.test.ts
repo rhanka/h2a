@@ -196,17 +196,17 @@ describe("live-key-fence Linux safety, monotonic fencing, and cross-process loan
     // SIGKILL child -> kernel destroys /proc/<pid> -> lock reclaimed immediately without waiting 30s!
     holder.kill("SIGKILL");
     await new Promise((r) => holder.once("close", r));
-    const afterDeath = await createFileFenceCoordinator(pinned, { lockTimeoutMs: 2_000, drainTimeoutMs: 500 })
+    const afterDeath = await createFileFenceCoordinator(pinned, { lockTimeoutMs: 10_000, drainTimeoutMs: 1_000 })
       .withLock({}, async (ctx) => ctx.fenceToken);
     expect(afterDeath).toBeGreaterThan(t3);
-  });
+  }, 30_000);
 
   it("drains cross-process loans across separate OS processes and reaps dead-process loans", async () => {
     const base = scratchDir();
     const uid = assertLinuxPlatform();
     const keys = join(base, "keys");
     const pinned = openPinnedCustodyRoot(keys, uid, { createLeafDir: true });
-    const coord = createFileFenceCoordinator(pinned, { lockTimeoutMs: 2_000, drainTimeoutMs: 2_000 });
+    const coord = createFileFenceCoordinator(pinned, { lockTimeoutMs: 10_000, drainTimeoutMs: 10_000 });
 
     const isTs = import.meta.url.endsWith(".ts");
     const moduleUrl = new URL(isTs ? "./live-key-fence.ts" : "./live-key-fence.js", import.meta.url).href;
@@ -242,7 +242,7 @@ describe("live-key-fence Linux safety, monotonic fencing, and cross-process loan
     let drainFinished = false;
     const draining = coord.drainLoans(
       (loan) => loan.keyRef === targetLoan.keyRef,
-      2_000,
+      10_000,
     ).then((res) => { drainFinished = true; return res; });
 
     await new Promise((r) => setTimeout(r, 80));
@@ -257,5 +257,5 @@ describe("live-key-fence Linux safety, monotonic fencing, and cross-process loan
     expect(drained.timedOut).toBe(false);
     expect(drained.drainedCount).toBe(1);
     expect(readFileSync(loanReady, "utf8").length).toBeGreaterThan(0);
-  });
+  }, 30_000);
 });

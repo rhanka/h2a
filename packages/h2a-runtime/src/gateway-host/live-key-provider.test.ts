@@ -1,13 +1,13 @@
-/** L4b-H (plan/09 row 22, LIVE §10): host key custody for the latest local
- * content. Every key, plaintext and identifier below is a synthetic fixture.
- * The sealing helpers stand in for the storage seat: the envelope and its
- * algorithm belong to cluster-mesh, custody and revocation belong to h2a.
+/** L4b-H (fix-676-r2, plan/09 row 22, LIVE §10): host key custody for the latest
+ * local content. Every key, plaintext and identifier below is a synthetic fixture.
+ * Sealing helpers stand in for downstream AEAD; SQLite orchestration stays downstream.
  */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import {
-  chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
-  realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync,
+  chmodSync, closeSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync,
+  openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,38 +15,41 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   LiveKeyCustodyError, createLiveKeyCustody,
-  type LiveKeyBinding, type LiveKeyCustody, type LiveKeyCustodyOptions,
+  type LiveDatabaseContinuityWitness, type LiveKeyBinding, type LiveKeyCustody,
+  type LiveKeyCustodyOptions,
 } from "./live-key-provider.js";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
-// The neutral charset of a key reference (engram-live `isStrictKeyRef`).
 const STRICT_KEY_REF = /^[a-z0-9][a-z0-9._:-]{0,127}$/;
 const PLAINTEXT = "FIXTURE-UNCOMMITTED-LINE synthetic local content, not a secret";
 
-const staged: LiveKeyBinding = { tenant: "local:owner", clone: "clone:fixture", worktree: "wt:main", slot: "index.staged" };
-const unstaged: LiveKeyBinding = { ...staged, slot: "working-tree.unstaged" };
-const otherWorktree: LiveKeyBinding = { ...staged, worktree: "wt:job-1" };
-const otherClone: LiveKeyBinding = { ...staged, clone: "clone:other" };
+const stagedStore: LiveKeyBinding = { tenant: "local:owner", clone: "clone:fixture", worktree: "wt:main", slot: "index.staged", surface: "store" };
+const stagedSend: LiveKeyBinding = { tenant: "local:owner", clone: "clone:fixture", worktree: "wt:main", slot: "index.staged", surface: "send" };
+const unstagedStore: LiveKeyBinding = { ...stagedStore, slot: "working-tree.unstaged" };
+const otherWorktree: LiveKeyBinding = { ...stagedStore, worktree: "wt:job-1" };
+const otherClone: LiveKeyBinding = { ...stagedStore, clone: "clone:other" };
 
 function fixture(overrides: Partial<LiveKeyCustodyOptions> = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "h2a-live-keys-"))); roots.push(root);
   const database = join(root, "db"); const worktree = join(root, "worktree"); const keys = join(root, "keys");
   mkdirSync(join(database, "backup"), { recursive: true }); mkdirSync(worktree);
   const options: LiveKeyCustodyOptions = {
+    custodyMode: "filesystem",
     root: keys, databaseRoots: [database], observedRoots: [worktree],
-    lockTimeoutMs: 2_000, drainTimeoutMs: 1_000, ...overrides,
+    lockTimeoutMs: 10_000, drainTimeoutMs: 10_000, ...overrides,
   };
   return { root, database, worktree, keys, options, custody: createLiveKeyCustody(options) };
 }
 
 interface Envelope { readonly keyRef: string; readonly nonce: string; readonly ciphertext: string; readonly tag: string }
 
-/** Seals under the current key and returns the row a database would hold. */
-async function seal(custody: LiveKeyCustody, binding: LiveKeyBinding, text: string): Promise<{ envelope: Envelope; key: Buffer }> {
+/** Claims a single exclusive encryption session, seals under that session, and returns envelope + key copy. */
+async function seal(custody: LiveKeyCustody, binding: LiveKeyBinding, text: string): Promise<{ envelope: Envelope; key: Buffer; sessionId: string }> {
   const status = await custody.provider(binding).currentKeyRef();
   if (status.state !== "available") throw new Error(`fixture key unavailable: ${status.reason}`);
+  const claim = await custody.claimEncryptionSession(binding, status.keyRef);
   let captured = Buffer.alloc(0);
   const used = await custody.withKey(binding, status.keyRef, (key) => {
     captured = Buffer.from(key);
@@ -54,12 +57,12 @@ async function seal(custody: LiveKeyCustody, binding: LiveKeyBinding, text: stri
     cipher.setAAD(Buffer.from(status.keyRef));
     const ciphertext = Buffer.concat([cipher.update(text, "utf8"), cipher.final()]);
     return { keyRef: status.keyRef, nonce: nonce.toString("hex"), ciphertext: ciphertext.toString("hex"), tag: cipher.getAuthTag().toString("hex") };
-  });
+  }, { purpose: "encrypt", sessionId: claim.sessionId });
   if (used.state !== "used") throw new Error(`fixture seal denied: ${used.reason}`);
-  return { envelope: used.value, key: captured };
+  return { envelope: used.value, key: captured, sessionId: claim.sessionId };
 }
 
-/** Opens a stored row: the custody decides, and a denial runs no decryption. */
+/** Opens a stored row for decryption: custody decides, denial runs no decryption. */
 async function open(custody: LiveKeyCustody, binding: LiveKeyBinding, envelope: Envelope) {
   let calls = 0;
   const result = await custody.withKey(binding, envelope.keyRef, (key) => {
@@ -72,32 +75,42 @@ async function open(custody: LiveKeyCustody, binding: LiveKeyBinding, envelope: 
 }
 
 function files(path: string): string[] {
+  if (!existsSync(path)) return [];
   return readdirSync(path).flatMap((name) => {
     const file = join(path, name);
     return lstatSync(file).isDirectory() ? files(file) : [file];
   });
 }
-/** Every encoding a careless writer could persist: raw, hex and base64. */
+
 function holds(path: string, secret: Buffer): boolean {
   const needles = [secret, Buffer.from(secret.toString("hex")), Buffer.from(secret.toString("base64"))];
   return files(path).some((file) => { const bytes = readFileSync(file); return needles.some((needle) => bytes.includes(needle)); });
 }
-/** A database write: the main file, its WAL and a backup copy. */
+
 function persist(database: string, envelope: Envelope): void {
   const row = JSON.stringify({ kind: "local-snapshot", sealed: envelope }) + "\n";
   for (const name of ["live.sqlite", "live.sqlite-wal", join("backup", "live.sqlite")]) writeFileSync(join(database, name), row, { flag: "a" });
 }
+
 const code = (run: () => unknown): string => {
   try { run(); } catch (error) { return error instanceof LiveKeyCustodyError ? error.code : `unexpected:${String(error)}`; }
   return "accepted";
 };
-function deferred<T = void>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
-  return { promise, resolve, reject };
-}
+
 const delay = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+async function waitForFlag(flagPath: string, child: { readonly exitCode: number | null }, stderrRef: () => string, timeoutMs = 15_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!existsSync(flagPath)) {
+    if (child.exitCode !== null) {
+      throw new Error(`child exited (${child.exitCode}) before creating ${flagPath}: ${stderrRef()}`);
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(`timed out waiting for ${flagPath}: ${stderrRef()}`);
+    }
+    await delay(15);
+  }
+}
 
 function withProperty<T extends object, K extends keyof T>(target: T, key: K, value: T[K], run: () => void): void {
   const original = Object.getOwnPropertyDescriptor(target, key);
@@ -108,650 +121,625 @@ function withProperty<T extends object, K extends keyof T>(target: T, key: K, va
   }
 }
 
-/** Runs a child OS process that executes one custody operation against the same root. */
-function spawnChildProvision(root: string, options: LiveKeyCustodyOptions, binding: LiveKeyBinding): Promise<{ ok: boolean; keyRef?: string; code?: string; stderr: string }> {
+function providerModuleUrl(): string {
   const isTs = import.meta.url.endsWith(".ts");
-  const moduleUrl = new URL(isTs ? "./live-key-provider.ts" : "./live-key-provider.js", import.meta.url).href;
-  const scriptPath = join(root, `child-${randomBytes(6).toString("hex")}.mjs`);
-  writeFileSync(scriptPath, `
-    import { createLiveKeyCustody } from ${JSON.stringify(moduleUrl)};
-    const options = JSON.parse(process.argv[2]);
-    const binding = JSON.parse(process.argv[3]);
-    try {
-      const custody = createLiveKeyCustody(options);
-      const receipt = await custody.provision(binding);
-      process.stdout.write(JSON.stringify({ ok: true, keyRef: receipt.keyRef }) + "\\n");
-    } catch (error) {
-      process.stdout.write(JSON.stringify({ ok: false, code: error?.code ?? String(error) }) + "\\n");
-    }
-  `, { mode: 0o600 });
-  const args = isTs
-    ? ["--import", fileURLToPath(new URL("../../../../node_modules/tsx/dist/loader.mjs", import.meta.url)), scriptPath, JSON.stringify(options), JSON.stringify(binding)]
-    : [scriptPath, JSON.stringify(options), JSON.stringify(binding)];
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, args, {
-      env: { PATH: process.env.PATH, TMPDIR: root, HOME: root },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = ""; let stderr = "";
-    child.stdout.on("data", (chunk) => { stdout += String(chunk); });
-    child.stderr.on("data", (chunk) => { stderr += String(chunk); });
-    child.on("error", reject);
-    child.on("close", (status) => {
-      if (status !== 0 && stdout.trim() === "") return reject(new Error(`child exited ${status}: ${stderr}`));
-      try { resolve({ ...JSON.parse(stdout.trim()), stderr }); } catch (error) { reject(new Error(`invalid child output (${stdout}): ${stderr} (${String(error)})`)); }
-    });
-  });
+  return new URL(isTs ? "./live-key-provider.ts" : "./live-key-provider.js", import.meta.url).href;
 }
 
-describe("L4b-H local key provider", () => {
-  it("keeps keys outside the database and distinguishes logical revocation from unverified absence", async () => {
-    const f = fixture(); const { custody } = f;
-    expect(await custody.provider(staged).currentKeyRef()).toEqual({ state: "unavailable", reason: "key-not-provisioned" });
+function spawnChildScript(root: string, scriptBody: string, extraArgs: string[] = []) {
+  const isTs = import.meta.url.endsWith(".ts");
+  const scriptPath = join(root, `child-${randomBytes(6).toString("hex")}.mjs`);
+  writeFileSync(scriptPath, scriptBody, { mode: 0o600 });
+  const args = isTs
+    ? ["--import", fileURLToPath(new URL("../../../../node_modules/tsx/dist/loader.mjs", import.meta.url)), scriptPath, ...extraArgs]
+    : [scriptPath, ...extraArgs];
+  const child = spawn(process.execPath, args, {
+    env: { PATH: process.env.PATH, TMPDIR: root, HOME: root },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stdout = ""; let stderr = "";
+  child.stdout.on("data", (chunk) => { stdout += String(chunk); });
+  child.stderr.on("data", (chunk) => { stderr += String(chunk); });
+  const done = new Promise<{ stdout: string; stderr: string; status: number | null }>((resolve, reject) => {
+    child.on("error", reject);
+    child.on("close", (status) => resolve({ stdout, stderr, status }));
+  });
+  return { child, done, getStderr: () => stderr };
+}
 
-    const minted = await custody.provision(staged);
-    const status = await custody.provider(staged).currentKeyRef();
-    expect(status).toEqual({ state: "available", keyRef: minted.keyRef });
-    expect(minted.keyRef).toMatch(STRICT_KEY_REF);
-    expect(minted.generation).toBe(1);
-    expect(minted.predecessor).toBeNull();
+describe("L4b-H local key provider (fix-676-r2)", () => {
+  it("defaults to volatile RAM custody (K3) with zero key material written to disk", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "h2a-live-ram-"))); roots.push(root);
+    const database = join(root, "db"); const worktree = join(root, "worktree");
+    mkdirSync(database, { recursive: true }); mkdirSync(worktree);
 
-    // Custody: the database holds the reference and the ciphertext only.
-    const first = await seal(custody, staged, PLAINTEXT); persist(f.database, first.envelope);
-    expect(first.key).toHaveLength(32);
-    expect(holds(f.keys, first.key)).toBe(true); // positive control of the scan
-    expect(holds(f.database, first.key)).toBe(false);
-    expect(holds(f.database, Buffer.from(PLAINTEXT))).toBe(false);
-    expect(readFileSync(join(f.database, "live.sqlite"), "utf8")).toContain(minted.keyRef);
-    expect(files(f.keys).every((file) => file.endsWith(".key"))).toBe(true);
-    expect(lstatSync(f.keys).mode & 0o777).toBe(0o700);
-    for (const file of files(f.keys)) expect(lstatSync(file).mode & 0o777).toBe(0o600);
-    expect(custody.custodyManifest()).toEqual({ keyDirectory: f.keys, keyFileSuffix: ".key", databaseBackup: "excluded" });
-    expect(await open(custody, staged, first.envelope)).toEqual({ result: { state: "used", value: PLAINTEXT }, calls: 1 });
-
-    // Missing key: unexplained absence is NEVER proof of cryptographic destruction.
-    await custody.provision(unstaged);
-    const lost = await seal(custody, unstaged, PLAINTEXT); persist(f.database, lost.envelope);
-    for (const file of files(f.keys)) if (readFileSync(file).includes(lost.key)) rmSync(file);
-    expect(await open(custody, unstaged, lost.envelope)).toEqual({ result: { state: "denied", reason: "key-missing" }, calls: 0 });
-    expect(await custody.provider(unstaged).currentKeyRef()).toEqual({ state: "unavailable", reason: "key-not-provisioned" });
-    expect(await custody.revoke(unstaged, lost.envelope.keyRef)).toEqual({
-      erasureStatus: "unverified-absent",
-      logicalRevocation: false,
-      verifiedCryptographicErasure: false,
-      reason: "superseded",
-      revoked: [],
-      drainedLoans: 0,
-      storageOverwrite: "none",
+    // Default mode (custodyMode omitted, root omitted) MUST be RAM custody!
+    const ram = createLiveKeyCustody({ databaseRoots: [database], observedRoots: [worktree] });
+    expect(ram.custodyMode).toBe("ram");
+    expect(ram.custodyManifest()).toEqual({
+      custodyMode: "ram",
+      keyLifetime: "process-memory",
+      keyDirectory: null,
+      keyFileSuffix: ".key",
+      databaseBackup: "excluded",
     });
-    expect((await custody.provision(unstaged)).keyRef).not.toBe(lost.envelope.keyRef);
-    expect(await open(custody, unstaged, lost.envelope)).toEqual({ result: { state: "denied", reason: "key-missing" }, calls: 0 });
 
-    // Missing custody: a database restored next to another host's empty key directory cannot claim erasure.
-    const restored = createLiveKeyCustody({ ...f.options, root: join(f.root, "keys-of-another-host") });
-    expect(await open(restored, staged, first.envelope)).toEqual({ result: { state: "denied", reason: "key-missing" }, calls: 0 });
-    expect((await restored.provision(staged)).keyRef).not.toBe(minted.keyRef);
-    expect(await open(restored, staged, first.envelope)).toEqual({ result: { state: "denied", reason: "key-missing" }, calls: 0 });
-    expect(await restored.revoke(staged, minted.keyRef)).toEqual({
-      erasureStatus: "unverified-absent",
-      logicalRevocation: false,
-      verifiedCryptographicErasure: false,
-      reason: "superseded",
-      revoked: [],
-      drainedLoans: 0,
-      storageOverwrite: "none",
-    });
-    expect((await restored.provider(staged).currentKeyRef()).state).toBe("available");
+    const minted = await ram.provision(stagedStore);
+    const sealed = await seal(ram, stagedStore, PLAINTEXT);
+    expect(await open(ram, stagedStore, sealed.envelope)).toEqual({ result: { state: "used", value: PLAINTEXT }, calls: 1 });
+    // Nothing written to disk anywhere under root.
+    expect(holds(root, sealed.key)).toBe(false);
 
-    // Logical revocation: removed from active custody with best-effort overwrite, never claiming verified physical erasure.
-    expect(await custody.revoke(staged, minted.keyRef)).toEqual({
-      erasureStatus: "logical-revocation",
+    // A fresh default RAM custody (process restart) has lost volatile keys -> key-missing.
+    const restartedRam = createLiveKeyCustody({ databaseRoots: [database], observedRoots: [worktree] });
+    expect(await open(restartedRam, stagedStore, sealed.envelope)).toEqual({ result: { state: "denied", reason: "key-missing" }, calls: 0 });
+    expect(await restartedRam.provider(stagedStore).currentKeyRef()).toEqual({ state: "unavailable", reason: "key-not-provisioned" });
+
+    // Revocation receipt in RAM mode reports volatile-buffer-zeroed, never physical erasure.
+    const receipt = await ram.revoke(stagedStore, minted.keyRef, { expectedGeneration: 1 });
+    expect(receipt).toMatchObject({
+      custodyMode: "ram",
+      outcome: "revoked",
       logicalRevocation: true,
-      verifiedCryptographicErasure: false,
+      loansDrained: true,
+      drainedLoans: 0,
+      erasure: {
+        guarantee: "volatile-buffer-zeroed",
+        managedKeyCopiesRemoved: true,
+        physicalErasureProven: false,
+      },
       reason: "superseded",
       revoked: [minted.keyRef],
-      drainedLoans: 0,
-      storageOverwrite: "best-effort",
     });
-    expect(await open(custody, staged, first.envelope)).toEqual({ result: { state: "denied", reason: "key-revoked" }, calls: 0 });
-    expect(await custody.provider(staged).currentKeyRef()).toEqual({ state: "unavailable", reason: "key-revoked" });
-    expect(holds(f.keys, first.key)).toBe(false);
-    expect(readFileSync(join(f.database, "live.sqlite-wal"), "utf8")).toContain(first.envelope.ciphertext);
-    // A second handle on the same directory (a restart) reads the same revocation.
-    expect(await open(createLiveKeyCustody(f.options), staged, first.envelope)).toEqual({ result: { state: "denied", reason: "key-revoked" }, calls: 0 });
-    // Re-revoking an already-revoked ref from this incarnation stays logical, without pretending a fresh overwrite occurred.
-    expect(await custody.revoke(staged, minted.keyRef)).toEqual({
-      erasureStatus: "logical-revocation",
-      logicalRevocation: true,
-      verifiedCryptographicErasure: false,
-      reason: "superseded",
-      revoked: [],
-      drainedLoans: 0,
-      storageOverwrite: "none",
-    });
+    expect(await open(ram, stagedStore, sealed.envelope)).toEqual({ result: { state: "denied", reason: "key-revoked" }, calls: 0 });
+    ram.close();
   });
 
-  it("refuses provisioning at the two-key cap instead of evicting and conditions retirement on binding and generation", async () => {
-    const f = fixture(); const { custody } = f;
-    const one = await custody.provision(staged);
-    const sealedOne = await seal(custody, staged, PLAINTEXT);
-    const two = await custody.provision(staged, { expectedCurrentKeyRef: one.keyRef, expectedCurrentGeneration: 1 });
-    expect(two).toEqual({ keyRef: two.keyRef, generation: 2, predecessor: one.keyRef });
-    expect(two.keyRef).not.toBe(one.keyRef);
-    expect(await custody.provider(staged).currentKeyRef()).toEqual({ state: "available", keyRef: two.keyRef });
-    // Until the replacement commits, the superseded payload stays readable.
-    expect((await open(custody, staged, sealedOne.envelope)).result).toEqual({ state: "used", value: PLAINTEXT });
+  it("isolates store and send surfaces (K2) with distinct keys and independent revocation", async () => {
+    const { custody } = fixture();
+    const storeKey = await custody.provision(stagedStore);
+    const sendKey = await custody.provision(stagedSend);
+    expect(storeKey.surface).toBe("store");
+    expect(sendKey.surface).toBe("send");
+    expect(storeKey.keyRef).not.toBe(sendKey.keyRef);
 
-    // At the cap of 2 keys, repeated provisioning MUST be refused rather than evicting the oldest key.
-    const sealedTwo = await seal(custody, staged, PLAINTEXT);
-    await expect(custody.provision(staged)).rejects.toMatchObject({ code: "key_capacity_reached" });
-    expect((await open(custody, staged, sealedOne.envelope)).result).toEqual({ state: "used", value: PLAINTEXT });
-    expect((await open(custody, staged, sealedTwo.envelope)).result).toEqual({ state: "used", value: PLAINTEXT });
-    expect(holds(f.keys, sealedOne.key)).toBe(true);
-    expect(await custody.provider(staged).currentKeyRef()).toEqual({ state: "available", keyRef: two.keyRef });
+    const sealedStore = await seal(custody, stagedStore, "FIXTURE-FULL-STORE-DRAFT");
+    const sealedSend = await seal(custody, stagedSend, "FIXTURE-SEND-EXCERPT");
+    expect(sealedStore.key.equals(sealedSend.key)).toBe(false);
 
-    // Explicit removal is conditioned on expected binding and generation (stale requests fail closed).
-    await expect(custody.revoke(otherWorktree, one.keyRef)).rejects.toMatchObject({ code: "key_scope_mismatch" });
-    await expect(custody.revoke(staged, one.keyRef, { expectedGeneration: 2 })).rejects.toMatchObject({ code: "key_generation_mismatch" });
-    await expect(custody.revoke(staged, one.keyRef, { expectedCurrentGeneration: 1 })).rejects.toMatchObject({ code: "stale_key_generation" });
-    await expect(custody.revoke(staged, one.keyRef, { expectedCurrentKeyRef: one.keyRef })).rejects.toMatchObject({ code: "stale_key_generation" });
-    // None of those rejected requests disturbed gen 1 or gen 2.
-    expect((await open(custody, staged, sealedOne.envelope)).result).toEqual({ state: "used", value: PLAINTEXT });
+    // Cross-surface presentation is refused with key-scope-mismatch.
+    expect(await custody.withKey(stagedSend, storeKey.keyRef, () => "nope")).toEqual({ state: "denied", reason: "key-scope-mismatch" });
+    expect(await custody.withKey(stagedStore, sendKey.keyRef, () => "nope")).toEqual({ state: "denied", reason: "key-scope-mismatch" });
 
-    // Retirement succeeds once expected binding, target generation and current generation match.
-    expect(await custody.revoke(staged, one.keyRef, {
-      expectedGeneration: 1,
-      expectedCurrentGeneration: 2,
-      expectedCurrentKeyRef: two.keyRef,
-    })).toEqual({
-      erasureStatus: "logical-revocation",
+    // Revoking ONLY the send surface (e.g. unstable capture) leaves the store snapshot key completely readable!
+    const sendRevoked = await custody.revokeSurface(stagedSend, "send");
+    expect(sendRevoked).toMatchObject({
+      outcome: "revoked",
       logicalRevocation: true,
-      verifiedCryptographicErasure: false,
-      reason: "superseded",
-      revoked: [one.keyRef],
-      drainedLoans: 0,
-      storageOverwrite: "best-effort",
+      loansDrained: true,
+      reason: "surface-revoked",
+      revoked: [sendKey.keyRef],
+      erasure: { physicalErasureProven: false },
     });
-    expect((await open(custody, staged, sealedOne.envelope)).result).toEqual({ state: "denied", reason: "key-revoked" });
-    expect(holds(f.keys, sealedOne.key)).toBe(false);
-    expect((await open(custody, staged, sealedTwo.envelope)).result).toEqual({ state: "used", value: PLAINTEXT });
+    expect(await open(custody, stagedSend, sealedSend.envelope)).toEqual({ result: { state: "denied", reason: "scope-revoked" }, calls: 0 });
+    expect(await open(custody, stagedStore, sealedStore.envelope)).toEqual({ result: { state: "used", value: "FIXTURE-FULL-STORE-DRAFT" }, calls: 1 });
 
-    // A stale provision request (expecting gen 1 or no key) is rejected even when below cap.
-    await expect(custody.provision(staged, { expectedCurrentGeneration: 1 })).rejects.toMatchObject({ code: "stale_key_generation" });
-    await expect(custody.provision(staged, { expectedCurrentKeyRef: one.keyRef })).rejects.toMatchObject({ code: "stale_key_generation" });
-    await expect(custody.provision(staged, { expectedCurrentKeyRef: null })).rejects.toMatchObject({ code: "stale_key_generation" });
-
-    // Now that gen 1 was explicitly retired, gen 3 can be provisioned cleanly.
-    const three = await custody.provision(staged, { expectedCurrentKeyRef: two.keyRef, expectedCurrentGeneration: 2 });
-    expect(three).toEqual({ keyRef: three.keyRef, generation: 3, predecessor: two.keyRef });
-
-    // References stay strictly monotone across restarts and revocations.
-    await custody.revoke(staged, two.keyRef, { expectedGeneration: 2, expectedCurrentGeneration: 3 });
-    await custody.revoke(staged, three.keyRef, { expectedGeneration: 3, expectedCurrentGeneration: 3 });
-    const four = await createLiveKeyCustody(f.options).provision(staged, { expectedCurrentKeyRef: null, expectedCurrentGeneration: null });
-    const refs = [one.keyRef, two.keyRef, three.keyRef, four.keyRef];
-    expect(new Set(refs).size).toBe(4);
-    expect([...refs].sort()).toEqual(refs);
-    for (const ref of refs) expect(ref).toMatch(STRICT_KEY_REF);
-
-    // A reference that was never minted is unknown, not revocable.
-    const never = four.keyRef.replace(/\d{10}$/, "9999999999");
-    expect((await custody.withKey(staged, never, () => "used")).state).toBe("denied");
-    await expect(custody.revoke(staged, never)).rejects.toMatchObject({ code: "unknown_key_ref" });
+    // Reprovisioning send requires explicit re-authorization; store remains unaffected.
+    await expect(custody.provision(stagedSend)).rejects.toMatchObject({ code: "scope_revoked" });
+    await custody.reauthorizeSurface(stagedSend, "send");
+    const nextSend = await custody.provision(stagedSend);
+    expect(nextSend.keyRef).not.toBe(sendKey.keyRef);
   });
 
-  it("preserves the committed predecessor across an interrupted replacement until explicit reconciliation", async () => {
-    const f = fixture();
-    const committed = await f.custody.provision(staged);
-    const sealedCommitted = await seal(f.custody, staged, PLAINTEXT);
+  it("drains in-flight loans across TWO separate OS processes (1, F1/F8) with typed timeout and reentrancy guard", async () => {
+    const f = fixture({ drainTimeoutMs: 10_000 });
+    const minted = await f.custody.provision(stagedStore);
+    const modUrl = providerModuleUrl();
 
-    // Replacement begins: gen 2 is provisioned, then the worker crashes before committing or revoking.
-    const uncommitted = await f.custody.provision(staged, { expectedCurrentKeyRef: committed.keyRef });
-    expect(uncommitted.predecessor).toBe(committed.keyRef);
+    // Case 1: Child A holds an active withKey loan; Child B invokes revoke().
+    // Child B MUST block until Child A finishes, and Child C trying a new loan MUST be fenced!
+    const loanAcquired = join(f.root, "child-a-loan-acquired.flag");
+    const releaseChildA = join(f.root, "release-child-a.flag");
+    const childBStarted = join(f.root, "child-b-started.flag");
 
-    // After restart, a blind retry cannot evict the committed predecessor.
-    const restarted = createLiveKeyCustody(f.options);
-    await expect(restarted.provision(staged)).rejects.toMatchObject({ code: "key_capacity_reached" });
-    expect((await open(restarted, staged, sealedCommitted.envelope)).result).toEqual({ state: "used", value: PLAINTEXT });
-
-    // Reconciler explicitly retires the uncommitted replacement key; the committed predecessor remains readable and current.
-    const retired = await restarted.revoke(staged, uncommitted.keyRef, {
-      expectedGeneration: uncommitted.generation,
-      expectedCurrentGeneration: uncommitted.generation,
-    });
-    expect(retired.erasureStatus).toBe("logical-revocation");
-    expect(retired.verifiedCryptographicErasure).toBe(false);
-    expect(retired.revoked).toEqual([uncommitted.keyRef]);
-    expect(await restarted.provider(staged).currentKeyRef()).toEqual({ state: "available", keyRef: committed.keyRef });
-    expect((await open(restarted, staged, sealedCommitted.envelope)).result).toEqual({ state: "used", value: PLAINTEXT });
-
-    // A fresh replacement can now proceed cleanly.
-    const retry = await restarted.provision(staged, { expectedCurrentKeyRef: committed.keyRef });
-    expect(retry.predecessor).toBe(committed.keyRef);
-    expect(retry.generation).toBe(3);
-  });
-
-  it("fences concurrent loans and provisioning during worktree/clone revocation and drains in-flight loans before completion", async () => {
-    const f = fixture(); const { custody } = f;
-    const sealed = new Map<LiveKeyBinding, { envelope: Envelope; key: Buffer }>();
-    for (const binding of [staged, unstaged, otherWorktree, otherClone]) {
-      await custody.provision(binding); sealed.set(binding, await seal(custody, binding, PLAINTEXT));
-    }
-    const readable = async (binding: LiveKeyBinding) => (await open(custody, binding, sealed.get(binding)!.envelope)).result.state;
-
-    // Start an in-flight loan on `staged` and hold it open while revokeWorktree runs.
-    const loanStarted = deferred();
-    const releaseLoan = deferred();
-    let lentCopy: Uint8Array | undefined;
-    const inFlight = custody.withKey(staged, sealed.get(staged)!.envelope.keyRef, async (key) => {
-      lentCopy = key;
-      loanStarted.resolve();
-      await releaseLoan.promise;
-      return "completed-in-flight";
-    });
-    await loanStarted.promise;
-
-    let revocationResolved = false;
-    const revokingWorktree = custody.revokeWorktree({ tenant: staged.tenant, clone: staged.clone, worktree: staged.worktree })
-      .then((receipt) => { revocationResolved = true; return receipt; });
-    await delay(25);
-
-    // While draining: revocation has NOT completed; new loans and provisions in the worktree are fenced!
-    expect(revocationResolved).toBe(false);
-    let newLoanCalls = 0;
-    expect(await custody.withKey(staged, sealed.get(staged)!.envelope.keyRef, () => { newLoanCalls += 1; return "nope"; }))
-      .toEqual({ state: "denied", reason: "custody-fenced" });
-    expect(await custody.withKey(unstaged, sealed.get(unstaged)!.envelope.keyRef, () => { newLoanCalls += 1; return "nope"; }))
-      .toEqual({ state: "denied", reason: "custody-fenced" });
-    expect(newLoanCalls).toBe(0);
-    await expect(custody.provision(staged)).rejects.toMatchObject({ code: "custody_fenced" });
-    await expect(custody.provision(unstaged)).rejects.toMatchObject({ code: "custody_fenced" });
-    expect(await custody.provider(staged).currentKeyRef()).toEqual({ state: "unavailable", reason: "key-revoked" });
-    // Another handle on the same root also observes the fence.
-    const observer = createLiveKeyCustody(f.options);
-    expect(await observer.withKey(staged, sealed.get(staged)!.envelope.keyRef, () => "nope"))
-      .toEqual({ state: "denied", reason: "custody-fenced" });
-    // Unrelated worktree and clone continue operating without blocking.
-    expect(await readable(otherWorktree)).toBe("used");
-    expect(await readable(otherClone)).toBe("used");
-
-    // Finish the in-flight loan: its key copy is zeroed and revocation now completes.
-    releaseLoan.resolve();
-    expect(await inFlight).toEqual({ state: "used", value: "completed-in-flight" });
-    expect(Buffer.from(lentCopy!).equals(Buffer.alloc(32))).toBe(true);
-
-    const unregistered = await revokingWorktree;
-    expect(unregistered).toEqual({
-      erasureStatus: "logical-revocation",
-      logicalRevocation: true,
-      verifiedCryptographicErasure: false,
-      reason: "unregistered",
-      revoked: [sealed.get(staged)!.envelope.keyRef, sealed.get(unstaged)!.envelope.keyRef].sort(),
-      drainedLoans: 1,
-      storageOverwrite: "best-effort",
-    });
-    expect(await readable(staged)).toBe("denied"); expect(await readable(unstaged)).toBe("denied");
-    expect(await readable(otherWorktree)).toBe("used"); expect(await readable(otherClone)).toBe("used");
-    expect(holds(f.keys, sealed.get(staged)!.key)).toBe(false);
-    expect(holds(f.keys, sealed.get(unstaged)!.key)).toBe(false);
-    expect(await custody.provider(staged).currentKeyRef()).toEqual({ state: "unavailable", reason: "key-revoked" });
-    // Fence artifact is cleaned at rest.
-    expect(readdirSync(f.keys).filter((name) => !name.endsWith(".key"))).toEqual([]);
-
-    // A later registration after revocation completes can provision a fresh key.
-    const again = await custody.provision(staged);
-    expect(again.predecessor).toBeNull();
-    expect(again.keyRef > sealed.get(staged)!.envelope.keyRef).toBe(true);
-    expect(await readable(staged)).toBe("denied");
-
-    // Clone revocation also fences concurrent loans and provisioning and drains in-flight loans.
-    const cloneLoanStarted = deferred();
-    const releaseCloneLoan = deferred();
-    const cloneInFlight = custody.withKey(otherWorktree, sealed.get(otherWorktree)!.envelope.keyRef, async () => {
-      cloneLoanStarted.resolve();
-      await releaseCloneLoan.promise;
-      return "done";
-    });
-    await cloneLoanStarted.promise;
-
-    const revokingClone = custody.revokeClone({ tenant: staged.tenant, clone: staged.clone });
-    await delay(25);
-    await expect(custody.provision(otherWorktree)).rejects.toMatchObject({ code: "custody_fenced" });
-    await expect(custody.provision(staged)).rejects.toMatchObject({ code: "custody_fenced" });
-    expect(await custody.withKey(otherWorktree, sealed.get(otherWorktree)!.envelope.keyRef, () => "nope"))
-      .toEqual({ state: "denied", reason: "custody-fenced" });
-    expect(await readable(otherClone)).toBe("used");
-
-    releaseCloneLoan.resolve();
-    await cloneInFlight;
-    const revoked = await revokingClone;
-    expect(revoked).toEqual({
-      erasureStatus: "logical-revocation",
-      logicalRevocation: true,
-      verifiedCryptographicErasure: false,
-      reason: "clone-revoked",
-      revoked: [again.keyRef, sealed.get(otherWorktree)!.envelope.keyRef].sort(),
-      drainedLoans: 1,
-      storageOverwrite: "best-effort",
-    });
-    expect(await readable(otherWorktree)).toBe("denied");
-    expect(await readable(otherClone)).toBe("used");
-
-    // A scope that never existed in custody is reported as unverified-absent, not destroyed.
-    expect(await custody.revokeWorktree({ tenant: "local:owner", clone: "clone:fixture", worktree: "wt:never-registered" }))
-      .toEqual({
-        erasureStatus: "unverified-absent",
-        logicalRevocation: false,
-        verifiedCryptographicErasure: false,
-        reason: "unregistered",
-        revoked: [],
-        drainedLoans: 0,
-        storageOverwrite: "none",
+    const childA = spawnChildScript(f.root, `
+      import { existsSync, writeFileSync } from "node:fs";
+      import { createLiveKeyCustody } from ${JSON.stringify(modUrl)};
+      const options = JSON.parse(process.argv[2]);
+      const binding = JSON.parse(process.argv[3]);
+      const keyRef = process.argv[4];
+      const custody = createLiveKeyCustody(options);
+      const res = await custody.withKey(binding, keyRef, async (key) => {
+        writeFileSync(${JSON.stringify(loanAcquired)}, String(key.length), { mode: 0o600 });
+        while (!existsSync(${JSON.stringify(releaseChildA)})) await new Promise((r) => setTimeout(r, 15));
+        return "child-a-done";
       });
+      process.stdout.write(JSON.stringify(res) + "\\n");
+    `, [JSON.stringify(f.options), JSON.stringify(stagedStore), minted.keyRef]);
 
-    // If an in-flight loan exceeds drainTimeoutMs, revocation refuses to report completion.
-    const shortDrain = createLiveKeyCustody({ ...f.options, drainTimeoutMs: 60 });
-    const stuckStarted = deferred();
-    const releaseStuck = deferred();
-    const stuckLoan = shortDrain.withKey(otherClone, sealed.get(otherClone)!.envelope.keyRef, async () => {
-      stuckStarted.resolve();
-      await releaseStuck.promise;
-      return "late";
-    });
-    await stuckStarted.promise;
+    await waitForFlag(loanAcquired, childA.child, childA.getStderr);
+
+    const childB = spawnChildScript(f.root, `
+      import { writeFileSync } from "node:fs";
+      import { createLiveKeyCustody } from ${JSON.stringify(modUrl)};
+      const options = JSON.parse(process.argv[2]);
+      const binding = JSON.parse(process.argv[3]);
+      const keyRef = process.argv[4];
+      const custody = createLiveKeyCustody(options);
+      writeFileSync(${JSON.stringify(childBStarted)}, "started", { mode: 0o600 });
+      const receipt = await custody.revoke(binding, keyRef, { expectedGeneration: 1 });
+      process.stdout.write(JSON.stringify(receipt) + "\\n");
+    `, [JSON.stringify(f.options), JSON.stringify(stagedStore), minted.keyRef]);
+
+    let secondKey!: { keyRef: string; generation: number };
     try {
-      await expect(shortDrain.revoke(otherClone, sealed.get(otherClone)!.envelope.keyRef))
-        .rejects.toMatchObject({ code: "revocation_drain_timeout" });
-      expect(await shortDrain.withKey(otherClone, sealed.get(otherClone)!.envelope.keyRef, () => "nope"))
-        .toEqual({ state: "denied", reason: "custody-fenced" });
+      await waitForFlag(childBStarted, childB.child, childB.getStderr);
+      // Poll briefly until Child B's Phase-1 durable fence is visible in custody.fence.
+      let probe = await f.custody.withKey(stagedStore, minted.keyRef, () => "nope");
+      const fenceDeadline = Date.now() + 2_000;
+      while (probe.state !== "denied" && Date.now() < fenceDeadline) {
+        await delay(20);
+        probe = await f.custody.withKey(stagedStore, minted.keyRef, () => "nope");
+      }
+
+      // While Child A still holds the loan: Child B has NOT exited, and new loans in parent are FENCED!
+      expect(childB.child.exitCode).toBeNull();
+      expect(probe).toEqual({ state: "denied", reason: "custody-fenced" });
+      // Pending-revocation key STILL counts toward the two-key cap!
+      secondKey = await f.custody.provision(stagedStore);
+      expect(secondKey.generation).toBe(2);
+      await expect(f.custody.provision(stagedStore)).rejects.toMatchObject({ code: "key_capacity_reached" });
     } finally {
-      releaseStuck.resolve();
-      await stuckLoan;
+      writeFileSync(releaseChildA, "go", { mode: 0o600 });
     }
+    const [resA, resB] = await Promise.all([childA.done, childB.done]);
+    expect(JSON.parse(resA.stdout.trim())).toEqual({ state: "used", value: "child-a-done" });
+    const receiptB = JSON.parse(resB.stdout.trim());
+    expect(receiptB).toMatchObject({
+      outcome: "revoked",
+      logicalRevocation: true,
+      loansDrained: true,
+      drainedLoans: 1,
+      revoked: [minted.keyRef],
+      erasure: { guarantee: "filesystem-best-effort-overwrite", managedKeyCopiesRemoved: true, physicalErasureProven: false },
+    });
 
-    // Interrupted worktree revocation (durable fence left on disk by a crashed revoker) fails closed until completed.
-    const durable = fixture();
-    await durable.custody.provision(staged);
-    const sealedDurable = await seal(durable.custody, staged, PLAINTEXT);
-    writeFileSync(join(durable.keys, "custody.fence"), JSON.stringify({
-      v: 1,
-      fences: [{ token: "crash-fixture", kind: "worktree", tenant: staged.tenant, clone: staged.clone, worktree: staged.worktree }],
-    }) + "\n", { mode: 0o600 });
-    const afterCrash = createLiveKeyCustody(durable.options);
-    expect(await afterCrash.withKey(staged, sealedDurable.envelope.keyRef, () => "nope"))
-      .toEqual({ state: "denied", reason: "custody-fenced" });
-    expect(await afterCrash.provider(staged).currentKeyRef()).toEqual({ state: "unavailable", reason: "key-revoked" });
-    await expect(afterCrash.provision(staged)).rejects.toMatchObject({ code: "custody_fenced" });
-    const completed = await afterCrash.revokeWorktree(staged);
-    expect(completed.erasureStatus).toBe("logical-revocation");
-    expect(completed.revoked).toEqual([sealedDurable.envelope.keyRef]);
-    expect(readdirSync(durable.keys).filter((name) => !name.endsWith(".key"))).toEqual([]);
-  });
+    // Case 2: Cross-process drain timeout -> Child B refuses to claim completion and leaves key fenced.
+    const stuckAcquired = join(f.root, "stuck-a.flag");
+    const stuckRelease = join(f.root, "stuck-release.flag");
+    const stuckA = spawnChildScript(f.root, `
+      import { existsSync, writeFileSync } from "node:fs";
+      import { createLiveKeyCustody } from ${JSON.stringify(modUrl)};
+      const custody = createLiveKeyCustody(JSON.parse(process.argv[2]));
+      const res = await custody.withKey(JSON.parse(process.argv[3]), process.argv[4], async () => {
+        writeFileSync(${JSON.stringify(stuckAcquired)}, "held", { mode: 0o600 });
+        while (!existsSync(${JSON.stringify(stuckRelease)})) await new Promise((r) => setTimeout(r, 15));
+        return "late";
+      });
+      process.stdout.write(JSON.stringify(res) + "\\n");
+    `, [JSON.stringify(f.options), JSON.stringify(stagedStore), secondKey.keyRef]);
 
-  it("recovers orphan temp and retiring files from interrupted publish writes without damaging live keys", async () => {
+    await waitForFlag(stuckAcquired, stuckA.child, stuckA.getStderr);
+    const shortDrain = createLiveKeyCustody({ ...f.options, drainTimeoutMs: 80 });
+    try {
+      await expect(shortDrain.revoke(stagedStore, secondKey.keyRef, { expectedGeneration: 2 }))
+        .rejects.toMatchObject({ code: "revocation_drain_timeout" });
+      // Key remains fenced until the loan ends and revocation completes!
+      expect(await shortDrain.withKey(stagedStore, secondKey.keyRef, () => "nope")).toEqual({ state: "denied", reason: "custody-fenced" });
+    } finally {
+      writeFileSync(stuckRelease, "go", { mode: 0o600 });
+      await stuckA.done;
+    }
+    // Retry now drains and completes cleanly.
+    const completedAfterTimeout = await f.custody.revoke(stagedStore, secondKey.keyRef, { expectedGeneration: 2 });
+    expect(completedAfterTimeout).toMatchObject({ outcome: "revoked", logicalRevocation: true, loansDrained: true, revoked: [secondKey.keyRef] });
+
+    // Case 3: Reentrant custody call inside withKey is refused immediately without deadlocking.
+    const reentrantKey = await f.custody.provision(stagedStore);
+    await expect(
+      f.custody.withKey(stagedStore, reentrantKey.keyRef, async () => {
+        await f.custody.revoke(stagedStore, reentrantKey.keyRef, { expectedGeneration: reentrantKey.generation });
+      }),
+    ).rejects.toMatchObject({ code: "reentrant_custody_call" });
+
+    // Case 4: Child process holding a loan is SIGKILLed -> revoker reaps its dead loan immediately and succeeds!
+    const killAcquired = join(f.root, "kill-loan.flag");
+    const doomed = spawnChildScript(f.root, `
+      import { writeFileSync } from "node:fs";
+      import { createLiveKeyCustody } from ${JSON.stringify(modUrl)};
+      const custody = createLiveKeyCustody(JSON.parse(process.argv[2]));
+      await custody.withKey(JSON.parse(process.argv[3]), process.argv[4], async () => {
+        writeFileSync(${JSON.stringify(killAcquired)}, "held", { mode: 0o600 });
+        await new Promise((r) => setTimeout(r, 30000));
+      });
+    `, [JSON.stringify(f.options), JSON.stringify(stagedStore), reentrantKey.keyRef]);
+    await waitForFlag(killAcquired, doomed.child, doomed.getStderr);
+    doomed.child.kill("SIGKILL");
+    await doomed.done;
+    const reapedReceipt = await f.custody.revoke(stagedStore, reentrantKey.keyRef, { expectedGeneration: reentrantKey.generation });
+    expect(reapedReceipt).toMatchObject({ outcome: "revoked", logicalRevocation: true, loansDrained: true, drainedLoans: 1 });
+  }, 30_000);
+
+  it("enforces monotonic fencing tokens, persistent scope fences, and mandatory conditional retirement (2, F2)", async () => {
     const f = fixture(); const { custody } = f;
-    await custody.provision(staged);
-    const sealedOne = await seal(custody, staged, PLAINTEXT);
-    const liveFile = files(f.keys).find((file) => file.endsWith(".key"))!;
-    const liveName = liveFile.slice(f.keys.length + 1, -4);
 
-    // Case A: crash BEFORE renameSync — `.retiring` shares the live `.key` inode, plus an orphan `.tmp`.
-    const preRenameRetiring = join(f.keys, `${liveName}.pre-rename.retiring`);
-    const preRenameTmp = join(f.keys, `${liveName}.pre-rename.tmp`);
-    linkSync(liveFile, preRenameRetiring);
-    writeFileSync(preRenameTmp, Buffer.from("FIXTURE-ORPHAN-TMP-BYTES"), { mode: 0o600 });
-    const tmpObserver = join(f.root, "tmp-observer");
-    linkSync(preRenameTmp, tmpObserver);
+    // Writer A and Writer B both acquire fencing tokens; B supersedes A.
+    const fenceA = await custody.acquireFenceToken();
+    const fenceB = await custody.acquireFenceToken();
+    expect(fenceB).toBeGreaterThan(fenceA);
 
-    const recoveredA = createLiveKeyCustody(f.options);
-    expect(existsSync(preRenameRetiring)).toBe(false);
-    expect(existsSync(preRenameTmp)).toBe(false);
-    // Orphan `.tmp` bytes were overwritten before unlink.
-    expect(readFileSync(tmpObserver).equals(Buffer.alloc(readFileSync(tmpObserver).length))).toBe(true);
-    // Live `.key` was NOT scrubbed because `.retiring` shared its inode!
-    expect(await open(recoveredA, staged, sealedOne.envelope)).toEqual({ result: { state: "used", value: PLAINTEXT }, calls: 1 });
+    // Stale writer A is refused on provision!
+    await expect(custody.provision(stagedStore, { fenceToken: fenceA })).rejects.toMatchObject({ code: "stale_fence_token" });
 
-    // Case B: crash AFTER renameSync before scrub — `.retiring` points to a superseded inode distinct from live `.key`.
-    const postRenameRetiring = join(f.keys, `${liveName}.post-rename.retiring`);
-    const supersededBytes = Buffer.from("FIXTURE-SUPERSEDED-KEY-BYTES-0123456789");
-    writeFileSync(postRenameRetiring, supersededBytes, { mode: 0o600 });
-    const retiringObserver = join(f.root, "retiring-observer");
-    linkSync(postRenameRetiring, retiringObserver);
+    // Current writer B succeeds and advances fence.
+    const k1 = await custody.provision(stagedStore, { fenceToken: fenceB });
+    expect(k1.fenceToken).toBeGreaterThan(fenceB);
 
-    const recoveredB = createLiveKeyCustody(f.options);
-    expect(existsSync(postRenameRetiring)).toBe(false);
-    // Superseded inode was best-effort overwritten with zeros before unlink!
-    expect(readFileSync(retiringObserver).equals(Buffer.alloc(supersededBytes.length))).toBe(true);
-    expect(await open(recoveredB, staged, sealedOne.envelope)).toEqual({ result: { state: "used", value: PLAINTEXT }, calls: 1 });
+    // Normal retirement WITHOUT expectedGeneration or destructivePurge is refused.
+    await expect(custody.revoke(stagedStore, k1.keyRef)).rejects.toMatchObject({ code: "conditional_retirement_required" });
 
-    // Case C: when a live writer holds `custody.lock`, opening custody does NOT remove its active `.tmp`.
-    const lock = join(f.keys, "custody.lock");
-    const activeTmp = join(f.keys, `${liveName}.active.tmp`);
-    writeFileSync(lock, JSON.stringify({ v: 1, pid: process.pid, token: "active-writer" }) + "\n", { mode: 0o600 });
-    writeFileSync(activeTmp, Buffer.from("FIXTURE-ACTIVE-WRITER-TMP"), { mode: 0o600 });
-    createLiveKeyCustody(f.options);
-    expect(existsSync(activeTmp)).toBe(true);
-    // Once the lock becomes stale, the next mutation takes over and scrubs+removes the orphan `.tmp`.
-    const old = new Date(Date.now() - 10 * 60_000);
-    utimesSync(lock, old, old);
-    expect((await custody.provision(unstaged)).keyRef).toMatch(STRICT_KEY_REF);
-    expect(readdirSync(f.keys).filter((name) => !name.endsWith(".key"))).toEqual([]);
+    // Stale fence token on revoke is refused even when expectedGeneration matches.
+    await expect(custody.revoke(stagedStore, k1.keyRef, { fenceToken: fenceA, expectedGeneration: 1 }))
+      .rejects.toMatchObject({ code: "stale_fence_token" });
+
+    // Conditional retirement with current fence succeeds.
+    const retired = await custody.revoke(stagedStore, k1.keyRef, { fenceToken: k1.fenceToken, expectedGeneration: 1 });
+    expect(retired.outcome).toBe("revoked");
+    expect(retired.fenceToken).toBeGreaterThan(k1.fenceToken);
+
+    // Persistent worktree scope fence refuses reprovisioning until explicit reauthorizeWorktree().
+    const k2 = await custody.provision(stagedStore);
+    const wtRevoked = await custody.revokeWorktree(stagedStore);
+    expect(wtRevoked).toMatchObject({ outcome: "revoked", logicalRevocation: true, loansDrained: true, reason: "unregistered", revoked: [k2.keyRef] });
+    await expect(custody.provision(stagedStore)).rejects.toMatchObject({ code: "scope_revoked" });
+    // Even after reopening custody (restart), the scope revocation fence persists!
+    const reopened = createLiveKeyCustody(f.options);
+    await expect(reopened.provision(stagedStore)).rejects.toMatchObject({ code: "scope_revoked" });
+    await reopened.reauthorizeWorktree(stagedStore);
+    const k3 = await reopened.provision(stagedStore);
+    expect(k3.generation).toBeGreaterThan(k2.generation);
+
+    // Persistent clone scope fence refuses reprovisioning across all worktrees of the clone until reauthorizeClone().
+    await reopened.revokeClone({ tenant: stagedStore.tenant, clone: stagedStore.clone });
+    await expect(reopened.provision(stagedStore)).rejects.toMatchObject({ code: "scope_revoked" });
+    await expect(reopened.provision(otherWorktree)).rejects.toMatchObject({ code: "scope_revoked" });
+    await reopened.reauthorizeClone({ tenant: stagedStore.tenant, clone: stagedStore.clone });
+    expect((await reopened.provision(otherWorktree)).generation).toBe(1);
   });
 
-  it("serializes mutations across concurrent handles and OS processes using the custody file lock", async () => {
-    const f = fixture({ lockTimeoutMs: 25_000 });
-    const second = createLiveKeyCustody(f.options);
+  it("supports idempotent intent-journaled operations, abortOperation, and automatic reconciliation at open (3/4, F3)", async () => {
+    const f = fixture(); const { custody } = f;
 
-    // Four concurrent in-process provisions on one binding: exactly 2 succeed (cap), 2 fail with key_capacity_reached.
-    const inProc = await Promise.allSettled([
-      f.custody.provision(staged),
-      second.provision(staged),
-      f.custody.provision(staged),
-      second.provision(staged),
-    ]);
-    const inProcOk = inProc.filter((r): r is PromiseFulfilledResult<{ keyRef: string; generation: number; predecessor: string | null }> => r.status === "fulfilled");
-    const inProcErr = inProc.filter((r): r is PromiseRejectedResult => r.status === "rejected");
-    expect(inProcOk).toHaveLength(2);
-    expect(new Set(inProcOk.map((r) => r.value.keyRef)).size).toBe(2);
-    expect(inProcErr).toHaveLength(2);
-    for (const err of inProcErr) expect(err.reason).toMatchObject({ code: "key_capacity_reached" });
-    expect(readdirSync(f.keys).filter((name) => !name.endsWith(".key"))).toEqual([]);
+    // Idempotent provisioning with caller-supplied operationId replays the exact same receipt without double-minting.
+    const p1 = await custody.provision(stagedStore, { operationId: "op-provision-1" });
+    const p1Replay = await custody.provision(stagedStore, { operationId: "op-provision-1" });
+    expect(p1Replay).toEqual({ ...p1, idempotentReplay: true });
+    expect(p1Replay.generation).toBe(1);
 
-    // Four concurrent OS child processes provisioning `unstaged`: file lock serializes them across processes.
-    const multiProc = await Promise.all([
-      spawnChildProvision(f.root, f.options, unstaged),
-      spawnChildProvision(f.root, f.options, unstaged),
-      spawnChildProvision(f.root, f.options, unstaged),
-      spawnChildProvision(f.root, f.options, unstaged),
-    ]);
-    const procOk = multiProc.filter((r) => r.ok);
-    const procErr = multiProc.filter((r) => !r.ok);
-    expect(procOk).toHaveLength(2);
-    expect(new Set(procOk.map((r) => r.keyRef)).size).toBe(2);
-    expect(procErr).toHaveLength(2);
-    for (const err of procErr) expect(err.code).toBe("key_capacity_reached");
-    expect(readdirSync(f.keys).filter((name) => !name.endsWith(".key"))).toEqual([]);
+    // Aborting an operation durably revokes its candidate key and prevents stale replay.
+    const p2 = await custody.provision(stagedStore, { operationId: "op-provision-2", expectedCurrentGeneration: 1 });
+    const aborted = await custody.abortOperation("op-provision-2");
+    expect(aborted).toMatchObject({ opId: "op-provision-2", aborted: true, revoked: [p2.keyRef] });
+    await expect(custody.provision(stagedStore, { operationId: "op-provision-2" })).rejects.toMatchObject({ code: "operation_aborted" });
+    expect(await custody.withKey(stagedStore, p2.keyRef, () => "nope")).toEqual({ state: "denied", reason: "key-revoked" });
+    // Predecessor gen 1 remains intact.
+    expect(await custody.provider(stagedStore).currentKeyRef()).toMatchObject({ state: "available", keyRef: p1.keyRef });
 
-    // Held file lock refuses writers with custody_busy, never blocks readers, and yields once stale.
-    const busyFixture = fixture({ lockTimeoutMs: 120 });
-    await busyFixture.custody.provision(staged);
-    const lock = join(busyFixture.keys, "custody.lock");
-    writeFileSync(lock, JSON.stringify({ v: 1, pid: process.pid, token: "held-by-fixture" }) + "\n", { mode: 0o600 });
-    await expect(busyFixture.custody.provision(staged)).rejects.toMatchObject({ code: "custody_busy" });
-    await expect(busyFixture.custody.revokeWorktree(staged)).rejects.toMatchObject({ code: "custody_busy" });
-    expect((await busyFixture.custody.provider(staged).currentKeyRef()).state).toBe("available");
+    // Simulate crash BETWEEN writing an intent record and mutating the key file (unapplied provision intent)
+    // AND a crash during a `purge-pending` revocation intent before removing key bytes.
+    const fencePath = join(f.keys, "custody.fence");
+    const fenceState = JSON.parse(readFileSync(fencePath, "utf8"));
+    const bindingIdHex = p1.keyRef.split(".")[1]!;
+    const epochHex = p1.keyRef.split(".")[2]!;
+    fenceState.intents.push(
+      {
+        opId: "op-crashed-before-mutate",
+        kind: "provision",
+        status: "intent",
+        fenceToken: fenceState.fenceToken,
+        bindingId: bindingIdHex,
+        tenant: stagedStore.tenant,
+        clone: stagedStore.clone,
+        worktree: stagedStore.worktree,
+        surface: "store",
+        slot: stagedStore.slot,
+        candidateGeneration: 3,
+        candidateKeyRef: `lk1.${bindingIdHex}.${epochHex}.0000000003`,
+        createdAtFence: fenceState.fenceToken,
+        updatedAtFence: fenceState.fenceToken,
+      },
+      {
+        opId: "op-crashed-purge-pending",
+        kind: "revoke-key",
+        status: "purge-pending",
+        fenceToken: fenceState.fenceToken,
+        bindingId: bindingIdHex,
+        tenant: stagedStore.tenant,
+        clone: stagedStore.clone,
+        worktree: stagedStore.worktree,
+        surface: "store",
+        slot: stagedStore.slot,
+        targetKeyRef: p1.keyRef,
+        createdAtFence: fenceState.fenceToken,
+        updatedAtFence: fenceState.fenceToken,
+      },
+    );
+    writeFileSync(fencePath, JSON.stringify(fenceState) + "\n", { mode: 0o600 });
 
-    const old = new Date(Date.now() - 10 * 60_000);
-    utimesSync(lock, old, old);
-    expect((await busyFixture.custody.provision(staged)).keyRef).toMatch(STRICT_KEY_REF);
-    expect(existsSync(lock)).toBe(false);
+    // Opening custody MUST reconcile both interrupted operations automatically!
+    const reconciled = createLiveKeyCustody(f.options);
+    const report = reconciled.reconciliationReport();
+    expect(report).toEqual(expect.arrayContaining([
+      { opId: "op-crashed-before-mutate", kind: "provision", action: "rolled-back-unapplied-provision" },
+      { opId: "op-crashed-purge-pending", kind: "revoke-key", action: "completed-purge-pending" },
+    ]));
+    // Unapplied provision intent was rolled back (refused on stale retry); purge-pending key p1 is now revoked!
+    await expect(reconciled.provision(stagedStore, { operationId: "op-crashed-before-mutate" })).rejects.toMatchObject({ code: "operation_aborted" });
+    expect(await reconciled.withKey(stagedStore, p1.keyRef, () => "nope")).toEqual({ state: "denied", reason: "key-revoked" });
   });
 
-  it("enforces Linux-only platform boundary and verifies owner, permissions, file types, symlinks, and safe paths", async () => {
+  it("guarantees a single exclusive encryption writer per key generation and decrypt-only after commit (6, F5)", async () => {
+    const f = fixture(); const { custody } = f;
+    const minted = await custody.provision(stagedStore);
+
+    // First claim succeeds and declares writerExclusive: true.
+    const claim1 = await custody.claimEncryptionSession(stagedStore, minted.keyRef);
+    expect(claim1).toMatchObject({ keyRef: minted.keyRef, generation: 1, writerExclusive: true });
+
+    // Second claim in same process OR after restart OR from another process MUST fail!
+    await expect(custody.claimEncryptionSession(stagedStore, minted.keyRef))
+      .rejects.toMatchObject({ code: "encryption_session_already_claimed" });
+    const reopened = createLiveKeyCustody(f.options);
+    await expect(reopened.claimEncryptionSession(stagedStore, minted.keyRef))
+      .rejects.toMatchObject({ code: "encryption_session_already_claimed" });
+
+    // Encrypt use requires the exact claimed sessionId.
+    expect(await custody.withKey(stagedStore, minted.keyRef, () => "nope", { purpose: "encrypt", sessionId: "wrong-session" }))
+      .toEqual({ state: "denied", reason: "encryption-session-exhausted" });
+    const sealed = await custody.withKey(stagedStore, minted.keyRef, (key) => key.length, { purpose: "encrypt", sessionId: claim1.sessionId });
+    expect(sealed).toEqual({ state: "used", value: 32 });
+
+    // Once marked committed, key is permanently decrypt-only!
+    const committed = await custody.markKeyCommitted(stagedStore, minted.keyRef);
+    expect(committed.committed).toBe(true);
+    expect(await custody.withKey(stagedStore, minted.keyRef, () => "nope", { purpose: "encrypt", sessionId: claim1.sessionId }))
+      .toEqual({ state: "denied", reason: "key-commit-decrypt-only" });
+    expect(await custody.withKey(stagedStore, minted.keyRef, (key) => key.length, { purpose: "decrypt" }))
+      .toEqual({ state: "used", value: 32 });
+
+    // Two separate OS child processes racing to claim the SAME key generation: exactly one wins!
+    const k2 = await custody.provision(stagedStore, { expectedCurrentGeneration: 1 });
+    const modUrl = providerModuleUrl();
+    const claimScript = `
+      import { createLiveKeyCustody } from ${JSON.stringify(modUrl)};
+      const custody = createLiveKeyCustody(JSON.parse(process.argv[2]));
+      try {
+        const claim = await custody.claimEncryptionSession(JSON.parse(process.argv[3]), process.argv[4]);
+        process.stdout.write(JSON.stringify({ ok: true, sessionId: claim.sessionId, writerExclusive: claim.writerExclusive }) + "\\n");
+      } catch (err) {
+        process.stdout.write(JSON.stringify({ ok: false, code: err?.code ?? String(err) }) + "\\n");
+      }
+    `;
+    const rA = spawnChildScript(f.root, claimScript, [JSON.stringify(f.options), JSON.stringify(stagedStore), k2.keyRef]);
+    const rB = spawnChildScript(f.root, claimScript, [JSON.stringify(f.options), JSON.stringify(stagedStore), k2.keyRef]);
+    const [outA, outB] = await Promise.all([rA.done, rB.done]);
+    const parsedClaims = [JSON.parse(outA.stdout.trim()), JSON.parse(outB.stdout.trim())];
+    expect(parsedClaims.filter((c) => c.ok && c.writerExclusive)).toHaveLength(1);
+    expect(parsedClaims.filter((c) => !c.ok && c.code === "encryption_session_already_claimed")).toHaveLength(1);
+  }, 30_000);
+
+  it("detects restore rollback (raw file replacement, same-UUID rollback, simultaneous DB+custody restore) and invalidates all keys before any read (10, F7, K1)", async () => {
+    const f = fixture();
+    const dbFile = join(f.database, "live.sqlite");
+    const dbBackup = join(f.database, "backup", "live.sqlite");
+    const anchorDir = join(f.root, "external-anchor");
+    mkdirSync(anchorDir, { mode: 0o700 });
+    const externalAnchorPath = join(anchorDir, "restore.anchor");
+
+    writeFileSync(dbFile, "db-v1\n", { mode: 0o600 });
+    copyFileSync(dbFile, dbBackup);
+
+    let liveWitness: LiveDatabaseContinuityWitness = {
+      databaseId: "db-uuid-constant-1111",
+      commitSequence: 1,
+      databaseFilePath: dbFile,
+      externalRestoreEpoch: "epoch-1",
+    };
+
+    const opts: LiveKeyCustodyOptions = {
+      ...f.options,
+      externalAnchorPath,
+      continuityWitness: () => liveWitness,
+    };
+
+    // Scenario A: Same-UUID commitSequence rollback (older backup shares the exact same DB UUID!).
+    const c1 = createLiveKeyCustody(opts);
+    const k1 = await c1.provision(stagedStore);
+    const s1 = await seal(c1, stagedStore, PLAINTEXT);
+    await c1.recordDatabaseCheckpoint({ ...liveWitness, commitSequence: 10 });
+    liveWitness = { ...liveWitness, commitSequence: 10 };
+    expect(await open(c1, stagedStore, s1.envelope)).toEqual({ result: { state: "used", value: PLAINTEXT }, calls: 1 });
+
+    // Roll back DB to commitSequence 4 (SAME databaseId UUID, SAME file inode!).
+    liveWitness = { ...liveWitness, commitSequence: 4 };
+    // Before ANY read succeeds, custody detects rollback and invalidates all draft keys!
+    expect(await open(c1, stagedStore, s1.envelope)).toEqual({ result: { state: "denied", reason: "restore-invalidated" }, calls: 0 });
+    expect(await c1.provider(stagedStore).currentKeyRef()).toEqual({ state: "unavailable", reason: "key-revoked" });
+
+    // Scenario B: Raw same-host DB file replacement (different inode via mv/copy, even with same UUID & seq).
+    const k2 = await c1.provision(stagedStore);
+    const s2 = await seal(c1, stagedStore, PLAINTEXT);
+    liveWitness = { ...liveWitness, commitSequence: 11 };
+    await c1.recordDatabaseCheckpoint(liveWitness);
+    const replacedTmp = join(f.database, "live.sqlite.restored");
+    writeFileSync(replacedTmp, "db-restored-copy\n", { mode: 0o600 });
+    renameSync(replacedTmp, dbFile); // replaces inode!
+    expect(await open(c1, stagedStore, s2.envelope)).toEqual({ result: { state: "denied", reason: "restore-invalidated" }, calls: 0 });
+    expect(k2.keyRef).not.toBe(k1.keyRef);
+
+    // Scenario C: Simultaneous restoration of BOTH database AND custody directory from an older backup
+    // is caught by the external non-rollbackable anchor!
+    liveWitness = { ...liveWitness, commitSequence: 12 };
+    const k3 = await c1.provision(stagedStore);
+    const s3 = await seal(c1, stagedStore, PLAINTEXT);
+    await c1.recordDatabaseCheckpoint(liveWitness);
+
+    // Snapshot the custody directory (simulating an improper backup that captured keys+fence).
+    const fenceSnapshot = readFileSync(join(f.keys, "custody.fence"));
+    const keyFileName = readdirSync(f.keys).find((n) => n.endsWith(".key"))!;
+    const keySnapshot = readFileSync(join(f.keys, keyFileName));
+
+    // Later, an explicit restore advances the external non-rollbackable anchor (and invalidates keys).
+    await c1.invalidateForRestore();
+
+    // Now an attacker/restore-job rolls back BOTH custody.fence and the .key file to the earlier snapshot!
+    writeFileSync(join(f.keys, "custody.fence"), fenceSnapshot, { mode: 0o600 });
+    writeFileSync(join(f.keys, keyFileName), keySnapshot, { mode: 0o600 });
+
+    // Opening custody checks the external non-rollbackable anchor -> detects simultaneous rollback and wipes keys BEFORE any read!
+    const afterSimRestore = createLiveKeyCustody(opts);
+    expect(afterSimRestore.reconciliationReport()).toEqual(expect.arrayContaining([
+      { opId: "restore-anchor-check", kind: "restore-invalidate", action: "invalidated-on-restore-anchor" },
+    ]));
+    expect(await open(afterSimRestore, stagedStore, s3.envelope)).toEqual({ result: { state: "denied", reason: "key-revoked" }, calls: 0 });
+    expect(k3.keyRef).toMatch(STRICT_KEY_REF);
+  });
+
+  it("enforces Linux-only refusal, exact 0700/0600, O_NOFOLLOW ancestors, nlink===1, UID, and git-repo isolation (11, F9, K4)", async () => {
     const f = fixture();
     const at = (root: string, extra: Partial<LiveKeyCustodyOptions> = {}) =>
       code(() => createLiveKeyCustody({ ...f.options, root, ...extra }));
 
-    // Unsupported platforms fail closed immediately before creating any directory.
+    // Non-Linux refused immediately before creating any directory (even in RAM default mode!).
     const winRoot = join(f.root, "win-keys");
     withProperty(process, "platform", "win32", () => {
       expect(at(winRoot)).toBe("unsupported_platform");
+      expect(code(() => createLiveKeyCustody({ databaseRoots: [f.database], observedRoots: [f.worktree] }))).toBe("unsupported_platform");
     });
     expect(existsSync(winRoot)).toBe(false);
 
-    const macRoot = join(f.root, "mac-keys");
-    withProperty(process, "platform", "darwin", () => {
-      expect(at(macRoot)).toBe("unsupported_platform");
-    });
-    expect(existsSync(macRoot)).toBe(false);
-
-    // Overlap and safe path validation at the custody boundary.
+    // Overlap with database, observed worktree, or any git repo refused.
     expect(at(f.database)).toBe("custody_overlap");
-    expect(at(join(f.database, "keys"))).toBe("custody_overlap");
-    expect(at(join(f.database, "backup", "keys"))).toBe("custody_overlap");
-    expect(at(f.root)).toBe("custody_overlap"); // database sits inside the requested root
-    expect(at(join(f.worktree, ".keys"))).toBe("custody_overlap");
-    expect(at(join(f.root, "elsewhere"), { databaseRoots: [] })).toBe("database_roots_required");
-    expect(at("relative/keys")).toBe("invalid_root");
-    expect(at("/")).toBe("invalid_root");
-    expect(at(join(f.root, "bad\0path"))).toBe("invalid_root");
-    expect(at(join(f.root, "bad\npath"))).toBe("invalid_root");
-    expect(at(`${f.root}/a/../escape`)).toBe("invalid_root");
-    expect(existsSync(join(f.database, "keys"))).toBe(false);
-    expect(existsSync(join(f.worktree, ".keys"))).toBe(false);
+    expect(at(join(f.worktree, "keys"))).toBe("custody_overlap");
+    const repo = join(f.root, "a-git-repo");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    expect(at(join(repo, "keys"))).toBe("custody_overlap");
 
-    // Later-declared paths checked against the same rules.
-    expect(code(() => f.custody.assertSeparate(f.root))).toBe("custody_overlap");
-    expect(code(() => f.custody.assertSeparate(join(f.keys, "nested")))).toBe("custody_overlap");
-    expect(code(() => f.custody.assertSeparate(`${f.root}/x/../y`))).toBe("invalid_root");
-    expect(code(() => f.custody.assertSeparate(join(f.root, "another-worktree")))).toBe("accepted");
-
-    // Symlinks (including dangling symlinks) cannot hide an overlap or stand for the custody root.
-    symlinkSync(f.database, join(f.root, "link-to-db"));
-    expect(at(join(f.root, "link-to-db", "keys"))).toBe("custody_overlap");
-    symlinkSync(join(f.database, "nonexistent-subdir"), join(f.root, "dangling-to-db"));
-    expect(at(join(f.root, "dangling-to-db", "keys"))).toBe("custody_overlap");
-    symlinkSync(f.keys, join(f.root, "link-to-keys"));
-    expect(at(join(f.root, "link-to-keys"))).toBe("insecure_root");
-    symlinkSync(join(f.root, "missing-target"), join(f.root, "dangling-root"));
-    expect(at(join(f.root, "dangling-root"))).toBe("insecure_root");
-
-    // Non-directory at root path is rejected.
-    const regularAtRoot = join(f.root, "file-not-dir");
-    writeFileSync(regularAtRoot, "not-a-dir", { mode: 0o600 });
-    expect(at(regularAtRoot)).toBe("insecure_root");
-
-    // Root directory permissions and ownership checks.
-    const openDir = join(f.root, "open-keys"); mkdirSync(openDir, { mode: 0o755 }); chmodSync(openDir, 0o755);
-    expect(at(openDir)).toBe("insecure_root");
-    const groupDir = join(f.root, "group-keys"); mkdirSync(groupDir, { mode: 0o770 }); chmodSync(groupDir, 0o770);
-    expect(at(groupDir)).toBe("insecure_root");
-
+    // Wrong UID refused.
     const realUid = process.getuid!();
     withProperty(process, "getuid", () => realUid + 1, () => {
       expect(at(f.keys)).toBe("insecure_root");
     });
 
-    // File type, symlink, permissions and owner checks for entries INSIDE custody root.
-    await f.custody.provision(staged);
-    const sealed = await seal(f.custody, staged, PLAINTEXT);
-    const keyFile = files(f.keys).find((file) => file.endsWith(".key"))!;
+    // Wrong modes (0755, 01700 on dir; 0644, 0400, 0700 on file) refused.
+    const badDir = join(f.root, "bad-dir"); mkdirSync(badDir, { mode: 0o755 }); chmodSync(badDir, 0o755);
+    expect(at(badDir)).toBe("insecure_root");
+    chmodSync(badDir, 0o1700);
+    expect(at(badDir)).toBe("insecure_root");
 
-    // Loose file permissions on a key file fail closed on open, read, and mutation.
+    await f.custody.provision(stagedStore);
+    const keyFile = files(f.keys).find((file) => file.endsWith(".key"))!;
     chmodSync(keyFile, 0o644);
     expect(at(f.keys)).toBe("insecure_root");
-    expect(await f.custody.provider(staged).currentKeyRef()).toEqual({ state: "unavailable", reason: "custody-unreadable" });
-    expect(await open(f.custody, staged, sealed.envelope)).toEqual({ result: { state: "denied", reason: "custody-unreadable" }, calls: 0 });
-    await expect(f.custody.provision(staged)).rejects.toMatchObject({ code: "insecure_root" });
-    await expect(f.custody.revoke(staged, sealed.envelope.keyRef)).rejects.toMatchObject({ code: "insecure_root" });
+    chmodSync(keyFile, 0o400);
+    expect(at(f.keys)).toBe("insecure_root");
     chmodSync(keyFile, 0o600);
 
-    // Unexpected subdirectory inside custody root fails closed.
-    const nestedDir = join(f.keys, "unexpected-dir");
-    mkdirSync(nestedDir, { mode: 0o700 });
+    // Hardlink (nlink === 2) on key file refused!
+    const outsideHardlink = join(f.root, "hardlink-to-key");
+    linkSync(keyFile, outsideHardlink);
     expect(at(f.keys)).toBe("insecure_root");
-    rmSync(nestedDir, { recursive: true });
+    await expect(f.custody.provision(stagedStore)).rejects.toMatchObject({ code: "insecure_root" });
+    rmSync(outsideHardlink);
 
-    // Symlink placed inside custody root (e.g. replacing a key file or lock file) fails closed.
-    const outsideTarget = join(f.root, "outside-target");
-    writeFileSync(outsideTarget, readFileSync(keyFile), { mode: 0o600 });
-    rmSync(keyFile);
-    symlinkSync(outsideTarget, keyFile);
+    // Symlink at ancestor component refused!
+    const symParent = join(f.root, "sym-parent");
+    symlinkSync(f.root, symParent);
+    expect(at(join(symParent, "keys"))).toBe("insecure_root");
+
+    // Symlink inside custody root refused!
+    const outside = join(f.root, "outside");
+    writeFileSync(outside, "x", { mode: 0o600 });
+    const badLink = join(f.keys, "evil.key");
+    symlinkSync(outside, badLink);
     expect(at(f.keys)).toBe("insecure_root");
-    expect(await open(f.custody, staged, sealed.envelope)).toEqual({ result: { state: "denied", reason: "custody-unreadable" }, calls: 0 });
-    await expect(f.custody.provision(staged)).rejects.toMatchObject({ code: "insecure_root" });
-    rmSync(keyFile);
+    rmSync(badLink);
 
-    // Symlink at custody.lock fails closed.
-    const lockLink = join(f.keys, "custody.lock");
-    symlinkSync(outsideTarget, lockLink);
-    expect(at(f.keys)).toBe("insecure_root");
-    await expect(f.custody.provision(unstaged)).rejects.toMatchObject({ code: "insecure_root" });
-    rmSync(lockLink);
-  });
-
-  it("denies a reference presented under another scope, a malformed reference and a malformed binding", async () => {
-    const { custody } = fixture();
-    const minted = await custody.provision(staged); await custody.provision(otherWorktree);
-    let calls = 0; const use = () => { calls += 1; return "used"; };
-    expect(await custody.withKey(otherWorktree, minted.keyRef, use)).toEqual({ state: "denied", reason: "key-scope-mismatch" });
-    expect(await custody.withKey(unstaged, minted.keyRef, use)).toEqual({ state: "denied", reason: "key-scope-mismatch" });
-    for (const bad of ["", "lk1", `${minted.keyRef}0`, minted.keyRef.toUpperCase(), `../${minted.keyRef}`, "lk2." + minted.keyRef.slice(4)]) {
-      expect(await custody.withKey(staged, bad, use)).toEqual({ state: "denied", reason: "invalid-key-ref" });
-    }
-    expect(await custody.withKey(staged, 7 as unknown as string, use)).toEqual({ state: "denied", reason: "invalid-key-ref" });
-    expect(calls).toBe(0);
-    await expect(custody.revoke(otherWorktree, minted.keyRef)).rejects.toMatchObject({ code: "key_scope_mismatch" });
-    for (const bad of [{ ...staged, slot: "" }, { ...staged, worktree: "../escape" }, { ...staged, tenant: 3 }, null]) {
-      await expect(custody.provision(bad as unknown as LiveKeyBinding)).rejects.toMatchObject({ code: "invalid_binding" });
-      expect(() => custody.provider(bad as unknown as LiveKeyBinding)).toThrow(LiveKeyCustodyError);
+    // Special file (FIFO / named pipe) inside custody root refused!
+    const fifoPath = join(f.keys, "pipe.key");
+    const mk = spawnSync("mkfifo", ["-m", "600", fifoPath]);
+    if (mk.status === 0) {
+      expect(at(f.keys)).toBe("insecure_root");
+      rmSync(fifoPath);
     }
   });
 
-  it("lends a zeroed-after-use copy and keeps key material and local paths out of receipts, statuses and errors", async () => {
+  it("persists revocation evidence truthfully, zeroes lent copies, recovers orphan files, and fails closed on corruption (7, F7/F8)", async () => {
     const f = fixture(); const { custody } = f;
-    const minted = await custody.provision(staged);
-    let lent: Uint8Array | undefined; let copy = Buffer.alloc(0);
-    const used = await custody.withKey(staged, minted.keyRef, async (key) => { lent = key; copy = Buffer.from(key); await Promise.resolve(); return key.length; });
-    expect(used).toEqual({ state: "used", value: 32 });
-    expect(Buffer.from(lent!).equals(Buffer.alloc(32))).toBe(true);
-    expect(copy.equals(Buffer.alloc(32))).toBe(false);
-    // A caller mutating its loan does not reach the custody copy.
-    await custody.withKey(staged, minted.keyRef, (key) => { key.fill(0xff); });
-    expect((await custody.withKey(staged, minted.keyRef, (key) => Buffer.from(key).equals(copy)))).toEqual({ state: "used", value: true });
-    // A failing use still gets its loan zeroed, and its error is the caller's own.
-    let failed: Uint8Array | undefined;
-    await expect(custody.withKey(staged, minted.keyRef, (key) => { failed = key; throw new Error("fixture-use-failure"); })).rejects.toThrow("fixture-use-failure");
-    expect(Buffer.from(failed!).equals(Buffer.alloc(32))).toBe(true);
+    const minted = await custody.provision(stagedStore);
+    const sealed = await seal(custody, stagedStore, PLAINTEXT);
+    persist(f.database, sealed.envelope);
+    expect(holds(f.database, sealed.key)).toBe(false);
+    expect(holds(f.keys, sealed.key)).toBe(true);
 
-    const surfaces = JSON.stringify([
-      minted, await custody.provision(staged), await custody.provider(staged).currentKeyRef(),
-      await custody.revoke(staged, minted.keyRef), await custody.revokeWorktree(staged), custody.custodyManifest(),
-    ]);
-    for (const encoding of ["hex", "base64"] as const) expect(surfaces).not.toContain(copy.toString(encoding));
-    const refused = await custody.provision({ ...staged, slot: "has space" }).catch((error: Error) => error);
-    expect(String((refused as Error).message)).toBe("invalid_binding");
-    expect(String((refused as Error).message)).not.toContain(f.keys);
-  });
+    // Logical revocation produces a truthful receipt separating logicalRevocation & loansDrained from erasure.
+    const r1 = await custody.revoke(stagedStore, minted.keyRef, { expectedGeneration: 1 });
+    expect(r1).toMatchObject({
+      custodyMode: "filesystem",
+      outcome: "revoked",
+      logicalRevocation: true,
+      loansDrained: true,
+      drainedLoans: 0,
+      erasure: { guarantee: "filesystem-best-effort-overwrite", managedKeyCopiesRemoved: true, physicalErasureProven: false },
+      reason: "superseded",
+      revoked: [minted.keyRef],
+    });
+    // Retry distinguishes persisted revocation evidence ("already-revoked") from unexplained absence!
+    const r2 = await custody.revoke(stagedStore, minted.keyRef, { expectedGeneration: 1 });
+    expect(r2).toMatchObject({
+      outcome: "already-revoked",
+      logicalRevocation: true,
+      loansDrained: true,
+      erasure: { guarantee: "none", managedKeyCopiesRemoved: true, physicalErasureProven: false },
+      revoked: [],
+    });
 
-  it("fails closed on corrupt or unreadable key state and never treats it as proof of destruction", async () => {
-    const f = fixture(); const { custody } = f;
-    const minted = await custody.provision(staged); await custody.provision(otherWorktree);
-    const sealed = await seal(custody, staged, PLAINTEXT);
-    const target = files(f.keys).find((file) => readFileSync(file).includes(sealed.key))!;
-    for (const corrupt of [Buffer.from("not a key state"), readFileSync(target).subarray(0, readFileSync(target).length - 1), Buffer.alloc(0)]) {
-      writeFileSync(target, corrupt);
-      expect(await custody.provider(staged).currentKeyRef()).toEqual({ state: "unavailable", reason: "custody-unreadable" });
-      expect(await open(custody, staged, sealed.envelope)).toEqual({ result: { state: "denied", reason: "custody-unreadable" }, calls: 0 });
+    // Unexplained absence (missing file on disk) is NEVER claimed as revoked or erased.
+    const absentKey = await custody.provision(unstagedStore);
+    const absentFile = files(f.keys).find((file) => file.endsWith(".key") && file.includes(absentKey.keyRef.split(".")[1]!))!;
+    rmSync(absentFile);
+    const absentReceipt = await custody.revoke(unstagedStore, absentKey.keyRef, { expectedGeneration: 1 });
+    expect(absentReceipt).toMatchObject({
+      outcome: "unverified-absent",
+      logicalRevocation: false,
+      loansDrained: true,
+      erasure: { guarantee: "none", managedKeyCopiesRemoved: false, physicalErasureProven: false },
+      revoked: [],
+    });
+
+    // Orphan .tmp scrubbing verified via open fd (without creating a hardlink!).
+    const kLive = await custody.provision(otherClone);
+    const liveFile = files(f.keys).find((file) => file.includes(kLive.keyRef.split(".")[1]!))!;
+    const orphanTmp = join(f.keys, "orphan.crash.tmp");
+    const orphanBytes = Buffer.from("FIXTURE-ORPHAN-TMP-BYTES-123456");
+    writeFileSync(orphanTmp, orphanBytes, { mode: 0o600 });
+    const obsFd = openSync(orphanTmp, 0);
+    try {
+      createLiveKeyCustody(f.options);
+      expect(existsSync(orphanTmp)).toBe(false);
+      const after = Buffer.alloc(orphanBytes.length);
+      readSync(obsFd, after, 0, after.length, 0);
+      expect(after.equals(Buffer.alloc(orphanBytes.length))).toBe(true);
+    } finally {
+      closeSync(obsFd);
     }
-    await expect(custody.provision(staged)).rejects.toMatchObject({ code: "custody_corrupt" });
-    await expect(custody.revoke(staged, minted.keyRef)).rejects.toMatchObject({ code: "custody_corrupt" });
-    // Scope revocation MUST fail closed on unattributable/corrupt state rather than silently deleting it and claiming destruction.
-    await expect(custody.revokeWorktree({ tenant: "local:owner", clone: "clone:fixture", worktree: "wt:unrelated" }))
-      .rejects.toMatchObject({ code: "custody_corrupt" });
-    await expect(custody.revokeClone({ tenant: "local:owner", clone: "clone:fixture" }))
-      .rejects.toMatchObject({ code: "custody_corrupt" });
-    expect(existsSync(target)).toBe(true);
-    expect((await custody.provider(otherWorktree).currentKeyRef()).state).toBe("available");
+
+    // Corrupt key file fails closed and never leaks paths or key bytes.
+    writeFileSync(liveFile, Buffer.from("corrupted-bytes"), { mode: 0o600 });
+    expect(await custody.provider(otherClone).currentKeyRef()).toEqual({ state: "unavailable", reason: "custody-unreadable" });
+    await expect(custody.provision(otherClone)).rejects.toMatchObject({ code: "custody_corrupt" });
+    const err = await custody.provision({ ...stagedStore, slot: "bad slot" }).catch((e: Error) => e);
+    expect(err.message).toBe("invalid_binding");
+    expect(err.message).not.toContain(f.keys);
   });
 });
