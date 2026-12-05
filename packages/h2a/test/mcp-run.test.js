@@ -852,3 +852,24 @@ test("h2a_run accepts --model gemini-4-carbon on agy, refuses effort max for it,
     }
   });
 });
+
+test("h2a_run resume names one resume of an interactive session and replaces its settled launch", () => {
+  withWorkspace(({ workspaceRoot, workspace, storeRoot }) => {
+    const launches = [];
+    const server = createMcpServer({ root: storeRoot, workspaceRoot,
+      runExecutor: (req) => { launches.push(req.resume ?? "fresh"); return runtimeResult(req); } });
+    const fresh = request(workspace, { profile: "claude", headless: false });
+    assert.equal(server.callTool("h2a_run", fresh).state, "started");
+    const resumed = server.callTool("h2a_run", { ...fresh, resume: "r1" });
+    assert.equal(resumed.error, undefined);
+    assert.equal(server.callTool("h2a_run", { ...fresh, resume: "r1" }).state, "started");
+    assert.deepEqual(launches, ["fresh", "r1"], "the same resume reads its state, it never launches twice");
+    assert.match(server.callTool("h2a_run", { ...fresh, prompt: "other" }).error, /launch_arguments_conflict/);
+    const args = buildH2aRunInvocation(validateH2aRunRequest({ ...fresh, resume: "r2" }, workspaceRoot), "/opt/h2a/bin.js").args;
+    assert.ok(args.includes("--resume-named") && !args.includes("--resume"));
+    assert.ok(!buildH2aRunInvocation(validateH2aRunRequest(fresh, workspaceRoot), "/opt/h2a/bin.js").args.includes("--resume-named"));
+    for (const bad of [{ resume: true }, { resume: "not a token" }, { resume: "r3", headless: true }]) {
+      assert.match(server.callTool("h2a_run", { ...fresh, ...bad }).error, /'resume' names one resume/);
+    }
+  });
+});

@@ -46,6 +46,23 @@ test('should reserve before spawn, conflict on arguments and drain child/brief a
  }finally{fs.rmSync(f.directory,{recursive:true,force:true});}
 });
 
+test('should let a resume replace a settled launch of that name, and nothing else',async()=>{
+ const f=fixture();
+ try {
+  const request={name:'worker',workspace:f.directory,prompt:'brief'}, resume={...request,resume:'r1'};let spawns=0,release;
+  const started=()=>{spawns++;return {state:'started',ok:true,prompt:{delivered:true}};};
+  const pending=f.journal.launchAsync(request,async()=>{await new Promise(r=>{release=r;});return started();});
+  await assert.rejects(f.journal.launchAsync(resume,started),/launch_arguments_conflict/,'a launch still running is never replaced');
+  release(); const first=f.journal.memos()[0].launchId; await pending;
+  assert.equal(f.journal.launch(resume,started).state,'started'); assert.equal(spawns,2);
+  assert.equal(f.journal.memos().length,1); assert.notEqual(f.journal.memos()[0].launchId,first);
+  assert.equal(f.journal.launch(resume,started).state,'started'); assert.equal(spawns,2,'the same resume reads its state');
+  assert.equal((await f.journal.launchAsync({...resume,resume:'r2'},started)).state,'started'); assert.equal(spawns,3);
+  assert.throws(()=>f.journal.launch({...request,prompt:'other'},started),/launch_arguments_conflict/);
+  assert.equal(f.ledger.drain().complete,true);
+ }finally{fs.rmSync(f.directory,{recursive:true,force:true});}
+});
+
 test('should reconcile token-bound existing launch.json without a second spawn or brief',async()=>{
  const f=fixture();
  try {
