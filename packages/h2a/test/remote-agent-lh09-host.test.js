@@ -1013,7 +1013,8 @@ const ipcConnector = {
         lenBuf.writeUInt32BE(bytes.byteLength, 0);
         s.write(Buffer.concat([lenBuf, bytes]));
       },
-      close() { s.destroy(); }
+      close() { s.destroy(); },
+      abort() { s.destroy(); }
     };
   }
 };
