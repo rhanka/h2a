@@ -584,6 +584,8 @@ export class OperationLedger {
     const initialNames = Array.isArray(registry._initialJsonNames)
       ? registry._initialJsonNames
       : fs.readdirSync(this.directory).filter(n => n.endsWith('.json'));
+    // The startup listing has one name per root file: keep it only for this startup.
+    registry._initialJsonNames = undefined;
 
     if (options.skipAutoMigration) {
       if (initialNames.length <= SYNC_HYDRATE_FILE_CEILING) {
