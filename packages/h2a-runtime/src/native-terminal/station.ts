@@ -5904,8 +5904,10 @@ class Station {
       session.id === row.sessionId && session.status !== "failed" && session.status !== "unknown"));
     const hosts = ((this.#options.panel?.env ?? process.env).H2A_PANE_DOSSIER_HOSTS ?? "").split(",")
       .map((host) => host.trim().toLowerCase()).filter(Boolean);
+    // A question keeps its asker as the target: `chat:` is a link the pane cannot
+    // open, so reading it first would answer a question with `unresolved-ref`.
     const run = runDecisionAction(decisionTargetOf(
-      { ref: row.dossierLink, question: row.kind === "question", liveAsker: live ? row.sessionId : undefined },
+      { ref: row.kind === "question" ? undefined : row.dossierLink, question: row.kind === "question", liveAsker: live ? row.sessionId : undefined },
       { roots: root ? [root] : [], hosts: ["claude.ai", ...hosts], realpath: real },
     ), {
       view: (path) => {
