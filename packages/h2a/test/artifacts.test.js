@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   H2A_ARTIFACT_KINDS,
+  H2A_DEFAULT_MAX_SKEW_MS,
   H2A_POLICY_ADOPTION_MODES,
   isAmendment,
   isAuthority,
@@ -11,7 +12,8 @@ import {
   isEngagement,
   isMandate,
   isPolicy,
-  isSignature
+  isSignature,
+  validateMandate
 } from "../dist/index.js";
 
 test("H2A_ARTIFACT_KINDS contains the eight canonical kinds", () => {
@@ -151,6 +153,58 @@ test("isMandate rejects unknown roles", () => {
     }),
     false
   );
+});
+
+const MANDATE_BASE = {
+  kind: "MANDATE",
+  id: "mandate:exp-1",
+  instance: "alice@org",
+  role: "CONDUCTOR",
+  scope: "scope:engagement/ship-v1",
+  rights: ["sign"]
+};
+const T0 = Date.parse("2026-12-05T12:00:00.000Z");
+
+test("validateMandate accepts valid future RFC 3339 expiresAt (UTC and offset)", () => {
+  const futureUtc = { ...MANDATE_BASE, expiresAt: "2026-12-05T12:05:00.000Z" };
+  const futureOffset = { ...MANDATE_BASE, expiresAt: "2026-12-05T14:05:00+02:00" };
+  assert.deepEqual(validateMandate(futureUtc, { now: T0 }), { ok: true });
+  assert.equal(isMandate(futureUtc, { now: T0 }), true);
+  assert.deepEqual(validateMandate(futureOffset, { now: T0 }), { ok: true });
+  const justOutsideSkew = { ...MANDATE_BASE, expiresAt: new Date(T0 + H2A_DEFAULT_MAX_SKEW_MS + 1).toISOString() };
+  assert.deepEqual(validateMandate(justOutsideSkew, { now: T0 }), { ok: true });
+  const oneMsBefore = { ...MANDATE_BASE, expiresAt: new Date(T0 + 1).toISOString() };
+  assert.deepEqual(validateMandate(oneMsBefore, { now: T0, maxSkewMs: 0 }), { ok: true });
+});
+
+test("validateMandate refuses at expiry boundary (now >= expiresAt) and within clock skew", () => {
+  const atExpiry = { ...MANDATE_BASE, expiresAt: new Date(T0).toISOString() };
+  assert.deepEqual(validateMandate(atExpiry, { now: T0, maxSkewMs: 0 }), { ok: false, reason: "expired" });
+  assert.deepEqual(validateMandate(atExpiry, { now: T0 }), { ok: false, reason: "expired" });
+  assert.equal(isMandate(atExpiry, { now: T0 }), false);
+  const atSkew = { ...MANDATE_BASE, expiresAt: new Date(T0 + H2A_DEFAULT_MAX_SKEW_MS).toISOString() };
+  assert.deepEqual(validateMandate(atSkew, { now: T0 }), { ok: false, reason: "expired" });
+});
+
+test("validateMandate refuses after expiry", () => {
+  const past = { ...MANDATE_BASE, expiresAt: "2026-12-05T11:59:59.000Z" };
+  assert.deepEqual(validateMandate(past, { now: T0 }), { ok: false, reason: "expired" });
+  assert.equal(isMandate(past, { now: T0 }), false);
+});
+
+test("validateMandate refuses malformed RFC 3339 expiresAt and invalid clock (fail-closed)", () => {
+  for (const bad of ["not-a-date", "", "2026-12-05", "2026-12-05T12:00:00", "2026-02-30T00:00:00Z", "2026-12-05T12:00:00+25:00", 123, null]) {
+    assert.deepEqual(validateMandate({ ...MANDATE_BASE, expiresAt: bad }, { now: T0 }), { ok: false, reason: "invalid-expires-at" });
+    assert.equal(isMandate({ ...MANDATE_BASE, expiresAt: bad }, { now: T0 }), false);
+  }
+  const future = { ...MANDATE_BASE, expiresAt: "2026-12-05T12:05:00.000Z" };
+  assert.deepEqual(validateMandate(future, { now: Number.NaN }), { ok: false, reason: "invalid-clock" });
+  assert.deepEqual(validateMandate(future, { now: T0, maxSkewMs: -1 }), { ok: false, reason: "invalid-clock" });
+});
+
+test("validateMandate keeps absence contract when expiresAt is missing", () => {
+  assert.deepEqual(validateMandate(MANDATE_BASE, { now: T0 }), { ok: true });
+  assert.equal(isMandate(MANDATE_BASE, { now: T0 }), true);
 });
 
 test("isAuthority accepts an instance authority", () => {
