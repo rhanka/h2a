@@ -1976,12 +1976,12 @@ export function buildStructuredSessionWindowArgs(
   commandLine: string,
   agentPane: string,
   readiness: { readonly file: string; readonly nonce: string },
+  tempArgs: readonly string[] = [],
+  logFile?: string,
   envOptions?: {
     readonly sessionKey?: string | undefined;
     readonly sessionClass?: SessionClass | undefined;
   },
-  tempArgs: readonly string[] = [],
-  logFile?: string,
 ): string[] {
   const paneEnv = tmuxPaneEnvPrefix({
     excludeUnset: new Set([H2A_MCP_READY_FILE_ENV, H2A_MCP_READY_NONCE_ENV]),
@@ -2822,11 +2822,11 @@ export async function startH2aWindowVerified(
         commandLine,
         agentPane,
         challenge,
+        tmuxTempEnvironmentArgs(cwd, session),
+        sidecarLogPath(cwd, session),
         options.sessionKey
           ? { sessionKey: options.sessionKey, sessionClass: options.sessionClass }
           : undefined,
-        tmuxTempEnvironmentArgs(cwd, session),
-        sidecarLogPath(cwd, session),
       ),
       {
         encoding: "utf8",
