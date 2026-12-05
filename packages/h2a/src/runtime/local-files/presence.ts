@@ -6,7 +6,7 @@ import {
   withWriterMutationAsync
 } from '../handover/mutation.js';
 import { execFileSync } from "node:child_process";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import {
   closeSync,
   mkdirSync,
@@ -352,7 +352,8 @@ export function reapDeadInstancePresence(
   root: string,
   instance: string,
   keepSessionId: string,
-  isAlive: (pid: number) => boolean = defaultPidAlive
+  isAlive: (pid: number) => boolean = defaultPidAlive,
+  dryRun = false
 ): string[] {
   let all: H2ASession[];
   try {
@@ -368,7 +369,7 @@ export function reapDeadInstancePresence(
     if (typeof pid !== "number") continue;
     if (isAlive(pid)) continue;
     try {
-      if (deletePresenceIfCurrent(root, session)) reaped.push(session.sessionId);
+      if (dryRun || deletePresenceIfCurrent(root, session)) reaped.push(session.sessionId);
     } catch {
       // best-effort: a delete race is harmless (another booter reaped it)
     }
@@ -388,7 +389,8 @@ export function reapDeadInstancePresence(
  */
 export function reapAllDeadPresence(
   root: string,
-  isAlive: (pid: number) => boolean = defaultPidAlive
+  isAlive: (pid: number) => boolean = defaultPidAlive,
+  dryRun = false
 ): Array<{ sessionId: string; instance: string; pid: number }> {
   let all: H2ASession[];
   try {
@@ -402,12 +404,98 @@ export function reapAllDeadPresence(
     if (typeof pid !== "number") continue;
     if (isAlive(pid)) continue;
     try {
-      if (deletePresenceIfCurrent(root, session)) reaped.push({ sessionId: session.sessionId, instance: session.instance, pid });
+      if (dryRun || deletePresenceIfCurrent(root, session)) reaped.push({ sessionId: session.sessionId, instance: session.instance, pid });
     } catch {
       // best-effort
     }
   }
   return reaped;
+}
+
+type ReapedPresence = { sessionId: string; instance: string; pid: number };
+export type PresenceJanitorOptions = { limit?: number; budgetMs?: number; periodMs?: number; now?: () => number; isAlive?: (pid: number) => boolean };
+
+/**
+ * One bounded janitor slice: examines at most `limit` (default 50) presence
+ * files after the `after` cursor and deletes the dead-pid ones under ONE lock
+ * (the reapers above spawn two flocks per file), for at most `budgetMs` (default
+ * 25: a delete rescans the recipient hints). `next` is set while files remain. */
+export async function reapDeadPresenceBatch(
+  root: string,
+  options: PresenceJanitorOptions & { readonly after?: string | undefined } = {}
+): Promise<{ reaped: ReapedPresence[]; next?: string }> {
+  const { limit = 50, budgetMs = 25, after, isAlive = defaultPidAlive } = options;
+  const reaped: ReapedPresence[] = [];
+  let ids: string[];
+  let cut: string | undefined; // last file handled when the time budget ends the slice early
+  try {
+    ids = readdirSync(localStorePaths(root).presence).filter((e) => e.endsWith(".json")).map((e) => e.slice(0, -5)).sort();
+  } catch {
+    return { reaped };
+  }
+  const start = after === undefined ? 0 : ids.findIndex((id) => id > after);
+  const slice = start < 0 ? [] : ids.slice(start, start + limit);
+  const dead = slice.flatMap((id) => {
+    const session = readPresence(root, id);
+    const pid = (session as { pid?: number } | undefined)?.pid;
+    // A mirrored presence carries a REMOTE pid: never probe it locally.
+    return session && session.mirroredAt === undefined && typeof pid === "number" && !isAlive(pid) ? [{ id, session, pid }] : [];
+  });
+  try {
+    if (dead.length > 0) await withWriterMutationAsync(root, 'presence-janitor', () => {
+      const deadline = performance.now() + budgetMs;
+      for (const [index, { session, pid }] of dead.entries()) {
+        if (index > 0 && performance.now() > deadline) return void (cut = dead[index - 1]!.id);
+        // Re-read under exclusion: the snapshot is never delete authority.
+        if (JSON.stringify(readPresence(root, session.sessionId)) !== JSON.stringify(session)) continue;
+        deletePresenceUnfenced(root, session.sessionId);
+        reaped.push({ sessionId: session.sessionId, instance: session.instance, pid });
+      }
+    }, { timeoutMs: 2000, bothLocks: true });
+  } catch { /* best-effort: lock busy or admission closed; the next pass retries */ }
+  const next = cut ?? (start + limit < ids.length ? slice[slice.length - 1] : undefined);
+  return { reaped, ...(next !== undefined ? { next } : {}) };
+}
+
+/**
+ * One full pass in bounded slices, yielding to the event loop between them.
+ * Single runner per host: an atomic claim file per period slot (a dotfile no
+ * lister reads). Returns undefined when another runner holds the slot.
+ */
+export async function runPresenceJanitorPass(root: string, options: PresenceJanitorOptions = {}): Promise<number | undefined> {
+  const dir = localStorePaths(root).presence;
+  const claim = `.janitor-${Math.floor((options.now?.() ?? Date.now()) / (options.periodMs ?? 600_000))}`;
+  try {
+    writeFileSync(join(dir, claim), `${process.pid}\n`, { flag: "wx" });
+    for (const name of readdirSync(dir)) {
+      if (name.startsWith(".janitor-") && name !== claim) unlinkSync(join(dir, name));
+    }
+  } catch {
+    return undefined; // slot already claimed, or no presence directory
+  }
+  let total = 0;
+  for (let after: string | undefined, first = true; first || after !== undefined; first = false) {
+    if (!first) await new Promise((resume) => setImmediate(resume));
+    const batch = await reapDeadPresenceBatch(root, { ...options, after });
+    total += batch.reaped.length;
+    after = batch.next;
+  }
+  return total;
+}
+
+const presenceJanitors = new Set<string>();
+/** Automatic janitor, once per root and process: first pass 30 s after boot, then every 10 min. */
+export function startPresenceJanitor(root: string, options: PresenceJanitorOptions = {}): () => void {
+  const key = resolve(root);
+  if (presenceJanitors.has(key)) return () => {};
+  presenceJanitors.add(key);
+  const pass = () => void runPresenceJanitorPass(root, options).catch(() => undefined);
+  const timers = [setTimeout(pass, 30_000), setInterval(pass, options.periodMs ?? 600_000)];
+  for (const timer of timers) timer.unref();
+  return () => {
+    for (const timer of timers) clearTimeout(timer);
+    presenceJanitors.delete(key);
+  };
 }
 
 export async function reapDeadInstancePresenceAsync(
