@@ -55,6 +55,23 @@ export interface UiRenderModule {
   readonly tools: UiRenderTools;
 }
 
+// The vendored snapshot and its compiled validator are immutable once verified. A central hosts
+// one module per attached session: loading both again kept about 300 KB alive per session.
+let vendored: { readonly assets: UiRenderAssets; readonly validator: UiRenderValidator } | undefined;
+
+function vendoredDefaults(): { readonly assets: UiRenderAssets; readonly validator: UiRenderValidator } {
+  // A workspace overlay is a development seam whose files may change: never shared.
+  if (process.env["H2A_DS_ELEMENTS_WORKSPACE_DIR"]) {
+    const assets = loadUiRenderAssetsSync();
+    return { assets, validator: createUiRenderValidator({ assets }) };
+  }
+  if (vendored === undefined) {
+    const assets = loadUiRenderAssetsSync();
+    vendored = { assets, validator: createUiRenderValidator({ assets }) };
+  }
+  return vendored;
+}
+
 /**
  * Loads and verifies the vendored DS elements build (unless `assets` is
  * supplied) and binds the validator, resource handlers and tools to it.
@@ -62,8 +79,9 @@ export interface UiRenderModule {
 export function createUiRenderModule(
   options?: CreateUiRenderModuleOptions
 ): UiRenderModule {
-  const assets = options?.assets ?? loadUiRenderAssetsSync();
-  const validator = createUiRenderValidator({ assets });
+  const { assets, validator } = options?.assets !== undefined
+    ? { assets: options.assets, validator: createUiRenderValidator({ assets: options.assets }) }
+    : vendoredDefaults();
   const resourceOptions: CreateUiRenderResourcesOptions =
     options?.env !== undefined ? { assets, env: options.env } : { assets };
   return {
