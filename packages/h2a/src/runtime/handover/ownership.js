@@ -26,6 +26,12 @@ function readThreadCpuUsage(previous = undefined) {
 }
 
 const ARCHIVED_OPERATION_CACHE_MAX = 256;
+export const ARCHIVE_MAX_AGE_DAYS = 2;
+export const ARCHIVE_MAX_BYTES = 128 * 1024 * 1024;
+// The archive lives in tmpfs: one page per archived file, whatever its content.
+const ARCHIVE_FILE_BYTES = 4096;
+const ARCHIVE_PRUNE_SLICE = 256;
+const ARCHIVE_FAMILIES = ['operations', 'effects', 'generationEnds', 'ownerships', 'launches', 'wakes', 'checkpoints'];
 const MIGRATION_MAX_TRANSIENT_RETRIES = 6;
 const MIGRATION_RETRY_BASE_DELAY_MS = 10;
 const MIGRATION_RETRY_MAX_DELAY_MS = 500;
@@ -1756,6 +1762,83 @@ export class OperationLedger {
     };
 
     scheduleNext(null);
+  }
+
+  /**
+   * Bounded archive retention. Deletes archived operations and effects of the batches older than
+   * `maxAgeDays`, then of the oldest remaining batches while the archive exceeds `maxBytes`; the
+   * batch of the current UTC day is never pruned. Launch-delegation effects and every other family
+   * (launch memos and locations, generation ends, ownerships, wakes, checkpoints) are kept.
+   * Not reversible: a pruned record can neither be restored nor read back by operation id.
+   * One call deletes at most `limit` files; call it again while `done` is false.
+   * @param {{ now?: Date, maxAgeDays?: number, maxBytes?: number, limit?: number, lock?: { nonBlocking?: boolean } }} [options]
+   */
+  async pruneArchive({ now = new Date(), maxAgeDays = ARCHIVE_MAX_AGE_DAYS, maxBytes = ARCHIVE_MAX_BYTES, limit = ARCHIVE_PRUNE_SLICE, lock } = {}) {
+    const today = utcBatchDirName(now), cutoff = utcBatchDirName(new Date(now.getTime() - maxAgeDays * 86_400_000));
+    const overCap = () => (this.archivedOperations.size + this.archivedEffects.size) * ARCHIVE_FILE_BYTES > maxBytes;
+    let batches;
+    try { batches = fs.readdirSync(this.archiveDirectory).filter(d => /^batch-\d{8}$/.test(d) && d < today).sort(); }
+    catch (error) { if (error.code === 'ENOENT') return { removed: 0, done: true }; throw error; }
+    if (!batches.some(batch => batch < cutoff) && !overCap()) return { removed: 0, done: true };
+    let removed = 0, done = true;
+    await this.registry.withLockAsync(() => {
+      const gone = this._prunedNames ??= new Map();
+      for (const batch of batches) {
+        if (batch >= cutoff && !overCap()) break;
+        const batchPath = join(this.archiveDirectory, batch), present = new Set();
+        for (const name of fs.readdirSync(batchPath)) {
+          const effect = name.startsWith('effect-');
+          if (!effect && !name.startsWith('operation-')) continue;
+          let keep = removed >= limit;
+          if (keep) done = false;
+          else if (effect) {
+            try { keep = JSON.parse(fs.readFileSync(join(batchPath, name), 'utf8')).result?.type === 'launch-delegation'; }
+            catch { keep = true; }
+          }
+          if (keep) { present.add(name); continue; }
+          fs.rmSync(join(batchPath, name), { force: true });
+          removed++;
+        }
+        // Also drops names a manifest still lists after an interrupted pass.
+        for (const index of [this.archivedOperations, this.archivedEffects]) {
+          for (const [name, dir] of index) {
+            if (dir !== batch || present.has(name)) continue;
+            index.delete(name);
+            if (!gone.has(batch)) gone.set(batch, new Set());
+            gone.get(batch).add(name);
+          }
+        }
+        if (!done) break;
+      }
+      if (!done || gone.size === 0) return;
+      this.archivedOperationCache.clear();
+      this._rewriteManifestWithout(gone);
+      this._prunedNames = undefined;
+    }, lock);
+    return { removed, done };
+  }
+
+  _rewriteManifestWithout(gone) {
+    let text;
+    try { text = fs.readFileSync(this.manifestPath, 'utf8'); } catch (error) { if (error.code === 'ENOENT') return; throw error; }
+    const lines = [];
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue;
+      let record;
+      try { record = JSON.parse(line); } catch { continue; }
+      const names = record.reason === 'restore' ? undefined : gone.get(record.batchDir);
+      if (!names) { lines.push(line); continue; }
+      record.operations = (record.operations ?? []).filter(name => !names.has(name));
+      record.effects = (record.effects ?? []).filter(name => !names.has(name));
+      if (ARCHIVE_FAMILIES.some(family => record[family]?.length > 0)) lines.push(canonicalBytes(record).toString('utf8'));
+    }
+    const temporary = `${this.manifestPath}.${process.pid}.tmp`;
+    fs.writeFileSync(temporary, lines.map(line => `${line}\n`).join(''), { mode: 0o600, flush: true });
+    fs.renameSync(temporary, this.manifestPath);
+    fsyncDirectory(this.archiveDirectory);
+    const stat = fs.lstatSync(this.manifestPath, { bigint: true });
+    Object.assign(this, { manifestReadOffset: Number(stat.size), manifestDev: stat.dev, manifestIno: stat.ino,
+      lastManifestStamp: statStamp(stat) });
   }
 
   restoreArchive() {
