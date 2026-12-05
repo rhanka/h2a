@@ -19,8 +19,8 @@ export const PILOT_BACKOFF_MAX_MS = 60_000;
 export type PilotHttpsOptions = Readonly<{
   /** Bound once, origin only: https, or http on loopback. */
   server: string;
-  /** The station bearer for that server, read at each request; `undefined` when there is none to present. */
-  credential: () => string | undefined;
+  /** The station bearer for that server, read (and refreshed by its owner) at each request; `undefined` when there is none. */
+  credential: () => string | undefined | Promise<string | undefined>;
   fetch?: typeof fetch;
   sleep?: (ms: number, signal: AbortSignal) => Promise<unknown>;
 }>;
@@ -38,7 +38,7 @@ export function createPilotHttpsTransport(options: PilotHttpsOptions): LinkTrans
       const path = Object.hasOwn(PILOT_STATION_PATHS, frame.type) ? PILOT_STATION_PATHS[frame.type] : undefined;
       if (path === undefined) return { ok: false, reason: "unknown-frame" };
       if (failures > 0) await sleep(Math.min(PILOT_BACKOFF_MAX_MS, PILOT_BACKOFF_FIRST_MS * 2 ** (failures - 1)), closed.signal);
-      const token = closed.signal.aborted ? undefined : options.credential();
+      const token = closed.signal.aborted ? undefined : await Promise.resolve().then(options.credential).catch(() => undefined);
       if (!token) return fail("sign-in-required");
       const timeout = PILOT_REQUEST_TIMEOUT_MS + (frame.type === "claim" ? Math.min(PILOT_BACKOFF_MAX_MS, Math.max(0, frame.waitMs)) : 0);
       try {
