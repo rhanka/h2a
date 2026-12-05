@@ -415,7 +415,13 @@ export {
   isEngagement,
   isMandate,
   isPolicy,
-  isSignature
+  isSignature,
+  validateMandate
+} from "./artifacts.js";
+export type {
+  H2AMandateRejection,
+  H2AMandateValidation,
+  H2AMandateValidationOptions
 } from "./artifacts.js";
 export {
   H2A_AUTHORITY_MATRIX,
