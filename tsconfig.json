@@ -11,6 +11,9 @@
       "path": "./packages/agent-stats"
     },
     {
+      "path": "./packages/pane-core"
+    },
+    {
       "path": "./packages/h2a"
     },
     {
