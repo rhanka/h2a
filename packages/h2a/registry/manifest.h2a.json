@@ -1508,6 +1508,11 @@
             "type": "string",
             "description": "Absolute expected AGY Claude headless artifact path. Completion reports missing or unchanged output separately from captured logs."
           },
+          "resume": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "description": "Resume the session of this name on its recorded conversation instead of starting a fresh one (interactive only). The value names this resume: repeat it to read its state, change it to resume again. Refused when the name is unknown, has no recorded conversation or is ambiguous, and while that session is live."
+          },
           "bare": {
             "type": "boolean",
             "description": "Claude under the gateway only: true opts into bare mode (skips onboarding but strips Claude's native tools/hooks/skills); omitted or false keeps the native tools (the default)."

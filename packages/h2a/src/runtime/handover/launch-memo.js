@@ -33,15 +33,21 @@ export class LaunchJournal {
   operation(memo, kind) {
     return this.ledger.getOperation(`${memo.launchId}:${kind}`);
   }
+  // The same arguments read the launch again. A resume names a new launch of
+  // a settled session name and replaces its memo; any other change conflicts.
+  supersededMemo(path, request, initialArgumentsDigest) {
+    const old = readState(path, 'launchMemo');
+    if (!old) return undefined;
+    if (old.value.initialArgumentsDigest === initialArgumentsDigest) return { existing: this.reconcileMemo(old) };
+    if (!request.resume || !this.reconcileMemo(old).terminalResult) throw new Error('launch_arguments_conflict');
+    return readState(path, 'launchMemo');
+  }
   launch(request, execute) {
     const reserved = this.registry.withLock(() => {
       if (!/^[A-Za-z0-9_-]{1,64}$/.test(request.name)) throw new Error('launch_name_invalid');
-      const path = this.path(request.name), old = readState(path, 'launchMemo');
-      const initialArgumentsDigest = this.argumentsDigest(request);
-      if (old) {
-        if (old.value.initialArgumentsDigest !== initialArgumentsDigest) throw new Error('launch_arguments_conflict');
-        return { existing: this.reconcileMemo(old) };
-      }
+      const path = this.path(request.name), initialArgumentsDigest = this.argumentsDigest(request);
+      const old = this.supersededMemo(path, request, initialArgumentsDigest);
+      if (old?.existing) return old;
       this.registry.assertOwner(this.token);
       const launchId = randomUUID(), secret = randomUUID();
       const launchReceiptReference = relative(resolve(this.root), join(resolve(request.workspace), '.h2a', 'runs', request.name, 'launch.json'));
@@ -55,7 +61,7 @@ export class LaunchJournal {
         attachmentId: this.token.attachmentId, workspaceRoot: resolve(this.root), delegation: request.delegation ?? null };
       publishState(locPath, location, 'launchLocation');
       this.registry.recordLaunchLocation(locPath, location);
-      publishState(path, memo, 'launchMemo');
+      if (old) replaceState(path, memo, 'launchMemo', old); else publishState(path, memo, 'launchMemo');
       this.registry.recordLaunchMemo(path, memo);
       this.registry.bump();
       this.ledger.begin(this.token, `${launchId}:child`, 'child');
@@ -102,12 +108,9 @@ export class LaunchJournal {
   async launchAsync(request, execute) {
     const reserved = await this.registry.withLockAsync(() => {
       if (!/^[A-Za-z0-9_-]{1,64}$/.test(request.name)) throw new Error('launch_name_invalid');
-      const path = this.path(request.name), old = readState(path, 'launchMemo');
-      const initialArgumentsDigest = this.argumentsDigest(request);
-      if (old) {
-        if (old.value.initialArgumentsDigest !== initialArgumentsDigest) throw new Error('launch_arguments_conflict');
-        return { existing: this.reconcileMemo(old) };
-      }
+      const path = this.path(request.name), initialArgumentsDigest = this.argumentsDigest(request);
+      const old = this.supersededMemo(path, request, initialArgumentsDigest);
+      if (old?.existing) return old;
       this.registry.assertOwner(this.token);
       const launchId = randomUUID(), secret = randomUUID();
       const launchReceiptReference = relative(resolve(this.root), join(resolve(request.workspace), '.h2a', 'runs', request.name, 'launch.json'));
@@ -120,7 +123,7 @@ export class LaunchJournal {
         attachmentId: this.token.attachmentId, workspaceRoot: resolve(this.root), delegation: request.delegation ?? null };
       publishState(locPath, location, 'launchLocation');
       this.registry.recordLaunchLocation(locPath, location);
-      publishState(path, memo, 'launchMemo');
+      if (old) replaceState(path, memo, 'launchMemo', old); else publishState(path, memo, 'launchMemo');
       this.registry.recordLaunchMemo(path, memo);
       this.registry.bump();
       this.ledger.begin(this.token, `${launchId}:child`, 'child');
