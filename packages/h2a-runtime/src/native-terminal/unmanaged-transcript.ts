@@ -7,6 +7,9 @@ import { queryAgySteps, resolveAgyDatabase } from "./agy-transcript.js";
 import { inTranscriptStore, withTranscriptFile } from "./transcript-store.js";
 import { redactSecrets } from "../launch-context.js";
 import { readProcessStartTime } from "../proc-identity.js";
+import {
+  TRANSCRIPT_READERS, TurnLog, turnText, type TranscriptPort, type TranscriptReader, type TranscriptTurnV1,
+} from "../transcript/index.js";
 import { agentCliOfArgv, type UnmanagedLiveSession } from "./unmanaged-sessions.js";
 
 const MAX_BYTES = 256 * 1024;
@@ -27,7 +30,26 @@ type Source = Readonly<{
 }>;
 export type TranscriptTarget =
   | { process: UnmanagedLiveSession }
-  | { tool: string; cwd: string; conversationId: string; parentConversationId?: string };
+  | { tool: string; cwd: string; conversationId: string; parentConversationId?: string }
+  /** A registered session whose conversation ID is unknown: bound by workspace and start time. */
+  | { tool: string; cwd: string; startedAt: number };
+
+/**
+ * Target of a registered session. `h2a run` learns no conversation ID for
+ * Codex or Muse (they have no session hook), so such a run is bound by its
+ * workspace and enrollment time, the way an unmanaged process is.
+ */
+export function registeredTranscriptTarget(entry: Readonly<{
+  id: string; tool: string; cwd: string; source: string; enrolledAt: string; convId?: string; label?: string;
+}> | undefined): TranscriptTarget | null {
+  if (!entry) return null;
+  const startedAt = Date.parse(entry.enrolledAt);
+  const unresolved = entry.source === "run" && (!entry.convId || entry.convId === entry.label || entry.convId === entry.id);
+  if (unresolved && (entry.tool === "codex" || entry.tool === "muse") && Number.isFinite(startedAt)) {
+    return { tool: entry.tool, cwd: entry.cwd, startedAt };
+  }
+  return entry.convId ? { tool: entry.tool, cwd: entry.cwd, conversationId: entry.convId } : null;
+}
 
 export type TranscriptEnvironment = Readonly<{
   home: string;
@@ -129,6 +151,26 @@ function transcriptName(tool: string, path: string): boolean {
   return tool === "claude" && /^[a-z0-9][a-z0-9_-]*\.jsonl$/i.test(name);
 }
 
+/** A Codex sub-agent thread has its own rollout, and its header names the root session. */
+function codexChildRollout(path: string, roots: readonly string[]): boolean {
+  const meta = obj(header(path, roots).payload);
+  return typeof meta.id === "string" && typeof meta.session_id === "string" && meta.session_id !== meta.id;
+}
+
+/** Codex and Muse IDs are UUIDv7: their first 48 bits are the creation time in milliseconds. */
+function idTime(id: string | undefined): number | undefined {
+  const hex = /^([\da-f]{8})-([\da-f]{4})-7[\da-f]{3}-[\da-f]{4}-[\da-f]{12}$/i.exec(id ?? "");
+  return hex ? Number.parseInt(hex[1]! + hex[2]!, 16) : undefined;
+}
+
+/** Codex names the file after the conversation and Muse its directory: skip the others unread. */
+function namedFor(tool: string, path: string, id: string | undefined, started: number | undefined): boolean {
+  if (tool !== "codex" && tool !== "muse") return true;
+  if (id) return tool === "codex" ? basename(path).endsWith(`-${id}.jsonl`) : basename(dirname(path)) === id;
+  const born = idTime(tool === "codex" ? basename(path, ".jsonl").slice(-36) : basename(dirname(path)));
+  return born === undefined || started === undefined || Math.abs(born - started) <= MATCH_WINDOW_MS + 2_000;
+}
+
 function sourceAt(path: string, format: Source["format"], roots: readonly string[], viaProcessFd = false): Source | undefined {
   return withTranscriptFile(path, roots, (_fd, stat) => ({ path, format, roots, viaProcessFd, dev: stat.dev, ino: stat.ino }), viaProcessFd);
 }
@@ -164,6 +206,8 @@ function procSources(row: UnmanagedLiveSession, base: string, roots: readonly st
       if (transcriptName(row.tool, target) && inTranscriptStore(target, roots)) {
         // Claude may hold both the main transcript and a child's file open.
         if (row.tool === "claude" && !roots.includes(dirname(target))) return;
+        // One Codex process writes the root rollout and one per sub-agent thread.
+        if (row.tool === "codex" && codexChildRollout(target, roots)) return;
         if (row.tool === "muse" && !roots.some((root) => target.slice(root.length + 1).split("/").length === 5)) return;
         const candidate = sourceAt(path, sourceFormat(target), roots, true);
         if (!candidate) return;
@@ -208,7 +252,8 @@ function metadata(tool: string, path: string, roots: readonly string[]): { id?: 
     tool === "claude" ? (r) => typeof r.cwd === "string" && typeof r.sessionId === "string" : undefined);
   const payload = obj(record.payload ?? record.data ?? record.session);
   const meta = { ...record, ...payload };
-  const id = string(meta.session_id, meta.sessionId, meta.id);
+  // A Codex sub-agent header carries its own `id` and the root `session_id`.
+  const id = string(tool === "codex" ? meta.id : undefined, meta.session_id, meta.sessionId, meta.id);
   const cwd = string(meta.cwd, meta.workdir, meta.working_directory, meta.workingDirectory, meta.projectPath,
     meta.workspaceRoot, obj(meta.environment).working_directory, obj(meta.workspace).cwd) ??
     (isAgyChat(tool) ? headerProjectRoot(path, roots) : undefined);
@@ -317,11 +362,15 @@ function discover(
   const deadline = performance.now() + 110;
   const matches: Source[] = [];
   let complete = true;
+  // A name check costs no read, so a busy day of a dated store still fits.
+  const dated = tool === "codex" || tool === "muse";
+  const born = id ? idTime(id) : started;
   function consider(path: string): void {
     const info = metadata(tool, path, roots);
     if (info.cwd !== cwd) return;
     if (id ? info.id !== id : (started === undefined || info.started === undefined ||
         info.started < started - 1_000 || info.started > started + MATCH_WINDOW_MS)) return;
+    if (tool === "codex" && !id && codexChildRollout(path, roots)) return;
     const source = sourceAt(path, sourceFormat(path), roots);
     if (source) matches.push(isAgyChat(tool) && info.id ? { ...source, conversationId: info.id } : source);
   }
@@ -329,9 +378,11 @@ function discover(
     if (matches.length > 1 || !complete) return;
     complete = usingEntries(dir, (name, directory) => {
       const path = join(dir, name);
-      if (directory && depth > 0) visit(path, depth - 1);
-      else if (!directory && transcriptName(tool, path)) consider(path);
-    }, deadline) && complete;
+      if (directory && depth > 0) {
+        // A Muse session directory is named after its conversation: enter only one that can match.
+        if (tool !== "muse" || /^\d{2,4}$/.test(name) || namedFor(tool, join(path, "session.jsonl"), id, started)) visit(path, depth - 1);
+      } else if (!directory && transcriptName(tool, path) && namedFor(tool, path, id, started)) consider(path);
+    }, deadline, dated ? 16_384 : 2_048) && complete;
   }
 
   if (tool === "claude" && parentId && id && SAFE_ID.test(parentId) && SAFE_ID.test(id)) {
@@ -348,8 +399,8 @@ function discover(
   } else {
     for (const root of roots) {
       if (tool === "claude" && id) consider(join(root, `${id}.jsonl`));
-      else if ((tool === "codex" || tool === "muse") && !id && started !== undefined && basename(root) === "sessions") {
-        for (const day of dateDirectories(started)) visit(join(root, day), 1);
+      else if (dated && born !== undefined && basename(root) === "sessions") {
+        for (const day of dateDirectories(born)) visit(join(root, day), 1);
       } else if (id || tool !== "codex" || basename(root) !== "archived_sessions") {
         visit(root, tool === "claude" ? 0 : 4);
       }
@@ -364,6 +415,9 @@ function discover(
 function lookup(target: TranscriptTarget, options: TranscriptEnvironment): { source?: Source; reason: string } {
   const agyRoot = join(options.home, ".gemini", "antigravity-cli");
   if (!("process" in target)) {
+    if ("startedAt" in target) {
+      return discover(rootsFor(target.tool, target.cwd, options), target.tool, target.cwd, undefined, target.startedAt);
+    }
     if (!SAFE_ID.test(target.conversationId)) return { reason: "no verified conversation ID" };
     if (target.tool === "agy") {
       const db = resolveAgyDatabase(agyRoot, target.cwd, target.conversationId, undefined);
@@ -493,28 +547,30 @@ type Tail = {
   pending: Buffer;
   skipLine: boolean;
   proof: Buffer;
-  messages: string[];
+  log: TurnLog;
   privateKey: boolean;
   conversation?: string;
 };
 
+/** A provider without a reader still yields text lines: keep their role, show the rest as is. */
 function appendMessage(tail: Tail, line: string): void {
-  const clean = transcriptText(line).trim().slice(0, 8_192);
-  if (clean) tail.messages.push(clean);
+  const [, label, text] = /^(User|Assistant) · ([\s\S]*)$/.exec(line) ?? [];
+  tail.log.push({ turn: label ? { role: label === "User" ? "user" : "assistant", text: text ?? "" } : { role: "output", text: line } });
 }
 
-function appendLine(tail: Tail, line: string, source: Source): void {
+function appendLine(tail: Tail, line: string, source: Source, reader: TranscriptReader | undefined): void {
   const record = parse(line);
   if (record) {
     if (source.conversationId && typeof record.sessionId === "string") tail.conversation = record.sessionId;
     if (source.conversationId && tail.conversation !== source.conversationId) return;
-    for (const line of messages(record)) appendMessage(tail, line);
+    if (reader) for (const event of reader.parse(record)) tail.log.push(event);
+    else for (const line of messages(record)) appendMessage(tail, line);
     return;
   }
   if (source.format !== "stdout" || /^\s*[\[{]/.test(line)) return;
   if (/-----BEGIN [^-]*PRIVATE KEY-----/.test(line)) {
     tail.privateKey = !/-----END [^-]*PRIVATE KEY-----/.test(line);
-    tail.messages.push("«redacted»");
+    appendMessage(tail, "«redacted»");
   } else if (tail.privateKey || /-----END [^-]*PRIVATE KEY-----/.test(line)) {
     if (/-----END [^-]*PRIVATE KEY-----/.test(line)) tail.privateKey = false;
   } else {
@@ -523,10 +579,10 @@ function appendLine(tail: Tail, line: string, source: Source): void {
 }
 
 function emptyTail(): Tail {
-  return { offset: 0, mtime: -1, pending: Buffer.alloc(0), proof: Buffer.alloc(0), skipLine: false, messages: [], privateKey: false };
+  return { offset: 0, mtime: -1, pending: Buffer.alloc(0), proof: Buffer.alloc(0), skipLine: false, log: new TurnLog(transcriptText, MAX_MESSAGES), privateKey: false };
 }
 
-function readTail(fd: number, stat: Stats, source: Source, before: Tail): Tail {
+function readTail(fd: number, stat: Stats, source: Source, before: Tail, reader?: TranscriptReader): Tail {
   const { format } = source;
   if (stat.size === before.offset && stat.mtimeMs === before.mtime) return before;
   if (format === "json" && stat.size > MAX_BYTES) return { ...emptyTail(), offset: stat.size, mtime: stat.mtimeMs };
@@ -535,7 +591,7 @@ function readTail(fd: number, stat: Stats, source: Source, before: Tail): Tail {
     textAt(fd, before.offset - before.proof.length, before.proof.length).equals(before.proof);
   const start = append ? before.offset : Math.max(0, stat.size - MAX_BYTES);
   const bytes = textAt(fd, start, stat.size - start);
-  const tail = append ? { ...before, messages: [...before.messages] } : emptyTail();
+  const tail = append ? { ...before } : emptyTail(); // an append extends the same turn log
   tail.offset = start + bytes.length;
   tail.mtime = stat.mtimeMs;
   tail.proof = textAt(fd, Math.max(0, tail.offset - 64), Math.min(64, tail.offset));
@@ -546,14 +602,13 @@ function readTail(fd: number, stat: Stats, source: Source, before: Tail): Tail {
     let cursor = 0;
     let skipLine = tail.skipLine || start > 0 && !append;
     for (let end = buffer.indexOf(10); end >= 0; end = buffer.indexOf(10, cursor)) {
-      if (!skipLine) appendLine(tail, buffer.subarray(cursor, end).toString("utf8"), source);
+      if (!skipLine) appendLine(tail, buffer.subarray(cursor, end).toString("utf8"), source, reader);
       skipLine = false;
       cursor = end + 1;
     }
     tail.pending = buffer.length - cursor <= MAX_BYTES ? buffer.subarray(cursor) : Buffer.alloc(0);
     tail.skipLine = skipLine || buffer.length - cursor > MAX_BYTES;
   }
-  tail.messages = tail.messages.slice(-MAX_MESSAGES);
   return tail;
 }
 
@@ -562,6 +617,7 @@ export class UnmanagedTranscript {
   #source: Source | undefined;
   #tail = emptyTail();
   #last: readonly string[] = [];
+  #turns: readonly TranscriptTurnV1[] = [];
   #nextLookup = 0;
   #reason = "waiting for a local transcript";
   #agyStamp = "";
@@ -569,6 +625,11 @@ export class UnmanagedTranscript {
   #agyLastIndex = 0;
 
   constructor(readonly target: TranscriptTarget, readonly options: TranscriptEnvironment) {}
+
+  /** Neutral turns of the same conversation, oldest first; `messages` is their text, newest first. */
+  get turns(): readonly TranscriptTurnV1[] { return this.#turns; }
+  get revision(): number { return this.#tail.log.revision; }
+  get located(): boolean { return this.#source !== undefined; }
 
   refresh(now: number): { messages: readonly string[]; reason: string } {
     const processRow = "process" in this.target ? this.target.process : undefined;
@@ -585,14 +646,18 @@ export class UnmanagedTranscript {
       if (source.format === "agy-db") return this.#refreshAgy(source, valid);
       const next = withTranscriptFile(source.path, source.roots, (fd, stat) => {
         if (stat.dev !== source.dev || stat.ino !== source.ino || !valid()) return undefined;
-        return readTail(fd, stat, source, this.#tail);
+        const tool = "process" in this.target ? this.target.process.tool : this.target.tool;
+        return readTail(fd, stat, source, this.#tail, TRANSCRIPT_READERS[tool]);
       }, source.viaProcessFd);
       if (next && valid()) {
         if (next !== this.#tail) {
           this.#tail = next;
-          if (next.messages.length) this.#last = [...next.messages].reverse();
+          if (next.log.turns.length) {
+            this.#turns = [...next.log.turns];
+            this.#last = this.#turns.map(turnText).reverse();
+          }
         }
-        return { messages: this.#last, reason: next.messages.length ? "" : "no readable messages yet" };
+        return { messages: this.#last, reason: next.log.turns.length ? "" : "no readable messages yet" };
       }
       this.#source = undefined;
       this.#tail = emptyTail();
@@ -631,4 +696,28 @@ export class UnmanagedTranscript {
     }
     return { messages: this.#last, reason: this.#agySteps.size ? "" : "no readable messages yet" };
   }
+}
+
+/** `TranscriptPort` over the local stores. A handle keeps one tail reader until it is closed. */
+export function localTranscriptPort(options: TranscriptEnvironment, now: () => number = Date.now): TranscriptPort<TranscriptTarget> {
+  const readers = new Map<string, UnmanagedTranscript>();
+  let count = 0;
+  return {
+    locate(ref) {
+      const reader = new UnmanagedTranscript(ref, options);
+      const { reason } = reader.refresh(now());
+      if (!reader.located) return { unavailable: reason };
+      const handle = { id: `local-${count += 1}`, provider: "process" in ref ? ref.process.tool : ref.tool };
+      readers.set(handle.id, reader);
+      return handle;
+    },
+    read(handle, cursor) {
+      const reader = readers.get(handle.id);
+      if (!reader) return { unavailable: "transcript handle closed" };
+      const { reason } = reader.refresh(now());
+      if (!reader.located) return { unavailable: reason };
+      return { turns: cursor === reader.revision ? [] : reader.turns, evidence: [], cursor: reader.revision };
+    },
+    close(handle) { readers.delete(handle.id); },
+  };
 }

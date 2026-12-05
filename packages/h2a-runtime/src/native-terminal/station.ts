@@ -179,7 +179,7 @@ import {
 import { TerminalUndoRegistry } from "./attach-recovery.js";
 import { TransitionKeystrokeFilter } from "./transition-input.js";
 import { isUnmanagedSessionId } from "./unmanaged-sessions.js";
-import { UnmanagedTranscript, type TranscriptTarget } from "./unmanaged-transcript.js";
+import { registeredTranscriptTarget, UnmanagedTranscript, type TranscriptTarget } from "./unmanaged-transcript.js";
 import { UnmanagedTranscriptView } from "./unmanaged-transcript-view.js";
 import {
   createBoundedSttySpawn,
@@ -5869,8 +5869,9 @@ class Station {
     const registry = loadRegistry(this.#options.panel?.snapshotOptions?.registryPath);
     if (registry.state !== "ok" || !child) return undefined;
     const entries = registry.entries;
-    const worker = entries.find((entry) => entry.id === childId);
-    if (worker?.convId) return { tool: worker.tool, cwd: worker.cwd, conversationId: worker.convId };
+    // A delegated Codex or Muse worker has no conversation ID: same binding as its session row.
+    const worker = registeredTranscriptTarget(entries.find((entry) => entry.id === childId));
+    if (worker) return worker;
     if (child.tool !== "claude" || child.origin !== "h2a-subagent") return undefined;
     const parents = entries.filter((entry) => entry.tmuxSession === parentId && entry.convId);
     const parent = parents[0];

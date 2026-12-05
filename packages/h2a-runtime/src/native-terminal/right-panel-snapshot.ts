@@ -122,7 +122,9 @@ import {
   sharedUnmanagedScanCache,
   type UnmanagedSessionProbe,
 } from "./unmanaged-sessions.js";
-import { claudeSubagentEvidence, claudeSubagentMeta, type TranscriptEnvironment, type TranscriptTarget } from "./unmanaged-transcript.js";
+import {
+  claudeSubagentEvidence, claudeSubagentMeta, registeredTranscriptTarget, type TranscriptEnvironment, type TranscriptTarget,
+} from "./unmanaged-transcript.js";
 import { orderChildren, subagentDisplayName, subagentLifecycle } from "../pane-core/sessions.js";
 import {
   buildRightPanelSnapshot,
@@ -3189,7 +3191,7 @@ export function resolveUnmanagedRows(args: {
 }
 
 function registeredConversation(entry: RegistryEntry | undefined): TranscriptTarget | null {
-  return entry?.convId ? { tool: entry.tool, cwd: entry.cwd, conversationId: entry.convId } : null;
+  return registeredTranscriptTarget(entry);
 }
 
 /** Exported for tests: the Claude subagent rows of one parent conversation. */

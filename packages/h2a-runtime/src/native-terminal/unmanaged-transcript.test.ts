@@ -4,8 +4,11 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import type { TranscriptHandleV1, TranscriptPageV1 } from "../transcript/index.js";
 import { localClaudeChildren } from "./right-panel-snapshot.js";
-import { claudeSubagentEvidence, UnmanagedTranscript, transcriptText } from "./unmanaged-transcript.js";
+import {
+  claudeSubagentEvidence, localTranscriptPort, registeredTranscriptTarget, UnmanagedTranscript, transcriptText,
+} from "./unmanaged-transcript.js";
 import { agentCliOfArgv } from "./unmanaged-sessions.js";
 
 const started = Date.UTC(2026, 1, 5, 12);
@@ -98,7 +101,9 @@ describe("unmanaged transcript sources", () => {
     expect(initial.messages[0]).toBe("Assistant · Orchard checked");
     expect(initial.messages.at(-1)).toBe("User · Check the orchard");
     expect(initial.messages.some((entry) => entry.includes("Tool · inspect"))).toBe(true);
-    expect(initial.messages.join("\n")).not.toContain("private tool argument");
+    // A provider with a neutral reader shows the main argument of a call, scrubbed and cut.
+    expect(initial.messages.join("\n").includes("private tool argument")).toBe(tool === "claude" || tool === "codex");
+    expect(reader.turns.at(-1)).toMatchObject({ role: "assistant", text: "Orchard checked" });
     expect(reader.refresh(1_100).messages).toBe(initial.messages);
     const later = JSON.stringify(data.later);
     appendFileSync(data.path, later.slice(0, -2));
@@ -212,6 +217,94 @@ describe("unmanaged transcript sources", () => {
     expect(reader.refresh(3_000)).toEqual({
       messages: ["User · one"], reason: "process exited or its identity could not be verified",
     });
+  });
+
+  it("binds a Codex process to its root rollout while its sub-agent rollouts are open", () => {
+    const { base, cwd, home, reader } = fixture("codex");
+    const rollout = (id: string, time: string, text: string) => {
+      const path = join(home, ".codex/sessions/2026/02/05", `rollout-2026-02-05T12-00-01-${id}.jsonl`);
+      write(path, jsonl(
+        { type: "session_meta", payload: { id, session_id: "root-a", cwd, timestamp: time } },
+        { type: "response_item", payload: { type: "message", role: "assistant", content: text } },
+      ));
+      return path;
+    };
+    // The root session began before this process (a resumed run): only its open descriptor binds it.
+    const open = [rollout("root-a", new Date(started - 60_000).toISOString(), "Root thread"), rollout("child-b", timestamp, "Sub-agent thread")];
+    mkdirSync(join(base, "fd"));
+    open.forEach((path, index) => {
+      symlinkSync(path, join(base, "fd", String(index + 7)));
+      write(join(base, "fdinfo", String(index + 7)), "flags:\t0102001\n");
+    });
+    expect(reader.refresh(0)).toEqual({ messages: ["Assistant · Root thread"], reason: "" });
+    // By conversation ID the file name selects the rollout; a child header repeats the root session ID.
+    const byId = (conversationId: string) => new UnmanagedTranscript({ tool: "codex", cwd, conversationId }, { home }).refresh(0);
+    expect(byId("root-a")).toEqual({ messages: ["Assistant · Root thread"], reason: "" });
+    expect(byId("child-b").messages).toEqual(["Assistant · Sub-agent thread"]);
+  });
+
+  it("finds a dated Codex or Muse conversation from the creation time in its ID", () => {
+    const { cwd, home } = fixture("codex");
+    const born = started + 1_500;
+    const id = `${born.toString(16).padStart(12, "0").replace(/^(.{8})/, "$1-")}-7000-8000-00000000000a`;
+    const meta = { type: "session_meta", payload: { id, session_id: id, cwd, timestamp } };
+    const say = (text: string) => ({ type: "response_item", payload: { type: "message", role: "assistant", content: text } });
+    write(join(home, ".codex/sessions/2026/02/05", `rollout-2026-02-05T12-00-01-${id}.jsonl`), jsonl(meta, say("Dated rollout")));
+    // Another day is never opened: the ID already names the day of the conversation.
+    write(join(home, ".codex/sessions/2025/01/01", `rollout-2025-01-01T00-00-00-${id}.jsonl`), jsonl(meta, say("Stale copy")));
+    expect(new UnmanagedTranscript({ tool: "codex", cwd, conversationId: id }, { home }).refresh(0))
+      .toEqual({ messages: ["Assistant · Dated rollout"], reason: "" });
+    write(join(home, ".local/share/muse/sessions/2026/02/05", id, "session.jsonl"), jsonl(
+      { payload_type: "runtime.session.metadata", stream: { id }, recorded_at: born * 1_000, payload: { record: { workspace_root: cwd } } },
+      { payload_type: "runtime.session", payload: { event: { kind: "assistant_message_committed", text: "Dated session" } } },
+    ));
+    expect(new UnmanagedTranscript({ tool: "muse", cwd, conversationId: id }, { home }).refresh(0).messages).toEqual(["Assistant · Dated session"]);
+  });
+
+  it("binds a registered Muse run without a conversation ID to its workspace and enrollment time", () => {
+    const { cwd, home } = fixture("muse");
+    const session = (id: string, root: string, at: number) => write(
+      join(home, ".local/share/muse/sessions/2026/02/05", id, "session.jsonl"), jsonl(
+        { payload_type: "runtime.session.metadata", stream: { id }, recorded_at: at * 1_000, payload: { record: { workspace_root: root } } },
+        { payload_type: "runtime.session", payload: { event: { kind: "assistant_message_committed", text: `Session ${id}` } } },
+      ));
+    session("elsewhere", home, started + 1_500);
+    session("earlier", cwd, started - 60_000);
+    // The run recorded its label in place of a conversation ID: the row read "conversation not resolved".
+    const entry = { id: "h2a-orchard", tool: "muse", cwd, source: "run", label: "orchard", convId: "orchard", enrolledAt: new Date(started).toISOString() };
+    const target = registeredTranscriptTarget(entry)!;
+    expect(target).toEqual({ tool: "muse", cwd, startedAt: started });
+    expect(new UnmanagedTranscript(target, { home }).refresh(0).reason).toMatch(/no verified/);
+    session("orchard-run", cwd, started + 1_500);
+    expect(new UnmanagedTranscript(target, { home }).refresh(0).messages).toEqual(["Assistant · Session orchard-run"]);
+    // A resolved ID keeps the ID target; a provider with a session hook is never bound by time.
+    expect(registeredTranscriptTarget({ ...entry, convId: "orchard-run" })).toEqual({ tool: "muse", cwd, conversationId: "orchard-run" });
+    expect(registeredTranscriptTarget({ ...entry, source: "scan", convId: "h2a-orchard" })).toEqual({ tool: "muse", cwd, conversationId: "h2a-orchard" });
+    expect(registeredTranscriptTarget({ id: "h2a-orchard", tool: "claude", cwd, source: "run", enrolledAt: entry.enrolledAt })).toBeNull();
+    expect(registeredTranscriptTarget(undefined)).toBeNull();
+  });
+
+  it("serves the same turns through the transcript port", () => {
+    const { cwd, home, slug } = fixture("claude");
+    const path = join(home, ".claude/projects", slug, "orchard.jsonl");
+    const port = localTranscriptPort({ home }, () => 0);
+    const ref = { tool: "claude", cwd, conversationId: "orchard" };
+    expect(port.locate(ref)).toEqual({ unavailable: "no verified local transcript or readable stdout file" });
+    write(path, jsonl(
+      { type: "user", sessionId: "orchard", cwd, message: { role: "user", content: "Check the orchard" } },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "ls orchard" } }] } },
+    ));
+    const handle = port.locate(ref) as TranscriptHandleV1;
+    expect(handle.provider).toBe("claude");
+    const first = port.read(handle) as TranscriptPageV1;
+    expect(first.turns).toEqual([{ role: "user", text: "Check the orchard" }, { role: "tool", tool: { name: "Bash", argument: "ls orchard" } }]);
+    expect(port.read(handle, first.cursor)).toEqual({ turns: [], evidence: [], cursor: first.cursor });
+    appendFileSync(path, jsonl({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "cedar" }] } }));
+    const second = port.read(handle, first.cursor) as TranscriptPageV1;
+    expect(second.cursor).toBeGreaterThan(first.cursor);
+    expect(second.turns[1]).toEqual({ role: "tool", tool: { name: "Bash", argument: "ls orchard", resultSummary: "cedar" } });
+    port.close(handle);
+    expect(port.read(handle)).toEqual({ unavailable: "transcript handle closed" });
   });
 
   it("uses a verified Claude PID sidecar to resume a much older session", () => {
