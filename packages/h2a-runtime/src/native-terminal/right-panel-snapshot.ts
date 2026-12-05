@@ -122,7 +122,10 @@ import {
   sharedUnmanagedScanCache,
   type UnmanagedSessionProbe,
 } from "./unmanaged-sessions.js";
-import { claudeSubagentTranscripts, registeredTranscriptTarget, type TranscriptEnvironment, type TranscriptTarget } from "./unmanaged-transcript.js";
+import {
+  claudeSubagentEvidence, claudeSubagentMeta, registeredTranscriptTarget, type TranscriptEnvironment, type TranscriptTarget,
+} from "./unmanaged-transcript.js";
+import { orderChildren, subagentDisplayName, subagentLifecycle } from "../pane-core/sessions.js";
 import {
   buildRightPanelSnapshot,
   classifyDossierRef,
@@ -3191,16 +3194,22 @@ function registeredConversation(entry: RegistryEntry | undefined): TranscriptTar
   return registeredTranscriptTarget(entry);
 }
 
-function localClaudeChildren(
+/** Exported for tests: the Claude subagent rows of one parent conversation. */
+export function localClaudeChildren(
   tool: string | undefined, cwd: string | undefined, convId: string | undefined,
-  process: RightPanelSession["unmanagedProcess"], options: TranscriptEnvironment,
+  process: RightPanelSession["unmanagedProcess"], options: TranscriptEnvironment, nowMs: number,
 ): RightPanelDelegatedChild[] {
   if (tool !== "claude" || !cwd) return [];
-  return claudeSubagentTranscripts(cwd, convId, process, options).map((target) => ({
-    id: `claude-subagent:${target.parentConversationId}:${target.conversationId}`,
-    label: `Claude · ${target.conversationId.slice(0, 10)}`,
-    tool: "claude", state: "registered", origin: "claude-subagent", transcriptTarget: target,
-  }));
+  return orderChildren(claudeSubagentEvidence(cwd, convId, process, options), nowMs).map(({ target, lastProgressAt }) => {
+    const meta = claudeSubagentMeta(target, options);
+    const name = { description: missionText(meta.description)?.slice(0, 80), agentType: missionText(meta.agentType)?.slice(0, 40) };
+    return {
+      id: `claude-subagent:${target.parentConversationId}:${target.conversationId}`,
+      label: subagentDisplayName(name, target.conversationId),
+      tool: "claude", state: subagentLifecycle({ lastProgressAt }, nowMs).lifecycle === "live" ? "registered" : "done",
+      origin: "claude-subagent", transcriptTarget: target,
+    };
+  });
 }
 
 function missionText(value: string | undefined): string | undefined {
@@ -3676,7 +3685,7 @@ export async function buildLiveRightPanelSnapshot(
               hasActiveDelegationCandidates: live !== undefined && consultHasDelegationCandidates,
               roleBySessionId: consultRoles.roleBySessionId,
           });
-          deleg.children.push(...localClaudeChildren(live?.tool ?? registeredParent?.tool, registeredParent?.cwd, convId, undefined, { home, env }));
+          deleg.children.push(...localClaudeChildren(live?.tool ?? registeredParent?.tool, registeredParent?.cwd, convId, undefined, { home, env }, nowMs));
           consultDelegBySession.set(convId, deleg);
         }
         // Delegated workers of the unpinned live sessions stay folded under
@@ -3684,7 +3693,7 @@ export async function buildLiveRightPanelSnapshot(
         for (const u of unpinnedLive) {
           const process = u.row.unmanagedProcess;
           const cwd = process?.cwd ?? (u.registryId ? consultRegistryById.get(u.registryId)?.cwd : undefined);
-          const children = localClaudeChildren(u.row.tool, cwd, u.convId, process, { home, env });
+          const children = localClaudeChildren(u.row.tool, cwd, u.convId, process, { home, env }, nowMs);
           const deleg = u.row.unmanaged === true ? { children, degraded: false } : projectChildrenForConductor({
             parentSessionId: u.row.id,
             ...(u.convId !== undefined ? { parentConversationId: u.convId } : {}),
@@ -4470,7 +4479,7 @@ export async function buildLiveRightPanelSnapshot(
       { children: RightPanelDelegatedChild[]; degraded: boolean; degradedReason?: string }
     >();
     for (const c of liveCandidates) {
-      const children = localClaudeChildren(c.tool, c.cwd, c.convId, c.unmanagedProcess, { home, env });
+      const children = localClaudeChildren(c.tool, c.cwd, c.convId, c.unmanagedProcess, { home, env }, nowMs);
       const projected = c.unmanaged === true ? { children, degraded: false } : projectChildrenForConductor({
         parentSessionId: c.id,
         parentConversationId: c.convId,

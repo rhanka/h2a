@@ -1,12 +1,13 @@
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import type { TranscriptHandleV1, TranscriptPageV1 } from "../transcript/index.js";
+import { localClaudeChildren } from "./right-panel-snapshot.js";
 import {
-  claudeSubagentTranscripts, localTranscriptPort, registeredTranscriptTarget, UnmanagedTranscript, transcriptText,
+  claudeSubagentEvidence, localTranscriptPort, registeredTranscriptTarget, UnmanagedTranscript, transcriptText,
 } from "./unmanaged-transcript.js";
 import { agentCliOfArgv } from "./unmanaged-sessions.js";
 
@@ -119,9 +120,27 @@ describe("unmanaged transcript sources", () => {
     expect(reader.refresh(0).messages).toEqual([]);
     write(path, jsonl({ agentId: "child-a", sessionId: "parent-a", cwd, type: "user", message: { content: "Inspect draft" } }));
     expect(reader.refresh(1_000).messages).toEqual(["User · Inspect draft"]);
-    expect(claudeSubagentTranscripts(cwd, "parent-a", undefined, { home })).toEqual([
+    expect(claudeSubagentEvidence(cwd, "parent-a", undefined, { home }).map((child) => child.target)).toEqual([
       { tool: "claude", cwd, parentConversationId: "parent-a", conversationId: "child-a" },
     ]);
+  });
+
+  it("names Claude subagent rows from their meta file and keeps the live one ahead of the cap", () => {
+    const { cwd, home, slug } = fixture("claude");
+    const dir = join(home, ".claude/projects", slug, "parent-a/subagents");
+    const child = (id: string, ageMs: number, meta?: object) => {
+      write(join(dir, `agent-${id}.jsonl`), "");
+      utimesSync(join(dir, `agent-${id}.jsonl`), new Date(started - ageMs), new Date(started - ageMs));
+      if (meta) write(join(dir, `agent-${id}.meta.json`), JSON.stringify(meta));
+    };
+    for (let index = 0; index < 70; index += 1) child(`closed${index}`, 3_600_000 + index * 1_000);
+    child("zz-live", 60_000, { agentType: "Explore", description: "Map the\u001borchard", toolUseId: "toolu_fixture" });
+    symlinkSync(join(dir, "agent-zz-live.jsonl"), join(dir, "agent-linked.jsonl"));
+    const rows = localClaudeChildren("claude", cwd, "parent-a", undefined, { home }, started);
+    expect(rows).toHaveLength(64);
+    expect(rows[0]).toMatchObject({ label: "sub · Map the orchard · Explore", state: "registered", transcriptTarget: { conversationId: "zz-live" } });
+    expect(rows[1]).toMatchObject({ label: "sub · closed0", state: "done" });
+    expect(rows.some((row) => row.label.includes("linked"))).toBe(false);
   });
 
   it("stops showing a legacy Antigravity log when another conversation begins in the same file", () => {
