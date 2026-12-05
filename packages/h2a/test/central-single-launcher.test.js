@@ -3,8 +3,18 @@ import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { currentIdentity, prepareAuthority } from "../dist/runtime/handover/admission.js";
+import { acquirePreclaim } from "../dist/runtime/handover/authority.js";
+import { launchCentral } from "../dist/runtime/handover/launch.js";
+import { physicalPrefixForEntry } from "../dist/runtime/handover/selection.js";
+import { publishState, replaceState } from "../dist/runtime/handover/state.js";
+import { markerDirectory } from "../dist/runtime/mcp-central-discovery.js";
 import { startCentralMcpServer } from "../dist/runtime/mcp-central.js";
 import { ensureCentralForRoot } from "../dist/runtime/mcp-central-start.js";
+
+const entryPath = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
+const physicalPrefix = physicalPrefixForEntry(entryPath) ?? fileURLToPath(new URL("..", import.meta.url));
 
 const linux = process.platform === "linux" ? {} : { skip: "Linux single-launcher authority profile" };
 
@@ -76,4 +86,74 @@ test("R3: dead owner marker plus 10 concurrent bridges performs exactly 1 launch
   assert.equal(gens.size, 1, "all 10 bridges must converge on the single launched central");
   assert.notEqual(markers[0].generation, deadMarker.generation);
   assert.equal(markers[0].pid, spawnedPid);
+});
+
+test("R3: exhausted startup budget performs 0 spawns and throws typed error", { ...linux, timeout: 30_000 }, async (t) => {
+  const lab = mkLab(t);
+  const directory = markerDirectory({ runtimeBase: lab.runtimeBase, env: lab.env });
+  const identity = currentIdentity();
+  const authority = await prepareAuthority({ directory, root: lab.root, physicalPrefix, frame: identity });
+  const slotPath = join(authority.stateDirectory, "startup-reservation.json");
+  publishState(slotPath, {
+    schemaVersion: 1, revision: 1, starterIdentity: identity, candidateIdentity: null,
+    entrypoint: entryPath, createdAt: Date.now(), state: "RESERVED"
+  }, "startupReservation");
+  let spawns = 0;
+  await assert.rejects(
+    launchCentral({
+      directory, root: lab.root, physicalPrefix, fallbackEntry: entryPath, environment: lab.env,
+      startupBudgetMs: 60, onSpawn: (c) => { spawns++; if (c.pid) lab.pids.add(c.pid); }
+    }),
+    /startup_reserved/
+  );
+  assert.equal(spawns, 0, "exhausted budget under live RESERVED must spawn 0 candidates");
+
+  const emptyLab = mkLab(t);
+  const emptyDir = markerDirectory({ runtimeBase: emptyLab.runtimeBase, env: emptyLab.env });
+  await assert.rejects(
+    launchCentral({
+      directory: emptyDir, root: emptyLab.root, physicalPrefix, fallbackEntry: entryPath, environment: emptyLab.env,
+      startupBudgetMs: 0, onSpawn: (c) => { spawns++; if (c.pid) emptyLab.pids.add(c.pid); }
+    }),
+    /startup_budget_exhausted/
+  );
+  assert.equal(spawns, 0, "already-exhausted startup budget must spawn 0 candidates");
+});
+
+test("R3: short RESERVED held by live holder makes contender wait and attach with 0 extra spawns", { ...linux, timeout: 60_000 }, async (t) => {
+  const lab = mkLab(t);
+  const directory = markerDirectory({ runtimeBase: lab.runtimeBase, env: lab.env });
+  const identity = currentIdentity();
+  const authority = await prepareAuthority({ directory, root: lab.root, physicalPrefix, frame: identity });
+  const slotPath = join(authority.stateDirectory, "startup-reservation.json");
+  const reserved = publishState(slotPath, {
+    schemaVersion: 1, revision: 1, starterIdentity: identity, candidateIdentity: null,
+    entrypoint: entryPath, createdAt: Date.now(), state: "RESERVED"
+  }, "startupReservation");
+
+  let spawns = 0, preclaimHits = 0;
+  const contender = launchCentral({
+    directory, root: lab.root, physicalPrefix, fallbackEntry: entryPath, environment: lab.env,
+    startupBudgetMs: 5_000,
+    acquirePreclaim: async (...args) => {
+      if (preclaimHits++ === 0) throw new Error("startup_reserved");
+      return acquirePreclaim(...args);
+    },
+    onSpawn: (c) => { spawns++; if (c.pid) lab.pids.add(c.pid); }
+  });
+  await new Promise((r) => setTimeout(r, 60));
+  replaceState(slotPath, {
+    ...reserved.value, revision: 2, candidateIdentity: identity, state: "STARTING"
+  }, "startupReservation", reserved);
+  const central = await startCentralMcpServer({ root: lab.root, runtimeBase: lab.runtimeBase, env: lab.env, idleTimeoutMs: 60_000 });
+  try {
+    assert.equal(central.kind, "started");
+    const expected = JSON.parse(fs.readFileSync(central.markerPath, "utf8"));
+    const attached = await contender;
+    assert.equal(spawns, 0, "contender must wait and attach with 0 extra spawns");
+    assert.equal(attached.reused, true);
+    assert.equal(attached.marker.generation, expected.generation);
+    assert.equal(attached.marker.pid, expected.pid);
+    assert.ok(preclaimHits >= 2, "startup_reserved from acquirePreclaim must retry in the bounded loop");
+  } finally { await central.stop(); }
 });
