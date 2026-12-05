@@ -2,5 +2,6 @@
 export * from "./decisions.js";
 export * from "./names.js";
 export * from "./origin.js";
+export * from "./ports.js";
 export * from "./schema.js";
 export * from "./tree.js";
