@@ -20,6 +20,17 @@ import { readState, publishState, replaceState, StateIncarnationChangedError } f
 import { reserveSuccessorAttempt, recordSuccessor, failSuccessor, markSuccessorFailed } from './successor.js';
 import { isolateCentralSystemdScope } from './central-scope.js';
 
+/**
+ * Central V8 old-space cap from H2A_CENTRAL_MAX_OLD_SPACE_MB: an integer number
+ * of MB in [256, 4096], else the 1024 default. `invalid` carries a rejected value.
+ * @param {*} environment
+ */
+export function centralHeapFlag(environment) {
+  const raw = environment?.H2A_CENTRAL_MAX_OLD_SPACE_MB, text = String(raw ?? '').trim();
+  const value = /^[0-9]{1,5}$/.test(text) ? Number(text) : NaN, valid = value >= 256 && value <= 4096;
+  return { flag: `--max-old-space-size=${valid ? value : 1024}`, invalid: valid || text === '' ? undefined : String(raw) };
+}
+
 /** @param {*} options */
 export async function launchCentral({ directory, root, installation, physicalPrefix, fallbackEntry, environment, kind = 'shim', onSpawn, logPath, probeOptions, evictionOptions, scopeOptions, stderr, handoverFrom, startupBudgetMs }) {
   const identity = currentIdentity();
@@ -84,7 +95,9 @@ export async function launchCentral({ directory, root, installation, physicalPre
     startupLog = logPath?.() ?? join(directory, 'mcp-central.log');
     const log = fs.openSync(startupLog, 'a', 0o600);
     try {
-      child = spawn(process.execPath, ['--max-old-space-size=384', plan.entrypoint, 'mcp-central-serve', '--root', root,
+      const heap = centralHeapFlag(environment);
+      if (heap.invalid !== undefined) fs.writeSync(log, `[h2a-mcp-central] ignored H2A_CENTRAL_MAX_OLD_SPACE_MB=${JSON.stringify(heap.invalid.slice(0, 64))}: expected an integer in [256, 4096], using ${heap.flag}\n`);
+      child = spawn(process.execPath, [heap.flag, plan.entrypoint, 'mcp-central-serve', '--root', root,
         '--runtime-base', dirname(directory), '--auto-start', ...(ticket ? ['--handover-id', ticket.handoverId,
           '--transaction-epoch', String(ticket.transactionEpoch), '--successor-attempt', String(ticket.attempt)] : []),
           ...(handoverFrom ? ['--handover-from', handoverFrom.sourceGeneration, '--unmanaged-handover-id', handoverFrom.handoverId] : [])],
