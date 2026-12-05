@@ -15,7 +15,7 @@ import {
 } from "../drive/index.js";
 import { MutationLockUnavailableError } from "../handover/mutation.js";
 import { createLocalStore } from "../local-files/index.js";
-import { reapDeadInstancePresence, reapDeadInstancePresenceAsync } from "../local-files/presence.js";
+import { reapDeadInstancePresence, reapDeadInstancePresenceAsync, startPresenceJanitor } from "../local-files/presence.js";
 import { agentVersion } from "../version/agent-version.js";
 import { currentCliVersion } from "../upgrade/index.js";
 import { captureHostOperatorNotices } from '../../hosts/operator-notices.js';
@@ -542,6 +542,8 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
   setImmediate(refreshNotices);
   const noticeTimer = setInterval(refreshNotices, 60_000);
   noticeTimer.unref();
+  // Without a central this mcp-serve is a janitor candidate (one runner per host).
+  const stopJanitor = options.centralAttachment ? () => {} : startPresenceJanitor(root);
   const server = createMcpServer({
     operatorNotices: () => operatorNotices,
     ...(options.store ? { store: options.store } : {}),
@@ -732,6 +734,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
   let shutdownPromise: Promise<void> | undefined;
   function shutdown(reason: "transport_closed" | "signal" = "transport_closed"): void {
     clearInterval(noticeTimer);
+    stopJanitor();
     if (didShutdown) return;
     didShutdown = true;
     if (meshTimer) clearInterval(meshTimer);
@@ -763,6 +766,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     }
     shutdownPromise ??= (async () => {
       clearInterval(noticeTimer);
+      stopJanitor();
       if (didShutdown) return;
       didShutdown = true;
       if (meshTimer) clearInterval(meshTimer);
