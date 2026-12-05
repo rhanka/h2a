@@ -17,6 +17,7 @@ export {
 } from "./flag.js";
 export * from "./link-port.js";
 export * from "./pilot-https.js";
+export * from "./pilot-agent.js";
 export {
   TRUNK_PROTOCOL_VERSION,
   TRUNK_RECORD_MAX_BYTES,
