@@ -142,6 +142,47 @@ describe("pane role profiles", () => {
       })).toEqual(rolesAndProfiles);
     },
   );
+
+  it("should ignore a fresh presence whose pid is provably dead, before any reap", async () => {
+    const home = makeTempDir("h2a-dead-pid-presence-");
+    const registryPath = join(home, "registry.json");
+    const h2aRoot = join(home, ".h2a");
+    mkdirSync(join(h2aRoot, "presence"), { recursive: true });
+    const now = new Date("2026-01-01T00:00:00Z");
+    // 2^31-2 is above any Linux pid_max: the signal-0 probe reports it dead.
+    const pids = { orchard: process.pid, garden: 2_147_483_646, greenhouse: undefined };
+    const entries: RegistryEntry[] = Object.entries(pids).map(([project, pid]) => {
+      const id = `h2a-${project}`;
+      mkdirSync(join(home, "src", project), { recursive: true });
+      writeFileSync(join(h2aRoot, "presence", `${id}.json`), JSON.stringify({
+        instance: `fixture-${project}`, heartbeatAt: now.toISOString(), role: "CONDUCTOR",
+        ...(pid !== undefined ? { pid } : {}),
+        launchContext: { nativePty: { session: id } },
+      }));
+      return {
+        id, cwd: join(home, "src", project), label: project, tmuxSession: id, tool: "codex",
+        kind: "local-native", source: "run", sessionClass: "human",
+        enrolledAt: now.toISOString(), lastSeenAt: now.toISOString(),
+      };
+    });
+    writeRegistry(registryPath, entries);
+    const snapshot = await buildLiveRightPanelSnapshot({
+      currentSessionId: entries[0]!.id, home, registryPath, h2aRoot, nowMs: now.getTime(),
+      collectNative: async () => makeInventory(entries.map(({ id }) => makeNativeState(id))),
+      listTmux: async () => ({ known: true, sessions: [] }),
+      activeWriterProbes: {
+        listClaudeSessions: () => [],
+        listProcProcesses: () => [],
+        listTmuxPanes: async () => ({ known: true, panes: [] }),
+      },
+      trackSources: [],
+    });
+    const sessions = snapshot.workspaces.flatMap((workspace) => workspace.sessions);
+    const roleOf = (id: string) => sessions.find((row) => row.id === id)?.role;
+    expect(roleOf("h2a-orchard")).toBe("conductor");
+    expect(roleOf("h2a-greenhouse")).toBe("conductor");
+    expect(roleOf("h2a-garden")).not.toBe("conductor");
+  });
 });
 
 const execFile = promisify(execFileCb);
