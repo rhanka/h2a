@@ -790,6 +790,8 @@ function buildHappyArgv(verb, ctx) {
       return ["status", "--root", root];
     case "sessions":
       return ["sessions", "--root", root];
+    case "presence-reap":
+      return ["presence-reap", "--dry-run", "--root", root];
     case "keys generate":
       return [
         "keys",
@@ -1746,6 +1748,7 @@ test("H2A_CLI_VERB_CONTRACTS covers every dispatchable verb (smoke)", () => {
     "doctor",
     "status",
     "sessions",
+    "presence-reap",
     "keys generate",
     "keys add",
     "keys list",

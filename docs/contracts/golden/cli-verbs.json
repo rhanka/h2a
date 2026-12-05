@@ -87,6 +87,7 @@
   "org validate",
   "outbox put",
   "outbox read",
+  "presence-reap",
   "register",
   "registry bootstrap",
   "registry catalog",

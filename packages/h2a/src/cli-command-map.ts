@@ -181,6 +181,9 @@ const CORE_GROUP_BY_FIRST_WORD: Readonly<Record<string, H2ACommandGroupId>> = {
   status: "OBSERVE",
   canevas: "OBSERVE",
 
+  // Presence janitor: core verb of the session-recovery intention.
+  "presence-reap": "SESSION_RECOVERY",
+
   // Coordinate — study rows "Coordinate directly", "Hand work to an agent",
   // plus § Specialist "`h2a loop …`, `h2a conductor …`, `h2a drumbeat …`,
   // `h2a blockage …` | Explicit governance and coordination concepts" and
