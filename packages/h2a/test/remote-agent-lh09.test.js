@@ -496,6 +496,15 @@ async function openAndAttachSession(stack, clock, nativeId, ch = 2) {
   return sid;
 }
 
+// WET-2.2 socket rule: on a protocol error the client gives the socket up
+// abortively, so no close reason travels to the site. The cause stays in the
+// client's own link status.
+function assertLinkAbortedOn(stack, code, message) {
+  assert.equal(stack.conn.closed, true, message);
+  assert.equal(stack.conn.closeReason, "client-aborted", message);
+  assert.equal(stack.client.readLinkStatus()?.reason, code, message);
+}
+
 function collectChannelRecords(conn, ch, startIdx = 0) {
   const out = [];
   for (let i = startIdx; i < conn.decodedClientRecords.length; i++) {
@@ -552,8 +561,7 @@ test("LH-09a #1: Types du fil — missing new fields close link on invalid-recor
         dataB64: b64("a")
       });
       await clock.flushMicrotasks();
-      assert.equal(stack.conn.closed, true, "term.in without ackThrough must close link");
-      assert.equal(stack.conn.closeReason, "invalid-record");
+      assertLinkAbortedOn(stack, "invalid-record", "term.in without ackThrough must close link");
       stack.bridge.dispose();
       stack.projector.stopWatch();
       stack.client.stop();
@@ -569,8 +577,7 @@ test("LH-09a #1: Types du fil — missing new fields close link on invalid-recor
       const sid = await openAndAttachSession(stack, clock, "h2a-t1", 2);
       stack.peer.sendRecord(stack.conn, { ...badRec, sid });
       await clock.flushMicrotasks();
-      assert.equal(stack.conn.closed, true, `${badRec.t} missing required field must close link`);
-      assert.equal(stack.conn.closeReason, "invalid-record");
+      assertLinkAbortedOn(stack, "invalid-record", `${badRec.t} missing required field must close link`);
       stack.bridge.dispose();
       stack.projector.stopWatch();
       stack.client.stop();
@@ -1688,8 +1695,7 @@ test("LH-09a #17: Époque jamais chassée & epoch: 0 rejeté invalid-record", as
       const sid2 = await openAndAttachSession(s2, clock, "h2a-e0", 2);
       s2.peer.sendRecord(s2.conn, { ...badRec, sid: sid2 });
       await clock.flushMicrotasks();
-      assert.equal(s2.conn.closed, true, `${badRec.t} with epoch=0 must close link`);
-      assert.equal(s2.conn.closeReason, "invalid-record");
+      assertLinkAbortedOn(s2, "invalid-record", `${badRec.t} with epoch=0 must close link`);
       s2.bridge.dispose();
       s2.projector.stopWatch();
       s2.client.stop();
@@ -2228,7 +2234,7 @@ test("LH-09a #25: onLinkTerminated fires on all 6 causes after onClose, and flag
         await clk.advance(10);
         peer.sendTermOpen(conn, { ch: 2, sid: nativeCatalogueSid("h2a-lt"), mode: "observe", afterSeq: null, receivedSegBytes: 0 });
         await clk.advance(20);
-        peer.sendRevoked(conn, "owner-revoke");
+        peer.sendRevoked(conn, "revoked");
         await clk.advance(10);
       });
       assert.deepEqual(ev, ["close:2", "term:revoked"]);
@@ -2806,7 +2812,7 @@ test("LH-09b sim #16/#17: Fin de lien définitive (live & en grâce), et Raison 
 
       const t0 = clock.now();
       if (action === "superseded") stack.peer.sendRecord(stack.conn, { t: "superseded", ch: 0, reason: "newer" });
-      else if (action === "revoked") stack.peer.sendRevoked(stack.conn, "rev");
+      else if (action === "revoked") stack.peer.sendRevoked(stack.conn, "revoked");
       else if (action === "kill") stack.peer.sendKill(stack.conn, "k");
       else stack.client.stop();
       await clock.advance(10);
@@ -2911,6 +2917,67 @@ test("LH-09b sim #16/#17: Fin de lien définitive (live & en grâce), et Raison 
       assert.equal(existsSync(lf), true, "superseded reason=exit must keep log file");
       assert.deepEqual(stack.input.getLog(sid, "gen-1", "inc-1")?.epochStatus(epoch), {
         status: "ended", reason: "released", maxInSeq: 1
+      });
+
+      stack.bridge.dispose();
+      stack.projector.stopWatch();
+      stack.client.stop();
+    }
+  } finally {
+    cleanup(iso);
+  }
+});
+
+test("LH-W22 leases: hard-expired and refresh-expired hand the held lease back, as revoked does; step-up-required keeps it", async () => {
+  const iso = makeIsolation();
+  try {
+    const clock = new AsyncFakeClock();
+    const host = makeSimHost();
+    host.setSession("h2a-lw5");
+
+    // Live link: step-up-required keeps the held lease, hard-expired hands it back at once.
+    {
+      const stack = setupStack(iso, host, clock);
+      const sid = await openAndAttachSession(stack, clock, "h2a-lw5", 2);
+      const epoch = await acquireLease(stack, clock, sid, 2);
+      assert.equal(host.sessions.get("h2a-lw5").holderKind, "remote");
+
+      stack.peer.sendEnrolLifecycle(stack.conn, { kind: "step-up-required" });
+      await clock.advance(10);
+      assert.equal(stack.client.getState(), "ready", "step-up-required keeps the link");
+      assert.equal(host.sessions.get("h2a-lw5").holderKind, "remote", "step-up-required keeps the held lease");
+      assert.equal(stack.input.getLog(sid, "gen-1", "inc-1")?.epochStatus(epoch).status, "active");
+
+      const t0 = clock.now();
+      stack.peer.sendEnrolLifecycle(stack.conn, { kind: "hard-expired" });
+      await clock.advance(10);
+      assert.equal(stack.client.getState(), "hard-expired");
+      assert.equal(host.sessions.get("h2a-lw5").holderKind, "none", "hard-expired must release the lease immediately");
+      assert.ok(clock.now() - t0 < 1_000);
+      assert.deepEqual(stack.input.getLog(sid, "gen-1", "inc-1")?.epochStatus(epoch), {
+        status: "ended", reason: "released", maxInSeq: 0
+      });
+
+      stack.bridge.dispose();
+      stack.projector.stopWatch();
+      stack.client.stop();
+    }
+
+    // During grace: the redial is refused for a spent deadline -> released at once, no 30 s grace.
+    for (const [cause, field] of [["hard-expired", "hardExpiresAt"], ["refresh-expired", "refreshExpiresAt"]]) {
+      const stack = setupStack(iso, host, clock);
+      const sid = await openAndAttachSession(stack, clock, "h2a-lw5", 2);
+      const epoch = await acquireLease(stack, clock, sid, 2);
+      stack.peer.dropConnection(stack.conn, "drop");
+      await clock.flushMicrotasks();
+      assert.equal(host.sessions.get("h2a-lw5").holderKind, "remote", cause + ": the lease is in grace");
+
+      stack.peer.setEnrolmentLifecycle(stack.enrolmentRef, { [field]: clock.now() });
+      await clock.advance(5_000);
+      assert.equal(stack.client.getState(), cause);
+      assert.equal(host.sessions.get("h2a-lw5").holderKind, "none", cause + " during grace releases immediately");
+      assert.deepEqual(stack.input.getLog(sid, "gen-1", "inc-1")?.epochStatus(epoch), {
+        status: "ended", reason: "released", maxInSeq: 0
       });
 
       stack.bridge.dispose();

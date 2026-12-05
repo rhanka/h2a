@@ -20,11 +20,12 @@ import {
   TRUNK_RECORD_MAX_BYTES,
   TRUNK_TERMINAL_TEXT_MAX_BYTES,
   canonicalTrunkJson,
+  isTrunkClientMeta,
   isTrunkRecord,
   verifyTrunkAuthPayload
 } from "../../dist/runtime/remote-agent/types.js";
 import { isWireInstanceId, wireInstanceId } from "../../dist/runtime/remote-agent/wire-ids.js";
-import { FakeTrunkEndpoint, WET2_TEXT_HASH } from "./remote-trunk-fakes.js";
+import { ENROLMENT_LIFECYCLE_DEFAULTS, FakeTrunkEndpoint, WET2_TEXT_HASH } from "./remote-trunk-fakes.js";
 
 function toWireInstanceId(value) {
   return isWireInstanceId(value) ? value : wireInstanceId(value);
@@ -34,8 +35,11 @@ export const PINNED_WET2_TEXT_HASH = WET2_TEXT_HASH;
 const TEST_FAKES_ENV = "H2A_TEST_FAKES";
 const FAKES_SEALED_REASON = "fakes-sealed";
 const CHALLENGE_TTL_MS = 60_000;
-const FAILED_SIG_WINDOW_MS = 10 * 60_000;
-const MAX_FAILED_SIGS_PER_WINDOW = 5;
+const REVOKED_REASONS = new Set(["proven-custody", "revoked"]);
+const ENROL_LIFECYCLE_KINDS = new Set(["expiry-warning", "step-up-required", "step-up-cleared", "hard-expired"]);
+// WET-2.2 clause 17: how long a registered link has to answer the probe.
+const PROBE_WAIT_MS = 2_000;
+const ENROLMENT_LIFECYCLE_FIELDS = ["hardExpiresAt", "refreshExpiresAt", "refreshIntervalMs", "stepUpRequired", "expiryWarningDays"];
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 
 function assertPeerSealed(env) {
@@ -260,6 +264,7 @@ export function createSimulatedTrunkContractProvider(options = {}) {
       nodeId: payload.nodeId,
       enrolmentRef: payload.enrolmentRef,
       protocolVersions: payload.protocolVersions,
+      clientMeta: payload.clientMeta,
       clientTime: payload.clientTime
     };
     return Buffer.from(canonicalTrunkJson(obj), "utf8");
@@ -753,7 +758,11 @@ export class FakeBinaryTrunkPeer {
   #liveConnections = new Map(); // scopeKey -> PeerConnection
   #allConnections = [];
   #attemptsByClient = new Map();
-  #failedSigsByPubKey = new Map(); // pubKeyPem -> number[] timestamps
+  #rejectedSignaturesByKey = new Map(); // publicKeyPem -> count; a diagnostic, never a lock
+  #connectorJournal = []; // ordered connector calls: open, send, abort, close
+  #halfOpenOnClientClose = false;
+  #pendingProbes = new Map(); // scopeKey -> probe in progress for that record
+  #bannedKeys = new Set(); // publicKeyPem banned after proven simultaneous custody
   #usedNonces = new Set();
   #nextConnId = 1;
   #autoPong = true;
@@ -818,6 +827,12 @@ export class FakeBinaryTrunkPeer {
         if (a.fromMeshId !== b.fromMeshId) return a.fromMeshId < b.fromMeshId ? -1 : 1;
         return a.fromTenantId < b.fromTenantId ? -1 : a.fromTenantId > b.fromTenantId ? 1 : 0;
       });
+    // WET-2.2 clauses 25 and 26: approval date, hard deadline (+90 d), refresh
+    // window (+14 d) and lease length (24 h). The refresh window never passes
+    // the hard deadline.
+    const registeredAt = this.#clock.now();
+    const approvedAt = input.approvedAt ?? registeredAt;
+    const hardExpiresAt = input.hardExpiresAt ?? (approvedAt + ENROLMENT_LIFECYCLE_DEFAULTS.maxEnrolmentAgeMs);
     const record = {
       scopeKey,
       userId: input.userId ?? "owner",
@@ -826,7 +841,15 @@ export class FakeBinaryTrunkPeer {
       publicKeyPem: input.publicKeyPem,
       fingerprint: input.fingerprint ?? "fixture-fp",
       usages: input.usages ?? ["sessions.observe", "sessions.operate"],
-      renewBy: input.renewBy ?? (this.#clock.now() + 180 * 24 * 60 * 60_000),
+      approvedAt,
+      hardExpiresAt,
+      refreshExpiresAt: input.refreshExpiresAt
+        ?? Math.min(registeredAt + ENROLMENT_LIFECYCLE_DEFAULTS.refreshWindowMs, hardExpiresAt),
+      refreshIntervalMs: input.refreshIntervalMs ?? ENROLMENT_LIFECYCLE_DEFAULTS.refreshIntervalMs,
+      linkAuthExpiresAt: undefined,
+      lastRefreshedAt: undefined,
+      stepUpRequired: Boolean(input.stepUpRequired),
+      expiryWarningDays: input.expiryWarningDays,
       revoked: Boolean(input.revoked),
       notProvisioned: Boolean(input.notProvisioned),
       stateRevision: input.stateRevision ?? 0,
@@ -852,6 +875,37 @@ export class FakeBinaryTrunkPeer {
     if (rec) rec.revoked = true;
   }
 
+  /** Copy of a record's lifecycle state, for assertions. */
+  enrolmentState(enrolmentRef) {
+    const rec = this.#enrolments.get(enrolmentRef);
+    if (!rec) return undefined;
+    return {
+      revoked: rec.revoked,
+      approvedAt: rec.approvedAt,
+      hardExpiresAt: rec.hardExpiresAt,
+      refreshExpiresAt: rec.refreshExpiresAt,
+      refreshIntervalMs: rec.refreshIntervalMs,
+      linkAuthExpiresAt: rec.linkAuthExpiresAt,
+      lastRefreshedAt: rec.lastRefreshedAt,
+      stepUpRequired: rec.stepUpRequired,
+      expiryWarningDays: rec.expiryWarningDays
+    };
+  }
+
+  /** Site-side change of a record's lifecycle fields between two links. */
+  setEnrolmentLifecycle(enrolmentRef, patch) {
+    const rec = this.#enrolments.get(enrolmentRef);
+    if (!rec) throw new Error(`setEnrolmentLifecycle: unknown enrolment ${enrolmentRef}`);
+    for (const field of ENROLMENT_LIFECYCLE_FIELDS) {
+      if (Object.hasOwn(patch, field)) rec[field] = patch[field];
+    }
+  }
+
+  /** Bad signatures seen for a key. WET-2.2 clause 23: counted, never a lock. */
+  rejectedSignaturesFor(publicKeyPem) {
+    return this.#rejectedSignaturesByKey.get(publicKeyPem) ?? 0;
+  }
+
   attemptsFor(clientTag = "default") {
     return this.#attemptsByClient.get(clientTag) ?? 0;
   }
@@ -868,6 +922,30 @@ export class FakeBinaryTrunkPeer {
     return this.liveConnections().length;
   }
 
+  /**
+   * Ordered calls the client made on its connector (`open`, `send`, `abort`,
+   * `close`), each with the connection id, optionally for one client tag.
+   */
+  connectorJournal(clientTag) {
+    return this.#connectorJournal
+      .filter((entry) => clientTag === undefined || entry.clientTag === clientTag)
+      .map((entry) => ({ ...entry }));
+  }
+
+  /**
+   * Half-open sockets: while enabled, a link the client closes or aborts
+   * stays registered as live on this side, as after a silent network cut
+   * (neither FIN nor RST reaches the site).
+   */
+  setHalfOpenOnClientClose(enabled) {
+    this.#halfOpenOnClientClose = Boolean(enabled);
+  }
+
+  /** True once a probe proved two live holders of this key (clause 27). */
+  isKeyBanned(publicKeyPem) {
+    return this.#bannedKeys.has(publicKeyPem);
+  }
+
   createConnector(clientTag = "default") {
     return {
       open: (endpoint, handlers) => {
@@ -879,23 +957,57 @@ export class FakeBinaryTrunkPeer {
         if (endpoint !== this.#endpoint) {
           throw new Error(`unexpected-endpoint:${endpoint}`);
         }
+        const connId = this.#nextConnId;
+        this.#connectorJournal.push({ op: "open", clientTag, connId });
         const conn = this.#openConnection(clientTag, handlers);
+        let aborted = false;
         return {
-          send: (frame) => this.#handleClientFrame(conn, frame),
+          send: (frame) => {
+            this.#connectorJournal.push({ op: "send", clientTag, connId });
+            // Contract of abort(): no frame leaves the socket afterwards.
+            if (aborted) return;
+            this.#handleClientFrame(conn, frame);
+          },
           close: (reason) => {
-            if (conn.closed) return;
-            conn.closed = true;
-            conn.closeReason = reason ?? "client-closed";
-            if (conn.scopeKey && this.#liveConnections.get(conn.scopeKey) === conn) {
-              this.#liveConnections.delete(conn.scopeKey);
-            }
-            if (conn.linkGeneration !== undefined && typeof this.#trunk.closeLink === "function") {
-              this.#trunk.closeLink(conn.linkGeneration);
-            }
+            this.#connectorJournal.push({ op: "close", clientTag, connId });
+            if (aborted) return;
+            this.#clientReleased(conn, reason ?? "client-closed");
+          },
+          // Close without draining: nothing pending is sent, nothing is sent later.
+          abort: () => {
+            this.#connectorJournal.push({ op: "abort", clientTag, connId });
+            if (aborted) return;
+            aborted = true;
+            this.#clientReleased(conn, "client-aborted");
           }
         };
       }
     };
+  }
+
+  #clientReleased(conn, reason) {
+    if (conn.closed) return;
+    if (this.#halfOpenOnClientClose) return;
+    conn.closed = true;
+    conn.closeReason = reason;
+    if (conn.scopeKey && this.#liveConnections.get(conn.scopeKey) === conn) {
+      this.#liveConnections.delete(conn.scopeKey);
+    }
+    if (conn.linkGeneration !== undefined && typeof this.#trunk.closeLink === "function") {
+      this.#trunk.closeLink(conn.linkGeneration);
+    }
+    this.#probeEndpointGone(conn);
+  }
+
+  // A socket taking part in a probe went away: the probe has nothing left to
+  // wait for and settles without proof.
+  #probeEndpointGone(conn) {
+    for (const probe of this.#pendingProbes.values()) {
+      if (probe.previous === conn || probe.conn === conn) {
+        this.#settleProbe(probe, false);
+        return;
+      }
+    }
   }
 
   #openConnection(clientTag, handlers) {
@@ -964,6 +1076,34 @@ export class FakeBinaryTrunkPeer {
       s: partialRecord.s !== undefined ? partialRecord.s : ++conn.serverSeq
     };
     this.#sendToClient(conn, record);
+    return record;
+  }
+
+  /**
+   * Delivers a record on a connection the client has already replaced,
+   * through that connection's own handlers (a late or retransmitted frame of
+   * a superseded socket).
+   */
+  deliverOnReplacedConnection(conn, partialRecord) {
+    const replaced = this.#allConnections.some((other) => other.clientTag === conn.clientTag && other.id > conn.id);
+    if (!replaced) {
+      throw new Error(`deliverOnReplacedConnection: connection ${conn.id} is still the latest of "${conn.clientTag}"`);
+    }
+    return this.sendRecord(conn, partialRecord);
+  }
+
+  /**
+   * A client frame of `conn` reaching this side late: bytes buffered or
+   * retransmitted from before the client abandoned the socket. The record
+   * takes the next expected `s` unless one is given.
+   */
+  injectClientRecord(conn, partialRecord) {
+    const record = {
+      v: TRUNK_PROTOCOL_VERSION,
+      ...partialRecord,
+      s: partialRecord.s !== undefined ? partialRecord.s : conn.expectedClientSeq
+    };
+    this.#handleClientFrame(conn, this.#contract.encodeFrame(record));
     return record;
   }
 
@@ -1137,10 +1277,42 @@ export class FakeBinaryTrunkPeer {
     });
   }
 
-  sendRevoked(conn, reason = "enrolment-revoked") {
+  sendRevoked(conn, reason = "revoked") {
+    if (!REVOKED_REASONS.has(reason)) {
+      throw new Error(`sendRevoked: reason must be "proven-custody" or "revoked", got ${JSON.stringify(reason)}`);
+    }
     this.revokeEnrolment(conn.enrolmentRef);
     this.sendRecord(conn, { t: "revoked", ch: 0, reason });
     this.dropConnection(conn, "revoked");
+  }
+
+  /**
+   * WET-2.2 section 7.2: enrolment lifecycle notice on channel 0. The record
+   * kept by this peer follows the notice. `hardExpiresAt` defaults to the
+   * record's own deadline. On `hard-expired` the site ends the record and
+   * closes the link (clause 26: within 1 s).
+   */
+  sendEnrolLifecycle(conn, { kind, hardExpiresAt, daysRemaining, reason } = {}) {
+    if (!ENROL_LIFECYCLE_KINDS.has(kind)) {
+      throw new Error(`sendEnrolLifecycle: unknown kind ${JSON.stringify(kind)}`);
+    }
+    const enrolment = this.#enrolments.get(conn.enrolmentRef);
+    if (!enrolment) throw new Error(`sendEnrolLifecycle: connection ${conn.id} has no enrolment`);
+    if (hardExpiresAt !== undefined) enrolment.hardExpiresAt = Date.parse(hardExpiresAt);
+    if (kind === "expiry-warning" && daysRemaining !== undefined) enrolment.expiryWarningDays = daysRemaining;
+    if (kind === "step-up-required") enrolment.stepUpRequired = true;
+    if (kind === "step-up-cleared") enrolment.stepUpRequired = false;
+    if (kind === "hard-expired") enrolment.hardExpiresAt = Math.min(enrolment.hardExpiresAt, this.#clock.now());
+    const record = this.sendRecord(conn, {
+      t: "enrol.lifecycle",
+      ch: 0,
+      kind,
+      hardExpiresAt: new Date(enrolment.hardExpiresAt).toISOString(),
+      ...(daysRemaining !== undefined ? { daysRemaining } : {}),
+      ...(reason !== undefined ? { reason } : {})
+    });
+    if (kind === "hard-expired") this.dropConnection(conn, "hard-expired");
+    return record;
   }
 
   sendKill(conn, reason = "site-kill") {
@@ -1153,8 +1325,13 @@ export class FakeBinaryTrunkPeer {
     this.dropConnection(conn, "bye");
   }
 
-  sendPing(conn) {
-    return this.sendRecord(conn, { t: "ping", ch: 0, at: this.#clock.now() });
+  sendPing(conn, options = {}) {
+    return this.sendRecord(conn, {
+      t: "ping",
+      ch: 0,
+      at: this.#clock.now(),
+      ...(options.probeId !== undefined ? { probeId: options.probeId } : {})
+    });
   }
 
   dropConnection(conn, reason = "network-drop") {
@@ -1168,6 +1345,7 @@ export class FakeBinaryTrunkPeer {
       this.#trunk.closeLink(conn.linkGeneration);
     }
     conn.handlers.onClose(reason);
+    this.#probeEndpointGone(conn);
   }
 
   deliverErrorAndClose(conn, errorMessage = "socket-reset") {
@@ -1188,24 +1366,6 @@ export class FakeBinaryTrunkPeer {
     if (conn.closed) return;
     this.sendRecord(conn, { t: "err", ch: 0, code, retryable, ...extra });
     this.dropConnection(conn, code);
-  }
-
-  #recordFailedSig(pubKeyPem) {
-    const now = this.#clock.now();
-    const list = (this.#failedSigsByPubKey.get(pubKeyPem) ?? []).filter((ts) => now - ts < FAILED_SIG_WINDOW_MS);
-    list.push(now);
-    this.#failedSigsByPubKey.set(pubKeyPem, list);
-    return list;
-  }
-
-  #isHandshakeBusy(pubKeyPem) {
-    const now = this.#clock.now();
-    const list = (this.#failedSigsByPubKey.get(pubKeyPem) ?? []).filter((ts) => now - ts < FAILED_SIG_WINDOW_MS);
-    this.#failedSigsByPubKey.set(pubKeyPem, list);
-    if (list.length >= MAX_FAILED_SIGS_PER_WINDOW) {
-      return { busy: true, retryAfterMs: Math.max(1000, FAILED_SIG_WINDOW_MS - (now - list[0])) };
-    }
-    return { busy: false, retryAfterMs: 0 };
   }
 
   #handleClientFrame(conn, frame) {
@@ -1233,6 +1393,11 @@ export class FakeBinaryTrunkPeer {
       this.#handleAuth(conn, rec);
       return;
     }
+    if (conn.phase === "probing") {
+      // One `auth` per socket; nothing else is expected before `ready`.
+      this.#closePeerWithErr(conn, "unexpected-record-before-ready", false);
+      return;
+    }
 
     if (rec.t === "ping" && rec.ch === 0) {
       if (this.#autoPong) {
@@ -1241,6 +1406,12 @@ export class FakeBinaryTrunkPeer {
       return;
     }
     if (rec.t === "pong" && rec.ch === 0) {
+      // Only a pong echoing the exact probeId proves the prior link alive. A
+      // routine pong, another probeId or any other frame proves nothing.
+      const probe = this.#pendingProbes.get(conn.scopeKey);
+      if (probe && probe.previous === conn && rec.probeId === probe.probeId) {
+        this.#settleProbe(probe, true);
+      }
       return;
     }
     if (rec.t === "bye" && rec.ch === 0) {
@@ -1336,17 +1507,28 @@ export class FakeBinaryTrunkPeer {
       this.#closePeerWithErr(conn, "enrolment-revoked", false);
       return;
     }
-    if (this.#clock.now() > enrolment.renewBy) {
-      this.#closePeerWithErr(conn, "record-expired", false);
+    // WET-2.2 clauses 17 and 26: hard deadline first, then the refresh window.
+    // Both close the pre-ready socket with a named, non-retryable refusal.
+    if (this.#clock.now() >= enrolment.hardExpiresAt) {
+      this.#closePeerWithErr(conn, "enrolment-hard-expired", false);
+      return;
+    }
+    if (this.#clock.now() >= enrolment.refreshExpiresAt) {
+      this.#closePeerWithErr(conn, "enrolment-refresh-expired", false);
       return;
     }
     if (!enrolment.usages.includes("sessions.observe")) {
       this.#closePeerWithErr(conn, "missing-usage", false);
       return;
     }
-    const busy = this.#isHandshakeBusy(enrolment.publicKeyPem);
-    if (busy.busy) {
-      this.#closePeerWithErr(conn, "handshake_busy", true, { retryAfterMs: busy.retryAfterMs });
+    // The three client fields are validated before any signature check.
+    if (!isTrunkClientMeta(rec.clientMeta)) {
+      this.#closePeerWithErr(conn, "invalid-record", false);
+      return;
+    }
+    // Decisions are serialized per record (clause 17): one probe at a time.
+    if (this.#pendingProbes.has(enrolment.scopeKey)) {
+      this.#closePeerWithErr(conn, "handshake_busy", true);
       return;
     }
 
@@ -1368,6 +1550,11 @@ export class FakeBinaryTrunkPeer {
       nodeId: rec.nodeId,
       enrolmentRef: rec.enrolmentRef,
       protocolVersions: rec.protocolVersions,
+      clientMeta: {
+        clientVersion: rec.clientMeta.clientVersion,
+        platform: rec.clientMeta.platform,
+        arch: rec.clientMeta.arch
+      },
       clientTime: rec.clientTime
     };
 
@@ -1384,20 +1571,78 @@ export class FakeBinaryTrunkPeer {
     });
     if (!opened.ok) {
       if (opened.reason === "invalid-signature") {
-        this.#recordFailedSig(enrolment.publicKeyPem);
+        // WET-2.2 clause 23: a bad signature closes this socket and nothing
+        // else. It is counted for diagnosis; it never locks out a valid proof
+        // and never touches the record.
+        this.#rejectedSignaturesByKey.set(
+          enrolment.publicKeyPem,
+          (this.#rejectedSignaturesByKey.get(enrolment.publicKeyPem) ?? 0) + 1
+        );
+        this.#closePeerWithErr(conn, "auth-bad-signature", false);
+        return;
       }
       this.#closePeerWithErr(conn, opened.reason, false);
       return;
     }
 
     this.#usedNonces.add(conn.nonce);
-    // Supersede existing live link for the same (meshId, tenantId, user, node, enrolmentRef)
+    // A record has at most one live link (meshId, tenantId, user, node,
+    // enrolmentRef). WET-2.2 clause 17: before replacing a registered link,
+    // probe it. Only a pong echoing this exact probeId, received after the new
+    // socket authenticated, proves that two live processes hold the key.
     const previous = this.#liveConnections.get(enrolment.scopeKey);
     if (previous && !previous.closed) {
+      conn.phase = "probing";
+      const probe = {
+        probeId: randomBytes(16).toString("base64url"),
+        previous,
+        conn,
+        enrolment,
+        opened,
+        timer: null
+      };
+      this.#pendingProbes.set(enrolment.scopeKey, probe);
+      probe.timer = this.#clock.setTimeout(() => this.#settleProbe(probe, false), PROBE_WAIT_MS);
+      // The echo may come back inside this call: the probe is registered first.
+      this.sendPing(previous, { probeId: probe.probeId });
+      return;
+    }
+    this.#completeHandshake(conn, enrolment, opened);
+  }
+
+  #settleProbe(probe, proven) {
+    const { previous, conn, enrolment, opened } = probe;
+    if (this.#pendingProbes.get(enrolment.scopeKey) !== probe) return;
+    this.#pendingProbes.delete(enrolment.scopeKey);
+    this.#clock.clearTimeout(probe.timer);
+    if (proven) {
+      // Proven simultaneous custody (clause 27): the record is revoked, the key
+      // is banned, both sockets are closed with the reason and neither gets
+      // `ready`.
+      enrolment.revoked = true;
+      this.#trunk.revokeEnrolment(enrolment.enrolmentRef);
+      this.#bannedKeys.add(enrolment.publicKeyPem);
+      this.#trunk.closeLink(opened.linkGeneration);
+      for (const link of [previous, conn]) {
+        if (link.closed) continue;
+        this.sendRecord(link, { t: "revoked", ch: 0, reason: "proven-custody" });
+        this.dropConnection(link, "revoked");
+      }
+      return;
+    }
+    if (conn.closed) {
+      // The newcomer left during the probe: nothing replaces the prior link.
+      this.#trunk.closeLink(opened.linkGeneration);
+      return;
+    }
+    if (!previous.closed) {
       this.sendRecord(previous, { t: "superseded", ch: 0, reason: "newer-link" });
       this.dropConnection(previous, "superseded");
     }
+    this.#completeHandshake(conn, enrolment, opened);
+  }
 
+  #completeHandshake(conn, enrolment, opened) {
     conn.phase = "syncing";
     conn.linkGeneration = opened.linkGeneration;
     conn.scopeKey = enrolment.scopeKey;
@@ -1411,14 +1656,25 @@ export class FakeBinaryTrunkPeer {
     conn.currentBindNonce = randomBytes(16).toString("base64url");
     this.#liveConnections.set(enrolment.scopeKey, conn);
 
+    // A successful handshake refreshes the lease (clause 17), never past the
+    // hard deadline and without moving `approvedAt`.
+    const readyAt = this.#clock.now();
+    enrolment.lastRefreshedAt = readyAt;
+    enrolment.refreshExpiresAt = Math.min(readyAt + ENROLMENT_LIFECYCLE_DEFAULTS.refreshWindowMs, enrolment.hardExpiresAt);
+    enrolment.linkAuthExpiresAt = Math.min(readyAt + enrolment.refreshIntervalMs, enrolment.hardExpiresAt);
     this.sendRecord(conn, {
       t: "ready",
       ch: 0,
       linkGeneration: conn.linkGeneration,
-      serverTime: new Date(this.#clock.now()).toISOString(),
+      serverTime: new Date(readyAt).toISOString(),
       bindNonce: conn.currentBindNonce,
       syncGeneration: 1,
-      stateSync: "full"
+      stateSync: "full",
+      linkAuthExpiresAt: new Date(enrolment.linkAuthExpiresAt).toISOString(),
+      refreshExpiresAt: new Date(enrolment.refreshExpiresAt).toISOString(),
+      hardExpiresAt: new Date(enrolment.hardExpiresAt).toISOString(),
+      ...(enrolment.expiryWarningDays !== undefined ? { expiryWarningDays: enrolment.expiryWarningDays } : {}),
+      stepUpRequired: enrolment.stepUpRequired
     });
     if (!this.#manualAuthoritySync) {
       this.#sendFullAuthorityImage(conn, 1, enrolment);
@@ -1540,6 +1796,7 @@ export function verifyIndependentAuthSignature(authRecord, helloRecord, publicKe
     nodeId: authRecord.nodeId,
     enrolmentRef: authRecord.enrolmentRef,
     protocolVersions: authRecord.protocolVersions,
+    clientMeta: authRecord.clientMeta,
     clientTime: authRecord.clientTime
   };
   return verifyTrunkAuthPayload(payload, authRecord.signature, publicKeyPem);

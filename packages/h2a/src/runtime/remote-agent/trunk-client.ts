@@ -21,6 +21,7 @@ import { join } from "node:path";
 
 import { LockTimeoutError, withLockSync } from "../local-files/locks.js";
 import { planCatalogueUpdate, type CatalogueProjection } from "./catalogue-plan.js";
+import { currentClientMeta } from "./client-meta.js";
 import { isRemoteControlEnabled, isRemoteControlKilledByEnv } from "./flag.js";
 import { loadNodeKey, type NodeKeyOptions } from "./node-key.js";
 import { readRemoteControlKillFlag, setRemoteControlKillFlag } from "./service.js";
@@ -52,6 +53,7 @@ import {
   type CatalogueSnapshotEnd,
   type CatalogueSnapshotPart,
   type CreditRecord,
+  type EnrolLifecycleRecord,
   type InstanceBoundRecord,
   type InstanceRevokedRecord,
   type PropGrantRecord,
@@ -62,10 +64,12 @@ import {
   type TermOpen,
   type TermOpened,
   type TrunkAuthPayload,
+  type TrunkClientMeta,
   type TrunkErrorRecord,
   type TrunkHelloRecord,
   type TrunkReadyRecord,
   type TrunkRecord,
+  type TrunkRevokedReason,
   type TrunkTerminalRecord
 } from "./types.js";
 
@@ -75,15 +79,31 @@ const IDLE_LIVENESS_INTERVAL_MS = 5_000;
 const KILL_WATCHDOG_INTERVAL_MS = 500;
 const BACKOFF_BASE_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000] as const;
 const BACKOFF_MIN_MS = 1_000;
+
+/** WET-2.2 section 5.3: another process holds, or may hold, this record's key. */
+export type TrunkLinkAlert = "key-compromise";
+/** What the operator has to do about the alert; the status command words it. */
+export type TrunkLinkGuidance = "revoke-every-site-on-this-key-then-rotate-key";
+
+const KEY_COMPROMISE_ALERT: TrunkLinkAlert = "key-compromise";
+const SUPERSEDED_GUIDANCE: TrunkLinkGuidance = "revoke-every-site-on-this-key-then-rotate-key";
+
+/**
+ * What this record does when the site says `superseded` on its current
+ * socket: stop, and raise the key-compromise alert. The signed text names no
+ * other behaviour; the choice is held here, in one place.
+ */
+const SUPERSEDED_POLICY = "stop" as const;
 const BACKOFF_MAX_MS = 30_000;
 
 const DEFINITIVE_AUTH_ERRORS = new Set([
   "unknown-enrolment",
   "enrolment-revoked",
   "not-provisioned",
-  "record-expired",
+  "enrolment-refresh-expired",
+  "enrolment-hard-expired",
   "missing-usage",
-  "invalid-signature",
+  "auth-bad-signature",
   "identity-mismatch",
   "tenant-mismatch",
   "mesh-mismatch",
@@ -119,7 +139,15 @@ export interface TrunkConnectionHandlers {
 
 export interface TrunkConnection {
   send(frame: Uint8Array): void;
+  /** Orderly close: frames already handed to `send` may still be flushed. */
   close(reason?: string): void;
+  /**
+   * Abortive close, without draining: no pending frame leaves the socket and
+   * none leaves it afterwards. The client calls it on every path that may
+   * redial (WET-2.2 section 5.3: abortive close before redial), so a socket
+   * it gave up can never answer the site's displacement probe.
+   */
+  abort(): void;
 }
 
 export interface TrunkConnector {
@@ -150,7 +178,9 @@ export type TrunkLinkTerminationCause =
   | "killed"
   | "stopped"
   | "disabled"
-  | "auth-refused";
+  | "auth-refused"
+  | "refresh-expired"
+  | "hard-expired";
 
 export interface TrunkTerminalConsumer {
   onOpen(
@@ -235,6 +265,12 @@ export interface TrunkAuditEvent {
   readonly fingerprint?: string;
   readonly reason?: string;
   readonly linkGeneration?: number;
+  /** Key-compromise alert raised by this event, with its guidance when there is one. */
+  readonly alert?: TrunkLinkAlert;
+  readonly guidance?: TrunkLinkGuidance;
+  /** Carried by `enrolment-expiry-warning`. */
+  readonly hardExpiresAt?: string;
+  readonly daysRemaining?: number;
 }
 
 export interface TrunkLinkRefusal {
@@ -251,6 +287,22 @@ export interface TrunkLinkStatus {
   readonly requiresEnrolment?: boolean;
   readonly updatedAt: number;
   readonly lastRefusal?: TrunkLinkRefusal;
+  /** `ready.serverTime` minus the local clock at the last handshake (WET-2.2 clause 17). */
+  readonly clockDriftMs?: number;
+  // Lifecycle scalars of the last `ready` (WET-2.2 clauses 25 and 26).
+  readonly linkAuthExpiresAt?: string;
+  readonly refreshExpiresAt?: string;
+  readonly hardExpiresAt?: string;
+  readonly expiryWarningDays?: number;
+  readonly stepUpRequired?: boolean;
+  /**
+   * Raised on `superseded` and on a revocation for proven custody (WET-2.2
+   * section 5.3). Nothing in the trunk client clears it.
+   */
+  readonly alert?: TrunkLinkAlert;
+  readonly guidance?: TrunkLinkGuidance;
+  /** Reason of the `revoked` end of link; kept only while the state is `revoked`. */
+  readonly revokeReason?: TrunkRevokedReason;
 }
 
 export interface TrunkClientOptions {
@@ -264,7 +316,13 @@ export interface TrunkClientOptions {
   readonly random?: () => number;
   readonly catalogue: TrunkCatalogueSource;
   readonly terminalConsumer?: TrunkTerminalConsumer;
-  readonly onEnrolmentRevoked?: (enrolment: TrunkEnrolment) => void;
+  /** The site revoked this record; `reason` is the one it gave. */
+  readonly onEnrolmentRevoked?: (enrolment: TrunkEnrolment, reason: TrunkRevokedReason) => void;
+  /**
+   * The revocation proves that two live processes hold this record's key
+   * (`proven-custody`). Called once, before `onEnrolmentRevoked`.
+   */
+  readonly onKeyCompromised?: (enrolment: TrunkEnrolment) => void;
   readonly onAudit?: (event: TrunkAuditEvent) => void;
   readonly onLinkEvent?: (event: {
     readonly kind: string;
@@ -274,10 +332,32 @@ export interface TrunkClientOptions {
     readonly outageMs?: number;
   }) => void;
   readonly protocolVersions?: readonly number[];
+  /**
+   * Signed client tuple (WET-2.2 clause 17). Defaults to `currentClientMeta()`,
+   * the single source shared with the enrolment ceremony and the refresh.
+   */
+  readonly clientMeta?: TrunkClientMeta;
 }
 
 export function linkStatusFilePath(root: string): string {
   return join(root, "remote-control", "link-status.json");
+}
+
+function isIsoInstant(v: unknown): v is string {
+  return (
+    typeof v === "string" &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(v) &&
+    Number.isFinite(Date.parse(v))
+  );
+}
+
+/**
+ * Provisional: the signed text names no refusal for a handshake on an already
+ * revoked record and gives it no reason. The reason is read when present.
+ */
+function revokedReasonOf(record: TrunkErrorRecord): TrunkRevokedReason {
+  const reason = (record as { readonly reason?: unknown }).reason;
+  return reason === "proven-custody" ? "proven-custody" : "revoked";
 }
 
 function sanitizeStatus(raw: unknown): TrunkLinkStatus | undefined {
@@ -293,10 +373,47 @@ function sanitizeStatus(raw: unknown): TrunkLinkStatus | undefined {
     requiresEnrolment?: boolean;
     updatedAt: number;
     lastRefusal?: TrunkLinkRefusal;
+    clockDriftMs?: number;
+    linkAuthExpiresAt?: string;
+    refreshExpiresAt?: string;
+    hardExpiresAt?: string;
+    expiryWarningDays?: number;
+    stepUpRequired?: boolean;
+    alert?: TrunkLinkAlert;
+    guidance?: TrunkLinkGuidance;
+    revokeReason?: TrunkRevokedReason;
   } = {
     state: r["state"],
     updatedAt: r["updatedAt"]
   };
+  if (r["alert"] === KEY_COMPROMISE_ALERT) {
+    out.alert = KEY_COMPROMISE_ALERT;
+  }
+  if (r["guidance"] === SUPERSEDED_GUIDANCE) {
+    out.guidance = SUPERSEDED_GUIDANCE;
+  }
+  // The reason of a revocation does not outlive the `revoked` state.
+  if (out.state === "revoked" && (r["revokeReason"] === "proven-custody" || r["revokeReason"] === "revoked")) {
+    out.revokeReason = r["revokeReason"];
+  }
+  if (typeof r["clockDriftMs"] === "number" && Number.isFinite(r["clockDriftMs"])) {
+    out.clockDriftMs = r["clockDriftMs"];
+  }
+  if (isIsoInstant(r["linkAuthExpiresAt"])) {
+    out.linkAuthExpiresAt = r["linkAuthExpiresAt"];
+  }
+  if (isIsoInstant(r["refreshExpiresAt"])) {
+    out.refreshExpiresAt = r["refreshExpiresAt"];
+  }
+  if (isIsoInstant(r["hardExpiresAt"])) {
+    out.hardExpiresAt = r["hardExpiresAt"];
+  }
+  if (typeof r["expiryWarningDays"] === "number" && Number.isSafeInteger(r["expiryWarningDays"]) && r["expiryWarningDays"] >= 0) {
+    out.expiryWarningDays = r["expiryWarningDays"];
+  }
+  if (typeof r["stepUpRequired"] === "boolean") {
+    out.stepUpRequired = r["stepUpRequired"];
+  }
   if (typeof r["linkGeneration"] === "number" && Number.isSafeInteger(r["linkGeneration"])) {
     out.linkGeneration = r["linkGeneration"];
   }
@@ -419,6 +536,16 @@ interface SyncConnectionState {
   pending: PendingAuthoritySnapshot | null;
 }
 
+/** What the site last said on this link about the record's lifecycle: `ready`, then `enrol.lifecycle`. */
+interface LinkLifecycle {
+  readonly clockDriftMs: number;
+  readonly linkAuthExpiresAt: string;
+  readonly refreshExpiresAt: string;
+  readonly hardExpiresAt: string;
+  readonly expiryWarningDays?: number;
+  readonly stepUpRequired: boolean;
+}
+
 interface ActiveConnectionState {
   readonly id: number;
   handle: TrunkConnection | null;
@@ -439,6 +566,7 @@ interface ActiveConnectionState {
   killWatchdogTimer: unknown;
   syncDeadlineTimer: unknown;
   sync: SyncConnectionState | null;
+  lifecycle: LinkLifecycle | null;
   // Catalogue streaming state for this connection generation
   catSeq: number;
   delivered: CatalogueProjection | null;
@@ -450,6 +578,7 @@ interface ActiveConnectionState {
 export class TrunkClient {
   readonly #opts: TrunkClientOptions;
   readonly #protocolVersions: readonly number[];
+  readonly #clientMeta: TrunkClientMeta;
   readonly #random: () => number;
   #state = "idle";
   #linkGeneration: number | undefined;
@@ -470,6 +599,12 @@ export class TrunkClient {
     this.#protocolVersions = options.protocolVersions && options.protocolVersions.length > 0
       ? [...options.protocolVersions]
       : [TRUNK_PROTOCOL_VERSION];
+    const clientMeta = options.clientMeta ?? currentClientMeta();
+    this.#clientMeta = {
+      clientVersion: clientMeta.clientVersion,
+      platform: clientMeta.platform,
+      arch: clientMeta.arch
+    };
     this.#random = options.random ?? Math.random;
   }
 
@@ -515,7 +650,7 @@ export class TrunkClient {
       if (conn.phase === "ready" || conn.phase === "syncing") {
         this.#sendRecord(conn, { v: TRUNK_PROTOCOL_VERSION, t: "bye", ch: 0 });
       }
-      this.#teardownConnection(conn, reason, { notifyLoss: false });
+      this.#teardownConnection(conn, reason, { notifyLoss: false, release: "close" });
     }
     const at = this.#opts.clock.now();
     this.#activeAuthority = null;
@@ -702,6 +837,7 @@ export class TrunkClient {
       killWatchdogTimer: null,
       syncDeadlineTimer: null,
       sync: null,
+      lifecycle: null,
       catSeq: 0,
       delivered: null,
       latest: null,
@@ -727,8 +863,15 @@ export class TrunkClient {
     this.#openingAttempt = false;
     conn.handle = handle;
     if (conn.closed) {
+      // The connection ended while the connector was still opening it, so its
+      // teardown had no handle to release. Same rule as everywhere: abort
+      // unless this record is stopped for good.
       try {
-        handle.close("closed-during-open");
+        if (this.#terminalStopped) {
+          handle.close("closed-during-open");
+        } else {
+          handle.abort();
+        }
       } catch {
         // ignore
       }
@@ -836,6 +979,12 @@ export class TrunkClient {
         this.#handleHandshakeError(conn, rec);
         return;
       }
+      // WET-2.2 clause 17: on proven simultaneous custody the site revokes the
+      // new socket too, without ever sending it `ready`.
+      if (rec.ch === 0 && rec.t === "revoked") {
+        this.#handleTerminalCause(conn, "revoked", rec.reason);
+        return;
+      }
       this.#closeProtocolError(conn, "unexpected-record-before-ready");
       return;
     }
@@ -878,6 +1027,7 @@ export class TrunkClient {
       nodeId: this.#opts.enrolment.nodeId,
       enrolmentRef: this.#opts.enrolment.enrolmentRef,
       protocolVersions: [...this.#protocolVersions],
+      clientMeta: this.#clientMeta,
       clientTime
     };
     const canonicalBytes = this.#opts.contract!.canonicalAuthBytes(authPayload);
@@ -889,14 +1039,40 @@ export class TrunkClient {
       nodeId: authPayload.nodeId,
       enrolmentRef: authPayload.enrolmentRef,
       protocolVersions: authPayload.protocolVersions,
+      clientMeta: authPayload.clientMeta,
       clientTime,
       signature
     });
   }
 
+  /**
+   * A refusal received before `ready` (WET-2.2 clauses 17, 23 and 26):
+   *
+   * | code                        | state           | retry                    |
+   * | handshake_busy              | handshake-busy  | normal, or retryAfterMs  |
+   * | enrolment-refresh-expired   | refresh-expired | none                     |
+   * | enrolment-hard-expired      | hard-expired    | none                     |
+   * | enrolment-revoked           | revoked         | none                     |
+   * | other, definitive           | auth-refused    | none                     |
+   * | other, retryable            | disconnected    | normal                   |
+   */
   #handleHandshakeError(conn: ActiveConnectionState, err: TrunkErrorRecord): void {
     const code = err.code;
-    this.#teardownConnection(conn, code, { notifyLoss: false });
+    if (code === "enrolment-revoked") {
+      this.#handleTerminalCause(conn, "revoked", revokedReasonOf(err));
+      return;
+    }
+    if (code === "enrolment-refresh-expired") {
+      this.#handleTerminalCause(conn, "refresh-expired", code);
+      return;
+    }
+    if (code === "enrolment-hard-expired") {
+      this.#handleTerminalCause(conn, "hard-expired", code);
+      return;
+    }
+    // Only `handshake_busy` and the other retryable refusals redial.
+    const terminal = code !== "handshake_busy" && (!err.retryable || DEFINITIVE_AUTH_ERRORS.has(code));
+    this.#teardownConnection(conn, code, { notifyLoss: false, release: terminal ? "close" : "abort" });
     if (code === "handshake_busy") {
       this.#state = "handshake-busy";
       this.#persistStatus({
@@ -904,25 +1080,42 @@ export class TrunkClient {
         reason: code,
         updatedAt: this.#opts.clock.now()
       });
-      const retryDelay = Math.max(BACKOFF_MIN_MS, err.retryAfterMs ?? 60_000);
-      this.#scheduleReconnectWithDelay(retryDelay);
+      // The endpoint is at its pending-socket cap: nothing is wrong with this
+      // record, so the normal 1 to 30 s backoff applies. The provisional
+      // `retryAfterMs` outranks it when the record carries one.
+      if (err.retryAfterMs !== undefined) {
+        this.#scheduleReconnectWithDelay(Math.max(BACKOFF_MIN_MS, err.retryAfterMs));
+      } else {
+        this.#scheduleReconnectBackoff();
+      }
       return;
     }
-    if (!err.retryable || DEFINITIVE_AUTH_ERRORS.has(code)) {
-      const at = this.#opts.clock.now();
-      this.#terminalStopped = true;
-      this.#clearReconnectTimer();
-      this.#state = "auth-refused";
-      this.#persistStatus({
-        state: "auth-refused",
-        reason: code,
-        updatedAt: at
-      });
-      this.#emitAudit({ kind: "auth-refused", reason: code });
-      this.#opts.terminalConsumer?.onLinkTerminated?.({ cause: "auth-refused", at });
+    if (terminal) {
+      this.#endRecordOnAuthRefusal(code);
       return;
     }
+    this.#state = "disconnected";
+    this.#persistStatus({
+      state: "disconnected",
+      reason: code,
+      updatedAt: this.#opts.clock.now()
+    });
     this.#scheduleReconnectBackoff();
+  }
+
+  /** Ends this record for good on a definitive refusal: no reconnect, leases released by the consumer. */
+  #endRecordOnAuthRefusal(code: string): void {
+    const at = this.#opts.clock.now();
+    this.#terminalStopped = true;
+    this.#clearReconnectTimer();
+    this.#state = "auth-refused";
+    this.#persistStatus({
+      state: "auth-refused",
+      reason: code,
+      updatedAt: at
+    });
+    this.#emitAudit({ kind: "auth-refused", reason: code });
+    this.#opts.terminalConsumer?.onLinkTerminated?.({ cause: "auth-refused", at });
   }
 
   #handleReady(conn: ActiveConnectionState, ready: TrunkReadyRecord): void {
@@ -932,9 +1125,21 @@ export class TrunkClient {
     });
     conn.credit.openChannel(1);
 
+    // WET-2.2 clause 17: the site never refuses a handshake for clock skew; it
+    // returns `serverTime` so the workstation can show its own drift.
+    const receivedAt = this.#opts.clock.now();
+    conn.lifecycle = {
+      clockDriftMs: Date.parse(ready.serverTime) - receivedAt,
+      linkAuthExpiresAt: ready.linkAuthExpiresAt,
+      refreshExpiresAt: ready.refreshExpiresAt,
+      hardExpiresAt: ready.hardExpiresAt,
+      ...(ready.expiryWarningDays !== undefined ? { expiryWarningDays: ready.expiryWarningDays } : {}),
+      stepUpRequired: ready.stepUpRequired
+    };
+
     conn.phase = "syncing";
     conn.linkGeneration = ready.linkGeneration;
-    conn.lastPongAt = this.#opts.clock.now();
+    conn.lastPongAt = receivedAt;
     conn.sync = {
       generation: ready.syncGeneration - 1,
       state: "idle",
@@ -970,6 +1175,13 @@ export class TrunkClient {
     this.#persistStatus({
       state: "syncing",
       linkGeneration: ready.linkGeneration,
+      clockDriftMs: conn.lifecycle.clockDriftMs,
+      linkAuthExpiresAt: conn.lifecycle.linkAuthExpiresAt,
+      refreshExpiresAt: conn.lifecycle.refreshExpiresAt,
+      hardExpiresAt: conn.lifecycle.hardExpiresAt,
+      // An absent warning clears the value kept from an earlier link.
+      expiryWarningDays: conn.lifecycle.expiryWarningDays,
+      stepUpRequired: conn.lifecycle.stepUpRequired,
       updatedAt: this.#opts.clock.now()
     });
     this.#startLiveTimers(conn);
@@ -1018,17 +1230,27 @@ export class TrunkClient {
         this.#handleAuthorityRecord(conn, rec);
         return;
       case "ping":
-        this.#sendRecord(conn, { t: "pong", ch: 0, at: rec.at });
+        // WET-2.2 displacement probe: the probeId comes back as is, in the same turn.
+        this.#sendRecord(conn, {
+          t: "pong",
+          ch: 0,
+          at: rec.at,
+          ...(rec.probeId !== undefined ? { probeId: rec.probeId } : {})
+        });
         return;
       case "pong":
         conn.lastPongAt = this.#opts.clock.now();
         this.#reschedulePongTimer(conn);
         return;
       case "superseded":
-        this.#handleTerminalCause(conn, "superseded", rec.reason ?? "superseded");
+        this.#handleSuperseded(conn, rec.reason ?? "superseded");
         return;
       case "revoked":
-        this.#handleTerminalCause(conn, "revoked", rec.reason ?? "revoked");
+        this.#handleTerminalCause(conn, "revoked", rec.reason);
+        return;
+      case "enrol.lifecycle":
+        // Accepted before `state.active` as well: never a protocol error.
+        this.#handleEnrolLifecycle(conn, rec);
         return;
       case "kill":
         this.#handleTerminalCause(conn, "killed", rec.reason ?? "kill");
@@ -1235,17 +1457,26 @@ export class TrunkClient {
           this.#handlePropGrant(conn, rec);
           return;
         case "ping":
-          this.#sendRecord(conn, { t: "pong", ch: 0, at: rec.at });
+          // WET-2.2 displacement probe: the probeId comes back as is, in the same turn.
+          this.#sendRecord(conn, {
+            t: "pong",
+            ch: 0,
+            at: rec.at,
+            ...(rec.probeId !== undefined ? { probeId: rec.probeId } : {})
+          });
           return;
         case "pong":
           conn.lastPongAt = this.#opts.clock.now();
           this.#reschedulePongTimer(conn);
           return;
         case "superseded":
-          this.#handleTerminalCause(conn, "superseded", rec.reason ?? "superseded");
+          this.#handleSuperseded(conn, rec.reason ?? "superseded");
           return;
         case "revoked":
-          this.#handleTerminalCause(conn, "revoked", rec.reason ?? "revoked");
+          this.#handleTerminalCause(conn, "revoked", rec.reason);
+          return;
+        case "enrol.lifecycle":
+          this.#handleEnrolLifecycle(conn, rec);
           return;
         case "kill":
           this.#handleTerminalCause(conn, "killed", rec.reason ?? "kill");
@@ -1556,7 +1787,7 @@ export class TrunkClient {
         if (!isRemoteControlEnabled(env)) {
           this.#terminalStopped = true;
           this.#clearReconnectTimer();
-          this.#teardownConnection(conn, "remote-control-disabled", { notifyLoss: false });
+          this.#teardownConnection(conn, "remote-control-disabled", { notifyLoss: false, release: "close" });
           this.#state = "disabled";
           this.#opts.terminalConsumer?.onLinkTerminated?.({ cause: "disabled", at: this.#opts.clock.now() });
           return;
@@ -1620,16 +1851,82 @@ export class TrunkClient {
     this.#stopIdleLiveness(conn);
   }
 
-  #handleTerminalCause(conn: ActiveConnectionState, state: "superseded" | "revoked" | "killed" | "stopped", reason: string): void {
+  /** `superseded` on the current socket. A replaced socket never gets here: its frames are dropped. */
+  #handleSuperseded(conn: ActiveConnectionState, reason: string): void {
+    switch (SUPERSEDED_POLICY) {
+      case "stop":
+        this.#handleTerminalCause(conn, "superseded", reason);
+        return;
+    }
+  }
+
+  /**
+   * WET-2.2 section 7.2: enrolment lifecycle notice, accepted in the syncing
+   * and in the ready phase. Three kinds only move the status: the link, the
+   * observation and a lease already held go on, and the agent refuses nothing
+   * locally while a step-up is pending (the site alone refuses a control
+   * request). `hard-expired` ends this record for good.
+   */
+  #handleEnrolLifecycle(conn: ActiveConnectionState, rec: EnrolLifecycleRecord): void {
+    const at = this.#opts.clock.now();
+    switch (rec.kind) {
+      case "expiry-warning": {
+        const warning = rec.daysRemaining !== undefined ? { expiryWarningDays: rec.daysRemaining } : {};
+        if (conn.lifecycle) {
+          conn.lifecycle = { ...conn.lifecycle, hardExpiresAt: rec.hardExpiresAt, ...warning };
+        }
+        this.#persistStatus({ hardExpiresAt: rec.hardExpiresAt, ...warning, updatedAt: at });
+        this.#emitAudit({
+          kind: "enrolment-expiry-warning",
+          reason: rec.reason,
+          linkGeneration: conn.linkGeneration,
+          hardExpiresAt: rec.hardExpiresAt,
+          daysRemaining: rec.daysRemaining
+        });
+        return;
+      }
+      case "step-up-required":
+      case "step-up-cleared": {
+        const stepUpRequired = rec.kind === "step-up-required";
+        if (conn.lifecycle) {
+          conn.lifecycle = { ...conn.lifecycle, hardExpiresAt: rec.hardExpiresAt, stepUpRequired };
+        }
+        this.#persistStatus({ hardExpiresAt: rec.hardExpiresAt, stepUpRequired, updatedAt: at });
+        return;
+      }
+      case "hard-expired":
+        this.#handleTerminalCause(conn, "hard-expired", rec.reason ?? "enrolment-hard-expired", {
+          hardExpiresAt: rec.hardExpiresAt
+        });
+        return;
+    }
+  }
+
+  #handleTerminalCause(
+    conn: ActiveConnectionState,
+    state: "superseded" | "revoked" | "killed" | "stopped" | "hard-expired" | "refresh-expired",
+    reason: string,
+    statusExtra: Partial<TrunkLinkStatus> = {}
+  ): void {
     this.#terminalStopped = true;
     this.#clearReconnectTimer();
-    this.#teardownConnection(conn, reason, { notifyLoss: false });
+    this.#teardownConnection(conn, reason, { notifyLoss: false, release: "close" });
     this.#state = state;
+
+    // WET-2.2 section 5.3: `superseded` on the current socket and a revocation
+    // for proven custody both say that another process holds this key.
+    const revokeReason: TrunkRevokedReason | undefined =
+      state !== "revoked" ? undefined : reason === "proven-custody" ? "proven-custody" : "revoked";
+    const alert = state === "superseded" || revokeReason === "proven-custody" ? KEY_COMPROMISE_ALERT : undefined;
+    const guidance = state === "superseded" ? SUPERSEDED_GUIDANCE : undefined;
 
     if (state === "killed") {
       setRemoteControlKillFlag(this.#opts.root);
-    } else if (state === "revoked") {
-      this.#opts.onEnrolmentRevoked?.(this.#opts.enrolment);
+    } else if (revokeReason !== undefined) {
+      if (revokeReason === "proven-custody") {
+        this.#opts.onKeyCompromised?.(this.#opts.enrolment);
+      }
+      this.#opts.onEnrolmentRevoked?.(this.#opts.enrolment, revokeReason);
     }
 
     const at = this.#opts.clock.now();
@@ -1637,9 +1934,13 @@ export class TrunkClient {
       state,
       reason,
       ...(conn.linkGeneration !== undefined ? { linkGeneration: conn.linkGeneration } : {}),
+      ...(alert !== undefined ? { alert } : {}),
+      ...(guidance !== undefined ? { guidance } : {}),
+      ...(revokeReason !== undefined ? { revokeReason } : {}),
+      ...statusExtra,
       updatedAt: at
     });
-    this.#emitAudit({ kind: `link-${state}`, reason, linkGeneration: conn.linkGeneration });
+    this.#emitAudit({ kind: `link-${state}`, reason, linkGeneration: conn.linkGeneration, alert, guidance });
     this.#emitLinkEvent({ kind: state, at, reason, linkGeneration: conn.linkGeneration });
     this.#opts.terminalConsumer?.onLinkTerminated?.({ cause: state, at });
   }
@@ -1669,7 +1970,16 @@ export class TrunkClient {
     this.#handleConnectionLoss(conn, reason ?? "transport-closed", true);
   }
 
-  #teardownConnection(conn: ActiveConnectionState, reason: string, options: { notifyLoss: boolean }): void {
+  /**
+   * `release` says how the socket is given up: `abort` on every path that may
+   * redial, an orderly `close` once this record is stopped (after `bye`, or on
+   * a terminal cause).
+   */
+  #teardownConnection(
+    conn: ActiveConnectionState,
+    reason: string,
+    options: { notifyLoss: boolean; release: "abort" | "close" }
+  ): void {
     if (conn.closed) return;
     conn.closed = true;
     this.#clearConnectionTimers(conn);
@@ -1697,7 +2007,11 @@ export class TrunkClient {
 
     if (conn.handle) {
       try {
-        conn.handle.close(reason);
+        if (options.release === "abort") {
+          conn.handle.abort();
+        } else {
+          conn.handle.close(reason);
+        }
       } catch {
         // ignore
       }
@@ -1718,7 +2032,10 @@ export class TrunkClient {
   #handleConnectionLoss(conn: ActiveConnectionState, reason: string, scheduleReconnect: boolean): void {
     if (conn.closed) return;
     const wasReady = conn.phase === "ready" && !this.#terminalStopped;
-    this.#teardownConnection(conn, reason, { notifyLoss: wasReady });
+    this.#teardownConnection(conn, reason, {
+      notifyLoss: wasReady,
+      release: this.#terminalStopped ? "close" : "abort"
+    });
     if (this.#terminalStopped) return;
     this.#state = "disconnected";
     this.#persistStatus({
@@ -1784,7 +2101,17 @@ export class TrunkClient {
     }
   }
 
-  #emitAudit(fields: { readonly kind: string; readonly instanceId?: string; readonly fingerprint?: string; readonly reason?: string; readonly linkGeneration?: number }): void {
+  #emitAudit(fields: {
+    readonly kind: string;
+    readonly instanceId?: string | undefined;
+    readonly fingerprint?: string | undefined;
+    readonly reason?: string | undefined;
+    readonly linkGeneration?: number | undefined;
+    readonly alert?: TrunkLinkAlert | undefined;
+    readonly guidance?: TrunkLinkGuidance | undefined;
+    readonly hardExpiresAt?: string | undefined;
+    readonly daysRemaining?: number | undefined;
+  }): void {
     this.#opts.onAudit?.({
       kind: fields.kind,
       at: this.#opts.clock.now(),
@@ -1794,7 +2121,11 @@ export class TrunkClient {
       ...(fields.instanceId !== undefined ? { instanceId: fields.instanceId } : {}),
       ...(fields.fingerprint !== undefined ? { fingerprint: fields.fingerprint } : {}),
       ...(fields.reason !== undefined ? { reason: fields.reason } : {}),
-      ...(fields.linkGeneration !== undefined ? { linkGeneration: fields.linkGeneration } : {})
+      ...(fields.linkGeneration !== undefined ? { linkGeneration: fields.linkGeneration } : {}),
+      ...(fields.alert !== undefined ? { alert: fields.alert } : {}),
+      ...(fields.guidance !== undefined ? { guidance: fields.guidance } : {}),
+      ...(fields.hardExpiresAt !== undefined ? { hardExpiresAt: fields.hardExpiresAt } : {}),
+      ...(fields.daysRemaining !== undefined ? { daysRemaining: fields.daysRemaining } : {})
     });
   }
 
