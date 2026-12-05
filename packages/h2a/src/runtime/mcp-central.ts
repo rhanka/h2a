@@ -38,6 +38,7 @@ import { recordSuccessor, readySuccessor } from "./handover/successor.js";
 import { verifyTarget, verifyPrecheckEvidence } from "./handover/precheck.js";
 import { captureManagedEntry, checkManagedEntry } from "./handover/entry.js";
 import { HandoverGate, handoverRefusal } from "./handover/unmanaged-gate.js";
+import { createCentralMemoryReporter } from "./central-memory.js";
 import { DriftSensor } from "./handover/unmanaged-install.js";
 import { acquirePreclaim } from "./handover/authority.js";
 import { classifyDurableProcFrame } from "./handover/proc-identity.js";
@@ -390,7 +391,16 @@ function createCentralApp(
   // so lockstep dilation cannot outrun first contact. Production bounds are
   // far above the floor and keep their wall-clock meaning.
   const quietTicksForIdle = idleEnabled ? Math.max(5, Math.ceil(options.idleTimeoutMs / sweepPeriodMs)) : Number.POSITIVE_INFINITY;
+  const reportMemory = createCentralMemoryReporter({
+    write: line => { process.stderr.write(line); },
+    context: () => {
+      const ledger = participants()?.ledger;
+      return { attachments: sessions.size, ...(ledger ? { activeOperations: ledger.activeById.size,
+        archivedFiles: ledger.archivedOperations.size + ledger.archivedEffects.size } : {}) };
+    }
+  });
   const runSweep = async (): Promise<void> => {
+    reportMemory();
     if (!ready || sweeping) return;
     sweeping = true;
     try {
