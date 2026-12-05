@@ -964,9 +964,11 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
   // registration PLUS keys added to the keyring, MINUS any revoked. Derived
   // from append-only sources so a rotation never rewrites a registration.
   function listInstanceKeys(instanceId: string): string[] {
-    const registrationKeys = listInstances()
-      .filter((r) => r.instance === instanceId)
-      .flatMap((r) => r.publicKeys ?? []);
+    // Registrations are keyed by `id` (first row wins) and MAY omit `instance`,
+    // so matching on `instance` alone silently drops registration-held keys.
+    const registrationKeys =
+      listInstances().find((r) => r.id === instanceId || r.instance === instanceId)
+        ?.publicKeys ?? [];
     const indexed = lookupLaunchRows<H2AKeyEvent>(paths.keys, "keys", launchLookupKey(instanceId));
     const events = indexed
       ? indexed.filter((e) => e.instance === instanceId)
