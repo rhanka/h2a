@@ -910,11 +910,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
   function registerInstance(reg: H2AActorRegistration): void {
     assertWritable("registerInstance");
     // Warm/tail instanceIndex outside registryLock so the lock only performs an O(delta) check + append.
-    try {
-      if (findInstance(reg.id)) return;
-    } catch {
-      // Concurrent append in progress; re-verify cleanly under registryLock.
-    }
+    if (findInstance(reg.id)) return;
     lock(
       registryLock,
       () => {
@@ -1744,12 +1740,8 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     // Pre-read any pruned witness chain outside registryLock; consentTransaction's stamp check catches concurrent writes.
     let preHistory: H2AJournalEntry<unknown>[] | undefined;
     if (needsWitness) {
-      try {
-        const preIndex = consentIndex(event.negotiationId, clock ?? Date.now());
-        if (!preIndex.entries.some(matchesRequest)) preHistory = readDriveConsentChain(from, to);
-      } catch {
-        // Concurrent write in progress; re-read cleanly inside consentTransaction.
-      }
+      const preIndex = consentIndex(event.negotiationId, clock ?? Date.now());
+      if (!preIndex.entries.some(matchesRequest)) preHistory = readDriveConsentChain(from, to);
     }
     return consentTransaction(from,to,(entries,append,now,index)=>{
       if (p.kind === 'h2a.drive.consent.request') {
