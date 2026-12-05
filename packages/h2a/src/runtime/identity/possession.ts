@@ -53,13 +53,18 @@ export function preparePossession(root: string, instance: string): PossessionRec
   const privateFile = join(root, 'keys', `${keyName}.key.pem`);
   const publicFile = join(root, 'keys', `${keyName}.pub.pem`);
   if (!existsSync(privateFile) || !existsSync(publicFile)) return undefined;
-  return withLockSync(join(root, 'registry', '.lock'), () => {
+  const instancesFile = join(root, 'registry', 'instances.jsonl');
+  const keysFile = join(root, 'registry', 'keys.jsonl');
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let registration, events;
     const privateBytes = readFileSync(privateFile); const publicBytes = readFileSync(publicFile);
-    const instancesFile = join(root, 'registry', 'instances.jsonl');
-    const keysFile = join(root, 'registry', 'keys.jsonl');
-    const registrations = rows(instancesFile);
-    const registration = registrations.find(({ row }) => row.id === instance);
-    const events = rows(keysFile);
+    try {
+      registration = rows(instancesFile).find(({ row }) => row.id === instance);
+      events = rows(keysFile);
+    } catch (error) {
+      if (attempt < 2 && error instanceof BindingCommitIntegrityError) continue;
+      throw error;
+    }
     if (!registration || !Array.isArray(registration.row.publicKeys)) return undefined;
     const active = new Set(registration.row.publicKeys as string[]);
     for (const { row } of events) if (row.instance === instance && row.type === 'added') active.add(row.publicKey as string);
@@ -75,17 +80,19 @@ export function preparePossession(root: string, instance: string): PossessionRec
     const sources = [stamp(privateFile, 0, privateBytes), stamp(publicFile, 0, publicBytes),
       stamp(instancesFile, registration.offset, registration.bytes),
       ...(existsSync(keysFile) ? [stamp(keysFile, 0, Buffer.alloc(0))] : [])];
-    const publicPem=publicBytes.toString();
+    const publicPem = publicBytes.toString();
     if (!(registration.row.publicKeys as string[]).includes(publicPem)) {
-      const added=events.find(({row})=>row.instance===instance && row.type==='added' && row.publicKey===publicPem);
-      if(!added)return undefined;
-      sources.push(stamp(keysFile,added.offset,added.bytes));
+      const added = events.find(({ row }) => row.instance === instance && row.type === 'added' && row.publicKey === publicPem);
+      if (!added) return undefined;
+      sources.push(stamp(keysFile, added.offset, added.bytes));
     }
-    // An absent key-event source is observed again at admission.
     if (!existsSync(keysFile)) sources.push({ file: keysFile, dev: 0, ino: 0, size: 0, mtimeMs: 0, ctimeMs: 0, offset: 0, length: 0, sha256: digestBytes('') });
-    const receipt={ instance, sources: sources.map(s => ({ ...s, file: s.file.slice(root.length + 1) })), publicKeySha256: digestBytes(publicBytes) };
-    verifiedReceipts.add(receipt);return receipt;
-  }, { timeoutMs: 250 });
+    const receipt = { instance, sources: sources.map(s => ({ ...s, file: s.file.slice(root.length + 1) })), publicKeySha256: digestBytes(publicBytes) };
+    // Hold registry/.lock only for the O(1) stamp verification, never for the full registry scan or fsyncs.
+    const matched = withLockSync(join(root, 'registry', '.lock'), () => receiptMatches(root, receipt), { timeoutMs: 250 });
+    if (matched) { verifiedReceipts.add(receipt); return receipt; }
+  }
+  throw new BindingFenceStaleError();
 }
 
 export function receiptMatches(root: string, receipt: PossessionReceipt, cold = false): boolean {
