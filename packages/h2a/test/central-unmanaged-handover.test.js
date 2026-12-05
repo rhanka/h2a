@@ -3,7 +3,7 @@
 // no live central, socket, pid or workspace of the host is ever touched.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,6 +25,7 @@ import { DriftSensor } from "../dist/runtime/handover/unmanaged-install.js";
 import { CatalogueView, describeCatalogue } from "../dist/runtime/handover/catalogue.js";
 import { readState, publishState } from "../dist/runtime/handover/state.js";
 import { createLocalStore } from "../dist/runtime/local-files/index.js";
+import { signEnvelope } from "@sentropic/h2a";
 import { runCentralMcpServe } from "../dist/cli.js";
 import { qualificationRoot } from "./helpers/qual-env.js";
 
@@ -86,6 +87,29 @@ function install(world, version, { corruptEntry = false } = {}) {
   const bin = join(world.prefix, "bin");
   mkdirSync(bin, { recursive: true, mode: 0o755 });
   if (!existsSync(join(bin, "h2a"))) symlinkSync("../lib/node_modules/@sentropic/h2a/dist/bin.js", join(bin, "h2a"));
+}
+
+// S2: a membership grant is accepted ONLY against a detached PRINCIPAL-signed
+// `org-ratified` envelope. Mints a throwaway PRINCIPAL + a REAL signature (no
+// key is ever committed: it is generated per test run).
+function grantControl(store, instance) {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const principal = "test-owner";
+  store.registerInstance({
+    id: principal, instance: principal, roles: ["PRINCIPAL"], scopes: ["scope:default"],
+    capabilities: [], endpoints: [], publicKeys: [publicKey.export({ format: "pem", type: "spki" }).toString()],
+    acceptedPolicies: [], createdAt: "2026-05-20T00:00:00.000Z"
+  });
+  const ratified = signEnvelope({
+    id: `org-ratified-${randomUUID()}`, protocol: "sentropic.h2a", version: "0.1.0", type: "event",
+    actor: { instance: principal, role: "PRINCIPAL", scope: "scope:default" },
+    body: { kind: "org-ratified", manifest: { scope: "scope:default", instances: [
+      { instance: principal, role: "PRINCIPAL", scopes: ["scope:default"] },
+      { instance, role: "CONTROL", scopes: ["scope:default"] }
+    ] } },
+    createdAt: "2026-05-20T00:00:00.000Z"
+  }, { by: principal, privateKeyPem: privateKey.export({ format: "pem", type: "pkcs8" }).toString() });
+  store.grantOrgMembership({ instance, role: "CONTROL", scope: "scope:default", at: new Date().toISOString() }, ratified);
 }
 
 function readMarker(world) {
@@ -774,7 +798,7 @@ test("MCP trigger: check is open, execute is role-guarded; a CONTROL caller sche
     await startCliCentral(world);
     const { shims, instances } = await attach(world, 3);
     const store = createLocalStore({ root: world.root });
-    store.grantOrgMembership({ instance: instances[0], role: "CONTROL", scope: "scope:default", by: "test-owner", at: new Date().toISOString() });
+    grantControl(store, instances[0]);
 
     const status = toolJson(await shims[1].tool("h2a_central_status"));
     assert.equal(status.servedVersion, "0.0.6-uh.1");

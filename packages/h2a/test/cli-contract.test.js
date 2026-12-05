@@ -1006,7 +1006,43 @@ function buildHappyArgv(verb, ctx) {
       if (verb === "org validate") return ["org", "validate", "--file", file];
       if (verb === "org show") return ["org", "show", "--file", file];
       if (verb === "org diff") return ["org", "diff", "--root", root, "--file", file];
-      if (verb === "org provision") return ["org", "provision", "--root", root, "--file", file];
+      if (verb === "org provision") {
+        // S2: provisioning applies a PRINCIPAL-signed `org-ratified` envelope
+        // (throwaway key minted here, registered as org-ratifier, never a bypass).
+        const keyPair = generateKeyPairSync("ed25519");
+        const publicPem = keyPair.publicKey.export({ format: "pem", type: "spki" }).toString();
+        const privatePem = keyPair.privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+        const mediator = createLocalStore({ root });
+        mediator.registerInstance({
+          id: "org-ratifier",
+          instance: "org-ratifier",
+          roles: ["PRINCIPAL"],
+          scopes: ["org:acme"],
+          capabilities: [],
+          endpoints: [],
+          publicKeys: [publicPem],
+          acceptedPolicies: [],
+          createdAt: "2026-05-20T00:00:00.000Z"
+        });
+        const ratification = signEnvelope(
+          {
+            id: "org-ratified-contract",
+            protocol: "sentropic.h2a",
+            version: "0.1.0",
+            type: "event",
+            actor: { instance: "org-ratifier", role: "PRINCIPAL", scope: "org:acme" },
+            body: {
+              kind: "org-ratified",
+              manifest: { scope: "org:acme", instances: [{ instance: "org-ratifier", role: "PRINCIPAL", scopes: ["org:acme"] }] }
+            },
+            createdAt: "2026-05-20T00:00:00.000Z"
+          },
+          { by: "org-ratifier", privateKeyPem: privatePem }
+        );
+        const ratifiedPath = join(root, "..", "org-ratified.json");
+        writeFileSync(ratifiedPath, JSON.stringify(ratification), "utf8");
+        return ["org", "provision", "--root", root, "--ratified", ratifiedPath];
+      }
       if (verb === "coach propose") return ["coach", "propose", "--file", file, "--as", "agent-001"];
       return ["coach", "ratify", "--file", file, "--as", "agent-001", "--private-key", privateKeyPath];
     }
