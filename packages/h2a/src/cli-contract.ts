@@ -770,6 +770,15 @@ export const H2A_CLI_VERB_CONTRACTS: readonly H2ACliVerbContract[] = [
       "List currently-live h2a sessions (CLI mirror of the MCP h2a_discover_sessions tool). Reads presence files, filters by freshness. DEC-054."
   },
   {
+    verb: "presence-reap",
+    outputShape: "action",
+    exitCodes: [0, 3],
+    requiredFlags: [],
+    optionalFlags: ["root", "instance", "dry-run"],
+    description:
+      "Delete presence files whose owning process is provably dead (false-live janitor). Host-wide by default; `--instance <id>` scopes it to one instance. `--dry-run` prints the would-be reaped set and deletes nothing. Prints the reaped set as JSON."
+  },
+  {
     verb: "keys generate",
     outputShape: "action",
     exitCodes: [0, 1, 3],
