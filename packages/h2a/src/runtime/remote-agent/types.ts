@@ -24,6 +24,8 @@ export const CATALOGUE_DELTA_MAX_ENTRIES = 16 as const;
 export const CATALOGUE_RECORD_MAX_BYTES = 8192 as const;
 export const TERMINAL_INPUT_MAX_BYTES = 4096 as const;
 export const TERMINAL_OUTPUT_COALESCE_BYTES = 16384 as const;
+/** WET-2.2 clause 17: each `clientMeta` field is at most 32 unescaped ASCII bytes. */
+export const CLIENT_META_FIELD_MAX_BYTES = 32 as const;
 
 export interface TrunkEnvelope {
   readonly v: typeof TRUNK_PROTOCOL_VERSION;
@@ -45,6 +47,13 @@ export interface TrunkChallenge {
   readonly enrolmentRef: string;
 }
 
+/** WET-2.2 clause 17: the signed client triplet (three bounded ASCII strings). */
+export interface TrunkClientMeta {
+  readonly clientVersion: string;
+  readonly platform: string;
+  readonly arch: string;
+}
+
 export interface TrunkAuthPayload {
   readonly nonce: string;
   readonly meshId: string;
@@ -54,6 +63,9 @@ export interface TrunkAuthPayload {
   readonly nodeId: string;
   readonly enrolmentRef: string;
   readonly protocolVersions: readonly number[];
+  // Tenth signed field (WET-2.2). The client starts sending it with the
+  // handshake increment; the wire record below already requires it.
+  readonly clientMeta?: TrunkClientMeta;
   readonly clientTime: number;
 }
 
@@ -72,6 +84,7 @@ export interface TrunkAuthRecord extends TrunkEnvelope {
   readonly nodeId: string;
   readonly enrolmentRef: string;
   readonly protocolVersions: readonly number[];
+  readonly clientMeta: TrunkClientMeta;
   readonly clientTime: number;
   readonly signature: string;
 }
@@ -83,7 +96,26 @@ export interface TrunkReadyRecord extends TrunkEnvelope {
   readonly bindNonce: string;
   readonly syncGeneration: number;
   readonly stateSync: "full";
+  // WET-2.2 lifecycle scalars; `hardExpiresAt` is always the effective deadline.
+  readonly linkAuthExpiresAt: string;
+  readonly refreshExpiresAt: string;
+  readonly hardExpiresAt: string;
+  readonly expiryWarningDays?: number;
+  readonly stepUpRequired: boolean;
 }
+
+export type EnrolLifecycleKind = "expiry-warning" | "step-up-required" | "step-up-cleared" | "hard-expired";
+
+/** WET-2.2 §7.2: enrolment lifecycle notice on channel 0. */
+export interface EnrolLifecycleRecord extends TrunkEnvelope {
+  readonly t: "enrol.lifecycle";
+  readonly kind: EnrolLifecycleKind;
+  readonly hardExpiresAt: string;
+  readonly daysRemaining?: number;
+  readonly reason?: string;
+}
+
+export type TrunkRevokedReason = "proven-custody" | "revoked";
 
 export interface StateBeginRecord extends TrunkEnvelope {
   readonly t: "state.begin";
@@ -172,13 +204,20 @@ export type TrunkLinkRecord =
   | TrunkHelloRecord
   | TrunkAuthRecord
   | TrunkReadyRecord
-  | (TrunkEnvelope & { readonly t: "ping"; readonly at: number })
-  | (TrunkEnvelope & { readonly t: "pong"; readonly at: number })
-  | (TrunkEnvelope & { readonly t: "revoked"; readonly reason?: string })
+  | EnrolLifecycleRecord
+  | (TrunkEnvelope & { readonly t: "ping"; readonly at: number; readonly probeId?: string })
+  | (TrunkEnvelope & { readonly t: "pong"; readonly at: number; readonly probeId?: string })
+  | (TrunkEnvelope & { readonly t: "revoked"; readonly reason: TrunkRevokedReason })
   | (TrunkEnvelope & { readonly t: "superseded"; readonly reason?: string })
   | (TrunkEnvelope & { readonly t: "kill"; readonly reason?: string })
   | (TrunkEnvelope & { readonly t: "bye" })
-  | (TrunkEnvelope & { readonly t: "err"; readonly code: string; readonly retryable: boolean; readonly retryAfterMs?: number });
+  | (TrunkEnvelope & {
+      readonly t: "err";
+      readonly code: string;
+      readonly retryable: boolean;
+      readonly retryAfterMs?: number;
+      readonly serverTime?: string;
+    });
 
 export type InventoryHostKind = "native" | "tmux" | "unknown";
 export type CatalogueInstanceStatus = "live" | "revoked";
@@ -266,7 +305,15 @@ export type TrunkCatalogueRecord =
 
 export type TerminalMode = "observe" | "control";
 export type TerminalStatus = "running" | "stopping" | "exited" | string;
-export type ControlState = "granted" | "refused-recent-human" | "refused-held" | "taken-back" | "idle-released" | "lost-link" | "released";
+export type ControlState =
+  | "granted"
+  | "refused-recent-human"
+  | "refused-held"
+  | "refused-step-up-required"
+  | "taken-back"
+  | "idle-released"
+  | "lost-link"
+  | "released";
 
 export interface TermOpen {
   readonly v: typeof TRUNK_PROTOCOL_VERSION;
@@ -453,6 +500,7 @@ export interface TrunkErrorRecord {
   readonly code: string;
   readonly retryable: boolean;
   readonly retryAfterMs?: number;
+  readonly serverTime?: string;
 }
 
 export interface TrunkExtensionRecord extends TrunkEnvelope {
@@ -537,6 +585,27 @@ function isSha256Hex(v: unknown): v is string {
 }
 
 const REVOKED_BY_ACTORS = new Set(["user", "workspace-admin", "org-admin", "tenant-admin", "node"]);
+const ENROL_LIFECYCLE_KINDS = new Set(["expiry-warning", "step-up-required", "step-up-cleared", "hard-expired"]);
+
+/** One `clientMeta` field: 1 to 32 bytes in 0x21..0x7E, without `"` or `\`. */
+function isClientMetaField(v: unknown): v is string {
+  if (typeof v !== "string" || v.length < 1 || v.length > CLIENT_META_FIELD_MAX_BYTES) return false;
+  for (let i = 0; i < v.length; i += 1) {
+    const code = v.charCodeAt(i);
+    if (code < 0x21 || code > 0x7e || code === 0x22 || code === 0x5c) return false;
+  }
+  return true;
+}
+
+export function isTrunkClientMeta(value: unknown): value is TrunkClientMeta {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const meta = value as Record<string, unknown>;
+  return (
+    isClientMetaField(meta["clientVersion"]) &&
+    isClientMetaField(meta["platform"]) &&
+    isClientMetaField(meta["arch"])
+  );
+}
 
 function isPosIntArray(v: unknown): v is readonly number[] {
   return Array.isArray(v) && v.length > 0 && v.every((x) => isSafePosInt(x));
@@ -574,6 +643,7 @@ export function isTrunkRecord(value: unknown): value is TrunkRecord {
         isNonEmptyString(rec["nodeId"]) &&
         isNonEmptyString(rec["enrolmentRef"]) &&
         isPosIntArray(rec["protocolVersions"]) &&
+        isTrunkClientMeta(rec["clientMeta"]) &&
         isFiniteNumber(rec["clientTime"]) &&
         isNonEmptyString(rec["signature"])
       );
@@ -584,7 +654,22 @@ export function isTrunkRecord(value: unknown): value is TrunkRecord {
         isIsoUtc24(rec["serverTime"]) &&
         isBase64Url22(rec["bindNonce"]) &&
         isSafePosInt(rec["syncGeneration"]) &&
-        rec["stateSync"] === "full"
+        rec["stateSync"] === "full" &&
+        isIsoUtc24(rec["linkAuthExpiresAt"]) &&
+        isIsoUtc24(rec["refreshExpiresAt"]) &&
+        isIsoUtc24(rec["hardExpiresAt"]) &&
+        (rec["expiryWarningDays"] === undefined || isSafeNonNegInt(rec["expiryWarningDays"])) &&
+        typeof rec["stepUpRequired"] === "boolean"
+      );
+    case "enrol.lifecycle":
+      // The `reason` size is bounded by the provider's record limit, not here.
+      return (
+        ch === 0 &&
+        typeof rec["kind"] === "string" &&
+        ENROL_LIFECYCLE_KINDS.has(rec["kind"]) &&
+        isIsoUtc24(rec["hardExpiresAt"]) &&
+        (rec["daysRemaining"] === undefined || isSafeNonNegInt(rec["daysRemaining"])) &&
+        (rec["reason"] === undefined || isNonEmptyString(rec["reason"]))
       );
     case "state.begin":
       return (
@@ -623,8 +708,13 @@ export function isTrunkRecord(value: unknown): value is TrunkRecord {
       return ch === 0 && isSafeNonNegInt(rec["stateRevision"]);
     case "ping":
     case "pong":
-      return ch === 0 && isFiniteNumber(rec["at"]);
+      return (
+        ch === 0 &&
+        isFiniteNumber(rec["at"]) &&
+        (rec["probeId"] === undefined || isBase64Url22(rec["probeId"]))
+      );
     case "revoked":
+      return ch === 0 && (rec["reason"] === "proven-custody" || rec["reason"] === "revoked");
     case "superseded":
     case "kill":
       return ch === 0 && (rec["reason"] === undefined || typeof rec["reason"] === "string");
@@ -634,7 +724,8 @@ export function isTrunkRecord(value: unknown): value is TrunkRecord {
       return (
         isNonEmptyString(rec["code"]) &&
         typeof rec["retryable"] === "boolean" &&
-        (rec["retryAfterMs"] === undefined || isSafeNonNegInt(rec["retryAfterMs"]))
+        (rec["retryAfterMs"] === undefined || isSafeNonNegInt(rec["retryAfterMs"])) &&
+        (rec["serverTime"] === undefined || isIsoUtc24(rec["serverTime"]))
       );
     case "instance.bind":
       return (

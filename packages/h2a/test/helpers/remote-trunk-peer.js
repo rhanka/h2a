@@ -34,6 +34,12 @@ export const PINNED_WET2_TEXT_HASH = WET2_TEXT_HASH;
 const TEST_FAKES_ENV = "H2A_TEST_FAKES";
 const FAKES_SEALED_REASON = "fakes-sealed";
 const CHALLENGE_TTL_MS = 60_000;
+// WET-2.2 lifecycle defaults of the simulated site (clauses 25 and 26).
+const DAY_MS = 24 * 60 * 60_000;
+const LINK_AUTH_LEASE_MS = DAY_MS;
+const REFRESH_WINDOW_MS = 14 * DAY_MS;
+const MAX_ENROLMENT_AGE_MS = 90 * DAY_MS;
+const REVOKED_REASONS = new Set(["proven-custody", "revoked"]);
 const FAILED_SIG_WINDOW_MS = 10 * 60_000;
 const MAX_FAILED_SIGS_PER_WINDOW = 5;
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
@@ -1137,7 +1143,10 @@ export class FakeBinaryTrunkPeer {
     });
   }
 
-  sendRevoked(conn, reason = "enrolment-revoked") {
+  sendRevoked(conn, reason = "revoked") {
+    if (!REVOKED_REASONS.has(reason)) {
+      throw new Error(`sendRevoked: reason must be "proven-custody" or "revoked", got ${JSON.stringify(reason)}`);
+    }
     this.revokeEnrolment(conn.enrolmentRef);
     this.sendRecord(conn, { t: "revoked", ch: 0, reason });
     this.dropConnection(conn, "revoked");
@@ -1411,14 +1420,19 @@ export class FakeBinaryTrunkPeer {
     conn.currentBindNonce = randomBytes(16).toString("base64url");
     this.#liveConnections.set(enrolment.scopeKey, conn);
 
+    const readyAt = this.#clock.now();
     this.sendRecord(conn, {
       t: "ready",
       ch: 0,
       linkGeneration: conn.linkGeneration,
-      serverTime: new Date(this.#clock.now()).toISOString(),
+      serverTime: new Date(readyAt).toISOString(),
       bindNonce: conn.currentBindNonce,
       syncGeneration: 1,
-      stateSync: "full"
+      stateSync: "full",
+      linkAuthExpiresAt: new Date(readyAt + LINK_AUTH_LEASE_MS).toISOString(),
+      refreshExpiresAt: new Date(readyAt + REFRESH_WINDOW_MS).toISOString(),
+      hardExpiresAt: new Date(readyAt + MAX_ENROLMENT_AGE_MS).toISOString(),
+      stepUpRequired: false
     });
     if (!this.#manualAuthoritySync) {
       this.#sendFullAuthorityImage(conn, 1, enrolment);
