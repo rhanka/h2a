@@ -25,13 +25,14 @@ const REMOTE_CLIENT = "remote";
 const AUTH_TIME_MAX_AGE_MS = 10 * 60 * 1000;
 
 /**
- * SHA-256 of the LF-normalized UTF-8 bytes of SPEC_EVOL_REMOTE_FASTLANE.md (r11)
- * from the section 6 heading (`## 6. `) inclusive through the section 7 heading
- * (`## 7. `) exclusive.
+ * SHA-256 of the UTF-8 bytes of SPEC_EVOL_REMOTE_FASTLANE.md (r16, contract
+ * WET-2.2) from the section 6 heading (`## 6. `) inclusive through the section 7
+ * heading (`## 7. `) exclusive. LF rule: line endings are normalized to LF
+ * before hashing, so a CRLF checkout of the pinned text yields the same value.
  */
-export const WET2_CONTRACT_VERSION = "WET-2.1";
+export const WET2_CONTRACT_VERSION = "WET-2.2";
 export const WET2_TEXT_HASH =
-  "b3c8a8fa7f3eff0c7066d0618c6d4fae1ce7f018e4ce58439e0598f23975035c";
+  "ce2eaa14f27d667fe14ae171f4ab9ca02880addc531237d3d64b1b1f21cde3ba";
 
 export const FIXTURE_CONTRACT_METADATA = Object.freeze({
   contractVersion: WET2_CONTRACT_VERSION,

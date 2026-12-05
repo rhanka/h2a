@@ -9,17 +9,18 @@
  *   using `withLockSync` on `<root>/remote-control/.lock` (0700 dir, 0600 atomic rename).
  */
 
-import { createHash, createPublicKey, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { preparePossession } from "../identity/possession.js";
 import { LockTimeoutError, withLockSync } from "../local-files/locks.js";
+import { extractRawEd25519PublicKeyBase64, formatWET2Fingerprint } from "./key-fingerprint.js";
 import { signTrunkBytes, type InstanceBoundRecord, type InstanceRevokedRecord } from "./types.js";
 import { isWireInstanceId, wireInstanceId } from "./wire-ids.js";
 
-const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
-const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+// One implementation of the clause 24 fingerprint, shared with the node keyring.
+export { extractRawEd25519PublicKeyBase64, formatWET2Fingerprint };
 
 export interface LocalInstancePossession {
   readonly instanceId: string;
@@ -52,36 +53,6 @@ export function remoteControlLockPath(root: string): string {
 
 export function revokedInstancesFilePath(root: string): string {
   return join(root, "remote-control", "revoked-instances.json");
-}
-
-export function extractRawEd25519PublicKeyBase64(publicKeyPem: string): string {
-  const der = createPublicKey(publicKeyPem).export({ format: "der", type: "spki" });
-  if (der.length !== 44 || !der.subarray(0, 12).equals(ED25519_SPKI_PREFIX)) {
-    throw new Error("not a valid Ed25519 SPKI public key");
-  }
-  return der.subarray(12).toString("base64");
-}
-
-export function formatWET2Fingerprint(rawPublicKeyBytes: Uint8Array): string {
-  if (rawPublicKeyBytes.byteLength !== 32) {
-    throw new Error("Ed25519 raw public key must be 32 bytes");
-  }
-  const first10 = createHash("sha256").update(rawPublicKeyBytes).digest().subarray(0, 10);
-  let bits = 0;
-  let value = 0;
-  let out = "";
-  for (const byte of first10) {
-    value = (value << 8) | byte;
-    bits += 8;
-    while (bits >= 5) {
-      out += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
-      bits -= 5;
-    }
-  }
-  if (bits > 0) {
-    out += BASE32_ALPHABET[(value << (5 - bits)) & 31];
-  }
-  return `${out.slice(0, 4)}-${out.slice(4, 8)}-${out.slice(8, 12)}-${out.slice(12, 16)}`;
 }
 
 function hasExactIdAndInstanceRow(root: string, instanceId: string): boolean {
