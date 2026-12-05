@@ -171,10 +171,29 @@ test("validateMandate accepts valid future RFC 3339 expiresAt (UTC and offset)",
   assert.deepEqual(validateMandate(futureUtc, { now: T0 }), { ok: true });
   assert.equal(isMandate(futureUtc, { now: T0 }), true);
   assert.deepEqual(validateMandate(futureOffset, { now: T0 }), { ok: true });
-  const justOutsideSkew = { ...MANDATE_BASE, expiresAt: new Date(T0 + H2A_DEFAULT_MAX_SKEW_MS + 1).toISOString() };
-  assert.deepEqual(validateMandate(justOutsideSkew, { now: T0 }), { ok: true });
-  const oneMsBefore = { ...MANDATE_BASE, expiresAt: new Date(T0 + 1).toISOString() };
-  assert.deepEqual(validateMandate(oneMsBefore, { now: T0, maxSkewMs: 0 }), { ok: true });
+  // Each boundary is far enough from `now` to discriminate ANY of the rejections
+  // this validator can emit, so a pass here means "accepted", not "accepted by
+  // accident": the merge-base (which ignored expiresAt) passed them too.
+  for (const accepted of [
+    { expiresAt: new Date(T0 + H2A_DEFAULT_MAX_SKEW_MS + 1).toISOString(), options: { now: T0 } },
+    { expiresAt: new Date(T0 + 1).toISOString(), options: { now: T0, maxSkewMs: 0 } }
+  ]) {
+    assert.deepEqual(
+      validateMandate({ ...MANDATE_BASE, expiresAt: accepted.expiresAt }, accepted.options),
+      { ok: true }
+    );
+  }
+});
+
+test("validateMandate accepts RFC 3339 lowercase separators (section 5.6: t and z)", () => {
+  for (const expiresAt of [
+    "2026-12-05t12:05:00z",
+    "2026-12-05t12:05:00.000z",
+    "2026-12-05T12:05:00z",
+    "2026-12-05t14:05:00+02:00"
+  ]) {
+    assert.deepEqual(validateMandate({ ...MANDATE_BASE, expiresAt }, { now: T0 }), { ok: true });
+  }
 });
 
 test("validateMandate refuses at expiry boundary (now >= expiresAt) and within clock skew", () => {
@@ -205,6 +224,52 @@ test("validateMandate refuses malformed RFC 3339 expiresAt and invalid clock (fa
 test("validateMandate keeps absence contract when expiresAt is missing", () => {
   assert.deepEqual(validateMandate(MANDATE_BASE, { now: T0 }), { ok: true });
   assert.equal(isMandate(MANDATE_BASE, { now: T0 }), true);
+});
+
+test("validateMandate refuses an invalid clock even when expiresAt is absent", () => {
+  // The absent-expiry shortcut must not short-circuit the clock check, or
+  // `{expiresAt: undefined, now: NaN}` would be a fail-open acceptance.
+  assert.deepEqual(validateMandate(MANDATE_BASE, { now: Number.NaN }), { ok: false, reason: "invalid-clock" });
+  assert.deepEqual(validateMandate(MANDATE_BASE, { now: T0, maxSkewMs: Number.NaN }), { ok: false, reason: "invalid-clock" });
+  assert.deepEqual(validateMandate(MANDATE_BASE, { now: T0, maxSkewMs: -1 }), { ok: false, reason: "invalid-clock" });
+  assert.equal(isMandate(MANDATE_BASE, { now: Number.NaN }), false);
+});
+
+test("validateMandate refuses a mandate whose required fields are empty strings", () => {
+  const empties = {
+    id: "",
+    instance: "",
+    scope: ""
+  };
+  for (const [field, empty] of Object.entries(empties)) {
+    assert.deepEqual(
+      validateMandate({ ...MANDATE_BASE, [field]: empty }, { now: T0 }),
+      { ok: false, reason: "invalid-mandate" }
+    );
+  }
+});
+
+test("validateMandate refuses each malformed mandate reason", () => {
+  const malformed = {
+    "non-object": "MANDATE",
+    "wrong-kind": { ...MANDATE_BASE, kind: "POLICY" },
+    "missing-id": { ...MANDATE_BASE, id: undefined },
+    "empty-id": { ...MANDATE_BASE, id: "" },
+    "missing-instance": { ...MANDATE_BASE, instance: undefined },
+    "empty-instance": { ...MANDATE_BASE, instance: "" },
+    "unknown-role": { ...MANDATE_BASE, role: "GHOST" },
+    "missing-scope": { ...MANDATE_BASE, scope: undefined },
+    "empty-scope": { ...MANDATE_BASE, scope: "" },
+    "missing-rights": { ...MANDATE_BASE, rights: undefined },
+    "non-string-rights": { ...MANDATE_BASE, rights: ["sign", 1] }
+  };
+  for (const [label, value] of Object.entries(malformed)) {
+    assert.deepEqual(
+      validateMandate(value, { now: T0 }),
+      { ok: false, reason: "invalid-mandate" },
+      label
+    );
+  }
 });
 
 test("isAuthority accepts an instance authority", () => {
