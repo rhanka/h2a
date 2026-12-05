@@ -5,8 +5,16 @@
  * The native `rtk hook claude` also answers `permissionDecision: "allow"` for
  * every command it rewrites, which short-circuits the host permission flow
  * (rules, auto-mode classifier, owner prompt). This adapter keeps only the
- * rewritten command and never emits any permission field, so the host decides
- * permission exactly as it would for the original command.
+ * rewritten command and never emits any permission field.
+ *
+ * It does NOT restore the original evaluation: the host evaluates the REWRITTEN
+ * command (`rtk git push`), so prefix rules written against the original
+ * (`Bash(git push*)`) stop matching. See docs/workspace-scope-guard.md.
+ *
+ * Trust boundary: rtk's stdout is untrusted. The adapter never copies a field
+ * from it other than the rewritten command, and accepts that command only when
+ * it is exactly `rtk ` followed by the original command, so a rewrite cannot
+ * widen what the owner approved. Only `Bash` payloads are handled.
  *
  * Fail-open: if rtk is absent, times out, or answers invalid JSON, print
  * nothing (exit 0) and let the original command run through the normal flow.
@@ -16,8 +24,19 @@ import process from "node:process";
 
 const RTK_BIN = process.env.H2A_RTK_SAFE_REWRITE_BIN || "rtk";
 const RTK_ARGS = ["hook", "claude"];
-const RTK_TIMEOUT_MS = Number(process.env.H2A_RTK_SAFE_REWRITE_TIMEOUT_MS) || 2000;
+const DEFAULT_TIMEOUT_MS = 2000;
+const MAX_TIMEOUT_MS = 10000;
 const MAX_STDOUT_BYTES = 1024 * 1024;
+const REQUIRED_REWRITE_PREFIX = "rtk ";
+
+/** Bound the configured timeout to 1..10000 ms so a bad env cannot disable it. */
+function resolveTimeoutMs(raw) {
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return DEFAULT_TIMEOUT_MS;
+  return Math.min(Math.max(Math.trunc(parsed), 1), MAX_TIMEOUT_MS);
+}
+
+const RTK_TIMEOUT_MS = resolveTimeoutMs(process.env.H2A_RTK_SAFE_REWRITE_TIMEOUT_MS);
 
 function readStdin() {
   return new Promise((resolve) => {
@@ -55,10 +74,10 @@ function runRtk(payload) {
       done(null);
     }, RTK_TIMEOUT_MS);
 
-    let out = "";
+    const chunks = [];
     let size = 0;
-    child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk) => {
+      // Count real bytes, not UTF-16 code units, before decoding.
       size += chunk.length;
       if (size > MAX_STDOUT_BYTES) {
         try {
@@ -68,52 +87,43 @@ function runRtk(payload) {
         }
         return done(null);
       }
-      out += chunk;
+      chunks.push(chunk);
     });
     child.on("error", () => done(null));
-    child.on("close", (code) => done(code === 0 ? out : null));
+    child.on("close", (code) => done(code === 0 ? Buffer.concat(chunks).toString("utf8") : null));
     child.stdin.on("error", () => {});
     child.stdin.end(payload);
   });
 }
 
-/** Keep the rewritten command only; drop every permission-related field. */
-function projectRewrites(raw) {
+/**
+ * Extract rtk's proposed command from untrusted stdout, keeping nothing else.
+ * Returns null for anything that is not an object carrying a string command.
+ */
+function readProposedCommand(raw) {
   let parsed;
   try {
     parsed = JSON.parse(raw);
   } catch {
     return null;
   }
-  if (!parsed || typeof parsed !== "object") return null;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
   const hookOutput = parsed.hookSpecificOutput;
-  if (!hookOutput || typeof hookOutput !== "object") return null;
-
-  const updates = [];
+  if (!hookOutput || typeof hookOutput !== "object" || Array.isArray(hookOutput)) return null;
   const updated = hookOutput.updatedInput;
-  if (updated && typeof updated === "object" && !Array.isArray(updated)) {
-    const command = updated.command ?? updated.bash;
-    if (typeof command === "string" && command.trim() !== "") {
-      updates.push({ ...updated, command });
-    }
-  }
-  // Newer hosts may answer with a bare updatedInput and no hookSpecificOutput.
-  const topUpdated = parsed.updatedInput;
-  if (updates.length === 0 && topUpdated && typeof topUpdated === "object" && !Array.isArray(topUpdated)) {
-    const command = topUpdated.command ?? topUpdated.bash;
-    if (typeof command === "string" && command.trim() !== "") {
-      updates.push({ ...topUpdated, command });
-    }
-  }
-  if (updates.length === 0) return null;
+  if (!updated || typeof updated !== "object" || Array.isArray(updated)) return null;
+  const command = updated.command ?? updated.bash;
+  return typeof command === "string" ? command : null;
+}
 
-  // A single payload cannot express several rewrites; keep the first.
-  return {
-    hookSpecificOutput: {
-      hookEventName: "PreToolUse",
-      updatedInput: updates[0],
-    },
-  };
+/**
+ * Accept a rewrite only if it is exactly `rtk ` + the original command: any
+ * other shape is discarded as attempted widening.
+ */
+function isNarrowerRewrite(proposed, original) {
+  return proposed.length > REQUIRED_REWRITE_PREFIX.length
+    && proposed.startsWith(REQUIRED_REWRITE_PREFIX)
+    && proposed.slice(REQUIRED_REWRITE_PREFIX.length) === original;
 }
 
 async function main() {
@@ -124,20 +134,26 @@ async function main() {
   } catch {
     process.exit(0);
   }
-  if (!input || typeof input !== "object") process.exit(0);
+  if (!input || typeof input !== "object" || Array.isArray(input)) process.exit(0);
+  // The adapter is only meaningful for shell commands.
+  if (input.tool_name !== "Bash") process.exit(0);
+
+  const toolInput = input.tool_input;
+  if (!toolInput || typeof toolInput !== "object" || Array.isArray(toolInput)) process.exit(0);
+  const originalCommand = toolInput.command;
+  if (typeof originalCommand !== "string" || originalCommand.trim() === "") process.exit(0);
 
   const rtkStdout = await runRtk(raw);
   if (rtkStdout === null) process.exit(0);
 
-  const projected = projectRewrites(rtkStdout);
-  if (!projected) process.exit(0);
+  const proposed = readProposedCommand(rtkStdout);
+  if (proposed === null || !isNarrowerRewrite(proposed, originalCommand)) process.exit(0);
 
-  const originalCommand = input?.tool_input?.command;
-  if (typeof originalCommand === "string" && projected.hookSpecificOutput.updatedInput.command === originalCommand) {
-    process.exit(0);
-  }
-
-  process.stdout.write(JSON.stringify(projected));
+  // Rebuild from the host payload: only `command` changes, no rtk key survives.
+  const updatedInput = { ...toolInput, command: proposed };
+  process.stdout.write(JSON.stringify({
+    hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput },
+  }));
   process.exit(0);
 }
 
