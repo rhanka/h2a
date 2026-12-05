@@ -77,7 +77,8 @@ function refuseFirstConnector(peer, clientTag, count, errFields) {
           inner.close(errFields.code);
           handlers.onMessage(peer.contract.encodeFrame({ v: 1, t: "err", ch: 0, s: 2, ...errFields }));
         },
-        close(reason) { inner.close(reason); }
+        close(reason) { inner.close(reason); },
+        abort() { inner.abort(); }
       };
     }
   };
@@ -380,7 +381,8 @@ test("key and challenge: authenticates with LH-01 key, verifies bytes independen
               }
               inner.send(frame);
             },
-            close(r) { inner.close(r); }
+            close(r) { inner.close(r); },
+            abort() { inner.abort(); }
           };
         }
       };
@@ -420,7 +422,8 @@ test("key and challenge: authenticates with LH-01 key, verifies bytes independen
               }
               inner.send(frame);
             },
-            close(r) { inner.close(r); }
+            close(r) { inner.close(r); },
+            abort() { inner.abort(); }
           };
         }
       };
@@ -616,12 +619,30 @@ test("two links and superseded: second client replaces first, first stops with z
     peer.registerEnrolment({ nodeId: key.nodeId, enrolmentRef: "enr-same", publicKeyPem: key.publicKeyPem });
     peer.registerEnrolment({ nodeId: otherKey.nodeId, enrolmentRef: "enr-other", publicKeyPem: otherKey.publicKeyPem });
 
+    // WET-2.2 clause 17: before replacing c1 the site probes it. c1 is alive
+    // and answers, but here its echo is lost on the way (or comes more than
+    // 2 s late): no proof of a second holder, so c1 is superseded.
+    const c1Base = peer.createConnector("c1");
+    const c1LossyConnector = {
+      open(endpoint, handlers) {
+        const inner = c1Base.open(endpoint, handlers);
+        return {
+          send(frame) {
+            const dec = peer.contract.decodeFrame(frame);
+            if (dec.ok && dec.record.t === "pong" && dec.record.probeId !== undefined) return;
+            inner.send(frame);
+          },
+          close(r) { inner.close(r); },
+          abort() { inner.abort(); }
+        };
+      }
+    };
     const c1 = new TrunkClient({
       root: dirs1.root,
       env: TEST_ENV,
       enrolment: { meshId: MESH, endpoint: ENDPOINT, tenantId: TENANT, enrolmentRef: "enr-same", nodeId: key.nodeId },
       nodeKeyOptions: { configDir: dirs1.configDir },
-      connector: peer.createConnector("c1"),
+      connector: c1LossyConnector,
       contract: peer.contract,
       clock,
       catalogue: new FakeCatalogueDouble({ clock })
@@ -653,6 +674,10 @@ test("two links and superseded: second client replaces first, first stops with z
     assert.equal(peer.trunkFake.liveLinkCount(), 1);
 
     c2.start();
+    // The site waits up to 2 s for the probe before it decides.
+    assert.equal(c1.getState(), "ready");
+    assert.notEqual(c2.getState(), "ready");
+    clock.advance(2_000);
     assert.equal(c2.getState(), "ready");
     assert.equal(c1.getState(), "superseded");
     assert.equal(peer.liveLinkCount(), 1);
@@ -1068,7 +1093,8 @@ test("idle, watch, ping/pong, backoff with jitter, revoked, kill, bye and 512-ro
             failAttempts -= 1;
             const c = {
               send() {},
-              close() {}
+              close() {},
+              abort() {}
             };
             // Deliver BOTH error and close together -> must schedule only ONE timer!
             handlers.onError(new Error("connect-fail"));
@@ -2227,6 +2253,400 @@ test("WET-2.2 ready lifecycle scalars: the handshake refreshes the record and th
     fxDefault.client.stop();
   } finally {
     cleanup(fxDefault.dirs);
+  }
+});
+
+// ============================================================================
+// 8-ter. WET-2.2 displacement probe and agent socket rules (suite 7 vectors)
+// ============================================================================
+
+const PROBE_ID_RE = /^[A-Za-z0-9_-]{22}$/;
+
+function freshProbeId() {
+  return randomBytes(16).toString("base64url");
+}
+
+test("WET-2.2 probe echo: pong returns the probeId of the ping in the same turn, in both phases", () => {
+  // Ready phase.
+  const fx = makeClientFixture();
+  try {
+    fx.client.start();
+    assert.equal(fx.client.getState(), "ready");
+    const conn = fx.peer.allConnections()[0];
+    const probeId = freshProbeId();
+    const before = conn.decodedClientRecords.length;
+    fx.peer.sendPing(conn, { probeId });
+    // Same turn: the answer is already there when sendPing returns.
+    const answers = conn.decodedClientRecords.slice(before);
+    assert.deepEqual(answers.map((r) => r.t), ["pong"]);
+    assert.equal(answers[0].probeId, probeId);
+    assert.equal(answers[0].ch, 0);
+    assert.equal(isTrunkRecord(answers[0]), true);
+    // A routine ping still gets a pong without probeId.
+    const mid = conn.decodedClientRecords.length;
+    fx.peer.sendPing(conn);
+    const routine = conn.decodedClientRecords.slice(mid);
+    assert.deepEqual(routine.map((r) => r.t), ["pong"]);
+    assert.equal("probeId" in routine[0], false);
+    fx.client.stop();
+  } finally {
+    cleanup(fx.dirs);
+  }
+
+  // Syncing phase, before state.active.
+  const fxSync = makeClientFixture();
+  try {
+    fxSync.peer.setManualAuthoritySync(true);
+    fxSync.client.start();
+    assert.equal(fxSync.client.getState(), "syncing");
+    const conn = fxSync.peer.allConnections()[0];
+    const probeId = freshProbeId();
+    const before = conn.decodedClientRecords.length;
+    fxSync.peer.sendPing(conn, { probeId });
+    const answers = conn.decodedClientRecords.slice(before);
+    assert.deepEqual(answers.map((r) => r.t), ["pong"]);
+    assert.equal(answers[0].probeId, probeId);
+    assert.equal(fxSync.client.getState(), "syncing");
+    fxSync.client.stop();
+  } finally {
+    cleanup(fxSync.dirs);
+  }
+});
+
+test("WET-2.2 socket rule: a lost socket is aborted before the redial and nothing is sent on it afterwards", () => {
+  const opsOf = (peer, conn) => peer.connectorJournal("client-1").filter((e) => e.connId === conn.id).map((e) => e.op);
+
+  // Paths that redial: the socket is aborted, never drained.
+  const cuts = [
+    ["pong timeout", (fx) => { fx.peer.setAutoPong(false); fx.client.start(); }, (fx) => fx.clock.advance(45_000)],
+    ["protocol error", (fx) => fx.client.start(), (fx, conn) => fx.peer.sendTextFrame(conn, "not-a-binary-frame")],
+    ["transport error", (fx) => fx.client.start(), (fx, conn) => fx.peer.deliverErrorAndClose(conn, "socket-reset")],
+    ["site-side close", (fx) => fx.client.start(), (fx, conn) => fx.peer.dropConnection(conn, "network-drop")]
+  ];
+  for (const [label, begin, cut] of cuts) {
+    const fx = makeClientFixture();
+    try {
+      begin(fx);
+      assert.equal(fx.client.getState(), "ready", label);
+      const first = fx.peer.allConnections()[0];
+      cut(fx, first);
+      assert.equal(fx.client.getState(), "disconnected", label);
+      fx.clock.advance(1_000);
+      assert.equal(fx.peer.allConnections().length, 2, `${label}: the client redials`);
+      const second = fx.peer.allConnections()[1];
+      const journal = fx.peer.connectorJournal("client-1");
+      const abortAt = journal.findIndex((e) => e.op === "abort" && e.connId === first.id);
+      const reopenAt = journal.findIndex((e) => e.op === "open" && e.connId === second.id);
+      assert.notEqual(abortAt, -1, `${label}: connection 1 is aborted`);
+      assert.ok(abortAt < reopenAt, `${label}: abort of connection 1 precedes open of connection 2`);
+      assert.equal(
+        journal.slice(abortAt + 1).some((e) => e.connId === first.id && e.op === "send"),
+        false,
+        `${label}: no frame on connection 1 after abort`
+      );
+      assert.equal(opsOf(fx.peer, first).includes("close"), false, `${label}: a redialling path never drains`);
+
+      // A local stop is orderly: bye, then close, never abort.
+      assert.equal(fx.client.getState(), "ready");
+      fx.client.stop();
+      const tail = opsOf(fx.peer, second);
+      assert.deepEqual(tail.slice(-2), ["send", "close"], `${label}: bye then orderly close`);
+      assert.equal(tail.includes("abort"), false);
+      const lastFrame = second.decodedClientRecords[second.decodedClientRecords.length - 1];
+      assert.equal(lastFrame.t, "bye");
+    } finally {
+      cleanup(fx.dirs);
+    }
+  }
+
+  // Terminal causes never redial: orderly close, no abort.
+  const ends = [
+    ["revoked", (fx, conn) => fx.peer.sendRevoked(conn, "revoked"), "revoked"],
+    ["kill", (fx, conn) => fx.peer.sendKill(conn), "killed"],
+    ["bye", (fx, conn) => fx.peer.sendBye(conn), "stopped"]
+  ];
+  for (const [label, end, state] of ends) {
+    const fx = makeClientFixture();
+    try {
+      fx.client.start();
+      const conn = fx.peer.allConnections()[0];
+      end(fx, conn);
+      assert.equal(fx.client.getState(), state, label);
+      const ops = opsOf(fx.peer, conn);
+      assert.equal(ops[ops.length - 1], "close", `${label}: orderly close`);
+      assert.equal(ops.includes("abort"), false, `${label}: no abort on a terminal cause`);
+      fx.clock.advance(10 * 60_000);
+      assert.equal(fx.peer.attemptsFor("client-1"), 1, `${label}: no redial`);
+    } finally {
+      cleanup(fx.dirs);
+    }
+  }
+});
+
+test("WET-2.2 socket rule: a replaced socket is mute — nothing delivered on it is answered or acted on", () => {
+  const fx = makeClientFixture();
+  try {
+    fx.client.start();
+    const stale = fx.peer.allConnections()[0];
+    fx.peer.dropConnection(stale, "network-drop");
+    fx.clock.advance(1_000);
+    assert.equal(fx.client.getState(), "ready");
+    const current = fx.peer.allConnections()[1];
+    const statusBefore = JSON.stringify(fx.client.readLinkStatus());
+    const sendsBefore = fx.peer.connectorJournal("client-1").filter((e) => e.op === "send").length;
+    const auditsBefore = fx.audits.length;
+    const lateRecords = [
+      { t: "ping", ch: 0, at: fx.clock.now(), probeId: freshProbeId() },
+      { t: "superseded", ch: 0, reason: "newer-link" },
+      { t: "revoked", ch: 0, reason: "proven-custody" },
+      { t: "kill", ch: 0, reason: "site-kill" },
+      { t: "enrol.lifecycle", ch: 0, kind: "hard-expired", hardExpiresAt: isoOf(fx.clock.now()) }
+    ];
+    for (const record of lateRecords) {
+      assert.equal(isTrunkRecord({ v: 1, s: 1, ...record }), true, `${record.t} is a valid record`);
+      // Delivered through the old socket's own handlers.
+      fx.peer.deliverOnReplacedConnection(stale, record);
+      assert.equal(
+        fx.peer.connectorJournal("client-1").filter((e) => e.op === "send").length,
+        sendsBefore,
+        `${record.t}: no pong, no frame at all`
+      );
+      assert.equal(fx.client.getState(), "ready", `${record.t}: the new link stays ready`);
+      assert.equal(current.closed, false);
+    }
+    assert.equal(existsSync(join(fx.dirs.root, "remote-control", "kill")), false, "no kill file");
+    assert.equal(readRemoteControlKillFlag(fx.dirs.root).kill, false);
+    assert.equal(JSON.stringify(fx.client.readLinkStatus()), statusBefore, "the status does not move");
+    assert.equal(fx.audits.length, auditsBefore);
+    assert.equal(fx.revokedCallbacks.length, 0);
+    assert.equal(fx.peer.attemptsFor("client-1"), 2);
+    fx.client.stop();
+  } finally {
+    cleanup(fx.dirs);
+  }
+});
+
+test("WET-2.2 proven custody: two live holders of one key are both revoked, with no ready and zero retries", () => {
+  const dirs1 = makeIsolation();
+  const dirs2 = makeIsolation();
+  const clock = new FakeClock(1_700_000_000_000);
+  try {
+    const key = generateNodeKey({ configDir: dirs1.configDir });
+    const peer = new FakeBinaryTrunkPeer({ meshId: MESH, tenantId: TENANT, endpoint: ENDPOINT, clock, env: TEST_ENV });
+    peer.registerEnrolment({ nodeId: key.nodeId, enrolmentRef: "enr-dup", publicKeyPem: key.publicKeyPem });
+    const holder = (root, tag) => {
+      const terminations = [];
+      const client = new TrunkClient({
+        root,
+        env: TEST_ENV,
+        enrolment: { meshId: MESH, endpoint: ENDPOINT, tenantId: TENANT, enrolmentRef: "enr-dup", nodeId: key.nodeId },
+        nodeKeyOptions: { configDir: dirs1.configDir }, // the same key, held twice
+        connector: peer.createConnector(tag),
+        contract: peer.contract,
+        clock,
+        random: () => 0.5,
+        catalogue: new FakeCatalogueDouble({ clock }),
+        terminalConsumer: { onOpen() {}, onLinkTerminated(info) { terminations.push(info.cause); } }
+      });
+      return { client, terminations };
+    };
+    const first = holder(dirs1.root, "holder-1");
+    const second = holder(dirs2.root, "holder-2");
+
+    first.client.start();
+    assert.equal(first.client.getState(), "ready");
+    second.client.start();
+
+    const [conn1, conn2] = peer.allConnections();
+    // The site probed the registered link, which answered with the exact probeId.
+    const probe = conn1.decodedServerRecords.find((r) => r.t === "ping" && r.probeId !== undefined);
+    assert.ok(probe, "the registered link is probed before any replacement");
+    assert.match(probe.probeId, PROBE_ID_RE);
+    assert.ok(conn1.decodedClientRecords.some((r) => r.t === "pong" && r.probeId === probe.probeId), "the first holder echoes the probe");
+
+    for (const conn of [conn1, conn2]) {
+      const last = conn.decodedServerRecords[conn.decodedServerRecords.length - 1];
+      assert.deepEqual({ t: last.t, reason: last.reason }, { t: "revoked", reason: "proven-custody" });
+      assert.equal(conn.closed, true);
+      assert.equal(conn.decodedServerRecords.some((r) => r.t === "superseded"), false);
+    }
+    assert.equal(conn2.decodedServerRecords.some((r) => r.t === "ready"), false, "the newcomer never gets ready");
+    assert.equal(conn1.decodedServerRecords.filter((r) => r.t === "ready").length, 1, "no second ready for the first holder");
+
+    assert.equal(first.client.getState(), "revoked");
+    assert.equal(second.client.getState(), "revoked");
+    assert.equal(first.client.readLinkStatus()?.reason, "proven-custody");
+    assert.equal(second.client.readLinkStatus()?.reason, "proven-custody");
+    assert.deepEqual(first.terminations, ["revoked"]);
+    assert.deepEqual(second.terminations, ["revoked"]);
+    assert.equal(peer.enrolmentState("enr-dup").revoked, true);
+    assert.equal(peer.isKeyBanned(key.publicKeyPem), true);
+    assert.equal(peer.liveLinkCount(), 0);
+
+    clock.advance(10 * 60_000);
+    assert.equal(peer.attemptsFor("holder-1"), 1, "the first holder never redials");
+    assert.equal(peer.attemptsFor("holder-2"), 1, "the second holder never redials");
+  } finally {
+    cleanup(dirs1);
+    cleanup(dirs2);
+  }
+});
+
+test("WET-2.2 silent cut: an unanswered probe supersedes the dead socket and readies the new one, five times in a row", () => {
+  const fx = makeClientFixture();
+  try {
+    fx.peer.setHalfOpenOnClientClose(true);
+    fx.peer.setAutoPong(false);
+    fx.client.start();
+    assert.equal(fx.client.getState(), "ready");
+    for (let round = 1; round <= 5; round++) {
+      const dead = fx.peer.allConnections()[fx.peer.allConnections().length - 1];
+      // 45 s without a pong: the client abandons the socket. The site saw
+      // neither FIN nor RST and still holds the link as live.
+      fx.clock.advance(45_000);
+      assert.equal(fx.client.getState(), "disconnected", `round ${round}`);
+      assert.equal(dead.closed, false, `round ${round}: half-open on the site side`);
+      fx.clock.advance(1_000);
+      const fresh = fx.peer.allConnections()[fx.peer.allConnections().length - 1];
+      assert.notEqual(fresh.id, dead.id, `round ${round}: the client redials`);
+      // The probe goes to the dead socket; nobody answers it.
+      const probe = dead.decodedServerRecords[dead.decodedServerRecords.length - 1];
+      assert.equal(probe.t, "ping", `round ${round}: the old link is probed`);
+      assert.match(probe.probeId, PROBE_ID_RE);
+      const hasReady = () => fresh.decodedServerRecords.some((r) => r.t === "ready");
+      assert.equal(hasReady(), false, `round ${round}: no ready during the probe`);
+      fx.clock.advance(1_999);
+      assert.equal(hasReady(), false, `round ${round}: still waiting at 1.999 s`);
+      assert.equal(dead.closed, false);
+      fx.clock.advance(1);
+      assert.equal(dead.decodedServerRecords[dead.decodedServerRecords.length - 1].t, "superseded", `round ${round}`);
+      assert.equal(dead.closed, true);
+      assert.equal(hasReady(), true, `round ${round}: ready after 2 s`);
+      assert.equal(fx.client.getState(), "ready", `round ${round}`);
+      assert.equal(fx.client.getLinkGeneration(), round + 1);
+    }
+    // No revocation anywhere: the abandoned sockets never answered.
+    for (const conn of fx.peer.allConnections()) {
+      assert.equal(conn.decodedServerRecords.some((r) => r.t === "revoked"), false);
+    }
+    assert.equal(fx.peer.enrolmentState("enr-1").revoked, false);
+    assert.equal(fx.peer.isKeyBanned(fx.key.publicKeyPem), false);
+    assert.equal(fx.revokedCallbacks.length, 0);
+    assert.equal(fx.client.readLinkStatus()?.state, "ready");
+    fx.client.stop();
+  } finally {
+    cleanup(fx.dirs);
+  }
+});
+
+test("WET-2.2 buffered frames: late bytes of the old link prove nothing after a 20 s cut", () => {
+  let networkUp = true;
+  const fx = makeClientFixture({
+    makeConnector: (peer) => {
+      const base = peer.createConnector("client-1");
+      return {
+        open(endpoint, handlers) {
+          if (!networkUp) throw new Error("network-unreachable");
+          return base.open(endpoint, handlers);
+        }
+      };
+    }
+  });
+  try {
+    fx.peer.setHalfOpenOnClientClose(true);
+    fx.client.start();
+    assert.equal(fx.client.getState(), "ready");
+    const old = fx.peer.allConnections()[0];
+    // The network drops for 20 s: the client sees its socket fail, the site sees nothing.
+    networkUp = false;
+    old.handlers.onClose("network-drop");
+    assert.equal(fx.client.getState(), "disconnected");
+    assert.equal(old.closed, false);
+    fx.clock.advance(20_000); // redials at +1, +3, +7 and +15 s all fail
+    networkUp = true;
+    assert.equal(fx.peer.allConnections().length, 1);
+    fx.clock.advance(11_000); // next redial at +31 s
+    assert.equal(fx.peer.allConnections().length, 2);
+    const fresh = fx.peer.allConnections()[1];
+    const probe = old.decodedServerRecords[old.decodedServerRecords.length - 1];
+    assert.equal(probe.t, "ping");
+    assert.match(probe.probeId, PROBE_ID_RE);
+
+    // Bytes the old socket had in flight reach the site now, with advancing s.
+    const seqBefore = old.expectedClientSeq;
+    fx.peer.injectClientRecord(old, { t: "x-liveness", ch: 0 });
+    fx.peer.injectClientRecord(old, { t: "pong", ch: 0, at: fx.clock.now() - 25_000 });
+    fx.peer.injectClientRecord(old, { t: "ping", ch: 0, at: fx.clock.now() - 21_000 });
+    assert.equal(old.expectedClientSeq, seqBefore + 3, "the late frames are accepted in sequence");
+    assert.equal(old.closed, false);
+    assert.equal(fresh.decodedServerRecords.some((r) => r.t === "ready" || r.t === "revoked"), false, "no decision before the 2 s");
+
+    fx.clock.advance(2_000);
+    assert.equal(old.decodedServerRecords[old.decodedServerRecords.length - 1].t, "superseded");
+    assert.equal(fresh.decodedServerRecords.some((r) => r.t === "ready"), true);
+    assert.equal(fx.client.getState(), "ready");
+    for (const conn of [old, fresh]) {
+      assert.equal(conn.decodedServerRecords.some((r) => r.t === "revoked"), false);
+    }
+    assert.equal(fx.peer.enrolmentState("enr-1").revoked, false);
+    assert.equal(fx.revokedCallbacks.length, 0);
+    fx.client.stop();
+  } finally {
+    cleanup(fx.dirs);
+  }
+});
+
+test("WET-2.2 routine pong: a pong without the probeId, or with another one, is no proof", () => {
+  const openProbe = (fx) => {
+    fx.peer.setHalfOpenOnClientClose(true);
+    fx.client.start();
+    assert.equal(fx.client.getState(), "ready");
+    const old = fx.peer.allConnections()[0];
+    old.handlers.onClose("network-drop"); // the client abandons its socket; the site keeps it
+    fx.clock.advance(1_000);
+    const fresh = fx.peer.allConnections()[1];
+    const probe = old.decodedServerRecords[old.decodedServerRecords.length - 1];
+    assert.equal(probe.t, "ping");
+    assert.match(probe.probeId, PROBE_ID_RE);
+    return { old, fresh, probe };
+  };
+
+  for (const variant of ["no probeId", "another probeId"]) {
+    const fx = makeClientFixture();
+    try {
+      const { old, fresh, probe } = openProbe(fx);
+      let otherId = freshProbeId();
+      while (otherId === probe.probeId) otherId = freshProbeId();
+      fx.peer.injectClientRecord(old, {
+        t: "pong", ch: 0, at: probe.at,
+        ...(variant === "another probeId" ? { probeId: otherId } : {})
+      });
+      assert.equal(fresh.decodedServerRecords.some((r) => r.t === "ready" || r.t === "revoked"), false, variant);
+      fx.clock.advance(2_000);
+      assert.equal(old.decodedServerRecords[old.decodedServerRecords.length - 1].t, "superseded", variant);
+      assert.equal(fresh.decodedServerRecords.some((r) => r.t === "ready"), true, variant);
+      assert.equal(fx.client.getState(), "ready", variant);
+      assert.equal(fx.peer.enrolmentState("enr-1").revoked, false, variant);
+      fx.client.stop();
+    } finally {
+      cleanup(fx.dirs);
+    }
+  }
+
+  // Control of the detector itself: the exact probeId, injected the same way, is a proof.
+  const fx = makeClientFixture();
+  try {
+    const { old, fresh, probe } = openProbe(fx);
+    fx.peer.injectClientRecord(old, { t: "pong", ch: 0, at: probe.at, probeId: probe.probeId });
+    for (const conn of [old, fresh]) {
+      const last = conn.decodedServerRecords[conn.decodedServerRecords.length - 1];
+      assert.deepEqual({ t: last.t, reason: last.reason }, { t: "revoked", reason: "proven-custody" });
+    }
+    assert.equal(fresh.decodedServerRecords.some((r) => r.t === "ready"), false);
+    assert.equal(fx.client.getState(), "revoked");
+    assert.equal(fx.peer.enrolmentState("enr-1").revoked, true);
+  } finally {
+    cleanup(fx.dirs);
   }
 });
 

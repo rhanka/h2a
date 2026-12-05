@@ -36,6 +36,8 @@ const TEST_FAKES_ENV = "H2A_TEST_FAKES";
 const FAKES_SEALED_REASON = "fakes-sealed";
 const CHALLENGE_TTL_MS = 60_000;
 const REVOKED_REASONS = new Set(["proven-custody", "revoked"]);
+// WET-2.2 clause 17: how long a registered link has to answer the probe.
+const PROBE_WAIT_MS = 2_000;
 const ENROLMENT_LIFECYCLE_FIELDS = ["hardExpiresAt", "refreshExpiresAt", "refreshIntervalMs", "stepUpRequired", "expiryWarningDays"];
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 
@@ -756,6 +758,10 @@ export class FakeBinaryTrunkPeer {
   #allConnections = [];
   #attemptsByClient = new Map();
   #rejectedSignaturesByKey = new Map(); // publicKeyPem -> count; a diagnostic, never a lock
+  #connectorJournal = []; // ordered connector calls: open, send, abort, close
+  #halfOpenOnClientClose = false;
+  #pendingProbes = new Map(); // scopeKey -> probe in progress for that record
+  #bannedKeys = new Set(); // publicKeyPem banned after proven simultaneous custody
   #usedNonces = new Set();
   #nextConnId = 1;
   #autoPong = true;
@@ -915,6 +921,30 @@ export class FakeBinaryTrunkPeer {
     return this.liveConnections().length;
   }
 
+  /**
+   * Ordered calls the client made on its connector (`open`, `send`, `abort`,
+   * `close`), each with the connection id, optionally for one client tag.
+   */
+  connectorJournal(clientTag) {
+    return this.#connectorJournal
+      .filter((entry) => clientTag === undefined || entry.clientTag === clientTag)
+      .map((entry) => ({ ...entry }));
+  }
+
+  /**
+   * Half-open sockets: while enabled, a link the client closes or aborts
+   * stays registered as live on this side, as after a silent network cut
+   * (neither FIN nor RST reaches the site).
+   */
+  setHalfOpenOnClientClose(enabled) {
+    this.#halfOpenOnClientClose = Boolean(enabled);
+  }
+
+  /** True once a probe proved two live holders of this key (clause 27). */
+  isKeyBanned(publicKeyPem) {
+    return this.#bannedKeys.has(publicKeyPem);
+  }
+
   createConnector(clientTag = "default") {
     return {
       open: (endpoint, handlers) => {
@@ -926,23 +956,57 @@ export class FakeBinaryTrunkPeer {
         if (endpoint !== this.#endpoint) {
           throw new Error(`unexpected-endpoint:${endpoint}`);
         }
+        const connId = this.#nextConnId;
+        this.#connectorJournal.push({ op: "open", clientTag, connId });
         const conn = this.#openConnection(clientTag, handlers);
+        let aborted = false;
         return {
-          send: (frame) => this.#handleClientFrame(conn, frame),
+          send: (frame) => {
+            this.#connectorJournal.push({ op: "send", clientTag, connId });
+            // Contract of abort(): no frame leaves the socket afterwards.
+            if (aborted) return;
+            this.#handleClientFrame(conn, frame);
+          },
           close: (reason) => {
-            if (conn.closed) return;
-            conn.closed = true;
-            conn.closeReason = reason ?? "client-closed";
-            if (conn.scopeKey && this.#liveConnections.get(conn.scopeKey) === conn) {
-              this.#liveConnections.delete(conn.scopeKey);
-            }
-            if (conn.linkGeneration !== undefined && typeof this.#trunk.closeLink === "function") {
-              this.#trunk.closeLink(conn.linkGeneration);
-            }
+            this.#connectorJournal.push({ op: "close", clientTag, connId });
+            if (aborted) return;
+            this.#clientReleased(conn, reason ?? "client-closed");
+          },
+          // Close without draining: nothing pending is sent, nothing is sent later.
+          abort: () => {
+            this.#connectorJournal.push({ op: "abort", clientTag, connId });
+            if (aborted) return;
+            aborted = true;
+            this.#clientReleased(conn, "client-aborted");
           }
         };
       }
     };
+  }
+
+  #clientReleased(conn, reason) {
+    if (conn.closed) return;
+    if (this.#halfOpenOnClientClose) return;
+    conn.closed = true;
+    conn.closeReason = reason;
+    if (conn.scopeKey && this.#liveConnections.get(conn.scopeKey) === conn) {
+      this.#liveConnections.delete(conn.scopeKey);
+    }
+    if (conn.linkGeneration !== undefined && typeof this.#trunk.closeLink === "function") {
+      this.#trunk.closeLink(conn.linkGeneration);
+    }
+    this.#probeEndpointGone(conn);
+  }
+
+  // A socket taking part in a probe went away: the probe has nothing left to
+  // wait for and settles without proof.
+  #probeEndpointGone(conn) {
+    for (const probe of this.#pendingProbes.values()) {
+      if (probe.previous === conn || probe.conn === conn) {
+        this.#settleProbe(probe, false);
+        return;
+      }
+    }
   }
 
   #openConnection(clientTag, handlers) {
@@ -1011,6 +1075,34 @@ export class FakeBinaryTrunkPeer {
       s: partialRecord.s !== undefined ? partialRecord.s : ++conn.serverSeq
     };
     this.#sendToClient(conn, record);
+    return record;
+  }
+
+  /**
+   * Delivers a record on a connection the client has already replaced,
+   * through that connection's own handlers (a late or retransmitted frame of
+   * a superseded socket).
+   */
+  deliverOnReplacedConnection(conn, partialRecord) {
+    const replaced = this.#allConnections.some((other) => other.clientTag === conn.clientTag && other.id > conn.id);
+    if (!replaced) {
+      throw new Error(`deliverOnReplacedConnection: connection ${conn.id} is still the latest of "${conn.clientTag}"`);
+    }
+    return this.sendRecord(conn, partialRecord);
+  }
+
+  /**
+   * A client frame of `conn` reaching this side late: bytes buffered or
+   * retransmitted from before the client abandoned the socket. The record
+   * takes the next expected `s` unless one is given.
+   */
+  injectClientRecord(conn, partialRecord) {
+    const record = {
+      v: TRUNK_PROTOCOL_VERSION,
+      ...partialRecord,
+      s: partialRecord.s !== undefined ? partialRecord.s : conn.expectedClientSeq
+    };
+    this.#handleClientFrame(conn, this.#contract.encodeFrame(record));
     return record;
   }
 
@@ -1203,8 +1295,13 @@ export class FakeBinaryTrunkPeer {
     this.dropConnection(conn, "bye");
   }
 
-  sendPing(conn) {
-    return this.sendRecord(conn, { t: "ping", ch: 0, at: this.#clock.now() });
+  sendPing(conn, options = {}) {
+    return this.sendRecord(conn, {
+      t: "ping",
+      ch: 0,
+      at: this.#clock.now(),
+      ...(options.probeId !== undefined ? { probeId: options.probeId } : {})
+    });
   }
 
   dropConnection(conn, reason = "network-drop") {
@@ -1218,6 +1315,7 @@ export class FakeBinaryTrunkPeer {
       this.#trunk.closeLink(conn.linkGeneration);
     }
     conn.handlers.onClose(reason);
+    this.#probeEndpointGone(conn);
   }
 
   deliverErrorAndClose(conn, errorMessage = "socket-reset") {
@@ -1265,6 +1363,11 @@ export class FakeBinaryTrunkPeer {
       this.#handleAuth(conn, rec);
       return;
     }
+    if (conn.phase === "probing") {
+      // One `auth` per socket; nothing else is expected before `ready`.
+      this.#closePeerWithErr(conn, "unexpected-record-before-ready", false);
+      return;
+    }
 
     if (rec.t === "ping" && rec.ch === 0) {
       if (this.#autoPong) {
@@ -1273,6 +1376,12 @@ export class FakeBinaryTrunkPeer {
       return;
     }
     if (rec.t === "pong" && rec.ch === 0) {
+      // Only a pong echoing the exact probeId proves the prior link alive. A
+      // routine pong, another probeId or any other frame proves nothing.
+      const probe = this.#pendingProbes.get(conn.scopeKey);
+      if (probe && probe.previous === conn && rec.probeId === probe.probeId) {
+        this.#settleProbe(probe, true);
+      }
       return;
     }
     if (rec.t === "bye" && rec.ch === 0) {
@@ -1387,6 +1496,11 @@ export class FakeBinaryTrunkPeer {
       this.#closePeerWithErr(conn, "invalid-record", false);
       return;
     }
+    // Decisions are serialized per record (clause 17): one probe at a time.
+    if (this.#pendingProbes.has(enrolment.scopeKey)) {
+      this.#closePeerWithErr(conn, "handshake_busy", true);
+      return;
+    }
 
     const challenge = {
       nonce: conn.nonce,
@@ -1442,13 +1556,63 @@ export class FakeBinaryTrunkPeer {
     }
 
     this.#usedNonces.add(conn.nonce);
-    // Supersede existing live link for the same (meshId, tenantId, user, node, enrolmentRef)
+    // A record has at most one live link (meshId, tenantId, user, node,
+    // enrolmentRef). WET-2.2 clause 17: before replacing a registered link,
+    // probe it. Only a pong echoing this exact probeId, received after the new
+    // socket authenticated, proves that two live processes hold the key.
     const previous = this.#liveConnections.get(enrolment.scopeKey);
     if (previous && !previous.closed) {
+      conn.phase = "probing";
+      const probe = {
+        probeId: randomBytes(16).toString("base64url"),
+        previous,
+        conn,
+        enrolment,
+        opened,
+        timer: null
+      };
+      this.#pendingProbes.set(enrolment.scopeKey, probe);
+      probe.timer = this.#clock.setTimeout(() => this.#settleProbe(probe, false), PROBE_WAIT_MS);
+      // The echo may come back inside this call: the probe is registered first.
+      this.sendPing(previous, { probeId: probe.probeId });
+      return;
+    }
+    this.#completeHandshake(conn, enrolment, opened);
+  }
+
+  #settleProbe(probe, proven) {
+    const { previous, conn, enrolment, opened } = probe;
+    if (this.#pendingProbes.get(enrolment.scopeKey) !== probe) return;
+    this.#pendingProbes.delete(enrolment.scopeKey);
+    this.#clock.clearTimeout(probe.timer);
+    if (proven) {
+      // Proven simultaneous custody (clause 27): the record is revoked, the key
+      // is banned, both sockets are closed with the reason and neither gets
+      // `ready`.
+      enrolment.revoked = true;
+      this.#trunk.revokeEnrolment(enrolment.enrolmentRef);
+      this.#bannedKeys.add(enrolment.publicKeyPem);
+      this.#trunk.closeLink(opened.linkGeneration);
+      for (const link of [previous, conn]) {
+        if (link.closed) continue;
+        this.sendRecord(link, { t: "revoked", ch: 0, reason: "proven-custody" });
+        this.dropConnection(link, "revoked");
+      }
+      return;
+    }
+    if (conn.closed) {
+      // The newcomer left during the probe: nothing replaces the prior link.
+      this.#trunk.closeLink(opened.linkGeneration);
+      return;
+    }
+    if (!previous.closed) {
       this.sendRecord(previous, { t: "superseded", ch: 0, reason: "newer-link" });
       this.dropConnection(previous, "superseded");
     }
+    this.#completeHandshake(conn, enrolment, opened);
+  }
 
+  #completeHandshake(conn, enrolment, opened) {
     conn.phase = "syncing";
     conn.linkGeneration = opened.linkGeneration;
     conn.scopeKey = enrolment.scopeKey;

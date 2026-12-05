@@ -123,7 +123,15 @@ export interface TrunkConnectionHandlers {
 
 export interface TrunkConnection {
   send(frame: Uint8Array): void;
+  /** Orderly close: frames already handed to `send` may still be flushed. */
   close(reason?: string): void;
+  /**
+   * Abortive close, without draining: no pending frame leaves the socket and
+   * none leaves it afterwards. The client calls it on every path that may
+   * redial (WET-2.2 section 5.3: abortive close before redial), so a socket
+   * it gave up can never answer the site's displacement probe.
+   */
+  abort(): void;
 }
 
 export interface TrunkConnector {
@@ -593,7 +601,7 @@ export class TrunkClient {
       if (conn.phase === "ready" || conn.phase === "syncing") {
         this.#sendRecord(conn, { v: TRUNK_PROTOCOL_VERSION, t: "bye", ch: 0 });
       }
-      this.#teardownConnection(conn, reason, { notifyLoss: false });
+      this.#teardownConnection(conn, reason, { notifyLoss: false, release: "close" });
     }
     const at = this.#opts.clock.now();
     this.#activeAuthority = null;
@@ -806,8 +814,15 @@ export class TrunkClient {
     this.#openingAttempt = false;
     conn.handle = handle;
     if (conn.closed) {
+      // The connection ended while the connector was still opening it, so its
+      // teardown had no handle to release. Same rule as everywhere: abort
+      // unless this record is stopped for good.
       try {
-        handle.close("closed-during-open");
+        if (this.#terminalStopped) {
+          handle.close("closed-during-open");
+        } else {
+          handle.abort();
+        }
       } catch {
         // ignore
       }
@@ -915,6 +930,12 @@ export class TrunkClient {
         this.#handleHandshakeError(conn, rec);
         return;
       }
+      // WET-2.2 clause 17: on proven simultaneous custody the site revokes the
+      // new socket too, without ever sending it `ready`.
+      if (rec.ch === 0 && rec.t === "revoked") {
+        this.#handleTerminalCause(conn, "revoked", rec.reason);
+        return;
+      }
       this.#closeProtocolError(conn, "unexpected-record-before-ready");
       return;
     }
@@ -992,7 +1013,14 @@ export class TrunkClient {
       this.#handleTerminalCause(conn, "revoked", revokedReasonOf(err));
       return;
     }
-    this.#teardownConnection(conn, code, { notifyLoss: false });
+    // Only `handshake_busy` and the other retryable refusals redial.
+    const terminal =
+      code !== "handshake_busy" &&
+      (code === "enrolment-refresh-expired" ||
+        code === "enrolment-hard-expired" ||
+        !err.retryable ||
+        DEFINITIVE_AUTH_ERRORS.has(code));
+    this.#teardownConnection(conn, code, { notifyLoss: false, release: terminal ? "close" : "abort" });
     if (code === "handshake_busy") {
       this.#state = "handshake-busy";
       this.#persistStatus({
@@ -1163,7 +1191,13 @@ export class TrunkClient {
         this.#handleAuthorityRecord(conn, rec);
         return;
       case "ping":
-        this.#sendRecord(conn, { t: "pong", ch: 0, at: rec.at });
+        // WET-2.2 displacement probe: the probeId comes back as is, in the same turn.
+        this.#sendRecord(conn, {
+          t: "pong",
+          ch: 0,
+          at: rec.at,
+          ...(rec.probeId !== undefined ? { probeId: rec.probeId } : {})
+        });
         return;
       case "pong":
         conn.lastPongAt = this.#opts.clock.now();
@@ -1380,7 +1414,13 @@ export class TrunkClient {
           this.#handlePropGrant(conn, rec);
           return;
         case "ping":
-          this.#sendRecord(conn, { t: "pong", ch: 0, at: rec.at });
+          // WET-2.2 displacement probe: the probeId comes back as is, in the same turn.
+          this.#sendRecord(conn, {
+            t: "pong",
+            ch: 0,
+            at: rec.at,
+            ...(rec.probeId !== undefined ? { probeId: rec.probeId } : {})
+          });
           return;
         case "pong":
           conn.lastPongAt = this.#opts.clock.now();
@@ -1701,7 +1741,7 @@ export class TrunkClient {
         if (!isRemoteControlEnabled(env)) {
           this.#terminalStopped = true;
           this.#clearReconnectTimer();
-          this.#teardownConnection(conn, "remote-control-disabled", { notifyLoss: false });
+          this.#teardownConnection(conn, "remote-control-disabled", { notifyLoss: false, release: "close" });
           this.#state = "disabled";
           this.#opts.terminalConsumer?.onLinkTerminated?.({ cause: "disabled", at: this.#opts.clock.now() });
           return;
@@ -1768,7 +1808,7 @@ export class TrunkClient {
   #handleTerminalCause(conn: ActiveConnectionState, state: "superseded" | "revoked" | "killed" | "stopped", reason: string): void {
     this.#terminalStopped = true;
     this.#clearReconnectTimer();
-    this.#teardownConnection(conn, reason, { notifyLoss: false });
+    this.#teardownConnection(conn, reason, { notifyLoss: false, release: "close" });
     this.#state = state;
 
     if (state === "killed") {
@@ -1814,7 +1854,16 @@ export class TrunkClient {
     this.#handleConnectionLoss(conn, reason ?? "transport-closed", true);
   }
 
-  #teardownConnection(conn: ActiveConnectionState, reason: string, options: { notifyLoss: boolean }): void {
+  /**
+   * `release` says how the socket is given up: `abort` on every path that may
+   * redial, an orderly `close` once this record is stopped (after `bye`, or on
+   * a terminal cause).
+   */
+  #teardownConnection(
+    conn: ActiveConnectionState,
+    reason: string,
+    options: { notifyLoss: boolean; release: "abort" | "close" }
+  ): void {
     if (conn.closed) return;
     conn.closed = true;
     this.#clearConnectionTimers(conn);
@@ -1842,7 +1891,11 @@ export class TrunkClient {
 
     if (conn.handle) {
       try {
-        conn.handle.close(reason);
+        if (options.release === "abort") {
+          conn.handle.abort();
+        } else {
+          conn.handle.close(reason);
+        }
       } catch {
         // ignore
       }
@@ -1863,7 +1916,10 @@ export class TrunkClient {
   #handleConnectionLoss(conn: ActiveConnectionState, reason: string, scheduleReconnect: boolean): void {
     if (conn.closed) return;
     const wasReady = conn.phase === "ready" && !this.#terminalStopped;
-    this.#teardownConnection(conn, reason, { notifyLoss: wasReady });
+    this.#teardownConnection(conn, reason, {
+      notifyLoss: wasReady,
+      release: this.#terminalStopped ? "close" : "abort"
+    });
     if (this.#terminalStopped) return;
     this.#state = "disconnected";
     this.#persistStatus({
