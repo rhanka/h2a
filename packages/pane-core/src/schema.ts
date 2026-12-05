@@ -4,6 +4,8 @@
  * Within `schemaVersion` 1 fields are only added, so a reader keeps what it does not know; a higher version
  * is drawn read-only. Times are epoch milliseconds, except `lastProgressAt` (ISO 8601).
  */
+import type { DecisionTargetV1 } from "./decisions.js";
+
 export const PANE_SCHEMA_VERSION = 1;
 /** Field set of the session relay that carries the `named` tier. */
 export const PANE_FIELD_SET = "pane-v1";
@@ -26,7 +28,11 @@ export type PaneName = Readonly<{ text: string; source: "conforming" | "derived"
 /** One session row. `ref` is unique in its snapshot; `parentRef` names another row of it. */
 export type PaneSessionV1 = Readonly<{ ref: string; origin: PaneOrigin; parentRef?: string | undefined; name?: PaneName | undefined; role?: string | undefined }>
   & PaneLifecycle & Partial<PresenceActivityV1> & Readonly<{ ageBucket?: PaneAgeBucket | undefined }>;
-export type PaneSnapshotV1 = Readonly<{ schemaVersion: number; tier: PaneTier; generatedAt: number; sessions: readonly PaneSessionV1[] }>;
+/** One decision row, named tier only. `sessionRef`: the session row it belongs to. Other lanes add its title, level and scope. */
+export type PaneDecisionV1 = Readonly<{ ref: string; sessionRef?: string | undefined; target: DecisionTargetV1 }>;
+export type PaneSnapshotV1 = Readonly<{
+  schemaVersion: number; tier: PaneTier; generatedAt: number; sessions: readonly PaneSessionV1[]; decisions?: readonly PaneDecisionV1[] | undefined;
+}>;
 /** `readOnly`: written by a higher schema version, so the reader draws it and sends no intent. */
 export type PaneSnapshotRead = Readonly<{ ok: true; snapshot: PaneSnapshotV1; readOnly: boolean } | { ok: false; reason: string }>;
 
