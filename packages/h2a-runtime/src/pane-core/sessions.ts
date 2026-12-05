@@ -31,34 +31,33 @@ export function orderChildren<T extends SubagentEvidence>(rows: readonly T[], no
   return [...rows].sort((a, b) => live(b) - live(a) || b.lastProgressAt - a.lastProgressAt).slice(0, cap);
 }
 
-/** Closed children leave the default view this long after closing. */
+/** From this age on the counter states its latest closure in days. */
 export const CLOSED_FOLD_AFTER_MS = 24 * 3_600_000;
 
 export type ChildFold<T> = Readonly<{
-  /** Default view: live rows, then rows closed for less than 24 h. */
+  /** Default view: the live rows. */
   shown: T[];
-  /** Aged closed rows listed behind the counter, within the cap. */
+  /** Closed rows listed behind the counter, within the cap. */
   folded: T[];
-  /** Every aged closed row, listed or not. */
+  /** Every closed row, listed or not. */
   closed: number;
   latestClosedAt?: number | undefined;
 }>;
 
-/** Fold and age: one counter per parent stands for its children closed more than 24 h ago. */
+/** Fold and age: one counter per parent stands for every closed child, whatever its age. */
 export function foldAndAge<T extends SubagentEvidence>(rows: readonly T[], nowMs: number, cap = PANE_CHILD_CAP): ChildFold<T> {
-  const aged = (row: T): boolean => {
-    const state = subagentLifecycle(row, nowMs);
-    return state.lifecycle === "closed" && nowMs - state.closedAt >= CLOSED_FOLD_AFTER_MS;
-  };
+  const aged = (row: T): boolean => subagentLifecycle(row, nowMs).lifecycle === "closed";
   const sorted = orderChildren(rows, nowMs, rows.length);
   const kept = sorted.slice(0, cap);
   const all = sorted.filter(aged);
   return { shown: kept.filter((row) => !aged(row)), folded: kept.filter(aged), closed: all.length, latestClosedAt: all[0]?.lastProgressAt };
 }
 
-/** The counter row: `▸ 91 closed · latest 12 d`. */
+/** The counter row: `▸ 91 closed · latest 12 d`, the age in minutes under an hour and in hours under a day. */
 export function foldCounterLabel(closed: number, latestClosedAt: number, nowMs: number): string {
-  return `▸ ${closed} closed · latest ${Math.floor((nowMs - latestClosedAt) / 86_400_000)} d`;
+  const age = Math.max(0, nowMs - latestClosedAt);
+  const [unit, name] = age < 3_600_000 ? [60_000, "min"] : age < CLOSED_FOLD_AFTER_MS ? [3_600_000, "h"] : [CLOSED_FOLD_AFTER_MS, "d"];
+  return `▸ ${closed} closed · latest ${Math.floor(age / unit)} ${name}`;
 }
 
 /** Derived display name, never written back: `sub · <description> · <agentType>`. */

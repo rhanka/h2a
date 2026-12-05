@@ -22,15 +22,21 @@ describe("pane-core sessions", () => {
     expect(orderChildren(rows, now, 2).map((row) => row.id)).toEqual(["live-fresh", "live-slow"]);
   });
 
-  it("folds 91 children closed for 12 days into one counter and keeps the last day in view", () => {
+  it("folds every closed child into one counter, whatever its age, and keeps the live rows in view", () => {
     const day = 86_400_000;
     const old = Array.from({ length: 91 }, (_, index) => ({ id: `old${index}`, lastProgressAt: now - 12 * day - index * 1_000 }));
     const fold = foldAndAge([...old, { id: "today", lastProgressAt: minutes(120) }, { id: "live", lastProgressAt: minutes(1) }], now);
-    expect(fold.shown.map((row) => row.id)).toEqual(["live", "today"]);
-    expect(fold.folded).toHaveLength(62);
-    expect(fold.folded[0]!.id).toBe("old0");
-    expect(foldCounterLabel(fold.closed, fold.latestClosedAt!, now)).toBe("▸ 91 closed · latest 12 d");
-    expect(foldAndAge([{ lastProgressAt: now - day + 1 }], now)).toMatchObject({ closed: 0, folded: [] });
+    expect(fold.shown.map((row) => row.id)).toEqual(["live"]);
+    expect(fold.folded).toHaveLength(63);
+    expect(fold.folded.slice(0, 2).map((row) => row.id)).toEqual(["today", "old0"]);
+    expect(foldCounterLabel(fold.closed, fold.latestClosedAt!, now)).toBe("▸ 92 closed · latest 2 h");
+    expect(foldAndAge(old, now)).toMatchObject({ shown: [], closed: 91, latestClosedAt: now - 12 * day });
+    expect(foldAndAge([{ lastProgressAt: minutes(9) }], now)).toMatchObject({ closed: 0, folded: [], latestClosedAt: undefined });
+    const label = (ageMs: number) => foldCounterLabel(3, now - ageMs, now);
+    expect([label(10 * 60_000), label(3_599_999), label(3_600_000), label(day - 1), label(day), label(12 * day)]).toEqual([
+      "▸ 3 closed · latest 10 min", "▸ 3 closed · latest 59 min", "▸ 3 closed · latest 1 h",
+      "▸ 3 closed · latest 23 h", "▸ 3 closed · latest 1 d", "▸ 3 closed · latest 12 d",
+    ]);
   });
 
   it("derives a display name from the meta file, or from ten characters of the id", () => {

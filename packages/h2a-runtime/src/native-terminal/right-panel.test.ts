@@ -1507,7 +1507,7 @@ describe("L2 — collapsed sub-agents under conductors", () => {
     ]);
   });
 
-  it("keeps aged closed children behind one counter row that lists and hides them", () => {
+  it("keeps closed children behind one counter row that lists and hides them", () => {
     const out = new FakeOut();
     out.columns = 180;
     const child = (id: string, label: string, extra: object = {}) =>
@@ -1538,7 +1538,7 @@ describe("L2 — collapsed sub-agents under conductors", () => {
       panel.paint();
       return [...paintedRows(out).values()];
     };
-    panel.handleInput(click(panel.geometry().panelStartCol + 1 + 2, rowOf(out, "▸ swarm (2)")), INPUT);
+    panel.handleInput(click(panel.geometry().panelStartCol + 1 + 2, rowOf(out, "▸ swarm (1)")), INPUT);
     expect(screen().some((line) => line.includes("Prune the hedge"))).toBe(false);
     const opened = panel.handleInput(click(150, rowOf(out, "▸ 2 closed · latest 12 d")), INPUT);
     expect(opened.actions).toEqual([]);
