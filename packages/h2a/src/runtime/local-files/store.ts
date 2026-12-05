@@ -426,6 +426,23 @@ function envLeaseMs(): number | undefined {
   return Number.isFinite(n) && n > 0 ? n : undefined;
 }
 
+const SHARED_CONSENT_CACHE_MAX = 256;
+type SharedConsentCacheEntry = {
+  stamp: string; entries: H2AJournalEntry<unknown>[];
+  last?: H2AJournalEntry<unknown>; high: number; admissions: Map<string, number>;
+};
+const sharedConsentCache = new Map<string, SharedConsentCacheEntry>();
+function cacheConsentIndex(key: string, index: SharedConsentCacheEntry): void {
+  if (!sharedConsentCache.has(key) && sharedConsentCache.size >= SHARED_CONSENT_CACHE_MAX) {
+    const oldest = sharedConsentCache.keys().next().value;
+    if (oldest !== undefined) sharedConsentCache.delete(oldest);
+  }
+  sharedConsentCache.set(key, {
+    stamp: index.stamp, entries: [...index.entries], last: index.last,
+    high: index.high, admissions: new Map(index.admissions)
+  });
+}
+
 export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
   const paths = localStorePaths(options.root);
   const initialize = options.initialize !== false;
@@ -633,6 +650,16 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
         ensureDir(dirname(lp));
       }
     }
+    let consentWarmId: string | undefined;
+    let consentWarmStamp: string | undefined;
+    if (domain === "consent") {
+      const from = toolName === "h2a_drive_consent_request" ? opts?.signerInstance : (typeof args?.from === "string" ? args.from : undefined);
+      const to = toolName === "h2a_drive_consent_respond" ? opts?.signerInstance : (typeof args?.to === "string" ? args.to : undefined);
+      if (from && to) {
+        consentWarmId = consentPairId(from, to);
+        try { consentWarmStamp = consentIndex(consentWarmId, Date.now()).stamp; } catch { /* surface under fn */ }
+      }
+    }
     const deadline = performance.now() + timeoutMs;
     const observe = lockObserver();
     while (true) {
@@ -640,6 +667,9 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
       const attempt = await withLocksAsync(
         lockPaths,
         async () => {
+          if (consentWarmId !== undefined && consentWarmStamp !== undefined && consentStamp(consentWarmId) !== consentWarmStamp) {
+            throw new Error("consent-unavailable: journal changed before admission");
+          }
           try {
             const value = await withWriterMutationAsync(paths.root, domain, fn, { nonBlocking: true });
             return { ok: true as const, value };
@@ -879,6 +909,8 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
 
   function registerInstance(reg: H2AActorRegistration): void {
     assertWritable("registerInstance");
+    // Warm/tail instanceIndex outside registryLock so the lock only performs an O(delta) check + append.
+    if (findInstance(reg.id)) return;
     lock(
       registryLock,
       () => {
@@ -1447,6 +1479,19 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
       index.admissions.delete(id);
     }
   }
+  const sharedConsentKey = (id: string): string => `${paths.root}\0${id}`;
+  function cachedConsentIndex(id: string, currentStamp: string): ConsentIndex | undefined {
+    const local = consentIndexes.get(id);
+    if (local && local.stamp === currentStamp) return local;
+    const shared = sharedConsentCache.get(sharedConsentKey(id));
+    if (!shared || shared.stamp !== currentStamp) return undefined;
+    const copy: ConsentIndex = {
+      stamp: shared.stamp, entries: [...shared.entries], last: shared.last,
+      high: shared.high, admissions: new Map(shared.admissions)
+    };
+    consentIndexes.set(id, copy);
+    return copy;
+  }
   function rebuildConsentIndex(id: string): ConsentIndex {
     const stamp = consentStamp(id);
     const entries = readNegotiationJournalUnlocked(id);
@@ -1455,6 +1500,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     for (const entry of entries) indexConsentEntry(index,entry);
     pruneConsentIndex(index,index.high);
     consentIndexes.set(id,index);
+    cacheConsentIndex(sharedConsentKey(id), index);
     consentFailures.delete(id);
     consentFailureStamps.delete(id);
     return index;
@@ -1509,6 +1555,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
         continue;
       }
       consentIndexes.set(id, index);
+      cacheConsentIndex(sharedConsentKey(id), index);
       consentFailures.delete(id);
       consentFailureStamps.delete(id);
       return;
@@ -1519,8 +1566,8 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     if (consentFailures.has(id) && consentFailureStamps.get(id) === currentStamp) {
       throw consentFailures.get(id);
     }
-    let index = consentMaintenance.indexes.get(id);
-    if (!index || index.stamp !== currentStamp) index = rebuildConsentIndex(id);
+    let index = cachedConsentIndex(id, currentStamp);
+    if (!index) index = rebuildConsentIndex(id);
     if (consentFailures.has(id)) throw consentFailures.get(id);
     if (!Number.isFinite(now) || now < index.high) throw Error('consent-unavailable: receiver clock rollback');
     pruneConsentIndex(index,index.high);
@@ -1566,7 +1613,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
         // by safePathSegment. Hashes themselves contain no underscores.
         const id = dir.replaceAll('__',':');
         const currentStamp = consentStamp(id);
-        if (consentIndexes.get(id)?.stamp === currentStamp && !consentFailures.has(id)) continue;
+        if (cachedConsentIndex(id, currentStamp) && !consentFailures.has(id)) continue;
         try { rebuildConsentIndex(id); } catch (error) { consentFailures.set(id,error); consentFailureStamps.set(id,currentStamp); }
       }
     } finally {
@@ -1600,7 +1647,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
         let currentStamp: string | undefined;
         try {
           currentStamp = await consentStampAsync(id);
-          if (consentIndexes.get(id)?.stamp === currentStamp && !consentFailures.has(id)) continue;
+          if (cachedConsentIndex(id, currentStamp) && !consentFailures.has(id)) continue;
           await rebuildConsentIndexAsync(id, maxSliceMs);
         } catch (error) {
           consentFailures.set(id, error);
@@ -1657,6 +1704,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
         }
         indexConsentEntry(index,entry);
         index.stamp = consentStamp(id);
+        cacheConsentIndex(sharedConsentKey(id), index);
       };
       return fn(index.entries, append, now, index);
     }, lockOpts), lockOpts);
@@ -1682,23 +1730,27 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     const body = event.body;
     const from = body.payload.from, to = body.payload.to;
     if (typeof from !== 'string' || typeof to !== 'string' || event.negotiationId !== consentPairId(from,to)) throw new Error('consent-invalid: pair');
+    const p = body.payload;
+    const matchesRequest = (e: H2AJournalEntry<unknown>): boolean => evidence(e.body) &&
+      e.body.payload.kind === 'h2a.drive.consent.request' &&
+      e.body.payload.requestId === p.requestId && computeHash(e.body.payload) === p.requestHash;
+    const needsWitness = p.kind !== 'h2a.drive.consent.request' &&
+      (!(p.kind === 'h2a.drive.consent.revocation' && p.pair === true) ||
+        (typeof p.requestId === 'string' && typeof p.requestHash === 'string'));
+    // Pre-read any pruned witness chain outside registryLock; consentTransaction's stamp check catches concurrent writes.
+    let preHistory: H2AJournalEntry<unknown>[] | undefined;
+    if (needsWitness) {
+      const preIndex = consentIndex(event.negotiationId, clock ?? Date.now());
+      if (!preIndex.entries.some(matchesRequest)) preHistory = readDriveConsentChain(from, to);
+    }
     return consentTransaction(from,to,(entries,append,now,index)=>{
-      const p = body.payload;
       if (p.kind === 'h2a.drive.consent.request') {
         const created = instant(p.createdAt);
         if (!Number.isFinite(created) || Math.abs(created-now) > H2A_DEFAULT_MAX_SKEW_MS) throw new Error('consent-invalid: request clock skew');
-      } else if (!(p.kind === 'h2a.drive.consent.revocation' && p.pair === true) ||
-        (typeof p.requestId === 'string' && typeof p.requestHash === 'string')) {
-        const matchesRequest = (e: H2AJournalEntry<unknown>): boolean => evidence(e.body) &&
-          e.body.payload.kind === 'h2a.drive.consent.request' &&
-          e.body.payload.requestId === p.requestId && computeHash(e.body.payload) === p.requestHash;
-        // Old requests can have left the derived index; absence there alone
-        // does not establish that the signed request is absent from the chain.
+      } else if (needsWitness) {
         if (!entries.some(matchesRequest)) {
-          const history = readDriveConsentChain(from,to);
+          const history = preHistory ?? readDriveConsentChain(from,to);
           if (!history.some(matchesRequest) && !(p.kind === 'h2a.drive.consent.revocation' && p.pair === true)) throw new Error('consent-invalid: orphan evidence');
-          // A late terminal event must bring back its signed request witness,
-          // including any conflicting evidence, before projecting the append.
           entries.push(...history.filter(e => evidence(e.body) && e.body.payload.requestId === p.requestId));
         }
       }
