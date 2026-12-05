@@ -289,6 +289,22 @@ export async function bridgeCentralMcpStdio(options) {
       if (marker.schemaVersion !== 2 || marker.protocol !== 2) throw new Error('legacy_requires_cold_upgrade');
       checkCentralPluginAlignment(marker);
       if (options.endpoint && !current && marker.endpoint !== parseCentralMcpEndpoint(options.endpoint)) throw new Error('central MCP marker does not match requested endpoint');
+      // A crashed owner (an OOM kill) leaves its marker behind: its process is
+      // gone and nothing answers at the endpoint, so neither a resume nor a
+      // retained initialize can ever succeed. The first bridge that proves
+      // both asks ensure() for a successor. The launcher's preclaim and
+      // startup reservation refuse every other bridge, which then attaches to
+      // the published generation.
+      if ([current, pendingOwner].some(owner => owner?.generation === marker.generation) && typeof options.ensure === 'function' &&
+          ownerLiveness(marker, currentIdentity()) === 'dead' &&
+          (await centralMcpPing(marker.endpoint, 500).catch(() => ({ kind: 'ambiguous' }))).kind !== 'generation') {
+        // An operator pause is a decision to stay down: never relaunch over it.
+        if (readState(join(marker.stateDirectory, 'operator-stop.json'), 'pause')?.value.paused) throw new Error('deferred_paused');
+        await options.ensure();
+        marker = readCentralClientMarker(markerPath);
+        if (marker.schemaVersion !== 2 || marker.protocol !== 2) throw new Error('legacy_requires_cold_upgrade');
+        checkCentralPluginAlignment(marker);
+      }
       if (current?.pendingAcceptance) await finishAcceptance(current);
       if (!current && pendingOwner && pendingOwner.generation !== marker.generation && ownerLiveness(pendingOwner.marker, currentIdentity()) !== 'dead' &&
           !generationEnded(pendingOwner.marker, readAuthenticationKey(markerPath, pendingOwner.marker))) throw new Error('live_transfer_acceptance_required');
