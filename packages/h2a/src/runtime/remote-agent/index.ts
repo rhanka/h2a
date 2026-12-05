@@ -162,6 +162,17 @@ export {
   type KeyCreateResult
 } from "./keyring.js";
 export {
+  AGENT_LOCK_FILE,
+  AgentLockHeldError,
+  acquireAgentLock,
+  createSqliteAgentLockPort,
+  type AcquireAgentLockOptions,
+  type AgentLockHandle,
+  type AgentLockPort,
+  type AgentLockRefusal,
+  type AgentLockResult
+} from "./keyring-lock.js";
+export {
   REMOTE_CONTROL_VERBS,
   REMOTE_CONTROL_GATED_VERBS,
   REMOTE_CONTROL_GROUP,
