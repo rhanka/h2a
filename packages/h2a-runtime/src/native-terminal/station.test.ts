@@ -5796,6 +5796,7 @@ describe("V1 — the station runs the action of a decision row", () => {
   /** Two live rows and one decision row, fed by an injected snapshot; the first steps click that row. */
   const decisionStation = (
     row: (home: string) => Partial<RightPanelDecision>, asker: RightPanelSessionStatus = "running", env?: NodeJS.ProcessEnv,
+    click = "Prune plan",
   ): Harness => {
     let decision: RightPanelDecision | undefined;
     const h: Harness = new Harness({ columns: 140, panelWidth: 44, panel: {
@@ -5869,6 +5870,37 @@ describe("V1 — the station runs the action of a decision row", () => {
     expect(await h.run()).toBe(0);
     expect(h.of("decision-action")[0]).toEqual({ type: "decision-action", outcome: "opened" });
     expect(h.opened).toEqual(["https://docs.example.invalid/orchard"]);
+  });
+
+  it("opens a claude.ai dossier once when the list repeats it in another case", async () => {
+    const h = decisionStation(() => ({ dossierLink: "https://claude.ai/public/artifacts/orchard" }), "running",
+      { ...process.env, H2A_PANE_DOSSIER_HOSTS: "CLAUDE.AI, claude.ai" });
+    expect(await h.run()).toBe(0);
+    expect(h.of("decision-action")[0]).toEqual({ type: "decision-action", outcome: "opened" });
+    expect(h.opened).toEqual(["https://claude.ai/public/artifacts/orchard"]);
+  });
+
+  it("opens the asker, not the dossier, when the link line of a question row is clicked", async () => {
+    // The row keeps a not-openable link and its asker: a click on the link line
+    // sends `open-link` with the link alone, so only the snapshot row carries
+    // the `sessionId`/`kind` that says “this is a question, open its asker”.
+    const h = decisionStation(() => ({
+      kind: "question", source: "cli-question", sessionId: "h2a-conductor", dossierLink: "chat:orchard",
+    }));
+    expect(await h.run()).toBe(0);
+    expect(h.of("decision-action")[0]).toEqual({ type: "decision-action", outcome: "focused" });
+    expect(hostLog(h)).toContain("acquire:h2a-conductor");
+    expect(h.opened).toEqual([]);
+  });
+
+  it("says the asker ended when the link line of a question row has a dead asker", async () => {
+    const h = decisionStation(() => ({
+      kind: "question", source: "cli-question", sessionId: "h2a-conductor", dossierLink: "chat:orchard",
+    }), "failed");
+    h.step(h.waitUntil((x) => squashed(x.stdout.text()).includes("Refused: asker-ended"), "refusal card"));
+    expect(await h.run()).toBe(0);
+    expect(h.of("decision-action")[0]).toEqual({ type: "decision-action", outcome: "refused", reason: "asker-ended" });
+    expect(hostLog(h)).not.toContain("acquire:h2a-conductor");
   });
 });
 
