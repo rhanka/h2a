@@ -496,6 +496,15 @@ async function openAndAttachSession(stack, clock, nativeId, ch = 2) {
   return sid;
 }
 
+// WET-2.2 socket rule: on a protocol error the client gives the socket up
+// abortively, so no close reason travels to the site. The cause stays in the
+// client's own link status.
+function assertLinkAbortedOn(stack, code, message) {
+  assert.equal(stack.conn.closed, true, message);
+  assert.equal(stack.conn.closeReason, "client-aborted", message);
+  assert.equal(stack.client.readLinkStatus()?.reason, code, message);
+}
+
 function collectChannelRecords(conn, ch, startIdx = 0) {
   const out = [];
   for (let i = startIdx; i < conn.decodedClientRecords.length; i++) {
@@ -552,8 +561,7 @@ test("LH-09a #1: Types du fil — missing new fields close link on invalid-recor
         dataB64: b64("a")
       });
       await clock.flushMicrotasks();
-      assert.equal(stack.conn.closed, true, "term.in without ackThrough must close link");
-      assert.equal(stack.conn.closeReason, "invalid-record");
+      assertLinkAbortedOn(stack, "invalid-record", "term.in without ackThrough must close link");
       stack.bridge.dispose();
       stack.projector.stopWatch();
       stack.client.stop();
@@ -569,8 +577,7 @@ test("LH-09a #1: Types du fil — missing new fields close link on invalid-recor
       const sid = await openAndAttachSession(stack, clock, "h2a-t1", 2);
       stack.peer.sendRecord(stack.conn, { ...badRec, sid });
       await clock.flushMicrotasks();
-      assert.equal(stack.conn.closed, true, `${badRec.t} missing required field must close link`);
-      assert.equal(stack.conn.closeReason, "invalid-record");
+      assertLinkAbortedOn(stack, "invalid-record", `${badRec.t} missing required field must close link`);
       stack.bridge.dispose();
       stack.projector.stopWatch();
       stack.client.stop();
@@ -1688,8 +1695,7 @@ test("LH-09a #17: Époque jamais chassée & epoch: 0 rejeté invalid-record", as
       const sid2 = await openAndAttachSession(s2, clock, "h2a-e0", 2);
       s2.peer.sendRecord(s2.conn, { ...badRec, sid: sid2 });
       await clock.flushMicrotasks();
-      assert.equal(s2.conn.closed, true, `${badRec.t} with epoch=0 must close link`);
-      assert.equal(s2.conn.closeReason, "invalid-record");
+      assertLinkAbortedOn(s2, "invalid-record", `${badRec.t} with epoch=0 must close link`);
       s2.bridge.dispose();
       s2.projector.stopWatch();
       s2.client.stop();
