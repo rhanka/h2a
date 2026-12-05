@@ -36,7 +36,7 @@ test("pilot-https sends the bearer to the station group of its bound server only
 
 test("pilot-https backs off after a failure, refuses a redirect and stops at close", async () => {
   let bearer = BEARER;
-  const { site, delays, port } = await setup(() => bearer);
+  const { site, delays, port } = await setup(async () => bearer);
   try {
     site.faults.push(503, 307, 404);
     assert.deepEqual(await port.publishScreen("s-1", "a"), { ok: false, reason: "http-503" });
