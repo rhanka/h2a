@@ -71,13 +71,21 @@ outside active `live-transfer` `PUBLISHED`/`RETIRED` states.
 
 For always-on local operation, use `h2a mcp-central-serve --supervised` with the
 official user unit `contrib/systemd/h2a-mcp-central.service` (`Restart=on-failure`,
-`RestartPreventExitStatus=2 3`, `TimeoutStopSec=15`, `MemoryMax=512M`,
+`RestartPreventExitStatus=2 3`, `TimeoutStopSec=15`, `MemoryMax=1536M`,
 `EnvironmentFile=-%h/.config/sentropic/h2a/central.env`). Supervised mode disables
 idle auto-exit (`idleTimeoutMs = 0`), resolves the default root via
 `canonicalCentralRoot(env)`, passively monitors an existing healthy daemon in
 `STANDBY` (0 restart loops), runs an independent `node:worker_threads` watchdog
 probing `/_h2a-central/ping` in `SERVING`, and maps exits to `0` (normal/paused),
 `1` (transient/watchdog), `2` (config/qualification), and `3` (disk/permissions).
+
+The auto-started central runs with a V8 old-space cap of 1024 MB
+(`--max-old-space-size`). Set `H2A_CENTRAL_MAX_OLD_SPACE_MB` (integer within
+`256..4096`) in the environment of the process that starts it to override the
+cap; any other value is ignored and the default applies. Each start writes the
+effective cap, and an ignored override, as a line of `mcp-central.log`. The
+supervised unit sets the same default through `NODE_OPTIONS`; override it in
+`central.env` together with `MemoryMax`.
 Prefix trust (`handover/upg-trust.js`) accepts `0775` owned by an exclusive User
 Private Group (UPG) while rejecting shared groups and world-writable modes (`0777`).
 
