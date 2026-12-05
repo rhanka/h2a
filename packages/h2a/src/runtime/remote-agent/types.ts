@@ -63,9 +63,8 @@ export interface TrunkAuthPayload {
   readonly nodeId: string;
   readonly enrolmentRef: string;
   readonly protocolVersions: readonly number[];
-  // Tenth signed field (WET-2.2). The client starts sending it with the
-  // handshake increment; the wire record below already requires it.
-  readonly clientMeta?: TrunkClientMeta;
+  // Tenth signed field (WET-2.2 clause 17).
+  readonly clientMeta: TrunkClientMeta;
   readonly clientTime: number;
 }
 

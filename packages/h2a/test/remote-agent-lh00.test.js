@@ -90,13 +90,17 @@ const VERSIONS = [1];
 const SERVER_TIME = 1700000000000;
 const TEST_ENV = { H2A_REMOTE_CONTROL: "1", H2A_TEST_FAKES: "1" };
 const FIXTURE_NOW = Date.parse("2026-11-16T10:01:00.000Z");
+// WET-2.2 clause 17: the tenth signed field. Fictitious client tuple.
+const CLIENT_META = Object.freeze({ clientVersion: "h2a/0.98.11", platform: "linux", arch: "x64" });
+const PASSKEY_FRESH = "urn:sentropic:loa:passkey-fresh";
+const STEP_UP_PROOF_MAX_AGE_MS = 5 * 60_000;
 
 function challengeFor(nonce) {
   return { nonce, meshId: MESH, tenantId: TENANT, endpoint: ENDPOINT, serverTime: SERVER_TIME, nodeId: NODE, enrolmentRef: REF };
 }
 
 function payloadFor(nonce) {
-  return { nonce, meshId: MESH, tenantId: TENANT, endpoint: ENDPOINT, serverTime: SERVER_TIME, nodeId: NODE, enrolmentRef: REF, protocolVersions: VERSIONS, clientTime: 1700000000000 };
+  return { nonce, meshId: MESH, tenantId: TENANT, endpoint: ENDPOINT, serverTime: SERVER_TIME, nodeId: NODE, enrolmentRef: REF, protocolVersions: VERSIONS, clientMeta: CLIENT_META, clientTime: 1700000000000 };
 }
 
 test("flag is off by default and only 1 enables it", () => {
@@ -188,6 +192,19 @@ test("fake handshake accepts fixture signature and refuses wrong key", () => {
     const replay = trunk.openLink({ challenge: issued.challenge, payload, signature });
     assert.equal(replay.ok, false);
     assert.equal(replay.reason, "challenge-replayed");
+    // WET-2.2 clause 17: `clientTime` is a signed diagnostic. A client clock
+    // one hour ahead or behind still opens; replaying its nonce still fails.
+    for (const [label, skewMs] of [["ahead", 3_600_000], ["behind", -3_600_000]]) {
+      const nonce = `nonce-skew-${label}`;
+      const skewed = { ...payloadFor(nonce), clientTime: SERVER_TIME + skewMs };
+      const skewedSig = signTrunkAuthPayload(skewed, good.privateKeyPem);
+      const issuedSkew = trunk.issueChallenge(challengeFor(nonce));
+      assert.equal(issuedSkew.ok, true);
+      const openedSkew = trunk.openLink({ challenge: issuedSkew.challenge, payload: skewed, signature: skewedSig, now: SERVER_TIME });
+      assert.equal(openedSkew.ok, true, `client clock one hour ${label} must open`);
+      const replaySkew = trunk.openLink({ challenge: issuedSkew.challenge, payload: skewed, signature: skewedSig, now: SERVER_TIME });
+      assert.deepEqual({ ok: replaySkew.ok, reason: replaySkew.reason }, { ok: false, reason: "challenge-replayed" });
+    }
     const wrongKeySig = signTrunkAuthPayload(payloadFor("nonce-wrong"), bad.privateKeyPem);
     const issuedWrong = trunk.issueChallenge(challengeFor("nonce-wrong"));
     assert.equal(issuedWrong.ok, true);
@@ -200,6 +217,56 @@ test("fake handshake accepts fixture signature and refuses wrong key", () => {
     const wrongMesh = trunk.issueChallenge({ ...challengeFor("nonce-mesh"), meshId: "other-mesh" });
     assert.equal(wrongMesh.ok, false);
     assert.equal(wrongMesh.reason, "mesh-mismatch");
+  } finally {
+    cleanupDirs(dirs);
+  }
+});
+
+test("fake trunk endpoint names the two expiry refusals and refreshes the lease on a verified handshake", () => {
+  const dirs = makeFixtureDirs();
+  try {
+    const keys = fixtureKeys("lifecycle");
+    const DAY = 24 * 60 * 60_000;
+    const trunk = new FakeTrunkEndpoint({ tenantId: TENANT, endpoint: ENDPOINT, meshId: MESH, env: TEST_ENV });
+    trunk.registerFixtureKey({ nodeId: NODE, publicKeyPem: keys.publicKeyPem, enrolmentRef: REF, approvedAt: SERVER_TIME });
+    const open = (nonce, now) => {
+      const issued = trunk.issueChallenge(challengeFor(nonce));
+      const payload = payloadFor(nonce);
+      return trunk.openLink({ challenge: issued.challenge, payload, signature: signTrunkAuthPayload(payload, keys.privateKeyPem), now });
+    };
+    // Defaults: 24 h lease, 14 d refresh window, 90 d lifetime from approval.
+    const first = open("nonce-life-1", SERVER_TIME + DAY);
+    assert.equal(first.ok, true);
+    assert.deepEqual(first.lease, {
+      linkAuthExpiresAt: SERVER_TIME + 2 * DAY,
+      refreshExpiresAt: SERVER_TIME + 15 * DAY,
+      hardExpiresAt: SERVER_TIME + 90 * DAY
+    });
+    // Offline past the refresh window, before the hard deadline.
+    const lapsed = open("nonce-life-2", SERVER_TIME + 15 * DAY);
+    assert.deepEqual({ ok: lapsed.ok, reason: lapsed.reason }, { ok: false, reason: "enrolment-refresh-expired" });
+    // Past the hard deadline: that refusal comes first.
+    const expired = open("nonce-life-3", SERVER_TIME + 90 * DAY);
+    assert.deepEqual({ ok: expired.ok, reason: expired.reason }, { ok: false, reason: "enrolment-hard-expired" });
+
+    // Near the hard deadline the lease and the window are capped by it.
+    const capped = new FakeTrunkEndpoint({ tenantId: TENANT, endpoint: ENDPOINT, meshId: MESH, env: TEST_ENV });
+    capped.registerFixtureKey({
+      nodeId: NODE, publicKeyPem: keys.publicKeyPem, enrolmentRef: REF,
+      approvedAt: SERVER_TIME, refreshExpiresAt: SERVER_TIME + 90 * DAY
+    });
+    const issued = capped.issueChallenge(challengeFor("nonce-life-4"));
+    const payload = payloadFor("nonce-life-4");
+    const late = capped.openLink({
+      challenge: issued.challenge, payload, signature: signTrunkAuthPayload(payload, keys.privateKeyPem),
+      now: SERVER_TIME + 90 * DAY - 60_000
+    });
+    assert.equal(late.ok, true);
+    assert.deepEqual(late.lease, {
+      linkAuthExpiresAt: SERVER_TIME + 90 * DAY,
+      refreshExpiresAt: SERVER_TIME + 90 * DAY,
+      hardExpiresAt: SERVER_TIME + 90 * DAY
+    });
   } finally {
     cleanupDirs(dirs);
   }
@@ -244,18 +311,38 @@ test("fake enrolment verifier checks possession and assurance", () => {
     const bad = fixtureKeys("enrol-bad");
     const verifier = new FakeEnrolmentVerifier({ tenantId: TENANT, endpoint: ENDPOINT, env: TEST_ENV });
     verifier.registerNode({ nodeId: NODE, publicKeyPem: good.publicKeyPem, fingerprint: "fixture-fingerprint-1" });
-    const payload = { nodeId: NODE, publicKeyPem: good.publicKeyPem, deviceName: "fixture-device", nonce: "nonce-enrol-1", meshId: MESH, tenantId: TENANT, endpoint: ENDPOINT };
+    const payload = { nodeId: NODE, publicKeyPem: good.publicKeyPem, deviceName: "fixture-device", nonce: "nonce-enrol-1", meshId: MESH, tenantId: TENANT, endpoint: ENDPOINT, clientMeta: CLIENT_META };
+    // WET-2.2 clause 9: a request without the signed client tuple is refused.
+    const { clientMeta: _withoutTuple, ...bare } = payload;
+    assert.deepEqual(
+      verifier.verifyRequest({ payload: bare, signature: signTrunkAuthPayload(bare, good.privateKeyPem) }),
+      { ok: false, reason: "client-meta-invalid" }
+    );
+    const oversized = { ...payload, clientMeta: { ...CLIENT_META, arch: "x".repeat(33) } };
+    assert.deepEqual(
+      verifier.verifyRequest({ payload: oversized, signature: signTrunkAuthPayload(oversized, good.privateKeyPem) }),
+      { ok: false, reason: "client-meta-invalid" }
+    );
+    // The tuple is inside the signed bytes: swapping it after signing never verifies.
     const goodSig = signTrunkAuthPayload(payload, good.privateKeyPem);
-    assert.deepEqual(verifier.verifyRequest({ payload, signature: goodSig }).ok, true);
+    const swapped = { ...payload, clientMeta: { ...CLIENT_META, platform: "darwin" } };
+    assert.deepEqual(verifier.verifyRequest({ payload: swapped, signature: goodSig }), { ok: false, reason: "invalid-signature" });
+    const verified = verifier.verifyRequest({ payload, signature: goodSig });
+    assert.equal(verified.ok, true);
+    // Clause 10: the site shows the client tuple (clientFamily, platform, arch).
+    assert.deepEqual(verified.client, { clientFamily: "h2a/0", platform: "linux", arch: "x64" });
+    assert.equal(typeof verified.ceremonyRef, "string");
+    assert.ok(verified.ceremonyRef.length > 0);
+    const proofFor = (jti) => ({ purpose: "enrol-approve", targetId: verified.ceremonyRef, jti, issuedAt: SERVER_TIME });
     const badPayload = { ...payload, nonce: "nonce-enrol-2" };
     const badSig = signTrunkAuthPayload(badPayload, bad.privateKeyPem);
     const badResult = verifier.verifyRequest({ payload: badPayload, signature: badSig });
     assert.equal(badResult.ok, false);
     assert.equal(badResult.reason, "invalid-signature");
-    const refused = verifier.approve({ nodeId: NODE, approval: { client: "remote", acr: "phr", amr: ["user"], authTime: SERVER_TIME }, usages: ["sessions.operate"], now: SERVER_TIME });
+    const refused = verifier.approve({ nodeId: NODE, approval: { client: "remote", acr: "phr", amr: ["user"], authTime: SERVER_TIME }, stepUpProof: proofFor("jti-weak"), usages: ["sessions.operate"], now: SERVER_TIME });
     assert.equal(refused.ok, false);
     assert.equal(refused.reason, "assurance-insufficient");
-    const approved = verifier.approve({ nodeId: NODE, approval: { client: "remote", acr: "urn:sentropic:loa:passkey-fresh", amr: ["hwk", "user", "mfa"], authTime: SERVER_TIME }, usages: ["sessions.operate"], now: SERVER_TIME });
+    const approved = verifier.approve({ nodeId: NODE, approval: { client: "remote", acr: PASSKEY_FRESH, amr: ["hwk", "user", "mfa"], authTime: SERVER_TIME }, stepUpProof: proofFor("jti-good"), usages: ["sessions.operate"], now: SERVER_TIME });
     assert.equal(approved.ok, true);
     assert.equal(verifier.isLive(NODE), true);
     verifier.revoke({ nodeId: NODE });
@@ -303,9 +390,9 @@ test("enrolment nonce is consumed after one successful verify", () => {
     const keys = fixtureKeys("enrol-nonce");
     const verifier = new FakeEnrolmentVerifier({ tenantId: TENANT, endpoint: ENDPOINT, env: TEST_ENV });
     verifier.registerNode({ nodeId: NODE, publicKeyPem: keys.publicKeyPem, fingerprint: "fp" });
-    const payload = { nodeId: NODE, publicKeyPem: keys.publicKeyPem, deviceName: "dev", nonce: "n-once", meshId: MESH, tenantId: TENANT, endpoint: ENDPOINT };
+    const payload = { nodeId: NODE, publicKeyPem: keys.publicKeyPem, deviceName: "dev", nonce: "n-once", meshId: MESH, tenantId: TENANT, endpoint: ENDPOINT, clientMeta: CLIENT_META };
     const sig = signTrunkAuthPayload(payload, keys.privateKeyPem);
-    assert.deepEqual(verifier.verifyRequest({ payload, signature: sig }), { ok: true });
+    assert.equal(verifier.verifyRequest({ payload, signature: sig }).ok, true);
     assert.deepEqual(verifier.verifyRequest({ payload, signature: sig }), { ok: false, reason: "nonce-replayed" });
   } finally {
     cleanupDirs(dirs);
@@ -319,7 +406,7 @@ test("enrolment binds tenant, endpoint and presented key", () => {
     const other = fixtureKeys("enrol-bind-other");
     const verifier = new FakeEnrolmentVerifier({ tenantId: TENANT, endpoint: ENDPOINT, env: TEST_ENV });
     verifier.registerNode({ nodeId: NODE, publicKeyPem: keys.publicKeyPem, fingerprint: "fp" });
-    const base = { nodeId: NODE, publicKeyPem: keys.publicKeyPem, deviceName: "dev", nonce: "n-bind", meshId: MESH, tenantId: TENANT, endpoint: ENDPOINT };
+    const base = { nodeId: NODE, publicKeyPem: keys.publicKeyPem, deviceName: "dev", nonce: "n-bind", meshId: MESH, tenantId: TENANT, endpoint: ENDPOINT, clientMeta: CLIENT_META };
     const keyMismatchSig = signTrunkAuthPayload({ ...base, publicKeyPem: other.publicKeyPem }, keys.privateKeyPem);
     assert.deepEqual(
       verifier.verifyRequest({ payload: { ...base, publicKeyPem: other.publicKeyPem }, signature: keyMismatchSig }),
@@ -340,31 +427,83 @@ test("enrolment binds tenant, endpoint and presented key", () => {
   }
 });
 
-test("enrolment approve enforces fresh authTime and remote client", () => {
+test("enrolment approve demands a single-use step-up proof bound to the ceremony, for every usage", () => {
   const dirs = makeFixtureDirs();
   try {
-    const keys = fixtureKeys("enrol-fresh");
+    const keys = fixtureKeys("enrol-step-up");
     const verifier = new FakeEnrolmentVerifier({ tenantId: TENANT, endpoint: ENDPOINT, env: TEST_ENV });
     verifier.registerNode({ nodeId: NODE, publicKeyPem: keys.publicKeyPem, fingerprint: "fp" });
-    const payload = { nodeId: NODE, publicKeyPem: keys.publicKeyPem, deviceName: "dev", nonce: "n-fresh", meshId: MESH, tenantId: TENANT, endpoint: ENDPOINT };
-    assert.deepEqual(verifier.verifyRequest({ payload, signature: signTrunkAuthPayload(payload, keys.privateKeyPem) }), { ok: true });
-    const stale = verifier.approve({
-      nodeId: NODE,
-      approval: { client: "remote", acr: "urn:sentropic:loa:passkey-fresh", amr: ["hwk", "user", "mfa"], authTime: SERVER_TIME },
-      usages: ["sessions.operate"],
-      now: SERVER_TIME + 11 * 60 * 1000
-    });
-    assert.deepEqual(stale, { ok: false, reason: "approval-stale" });
-    const wrongClient = verifier.approve({
-      nodeId: NODE,
-      approval: { client: "other", acr: "urn:sentropic:loa:passkey-fresh", amr: ["hwk", "user", "mfa"], authTime: SERVER_TIME },
-      usages: ["sessions.operate"],
-      now: SERVER_TIME
-    });
-    assert.deepEqual(wrongClient, { ok: false, reason: "client-mismatch" });
+    const openCeremony = (nonce) => {
+      const payload = { nodeId: NODE, publicKeyPem: keys.publicKeyPem, deviceName: "dev", nonce, meshId: MESH, tenantId: TENANT, endpoint: ENDPOINT, clientMeta: CLIENT_META };
+      return verifier.verifyRequest({ payload, signature: signTrunkAuthPayload(payload, keys.privateKeyPem) });
+    };
+    const first = openCeremony("n-step-up-1");
+    assert.equal(first.ok, true);
+    const approval = { client: "remote", acr: PASSKEY_FRESH, amr: ["hwk", "user", "mfa"], authTime: SERVER_TIME };
+    const proof = (overrides = {}) => ({ purpose: "enrol-approve", targetId: first.ceremonyRef, jti: "jti-1", issuedAt: SERVER_TIME, ...overrides });
+    const attempt = (extra = {}) => verifier.approve({ nodeId: NODE, approval, usages: ["sessions.operate"], now: SERVER_TIME, ...extra });
+
+    // A recent site session is no approval (WET-2.2 clause 12): the proof is mandatory.
+    assert.deepEqual(attempt(), { ok: false, reason: "step-up-required" });
+    // The initial site login never stands in for an enrolment approval.
+    assert.deepEqual(attempt({ stepUpProof: proof({ purpose: "site-login" }) }), { ok: false, reason: "step-up-required" });
+    // A proof minted for another ceremony.
+    assert.deepEqual(attempt({ stepUpProof: proof({ targetId: "cer-of-another-request" }) }), { ok: false, reason: "step-up-target-mismatch" });
+    // Older than maxStepUpProofAge (5 minutes).
+    assert.deepEqual(
+      attempt({ stepUpProof: proof(), now: SERVER_TIME + STEP_UP_PROOF_MAX_AGE_MS + 1 }),
+      { ok: false, reason: "step-up-proof-expired" }
+    );
+    // passkey-fresh and amr ⊇ {hwk, user, mfa} are required for every usage, observation included.
+    assert.deepEqual(
+      attempt({ approval: { ...approval, acr: "phr" }, stepUpProof: proof(), usages: ["sessions.observe"] }),
+      { ok: false, reason: "assurance-insufficient" }
+    );
+    assert.deepEqual(
+      attempt({ approval: { ...approval, amr: ["hwk", "user"] }, stepUpProof: proof(), usages: ["sessions.observe"] }),
+      { ok: false, reason: "assurance-insufficient" }
+    );
+    // `sessions.*` is grantable only from the remote client.
+    assert.deepEqual(
+      attempt({ approval: { ...approval, client: "other" }, stepUpProof: proof() }),
+      { ok: false, reason: "client-mismatch" }
+    );
+    assert.equal(verifier.isLive(NODE), false, "a refusal neither approves nor spends the proof");
+
+    // Accepted at exactly five minutes; the jti is then spent.
+    assert.deepEqual(attempt({ stepUpProof: proof(), now: SERVER_TIME + STEP_UP_PROOF_MAX_AGE_MS }), { ok: true });
+    assert.equal(verifier.isLive(NODE), true);
+    const second = openCeremony("n-step-up-2");
+    assert.equal(second.ok, true);
+    assert.notEqual(second.ceremonyRef, first.ceremonyRef, "every request opens its own ceremony");
+    assert.deepEqual(
+      attempt({ stepUpProof: proof({ targetId: second.ceremonyRef }) }),
+      { ok: false, reason: "step-up-already-consumed" }
+    );
+    // A fresh jti still bound to the first ceremony does not approve the second.
+    assert.deepEqual(attempt({ stepUpProof: proof({ jti: "jti-2" }) }), { ok: false, reason: "step-up-target-mismatch" });
+    assert.deepEqual(attempt({ stepUpProof: proof({ jti: "jti-2", targetId: second.ceremonyRef }) }), { ok: true });
   } finally {
     cleanupDirs(dirs);
   }
+});
+
+test("WET-2.2 client tuple: one source for clientMeta and a deterministic clientFamily", async () => {
+  const { clientFamilyOf, currentClientMeta } = await import("../dist/runtime/remote-agent/client-meta.js");
+  assert.equal(clientFamilyOf("h2a/0.98.11"), "h2a/0");
+  assert.equal(clientFamilyOf("h2a/1.0.0-rc.1"), "h2a/1");
+  assert.equal(clientFamilyOf("h2a"), "h2a");
+  const meta = currentClientMeta();
+  assert.deepEqual(Object.keys(meta).sort(), ["arch", "clientVersion", "platform"]);
+  assert.equal(isTrunkRecord(authRecord(meta)), true, "the wire validator accepts the three fields");
+  for (const [field, value] of Object.entries(meta)) {
+    assert.match(value, /^[A-Za-z0-9._/+-]{1,32}$/, `${field} stays inside the emitted alphabet`);
+  }
+  const pkg = JSON.parse(readFileSync(join(HERE, "..", "package.json"), "utf8"));
+  assert.equal(meta.clientVersion, `h2a/${pkg.version}`.slice(0, 32));
+  assert.equal(meta.platform, process.platform);
+  assert.equal(meta.arch, process.arch);
+  assert.deepEqual(currentClientMeta(), meta, "two calls yield the same tuple");
 });
 
 test("catalogue snapshot round-trips through projector types", () => {

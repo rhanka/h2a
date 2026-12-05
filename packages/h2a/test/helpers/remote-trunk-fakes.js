@@ -9,20 +9,33 @@
  */
 
 import { createPublicKey } from "node:crypto";
+import { clientFamilyOf } from "../../dist/runtime/remote-agent/client-meta.js";
 import { isRemoteControlEnabled, REMOTE_CONTROL_DISABLED_REASON } from "../../dist/runtime/remote-agent/flag.js";
 import {
   TRUNK_PROTOCOL_VERSION,
   canonicalTrunkJson,
+  isTrunkClientMeta,
   verifyTrunkAuthPayload
 } from "../../dist/runtime/remote-agent/types.js";
 
 const TEST_FAKES_ENV = "H2A_TEST_FAKES";
 const FAKES_SEALED_REASON = "fakes-sealed";
 const WET2_HASH_MISMATCH_REASON = "wet2-hash-mismatch";
-const OPERATE_ASSURANCE_CLIENT = "urn:sentropic:loa:passkey-fresh";
-const OPERATE_ASSURANCE_FACTORS = ["hwk", "user", "mfa"];
+// WET-2.2 clause 12: one assurance policy for every usage, and a new 2FA
+// ceremony bound to the request. A recent site login is never a proof.
+const REQUIRED_ACR = "urn:sentropic:loa:passkey-fresh";
+const REQUIRED_AMR = ["hwk", "user", "mfa"];
 const REMOTE_CLIENT = "remote";
-const AUTH_TIME_MAX_AGE_MS = 10 * 60 * 1000;
+const STEP_UP_PURPOSE_ENROL_APPROVE = "enrol-approve";
+const MAX_STEP_UP_PROOF_AGE_MS = 5 * 60 * 1000;
+
+const DAY_MS = 24 * 60 * 60_000;
+/** WET-2.2 clauses 25 and 26: lifecycle defaults of the simulated site. */
+export const ENROLMENT_LIFECYCLE_DEFAULTS = Object.freeze({
+  refreshIntervalMs: DAY_MS,
+  refreshWindowMs: 14 * DAY_MS,
+  maxEnrolmentAgeMs: 90 * DAY_MS
+});
 
 /**
  * SHA-256 of the UTF-8 bytes of SPEC_EVOL_REMOTE_FASTLANE.md (r16, contract
@@ -100,8 +113,19 @@ export class FakeTrunkEndpoint {
     return this.#wet2TextHash;
   }
 
+  /**
+   * Lifecycle fields are optional. With `approvedAt`, the hard deadline
+   * defaults to +90 d and the refresh window to +14 d; the deadlines are only
+   * evaluated by `openLink` when its caller supplies `now`.
+   */
   registerFixtureKey(input) {
     const publicKey = toPublicKey(input.publicKeyPem);
+    const approvedAt = input.approvedAt;
+    const hardExpiresAt = input.hardExpiresAt
+      ?? (approvedAt !== undefined ? approvedAt + ENROLMENT_LIFECYCLE_DEFAULTS.maxEnrolmentAgeMs : undefined);
+    const refreshDefault = approvedAt !== undefined ? approvedAt + ENROLMENT_LIFECYCLE_DEFAULTS.refreshWindowMs : undefined;
+    const refreshExpiresAt = input.refreshExpiresAt
+      ?? (refreshDefault !== undefined && hardExpiresAt !== undefined ? Math.min(refreshDefault, hardExpiresAt) : refreshDefault);
     this.#keys.set(input.enrolmentRef, {
       nodeId: input.nodeId,
       publicKey,
@@ -110,7 +134,10 @@ export class FakeTrunkEndpoint {
       fingerprint: input.fingerprint ?? "fixture-fingerprint",
       revoked: Boolean(input.revoked),
       notProvisioned: Boolean(input.notProvisioned),
-      renewBy: input.renewBy,
+      approvedAt,
+      hardExpiresAt,
+      refreshExpiresAt,
+      refreshIntervalMs: input.refreshIntervalMs ?? ENROLMENT_LIFECYCLE_DEFAULTS.refreshIntervalMs,
       usages: input.usages
     });
   }
@@ -161,13 +188,32 @@ export class FakeTrunkEndpoint {
     if (fixture.notProvisioned) return { ok: false, reason: "not-provisioned" };
     if (fixture.revoked) return { ok: false, reason: "enrolment-revoked" };
     if (fixture.nodeId !== input.payload.nodeId) return { ok: false, reason: "identity-mismatch" };
-    if (fixture.renewBy !== undefined && input.now !== undefined && input.now > fixture.renewBy) {
-      return { ok: false, reason: "record-expired" };
+    // Hard deadline first, then the refresh window (WET-2.2 clauses 17 and 26).
+    if (input.now !== undefined) {
+      if (fixture.hardExpiresAt !== undefined && input.now >= fixture.hardExpiresAt) {
+        return { ok: false, reason: "enrolment-hard-expired" };
+      }
+      if (fixture.refreshExpiresAt !== undefined && input.now >= fixture.refreshExpiresAt) {
+        return { ok: false, reason: "enrolment-refresh-expired" };
+      }
     }
     if (!verifyTrunkAuthPayload(input.payload, input.signature, fixture.publicKey)) {
       return { ok: false, reason: "invalid-signature" };
     }
     stored.used = true;
+    // A verified handshake refreshes the lease, never past the hard deadline.
+    let lease;
+    if (input.now !== undefined) {
+      const ceiling = fixture.hardExpiresAt ?? Number.POSITIVE_INFINITY;
+      fixture.lastRefreshedAt = input.now;
+      fixture.refreshExpiresAt = Math.min(input.now + ENROLMENT_LIFECYCLE_DEFAULTS.refreshWindowMs, ceiling);
+      fixture.linkAuthExpiresAt = Math.min(input.now + fixture.refreshIntervalMs, ceiling);
+      lease = {
+        linkAuthExpiresAt: fixture.linkAuthExpiresAt,
+        refreshExpiresAt: fixture.refreshExpiresAt,
+        ...(fixture.hardExpiresAt !== undefined ? { hardExpiresAt: fixture.hardExpiresAt } : {})
+      };
+    }
     const scopeKey = `${this.#meshId}|${this.#tenantId}|${fixture.userId}|${input.payload.nodeId}|${input.payload.enrolmentRef}`;
     let supersededGeneration;
     const previousGen = this.#liveGenByScope.get(scopeKey);
@@ -192,7 +238,8 @@ export class FakeTrunkEndpoint {
     return {
       ok: true,
       linkGeneration: this.#generation,
-      ...(supersededGeneration !== undefined ? { supersededGeneration } : {})
+      ...(supersededGeneration !== undefined ? { supersededGeneration } : {}),
+      ...(lease !== undefined ? { lease } : {})
     };
   }
 
@@ -220,6 +267,8 @@ export class FakeEnrolmentVerifier {
   #nodes = new Map();
   #consumedNonces = new Set();
   #verified = new Set();
+  #consumedStepUpJtis = new Set();
+  #nextCeremony = 1;
 
   constructor(options) {
     this.#tenantId = options.tenantId;
@@ -243,7 +292,14 @@ export class FakeEnrolmentVerifier {
   registerNode(input) {
     const publicKey = toPublicKey(input.publicKeyPem);
     const publicKeyPem = publicKeyPemOf(publicKey);
-    this.#nodes.set(input.nodeId, { publicKey, publicKeyPem, fingerprint: input.fingerprint, revoked: false, approved: false });
+    this.#nodes.set(input.nodeId, {
+      publicKey,
+      publicKeyPem,
+      fingerprint: input.fingerprint,
+      revoked: false,
+      approved: false,
+      ceremonyRef: undefined
+    });
   }
 
   verifyRequest(input) {
@@ -263,6 +319,13 @@ export class FakeEnrolmentVerifier {
     }
     if (presentedPem !== node.publicKeyPem) return { ok: false, reason: "key-mismatch" };
     if (this.#consumedNonces.has(input.payload.nonce)) return { ok: false, reason: "nonce-replayed" };
+    // WET-2.2 clause 9: the signed request carries the bounded client tuple.
+    if (!isTrunkClientMeta(input.payload.clientMeta)) return { ok: false, reason: "client-meta-invalid" };
+    const clientMeta = {
+      clientVersion: input.payload.clientMeta.clientVersion,
+      platform: input.payload.clientMeta.platform,
+      arch: input.payload.clientMeta.arch
+    };
     const payloadRecord = {
       nodeId: input.payload.nodeId,
       publicKeyPem: input.payload.publicKeyPem,
@@ -270,14 +333,26 @@ export class FakeEnrolmentVerifier {
       nonce: input.payload.nonce,
       meshId: input.payload.meshId,
       tenantId: input.payload.tenantId,
-      endpoint: input.payload.endpoint
+      endpoint: input.payload.endpoint,
+      clientMeta
     };
     if (!verifyTrunkAuthPayload(payloadRecord, input.signature, node.publicKey)) {
       return { ok: false, reason: "invalid-signature" };
     }
     this.#consumedNonces.add(input.payload.nonce);
     this.#verified.add(input.payload.nodeId);
-    return { ok: true };
+    // Clause 10: every request opens its own ceremony, and the site shows the
+    // client tuple as (clientFamily, platform, arch) before any approval.
+    node.ceremonyRef = `cer-${this.#nextCeremony++}`;
+    return {
+      ok: true,
+      ceremonyRef: node.ceremonyRef,
+      client: {
+        clientFamily: clientFamilyOf(clientMeta.clientVersion),
+        platform: clientMeta.platform,
+        arch: clientMeta.arch
+      }
+    };
   }
 
   approve(input) {
@@ -289,20 +364,36 @@ export class FakeEnrolmentVerifier {
     // Proof of possession first: `approve` without a prior successful
     // `verifyRequest` for this node is refused.
     if (!this.#verified.has(input.nodeId)) return { ok: false, reason: "not-verified" };
+    // WET-2.2 clause 12: a new 2FA ceremony bound to this request. The proof
+    // of an initial site login is no step-up proof at all.
     const now = input.now ?? Date.now();
-    const authTimeAgeMs = now - input.approval.authTime;
-    if (!Number.isFinite(authTimeAgeMs) || authTimeAgeMs < 0 || authTimeAgeMs > AUTH_TIME_MAX_AGE_MS) {
-      return { ok: false, reason: "approval-stale" };
+    const proof = input.stepUpProof;
+    if (!proof || proof.purpose !== STEP_UP_PURPOSE_ENROL_APPROVE) {
+      return { ok: false, reason: "step-up-required" };
+    }
+    if (typeof proof.targetId !== "string" || proof.targetId !== node.ceremonyRef) {
+      return { ok: false, reason: "step-up-target-mismatch" };
+    }
+    const proofAgeMs = now - proof.issuedAt;
+    if (!Number.isFinite(proofAgeMs) || proofAgeMs < 0 || proofAgeMs > MAX_STEP_UP_PROOF_AGE_MS) {
+      return { ok: false, reason: "step-up-proof-expired" };
+    }
+    if (typeof proof.jti !== "string" || proof.jti.length === 0) {
+      return { ok: false, reason: "step-up-required" };
+    }
+    if (this.#consumedStepUpJtis.has(proof.jti)) {
+      return { ok: false, reason: "step-up-already-consumed" };
     }
     if (input.usages.some((usage) => usage.startsWith("sessions.")) && input.approval.client !== REMOTE_CLIENT) {
       return { ok: false, reason: "client-mismatch" };
     }
-    if (input.usages.includes("sessions.operate")) {
-      if (input.approval.acr !== OPERATE_ASSURANCE_CLIENT) return { ok: false, reason: "assurance-insufficient" };
-      for (const factor of OPERATE_ASSURANCE_FACTORS) {
-        if (!input.approval.amr.includes(factor)) return { ok: false, reason: "assurance-insufficient" };
-      }
+    // The assurance policy holds for every usage, observation included.
+    if (input.approval.acr !== REQUIRED_ACR) return { ok: false, reason: "assurance-insufficient" };
+    for (const factor of REQUIRED_AMR) {
+      if (!input.approval.amr.includes(factor)) return { ok: false, reason: "assurance-insufficient" };
     }
+    // The jti is spent with the approval itself, never by a refusal.
+    this.#consumedStepUpJtis.add(proof.jti);
     node.approved = true;
     return { ok: true };
   }
