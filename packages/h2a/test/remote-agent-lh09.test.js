@@ -2928,6 +2928,67 @@ test("LH-09b sim #16/#17: Fin de lien définitive (live & en grâce), et Raison 
   }
 });
 
+test("LH-W22 leases: hard-expired and refresh-expired hand the held lease back, as revoked does; step-up-required keeps it", async () => {
+  const iso = makeIsolation();
+  try {
+    const clock = new AsyncFakeClock();
+    const host = makeSimHost();
+    host.setSession("h2a-lw5");
+
+    // Live link: step-up-required keeps the held lease, hard-expired hands it back at once.
+    {
+      const stack = setupStack(iso, host, clock);
+      const sid = await openAndAttachSession(stack, clock, "h2a-lw5", 2);
+      const epoch = await acquireLease(stack, clock, sid, 2);
+      assert.equal(host.sessions.get("h2a-lw5").holderKind, "remote");
+
+      stack.peer.sendEnrolLifecycle(stack.conn, { kind: "step-up-required" });
+      await clock.advance(10);
+      assert.equal(stack.client.getState(), "ready", "step-up-required keeps the link");
+      assert.equal(host.sessions.get("h2a-lw5").holderKind, "remote", "step-up-required keeps the held lease");
+      assert.equal(stack.input.getLog(sid, "gen-1", "inc-1")?.epochStatus(epoch).status, "active");
+
+      const t0 = clock.now();
+      stack.peer.sendEnrolLifecycle(stack.conn, { kind: "hard-expired" });
+      await clock.advance(10);
+      assert.equal(stack.client.getState(), "hard-expired");
+      assert.equal(host.sessions.get("h2a-lw5").holderKind, "none", "hard-expired must release the lease immediately");
+      assert.ok(clock.now() - t0 < 1_000);
+      assert.deepEqual(stack.input.getLog(sid, "gen-1", "inc-1")?.epochStatus(epoch), {
+        status: "ended", reason: "released", maxInSeq: 0
+      });
+
+      stack.bridge.dispose();
+      stack.projector.stopWatch();
+      stack.client.stop();
+    }
+
+    // During grace: the redial is refused for a spent deadline -> released at once, no 30 s grace.
+    for (const [cause, field] of [["hard-expired", "hardExpiresAt"], ["refresh-expired", "refreshExpiresAt"]]) {
+      const stack = setupStack(iso, host, clock);
+      const sid = await openAndAttachSession(stack, clock, "h2a-lw5", 2);
+      const epoch = await acquireLease(stack, clock, sid, 2);
+      stack.peer.dropConnection(stack.conn, "drop");
+      await clock.flushMicrotasks();
+      assert.equal(host.sessions.get("h2a-lw5").holderKind, "remote", cause + ": the lease is in grace");
+
+      stack.peer.setEnrolmentLifecycle(stack.enrolmentRef, { [field]: clock.now() });
+      await clock.advance(5_000);
+      assert.equal(stack.client.getState(), cause);
+      assert.equal(host.sessions.get("h2a-lw5").holderKind, "none", cause + " during grace releases immediately");
+      assert.deepEqual(stack.input.getLog(sid, "gen-1", "inc-1")?.epochStatus(epoch), {
+        status: "ended", reason: "released", maxInSeq: 0
+      });
+
+      stack.bridge.dispose();
+      stack.projector.stopWatch();
+      stack.client.stop();
+    }
+  } finally {
+    cleanup(iso);
+  }
+});
+
 test("LH-09b sim #18/#19/#21/#24: Inactivité 15 min, Arrêt observer, Surveillance sans réponse, Innocuité mode control", async () => {
   const iso = makeIsolation();
   try {

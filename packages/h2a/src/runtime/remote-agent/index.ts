@@ -212,6 +212,8 @@ export {
   type PreparedCatalogueRecord,
   type TrunkContractProvider,
   type TrunkAuditEvent,
+  type TrunkLinkAlert,
+  type TrunkLinkGuidance,
   type TrunkLinkStatus,
   type TrunkClientOptions
 } from "./trunk-client.js";
