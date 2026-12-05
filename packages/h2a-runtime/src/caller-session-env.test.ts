@@ -130,9 +130,20 @@ describe("caller-session scrub list", () => {
 });
 
 describe("CLI wrappers (real bash) drop caller markers after any login/init export", () => {
+  // The verified session reference is launcher-stamped: the pane `env -u` prefix
+  // removes the caller's pair (asserted below) and a wrapper WAITS on the fiche
+  // of the reference it receives, so it is never handed the caller's one.
+  const wrapperEnv = (): Record<string, string> => {
+    const env: Record<string, string> = {
+      PATH: "/usr/bin:/bin", HOME: root, ...KEPT_CONFIG, ...CALLER_MARKERS, H2A_SESSION_CLASS: "human",
+    };
+    delete env.H2A_SESSION_REF;
+    delete env.H2A_SESSION_PROOF_PATH;
+    return env;
+  };
   const runWrapper = (wrapper: string, positional: string[]): Record<string, string> => {
     const r = spawnSync("/bin/bash", ["-c", wrapper, ...positional], {
-      env: { PATH: "/usr/bin:/bin", HOME: root, ...KEPT_CONFIG, ...CALLER_MARKERS, H2A_SESSION_CLASS: "human" },
+      env: wrapperEnv(),
       encoding: "utf8",
       input: "",
     });
@@ -167,7 +178,7 @@ describe("CLI wrappers (real bash) drop caller markers after any login/init expo
     const result = join(root, "result.json");
     const log = join(root, "output.log");
     spawnSync("/bin/bash", ["-c", HEADLESS_WRAPPER, result, log, "", "/usr/bin/env"], {
-      env: { PATH: "/usr/bin:/bin", HOME: root, ...KEPT_CONFIG, ...CALLER_MARKERS, H2A_SESSION_CLASS: "human" },
+      env: wrapperEnv(),
       encoding: "utf8",
     });
     const seen: Record<string, string> = {};
@@ -224,7 +235,11 @@ describe("native h2a run launch from a fake caller environment", () => {
       expect(capturedEnv.H2A_SESSION_CLASS).toBe("human");
       expect(capturedEnv.H2A_NATIVE_TERMINAL).toBe("1");
       expect(capturedEnv.H2A_NATIVE_PTY_SESSION).toBe(`h2a-fresh-${cli}`);
-      for (const [name, value] of Object.entries(KEPT_CONFIG)) expect(capturedEnv[name], name).toBe(value);
+      // REMOTE_JOB_ID is session identity (closed scrub list): an inherited job
+      // id would bind the new session to the caller's job; a launcher stamps its own.
+      for (const [name, value] of Object.entries(KEPT_CONFIG)) {
+        expect(capturedEnv[name], name).toBe(name === "REMOTE_JOB_ID" ? undefined : value);
+      }
       expect(capturedEnv.HOME).toBe(root);
     },
   );
