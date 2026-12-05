@@ -26,7 +26,10 @@
  * close of any descriptor on the same file.
  *
  * Declared residual risk, not tested: a file share between a virtual machine
- * and its host, or between WSL and Windows, does not carry this lock.
+ * and its host, or between WSL and Windows, does not carry this lock. Neither
+ * does a new inode: if `agent.lock` is deleted, or `keyring/` recreated,
+ * while an agent holds it, the next agent locks another file and both run.
+ * LH-10 can stat the file again and compare it with the identity it holds.
  *
  * Wired to no verb: LH-10 takes the lock when the agent starts.
  */
@@ -80,6 +83,15 @@ interface SqliteModule {
 
 const SQLITE_BUSY = 5;
 
+/** Wait for the exclusive lock: number of tries, and pause between two (ms). */
+const EXCLUSIVE_TRIES = 40;
+const EXCLUSIVE_PAUSE_MS = { min: 10, spread: 30 };
+
+function jitteredPause(): Promise<void> {
+  const ms = EXCLUSIVE_PAUSE_MS.min + Math.random() * EXCLUSIVE_PAUSE_MS.spread;
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 function isSqliteBusy(err: unknown): boolean {
   const errcode = (err as { errcode?: unknown } | null)?.errcode;
   if (typeof errcode === "number") return (errcode & 0xff) === SQLITE_BUSY;
@@ -95,10 +107,29 @@ export function createSqliteAgentLockPort(
       const { DatabaseSync } = await importSqlite();
       const db = new DatabaseSync(lockFile);
       try {
-        // Exclusive locking mode never gives the file lock back: the first
-        // exclusive transaction takes it and the commit keeps it.
-        db.exec("PRAGMA locking_mode=EXCLUSIVE");
-        db.exec("BEGIN EXCLUSIVE");
+        try {
+          // Exclusive locking mode never gives a file lock back. The reserved
+          // lock goes to one process, in one step: busy here proves that a
+          // live process holds it, the agent or the one start that will be.
+          db.exec("PRAGMA locking_mode=EXCLUSIVE");
+          db.exec("BEGIN IMMEDIATE");
+        } catch (err) {
+          throw isSqliteBusy(err) ? new AgentLockHeldError() : err;
+        }
+        db.exec("ROLLBACK");
+        // Reserved is kept, so no other start can win. The exclusive lock
+        // waits for the starts refused above to close their shared lock: busy
+        // is transient here and proves no holder, so it is retried, a bounded
+        // number of times, and never reported as a running agent.
+        for (let attempt = 1; ; attempt += 1) {
+          try {
+            db.exec("BEGIN EXCLUSIVE");
+            break;
+          } catch (err) {
+            if (!isSqliteBusy(err) || attempt >= EXCLUSIVE_TRIES) throw err;
+            await jitteredPause();
+          }
+        }
         db.exec("COMMIT");
       } catch (err) {
         try {
@@ -106,7 +137,6 @@ export function createSqliteAgentLockPort(
         } catch {
           // the refusal below is what matters.
         }
-        if (isSqliteBusy(err)) throw new AgentLockHeldError();
         throw err;
       }
       return { release: () => db.close() };
