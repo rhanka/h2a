@@ -644,10 +644,10 @@ function parseFlags(argv: readonly string[], literalValueFlags: readonly string[
   const flags: Record<string, string> = {};
   for (let i = 0; i < rest.length; i++) {
     const token = rest[i];
-    if (token.startsWith("--")) {
-      const key = token.slice(2);
+    if (token.startsWith("--") || token === "-h") {
+      const key = token === "-h" ? "h" : token.slice(2);
       const next = rest[i + 1];
-      if (next !== undefined && (literalValueFlags.includes(key) || !next.startsWith("--"))) {
+      if (token !== "-h" && next !== undefined && (literalValueFlags.includes(key) || !next.startsWith("--"))) {
         flags[key] = next;
         i++;
       } else {
@@ -2382,6 +2382,25 @@ export function cmdPresenceReap(
   flags: Record<string, string>,
   streams: H2ACliStreams
 ): number {
+  // `--help` / `-h` is a QUESTION, not a request: print the usage and return
+  // before resolving a root or touching presence. The dispatch parses flags
+  // generically, so without this guard the reap ran and then printed as if the
+  // operator had asked for it.
+  if (flags.help !== undefined || flags.h !== undefined) {
+    streams.stdout.write(
+      [
+        "usage: h2a presence-reap [--root <dir>] [--instance <id>] [--dry-run]",
+        "",
+        "Delete presence files whose owning process is provably dead (false-live",
+        "janitor). Host-wide by default; `--instance <id>` scopes it to one",
+        "instance. Mirrored presences (imported from a remote/sidecar) are never",
+        "reaped: their pid is remote. `--dry-run` prints the would-be reaped set",
+        "and deletes nothing.",
+        ""
+      ].join("\n")
+    );
+    return 0;
+  }
   const cwd = streams.cwd ?? (() => process.cwd());
   const root = resolveRoot(flags, cwd);
   const instance = flags.instance;
