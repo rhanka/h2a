@@ -36,6 +36,7 @@ const TEST_FAKES_ENV = "H2A_TEST_FAKES";
 const FAKES_SEALED_REASON = "fakes-sealed";
 const CHALLENGE_TTL_MS = 60_000;
 const REVOKED_REASONS = new Set(["proven-custody", "revoked"]);
+const ENROL_LIFECYCLE_KINDS = new Set(["expiry-warning", "step-up-required", "step-up-cleared", "hard-expired"]);
 // WET-2.2 clause 17: how long a registered link has to answer the probe.
 const PROBE_WAIT_MS = 2_000;
 const ENROLMENT_LIFECYCLE_FIELDS = ["hardExpiresAt", "refreshExpiresAt", "refreshIntervalMs", "stepUpRequired", "expiryWarningDays"];
@@ -1283,6 +1284,35 @@ export class FakeBinaryTrunkPeer {
     this.revokeEnrolment(conn.enrolmentRef);
     this.sendRecord(conn, { t: "revoked", ch: 0, reason });
     this.dropConnection(conn, "revoked");
+  }
+
+  /**
+   * WET-2.2 section 7.2: enrolment lifecycle notice on channel 0. The record
+   * kept by this peer follows the notice. `hardExpiresAt` defaults to the
+   * record's own deadline. On `hard-expired` the site ends the record and
+   * closes the link (clause 26: within 1 s).
+   */
+  sendEnrolLifecycle(conn, { kind, hardExpiresAt, daysRemaining, reason } = {}) {
+    if (!ENROL_LIFECYCLE_KINDS.has(kind)) {
+      throw new Error(`sendEnrolLifecycle: unknown kind ${JSON.stringify(kind)}`);
+    }
+    const enrolment = this.#enrolments.get(conn.enrolmentRef);
+    if (!enrolment) throw new Error(`sendEnrolLifecycle: connection ${conn.id} has no enrolment`);
+    if (hardExpiresAt !== undefined) enrolment.hardExpiresAt = Date.parse(hardExpiresAt);
+    if (kind === "expiry-warning" && daysRemaining !== undefined) enrolment.expiryWarningDays = daysRemaining;
+    if (kind === "step-up-required") enrolment.stepUpRequired = true;
+    if (kind === "step-up-cleared") enrolment.stepUpRequired = false;
+    if (kind === "hard-expired") enrolment.hardExpiresAt = Math.min(enrolment.hardExpiresAt, this.#clock.now());
+    const record = this.sendRecord(conn, {
+      t: "enrol.lifecycle",
+      ch: 0,
+      kind,
+      hardExpiresAt: new Date(enrolment.hardExpiresAt).toISOString(),
+      ...(daysRemaining !== undefined ? { daysRemaining } : {}),
+      ...(reason !== undefined ? { reason } : {})
+    });
+    if (kind === "hard-expired") this.dropConnection(conn, "hard-expired");
+    return record;
   }
 
   sendKill(conn, reason = "site-kill") {

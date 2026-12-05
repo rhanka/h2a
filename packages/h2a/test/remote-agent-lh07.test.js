@@ -197,6 +197,9 @@ function makeClientFixture(overrides = {}) {
   const audits = [];
   const linkEvents = [];
   const revokedCallbacks = [];
+  const revokedReasons = [];
+  const keyCompromisedCallbacks = [];
+  const callbackOrder = [];
   const enrolment = {
     meshId: overrides.meshId ?? MESH,
     endpoint: overrides.endpoint ?? ENDPOINT,
@@ -216,11 +219,22 @@ function makeClientFixture(overrides = {}) {
     random: overrides.random ?? (() => 0.5),
     catalogue,
     ...(overrides.terminalConsumer ? { terminalConsumer: overrides.terminalConsumer } : {}),
-    onEnrolmentRevoked: (enr) => revokedCallbacks.push(enr),
+    onEnrolmentRevoked: (enr, reason) => {
+      revokedCallbacks.push(enr);
+      revokedReasons.push(reason);
+      callbackOrder.push("enrolment-revoked");
+    },
+    onKeyCompromised: (enr) => {
+      keyCompromisedCallbacks.push(enr);
+      callbackOrder.push("key-compromised");
+    },
     onAudit: (ev) => audits.push(ev),
     onLinkEvent: (ev) => linkEvents.push(ev)
   });
-  return { dirs, clock, key, peer, catalogue, client, enrolment, env, audits, linkEvents, revokedCallbacks };
+  return {
+    dirs, clock, key, peer, catalogue, client, enrolment, env, audits, linkEvents,
+    revokedCallbacks, revokedReasons, keyCompromisedCallbacks, callbackOrder
+  };
 }
 
 // ============================================================================
@@ -2647,6 +2661,467 @@ test("WET-2.2 routine pong: a pong without the probeId, or with another one, is 
     assert.equal(fx.peer.enrolmentState("enr-1").revoked, true);
   } finally {
     cleanup(fx.dirs);
+  }
+});
+
+// ============================================================================
+// 8-quater. WET-2.2 link ends and enrolment lifecycle
+// ============================================================================
+const KEY_COMPROMISE_ALERT = "key-compromise";
+const SUPERSEDED_GUIDANCE = "revoke-every-site-on-this-key-then-rotate-key";
+const OPEN_CREDIT = Object.freeze({ receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131072 });
+
+// A terminal consumer that records what the trunk client tells it. With
+// grantControl it answers each term.ctl acquire with the next epoch, as the
+// input stage does for a free session.
+function recordingTerminalConsumer({ grantControl = false } = {}) {
+  const seen = { records: [], closed: [], lost: [], terminated: [], order: [] };
+  const contexts = new Map();
+  let epoch = 0;
+  const consumer = {
+    onOpen(open, ctx) {
+      contexts.set(open.ch, ctx);
+      return { ok: true };
+    },
+    onRecord(ch, record) {
+      seen.records.push({ ...record, ch });
+      if (grantControl && record.t === "term.ctl" && record.action === "acquire") {
+        epoch += 1;
+        contexts.get(ch).sendControl({
+          t: "term.ctl.state",
+          sid: record.sid,
+          state: "granted",
+          epoch,
+          generation: record.generation,
+          incarnation: record.incarnation
+        });
+      }
+    },
+    onClose(ch, reason) {
+      seen.closed.push({ ch, reason });
+      seen.order.push("close");
+    },
+    onLinkLost(info) {
+      seen.lost.push(info.reason);
+    },
+    onLinkTerminated(info) {
+      seen.terminated.push(info.cause);
+      seen.order.push("terminated");
+    }
+  };
+  return { consumer, seen };
+}
+
+function openObservedTerminal(peer, conn, ch = 2) {
+  peer.sendTermOpen(conn, { ch, sid: "n-a" });
+  peer.sendCredit(conn, ch, OPEN_CREDIT);
+}
+
+function termOut(seq) {
+  return { t: "term.out", sid: "n-a", incarnation: "i1", firstSeq: seq, lastSeq: seq, dataB64: Buffer.from("ok").toString("base64") };
+}
+
+// A second record on the same site: its own key, root and link, with an open
+// terminal channel. The link end of another record must leave it alone.
+function startBystander(fx) {
+  const dirs = makeIsolation();
+  const key = generateNodeKey({ configDir: dirs.configDir });
+  fx.peer.registerEnrolment({ nodeId: key.nodeId, enrolmentRef: "enr-bystander", publicKeyPem: key.publicKeyPem });
+  const term = recordingTerminalConsumer();
+  const client = new TrunkClient({
+    root: dirs.root,
+    env: TEST_ENV,
+    enrolment: { meshId: MESH, endpoint: ENDPOINT, tenantId: TENANT, enrolmentRef: "enr-bystander", nodeId: key.nodeId },
+    nodeKeyOptions: { configDir: dirs.configDir },
+    connector: fx.peer.createConnector("bystander"),
+    contract: fx.peer.contract,
+    clock: fx.clock,
+    catalogue: new FakeCatalogueDouble({ clock: fx.clock, initialRows: [sampleRow("n-a", "inst-A")] }),
+    terminalConsumer: term.consumer
+  });
+  assert.equal(client.start().ok, true);
+  const conn = fx.peer.allConnections().filter((c) => c.clientTag === "bystander").at(-1);
+  openObservedTerminal(fx.peer, conn);
+  let outSeq = 0;
+  return {
+    client,
+    conn,
+    assertContinues(label) {
+      assert.equal(client.getState(), "ready", label + ": the second record stays ready");
+      assert.equal(conn.closed, false, label + ": its socket stays open");
+      assert.deepEqual(term.seen.closed, [], label + ": its terminal channel stays open");
+      assert.deepEqual(term.seen.terminated, [], label);
+      assert.deepEqual(term.seen.lost, [], label);
+      outSeq += 1;
+      assert.equal(client.trySendOutput(2, termOut(outSeq), 2), "sent", label + ": its terminal output still leaves");
+      assert.equal(fx.peer.attemptsFor("bystander"), 1, label + ": no redial of the second record");
+      assert.equal(fx.peer.enrolmentState("enr-bystander").revoked, false, label);
+    },
+    close() {
+      client.stop();
+      cleanup(dirs);
+    }
+  };
+}
+
+test("WET-2.2 superseded alert: superseded on the current socket stops the record and raises the key-compromise alert", () => {
+  const fx = makeClientFixture();
+  let bystander = null;
+  try {
+    fx.client.start();
+    const conn = fx.peer.allConnections()[0];
+    bystander = startBystander(fx);
+    const sentBefore = conn.decodedClientRecords.length;
+
+    fx.peer.sendRecord(conn, { t: "superseded", ch: 0 });
+
+    assert.equal(fx.client.getState(), "superseded");
+    const status = fx.client.readLinkStatus();
+    assert.equal(status.state, "superseded");
+    assert.equal(status.alert, KEY_COMPROMISE_ALERT);
+    assert.equal(status.guidance, SUPERSEDED_GUIDANCE);
+    assert.equal(status.revokeReason, undefined);
+    const audit = fx.audits.filter((a) => a.kind === "link-superseded");
+    assert.equal(audit.length, 1);
+    assert.equal(audit[0].alert, KEY_COMPROMISE_ALERT, "the audit event carries the alert");
+    assert.equal(audit[0].guidance, SUPERSEDED_GUIDANCE);
+
+    // Zero retries.
+    fx.clock.advance(10 * 60_000);
+    assert.equal(fx.peer.attemptsFor("client-1"), 1);
+    assert.equal(fx.client.getState(), "superseded");
+
+    // No revocation leaves this record and none is acted on locally.
+    assert.equal(conn.decodedClientRecords.length, sentBefore, "nothing is sent after superseded");
+    assert.deepEqual(fx.callbackOrder, []);
+    assert.equal(fx.peer.enrolmentState("enr-1").revoked, false);
+    assert.equal(loadNodeKey({ configDir: fx.dirs.configDir }).state, "present");
+
+    bystander.assertContinues("after superseded");
+  } finally {
+    bystander?.close();
+    cleanup(fx.dirs);
+  }
+});
+
+test("WET-2.2 ordinary revocation: revoked { reason: \"revoked\" } stops the record with its reason and raises no alert", () => {
+  const fx = makeClientFixture();
+  let bystander = null;
+  try {
+    fx.client.start();
+    const conn = fx.peer.allConnections()[0];
+    bystander = startBystander(fx);
+
+    fx.peer.sendRevoked(conn, "revoked");
+
+    assert.equal(fx.client.getState(), "revoked");
+    const status = fx.client.readLinkStatus();
+    assert.equal(status.state, "revoked");
+    assert.equal(status.reason, "revoked");
+    assert.equal(status.revokeReason, "revoked", "the reason is kept in the status");
+    assert.equal(status.alert, undefined, "no alert");
+    assert.equal(status.guidance, undefined);
+    assert.deepEqual(fx.callbackOrder, ["enrolment-revoked"], "no mark on the key");
+    assert.deepEqual(fx.revokedReasons, ["revoked"], "onEnrolmentRevoked receives the reason");
+    assert.equal(fx.revokedCallbacks[0].enrolmentRef, fx.enrolment.enrolmentRef);
+    const audit = fx.audits.filter((a) => a.kind === "link-revoked");
+    assert.equal(audit.length, 1);
+    assert.equal(audit[0].reason, "revoked");
+    assert.equal(audit[0].alert, undefined);
+    assert.equal(loadNodeKey({ configDir: fx.dirs.configDir }).state, "present");
+
+    fx.clock.advance(10 * 60_000);
+    assert.equal(fx.peer.attemptsFor("client-1"), 1);
+    bystander.assertContinues("after an ordinary revocation");
+  } finally {
+    bystander?.close();
+    cleanup(fx.dirs);
+  }
+});
+
+function assertProvenRevocation(fx, label) {
+  assert.equal(fx.client.getState(), "revoked", label);
+  const status = fx.client.readLinkStatus();
+  assert.equal(status.state, "revoked", label);
+  assert.equal(status.revokeReason, "proven-custody", label);
+  assert.equal(status.alert, KEY_COMPROMISE_ALERT, label);
+  assert.deepEqual(
+    fx.callbackOrder,
+    ["key-compromised", "enrolment-revoked"],
+    label + ": onKeyCompromised once, before onEnrolmentRevoked"
+  );
+  assert.deepEqual(fx.revokedReasons, ["proven-custody"], label);
+  assert.equal(fx.keyCompromisedCallbacks[0].enrolmentRef, fx.enrolment.enrolmentRef, label);
+  const audit = fx.audits.filter((a) => a.kind === "link-revoked");
+  assert.equal(audit.length, 1, label);
+  assert.equal(audit[0].reason, "proven-custody", label);
+  assert.equal(audit[0].alert, KEY_COMPROMISE_ALERT, label);
+  const attempts = fx.peer.attemptsFor("client-1");
+  fx.clock.advance(10 * 60_000);
+  assert.equal(fx.peer.attemptsFor("client-1"), attempts, label + ": zero retries");
+}
+
+test("WET-2.2 proven revocation: revoked { reason: \"proven-custody\" } raises the alert and calls onKeyCompromised once, before onEnrolmentRevoked", () => {
+  // On the live link.
+  {
+    const fx = makeClientFixture();
+    try {
+      fx.client.start();
+      fx.peer.sendRevoked(fx.peer.allConnections()[0], "proven-custody");
+      assertProvenRevocation(fx, "live link");
+    } finally {
+      cleanup(fx.dirs);
+    }
+  }
+
+  // Before ready: the newcomer of a proven custody is revoked without ready.
+  {
+    const fx = makeClientFixture();
+    const dirs2 = makeIsolation();
+    try {
+      fx.client.start();
+      const order2 = [];
+      const reasons2 = [];
+      const c2 = new TrunkClient({
+        root: dirs2.root,
+        env: TEST_ENV,
+        enrolment: fx.enrolment,
+        nodeKeyOptions: { configDir: fx.dirs.configDir }, // same key, second process
+        connector: fx.peer.createConnector("client-2"),
+        contract: fx.peer.contract,
+        clock: fx.clock,
+        catalogue: new FakeCatalogueDouble({ clock: fx.clock }),
+        onKeyCompromised: () => order2.push("key-compromised"),
+        onEnrolmentRevoked: (_enrolment, reason) => {
+          order2.push("enrolment-revoked");
+          reasons2.push(reason);
+        }
+      });
+      c2.start();
+      assertProvenRevocation(fx, "registered link");
+      assert.equal(c2.getState(), "revoked");
+      assert.deepEqual(order2, ["key-compromised", "enrolment-revoked"], "newcomer, revoked before ready");
+      assert.deepEqual(reasons2, ["proven-custody"]);
+      assert.equal(c2.readLinkStatus().alert, KEY_COMPROMISE_ALERT);
+      assert.equal(c2.readLinkStatus().revokeReason, "proven-custody");
+      assert.equal(fx.peer.attemptsFor("client-2"), 1);
+    } finally {
+      cleanup(dirs2);
+      cleanup(fx.dirs);
+    }
+  }
+
+  // Before ready: a handshake on a record the site already revoked for proven
+  // custody. The provisional refusal carries the reason.
+  {
+    const fx = makeClientFixture({
+      makeConnector: (peer) =>
+        refuseFirstConnector(peer, "client-1", 1, { code: "enrolment-revoked", retryable: false, reason: "proven-custody" })
+    });
+    try {
+      fx.client.start();
+      assertProvenRevocation(fx, "refused handshake");
+    } finally {
+      cleanup(fx.dirs);
+    }
+  }
+});
+
+test("WET-2.2 expiry warning: enrol.lifecycle expiry-warning keeps the link and its terminal channel, and reaches the status and the audit", () => {
+  const term = recordingTerminalConsumer();
+  const fx = makeClientFixture({ terminalConsumer: term.consumer });
+  try {
+    fx.client.start();
+    const conn = fx.peer.allConnections()[0];
+    openObservedTerminal(fx.peer, conn);
+    const hardExpiresAt = isoOf(fx.clock.now() + 7 * DAY_MS);
+
+    fx.peer.sendEnrolLifecycle(conn, { kind: "expiry-warning", hardExpiresAt, daysRemaining: 7 });
+
+    assert.equal(conn.closed, false, "the link is not closed");
+    assert.equal(fx.client.getState(), "ready");
+    let status = fx.client.readLinkStatus();
+    assert.equal(status.state, "ready");
+    assert.equal(status.expiryWarningDays, 7);
+    assert.equal(status.hardExpiresAt, hardExpiresAt);
+    const warnings = fx.audits.filter((a) => a.kind === "enrolment-expiry-warning");
+    assert.equal(warnings.length, 1);
+    assert.equal(warnings[0].daysRemaining, 7);
+    assert.equal(warnings[0].hardExpiresAt, hardExpiresAt);
+    assert.equal(fx.audits.some((a) => a.kind === "protocol-error"), false);
+    assert.deepEqual(term.seen.closed, []);
+    assert.deepEqual(term.seen.lost, []);
+    assert.deepEqual(term.seen.terminated, []);
+    assert.equal(fx.client.trySendOutput(2, termOut(1), 2), "sent", "the open terminal channel goes on");
+
+    // The next notice replaces the count.
+    fx.peer.sendEnrolLifecycle(conn, { kind: "expiry-warning", daysRemaining: 1 });
+    status = fx.client.readLinkStatus();
+    assert.equal(status.expiryWarningDays, 1);
+    assert.equal(status.hardExpiresAt, hardExpiresAt);
+    assert.equal(fx.audits.filter((a) => a.kind === "enrolment-expiry-warning").length, 2);
+    assert.equal(fx.client.getState(), "ready");
+    assert.equal(fx.peer.attemptsFor("client-1"), 1);
+    fx.client.stop();
+  } finally {
+    cleanup(fx.dirs);
+  }
+});
+
+test("WET-2.2 step-up: step-up-required then step-up-cleared only move the status — link, observation and a held lease go on", () => {
+  const term = recordingTerminalConsumer({ grantControl: true });
+  const fx = makeClientFixture({ terminalConsumer: term.consumer });
+  try {
+    fx.client.start();
+    const conn = fx.peer.allConnections()[0];
+    fx.peer.sendCredit(conn, 1, OPEN_CREDIT);
+    fx.peer.sendWatchStart(conn);
+    openObservedTerminal(fx.peer, conn);
+    const ctl = { t: "term.ctl", ch: 2, sid: "n-a", generation: "g1", incarnation: "i1" };
+    const grantedEpochs = () =>
+      conn.decodedClientRecords.filter((r) => r.t === "term.ctl.state" && r.state === "granted").map((r) => r.epoch);
+
+    // A lease is held before the signal.
+    fx.peer.sendRecord(conn, { ...ctl, action: "acquire" });
+    assert.deepEqual(grantedEpochs(), [1]);
+    assert.equal(fx.client.readLinkStatus().stepUpRequired, false);
+
+    fx.peer.sendEnrolLifecycle(conn, { kind: "step-up-required" });
+
+    assert.equal(fx.client.readLinkStatus().stepUpRequired, true);
+    assert.equal(fx.client.getState(), "ready");
+    assert.equal(conn.closed, false);
+
+    // The held lease goes on: input still reaches the consumer.
+    fx.peer.sendRecord(conn, {
+      t: "term.in", ch: 2, sid: "n-a", generation: "g1", incarnation: "i1",
+      epoch: 1, inSeq: 1, ackThrough: 0, origin: "user", dataB64: Buffer.from("x").toString("base64")
+    });
+    assert.equal(term.seen.records.at(-1).t, "term.in");
+    // Observation goes on: terminal output and catalogue.
+    assert.equal(fx.client.trySendOutput(2, termOut(1), 2), "sent");
+    const catalogueBefore = conn.receivedCatalogue.length;
+    fx.catalogue.emitRow(sampleRow("n-c", "inst-B"));
+    assert.ok(conn.receivedCatalogue.length > catalogueBefore, "the catalogue still flows");
+    // A control request received in that state is handled as usual: the agent
+    // does not refuse it (only the site emits refused-step-up-required).
+    fx.peer.sendRecord(conn, { ...ctl, action: "acquire" });
+    assert.deepEqual(grantedEpochs(), [1, 2]);
+    assert.equal(
+      conn.decodedClientRecords.some((r) => r.t === "term.ctl.state" && r.state === "refused-step-up-required"),
+      false
+    );
+    assert.equal(conn.decodedClientRecords.some((r) => r.t === "err"), false);
+
+    fx.peer.sendEnrolLifecycle(conn, { kind: "step-up-cleared" });
+
+    assert.equal(fx.client.readLinkStatus().stepUpRequired, false);
+    assert.equal(fx.client.getState(), "ready");
+    assert.equal(conn.closed, false);
+    assert.deepEqual(term.seen.closed, []);
+    assert.deepEqual(term.seen.lost, []);
+    assert.deepEqual(term.seen.terminated, []);
+    assert.equal(fx.peer.attemptsFor("client-1"), 1);
+    fx.client.stop();
+  } finally {
+    cleanup(fx.dirs);
+  }
+});
+
+test("WET-2.2 hard deadline online: enrol.lifecycle hard-expired hands every lease back and stops the record with zero retries", () => {
+  const term = recordingTerminalConsumer();
+  const fx = makeClientFixture({ terminalConsumer: term.consumer });
+  let bystander = null;
+  try {
+    fx.client.start();
+    const conn = fx.peer.allConnections()[0];
+    openObservedTerminal(fx.peer, conn);
+    bystander = startBystander(fx);
+    const hardExpiresAt = isoOf(fx.clock.now());
+
+    fx.peer.sendEnrolLifecycle(conn, { kind: "hard-expired", hardExpiresAt });
+
+    assert.equal(fx.client.getState(), "hard-expired");
+    // The terminal stage hands back every lease of this record on that cause
+    // (remote-agent-lh09 checks the real one): told once, after the channel close.
+    assert.deepEqual(term.seen.terminated, ["hard-expired"]);
+    assert.deepEqual(term.seen.closed, [{ ch: 2, reason: "link" }]);
+    assert.deepEqual(term.seen.order, ["close", "terminated"]);
+    assert.deepEqual(term.seen.lost, [], "no grace: this is an end, not a loss");
+    const status = fx.client.readLinkStatus();
+    assert.equal(status.state, "hard-expired");
+    assert.equal(status.hardExpiresAt, hardExpiresAt);
+    assert.equal(status.alert, undefined);
+    assert.equal(fx.audits.filter((a) => a.kind === "link-hard-expired").length, 1);
+    assert.deepEqual(fx.callbackOrder, [], "an expiry is not a revocation");
+
+    fx.clock.advance(10 * 60_000);
+    assert.equal(fx.peer.attemptsFor("client-1"), 1, "zero retries");
+    assert.equal(fx.client.getState(), "hard-expired");
+    bystander.assertContinues("after the hard deadline of the first record");
+  } finally {
+    bystander?.close();
+    cleanup(fx.dirs);
+  }
+});
+
+test("WET-2.2 lifecycle before state.active: enrol.lifecycle received while syncing is accepted", () => {
+  const makeSyncingFixture = () => {
+    const clock = new FakeClock(1_700_000_000_000);
+    const contract = createSimulatedTrunkContractProvider();
+    const peer = new FakeBinaryTrunkPeer({
+      meshId: MESH, tenantId: TENANT, endpoint: ENDPOINT, clock, env: TEST_ENV, contract, manualAuthoritySync: true
+    });
+    return makeClientFixture({ clock, contract, peer });
+  };
+
+  {
+    const fx = makeSyncingFixture();
+    try {
+      fx.client.start();
+      assert.equal(fx.client.getState(), "syncing");
+      const conn = fx.peer.allConnections()[0];
+      const hardExpiresAt = isoOf(fx.clock.now() + 14 * DAY_MS);
+
+      fx.peer.sendEnrolLifecycle(conn, { kind: "expiry-warning", hardExpiresAt, daysRemaining: 14 });
+      fx.peer.sendEnrolLifecycle(conn, { kind: "step-up-required" });
+
+      assert.equal(conn.closed, false, "not a protocol error before state.active");
+      assert.equal(fx.client.getState(), "syncing");
+      assert.equal(fx.audits.some((a) => a.kind === "protocol-error"), false);
+      let status = fx.client.readLinkStatus();
+      assert.equal(status.expiryWarningDays, 14);
+      assert.equal(status.hardExpiresAt, hardExpiresAt);
+      assert.equal(status.stepUpRequired, true);
+      assert.equal(fx.audits.filter((a) => a.kind === "enrolment-expiry-warning").length, 1);
+
+      const begin = fx.peer.sendStateBegin(conn, { syncGeneration: 1, stateRevision: 1, revocationCount: 0, grantCount: 0, partCount: 0 });
+      const end = fx.peer.sendStateEnd(conn, { syncGeneration: 1, stateRevision: 1, partCount: 0, records: [begin] });
+      fx.peer.sendStateActive(conn, { syncGeneration: 1, stateRevision: 1, imageSha256: end.imageSha256 });
+      assert.equal(fx.client.getState(), "ready");
+      status = fx.client.readLinkStatus();
+      assert.equal(status.state, "ready");
+      assert.equal(status.expiryWarningDays, 14, "the values survive the activation");
+      assert.equal(status.stepUpRequired, true);
+      fx.client.stop();
+    } finally {
+      cleanup(fx.dirs);
+    }
+  }
+
+  // hard-expired before state.active ends the record as it does afterwards.
+  {
+    const fx = makeSyncingFixture();
+    try {
+      fx.client.start();
+      assert.equal(fx.client.getState(), "syncing");
+      fx.peer.sendEnrolLifecycle(fx.peer.allConnections()[0], { kind: "hard-expired" });
+      assert.equal(fx.client.getState(), "hard-expired");
+      fx.clock.advance(10 * 60_000);
+      assert.equal(fx.peer.attemptsFor("client-1"), 1);
+    } finally {
+      cleanup(fx.dirs);
+    }
   }
 });
 
