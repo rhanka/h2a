@@ -808,3 +808,52 @@ test("W22 inc-8 lock 8 independence: the short keyring write lock stays usable w
     lock.release();
   });
 });
+
+const CONCURRENT_ROUNDS = 50;
+const CONCURRENT_STARTS = 8;
+
+test(`W22 inc-8 lock 9 concurrent start: of ${CONCURRENT_STARTS} processes started together exactly one holds the lock, ${CONCURRENT_ROUNDS} rounds`, { timeout: 600_000 }, async () => {
+  const expected = ["acquired", ...Array(CONCURRENT_STARTS - 1).fill("refused:agent-already-running")];
+  const wrong = [];
+  for (let round = 0; round < CONCURRENT_ROUNDS; round += 1) {
+    await withLockFixture(async ({ dirs, start }) => {
+      // even rounds: a new keyring dir. Odd rounds: the lock file and the
+      // journal a former holder left behind.
+      if (round % 2 === 1) {
+        const former = await remoteAgent.acquireAgentLock({ configDir: dirs.configDir });
+        assert.equal(former.ok, true);
+        former.release();
+      }
+      const children = Array.from({ length: CONCURRENT_STARTS }, () => start());
+      const outcomes = (await Promise.all(children.map((child) => child.outcome))).sort();
+      // a refusal is true only if a holder lives: no round may refuse everyone
+      if (outcomes.join() !== expected.join()) wrong.push(`round ${round}: ${outcomes.join()}`);
+    });
+  }
+  assert.deepEqual(wrong, [], `${wrong.length} of ${CONCURRENT_ROUNDS} rounds did not end with exactly one holder`);
+});
+
+test("W22 inc-8 lock 10 busy: only busy on the reserved step means a running agent; busy on the exclusive step is retried, a bounded number of times", LOCK_TEST, async () => {
+  await withLockFixture(async ({ dirs }) => {
+    // a stand-in for node:sqlite that answers busy `times` times to one statement
+    const take = async (statement, times) => {
+      const seen = { tries: 0, closed: 0 };
+      class DatabaseSync {
+        exec(sql) {
+          if (sql !== statement) return;
+          seen.tries += 1;
+          if (seen.tries <= times) throw Object.assign(new Error("database is locked"), { errcode: 5 });
+        }
+        close() { seen.closed += 1; }
+      }
+      const port = remoteAgent.createSqliteAgentLockPort(async () => ({ DatabaseSync }));
+      const result = await remoteAgent.acquireAgentLock({ configDir: dirs.configDir, port });
+      if (result.ok) result.release();
+      return { outcome: result.ok ? "acquired" : result.reason, ...seen };
+    };
+    assert.deepEqual(await take("BEGIN IMMEDIATE", 1), { outcome: "agent-already-running", tries: 1, closed: 1 });
+    assert.deepEqual(await take("BEGIN EXCLUSIVE", 3), { outcome: "acquired", tries: 4, closed: 1 });
+    // never a holder, whatever the wait: the start is refused, with the true reason
+    assert.deepEqual(await take("BEGIN EXCLUSIVE", Infinity), { outcome: "lock-unavailable", tries: 40, closed: 1 });
+  });
+});
