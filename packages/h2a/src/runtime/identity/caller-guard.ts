@@ -19,6 +19,7 @@ import {
   realpathSync,
   statSync,
 } from "node:fs";
+import { appendFile, chmod, mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
@@ -284,6 +285,27 @@ function appendPrivateJsonl(
     }
     return false;
   }
+}
+
+/**
+ * Same private row, written off the caller's path. A journaled append can stall
+ * for seconds on a busy disk; an MCP transport must not wait for its audit row
+ * before it answers `initialize`. The pending write still keeps the process
+ * alive until the row lands, so a short-lived transport is audited too.
+ */
+function appendPrivateJsonlDeferred(
+  filePath: string,
+  payload: unknown,
+  stderrWrite: (chunk: string) => void,
+  fallbackPrefix: string,
+): void {
+  const line = `${JSON.stringify(payload)}\n`;
+  void mkdir(dirname(filePath), { recursive: true, mode: 0o700 })
+    .then(() => appendFile(filePath, line, { encoding: "utf8", mode: 0o600 }))
+    .then(() => chmod(filePath, 0o600).catch(() => undefined))
+    .catch(() => {
+      stderrWrite(`${fallbackPrefix}${line}`);
+    });
 }
 
 export function writeCliIdentityAudit(
@@ -1294,8 +1316,9 @@ export function verifyCallerIdentity(
           claimedLogin: explicitInstance,
         });
       }
-      if (!validFiche) {
-        writeCliIdentityAudit(
+      if (!validFiche && !d16CoversExplicitPaths) {
+        appendPrivateJsonlDeferred(
+          statePaths(env).auditPath,
           {
             at: new Date(nowFn()).toISOString(),
             stage: "cli",
@@ -1316,10 +1339,9 @@ export function verifyCallerIdentity(
             leaderPid: null,
             scopeUnit: null,
             isTty: stdinIsTTY,
-          },
-          env,
+          } satisfies AuditRecord,
           stderrWrite,
-          Boolean(d16CoversExplicitPaths),
+          "[h2a-audit-fallback] ",
         );
       }
       return {

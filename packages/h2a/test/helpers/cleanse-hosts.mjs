@@ -263,8 +263,10 @@ function servesMcp(a, command, context) {
     { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
   ].map(JSON.stringify).join('\n') + '\n';
   const started = Date.now();
+  // The deadline bounds a hung server, not disk latency: right after the global
+  // install a journaled write can stall for seconds on a loaded runner.
   const result = spawnSync(command[0], command.slice(1), { ...context, input,
-    encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL', maxBuffer: 2 * 1024 ** 2 });
+    encoding: 'utf8', timeout: 20_000, killSignal: 'SIGKILL', maxBuffer: 2 * 1024 ** 2 });
   // A silent false hides whether the server was refused, slow or wrong: say which.
   const explain = why => process.stderr.write('[cleanse-mcp-probe] ' + JSON.stringify({ why, command, elapsedMs: Date.now() - started,
     status: result.status, signal: result.signal, error: result.error?.code, stderr: String(result.stderr ?? '').slice(-600),
