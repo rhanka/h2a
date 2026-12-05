@@ -1,3 +1,4 @@
+import { heartbeatDiagnostic } from "./diagnostic-rate.js";
 import { tmuxSocketEnv } from "../scoped-temp.mjs";
 import { createInterface } from "node:readline";
 import { spawn, spawnSync } from "node:child_process";
@@ -570,7 +571,11 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     delegationContext: () => delegation,
     sessions: {
       autoHeartbeat: true,
-      onHeartbeatError: (error) => stderr.write(`h2a mcp-serve: presence heartbeat failed; retrying next tick: ${error instanceof Error ? error.message : String(error)}\n`),
+      onHeartbeatError: (error) => {
+        const message = error instanceof Error ? error.message : String(error);
+        const line = heartbeatDiagnostic(message, `h2a mcp-serve: presence heartbeat failed; retrying next tick: ${message}`);
+        if (line !== undefined) stderr.write(line);
+      },
       ...(heartbeatIntervalMs !== undefined ? { heartbeatIntervalMs } : {}),
       ...(expiryMs !== undefined ? { expiryMs } : {})
     },

@@ -80,6 +80,9 @@ interface SessionEntry {
   lastActivityAt?: string;
 }
 
+/** Retries of one heartbeat period on a busy mutation lock. */
+export const HEARTBEAT_LOCK_RETRIES = 3;
+
 function nowIso(): string {
   return new Date().toISOString();
 }
@@ -132,12 +135,21 @@ export class SessionRegistry {
   private armHeartbeat(sessionId: string, entry: SessionEntry): void {
     // R2-04: never arm long-lived timers while lockOwnership ALS is bound.
     withoutLockOwnership(() => {
-      entry.heartbeatHandle = setInterval(() => {
-        if (entry.touchInFlight) return;
+      // A busy mutation lock is not a failed heartbeat yet: retry inside the same
+      // period with a jittered exponential backoff (all retries end before the next
+      // tick), and report only a period that never got the lock.
+      const attempt = (retries: number): void => {
+        if (this.entries.get(sessionId) !== entry || entry.touchInFlight) return;
         void this.touchAsync(sessionId, { nonBlocking: true }).catch((error) => {
+          if (retries < HEARTBEAT_LOCK_RETRIES && (error as { code?: unknown } | null)?.code === "mutation_lock_unavailable") {
+            const delayMs = (this.heartbeatIntervalMs / 16) * 2 ** retries * (0.5 + Math.random());
+            setTimeout(() => attempt(retries + 1), delayMs).unref?.();
+            return;
+          }
           try { this.onHeartbeatError?.(error); } catch { /* diagnostic only */ }
         });
-      }, this.heartbeatIntervalMs);
+      };
+      entry.heartbeatHandle = setInterval(() => attempt(0), this.heartbeatIntervalMs);
       entry.heartbeatHandle.unref?.();
     });
   }
