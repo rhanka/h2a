@@ -249,7 +249,7 @@ function cleanupOrphanKeypairUnfenced(root: string, instance: string): void {
 }
 
 function provesLocalKey(root: string, instance: string): boolean {
-  const store = createLocalStore({ root });
+  const store = createLocalStore({ root, initialize: false, readOnly: true, deferConsentHistoryVerification: true });
   const keypair = readKeypair(root, instance);
   if (!keypair) return false;
   const activeKeys = store.listInstanceKeys(instance);
@@ -292,6 +292,7 @@ function ensureRegistered(input: {
 }): void {
   const store = createLocalStore({
     root: input.root,
+    deferConsentHistoryVerification: true,
     ...(input.lockTimeoutMs !== undefined ? { lockTimeoutMs: input.lockTimeoutMs } : {})
   });
   const buildRegistration = (): H2AActorRegistration => ({
