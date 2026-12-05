@@ -22,7 +22,8 @@ import { registryPackageManifest } from "../dist/registry/manifest.js";
 import { refreshUpgradedPluginLock } from "../dist/registry/host-bootstrap.js";
 import { trackRegistryPackageManifest } from "@sentropic/track/registry/manifest";
 import { startCentralMcpServer } from "../dist/runtime/mcp-central.js";
-import { launchCentral } from "../dist/runtime/handover/launch.js";
+import { centralMaxOldSpaceMb, launchCentral } from "../dist/runtime/handover/launch.js";
+import { centralDaemonEnvironment } from "../dist/runtime/mcp-central-start.js";
 import { installationForEntry, physicalPrefixForEntry } from "../dist/runtime/handover/selection.js";
 import { centralStateDirectory, readCentralMcpMarker } from "../dist/runtime/mcp-central-discovery.js";
 import { CENTRAL_MEMORY_HIGH_BYTES, CENTRAL_MEMORY_MAX_BYTES, isolateCentralSystemdScope } from "../dist/runtime/handover/central-scope.js";
@@ -619,6 +620,19 @@ test("Point 2a: isolateCentralSystemdScope generates unique per-generation scope
   assert.match(absentRes.message, /systemd --user unavailable/);
 });
 
+test("central heap cap: 1024 MB by default, validated H2A_CENTRAL_MAX_OLD_SPACE_MB override", () => {
+  const cap = (value) => centralMaxOldSpaceMb(value === undefined ? {} : { H2A_CENTRAL_MAX_OLD_SPACE_MB: value });
+  assert.deepEqual(cap(undefined), { mb: 1024, source: "default" });
+  assert.deepEqual(cap(""), { mb: 1024, source: "default" });
+  for (const accepted of ["256", "2048", "4096"]) assert.deepEqual(cap(accepted), { mb: Number(accepted), source: "env" });
+  for (const refused of ["255", "4097", "0", "1e3", "1024.5", " 512", "-512", "0x400", "512MB", "99999999999"]) {
+    assert.deepEqual(cap(refused), { mb: 1024, source: "default", rejected: refused }, refused);
+  }
+  // The override reaches the daemon environment, which is otherwise an allowlist.
+  const daemon = centralDaemonEnvironment({ H2A_CENTRAL_MAX_OLD_SPACE_MB: "512", UNRELATED_FIXTURE: "x" });
+  assert.deepEqual(daemon, { H2A_CENTRAL_MAX_OLD_SPACE_MB: "512" });
+});
+
 test("Point 2b: launchCentral requests unique generation scope and verifies /proc/<pid>/cgroup before setting isolated=true", async (t) => {
   const iso = makeIsoLab("mcp-robust-launch-");
   t.after(() => rmSync(iso.dir, { recursive: true, force: true }));
@@ -653,6 +667,9 @@ test("Point 2b: launchCentral requests unique generation scope and verifies /pro
   const fallbackText = errBuf1.join("");
   assert.match(fallbackText, /systemd --user unavailable.*falling back/);
   assert.match(readFileSync(join(dirNoSystemd, "mcp-central.log"), "utf8"), /systemd --user unavailable.*falling back/);
+  // The effective heap cap is passed to the daemon and is the first startup log line.
+  assert.ok(readFileSync(`/proc/${launched1.marker.pid}/cmdline`, "utf8").split("\0").includes("--max-old-space-size=1024"));
+  assert.match(readFileSync(join(dirNoSystemd, "mcp-central.log"), "utf8"), /^h2a mcp-central: V8 old-space cap 1024 MB \(default\)\n/);
   try { process.kill(launched1.marker.pid, "SIGTERM"); } catch {}
 
   // 2. Stubbed busctl where kernel cgroup did NOT actually move -> isolated MUST be false (scope_verification_failed)
@@ -690,6 +707,7 @@ test("Point 2b: launchCentral requests unique generation scope and verifies /pro
       XDG_CONFIG_HOME: iso.xdgConfig,
       H2A_MCP_CENTRAL: "1",
       H2A_MCP_CENTRAL_ENDPOINT: await freeEndpoint(),
+      H2A_CENTRAL_MAX_OLD_SPACE_MB: "512",
       TMPDIR: tempBase()
     },
     onSpawn: (_child, scope) => { if (scope) scopeEventsUnmoved.push(scope); },
@@ -697,6 +715,8 @@ test("Point 2b: launchCentral requests unique generation scope and verifies /pro
   });
   t.after(() => { try { process.kill(launched2.marker.pid, "SIGTERM"); } catch {} });
   assert.equal(scopeEventsUnmoved.length, 1);
+  assert.ok(readFileSync(`/proc/${launched2.marker.pid}/cmdline`, "utf8").split("\0").includes("--max-old-space-size=512"));
+  assert.match(readFileSync(join(dirWithSystemd, "mcp-central.log"), "utf8"), /^h2a mcp-central: V8 old-space cap 512 MB \(env\)\n/);
   assert.equal(scopeEventsUnmoved[0].isolated, false, "real /proc/<pid>/cgroup was not moved by stub busctl so isolated must be false");
   assert.equal(scopeEventsUnmoved[0].reason, "scope_verification_failed");
   const recordedCall = JSON.parse(readFileSync(busctlLog, "utf8").trim().split("\n")[0]);

@@ -20,6 +20,26 @@ import { readState, publishState, replaceState, StateIncarnationChangedError } f
 import { reserveSuccessorAttempt, recordSuccessor, failSuccessor, markSuccessorFailed } from './successor.js';
 import { isolateCentralSystemdScope } from './central-scope.js';
 
+export const CENTRAL_MAX_OLD_SPACE_ENV = 'H2A_CENTRAL_MAX_OLD_SPACE_MB';
+export const CENTRAL_MAX_OLD_SPACE_DEFAULT_MB = 1024;
+const CENTRAL_MAX_OLD_SPACE_MIN_MB = 256, CENTRAL_MAX_OLD_SPACE_MAX_MB = 4096;
+
+/**
+ * V8 old-space cap of the central, in MB. The override is a plain decimal
+ * integer within [256, 4096]. A rejected override never blocks a start: the
+ * default applies and the rejection is reported in the startup log.
+ * @param {Record<string, string | undefined>} [environment]
+ */
+export function centralMaxOldSpaceMb(environment = process.env) {
+  const raw = environment?.[CENTRAL_MAX_OLD_SPACE_ENV];
+  if (raw === undefined || raw === '') return { mb: CENTRAL_MAX_OLD_SPACE_DEFAULT_MB, source: 'default' };
+  const mb = /^[0-9]{1,5}$/.test(raw) ? Number(raw) : NaN;
+  if (!(mb >= CENTRAL_MAX_OLD_SPACE_MIN_MB && mb <= CENTRAL_MAX_OLD_SPACE_MAX_MB)) {
+    return { mb: CENTRAL_MAX_OLD_SPACE_DEFAULT_MB, source: 'default', rejected: String(raw).slice(0, 32) };
+  }
+  return { mb, source: 'env' };
+}
+
 /** @param {*} options */
 export async function launchCentral({ directory, root, installation, physicalPrefix, fallbackEntry, environment, kind = 'shim', onSpawn, logPath, probeOptions, evictionOptions, scopeOptions, stderr, handoverFrom, startupBudgetMs }) {
   const identity = currentIdentity();
@@ -83,8 +103,13 @@ export async function launchCentral({ directory, root, installation, physicalPre
     const reserved = old ? replaceState(slotPath, slot, 'startupReservation', old) : publishState(slotPath, slot, 'startupReservation');
     startupLog = logPath?.() ?? join(directory, 'mcp-central.log');
     const log = fs.openSync(startupLog, 'a', 0o600);
+    const heap = centralMaxOldSpaceMb(environment);
     try {
-      child = spawn(process.execPath, ['--max-old-space-size=384', plan.entrypoint, 'mcp-central-serve', '--root', root,
+      try {
+        fs.writeSync(log, `h2a mcp-central: V8 old-space cap ${heap.mb} MB (${heap.source}${heap.rejected === undefined ? '' :
+          `; ignored ${CENTRAL_MAX_OLD_SPACE_ENV}=${JSON.stringify(heap.rejected)}, expected an integer within ${CENTRAL_MAX_OLD_SPACE_MIN_MB}..${CENTRAL_MAX_OLD_SPACE_MAX_MB}`})\n`);
+      } catch { /* best-effort log diagnostic */ }
+      child = spawn(process.execPath, [`--max-old-space-size=${heap.mb}`, plan.entrypoint, 'mcp-central-serve', '--root', root,
         '--runtime-base', dirname(directory), '--auto-start', ...(ticket ? ['--handover-id', ticket.handoverId,
           '--transaction-epoch', String(ticket.transactionEpoch), '--successor-attempt', String(ticket.attempt)] : []),
           ...(handoverFrom ? ['--handover-from', handoverFrom.sourceGeneration, '--unmanaged-handover-id', handoverFrom.handoverId] : [])],

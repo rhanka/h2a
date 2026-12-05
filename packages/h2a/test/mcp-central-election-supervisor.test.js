@@ -972,14 +972,14 @@ test("T3.4: systemd unit contract and closed exit-code table (0 / 1 / 2 / 3)", {
   for (const directive of [
     "Type=simple",
     "Environment=H2A_MCP_CENTRAL=1",
-    "Environment=NODE_OPTIONS=--max-old-space-size=384",
+    "Environment=NODE_OPTIONS=--max-old-space-size=1024",
     "EnvironmentFile=-%h/.config/sentropic/h2a/central.env",
     "ExecStart=%h/.npm-global/bin/h2a mcp-central-serve --supervised",
     "Restart=on-failure",
     "RestartSec=2",
     "RestartPreventExitStatus=2 3",
     "TimeoutStopSec=15",
-    "MemoryMax=512M",
+    "MemoryMax=1536M",
     "StartLimitIntervalSec=60",
     "StartLimitBurst=5"
   ]) {
