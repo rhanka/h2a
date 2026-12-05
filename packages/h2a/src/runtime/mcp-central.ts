@@ -1,6 +1,7 @@
 import { Participants } from "./handover/participants.js";
 import { MutationLockUnavailableError, mutationLockAsync, updateWriterControlAsync, writerDirectory } from "./handover/mutation.js";
 import { LockTimeoutError } from "./local-files/locks.js";
+import { startPresenceJanitor } from "./local-files/presence.js";
 /**
  * Machine-local central MCP server. Election is independent of endpoint and
  * workspace within the current private UID runtime namespace.
@@ -518,6 +519,7 @@ function createCentralApp(
   };
   const sweep = clock.setInterval(() => runSweep(), sweepPeriodMs);
   sweep?.unref?.();
+  const stopPresenceJanitor = options.precheck ? () => {} : startPresenceJanitor(root);
   // Quiesce drain (R3): admitted HTTP calls and callbacks, the durable ledger
   // (pending calls, h2a_run launch memos still booting their child/brief,
   // effects), deferred finishes and the off-loop Focus jobs. Held requests
@@ -962,6 +964,7 @@ function createCentralApp(
     async close() {
     closing = true;
     clock.clearInterval(sweep);
+    stopPresenceJanitor();
     lag.disable();
     await focusBuildManager.close().catch(() => {});
     await Promise.all([...sessions.entries()].map(([id, attachment]) => closeAttachment(id, attachment)));

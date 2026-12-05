@@ -2376,6 +2376,7 @@ export function cmdUpgradeH4(argvAfterUpgrade: readonly string[], streams: H2ACl
  * call from a SessionStart hook. Default reaps EVERY dead-pid presence
  * (host-wide; assumes a single-machine bus); `--instance <id>` scopes it to one
  * instance (cross-machine-safe). Prints the reaped set as JSON for audit.
+ * `--dry-run` prints the would-be reaped set and deletes nothing.
  */
 export function cmdPresenceReap(
   flags: Record<string, string>,
@@ -2384,15 +2385,16 @@ export function cmdPresenceReap(
   const cwd = streams.cwd ?? (() => process.cwd());
   const root = resolveRoot(flags, cwd);
   const instance = flags.instance;
+  const dryRun = flags["dry-run"] !== undefined && flags["dry-run"] !== "false";
   const reaped = instance
-    ? reapDeadInstancePresence(root, instance, "").map((sessionId) => ({
+    ? reapDeadInstancePresence(root, instance, "", undefined, dryRun).map((sessionId) => ({
         sessionId,
         instance
       }))
-    : reapAllDeadPresence(root);
+    : reapAllDeadPresence(root, undefined, dryRun);
   streams.stdout.write(
     `${JSON.stringify(
-      { ok: true, root, scope: instance ?? "all-dead-pid", count: reaped.length, reaped },
+      { ok: true, ...(dryRun ? { dryRun } : {}), root, scope: instance ?? "all-dead-pid", count: reaped.length, reaped },
       null,
       2
     )}\n`
