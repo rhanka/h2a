@@ -208,8 +208,9 @@ export function callerSessionEnvUnsetArgs(
   for (const name of Object.keys(callerEnv)) {
     if (prefixes.some((prefix) => name.startsWith(prefix))) names.add(name);
   }
-  // The caller's own h2a PTY identity is never the new pane's.
-  for (const name of ["H2A_NATIVE_TERMINAL", "H2A_NATIVE_PTY_SESSION", "H2A_NATIVE_TARGET_SESSION", "H2A_NATIVE_FOREGROUND_ROLE", "H2A_SESSION_TOKEN"]) {
+  // The caller's own h2a PTY identity and verified session reference are never
+  // the new pane's: the launcher stamps the new pair after this `env -u` prefix.
+  for (const name of ["H2A_NATIVE_TERMINAL", "H2A_NATIVE_PTY_SESSION", "H2A_NATIVE_TARGET_SESSION", "H2A_NATIVE_FOREGROUND_ROLE", "H2A_SESSION_TOKEN", "H2A_SESSION_REF", "H2A_SESSION_PROOF_PATH"]) {
     names.add(name);
   }
   return [...names].flatMap((name) => ["-u", name]);
