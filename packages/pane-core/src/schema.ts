@@ -8,10 +8,12 @@ export const PANE_SCHEMA_VERSION = 1;
 /** Field set of the session relay that carries the `named` tier. */
 export const PANE_FIELD_SET = "pane-v1";
 
-/** `coarse`: origin, parent, lifecycle. `named`, under a `pane-v1` grant: adds name, role, activity and loop. */
+/** `coarse`: origin, parent, lifecycle and age bucket. `named`, under a `pane-v1` grant: adds name, role, activity and loop. */
 export type PaneTier = "coarse" | "named";
 export type PaneOrigin = "h2a-launched" | "child" | "external";
 export type PaneLifecycle = Readonly<{ lifecycle: "live" } | { lifecycle: "closed"; closedAt: number }>;
+/** `day`: closed for less than 24 h. `aged`: closed for longer, folded behind its parent's counter. Set on the snapshot's clock. */
+export type PaneAgeBucket = "live" | "day" | "aged";
 /** `lastProgressAt`: turn event, transcript append, pty output or CPU; never the heartbeat. */
 export type PresenceActivityV1 = Readonly<{
   activity: "working" | "waiting_human" | "waiting_background" | "idle";
@@ -23,7 +25,7 @@ export type PresenceActivityV1 = Readonly<{
 export type PaneName = Readonly<{ text: string; source: "conforming" | "derived" | "unknown" }>;
 /** One session row. `ref` is unique in its snapshot; `parentRef` names another row of it. */
 export type PaneSessionV1 = Readonly<{ ref: string; origin: PaneOrigin; parentRef?: string | undefined; name?: PaneName | undefined; role?: string | undefined }>
-  & PaneLifecycle & Partial<PresenceActivityV1>;
+  & PaneLifecycle & Partial<PresenceActivityV1> & Readonly<{ ageBucket?: PaneAgeBucket | undefined }>;
 export type PaneSnapshotV1 = Readonly<{ schemaVersion: number; tier: PaneTier; generatedAt: number; sessions: readonly PaneSessionV1[] }>;
 /** `readOnly`: written by a higher schema version, so the reader draws it and sends no intent. */
 export type PaneSnapshotRead = Readonly<{ ok: true; snapshot: PaneSnapshotV1; readOnly: boolean } | { ok: false; reason: string }>;
