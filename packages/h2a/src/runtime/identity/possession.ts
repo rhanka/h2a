@@ -65,7 +65,10 @@ export function preparePossession(root: string, instance: string): PossessionRec
       if (attempt < 2 && error instanceof BindingCommitIntegrityError) continue;
       throw error;
     }
-    if (!registration || !Array.isArray(registration.row.publicKeys)) return undefined;
+    if (!registration || !Array.isArray(registration.row.publicKeys)) {
+      if (attempt < 2) continue;
+      return undefined;
+    }
     const active = new Set(registration.row.publicKeys as string[]);
     for (const { row } of events) if (row.instance === instance && row.type === 'added') active.add(row.publicKey as string);
     for (const { row } of events) if (row.instance === instance && row.type === 'revoked') active.delete(row.publicKey as string);
