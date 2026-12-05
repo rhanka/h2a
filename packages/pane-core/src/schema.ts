@@ -40,6 +40,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 const isSession = (row: unknown): boolean => isRecord(row) && typeof row.ref === "string" && row.ref !== ""
   && ["h2a-launched", "child", "external"].includes(row.origin as string) && (row.parentRef === undefined || typeof row.parentRef === "string")
   && (row.lifecycle === "live" || (row.lifecycle === "closed" && Number.isFinite(row.closedAt)));
+const isDecision = (row: unknown): boolean => isRecord(row) && typeof row.ref === "string" && isRecord(row.target) && typeof row.target.kind === "string";
 
 /** Reads a snapshot off the wire: checks what every tier carries, keeps added fields, names each refusal. */
 export function readPaneSnapshot(value: unknown): PaneSnapshotRead {
@@ -49,6 +50,7 @@ export function readPaneSnapshot(value: unknown): PaneSnapshotRead {
   if (value.tier !== "coarse" && value.tier !== "named") return { ok: false, reason: "unknown-tier" };
   if (!Number.isFinite(value.generatedAt) || !Array.isArray(value.sessions)) return { ok: false, reason: "malformed-snapshot" };
   if (!value.sessions.every(isSession)) return { ok: false, reason: "malformed-session" };
+  if (value.decisions !== undefined && !(Array.isArray(value.decisions) && value.decisions.every(isDecision))) return { ok: false, reason: "malformed-decision" };
   if (new Set(value.sessions.map((row: { ref: string }) => row.ref)).size !== value.sessions.length) return { ok: false, reason: "duplicate-ref" };
   return { ok: true, snapshot: value as PaneSnapshotV1, readOnly: version > PANE_SCHEMA_VERSION };
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DECISION_FILE_MAX_BYTES, decisionFilePath, decisionTargetOf, remoteTargetOf, type DecisionTargetPolicy, type DecisionTargetV1 } from "./index.js";
+import { DECISION_FILE_MAX_BYTES, decisionFilePath, decisionTargetOf, readPaneSnapshot, remoteTargetOf, type DecisionTargetPolicy, type DecisionTargetV1 } from "./index.js";
 
 const files = new Map<string, { real: string; file: boolean; size: number }>([
   ["/repo/docs/plan.md", { real: "/repo/docs/plan.md", file: true, size: 2_048 }],
@@ -52,5 +52,8 @@ describe("pane-core decision targets", () => {
     expect(decisionFilePath({ root: "journal", relPath: "docs/plan.md" }, policy)).toBe("/repo/docs/plan.md");
     for (const file of [{ root: "attic", relPath: "plan.md" }, { root: "journal", relPath: "../etc/x.md" }, { root: "journal", relPath: "/etc/x.md" },
       { root: "toString", relPath: "plan.md" }, { root: "journal", relPath: "docs/./plan.md" }]) expect(decisionFilePath(file, policy)).toBeUndefined();
+    const wire = (decisions: unknown) => readPaneSnapshot({ schemaVersion: 1, tier: "named", generatedAt: 0, sessions: [], decisions });
+    expect([wire([{ ref: "d1", target: target("/repo/docs/plan.md") }]).ok, ...[{}, [{ ref: "d1" }], [{ ref: 7, target: {} }], [{ ref: "d1", target: "open" }]].map((bad) => wire(bad))])
+      .toEqual([true, ...Array(4).fill({ ok: false, reason: "malformed-decision" })]);
   });
 });
