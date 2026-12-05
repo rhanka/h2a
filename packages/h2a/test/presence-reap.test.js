@@ -226,6 +226,43 @@ test("cmdPresenceReap (CLI): --dry-run prints the would-be reaped set and delete
   }
 });
 
+test("cmdPresenceReap (CLI): --help and -h print the usage and delete nothing", () => {
+  const root = mkdtempSync(join(tmpdir(), "h2a-reap-cli-help-"));
+  try {
+    writePresence(root, sess("sess:dead", "claude:z", 2147483646)); // above any pid_max: provably dead
+    for (const flag of ["--help", "-h"]) {
+      let out = "";
+      let err = "";
+      const streams = { stdout: { write: (c) => void (out += c) }, stderr: { write: (c) => void (err += c) } };
+      assert.equal(runCli(["presence-reap", flag, "--root", root], streams), 0);
+      assert.match(out, /^usage: h2a presence-reap \[--root/u);
+      assert.equal(err, "");
+      // The help run must be inert: the reap would have deleted sess:dead.
+      assert.deepEqual(leftIds(root), ["sess:dead"], `${flag} must delete nothing`);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("cmdPresenceReap (CLI): a mirrored presence with a dead pid is kept (remote pid)", () => {
+  const root = mkdtempSync(join(tmpdir(), "h2a-reap-cli-mirror-"));
+  try {
+    writePresence(root, sess("sess:live", "claude:z", LIVE));
+    writePresence(root, { ...sess("sess:mirror", "claude:m", 2147483646), mirroredAt: "2026-06-10T00:00:00.000Z" });
+    let out = "";
+    const streams = { stdout: { write: (c) => void (out += c) }, stderr: { write: () => {} } };
+    assert.equal(runCli(["presence-reap", "--root", root], streams), 0);
+    assert.deepEqual([JSON.parse(out).count, leftIds(root)], [0, ["sess:live", "sess:mirror"]]);
+    // Same rule under --instance, and on the automatic janitor's host-wide pass.
+    assert.deepEqual(reapDeadInstancePresence(root, "claude:m", ""), []);
+    assert.deepEqual(reapAllDeadPresence(root), []);
+    assert.deepEqual(leftIds(root), ["sess:live", "sess:mirror"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("installed bin entry: `h2a presence-reap [--dry-run]` is a native verb, never the runtime's unknown command", () => {
   // The real `bin` of package.json (dist/bin.js → bin-heavy → bin-routing):
   // a first word outside the CLI contract is dispatched to the runtime

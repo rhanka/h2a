@@ -365,6 +365,9 @@ export function reapDeadInstancePresence(
   for (const session of all) {
     if (session.instance !== instance) continue;
     if (session.sessionId === keepSessionId) continue;
+    // A mirrored presence carries a REMOTE pid: never probe it locally, exactly
+    // as the automatic janitor (`reapDeadPresenceBatch`) already does.
+    if (session.mirroredAt !== undefined) continue;
     const pid = (session as { pid?: number }).pid;
     if (typeof pid !== "number") continue;
     if (isAlive(pid)) continue;
@@ -400,6 +403,8 @@ export function reapAllDeadPresence(
   }
   const reaped: Array<{ sessionId: string; instance: string; pid: number }> = [];
   for (const session of all) {
+    // Same rule as `reapDeadPresenceBatch`: a mirrored pid is remote, not ours.
+    if (session.mirroredAt !== undefined) continue;
     const pid = (session as { pid?: number }).pid;
     if (typeof pid !== "number") continue;
     if (isAlive(pid)) continue;
@@ -514,6 +519,9 @@ export async function reapDeadInstancePresenceAsync(
   for (const session of all) {
     if (session.instance !== instance) continue;
     if (session.sessionId === keepSessionId) continue;
+    // A mirrored presence carries a REMOTE pid: never probe it locally, exactly
+    // as the automatic janitor (`reapDeadPresenceBatch`) already does.
+    if (session.mirroredAt !== undefined) continue;
     const pid = (session as { pid?: number }).pid;
     if (typeof pid !== "number") continue;
     if (isAlive(pid)) continue;
