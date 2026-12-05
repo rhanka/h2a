@@ -56,6 +56,14 @@ import { NativeTerminalClient, NativeTerminalRequestTimeoutError } from "./clien
 import { coreSpawnTarget } from "../identity-operator-break.js";
 import { loadRegistry, registryEntriesForNativeTarget } from "../registry.js";
 import {
+  deleteDaemonLaunchReceipt,
+  ensureSessionRuntimeDirForLauncher,
+  issueDaemonLaunchReceipt,
+  RUN_LAUNCH_ID_ENV,
+  RUN_LAUNCH_TOKEN_ENV,
+  scrubSessionIdentityEnv,
+} from "../session-auth.js";
+import {
   NATIVE_TERMINAL_INTERACTIVE_READ_TIMEOUT_MS,
   NATIVE_TERMINAL_HEALTH_TIMEOUT_MS,
   NATIVE_TERMINAL_PROTOCOL_VERSION,
@@ -517,9 +525,66 @@ function stationExecTimeoutMs(args: ReadonlyArray<string>): number {
  * captured outputs: it neither reads nor writes the station terminal, and
  * closing the station never cuts a relaunch in flight. Never throws.
  */
+export function prepareStationCliAuth(
+  request: { readonly args: ReadonlyArray<string>; readonly env?: Readonly<Record<string, string | undefined>> },
+  options: {
+    readonly baseEnv?: Readonly<Record<string, string | undefined>> | undefined;
+    readonly sessionRuntimeDir?: string | undefined;
+    readonly uid?: number | undefined;
+    readonly platform?: NodeJS.Platform | undefined;
+    readonly linuxRunUserRoot?: string | undefined;
+  } = {},
+): { readonly env: NodeJS.ProcessEnv; readonly runtimeDir?: string | undefined; readonly launchId?: string | undefined; readonly cleanup: () => void } {
+  const baseEnv = options.baseEnv ?? process.env;
+  const env: NodeJS.ProcessEnv = {
+    ...scrubSessionIdentityEnv(baseEnv),
+    ...scrubSessionIdentityEnv(request.env ?? {}),
+  };
+  let runtimeDir: string | undefined;
+  let issuedLaunchId: string | undefined;
+  const allowedVerb = request.args[0] ?? "run";
+  try {
+    runtimeDir = ensureSessionRuntimeDirForLauncher({
+      env: baseEnv,
+      sessionRuntimeDir: options.sessionRuntimeDir,
+      uid: options.uid,
+      platform: options.platform,
+      linuxRunUserRoot: options.linuxRunUserRoot,
+    });
+  } catch {
+    /* non-privileged or uninitialized runtime dir falls back to bin.ts guard */
+  }
+  if (runtimeDir) {
+    try {
+      const issued = issueDaemonLaunchReceipt(runtimeDir, {
+        daemonKind: "native-station",
+        allowedVerb,
+        delegatorInstance: "daemon:native-station",
+        delegationOrigin: "native-station",
+        sessionClass: request.env?.["H2A_SESSION_CLASS"] === "human" ? "human" : "background",
+      });
+      issuedLaunchId = issued.launchId;
+      env[RUN_LAUNCH_ID_ENV] = issued.launchId;
+      env[RUN_LAUNCH_TOKEN_ENV] = issued.launchToken;
+    } catch {
+      /* ignore receipt creation errors here; guard fails closed if required */
+    }
+  }
+  return {
+    env,
+    runtimeDir,
+    launchId: issuedLaunchId,
+    cleanup: () => {
+      if (runtimeDir && issuedLaunchId) deleteDaemonLaunchReceipt(runtimeDir, issuedLaunchId);
+    },
+  };
+}
+
 function stationExecH2a(request: StationCliRequest): Promise<StationCliResult> {
   const target = coreSpawnTarget(process.env);
   const timeoutMs = stationExecTimeoutMs(request.args);
+  const auth = prepareStationCliAuth(request);
+  const env = auth.env;
   return new Promise((resolve) => {
     let settled = false;
     let killedByTimeout = false;
@@ -528,6 +593,7 @@ function stationExecH2a(request: StationCliRequest): Promise<StationCliResult> {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      auth.cleanup();
       resolve(result);
     };
     const timer = setTimeout(() => {
@@ -548,7 +614,7 @@ function stationExecH2a(request: StationCliRequest): Promise<StationCliResult> {
         [...target.prefixArgs, ...request.args],
         {
           cwd: request.cwd,
-          env: { ...process.env, ...(request.env ?? {}) },
+          env,
           // Absent from the execFile overloads but forwarded to `spawn`
           // at runtime (verified here): own process group for the child.
           detached: true,

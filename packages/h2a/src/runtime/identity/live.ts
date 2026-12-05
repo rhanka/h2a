@@ -32,6 +32,10 @@ import { resolveLocalWorkspace } from "./workspace-id.js";
 import { syncFile, ensureDurableDirectory, redactIdentityStorageError } from './durable.js';
 import type { IdentityBlockerInfo } from '../local-files/identity-fence.js';
 import { performance } from 'node:perf_hooks';
+import { recordMcpIdentitySecurityEvent, type McpSessionAnchor } from "./caller-guard.js";
+import { DEFAULT_AGENT_ROLE } from "./session-auth.js";
+
+export type SessionIdentityAnchor = McpSessionAnchor;
 
 /**
  * The CLOSED vocabulary an agent may DECLARE at registration.
@@ -101,6 +105,7 @@ export interface ResolveLiveIdentityInput {
   readonly explicitInstance?: string;
   readonly reclaimOnly?: boolean;
   readonly expectedInstance?: string;
+  readonly sessionAnchor?: SessionIdentityAnchor;
   readonly name?: string;
   readonly scopes?: readonly string[];
   /**
@@ -148,6 +153,104 @@ function missingResumeBinding(): never {
 
 function safeKeyName(instance: string): string {
   return instance.replace(/[:/]/g, "-");
+}
+
+function assertExplicitSessionAnchorAgreement(
+  input: ResolveLiveIdentityInput,
+  host: string,
+): void {
+  const anchor = input.sessionAnchor;
+  if (!anchor) return;
+  if (input.explicitInstance !== undefined && input.explicitInstance !== anchor.actorId) {
+    const message =
+      `mcp-identity-mismatch: explicit --instance "${input.explicitInstance}" does not match ` +
+      `verified session anchor "${anchor.actorId}"`;
+    recordMcpIdentitySecurityEvent({
+      outcome: "denied",
+      reasonCode: "mcp-identity-mismatch",
+      host,
+      claimedLogin: input.explicitInstance,
+      verifiedLogin: anchor.actorId,
+      sessionKey: anchor.sessionKey,
+      message,
+      alert: true,
+    });
+    throw new Error(message);
+  }
+  if (input.expectedInstance !== undefined && input.expectedInstance !== anchor.actorId) {
+    const message =
+      `mcp-identity-mismatch: expected instance "${input.expectedInstance}" does not match ` +
+      `verified session anchor "${anchor.actorId}"`;
+    recordMcpIdentitySecurityEvent({
+      outcome: "denied",
+      reasonCode: "mcp-identity-mismatch",
+      host,
+      claimedLogin: input.expectedInstance,
+      verifiedLogin: anchor.actorId,
+      sessionKey: anchor.sessionKey,
+      message,
+      alert: true,
+    });
+    throw new Error(message);
+  }
+}
+
+function evaluateSessionAnchorBinding(input: {
+  readonly root: string;
+  readonly host: string;
+  readonly sessionAnchor: SessionIdentityAnchor;
+  readonly explicitInstance?: string;
+  readonly expectedInstance?: string;
+  readonly existingBindingInstance?: string;
+  readonly anchorProved: boolean;
+}): { readonly useAnchor: boolean } {
+  const { root: _root, host, sessionAnchor, explicitInstance, expectedInstance, existingBindingInstance, anchorProved } = input;
+  const strict =
+    host === "claude" ||
+    host === "codex" ||
+    explicitInstance !== undefined ||
+    expectedInstance !== undefined;
+
+  if (!anchorProved) {
+    const message =
+      `mcp-identity-mismatch: verified session anchor "${sessionAnchor.actorId}" failed ` +
+      `local keypair proof on host "${host}"`;
+    recordMcpIdentitySecurityEvent({
+      outcome: strict ? "denied" : "audit-only",
+      reasonCode: "mcp-identity-mismatch",
+      host,
+      claimedLogin: existingBindingInstance ?? sessionAnchor.actorId,
+      verifiedLogin: sessionAnchor.actorId,
+      sessionKey: sessionAnchor.sessionKey,
+      message,
+      alert: strict,
+    });
+    if (strict) {
+      throw new Error(message);
+    }
+    return { useAnchor: false };
+  }
+
+  if (existingBindingInstance !== undefined && existingBindingInstance !== sessionAnchor.actorId) {
+    const message =
+      `mcp-identity-mismatch: provider conversation binding "${existingBindingInstance}" ` +
+      `disagrees with verified session anchor "${sessionAnchor.actorId}"`;
+    recordMcpIdentitySecurityEvent({
+      outcome: strict ? "denied" : "audit-only",
+      reasonCode: "mcp-identity-mismatch",
+      host,
+      claimedLogin: existingBindingInstance,
+      verifiedLogin: sessionAnchor.actorId,
+      sessionKey: sessionAnchor.sessionKey,
+      message,
+      alert: strict,
+    });
+    if (strict) {
+      throw new Error(message);
+    }
+  }
+
+  return { useAnchor: true };
 }
 
 export function identityKeyPaths(root: string, instance: string): { privateKeyPath: string; publicKeyPath: string } {
@@ -297,7 +400,7 @@ function ensureRegistered(input: {
   const buildRegistration = (): H2AActorRegistration => ({
     id: input.instance,
     instance: input.instance,
-    roles: ["AGENTS"],
+    roles: [DEFAULT_AGENT_ROLE],
     scopes: [...input.scopes],
     // AUTHORITY-BEARING and intentionally left EMPTY, exactly as before this
     // workstream: it is the subagent ceiling and the attestation right. A
@@ -340,7 +443,8 @@ function resolveLiveIdentityInternal(input: ResolveLiveIdentityInput): ResolvedL
   const step = <T>(name: string, fn: () => T): T => (trace ? trace.span(name, fn) : fn());
   const host = input.host || "agent";
   const label = labelFromCwd(input.cwd);
-  if (input.explicitInstance) {
+  assertExplicitSessionAnchorAgreement(input, host);
+  if (input.explicitInstance && !input.sessionAnchor) {
     return { instance: input.explicitInstance, host, action: "override" };
   }
 
@@ -386,7 +490,8 @@ function resolveLiveIdentityInternal(input: ResolveLiveIdentityInput): ResolvedL
   };
 
   const key = conversationBindingKey(host, workspace.id, launch?.bindingId ?? provider.providerSessionId);
-  if (!key && input.reclaimOnly) missingResumeBinding();
+  // A verified session anchor may still reclaim its own login below.
+  if (!key && input.reclaimOnly && !input.sessionAnchor) missingResumeBinding();
   // An unbound session cannot claim the legacy workspace inbox either.
   const legacyDecision = (key || host === "remote") ? decideLegacyAdoption({
     legacyAlreadyAdopted: legacyAliasAlreadyAdopted(input.root, legacyInstance),
@@ -436,7 +541,39 @@ function resolveLiveIdentityInternal(input: ResolveLiveIdentityInput): ResolvedL
 
   let keypair: { publicKeyPem: string; privateKeyPath: string; publicKeyPath: string };
   let result: { action: "reclaim" | "mint"; instance: string; agentUuid: string };
-  if (host === "remote" || !key) {
+  let anchorDecision: { readonly useAnchor: boolean } | undefined;
+  if (input.sessionAnchor) {
+    const anchorProved = step("identity_proof", () =>
+      provesLocalKey(input.root, input.sessionAnchor!.actorId),
+    );
+    const existingProviderBinding = key ? findBinding(input.root, key) : undefined;
+    anchorDecision = evaluateSessionAnchorBinding({
+      root: input.root,
+      host,
+      sessionAnchor: input.sessionAnchor,
+      ...(input.explicitInstance !== undefined ? { explicitInstance: input.explicitInstance } : {}),
+      ...(input.expectedInstance !== undefined ? { expectedInstance: input.expectedInstance } : {}),
+      ...(existingProviderBinding !== undefined
+        ? { existingBindingInstance: existingProviderBinding.instance }
+        : {}),
+      anchorProved,
+    });
+    if (anchorDecision.useAnchor && input.explicitInstance) {
+      return { instance: input.explicitInstance, host, action: "override" };
+    }
+  } else if (input.explicitInstance) {
+    return { instance: input.explicitInstance, host, action: "override" };
+  }
+
+  if (anchorDecision?.useAnchor && input.sessionAnchor) {
+    result = {
+      action: "reclaim",
+      instance: input.sessionAnchor.actorId,
+      agentUuid: input.sessionAnchor.agentUuid,
+    };
+    keypair = publishIdentity(result.instance, result.agentUuid, "reclaim");
+  } else if (host === "remote" || !key) {
+    if (!key && input.reclaimOnly) missingResumeBinding();
     result = { action: "mint", ...(host === "remote" ? mintRemote() : mint()) };
     keypair = publishIdentity(result.instance, result.agentUuid, "mint", { skipExistingCheck: true });
   } else {
@@ -594,7 +731,8 @@ async function resolveLiveIdentityAsyncInternal(
   const mintMemo: NonNullable<ResolveLiveIdentityAsyncOptions["mintMemo"]> = options.mintMemo ?? {};
   const started=performance.now();
   const host = input.host || "agent";
-  if (input.explicitInstance) {
+  assertExplicitSessionAnchorAgreement(input, host);
+  if (input.explicitInstance && !input.sessionAnchor) {
     return { instance: input.explicitInstance, host, action: "override" };
   }
   const now = input.now ?? Date.now;
@@ -626,7 +764,8 @@ async function resolveLiveIdentityAsyncInternal(
         : undefined;
     const name = input.name ?? launch?.name ?? hostName ?? label;
     const key = conversationBindingKey(host, workspace.id, launch?.bindingId ?? provider.providerSessionId);
-    if (!key && input.reclaimOnly) missingResumeBinding();
+    // A verified session anchor may still reclaim its own login below.
+    if (!key && input.reclaimOnly && !input.sessionAnchor) missingResumeBinding();
     // The binding read (small file) + its proof-of-possession (keypair read +
     // registry keyring parse + ed25519 sign) done OUTSIDE the lock.
     const preBinding = key && findBinding(input.root, key);
@@ -725,8 +864,39 @@ async function resolveLiveIdentityAsyncInternal(
 
   let keypair: { publicKeyPem: string; privateKeyPath: string; publicKeyPath: string };
   let result: { action: "reclaim" | "mint"; instance: string; agentUuid: string };
+  let anchorDecisionAsync: { readonly useAnchor: boolean } | undefined;
+  if (input.sessionAnchor) {
+    const anchorProved = step("identity_proof", () =>
+      provesLocalKey(input.root, input.sessionAnchor!.actorId),
+    );
+    const existingProviderBinding = P.key ? findBinding(input.root, P.key) : undefined;
+    anchorDecisionAsync = evaluateSessionAnchorBinding({
+      root: input.root,
+      host,
+      sessionAnchor: input.sessionAnchor,
+      ...(input.explicitInstance !== undefined ? { explicitInstance: input.explicitInstance } : {}),
+      ...(input.expectedInstance !== undefined ? { expectedInstance: input.expectedInstance } : {}),
+      ...(existingProviderBinding !== undefined
+        ? { existingBindingInstance: existingProviderBinding.instance }
+        : {}),
+      anchorProved,
+    });
+    if (anchorDecisionAsync.useAnchor && input.explicitInstance) {
+      return { instance: input.explicitInstance, host, action: "override" };
+    }
+  } else if (input.explicitInstance) {
+    return { instance: input.explicitInstance, host, action: "override" };
+  }
 
-  if (host === "remote" || !P.key) {
+  if (anchorDecisionAsync?.useAnchor && input.sessionAnchor) {
+    result = {
+      action: "reclaim",
+      instance: input.sessionAnchor.actorId,
+      agentUuid: input.sessionAnchor.agentUuid,
+    };
+    keypair = publishIdentity(result.instance, result.agentUuid, "reclaim");
+  } else if (host === "remote" || !P.key) {
+    if (!P.key && input.reclaimOnly) missingResumeBinding();
     result = { action: "mint", ...(host === "remote" ? mintRemote() : mint()) };
     keypair = publishIdentity(result.instance, result.agentUuid, "mint", { skipExistingCheck: true });
   } else {

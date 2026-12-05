@@ -568,6 +568,9 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
       return identityController;
     },
     delegationContext: () => delegation,
+    ...(options.autoOpen || options.identityRequest || options.centralAttachment || !options.runExecutor
+      ? { requireVerifiedDelegation: true }
+      : {}),
     sessions: {
       autoHeartbeat: true,
       onHeartbeatError: (error) => stderr.write(`h2a mcp-serve: presence heartbeat failed; retrying next tick: ${error instanceof Error ? error.message : String(error)}\n`),
@@ -832,13 +835,13 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     if (cfg.refreshDisplayName) {
       server.sessions.setDisplayNameResolver(opened.sessionId, cfg.refreshDisplayName);
     }
-    if (lc && delegatorTmuxSession && cfg.delegationEligible === true) {
+    if (cfg.delegationEligible === true) {
       delegation = {
         origin: "mcp:h2a_run",
         delegatorInstance: cfg.instance,
-        delegatorTmuxSession
+        ...(delegatorTmuxSession ? { delegatorTmuxSession } : {}),
       };
-      if (lc.tmux) recordTmuxOwner(delegatorTmuxSession, cfg.instance, sessionEnv);
+      if (lc?.tmux && delegatorTmuxSession) recordTmuxOwner(delegatorTmuxSession, cfg.instance, sessionEnv);
     }
     if (options.participant) {
       options.participant.delegationReferences = delegation ? [delegation] : [];
@@ -879,13 +882,13 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     if (cfg.refreshDisplayName) {
       server.sessions.setDisplayNameResolver(opened.sessionId, cfg.refreshDisplayName);
     }
-    if (lc && delegatorTmuxSession && cfg.delegationEligible === true) {
+    if (cfg.delegationEligible === true) {
       delegation = {
         origin: "mcp:h2a_run",
         delegatorInstance: cfg.instance,
-        delegatorTmuxSession
+        ...(delegatorTmuxSession ? { delegatorTmuxSession } : {}),
       };
-      if (lc.tmux) await recordTmuxOwnerAsync(delegatorTmuxSession, cfg.instance, sessionEnv);
+      if (lc?.tmux && delegatorTmuxSession) await recordTmuxOwnerAsync(delegatorTmuxSession, cfg.instance, sessionEnv);
     }
     if (options.participant) {
       options.participant.delegationReferences = delegation ? [delegation] : [];

@@ -19,6 +19,7 @@ import { starterPlan } from './selection.js';
 import { readState, publishState, replaceState, StateIncarnationChangedError } from './state.js';
 import { reserveSuccessorAttempt, recordSuccessor, failSuccessor, markSuccessorFailed } from './successor.js';
 import { isolateCentralSystemdScope } from './central-scope.js';
+import { scrubSessionIdentityEnv } from '../identity/session-auth-keys.js';
 
 /** @param {*} options */
 export async function launchCentral({ directory, root, installation, physicalPrefix, fallbackEntry, environment, kind = 'shim', onSpawn, logPath, probeOptions, evictionOptions, scopeOptions, stderr, handoverFrom, startupBudgetMs }) {
@@ -81,6 +82,7 @@ export async function launchCentral({ directory, root, installation, physicalPre
     const slot = { schemaVersion: 1, revision: (old?.value.revision ?? 0) + 1, starterIdentity: identity,
       candidateIdentity: null, entrypoint: plan.entrypoint, createdAt: Date.now(), state: 'RESERVED' };
     const reserved = old ? replaceState(slotPath, slot, 'startupReservation', old) : publishState(slotPath, slot, 'startupReservation');
+    const childEnv = scrubSessionIdentityEnv(environment);
     startupLog = logPath?.() ?? join(directory, 'mcp-central.log');
     const log = fs.openSync(startupLog, 'a', 0o600);
     try {
@@ -88,7 +90,7 @@ export async function launchCentral({ directory, root, installation, physicalPre
         '--runtime-base', dirname(directory), '--auto-start', ...(ticket ? ['--handover-id', ticket.handoverId,
           '--transaction-epoch', String(ticket.transactionEpoch), '--successor-attempt', String(ticket.attempt)] : []),
           ...(handoverFrom ? ['--handover-from', handoverFrom.sourceGeneration, '--unmanaged-handover-id', handoverFrom.handoverId] : [])],
-        { detached: true, cwd: environment.HOME, env: environment, stdio: ['ignore', log, log] });
+        { detached: true, cwd: childEnv.HOME ?? environment.HOME, env: childEnv, stdio: ['ignore', log, log] });
       await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
     } catch (error) {
       replaceState(slotPath, { ...slot, revision: reserved.value.revision + 1, state: 'FAILED' }, 'startupReservation', reserved);

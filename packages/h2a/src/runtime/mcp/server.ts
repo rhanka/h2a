@@ -131,6 +131,8 @@ export interface CreateMcpServerOptions {
   runExecutor?: H2aRunExecutor;
   /** Trusted context of this MCP sidecar, read only when a launch occurs. */
   delegationContext?: () => H2aRunDelegation | undefined;
+  /** Refuse h2a_run when the caller login is unknown / unverified (`--instance`, pending identity, etc.). */
+  requireVerifiedDelegation?: boolean;
   /** Hermetic trust and hook adapters for the subcontractor harness. */
   subcontractor?: Pick<SubcontractorOptions, "trustDeps" | "hooks">;
   /**
@@ -372,7 +374,13 @@ export function createMcpRunExecutor(
     return runtime.launchVibeHeadless({
       ...request, detached: true, delegationEnv,
       liveSessions: lane => liveWorkspaceSessions(root, lane)
-    }, (lane, main) => authorizeMcpVibeDelegation(root, lane, main, request.delegation), pid => {
+    }, (lane, main) => {
+      // The Vibe lane check matches the caller terminal: no terminal, no delegation.
+      const caller = request.delegation;
+      authorizeMcpVibeDelegation(root, lane, main, caller?.delegatorTmuxSession
+        ? { delegatorInstance: caller.delegatorInstance, delegatorTmuxSession: caller.delegatorTmuxSession }
+        : undefined);
+    }, pid => {
       if (!request.launchAuthority) return;
       const startTime = observeProcess(pid).startTime;
       if (Number.isSafeInteger(startTime)) request.launchAuthority.onSpawn({ ...currentIdentity(), pid, startTime });
@@ -726,12 +734,21 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
         return inspectTempUsage(options.workspaceRoot ?? process.cwd());
       case "h2a_workspace_lanes": return import("@sentropic/h2a-runtime").then(runtime => runtime.queryLanes(workspaceRoot));
       case "h2a_run":
-        return handleH2aRun(args, workspaceRoot, request => {
-          if (request.profile !== "codex" || !hasSubcontractorJournal(store)) return launch(request);
-          return import("../subcontractors/service.js").then(({ runSubcontractorOperation }) =>
-            runSubcontractorOperation(subcontractorOptions,
-              { ...request, action: "launch", reason: "h2a_run", workspace: args?.workspace }, request));
-        }, options.delegationContext?.());
+        {
+          const delegation = options.delegationContext?.();
+          if (options.requireVerifiedDelegation && !delegation?.delegatorInstance?.trim()) {
+            return {
+              error:
+                "h2a_run requires a verified MCP caller login (delegatorInstance is unknown)",
+            };
+          }
+          return handleH2aRun(args, workspaceRoot, request => {
+            if (request.profile !== "codex" || !hasSubcontractorJournal(store)) return launch(request);
+            return import("../subcontractors/service.js").then(({ runSubcontractorOperation }) =>
+              runSubcontractorOperation(subcontractorOptions,
+                { ...request, action: "launch", reason: "h2a_run", workspace: args?.workspace }, request));
+          }, delegation);
+        }
       case "h2a_focus_build":
         return handleH2aFocusBuild(args, options.workspaceRoot ?? process.cwd(), focusBuildManager);
       case "h2a_focus_submit_build":

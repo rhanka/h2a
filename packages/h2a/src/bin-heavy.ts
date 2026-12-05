@@ -93,7 +93,7 @@ const __bareInteractiveRestore = shouldDispatchBareInteractiveRestore(argv);
 const __needsNativeHandlers =
   !__bareInteractiveRestore &&
   !shouldDispatchRuntime(argv) && argv[0] !== "--version" && argv[0] !== "-v" && argv[0] !== "version" &&
-  argv[0] !== "__operator-break";
+  argv[0] !== "__operator-break" && argv[0] !== "authorize";
 const [__cliMod, __focusMod, __ptMod] = __needsNativeHandlers
   ? await Promise.all([cli(), focusServe(), phaseTrace()])
   : [undefined, undefined, undefined] as const;
@@ -410,7 +410,7 @@ if (argv[0] === "__operator-break") {
       ],
     }),
   );
-} else if (shouldDispatchRuntime(argv)) {
+} else if (argv[0] === "authorize" || shouldDispatchRuntime(argv)) {
   runAsync(`runtime:${argv[0]}`, dispatchRuntime());
 } else {
   const result = runCli(argv);

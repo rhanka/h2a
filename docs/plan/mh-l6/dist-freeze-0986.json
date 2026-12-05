@@ -421,13 +421,13 @@
     },
     {
       "name": "native-host.js",
-      "local": "5ce6d2b4fa74a669",
+      "local": "4398406329f99d8a",
       "published": "91ea3d984755a64e",
       "outcome": "differing"
     },
     {
       "name": "native-terminal/op.js",
-      "local": "4fe744f47de5a554",
+      "local": "235ee70f20569fb8",
       "published": "e0f4efc4318ef16d",
       "outcome": "differing"
     },
@@ -439,9 +439,9 @@
     },
     {
       "name": "native-terminal/supervisor.js",
-      "local": "778a7f6a7a49d557",
+      "local": "60be651d92d083da",
       "published": "778a7f6a7a49d557",
-      "outcome": "identical"
+      "outcome": "differing"
     },
     {
       "name": "native-terminal/journal.js",

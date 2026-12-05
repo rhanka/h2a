@@ -641,6 +641,13 @@ export async function dispatchRuntime(
   // falls back to `h2a` on PATH when unset: standalone runtime + separately
   // installed core, or a clean refusal without core).
   process.env.H2A_CORE_ENTRY = fileURLToPath(new URL("./bin.js", import.meta.url));
+  // Resumes reuse a login only on the core's own binding reader and proof of
+  // possession; a runtime without the hook keeps its standalone readers.
+  const registerResume = (rt as { registerResumeIdentityProvider?: (provider: unknown) => void })
+    .registerResumeIdentityProvider;
+  if (typeof registerResume === "function") {
+    registerResume((await import("./runtime/identity/resume-provider.js")).resumeIdentityProvider);
+  }
   const argv = deps.argv ?? process.argv;
   if (verb === "run") {
     const { authorizeCliVibeDelegation } = await import("./runtime/governance/vibe-delegation.js");
