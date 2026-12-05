@@ -17,6 +17,7 @@ export {
 } from "./flag.js";
 export * from "./link-port.js";
 export * from "./pilot-https.js";
+export * from "./pilot-agent.js";
 export {
   TRUNK_PROTOCOL_VERSION,
   TRUNK_RECORD_MAX_BYTES,
@@ -145,6 +146,35 @@ export {
   type NodeKeyStatus,
   type NodeKeyOptions
 } from "./node-key.js";
+export {
+  KEYRING_DIR,
+  KEYRING_NODE_FILE,
+  KEYRING_WRITE_LOCK_FILE,
+  isKeyId,
+  loadKeyring,
+  loadKey,
+  listKeyIds,
+  generateDefaultKey,
+  rotateKey,
+  type KeyPairPem,
+  type KeyringOptions,
+  type KeyringKey,
+  type KeyringLoadResult,
+  type KeyLoadResult,
+  type KeyCreateRefusal,
+  type KeyCreateResult
+} from "./keyring.js";
+export {
+  AGENT_LOCK_FILE,
+  AgentLockHeldError,
+  acquireAgentLock,
+  createSqliteAgentLockPort,
+  type AcquireAgentLockOptions,
+  type AgentLockHandle,
+  type AgentLockPort,
+  type AgentLockRefusal,
+  type AgentLockResult
+} from "./keyring-lock.js";
 export {
   REMOTE_CONTROL_VERBS,
   REMOTE_CONTROL_GATED_VERBS,
