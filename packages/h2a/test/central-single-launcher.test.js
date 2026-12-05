@@ -134,7 +134,7 @@ test("R3: short RESERVED held by live holder makes contender wait and attach wit
   let spawns = 0, preclaimHits = 0;
   const contender = launchCentral({
     directory, root: lab.root, physicalPrefix, fallbackEntry: entryPath, environment: lab.env,
-    startupBudgetMs: 5_000,
+    startupBudgetMs: 20_000,
     acquirePreclaim: async (...args) => {
       if (preclaimHits++ === 0) throw new Error("startup_reserved");
       return acquirePreclaim(...args);

@@ -28,8 +28,15 @@ export async function launchCentral({ directory, root, installation, physicalPre
   const stateDirectory = authority.stateDirectory;
   const slotPath = join(stateDirectory, 'startup-reservation.json');
   const pingFn = probeOptions?.ping ?? centralMcpPing;
+  const observeMarkerUnlocked = () => {
+    try { return readMarkerObservation(authority.domain.canonicalMarkerLocation); }
+    catch (error) {
+      if (error.code === 'ENOENT' || error.message === 'marker_compare_failed') return undefined;
+      throw error;
+    }
+  };
   const tryReuseLiveMarker = async () => {
-    const observed = readMarkerObservation(authority.domain.canonicalMarkerLocation);
+    const observed = observeMarkerUnlocked();
     if (!observed) return undefined;
     if (observed.value.prefixId && observed.value.prefixId !== authority.domain.prefixId) {
       throw new Error('foreign_installation_authority');
@@ -55,7 +62,7 @@ export async function launchCentral({ directory, root, installation, physicalPre
       if (error instanceof StateIncarnationChangedError) return true;
       throw error;
     }
-    const marker = readMarkerObservation(authority.domain.canonicalMarkerLocation);
+    const marker = observeMarkerUnlocked();
     return Boolean(marker && ownerLiveness(marker.value, identity) === 'alive');
   };
   const waitForReservation = async () => {
@@ -194,7 +201,7 @@ export async function launchCentral({ directory, root, installation, physicalPre
     onSpawn?.(child, scopeResult);
     const budget = startupBudgetMs ?? plan.manifest?.startupWaitBudgetMs ?? 10_000, deadline = Date.now() + budget;
     while (Date.now() < deadline) {
-      const marker = readMarkerObservation(authority.domain.canonicalMarkerLocation);
+      const marker = observeMarkerUnlocked();
       try {
         const slot = readState(slotPath, 'startupReservation');
         const transactionReady = !ticket || readState(plan.transactionPath, 'componentTransaction')?.value.state === 'READY';
