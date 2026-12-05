@@ -248,6 +248,7 @@ async function main() {
     { name: "Track", dir: "packages/track", config: "vitest.config.ts" },
     { name: "AgentStats", dir: "packages/agent-stats", testDir: "tests", config: "vitest.config.ts" },
     { name: "Focus", dir: "packages/focus", testDir: "tests", config: "vitest.config.ts" },
+    { name: "PaneCore", dir: "packages/pane-core", config: "vitest.config.ts" },
   ];
 
   function discoverVitestTests(dir, relative = "") {
@@ -426,8 +427,7 @@ async function main() {
       const status = await runIndependentSuite(
         `${suite.name} Vitest suite`,
         process.execPath,
-        // Three Vitest processes share the runner with the identity lane.
-        // One file worker each avoids three independent all-CPU pools.
+        // One file worker per Vitest process: they share the runner with the identity lane.
         [vitestEntrypoint(cwd), "run", ...configArgs, "--maxWorkers=1", "--reporter=default", "--reporter=json", `--outputFile=${vitestReportFor(suite)}`, ...suite.files.map((file) => join(suite.testDir ?? "src", file))],
         cwd,
         trackTestEnv,
