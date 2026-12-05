@@ -5899,8 +5899,11 @@ class Station {
   #runDecision(row: Partial<RightPanelSnapshot["decisions"][number]>): void {
     const real = (path: string): string | undefined => { try { return realpathSync(path); } catch { return undefined; } };
     const root = row.journalOfRecord ? real(dirname(row.journalOfRecord)) : undefined;
-    const live = this.#rawSnapshot?.workspaces.some((ws) => ws.sessions.some((session) => session.id === row.sessionId));
-    const hosts = (this.#options.panel?.env ?? process.env).H2A_PANE_DOSSIER_HOSTS?.split(",").map((host) => host.trim()) ?? [];
+    // Checked again at the click: a row of a failed or unknown session is no live asker.
+    const live = this.#rawSnapshot?.workspaces.some((ws) => ws.sessions.some((session) =>
+      session.id === row.sessionId && session.status !== "failed" && session.status !== "unknown"));
+    const hosts = ((this.#options.panel?.env ?? process.env).H2A_PANE_DOSSIER_HOSTS ?? "").split(",")
+      .map((host) => host.trim().toLowerCase()).filter(Boolean);
     const run = runDecisionAction(decisionTargetOf(
       { ref: row.dossierLink, question: row.kind === "question", liveAsker: live ? row.sessionId : undefined },
       { roots: root ? [root] : [], hosts: ["claude.ai", ...hosts], realpath: real },

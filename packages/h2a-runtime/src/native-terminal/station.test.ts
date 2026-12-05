@@ -20,7 +20,7 @@ import type {
 } from "./host.js";
 import { createNativeStatusBar } from "./op.js";
 import { NativeTerminalRemoteError } from "./protocol.js";
-import type { RightPanelSnapshot } from "./right-panel.js";
+import { buildRightPanelSnapshot, type RightPanelDecision, type RightPanelSessionStatus, type RightPanelSnapshot } from "./right-panel.js";
 import type { SessionViewStatusBar } from "./session-view.js";
 import type { DraftRecoveryRecord } from "./draft-recovery-view.js";
 import {
@@ -32,6 +32,7 @@ import {
   type StationEvent,
   type StationHostClient,
   type StationOptions,
+  type StationPanelOptions,
   type StationRuntime,
   type StationSessionDraftStatus,
   type StationStatusBar,
@@ -700,6 +701,8 @@ type HarnessOptions = {
   station?: Partial<StationOptions>;
   /** Panel width option; `"auto"` passes none (the station sizes the panel). */
   panelWidth?: number | "auto";
+  /** Extra panel options: an injected snapshot loader, the panel environment. */
+  panel?: Pick<StationPanelOptions, "env" | "loadSnapshot">;
   /** L1: optional persistence hook override for portfolio open/close clicks. */
   setPortfolioOpen?: (title: string, open: boolean) => void;
 };
@@ -927,6 +930,7 @@ class Harness {
             : {}),
           ...(this.#options.unmanagedProbe ? { unmanagedProbe: this.#options.unmanagedProbe } : {}),
         },
+        ...this.#options.panel,
       },
       onEvent: (event) => {
         this.events.push(event);
@@ -5785,6 +5789,86 @@ describe("unmanaged agent transcript", () => {
     } finally {
       if (child.exitCode === null && child.kill()) await once(child, "exit");
     }
+  });
+});
+
+describe("V1 — the station runs the action of a decision row", () => {
+  /** Two live rows and one decision row, fed by an injected snapshot; the first steps click that row. */
+  const decisionStation = (
+    row: (home: string) => Partial<RightPanelDecision>, asker: RightPanelSessionStatus = "running", env?: NodeJS.ProcessEnv,
+  ): Harness => {
+    let decision: RightPanelDecision | undefined;
+    const h: Harness = new Harness({ columns: 140, panelWidth: 44, panel: {
+      ...(env ? { env } : {}),
+      loadSnapshot: ({ currentSessionId, seenDecisionKeys }) => buildRightPanelSnapshot({
+        currentSessionId: currentSessionId ?? "", seenDecisionKeys,
+        groups: [{ title: "core", sessions: [
+          { id: "h2a-api", label: "api", status: "running", mtimeMs: 2 },
+          { id: "h2a-conductor", label: "conductor", status: asker, mtimeMs: 1 },
+        ] }],
+        decisions: [decision ??= {
+          id: "decision-orchard", title: "Prune plan", kind: "decision", outcome: "pending",
+          actorIds: ["h2a-api", "h2a-conductor"], ...row(h.home),
+        }],
+      }),
+    } });
+    h.step(
+      h.waitUntil((x) => x.displayed().includes("h2a-api") && plain(x.stdout.text()).includes("Prune plan"), "decision row"),
+      (x) => x.stdin.type(clickPanel(x, "Prune plan")),
+      // The only row is the selected one: one click runs it. A row not yet selected takes a second click.
+      (x) => { if (x.of("decision-action").length === 0) x.stdin.type(clickPanel(x, "Prune plan")); },
+      h.waitUntil((x) => x.of("decision-action").length > 0, "decision action"),
+    );
+    return h;
+  };
+  const hostLog = (h: Harness): string[] => [...h.fleet.hosts.values()].flatMap((host) => host.log);
+
+  it("shows a markdown file of the journal repository in the read-only view", async () => {
+    const h = decisionStation((home) => {
+      const path = join(home, "src", "h2a", "docs", "orchard.md");
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, "# Orchard pruning\n\nPrune the hedge first.\n");
+      return { dossierLink: path, journalOfRecord: join(home, "src", "h2a", ".track") };
+    });
+    h.step(
+      h.waitUntil((x) => plain(x.stdout.text()).includes("Prune the hedge first."), "markdown view"),
+      (x) => expect(plain(x.stdout.text())).toContain("Read-only · "),
+    );
+    expect(await h.run()).toBe(0);
+    expect(h.of("decision-action")[0]).toEqual({ type: "decision-action", outcome: "shown" });
+    expect(h.opened).toEqual([]);
+    expect(h.fleet.all().flatMap((session) => session.writes)).toEqual([]);
+  });
+
+  it("focuses the live asker of a question row, without a takeover", async () => {
+    const h = decisionStation(() => ({ kind: "question", sessionId: "h2a-conductor" }));
+    h.step(h.waitUntil((x) => x.displayed().includes("h2a-conductor"), "asker displayed"));
+    expect(await h.run()).toBe(0);
+    expect(h.of("decision-action")[0]).toEqual({ type: "decision-action", outcome: "focused" });
+    expect(hostLog(h)).toContain("acquire:h2a-conductor");
+    expect(hostLog(h).filter((entry) => entry.includes("takeover"))).toEqual([]);
+  });
+
+  it.each([
+    ["a row with no target", {}, "running", "no-target", "Nothing to open for this row"],
+    ["a question whose asker failed", { kind: "question", sessionId: "h2a-conductor" }, "failed", "asker-ended", "Refused: asker-ended · Prune plan"],
+    ["a question whose asker is unknown", { kind: "question", sessionId: "h2a-conductor" }, "unknown", "asker-ended", "Refused: asker-ended · Prune plan"],
+  ] as const)("names the refusal on a card for %s", async (_name, row, asker, reason, card) => {
+    const h = decisionStation(() => row, asker);
+    h.step(h.waitUntil((x) => squashed(x.stdout.text()).includes(card), "refusal card"));
+    expect(await h.run()).toBe(0);
+    expect(h.of("decision-action")[0]).toEqual({ type: "decision-action", outcome: "refused", reason });
+    expect(h.displayed()).not.toContain("h2a-conductor");
+    expect(hostLog(h)).not.toContain("acquire:h2a-conductor");
+    expect(h.opened).toEqual([]);
+  });
+
+  it("opens a dossier on a host of H2A_PANE_DOSSIER_HOSTS, whatever the case it is written in", async () => {
+    const h = decisionStation(() => ({ dossierLink: "https://docs.example.invalid/orchard" }), "running",
+      { ...process.env, H2A_PANE_DOSSIER_HOSTS: " Docs.Example.INVALID ,, " });
+    expect(await h.run()).toBe(0);
+    expect(h.of("decision-action")[0]).toEqual({ type: "decision-action", outcome: "opened" });
+    expect(h.opened).toEqual(["https://docs.example.invalid/orchard"]);
   });
 });
 
