@@ -2,6 +2,8 @@
  * TEST-ONLY fake site peer for the pilot link (`pane-link/1`), outside `dist/`: it keeps the frames it received, an intent
  * queue and the settlements. `createIntent` stands for the web route group: a method of the fake, not a frame.
  */
+import { createServer } from "node:http";
+
 export const FAKE_LINK_FRAME_TYPES = ["claim", "screen", "settle", "snapshot", "turns"];
 export function createFakeLinkPeer() {
   const state = { frames: [], queue: [], claimed: [], settled: new Map(), closed: false };
@@ -14,4 +16,25 @@ export function createFakeLinkPeer() {
     return { ok: true, cursor: String(state.claimed.length), intents: state.queue.splice(0) };
   };
   return { state, transport: { exchange, close: async () => { state.closed = true; } }, createIntent: (intent) => void state.queue.push(intent) };
+}
+
+/**
+ * Binds the fake peer to a loopback HTTP server that mounts the station route group only: one POST path per frame type,
+ * the bearer checked, 404 for anything else. `faults` holds the statuses to answer first, 307 pointing at the web group.
+ */
+export async function listenFakeLinkPeer(peer, bearer) {
+  const requests = [];
+  const faults = [];
+  const server = createServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    requests.push({ method: req.method, url: req.url, authorization: req.headers.authorization });
+    const known = req.method === "POST" && FAKE_LINK_FRAME_TYPES.some((type) => req.url === `/api/v1/pane/link/v1/station/${type}`);
+    const status = faults.shift() ?? (!known ? 404 : req.headers.authorization !== `Bearer ${bearer}` ? 401 : 200);
+    res.writeHead(status, status === 307 ? { location: "/api/v1/pane/link/v1/web/intents" } : { "content-type": "application/json" });
+    res.end(status === 200 ? JSON.stringify(await peer.transport.exchange(JSON.parse(raw))) : "not json");
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const close = () => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); });
+  return { requests, faults, origin: `http://127.0.0.1:${server.address().port}`, close };
 }
