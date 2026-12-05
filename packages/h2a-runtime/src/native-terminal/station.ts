@@ -3342,14 +3342,10 @@ class Station {
         this.#humanActivatedLine = true;
         this.#relaunchFromRow(action.key);
       } else if (action.type === "open-link" || action.type === "activate-decision") {
-        // The snapshot row, never a rebuilt literal: `sessionId` and `kind` are
-        // the identity a CLI question needs to reach its asker.
         const rows = this.#rawSnapshot?.decisions ?? [];
-        if (action.type === "open-link") {
-          this.#runDecision(rows.find((row) => row.dossierLink === action.target) ?? { dossierLink: action.target });
-        } else {
-          this.#runDecision(rows.find((row) => row.id === action.decisionId) ?? {});
-        }
+        this.#runDecision(action.type === "open-link"
+          ? rows.find((row) => row.dossierLink === action.target) ?? { dossierLink: action.target }
+          : rows.find((row) => row.id === action.decisionId) ?? {});
       }
     }
     for (const mouse of handled.forwardedMouse ?? []) {
@@ -5906,10 +5902,12 @@ class Station {
     // Checked again at the click: a row of a failed or unknown session is no live asker.
     const live = this.#rawSnapshot?.workspaces.some((ws) => ws.sessions.some((session) =>
       session.id === row.sessionId && session.status !== "failed" && session.status !== "unknown"));
-    const hosts = [...new Set(((this.#options.panel?.env ?? process.env).H2A_PANE_DOSSIER_HOSTS ?? "")
-      .split(",").map((host) => host.trim().toLowerCase()).filter(Boolean))];
+    const hosts = ((this.#options.panel?.env ?? process.env).H2A_PANE_DOSSIER_HOSTS ?? "").split(",")
+      .map((host) => host.trim().toLowerCase()).filter(Boolean);
+    // A question keeps its asker as the target: `chat:` is a link the pane cannot
+    // open, so reading it first would answer a question with `unresolved-ref`.
     const run = runDecisionAction(decisionTargetOf(
-      { ref: row.dossierLink, question: row.kind === "question", liveAsker: live ? row.sessionId : undefined },
+      { ref: row.kind === "question" ? undefined : row.dossierLink, question: row.kind === "question", liveAsker: live ? row.sessionId : undefined },
       { roots: root ? [root] : [], hosts: ["claude.ai", ...hosts], realpath: real },
     ), {
       view: (path) => {
@@ -6363,7 +6361,7 @@ class Station {
       if (holder === undefined || holder === null) continue;
       if (holder.pid === this.#pid && holder.tty === this.#tty) continue;
       const pid = holder.pid === null ? "unknown" : String(holder.pid);
-      const key = `${pid}\u0000${holder.tty}`;
+      const key = `${pid} ${holder.tty}`;
       const known = pairs.get(key);
       if (known !== undefined) known.count += 1;
       else pairs.set(key, { count: 1, pid, tty: holder.tty });
