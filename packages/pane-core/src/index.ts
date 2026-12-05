@@ -1,0 +1,2 @@
+/** `@sentropic/pane-core`: the root export is pure and browser-safe, one copy for both hosts. */
+export * from "./schema.js";

@@ -290,6 +290,7 @@ function countTestTsFiles(root) {
   let underRuntimeSrc = 0
   let underTrackSrc = 0
   let underAgentStatsTests = 0
+  let underPaneCoreSrc = 0
   const walk = (dir, rel) => {
     let entries
     try {
@@ -306,11 +307,12 @@ function countTestTsFiles(root) {
         if (rel.startsWith('packages/h2a-runtime/src/')) underRuntimeSrc += 1
         if (rel.startsWith('packages/track/src/')) underTrackSrc += 1
         if (rel.startsWith('packages/agent-stats/tests/')) underAgentStatsTests += 1
+        if (rel.startsWith('packages/pane-core/src/')) underPaneCoreSrc += 1
       }
     }
   }
   walk(root, '')
-  return { total, underRuntimeSrc, underTrackSrc, underAgentStatsTests }
+  return { total, underRuntimeSrc, underTrackSrc, underAgentStatsTests, underPaneCoreSrc }
 }
 
 /**
@@ -329,8 +331,8 @@ export function describeScope() {
   } catch {
     ran = 0
   }
-  const { total, underRuntimeSrc, underTrackSrc, underAgentStatsTests } = countTestTsFiles(REPO_ROOT)
-  const notRun = Math.max(total - underRuntimeSrc - underTrackSrc - underAgentStatsTests, 0)
+  const { total, underRuntimeSrc, underTrackSrc, underAgentStatsTests, underPaneCoreSrc } = countTestTsFiles(REPO_ROOT)
+  const notRun = Math.max(total - underRuntimeSrc - underTrackSrc - underAgentStatsTests - underPaneCoreSrc, 0)
   let focusSpecs = 0
   try {
     focusSpecs = readdirSync(join(REPO_ROOT, 'packages', 'focus', 'tests'), { withFileTypes: true })
@@ -345,6 +347,7 @@ export function describeScope() {
     `${underRuntimeSrc} *.test.ts files under packages/h2a-runtime/src, via the h2a-runtime step\n` +
     `    ran         ${underTrackSrc} *.test.ts files under packages/track/src, via the Track vitest suite\n` +
     `    ran         ${underAgentStatsTests} *.test.ts files under packages/agent-stats/tests, via the AgentStats vitest suite\n` +
+    `    ran         ${underPaneCoreSrc} *.test.ts files under packages/pane-core/src, via the PaneCore vitest suite\n` +
     `    ran         ${focusSpecs} *.spec.ts files under packages/focus/tests, via the Focus vitest suite\n` +
     `    NOT run     ${notRun} *.test.ts files elsewhere in the tree\n` +
     '    h2a-runtime tsconfig still excludes every *.test.ts from type-checking;\n' +
