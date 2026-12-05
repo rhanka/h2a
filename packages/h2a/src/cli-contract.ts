@@ -889,11 +889,11 @@ export const H2A_CLI_VERB_CONTRACTS: readonly H2ACliVerbContract[] = [
   {
     verb: "org provision",
     outputShape: "action",
-    exitCodes: [0, 1, 3],
-    requiredFlags: [],
-    optionalFlags: ["file", "root", "by"],
+    exitCodes: [0, 1, 2, 3],
+    requiredFlags: ["ratified"],
+    optionalFlags: ["file", "root"],
     description:
-      "Apply a (ratified) org manifest to the live estate — **reconcile keyed-only**: for each declared instance already registered, append role/scope membership **grants** (append-only `org-membership.jsonl`, DEC-078-style; never a registration rewrite; idempotent). A declared-but-unregistered instance is reported under `pending` (needs key + register), never auto-stubbed. Returns `{ ok, scope, applied, unchanged, pending }`. Refuses an invalid manifest (exit 1), exit 3 if unreadable. EVO-7, DEC-109."
+      "Apply a ratified org manifest to the live estate — **reconcile keyed-only**: for each declared instance already registered, append role/scope membership **grants** (append-only `org-membership.jsonl`, DEC-078-style; never a registration rewrite; idempotent). FAIL-CLOSED (S2): a grant is accepted only against a detached `--ratified <json>` `org-ratified` envelope signed by an already-registered, non-offboarded PRINCIPAL whose active key verifies the canonical bytes; the manifest carried by that envelope must declare the granter's instance/role/scope (and canonical-equal `--file` when given). Each row records `by`, `ratifiedId`, `ratifiedHash`. No private key is ever passed here — custody stays external (vault / `CustodySigningPort`). A declared-but-unregistered instance is reported under `pending` (needs key + register), never auto-stubbed. Returns `{ ok, scope, applied, unchanged, pending }`. Refuses an invalid manifest or a drifted `--file` (exit 1), an unverified / non-PRINCIPAL ratification (exit 2), exit 3 if unreadable. EVO-7, DEC-109, S2."
   },
   {
     verb: "coach propose",
@@ -911,7 +911,7 @@ export const H2A_CLI_VERB_CONTRACTS: readonly H2ACliVerbContract[] = [
     requiredFlags: ["as", "private-key"],
     optionalFlags: ["file", "role", "scope", "deliver", "root"],
     description:
-      "The PRINCIPAL ratifies a proposed org: emits the `org-ratified` envelope for a valid manifest, ed25519-signed with `--private-key` as `--as` (`--role`, default PRINCIPAL; `--scope`, default the manifest scope) — verifiable with the standard `verifyEnvelopeSignature`. `--deliver` drops it into each declared instance's inbox. Refuses an invalid manifest (exit 1). Provision it with `h2a org provision`. EVO-7, DEC-109."
+      "The PRINCIPAL ratifies a proposed org: emits the detached `org-ratified` envelope for a valid manifest, ed25519-signed with `--private-key` as `--as` (`--role` is **locked to PRINCIPAL** — no other role may ratify; `--scope`, default the manifest scope) — verifiable with the standard `verifyEnvelopeSignature`. `--deliver` drops it into each declared instance's inbox. Refuses an invalid manifest or any non-PRINCIPAL `--role` (exit 1). Provision it with `h2a org provision --ratified`. EVO-7, DEC-109, S2."
   },
   {
     verb: "blockage raise",

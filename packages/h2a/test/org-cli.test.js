@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
 import { runCli } from "../dist/index.js";
-import { verifyEnvelopeSignature } from "@sentropic/h2a";
+import { signEnvelope, verifyEnvelopeSignature } from "@sentropic/h2a";
 
 function run(argv) {
   let stdout = "";
@@ -179,6 +179,78 @@ instances:
     scopes: [org:acme]
 `;
 
+// The same manifest `PROVISION` parses to — so a hand-crafted envelope isolates
+// the signature/authority guard instead of tripping the `--file` drift check.
+const FULL_MANIFEST = {
+  scope: "org:acme",
+  instances: [
+    { instance: "claude:lead", role: "PRINCIPAL", scopes: ["org:acme", "org:acme/ops"] },
+    { instance: "codex:dev-1", role: "AGENTS", scopes: ["org:acme"] }
+  ]
+};
+
+// S2: a membership grant is accepted ONLY against a detached PRINCIPAL-signed
+// `org-ratified` envelope. These helpers mint a REAL one (throwaway keys, per
+// test run) — never a bypass.
+function principalKey(instance = "claude:lead") {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  return {
+    instance,
+    publicPem: publicKey.export({ format: "pem", type: "spki" }).toString(),
+    privatePem: privateKey.export({ format: "pem", type: "pkcs8" }).toString()
+  };
+}
+
+function registerPrincipal(root, key, { roles = ["PRINCIPAL"], scopes = ["org:acme"] } = {}) {
+  const reg = {
+    id: `reg-${key.instance.replace(/[^a-z0-9]+/gi, "-")}`,
+    instance: key.instance,
+    roles,
+    scopes,
+    capabilities: [],
+    endpoints: [],
+    publicKeys: [key.publicPem],
+    acceptedPolicies: [],
+    createdAt: "2026-05-29T00:00:00.000Z"
+  };
+  return run(["register", "--root", root, "--json", JSON.stringify(reg)]);
+}
+
+function ratify(dir, manifestFile, key) {
+  const out = run(["coach", "ratify", "--file", manifestFile, "--as", key.instance, "--private-key", writeKey(dir, key)]);
+  assert.equal(out.rc, 0, out.stderr);
+  return out.stdout;
+}
+
+function writeKey(dir, key) {
+  const path = join(dir, `${key.instance.replace(/[^a-z0-9]+/gi, "-")}.pem`);
+  writeFileSync(path, key.privatePem, "utf8");
+  return path;
+}
+
+/** A provision fixture: temp dir + PROVISION on disk + an initialised store. */
+function fixture(init) {
+  const dir = mkdtempSync(join(tmpdir(), "h2a-org-"));
+  const file = join(dir, "provision.h2a.yaml");
+  const root = join(dir, ".h2a");
+  writeFileSync(file, PROVISION, "utf8");
+  run(["init", "--root", root]);
+  return { dir, file, root, ...(init?.(root) ?? {}) };
+}
+
+/** `org provision` on a fixture, applying `payload` as the `--ratified` envelope. */
+function provision({ dir, file, root }, payload) {
+  const ratifiedPath = join(dir, "ratified.json");
+  writeFileSync(ratifiedPath, JSON.stringify(payload), "utf8");
+  return run(["org", "provision", "--root", root, "--file", file, "--ratified", ratifiedPath]);
+}
+
+/** A structurally valid `org-ratified` envelope (signature deliberately absent). */
+function ratifiedEnvelope(actor) {
+  return { id: "org-test", protocol: "sentropic.h2a", version: "0.1.0", type: "event",
+    createdAt: "2026-05-29T00:00:00.000Z", actor, body: { kind: "org-ratified", manifest: FULL_MANIFEST } };
+}
+
 test("org provision → grants for keyed instances, pending for unregistered, idempotent", () => {
   const dir = mkdtempSync(join(tmpdir(), "h2a-org-"));
   const file = join(dir, "provision.h2a.yaml");
@@ -187,20 +259,13 @@ test("org provision → grants for keyed instances, pending for unregistered, id
   try {
     run(["init", "--root", root]);
     // register only claude:lead, with a subset of its declared scopes
-    const reg = {
-      id: "reg-lead",
-      instance: "claude:lead",
-      roles: ["PRINCIPAL"],
-      scopes: ["org:acme"],
-      capabilities: [],
-      endpoints: [],
-      publicKeys: [],
-      acceptedPolicies: [],
-      createdAt: "2026-05-29T00:00:00.000Z"
-    };
-    assert.equal(run(["register", "--root", root, "--json", JSON.stringify(reg)]).rc, 0);
+    const lead = principalKey();
+    assert.equal(registerPrincipal(root, lead).rc, 0);
+    const ratified = ratify(dir, file, lead);
+    const ratifiedFile = join(dir, "ratified.json");
+    writeFileSync(ratifiedFile, ratified, "utf8");
 
-    const p = run(["org", "provision", "--root", root, "--file", file]);
+    const p = run(["org", "provision", "--root", root, "--file", file, "--ratified", ratifiedFile]);
     assert.equal(p.rc, 0, p.stderr);
     const out = JSON.parse(p.stdout);
     assert.equal(out.ok, true);
@@ -217,12 +282,109 @@ test("org provision → grants for keyed instances, pending for unregistered, id
     assert.equal(diff.missing[0].instance, "codex:dev-1");
 
     // idempotent: re-provision grants nothing new
-    const again = JSON.parse(run(["org", "provision", "--root", root, "--file", file]).stdout);
+    const again = JSON.parse(run(["org", "provision", "--root", root, "--file", file, "--ratified", ratifiedFile]).stdout);
     assert.equal(again.applied.length, 0);
     assert.ok(again.unchanged.includes("claude:lead"));
     assert.equal(again.pending.length, 1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("org provision → provenance (by, ratifiedId, ratifiedHash) is recorded on the grant (S2)", () => {
+  const f = fixture((root) => ({ lead: principalKey() }));
+  try {
+    registerPrincipal(f.root, f.lead);
+    const envelope = JSON.parse(ratify(f.dir, f.file, f.lead));
+    const p = provision(f, envelope);
+    assert.equal(p.rc, 0, p.stderr);
+    const rows = readFileSync(join(f.root, "registry", "org-membership.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].by, "claude:lead");
+    assert.equal(rows[0].ratifiedId, envelope.id);
+    assert.match(rows[0].ratifiedHash, /^sha256:[0-9a-f]{64}$/);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test("org provision → refuses without --ratified (exit 1, no grant)", () => {
+  const f = fixture();
+  try {
+    const p = run(["org", "provision", "--root", f.root, "--file", f.file]);
+    assert.equal(p.rc, 1);
+    assert.match(p.stderr, /--ratified/);
+    assert.equal(existsSync(join(f.root, "registry", "org-membership.jsonl")), false);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test("org provision → refuses a non-PRINCIPAL ratifier (exit 2, no grant)", () => {
+  // The grant TARGET must be registered, else the loop never reaches the gate.
+  const f = fixture((root) => ({ target: registerPrincipal(root, principalKey("claude:lead")) }));
+  try {
+    assert.equal(f.target.rc, 0, f.target.stderr);
+    const coach = principalKey("claude:coach");
+    registerPrincipal(f.root, coach, { roles: ["CONDUCTOR"] });
+    // `coach ratify` is locked to PRINCIPAL: the role is not a caller choice.
+    const forced = run(["coach", "ratify", "--file", f.file, "--as", coach.instance,
+      "--role", "EXECUTIF", "--private-key", writeKey(f.dir, coach)]);
+    assert.equal(forced.rc, 1);
+    assert.match(forced.stderr, /must be PRINCIPAL/);
+    // A hand-signed CONDUCTOR ratification is refused by the store gate too.
+    const forged = signEnvelope(ratifiedEnvelope({ instance: coach.instance, role: "CONDUCTOR", scope: "org:acme" }),
+      { by: coach.instance, privateKeyPem: coach.privatePem });
+    const p = provision(f, forged);
+    assert.equal(p.rc, 2);
+    assert.match(p.stderr, /not-principal/);
+    assert.equal(existsSync(join(f.root, "registry", "org-membership.jsonl")), false);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test("org provision → refuses an unsigned, revoked or drifted ratification (exit 2 or 1)", () => {
+  const f = fixture((root) => ({ lead: principalKey() }));
+  try {
+    registerPrincipal(f.root, f.lead);
+    // (a) structurally valid but unsigned
+    const a = provision(f, ratifiedEnvelope({ instance: f.lead.instance, role: "PRINCIPAL", scope: "org:acme" }));
+    assert.equal(a.rc, 2);
+    assert.match(a.stderr, /unsigned/);
+
+    // (b) correctly signed, but the signer's key has since been revoked
+    const envelope = JSON.parse(ratify(f.dir, f.file, f.lead));
+    const pubPath = join(f.dir, "lead.pub.pem");
+    writeFileSync(pubPath, f.lead.publicPem, "utf8");
+    assert.equal(run(["keys", "revoke", "--root", f.root, "--instance", f.lead.instance, "--public-key", pubPath]).rc, 0);
+    const b = provision(f, envelope);
+    assert.equal(b.rc, 2);
+    assert.match(b.stderr, /unsigned/);
+
+    // (c) --file drifted away from the ratified manifest
+    writeFileSync(f.file, PROVISION.replace("org:acme/ops", "org:acme/other"), "utf8");
+    const c = provision(f, envelope);
+    assert.equal(c.rc, 1);
+    assert.match(c.stderr, /drift/);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test("grantOrgMembership → unsigned call throws (fail-closed, S2)", async () => {
+  const f = fixture((root) => ({ lead: registerPrincipal(root, principalKey()) }));
+  try {
+    assert.equal(f.lead.rc, 0, f.lead.stderr);
+    const { createLocalStore } = await import("../dist/runtime/local-files/index.js");
+    const store = createLocalStore({ root: f.root });
+    assert.throws(
+      () => store.grantOrgMembership({ instance: "claude:lead", role: "PRINCIPAL", scope: "org:acme", at: new Date().toISOString() }, undefined),
+      /org-membership-unsigned/
+    );
+    assert.deepEqual(store.listOrgMembership(), []);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
   }
 });
 
@@ -233,24 +395,15 @@ test("discover --scope reflects a provisioned grant (effective-view gating)", ()
   writeFileSync(file, PROVISION, "utf8"); // claude:lead declared in org:acme + org:acme/ops
   try {
     run(["init", "--root", root]);
-    const reg = {
-      id: "reg-lead",
-      instance: "claude:lead",
-      roles: ["PRINCIPAL"],
-      scopes: ["org:acme"],
-      capabilities: [],
-      endpoints: [],
-      publicKeys: [],
-      acceptedPolicies: [],
-      createdAt: "2026-05-29T00:00:00.000Z"
-    };
-    run(["register", "--root", root, "--json", JSON.stringify(reg)]);
+    const lead = principalKey();
+    registerPrincipal(root, lead);
 
     // before provisioning: not a member of org:acme/ops
     const before = JSON.parse(run(["discover", "--root", root, "--scope", "org:acme/ops"]).stdout);
     assert.equal(before.length, 0);
 
-    run(["org", "provision", "--root", root, "--file", file]);
+    writeFileSync(join(dir, "ratified.json"), ratify(dir, file, lead), "utf8");
+    run(["org", "provision", "--root", root, "--file", file, "--ratified", join(dir, "ratified.json")]);
 
     // after provisioning: the grant makes it discoverable in the granted scope
     const after = JSON.parse(run(["discover", "--root", root, "--scope", "org:acme/ops"]).stdout);

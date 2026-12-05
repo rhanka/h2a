@@ -52,6 +52,7 @@ import { derivePostureConfiance as derivePostureConfianceCore } from "../../conf
 import { isH2AEnvelope, validateH2AEnvelope } from "../../envelope.js";
 import { validateSubagentBinding } from "../../subagents.js";
 import { verifyCanonical } from "../../signature.js";
+import { verifyOrgRatification } from "../../org.js";
 
 import { MCP_IDENTITY_TIMEOUT_MS } from '../mcp/identity-state.js';
 
@@ -112,6 +113,13 @@ export interface CreateLocalStoreOptions {
    *   shared ReadWriteMany store (Scenario B of DEC-056). No PID assumption.
    */
   lockMode?: "pid" | "lease";
+  /**
+   * S2: resolves the ACTIVE (added − revoked) ed25519 public keys of the
+   * PRINCIPAL whose detached `org-ratified` envelope authorizes a membership
+   * grant. Defaults to this store's `listInstanceKeys`; a cluster-mesh custody
+   * directory wires in here without a contract change.
+   */
+  resolvePrincipalPublicKeys?: (instance: string) => string[];
   /**
    * Lease duration (ms) when `lockMode === "lease"`. Must exceed the longest
    * critical section plus inter-host clock skew. Default 30000.
@@ -212,7 +220,7 @@ export interface LocalStore {
   listKeyEvents(): H2AKeyEvent[];
   revokeInstanceKey(instanceId: string, publicKeyPem: string): void;
   /** DEC-109 org provisioning: append a role/scope membership grant (keyed-only). */
-  grantOrgMembership(grant: H2AOrgMembershipGrant): void;
+  grantOrgMembership(grant: H2AOrgMembershipGrant, ratified: unknown): void;
   listOrgMembership(): H2AOrgMembershipGrant[];
   offboardInstance(instanceId: string, reason?: string): H2AOffboardTombstone;
   listOffboards(): H2AOffboardTombstone[];
@@ -956,7 +964,9 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
   // registration PLUS keys added to the keyring, MINUS any revoked. Derived
   // from append-only sources so a rotation never rewrites a registration.
   function listInstanceKeys(instanceId: string): string[] {
-    const fromRegistration = findInstance(instanceId)?.publicKeys ?? [];
+    const registrationKeys = listInstances()
+      .filter((r) => r.instance === instanceId)
+      .flatMap((r) => r.publicKeys ?? []);
     const indexed = lookupLaunchRows<H2AKeyEvent>(paths.keys, "keys", launchLookupKey(instanceId));
     const events = indexed
       ? indexed.filter((e) => e.instance === instanceId)
@@ -965,7 +975,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
       events.filter((e) => e.type === "revoked").map((e) => e.publicKey)
     );
     const active = new Set<string>();
-    for (const pem of fromRegistration) active.add(pem);
+    for (const pem of registrationKeys) active.add(pem);
     for (const e of events) {
       if (e.type === "added") active.add(e.publicKey);
     }
@@ -1029,14 +1039,45 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     return readJsonl<H2AOrgMembershipGrant>(paths.orgMembership);
   }
 
-  function grantOrgMembership(grant: H2AOrgMembershipGrant): void {
+  // S2 (fail-closed): a membership grant escalates the target into CONTROL /
+  // PRINCIPAL in live MCP gates, so it is accepted ONLY against a detached
+  // `org-ratified` envelope signed by an already-registered, non-offboarded
+  // PRINCIPAL. Any unsigned grant throws — there is no bypass path.
+  function grantOrgMembership(grant: H2AOrgMembershipGrant, ratified: unknown): void {
     lock(
       registryLock,
       () => {
+        if (ratified === undefined) {
+          throw new Error("org-membership-unsigned: a detached org-ratified envelope is required");
+        }
         if (!listInstances().some((r) => r.instance === grant.instance)) {
           throw new Error(`Instance not registered: ${grant.instance}`);
         }
-        appendJsonl(paths.orgMembership, grant);
+        const actor = isH2AEnvelope(ratified) ? ratified.actor?.instance : undefined;
+        const registrations = listInstances().filter((r) => r.instance === actor);
+        const resolved = verifyOrgRatification(ratified, {
+          registered: registrations.length > 0,
+          registeredRoles: registrations.flatMap((r) => r.roles),
+          offboarded: listOffboards().some((o) => o.instance === actor),
+          principalPublicKeys: (options.resolvePrincipalPublicKeys ?? listInstanceKeys)(
+            actor ?? ""
+          )
+        });
+        if (!resolved.ok) {
+          throw new Error(`org-ratification-refused: ${resolved.reason}`);
+        }
+        const declared = resolved.manifest.instances.find(
+          (i) => i.instance === grant.instance && i.role === grant.role && i.scopes.includes(grant.scope)
+        );
+        if (!declared) {
+          throw new Error("org-ratification-mismatch: grant is not declared by the ratified manifest");
+        }
+        appendJsonl(paths.orgMembership, {
+          ...grant,
+          by: resolved.actor,
+          ratifiedId: resolved.id,
+          ratifiedHash: resolved.hash
+        });
       },
       lockOpts
     );
