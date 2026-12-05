@@ -262,16 +262,21 @@ function servesMcp(a, command, context) {
     { jsonrpc: '2.0', method: 'notifications/initialized' },
     { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
   ].map(JSON.stringify).join('\n') + '\n';
+  const started = Date.now();
   const result = spawnSync(command[0], command.slice(1), { ...context, input,
     encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL', maxBuffer: 2 * 1024 ** 2 });
-  if (result.error || result.status !== 0) return false;
+  // A silent false hides whether the server was refused, slow or wrong: say which.
+  const explain = why => process.stderr.write('[cleanse-mcp-probe] ' + JSON.stringify({ why, command, elapsedMs: Date.now() - started,
+    status: result.status, signal: result.signal, error: result.error?.code, stderr: String(result.stderr ?? '').slice(-600),
+    stdout: String(result.stdout ?? '').slice(0, 200) }) + '\n');
+  if (result.error || result.status !== 0) { explain('exit'); return false; }
   try {
     const messages = result.stdout.trim().split('\n').map(JSON.parse);
     const init = messages.find(m => m.id === 1)?.result, tools = messages.find(m => m.id === 2)?.result?.tools;
     return init?.serverInfo?.name === '@sentropic/h2a' && init.serverInfo.version === a.version &&
       Array.isArray(tools) && tools.every(t => typeof t.name === 'string') && tools.some(t => t.name.startsWith('h2a_'))
-      ? tools.map(t => t.name) : undefined;
-  } catch { return undefined; }
+      ? tools.map(t => t.name) : (explain('answer'), undefined);
+  } catch { explain('parse'); return undefined; }
 }
 
 // Parse only literal argv: do not execute shell syntax, comments or wrappers.
