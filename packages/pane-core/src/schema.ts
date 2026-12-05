@@ -33,6 +33,9 @@ export type PaneDecisionV1 = Readonly<{ ref: string; sessionRef?: string | undef
 export type PaneSnapshotV1 = Readonly<{
   schemaVersion: number; tier: PaneTier; generatedAt: number; sessions: readonly PaneSessionV1[]; decisions?: readonly PaneDecisionV1[] | undefined;
 }>;
+/** What a renderer sends back: the ref of a row, never a target. */
+export type PaneIntentV1 = Readonly<{ schemaVersion: number }
+  & ({ kind: "activate-decision"; decisionRef: string } | { kind: "focus-session"; sessionRef: string })>;
 /** `readOnly`: written by a higher schema version, so the reader draws it and sends no intent. */
 export type PaneSnapshotRead = Readonly<{ ok: true; snapshot: PaneSnapshotV1; readOnly: boolean } | { ok: false; reason: string }>;
 
