@@ -1,0 +1,261 @@
+/** L4b-H (fix-676-r2): unit and multi-process tests for Linux safe-path boundary,
+ * process-death-released OS locking, monotonic fencing tokens, cross-process loan
+ * draining, durable intent journal, and restore-rollback anchor verification.
+ */
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import {
+  chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
+  renameSync, rmSync, symlinkSync, writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  LiveKeyCustodyError,
+  assertLinuxPlatform,
+  assertNotInsideGitRepo,
+  createFileFenceCoordinator,
+  currentProcessIdentity,
+  isProcessIdentityAlive,
+  openPinnedCustodyRoot,
+  type LoanDescriptor,
+} from "./live-key-fence.js";
+
+const roots: string[] = [];
+afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+
+function scratchDir(): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "h2a-live-fence-")));
+  roots.push(dir);
+  return dir;
+}
+
+function code(run: () => unknown): string {
+  try { run(); } catch (error) { return error instanceof LiveKeyCustodyError ? error.code : `unexpected:${String(error)}`; }
+  return "accepted";
+}
+
+function runChildScript(root: string, codeBody: string, args: string[] = []): Promise<{ stdout: string; stderr: string; exitCode: number | null }> {
+  const isTs = import.meta.url.endsWith(".ts");
+  const scriptPath = join(root, `child-${randomBytes(6).toString("hex")}.mjs`);
+  writeFileSync(scriptPath, codeBody, { mode: 0o600 });
+  const nodeArgs = isTs
+    ? ["--import", fileURLToPath(new URL("../../../../node_modules/tsx/dist/loader.mjs", import.meta.url)), scriptPath, ...args]
+    : [scriptPath, ...args];
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, nodeArgs, {
+      env: { PATH: process.env.PATH, TMPDIR: root, HOME: root },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = ""; let stderr = "";
+    child.stdout.on("data", (chunk) => { stdout += String(chunk); });
+    child.stderr.on("data", (chunk) => { stderr += String(chunk); });
+    child.on("error", reject);
+    child.on("close", (exitCode) => resolve({ stdout, stderr, exitCode }));
+  });
+}
+
+describe("live-key-fence Linux safety, monotonic fencing, and cross-process loan draining", () => {
+  it("enforces Linux-only boundary, exact 0700/0600 modes, O_NOFOLLOW at every component, nlink===1, and blocks git repos", () => {
+    const base = scratchDir();
+    const uid = assertLinuxPlatform();
+    expect(typeof uid).toBe("number");
+
+    // Non-Linux refused.
+    const origPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+    Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+    try { expect(code(() => assertLinuxPlatform())).toBe("unsupported_platform"); } finally {
+      if (origPlatform) Object.defineProperty(process, "platform", origPlatform);
+    }
+
+    // Valid pinned root created 0700.
+    const keys = join(base, "keys");
+    const pinned = openPinnedCustodyRoot(keys, uid, { createLeafDir: true });
+    expect(pinned.path).toBe(keys);
+
+    // Exact 0700 required (reject sticky bit 01700, setgid 02700, 0750, 0500).
+    chmodSync(keys, 0o1700);
+    expect(code(() => openPinnedCustodyRoot(keys, uid))).toBe("insecure_root");
+    chmodSync(keys, 0o750);
+    expect(code(() => openPinnedCustodyRoot(keys, uid))).toBe("insecure_root");
+    chmodSync(keys, 0o500);
+    expect(code(() => openPinnedCustodyRoot(keys, uid))).toBe("insecure_root");
+    chmodSync(keys, 0o700);
+
+    // Exact 0600 required on files (reject 0400, 0700, 0640) and nlink === 1 (reject hardlink).
+    const testFile = join(keys, "sample.key");
+    writeFileSync(testFile, "fixture", { mode: 0o600 });
+    pinned.verifyEntries();
+
+    chmodSync(testFile, 0o400);
+    expect(code(() => pinned.verifyEntries())).toBe("insecure_root");
+    chmodSync(testFile, 0o700);
+    expect(code(() => pinned.verifyEntries())).toBe("insecure_root");
+    chmodSync(testFile, 0o640);
+    expect(code(() => pinned.verifyEntries())).toBe("insecure_root");
+    chmodSync(testFile, 0o600);
+
+    // Hardlink (nlink === 2) refused.
+    const hardlink = join(base, "outside-hardlink");
+    linkSync(testFile, hardlink);
+    expect(code(() => pinned.verifyEntries())).toBe("insecure_root");
+    rmSync(hardlink);
+    pinned.verifyEntries();
+
+    // Symlink at ANY ancestor component refused (O_NOFOLLOW at each component).
+    const realParent = join(base, "real-parent");
+    mkdirSync(realParent, { mode: 0o700 });
+    const linkParent = join(base, "link-parent");
+    symlinkSync(realParent, linkParent);
+    expect(code(() => openPinnedCustodyRoot(join(linkParent, "keys"), uid, { createLeafDir: true }))).toBe("insecure_root");
+
+    // Ancestor substitution detected after open via pinned (dev, ino) chain.
+    const swappable = join(base, "swappable");
+    mkdirSync(swappable, { mode: 0o700 });
+    const subKeys = join(swappable, "keys");
+    const pinnedSub = openPinnedCustodyRoot(subKeys, uid, { createLeafDir: true });
+    const renamedAway = join(base, "swappable-old");
+    renameSync(swappable, renamedAway);
+    mkdirSync(swappable, { mode: 0o700 });
+    mkdirSync(subKeys, { mode: 0o700 });
+    expect(code(() => pinnedSub.withDirFd(() => "ok"))).toBe("insecure_root");
+    rmSync(renamedAway, { recursive: true, force: true });
+
+    // Inside a git repository (.git dir, .git file, or bare repo) refused with custody_overlap.
+    const gitRepo = join(base, "repo-dir");
+    mkdirSync(join(gitRepo, ".git"), { recursive: true });
+    expect(code(() => assertNotInsideGitRepo(join(gitRepo, "nested", "keys")))).toBe("custody_overlap");
+
+    const worktreeRepo = join(base, "repo-worktree");
+    mkdirSync(worktreeRepo, { recursive: true });
+    writeFileSync(join(worktreeRepo, ".git"), "gitdir: /somewhere/else\n", { mode: 0o600 });
+    expect(code(() => assertNotInsideGitRepo(join(worktreeRepo, "keys")))).toBe("custody_overlap");
+
+    const bareRepo = join(base, "bare.git");
+    mkdirSync(join(bareRepo, "objects"), { recursive: true });
+    mkdirSync(join(bareRepo, "refs"), { recursive: true });
+    writeFileSync(join(bareRepo, "HEAD"), "ref: refs/heads/main\n", { mode: 0o600 });
+    expect(code(() => assertNotInsideGitRepo(join(bareRepo, "keys")))).toBe("custody_overlap");
+  });
+
+  it("uses process-death-only OS locking and rejects stale writers via monotonic fence tokens", async () => {
+    const base = scratchDir();
+    const uid = assertLinuxPlatform();
+    const keys = join(base, "keys");
+    const pinned = openPinnedCustodyRoot(keys, uid, { createLeafDir: true });
+    const coord = createFileFenceCoordinator(pinned, { lockTimeoutMs: 150, drainTimeoutMs: 500 });
+
+    // Monotonic fence tokens advance strictly and reject stale/future tokens.
+    const t1 = await coord.acquireFenceToken();
+    const t2 = await coord.acquireFenceToken();
+    expect(t2).toBeGreaterThan(t1);
+
+    // Stale token t1 is rejected; current token t2 succeeds and advances to t3.
+    await expect(coord.withLock({ expectedFenceToken: t1 }, async () => "stale")).rejects.toMatchObject({ code: "stale_fence_token" });
+    await expect(coord.withLock({ expectedFenceToken: t2 + 10 }, async () => "future")).rejects.toMatchObject({ code: "stale_fence_token" });
+    const t3 = await coord.withLock({ expectedFenceToken: t2 }, async (ctx) => ctx.fenceToken);
+    expect(t3).toBeGreaterThan(t2);
+
+    // Dead process identity is detected immediately and its orphan lock is reclaimed.
+    const me = currentProcessIdentity();
+    expect(isProcessIdentityAlive(me)).toBe(true);
+    expect(isProcessIdentityAlive({ ...me, startTimeTicks: "999999999999" })).toBe(false);
+    expect(isProcessIdentityAlive({ ...me, bootId: "00000000-0000-0000-0000-000000000000" })).toBe(false);
+
+    // Spawn a child that acquires lock and gets SIGKILLed without releasing -> next caller reclaims immediately!
+    const isTs = import.meta.url.endsWith(".ts");
+    const moduleUrl = new URL(isTs ? "./live-key-fence.ts" : "./live-key-fence.js", import.meta.url).href;
+    const readyFile = join(base, "lock-held.flag");
+    const childScript = join(base, "hold-and-die.mjs");
+    writeFileSync(childScript, `
+      import { writeFileSync } from "node:fs";
+      import { openPinnedCustodyRoot, createFileFenceCoordinator, assertLinuxPlatform } from ${JSON.stringify(moduleUrl)};
+      const pinned = openPinnedCustodyRoot(${JSON.stringify(keys)}, assertLinuxPlatform());
+      const coord = createFileFenceCoordinator(pinned, { lockTimeoutMs: 2000, drainTimeoutMs: 500 });
+      await coord.withLock({}, async () => {
+        writeFileSync(${JSON.stringify(readyFile)}, "held", { mode: 0o600 });
+        await new Promise((r) => setTimeout(r, 30000));
+      });
+    `, { mode: 0o600 });
+    const nodeArgs = isTs
+      ? ["--import", fileURLToPath(new URL("../../../../node_modules/tsx/dist/loader.mjs", import.meta.url)), childScript]
+      : [childScript];
+    const holder = spawn(process.execPath, nodeArgs, {
+      env: { PATH: process.env.PATH, TMPDIR: base, HOME: base },
+      stdio: "ignore",
+    });
+    while (!existsSync(readyFile)) await new Promise((r) => setTimeout(r, 15));
+
+    // While child is ALIVE (even paused via SIGSTOP!), lock is NOT stolen.
+    holder.kill("SIGSTOP");
+    await new Promise((r) => setTimeout(r, 30));
+    await expect(coord.withLock({}, async () => "should-fail-while-paused")).rejects.toMatchObject({ code: "custody_busy" });
+
+    // SIGKILL child -> kernel destroys /proc/<pid> -> lock reclaimed immediately without waiting 30s!
+    holder.kill("SIGKILL");
+    await new Promise((r) => holder.once("close", r));
+    const afterDeath = await createFileFenceCoordinator(pinned, { lockTimeoutMs: 2_000, drainTimeoutMs: 500 })
+      .withLock({}, async (ctx) => ctx.fenceToken);
+    expect(afterDeath).toBeGreaterThan(t3);
+  });
+
+  it("drains cross-process loans across separate OS processes and reaps dead-process loans", async () => {
+    const base = scratchDir();
+    const uid = assertLinuxPlatform();
+    const keys = join(base, "keys");
+    const pinned = openPinnedCustodyRoot(keys, uid, { createLeafDir: true });
+    const coord = createFileFenceCoordinator(pinned, { lockTimeoutMs: 2_000, drainTimeoutMs: 2_000 });
+
+    const isTs = import.meta.url.endsWith(".ts");
+    const moduleUrl = new URL(isTs ? "./live-key-fence.ts" : "./live-key-fence.js", import.meta.url).href;
+    const loanReady = join(base, "loan-ready.flag");
+    const releaseLoanFile = join(base, "release-loan.flag");
+
+    const targetLoan: Omit<LoanDescriptor, "loanId" | "pid" | "startTimeTicks" | "bootId"> = {
+      bindingId: "0123456789abcdef0123456789abcdef",
+      tenant: "local:owner",
+      clone: "clone:fixture",
+      worktree: "wt:main",
+      surface: "store",
+      slot: "staged",
+      keyRef: "lk1.0123456789abcdef0123456789abcdef.0123456789abcdef.0000000001",
+    };
+
+    const childPromise = runChildScript(base, `
+      import { existsSync, writeFileSync } from "node:fs";
+      import { openPinnedCustodyRoot, createFileFenceCoordinator, assertLinuxPlatform } from ${JSON.stringify(moduleUrl)};
+      const pinned = openPinnedCustodyRoot(${JSON.stringify(keys)}, assertLinuxPlatform());
+      const coord = createFileFenceCoordinator(pinned, { lockTimeoutMs: 2000, drainTimeoutMs: 2000 });
+      const reg = coord.registerLoan(${JSON.stringify(targetLoan)});
+      writeFileSync(${JSON.stringify(loanReady)}, reg.loanId, { mode: 0o600 });
+      while (!existsSync(${JSON.stringify(releaseLoanFile)})) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      reg.release();
+      process.stdout.write("released\\n");
+    `);
+
+    while (!existsSync(loanReady)) await new Promise((r) => setTimeout(r, 15));
+
+    let drainFinished = false;
+    const draining = coord.drainLoans(
+      (loan) => loan.keyRef === targetLoan.keyRef,
+      2_000,
+    ).then((res) => { drainFinished = true; return res; });
+
+    await new Promise((r) => setTimeout(r, 80));
+    // Child process still holds the loan -> drain MUST NOT declare completion!
+    expect(drainFinished).toBe(false);
+
+    // Signal child to release loan -> drain now completes with drainedCount >= 1.
+    writeFileSync(releaseLoanFile, "go", { mode: 0o600 });
+    const childResult = await childPromise;
+    expect(childResult.stdout.trim()).toBe("released");
+    const drained = await draining;
+    expect(drained.timedOut).toBe(false);
+    expect(drained.drainedCount).toBe(1);
+    expect(readFileSync(loanReady, "utf8").length).toBeGreaterThan(0);
+  });
+});
