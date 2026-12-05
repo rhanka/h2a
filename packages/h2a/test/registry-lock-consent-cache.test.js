@@ -49,8 +49,27 @@ test("R2: stamp-keyed consent cache avoids rescan, detects tamper, and keeps reg
   fs.mkdirSync(join(root, "keys"), { recursive: true, mode: 0o700 });
   fs.writeFileSync(join(root, "keys", "agent-r2-a.key.pem"), priv, { mode: 0o600 });
   fs.writeFileSync(join(root, "keys", "agent-r2-a.pub.pem"), pub);
-  assert.ok(observeLocks((e) => { if (e.lock === "registry") held = e.event === "acquired"; }, () => preparePossession(root, from)));
+  let lockAcquires = 0;
+  const receipt = observeLocks((e) => {
+    if (e.lock === "registry") {
+      held = e.event === "acquired";
+      if (held) lockAcquires++;
+    }
+  }, () => preparePossession(root, from));
+  assert.ok(receipt, "preparePossession must return a valid receipt");
+  assert.equal(receipt.instance, from);
+  assert.ok(lockAcquires >= 1, "preparePossession must verify receipt under registry/.lock");
   assert.equal(lockedReads, 0, "preparePossession must not read full instances.jsonl under registry/.lock");
+  let transientReads = 0;
+  fs.readFileSync = (p, ...a) => {
+    if (p === store.paths.instances && transientReads++ === 0) return Buffer.from('{"id":"agent:r2-a"}\n');
+    return origRead(p, ...a);
+  };
+  syncBuiltinESMExports();
+  assert.ok(preparePossession(root, from), "preparePossession retries transient truncated row");
+  assert.ok(transientReads >= 2);
+  fs.readFileSync = origRead;
+  syncBuiltinESMExports();
   const bad = appendJournalEntry(createJournalEntry(ev), { ...ev, id: "e2" });
   fs.appendFileSync(file, `${JSON.stringify({ ...bad, contentHash: "0".repeat(64) })}\n`);
   assert.equal(createLocalStore({ root, initialize: false }).findDriveConsent(from, to, baseMs).decision.reason, "consent-invalid");
