@@ -157,14 +157,19 @@ function parseRfc3339Ms(value: unknown): number {
   return Number.isFinite(ms) ? ms : Number.NaN;
 }
 
+/** A required identifier field, present and non-empty. */
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
 function hasMandateShape(value: unknown): value is H2AMandate {
   if (!isRecord(value)) return false;
   return (
     value.kind === "MANDATE" &&
-    typeof value.id === "string" &&
-    typeof value.instance === "string" &&
+    isNonEmptyString(value.id) &&
+    isNonEmptyString(value.instance) &&
     isRole(value.role) &&
-    typeof value.scope === "string" &&
+    isNonEmptyString(value.scope) &&
     isStringArray(value.rights)
   );
 }
@@ -177,20 +182,30 @@ function hasMandateShape(value: unknown): value is H2AMandate {
  * `expiresAt` must be a valid RFC 3339 timestamp and is refused as `"expired"`
  * when `now + maxSkewMs >= expiresAt` (default `H2A_DEFAULT_MAX_SKEW_MS`, so
  * `now >= expiresAt` is always refused).
+ *
+ * Asymmetry with {@link checkEnvelopeFreshness} in `replay.ts`: an envelope is
+ * rejected on BOTH sides of the accepted window (`"future"` when its timestamp
+ * runs ahead of `now + maxSkewMs`, `"expired"` when it falls behind
+ * `now - maxAgeMs`), whereas a mandate is only bounded above. That is
+ * deliberate: `expiresAt` is the end of a grant, not a check-in time, so a
+ * mandate with a distant expiry is valid and there is no lower bound to miss.
+ * Only the upper bound borrows the replay skew.
  */
 export function validateMandate(
   value: unknown,
   options: H2AMandateValidationOptions = {}
 ): H2AMandateValidation {
   if (!hasMandateShape(value)) return { ok: false, reason: "invalid-mandate" };
-  if (value.expiresAt === undefined) return { ok: true };
-  const expiresAtMs = parseRfc3339Ms(value.expiresAt);
-  if (!Number.isFinite(expiresAtMs)) return { ok: false, reason: "invalid-expires-at" };
+  // The clock is validated BEFORE the absent-expiry shortcut: an unusable
+  // reference time must never be reported as an accepted mandate.
   const now = options.now ?? Date.now();
   const maxSkewMs = options.maxSkewMs ?? H2A_DEFAULT_MAX_SKEW_MS;
   if (!Number.isFinite(now) || !Number.isFinite(maxSkewMs) || maxSkewMs < 0) {
     return { ok: false, reason: "invalid-clock" };
   }
+  if (value.expiresAt === undefined) return { ok: true };
+  const expiresAtMs = parseRfc3339Ms(value.expiresAt);
+  if (!Number.isFinite(expiresAtMs)) return { ok: false, reason: "invalid-expires-at" };
   if (now + maxSkewMs >= expiresAtMs) return { ok: false, reason: "expired" };
   return { ok: true };
 }
