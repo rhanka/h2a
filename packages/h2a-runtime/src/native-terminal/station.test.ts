@@ -5796,6 +5796,7 @@ describe("V1 — the station runs the action of a decision row", () => {
   /** Two live rows and one decision row, fed by an injected snapshot; the first steps click that row. */
   const decisionStation = (
     row: (home: string) => Partial<RightPanelDecision>, asker: RightPanelSessionStatus = "running", env?: NodeJS.ProcessEnv,
+    click = "Prune plan",
   ): Harness => {
     let decision: RightPanelDecision | undefined;
     const h: Harness = new Harness({ columns: 140, panelWidth: 44, panel: {
@@ -5814,9 +5815,9 @@ describe("V1 — the station runs the action of a decision row", () => {
     } });
     h.step(
       h.waitUntil((x) => x.displayed().includes("h2a-api") && plain(x.stdout.text()).includes("Prune plan"), "decision row"),
-      (x) => x.stdin.type(clickPanel(x, "Prune plan")),
+      (x) => x.stdin.type(clickPanel(x, click)),
       // The only row is the selected one: one click runs it. A row not yet selected takes a second click.
-      (x) => { if (x.of("decision-action").length === 0) x.stdin.type(clickPanel(x, "Prune plan")); },
+      (x) => { if (x.of("decision-action").length === 0) x.stdin.type(clickPanel(x, click)); },
       h.waitUntil((x) => x.of("decision-action").length > 0, "decision action"),
     );
     return h;
@@ -5869,6 +5870,25 @@ describe("V1 — the station runs the action of a decision row", () => {
     expect(await h.run()).toBe(0);
     expect(h.of("decision-action")[0]).toEqual({ type: "decision-action", outcome: "opened" });
     expect(h.opened).toEqual(["https://docs.example.invalid/orchard"]);
+  });
+
+  // `chat:<id>` is a not-openable link of a question row that also carries its asker.
+  const chatLink = { kind: "question", source: "cli-question", sessionId: "h2a-conductor", dossierLink: "chat:orchard" } as const;
+
+  it("opens the asker of a question row that also shows a chat link", async () => {
+    const h = decisionStation(() => chatLink, "running", undefined, "chat:orchard");
+    expect(await h.run()).toBe(0);
+    expect(h.of("decision-action")[0]).toEqual({ type: "decision-action", outcome: "focused" });
+    expect(hostLog(h)).toContain("acquire:h2a-conductor");
+    expect(h.opened).toEqual([]);
+  });
+
+  it("says the asker ended when a question row shows a chat link and its asker is dead", async () => {
+    const h = decisionStation(() => chatLink, "failed", undefined, "chat:orchard");
+    expect(await h.run()).toBe(0);
+    expect(h.of("decision-action")[0]).toEqual({ type: "decision-action", outcome: "refused", reason: "asker-ended" });
+    expect(squashed(h.stdout.text())).toContain("Refused: asker-ended");
+    expect(hostLog(h)).not.toContain("acquire:h2a-conductor");
   });
 });
 
