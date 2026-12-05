@@ -100,8 +100,8 @@ source resolver. A supplied scene takes precedence and keeps its semantics.
 
 Every build path (`h2a focus build`, the `h2a_focus_build` MCP tool and the
 release bundle) draws each diagram at build time with `renderDossierDiagramSvg`
-from `@sentropic/design-system-elements@0.12.0` (`./diagram-svg`, with
-`@sentropic/diagram-canvas@0.16.0` and `@sentropic/diagram-core@0.13.0`, pinned
+from `@sentropic/design-system-elements@0.15.1` (`./diagram-svg`, with
+`@sentropic/diagram-canvas@0.26.0` and `@sentropic/diagram-core@0.16.0`, pinned
 with their integrity in `packages/h2a/focus-kit/package-lock.json`). The Svelte
 and Vue pages only display the embedded drawings: a narrow DS phone layout under
 900 px, the wide layout from 900 px, the expanded drawing by default and the DS
