@@ -37,6 +37,10 @@ import { readLinkStatusFile, writeLinkStatusFile, type TrunkLinkRefusal, type Tr
 import { readShareAllowlist, revokeAllShareOptIns, setShareOptIn } from "./share-allowlist.js";
 import { revokeSessionShare } from "./share-revocation.js";
 import {
+  disableRemoteControlServing,
+  readRemoteControlServingState
+} from "./serving-state.js";
+import {
   defaultListNativeInventoryForRemote,
   type RemoteNativeInventory,
   type RemoteNativeInventoryReader
@@ -358,7 +362,31 @@ async function remoteOff(
     ...(options.ackTimeoutMs !== undefined ? { ackTimeoutMs: options.ackTimeoutMs } : {})
   });
   if (!result.ok) {
+    // A deny that could not commit is the one case with no enforcement left:
+    // latch the runner closed rather than report a revocation we do not hold.
+    try {
+      disableRemoteControlServing(options.root);
+    } catch {
+      // The latch itself failed; the caller still sees the failure below.
+    }
     return { ok: false, verb: "off", reason: result.reason, message: `h2a remote off: ${result.message}` };
+  }
+  if (!result.acked) {
+    // BRIEF r4 §6.3: the deny is committed, the cleanup is not confirmed. The
+    // marker is the deny the NEXT operation meets, so a lost channel cannot
+    // keep serving even if the agent never answers.
+    try {
+      disableRemoteControlServing(options.root);
+    } catch (err) {
+      return {
+        ok: false,
+        verb: "off",
+        reason: "share-allowlist-unavailable",
+        message: `h2a remote off: the revocation committed but the fail-closed marker could not be written (${
+          err instanceof Error ? err.message : String(err)
+        })`
+      };
+    }
   }
   return {
     ok: true,
@@ -376,6 +404,18 @@ async function remoteOn(
   options: RemoteControlRunOptions,
   env: Readonly<Record<string, string | undefined>>
 ): Promise<RemoteControlResult> {
+  // A latched runner serves nothing: `on` cannot re-enable it, only a fresh
+  // interactive `up` after verified native denial can.
+  const serving = readRemoteControlServingState(options.root);
+  if (!serving.serving) {
+    return {
+      ok: false,
+      verb: "on",
+      reason: "serving-disabled",
+      message:
+        "h2a remote on: serving-disabled (a revocation left cleanup unconfirmed; run a fresh interactive `h2a remote up` after verified native denial)"
+    };
+  }
   const readNativeInventory = options.readNativeInventory ?? defaultListNativeInventoryForRemote;
   const identity = await resolveNativeShareIdentity(options.session, readNativeInventory, {
     ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
