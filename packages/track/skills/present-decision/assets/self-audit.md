@@ -9,9 +9,9 @@ Missing evidence, criteria or review: **Incomplete**; request input, never valid
   recommendation: 2 minutes, at most 400 words.
 - [ ] **Self-contained:** representative scenario, current behavior, affected people and
   constraints clear without links. Plain words; no opaque codes.
-- [ ] **Penalty rules R1–R4** (`decision-dossier` skill): Focus builder only, never hand-made;
-  cards plus a copyable answer line beside the static export; every question asked natively too,
-  recommended first; diagrams also checked zoomed at 412 px.
+- [ ] **Penalty rules R1–R7** (`decision-dossier` skill): Focus builder/publication only (commentable blocks);
+  selectable cards + answer line; native tool, recommended first; 412 px zoom; card repo/package;
+  R7 zone `kicker`+`subtitle`; `sequence@1`/`state@1`/`erd@1` (never `process@1` for actors).
 - [ ] **Evidence (H1):** original bytes/digests; resolved citations; primary summaries, annex
   consultation; offline search/download/back.
 - [ ] **No hidden decisions:** every implied choice explicit; no nested sub-options.

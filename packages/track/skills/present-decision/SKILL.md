@@ -66,13 +66,17 @@ Run `assets/self-audit.md`; fix failures and re-check before presenting.
 
 **Default output: a bound-surface Focus artifact or standalone portable Focus HTML, never a claude.ai artifact.**
 Author the `DecisionDossierDocument` JSON (literal request, readable options, ecosystem diagram), validate it against the Focus gate, and deliver it through the decision-dossier workflow.
-Owner penalty rules R1–R4 bind every dossier (full text: `decision-dossier` skill):
-**R1** the Focus builder writes it — a refusal means wait or fix the input, never hand-made HTML/SVG/Mermaid;
-**R2** the owner answers fluidly: selectable cards plus a copyable response line, the static export reading only, so deliver both;
-**R3** ask every question through the native tool too, recommended option first and labelled recommended;
-**R4** inspect each diagram zoomed at 412 px, not only the overview — narrow-view overflow blocks delivery.
+Owner penalty rules R1–R7 bind every dossier (`decision-dossier` skill):
+**R1** Focus builder only, never hand-made HTML/SVG/Mermaid;
+**R2** selectable cards + copyable response line (static export reads only; deliver both);
+**R3** ask natively too, recommended first;
+**R4** check every diagram zoomed at 412 px (overflow blocks delivery);
+**R5** published artifacts use Focus publication (DS diagrams, selectable options, commentable anchored blocks);
+**R6** architecture cards name repo/package (`origin {repo, path}`);
+**R7** R7 zones/cards carry non-empty `kicker` and `subtitle`/`body`.
+Profiles: `generic@2`/`archimate@2` architecture, `sequence@1` actor exchanges (never `process@1`), `state@1` lifecycle, `erd@1` data, `process@1` workflows only.
 
-Refusals block output verbatim. Check the real output at 390 and ~800 px: light/dark, cards, pinch zoom, no sideways scroll. Diagrams horizontal while readable, else column; split overflow, never stretch. Cards never record approval.
+Refusals block output verbatim. Check real output at 390 and ~800 px: light/dark, cards, pinch zoom, no sideways scroll. Cards never record approval.
 Read `assets/native-questions.md`, then use the native question tool after a decision dossier with a diagram; if unavailable, leave the decision pending.
 
 Record when `.track/` exists or the owner approves tracking:
