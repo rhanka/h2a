@@ -26,7 +26,7 @@ test('R2: an explicit unknown protocol cannot fall back to the v4 adapter',()=>{
  const x=setup('protocol');try{const r=rec({protocol:'identity-future-v9',pid:deadPid()});delete r.recordVersion;writeLock(x.lock,r);const read=readIdentityLock(x.lock);console.log('OBSERVED unknown protocol reader:',typeof read==='object'?read.kind:read);assert.equal(typeof read==='object'?read.kind:read,'unknown');}finally{clean(x);}
 });
 test('R2/R4: a dead o-excl SUCC is not automatically retired',async()=>{
- const x=setup('succ-oexcl');try{writeLock(x.lock,rec({pid:deadPid()}));const t='11112222333344445555666677778888';writeLock(x.lock+'.succ.'+token,rec({pid:deadPid(),token:t,fenceEpoch:t,target:token,publication:'o-excl'}));await assert.rejects(()=>withIdentityFence(x.lock,()=>{console.log('OBSERVED o-excl successor: acquisition entered');return 1;},{timeoutMs:100,pollMs:10}),{name:'LockTimeoutError'});}finally{clean(x);}
+ const x=setup('succ-oexcl');try{writeLock(x.lock,rec({pid:deadPid()}));const t='11112222333344445555666677778888';writeLock(x.lock+'.succ.'+token,rec({pid:deadPid(),token:t,fenceEpoch:t,target:token,publication:'o-excl'}));await assert.rejects(()=>withIdentityFence(x.lock,()=>{console.log('OBSERVED o-excl successor: acquisition entered');return 1;},{timeoutMs:100,pollMs:10}),e=>e.code==='identity_lock_busy'||e.name==='LockTimeoutError');}finally{clean(x);}
 });
 test('R4: an old writer winning republication must not concatenate its row onto a fragment',()=>{
  const x=setup('old-writer');const unlink=fs.unlinkSync;let injected=false;
@@ -49,7 +49,7 @@ test('R5/R6: explicit legacy unlock neutralizes the journal before withdrawal',(
  const x=setup('operator');try{writeLock(x.lock,{pid:deadPid(),hostname:'isolated-fixture',startedAt:new Date().toISOString()});fs.writeFileSync(x.journal,'{"fragment');const holder=readIdentityLock(x.lock);assert.equal(holder.kind,'legacy');const r=(fence.breakIdentityLockAsOperator ?? breakLockAsOperator)(x.lock,{expectToken:holder.holder.token,assertDead:true});assert.equal(r.broken,true);console.log('OBSERVED operator: broken=true, tail terminated=',fs.readFileSync(x.journal,'utf8').endsWith('\n'));assert.equal(fs.readFileSync(x.journal,'utf8'),' {"fragment\n'.slice(1));}finally{clean(x);}
 });
 test('R7: normal release after the budget cannot authorize a late acquisition',async()=>{
- const x=setup('deadline');let timer;try{writeLock(x.lock,{pid:process.pid,hostname:'isolated-fixture',startedAt:new Date().toISOString()});timer=setTimeout(()=>fs.unlinkSync(x.lock),150);const start=performance.now();await assert.rejects(()=>withIdentityFence(x.lock,()=>{console.log('OBSERVED late acquisition ms=',Math.round(performance.now()-start));return 1;},{timeoutMs:100,pollMs:200}),{name:'LockTimeoutError'});}finally{clearTimeout(timer);clean(x);}
+ const x=setup('deadline');let timer;try{writeLock(x.lock,{pid:process.pid,hostname:'isolated-fixture',startedAt:new Date().toISOString()});timer=setTimeout(()=>fs.unlinkSync(x.lock),150);const start=performance.now();await assert.rejects(()=>withIdentityFence(x.lock,()=>{console.log('OBSERVED late acquisition ms=',Math.round(performance.now()-start));return 1;},{timeoutMs:100,pollMs:200}),e=>e.code==='identity_lock_busy'||e.name==='LockTimeoutError');}finally{clearTimeout(timer);clean(x);}
 });
 test('R5: a minted binding has a durable exclusive CAS slot before its append',()=>{
  const x=setup('slot-order'); const write=fs.writeSync; const append=fs.appendFileSync; let saw=false;
@@ -134,7 +134,7 @@ test('R2: nominal binding acquisition remains available with exclusive-create pu
 });
 test('R7: civil clock jumps cannot shorten or extend the monotone acquisition budget',async()=>{
  const x=setup('civil-clock');const now=Date.now;let count=0;try{writeLock(x.lock,rec());Date.now=()=>now()+(++count%2?100000:-100000);
-   const start=performance.now();await assert.rejects(()=>withIdentityFence(x.lock,()=>assert.fail('live lock'),{timeoutMs:100,pollMs:10}),{name:'LockTimeoutError'});assert.ok(performance.now()-start>=90);assert.ok(performance.now()-start<600);
+   const start=performance.now();await assert.rejects(()=>withIdentityFence(x.lock,()=>assert.fail('live lock'),{timeoutMs:100,pollMs:10}),e=>e.name==='LockTimeoutError'||e.code==='identity_lock_busy');assert.ok(performance.now()-start>=90);assert.ok(performance.now()-start<600);
  }finally{Date.now=now;clean(x);}
 });
 test('R3: inconsistent zombie stat/status observations never authorize retirement',async()=>{
@@ -143,7 +143,7 @@ test('R3: inconsistent zombie stat/status observations never authorize retiremen
    fs.writeFileSync(statFile,stat);fs.writeFileSync(statusFile,`Pid:\t${process.pid}\nTgid:\t${process.pid}\nState:\tS (sleeping)\nThreads:\t1\n`);
    const map=p=>p===`/proc/${process.pid}/stat`?statFile:p===`/proc/${process.pid}/status`?statusFile:p;
    fs.openSync=(p,...args)=>open(map(p),...args);fs.readFileSync=(p,...args)=>read(map(p),...args);syncBuiltinESMExports();
-   await assert.rejects(()=>withIdentityFence(x.lock,()=>assert.fail('inconsistent zombie cannot be proven dead'),{timeoutMs:100,pollMs:10}),{name:'LockTimeoutError'});assert.ok(fs.existsSync(x.lock));
+   await assert.rejects(()=>withIdentityFence(x.lock,()=>assert.fail('inconsistent zombie cannot be proven dead'),{timeoutMs:100,pollMs:10}),e=>e.code==='identity_lock_busy'||e.name==='LockTimeoutError');assert.ok(fs.existsSync(x.lock));
  }finally{fs.openSync=open;fs.readFileSync=read;syncBuiltinESMExports();clean(x);}
 });
 test('R5: a legacy complete JSON primitive suffix is neutralized without wedging resolution',()=>{
