@@ -815,6 +815,23 @@ function headlessRunCompletion(value: Record<string, unknown>): Record<string, u
   return undefined;
 }
 
+/**
+ * A completion that threw (typically operation_fenced: the operation was fenced
+ * while the launch ran) is reported, never propagated. The launch outcome stays
+ * the one the launcher proved — its own failure cause included — so neither a
+ * proven start nor a proven failure is rewritten by the bookkeeping error.
+ */
+function completionFailure(current: Record<string, unknown>, error: unknown): Record<string, unknown> {
+  const code = (error as { code?: unknown } | undefined)?.code;
+  const cause = typeof code === "string" ? code
+    : error instanceof Error ? error.message : String(error);
+  // The credential one-shot grant never reaches a diagnostic.
+  const { credential: _credential, ...safe } = current;
+  const launchError = typeof safe.error === "string" ? safe.error : undefined;
+  return { ...safe, launchCompleted: false, launchFenced: cause.includes("operation_fenced"),
+    ...(launchError !== undefined ? { completionError: cause } : { error: `h2a_run: launch completion failed: ${cause}` }) };
+}
+
 /** Server lifetime registry: a caller cancellation never owns the runtime. */
 export function createH2aRunLauncher(
   execute: H2aRunExecutor = executeH2aRun,
@@ -891,9 +908,17 @@ export function createH2aRunLauncher(
         catch { /* No previous generation at the custom path. */ }
       }
       launches.set(request.name, current);
-      const completed = onCompleted?.(request, current);
+      // The completion is server bookkeeping, never the launch outcome: an
+      // operation fenced meanwhile throws operation_fenced out of it, and an
+      // escaping rejection used to kill the central on a failed launch.
+      let completed: void | Promise<void>;
+      try {
+        completed = onCompleted?.(request, current);
+      } catch (error) {
+        return completionFailure(current, error);
+      }
       if (completed && typeof (completed as Promise<void>).then === "function") {
-        return (completed as Promise<void>).then(() => current);
+        return (completed as Promise<void>).then(() => current, error => completionFailure(current, error));
       }
       return current;
     };
@@ -905,7 +930,10 @@ export function createH2aRunLauncher(
       const pending = result.then(finish, failed);
       return new Promise<Record<string, unknown>>(resolve => {
         const timer = setTimeout(() => resolve(launches.get(request.name)!), Math.min(responseBudgetMs, 49_000));
-        pending.then(value => { clearTimeout(timer); resolve(value); });
+        // The response budget may already have resolved this call; a rejection
+        // here would have no owner and would kill the central.
+        pending.then(value => { clearTimeout(timer); resolve(value); },
+          () => { clearTimeout(timer); resolve(launches.get(request.name)!); });
       });
     } catch (error) { return failed(error); }
   };
