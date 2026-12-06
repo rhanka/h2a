@@ -19,6 +19,7 @@ import {
   localTmuxSessionForName,
   markStoppedByOwner,
   persistNativeTerminalPgid,
+  probeManagedRowLiveness,
   readNativeTerminalPgid,
   recordOwnerStopIntent,
   resolveLocalTmuxSessionForName,
@@ -36,7 +37,7 @@ import { resolveStopTargetMetadata } from "./index.js";
 import { DEFAULT_LAYOUT } from "./config.js";
 import * as laneJournal from "./lane-journal.js";
 import { queryLanes, recordLane } from "./lane-journal.js";
-import { readMachineId } from "./proc-identity.js";
+import { readBootId, readMachineId } from "./proc-identity.js";
 import { acquireFileLock, releaseFileLock } from "./file-lock.js";
 
 // Scratch dir inside the package (never /tmp), like the other test suites.
@@ -1771,5 +1772,48 @@ describe("L3 — markStoppedByOwner and restorePolicy persistence", () => {
         { path: exactOtherPath, waitForLock: false },
       ),
     ).toMatchObject({ state: "ok", stoppedByOwner: false });
+  });
+});
+
+/**
+ * Review #698 point 3: `recordedAgentLiveness` compared the row's boot id with
+ * `opts.bootId` ONLY — no caller in production passes it, so the check was dead
+ * outside tests and a pid inherited from a previous boot was never discarded.
+ * The reader's own boot id is the default, exactly like the other probes.
+ */
+describe("recordedAgentLiveness — the reader's own boot id is the default", () => {
+  const agentRow = (bootId?: string): RegistryEntry => ({
+    id: "boot-agent",
+    tool: "claude",
+    kind: "local-native",
+    cwd: "/repo/boot",
+    source: "run",
+    sessionClass: "human",
+    tmuxSession: "h2a-boot-agent",
+    pid: 4242,
+    pidStartTime: 900,
+    ...(bootId === undefined ? {} : { pidBootId: bootId }),
+  });
+
+  it("reads the current boot id when no probe is injected", () => {
+    // A row written under ANOTHER boot names a process the reboot ended; the
+    // comparison must still happen with no opts.bootId supplied.
+    expect(probeManagedRowLiveness(agentRow("previous-boot"), {
+      pidAlive: () => true,
+      processStartTime: () => 900,
+      native: () => "live",
+    })).toBe("dead");
+  });
+
+  it("keeps a row from the CURRENT boot live when both probes agree", () => {
+    const boot = readBootId();
+    // skip when the platform has no boot id (no /proc): the fallback is a no-op
+    // there by design, so the assertion would be vacuous.
+    if (boot === undefined) return;
+    expect(probeManagedRowLiveness(agentRow(boot), {
+      pidAlive: () => true,
+      processStartTime: () => 900,
+      native: () => "live",
+    })).toBe("live");
   });
 });
