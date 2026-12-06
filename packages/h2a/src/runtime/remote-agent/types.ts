@@ -207,6 +207,11 @@ export interface CatalogueSessionRow {
   readonly generation?: string;
   /** Per-PTY incarnation; an opt-in matches on the exact `(sid, generation, incarnation)`. */
   readonly incarnation?: string;
+  /**
+   * The share revision this row was published under (BRIEF r4 §5, §5.6). A new
+   * revision invalidates every old channel and controller lease for the session.
+   */
+  readonly shareRevision?: string;
 }
 
 export type CatalogueWireRow = Readonly<Record<string, unknown>>;

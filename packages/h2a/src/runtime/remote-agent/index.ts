@@ -332,6 +332,9 @@ export {
   readShareAllowlist,
   readShareOptIn,
   withShareGateDecision,
+  mintShareRevision,
+  isShareRevision,
+  SHARE_REVISION_PATTERN,
   isShareOptedIn,
   isShareEntryOptedIn,
   validateAgainstAllowlist,
@@ -347,7 +350,8 @@ export {
   type ShareOptOutResult,
   type ShareRevokeAllResult,
   type ShareGateResult,
-  type ShareGateDecision
+  type ShareGateDecision,
+  type ShareGateFailureReason
 } from "./share-allowlist.js";
 export {
   SHARE_REVOCATION_ACK_TIMEOUT_MS,

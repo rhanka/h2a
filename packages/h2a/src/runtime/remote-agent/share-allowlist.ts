@@ -13,7 +13,7 @@
  * session of the owner can be opted in; exclusions remain an additional deny.
  */
 
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -43,6 +43,23 @@ export interface StoredShareOptInEntry {
   readonly hostGeneration: string;
   readonly incarnation: string;
   readonly optedInAt: string;
+  /**
+   * Fresh 128-bit base64url value minted on every successful opt-in (BRIEF
+   * r4 §5.3). A channel, lease or frame bound to a previous revision is
+   * invalid the moment a new one is written.
+   */
+  readonly shareRevision: string;
+}
+
+/** 128 random bits, unpadded base64url: 22 characters, no `=` padding. */
+export const SHARE_REVISION_PATTERN = /^[A-Za-z0-9_-]{22}$/;
+
+export function mintShareRevision(): string {
+  return randomBytes(16).toString("base64url");
+}
+
+export function isShareRevision(value: unknown): value is string {
+  return typeof value === "string" && SHARE_REVISION_PATTERN.test(value);
 }
 
 export interface StoredShareAllowlistFile {
@@ -84,20 +101,21 @@ export type ShareRevokeAllResult =
   | { readonly ok: true; readonly revoked: number; readonly entries: readonly StoredShareOptInEntry[] }
   | { readonly ok: false; readonly reason: "share-allowlist-unavailable"; readonly message: string };
 
+export type ShareGateFailureReason =
+  | "excluded"
+  | "stale-incarnation"
+  | "stale-share-revision"
+  | "share-allowlist-unavailable";
+
 export type ShareGateResult =
   | { readonly allowed: true }
   | {
       readonly allowed: false;
-      readonly reason: "excluded" | "stale-incarnation" | "share-allowlist-unavailable";
+      readonly reason: ShareGateFailureReason;
     };
 
 /** The gate's answer, in the vocabulary the terminal bridges already speak. */
-export type ShareGateDecision =
-  | { readonly allowed: true }
-  | {
-      readonly allowed: false;
-      readonly reason: "excluded" | "stale-incarnation" | "share-allowlist-unavailable";
-    };
+export type ShareGateDecision = ShareGateResult;
 
 /**
  * The share mode is `opt-in` unless the environment names another mode. No
@@ -159,23 +177,28 @@ function parseShareAllowlistFile(raw: string): StoredShareAllowlistFile | null {
     if (!item || typeof item !== "object" || Array.isArray(item)) return null;
     const rec = item as Record<string, unknown>;
     const keys = Object.keys(rec).sort();
-    if (keys.length !== 4) return null;
+    if (keys.length !== 5) return null;
     if (
       keys[0] !== "hostGeneration" ||
       keys[1] !== "incarnation" ||
       keys[2] !== "optedInAt" ||
-      keys[3] !== "sid"
+      keys[3] !== "shareRevision" ||
+      keys[4] !== "sid"
     ) {
       return null;
     }
     if (!isNonEmptyString(rec["sid"]) || !isCanonicalCatalogueSid(rec["sid"])) return null;
     if (!isNonEmptyString(rec["hostGeneration"]) || !isNonEmptyString(rec["incarnation"])) return null;
     if (!isNonEmptyString(rec["optedInAt"])) return null;
+    // A half-written or hand-edited revision is not a revision: the store
+    // refuses rather than authorizing on a malformed identity.
+    if (!isShareRevision(rec["shareRevision"])) return null;
     entries.push({
       sid: rec["sid"],
       hostGeneration: rec["hostGeneration"],
       incarnation: rec["incarnation"],
-      optedInAt: rec["optedInAt"]
+      optedInAt: rec["optedInAt"],
+      shareRevision: rec["shareRevision"]
     });
   }
   const seen = new Set<string>();
@@ -250,6 +273,12 @@ export function withShareGateDecision(
     readonly hostGeneration: string;
     readonly incarnation: string;
     readonly aliases?: readonly string[];
+    /**
+     * The revision the arriving frame names. When present it must equal the
+     * entry's current revision: a frame issued for a superseded share is
+     * refused here, inside the critical section, before any PTY effect.
+     */
+    readonly shareRevision?: string;
   },
   enqueue: () => void
 ): ShareGateDecision {
@@ -275,8 +304,19 @@ export function withShareGateDecision(
       if (!current.ok) {
         return { allowed: false, reason: "share-allowlist-unavailable" };
       }
-      if (!isShareOptedIn(current.file, triple)) {
+      const entry = current.file.entries.find(
+        (e) =>
+          e.sid === triple.sid &&
+          e.hostGeneration === triple.hostGeneration &&
+          e.incarnation === triple.incarnation
+      );
+      if (entry === undefined) {
         return { allowed: false, reason: "stale-incarnation" };
+      }
+      // A new revision invalidates every channel, lease and frame bound to the
+      // previous one: the frame in hand names a share that no longer exists.
+      if (input.shareRevision !== undefined && input.shareRevision !== entry.shareRevision) {
+        return { allowed: false, reason: "stale-share-revision" };
       }
       enqueue();
       return { allowed: true };
@@ -383,7 +423,9 @@ export function setShareOptIn(
         sid: pre.sid,
         hostGeneration: input.hostGeneration,
         incarnation: input.incarnation,
-        optedInAt: pre.nowIso
+        optedInAt: pre.nowIso,
+        // Always fresh: re-opting an unchanged incarnation is a new share.
+        shareRevision: mintShareRevision()
       };
       const next: StoredShareAllowlistFile = {
         version: 1,
