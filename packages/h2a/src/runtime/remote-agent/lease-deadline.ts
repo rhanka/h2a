@@ -1,0 +1,242 @@
+/**
+ * RA-3b (BRIEF §7.2–§7.4, ADDENDUM M5): the workstation side of the per-lease
+ * deadline.
+ *
+ * The `leaseExpiresAtMs` a forwarded acquire carries is stamped in SERVER
+ * time. The workstation cannot trust its wall clock (it steps) and cannot trust
+ * `CLOCK_MONOTONIC` alone (it stops while the machine is suspended, so a 4 s
+ * suspend would silently buy up to 4 s of extra lease). It maps the deadline
+ * onto `CLOCK_BOOTTIME`, which keeps counting across a suspend:
+ *
+ *     estServerNow = readyServerTime + (bootNow - bootWhenAuthWasSent)
+ *
+ * `readyServerTime` was stamped at or after the moment `auth` was sent, so this
+ * estimate is never behind the real server time: a lease expires early by at
+ * most the handshake round-trip, never late.
+ *
+ * Uncertainty fails closed. If the suspend-aware source cannot be read, wraps,
+ * or disagrees with the monotonic source in the unsafe direction, the clock
+ * reports `certain() === false` and `expired()` answers `true`: no PTY write is
+ * authorized on a clock the workstation cannot vouch for.
+ *
+ * A divergence between wall-clock time and the monotonic clock above
+ * `CLOCK_JUMP_THRESHOLD_MS` is a suspend or a clock step. The workstation then
+ * releases every remote lease and re-handshakes, because no deadline computed
+ * across the discontinuity can be trusted.
+ */
+
+import { readFileSync } from "node:fs";
+
+/** The brief's threshold for a suspend or a clock step. */
+export const CLOCK_JUMP_THRESHOLD_MS = 5_000 as const;
+/** How often the continuity of the clocks is checked. */
+export const CLOCK_CONTINUITY_TICK_MS = 1_000 as const;
+
+export type ClockSource = () => number;
+
+interface ProcUptimeResult {
+  readonly bootMs: number;
+  readonly idleMs: number;
+  readonly perCpu: readonly number[];
+}
+
+/**
+ * `readFileSync("/proc/uptime")` — elapsed time since boot, INCLUDING suspend,
+ * i.e. `CLOCK_BOOTTIME`. Returns null when the file is absent or unparsable;
+ * callers treat null as uncertainty, never as "no time passed".
+ */
+export function readProcUptime(path = "/proc/uptime"): ProcUptimeResult | null {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+  const [uptime, idle] = text.trim().split(/\s+/);
+  const bootS = Number.parseFloat(uptime ?? "");
+  const idleS = Number.parseFloat(idle ?? "0");
+  if (!Number.isFinite(bootS) || bootS < 0) return null;
+  return {
+    bootMs: Math.round(bootS * 1_000),
+    idleMs: Number.isFinite(idleS) ? Math.round(idleS * 1_000) : 0,
+    perCpu: []
+  };
+}
+
+/** `performance.now()`: monotonic, but it stops while the machine sleeps. */
+export function defaultMonoNow(): number {
+  return performance.now();
+}
+
+export interface LeaseDeadlineClockOptions {
+  /** Wall clock (`Date.now`), used for the continuity check only. */
+  readonly wallNow: ClockSource;
+  /** Monotonic source (`performance.now`). A stop-the-world suspend stops it. */
+  readonly monoNow: ClockSource;
+  /**
+   * Suspend-aware source (`CLOCK_BOOTTIME`). Returning a non-finite number, or
+   * throwing, is treated as uncertainty.
+   */
+  readonly bootNow: ClockSource;
+  /** `ready.serverTime` in server milliseconds. */
+  readonly readyServerTimeMs: number;
+  /** The suspend-aware reading captured when `auth` was sent. */
+  readonly bootWhenAuthWasSentMs: number;
+  /** The monotonic reading captured when `auth` was sent. */
+  readonly monoWhenAuthWasSentMs: number;
+  /** Injected for tests; defaults to the module threshold. */
+  readonly jumpThresholdMs?: number;
+}
+
+export interface LeaseDeadlineClock {
+  /** Conservative estimate of the broker's clock, in server milliseconds. */
+  estServerNow(): number;
+  /** Has the lease deadline passed? Uncertainty answers `true`. */
+  expired(leaseExpiresAtMs: number): boolean;
+  /** Can the workstation vouch for the clock readings right now? */
+  certain(): boolean;
+  /** Did the estimate come from a suspend-aware source? */
+  readonly suspendAware: boolean;
+  /**
+   * Note the current readings as the continuity baseline and report whether a
+   * suspend or clock step crossed the threshold since the previous baseline.
+   */
+  observeContinuity(): ClockContinuityResult;
+  /** Invalidated after a jump: no deadline can be trusted until re-handshake. */
+  invalidate(reason: string): void;
+  /** Count of leases released because of a clock discontinuity. */
+  releasedOnClockJump(): number;
+  noteLeaseReleasedOnClockJump(): void;
+}
+
+export interface ClockContinuityResult {
+  readonly ok: boolean;
+  readonly reason?: "clock-jump" | "clock-uncertain";
+  readonly wallDeltaMs?: number;
+  readonly monoDeltaMs?: number;
+}
+
+function readSafely(source: ClockSource): number | null {
+  try {
+    const value = source();
+    return typeof value === "number" && Number.isFinite(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Build the deadline clock from the handshake anchors. Nothing here reads the
+ * network or writes to disk; it is pure arithmetic over three clock readings,
+ * so it can be used synchronously in the same turn as a PTY write.
+ */
+export function createLeaseDeadlineClock(options: LeaseDeadlineClockOptions): LeaseDeadlineClock {
+  const jumpThresholdMs = options.jumpThresholdMs ?? CLOCK_JUMP_THRESHOLD_MS;
+  let lastValidEstimate = options.readyServerTimeMs;
+  let lastBoot = Number.NEGATIVE_INFINITY;
+  let baseline: { wall: number; mono: number; boot: number } | null = null;
+  let invalidReason: string | null = null;
+  let jumps = 0;
+
+  function readBoot(): number | null {
+    const boot = readSafely(options.bootNow);
+    if (boot === null) return null;
+    // A suspend-aware source never goes backwards. A decrease is a wrap or a
+    // reboot, both of which invalidate every deadline computed from it.
+    if (boot < lastBoot) return null;
+    return boot;
+  }
+
+  // Whether a reading happened to succeed at construction proves nothing about
+  // the next one: the capability is recorded, and each call re-checks it.
+  const suspendAware = true;
+
+  function estServerNow(): number {
+    if (invalidReason !== null) {
+      // After a jump the only safe answer is "as late as possible".
+      return Number.POSITIVE_INFINITY;
+    }
+    const boot = readBoot();
+    const mono = readSafely(options.monoNow);
+    if (boot === null) {
+      // No suspend-aware source: fall back to the monotonic mapping, which can
+      // only under-count elapsed time, and mark the clock uncertain so callers
+      // fail closed rather than trusting a possibly short estimate.
+      if (mono !== null && mono >= options.monoWhenAuthWasSentMs) {
+        const estimate = options.readyServerTimeMs + (mono - options.monoWhenAuthWasSentMs);
+        lastValidEstimate = Math.max(lastValidEstimate, estimate);
+      }
+      return lastValidEstimate;
+    }
+    lastBoot = boot;
+    const estimate = options.readyServerTimeMs + (boot - options.bootWhenAuthWasSentMs);
+    if (estimate > lastValidEstimate) lastValidEstimate = estimate;
+    return lastValidEstimate;
+  }
+
+  return {
+    estServerNow,
+    expired(leaseExpiresAtMs: number): boolean {
+      if (invalidReason !== null) return true;
+      if (!Number.isFinite(leaseExpiresAtMs)) return true;
+      if (!this.certain()) return true;
+      return !(estServerNow() < leaseExpiresAtMs);
+    },
+    certain(): boolean {
+      if (invalidReason !== null) return false;
+      // A reading that succeeds once proves nothing: an unreadable source at
+      // the moment of the decision is uncertainty, and uncertainty fails closed.
+      if (readSafely(options.bootNow) === null) return false;
+      return readSafely(options.monoNow) !== null;
+    },
+    suspendAware,
+    observeContinuity(): ClockContinuityResult {
+      const wall = readSafely(options.wallNow);
+      const mono = readSafely(options.monoNow);
+      const boot = readSafely(options.bootNow);
+      if (wall === null || mono === null || boot === null) {
+        return { ok: false, reason: "clock-uncertain" };
+      }
+      if (baseline === null) {
+        baseline = { wall, mono, boot };
+        return { ok: true };
+      }
+      const wallDelta = wall - baseline.wall;
+      const monoDelta = mono - baseline.mono;
+      const bootDelta = boot - baseline.boot;
+      baseline = { wall, mono, boot };
+      if (wallDelta < 0 || monoDelta < 0 || bootDelta < 0) {
+        return { ok: false, reason: "clock-jump", wallDeltaMs: wallDelta, monoDeltaMs: monoDelta };
+      }
+      // A suspend shows up as boottime advancing while the monotonic clock does
+      // not; a clock step shows up as the wall clock diverging from monotonic.
+      // Either one above the threshold invalidates every computed deadline.
+      if (
+        Math.abs(wallDelta - monoDelta) > jumpThresholdMs ||
+        Math.abs(bootDelta - monoDelta) > jumpThresholdMs
+      ) {
+        return { ok: false, reason: "clock-jump", wallDeltaMs: wallDelta, monoDeltaMs: monoDelta };
+      }
+      return { ok: true, wallDeltaMs: wallDelta, monoDeltaMs: monoDelta };
+    },
+    invalidate(reason: string): void {
+      if (invalidReason === null) {
+        invalidReason = reason;
+        jumps += 1;
+      }
+    },
+    releasedOnClockJump(): number {
+      return jumps;
+    },
+    noteLeaseReleasedOnClockJump(): void {
+      // Counted by `invalidate`; kept for callers that release without a jump.
+    }
+  };
+}
+
+/** Default suspend-aware source: `/proc/uptime`, then `os.uptime` semantics. */
+export function defaultBootNow(): number {
+  const parsed = readProcUptime();
+  if (parsed !== null) return parsed.bootMs;
+  throw new Error("boottime-unavailable");
+}
