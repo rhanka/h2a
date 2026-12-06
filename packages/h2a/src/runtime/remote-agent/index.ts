@@ -399,3 +399,15 @@ export {
   type RemoteRunnerAuthorityIds,
   type AuthorityIdsParseResult
 } from "./authority-ids.js";
+export {
+  RUNNER_LOCK_FILENAME,
+  RUNNER_LOCK_WAIT_MS,
+  RUNNER_LOCK_POLL_MS,
+  resolveRunnerLockPath,
+  readRunnerLockOwner,
+  acquireRunnerLock,
+  type RunnerLockOwner,
+  type RunnerLockHandle,
+  type RunnerLockResult,
+  type AcquireRunnerLockOptions
+} from "./runner-lock.js";

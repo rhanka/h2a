@@ -14,7 +14,8 @@
  */
 
 import { loadNodeKey } from "./node-key.js";
-import { revokeAllShareOptIns } from "./share-allowlist.js";
+import { acquireRunnerLock, type RunnerLockHandle } from "./runner-lock.js";
+import { revokeAllShareOptIns, type ShareRevokeAllResult } from "./share-allowlist.js";
 import {
   TrunkClient,
   readLinkStatusFile,
@@ -153,6 +154,14 @@ export interface RemoteUpRunner {
   /** `down` / `kill`: revoke every opt-in, stop the link, persist the stop. */
   stop(reason?: string): RemoteUpRunnerStatus;
   readonly client: TrunkClient | null;
+  /** The exclusive runner lock, absent until a successful `start`. */
+  readonly lock: RunnerLockHandle | null;
+  /** How many previous shares the last fresh `start` revoked. */
+  readonly revokedOnStart: number;
+}
+
+function countRevoked(result: ShareRevokeAllResult | undefined): number {
+  return result !== undefined && result.ok ? result.revoked : 0;
 }
 
 export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRunner {
@@ -161,6 +170,8 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
   const catalogue = options.catalogue ?? createEmptyCatalogueSource();
   let client: TrunkClient | null = null;
   let stopped: { readonly reason: string } | null = null;
+  let lock: RunnerLockHandle | null = null;
+  let revokedOnStart = 0;
 
   function status(): RemoteUpRunnerStatus {
     const file: TrunkLinkStatus | undefined =
@@ -187,6 +198,23 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
     if (!options.contract) {
       return { ok: false, reason: "contract-unavailable" };
     }
+    // BRIEF §3: exactly one runner owns the keyring/runner pair, and a fresh
+    // `up` starts with zero shared entries -- including after a revocation that
+    // failed. Both facts are decided in the same critical section: the share
+    // store is emptied while the runner lock is published, so no window exists
+    // in which a previous share survives under the new authority.
+    let revocation: ShareRevokeAllResult | undefined;
+    const claimed = acquireRunnerLock({
+      ...options,
+      onClaim: () => {
+        revocation = revokeAllShareOptIns(options);
+      }
+    });
+    if (!claimed.ok) {
+      return { ok: false, reason: claimed.reason, message: claimed.message };
+    }
+    lock = claimed.handle;
+    revokedOnStart = countRevoked(revocation);
     stopped = null;
     client = new TrunkClient({
       root: options.root,
@@ -205,6 +233,10 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
     });
     const res = client.start();
     if (!res.ok) {
+      // A link that never opened must not keep the slot: the next `up` would
+      // otherwise be told a runner is active when none is serving.
+      lock?.release();
+      lock = null;
       return { ok: false, ...(res.reason !== undefined ? { reason: res.reason } : {}) };
     }
     return { ok: true };
@@ -216,6 +248,8 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
     }
     stopped = { reason };
     revokeAllShareOptIns(options);
+    lock?.release();
+    lock = null;
     return status();
   }
 
@@ -225,6 +259,12 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
     stop,
     get client() {
       return client;
+    },
+    get lock() {
+      return lock;
+    },
+    get revokedOnStart() {
+      return revokedOnStart;
     }
   };
 }
