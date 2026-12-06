@@ -1,6 +1,6 @@
 import { inspectTempUsage } from "../temp-usage.js";
 import { currentIdentity, observeProcess } from "../handover/admission.js";
-import { authorizeMcpVibeDelegation, liveWorkspaceSessions } from "../governance/vibe-delegation.js";
+import { authorizeMcpVibeDelegation, liveWorkspaceSessions, preflightMcpRunAuthorization } from "../governance/vibe-delegation.js";
 import { handleDriveConsent, CONSENT_TOOLS } from "../drive/consent-tools.js";
 import { resolve } from 'node:path';
 import { createLocalStore, type LocalStore } from "../local-files/store.js";
@@ -526,6 +526,10 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
   }
 
   const executor = options.runExecutor ?? createMcpRunExecutor(store.paths.root, options.focusEnv);
+  const authorizeRun = (request: H2aRunRequest): void => {
+    // A pure presence verdict; the launch re-proves it before spawning.
+    preflightMcpRunAuthorization(options.root, request);
+  };
   const launch = createH2aRunLauncher(options.participant
     ? request => (typeof options.participant!.executeLaunchAsync === "function"
         ? options.participant!.executeLaunchAsync(request, executor)
@@ -746,6 +750,9 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       case "h2a_workspace_lanes": return import("@sentropic/h2a-runtime").then(runtime => runtime.queryLanes(workspaceRoot));
       case "h2a_run":
         return handleH2aRun(args, workspaceRoot, request => {
+          // Authorization answers BEFORE any name bookkeeping: a refusing
+          // delegation must never surface as a launch-name collision.
+          authorizeRun(request);
           if (request.profile !== "codex" || !hasSubcontractorJournal(store)) return launch(request);
           return import("../subcontractors/service.js").then(({ runSubcontractorOperation }) =>
             runSubcontractorOperation(subcontractorOptions,
