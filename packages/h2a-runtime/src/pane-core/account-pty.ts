@@ -10,8 +10,14 @@ import type { AccountObservationV1 } from "./account.js";
 export const PTY_SCREEN_SOURCE = "pty-screen";
 /** The window kind of an account whose provider window no source gives yet. */
 export const SOURCE_GAP_WINDOW = "source-gap";
-/** The pty limit line h2a already reads when it delivers a prompt (`provider-blocked`): no new wording is assumed for Vibe or Muse. */
-const PTY_LIMIT = /usage limit reached|you(?:'|’)?ve hit[^\n]*(?:limit|quota)|quota (?:exceeded|exhausted)|rate limit (?:reached|exceeded)|insufficient (?:credits|quota)/i;
+/**
+ * The limit line each CLI prints when it refuses the turn: « You have hit your usage limit » / « You've hit your
+ * weekly limit », or the CLI's own error form (`Error: rate limit exceeded`). It is anchored at the start of the
+ * line, so a provider sentence about the API (`the rate limit reached by the API`) is no account evidence; and
+ * `limit` is never read alone, it always follows the account's own noun (« your weekly limit », « usage limit »).
+ * `rate limit reached|exceeded` is refused when an `for … by …` follows: that is the provider's report, not the CLI.
+ */
+const PTY_LIMIT = /^(?:error[:\s]+)?(?:(?:you have hit|you(?:'|’)?ve hit)\s+your\s+(?:[\w-]+[\s-]+){1,3}limit\b|usage limit reached\b|rate limit (?:reached|exceeded)\b(?!\s+(?:for|by)\b)|quota (?:exceeded|exhausted)\b|insufficient (?:credits|quota)\b)/i;
 
 /** `tail`: the end of the real screen that showed the line, kept so a station can save it as the first measured sample. */
 export type PtyLimitReadingV1 = Readonly<{ observation: AccountObservationV1; tail: string }>;
