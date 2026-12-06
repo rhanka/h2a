@@ -52,20 +52,29 @@ function procState(pid) {
 
 const gone = (pid) => procState(pid) === undefined || procState(pid) === "Z";
 
-async function waitForGone(pid, timeoutMs) {
+async function waitForGone(pidOrPids, timeoutMs) {
+  const pids = Array.isArray(pidOrPids) ? pidOrPids : [pidOrPids];
+  const allGone = () => pids.every((pid) => gone(pid));
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (gone(pid)) return true;
+    if (allGone()) return true;
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
-  return gone(pid);
+  return allGone();
 }
 
 /**
  * A parent that forks the REAL worker and reports the pid Node hands it, then
- * waits forever. The test always addresses `parent.pid`, never an inherited
- * ppid: a launcher between this process and the child would otherwise receive
- * the signal instead.
+ * waits. The test always addresses `parent.pid`, never an inherited ppid: a
+ * launcher between this process and the child would otherwise receive the
+ * signal instead.
+ *
+ * Every pid this fixture creates is tracked and SIGKILLed in `after` — on pass,
+ * on failure and on timeout — as a process GROUP where it has one, so no worker
+ * survives the run. The parent holds no lifetime of its own: a parked timer
+ * either expires mid-test on a loaded box or, unref'd, is no lifetime at all.
+ * It waits on the child's channel instead, which lives exactly as long as the
+ * worker does.
  */
 function forkedWorker(t, { cwd, preload }) {
   const script = `
@@ -78,18 +87,25 @@ function forkedWorker(t, { cwd, preload }) {
       stdio: ['ignore', 'ignore', 'ignore', 'ipc']
     });
     process.stdout.write(child.pid + '\\n');
-    setInterval(() => {}, 1000);
   `;
-  const parent = spawn(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "ignore"] });
-  t.after(() => {
-    try { parent.kill("SIGKILL"); } catch { /* already gone */ }
+  const parent = spawn(process.execPath, ["-e", script], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+  const pids = [parent.pid];
+  const track = (pid) => { if (Number.isInteger(pid) && !pids.includes(pid)) pids.push(pid); };
+  t.after(async () => {
+    for (const pid of [...pids].reverse()) {
+      try { process.kill(-pid, "SIGKILL"); } catch { /* group already gone */ }
+      try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
+    }
+    await waitForGone(pids, 5_000);
+    const survivors = pids.filter((pid) => !gone(pid));
+    assert.deepEqual(survivors, [], `fixture pids must not survive the test: ${survivors.join(", ")}`);
   });
   const workerPid = new Promise((resolve, reject) => {
     let buf = "";
     parent.stdout.on("data", (chunk) => {
       buf += String(chunk);
       const line = buf.split("\n")[0];
-      if (/^\d+$/.test(line ?? "")) resolve(Number(line));
+      if (/^\d+$/.test(line ?? "")) { track(Number(line)); resolve(Number(line)); }
     });
     parent.on("exit", () => reject(new Error("parent exited before reporting a worker pid")));
   });
