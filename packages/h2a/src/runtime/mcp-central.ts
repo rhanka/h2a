@@ -29,6 +29,7 @@ import { PassiveLiveSource } from "./handover/live-source.js";
 import { AttachmentTransports } from "./handover/attachment-transports.js";
 import { describeCatalogue } from "./handover/catalogue.js";
 import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from "./mcp/tools.js";
+import { createIdentityWorkerGate } from "./mcp/identity-state.js";
 import { validate } from "./handover/formats.js";
 import { recordGenerationEnd } from "./handover/generation-end.js";
 import { EvidenceAcceptances, recordShimAcceptance } from "./handover/evidence.js";
@@ -381,6 +382,11 @@ function createCentralApp(
     })();
     return attachment.closing;
   };
+  // ONE identity-worker gate for the whole central: a restart attaches every
+  // conductor at once, and the bound that matters is over the central's workers,
+  // not over each attachment's single one. H2A_IDENTITY_WORKER_CONCURRENCY tunes
+  // it (default 2); the environment is read once, at central start.
+  const identityWorkerGate = createIdentityWorkerGate({ env: options.env ?? process.env });
   const idleEnabled = options.idleTimeoutMs > 0;
   const sweepPeriodMs = Math.max(
     25,
@@ -884,7 +890,8 @@ function createCentralApp(
       }, makeRunExecutor, participant, registry, {
         env: options.env, focusBuildManager, browserDriver: options.browserDriver,
         browserLeaseLive: () => created?.browserTouched !== undefined &&
-          clock.now() - created.browserTouched <= options.sessionLeaseMs && !created.disconnected && !closing
+          clock.now() - created.browserTouched <= options.sessionLeaseMs && !created.disconnected && !closing,
+        identityWorkerGate
       }));
       try { await handle.ready; }
       catch (error) { await closeParticipantResilient(participant, () => handle.close()).catch(() => {}); await transport.close().catch(() => {}); throw error; }
