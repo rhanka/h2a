@@ -15,6 +15,19 @@ Defer to `present-decision` to choose the right effort level for the owner's sta
 
 Do not duplicate `present-decision`'s owner-criteria table or self-audit here; follow `present-decision` for effort sizing and grounding, then apply this skill to author, validate, preview, publish, and review the Focus document (`DecisionDossierDocument` or `ReportDocument`).
 
+## Owner penalty rules (MUST)
+
+The owner penalised the 05/12 delivery: « non conforme design system (diagrammes compris). pénalité de 1 à reporter à swarm dans la skill decision dossier. résultat : rien n'est sélectionnable, je ne peux pas répondre à ce dossier de façon fluide ». Four rules apply to every dossier from now on. Each one is a delivery blocker; a violated rule means no dossier is delivered.
+
+- **R1 — Focus builder only.** An owner dossier is never produced outside the Focus builder. If the builder refuses or is blocked, wait or fix the input (`h2a_focus_check` refusals, schema, scene). No hand-made HTML/SVG/Mermaid fallback, ever.
+- **R2 — The owner must be able to answer.** The delivered version offers selectable option cards and a copyable answer line (`Réponse : D1 A · D2 B`). A script-free static export is for reading only and never replaces the interactive Focus version: deliver both, and say which one records nothing.
+- **R3 — Ask natively too.** Every question is also asked through the host's native question tool (for example `AskUserQuestion` in Claude Code), recommended option first and labelled as recommended, so the owner answers in one gesture; the answer is recorded in track.
+- **R4 — Zoom check before delivery.** Inspect every diagram zoomed at 412 px width as well as in the overview: zones contain their cards and no text is clipped. A narrow-view overflow blocks delivery.
+
+### Penalty log
+
+- **2026-12-05 — owner penalty (dossier of 05/12).** « non conforme design system (diagrammes compris). pénalité de 1 à reporter à swarm dans la skill decision dossier. résultat : rien n'est sélectionnable, je ne peux pas répondre à ce dossier de façon fluide ». Cause: the delivered dossier left the design-system builder on the diagram and on the answer surface. Owner outcome: penalised, nothing selectable, no fluid answer. Transfer to swarm: rules R1–R4 above bind every later dossier of this skill.
+
 ## Write
 
 <!-- FOCUS-WRITING-START -->
@@ -154,6 +167,7 @@ Use **MCP tools only** for every Focus, artifact, review, and coordination step.
 
 ### 2. Validate through the gate
 
+- **Never render outside this builder (R1).** A refusal or a blocked builder is answered by waiting or fixing the input, never by hand-made HTML, SVG or Mermaid.
 - Always call `h2a_focus_check` (`{ input }` or `{ input, previousManifest }` for a revision) before any preview or publication.
 - Fix every structured refusal at its reported field path and re-run `h2a_focus_check` until `ok: true`.
 - Never deduce document validity from HTML rendering alone, never drop evidence to bypass a refusal, and never fabricate or alter `ownerRequestQuote`.
@@ -171,6 +185,8 @@ Use **MCP tools only** for every Focus, artifact, review, and coordination step.
   - **No automatic send on a simple time-series render:** a simple temporal / time-series render never triggers an automatic publication or external send; publish only when persistence or sharing as an artifact is explicitly intended.
   - Report the stable URL (`stableUrl`), version URL (`versionUrl`), release id (`releaseId`), and artifact `digest` returned in `publish` by `h2a_focus_build_result` (along with canonical `documentDigest` from `h2a_focus_check`).
   - Use surface `artifacts_*` tools (`artifacts_list_versions`, `artifacts_revert`, `artifacts_delete` with human confirmation) or `h2a_focus_status` / `h2a_focus_get` when exposed by the bound surface to inspect release state and retrieve canonical sources.
+- **Deliver both versions (R2, R4):** the interactive Focus release or live shell with selectable option cards and the copyable answer line (`Réponse : D1 A · D2 B`), plus the static export for reading only. Inspect every diagram zoomed at 412 px width in addition to the overview before delivery; clipped text or a card escaping its zone in narrow view blocks delivery.
+- **Ask every question natively too (R3):** after delivery, ask each question through the host's native question tool, recommended option first and labelled as recommended, then record the answer through the Track writer in step 5.
 
 ### 4. Follow review threads and republish
 
