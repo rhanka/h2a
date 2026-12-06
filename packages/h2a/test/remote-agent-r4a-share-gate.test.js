@@ -5,6 +5,7 @@ import { join } from "node:path";
 
 import {
   createCatalogueProjector,
+  enableRemoteControlServing,
   nativeCatalogueSid,
   readShareAllowlist,
   readShareOptIn,
@@ -152,6 +153,10 @@ test("R4-a off then on: a fresh opt-in is accepted for the same session", async 
 
     const off = await runRemoteControlVerbAsync("off", { ...fx.options, session: sid });
     assert.equal(off.ok, true, JSON.stringify(off));
+
+    // No agent answers, so the runner latched closed (R4-g). A fresh
+    // interactive `up` is the only thing that re-enables serving.
+    enableRemoteControlServing(fx.root);
 
     const on = await runRemoteControlVerbAsync("on", {
       ...fx.options,

@@ -358,6 +358,16 @@ export {
   type ShareGateFailureReason
 } from "./share-allowlist.js";
 export {
+  SERVING_STATE_FILENAME,
+  resolveShareServingStatePath,
+  readRemoteControlServingState,
+  disableRemoteControlServing,
+  enableRemoteControlServing,
+  type ServingDisabledReason,
+  type ServingStateRead,
+  type StoredServingState
+} from "./serving-state.js";
+export {
   SHARE_REVOCATION_ACK_TIMEOUT_MS,
   SHARE_REVOCATION_POLL_INTERVAL_MS,
   SHARE_REVOCATION_WATCH_INTERVAL_MS,
