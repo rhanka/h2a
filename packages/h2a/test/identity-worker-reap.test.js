@@ -35,12 +35,22 @@ import { startCentralMcpServer } from "../dist/runtime/mcp-central.js";
 
 const WORKER = "/usr/lib/node_modules/@sentropic/h2a/dist/runtime/identity/worker.js";
 
-/** A ps-like table entry: pid, state, argv, and the scope its cgroup names. */
+const UID = process.getuid?.();
+
+/**
+ * A ps-like table entry: pid, state, argv, and the scope its cgroup names — in
+ * the shape a real `/proc/<pid>/cgroup` has, `0::` prefix and newline included,
+ * with the uid and starttime the reaper now requires.
+ */
 const proc = (pid, argv, scope, extra = {}) => ({
   pid,
   state: "S",
   argv,
-  cgroup: scope === undefined ? "/user.slice/user-1000.slice/session-2.scope" : `/user.slice/user-1000.slice/app.slice/${scope}`,
+  cgroup: scope === undefined
+    ? "0::/user.slice/user-1000.slice/session-2.scope\n"
+    : `0::/user.slice/user-1000.slice/app.slice/${scope}\n`,
+  uid: UID,
+  startTime: 9000,
   ...extra
 });
 
@@ -67,6 +77,7 @@ test("a live central's own identity workers are never reaped", () => {
     proc(4243, [process.execPath, WORKER], "h2a-mcp-central-5010-bb.scope")
   ];
   const plan = planOrphanIdentityWorkerReap(table, {
+    uid: UID,
     liveCentrals: new Set([5010]),
     isAlive: (pid) => pid === 5010
   });
@@ -87,6 +98,7 @@ test("anything that is not an h2a identity worker is kept, even in a dead scope"
     proc(6005, [process.execPath, WORKER], "h2a-mcp-central-4100-aa.scope", { state: "Z" })
   ];
   const plan = planOrphanIdentityWorkerReap(table, {
+    uid: UID,
     liveCentrals: new Set([5010]),
     isAlive: (pid) => pid === 6001 || pid === 6002 || pid === 6003 || pid === 6004
   });
@@ -100,6 +112,7 @@ test("the plan names what it keeps and why, so an operator can check it", () => 
     proc(6001, ["claude"], "h2a-mcp-central-4100-aa.scope")
   ];
   const plan = planOrphanIdentityWorkerReap(table, {
+    uid: UID,
     liveCentrals: new Set([5010]),
     isAlive: (pid) => pid === 6001 || pid === 4242
   });
@@ -117,9 +130,11 @@ test("the reaper signals each planned pid and NOTHING else — no scope, no grou
   ];
   const signalled = [];
   const outcome = reapOrphanIdentityWorkers({
+    uid: UID,
     liveCentrals: new Set([5010]),
     table,
     alive: () => true,
+    recheck: (pid) => table.find((entry) => entry.pid === pid),
     kill: (pid, signal) => { signalled.push([pid, signal]); }
   });
   assert.deepEqual(outcome.reaped, [4242, 4243], "both orphaned workers are reaped");
@@ -132,9 +147,11 @@ test("the reaper signals each planned pid and NOTHING else — no scope, no grou
 
 test("a signal that fails is reported, never thrown: a cleanup cannot break a central", () => {
   const outcome = reapOrphanIdentityWorkers({
+    uid: UID,
     liveCentrals: new Set(),
     table: [proc(4242, [process.execPath, WORKER], "h2a-mcp-central-4100-aa.scope")],
     alive: () => true,
+    recheck: () => ({ ...proc(4242, [process.execPath, WORKER], "h2a-mcp-central-4100-aa.scope") }),
     kill: () => { throw new Error("operation not permitted"); }
   });
   assert.deepEqual(outcome.reaped, [], "a refused signal reaps nothing");
@@ -152,11 +169,14 @@ test("the /proc scan skips what it cannot read instead of throwing", () => {
   };
   const table = readProcTable(
     () => ["1", "2", "3", "self"],
-    (path) => { const value = files[path]; if (value === undefined) throw new Error("ENOENT"); return value; }
+    (path) => { const value = files[path]; if (value === undefined) throw new Error("ENOENT"); return value; },
+    () => { throw new Error("ENOENT"); }
   );
   assert.deepEqual(table.map((p) => p.pid), [1, 2], "only readable numeric entries are listed");
   assert.deepEqual(table[1].argv, [], "an empty cmdline is an empty argv, not a crash");
   assert.equal(table[0].cgroup, "0::/init.scope\n");
+  assert.equal(table[0].uid, undefined, "a /proc/<pid> that cannot be stat-ed leaves the uid unknown");
+  assert.equal(table[0].startTime, undefined, "and a stat line without field 22 leaves the start unknown");
 });
 
 test("without a list, the centrals that are alive are the ones the table shows", () => {
@@ -168,7 +188,10 @@ test("without a list, the centrals that are alive are the ones the table shows",
     proc(4101, central, "h2a-mcp-central-4101-cc.scope", { state: "Z" }), // a zombie central is dead too
     proc(4243, [process.execPath, WORKER], "h2a-mcp-central-4101-cc.scope")
   ];
-  const outcome = reapOrphanIdentityWorkers({ table, alive: () => true, kill: () => {} });
+  // The pre-signal re-observation reads the same synthetic table: nothing real
+  // is inspected or signalled.
+  const observe = (pid) => table.find((entry) => entry.pid === pid);
+  const outcome = reapOrphanIdentityWorkers({ uid: UID, table, alive: () => true, kill: () => {}, recheck: observe });
   assert.deepEqual(outcome.reaped, [4242, 4243], "only the workers of centrals that are not alive are reaped");
 });
 
