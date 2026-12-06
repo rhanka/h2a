@@ -417,7 +417,9 @@ export {
   type ClockSource,
   type LeaseDeadlineClockOptions,
   type LeaseDeadlineClock,
-  type ClockContinuityResult
+  type ClockContinuityResult,
+  type AuthorityRenewalRefusal,
+  type AuthorityRenewalResult
 } from "./lease-deadline.js";
 export {
   AUTHORITY_IDS_VERSION,
@@ -428,5 +430,14 @@ export {
   parseAuthorityIds,
   type RemoteAuthorityIds,
   type RemoteRunnerAuthorityIds,
-  type AuthorityIdsParseResult
+  type AuthorityIdsParseResult,
+  type TrunkReadyAuthority,
+  type AuthorityDeadlines
 } from "./authority-ids.js";
+export {
+  parseTrunkReadyAuthority,
+  readTrunkReadyAuthority,
+  serializeTrunkReadyAuthority,
+  type TrunkReadyAuthorityParseResult,
+  type TrunkReadyRecordResult
+} from "./ready-authority.js";
