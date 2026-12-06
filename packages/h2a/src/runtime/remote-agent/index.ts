@@ -426,3 +426,15 @@ export {
   type RunnerAuthorityQuery,
   type RunnerAuthorityStoreOptions
 } from "./runner-authority.js";
+export {
+  parseReadyGenerationAuthority,
+  createDeadlineFloor,
+  checkAuthorityRenewal,
+  buildAuthorityRenewRecord,
+  type GenerationAuthority,
+  type HardDeadline,
+  type GenerationAuthorityRefusal,
+  type GenerationAuthorityParse,
+  type DeadlineFloor,
+  type RenewalCheck
+} from "./generation-authority.js";
