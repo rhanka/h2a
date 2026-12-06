@@ -27,6 +27,13 @@
 
 import { readFileSync } from "node:fs";
 
+import {
+  isAbsoluteDeadlineMs,
+  isCanonicalDecimalString,
+  type AuthorityDeadlines,
+  type TrunkReadyAuthority
+} from "./authority-ids.js";
+
 /** The brief's threshold for a suspend or a clock step. */
 export const CLOCK_JUMP_THRESHOLD_MS = 5_000 as const;
 /** How often the continuity of the clocks is checked. */
@@ -86,13 +93,41 @@ export interface LeaseDeadlineClockOptions {
   readonly monoWhenAuthWasSentMs: number;
   /** Injected for tests; defaults to the module threshold. */
   readonly jumpThresholdMs?: number;
+  /**
+   * BRIEF r4 §7.5/§7.10: the absolute authority deadlines learned from `ready`.
+   * Absent means no absolute bound was received, which is not a bound the
+   * caller may invent.
+   */
+  readonly authorityDeadlines?: AuthorityDeadlines;
+  /**
+   * The r4 authority block `ready` carried. Renewals are compared against it,
+   * so an identity the workstation never received is never renewed.
+   */
+  readonly initialAuthority?: TrunkReadyAuthority;
 }
+
+/** Why an authority renewal was refused (BRIEF §4, §10). */
+export type AuthorityRenewalRefusal =
+  | "authority-generation-stale"
+  | "authority-identity-mismatch"
+  | "authority-deadline-shortened"
+  | "authority-deadline-malformed"
+  | "authority-expired"
+  | "clock-uncertain";
+
+export type AuthorityRenewalResult =
+  | { readonly ok: true; readonly authority: TrunkReadyAuthority }
+  | { readonly ok: false; readonly reason: AuthorityRenewalRefusal };
 
 export interface LeaseDeadlineClock {
   /** Conservative estimate of the broker's clock, in server milliseconds. */
   estServerNow(): number;
   /** Has the lease deadline passed? Uncertainty answers `true`. */
   expired(leaseExpiresAtMs: number): boolean;
+  /** The earliest configured authority deadline already past, if any. */
+  earliestExpired(): number | null;
+  /** Apply an authority renewal, or refuse and latch for good (BRIEF §10). */
+  renewAuthority(authority: TrunkReadyAuthority, nowMs?: number): AuthorityRenewalResult;
   /** Can the workstation vouch for the clock readings right now? */
   certain(): boolean;
   /** Did the estimate come from a suspend-aware source? */
@@ -137,6 +172,14 @@ export function createLeaseDeadlineClock(options: LeaseDeadlineClockOptions): Le
   let baseline: { wall: number; mono: number; boot: number } | null = null;
   let invalidReason: string | null = null;
   let jumps = 0;
+  // BRIEF r4 §7.5/§7.10: the bounds learned from `ready`. A renewal may only
+  // tighten them, and a refusal latches for the life of this authority.
+  let deadlines: AuthorityDeadlines | null = options.authorityDeadlines ?? null;
+  let latched: AuthorityRenewalRefusal | null = null;
+  // The identity a renewal must match. A renewal record that did not come with
+  // the armable identity fields cannot be arming, so a bare deadline pair
+  // leaves the identity unset and every renewal refuses on identity.
+  let initial: TrunkReadyAuthority = (options.initialAuthority ?? ({} as TrunkReadyAuthority));
 
   function readBoot(): number | null {
     const boot = readSafely(options.bootNow);
@@ -188,6 +231,76 @@ export function createLeaseDeadlineClock(options: LeaseDeadlineClockOptions): Le
       // the moment of the decision is uncertainty, and uncertainty fails closed.
       if (readSafely(options.bootNow) === null) return false;
       return readSafely(options.monoNow) !== null;
+    },
+    /**
+     * BRIEF §7.5: both the generation deadline and the absolute deadline bound
+     * the authority, and the earliest one wins. A bound the clock cannot vouch
+     * for has expired: uncertainty is never an extension.
+     */
+    earliestExpired(): number | null {
+      if (deadlines === null) return null;
+      const bounds = [deadlines.stateExpiresAtMs, deadlines.authorityExpiresAtMs].sort((a, b) => a - b);
+      for (const bound of bounds) {
+        if (this.expired(bound)) return bound;
+      }
+      return null;
+    },
+    /**
+     * BRIEF §4 "authority renewal", §10 "any invalidated authority remains
+     * invalid": same broker generation, boot and trunk; a strictly newer state
+     * generation; no bound moved later; a qualified clock. The first refusal
+     * latches, so a delayed renewal can never revive an authority that expired
+     * locally.
+     */
+    renewAuthority(authority: TrunkReadyAuthority, nowMs?: number): AuthorityRenewalResult {
+      if (latched !== null) return { ok: false, reason: latched };
+      const refuse = (reason: AuthorityRenewalRefusal): AuthorityRenewalResult => {
+        latched = reason;
+        return { ok: false, reason };
+      };
+      const now = nowMs ?? options.wallNow();
+      if (!Number.isFinite(now) || !this.certain()) return refuse("clock-uncertain");
+      if (deadlines === null) return refuse("authority-deadline-malformed");
+      // A renewal that arrives after the bound it would refresh is a delayed
+      // frame, not an extension.
+      if (this.expired(deadlines.authorityExpiresAtMs) || this.expired(deadlines.stateExpiresAtMs)) {
+        return refuse("authority-expired");
+      }
+      if (
+        !isCanonicalDecimalString(authority?.brokerGeneration) ||
+        !isCanonicalDecimalString(authority?.bootId) ||
+        !isCanonicalDecimalString(authority?.trunkId) ||
+        !isCanonicalDecimalString(authority?.stateGeneration) ||
+        !isAbsoluteDeadlineMs(authority?.authorityExpiresAtMs) ||
+        !isAbsoluteDeadlineMs(authority?.stateExpiresAtMs)
+      ) {
+        return refuse("authority-deadline-malformed");
+      }
+      // A real renewal always moves its generation forward: an unchanged one is
+      // a replay, so a record that also re-states the current bounds is not a
+      // shortened renewal and must not be read as one.
+      if (BigInt(authority.stateGeneration) <= BigInt(initial.stateGeneration)) {
+        return refuse("authority-generation-stale");
+      }
+      if (
+        authority.brokerGeneration !== initial.brokerGeneration ||
+        authority.bootId !== initial.bootId ||
+        authority.trunkId !== initial.trunkId
+      ) {
+        return refuse("authority-identity-mismatch");
+      }
+      if (
+        authority.authorityExpiresAtMs < deadlines.authorityExpiresAtMs ||
+        authority.stateExpiresAtMs < deadlines.stateExpiresAtMs
+      ) {
+        return refuse("authority-deadline-shortened");
+      }
+      initial = authority;
+      deadlines = {
+        authorityExpiresAtMs: authority.authorityExpiresAtMs,
+        stateExpiresAtMs: authority.stateExpiresAtMs
+      };
+      return { ok: true, authority };
     },
     suspendAware,
     observeContinuity(): ClockContinuityResult {
