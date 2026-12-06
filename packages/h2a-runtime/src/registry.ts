@@ -52,7 +52,14 @@ import {
 } from "./tmux.js";
 import type { SessionClass } from "./session-class.js";
 import { nativeSessionLiveness } from "./native-host.js";
-import { readBootTimeMs, type DurableProcFrame, readBootId, readMachineId, readPidNamespaceId } from "./proc-identity.js";
+import {
+  readBootTimeMs,
+  type DurableProcFrame,
+  readBootId,
+  readMachineId,
+  readPidNamespaceId,
+  recordedUnderAnotherBoot,
+} from "./proc-identity.js";
 
 export type RegistryTool = "claude" | "codex" | "agy" | "muse" | "vibe";
 export type RegistryKind = "local-tmux" | "local-native" | "local" | "remote";
@@ -298,6 +305,15 @@ export type RegistryEntry = {
   restorePolicyRevision?: number;
   /** Durable versioned stop intent and external effect state (`ARCH.md §1 L3.1`). */
   stopIntent?: OwnerStopIntent;
+  /**
+   * Boot id (`/proc/sys/kernel/random/boot_id`) of the writer of this row's
+   * last observation — the epoch its `pid` and `lastSeenAt` belong to. A row
+   * naming another boot describes a process that ended at the reboot, whatever
+   * its pid now resolves to; see `isLive` and `isEntryStoppedByOwner`. Stamped
+   * by the writers that observe a live process (`enrollFromRun`, touch/refresh
+   * paths); absent on legacy rows, where the older rules keep their force.
+   */
+  bootId?: string;
 };
 
 export type RegistryRestorePolicy = "auto" | "manual";
@@ -404,12 +420,17 @@ function defaultBootTimeMs(): number | undefined {
  * True when the entry records a boot id that is not the reader's: the row was
  * written by a process that cannot be running now. Both sides must be known —
  * an unknown reader boot id or an entry without one (legacy rows) leaves the
- * older proofs in force rather than guessing death.
+ * older proofs in force rather than guessing death. Reads BOTH boot stamps a
+ * row may carry (`pgidBootId` for the PTY group, `bootId` for the row itself).
  */
-function writtenByAnotherBoot(e: Pick<RegistryEntry, "pgidBootId">, currentBootId: string | undefined): boolean {
-  return currentBootId !== undefined &&
-    e.pgidBootId !== undefined &&
-    e.pgidBootId !== currentBootId;
+function writtenByAnotherBoot(
+  e: Pick<RegistryEntry, "pgidBootId" | "bootId">,
+  currentBootId: string | undefined,
+): boolean {
+  return (
+    recordedUnderAnotherBoot(e.pgidBootId, currentBootId) ||
+    recordedUnderAnotherBoot(e.bootId, currentBootId)
+  );
 }
 
 type RegistryOpts = LivenessOpts & { path?: string };
@@ -1079,14 +1100,64 @@ export function isExactConversationId(
 /**
  * True while an entry carries a durable owner-stop posture (`restorePolicy: "manual"`,
  * or an in-flight `pending` / unresolved `effect.unknown` stop intent).
+ *
+ * `restorePolicy: "manual"` is ALSO the posture the restore plan stamps on any
+ * session it scans in a worktree that one convId-less stop already covered, and
+ * that stamp outlives the boot that wrote it. So when the entry names a boot
+ * other than the reader's, only an EXPLICIT stop intent — recorded by an actual
+ * stop action — still reads as an owner stop; a bare `manual` posture written in
+ * a previous boot is a restore-plan artifact, not a human decision, and the row
+ * must read as interrupted (`authenticated: false`) instead of "arrêt manuel".
  */
 export function isEntryStoppedByOwner(
-  entry: Pick<RegistryEntry, "restorePolicy" | "stopIntent"> | undefined,
+  entry: Pick<RegistryEntry, "restorePolicy" | "stopIntent" | "pgidBootId" | "bootId"> | undefined,
+  opts: { readonly currentBootId?: string | undefined } = {},
+): boolean {
+  return bootAwareStoppedByOwner(entry, opts.currentBootId ?? readBootId());
+}
+
+/**
+ * `isEntryStoppedByOwner` with the reader's boot id already resolved. Internal
+ * so that ONE reader (a snapshot, a restore plan) resolves the epoch once and
+ * every row of that pass is judged against the same one.
+ */
+function bootAwareStoppedByOwner(
+  entry: Pick<RegistryEntry, "restorePolicy" | "stopIntent" | "pgidBootId" | "bootId"> | undefined,
+  currentBootId: string | undefined,
 ): boolean {
   if (!entry) return false;
-  if (entry.restorePolicy === "manual") return true;
+  const authenticated = !stopPostureFromAnotherBoot(entry, currentBootId);
+  if (entry.restorePolicy === "manual" && authenticated) return true;
   const st = entry.stopIntent?.state;
-  return st === "pending" || st === "effect.unknown";
+  if (st === "pending") return true;
+  // `effect.unknown` means "we signalled it and could not observe the result".
+  // After a reboot that observation is gone for good, so the stop stands.
+  return st === "effect.unknown" && authenticated;
+}
+
+/**
+ * True when the row's stop posture was written during a PREVIOUS boot, i.e. it
+ * cannot be an owner decision taken in this epoch. Reads both boot stamps a row
+ * may carry: the PTY-group frame written by `persistNativeTerminalPgid`
+ * (`pgidBootId`) and the boot stamp of the row's own last refresh (`bootId`).
+ * Stamp validity is checked pairwise, exactly like `isLive`: a malformed stamp
+ * never proves anything, so it never erases an owner stop either.
+ */
+function stopPostureFromAnotherBoot(
+  entry: Pick<RegistryEntry, "pgidBootId" | "bootId" | "stopIntent">,
+  currentBootId: string | undefined,
+): boolean {
+  // An explicit stop intent can only have been written by a stop ACTION, and a
+  // stop action refreshes the row (including its PTY frame) in the boot that
+  // performed it. So an intent-bearing row is judged by the row stamp alone.
+  if (entry.stopIntent !== undefined) return recordedUnderAnotherBoot(entry.bootId, currentBootId);
+  // Without an intent, the PTY-group frame is the decisive stamp: a PTY group
+  // cannot outlive its boot, and nothing but a stop action rewrote that frame.
+  if (recordedUnderAnotherBoot(entry.pgidBootId, currentBootId)) return true;
+  // The row's own stamp only says when it was last REFRESHED, so on its own it
+  // must not erase a bare posture: that posture may have been left here for
+  // this boot by the restore plan.
+  return false;
 }
 
 function isRegistryEntry(raw: unknown): raw is RegistryEntry {
@@ -1120,6 +1191,7 @@ function isRegistryEntry(raw: unknown): raw is RegistryEntry {
         Number.isInteger(e.pgidLeaderStartTime) &&
         e.pgidLeaderStartTime >= 0)) &&
     (e.pgidGroupToken === undefined || typeof e.pgidGroupToken === "string") &&
+    (e.bootId === undefined || (typeof e.bootId === "string" && e.bootId.length > 0)) &&
     (e.ownerHostPid === undefined ||
       (typeof e.ownerHostPid === "number" && Number.isInteger(e.ownerHostPid) && e.ownerHostPid > 0)) &&
     (e.ownerHostStartTime === undefined ||
@@ -1862,8 +1934,10 @@ export function finalizeOwnerStopIntent(
 export function isConversationStoppedByOwner(
   entries: readonly RegistryEntry[],
   target: { convId?: string; id?: string; managedName?: string },
+  opts: { readonly currentBootId?: string | undefined } = {},
 ): { stoppedByOwner: boolean; revision: number; stopIntentState?: OwnerStopEffectState } {
   const { matched } = exactStopTargets(entries, target);
+  const currentBootId = opts.currentBootId ?? readBootId();
   let stoppedByOwner = false;
   let revision = 0;
   let stopIntentState: OwnerStopEffectState | undefined;
@@ -1874,7 +1948,7 @@ export function isConversationStoppedByOwner(
     if (typeof e.stopIntent?.revision === "number" && e.stopIntent.revision > revision) {
       revision = e.stopIntent.revision;
     }
-    if (isEntryStoppedByOwner(e)) {
+    if (bootAwareStoppedByOwner(e, currentBootId)) {
       stoppedByOwner = true;
       if (e.stopIntent?.state !== undefined) {
         if (stopIntentState !== "effect.unknown") {
@@ -2097,6 +2171,11 @@ function applyEnroll(
     enrolledAt: prev?.enrolledAt ?? now,
     lastSeenAt: now,
   };
+  // The row was just observed by THIS process, i.e. in THIS boot: stamp the
+  // epoch its `pid` belongs to, so a later reader after a reboot reads it as
+  // ended instead of trusting a recycled pid. A remote row's pid is not ours.
+  const writerBootId = input.kind === "remote" ? undefined : readBootId();
+  if (writerBootId !== undefined) entry.bootId = writerBootId;
   const label = input.label ?? prev?.label;
   if (label !== undefined) entry.label = label;
   const convId = input.convId ?? (input.freshConversation ? undefined : prev?.convId);
@@ -2401,6 +2480,10 @@ export function touchEntry(
     const entry = entries.find((e) => e.id === id);
     if (!entry) return { entries, result: false, save: false };
     entry.lastSeenAt = new Date().toISOString();
+    // A touch is an observation from THIS process — unless the row describes a
+    // remote process, whose pid and epoch are not ours to vouch for.
+    const writerBootId = entry.kind === "remote" ? undefined : readBootId();
+    if (writerBootId !== undefined) entry.bootId = writerBootId;
     return { entries, result: true };
   });
 }
@@ -2505,8 +2588,10 @@ export function isLive(e: RegistryEntry, opts: LivenessOpts = {}): boolean {
   if (e.endedAt) return false;
   // A row written during ANOTHER boot describes a process that ended at the
   // reboot (or before it). Checked first: every later proof (pid, native
-  // session name, tmux pane) is satisfiable by a recycled name or pid.
-  if (writtenByAnotherBoot(e, opts.bootId)) return false;
+  // session name, tmux pane) is satisfiable by a recycled name or pid. The
+  // reader's own boot id is read HERE unless a caller injects one — a default
+  // of `undefined` would have made the proof below dead code in production.
+  if (writtenByAnotherBoot(e, opts.bootId ?? readBootId())) return false;
   if (e.kind === "local-native") {
     const liveness = opts.nativeSessionLiveness ?? defaultNativeSessionLiveness;
     // "unknown" deliberately counts as possibly-live here (`!== false`):

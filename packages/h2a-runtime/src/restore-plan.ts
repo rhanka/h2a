@@ -338,6 +338,15 @@ export type RestorePlanSnapshot = {
 
 export type RestorePlanOptions = {
   readonly group?: string | undefined;
+  /**
+   * Kernel boot id the READER runs under (`readBootId`). A durable
+   * `restorePolicy: "manual"` stamp written in a PREVIOUS boot is a
+   * restore-plan artifact, not a human decision, so it must not refuse a
+   * session the owner never stopped (see `isEntryStoppedByOwner`). Left
+   * undefined, the older rule keeps its force — tests that do not model a
+   * reboot stay exactly as they were.
+   */
+  readonly currentBootId?: string | undefined;
 };
 
 export type RestorePlanResult = {
@@ -601,6 +610,7 @@ export function registrySessionsPure(
   evidence: LegacySessionEvidence,
   liveView?: ManagedLiveLookup,
   unreadable: readonly RawRow[] = [],
+  currentBootId?: string | undefined,
 ): {
   sessions: DiscoveredSession[];
   refusals: RestoreSessionClassification[];
@@ -610,6 +620,7 @@ export function registrySessionsPure(
   const refusals: RestoreSessionClassification[] = [];
   const probes = managedHostProbes(liveView);
   const registryReadForResolve = { state: "ok" as const, entries: [...entries], unreadable };
+  const stopOpts = currentBootId === undefined ? {} : { currentBootId };
 
   // Collect owner-stopped exact conversation identities across all rows (`ARCH.md §1 L3.1`).
   // Overrides even P0; never matches a different conversation by homonymous tmuxSession.
@@ -618,7 +629,7 @@ export function registrySessionsPure(
   const manualManagedNamesWithoutConv = new Set<string>();
   const manualSlugsWithoutConv = new Set<string>();
   for (const e of entries) {
-    if (!isEntryStoppedByOwner(e)) continue;
+    if (!isEntryStoppedByOwner(e, stopOpts)) continue;
     manualEntryIds.add(e.id);
     const resolved = resolution?.resolvedSid.get(e.id);
     let hasExactConv = false;
@@ -652,7 +663,7 @@ export function registrySessionsPure(
     }
   }
   const isManualStopped = (e: RegistryEntry): boolean => {
-    if (isEntryStoppedByOwner(e) || manualEntryIds.has(e.id)) return true;
+    if (isEntryStoppedByOwner(e, stopOpts) || manualEntryIds.has(e.id)) return true;
     const rowConv = isExactConversationId(e.convId, e.label) ? e.convId : undefined;
     const resolved = resolution?.resolvedSid.get(e.id);
     const resolvedConv = isExactConversationId(resolved, e.label) ? resolved : undefined;
@@ -1268,6 +1279,10 @@ export function buildRestorePlan(
   }
 
   const liveView = managedLiveLookupFromSnapshot(snapshot.hostView);
+  // A stop posture written in a PREVIOUS boot is not an owner decision (see
+  // `isEntryStoppedByOwner`): the caller names the boot it reads under, and
+  // every refusal below honours it.
+  const stopOpts = opts.currentBootId === undefined ? {} : { currentBootId: opts.currentBootId };
   const { sessions: fromRegistry, refusals: registryRefusals } =
     registrySessionsPure(
       snapshot.home,
@@ -1276,6 +1291,7 @@ export function buildRestorePlan(
       snapshot.evidence,
       liveView,
       unreadable,
+      opts.currentBootId,
     );
 
   // ARCH.md §1 L3.1: raw transcript scans must never resurrect a conversation
@@ -1298,7 +1314,7 @@ export function buildRestorePlan(
       .map((r) => r.key.slice("registry:".length)),
   );
   for (const e of registryEntries) {
-    if (!isEntryStoppedByOwner(e) && !ownerStoppedRegistryIds.has(e.id)) {
+    if (!isEntryStoppedByOwner(e, stopOpts) && !ownerStoppedRegistryIds.has(e.id)) {
       if (isManagedLocalKind(e.kind) && e.source === "run" && e.endedAt === undefined) {
         if (isExactConversationId(e.convId, e.label)) {
           activeNonStoppedRunConvIds.add(e.convId);
@@ -1405,7 +1421,7 @@ export function buildRestorePlan(
   for (const id of resolution.unresolvedRunIds) {
     if (attachLiveIds.has(id)) continue;
     const e = registryEntries.find((x) => x.id === id);
-    if (!e || isEntryStoppedByOwner(e)) continue;
+    if (!e || isEntryStoppedByOwner(e, stopOpts)) continue;
     unresolvedSkipEntries.push({
       id: e.id,
       label: e.label ?? e.id,

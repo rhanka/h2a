@@ -291,3 +291,27 @@ export function classifyDurableProcFrame(
   }
   return recorded.bootId === current.bootId ? "current" : "stale-boot";
 }
+
+/**
+ * True when a durable row records a boot id that is NOT the reader's, i.e.
+ * every process the row describes ended at (or before) the reboot that started
+ * the current epoch — its pid may since have been recycled, so a "pid alive"
+ * probe proves nothing about it.
+ *
+ * Deliberately weaker than `classifyDurableProcFrame`: presence files, registry
+ * rows and restore scans are written by callers that never recorded the
+ * namespace or the machine id, so requiring both would make this answer
+ * "unknown" for every row. Only the two boot ids are compared, and only when
+ * both are known well-formed values: a row without one (legacy, or written on a
+ * platform without `/proc`) or a reader that cannot read its own keeps whatever
+ * older liveness rule its caller had, rather than guessing death.
+ */
+export function recordedUnderAnotherBoot(
+  recordedBootId: string | undefined,
+  currentBootId: string | undefined = readBootId(),
+): boolean {
+  if (currentBootId === undefined || recordedBootId === undefined) return false;
+  if (!WELL_FORMED_BOOT_ID_RE.test(currentBootId)) return false;
+  if (!WELL_FORMED_BOOT_ID_RE.test(recordedBootId)) return false;
+  return recordedBootId !== currentBootId;
+}
