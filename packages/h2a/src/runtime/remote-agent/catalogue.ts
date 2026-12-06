@@ -240,6 +240,8 @@ export interface ProjectJoinedRowInput {
   readonly presenceFresh: boolean;
   readonly instanceStatus?: CatalogueInstanceStatus;
   readonly socketPath?: string;
+  readonly generation?: string;
+  readonly incarnation?: string;
 }
 
 /**
@@ -252,6 +254,10 @@ export interface ProjectJoinedRowInput {
 export function projectJoinedCatalogueRow(input: ProjectJoinedRowInput): CatalogueSessionRow {
   const excluded = input.excluded;
   const operable = excluded ? false : input.operable;
+  const identity = {
+    ...(input.generation === undefined ? {} : { generation: input.generation }),
+    ...(input.incarnation === undefined ? {} : { incarnation: input.incarnation })
+  };
   let operabilityReason: CatalogueOperabilityReason | undefined;
   if (excluded) {
     operabilityReason = "not-shared";
@@ -267,6 +273,7 @@ export function projectJoinedCatalogueRow(input: ProjectJoinedRowInput): Catalog
       workStatus: "unknown",
       hostKind: input.hostKind,
       operable,
+      ...identity,
       ...(excluded ? { excluded: true } : {}),
       ...(operabilityReason !== undefined ? { operabilityReason } : {})
     };
@@ -307,6 +314,7 @@ export function projectJoinedCatalogueRow(input: ProjectJoinedRowInput): Catalog
     workStatus,
     hostKind: input.hostKind,
     operable,
+    ...identity,
     ...(excluded ? { excluded: true } : {}),
     ...(operabilityReason !== undefined ? { operabilityReason } : {})
   };
@@ -315,7 +323,13 @@ export function projectJoinedCatalogueRow(input: ProjectJoinedRowInput): Catalog
 /** LH-00 compatibility helper kept for existing callers. */
 export function projectCatalogueRow(
   session: H2ASession,
-  options: { readonly hostKind?: InventoryHostKind; readonly operable?: boolean; readonly excluded?: boolean } = {}
+  options: {
+    readonly hostKind?: InventoryHostKind;
+    readonly operable?: boolean;
+    readonly excluded?: boolean;
+    readonly generation?: string;
+    readonly incarnation?: string;
+  } = {}
 ): CatalogueSessionRow {
   const hostKind = options.hostKind ?? classifyLaunchHost(session.launchContext as H2ALaunchContext | undefined);
   const operable = options.operable ?? hostKind === "native";
@@ -330,7 +344,9 @@ export function projectCatalogueRow(
     ...(session.workStatus === undefined ? {} : { workStatus: session.workStatus }),
     hostKind,
     operable,
-    ...(options.excluded === undefined ? {} : { excluded: options.excluded })
+    ...(options.excluded === undefined ? {} : { excluded: options.excluded }),
+    ...(options.generation === undefined ? {} : { generation: options.generation }),
+    ...(options.incarnation === undefined ? {} : { incarnation: options.incarnation })
   };
 }
 

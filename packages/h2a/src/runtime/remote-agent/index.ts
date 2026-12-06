@@ -321,3 +321,24 @@ export {
   type TerminalInputChannelAttachment,
   type TerminalInputModule
 } from "./terminal-input.js";
+export {
+  SHARE_MODE_OPT_IN,
+  SHARE_ALLOWLIST_FILENAME,
+  resolveShareMode,
+  resolveShareAllowlistFilePath,
+  readShareAllowlist,
+  isShareOptedIn,
+  validateAgainstAllowlist,
+  setShareOptIn,
+  clearShareOptIn,
+  revokeAllShareOptIns,
+  type StoredShareOptInEntry,
+  type StoredShareAllowlistFile,
+  type ShareTriple,
+  type ShareAllowlistOptions,
+  type ShareAllowlistReadResult,
+  type ShareOptInResult,
+  type ShareOptOutResult,
+  type ShareRevokeAllResult,
+  type ShareGateResult
+} from "./share-allowlist.js";
