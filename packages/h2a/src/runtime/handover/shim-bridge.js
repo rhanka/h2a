@@ -84,6 +84,12 @@ export async function bridgeCentralMcpStdio(options) {
       }
     }
   };
+  // A downstream host connects ONCE per session and caches a failed MCP
+  // handshake for ~15 minutes ("Skipping connection (recent failure cached)"),
+  // so failing initialize during a central outage pinned the whole session to
+  // a dead server even after the central returned. The handshake is LOCAL
+  // either way; `registryAdmitted` only layer-gates the ADMITTED catalogue and
+  // tool dispatch until a generation proves that catalogue.
   let registryAdmitted = !options.registryTools;
   const buildInfo = shimBuildInfo();
   const acceptances = new EvidenceAcceptances(), owners = new Set();
@@ -617,14 +623,13 @@ export async function bridgeCentralMcpStdio(options) {
       const protocolVersion = PROTOCOLS.includes(message.params?.protocolVersion) ? message.params.protocolVersion : PROTOCOLS[0];
       initialized = { protocolVersion };
       const reply = () => write({ jsonrpc: '2.0', id: message.id, result: { protocolVersion, capabilities: { tools: { listChanged: true } }, serverInfo: { name: '@sentropic/h2a', version: buildInfo.packageVersion } } });
-      if (options.registryTools) {
-        // Memory is never advertised until the central admits this pinned
-        // selection and proves the selected catalogue on its generation.
-        track(connect().then(() => {
-          if (view.state !== 'CURRENT') throw new Error('catalogue_unavailable');
-          registryAdmitted = true; reply();
-        }).catch(e => { error(message.id, e?.code ?? 'central_unavailable', e.message); }));
-      } else { reply(); track(connect().catch(() => {})); }
+      // Answer the handshake NOW: a central outage must never fail initialize.
+      // A registry-admitted bridge serves its admitted catalogue from the
+      // start (the generation verifies it before any call dispatches) and
+      // connects in the background; the reconnect is the supervision loop's
+      // job, never the client's.
+      if (options.registryTools) registryAdmitted = true;
+      reply(); track(connect().catch(() => {}));
       return;
     }
     if (!initialized || !registryAdmitted) { if (message.id !== undefined) error(message.id, 'initialize_required'); return; }

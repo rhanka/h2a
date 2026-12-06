@@ -1,7 +1,7 @@
 import nodeTest from 'node:test';
 const test = (name, fn) => { if (!process.env.MH_L3_CASE || process.env.MH_L3_CASE === name) nodeTest(name, fn); };
 import assert from 'node:assert/strict';
-import { fixture, json } from './helpers/mh-l3-network.js';
+import { fixture, json, descriptor } from './helpers/mh-l3-network.js';
 import fs from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -228,4 +228,65 @@ test('unframed oversized input should be bounded while later valid input still w
     f.input.write('\n'); f.send({ id: 'i', method: 'initialize', params: {} }); await f.wait(m => m.id === 'i');
     f.send({ id: 'list', method: 'tools/list' }); assert.ok((await f.wait(m => m.id === 'list')).result.tools.length);
   } finally { await f.close(); }
+});
+
+// B2 — a registry-admitted bridge must survive a central outage. Claude Code
+// caches a failed MCP handshake ("Skipping connection (recent failure cached
+// … 15 min)"), so an initialize that fails while the central is down pins the
+// session to a dead server for the rest of the cache window. The handshake is
+// therefore LOCAL: it must complete and stay up, tool calls must answer a
+// typed central_unavailable meanwhile, and the bridge must reconnect on its
+// own (bounded backoff) so the SAME process serves calls once the central is
+// back — no client restart, no manual reconnect.
+test('registry-admitted bridge should complete its handshake with the central down and serve calls after it returns', async t => {
+  let up = false, tick = null, served = 0;
+  const interval = globalThis.setInterval;
+  t.mock.method(globalThis, 'setInterval', (fn, ms, ...args) => {
+    if (ms === 1000) { tick = fn; return interval(() => {}, 60_000); }
+    return interval(fn, ms, ...args);
+  });
+  const f = await fixture(async request => {
+    if (!up) throw new Error('fixture central is down');
+    if (request.method === 'DELETE') return new Response(null, { status: 204 });
+    if (new URL(request.url).pathname.startsWith('/_h2a-central/lease/')) return json({ state: 'identity_disabled' });
+    if (request.method === 'GET') return new Response(': ready\n\n', { headers: { 'content-type': 'text/event-stream' } });
+    const m = await request.json();
+    if (m.method === 'initialize') return json({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'fixture', version: '1' } } }, 'outage-session');
+    if (m.method === 'notifications/initialized') return new Response(null, { status: 202 });
+    served++;
+    return json({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: JSON.stringify({ state: 'identity_ready', instance: 'fixture' }) }] } });
+  }, () => ({ registryTools: descriptor.tools, ensure: async () => {} }));
+  try {
+    const started = Date.now();
+    f.send({ id: 'init', method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {} } });
+    const init = await f.wait(m => m.id === 'init');
+    // The handshake is answered locally while the central cannot be reached.
+    assert.equal(init.error, undefined, `initialize must not fail on a central outage: ${JSON.stringify(init)}`);
+    assert.equal(init.result.capabilities.tools.listChanged, true);
+    assert.ok(Date.now() - started < 5000, 'the handshake must not wait on the central');
+    // The served catalogue is the admitted one, so the client can list tools.
+    f.send({ id: 'list', method: 'tools/list' });
+    assert.ok((await f.wait(m => m.id === 'list')).result.tools.length > 0);
+    // With the central down, a call answers a typed retry-safe refusal.
+    f.send({ id: 'down', method: 'tools/call', params: { name: 'h2a_identity_status', arguments: {} } });
+    const down = await f.wait(m => m.id === 'down');
+    assert.equal(down.result, undefined);
+    assert.match(down.error.data.code, /^(central_unavailable|initialize_required)$/);
+    // The central returns. The bridge reconnects by itself: no restart, no
+    // second initialize — the same stdio process serves the call.
+    up = true;
+    let reply;
+    for (let attempt = 0; attempt < 200; attempt++) {
+      if (tick) { tick(); await new Promise(r => setTimeout(r, 20)); }
+      const id = `up-${attempt}`;
+      f.send({ id, method: 'tools/call', params: { name: 'h2a_identity_status', arguments: {} } });
+      reply = await f.wait(m => m.id === id);
+      if (reply.result) break;
+      await new Promise(r => setTimeout(r, 100));
+    }
+    assert.ok(reply?.result, `the same bridge must serve the call after the central returns: ${JSON.stringify(reply)}`);
+    assert.ok(served >= 1);
+    assert.equal(f.frames.filter(m => m.id === 'init').length, 1, 'the client handshake happens exactly once');
+    assert.equal(f.output.writableEnded, false);
+  } finally { t.mock.restoreAll(); await f.close(); }
 });
