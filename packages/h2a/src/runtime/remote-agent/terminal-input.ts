@@ -8,6 +8,7 @@ import { existsSync } from "node:fs";
 import { isRemoteControlKilledByEnv } from "./flag.js";
 import type { ShareAllowedResult } from "./exclusions.js";
 import { readRemoteControlKillFlag } from "./service.js";
+import type { LeaseDeadlineClock } from "./lease-deadline.js";
 import type { NativeObserverSessionState } from "./terminal-bridge.js";
 import {
   inputLogFilePath,
@@ -36,6 +37,10 @@ export const REMOTE_CONTROL_IDLE_TIMEOUT_MS = 900_000 as const;
 export const REMOTE_CONTROL_GRACE_TIMEOUT_MS = 30_000 as const;
 export const REMOTE_CONTROL_WATCH_INTERVAL_MS = 250 as const;
 export const TERMINAL_CONTROL_PORT_TIMEOUT_MS = 5_000 as const;
+/** BRIEF §7.3: a forwarded acquire below this remaining time is refused. */
+export const MIN_LEASE_MS = 5_000 as const;
+/** BRIEF §7.4: the continuity tick that detects a suspend or a clock step. */
+export const CLOCK_CONTINUITY_TICK_MS = 1_000 as const;
 export const TERMINAL_SIZE_MIN = 1 as const;
 export const TERMINAL_SIZE_MAX = 65_535 as const;
 
@@ -107,6 +112,12 @@ export interface TerminalInputOptions {
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly withShareAllowed: (sid: string, enqueue: () => void) => ShareAllowedResult;
   readonly onAudit?: (event: TerminalInputAuditEvent) => void;
+  /**
+   * RA-3b (BRIEF §7.2–§7.4): the per-lease deadline. When present, an
+   * `acquire` must carry `leaseExpiresAtMs` and every PTY mutation is
+   * refused once the conservative server-time estimate reaches it.
+   */
+  readonly deadlineClock?: LeaseDeadlineClock;
 }
 
 export interface TerminalInputChannelAttachment {
@@ -129,6 +140,8 @@ export interface TerminalInputModule {
     readonly at: number;
   }): void;
   releaseAll(cause?: string): void;
+  /** RA-3b §7.4: release every lease if the clocks jumped. */
+  checkClockContinuity(): void;
   getLog(sid: string, generation: string, incarnation: string): TerminalInputLog | undefined;
   dispose(): void;
 }
@@ -162,6 +175,10 @@ interface ActiveLeaseState {
   idleTimer: unknown;
   graceTimer: unknown;
   watchTimer: unknown;
+  /** RA-3b: the deadline forwarded by the broker, in server milliseconds. */
+  leaseExpiresAtMs: number | null;
+  /** RA-3b: the local timer that releases the lease at that deadline. */
+  deadlineTimer: unknown;
 }
 
 /**
@@ -338,6 +355,106 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     });
   }
 
+  /**
+   * RA-3b: is this lease past its deadline? The clock answers `expired` on
+   * uncertainty too, so this is the fail-closed half of the guard.
+   */
+  function leaseExpired(lease: ActiveLeaseState): boolean {
+    if (lease.leaseExpiresAtMs === null) return false;
+    const deadlineClock = options.deadlineClock;
+    if (deadlineClock === undefined) return false;
+    return deadlineClock.expired(lease.leaseExpiresAtMs);
+  }
+
+  /**
+   * `lease-deadline-missing` when the broker forwarded no deadline (the
+   * workstation must never invent one) and `lease-too-short` when less than
+   * `MIN_LEASE_MS` would remain. The deadline is in SERVER time, so the
+   * remaining budget is measured with the conservative mapping.
+   */
+  function validateLeaseDeadline(leaseExpiresAtMs: number | undefined): string | null {
+    const deadlineClock = options.deadlineClock;
+    if (deadlineClock === undefined) return null;
+    if (leaseExpiresAtMs === undefined || !Number.isFinite(leaseExpiresAtMs)) {
+      return "lease-deadline-missing";
+    }
+    if (!deadlineClock.certain()) return "lease-deadline-missing";
+    if (deadlineClock.estServerNow() + MIN_LEASE_MS > leaseExpiresAtMs) return "lease-too-short";
+    return null;
+  }
+
+  /**
+   * Release the lease locally and stop the epoch. This never waits for the
+   * broker: the deadline is enforced on the workstation (BRIEF §7.3).
+   */
+  function closeLeaseAtDeadline(lease: ActiveLeaseState, reason: "lease-expired" | "clock-jump"): void {
+    if (lease.closing || lease.incarnationEnded) return;
+    if (lease.deadlineTimer !== null) {
+      clock.clearTimeout(lease.deadlineTimer);
+      lease.deadlineTimer = null;
+    }
+    try {
+      void lease.port.release(lease.lease).catch(() => {});
+    } catch {
+      // The host releases the lease when the port closes anyway.
+    }
+    closeEpoch(lease, reason);
+    audit(reason === "clock-jump" ? "control-clock-jump" : "control-deadline", lease.boundCh ?? 0, lease.sid, {
+      reason
+    });
+  }
+
+  function armDeadlineTimer(lease: ActiveLeaseState): void {
+    if (lease.deadlineTimer !== null) {
+      clock.clearTimeout(lease.deadlineTimer);
+      lease.deadlineTimer = null;
+    }
+    if (lease.leaseExpiresAtMs === null) return;
+    const deadlineClock = options.deadlineClock;
+    if (deadlineClock === undefined) return;
+    const remaining = lease.leaseExpiresAtMs - deadlineClock.estServerNow();
+    if (!(remaining > 0)) {
+      closeLeaseAtDeadline(lease, "lease-expired");
+      return;
+    }
+    lease.deadlineTimer = clock.setTimeout(() => {
+      lease.deadlineTimer = null;
+      if (lease.closing || lease.incarnationEnded || disposed) return;
+      closeLeaseAtDeadline(lease, "lease-expired");
+    }, remaining);
+  }
+
+  /**
+   * BRIEF §7.4: a divergence above the threshold is a suspend or a clock
+   * step. Every remote lease is released at once and the caller re-handshakes,
+   * because no deadline computed across the discontinuity is trustworthy.
+   */
+  function checkClockContinuity(): void {
+    const deadlineClock = options.deadlineClock;
+    if (deadlineClock === undefined || disposed) return;
+    const continuity = deadlineClock.observeContinuity();
+    if (continuity.ok) return;
+    deadlineClock.invalidate(continuity.reason ?? "clock-uncertain");
+    for (const lease of [...leasesBySid.values()]) {
+      if (lease.closing || lease.incarnationEnded) continue;
+      closeLeaseAtDeadline(lease, "clock-jump");
+    }
+    audit("control-clock-continuity", 0, "", { reason: continuity.reason });
+  }
+
+  // RA-3b (BRIEF §7.4): the 1 s tick that detects a suspend or clock step.
+  // `unref` keeps a short-lived process from being held open by it.
+  scheduleContinuityTick();
+
+  function scheduleContinuityTick(): void {
+    if (disposed) return;
+    clock.setTimeout(() => {
+      if (disposed) return;
+      checkClockContinuity();
+      scheduleContinuityTick();
+    }, CLOCK_CONTINUITY_TICK_MS);
+  }
+
   function checkLocalControlGuard(sid: string): string | null {
     if (isKilled()) return "killed";
     const shareRes = withShareAllowed(sid, () => {});
@@ -359,6 +476,10 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     if (lease.watchTimer !== null) {
       clock.clearTimeout(lease.watchTimer);
       lease.watchTimer = null;
+    }
+    if (lease.deadlineTimer !== null) {
+      clock.clearTimeout(lease.deadlineTimer);
+      lease.deadlineTimer = null;
     }
   }
 
@@ -587,6 +708,16 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       return;
     }
 
+    // RA-3b (BRIEF §7.3): the deadline is required and must leave room for
+    // at least one input round-trip. Both refusals happen before the native
+    // host is contacted, so a refused acquire takes no lease at all.
+    const deadlineRefusal = validateLeaseDeadline(rec.leaseExpiresAtMs);
+    if (deadlineRefusal !== null) {
+      sendErr(chState, deadlineRefusal, false);
+      audit("control-refused", chState.ch, chState.sid, { reason: deadlineRefusal });
+      return;
+    }
+
     const existing = leasesBySid.get(chState.sid);
     if (existing && !existing.closing) {
       if (
@@ -696,11 +827,14 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
           watchInFlight: false,
           idleTimer: null,
           graceTimer: null,
-          watchTimer: null
+          watchTimer: null,
+          leaseExpiresAtMs: rec.leaseExpiresAtMs ?? null,
+          deadlineTimer: null
         };
         leasesBySid.set(chState.sid, leaseState);
         resetIdleTimer(leaseState);
         scheduleWatch(leaseState);
+        armDeadlineTimer(leaseState);
         chState.ctx.sendControl({
           t: "term.ctl.state",
           sid: chState.sid,
@@ -863,7 +997,21 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       return;
     }
 
-    // 7. Reserve uncertain on disk (fsynced), call host write, settle and ack.
+    // 7. RA-3b (BRIEF §7.3): the deadline is checked here, in the same
+    //    synchronous turn as the write, AFTER the queue hop that may have
+    //    outlived it. Zero bytes on the PTY once the lease has expired.
+    if (leaseExpired(lease)) {
+      log.recordRefusal(rec.epoch, rec.inSeq, "lease-expired");
+      sendTermInAck(chState, rec.inSeq, "refused", "lease-expired");
+      audit("terminal-input", chState.ch, chState.sid, {
+        result: "refused",
+        reason: "lease-expired"
+      });
+      closeLeaseAtDeadline(lease, "lease-expired");
+      return;
+    }
+
+    // 8. Reserve uncertain on disk (fsynced), call host write, settle and ack.
     log.reserve(rec.epoch, rec.inSeq);
     lease.writeInFlight = true;
     try {
@@ -1086,6 +1234,12 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       const queuedGuard = checkLocalControlGuard(chState.sid);
       if (queuedGuard !== null) {
         sendErr(chState, queuedGuard, false);
+        return;
+      }
+      // RA-3b: a resize is a PTY mutation like any other.
+      if (leaseExpired(existing)) {
+        sendErr(chState, "lease-expired", false);
+        closeLeaseAtDeadline(existing, "lease-expired");
         return;
       }
       if (
@@ -1316,6 +1470,11 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
 
     getLog(sid: string, generation: string, incarnation: string): TerminalInputLog | undefined {
       return logsByIncarnation.get(incKey(sid, generation, incarnation));
+    },
+
+    /** RA-3b: run the continuity check now (the tick does it every second). */
+    checkClockContinuity(): void {
+      checkClockContinuity();
     },
 
     dispose(): void {

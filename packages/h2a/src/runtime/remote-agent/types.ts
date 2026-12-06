@@ -270,7 +270,17 @@ export type TrunkCatalogueRecord =
 
 export type TerminalMode = "observe" | "control";
 export type TerminalStatus = "running" | "stopping" | "exited" | string;
-export type ControlState = "granted" | "refused-recent-human" | "refused-held" | "taken-back" | "idle-released" | "lost-link" | "released";
+export type ControlState =
+  | "granted"
+  | "refused-recent-human"
+  | "refused-held"
+  | "taken-back"
+  | "idle-released"
+  | "lost-link"
+  | "released"
+  // RA-3b (BRIEF §7.3, §7.4): the workstation released the lease itself.
+  | "lease-expired"
+  | "clock-jump";
 
 export interface TermOpen {
   readonly v: typeof TRUNK_PROTOCOL_VERSION;
@@ -384,6 +394,13 @@ export interface TermCtl {
   readonly incarnation: string;
   readonly action: "acquire" | "release";
   readonly epoch?: number;
+  /**
+   * RA-3b (BRIEF §7.3): the per-lease deadline, in SERVER milliseconds.
+   * Required on `acquire`; the workstation refuses an acquire without it
+   * (`lease-deadline-missing`) and one with less than `MIN_LEASE_MS` left
+   * (`lease-too-short`).
+   */
+  readonly leaseExpiresAtMs?: number;
 }
 
 export interface TermCtlState {
