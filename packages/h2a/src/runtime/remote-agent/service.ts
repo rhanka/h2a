@@ -18,14 +18,15 @@ import {
   isRemoteControlKilledByEnv,
   REMOTE_CONTROL_DISABLED_MESSAGE
 } from "./flag.js";
-import {
-  clearSessionExcluded,
-  clearSessionExcludedAsync,
-  setSessionExcluded,
-  setSessionExcludedAsync,
-  validateSessionTarget
-} from "./exclusions.js";
+import { validateSessionTarget, type ExclusionsLocationOptions } from "./exclusions.js";
 import { readLinkStatusFile, writeLinkStatusFile, type TrunkLinkRefusal, type TrunkLinkStatus } from "./trunk-client.js";
+import { revokeAllShareOptIns, setShareOptIn } from "./share-allowlist.js";
+import { revokeSessionShare } from "./share-revocation.js";
+import {
+  defaultListNativeInventoryForRemote,
+  type RemoteNativeInventory,
+  type RemoteNativeInventoryReader
+} from "./catalogue-watch.js";
 
 export const REMOTE_CONTROL_VERBS = [
   "enrol",
@@ -99,7 +100,7 @@ export type RemoteControlResult =
   | {
       readonly ok: true;
       readonly verb: RemoteControlVerb;
-      readonly state: "stubbed" | "ok";
+      readonly state: "stubbed" | "ok" | "deferred";
       readonly killFlagFile?: string;
       readonly kill?: boolean;
       readonly killByEnv?: boolean;
@@ -112,6 +113,13 @@ export type RemoteControlResult =
       readonly agentRunning?: boolean;
       readonly alreadyRunning?: boolean;
       readonly revokedOptIns?: number;
+      readonly optedIn?: boolean;
+      readonly entryRemoved?: boolean;
+      readonly acked?: boolean;
+      readonly ackWaitMs?: number;
+      readonly generation?: string;
+      readonly incarnation?: string;
+      readonly enforcement?: RemoteShareEnforcement;
     }
   | { readonly ok: false; readonly verb: string; readonly reason: string; readonly message: string };
 
@@ -128,6 +136,120 @@ export interface RemoteControlRunOptions {
   readonly startAgent?: () => { readonly ok: boolean; readonly pid?: number; readonly reason?: string };
   /** `down`: stop the agent (the runner also stops the link). */
   readonly stopAgent?: (reason: string) => boolean;
+  /** `on`/`off`: the native inventory that names the exact current identity. */
+  readonly readNativeInventory?: RemoteNativeInventoryReader;
+  /** `off`: how long the verb waits for the local cleanup acknowledgement. */
+  readonly ackTimeoutMs?: number;
+}
+
+/**
+ * BRIEF r4 §6: the verb distinguishes a committed local revocation from a
+ * cleanup the workstation could not confirm.
+ */
+export type RemoteShareEnforcement = "committed" | "committed-cleanup-unconfirmed";
+
+/**
+ * The exact current native identity of one `sid`, or the refusal of the
+ * day. A restarted host, an exited PTY and an ambiguous owner all answer null.
+ */
+export async function resolveNativeShareIdentity(
+  session: string | undefined,
+  readNativeInventory: RemoteNativeInventoryReader,
+  options: ExclusionsLocationOptions & { readonly env?: Readonly<Record<string, string | undefined>> }
+): Promise<
+  | { readonly ok: true; readonly sid: string; readonly generation: string; readonly incarnation: string }
+  | { readonly ok: false; readonly reason: string; readonly message: string }
+> {
+  const { nativeCatalogueSid, isCanonicalCatalogueSid } = await import("./wire-ids.js");
+  const sid =
+    session !== undefined && isCanonicalCatalogueSid(session) ? session : nativeCatalogueSid(session ?? "");
+  let inventory: RemoteNativeInventory;
+  try {
+    inventory = await readNativeInventory({ ...(options.env !== undefined ? { env: options.env } : {}) });
+  } catch {
+    return { ok: false, reason: "native-inventory-unavailable", message: "native inventory is unavailable" };
+  }
+  if (!inventory.complete) {
+    return { ok: false, reason: "native-inventory-unavailable", message: "native inventory is incomplete" };
+  }
+  // The catalogue sid is a digest of the native id, so the exact native
+  // session is found by digesting each candidate, never by stripping the prefix.
+  const matches = inventory.sessions.filter((s) => nativeCatalogueSid(s.id) === sid);
+  if (matches.length !== 1) {
+    return {
+      ok: false,
+      reason: "invalid-session",
+      message: `invalid-session: no single current native session answers to "${session ?? ""}"`
+    };
+  }
+  const owner = matches[0]!;
+  if (owner.status !== "running") {
+    return { ok: false, reason: "invalid-session", message: "invalid-session: the native session is not running" };
+  }
+  return { ok: true, sid, generation: owner.generation, incarnation: owner.incarnation };
+}
+
+async function remoteOff(
+  options: RemoteControlRunOptions,
+  env: Readonly<Record<string, string | undefined>>
+): Promise<RemoteControlResult> {
+  const sid = options.session;
+  if (sid === undefined) {
+    return { ok: false, verb: "off", reason: "invalid-session", message: "h2a remote off: invalid-session" };
+  }
+  const result = await revokeSessionShare({
+    root: options.root,
+    ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
+    env,
+    sid,
+    ...(options.ackTimeoutMs !== undefined ? { ackTimeoutMs: options.ackTimeoutMs } : {})
+  });
+  if (!result.ok) {
+    return { ok: false, verb: "off", reason: result.reason, message: `h2a remote off: ${result.message}` };
+  }
+  return {
+    ok: true,
+    verb: "off",
+    state: "ok",
+    sessionId: result.sessionId ?? sid,
+    entryRemoved: result.entryRemoved,
+    acked: result.acked,
+    ackWaitMs: result.ackWaitMs,
+    enforcement: result.acked ? "committed" : "committed-cleanup-unconfirmed"
+  };
+}
+
+async function remoteOn(
+  options: RemoteControlRunOptions,
+  env: Readonly<Record<string, string | undefined>>
+): Promise<RemoteControlResult> {
+  const readNativeInventory = options.readNativeInventory ?? defaultListNativeInventoryForRemote;
+  const identity = await resolveNativeShareIdentity(options.session, readNativeInventory, {
+    ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
+    env
+  });
+  if (!identity.ok) {
+    return { ok: false, verb: "on", reason: identity.reason, message: `h2a remote on: ${identity.message}` };
+  }
+  const opted = setShareOptIn({
+    sid: identity.sid,
+    hostGeneration: identity.generation,
+    incarnation: identity.incarnation,
+    ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
+    env
+  });
+  if (!opted.ok) {
+    return { ok: false, verb: "on", reason: opted.reason, message: `h2a remote on: ${opted.message}` };
+  }
+  return {
+    ok: true,
+    verb: "on",
+    state: "ok",
+    sessionId: identity.sid,
+    generation: identity.generation,
+    incarnation: identity.incarnation,
+    optedIn: true
+  };
 }
 
 /**
@@ -176,32 +298,14 @@ export function runRemoteControlVerb(
         message: `h2a remote ${verb}: invalid-session (exactly one non-empty session target is required)`
       };
     }
-    const mutation =
-      verb === "off"
-        ? setSessionExcluded(options.session, {
-            root: options.root,
-            configDir: options.configDir,
-            env
-          })
-        : clearSessionExcluded(options.session, {
-            root: options.root,
-            configDir: options.configDir,
-            env
-          });
-    if (!mutation.ok) {
-      return {
-        ok: false,
-        verb,
-        reason: mutation.reason,
-        message: `h2a remote ${verb}: ${mutation.message}`
-      };
-    }
+    // Both verbs need an await: `on` reads the native inventory, `off` waits
+    // for the local cleanup acknowledgement. Answering `ok` here would report
+    // a revocation that never happened.
     return {
-      ok: true,
+      ok: false,
       verb,
-      state: "ok",
-      sessionId: mutation.sessionId,
-      excluded: mutation.excluded
+      reason: "async-required",
+      message: `h2a remote ${verb}: runRemoteControlVerbAsync is required`
     };
   }
   if (verb === "kill") {
@@ -224,6 +328,11 @@ export function runRemoteControlVerb(
     }
     if (verb === "down") {
       options.stopAgent?.(reason);
+      // `down` executes the global revoke path for every entry.
+      revokeAllShareOptIns({
+        ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
+        env
+      });
     }
     writeLinkStatusFile(options.root, { state: "stopped", reason, updatedAt: Date.now() });
     return { ok: true, verb, state: "ok", agentRunning: started !== undefined };
@@ -289,31 +398,5 @@ export async function runRemoteControlVerbAsync(
       message: `h2a remote ${verb}: invalid-session (exactly one non-empty session target is required)`
     };
   }
-  const mutation =
-    verb === "off"
-      ? await setSessionExcludedAsync(options.session, {
-          root: options.root,
-          configDir: options.configDir,
-          env
-        })
-      : await clearSessionExcludedAsync(options.session, {
-          root: options.root,
-          configDir: options.configDir,
-          env
-        });
-  if (!mutation.ok) {
-    return {
-      ok: false,
-      verb,
-      reason: mutation.reason,
-      message: `h2a remote ${verb}: ${mutation.message}`
-    };
-  }
-  return {
-    ok: true,
-    verb,
-    state: "ok",
-    sessionId: mutation.sessionId,
-    excluded: mutation.excluded
-  };
+  return verb === "off" ? remoteOff(options, env) : remoteOn(options, env);
 }

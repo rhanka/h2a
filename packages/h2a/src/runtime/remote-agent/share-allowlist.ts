@@ -91,6 +91,14 @@ export type ShareGateResult =
       readonly reason: "excluded" | "stale-incarnation" | "share-allowlist-unavailable";
     };
 
+/** The gate's answer, in the vocabulary the terminal bridges already speak. */
+export type ShareGateDecision =
+  | { readonly allowed: true }
+  | {
+      readonly allowed: false;
+      readonly reason: "excluded" | "stale-incarnation" | "share-allowlist-unavailable";
+    };
+
 /**
  * The share mode is `opt-in` unless the environment names another mode. No
  * other mode is implemented: anything else keeps default-deny.
@@ -217,6 +225,77 @@ export function isShareOptedIn(file: StoredShareAllowlistFile, triple: ShareTrip
       e.hostGeneration === triple.hostGeneration &&
       e.incarnation === triple.incarnation
   );
+}
+
+/**
+ * Does the store hold the entry's exact triple? `triple` carries the
+ * `hostGeneration` name the store uses; the catalogue calls the same value
+ * `generation`.
+ */
+export function isShareEntryOptedIn(file: StoredShareAllowlistFile, triple: ShareTriple): boolean {
+  return isShareOptedIn(file, triple);
+}
+
+/**
+ * The share gate for ONE session, run under the shared remote-control lock.
+ *
+ * The effect runs inside the critical section (`enqueue`) rather than after it,
+ * so a revocation that commits meanwhile cannot be followed by an unchecked
+ * PTY mutation. Exclusions stay an additional deny; the allowlist is the
+ * authorization the gate reads -- a missing entry refuses.
+ */
+export function withShareGateDecision(
+  input: ExclusionsLocationOptions & {
+    readonly sid: string;
+    readonly hostGeneration: string;
+    readonly incarnation: string;
+    readonly aliases?: readonly string[];
+  },
+  enqueue: () => void
+): ShareGateDecision {
+  const dir = resolveExclusionsDir(input);
+  const filePath = resolveShareAllowlistFilePath(input);
+  const lockPath = join(dir, ".exclusions.lock");
+  const triple: ShareTriple = {
+    sid: input.sid,
+    hostGeneration: input.hostGeneration,
+    incarnation: input.incarnation
+  };
+  try {
+    ensurePrivateDir(dir);
+    return withLockSync(lockPath, (): ShareGateDecision => {
+      const exclusions = readExclusions(input);
+      if (!exclusions.ok) {
+        return { allowed: false, reason: "share-allowlist-unavailable" };
+      }
+      if (isSidExcluded(exclusions.file, input.sid, input.aliases ?? [])) {
+        return { allowed: false, reason: "excluded" };
+      }
+      const current = readShareAllowlistUnlocked(filePath);
+      if (!current.ok) {
+        return { allowed: false, reason: "share-allowlist-unavailable" };
+      }
+      if (!isShareOptedIn(current.file, triple)) {
+        return { allowed: false, reason: "stale-incarnation" };
+      }
+      enqueue();
+      return { allowed: true };
+    });
+  } catch {
+    return { allowed: false, reason: "share-allowlist-unavailable" };
+  }
+}
+
+/**
+ * The `sid` and the exact native identity of its current opt-in, read under
+ * the shared lock. A `sid` that is not opted in answers `undefined`.
+ */
+export function readShareOptIn(
+  input: ExclusionsLocationOptions & { readonly sid: string }
+): StoredShareOptInEntry | undefined {
+  const current = readShareAllowlistUnlocked(resolveShareAllowlistFilePath(input));
+  if (!current.ok) return undefined;
+  return current.file.entries.find((e) => e.sid === input.sid);
 }
 
 /**

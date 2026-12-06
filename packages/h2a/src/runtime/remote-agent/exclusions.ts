@@ -79,7 +79,10 @@ export type ExclusionMutationResult =
 
 export type ShareAllowedResult =
   | { readonly allowed: true }
-  | { readonly allowed: false; readonly reason: "excluded" | "exclusion-state-unavailable" };
+  | {
+      readonly allowed: false;
+      readonly reason: "excluded" | "exclusion-state-unavailable" | "stale-incarnation" | "share-allowlist-unavailable";
+    };
 
 export function resolveExclusionsDir(options: ExclusionsLocationOptions = {}): string {
   return join(resolveNodeKeyDir({ configDir: options.configDir, env: options.env }), REMOTE_CONTROL_SUBDIR);

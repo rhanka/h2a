@@ -172,9 +172,12 @@ export {
   setRemoteControlKillFlag,
   readRemoteControlKillFlag,
   runRemoteControlVerb,
+  runRemoteControlVerbAsync,
+  resolveNativeShareIdentity,
   type RemoteControlVerb,
   type RemoteControlResult,
-  type RemoteControlRunOptions
+  type RemoteControlRunOptions,
+  type RemoteShareEnforcement
 } from "./service.js";
 export {
   resolveFleetValve,
@@ -327,7 +330,10 @@ export {
   resolveShareMode,
   resolveShareAllowlistFilePath,
   readShareAllowlist,
+  readShareOptIn,
+  withShareGateDecision,
   isShareOptedIn,
+  isShareEntryOptedIn,
   validateAgainstAllowlist,
   setShareOptIn,
   clearShareOptIn,
@@ -340,7 +346,8 @@ export {
   type ShareOptInResult,
   type ShareOptOutResult,
   type ShareRevokeAllResult,
-  type ShareGateResult
+  type ShareGateResult,
+  type ShareGateDecision
 } from "./share-allowlist.js";
 export {
   SHARE_REVOCATION_ACK_TIMEOUT_MS,
