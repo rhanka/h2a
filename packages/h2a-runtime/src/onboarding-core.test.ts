@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, chmodSync, statSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -220,6 +220,71 @@ describe("trust pre-check (Q1-A, Q2-C) and owner-only h2a trust", () => {
     mkdirSync(refusedDir, { recursive: true });
     expect(await runTrustAgyCommand(refusedDir, { refuse: true }, ownerDeps(env, startLockPath, [basename(refusedDir)]))).toBe(0);
     expect(() => checkAgyTrustPrecheckSync({ cwd: refusedDir, env })).toThrowError(/marked as refused/i);
+  });
+
+  it("covers a linked worktree of a trusted repository through the settings override, and refuses every other repository", async () => {
+    const { env, root, startLockPath, ws } = makeSandboxEnv();
+    // Two fictitious repositories under the same scratch parent: `ws` is the
+    // trusted one, `other` is a repository nobody trusted.
+    const exec = (...args: string[]) =>
+      execFileSync("git", args, {
+        cwd: ws, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+        env: { ...process.env, GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+          GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.invalid" },
+      });
+    exec("init", "-q");
+    exec("commit", "--allow-empty", "-qm", "fixture");
+    const lane = join(root, "worktrees", "lane");
+    mkdirSync(join(root, "worktrees"), { recursive: true });
+    exec("worktree", "add", "-qb", "lane", lane);
+
+    const other = join(root, "other-repo");
+    mkdirSync(other, { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: other, stdio: "ignore" });
+    const otherLane = join(root, "other-worktrees", "lane");
+    mkdirSync(join(root, "other-worktrees"), { recursive: true });
+    execFileSync("git", ["worktree", "add", "-qb", "lane", otherLane], {
+      cwd: other, stdio: "ignore",
+      env: { ...process.env, GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+        GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.invalid" },
+    });
+
+    expect(await runTrustAgyCommand(ws, {}, ownerDeps(env, startLockPath, [basename(ws)]))).toBe(0);
+    const settingsBefore = readFileSync(join(env.HOME!, ".gemini", "antigravity-cli", "settings.json"), "utf8");
+
+    // The lane lives outside the trusted root, so only the repository identity
+    // can cover it: the parent repository's trust plus a synthesized --settings
+    // union for agy. The owner's settings file is never written by a precheck.
+    const laneCheck = checkAgyTrustPrecheckSync({ cwd: lane, env });
+    expect(laneCheck.coverage).toBe("linked-worktree");
+    expect(laneCheck.coveredByRoot).toBe(realpathSync(ws));
+    expect(laneCheck.needsSettingsOverride).toBe(true);
+    const parsed = JSON.parse(laneCheck.settingsOverrideJson!) as { trustedWorkspaces: string[] };
+    expect(parsed.trustedWorkspaces).toContain(realpathSync(ws));
+    expect(parsed.trustedWorkspaces).toContain(realpathSync(lane));
+    expect(readFileSync(join(env.HOME!, ".gemini", "antigravity-cli", "settings.json"), "utf8")).toBe(settingsBefore);
+
+    // Internal subdirectories of the lane stay inside the same repository, so the
+    // one override covers the whole lane tree.
+    const laneSub = join(lane, "packages", "fixture");
+    mkdirSync(laneSub, { recursive: true });
+    expect(checkAgyTrustPrecheckSync({ cwd: laneSub, env }).coveredByRoot).toBe(realpathSync(ws));
+
+    // A linked worktree of an untrusted repository is never covered.
+    expect(() => checkAgyTrustPrecheckSync({ cwd: otherLane, env })).toThrowError(/not trust workspace/i);
+    // Neither is a plain directory outside the trusted repository.
+    const stray = join(root, "stray");
+    mkdirSync(stray, { recursive: true });
+    expect(() => checkAgyTrustPrecheckSync({ cwd: stray, env })).toThrowError(/not trust workspace/i);
+    // Nor a repository nested inside the trusted tree: it is a repository of its
+    // own, so the parent repository's trust says nothing about it.
+    const nested = join(ws, "vendor", "other-repo");
+    mkdirSync(join(nested, ".git"), { recursive: true });
+    expect(() => checkAgyTrustPrecheckSync({ cwd: nested, env })).toThrowError(/not trust workspace/i);
+
+    // An explicit refusal on the lane beats the repository inheritance.
+    expect(await runTrustAgyCommand(lane, { refuse: true }, ownerDeps(env, startLockPath, [basename(lane)]))).toBe(0);
+    expect(() => checkAgyTrustPrecheckSync({ cwd: lane, env })).toThrowError(/marked as refused/i);
   });
 
   it("canonicalizes symlinks cleanly and enforces private permissions + audit consistency", async () => {
