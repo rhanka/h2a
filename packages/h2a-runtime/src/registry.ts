@@ -384,6 +384,13 @@ export type LivenessOpts = {
    * is dead — its process died in the reboot, so its PID must not be trusted
    * (PID reuse would falsely resurrect it). Injectable for tests. */
   bootTimeMs?: number;
+  /**
+   * Kernel boot id the READER runs under. A row recording another boot id was
+   * written by a process that cannot be running now: it is dead, whatever its
+   * pid or its native session name resolves to (both may have been recycled or
+   * re-used after the reboot). Undefined leaves the older proofs in force.
+   */
+  bootId?: string;
   /** cmdline of a pid (to detect PID reuse after a crash). Injectable for tests. */
   processCmdline?: (pid: number) => string | undefined;
 };
@@ -391,6 +398,18 @@ export type LivenessOpts = {
 /** System boot time in ms epoch (now minus uptime). */
 function defaultBootTimeMs(): number | undefined {
   return readBootTimeMs();
+}
+
+/**
+ * True when the entry records a boot id that is not the reader's: the row was
+ * written by a process that cannot be running now. Both sides must be known —
+ * an unknown reader boot id or an entry without one (legacy rows) leaves the
+ * older proofs in force rather than guessing death.
+ */
+function writtenByAnotherBoot(e: Pick<RegistryEntry, "pgidBootId">, currentBootId: string | undefined): boolean {
+  return currentBootId !== undefined &&
+    e.pgidBootId !== undefined &&
+    e.pgidBootId !== currentBootId;
 }
 
 type RegistryOpts = LivenessOpts & { path?: string };
@@ -2484,6 +2503,10 @@ function processIsTool(
  */
 export function isLive(e: RegistryEntry, opts: LivenessOpts = {}): boolean {
   if (e.endedAt) return false;
+  // A row written during ANOTHER boot describes a process that ended at the
+  // reboot (or before it). Checked first: every later proof (pid, native
+  // session name, tmux pane) is satisfiable by a recycled name or pid.
+  if (writtenByAnotherBoot(e, opts.bootId)) return false;
   if (e.kind === "local-native") {
     const liveness = opts.nativeSessionLiveness ?? defaultNativeSessionLiveness;
     // "unknown" deliberately counts as possibly-live here (`!== false`):

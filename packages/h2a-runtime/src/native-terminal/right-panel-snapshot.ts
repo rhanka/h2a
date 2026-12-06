@@ -50,6 +50,7 @@ import {
   type RemoteCliConfig,
 } from "../config.js";
 import type { HostViewSnapshot } from "../launch-layout.js";
+import { readBootId } from "../proc-identity.js";
 import {
   isConversationStoppedByOwner,
   isEntryStoppedByOwner,
@@ -978,6 +979,13 @@ function readBoundedUtf8(filePath: string, maxBytes = BOUNDED_READ_MAX_BYTES): s
   }
 }
 
+/**
+ * Test seam: the presence reader is the single place that decides whether a
+ * presence row belongs to THIS boot. Exported so a unit test can drive it with
+ * fictitious records and an explicit boot id, without a live presence store.
+ */
+export const readPresenceWorkRecordsForTest = readPresenceWorkRecords;
+
 function isPidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -1103,6 +1111,7 @@ async function readPresenceWorkRecords(
   nowMs: number,
   env: NodeJS.ProcessEnv,
   signal?: AbortSignal,
+  currentBootId: string | undefined = readBootId(),
 ): Promise<{ records: PresenceWorkRecord[]; degraded: boolean; known: boolean }> {
   if (!h2aRoot || !existsSync(h2aRoot)) {
     return { records: [], degraded: false, known: false };
@@ -1156,6 +1165,7 @@ async function readPresenceWorkRecords(
               role?: unknown;
               roles?: unknown;
               profile?: unknown;
+              bootId?: unknown;
               launchContext?: {
                 nativePty?: { session?: unknown };
                 tmux?: { session?: unknown };
@@ -1176,6 +1186,18 @@ async function readPresenceWorkRecords(
             }
             if (raw.state === "closed" || raw.state === "expired") continue;
             if (nowMs - heartbeatMs > expiryMs) continue;
+            // A record written during ANOTHER boot describes a process that
+            // ended at the reboot (or was killed before it): its pid may since
+            // have been recycled, so `pidAlive` proves nothing here. Such a
+            // record is CLOSED, not live, whatever its heartbeat says.
+            if (
+              currentBootId !== undefined &&
+              typeof raw.bootId === "string" &&
+              raw.bootId.length > 0 &&
+              raw.bootId !== currentBootId
+            ) {
+              continue;
+            }
             if (
               !raw.mirroredAt &&
               typeof raw.pid === "number" &&

@@ -1285,6 +1285,10 @@ export function buildRestorePlan(
   const stoppedScanSlugsWithoutConv = new Set<string>();
   const stoppedScanCwdsWithoutConv = new Set<string>();
   const activeNonStoppedRunConvIds = new Set<string>();
+  // Directories that still host a live, non-stopped run: a convId-less stop
+  // recorded elsewhere must not claim a session scanned in one of them (a
+  // conductor and its lanes share their project cwd).
+  const activeRunCwds = new Set<string>();
   // A row the registry pass refused as `stopped-by-owner` through a convId-less
   // stop (slug spill, e.g. `remote-k8s` blocking `h2a-K8s`) is stopped too: its
   // conversation must not count as an active run that could re-claim the scan.
@@ -1303,6 +1307,7 @@ export function buildRestorePlan(
         if (isExactConversationId(resolved, e.label)) {
           activeNonStoppedRunConvIds.add(resolved);
         }
+        if (e.cwd) activeRunCwds.add(e.cwd);
       }
       continue;
     }
@@ -1340,14 +1345,17 @@ export function buildRestorePlan(
   for (const s of snapshot.scanned) {
     const exactStopped = Boolean(s.sid && stoppedScanConvIds.has(s.sid));
     const claimedByOtherActiveRun = Boolean(s.sid && activeNonStoppedRunConvIds.has(s.sid));
-    const convLessStopped =
-      !claimedByOtherActiveRun &&
-      (stoppedScanSlugsWithoutConv.size > 0 || stoppedScanCwdsWithoutConv.size > 0) &&
-      ([s.managedName, s.label, s.project].some((cand) => {
-        const slug = canonicalStopSlug(cand);
-        return slug !== undefined && stoppedScanSlugsWithoutConv.has(slug);
-      }) ||
-        Boolean(s.cwd && stoppedScanCwdsWithoutConv.has(s.cwd)));
+    const slugMatched = [s.managedName, s.label, s.project].some((cand) => {
+      const slug = canonicalStopSlug(cand);
+      return slug !== undefined && stoppedScanSlugsWithoutConv.has(slug);
+    });
+    // A cwd is a PLACE, not a session identity: a conductor and every lane of
+    // its project share one, so a single convId-less stop used to brand every
+    // session scanned in that directory "arrêt manuel". A cwd match therefore
+    // only holds when nothing else is running there.
+    const cwdMatched = Boolean(s.cwd && stoppedScanCwdsWithoutConv.has(s.cwd)) &&
+      !activeRunCwds.has(s.cwd!);
+    const convLessStopped = !claimedByOtherActiveRun && (slugMatched || cwdMatched);
     if (exactStopped || convLessStopped) {
       scannedStopRefusals.push({
         outcome: "refused",

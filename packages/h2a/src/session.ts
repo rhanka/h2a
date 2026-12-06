@@ -142,6 +142,14 @@ export interface H2ASession {
    * (which refreshes `heartbeatAt` from tmux-pane liveness) cannot fake it.
    */
   readonly lastMcpActivityAt?: string;
+  /**
+   * Kernel boot id (`/proc/sys/kernel/random/boot_id`) the writing process ran
+   * under. A record whose boot id differs from the reader's was written by a
+   * process that cannot be running now: it is CLOSED, and its `pid` may since
+   * have been recycled. Stamped by the local presence writer; absent on
+   * legacy/mirrored records (where freshness keeps its heartbeat rule).
+   */
+  readonly bootId?: string;
 }
 
 /** Deployed-version stamp for an agent session (see {@link H2ASession.version}). */
@@ -228,6 +236,9 @@ export function isH2ASession(value: unknown): value is H2ASession {
     return false;
   }
   if (v.name !== undefined && typeof v.name !== "string") {
+    return false;
+  }
+  if (v.bootId !== undefined && (typeof v.bootId !== "string" || v.bootId.length === 0)) {
     return false;
   }
   if (v.mirroredAt !== undefined && typeof v.mirroredAt !== "string") {

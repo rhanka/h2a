@@ -49,6 +49,22 @@ function ensurePresenceDir(paths: LocalStorePaths): void {
 }
 
 /**
+ * The kernel boot id (`/proc/sys/kernel/random/boot_id`), i.e. the epoch this
+ * process's pid belongs to. Undefined off-Linux or on any read failure: an
+ * absent stamp must stay distinguishable from a value, so readers keep their
+ * heartbeat rule rather than treating the record as dead.
+ */
+function readKernelBootId(): string | undefined {
+  if (process.platform !== "linux") return undefined;
+  try {
+    const raw = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    return raw.length > 0 ? raw : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Atomically write a session's presence file under `<root>/.h2a/presence/`.
  * Uses a temp file + rename so concurrent readers always see a complete
  * JSON document (the session owns its own file, so writer contention is
@@ -61,16 +77,28 @@ function ensurePresenceDir(paths: LocalStorePaths): void {
   if (!isH2ASession(session)) {
     throw new TypeError("writePresence: argument is not a valid H2ASession");
   }
-  const persistedSession: H2ASession = session.launchContext === undefined
-    ? session
-    : {
-        ...session,
-        launchContext: {
-          ...session.launchContext,
-          resumeCommand:
-            session.launchContext.resumeCommand ?? session.launchContext.command
-        }
-      };
+  const persistedSession: H2ASession = {
+    ...session,
+    // Stamped HERE, at every write, so the record always names the boot its
+    // `pid` belongs to: a later reader treats a foreign boot id as proof the
+    // process ended (a reboot, an OOM kill), never as liveness by recycled pid.
+    // Mirrored records keep the origin's value: their pid is remote.
+    ...(session.mirroredAt === undefined
+      ? (() => {
+          const bootId = readKernelBootId();
+          return bootId === undefined ? {} : { bootId };
+        })()
+      : {}),
+    ...(session.launchContext === undefined
+      ? {}
+      : {
+          launchContext: {
+            ...session.launchContext,
+            resumeCommand:
+              session.launchContext.resumeCommand ?? session.launchContext.command
+          }
+        })
+  };
   const paths = localStorePaths(root);
   ensurePresenceDir(paths);
   const finalPath = presenceFile(paths, session.sessionId);
