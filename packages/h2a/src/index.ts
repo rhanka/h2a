@@ -329,7 +329,8 @@ export {
   diffOrgManifest,
   effectiveOrgInstances,
   orgAssignmentEnvelope,
-  validateOrgManifest
+  validateOrgManifest,
+  verifyOrgRatification
 } from "./org.js";
 export type {
   H2AOrgAssignmentActor,
@@ -341,6 +342,9 @@ export type {
   H2AOrgInstance,
   H2AOrgManifest,
   H2AOrgMembershipGrant,
+  H2AOrgRatificationFacts,
+  H2AOrgRatificationRefusal,
+  H2AOrgRatificationResult,
   H2AOrgRegisteredInstance,
   H2AOrgValidationError,
   H2AOrgValidationResult

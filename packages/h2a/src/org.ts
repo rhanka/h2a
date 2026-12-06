@@ -23,8 +23,8 @@
  * attestation, DEC-088), verified with the standard `verifyEnvelopeSignature`.
  */
 
-import { computeHash } from "./canonical.js";
-import { createEnvelope } from "./envelope.js";
+import { canonicalize, computeHash } from "./canonical.js";
+import { createEnvelope, isH2AEnvelope, verifyEnvelopeSignature } from "./envelope.js";
 import { H2A_ROLES, type H2AEnvelope, type H2ARole } from "./types.js";
 
 /** One instance's place in the org: its role + the scopes it sits in. */
@@ -184,6 +184,76 @@ export function orgAssignmentEnvelope(input: {
   });
 }
 
+/**
+ * S2: verify a detached `org-ratified` envelope — the *only* path to a
+ * membership grant. Fail-closed and pure: the caller resolves the live registry
+ * facts (registered signer, not offboarded, active public keys) and hands them
+ * in. Refusals are typed codes, never a silent accept.
+ */
+export type H2AOrgRatificationRefusal =
+  | "not-an-envelope"
+  | "not-an-event"
+  | "not-org-ratified"
+  | "signer-unregistered"
+  | "not-principal"
+  | "signer-offboarded"
+  | "invalid-manifest"
+  | "unsigned";
+
+export interface H2AOrgRatificationFacts {
+  /** The signer resolves to a live registration (`id` or `instance`). */
+  readonly registered: boolean;
+  /** Raw `roles` of the signer's OWN registration rows (>1 row unions). */
+  readonly registeredRoles: readonly string[];
+  /** A tombstone names the signer under its `id` or its `instance`. */
+  readonly offboarded?: boolean;
+  /** Active (added − revoked) ed25519 public keys of the signer. */
+  readonly principalPublicKeys: readonly string[];
+  /** The live manifest the grant must match, when the caller has one. */
+  readonly manifest?: H2AOrgManifest;
+}
+
+export type H2AOrgRatificationResult =
+  | {
+      readonly ok: true;
+      readonly actor: string;
+      readonly manifest: H2AOrgManifest;
+      readonly id: string;
+      readonly hash: string;
+    }
+  | { readonly ok: false; readonly reason: H2AOrgRatificationRefusal };
+
+export function verifyOrgRatification(
+  ratified: unknown,
+  facts: H2AOrgRatificationFacts
+): H2AOrgRatificationResult {
+  if (!isH2AEnvelope<H2AOrgAssignmentBody>(ratified)) return { ok: false, reason: "not-an-envelope" };
+  const envelope = ratified as H2AEnvelope<H2AOrgAssignmentBody>;
+  if (envelope.type !== "event") return { ok: false, reason: "not-an-event" };
+  const body = envelope.body;
+  if (!body || body.kind !== H2A_ORG_RATIFIED_BODY_KIND) return { ok: false, reason: "not-org-ratified" };
+  // Registration is checked FIRST: an unknown signer has no roles at all, so
+  // folding it into `not-principal` would report the wrong (dead) refusal for
+  // the one case an operator most needs to distinguish.
+  if (!facts.registered) return { ok: false, reason: "signer-unregistered" };
+  // Authority is checked on the SIGNED actor, never a CLI flag.
+  if (envelope.actor?.role !== "PRINCIPAL" || !facts.registeredRoles.includes("PRINCIPAL")) {
+    return { ok: false, reason: "not-principal" };
+  }
+  if (facts.offboarded === true) return { ok: false, reason: "signer-offboarded" };
+  const validation = validateOrgManifest(body.manifest);
+  if (!validation.ok) return { ok: false, reason: "invalid-manifest" };
+  if (facts.manifest && canonicalize(facts.manifest) !== canonicalize(body.manifest)) {
+    return { ok: false, reason: "invalid-manifest" };
+  }
+  const by = envelope.actor.instance;
+  const verified = facts.principalPublicKeys.some((pem) =>
+    verifyEnvelopeSignature(envelope, pem, { by })
+  );
+  if (!verified) return { ok: false, reason: "unsigned" };
+  return { ok: true, actor: by, manifest: body.manifest, id: envelope.id, hash: computeHash(envelope) };
+}
+
 /** A live registry entry, reduced to the fields the org diff reconciles against. */
 export interface H2AOrgRegisteredInstance {
   readonly instance: string;
@@ -302,8 +372,17 @@ export interface H2AOrgMembershipGrant {
   readonly instance: string;
   readonly role: string;
   readonly scope: string;
-  /** The actor that granted it (e.g. the ratifying PRINCIPAL). */
+  /** The ratifying PRINCIPAL — always the signed envelope's actor. */
   readonly by?: string;
+  /** Provenance of the detached `org-ratified` envelope this grant came from. */
+  readonly ratifiedId?: string;
+  readonly ratifiedHash?: string;
+  /**
+   * The manifest that ratification actually signed, recorded once on the first
+   * grant. Replay is judged against THIS, never the presented manifest: a
+   * consumed `ratifiedId` reproduces exactly these grants and nothing else.
+   */
+  readonly ratifiedManifest?: H2AOrgManifest;
   readonly at: string;
 }
 

@@ -118,6 +118,7 @@ import {
   canAttestComprehension,
   checkEnvelopeFreshness,
   computeHash,
+  canonicalize,
   createEnvelope,
   diffOrgManifest,
   effectiveOrgInstances,
@@ -139,6 +140,7 @@ import type {
   H2AActorRegistration,
   H2ALaunchContext,
   H2AEnvelope,
+  H2AOrgManifest,
   H2AReplayGuard,
   H2ARole,
   H2AWorkspaceRef
@@ -3956,6 +3958,38 @@ function cmdBlockage(argv: readonly string[], streams: H2ACliStreams): number {
   return 1;
 }
 
+/**
+ * S2: read a JSON argument that may be given as an inline payload or as a
+ * `@path` / existing file. Three outcomes so the caller never launders an I/O
+ * failure into a parse failure: an unreadable path is a typed refusal
+ * (`io-error` → exit 3), a malformed body is `ok: false` (exit 1), and
+ * `undefined` means the flag was absent.
+ */
+function readJsonFlag(
+  raw: string | undefined,
+  streams: H2ACliStreams,
+  verb: string
+): { ok: boolean; value?: any; ioError?: string } | undefined {
+  if (raw === undefined) return undefined;
+  let text = raw;
+  const file = raw.startsWith("@") ? raw.slice(1) : existsSync(raw) ? raw : undefined;
+  if (file !== undefined) {
+    try {
+      text = readFileSync(file, "utf8");
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      const message = `${verb}: cannot read --ratified ${file}: ${code ?? (error as Error).message}`;
+      streams.stderr.write(`${message}\n`);
+      return { ok: false, ioError: message };
+    }
+  }
+  try {
+    return { ok: true, value: JSON.parse(text) };
+  } catch {
+    return { ok: false };
+  }
+}
+
 /** Resolve `--file` (default `org.h2a.yaml` in cwd) and read its text, or report an I/O error. */
 function readOrgSource(
   flags: Record<string, string>,
@@ -4063,14 +4097,41 @@ export function cmdOrg(argv: readonly string[], streams: H2ACliStreams): number 
   }
 
   if (sub === "provision") {
-    const source = readOrgSource(flags, cwd, streams, "h2a org provision");
-    if (source === undefined) return 3;
-    const parsed = parseOrgManifest(source);
-    if (!parsed.manifest) {
-      streams.stderr.write(`h2a org provision: ${parsed.errors.join("; ")}\n`);
+    // S2 fail-closed: provisioning is ONLY ever the application of a detached
+    // PRINCIPAL-signed `org-ratified` envelope. No `--by`, no private key.
+    const ratifiedRaw = readJsonFlag(flags.ratified, streams, "h2a org provision");
+    if (ratifiedRaw === undefined) {
+      streams.stderr.write(
+        "h2a org provision: --ratified <json> is required (a PRINCIPAL-signed org-ratified envelope)\n"
+      );
       return 1;
     }
-    const validation = validateOrgManifest(parsed.manifest);
+    if (ratifiedRaw.ioError !== undefined) return 3;
+    // The ratified envelope is the ONLY source of truth; `--file` is an optional
+    // equality check (drift detection), never a second, independently trusted copy.
+    const ratifiedManifest = ratifiedRaw.ok
+      ? (ratifiedRaw.value as { body?: { manifest?: H2AOrgManifest } })?.body?.manifest
+      : undefined;
+    if (!ratifiedManifest) {
+      streams.stderr.write("h2a org provision: --ratified is not a readable org-ratified envelope\n");
+      return 1;
+    }
+    if (flags.file !== undefined) {
+      const source = readOrgSource(flags, cwd, streams, "h2a org provision");
+      if (source === undefined) return 3;
+      const parsed = parseOrgManifest(source);
+      if (!parsed.manifest) {
+        streams.stderr.write(`h2a org provision: ${parsed.errors.join("; ")}\n`);
+        return 1;
+      }
+      if (canonicalize(parsed.manifest) !== canonicalize(ratifiedManifest)) {
+        streams.stderr.write(
+          "h2a org provision: --file does not match the ratified manifest (drift)\n"
+        );
+        return 1;
+      }
+    }
+    const validation = validateOrgManifest(ratifiedManifest);
     if (!validation.ok) {
       streams.stderr.write(
         `h2a org provision: refusing to provision an invalid org (${validation.errors.join(", ")})\n`
@@ -4078,12 +4139,23 @@ export function cmdOrg(argv: readonly string[], streams: H2ACliStreams): number 
       return 1;
     }
     const store = createLocalStore({ root: resolveRoot(flags, cwd) });
+    const ratified = ratifiedRaw.value;
     const at = new Date().toISOString();
+    // S2 fail-closed: the ratification is verified BEFORE any per-instance
+    // work. When every declared instance is already in sync the loop below
+    // never reaches the store gate, so relying on it alone would let a missing,
+    // unsigned or offboarded ratification exit 0 on a no-op run.
+    try {
+      store.verifyOrgRatification(ratified);
+    } catch (error) {
+      streams.stderr.write(`h2a org provision: ${(error as Error).message}\n`);
+      return 2; // a refused ratification is a state error, never a usage error
+    }
     const applied: Array<{ instance: string; role: string; grantedScopes: string[] }> = [];
     const unchanged: string[] = [];
     const pending: Array<{ instance: string; reason: string }> = [];
 
-    for (const inst of parsed.manifest.instances) {
+    for (const inst of ratifiedManifest.instances) {
       // Re-derive the effective view each iteration so repeated declared
       // instances and prior grants this run are reflected (idempotent).
       const eff = effectiveOrgInstances(store.listInstances(), store.listOrgMembership());
@@ -4099,21 +4171,20 @@ export function cmdOrg(argv: readonly string[], streams: H2ACliStreams): number 
         unchanged.push(inst.instance);
         continue;
       }
-      for (const scope of scopesToGrant) {
-        store.grantOrgMembership({
-          instance: inst.instance,
-          role: inst.role,
-          scope,
-          ...(flags.by ? { by: flags.by } : {}),
-          at
-        });
+      try {
+        for (const scope of scopesToGrant) {
+          store.grantOrgMembership({ instance: inst.instance, role: inst.role, scope, at }, ratified);
+        }
+      } catch (error) {
+        streams.stderr.write(`h2a org provision: ${(error as Error).message}\n`);
+        return 2;
       }
       applied.push({ instance: inst.instance, role: inst.role, grantedScopes: scopesToGrant });
     }
 
     streams.stdout.write(
       `${JSON.stringify(
-        { ok: true, scope: parsed.manifest.scope, applied, unchanged, pending },
+        { ok: true, scope: ratifiedManifest.scope, applied, unchanged, pending },
         null,
         2
       )}\n`
@@ -4188,9 +4259,10 @@ export function cmdCoach(argv: readonly string[], streams: H2ACliStreams): numbe
       return 1;
     }
     const roleStr = flags.role ?? "PRINCIPAL";
-    if (!(H2A_ROLES as readonly string[]).includes(roleStr)) {
+    // S2: only a PRINCIPAL may ratify — the role is not a caller choice.
+    if (roleStr !== "PRINCIPAL") {
       streams.stderr.write(
-        `h2a coach ratify: --role must be one of ${H2A_ROLES.join(", ")} (got "${flags.role}")\n`
+        `h2a coach ratify: --role must be PRINCIPAL (got "${roleStr}"): only the owning PRINCIPAL ratifies\n`
       );
       return 1;
     }
