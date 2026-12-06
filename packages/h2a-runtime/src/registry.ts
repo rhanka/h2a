@@ -2524,7 +2524,11 @@ function recordedAgentLiveness(
   if (e.pid === undefined) return "unrecorded";
   // Positive proof of death FIRST: neither of these reads /proc, so a reader
   // that cannot read /proc still refuses nothing it used to refuse.
-  if (e.pidBootId !== undefined && opts.bootId !== undefined && e.pidBootId !== opts.bootId) {
+  // The reader's OWN boot id is the default: no production caller injects one,
+  // so requiring `opts.bootId` left this check dead outside tests and a pid
+  // inherited from a previous boot was never discarded.
+  const currentBootId = opts.bootId ?? readBootId();
+  if (e.pidBootId !== undefined && currentBootId !== undefined && e.pidBootId !== currentBootId) {
     return false;
   }
   if (!(opts.pidAlive ?? defaultPidAlive)(e.pid)) return false;
