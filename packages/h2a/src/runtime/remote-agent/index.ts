@@ -342,3 +342,19 @@ export {
   type ShareRevokeAllResult,
   type ShareGateResult
 } from "./share-allowlist.js";
+export {
+  SHARE_REVOCATION_ACK_TIMEOUT_MS,
+  SHARE_REVOCATION_POLL_INTERVAL_MS,
+  SHARE_REVOCATION_WATCH_INTERVAL_MS,
+  resolveShareRevocationSignalPath,
+  resolveShareRevocationAckPath,
+  typeShareRevocationSignal,
+  createShareRevocationController,
+  revokeSessionShare,
+  type ShareRevocationSignal,
+  type ShareRevocationAck,
+  type ShareRevocationResult,
+  type ShareRevocationController,
+  type ShareRevocationControllerOptions,
+  type RevokeSessionShareOptions
+} from "./share-revocation.js";

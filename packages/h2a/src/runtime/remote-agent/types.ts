@@ -437,6 +437,19 @@ export interface TermClose {
   readonly sid: string;
 }
 
+/**
+ * Server-side closure announcement for a session whose opt-in was revoked
+ * (BRIEF §6): sent after `cat.delta { removes: [sid] }`, `reason: 'opt-out'`.
+ */
+export interface TermClosedRecord {
+  readonly v: typeof TRUNK_PROTOCOL_VERSION;
+  readonly t: "term.closed";
+  readonly ch: number;
+  readonly s: number;
+  readonly sid: string;
+  readonly reason: string;
+}
+
 // Credit is accounted per allocated channel; the record's own `ch` names it.
 export interface CreditRecord {
   readonly v: typeof TRUNK_PROTOCOL_VERSION;
