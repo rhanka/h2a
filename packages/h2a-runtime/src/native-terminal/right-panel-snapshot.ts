@@ -1569,6 +1569,13 @@ export function resolvePinnedRowsForGroup(args: {
   forceGateway?: "gateway" | "direct";
   /** True when projecting from a local seed/cache (marks rows non-authorizing). */
   cached?: boolean;
+  /**
+   * Kernel boot id the panel runs under (`readBootId`). A `restorePolicy:
+   * "manual"` stamp written by an earlier boot is a restore-plan artifact,
+   * not an owner decision: such a pin must render interrupted, not "arrêt
+   * manuel" (see `isEntryStoppedByOwner`). Undefined keeps the older rule.
+   */
+  currentBootId?: string | undefined;
 }): {
   readonly pinned: readonly RightPanelPinnedRow[];
   readonly unsupportedSchemaVersion?: number;
@@ -1739,11 +1746,15 @@ export function resolvePinnedRowsForGroup(args: {
         : pin.label;
     const pinRunSlug = safePinnedRunSlug(pinRawRunName);
     const pinManagedName = localSessionName(slugify(pinRunSlug));
-    const ownerStop = isConversationStoppedByOwner(registryEntries, {
-      convId: pin.convId,
-      id: pinRunSlug,
-      managedName: reg?.tmuxSession ?? pinManagedName,
-    });
+    const ownerStop = isConversationStoppedByOwner(
+      registryEntries,
+      {
+        convId: pin.convId,
+        id: pinRunSlug,
+        managedName: reg?.tmuxSession ?? pinManagedName,
+      },
+      { currentBootId: args.currentBootId },
+    );
     const live = liveByConvId?.get(pin.convId);
     const managerWorkspace = managerWorkspaceByConvId.get(pin.convId);
     const labelMatchProject = (() => {
@@ -3362,6 +3373,11 @@ export async function buildLiveRightPanelSnapshot(
   const env = opts.env ?? process.env;
   const home = opts.home ?? homedir();
   const nowMs = opts.nowMs ?? Date.now();
+  // The epoch THIS panel runs in, read once: every row written by an earlier
+  // boot (presence files, registry rows, restore-plan stop stamps) describes a
+  // process that ended at the reboot and must read as closed/interrupted, never
+  // as live and never as a manual stop the owner never asked for.
+  const currentBootId = readBootId();
   let degraded = false;
 
   let config: RemoteCliConfig | undefined = opts.config;
@@ -3849,6 +3865,7 @@ export async function buildLiveRightPanelSnapshot(
                 roleByConvId: consultRoles.roleByConvId,
                 profileByConvId: consultRoles.profileByConvId,
                 ...(opts.forceGateway !== undefined ? { forceGateway: opts.forceGateway } : {}),
+                currentBootId,
               });
               const liveSessions: RightPanelSession[] = [];
               const pinned: RightPanelPinnedRow[] = basePinned.map((pin) => {
@@ -4174,7 +4191,7 @@ export async function buildLiveRightPanelSnapshot(
     ).filter(isRestorableDiscoveredSession);
 
     const h2aRoot = resolvePanelH2aRoot(home, opts.h2aRoot ?? env.H2A_ROOT);
-    const presence = await readPresenceWorkRecords(h2aRoot, nowMs, env, opts.signal);
+    const presence = await readPresenceWorkRecords(h2aRoot, nowMs, env, opts.signal, currentBootId);
     if (presence.degraded) degraded = true;
     const roleMaps = resolveRoleMaps({
       h2aRoot,
@@ -4557,7 +4574,7 @@ export async function buildLiveRightPanelSnapshot(
           customTitleFor,
           remoteTabs: [],
         },
-        {},
+        { currentBootId },
       );
       if (!plan.ok) {
         return { byGroupKey: new Map(), planRefused: plan.refusalDetail ?? "unknown" };
@@ -4720,6 +4737,7 @@ export async function buildLiveRightPanelSnapshot(
             roleByConvId: roleMaps.roleByConvId,
             profileByConvId: roleMaps.profileByConvId,
             ...(opts.forceGateway !== undefined ? { forceGateway: opts.forceGateway } : {}),
+            currentBootId,
           }).pinned,
         );
       }
@@ -4796,6 +4814,7 @@ export async function buildLiveRightPanelSnapshot(
                 roleByConvId: roleMaps.roleByConvId,
                 profileByConvId: roleMaps.profileByConvId,
                 ...(opts.forceGateway !== undefined ? { forceGateway: opts.forceGateway } : {}),
+                currentBootId,
               }).pinned)
             : [];
         return {

@@ -220,3 +220,136 @@ describe("previous-boot presence rows", () => {
     expect(read.records.map((record) => record.instance)).toEqual(["fictitious-conductor"]);
   });
 });
+
+/**
+ * (d)/(e) The "stop" wording. A pin renders "arrêt manuel" from ONE field:
+ * `stoppedByOwner` (`pinStatusAndTags`, right-panel.ts:2087-2103), which comes
+ * from `isConversationStoppedByOwner` over the registry rows
+ * (right-panel-snapshot.ts:1742). `restorePolicy: "manual"` is ALSO the
+ * posture the restore plan stamps on a session it scans in a worktree one
+ * convId-less stop already covered (restore-plan.ts:1310-1350), so a reboot
+ * used to show every session of that worktree as manually stopped.
+ */
+describe("owner-stop wording after a reboot", () => {
+  const entryWith = (overrides: Partial<RegistryEntry> = {}): RegistryEntry => ({
+    ...staleWorkerEntry(),
+    ...overrides,
+  });
+
+  it("(e) an unrequested death (previous-boot OOM/signal) never reads as a manual stop", async () => {
+    const { isEntryStoppedByOwner, isConversationStoppedByOwner } = await import("../registry.js");
+    // The plan stamped `manual` while scanning the shared worktree, in the
+    // PREVIOUS boot; nobody ran `h2a stop` on this conversation.
+    const row = entryWith({ restorePolicy: "manual", restorePolicyRevision: 7 });
+
+    expect(isEntryStoppedByOwner(row, { currentBootId: CURRENT_BOOT_ID })).toBe(false);
+    expect(
+      isConversationStoppedByOwner([row], { convId: "h2a-lane-build" }, {
+        currentBootId: CURRENT_BOOT_ID,
+      }).stoppedByOwner,
+    ).toBe(false);
+
+    // Same epoch: the row's PTY frame belongs to the boot the reader runs under,
+    // so nothing proves the stamp foreign and the historical rule keeps its force.
+    const sameBoot = entryWith({
+      restorePolicy: "manual",
+      restorePolicyRevision: 7,
+      pgidBootId: CURRENT_BOOT_ID,
+    });
+    expect(isEntryStoppedByOwner(sameBoot, { currentBootId: CURRENT_BOOT_ID })).toBe(true);
+    expect(
+      isConversationStoppedByOwner([sameBoot], { convId: "h2a-lane-build" }, {
+        currentBootId: CURRENT_BOOT_ID,
+      }).stoppedByOwner,
+    ).toBe(true);
+  });
+
+  it("(e) keeps a manual stop that an explicit stop action recorded", async () => {
+    const { isEntryStoppedByOwner } = await import("../registry.js");
+    const requestedAt = new Date().toISOString();
+    // A stop action rewrites the row AND its PTY frame in the boot that ran it,
+    // so both stamps name the reading boot here. `pgidBootId` must not veto it.
+    const row = entryWith({
+      restorePolicy: "manual",
+      restorePolicyRevision: 7,
+      pgidBootId: CURRENT_BOOT_ID,
+      stopIntent: {
+        opId: "op-fictitious-0001",
+        revision: 7,
+        state: "effect.succeeded",
+        requestedAt,
+        updatedAt: requestedAt,
+      },
+    });
+
+    expect(isEntryStoppedByOwner(row, { currentBootId: CURRENT_BOOT_ID })).toBe(true);
+
+    // Even when a stale PTY frame survived the action, the intent is evidence
+    // of a stop action and keeps the stop; only the row stamp can refute it.
+    const staleFrame = { ...row, pgidBootId: PREVIOUS_BOOT_ID };
+    expect(isEntryStoppedByOwner(staleFrame, { currentBootId: CURRENT_BOOT_ID })).toBe(true);
+
+    // And when the ROW itself was last written in a previous boot, the intent
+    // is not evidence of anything the owner did in this epoch.
+    const previousBootRow = { ...row, bootId: PREVIOUS_BOOT_ID };
+    expect(isEntryStoppedByOwner(previousBootRow, { currentBootId: CURRENT_BOOT_ID })).toBe(false);
+  });
+
+  it("(e) keeps an in-flight stop recorded in this boot", async () => {
+    const { isEntryStoppedByOwner } = await import("../registry.js");
+    const requestedAt = new Date().toISOString();
+    const inFlight = entryWith({
+      restorePolicy: "manual",
+      stopIntent: {
+        opId: "op-fictitious-0002",
+        revision: 8,
+        state: "pending",
+        requestedAt,
+        updatedAt: requestedAt,
+      },
+    });
+
+    expect(isEntryStoppedByOwner(inFlight, { currentBootId: CURRENT_BOOT_ID })).toBe(true);
+    // An in-flight stop is an ongoing operation, not a posture a reboot can
+    // authenticate away: it stands whatever boot wrote the row.
+    expect(
+      isEntryStoppedByOwner({ ...inFlight, bootId: PREVIOUS_BOOT_ID }, {
+        currentBootId: CURRENT_BOOT_ID,
+      }),
+    ).toBe(true);
+  });
+
+  it("(d) projects an interrupted pin, not a manual stop, for a previous-boot stamp", async () => {
+    const { resolvePinnedRowsForGroup } = await import("./right-panel-snapshot.js");
+    const row = entryWith({ restorePolicy: "manual", restorePolicyRevision: 3 });
+    const group = {
+      title: "Fictitious",
+      projects: ["/home/tester/src/fictitious"],
+      pinned: [{ convId: row.convId!, label: "lane-build" }],
+    } as unknown as Parameters<typeof resolvePinnedRowsForGroup>[0]["group"];
+
+    const afterReboot = resolvePinnedRowsForGroup({
+      group,
+      home: "/home/tester",
+      registryEntries: [row],
+      currentBootId: CURRENT_BOOT_ID,
+    });
+    expect(afterReboot.pinned[0]?.stoppedByOwner).toBeUndefined();
+    expect(afterReboot.pinned[0]?.reason).not.toBe("stopped-by-owner");
+
+    // Same epoch: the stamp belongs to the boot the panel runs under, so the
+    // pin keeps rendering the durable owner stop.
+    const sameBoot = resolvePinnedRowsForGroup({
+      group,
+      home: "/home/tester",
+      registryEntries: [entryWith({
+        restorePolicy: "manual",
+        restorePolicyRevision: 3,
+        pgidBootId: CURRENT_BOOT_ID,
+      })],
+      currentBootId: CURRENT_BOOT_ID,
+    });
+    expect(sameBoot.pinned[0]?.stoppedByOwner).toBe(true);
+    expect(sameBoot.pinned[0]?.reason).toBe("stopped-by-owner");
+  });
+});
