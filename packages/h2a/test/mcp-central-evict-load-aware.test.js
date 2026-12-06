@@ -13,7 +13,7 @@ import * as admission from "../dist/runtime/handover/admission.js";
 import { acquirePreclaim } from "../dist/runtime/handover/authority.js";
 import { establishWriterControl } from "../dist/runtime/handover/mutation.js";
 import { classifyDurableProcFrame } from "../dist/runtime/handover/proc-identity.js";
-import { publishState } from "../dist/runtime/handover/state.js";
+import { publishState, replaceState } from "../dist/runtime/handover/state.js";
 import { digest } from "../dist/runtime/handover/wire.js";
 
 const linux = process.platform === "linux" ? {} : { skip: "central MCP requires Linux /proc semantics" };
@@ -250,8 +250,8 @@ test("load-aware probe: a just-started owner inside the grace window is not evic
 test("load-aware probe: the ping timeout scales by max(1, load/cpu) with the 15 s ceiling and reports the measured load", { ...linux, timeout: 15_000 }, async () => {
   const cases = [
     { load: 0, cpu: 4, expectedMs: 3_000, expectedLoad: 0, factor: 1 },
-    { load: 32, cpu: 4, expectedMs: 24_000, expectedLoad: 8, factor: 8 },
-    { load: 240, cpu: 4, expectedMs: 180_000, expectedLoad: 60, factor: 60 },
+    { load: 32, cpu: 4, expectedMs: 15_000, expectedLoad: 8, factor: 8 },
+    { load: 240, cpu: 4, expectedMs: 15_000, expectedLoad: 60, factor: 60 },
     { load: 6, cpu: 8, expectedMs: 3_000, expectedLoad: 0.75, factor: 1 }
   ];
   for (const c of cases) {
@@ -259,13 +259,13 @@ test("load-aware probe: the ping timeout scales by max(1, load/cpu) with the 15 
     assert.equal(resolved.basePingTimeoutMs, 3_000);
     assert.equal(resolved.pingAttempts, 4);
     assert.equal(resolved.startupGraceMs, 20_000);
-    assert.equal(resolved.factor, c.factor, `factor for load ${c.load} on ${c.cpu} cpus`);
+    assert.equal(resolved.loadFactor, c.factor, `factor for load ${c.load} on ${c.cpu} cpus`);
     assert.equal(resolved.pingTimeoutMs, c.expectedMs, `ping timeout for load ${c.load} on ${c.cpu} cpus`);
     assert.equal(resolved.load, c.expectedLoad);
   }
   const saturated = admission.resolvePingPolicy({ loadSource: () => ({ oneMinute: 400, cpuCount: 4 }) });
   assert.equal(saturated.pingTimeoutMs, 15_000, "the scaled timeout is clamped to the 15 s hard ceiling");
-  assert.equal(saturated.factor, 100);
+  assert.equal(saturated.loadFactor, 100);
   const unknown = admission.resolvePingPolicy({ loadSource: () => null });
   assert.equal(unknown.pingTimeoutMs, 3_000, "an unavailable load source falls back to the base timeout");
   assert.equal(unknown.load, null);
@@ -297,7 +297,7 @@ test("eviction re-check: an owner whose generation changed is never signalled", 
     const oldMarker = publishState(f.markerPath, doc, "marker");
     // A successor takes the marker over between probe and eviction.
     const successor = { ...doc, generation: randomUUID(), publicationEpoch: { bootId: frame.bootId, counter: 2 } };
-    publishState(f.markerPath, successor, "marker");
+    replaceState(f.markerPath, successor, "marker", oldMarker);
 
     const lock = await acquirePreclaim(authority.domain, frame, authority.lockKey, classifyDurableProcFrame);
     try {
