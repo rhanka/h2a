@@ -346,6 +346,18 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     });
   }
 
+  /**
+   * RA-3b: drop the continuity tick from the event-loop refcount when the
+   * injected clock returns a real Node timer. A test clock that returns an
+   * opaque handle simply has nothing to unref.
+   */
+  function unrefTimer(handle: unknown): void {
+    if (handle !== null && typeof handle === "object" && "unref" in handle) {
+      const candidate = handle as { unref?: () => void };
+      if (typeof candidate.unref === "function") candidate.unref();
+    }
+  }
+
   function sendErr(chState: AttachedChannelState, code: string, retryable = false): void {
     if (chState.closed || disposed) return;
     chState.ctx.sendControl({
@@ -443,16 +455,26 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
   }
 
   // RA-3b (BRIEF §7.4): the 1 s tick that detects a suspend or clock step.
-  // `unref` keeps a short-lived process from being held open by it.
+  // Only a module that was given a deadline clock runs it, and `unref` keeps a
+  // short-lived process from being held open by it.
+  let continuityTimer: unknown = null;
   scheduleContinuityTick();
 
   function scheduleContinuityTick(): void {
-    if (disposed) return;
-    clock.setTimeout(() => {
+    if (disposed || options.deadlineClock === undefined) return;
+    continuityTimer = clock.setTimeout(() => {
+      continuityTimer = null;
       if (disposed) return;
       checkClockContinuity();
       scheduleContinuityTick();
     }, CLOCK_CONTINUITY_TICK_MS);
+    unrefTimer(continuityTimer);
+  }
+
+  function clearContinuityTick(): void {
+    if (continuityTimer === null) return;
+    clock.clearTimeout(continuityTimer);
+    continuityTimer = null;
   }
 
   function checkLocalControlGuard(sid: string): string | null {
@@ -1480,6 +1502,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      clearContinuityTick();
       releaseAll("dispose");
       for (const chState of channels.values()) {
         chState.closed = true;
