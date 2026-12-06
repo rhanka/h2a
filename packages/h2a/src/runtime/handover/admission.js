@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { dirname, join, basename, resolve } from 'node:path';
 import { digest } from './wire.js';
@@ -95,7 +96,7 @@ const DEFAULT_CPU_COUNT = 1;
 
 /** CPU count the load average is measured against (at least 1). */
 export function readCpuCount() {
-  const count = fs.cpus?.().length;
+  const count = os.availableParallelism?.() ?? os.cpus?.().length;
   return Number.isSafeInteger(count) && count > 0 ? count : DEFAULT_CPU_COUNT;
 }
 

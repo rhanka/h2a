@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
@@ -450,5 +450,18 @@ test("resolvePingPolicy reads /proc/loadavg and the CPU count by default", { ...
   assert.equal(typeof resolved.load, "number", "the default load source reads the machine load");
   assert.ok(resolved.load >= 0);
   assert.ok(resolved.pingTimeoutMs >= 3_000 && resolved.pingTimeoutMs <= 15_000);
-  assert.equal(resolved.cpuCount, admission.readCpuCount());
+});
+
+test("resolvePingPolicy measures the load against the real CPU count (node:os), not a constant 1", { ...linux, timeout: 15_000 }, async () => {
+  // A hard-coded cpuCount of 1 saturates the 15 s ceiling on a benign load and
+  // logs cpu=1: the count must come from node:os, the only source that knows it.
+  const expected = availableParallelism();
+  assert.equal(admission.readCpuCount(), expected, "readCpuCount must report the available parallelism");
+  const resolved = admission.resolvePingPolicy();
+  assert.equal(resolved.cpuCount, expected, "the default policy must measure the load against the real CPU count");
+  const oneMinute = Number(readFileSync("/proc/loadavg", "utf8").trim().split(/\s+/)[0]);
+  assert.ok(Number.isFinite(oneMinute));
+  assert.equal(resolved.load, oneMinute / expected, "the ratio is loadavg1 / cpuCount");
+  assert.equal(resolved.loadFactor, Math.max(1, oneMinute / expected));
+  assert.equal(resolved.pingTimeoutMs, Math.min(15_000, Math.round(3_000 * Math.max(1, oneMinute / expected))));
 });
