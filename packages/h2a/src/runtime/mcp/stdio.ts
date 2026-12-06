@@ -25,6 +25,7 @@ import {
   isMcpTransportResult,
   type McpServer
 } from "./server.js";
+import { sessionOpenRequest } from "./handlers.js";
 import {
   createIdentityController,
   type ActivationResult,
@@ -814,21 +815,32 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     return context;
   }
 
+  // The workspace ref an auto-opened presence must carry: the identity-derived
+  // ref when the caller did not name one, so a booted presence is attributable
+  // to the conductor election exactly like a presence opened over MCP.
+  function autoOpenWorkspaceBinding(cfg: AutoOpenConfig) {
+    if (cfg.workspace !== undefined) return undefined;
+    return {
+      ...(options.workspaceRoot !== undefined ? { workspaceRoot: options.workspaceRoot } : {}),
+      ...(identityController !== undefined ? { instance: cfg.instance } : {})
+    };
+  }
+
   function openAutoOpenSession(cfg: AutoOpenConfig): string {
     const delegatorTmuxSession = currentTmuxSessionForSidecar(sessionEnv);
     const lc = sidecarLaunchContext(cfg, delegatorTmuxSession);
-    const opened = server.sessions.open({
+    const binding = autoOpenWorkspaceBinding(cfg);
+    const opened = server.sessions.open(sessionOpenRequest({
       instance: cfg.instance,
       ...(cfg.host !== undefined ? { host: cfg.host } : {}),
       ...(cfg.workspace !== undefined ? { workspace: cfg.workspace } : {}),
       ...(cfg.name !== undefined ? { name: cfg.name } : {}),
-      version: agentVersion(cfg.host),
       ...(lc ? { launchContext: lc } : {}),
       interests: {
         scopes: [...(cfg.scopes ?? ["scope:default"])],
         negotiations: []
       }
-    });
+    }, binding));
     trace?.phase("session_open");
     // Spec 2026-07-25-h2a-lane-addressing §D1b: follow the host-native title
     // for the life of the session so a rename converges into presence within
@@ -867,18 +879,12 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
   async function openAutoOpenSessionAsync(cfg: AutoOpenConfig): Promise<string> {
     const delegatorTmuxSession = await currentTmuxSessionForSidecarAsync(sessionEnv);
     const lc = sidecarLaunchContext(cfg, delegatorTmuxSession);
-    const opened = await server.sessions.openAsync({
+    const opened = await server.sessions.openAsync(sessionOpenRequest({
       instance: cfg.instance,
       ...(cfg.host !== undefined ? { host: cfg.host } : {}),
       ...(cfg.workspace !== undefined ? { workspace: cfg.workspace } : {}),
-      ...(cfg.name !== undefined ? { name: cfg.name } : {}),
-      version: agentVersion(cfg.host),
-      ...(lc ? { launchContext: lc } : {}),
-      interests: {
-        scopes: [...(cfg.scopes ?? ["scope:default"])],
-        negotiations: []
-      }
-    });
+      ...(cfg.name !== undefined ? { name: cfg.name } : {})
+    }, autoOpenWorkspaceBinding(cfg)));
     trace?.phase("session_open");
     if (cfg.refreshDisplayName) {
       server.sessions.setDisplayNameResolver(opened.sessionId, cfg.refreshDisplayName);

@@ -45,6 +45,14 @@ export interface OpenSessionRequest {
   readonly launchContext?: H2ALaunchContext;
   /** Optional explicit session id (UUID-ish). Generated if omitted. */
   readonly sessionId?: string;
+  /**
+   * Workspace bound to the caller's IDENTITY (`identity_status.workspaceRoot`
+   * resolved through `resolveLocalWorkspace`, plus the identity's host/label).
+   * When present, `open` refuses a `workspace` on another path, and a request
+   * without one still binds presence to this ref: a session opened over MCP
+   * must never publish a presence the conductor election cannot attribute.
+   */
+  readonly workspaceBinding?: H2AWorkspaceRef;
 }
 
 export interface SessionRegistryOptions {
@@ -78,7 +86,39 @@ interface SessionEntry {
    * Seeded at `open()` (the boot handshake counts as activity).
    */
   lastActivityAt?: string;
+  /**
+   * Identity-derived workspace ref this session's presence is bound to. Absent
+   * when the caller supplied neither a binding nor a workspace (tool-only use).
+   */
+  workspaceBinding?: H2AWorkspaceRef;
+  /**
+   * Set by `close`: an explicitly closed session is never re-registered by a
+   * later `open` of the same id, even though its presence file was deleted.
+   */
+  closed?: true;
 }
+
+const SESSION_WORKSPACE_CONFLICT = "session_workspace_conflict";
+
+/**
+ * The binding is authoritative: a request that carries another workspace id is
+ * a typed conflict, never a silently rewritten presence.
+ */
+function assertWorkspaceBinding(
+  binding: H2AWorkspaceRef | undefined,
+  requested: H2AWorkspaceRef | undefined,
+  label: string
+): H2AWorkspaceRef | undefined {
+  if (!binding || !requested || requested.id === binding.id) return requested;
+  throw Object.assign(
+    new Error(
+      `${label}: workspace ${requested.path ?? requested.id} is not this identity's workspace ${binding.path ?? binding.id}`
+    ),
+    { code: SESSION_WORKSPACE_CONFLICT }
+  );
+}
+
+export { SESSION_WORKSPACE_CONFLICT };
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -165,18 +205,43 @@ export class SessionRegistry {
     };
   }
 
+  /**
+   * Resolve the workspace ref an open must publish. The identity binding wins:
+   * a caller may not publish a presence on another path, and a request that
+   * omits `workspace` inherits the binding instead of publishing a path-free
+   * row the conductor election can never attribute.
+   */
+  private boundWorkspace(
+    request: OpenSessionRequest,
+    label: string
+  ): H2AWorkspaceRef | undefined {
+    const binding = request.workspaceBinding;
+    if (!binding) return request.workspace;
+    const requested = assertWorkspaceBinding(binding, request.workspace, label);
+    return requested ?? binding;
+  }
+
   open(request: OpenSessionRequest): H2ASession {
     if (typeof request.instance !== "string" || request.instance.length === 0) {
       throw new TypeError("SessionRegistry.open: 'instance' is required");
     }
     const sessionId = request.sessionId ?? generateSessionId();
     if (this.entries.has(sessionId) || this.openingSessionIds.has(sessionId)) {
-      throw new Error(`SessionRegistry.open: session ${sessionId} already open`);
+      const held = this.entries.get(sessionId)!;
+      // A retry from the same attachment (same instance) rewrites its own row
+      // instead of failing: `already open` stranded a live attachment whose
+      // presence had been swept, with no way to repair it over MCP.
+      if (held.closed || held.session.instance !== request.instance) {
+        throw new Error(`SessionRegistry.open: session ${sessionId} already open`);
+      }
+      return this.refresh(sessionId, held, request);
     }
+    const workspace = this.boundWorkspace(request, "SessionRegistry.open");
     const now = nowIso();
-    const session = this.buildSession(request, sessionId, now);
+    const session = this.buildSession({ ...request, workspace }, sessionId, now);
     writePresence(this.root, session);
     const entry: SessionEntry = { session, lastActivityAt: now };
+    if (workspace !== undefined) entry.workspaceBinding = workspace;
     if (this.autoHeartbeat) {
       this.armHeartbeat(sessionId, entry);
     }
@@ -191,14 +256,20 @@ export class SessionRegistry {
     const sessionId = request.sessionId ?? generateSessionId();
     // PR-05: reserve sessionId synchronously before the first await to reject concurrent duplicates.
     if (this.entries.has(sessionId) || this.openingSessionIds.has(sessionId)) {
-      throw new Error(`SessionRegistry.openAsync: session ${sessionId} already open`);
+      const held = this.entries.get(sessionId);
+      if (!held || held.closed || held.session.instance !== request.instance) {
+        throw new Error(`SessionRegistry.openAsync: session ${sessionId} already open`);
+      }
+      return this.refreshAsync(sessionId, held, request);
     }
     this.openingSessionIds.add(sessionId);
     try {
+      const workspace = this.boundWorkspace(request, "SessionRegistry.openAsync");
       const now = nowIso();
-      const session = this.buildSession(request, sessionId, now);
+      const session = this.buildSession({ ...request, workspace }, sessionId, now);
       await writePresenceAsync(this.root, session);
       const entry: SessionEntry = { session, lastActivityAt: now };
+      if (workspace !== undefined) entry.workspaceBinding = workspace;
       if (this.autoHeartbeat) {
         this.armHeartbeat(sessionId, entry);
       }
@@ -207,6 +278,94 @@ export class SessionRegistry {
     } finally {
       this.openingSessionIds.delete(sessionId);
     }
+  }
+
+  /**
+   * Re-open a session this process already holds (same id, same instance): the
+   * heartbeat is the only writer allowed to resurrect a row, so this rewrites
+   * the presence in place — a live binding, the full identity workspace, a
+   * fresh heartbeat — and is idempotent. It never allocates a second id.
+   */
+  private refresh(
+    sessionId: string,
+    entry: SessionEntry,
+    request: OpenSessionRequest
+  ): H2ASession {
+    const workspace = this.boundWorkspace(request, "SessionRegistry.open");
+    const now = nowIso();
+    this.applyRequest(entry, request, workspace, now);
+    const next: H2ASession = {
+      ...entry.session,
+      ...(workspace !== undefined ? { workspace } : {}),
+      state: "live",
+      heartbeatAt: now,
+      lastMcpActivityAt: entry.lastActivityAt
+    };
+    writePresence(this.root, next);
+    entry.session = next;
+    return next;
+  }
+
+  private async refreshAsync(
+    sessionId: string,
+    entry: SessionEntry,
+    request: OpenSessionRequest
+  ): Promise<H2ASession> {
+    const workspace = this.boundWorkspace(request, "SessionRegistry.openAsync");
+    const now = nowIso();
+    this.applyRequest(entry, request, workspace, now);
+    const next: H2ASession = {
+      ...entry.session,
+      ...(workspace !== undefined ? { workspace } : {}),
+      state: "live",
+      heartbeatAt: now,
+      lastMcpActivityAt: entry.lastActivityAt
+    };
+    await writePresenceAsync(this.root, next);
+    entry.session = next;
+    return next;
+  }
+
+  /**
+   * Drop an entry after an explicit close, remembering that this id was closed
+   * so a later `open` of the same id cannot re-register a presence the operator
+   * ended on purpose (close is a decision, a sweep is not).
+   */
+  private retire(sessionId: string, entry: SessionEntry | undefined): void {
+    if (!entry) {
+      this.entries.delete(sessionId);
+      return;
+    }
+    entry.closed = true;
+    entry.heartbeatHandle = undefined;
+    this.entries.set(sessionId, entry);
+  }
+
+  /** Fold the mutable request fields into a held entry without dropping a name. */
+  private applyRequest(
+    entry: SessionEntry,
+    request: OpenSessionRequest,
+    workspace: H2AWorkspaceRef | undefined,
+    now: string
+  ): void {
+    const patch: Record<string, unknown> = {};
+    if (request.host !== undefined) patch.host = request.host;
+    if (request.name !== undefined) patch.name = request.name;
+    if (request.version !== undefined) patch.version = request.version;
+    if (request.pid !== undefined) patch.pid = request.pid;
+    if (request.launchContext !== undefined) patch.launchContext = request.launchContext;
+    if (request.interests !== undefined) {
+      patch.interests = {
+        scopes: request.interests.scopes ?? entry.session.interests.scopes,
+        negotiations: request.interests.negotiations ?? entry.session.interests.negotiations
+      };
+    }
+    if (request.subscribedTopics !== undefined) {
+      patch.subscribedTopics = normalizeTopics(request.subscribedTopics);
+    }
+    if (workspace !== undefined) entry.workspaceBinding = workspace;
+    entry.session = { ...entry.session, ...patch } as H2ASession;
+    entry.lastActivityAt = now;
   }
 
   close(sessionId: string, finalState: H2ASessionState = "closed"): H2ASession | undefined {
@@ -225,7 +384,7 @@ export class SessionRegistry {
       }
       return updated;
     } finally {
-      this.entries.delete(sessionId);
+      this.retire(sessionId, entry);
     }
   }
 
@@ -249,7 +408,7 @@ export class SessionRegistry {
       }
       return updated;
     } finally {
-      this.entries.delete(sessionId);
+      this.retire(sessionId, entry);
     }
   }
 
@@ -295,7 +454,8 @@ export class SessionRegistry {
   /** Mark heartbeat on disk for a known session. Idempotent on unknown ids. */
   touch(sessionId: string): H2ASession | undefined {
     const entry = this.entries.get(sessionId);
-    if (!entry) return undefined;
+    // A closed session keeps no presence: its heartbeat must never resurrect it.
+    if (!entry || entry.closed) return undefined;
     const nextName = this.nextDisplayName(entry);
     let updated = updatePresence(this.root, sessionId, {
       heartbeatAt: nowIso(),
@@ -323,7 +483,7 @@ export class SessionRegistry {
     options?: { timeoutMs?: number; nonBlocking?: boolean }
   ): Promise<H2ASession | undefined> {
     const entry = this.entries.get(sessionId);
-    if (!entry || entry.touchInFlight) return undefined;
+    if (!entry || entry.closed || entry.touchInFlight) return undefined;
     entry.touchInFlight = true;
     try {
       const nextName = this.nextDisplayName(entry);
@@ -358,9 +518,11 @@ export class SessionRegistry {
     if (entry) entry.lastActivityAt = nowIso();
   }
 
-  /** Snapshot of in-memory sessions held by this process. */
+  /** Snapshot of the live in-memory sessions held by this process. */
   list(): H2ASession[] {
-    return Array.from(this.entries.values(), (entry) => entry.session);
+    return Array.from(this.entries.values())
+      .filter((entry) => !entry.closed)
+      .map((entry) => entry.session);
   }
 
   /** Suspend owner heartbeats without deleting the checkpointed presence. */
@@ -374,7 +536,7 @@ export class SessionRegistry {
   resume(): void {
     if (!this.autoHeartbeat) return;
     for (const [id, entry] of this.entries) {
-      if (!entry.heartbeatHandle) {
+      if (!entry.heartbeatHandle && !entry.closed) {
         this.armHeartbeat(id, entry);
       }
     }
@@ -401,6 +563,7 @@ export class SessionRegistry {
    */
   closeAll(finalState: H2ASessionState = "closed"): void {
     for (const sessionId of Array.from(this.entries.keys())) {
+      if (this.entries.get(sessionId)?.closed) continue;
       try {
         this.close(sessionId, finalState);
       } catch {
@@ -414,6 +577,7 @@ export class SessionRegistry {
     options?: { timeoutMs?: number; nonBlocking?: boolean }
   ): Promise<void> {
     for (const sessionId of Array.from(this.entries.keys())) {
+      if (this.entries.get(sessionId)?.closed) continue;
       try {
         await this.closeAsync(sessionId, finalState, options);
       } catch {

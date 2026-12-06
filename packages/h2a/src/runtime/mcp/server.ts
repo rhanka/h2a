@@ -432,6 +432,25 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
   }
 
   /**
+   * The identity `h2a_session_open` must bind a presence to: the workspace root
+   * this server was started for, plus the instance the attachment resolved.
+   * Read live from the identity controller so a session repaired after the
+   * deferred identity lands still binds to it.
+   *
+   * A server started with NO workspace boundary (tool-only mode) publishes an
+   * unattributed presence, exactly as before: the binding is an identity, and
+   * without one there is nothing to bind to.
+   */
+  function sessionOpenBinding(): { workspaceRoot?: string; instance?: string } {
+    const status = identityStatus();
+    const instance = status.state === "identity_ready" ? status.instance : undefined;
+    return {
+      ...(options.workspaceRoot !== undefined ? { workspaceRoot: resolve(options.workspaceRoot) } : {}),
+      ...(instance !== undefined ? { instance } : {})
+    };
+  }
+
+  /**
    * L2 guard: while identity is pending/failed, refuse a KNOWN tool that is not
    * identity-independent (and refuse `h2a_inbox` unless it is a read) with a
    * bounded typed error. Returns undefined to let the call proceed. An UNKNOWN
@@ -650,7 +669,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       case "h2a_escalate":
         return handleEscalate(store, args as never);
       case "h2a_session_open":
-        return { ...handleSessionOpen(sessions, args as never), ...((options.operatorNotices?.().length ?? 0) ? { operator_notices: options.operatorNotices!() } : {}) };
+        return { ...handleSessionOpen(sessions, args as never, sessionOpenBinding()), ...((options.operatorNotices?.().length ?? 0) ? { operator_notices: options.operatorNotices!() } : {}) };
       case "h2a_session_close":
         return handleSessionClose(sessions, args as never);
       case "h2a_discover_sessions":
@@ -786,7 +805,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       if (guard) return guard;
       if (name === "h2a_session_open") {
         return withoutLockOwnership(async () => {
-          const opened = await handleSessionOpenAsync(sessions, args as never);
+          const opened = await handleSessionOpenAsync(sessions, args as never, sessionOpenBinding());
           return {
             ...opened,
             ...((options.operatorNotices?.().length ?? 0) ? { operator_notices: options.operatorNotices!() } : {})
