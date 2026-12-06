@@ -159,7 +159,11 @@ test("a second live instance in the repository keeps the single-instance refusal
   writePresence(f.bus, presence(f));
   writePresence(f.bus, presence(f, { sessionId: "sess:second", instance: "codex:fixture:cccccccccccc" }));
   claim(f);
+  // Two live instances in the same repository: the lane's owner is ambiguous, so
+  // neither of them may dispatch a build there.
   assert.throws(() => authorizeMcpVibeDelegation(f.bus, f.lane, f.repo, delegation), /authorized/);
+  assert.throws(() => authorizeMcpVibeDelegation(f.bus, f.lane, f.repo,
+    { ...delegation, delegatorInstance: "codex:fixture:cccccccccccc" }), /authorized/);
 });
 
 test("a released conductor claim stops authorizing the lane", t => {
