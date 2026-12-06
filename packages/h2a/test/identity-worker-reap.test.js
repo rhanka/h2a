@@ -106,6 +106,84 @@ test("anything that is not an h2a identity worker is kept, even in a dead scope"
   assert.deepEqual(plan.kept.map((p) => p.pid), [6001, 6002, 6003, 6004, 6005], "every other process is kept");
 });
 
+test("another account's worker is kept: the reaper signals only its own processes", () => {
+  const table = [
+    proc(4242, [process.execPath, WORKER], "h2a-mcp-central-4100-aa.scope", { uid: (UID ?? 0) + 1 }),
+    // No uid at all: unproven ownership is refused, never assumed.
+    proc(4243, [process.execPath, WORKER], "h2a-mcp-central-4100-aa.scope", { uid: undefined })
+  ];
+  const plan = planOrphanIdentityWorkerReap(table, {
+    uid: UID,
+    liveCentrals: new Set(),
+    isAlive: () => true
+  });
+  assert.deepEqual(plan.reap, [], "a uid the caller does not own is not ours to signal");
+  assert.deepEqual(plan.kept.map((p) => p.reason), ["other_uid", "other_uid"]);
+});
+
+test("a worker newer than the central it names is kept: the pid was reused", () => {
+  const central = [process.execPath, "/usr/lib/node_modules/@sentropic/h2a/dist/bin.js", "mcp-central"];
+  const table = [
+    // 4100 is a NEW central, started later, that took over a pid a dead one
+    // used to hold. The worker below still names 4100, but it predates it.
+    proc(4242, [process.execPath, WORKER], "h2a-mcp-central-4100-aa.scope", { startTime: 9000 }),
+    proc(4100, central, "h2a-mcp-central-4100-new.scope", { startTime: 9500 })
+  ];
+  const plan = planOrphanIdentityWorkerReap(table, {
+    uid: UID,
+    liveCentrals: new Set(),
+    isAlive: () => true
+  });
+  assert.deepEqual(plan.reap, [], "a worker that predates the process now holding its central's pid is not that central's orphan");
+  assert.deepEqual(plan.kept.map((p) => p.reason), ["pid_reused", "not_identity_worker"]);
+});
+
+test("a lane carrying the worker path as an ARGUMENT is never reaped", () => {
+  const table = [
+    // `cat dist/runtime/identity/worker.js`, a lane given the path on its
+    // command line, an editor, a tail: the path is somewhere in argv, but none
+    // of these IS the worker.
+    proc(7001, ["cat", WORKER], "h2a-mcp-central-4100-aa.scope"),
+    proc(7002, ["vibe", "--prompt", `read ${WORKER}`], "h2a-mcp-central-4100-aa.scope"),
+    proc(7003, ["agy", WORKER], "h2a-mcp-central-4100-aa.scope"),
+    proc(7004, ["muse", "-f", WORKER, "explain"], "h2a-mcp-central-4100-aa.scope"),
+    proc(7005, ["/usr/bin/node", "--require", "/x/preload.js", WORKER], "h2a-mcp-central-4100-aa.scope"),
+    // A node that runs something ELSE, with the worker path as a later argument.
+    proc(7006, [process.execPath, "/usr/lib/node_modules/@sentropic/h2a/dist/bin.js", WORKER], "h2a-mcp-central-4100-aa.scope")
+  ];
+  const plan = planOrphanIdentityWorkerReap(table, {
+    uid: UID,
+    liveCentrals: new Set(),
+    isAlive: () => true
+  });
+  assert.deepEqual(plan.reap, [], "matching argv[1] under node is what identifies a worker, not `argv.some`");
+  assert.deepEqual(plan.kept.map((p) => p.reason), new Array(6).fill("not_identity_worker"));
+});
+
+test("a node flag before the script does not hide a real worker", () => {
+  const table = [
+    proc(4242, [process.execPath, "--enable-source-maps", WORKER], "h2a-mcp-central-4100-aa.scope")
+  ];
+  const plan = planOrphanIdentityWorkerReap(table, { uid: UID, liveCentrals: new Set(), isAlive: () => true });
+  assert.deepEqual(plan.reap, [4242], "node flags are skipped, then argv is the worker entrypoint");
+});
+
+test("a reaped pid is re-proved before the signal: a reused pid is never killed", () => {
+  const planned = proc(4242, [process.execPath, WORKER], "h2a-mcp-central-4100-aa.scope", { startTime: 9000 });
+  const signalled = [];
+  const outcome = reapOrphanIdentityWorkers({
+    uid: UID,
+    liveCentrals: new Set(),
+    table: [planned],
+    alive: () => true,
+    // Between the plan and the signal, 4242 became a lane in the same scope.
+    recheck: () => proc(4242, ["claude", "--resume"], "h2a-mcp-central-4100-aa.scope", { startTime: 9100 }),
+    kill: (pid, signal) => { signalled.push([pid, signal]); }
+  });
+  assert.deepEqual(outcome.reaped, [], "the recheck refuses a pid that is no longer the worker we planned for");
+  assert.deepEqual(signalled, [], "nothing was signalled");
+});
+
 test("the plan names what it keeps and why, so an operator can check it", () => {
   const table = [
     proc(4242, [process.execPath, WORKER], "h2a-mcp-central-4100-aa.scope"),
