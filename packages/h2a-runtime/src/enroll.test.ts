@@ -5,8 +5,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
   handleClaudeHook,
+  hookCommandFor,
   installClaudeHooks,
   manualEnroll,
+  resolveHookEntryPath,
   resolveJobForHook,
 } from "./enroll.js";
 import { enroll, loadRegistry, type RegistryEntry } from "./registry.js";
@@ -63,6 +65,16 @@ function loadEntries(path: string): RegistryEntry[] {
   return read.state === "ok" ? read.entries : [];
 }
 
+/**
+ * The installed entry, as an ABSOLUTE path: the hook runs from Claude Code's own
+ * environment, whose PATH lacks `~/.local/bin`, which is how every SessionEnd
+ * ended with `h2a: not found` and the enrolment was lost. No test below may
+ * assert the bare `h2a` command shape.
+ */
+const ENTRY = "/opt/h2a/dist/index.js";
+const entryStart = `${ENTRY} enroll --hook claude-start`;
+const entryEnd = `${ENTRY} enroll --hook claude-end`;
+
 describe("installClaudeHooks", () => {
   it("creates settings.json with both hooks when none exists (no backup)", () => {
     const result = installClaudeHooks(settingsPath);
@@ -70,8 +82,8 @@ describe("installClaudeHooks", () => {
     expect(result.installed.sort()).toEqual(["SessionEnd", "SessionStart"]);
     expect(result.backupPath).toBeUndefined();
     const settings = readSettings();
-    expect(countCommand(settings, "SessionStart", START_CMD)).toBe(1);
-    expect(countCommand(settings, "SessionEnd", END_CMD)).toBe(1);
+    expect(countCommand(settings, "SessionStart", entryStart)).toBe(1);
+    expect(countCommand(settings, "SessionEnd", entryEnd)).toBe(1);
   });
 
   it("is idempotent: second run changes nothing, no duplicate, single backup", () => {
@@ -105,8 +117,8 @@ describe("installClaudeHooks", () => {
     const settings = readSettings();
     // user hook untouched, ours present exactly once per event
     expect(countCommand(settings, "SessionStart", "echo user-hook")).toBe(1);
-    expect(countCommand(settings, "SessionStart", START_CMD)).toBe(1);
-    expect(countCommand(settings, "SessionEnd", END_CMD)).toBe(1);
+    expect(countCommand(settings, "SessionStart", entryStart)).toBe(1);
+    expect(countCommand(settings, "SessionEnd", entryEnd)).toBe(1);
     expect(settings.model).toBe("opus");
     // exactly one backup was created across the two runs
     const backups = readdirSync(scratch).filter((f) => f.includes(".bak."));
@@ -145,8 +157,8 @@ describe("installClaudeHooks", () => {
     expect(first.backupPath).toBeTruthy();
 
     const settings = readSettings();
-    expect(countCommand(settings, "SessionStart", START_CMD)).toBe(1);
-    expect(countCommand(settings, "SessionEnd", END_CMD)).toBe(1);
+    expect(countCommand(settings, "SessionStart", entryStart)).toBe(1);
+    expect(countCommand(settings, "SessionEnd", entryEnd)).toBe(1);
     expect(countCommand(settings, "SessionStart", LEGACY_START_CMD)).toBe(0);
     expect(countCommand(settings, "SessionEnd", LEGACY_END_CMD)).toBe(0);
     expect(countCommand(settings, "SessionStart", "echo user-hook")).toBe(1);
@@ -167,6 +179,84 @@ describe("installClaudeHooks", () => {
     writeFileSync(settingsPath, "{broken", "utf8");
     expect(() => installClaudeHooks(settingsPath)).toThrow(/not valid JSON/);
     expect(readFileSync(settingsPath, "utf8")).toBe("{broken");
+  });
+
+  it("installs an absolute entry, never the bare PATH-resolved command", () => {
+    installClaudeHooks(settingsPath);
+    const settings = readSettings();
+    const commands = ["SessionStart", "SessionEnd"].flatMap(
+      (event) => (settings.hooks?.[event] ?? []).flatMap((m) => (m.hooks ?? []).map((h) => h.command)),
+    );
+    expect(commands.length).toBeGreaterThan(0);
+    for (const command of commands) {
+      expect(command?.startsWith("/")).toBe(true);
+      expect(command).toContain("enroll --hook claude-");
+      expect(command?.startsWith("h2a ")).toBe(false);
+    }
+  });
+
+  it("rewrites a PATH-based hook in place when an entry is supplied, and stays idempotent", () => {
+    writeFileSync(
+      settingsPath,
+      JSON.stringify({ hooks: { SessionEnd: [{ hooks: [{ type: "command", command: END_CMD }] }] } }),
+      "utf8",
+    );
+    const first = installClaudeHooks(settingsPath, { entry: ENTRY });
+    expect(first.changed).toBe(true);
+    expect(first.migrated).toContain("SessionEnd");
+    const settings = readSettings();
+    expect(countCommand(settings, "SessionEnd", entryEnd)).toBe(1);
+    expect(countCommand(settings, "SessionEnd", END_CMD)).toBe(0);
+    expect(countCommand(settings, "SessionStart", entryStart)).toBe(1);
+
+    const second = installClaudeHooks(settingsPath, { entry: ENTRY });
+    expect(second.changed).toBe(false);
+    expect(countCommand(readSettings(), "SessionEnd", entryEnd)).toBe(1);
+  });
+
+  it("normalises when the entry path MOVED instead of installing a second hook", () => {
+    installClaudeHooks(settingsPath, { entry: "/old/place/index.js" });
+    const moved = installClaudeHooks(settingsPath, { entry: "/new/place/index.js" });
+    expect(moved.changed).toBe(true);
+    expect(moved.installed).toEqual([]);
+    const settings = readSettings();
+    expect(countCommand(settings, "SessionEnd", "/new/place/index.js enroll --hook claude-end")).toBe(1);
+    expect(countCommand(settings, "SessionEnd", "/old/place/index.js enroll --hook claude-end")).toBe(0);
+  });
+
+  it("fails silently with a logged reason when no entry can be resolved", () => {
+    const reasons: string[] = [];
+    const result = installClaudeHooks(settingsPath, {
+      entry: undefined,
+      warn: (line) => reasons.push(line),
+    });
+    expect(result.changed).toBe(true);
+    expect(reasons).toHaveLength(1);
+    expect(reasons[0]).toContain("entry unresolved");
+    // The historical PATH command is the documented fallback, not a crash.
+    expect(countCommand(readSettings(), "SessionEnd", END_CMD)).toBe(1);
+  });
+});
+
+describe("resolveHookEntryPath", () => {
+  it("returns the absolute script this process runs from", () => {
+    const resolved = resolveHookEntryPath(join(scratch, "index.js"));
+    expect(resolved).toBeUndefined(); // not created: no file, no hook
+    writeFileSync(join(scratch, "index.js"), "// entry\n", "utf8");
+    expect(resolveHookEntryPath(join(scratch, "index.js"))).toBe(join(scratch, "index.js"));
+    expect(resolveHookEntryPath(join(scratch, "index.js"))?.startsWith("/")).toBe(true);
+  });
+
+  it("never returns a PATH shim named h2a", () => {
+    const shim = join(scratch, "h2a");
+    writeFileSync(shim, "#!/bin/sh\n", "utf8");
+    expect(resolveHookEntryPath(shim)).toBeUndefined();
+    expect(resolveHookEntryPath(undefined)).toBeUndefined();
+  });
+
+  it("keeps the hook's argument tail when an entry is substituted", () => {
+    expect(hookCommandFor("SessionEnd", "/abs/index.js")).toBe("/abs/index.js enroll --hook claude-end");
+    expect(hookCommandFor("SessionStart", undefined)).toBe(START_CMD);
   });
 });
 
