@@ -30,6 +30,7 @@ import { AttachmentTransports } from "./handover/attachment-transports.js";
 import { describeCatalogue } from "./handover/catalogue.js";
 import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from "./mcp/tools.js";
 import { createIdentityWorkerGate } from "./mcp/identity-state.js";
+import { reapOrphanIdentityWorkers } from "./handover/identity-worker-reap.js";
 import { validate } from "./handover/formats.js";
 import { recordGenerationEnd } from "./handover/generation-end.js";
 import { EvidenceAcceptances, recordShimAcceptance } from "./handover/evidence.js";
@@ -998,6 +999,12 @@ export interface StartCentralMcpServerOptions extends CentralMcpPathsOptions {
   automatic?: boolean;
   /** Test seam for forcing scheduling around a successful marker claim. */
   afterMarkerClaim?: () => Promise<void>;
+  /**
+   * Reaper for the identity workers a DEAD central left behind. The default
+   * reads the real `/proc` and SIGKILLs the orphaned worker pids one by one;
+   * tests inject a double so no process table is ever read or signalled.
+   */
+  reapOrphanIdentityWorkers?: typeof reapOrphanIdentityWorkers;
   /** Test seam for scheduling contenders after identity-CAS and before rename. */
   beforeMarkerReclaimReplace?: (candidate: CentralMcpMarker) => Promise<void>;
   /** Test seam for scheduling exclusive publication after staging complete content. */
@@ -1519,6 +1526,24 @@ export async function startCentralMcpServer(
       application!.ready(selectedCatalogue);
       (authentication as any).ready = true;
       if (!options.precheck) {
+        // Storm 4: a central that was SIGKILLed leaves identity workers behind,
+        // each holding a V8 heap in a scope nothing will ever tear down. Reap
+        // them here, once the marker is ours — and ONLY them: never a scope,
+        // never a process that is not an h2a identity worker of a dead central
+        // (agent lanes live in central scopes; stopping one would SIGKILL them).
+        try {
+          const outcome = (options.reapOrphanIdentityWorkers ?? reapOrphanIdentityWorkers)({
+            log: (line) => {
+              try { process.stderr.write(`h2a central: ${line}\n`); } catch { /* diagnostics only */ }
+            }
+          });
+          if (outcome.reaped.length > 0) {
+            try { process.stderr.write(`h2a central: reaped ${outcome.reaped.length} orphaned identity worker(s) of dead centrals: ${outcome.reaped.join(", ")}\n`); } catch { /* diagnostics only */ }
+          }
+        } catch (error) {
+          // Never fatal: a failed cleanup must not stop a central from serving.
+          try { process.stderr.write(`h2a central: identity worker reap failed: ${(error as Error)?.message ?? String(error)}\n`); } catch { /* diagnostics only */ }
+        }
         const pollFromEnv = Number(env.H2A_CENTRAL_DRIFT_POLL_MS);
         drift = new DriftSensor({ entry: entrypoint, servedVersion: marker.packageVersion,
           pollMs: options.driftPollMs ?? (Number.isSafeInteger(pollFromEnv) && pollFromEnv >= 100 ? pollFromEnv : 30_000),
