@@ -51,7 +51,18 @@ function messages(text, type) {
 // without changing correlation, provenance or business ownership.
 export async function bridgeCentralMcpStdio(options) {
   const markerPath = centralMcpMarkerPath(options), attachmentId = options.attachment?.id ?? randomUUID();
-  const mappings = new RequestMappings(), view = new CatalogueView(describeCatalogue(options.registryTools ?? embeddedTools));
+  const mappings = new RequestMappings();
+  // The ADMITTED catalogue is what a generation proves; it replaces the local
+  // one only once admitted. Serving the admitted list before that would expose
+  // memory tools that could still be refused (or never be reached). Local tools
+  // stay listed throughout: a downstream host that cannot list anything pins
+  // the session to a dead server.
+  const admitted = options.registryTools ? new CatalogueView(describeCatalogue(options.registryTools)) : undefined;
+  const localNames = new Set(embeddedTools.map(tool => tool.name));
+  const localTools = (options.registryTools ?? []).filter(tool => localNames.has(tool.name));
+  // Until admission, registry tools are NOT visible: a request that cannot be
+  // admitted must never be advertised. Local tools stay listed throughout.
+  const view = new CatalogueView(describeCatalogue(options.registryTools ? localTools : embeddedTools));
   const warnedVersionPairs = new Set(options.warnedVersionPair ? [options.warnedVersionPair] : []);
   const effectivePluginVersion = () => {
     const raw = options.pluginVersion ?? process.env.H2A_PLUGIN_VERSION;
@@ -85,11 +96,16 @@ export async function bridgeCentralMcpStdio(options) {
   };
   // A downstream host connects ONCE per session and caches a failed MCP
   // handshake for ~15 minutes ("Skipping connection (recent failure cached)"),
-  // so failing initialize during a central outage pinned the whole session to
-  // a dead server even after the central returned. The handshake is LOCAL
-  // either way; `registryAdmitted` only layer-gates the ADMITTED catalogue and
-  // tool dispatch until a generation proves that catalogue.
-  let registryAdmitted = !options.registryTools;
+  // so failing initialize during a central outage pinned the whole session to a
+  // dead server even after the central returned. The handshake is LOCAL, and it
+  // keeps its answer until a generation PROVES or REFUSES the catalogue:
+  //   pending  — no generation proven yet (outage): the local catalogue serves;
+  //   admitted — a generation proved the catalogue: registry tools serve, and
+  //              the host is told once (tools/list_changed);
+  //   refused  — a reachable central refused admittance (missing binding, lock
+  //              mismatch): the handshake fails and memory is never listed.
+  let admission = options.registryTools ? 'pending' : 'admitted';
+
   const buildInfo = shimBuildInfo();
   const acceptances = new EvidenceAcceptances(), owners = new Set();
   const retireOwners = () => {
@@ -98,7 +114,7 @@ export async function bridgeCentralMcpStdio(options) {
     }
   };
   const controller = new AbortController(), work = new Set();
-  let current, pendingOwner, connecting, initialized, stopped = false, writer = Promise.resolve(), queued = 0;
+  let current, pendingOwner, connecting, initialized, answered = false, stopped = false, writer = Promise.resolve(), queued = 0;
   let viewOrigin = { generation: null, buildId: buildInfo.buildId, profileId: `linux-${process.arch}-node${process.versions.node.split('.')[0]}` };
   let transportState = 'CONNECTING', buffer = '', discarding = false, eventOwner;
   let leasing = false, nextRecovery = 0, failures = 0, recoveryStarted, healthySince, unavailableReason = 'central_unavailable';
@@ -150,7 +166,10 @@ export async function bridgeCentralMcpStdio(options) {
   const post = async (owner, message, signal, binding) => {
     const response = await request(owner, owner.marker.endpoint, { method: 'POST', headers: headers(owner),
       body: JSON.stringify(message), signal, requestUid: binding?.requestUid, requestNonce: binding?.requestNonce });
-    if (!response.ok) { const e = new Error(`central MCP HTTP ${response.status}`); e.refusal = await response.json(); throw e; }
+    if (!response.ok) {
+      reachedCentral = true;
+      const e = new Error(`central MCP HTTP ${response.status}`); e.refusal = await response.json(); throw e;
+    }
     return { response, frames: response.status === 202 || response.status === 204 ? [] : messages(await response.text(), response.headers.get('content-type')) };
   };
   const probeExpectedInstance = async owner => {
@@ -286,7 +305,12 @@ export async function bridgeCentralMcpStdio(options) {
       .catch(() => { if (!signal.aborted && current === owner) recover(); })
       .finally(() => { if (eventOwner === owner) eventOwner = undefined; }));
   };
+  // Did a central actually ANSWER this attempt? A transport failure (no marker,
+  // ECONNREFUSED, timeout) is the outage case; a typed HTTP refusal means the
+  // central was reached and judged the attachment, which is a different state.
+  let reachedCentral = false;
   const connect = () => {
+    reachedCentral = false;
     if (!connecting) healthySince = undefined;
     connecting ??= (async () => {
       let marker;
@@ -477,7 +501,16 @@ export async function bridgeCentralMcpStdio(options) {
         if (registered.ok) current.registration = await registered.json();
       }
       notifications(current); return current;
-    })().then(owner => { healthySince ??= Date.now(); unavailableReason = 'central_unavailable'; return owner; }).catch(e => {
+    })().then(owner => {
+      // A generation that proved its catalogue admits the registry tools: swap
+      // the served list and tell the host, once per admission.
+      if (admitted && admission === 'pending') {
+        admission = 'admitted';
+        view.adopt(admitted.served);
+        write({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
+      }
+      healthySince ??= Date.now(); unavailableReason = 'central_unavailable'; return owner;
+    }).catch(e => {
       if (e.message === 'legacy_requires_cold_upgrade') unavailableReason = e.message;
       transportState = 'DEGRADED_TRANSPORT'; healthySince = undefined; recoveryStarted ??= Date.now(); failures++;
       const degraded = Date.now() - recoveryStarted >= 60000;
@@ -565,7 +598,9 @@ export async function bridgeCentralMcpStdio(options) {
         return redispatch(message, entry, 250);
       }
       if (entry.dispatchState === 'possible') { recover(); if (e.applicationDispatched === false) entry.dispatchState = 'not-sent'; }
-      if (mappings.settle(entry, 'error')) error(entry.downstreamId, entry.dispatchState === 'possible' ? 'outcome_unknown' : ['deadline_exceeded', 'legacy_requires_cold_upgrade'].includes(e.message) ? e.message : 'central_unavailable', e.message);
+      // A request that never reached the central answers retrySafe: replaying
+      // it cannot double-dispatch. Only 'possible' means it may have run.
+      if (mappings.settle(entry, 'error')) error(entry.downstreamId, entry.dispatchState === 'possible' ? 'outcome_unknown' : ['deadline_exceeded', 'legacy_requires_cold_upgrade'].includes(e.message) ? e.message : 'central_unavailable', e.message, entry.dispatchState !== 'possible');
     } finally { retireOwners(); }
   };
   const onMessage = message => {
@@ -583,18 +618,37 @@ export async function bridgeCentralMcpStdio(options) {
     if (message.method === 'initialize') {
       if (initialized) { error(message.id, 'already_initialized'); return; }
       const protocolVersion = PROTOCOLS.includes(message.params?.protocolVersion) ? message.params.protocolVersion : PROTOCOLS[0];
-      initialized = { protocolVersion };
+      const handshake = { protocolVersion };
+      initialized = handshake;
       const reply = () => write({ jsonrpc: '2.0', id: message.id, result: { protocolVersion, capabilities: { tools: { listChanged: true } }, serverInfo: { name: '@sentropic/h2a', version: buildInfo.packageVersion } } });
-      // Answer the handshake NOW: a central outage must never fail initialize.
-      // A registry-admitted bridge serves its admitted catalogue from the
-      // start (the generation verifies it before any call dispatches) and
-      // connects in the background; the reconnect is the supervision loop's
-      // job, never the client's.
-      if (options.registryTools) registryAdmitted = true;
-      reply(); track(connect().catch(() => {}));
+      // Answer the handshake NOW. A central OUTAGE must never fail initialize:
+      // a downstream host caches a failed handshake for ~15 minutes and pins
+      // itself to a dead server. A central that ANSWERED and refused admittance
+      // (no memory binding, a lock mismatch, a signed non-admission proof) still
+      // fails it, so a real misconfiguration is reported instead of hiding
+      // behind a reduced catalogue. The reconnect stays the supervision loop's
+      // job, and the wait is bounded so a client is always served.
+      const answerLocal = () => { if (initialized === handshake && !answered) { answered = true; reply(); } };
+      const refused = e => nonAdmissionMatches(e.refusal, handshake, message) ||
+        (reachedCentral && typeof e.refusal?.error === 'string');
+      const settled = connect().then(() => false, e => refused(e));
+      track(Promise.race([settled, new Promise(resolve => setTimeout(() => resolve(false), 2000))])
+        .then(isRefusal => {
+          if (!isRefusal) { answerLocal(); return; }
+          // The central refused admittance: the handshake fails and the
+          // admitted catalogue never becomes visible to this session.
+          admission = 'refused'; initialized = undefined;
+          error(message.id, 'central_unavailable', 'the central refused this attachment admission');
+        }));
       return;
     }
-    if (!initialized || !registryAdmitted) { if (message.id !== undefined) error(message.id, 'initialize_required'); return; }
+    // Registry tools are only served once a generation admits them; the local
+    // catalogue is served as soon as the handshake is answered.
+    if (!initialized || (admitted && admission !== 'admitted')) {
+      // Nothing was dispatched: a request refused here is always retry-safe.
+      if (message.id !== undefined) error(message.id, initialized ? 'admission_pending' : 'initialize_required', undefined, true);
+      return;
+    }
     if (message.method === 'notifications/initialized') return;
     if (message.method === 'tools/list') {
       if (message.id !== undefined) {
