@@ -242,6 +242,7 @@ export interface ProjectJoinedRowInput {
   readonly socketPath?: string;
   readonly generation?: string;
   readonly incarnation?: string;
+  readonly shareRevision?: string;
 }
 
 /**
@@ -256,7 +257,8 @@ export function projectJoinedCatalogueRow(input: ProjectJoinedRowInput): Catalog
   const operable = excluded ? false : input.operable;
   const identity = {
     ...(input.generation === undefined ? {} : { generation: input.generation }),
-    ...(input.incarnation === undefined ? {} : { incarnation: input.incarnation })
+    ...(input.incarnation === undefined ? {} : { incarnation: input.incarnation }),
+    ...(input.shareRevision === undefined ? {} : { shareRevision: input.shareRevision })
   };
   let operabilityReason: CatalogueOperabilityReason | undefined;
   if (excluded) {

@@ -81,7 +81,12 @@ export type ShareAllowedResult =
   | { readonly allowed: true }
   | {
       readonly allowed: false;
-      readonly reason: "excluded" | "exclusion-state-unavailable" | "stale-incarnation" | "share-allowlist-unavailable";
+      readonly reason:
+        | "excluded"
+        | "exclusion-state-unavailable"
+        | "stale-incarnation"
+        | "stale-share-revision"
+        | "share-allowlist-unavailable";
     };
 
 export function resolveExclusionsDir(options: ExclusionsLocationOptions = {}): string {

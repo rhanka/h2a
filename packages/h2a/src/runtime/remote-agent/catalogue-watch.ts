@@ -126,7 +126,11 @@ export interface CatalogueProjector {
   applyRevokedInstances(ids: Iterable<string>): void;
   setInstanceStatus(instanceId: string, status: CatalogueInstanceStatus): void;
   resolveOpen(sid: string): Promise<ResolveOpenResult>;
-  withShareAllowed(sid: string, enqueue: () => void): ShareAllowedResult;
+  withShareAllowed(
+    sid: string,
+    enqueue: () => void,
+    frame?: { readonly shareRevision?: string }
+  ): ShareAllowedResult;
   onUnavailable(callback: (event: CatalogueUnavailableEvent) => void): () => void;
   getProjection(): CatalogueProjection | null;
 }
@@ -508,6 +512,9 @@ export function createCatalogueProjector(
       const excluded = exclRes.ok
         ? isSidExcluded(exclRes.file, nSid, pSid ? [pSid] : [])
         : false;
+      // Only a currently authorized entry is published, and the row carries
+      // the revision the share lives under (BRIEF r4 §5).
+      const share = readShareOptIn({ sid: nSid, configDir, env });
       const rawInstanceId = winner?.session.instance;
       const instanceWireId = rawInstanceId ? wireInstanceId(rawInstanceId) : undefined;
       const instanceStatus: CatalogueInstanceStatus | undefined =
@@ -568,7 +575,8 @@ export function createCatalogueProjector(
             instanceStatus,
             socketPath: cur.socketPath,
             generation: cur.generation,
-            incarnation: cur.incarnation
+            incarnation: cur.incarnation,
+            ...(share !== undefined ? { shareRevision: share.shareRevision } : {})
           })
         );
       } else if (matches.length === 0 && liveRec) {
@@ -594,7 +602,8 @@ export function createCatalogueProjector(
             instanceStatus,
             socketPath: liveRec.socketPath,
             generation: liveRec.generation,
-            incarnation: liveRec.incarnation
+            incarnation: liveRec.incarnation,
+            ...(share !== undefined ? { shareRevision: share.shareRevision } : {})
           })
         );
       } else if (matches.length === 0 && !liveRec && winner && winner.fresh) {
@@ -868,7 +877,11 @@ export function createCatalogueProjector(
    * the authorization, exclusions stay an additional deny, and the caller's
    * effect runs inside the same critical section as a revocation.
    */
-  function withShareAllowed(sid: string, enqueue: () => void): ShareAllowedResult {
+  function withShareAllowed(
+    sid: string,
+    enqueue: () => void,
+    frame: { readonly shareRevision?: string } = {}
+  ): ShareAllowedResult {
     const aliases = sidAliases.get(sid) ?? [];
     const identity = privateIndex.get(sid);
     const entry = readShareOptIn({ sid, configDir, env });
@@ -885,6 +898,7 @@ export function createCatalogueProjector(
         hostGeneration: entry?.hostGeneration ?? "",
         incarnation: entry?.incarnation ?? "",
         aliases,
+        ...(frame.shareRevision !== undefined ? { shareRevision: frame.shareRevision } : {}),
         configDir,
         env
       },
