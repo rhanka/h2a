@@ -570,7 +570,16 @@ export async function admitGeneration(authority, ready, afterPublish = (_publica
         if (probe.status === 'starting') throw new Error('startup_reserved');
         if (probe.status === 'unknown') throw new Error('owner_liveness_unknown');
         if (probe.status === 'unresponsive') {
-          const evicted = await evictUnresponsiveOwnerLocked(authority, old, { ...options.evictionOptions, alreadyProbed: true });
+          // A caller that pinned a tight ping budget (tests, CI, the supervised
+          // path) keeps it for the final confirmation ping; otherwise the
+          // eviction uses its own bounded default, never the load-scaled probe
+          // timeout, so an eviction stays as fast as it was before the verdict
+          // became load-aware. Explicit eviction options always win.
+          const evicted = await evictUnresponsiveOwnerLocked(authority, old, {
+            ...(probe.effective?.scaled === false ? { finalPingTimeoutMs: probe.effective.pingTimeoutMs } : {}),
+            ...options.evictionOptions,
+            alreadyProbed: true
+          });
           if (!evicted.evicted) {
             if (evicted.reason === 'healthy') throw new Error('owner_alive');
             if (evicted.reason === 'generation_changed') {
