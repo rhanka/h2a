@@ -698,7 +698,7 @@ export function executeH2aRunWithSpawn(
           (failure.prompt as { delivered?: unknown })?.delivered === false) return failure;
       if (failure.kind === "h2a.run.failure" && request.profile === "agy" &&
           failure.retrySafe === false && typeof failure.code === "string" &&
-          ["agy-effort-unsupported", "agy-claude-build-requires-opt-in", "agy-claude-quota-exhausted", "agy-output-missing", "agy-model-mismatch", "agy-process-failed"].includes(failure.code)) return failure;
+          ["agy-effort-unsupported", "agy-claude-build-requires-opt-in", "agy-claude-quota-exhausted", "agy-output-missing", "agy-model-mismatch", "agy-process-failed", "agy-permission-denied"].includes(failure.code)) return failure;
       if (failure.kind === "h2a.run.failure" && request.profile === "muse" &&
           failure.retrySafe === false && typeof failure.code === "string" &&
           ["muse-process-failed", "muse-prompt-missing", "muse-model-mismatch", "muse-sandbox-violation", "muse-outer-isolation-failed"].includes(failure.code)) return failure;

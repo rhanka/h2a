@@ -6,6 +6,12 @@ import { fileURLToPath } from "node:url";
 import { agyClaudeQuotaError, detectAgyClaudeQuotaExhaustion, isAgyClaudeModel, readAgyClaudeQuotaStatus, writeAgyClaudeQuotaStatus } from "./agy-claude.js";
 import { AGY_AUTH_DIAGNOSTIC, AGY_AUTH_REQUIRED } from "./agy-auth.js";
 
+/** agy's own wording when a tool was auto-denied in a non-interactive run. */
+export const AGY_DENIAL_DIAGNOSTIC = /permission that headless mode cannot prompt for|was auto-denied|auto-denied/i;
+export const AGY_DENIAL_REASON = "AGY auto-denied a tool in headless mode: the run could not do its work. "
+  + "Grant an allow-rule under permissions.allow, or use an explicit permission posture on an isolated launch.";
+export const AGY_PERMISSION_DENIED_CODE = "agy-permission-denied";
+
 /** Private run-once supervisor, shared by native and tmux launch paths. */
 export async function runAgyHeadless(options: {
   command: string; args: string[]; model: string; resultPath: string; logPath: string;
@@ -25,6 +31,22 @@ export async function runAgyHeadless(options: {
   let modelMismatch = false;
   let pendingLine = "";
   let quotaError: ReturnType<typeof agyClaudeQuotaError> | undefined;
+  // agy headless cannot prompt, so a tool needing permission is auto-denied
+  // while the provider still exits 0. The denial rides the stream-json result
+  // event, so it is observed for every model, not only the Claude ones.
+  let deniedActions: { action: string; display_name?: string }[] = [];
+  let denialMessage: string | undefined;
+  const observeDenial = (line: string) => {
+    try {
+      const event = JSON.parse(line);
+      const denied = event?.result?.denied_actions ?? event?.denied_actions;
+      if (!Array.isArray(denied) || denied.length === 0) return;
+      deniedActions = denied.filter(entry => entry && typeof entry === "object")
+        .map(entry => ({ action: String(entry.action ?? "unknown"),
+          ...(typeof entry.display_name === "string" ? { display_name: entry.display_name } : {}) }));
+      if (deniedActions.length === 0) deniedActions = [{ action: "unknown" }];
+    } catch { /* Not a stream-json event. */ }
+  };
   const observeModel = (line: string) => {
     try {
       const event = JSON.parse(line);
@@ -36,7 +58,17 @@ export async function runAgyHeadless(options: {
   };
   const collect = (stream: "stdout" | "stderr", chunk: Buffer) => {
     log.write(chunk);
-    if (!claude && stream === "stdout") return;
+    if (!claude && stream === "stdout") {
+      // The result event carries the denial even though the body is unbounded.
+      const lines = (pendingLine + chunk.toString("utf8")).split("\n");
+      pendingLine = lines.pop()!.slice(-65_536);
+      for (const line of lines) observeDenial(line);
+      return;
+    }
+    if (!claude && stream === "stderr") {
+      const text = chunk.toString("utf8");
+      if (AGY_DENIAL_DIAGNOSTIC.test(diagnostic.stderr + text)) denialMessage ??= AGY_DENIAL_REASON;
+    }
     // Preserve a quota observation even if later output fills the bounded tail.
     // Keep the streams separate: stderr JSON can span chunks interleaved with stdout.
     const collected = diagnostic[stream] + chunk.toString("utf8");
@@ -87,6 +119,7 @@ export async function runAgyHeadless(options: {
     });
   });
   observeModel(pendingLine);
+  observeDenial(pendingLine);
   await new Promise<void>(done => log.end(done));
   let quota = claude ? readAgyClaudeQuotaStatus() : undefined;
   if (quotaError) {
@@ -109,12 +142,17 @@ export async function runAgyHeadless(options: {
     failure = { code: "agy-output-missing", error: "AGY exited without writing the expected output file" };
   } else if (completion.exitCode !== 0) {
     failure = { code: "agy-process-failed", error: completion.spawnError ?? `AGY exited with code ${completion.exitCode}` };
+  } else if (deniedActions.length > 0 || denialMessage) {
+    // The provider exited 0, but it lost the tools the brief needed: a denial
+    // is a failed run, never a « done » one.
+    failure = { code: AGY_PERMISSION_DENIED_CODE, error: denialMessage ?? AGY_DENIAL_REASON };
   }
   const result = {
     kind: failure ? "h2a.run.failure" : "h2a.run.completion", version: 1,
     state: failure ? "failed" : "done",
     ...completion, ...(options.model ? { model: options.model, modelSource: "launch-argument" } : {}),
     effectiveModel: observedModel ?? "unknown", ...(claude ? { quota, output } : {}),
+    ...(deniedActions.length > 0 ? { deniedActions } : {}),
     ...(failure ? { ...failure, retrySafe: false, retryable: false } : {}),
   };
   const temporary = `${options.resultPath}.${process.pid}.tmp`;
