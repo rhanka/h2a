@@ -1,0 +1,119 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+
+const script = fileURLToPath(new URL("../hooks/deny-non-focus-publish.mjs", import.meta.url));
+const bin = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
+const kit = fileURLToPath(new URL("../focus-kit/", import.meta.url));
+
+// A real focus build, so the allowed case is a signature the kit actually emits.
+const focusFragment = (() => {
+  const root = mkdtempSync(join(tmpdir(), "focus-publish-guard-"));
+  try {
+    const input = join(root, "dossier.json"), output = join(root, "fragment.html");
+    writeFileSync(input, readFileSync(join(kit, "dossier.template.json"), "utf8"));
+    const built = spawnSync(process.execPath, [bin, "focus", "build", input, "-o", output, "--target", "artifact"], {
+      cwd: root, encoding: "utf8", env: { ...process.env, HOME: root, XDG_RUNTIME_DIR: root,
+        XDG_CONFIG_HOME: root, XDG_STATE_HOME: root, H2A_ROOT: join(root, "store") },
+    });
+    assert.equal(built.status, 0, built.stderr);
+    return readFileSync(output, "utf8");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+})();
+
+const handWritten = `<!doctype html><html lang="fr"><head><style>:root{--accent:#c00}</style></head>
+<body><h1>Décision</h1><svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg></body></html>`;
+
+function invoke(toolName, toolInput) {
+  return spawnSync(process.execPath, [script], {
+    input: JSON.stringify({ tool_name: toolName, tool_input: toolInput }), encoding: "utf8",
+  });
+}
+
+function sandbox(t) {
+  const root = mkdtempSync(join(tmpdir(), "publish-guard-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  return root;
+}
+
+test("a page built by the focus kit is publishable in both publishing lanes", (t) => {
+  const root = sandbox(t);
+  const page = join(root, "fragment.html");
+  writeFileSync(page, focusFragment);
+  writeFileSync(join(root, "index.html"), focusFragment);
+  assert.equal(invoke("mcp__claude-artifacts__publish_version", { content: focusFragment }).status, 0);
+  assert.equal(invoke("mcp__claude-artifacts__publish_files", {
+    files: [{ path: join(root, "index.html"), as: "index.html" }],
+  }).status, 0);
+  // Non-HTML assets of the same publish are not inspected.
+  const stylesheet = join(root, "page.css");
+  writeFileSync(stylesheet, "body{color:red}");
+  assert.equal(invoke("mcp__claude-artifacts__publish_files", {
+    files: [{ path: page, as: "page.html" }, { path: stylesheet, as: "page.css" }],
+  }).status, 0);
+});
+
+test("a hand-written page is refused in every publishing lane", (t) => {
+  const root = sandbox(t);
+  writeFileSync(join(root, "index.html"), handWritten);
+  for (const [tool, payload] of [
+    ["mcp__claude-artifacts__publish_version", { content: handWritten }],
+    ["mcp__claude-artifacts__edit_version", { content: handWritten }],
+    ["mcp__claude-artifacts__publish_files", { files: [{ path: join(root, "index.html"), as: "index.html" }] }],
+  ]) {
+    const denied = invoke(tool, payload);
+    assert.equal(denied.status, 2, tool);
+    assert.match(denied.stderr, /not a Focus build/);
+    assert.match(denied.stderr, /h2a_focus_build/);
+    assert.equal(JSON.parse(denied.stdout).decision, "block");
+    // No page content is echoed back into the transcript.
+    assert.doesNotMatch(denied.stderr, /Décision|c-red|accent/);
+  }
+});
+
+test("an unsigned index.html in a publish batch is refused even beside a built page", (t) => {
+  const root = sandbox(t);
+  writeFileSync(join(root, "index.html"), handWritten);
+  writeFileSync(join(root, "report.html"), focusFragment);
+  const denied = invoke("mcp__claude-artifacts__publish_files", {
+    files: [{ path: join(root, "report.html"), as: "report.html" }, { path: join(root, "index.html"), as: "index.html" }],
+  });
+  assert.equal(denied.status, 2);
+  assert.match(denied.stderr, /not a Focus build/);
+});
+
+test("an unreadable or missing page fails closed", (t) => {
+  const root = sandbox(t);
+  const directory = join(root, "dir.html");
+  mkdirSync(directory);
+  for (const path of [join(root, "missing.html"), directory]) {
+    const denied = invoke("mcp__claude-artifacts__publish_files", { files: [{ path, as: "index.html" }] });
+    assert.equal(denied.status, 2, path);
+    assert.match(denied.stderr, /cannot be read/);
+  }
+  const noPath = invoke("mcp__claude-artifacts__publish_files", { files: [{ as: "index.html" }] });
+  assert.equal(noPath.status, 2);
+  assert.match(noPath.stderr, /cannot be read/);
+});
+
+test("a payload that only mimics the marker is refused", () => {
+  const forged = `<script type="application/json" data-focus-document>{"build":{"rendererVersion":"x"}}</script>`;
+  const notJson = `<script type="application/json" data-focus-document>{not json}</script>`;
+  for (const content of [forged, notJson, focusFragment.replace(/<script type="application\/json" data-focus-document>[\s\S]*?<\/script>/, "")]) {
+    assert.equal(invoke("mcp__claude-artifacts__publish_version", { content }).status, 2);
+  }
+});
+
+test("every other tool and a malformed payload are left untouched", () => {
+  for (const tool of ["Bash", "Write", "mcp__claude-artifacts__list_artifacts", "h2a_focus_build"]) {
+    assert.equal(invoke(tool, { content: handWritten, command: "echo hi" }).status, 0, tool);
+  }
+  const malformed = spawnSync(process.execPath, [script], { input: "{", encoding: "utf8" });
+  assert.equal(malformed.status, 0);
+});
