@@ -2848,8 +2848,10 @@ export async function runCentralMcpServe(
           automatic: true,
           idleTimeoutMs: 0,
           ...(io.physicalPrefix ? { physicalPrefix: io.physicalPrefix } : {}),
+          // A supervised central never SIGTERMs its predecessor: the probe
+          // verdict only decides between SERVING and STANDBY, and the
+          // watchdog inside each generation owns the failover decision.
           ...(io.probeOptions ? { probeOptions: io.probeOptions } : {}),
-          ...(io.evictionOptions ? { evictionOptions: io.evictionOptions } : {}),
           ...(flags["handover-id"] ? { successor: { handoverId: flags["handover-id"],
             transactionEpoch: Number(flags["transaction-epoch"]), attempt: Number(flags["successor-attempt"]) } } : {}),
           ...(flags["handover-from"] && flags["unmanaged-handover-id"] ? { handoverFrom: { handoverId: flags["unmanaged-handover-id"],
