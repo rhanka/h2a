@@ -15,6 +15,7 @@
 
 import { loadNodeKey } from "./node-key.js";
 import { acquireRunnerLock, type RunnerLockHandle } from "./runner-lock.js";
+import { invalidateRunnerAuthority, publishRunnerAuthority } from "./runner-authority.js";
 import { revokeAllShareOptIns, type ShareRevokeAllResult } from "./share-allowlist.js";
 import {
   TrunkClient,
@@ -127,6 +128,14 @@ const DEFAULT_TRUNK_CLOCK: TrunkClock = {
   }
 };
 
+/**
+ * How long a runner authority stays readable before the broker names its real
+ * `authorityExpiresAtMs`. It is a conservative placeholder, never an extension:
+ * the `ready`-stamped deadline replaces it and a later sample can only shorten
+ * the window.
+ */
+export const RUNNER_AUTHORITY_PENDING_MS = 60_000 as const;
+
 export interface RemoteUpRunnerOptions extends ExclusionsLocationOptions {
   /** The store root holding `remote-control/link-status.json`. */
   readonly root: string;
@@ -137,6 +146,8 @@ export interface RemoteUpRunnerOptions extends ExclusionsLocationOptions {
   readonly catalogue?: TrunkCatalogueSource;
   readonly terminalConsumer?: TrunkTerminalConsumer;
   readonly clock?: TrunkClock;
+  /** Wall clock for authority stamps; injected by tests. */
+  readonly now?: () => number;
   readonly catalogueClock?: CatalogueClock;
 }
 
@@ -158,6 +169,8 @@ export interface RemoteUpRunner {
   readonly lock: RunnerLockHandle | null;
   /** How many previous shares the last fresh `start` revoked. */
   readonly revokedOnStart: number;
+  /** Incarnation of the runner that owns the current authority. */
+  readonly runnerIncarnation: string | null;
 }
 
 function countRevoked(result: ShareRevokeAllResult | undefined): number {
@@ -172,6 +185,7 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
   let stopped: { readonly reason: string } | null = null;
   let lock: RunnerLockHandle | null = null;
   let revokedOnStart = 0;
+  let runnerIncarnation: string | null = null;
 
   function status(): RemoteUpRunnerStatus {
     const file: TrunkLinkStatus | undefined =
@@ -215,6 +229,19 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
     }
     lock = claimed.handle;
     revokedOnStart = countRevoked(revocation);
+    // The authority a fresh runner serves under. It is published only once the
+    // slot is owned, so a refused `up` leaves the serving runner untouched. The
+    // deadline is refreshed from `ready` as soon as the broker names it; until
+    // then the record carries the conservative horizon the caller supplied.
+    runnerIncarnation = claimed.handle.owner.token;
+    publishRunnerAuthority({
+      ...options,
+      brokerGeneration: "0",
+      bootId: "0",
+      trunkId: "0",
+      authorityExpiresAtMs: (options.now ?? Date.now)() + RUNNER_AUTHORITY_PENDING_MS,
+      runnerIncarnation
+    });
     stopped = null;
     client = new TrunkClient({
       root: options.root,
@@ -237,6 +264,8 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
       // otherwise be told a runner is active when none is serving.
       lock?.release();
       lock = null;
+      invalidateRunnerAuthority({ ...options });
+      runnerIncarnation = null;
       return { ok: false, ...(res.reason !== undefined ? { reason: res.reason } : {}) };
     }
     return { ok: true };
@@ -247,9 +276,13 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
       client.stop(reason);
     }
     stopped = { reason };
+    // Fence first, revoke second: an authority that is already gone cannot
+    // authorize an effect that races the revocation write.
+    invalidateRunnerAuthority({ ...options });
     revokeAllShareOptIns(options);
     lock?.release();
     lock = null;
+    runnerIncarnation = null;
     return status();
   }
 
@@ -265,6 +298,9 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
     },
     get revokedOnStart() {
       return revokedOnStart;
+    },
+    get runnerIncarnation() {
+      return runnerIncarnation;
     }
   };
 }
