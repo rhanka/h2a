@@ -245,6 +245,13 @@ function provision({ dir, file, root }, payload) {
   return run(["org", "provision", "--root", root, "--file", file, "--ratified", ratifiedPath]);
 }
 
+/** `org provision` without `--file`: the ratified envelope is the only manifest. */
+function provisionOnly({ dir, root }, payload) {
+  const ratifiedPath = join(dir, "ratified-only.json");
+  writeFileSync(ratifiedPath, JSON.stringify(payload), "utf8");
+  return run(["org", "provision", "--root", root, "--ratified", ratifiedPath]);
+}
+
 /** A structurally valid `org-ratified` envelope (signature deliberately absent). */
 function ratifiedEnvelope(actor) {
   return { id: "org-test", protocol: "sentropic.h2a", version: "0.1.0", type: "event",
@@ -493,5 +500,218 @@ test("coach propose → rejects a non-canonical role (exit 1)", () => {
     assert.match(r.stderr, /--role must be one of/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// S2 review BLOCK 1/2 — authority, offboard and active keys MUST be resolved on
+// ONE coherent registration record. A registration is identified by its `id`
+// (first row wins); `instance` is an attribute of that same row. A row whose
+// `instance` names one registration must never lend its keys or roles to
+// another, and an offboard/revocation recorded against either name must apply
+// to the same row.
+// ---------------------------------------------------------------------------
+
+/** Register a raw registration row (bypassing the `registerPrincipal` shape). */
+function registerRaw(root, row) {
+  return run(["register", "--root", root, "--json", JSON.stringify({
+    capabilities: [], endpoints: [], acceptedPolicies: [],
+    createdAt: "2026-05-29T00:00:00.000Z", ...row
+  })]);
+}
+
+/** A hand-signed `org-ratified` envelope for `manifest`, by `key`. */
+function signRatification(key, manifest, id = `org-${key.instance.replace(/[^a-z0-9]+/gi, "-")}`) {
+  return signEnvelope(
+    {
+      id, protocol: "sentropic.h2a", version: "0.1.0", type: "event",
+      actor: { instance: key.instance, role: "PRINCIPAL", scope: manifest.scope },
+      body: { kind: "org-ratified", manifest },
+      createdAt: "2026-05-29T00:00:00.000Z"
+    },
+    { by: key.instance, privateKeyPem: key.privatePem }
+  );
+}
+
+const EVE_MANIFEST = {
+  scope: "org:acme",
+  instances: [
+    { instance: "claude:lead", role: "PRINCIPAL", scopes: ["org:acme", "org:acme/ops"] },
+    { instance: "eve", role: "CONTROL", scopes: ["org:acme"] }
+  ]
+};
+
+test("org provision → refuses a ratification signed by an OFFBOARDED principal (BLOCK 1)", () => {
+  const f = fixture((root) => ({ lead: principalKey() }));
+  try {
+    assert.equal(registerPrincipal(f.root, f.lead).rc, 0);
+    // The ratified envelope is minted while the principal still holds the key,
+    // then the principal is offboarded: the tombstone lands under its `id`.
+    const envelope = JSON.parse(ratify(f.dir, f.file, f.lead));
+    assert.equal(run(["nhi", "offboard", "--root", f.root, "--instance", f.lead.instance, "--reason", "gone"]).rc, 0);
+    const p = provision(f, envelope);
+    assert.equal(p.rc, 2, p.stdout);
+    assert.match(p.stderr, /signer-offboarded/);
+    assert.equal(existsSync(join(f.root, "registry", "org-membership.jsonl")), false);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test("org provision → refuses a FORGED key lent across registrations (BLOCK 2)", () => {
+  // An AGENTS row whose `id` is another registration's `instance` carries Eve's
+  // key; the genuine PRINCIPAL row declares `id: reg-lead`. Resolving authority
+  // and active keys on different rows lets Eve sign as PRINCIPAL.
+  const f = fixture();
+  try {
+    const eve = principalKey("eve");
+    assert.equal(registerRaw(f.root, {
+      id: "claude:lead", instance: "eve", roles: ["AGENTS"], scopes: ["org:acme"],
+      publicKeys: [eve.publicPem]
+    }).rc, 0);
+    assert.equal(registerRaw(f.root, {
+      id: "reg-lead", instance: "claude:lead", roles: ["PRINCIPAL"], scopes: ["org:acme"],
+      publicKeys: []
+    }).rc, 0);
+    const p = provisionOnly(f, signRatification(eve, EVE_MANIFEST));
+    assert.equal(p.rc, 2, p.stdout);
+    assert.match(p.stderr, /org-ratification-refused: (not-principal|unsigned|registry-ambiguous)/);
+    assert.equal(existsSync(join(f.root, "registry", "org-membership.jsonl")), false);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test("org provision → refuses an ambiguous registry claiming one instance twice (fail-closed)", () => {
+  // Two rows claim the same live `instance`: which one bears authority is
+  // undecidable, so the registry is refused rather than resolved arbitrarily.
+  const f = fixture();
+  try {
+    const lead = principalKey();
+    const eve = principalKey("eve");
+    assert.equal(registerRaw(f.root, {
+      id: "reg-lead-a", instance: "claude:lead", roles: ["PRINCIPAL"], scopes: ["org:acme"],
+      publicKeys: [lead.publicPem]
+    }).rc, 0);
+    assert.equal(registerRaw(f.root, {
+      id: "reg-lead-b", instance: "claude:lead", roles: ["AGENTS"], scopes: ["org:acme"],
+      publicKeys: [eve.publicPem]
+    }).rc, 0);
+    const p = provisionOnly(f, signRatification(eve, EVE_MANIFEST));
+    assert.equal(p.rc, 2, p.stdout);
+    assert.match(p.stderr, /org-ratification-refused: (registry-ambiguous|signer-unregistered|not-principal)/);
+    assert.equal(existsSync(join(f.root, "registry", "org-membership.jsonl")), false);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test("org provision → a revoked PRINCIPAL key is refused (no grant)", () => {
+  const f = fixture((root) => ({ lead: principalKey() }));
+  try {
+    assert.equal(registerPrincipal(f.root, f.lead).rc, 0);
+    const envelope = JSON.parse(ratify(f.dir, f.file, f.lead));
+    const pubPath = join(f.dir, "lead.pub.pem");
+    writeFileSync(pubPath, f.lead.publicPem, "utf8");
+    assert.equal(run(["keys", "revoke", "--root", f.root, "--instance", f.lead.instance, "--public-key", pubPath]).rc, 0);
+    const p = provision(f, envelope);
+    assert.equal(p.rc, 2, p.stdout);
+    assert.equal(existsSync(join(f.root, "registry", "org-membership.jsonl")), false);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test("org provision → a no-op (all pending/unchanged) still verifies --ratified", () => {
+  // Everything is already in sync, so the loop never reaches the store gate:
+  // an invalid ratification must still be refused, not exit 0.
+  const f = fixture((root) => ({ lead: principalKey() }));
+  try {
+    assert.equal(registerPrincipal(f.root, f.lead, { scopes: ["org:acme", "org:acme/ops"] }).rc, 0);
+    const unsigned = ratifiedEnvelope({ instance: f.lead.instance, role: "PRINCIPAL", scope: "org:acme" });
+    const p = provision(f, unsigned);
+    assert.equal(p.rc, 2, p.stdout);
+    assert.match(p.stderr, /unsigned|not-|refused/);
+    // and a missing --ratified stays exit 1
+    const missing = run(["org", "provision", "--root", f.root]);
+    assert.equal(missing.rc, 1);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test("org provision → refuses an unreadable --ratified path (typed I/O refusal)", () => {
+  const f = fixture((root) => ({ lead: principalKey() }));
+  try {
+    assert.equal(registerPrincipal(f.root, f.lead).rc, 0);
+    // `@` forces the file interpretation: a plain path is also a legal inline
+    // JSON payload, so only the prefix distinguishes "read this file" from "this
+    // is the envelope".
+    const p = run(["org", "provision", "--root", f.root, "--ratified", `@${join(f.root, "absent.json")}`]);
+    assert.equal(p.rc, 3, p.stdout);
+    assert.match(p.stderr, /cannot read --ratified/);
+    assert.equal(existsSync(join(f.root, "registry", "org-membership.jsonl")), false);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test("org provision replay → a consumed ratification is refused for a different grant set", () => {
+  const f = fixture((root) => ({ lead: principalKey() }));
+  try {
+    assert.equal(registerPrincipal(f.root, f.lead).rc, 0);
+    assert.equal(registerRaw(f.root, { id: "dev", instance: "codex:dev-1", roles: ["AGENTS"], scopes: ["org:acme"], publicKeys: [] }).rc, 0);
+    const restrictive = {
+      scope: "org:acme",
+      instances: [
+        { instance: "claude:lead", role: "PRINCIPAL", scopes: ["org:acme", "org:acme/ops"] },
+        { instance: "codex:dev-1", role: "AGENTS", scopes: ["org:acme"] }
+      ]
+    };
+    const wider = {
+      scope: "org:acme",
+      instances: [
+        { instance: "claude:lead", role: "PRINCIPAL", scopes: ["org:acme", "org:acme/ops"] },
+        { instance: "codex:dev-1", role: "CONTROL", scopes: ["org:acme"] }
+      ]
+    };
+    // The PRINCIPAL ratifies the RESTRICTIVE manifest (AGENTS, not CONTROL)...
+    const consumed = signRatification(f.lead, restrictive, "org-replay");
+    const firstRun = provisionOnly(f, consumed);
+    assert.equal(firstRun.rc, 0, firstRun.stderr);
+    const path = join(f.root, "registry", "org-membership.jsonl");
+    const before = readFileSync(path, "utf8");
+    // ...so replaying its ratifiedId for a WIDER grant set is refused.
+    const replay = provisionOnly(f, signRatification(f.lead, wider, "org-replay"));
+    assert.equal(replay.rc, 2, replay.stdout);
+    assert.match(replay.stderr, /replay/);
+    assert.equal(readFileSync(path, "utf8"), before, "no grant appended on replay");
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test("org provision replay → the identical manifest under the same ratifiedId is a no-op", () => {
+  const f = fixture((root) => ({ lead: principalKey() }));
+  try {
+    assert.equal(registerPrincipal(f.root, f.lead).rc, 0);
+    assert.equal(registerRaw(f.root, { id: "dev", instance: "codex:dev-1", roles: ["AGENTS"], scopes: ["org:acme"], publicKeys: [] }).rc, 0);
+    const manifest = {
+      scope: "org:acme",
+      instances: [
+        { instance: "claude:lead", role: "PRINCIPAL", scopes: ["org:acme", "org:acme/ops"] },
+        { instance: "codex:dev-1", role: "CONTROL", scopes: ["org:acme"] }
+      ]
+    };
+    const consumed = signRatification(f.lead, manifest, "org-idem");
+    const firstRun = provisionOnly(f, consumed);
+    assert.equal(firstRun.rc, 0, firstRun.stderr);
+    const path = join(f.root, "registry", "org-membership.jsonl");
+    const first = readFileSync(path, "utf8");
+    const again = provisionOnly(f, consumed);
+    assert.equal(again.rc, 0, again.stderr);
+    assert.equal(readFileSync(path, "utf8"), first, "no duplicate grant row");
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
   }
 });

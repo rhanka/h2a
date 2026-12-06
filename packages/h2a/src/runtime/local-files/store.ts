@@ -52,7 +52,11 @@ import { derivePostureConfiance as derivePostureConfianceCore } from "../../conf
 import { isH2AEnvelope, validateH2AEnvelope } from "../../envelope.js";
 import { validateSubagentBinding } from "../../subagents.js";
 import { verifyCanonical } from "../../signature.js";
-import { verifyOrgRatification } from "../../org.js";
+import {
+  verifyOrgRatification,
+  type H2AOrgManifest,
+  type H2AOrgRatificationResult
+} from "../../org.js";
 
 import { MCP_IDENTITY_TIMEOUT_MS } from '../mcp/identity-state.js';
 
@@ -221,6 +225,12 @@ export interface LocalStore {
   revokeInstanceKey(instanceId: string, publicKeyPem: string): void;
   /** DEC-109 org provisioning: append a role/scope membership grant (keyed-only). */
   grantOrgMembership(grant: H2AOrgMembershipGrant, ratified: unknown): void;
+  /**
+   * S2: verify a detached `org-ratified` envelope against the live registry
+   * without writing anything. Throws the same typed refusal as the grant gate,
+   * so a no-op provisioning run still refuses a bad ratification.
+   */
+  verifyOrgRatification(ratified: unknown): void;
   listOrgMembership(): H2AOrgMembershipGrant[];
   offboardInstance(instanceId: string, reason?: string): H2AOffboardTombstone;
   listOffboards(): H2AOffboardTombstone[];
@@ -960,19 +970,60 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     return keyEventsCache;
   }
 
+  /**
+   * S2: name scope of ONE live identity, derived from a single coherent set of
+   * registration rows. A registration is keyed by its `id`; `instance` is an
+   * attribute of that row. Authority, offboard tombstones and keyring events are
+   * all written against a *name*, so every name that resolves to the same row
+   * must also read back the same facts — otherwise a revocation recorded under
+   * `id` would be invisible to a lookup done under `instance` (BLOCK 1), or a
+   * row could lend its keys to a different identity's name (BLOCK 2).
+   */
+  type RegistrationNameSet = { names: Set<string>; rows: H2AActorRegistration[] };
+
+  /**
+   * Resolve the rows that bear `name`, failing closed on an ambiguous registry:
+   * a name is ambiguous when two rows claim it as their `instance`, or when one
+   * row's `id` is that name while another row carries it as its `instance`.
+   * Which row carries authority would then be undecidable, so the caller
+   * refuses instead of picking one.
+   */
+  function registrationNameSet(name: string, registrations?: H2AActorRegistration[]): RegistrationNameSet | undefined {
+    const rows = (registrations ?? listInstances()).filter(
+      (r) => r.id === name || r.instance === name
+    );
+    if (rows.length === 0) return undefined;
+    // Two rows both naming this as their `instance` is undecidable; so is a row
+    // whose `id` is this name while ANOTHER row carries it as its `instance`.
+    // A single row where `id === instance` matches both branches and is the
+    // normal shape, not an ambiguity.
+    const claimants = rows.filter((r) => r.instance === name);
+    if (claimants.length > 1) return undefined;
+    if (claimants.length === 1 && claimants[0].id !== name && rows.some((r) => r.id === name)) {
+      return undefined;
+    }
+    // The row's own `instance` names the same identity: let its id-addressable
+    // aliases (`id`, `instance`) share one keyring/offboard view.
+    const names = new Set<string>([name]);
+    for (const row of rows) {
+      names.add(row.id);
+      if (row.instance) names.add(row.instance);
+    }
+    return { names, rows };
+  }
+
   // DEC-078: the active public keys for an instance = the keys baked into its
   // registration PLUS keys added to the keyring, MINUS any revoked. Derived
   // from append-only sources so a rotation never rewrites a registration.
+  // S2: restricted to the registrations that resolve to `instanceId` (see
+  // `registrationNameSet`) — a row of another identity never lends its keys.
   function listInstanceKeys(instanceId: string): string[] {
-    // Registrations are keyed by `id` (first row wins) and MAY omit `instance`,
-    // so matching on `instance` alone silently drops registration-held keys.
-    const registrationKeys =
-      listInstances().find((r) => r.id === instanceId || r.instance === instanceId)
-        ?.publicKeys ?? [];
+    const resolved = registrationNameSet(instanceId);
+    if (!resolved) return [];
+    const registrationKeys = resolved.rows.flatMap((r) => r.publicKeys ?? []);
     const indexed = lookupLaunchRows<H2AKeyEvent>(paths.keys, "keys", launchLookupKey(instanceId));
-    const events = indexed
-      ? indexed.filter((e) => e.instance === instanceId)
-      : (getCachedKeyEvents().byInstance.get(instanceId) ?? []);
+    const all = indexed ?? getCachedKeyEvents().all;
+    const events = all.filter((e) => resolved.names.has(e.instance));
     const revoked = new Set(
       events.filter((e) => e.type === "revoked").map((e) => e.publicKey)
     );
@@ -996,7 +1047,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     lock(
       registryLock,
       () => {
-        if (!findInstance(instanceId)) {
+        if (!registrationNameSet(instanceId)) {
           throw new Error(`Instance not registered: ${instanceId}`);
         }
         if (listInstanceKeys(instanceId).includes(publicKeyPem)) {
@@ -1041,10 +1092,49 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     return readJsonl<H2AOrgMembershipGrant>(paths.orgMembership);
   }
 
+  // S2: the single read-only authority check both the grant gate and a no-op
+  // provisioning run go through. Throws on refusal; returns the resolved
+  // ratification (signer, manifest, id, hash) on success.
+  function resolveOrgRatificationLocked(
+    ratified: unknown
+  ): { resolved: H2AOrgRatificationResult & { ok: true }; registrations: H2AActorRegistration[] } {
+    if (ratified === undefined) {
+      throw new Error("org-membership-unsigned: a detached org-ratified envelope is required");
+    }
+    const registrations = listInstances();
+    const actor = isH2AEnvelope(ratified) ? ratified.actor?.instance : undefined;
+    const signer = actor === undefined ? undefined : registrationNameSet(actor, registrations);
+    const resolved = verifyOrgRatification(ratified, {
+      registered: signer !== undefined,
+      registeredRoles: signer?.rows.flatMap((r) => r.roles) ?? [],
+      offboarded: listOffboards().some((o) => o.instance === actor),
+      principalPublicKeys: (options.resolvePrincipalPublicKeys ?? listInstanceKeys)(actor ?? "")
+    });
+    if (!resolved.ok) {
+      throw new Error(`org-ratification-refused: ${resolved.reason}`);
+    }
+    return { resolved, registrations };
+  }
+
+  function verifyOrgRatificationReadonly(ratified: unknown): H2AOrgManifest {
+    return resolveOrgRatificationLocked(ratified).resolved.manifest;
+  }
+
   // S2 (fail-closed): a membership grant escalates the target into CONTROL /
   // PRINCIPAL in live MCP gates, so it is accepted ONLY against a detached
   // `org-ratified` envelope signed by an already-registered, non-offboarded
   // PRINCIPAL. Any unsigned grant throws — there is no bypass path.
+  //
+  // Authority, offboard state and active keys are resolved on the SAME
+  // registrations (`registrationNameSet`), never across rows: an offboard or
+  // revocation recorded under the signer's `id` OR its `instance` applies here,
+  // and an ambiguous registry (a name claimed by two rows, or claimed both as
+  // an `id` and as another row's `instance`) is refused rather than resolved.
+  //
+  // Replay: a `ratifiedId` names exactly ONE ratification. Re-applying that
+  // same envelope (same hash) for a grant its recorded manifest declares is an
+  // idempotent no-op (no row appended); any other body behind a consumed id,
+  // or a role/scope/instance the PRINCIPAL never signed, is refused.
   function grantOrgMembership(grant: H2AOrgMembershipGrant, ratified: unknown): void {
     lock(
       registryLock,
@@ -1052,21 +1142,9 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
         if (ratified === undefined) {
           throw new Error("org-membership-unsigned: a detached org-ratified envelope is required");
         }
-        if (!listInstances().some((r) => r.instance === grant.instance)) {
+        const { resolved, registrations } = resolveOrgRatificationLocked(ratified);
+        if (!registrationNameSet(grant.instance, registrations)) {
           throw new Error(`Instance not registered: ${grant.instance}`);
-        }
-        const actor = isH2AEnvelope(ratified) ? ratified.actor?.instance : undefined;
-        const registrations = listInstances().filter((r) => r.instance === actor);
-        const resolved = verifyOrgRatification(ratified, {
-          registered: registrations.length > 0,
-          registeredRoles: registrations.flatMap((r) => r.roles),
-          offboarded: listOffboards().some((o) => o.instance === actor),
-          principalPublicKeys: (options.resolvePrincipalPublicKeys ?? listInstanceKeys)(
-            actor ?? ""
-          )
-        });
-        if (!resolved.ok) {
-          throw new Error(`org-ratification-refused: ${resolved.reason}`);
         }
         const declared = resolved.manifest.instances.find(
           (i) => i.instance === grant.instance && i.role === grant.role && i.scopes.includes(grant.scope)
@@ -1074,11 +1152,29 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
         if (!declared) {
           throw new Error("org-ratification-mismatch: grant is not declared by the ratified manifest");
         }
+        const replay = listOrgMembership().find(
+          (g) => g.ratifiedId === resolved.id
+        );
+        if (replay) {
+          // A `ratifiedId` names ONE ratification. It is idempotent only when
+          // this exact envelope (same hash) re-applies a grant its own recorded
+          // manifest declares; any other body behind a consumed id — or a grant
+          // that manifest never carried — is a replay, never a fresh authority.
+          const consumed = replay.ratifiedManifest;
+          const granted = consumed?.instances.some(
+            (i) => i.instance === grant.instance && i.role === grant.role && i.scopes.includes(grant.scope)
+          );
+          if (replay.ratifiedHash === resolved.hash && granted === true) return;
+          throw new Error(
+            "org-ratification-replay: this ratification was already consumed for a different grant"
+          );
+        }
         appendJsonl(paths.orgMembership, {
           ...grant,
           by: resolved.actor,
           ratifiedId: resolved.id,
-          ratifiedHash: resolved.hash
+          ratifiedHash: resolved.hash,
+          ratifiedManifest: resolved.manifest
         });
       },
       lockOpts
@@ -1153,8 +1249,12 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
   // active subagent of the instance (each via the already-locked revoke
   // primitives — no nested lock), then appends a tombstone. Re-running is safe:
   // it revokes only what is still active, so a second call records 0/empty.
+  // S2: the tombstone is written under EVERY name of the resolves-to registrations
+  // (`id` and `instance`), so an offboard cannot be escaped by addressing the
+  // same identity under its other name.
   function offboardInstance(instanceId: string, reason?: string): H2AOffboardTombstone {
-    if (!findInstance(instanceId)) {
+    const resolved = registrationNameSet(instanceId);
+    if (!resolved) {
       throw new Error(`Instance not registered: ${instanceId}`);
     }
     const activeKeys = listInstanceKeys(instanceId);
@@ -1163,14 +1263,28 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
       (b) => subagentStatus(b.id) === "active"
     );
     for (const b of activeSubs) revokeSubagent(b.id, reason ?? "offboard");
+    const names = [...resolved.names];
     const tombstone: H2AOffboardTombstone = {
-      instance: instanceId,
+      instance: names[0],
       ...(reason ? { reason } : {}),
       revokedKeys: activeKeys.length,
       revokedSubagents: activeSubs.map((b) => b.id),
       at: new Date().toISOString()
     };
-    lock(registryLock, () => appendJsonl(paths.offboard, tombstone), lockOpts);
+    lock(
+      registryLock,
+      () => {
+        // One tombstone per alias; the detail (counts, subagents) is recorded
+        // once, on the first name, and aliased so re-running stays idempotent.
+        names.forEach((name, index) =>
+          appendJsonl(
+            paths.offboard,
+            index === 0 ? tombstone : { ...tombstone, instance: name, revokedKeys: 0, revokedSubagents: [] }
+          )
+        );
+      },
+      lockOpts
+    );
     return tombstone;
   }
 
@@ -2549,6 +2663,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     readDriveConsentChain, findDriveConsent, recordDriveConsentEnvelope, commitDriveConsentAdmission,
     revokeInstanceKey,
     grantOrgMembership,
+    verifyOrgRatification: verifyOrgRatificationReadonly,
     listOrgMembership,
     offboardInstance,
     listOffboards,

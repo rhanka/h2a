@@ -3960,13 +3960,29 @@ function cmdBlockage(argv: readonly string[], streams: H2ACliStreams): number {
 
 /**
  * S2: read a JSON argument that may be given as an inline payload or as a
- * `@path` / existing file. Returns `{ ok, value }` so the caller can tell a
- * malformed payload from a valid one; `undefined` means the flag was absent.
+ * `@path` / existing file. Three outcomes so the caller never launders an I/O
+ * failure into a parse failure: an unreadable path is a typed refusal
+ * (`io-error` → exit 3), a malformed body is `ok: false` (exit 1), and
+ * `undefined` means the flag was absent.
  */
-function readJsonFlag(raw: string | undefined): { ok: boolean; value?: any } | undefined {
+function readJsonFlag(
+  raw: string | undefined,
+  streams: H2ACliStreams,
+  verb: string
+): { ok: boolean; value?: any; ioError?: string } | undefined {
   if (raw === undefined) return undefined;
-  const text =
-    raw.startsWith("@") || existsSync(raw) ? readFileSync(raw.replace(/^@/, ""), "utf8") : raw;
+  let text = raw;
+  const file = raw.startsWith("@") ? raw.slice(1) : existsSync(raw) ? raw : undefined;
+  if (file !== undefined) {
+    try {
+      text = readFileSync(file, "utf8");
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      const message = `${verb}: cannot read --ratified ${file}: ${code ?? (error as Error).message}`;
+      streams.stderr.write(`${message}\n`);
+      return { ok: false, ioError: message };
+    }
+  }
   try {
     return { ok: true, value: JSON.parse(text) };
   } catch {
@@ -4083,13 +4099,14 @@ export function cmdOrg(argv: readonly string[], streams: H2ACliStreams): number 
   if (sub === "provision") {
     // S2 fail-closed: provisioning is ONLY ever the application of a detached
     // PRINCIPAL-signed `org-ratified` envelope. No `--by`, no private key.
-    const ratifiedRaw = readJsonFlag(flags.ratified);
+    const ratifiedRaw = readJsonFlag(flags.ratified, streams, "h2a org provision");
     if (ratifiedRaw === undefined) {
       streams.stderr.write(
         "h2a org provision: --ratified <json> is required (a PRINCIPAL-signed org-ratified envelope)\n"
       );
       return 1;
     }
+    if (ratifiedRaw.ioError !== undefined) return 3;
     // The ratified envelope is the ONLY source of truth; `--file` is an optional
     // equality check (drift detection), never a second, independently trusted copy.
     const ratifiedManifest = ratifiedRaw.ok
@@ -4124,6 +4141,16 @@ export function cmdOrg(argv: readonly string[], streams: H2ACliStreams): number 
     const store = createLocalStore({ root: resolveRoot(flags, cwd) });
     const ratified = ratifiedRaw.value;
     const at = new Date().toISOString();
+    // S2 fail-closed: the ratification is verified BEFORE any per-instance
+    // work. When every declared instance is already in sync the loop below
+    // never reaches the store gate, so relying on it alone would let a missing,
+    // unsigned or offboarded ratification exit 0 on a no-op run.
+    try {
+      store.verifyOrgRatification(ratified);
+    } catch (error) {
+      streams.stderr.write(`h2a org provision: ${(error as Error).message}\n`);
+      return 2; // a refused ratification is a state error, never a usage error
+    }
     const applied: Array<{ instance: string; role: string; grantedScopes: string[] }> = [];
     const unchanged: string[] = [];
     const pending: Array<{ instance: string; reason: string }> = [];
