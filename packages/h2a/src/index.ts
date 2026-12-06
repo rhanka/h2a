@@ -1063,6 +1063,8 @@ export {
 export {
   resolveProviderSession,
   identityKeyPaths,
+  IDENTITY_WORKER_BACKOFF,
+  identityWorkerBackoffDelayMs,
   defaultProviderSessionReaders,
   readHostSessionName,
   createHostSessionNameRefresher,
