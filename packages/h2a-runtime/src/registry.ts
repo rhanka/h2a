@@ -59,6 +59,7 @@ import {
   readMachineId,
   readPidNamespaceId,
   recordedUnderAnotherBoot,
+  rowRecordedUnderAnotherBoot,
 } from "./proc-identity.js";
 
 export type RegistryTool = "claude" | "codex" | "agy" | "muse" | "vibe";
@@ -420,17 +421,24 @@ function defaultBootTimeMs(): number | undefined {
  * True when the entry records a boot id that is not the reader's: the row was
  * written by a process that cannot be running now. Both sides must be known —
  * an unknown reader boot id or an entry without one (legacy rows) leaves the
- * older proofs in force rather than guessing death. Reads BOTH boot stamps a
- * row may carry (`pgidBootId` for the PTY group, `bootId` for the row itself).
+ * older proofs in force rather than guessing death.
+ *
+ * Which stamp decides, in order (`rowRecordedUnderAnotherBoot`):
+ *  - the row's OWN `bootId`, written by every refresh that observed a live
+ *    process. A row stamped with THIS boot is alive now, whatever its PTY
+ *    frame says: `touchEntry`/`enrollFromRun` refresh the row without
+ *    rewriting `pgidBootId`, which `persistNativeTerminalPgid` writes once at
+ *    PTY creation. `OR`ing the two would declare such a row dead.
+ *  - `pgidBootId` when the row has no stamp of its own (legacy rows, and the
+ *    synthetic `native-terminal-pty:*` rows that only carry the frame).
+ *  - a MIRRORED row (`mirroredAt`) is never judged: its stamps are the
+ *    origin's epoch and its pid is remote.
  */
 function writtenByAnotherBoot(
   e: Pick<RegistryEntry, "pgidBootId" | "bootId">,
   currentBootId: string | undefined,
 ): boolean {
-  return (
-    recordedUnderAnotherBoot(e.pgidBootId, currentBootId) ||
-    recordedUnderAnotherBoot(e.bootId, currentBootId)
-  );
+  return rowRecordedUnderAnotherBoot(e, currentBootId);
 }
 
 type RegistryOpts = LivenessOpts & { path?: string };
@@ -1137,27 +1145,23 @@ function bootAwareStoppedByOwner(
 
 /**
  * True when the row's stop posture was written during a PREVIOUS boot, i.e. it
- * cannot be an owner decision taken in this epoch. Reads both boot stamps a row
- * may carry: the PTY-group frame written by `persistNativeTerminalPgid`
- * (`pgidBootId`) and the boot stamp of the row's own last refresh (`bootId`).
- * Stamp validity is checked pairwise, exactly like `isLive`: a malformed stamp
- * never proves anything, so it never erases an owner stop either.
+ * cannot be an owner decision taken in this epoch.
+ *
+ * The decisive stamp is the row's OWN `bootId`, written by every writer of a
+ * stop posture: `recordOwnerStopIntent`, `finalizeOwnerStopIntent` and
+ * `markStoppedByOwner` stamp it, so an explicit `h2a stop` taken in THIS boot
+ * names this boot and keeps its force whatever its PTY frame says. A row
+ * without a stamp of its own (written before this field shipped) falls back to
+ * its PTY-group frame (`pgidBootId`, written by `persistNativeTerminalPgid`),
+ * because a PTY group cannot outlive the boot that created it and nothing but
+ * a row observation rewrote that frame. A malformed stamp never proves
+ * anything: it does not erase an owner stop.
  */
 function stopPostureFromAnotherBoot(
   entry: Pick<RegistryEntry, "pgidBootId" | "bootId" | "stopIntent">,
   currentBootId: string | undefined,
 ): boolean {
-  // An explicit stop intent can only have been written by a stop ACTION, and a
-  // stop action refreshes the row (including its PTY frame) in the boot that
-  // performed it. So an intent-bearing row is judged by the row stamp alone.
-  if (entry.stopIntent !== undefined) return recordedUnderAnotherBoot(entry.bootId, currentBootId);
-  // Without an intent, the PTY-group frame is the decisive stamp: a PTY group
-  // cannot outlive its boot, and nothing but a stop action rewrote that frame.
-  if (recordedUnderAnotherBoot(entry.pgidBootId, currentBootId)) return true;
-  // The row's own stamp only says when it was last REFRESHED, so on its own it
-  // must not erase a bare posture: that posture may have been left here for
-  // this boot by the restore plan.
-  return false;
+  return rowRecordedUnderAnotherBoot(entry, currentBootId);
 }
 
 function isRegistryEntry(raw: unknown): raw is RegistryEntry {
@@ -1784,11 +1788,12 @@ function nextPolicyRevision(entries: readonly RegistryEntry[]): number {
  */
 export function recordOwnerStopIntent(
   target: OwnerStopTarget,
-  opts: RegistryOpts & { now?: () => number; opId?: string } = {},
+  opts: RegistryOpts & { now?: () => number; opId?: string; currentBootId?: string | undefined } = {},
 ): RecordOwnerStopIntentResult {
   const path = opts.path ?? resolveRegistryPath();
   const nowIso = new Date((opts.now ?? Date.now)()).toISOString();
   const opId = opts.opId ?? `stop-${randomBytes(8).toString("hex")}`;
+  const stopBootId = opts.currentBootId ?? readBootId();
   return withStrictRegistryLock(path, (entries) => {
     const { matched, convIds } = exactStopTargets(entries, target, "write");
     const revision = nextPolicyRevision(entries);
@@ -1833,6 +1838,10 @@ export function recordOwnerStopIntent(
         restorePolicyUpdatedAt: nowIso,
         restorePolicyRevision: revision,
         stopIntent: intent,
+        // The boot the ACTION ran under: `stopPostureFromAnotherBoot` reads it
+        // to tell this explicit stop from a restore-plan stamp left by an
+        // earlier epoch.
+        ...(stopBootId !== undefined ? { bootId: stopBootId } : {}),
       };
       entries.push(synthetic);
       matchedIds.push(synthetic.id);
@@ -1842,6 +1851,7 @@ export function recordOwnerStopIntent(
         e.restorePolicy = "manual";
         e.restorePolicyUpdatedAt = nowIso;
         e.restorePolicyRevision = revision;
+        if (stopBootId !== undefined) e.bootId = stopBootId;
         if (primaryConvId !== undefined && !isExactConversationId(e.convId, e.label)) {
           e.convId = primaryConvId;
         }
@@ -1883,10 +1893,11 @@ export function finalizeOwnerStopIntent(
     detail?: string;
     rearmAuto?: boolean;
   },
-  opts: RegistryOpts & { now?: () => number } = {},
+  opts: RegistryOpts & { now?: () => number; currentBootId?: string | undefined } = {},
 ): number {
   const path = opts.path ?? resolveRegistryPath();
   const nowIso = new Date((opts.now ?? Date.now)()).toISOString();
+  const stopBootId = opts.currentBootId ?? readBootId();
   return withStrictRegistryLock(path, (entries) => {
     const { matched } = exactStopTargets(entries, target, "write");
     for (const e of entries) {
@@ -1906,6 +1917,9 @@ export function finalizeOwnerStopIntent(
       e.restorePolicy = nextPolicy;
       e.restorePolicyUpdatedAt = nowIso;
       e.restorePolicyRevision = revision;
+      // The outcome is observed in THIS boot: stamp it so the posture stays
+      // authenticated in the epoch that produced it.
+      if (stopBootId !== undefined) e.bootId = stopBootId;
       e.stopIntent = {
         opId: prevIntent?.opId ?? outcome.opId,
         revision,
@@ -2040,11 +2054,12 @@ export function checkOwnerStopUnderLock(
  */
 export function markStoppedByOwner(
   target: OwnerStopTarget,
-  opts: RegistryOpts & { now?: () => number; policy?: RegistryRestorePolicy } = {},
+  opts: RegistryOpts & { now?: () => number; policy?: RegistryRestorePolicy; currentBootId?: string | undefined } = {},
 ): number {
   const path = opts.path ?? resolveRegistryPath();
   const policy: RegistryRestorePolicy = opts.policy ?? "manual";
   const nowIso = new Date((opts.now ?? Date.now)()).toISOString();
+  const stopBootId = opts.currentBootId ?? readBootId();
   return withStrictRegistryLock(path, (entries) => {
     const { matched, convIds } = exactStopTargets(
       entries,
@@ -2085,6 +2100,7 @@ export function markStoppedByOwner(
         restorePolicy: "manual",
         restorePolicyUpdatedAt: nowIso,
         restorePolicyRevision: revision,
+        ...(stopBootId !== undefined ? { bootId: stopBootId } : {}),
         stopIntent: {
           opId,
           revision,
@@ -2110,6 +2126,7 @@ export function markStoppedByOwner(
       e.restorePolicy = policy;
       e.restorePolicyUpdatedAt = nowIso;
       e.restorePolicyRevision = revision;
+      if (stopBootId !== undefined) e.bootId = stopBootId;
       if (policy === "manual") {
         e.stopIntent = {
           opId: e.stopIntent?.opId ?? opId,
