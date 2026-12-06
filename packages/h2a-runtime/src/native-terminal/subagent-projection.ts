@@ -478,10 +478,19 @@ export type AttachableNativeChildResolution =
  * - A `local-tmux` row with a homonymous session name NEVER matches a native terminal.
  * - Two native hosts carrying the same session id return `"ambiguous-owner"`.
  * - A host socket or PID mismatch against the registry row returns `"mismatch"`.
+ *
+ * The SESSION ID is the join key, never the pid or the socket: a session
+ * resumed after a reboot (`claude --resume`, or a relaunch with Remote Control)
+ * legitimately comes back under a NEW pid and a NEW socket, and the registry
+ * row keeps describing the old ones. Such a row is compared on its boot id
+ * instead — a row written during another boot cannot describe a process that
+ * is running now, so its pid and socket are stale evidence and are ignored.
+ * A row written during the SAME boot keeps the strict pid/socket proof.
  */
 export function resolveAttachableNativeChild(
   entry: RegistryEntry | undefined,
   nativeInventory: NativeInventory<NativeInventoryClient>,
+  opts: { readonly currentBootId?: string | undefined } = {},
 ): AttachableNativeChildResolution {
   if (
     entry === undefined ||
@@ -520,7 +529,8 @@ export function resolveAttachableNativeChild(
   if (
     entry.ownerHostSocketPath !== undefined &&
     entry.ownerHostSocketPath.length > 0 &&
-    entry.ownerHostSocketPath !== owner.socketPath
+    entry.ownerHostSocketPath !== owner.socketPath &&
+    !writtenByAnotherBoot(entry, opts.currentBootId)
   ) {
     return { state: "mismatch", detail: "ownerHostSocketPath mismatch" };
   }
@@ -529,7 +539,8 @@ export function resolveAttachableNativeChild(
     entry.pid !== undefined &&
     entry.pid > 0 &&
     owner.session.pid > 0 &&
-    entry.pid !== owner.session.pid
+    entry.pid !== owner.session.pid &&
+    !writtenByAnotherBoot(entry, opts.currentBootId)
   ) {
     return { state: "mismatch", detail: "pid mismatch" };
   }
@@ -544,6 +555,18 @@ export function resolveAttachableNativeChild(
       ...(owner.session.pid > 0 ? { pid: owner.session.pid } : {}),
     },
   };
+}
+
+/**
+ * True when the row was written during a DIFFERENT boot than the reader's, so
+ * every pid/socket it records belongs to a process that cannot be the one
+ * running now. Both ids must be known and differ: an unknown current boot
+ * (non-Linux, unreadable `/proc`) keeps the strict pid/socket proof.
+ */
+function writtenByAnotherBoot(entry: RegistryEntry, currentBootId: string | undefined): boolean {
+  return currentBootId !== undefined &&
+    entry.pgidBootId !== undefined &&
+    entry.pgidBootId !== currentBootId;
 }
 
 function delegatedChildLabel(entry: RegistryEntry | undefined, fallbackId: string): string {
