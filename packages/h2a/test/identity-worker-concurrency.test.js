@@ -27,7 +27,7 @@ test("the gate never admits more workers at once than its limit", async () => {
   // until its slot is released.
   let live = 0;
   let highWater = 0;
-  const request = () => gate.acquire({ abandon: false }).then((run) => {
+  const request = () => gate.acquire({ isAbandoned: () => false }).then((run) => {
     if (!run) return undefined;
     live += 1;
     highWater = Math.max(highWater, live);
@@ -44,7 +44,9 @@ test("the gate never admits more workers at once than its limit", async () => {
   await tick();
   assert.equal(live, 2, "a released slot admits the next request and no more");
   assert.ok(highWater <= 2, `never more than the limit ran at once (high water ${highWater})`);
-  const later = requests.slice(1).map((request) => request.then((run) => run && run.release()));
+  // The second holder (admitted above) frees its own slot; the drain releases
+  // each admission exactly once through the run handle it was given.
+  const later = requests.slice(1).map((request) => request.then((run) => run && run.release("resolved")));
   await Promise.all(later);
   assert.ok(highWater <= 2, "the limit holds across the whole drain");
 });
@@ -52,9 +54,9 @@ test("the gate never admits more workers at once than its limit", async () => {
 test("the gate admits requests in the order they were made", async () => {
   const gate = createIdentityWorkerGate({ limit: 1 });
   const order = [];
-  const first = gate.acquire({ abandon: false }).then((run) => { order.push("first"); return run; });
-  const second = gate.acquire({ abandon: false }).then(() => order.push("second"));
-  const third = gate.acquire({ abandon: false }).then(() => order.push("third"));
+  const first = gate.acquire({ isAbandoned: () => false }).then((run) => { order.push("first"); return run; });
+  const second = gate.acquire({ isAbandoned: () => false }).then(() => order.push("second"));
+  const third = gate.acquire({ isAbandoned: () => false }).then(() => order.push("third"));
   await tick();
   assert.deepEqual(order, ["first"], "nothing overtakes the running request");
   (await first).release("resolved");
@@ -69,8 +71,8 @@ test("a queued request whose attachment is gone is dropped, never started", asyn
   const gate = createIdentityWorkerGate({ limit: 1 });
   // Take the only slot, then queue a request whose attachment went away while
   // it waited.
-  const running = await gate.acquire({ abandon: false });
-  const queued = gate.acquire({ abandon: true });
+  const running = await gate.acquire({ isAbandoned: () => false });
+  const queued = gate.acquire({ isAbandoned: () => true });
   running.release("resolved");
   const outcome = await queued;
   assert.equal(outcome, undefined, "the dropped request resolves with nothing to run");
@@ -78,9 +80,9 @@ test("a queued request whose attachment is gone is dropped, never started", asyn
 
 test("a slot released by a failure is handed to the next request", async () => {
   const gate = createIdentityWorkerGate({ limit: 1 });
-  const running = await gate.acquire({ abandon: false });
+  const running = await gate.acquire({ isAbandoned: () => false });
   let nextStarted = false;
-  const queued = gate.acquire({ abandon: false }).then(() => { nextStarted = true; });
+  const queued = gate.acquire({ isAbandoned: () => false }).then(() => { nextStarted = true; });
   await tick();
   running.release("failed");
   await queued;
