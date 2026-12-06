@@ -71,10 +71,11 @@ function ownerFromEntry(e: RegistryEntry, verifiedNative = false): ConvOwner {
       detail: `local tmux session ${session} (${e.tool}, cwd ${e.cwd}) — stop it first: ${stop}`,
     };
   }
+  const nativeTag = e.kind === "local-native" ? ` native session ${e.tmuxSession ?? e.id}` : "";
   return {
     where: "local",
     label: e.label ?? e.id.slice(0, 12),
-    detail: `local ${e.tool} process${e.pid !== undefined ? ` (pid ${e.pid})` : ""} in ${e.cwd} — exit that CLI first`,
+    detail: `local ${e.tool} process${e.pid !== undefined ? ` (pid ${e.pid})` : ""} in ${e.cwd}${nativeTag} — exit that CLI first`,
     // A no-pid hook entry is UNVERIFIABLE (no process to probe): a crash leaves
     // it "live" forever. Demote it to a SUSPECT (warn) so it never hard-blocks
     // a relaunch; only verifiable writers (live tmux / pid+cmdline / remote)
@@ -121,13 +122,29 @@ export function convOwners(
     // and the caller's own row cannot conflict, regardless of their liveness.
     if (e.kind === "local-native") {
       const probe = opts.nativeSessionLiveness;
-      const verdict = probeManagedRowLiveness(e, probe ? {
-        native: (name) => {
-          const alive = probe(name);
-          return alive === true ? "live" : alive === false ? "dead" : "unknown";
-        },
-      } : undefined);
-      if (verdict !== "dead") owners.push(ownerFromEntry(e, verdict === "live"));
+      const verdict = probeManagedRowLiveness(e, {
+        ...(opts.pidAlive ? { pidAlive: opts.pidAlive } : {}),
+        ...(opts.processStartTime ? { processStartTime: opts.processStartTime } : {}),
+        ...(opts.bootId !== undefined ? { bootId: opts.bootId } : {}),
+        // Absent injection keeps the real host probe (registry default).
+        ...(probe ? {
+          native: (name) => {
+            const alive = probe(name);
+            return alive === true ? "live" : alive === false ? "dead" : "unknown";
+          },
+        } : {}),
+      });
+      // A native row is a live writer only when it can be PROVEN one: its
+      // agent pid alive and identical (start-time + boot), or — for a row
+      // that records no pid at all — its pty host alive. "unknown" (an
+      // unreadable start-time, a failed probe) and a pid-without-anchor row
+      // are SUSPECTS: they warn, they never refuse a relaunch.
+      if (verdict === "dead") continue;
+      // Only an AGENT-pid verdict proves a writer: a pty host that merely
+      // outlived its agent (an empty shell) is exactly the B3 false positive,
+      // so a host-probe "live" is a SUSPECT that warns instead of refusing.
+      const proven = verdict === "live" && e.pid !== undefined && e.pidStartTime !== undefined;
+      owners.push(ownerFromEntry(e, proven));
     } else if (isLive(e, opts)) {
       owners.push(ownerFromEntry(e));
     }
@@ -211,6 +228,8 @@ export async function guardConvWriters(
     ...(args.pidAlive ? { pidAlive: args.pidAlive } : {}),
     ...(args.bootTimeMs !== undefined ? { bootTimeMs: args.bootTimeMs } : {}),
     ...(args.processCmdline ? { processCmdline: args.processCmdline } : {}),
+    ...(args.processStartTime ? { processStartTime: args.processStartTime } : {}),
+    ...(args.bootId !== undefined ? { bootId: args.bootId } : {}),
     ...(args.nativeSessionLiveness ? { nativeSessionLiveness: args.nativeSessionLiveness } : {}),
   });
   if (owners === "unknown") {
