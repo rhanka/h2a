@@ -331,6 +331,8 @@ export function forkIdentityWorker(
         errorCb?.(e.cause ?? "identity_worker_failed", e.message ?? "identity worker error", e.diagnostic);
       }
       // A `cancel_ack` needs no parent action beyond letting the child exit.
+      // `identity_idle_exit` is the same: the child sends its reason, then exits
+      // on its own, and the `close` handler below reports the missing result.
     });
     child.on("error", (err) => {
       if (sawResult) return;
