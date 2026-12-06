@@ -6664,9 +6664,15 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             throw error;
           }
         }
+        // The native start reports the AGENT pid running in the pty; the tmux
+        // twin has none (enrollFromRun stamps it from its own pane).
+        let resumedAgentPid: number | undefined;
         const { name } =
           resumeHost === "native"
-            ? startNativeSession(
+            ? ((nativeStart) => {
+                resumedAgentPid = nativeStart.pid;
+                return nativeStart;
+              })(startNativeSession(
                 profile,
                 command,
                 resumeCwd,
@@ -6676,7 +6682,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                   sessionClass,
                   ...(entry.convId ? { resumeId: entry.convId } : {}),
                 },
-              )
+              ))
             : startLocalSession(
                 profile,
                 command,
@@ -6694,6 +6700,10 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           hostKind: resumeHost === "native" ? "local-native" : "local-tmux",
           cwd: entry.cwd,
           sessionClass,
+          // A native row's pid IS the agent running in the pty (the host's own
+          // pid says nothing about a writer); enroll stamps its start-time and
+          // boot id beside it.
+          ...(resumedAgentPid !== undefined ? { pid: resumedAgentPid } : {}),
           ...(entry.convId ? { convId: entry.convId } : {}),
           // Only an explicit CLI choice becomes a new proven pin; otherwise
           // the previous pin (if any) is preserved untouched by the merge.
