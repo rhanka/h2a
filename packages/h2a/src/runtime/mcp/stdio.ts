@@ -567,6 +567,12 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     // (or its absence after a failure) is always reflected honestly.
     getSendContext: () => liveSendContext,
     get identity() {
+      // On-demand fork: a transport whose identity is never requested (an
+      // `initialize` + `tools/list` client, a conductor that only relays) must
+      // not hold a forked worker process AND a runtime. The registry activating
+      // the session is the single trigger; `start()` is idempotent, so every
+      // later tool call sees the same controller.
+      identityController?.start();
       return identityController;
     },
     delegationContext: () => delegation,
@@ -1402,6 +1408,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     rl.on("error", (err) => {
       void shutdownAsync().finally(() => reject(err));
     });
-    identityController?.start();
+    // NOT started here: the worker is forked on the FIRST identity request (see
+    // the `identity` getter), never merely because the transport booted.
   });
 }
