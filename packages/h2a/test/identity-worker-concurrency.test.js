@@ -17,7 +17,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createIdentityWorkerGate } from "../dist/runtime/mcp/identity-state.js";
+import { createIdentityController, createIdentityWorkerGate } from "../dist/runtime/mcp/identity-state.js";
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 1));
 
@@ -99,4 +99,67 @@ test("the limit comes from H2A_IDENTITY_WORKER_CONCURRENCY, defaulting to 2", as
   assert.equal(createIdentityWorkerGate({ env: { H2A_IDENTITY_WORKER_CONCURRENCY: "0" } }).limit, 2);
   assert.equal(createIdentityWorkerGate({ env: { H2A_IDENTITY_WORKER_CONCURRENCY: "-3" } }).limit, 2);
   assert.equal(createIdentityWorkerGate({ env: { H2A_IDENTITY_WORKER_CONCURRENCY: "many" } }).limit, 2);
+});
+
+/**
+ * The bound belongs to the CENTRAL, not to one attachment: a real central shares
+ * one gate between every controller it serves. These cases drive the real
+ * controller — not the gate alone — because that is where the bound is either
+ * honoured or bypassed: a fork that skips `tryAcquire` sees a gate that is
+ * always free and the limit silently disappears.
+ */
+function controllerOn(gate, spawned, holder) {
+  return createIdentityController({
+    request: { root: "/nonexistent/identity-worker-concurrency", host: "claude", cwd: "/nonexistent" },
+    env: {},
+    workerGate: gate,
+    timeoutMs: 30_000,
+    activate: () => ({ ok: true, sessionId: "s" }),
+    spawnWorker: () => {
+      spawned.push(1);
+      // The worker stays alive until the case releases it: that is what makes
+      // the concurrency visible.
+      return {
+        onPhase() {}, onObservation() {}, onExitWithoutResult() {}, onError() {}, onResolved() {},
+        cancel() {},
+        release: () => {},
+        ...holder
+      };
+    }
+  });
+}
+
+test("controllers sharing one gate never exceed the central's limit", async () => {
+  const gate = createIdentityWorkerGate({ limit: 2 });
+  const spawned = [];
+  let live = 0;
+  let highWater = 0;
+  const holder = { onResolved() {} };
+  const controllers = [1, 2, 3, 4, 5].map(() => {
+    const controller = controllerOn(gate, spawned, {
+      onResolved: () => { live += 1; highWater = Math.max(highWater, live); }
+    });
+    return controller;
+  });
+  for (const controller of controllers) controller.start();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(spawned.length, 2, `only two controllers forked a worker (forks: ${spawned.length})`);
+  void holder;
+  for (const controller of controllers) controller.cancel("transport_closed");
+});
+
+test("a controller cancelled while it waits for a slot never forks", async () => {
+  const gate = createIdentityWorkerGate({ limit: 1 });
+  const spawned = [];
+  const first = controllerOn(gate, spawned, {});
+  const second = controllerOn(gate, spawned, {});
+  first.start();
+  second.start();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(spawned.length, 1, "the second controller is queued on the central's gate");
+  // The attachment goes away while it waits: nothing may be forked for it.
+  second.cancel("transport_closed");
+  first.cancel("transport_closed");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(spawned.length, 1, "the cancelled attachment never started a worker");
 });
