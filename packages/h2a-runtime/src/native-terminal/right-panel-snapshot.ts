@@ -3207,7 +3207,8 @@ export function localClaudeChildren(
       id: `claude-subagent:${target.parentConversationId}:${target.conversationId}`,
       label: subagentDisplayName(name, target.conversationId),
       tool: "claude", state: subagentLifecycle({ lastProgressAt }, nowMs).lifecycle === "live" ? "registered" : "done",
-      origin: "claude-subagent", transcriptTarget: target, ...(folded ? { folded: true } : {}),
+      origin: "claude-subagent", transcriptTarget: target, lastProgressAt,
+      ...(folded ? { folded: true } : {}),
     };
   };
   const rows = fold.shown.map((child) => row(child, false));

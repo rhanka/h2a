@@ -53,11 +53,16 @@ export function foldAndAge<T extends SubagentEvidence>(rows: readonly T[], nowMs
   return { shown: kept.filter((row) => !aged(row)), folded: kept.filter(aged), closed: all.length, latestClosedAt: all[0]?.lastProgressAt };
 }
 
-/** The counter row: `▸ 91 closed · latest 12 d`, the age in minutes under an hour and in hours under a day. */
-export function foldCounterLabel(closed: number, latestClosedAt: number, nowMs: number): string {
+/** `91 closed · latest 12 d`, the age in minutes under an hour and in hours under a day. */
+export function closedFoldSummary(closed: number, latestClosedAt: number, nowMs: number): string {
   const age = Math.max(0, nowMs - latestClosedAt);
   const [unit, name] = age < 3_600_000 ? [60_000, "min"] : age < CLOSED_FOLD_AFTER_MS ? [3_600_000, "h"] : [CLOSED_FOLD_AFTER_MS, "d"];
-  return `▸ ${closed} closed · latest ${Math.floor(age / unit)} ${name}`;
+  return `${closed} closed · latest ${Math.floor(age / unit)} ${name}`;
+}
+
+/** The counter row: `▸ 91 closed · latest 12 d`. */
+export function foldCounterLabel(closed: number, latestClosedAt: number, nowMs: number): string {
+  return `▸ ${closedFoldSummary(closed, latestClosedAt, nowMs)}`;
 }
 
 /** Derived display name, never written back: `sub · <description> · <agentType>`. */
