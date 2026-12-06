@@ -50,6 +50,7 @@ import {
   type PanelInputEvent,
   type ParsedSgrMouseEvent,
 } from "./panel-input.js";
+import { closedFoldSummary } from "../pane-core/sessions.js";
 
 export type RightPanelBarMarkerState = Readonly<{
   enabled: boolean;
@@ -232,6 +233,8 @@ export type RightPanelDelegatedChild = Readonly<{
   fold?: boolean | undefined;
   /** Closed child, listed only while its parent's counter row is open. */
   folded?: boolean | undefined;
+  /** Last transcript write of a closed child, epoch milliseconds (ages its project row). */
+  lastProgressAt?: number | undefined;
 }>;
 
 /**
@@ -1975,12 +1978,47 @@ type UnifiedAgentNode = Readonly<{
 type RepoBranch = Readonly<{
   name: string;
   expanded: boolean;
+  /** The owner folded or unfolded this project by hand: its choice outranks the default. */
+  chosen?: boolean | undefined;
+  /** `N closed · latest X` when every child of the project is closed (owner 05/12). */
+  closedOnly?: string | undefined;
   projects: ReadonlySet<string>;
   agents: readonly UnifiedAgentNode[];
 }>;
 
 function conductorHasChildren(agent: UnifiedAgentNode, repo: RepoBranch): boolean {
-  return repo.agents.length > 1 || agent.delegatedChildren.length > 0 || agent.extraRows.length > 0;
+  // A closed-only project carries its children on its own summary row.
+  return repo.closedOnly !== undefined ||
+    repo.agents.length > 1 || agent.delegatedChildren.length > 0 || agent.extraRows.length > 0;
+}
+
+/** A child that is closed: the fold counter, or a child folded behind it. */
+const isClosedChild = (child: RightPanelDelegatedChild): boolean =>
+  child.fold === true || child.folded === true;
+
+/** The dim attribute of the existing theme: the closed rows are painted with it. */
+const CLOSED_ROW_SGR = "\x1b[2m";
+
+/**
+ * The project row: its name, and — while it stands folded for its closed-only
+ * children — their count and age. Unfolded, the counter row carries them.
+ */
+function projectRowTitle(repo: RepoBranch): string {
+  return repo.expanded || repo.closedOnly === undefined ? repo.name : `${repo.name} · ${repo.closedOnly}`;
+}
+
+/**
+ * Owner (05/12): a project whose only children are closed is not worth
+ * unfolding — `483 closed · latest 19 d` on the project row itself. One
+ * non-closed child keeps it unfolded.
+ */
+function closedOnlyProjectSummary(agents: readonly UnifiedAgentNode[]): string | undefined {
+  const root = agents.find((agent) => agent.delegatedChildren.length > 0);
+  if (root === undefined || agents.length > 1 || root.extraRows.length > 0) return undefined;
+  if (!root.delegatedChildren.every(isClosedChild)) return undefined;
+  const closed = root.delegatedChildren.filter((child) => child.folded === true).length;
+  const latest = Math.max(0, ...root.delegatedChildren.map((child) => child.lastProgressAt ?? 0));
+  return closedFoldSummary(closed, latest, Date.now());
 }
 
 type TreeEntry =
@@ -2469,6 +2507,8 @@ export class RightPanelController {
   #openChildFolds = new Set<string>();
   /** Collapsed workspace keys (`${groupKey}\u0000${workspaceName}`); unfolded by default. */
   #collapsedWorkspaces = new Set<string>();
+  /** Workspace keys whose fold the owner set explicitly; it outranks the closed-only default. */
+  #workspaceFoldChoices = new Set<string>();
   /** S2: expanded restorable sections, by groupKey. */
   #expandedRestorable = new Set<string>();
   /** Tabs whose gesture-less scans are unfolded (folded by default). */
@@ -3312,6 +3352,9 @@ export class RightPanelController {
       ): void => {
         const delegKey = agent.sessionId ?? agent.agentKey;
         const hasSubagents = agent.delegatedChildren.length > 0;
+        // A closed-only project unfolded by the owner lists its counter row, and the
+        // counter row opened lists the closed children behind it.
+        const counterOpen = repo === undefined || this.#openChildFolds.has(delegKey);
         const delegExpanded = hasSubagents &&
           (repo?.expanded ?? this.#expandedDelegatedSessions.has(delegKey));
         entries.push({
@@ -3348,7 +3391,7 @@ export class RightPanelController {
         }
         if (delegExpanded) {
           for (const child of agent.delegatedChildren) {
-            if (child.folded === true && !this.#openChildFolds.has(delegKey)) continue;
+            if (child.folded === true && !counterOpen) continue;
             entries.push({
               nodeKey: `subagent:${groupKey}:${delegKey}:${child.id}`,
               kind: "subagent",
@@ -3366,11 +3409,19 @@ export class RightPanelController {
 
       for (const wsName of orderedWsNames) {
         const collapseKey = `${groupKey}\u0000${wsName}`;
+        const chosen = this.#workspaceFoldChoices.has(collapseKey);
+        // Owner (05/12): a project whose only children are closed stays folded —
+        // its summary sits on the project row, nothing below it.
+        const agents = agentsByWs.get(wsName) ?? [];
+        const closedOnly = closedOnlyProjectSummary(agents);
+        const unfolded = !this.#collapsedWorkspaces.has(collapseKey);
         const repo: RepoBranch = {
           name: wsName,
-          expanded: !this.#collapsedWorkspaces.has(collapseKey),
+          expanded: unfolded && (chosen || closedOnly === undefined),
+          chosen,
+          closedOnly,
           projects: projectsByWsName.get(wsName) ?? new Set(),
-          agents: agentsByWs.get(wsName) ?? [],
+          agents,
         };
         const candidates = repo.agents.filter((agent) =>
           agent.workspace === wsName && (agent.role === "conductor" || agent.role === "control"),
@@ -4271,13 +4322,16 @@ export class RightPanelController {
         const indent = groupIndent + (narrow ? " " : "  ");
         const { repo } = entry;
         const state = repo.expanded ? undefined : this.#foldedBranchState(repo.agents, this.#scopeForEntry(entry, entries));
+        // Owner (05/12): a project whose only children are closed carries their
+        // count and age on its own row, and never unfolds to show them.
         const { text } = formatStatusRow({
           panelStartCol, width, indent, foldSymbol: repo.expanded ? "▾" : "▸",
-          title: repo.name, tags: [], rowSgr,
+          title: projectRowTitle(repo), tags: [], rowSgr,
           sign: this.#stateSign(state), glyphStyle: this.#glyphStyle,
         });
         const foldStart = panelStartCol + indent.length;
         const foldEnd = foldStart + 1;
+
         rows.push({
           text,
           hit: {
@@ -4321,6 +4375,7 @@ export class RightPanelController {
           ? this.#foldedBranchState(repo.agents, this.#scopeForEntry(entry, entries))
           : this.#agentState(ag, !repo && !entry.delegatedExpanded);
         const title = repo && ag.label !== repo.name ? `${repo.name} · ${ag.label}` : ag.label;
+        const projectTitle = repo && ag.label === repo.name ? projectRowTitle(repo) : title;
         const formatted = formatStatusRow({
           panelStartCol,
           width,
@@ -4328,8 +4383,8 @@ export class RightPanelController {
           foldSymbol,
           reserveFold: repo !== undefined || !compactStop,
           cliMark: this.#cliMark(ag.session?.tool ?? ag.pin?.tool),
-          title,
-          minTitleCols: repo ? panelDisplayColumns(title) : undefined,
+          title: projectTitle,
+          minTitleCols: repo ? panelDisplayColumns(projectTitle) : undefined,
           countSuffix,
           tags: ag.tags,
           elsewhere: ag.elsewhere,
@@ -4368,7 +4423,7 @@ export class RightPanelController {
                 },
                 foldCols: {
                   startCol: panelStartCol + indent.length,
-                  endCol: panelStartCol + formatted.foldEndRelCol - (repo ? 1 : 0),
+                  endCol: panelStartCol + indent.length + panelDisplayColumns(foldSymbol ?? ""),
                 },
               }
             : {}),
@@ -4407,8 +4462,9 @@ export class RightPanelController {
             : "    ");
         if (ch.fold === true) {
           const label = this.#openChildFolds.has(entry.parentSessionId) ? ch.label.replace("▸", "▾") : ch.label;
+          // Owner (05/12): the closed rows are painted grey, their text kept.
           rows.push({
-            text: this.#styleSgr(truncate(`${indent}${label}`, width), rowSgr),
+            text: this.#styleSgr(truncate(`${indent}${label}`, width), rowSgr || CLOSED_ROW_SGR),
             hit: { type: "activate-delegated-child", parentSessionId: entry.parentSessionId, childId: ch.id },
             isSelected,
           });
@@ -4424,7 +4480,7 @@ export class RightPanelController {
           title: ch.label,
           tags: childTags,
           sign: this.#stateSign(this.#childState(ch)),
-          rowSgr,
+          rowSgr: rowSgr || (ch.folded === true ? CLOSED_ROW_SGR : ""),
           glyphStyle: this.#glyphStyle,
         });
         rows.push({
@@ -5334,6 +5390,8 @@ export class RightPanelController {
       const nextExp = mode === "toggle" ? !repo.expanded : mode === "expand";
       if (nextExp === repo.expanded) return { dirty: false, actions: [] };
       const collapseKey = `${cur.groupKey}\u0000${repo.name}`;
+      // An explicit fold choice outranks the closed-only default of the project row.
+      this.#workspaceFoldChoices.add(collapseKey);
       if (nextExp) this.#collapsedWorkspaces.delete(collapseKey);
       else this.#collapsedWorkspaces.add(collapseKey);
       this.#clampSelection();
@@ -5994,6 +6052,7 @@ export class RightPanelController {
         if (clicked) this.#selectTreeNode(clicked.nodeKey);
         if (fHit.type === "toggle-workspace") {
           const collapseKey = `${fHit.groupKey}\u0000${fHit.workspace}`;
+          this.#workspaceFoldChoices.add(collapseKey);
           if (fHit.expanded) this.#collapsedWorkspaces.delete(collapseKey);
           else this.#collapsedWorkspaces.add(collapseKey);
           this.#clampSelection();
