@@ -83,8 +83,15 @@ export interface FocusBuildOptions {
   readonly themeId?: string;
 }
 
-/** Shell-safe fragment for artifact publishing: `<title>` + `<style>` + body content. */
-function toArtifactFragment(html: string, themeId?: string, themeStyleBlocks = ''): string {
+/**
+ * Shell-safe fragment for artifact publishing: `<title>` + `<style>` + body content.
+ *
+ * Publishing hosts do not index `head` children, so the fragment keeps the build provenance
+ * (`build.rendererVersion`, `documentDigest`, …) as the `data-focus-document` payload script that
+ * sits inside the body it already carries. A published page therefore stays verifiably built by
+ * this kit instead of being a hand-written page.
+ */
+function toArtifactFragment(html: string, themeId?: string, themeStyleBlocks = '', payload?: string): string {
   const titleStart = html.indexOf('<title>'), titleEnd = html.indexOf('</title>');
   const headEnd = html.indexOf('</head>');
   const styleStart = html.indexOf('<style>');
@@ -95,9 +102,18 @@ function toArtifactFragment(html: string, themeId?: string, themeStyleBlocks = '
     !(titleStart < titleEnd && titleEnd < styleStart && styleStart < styleEnd && styleEnd < headEnd && headEnd < bodyStart && bodyStart < bodyEnd)) {
     throw new Error('Invalid Focus renderer asset for artifact target; rebuild the kit');
   }
+  const buildFragment = (content: string) => {
+    const wrapped = themeId !== undefined ? `<div data-theme="${escapeHtml(themeId)}">${content}</div>` : content;
+    return `${html.slice(titleStart, titleEnd + '</title>'.length)}\n${html.slice(styleStart, styleEnd + '</style>'.length)}${themeStyleBlocks}\n${wrapped}`;
+  };
   const body = html.slice(bodyStart + '<body>'.length, bodyEnd);
-  const wrappedBody = themeId !== undefined ? `<div data-theme="${escapeHtml(themeId)}">${body}</div>` : body;
-  return `${html.slice(titleStart, titleEnd + '</title>'.length)}\n${html.slice(styleStart, styleEnd + '</style>'.length)}${themeStyleBlocks}\n${wrappedBody}`;
+  const fragment = buildFragment(body);
+  if (payload !== undefined && !fragment.includes(payload)) {
+    // The renderer never injects the payload, so reusing it verbatim keeps the marker out of
+    // reach of a content-scanning host that truncates a large `style` block.
+    return buildFragment(`${body}${payload}`);
+  }
+  return fragment;
 }
 
 export interface FocusBuildOutcome {
@@ -239,10 +255,11 @@ export function buildFocusReleaseBundle(
       rendererSha256: digest(renderer),
       validatorSha256: digest(validatorText),
     };
-    let html = renderer.replace('<!--FOCUS_TITLE-->', () => escapeHtml(document.title))
-      .replace('<!--FOCUS_PAYLOAD-->', () => `<script type="application/json" data-focus-document>${jsonForHtml({ document, diagrams, build, target,
+    const payload = `<script type="application/json" data-focus-document>${jsonForHtml({ document, diagrams, build, target,
         ...(options.proseLimits ? { proseLimits: options.proseLimits } : {}),
-        ...(backend === 'vue' ? { mode: options.mode ?? 'decision' } : {}) })}</script>`);
+        ...(backend === 'vue' ? { mode: options.mode ?? 'decision' } : {}) })}</script>`;
+    let html = renderer.replace('<!--FOCUS_TITLE-->', () => escapeHtml(document.title))
+      .replace('<!--FOCUS_PAYLOAD-->', () => payload);
     if (themeId !== undefined && !html.includes('<html lang="fr">')) {
       throw new Error('Invalid Focus renderer asset: missing root <html> element');
     }
@@ -256,7 +273,7 @@ export function buildFocusReleaseBundle(
       themeStyleBlocks = `${bridgeStyle}<style data-focus-theme>${themeCss}</style>`;
     }
     if (target === 'artifact') {
-      finalHtml = toArtifactFragment(html, themeId, themeStyleBlocks);
+      finalHtml = toArtifactFragment(html, themeId, themeStyleBlocks, payload);
     } else {
       if (themeId !== undefined) {
         html = html.replace('<html lang="fr">', () => `<html lang="fr" data-theme="${escapeHtml(themeId)}">`);

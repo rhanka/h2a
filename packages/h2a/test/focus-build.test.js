@@ -1056,3 +1056,20 @@ test('the kit drawings are byte-identical to the DS renderDossierDiagramSvg', as
     for (const state of ['expandedSvg', 'foldedSvg']) assert.equal(actual[variant][state], expected[variant][state], `${variant}.${state}`)
   }
 })
+
+test('artifact fragment keeps the Focus build provenance inside the body it publishes', () => isolated((root) => {
+  const doc = fixture()
+  const input = join(root, 'dossier.json'), frag = join(root, 'fragment.html')
+  writeFileSync(input, JSON.stringify(doc))
+  assert.equal(run(root, 'build', input, '-o', frag, '--target', 'artifact').status, 0)
+  const fragment = readFileSync(frag, 'utf8')
+  const markers = fragment.match(/<script type="application\/json" data-focus-document>/g) ?? []
+  assert.equal(markers.length, 1, 'exactly one provenance payload, so the page reads one document')
+  const payloadText = fragment.match(/<script type="application\/json" data-focus-document>([\s\S]*?)<\/script>/)[1]
+  const payload = JSON.parse(payloadText)
+  assert.equal(payload.target, 'artifact')
+  assert.equal(payload.build.rendererVersion, JSON.parse(readFileSync(join(kit, 'renderer-manifest.json'), 'utf8')).rendererVersion)
+  assert.match(payload.build.documentDigest, /^sha256:[0-9a-f]{64}$/)
+  assert.ok(payloadText.length > 0)
+  assert.ok(fragment.length > 200_000)
+}))
