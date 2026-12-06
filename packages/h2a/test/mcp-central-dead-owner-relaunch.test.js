@@ -13,8 +13,9 @@ import { bridgeCentralMcpStdio } from "../dist/runtime/mcp-central-client.js";
 import { captureCentralAttachment } from "../dist/runtime/mcp-central-context.js";
 import { centralOperator } from "../dist/runtime/mcp-central-operator.js";
 import { ensureCentralForRoot } from "../dist/runtime/mcp-central-start.js";
-import { observeProcess } from "../dist/runtime/handover/admission.js";
-import { publishState } from "../dist/runtime/handover/state.js";
+import { currentIdentity, observeProcess } from "../dist/runtime/handover/admission.js";
+import { MAX_DEAD_OWNER_RELAUNCH_ATTEMPTS } from "../dist/runtime/handover/shim-bridge.js";
+import { publishState, readState, replaceState } from "../dist/runtime/handover/state.js";
 
 const linux = process.platform === "linux" ? { timeout: 90_000 } : { skip: "central MCP requires Linux /proc semantics" };
 const until = async (what, probe, timeoutMs = 40_000) => {
@@ -44,7 +45,7 @@ async function station() {
     return value.running === true && predicate(value) && value;
   });
   return { runtimeBase, launches, launch, status, ensures: () => ensures,
-    attach(session) {
+    attach(session, { ensure } = {}) {
       const stdin = new PassThrough(), stdout = new PassThrough(), abort = new AbortController(), frames = [];
       let buffer = "";
       stdout.on("data", chunk => {
@@ -55,7 +56,7 @@ async function station() {
       const running = bridgeCentralMcpStdio({ runtimeBase, workspaceRoot: workspace, stdin, stdout, signal: abort.signal,
         attachment: captureCentralAttachment(root, workspace, { host: "claude", "runtime-base": runtimeBase },
           { ...env, CLAUDE_CODE_SESSION_ID: session }),
-        ensure: async () => { ensures++; await launch(); } });
+        ensure: async () => { ensures++; if (ensure) return await ensure(); await launch(); } });
       send({ id: "init", method: "initialize", params: { protocolVersion: "2025-06-18" } });
       bridges.push(async () => { abort.abort(); stdin.end(); await running.catch(() => {}); });
       return { frames, send };
@@ -95,7 +96,104 @@ test("a dead owner under an operator pause is never relaunched", linux, async ()
       bridge.send({ id: ++id, method: "tools/call", params: { name: "h2a_discover_instances", arguments: {} } });
       return bridge.frames.some(frame => frame.error?.message === "deferred_paused");
     });
+    // During the backoff window immediately following deferred_paused, available()
+    // must keep returning deferred_paused instead of central_unavailable.
+    bridge.send({ id: "paused-during-backoff", method: "tools/call", params: { name: "h2a_discover_instances", arguments: {} } });
+    const duringBackoff = await until("paused call during backoff", async () =>
+      bridge.frames.find(frame => frame.id === "paused-during-backoff"));
+    assert.equal(duringBackoff.error?.message, "deferred_paused", "deferred_paused must persist across backoff");
     assert.equal(f.ensures(), 0, "the pause is checked before the launcher is asked");
     assert.deepEqual(f.launches, [first.pid]);
   } finally { await f.close(); }
+});
+
+test("a live startup reservation keeps other bridges from calling ensure()", linux, async () => {
+  const f = await station();
+  try {
+    const first = await f.launch(), bridge = f.attach("fixture-reserved");
+    await f.status(s => s.generation === first.generation && s.attachments === 1);
+    const slotPath = join(f.runtimeBase, "h2a-mcp-central", "startup-reservation.json");
+    const slot = readState(slotPath, "startupReservation");
+    assert.ok(slot, "launch() must leave startup-reservation.json");
+    replaceState(slotPath, { ...slot.value, revision: slot.value.revision + 1,
+      candidateIdentity: currentIdentity(), state: "STARTING" }, "startupReservation", slot);
+    await kill(first.pid);
+    let id = 0;
+    await until("the bridge to observe startup_reserved", async () => {
+      bridge.send({ id: ++id, method: "tools/call", params: { name: "h2a_discover_instances", arguments: {} } });
+      return bridge.frames.some(frame => frame.error?.message === "startup_reserved");
+    });
+    assert.equal(f.ensures(), 0, "ensure() must not be called while a live candidate holds startup-reservation.json");
+    assert.deepEqual(f.launches, [first.pid]);
+  } finally { await f.close(); }
+});
+
+test("a live but mute central (SIGSTOP) is never declared dead or relaunched", linux, async () => {
+  const f = await station();
+  let frozen = false;
+  try {
+    const first = await f.launch(), bridge = f.attach("fixture-muted");
+    await f.status(s => s.generation === first.generation && s.attachments === 1);
+    process.kill(first.pid, "SIGSTOP");
+    frozen = true;
+    bridge.send({ id: "mute-1", method: "tools/call",
+      params: { name: "h2a_discover_instances", arguments: {}, _meta: { deadline: Date.now() + 1_000 } } });
+    await until("first muted call error", async () => bridge.frames.find(frame => frame.id === "mute-1"));
+    // Let supervision run multiple ticks while ping (> 500 ms) and resume time out.
+    await delay(3_500);
+    bridge.send({ id: "mute-2", method: "tools/call",
+      params: { name: "h2a_discover_instances", arguments: {}, _meta: { deadline: Date.now() + 1_000 } } });
+    await until("second muted call error", async () => bridge.frames.find(frame => frame.id === "mute-2"));
+    assert.equal(f.ensures(), 0, "a live unresponsive central must never trigger ensure()");
+    assert.deepEqual(f.launches, [first.pid], "no replacement central may be launched");
+    const marker = JSON.parse(readFileSync(join(f.runtimeBase, "h2a-mcp-central", "marker.json"), "utf8"));
+    assert.equal(marker.generation, first.generation, "the same generation must be preserved");
+    assert.equal(marker.pid, first.pid);
+    process.kill(first.pid, "SIGCONT");
+    frozen = false;
+    const after = await f.status(s => s.generation === first.generation && s.attachments === 1);
+    assert.equal(after.pid, first.pid);
+    assert.equal(f.ensures(), 0);
+  } finally {
+    if (frozen) { try { process.kill(f.launches[0], "SIGCONT"); } catch { /* already gone */ } }
+    await f.close();
+  }
+});
+
+test("failing ensure() under N concurrent bridges enforces growing backoff and a strict cap", linux, async t => {
+  const f = await station();
+  try {
+    const first = await f.launch();
+    const sessions = ["fixture-fail-a", "fixture-fail-b", "fixture-fail-c"];
+    const attemptsBySession = new Map(sessions.map(session => [session, []]));
+    const bridges = sessions.map(session => f.attach(session, {
+      ensure: async () => {
+        attemptsBySession.get(session).push(Date.now());
+        throw new Error("fixture_relaunch_failed");
+      }
+    }));
+    await f.status(s => s.generation === first.generation && s.attachments === sessions.length);
+    // Deterministic jitter (0.25) keeps backoff boundaries clear of 1 s tick edges:
+    // fail 1 -> 625 ms (~1 s gap), fail 2 -> 1250 ms (~2 s gap), fail 3 -> capped (27 s passive watch).
+    t.mock.method(Math, "random", () => 0.25);
+    await kill(first.pid);
+    const cap = MAX_DEAD_OWNER_RELAUNCH_ATTEMPTS;
+    assert.equal(cap, 3, "MAX_DEAD_OWNER_RELAUNCH_ATTEMPTS must be 3");
+    await until("each bridge to reach the dead-owner relaunch cap", async () =>
+      sessions.every(session => attemptsBySession.get(session).length >= cap), 20_000);
+    // Wait past when an uncapped 4th attempt (~2.5 s -> 3 s tick) would fire,
+    // and also drive a downstream call to confirm passive watch does not re-enter ensure().
+    await delay(4_500);
+    bridges[0].send({ id: "after-cap", method: "tools/call", params: { name: "h2a_discover_instances", arguments: {} } });
+    await until("post-cap call error", async () => bridges[0].frames.find(frame => frame.id === "after-cap"));
+    for (const session of sessions) {
+      const timestamps = attemptsBySession.get(session);
+      assert.equal(timestamps.length, cap, `${session} must stop at exactly ${cap} relaunch attempts`);
+      const gap1 = timestamps[1] - timestamps[0];
+      const gap2 = timestamps[2] - timestamps[1];
+      assert.ok(gap1 >= 500, `${session} first backoff gap (${gap1} ms) must respect initial backoff`);
+      assert.ok(gap2 > gap1, `${session} backoff must grow between retries (${gap2} ms > ${gap1} ms)`);
+    }
+    assert.equal(f.ensures(), sessions.length * cap, "total ensure() calls must be strictly bounded by N * cap");
+  } finally { t.mock.restoreAll(); await f.close(); }
 });
