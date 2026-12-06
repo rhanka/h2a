@@ -16,3 +16,5 @@ Codex may expose `request_user_input_async` instead; use the variant actually av
 Offer clear choices and preserve native free-text input. Do not change modes or permissions to obtain a tool. A preference is not authorization; existing authorization remains valid. Continue independent work when the mode allows.
 
 For a decision with stakes, present a decision dossier with a diagram before the native question; never a bare text question or an unexplained option menu. If the native tool is unavailable, explain the limitation and leave the decision pending. Plain text is acceptable only for a low-stakes clarification when no native question tool is available.
+
+**Every dossier question is asked here too (penalty rule R3).** The dossier alone is not enough: after delivery, ask each question through this tool so the owner answers in one gesture. Put the recommended option first and label it as recommended. Record the owner's answer in Track; a card click or a copied `Réponse : D1 A · D2 B` line becomes a decision only through that record (R2).
