@@ -358,6 +358,14 @@ export {
   type ShareGateFailureReason
 } from "./share-allowlist.js";
 export {
+  denyAllRunnerAuthority,
+  askRunnerAuthority,
+  type RunnerAuthorityCheck,
+  type RunnerAuthorityDecision,
+  type RunnerAuthorityRefusal,
+  type RunnerAuthorityRequest
+} from "./runner-authority.js";
+export {
   SERVING_STATE_FILENAME,
   resolveShareServingStatePath,
   readRemoteControlServingState,
