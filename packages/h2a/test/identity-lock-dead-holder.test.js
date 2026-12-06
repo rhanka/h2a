@@ -156,24 +156,69 @@ test("a recycled pid (same pid, a different start time) is reclaimed", () => {
 });
 
 /**
- * The shape the field incident actually wedged on: the classifier cannot compare
- * the recorded start because the reader's CURRENT time namespace is unreadable,
- * so it answers undecidable and the wait used to run to the 20 s budget. The
- * waiter now proves the holder gone between two rounds and reclaims it.
+ * A LIVE holder whose record was written from ANOTHER time namespace is never
+ * reclaimed, however much its start looks "different".
+ *
+ * `time_namespaces(7)`: `/proc/<pid>/stat` field 22 is expressed in the READER's
+ * time namespace, so two processes living in different time namespaces read two
+ * different `proc:` values for the SAME live process. A recorded-vs-observed
+ * start difference therefore proves nothing unless BOTH values share one time
+ * base, which is exactly the condition `classifyIdentityLiveness` enforces. Any
+ * waiter-side shortcut that skips it declares a live holder dead and steals a
+ * fence someone is holding.
  */
-test("a waiter reclaims a holder it proved gone even when the start is undecidable", () => {
-  const dir = freshDir("waiter-gone");
+test("a LIVE holder recorded in another time namespace is never reclaimed", async () => {
+  const dir = freshDir("live-other-timens");
   const lockPath = join(dir, ".lock");
   try {
     writeLock(dir, v2Record({
       pid: process.pid,
       start: "proc:1",
-      // A DIFFERENT, well-formed time namespace: the classifier refuses to
-      // compare the starts, exactly as it does when the reader cannot read its own.
-      timeNs: "time:[4026531999]"
+      // Well formed, but not this reader's: the two `proc:` values live in
+      // different time bases and no start comparison is admissible.
+      timeNs: "time:[4026531999]",
+      at: Date.now() - 500
     }));
-    const value = withIdentityFenceSync(lockPath, (lease) => lease.recovered, { timeoutMs: 4000, pollMs: 20 });
-    assert.equal(value, true, "the waiter must not poll to the budget over a process it proved gone");
+    const observed = readFileSync(lockPath).toString();
+    await assert.rejects(
+      () => withIdentityFence(lockPath, () => "never", { timeoutMs: 300, pollMs: 20 }),
+      (error) => {
+        assert.equal(error.code, "identity_lock_busy",
+          "a live holder in another time namespace is a QUEUE, never a reclaim");
+        assert.equal(error.holderPid, process.pid);
+        return true;
+      }
+    );
+    assert.equal(readFileSync(lockPath).toString(), observed,
+      "the live holder's record is never touched");
+    noSuccDebris(dir);
+    assert.deepEqual(quarantinedArchives(dir, "cafe0123cafe0123cafe0123cafe0123"), [],
+      "no dead-holder archive is written for a live holder");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/**
+ * The same shape when the READER cannot read its own time namespace: the start
+ * values are not comparable either, so the classifier answers undecidable and
+ * the holder must still be treated as possibly-alive — never reclaimed on a
+ * start difference whose time base is unconfirmed.
+ */
+test("a holder whose start cannot be compared in this reader's time base is never reclaimed", async () => {
+  const dir = freshDir("undecidable-timens");
+  const lockPath = join(dir, ".lock");
+  try {
+    // A pid that is ALIVE (our own) and a start that differs: only a shared time
+    // base would make that a recycled pid, and here there is none.
+    writeLock(dir, v2Record({ pid: process.pid, start: "proc:1", timeNs: "time:[4026531999]" }));
+    const observed = readFileSync(lockPath).toString();
+    await assert.rejects(
+      () => withIdentityFence(lockPath, () => "never", { timeoutMs: 300, pollMs: 20 }),
+      (error) => error.code === "identity_lock_busy"
+    );
+    assert.equal(readFileSync(lockPath).toString(), observed);
+    noSuccDebris(dir);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

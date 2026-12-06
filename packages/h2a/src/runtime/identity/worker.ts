@@ -262,9 +262,13 @@ process.on("message", (raw: unknown) => {
     })
     .catch((err) => {
       const { cause, message } = classify(err);
+      // The typed diagnostic travels with the error, never re-derived: the
+      // crowded holder's pid and age are what makes `identity_lock_busy`
+      // actionable by the parent (and at the MCP surface).
       const diagnostic=(err as {diagnostic?:unknown})?.diagnostic;
       const safeMessage=message.replaceAll(req.request.root,'<store-root>').replace(/\/(?:[^\s,;:]+\/)+[^\s,;:]+/g,'<path>');
-      send({ kind: "identity_error", v: 1, cause, message:safeMessage, ...(diagnostic ? {diagnostic} : {}) });
+      send({ kind: "identity_error", v: 1, cause, message:safeMessage, ...(diagnostic ? {diagnostic} : {}),
+        ...(err instanceof IdentityLockBusyError ? { reasonCode: err.code, holderPid: err.holderPid, holderAgeMs: err.holderAgeMs } : {}) });
     })
     .finally(() => {
       // The worker's whole job is one resolution; exit so no orphan lingers to
