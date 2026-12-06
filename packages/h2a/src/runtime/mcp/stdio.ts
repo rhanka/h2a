@@ -1152,6 +1152,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     identityController = createIdentityController({
       request: options.identityRequest,
       ...(options.identityWorkerGate ? { workerGate: options.identityWorkerGate } : {}),
+      env: sessionEnv,
       ...(sessionEnv.H2A_IDENTITY_RETRY_MIN_MS !== undefined ? { retryMinIntervalMs: Number(sessionEnv.H2A_IDENTITY_RETRY_MIN_MS) } : {}),
       activate,
       ...(prepare ? { prepare } : {}),

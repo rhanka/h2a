@@ -90,7 +90,14 @@ export function identityCommitsFingerprint(root: string): string {
 }
 
 export type McpIdentityStatus =
-  | { state: "identity_disabled" }
+  | {
+      state: "identity_disabled";
+      /** Why identity is disabled, when the operator asked for it. */
+      reason?: "identity_worker_off";
+      message?: string;
+      /** An operator switch is never transient: clearing it is a human act. */
+      retryable?: false;
+    }
   | { state: "identity_pending"; attemptId: string; elapsedMs: number; timeoutMs: 20000; lastFailure?: unknown }
   | {
       state: "identity_ready";
@@ -246,6 +253,11 @@ export interface CreateIdentityControllerOptions<P = unknown> {
    * serves: the fan-out being bounded is the central's, not one attachment's.
    */
   readonly workerGate?: IdentityWorkerGate;
+  /**
+   * Environment carrying the kill switch (H2A_IDENTITY_WORKER=off). Read once,
+   * here. Defaults to the process environment; tests and the central pass theirs.
+   */
+  readonly env?: Readonly<Record<string, string | undefined>>;
 }
 
 /** Minimal handle over the identity worker child (real fork or test double). */
@@ -272,6 +284,33 @@ export type IdentityPhase = "registry_lock_wait" | "fence_wait" | "worker";
  * the contention and the memory. Setting 1 serialises every attachment.
  */
 export const DEFAULT_IDENTITY_WORKER_CONCURRENCY = 2;
+
+/**
+ * The kill switch for identity workers: H2A_IDENTITY_WORKER=off.
+ *
+ * A fork the operator refuses is worth more than a fork that fails later: a
+ * worker that is never spawned costs no heap, no lock wait and no deadline. The
+ * switch is therefore read ONCE, when the controller is built, and it stops the
+ * forks themselves — `start()` and `retry()` answer with a typed
+ * `identity_disabled` state instead of pretending to work.
+ */
+export const IDENTITY_WORKER_ENV = "H2A_IDENTITY_WORKER";
+const DISABLED_VALUES = new Set(["off", "0", "false", "no"]);
+
+export function identityWorkerDisabled(
+  env: Readonly<Record<string, string | undefined>> | undefined = process.env
+): boolean {
+  const raw = env?.[IDENTITY_WORKER_ENV];
+  return raw !== undefined && DISABLED_VALUES.has(raw.trim().toLowerCase());
+}
+
+/** The state a switched-off controller reports, and never leaves. */
+export const IDENTITY_WORKER_OFF_STATE: McpIdentityStatus = {
+  state: "identity_disabled",
+  reason: "identity_worker_off",
+  message: `${IDENTITY_WORKER_ENV}=off: no identity worker is forked for this connection; unset it and reconnect to acquire identity`,
+  retryable: false
+};
 
 function parseConcurrency(raw: string | undefined): number {
   const parsed = Number.parseInt(raw ?? "", 10);
@@ -498,7 +537,10 @@ export function createIdentityController<P = unknown>(
   let blockerChanged = false;
   let nextChangeCheckNs=0n;
 
-  let state: McpIdentityStatus = { state: "identity_disabled" };
+  // The kill switch is read once, at construction: a connection either may fork
+  // identity workers or it may not, for its whole life.
+  const workerOff = identityWorkerDisabled(options.env);
+  let state: McpIdentityStatus = workerOff ? IDENTITY_WORKER_OFF_STATE : { state: "identity_disabled" };
   let attemptId = "";
   let startedNs = 0n;
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
@@ -814,10 +856,15 @@ export function createIdentityController<P = unknown>(
       // Identity is NOT on the boot critical path (initialize/tools-list answer while
       // pending — the #249 fix); it starts once from inert.
       if (cancelled || state.state !== "identity_disabled") return;
+      // The operator switched identity workers off: never fork, never pretend.
+      if (workerOff) {
+        options.log?.(`identity worker disabled by ${IDENTITY_WORKER_ENV}=off; not forking`);
+        return;
+      }
       beginAttempt();
     },
     retry(): boolean {
-      if (cancelled) return false;
+      if (cancelled || workerOff) return false;
       // Only a TRANSIENT failure re-attempts; permanent stays terminal, pending/ready/disabled
       // never re-attempt here.
       if (state.state !== "identity_failed") return false;
