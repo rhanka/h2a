@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -72,8 +73,14 @@ function loadEntries(path: string): RegistryEntry[] {
  * assert the bare `h2a` command shape.
  */
 const ENTRY = "/opt/h2a/dist/index.js";
-const entryStart = `${ENTRY} enroll --hook claude-start`;
-const entryEnd = `${ENTRY} enroll --hook claude-end`;
+/**
+ * The installed command for an entry: THIS interpreter and the entry, each
+ * shell-quoted, followed by the event's literal argument tail. Only the two
+ * paths are quoted — a path with a space or a metacharacter must never split
+ * into two words or run a second command.
+ */
+const entryStart = hookCommandFor("SessionStart", ENTRY);
+const entryEnd = hookCommandFor("SessionEnd", ENTRY);
 
 describe("installClaudeHooks", () => {
   it("creates settings.json with both hooks when none exists (no backup)", () => {
@@ -189,7 +196,10 @@ describe("installClaudeHooks", () => {
     );
     expect(commands.length).toBeGreaterThan(0);
     for (const command of commands) {
-      expect(command?.startsWith("/")).toBe(true);
+      // The interpreter and the entry are both absolute and quoted, behind the
+      // `[ -r … ]` guard; the old unquoted `<entry> enroll …` would split on a
+      // space in the path.
+      expect(command).toContain(`then '${process.execPath}' '/`);
       expect(command).toContain("enroll --hook claude-");
       expect(command?.startsWith("h2a ")).toBe(false);
     }
@@ -220,8 +230,8 @@ describe("installClaudeHooks", () => {
     expect(moved.changed).toBe(true);
     expect(moved.installed).toEqual([]);
     const settings = readSettings();
-    expect(countCommand(settings, "SessionEnd", "/new/place/index.js enroll --hook claude-end")).toBe(1);
-    expect(countCommand(settings, "SessionEnd", "/old/place/index.js enroll --hook claude-end")).toBe(0);
+    expect(countCommand(settings, "SessionEnd", hookCommandFor("SessionEnd", "/new/place/index.js"))).toBe(1);
+    expect(countCommand(settings, "SessionEnd", hookCommandFor("SessionEnd", "/old/place/index.js"))).toBe(0);
   });
 
   it("fails silently with a logged reason when no entry can be resolved", () => {
@@ -247,17 +257,18 @@ describe("resolveHookEntryPath", () => {
     expect(resolveHookEntryPath(join(scratch, "index.js"))?.startsWith("/")).toBe(true);
   });
 
-  it("never returns a PATH shim named h2a", () => {
-    const shim = join(scratch, "h2a");
-    writeFileSync(shim, "#!/bin/sh\n", "utf8");
-    expect(resolveHookEntryPath(shim)).toBeUndefined();
+  it("refuses a non-file and an empty argv slot", () => {
+    mkdirSync(join(scratch, "adir"), { recursive: true });
+    expect(resolveHookEntryPath(join(scratch, "adir"))).toBeUndefined();
     // An explicit `undefined` selects the default (this process's own entry);
     // an EMPTY value is the "nothing to resolve" input.
     expect(resolveHookEntryPath("")).toBeUndefined();
   });
 
   it("keeps the hook's argument tail when an entry is substituted", () => {
-    expect(hookCommandFor("SessionEnd", "/abs/index.js")).toBe("/abs/index.js enroll --hook claude-end");
+    const command = hookCommandFor("SessionEnd", "/abs/index.js");
+    expect(command).toContain(`'${process.execPath}' '/abs/index.js' enroll --hook claude-end`);
+    expect(command).toContain("[ -r '/abs/index.js' ]");
     expect(hookCommandFor("SessionStart", undefined)).toBe(START_CMD);
   });
 });
@@ -549,5 +560,90 @@ describe("manualEnroll", () => {
       tool: "muse",
       source: "run",
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The installed hook must RUN from Claude Code's environment.
+//
+// Field incident: every SessionEnd printed `h2a: not found`. Claude Code runs a
+// hook from a restricted environment whose PATH lacks `~/.local/bin`, so a
+// command that relies on PATH (and even a shim named `h2a` there) is not found,
+// the shell answers 127, and the enrolment is silently lost. The entry must be
+// the ABSOLUTE script this process runs, executed by THIS interpreter, quoted
+// for the shell, and refusing anything outside a safe absolute list.
+// ---------------------------------------------------------------------------
+
+
+describe("hook entry resolution and command quoting", () => {
+  it("does NOT reject an installed command merely named h2a: it resolves the real file", () => {
+    const binDir = join(scratch, "bin");
+    mkdirSync(binDir, { recursive: true });
+    // The real install: ~/.local/bin/h2a -> ../lib/node_modules/@sentropic/h2a-cli/dist/index.js
+    const target = join(scratch, "index.js");
+    writeFileSync(target, "// entry\n", "utf8");
+    const shim = join(binDir, "h2a");
+    writeFileSync(shim, "#!/bin/sh\nexec node '" + target + "' \"$@\"\n", "utf8");
+    const resolved = resolveHookEntryPath(shim);
+    expect(resolved).toBeDefined();
+    expect(resolved).toBe(realpathSync(shim));
+    expect(resolved?.endsWith("index.js") || resolved?.endsWith("h2a")).toBe(true);
+  });
+
+  it("executes the entry with THIS interpreter, as a shell-quoted absolute argv", () => {
+    const command = hookCommandFor("SessionEnd", "/opt/h2a dir/dist/index.js");
+    // The entry is guarded, then run by THIS interpreter on a quoted absolute argv.
+    expect(command).toContain("[ -r '/opt/h2a dir/dist/index.js' ]");
+    expect(command).toContain(`'${process.execPath}' '/opt/h2a dir/dist/index.js' enroll --hook claude-end`);
+    // No bare `h2a` and no unquoted path a space would split.
+    expect(command.includes(" h2a ")).toBe(false);
+  });
+
+  it("refuses an entry outside the safe list instead of shell-interpolating it", () => {
+    const reasons: string[] = [];
+    installClaudeHooks(settingsPath, { entry: "/opt/h2a/bin;rm -rf /", warn: (line) => reasons.push(line) });
+    const settings = readSettings();
+    const command = (settings.hooks?.SessionEnd ?? []).flatMap((m) => (m.hooks ?? []).map((h) => h.command))[0];
+    expect(command).not.toContain("rm -rf");
+    expect(reasons.some((line) => line.includes("unsafe"))).toBe(true);
+  });
+
+  it("a missing entry exits 0 with a logged reason, never 127 (empty PATH)", () => {
+    const entry = join(scratch, "gone", "index.js");
+    const command = hookCommandFor("SessionEnd", entry);
+    const run = spawnSync(command, {
+      shell: true,
+      input: JSON.stringify({ session_id: "abc", cwd: "/home/u/src/projA" }),
+      env: { PATH: "", HOME: scratch, REMOTE_CLI_CONFIG_HOME: join(scratch, "home") },
+      encoding: "utf8"
+    });
+    expect(run.status).toBe(0);
+    expect(run.stderr).toContain("hook entry missing");
+    expect(run.status).not.toBe(127);
+  });
+
+  it("the resolved entry actually enrols through the hook with an EMPTY PATH", () => {
+    const home = join(scratch, "home");
+    mkdirSync(home, { recursive: true });
+    const settings = join(scratch, "settings.json");
+    // The REAL built entry, not this test file: node cannot execute a `.ts` path.
+    const result = installClaudeHooks(settings, { entry: join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "index.js") });
+    expect(result.changed).toBe(true);
+    const written = JSON.parse(readFileSync(settings, "utf8")) as Settings;
+    const command = (written.hooks?.SessionEnd ?? []).flatMap((m) => (m.hooks ?? []).map((h) => h.command))[0];
+    expect(command).toBeDefined();
+    // No PATH at all: only an absolute argv run by an absolute interpreter works.
+    const run = spawnSync(command!, {
+      shell: true,
+      input: JSON.stringify({ session_id: "abc-123", cwd: "/home/u/src/projA" }),
+      env: { PATH: "", HOME: home, REMOTE_CLI_CONFIG_HOME: home, H2A_SESSION_CLASS: "human" },
+      encoding: "utf8"
+    });
+    expect(run.status).toBe(0);
+    expect(run.stderr).not.toContain("not found");
+    const registry = join(home, ".config", "sentropic", "remote-cli", "registry.json");
+    const canonical = join(home, ".config", "sentropic", "h2a", "registry.json");
+    const file = existsSync(canonical) ? canonical : registry;
+    expect(readFileSync(file, "utf8")).toContain("abc-123");
   });
 });
