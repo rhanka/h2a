@@ -200,7 +200,7 @@ process.on("message", (raw: unknown) => {
   // the phase, so the sync staging fsync of a free lock cannot surface as
   // `registry_lock_wait` or overwrite a fence observation with `worker`.
   const contended = new Set<string>();
-  void observeLocks(event => {
+  const resolution = observeLocks(event => {
     if (event.event === 'wait') contended.add(event.lock);
     const next: IdentityPhase = event.event === 'wait'
       ? event.lock === 'registry' ? 'registry_lock_wait' : event.lock === 'identity' ? 'fence_wait' : phase
@@ -209,7 +209,8 @@ process.on("message", (raw: unknown) => {
     if (next === phase) return;
     phase = next;
     send({ kind: 'identity_phase', v: 1, phase });
-  }, resolveWithRetry)
+  }, resolveWithRetry);
+  void resolution
     .then((identity) => {
       send({
         kind: "identity_resolved",
@@ -273,6 +274,9 @@ process.on("disconnect", () => {
  * orphan, and it leaves at once. Overridable for tests only.
  */
 const PARENT_CHECK_MS = 1_000;
+// How long a cancelled resolution gets to finish its `finally` blocks and let
+// the locks go. Well inside the parent's own deadline, and only a backstop.
+const PARENT_GONE_GRACE_MS = 1_000;
 const parentPid = process.ppid;
 function parentGone(): boolean {
   if (process.ppid !== parentPid) return true;
@@ -289,6 +293,11 @@ const parentCheck = setInterval(() => {
   abort.abort("parent_gone");
   // Unref'd: this timer must never keep a finished worker alive by itself.
   process.stderr.write("identity worker: parent gone, exiting\n");
-  process.exit(0);
+  // Nothing is under a lock: the exit is immediate. A resolution already
+  // running is cancelled cooperatively — its `finally` must release
+  // `identity/.lock` and `registry/.lock` before this process goes away, so the
+  // exit is only a bounded backstop for a transaction that never yields.
+  if (!handled) process.exit(0);
+  setTimeout(() => process.exit(0), PARENT_GONE_GRACE_MS).unref?.();
 }, PARENT_CHECK_MS);
 parentCheck.unref?.();
