@@ -17,16 +17,22 @@ Do not duplicate `present-decision`'s owner-criteria table or self-audit here; f
 
 ## Owner penalty rules (MUST)
 
-The owner penalised the 05/12 delivery: « non conforme design system (diagrammes compris). pénalité de 1 à reporter à swarm dans la skill decision dossier. résultat : rien n'est sélectionnable, je ne peux pas répondre à ce dossier de façon fluide ». Four rules apply to every dossier from now on. Each one is a delivery blocker; a violated rule means no dossier is delivered.
+The owner penalised the 05/12 deliveries and added strict rules on 05/12 and 06/12. Seven rules (R1–R7) apply to every dossier from now on. Each one is a delivery blocker; a violated rule means no dossier is delivered.
 
 - **R1 — Focus builder only.** An owner dossier is never produced outside the Focus builder. If the builder refuses or is blocked, wait or fix the input (`h2a_focus_check` refusals, schema, scene). No hand-made HTML/SVG/Mermaid fallback, ever.
 - **R2 — The owner must be able to answer.** The delivered version offers selectable option cards and a copyable answer line (`Réponse : D1 A · D2 B`). A script-free static export is for reading only and never replaces the interactive Focus version: deliver both, and say which one records nothing.
 - **R3 — Ask natively too.** Every question is also asked through the host's native question tool (for example `AskUserQuestion` in Claude Code), recommended option first and labelled as recommended, so the owner answers in one gesture; the answer is recorded in track.
-- **R4 — Zoom check before delivery.** Inspect every diagram zoomed at 412 px width as well as in the overview: zones contain their cards and no text is clipped. A narrow-view overflow blocks delivery.
+- **R4 — Zoom check before delivery.** Inspect every diagram zoomed at 412 px width as well as in the overview: zones contain their cards and no text is clipped. A narrow-view overflow or geometry diagnostic blocks delivery.
+- **R5 — Focus publication with DS diagrams, selectable options and commentable anchored blocks.** A dossier published as an artifact must be a Focus publication (`h2a_focus_publish` / `h2a_focus_submit_build` with `publish`) with DS diagrams, selectable options and COMMENTABLE anchored blocks — never a hand-made artifact page.
+- **R6 — Card origin on every architecture card.** Every architecture card names its repository and package (`origin {repo, path}`, reflected in the card origin / footer).
+- **R7 — Non-empty kicker and subtitle/body on every R7 zone and card.** Every R7 card and zone requires non-empty `kicker` AND `subtitle`/`body` — for every zone container, `presentation.entities["entity:<zone>"].text = { kicker, title, subtitle }` (and `kicker`, `title`, `body` on every card) — else the build refuses with « R7 container occurrence:e.<zone> requires non-empty kicker and subtitle text ».
 
 ### Penalty log
 
-- **2026-12-05 — owner penalty (dossier of 05/12).** « non conforme design system (diagrammes compris). pénalité de 1 à reporter à swarm dans la skill decision dossier. résultat : rien n'est sélectionnable, je ne peux pas répondre à ce dossier de façon fluide ». Cause: the delivered dossier left the design-system builder on the diagram and on the answer surface. Owner outcome: penalised, nothing selectable, no fluid answer. Transfer to swarm: rules R1–R4 above bind every later dossier of this skill.
+- **2026-12-05 — owner penalty (1 point, R1–R4).** « non conforme design system (diagrammes compris). pénalité de 1 à reporter à swarm dans la skill decision dossier. résultat : rien n'est sélectionnable, je ne peux pas répondre à ce dossier de façon fluide ». Cause: the delivered dossier left the design-system builder on the diagram and on the answer surface. Owner outcome: penalised, nothing selectable, no fluid answer. Transfer to swarm: rules R1–R4 above bind every later dossier of this skill.
+- **2026-12-05 — owner penalty (+1 point, R5).** « https://claude.ai/artifact/LQBHoQ32fZ3x2jSutjDvfw c'est encore un decision dossier non conforme : 1 point additionnel de pénalité (diagramme, + non sélectionnable pour les choix, non commentables etc) ». Cause: hand-made claude.ai artifact page delivered outside the Focus publication path, without DS diagrams, selectable options, or commentable anchored blocks. Transfer to swarm: rule R5 above binds every published artifact.
+- **2026-12-05 — owner penalty (10 points).** « c'est quoi cette merde ultime : 10 points de penalité sur le decision dossier… ca devrait jamais arriver une telle merde ». Analysis: conductor wrote and published a hand-made 17-decision page; rules: a conductor never writes or publishes a decision page; a withdrawn dossier is taken out of reach.
+- **2026-12-06 — owner decision (R7).** Strict R7 presentation rule: every R7 card and zone must declare non-empty `kicker` and `subtitle`/`body` (`presentation.entities["entity:<zone>"].text = { kicker, title, subtitle }`); missing container text is a blocking build refusal.
 
 ## Write
 
@@ -95,9 +101,11 @@ The owner penalised the 05/12 delivery: « non conforme design system (diagramme
 - Put the first diagram before the first question. Place it first in `sections`
   or immediately after a single opening prose section.
 - Show components, architecture or deployment with `archimate@2` or
-  `generic@2`. Use `process@1` for supplementary workflows when the order
-  of steps matters. Focus refuses a decision dossier with a `process@1`
-  diagram unless the dossier also shows architecture.
+  `generic@2`. Use `sequence@1` for actor-to-actor exchanges, `state@1` for
+  lifecycles, `erd@1` for data models, and `process@1` only for supplementary
+  step workflows (never for components or actor-to-actor exchanges). Focus
+  refuses a decision dossier with a `process@1` diagram unless the dossier also
+  shows architecture.
 - In a portable `diagram` section, supply `kind`, `id`, `targetRef`, a one-sentence
   `alt`, and a diagram-core semantic document in `scene`. The Focus 0.6 inline
   envelope also requires `syntax: "mermaid"` and a non-empty `source`. Use a
@@ -117,10 +125,12 @@ The owner penalised the 05/12 delivery: « non conforme design system (diagramme
   A relation adds `endpoints` whose `role` and `target` follow its profile.
 - Use `generic@1` for nodes and explicit containers. A `contains` relation
   uses `parent` and `child`, and a `link` uses `source` and `target`.
-  Use `process@1` for steps and transitions, `erd@1` for tables and
-  relationships, and `generic@2` or `archimate@2` for architecture. The
-  architecture profiles can be combined and support optional
-  `diagram-presentation@2` and `ds-layout-hints@2` document extensions.
+  Use `sequence@1` for actor-to-actor exchanges, `state@1` for lifecycles,
+  `process@1` for step workflows, `erd@1` for tables and relationships, and
+  `generic@2` or `archimate@2` for architecture. The architecture profiles can
+  be combined and support `diagram-presentation@2` (non-empty `kicker` and
+  `subtitle` on every zone, `kicker` and `body` on every card) and
+  `ds-layout-hints@2` document extensions.
 - Follow the [diagram-core profiles](https://github.com/rhanka/sent-tech-design-system/tree/69769139/packages/diagram-core/src/profiles)
   for entity and relation types, endpoint roles, and typed attributes. Use
   `buildDossierViews` from `@sentropic/design-system-elements/dossier-views`
@@ -163,7 +173,66 @@ Use **MCP tools only** for every Focus, artifact, review, and coordination step.
   - **Decision dossier (v1, `1.2.0`):** `ref`, `subject`, `title`, `hash`, `cursor`, `readability` (`ownerRequestQuote` or `noOwnerRequest`, `stakes`, `stakesLevel`, `readingBudgetMinutes`, optional `glossary`), `sections` (`prose`, `question`, `optionSet`, `outcome`, `amendmentTrace`, `diagram`), `interactions: []`, `provenance` (`source`, `readAt`), `amendmentTrace: []`.
   - **Decision dossier with embedded evidence (v2, `2.2.0`):** same as v1 plus `schemaVersion: 2`, `sources[]` (base64 `data`, exact decoded `sha256` hex and byte `size`, frozen `origin`, plus `width`/`height`/`alt` for images), `citations[]`, `evidenceGroups[]`, and `annexes[]`.
   - **Informational report (`ReportDocument:1.1.0`):** `kind: "report"`, `schemaVersion: 2`, `sources`, `citations`, `evidenceGroups`, `annexes`, `interactions: []`, `readability`, and `sections` restricted strictly to `prose`, `diagram`, and `amendmentTrace` (no `question`, `optionSet`, or `outcome`).
-  - **Diagrams:** follow the diagram-core scene grammar above.
+  - **Diagrams:** follow the diagram-core scene grammar above and pick the profile from the table below (`@sentropic/design-system-elements@0.21.0`).
+
+#### Diagram profile table (`@sentropic/design-system-elements@0.21.0`)
+
+| Profile (`scene.profileRefs`) | Status | Use for | Rules |
+| --- | --- | --- | --- |
+| `generic@2` / `archimate@2` | **AVAILABLE** | Architecture, components, zones, deployment | R6 card `origin {repo, path}` (repo & package on every card); R7 non-empty `kicker` + `subtitle` on every zone and `kicker` + `body` on every card. |
+| `sequence@1` | **AVAILABLE** | Actor-to-actor exchanges, lifelines, sync/async/return messages, activations, alt/loop frames | Required for every actor-to-actor exchange. |
+| `state@1` | **AVAILABLE** | Lifecycle / finite-state machines (`initial`, `normal`, `final`, `composite` states, guarded transitions) | Preferred for state/lifecycle transitions. |
+| `erd@1` | **AVAILABLE** | Entity-relationship / data models (tables, PK/FK fields, cardinalities) | Accepts `erd@1` scenes or Mermaid `erDiagram`. |
+| `process@1` | **AVAILABLE (step workflows only)** | Sequential workflow steps performed by actors | **FORBIDDEN** for components (use `generic@2`/`archimate@2`) and **FORBIDDEN** for actor-to-actor exchanges (use `sequence@1`). Requires an architecture diagram in the same dossier. |
+| `dataflow@1` | **AVAILABLE** | Data-flow pipelines | Pipeline stages and data streams. |
+| `generic@1` | **AVAILABLE (legacy)** | Ecosystem macros (`ecosystem:overview`) and simple node/container graphs | No presentation/layout extensions. |
+
+#### R7-compliant `generic@2` scene example (kicker + subtitle on every zone, repo/package on every card)
+
+```json
+{
+  "documentId": "document:r7-example",
+  "schemaVersion": { "major": 1, "minor": 1 },
+  "revision": 0,
+  "profileRefs": ["generic@2"],
+  "typeDefinitions": {},
+  "entities": {
+    "entity:client": { "id": "entity:client", "profile": "generic@2", "type": "container", "attributes": { "name": { "kind": "text", "value": "Client" } } },
+    "entity:plateforme": { "id": "entity:plateforme", "profile": "generic@2", "type": "container", "attributes": { "name": { "kind": "text", "value": "Plateforme" } } },
+    "entity:stockage": { "id": "entity:stockage", "profile": "generic@2", "type": "container", "attributes": { "name": { "kind": "text", "value": "Stockage" } } },
+    "entity:ui": { "id": "entity:ui", "profile": "generic@2", "type": "node", "attributes": { "name": { "kind": "text", "value": "Navigateur" } } },
+    "entity:api": { "id": "entity:api", "profile": "generic@2", "type": "node", "attributes": { "name": { "kind": "text", "value": "Passerelle" } } },
+    "entity:db": { "id": "entity:db", "profile": "generic@2", "type": "node", "attributes": { "name": { "kind": "text", "value": "Registre" } } }
+  },
+  "relations": {
+    "relation:c1": { "id": "relation:c1", "profile": "generic@2", "type": "contains", "endpoints": [{ "role": "parent", "target": "entity:client" }, { "role": "child", "target": "entity:ui" }], "attributes": {} },
+    "relation:c2": { "id": "relation:c2", "profile": "generic@2", "type": "contains", "endpoints": [{ "role": "parent", "target": "entity:plateforme" }, { "role": "child", "target": "entity:api" }], "attributes": {} },
+    "relation:c3": { "id": "relation:c3", "profile": "generic@2", "type": "contains", "endpoints": [{ "role": "parent", "target": "entity:stockage" }, { "role": "child", "target": "entity:db" }], "attributes": {} },
+    "relation:l1": { "id": "relation:l1", "profile": "generic@2", "type": "link", "endpoints": [{ "role": "source", "target": "entity:ui" }, { "role": "target", "target": "entity:api" }], "attributes": { "label": { "kind": "text", "value": "appelle" } } },
+    "relation:l2": { "id": "relation:l2", "profile": "generic@2", "type": "link", "endpoints": [{ "role": "source", "target": "entity:api" }, { "role": "target", "target": "entity:db" }], "attributes": { "label": { "kind": "text", "value": "écrit" } } }
+  },
+  "ports": {},
+  "resources": {},
+  "extensions": [
+    {
+      "namespace": "sentropic:diagram-presentation",
+      "schemaVersion": "2",
+      "scope": { "kind": "document" },
+      "validation": "validated",
+      "contentHash": "fnv1a64:ec00898368d77936",
+      "source": "{\"anatomy\":\"v1\",\"entities\":{\"entity:client\":{\"text\":{\"kicker\":\"Zone\",\"title\":\"Client\",\"subtitle\":\"Poste utilisateur\"}},\"entity:plateforme\":{\"text\":{\"kicker\":\"Zone\",\"title\":\"Plateforme\",\"subtitle\":\"Services centraux\"}},\"entity:stockage\":{\"text\":{\"kicker\":\"Zone\",\"title\":\"Stockage\",\"subtitle\":\"Persistance locale\"}},\"entity:ui\":{\"anatomy\":\"v1\",\"icon\":\"web\",\"text\":{\"kicker\":\"Interface\",\"title\":\"Navigateur\",\"body\":\"Affiche le dossier\",\"footer\":\"sentropic · ui\"}},\"entity:api\":{\"anatomy\":\"v1\",\"icon\":\"api\",\"text\":{\"kicker\":\"Composant\",\"title\":\"Passerelle\",\"body\":\"Route les appels\",\"footer\":\"h2a · packages/h2a\"}},\"entity:db\":{\"anatomy\":\"v1\",\"icon\":\"db\",\"text\":{\"kicker\":\"Données\",\"title\":\"Registre\",\"body\":\"Stocke les révisions\",\"footer\":\"track · packages/track\"}}}}"
+    },
+    {
+      "namespace": "sentropic:ds-layout-hints",
+      "schemaVersion": "2",
+      "scope": { "kind": "document" },
+      "validation": "validated",
+      "contentHash": "fnv1a64:b3928514ba5b1826",
+      "source": "{\"vocabulary\":\"ds-layout-hints@2\",\"mode\":\"stage-columns\",\"grids\":{\"root\":{\"stage_columns\":[\"client\",\"plateforme\",\"stockage\"],\"transverse_bands\":[{\"id\":\"tier\",\"items\":[\"entity:client\",\"entity:plateforme\",\"entity:stockage\"]}],\"cells\":{\"entity:client\":{\"column\":\"client\"},\"entity:plateforme\":{\"column\":\"plateforme\"},\"entity:stockage\":{\"column\":\"stockage\"}}}}}"
+    }
+  ]
+}
+```
 
 ### 2. Validate through the gate
 
