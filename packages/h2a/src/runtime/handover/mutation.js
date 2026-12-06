@@ -19,6 +19,46 @@ export class MutationLockUnavailableError extends Error {
   }
 }
 
+/**
+ * A waiter exhausted its bounded budget while another process still holds the
+ * lock. Distinct from mutation_lock_unavailable, which means "refused at once"
+ * (nonBlocking, a queue slot taken, or a broken flock): this one is retryable
+ * once the named holder finishes, so a caller may wait and try its turn again.
+ */
+export class MutationLockBusyError extends Error {
+  /** @param {{ lockPath: string, holder?: unknown, waitedMs?: number }} details */
+  constructor({ lockPath, holder, waitedMs = 0 }) {
+    super(`mutation_lock_busy: ${lockPath} still held${holder ? ` by ${JSON.stringify(holder)}` : ''} after waiting ${waitedMs}ms`);
+    this.name = 'MutationLockBusyError';
+    this.code = 'mutation_lock_busy';
+    this.retrySafe = true;
+    this.lockPath = lockPath;
+    this.holder = holder ?? null;
+    this.waitedMs = waitedMs;
+  }
+}
+
+/** The kernel FLOCK holder of `lockPath` as read from /proc/locks, when visible. */
+export function mutationLockHolder(lockPath) {
+  let info;
+  try { info = fs.statSync(lockPath); } catch { return null; }
+  let locks;
+  try { locks = fs.readFileSync('/proc/locks', 'utf8'); } catch { return null; }
+  // Format: "19: FLOCK  ADVISORY  WRITE 1062904 fc:01:48112288 0 EOF".
+  // The device is major:minor in hex and the inode is decimal.
+  const dev = info.dev;
+  const device = `${(dev >> 8).toString(16).padStart(2, '0')}:${(dev & 0xff).toString(16).padStart(2, '0')}`;
+  for (const line of locks.split('\n')) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length < 6 || parts[1] !== 'FLOCK') continue;
+    if (parts[5] !== `${device}:${info.ino}`) continue;
+    const pid = Number.parseInt(parts[4], 10);
+    if (!Number.isSafeInteger(pid) || pid <= 0) continue;
+    return { pid, lockPath };
+  }
+  return null;
+}
+
 export function withoutLockOwnership(fn) {
   return lockOwnership.run(undefined, fn);
 }
@@ -29,6 +69,24 @@ export function withoutLockOwnership(fn) {
 // system paths, never from PATH. util-linux flock is a profile prerequisite;
 // refusal has no PID-lock fallback.
 export const MUTATION_FLOCK_TOOLS = Object.freeze(['/usr/bin/flock', '/bin/flock']);
+
+/**
+ * Wait budget for a caller that queues behind a live holder. A launch holds the
+ * lock across its reservation and the child spawn, which under load outlasts
+ * the 5 s default by a wide margin; the budget therefore starts generous and
+ * grows with the machine's 1-minute load. It stays bounded: an exhausted
+ * budget surfaces MutationLockBusyError naming the holder, never a silent
+ * start without the lock, and never a break of the live holder's lock.
+ */
+export const MUTATION_QUEUE_BUDGET_MS = 30_000;
+export const MUTATION_QUEUE_BUDGET_MAX_MS = 120_000;
+
+export function mutationQueueBudgetMs({ base = MUTATION_QUEUE_BUDGET_MS, max = MUTATION_QUEUE_BUDGET_MAX_MS } = {}) {
+  let load = 0;
+  try { load = Number.parseFloat(fs.readFileSync('/proc/loadavg', 'utf8').split(/\s+/)[0]); } catch { load = 0; }
+  const scaled = Number.isFinite(load) && load > 0 ? base * Math.min(4, 1 + load / 8) : base;
+  return Math.round(Math.min(max, Math.max(base, scaled)));
+}
 
 function isQualifiedFlockTool(candidate) {
   let tool, parent;
@@ -109,7 +167,7 @@ export function mutationLock(directory, fn, options = {}) {
   }
 }
 
-async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonBlocking = false, deadline: explicitDeadline } = {}) {
+async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonBlocking = false, deadline: explicitDeadline, queued = false } = {}) {
   privateDirectory(directory);
   assertLockOrder(directory, lockFile);
   const path = join(directory, lockFile);
@@ -117,7 +175,12 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
   if (store?.has(path)) {
     return { path, alreadyHeld: true, release() {} };
   }
-  const deadline = explicitDeadline ?? (performance.now() + timeoutMs);
+  const startedAt = performance.now();
+  const deadline = explicitDeadline ?? (startedAt + timeoutMs);
+  // A queued caller waited on purpose: its exhausted budget names the holder.
+  const budgetExhausted = () => queued
+    ? new MutationLockBusyError({ lockPath: path, holder: mutationLockHolder(path), waitedMs: Math.round(performance.now() - startedAt) })
+    : new MutationLockUnavailableError({ status: 1, signal: null });
   const prev = localQueues.get(path);
   if (nonBlocking && prev) {
     throw new MutationLockUnavailableError({ status: 1, signal: null });
@@ -152,12 +215,12 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
       ]);
       clearTimeout(timer);
       if (timedOut) {
-        throw new MutationLockUnavailableError({ status: 1, signal: null });
+        throw budgetExhausted();
       }
     }
     const remainingMs = deadline - performance.now();
     if (!nonBlocking && remainingMs <= 0) {
-      throw new MutationLockUnavailableError({ status: 1, signal: null });
+      throw budgetExhausted();
     }
     const remainingSec = Math.max(0.05, remainingMs / 1000).toFixed(3);
     fd = openPrivateLockFd(path);
@@ -184,6 +247,8 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
       child.once('exit', (status, signal) => finish({ status, signal, error: undefined }));
     });
     if (result.status !== 0) {
+      // An expired --timeout keeps a holder; a killed or failed flock proves nothing.
+      if (queued && !nonBlocking && result.signal === null && !result.error) throw budgetExhausted();
       throw new MutationLockUnavailableError(result);
     }
     const acquiredFd = fd;
@@ -208,12 +273,12 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
 }
 
 export async function mutationLockAsync(directory, fn, options = {}) {
-  const { timeoutMs = 5000, nonBlocking = false, lockFile = '.mutation.lock', bothLocks = false } = options;
+  const { timeoutMs = 5000, nonBlocking = false, lockFile = '.mutation.lock', bothLocks = false, queued = false } = options;
   if (bothLocks) {
     const deadline = performance.now() + timeoutMs;
-    const h1 = await acquireFlockFdAsync(directory, '.mutation.lock', { timeoutMs, nonBlocking, deadline });
+    const h1 = await acquireFlockFdAsync(directory, '.mutation.lock', { timeoutMs, nonBlocking, deadline, queued });
     try {
-      const h2 = await acquireFlockFdAsync(directory, '.presence.lock', { timeoutMs, nonBlocking, deadline });
+      const h2 = await acquireFlockFdAsync(directory, '.presence.lock', { timeoutMs, nonBlocking, deadline, queued });
       try {
         const nextMap = new Map(lockOwnership.getStore() ?? undefined);
         nextMap.set(h1.path, Symbol('.mutation.lock'));
@@ -228,7 +293,7 @@ export async function mutationLockAsync(directory, fn, options = {}) {
       h1.release();
     }
   }
-  const h = await acquireFlockFdAsync(directory, lockFile, { timeoutMs, nonBlocking });
+  const h = await acquireFlockFdAsync(directory, lockFile, { timeoutMs, nonBlocking, queued });
   try {
     if (h.alreadyHeld) {
       const value = fn();

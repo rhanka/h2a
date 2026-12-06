@@ -333,12 +333,12 @@ export class AttachmentParticipant {
       return withExecution(this.authority(operation), () => execute(enriched));
     });
   }
-  executeLaunchAsync(request, execute) {
+  executeLaunchAsync(request, execute, options) {
     return this.launches.launchAsync(request, enriched => {
       const memo = this.launches.memos().find(m => m.launchName === request.name);
       const operation = this.launches.operation(memo, 'child');
       return withExecution(this.authority(operation), () => execute(enriched));
-    });
+    }, options);
   }
   completeLaunch(request, result, record) {
     if (!request.delegation) return;

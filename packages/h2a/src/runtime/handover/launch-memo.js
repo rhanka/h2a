@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { digest } from './wire.js';
 import { readState, publishState, replaceState } from './state.js';
 import { ownerLiveness, currentIdentity } from './admission.js';
+import { mutationQueueBudgetMs } from './mutation.js';
 
 function isTerminalResult(result) {
   return ['started', 'stopped', 'not-started'].includes(result?.state) ||
@@ -99,7 +100,10 @@ export class LaunchJournal {
     // proven result with UNKNOWN. Reconciliation closes the remaining ledger.
     return result?.then ? result.then(finish, fail) : finish(result);
   }
-  async launchAsync(request, execute) {
+  async launchAsync(request, execute, options = {}) {
+    // A concurrent h2a_run queues behind the live holder instead of failing at
+    // once: the launch holds the lock across its reservation and the spawn.
+    const lockOptions = { timeoutMs: options.lockBudgetMs ?? mutationQueueBudgetMs(), queued: true };
     const reserved = await this.registry.withLockAsync(() => {
       if (!/^[A-Za-z0-9_-]{1,64}$/.test(request.name)) throw new Error('launch_name_invalid');
       const path = this.path(request.name), old = readState(path, 'launchMemo');
@@ -131,7 +135,7 @@ export class LaunchJournal {
       this.registry.recordLaunchMemo(path, launchingMemo);
       this.registry.bump();
       return { path, memo, secret };
-    });
+    }, lockOptions);
     if (reserved.existing) return this.result(reserved.existing);
     let spawnWrite = Promise.resolve();
     // The memo write below is best effort; the final memo still records the launcher.
@@ -170,7 +174,7 @@ export class LaunchJournal {
             // Terminal memo is already durable; reconciliation closes remaining ledger entries.
           }
           return terminal;
-        });
+        }, lockOptions);
       } catch (error) {
         if (persistedTerminal) return terminal;
         throw error;
