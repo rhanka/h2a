@@ -33,6 +33,7 @@ import {
   validateSessionTarget,
   type ExclusionsLocationOptions
 } from "./exclusions.js";
+import { isShareRevision } from "./authority-ids.js";
 import { isCanonicalCatalogueSid } from "./wire-ids.js";
 
 export const SHARE_MODE_OPT_IN = "opt-in" as const;
@@ -51,15 +52,9 @@ export interface StoredShareOptInEntry {
   readonly shareRevision: string;
 }
 
-/** 128 random bits, unpadded base64url: 22 characters, no `=` padding. */
-export const SHARE_REVISION_PATTERN = /^[A-Za-z0-9_-]{22}$/;
-
+/** Mint the 128-bit base64url revision of one successful opt-in. */
 export function mintShareRevision(): string {
   return randomBytes(16).toString("base64url");
-}
-
-export function isShareRevision(value: unknown): value is string {
-  return typeof value === "string" && SHARE_REVISION_PATTERN.test(value);
 }
 
 export interface StoredShareAllowlistFile {

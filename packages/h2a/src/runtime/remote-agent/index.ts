@@ -337,8 +337,6 @@ export {
   readShareOptIn,
   withShareGateDecision,
   mintShareRevision,
-  isShareRevision,
-  SHARE_REVISION_PATTERN,
   isShareOptedIn,
   isShareEntryOptedIn,
   validateAgainstAllowlist,
