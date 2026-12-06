@@ -25,7 +25,7 @@ import {
   setSessionExcludedAsync,
   validateSessionTarget
 } from "./exclusions.js";
-import { readLinkStatusFile, type TrunkLinkRefusal, type TrunkLinkStatus } from "./trunk-client.js";
+import { readLinkStatusFile, writeLinkStatusFile, type TrunkLinkRefusal, type TrunkLinkStatus } from "./trunk-client.js";
 
 export const REMOTE_CONTROL_VERBS = [
   "enrol",
@@ -109,6 +109,9 @@ export type RemoteControlResult =
       readonly excluded?: boolean;
       readonly link?: TrunkLinkStatus;
       readonly lastRefusal?: TrunkLinkRefusal;
+      readonly agentRunning?: boolean;
+      readonly alreadyRunning?: boolean;
+      readonly revokedOptIns?: number;
     }
   | { readonly ok: false; readonly verb: string; readonly reason: string; readonly message: string };
 
@@ -119,6 +122,12 @@ export interface RemoteControlRunOptions {
   readonly isInteractive?: boolean;
   readonly confirm?: string;
   readonly session?: string;
+  /** `up`: is the per-account agent already running? */
+  readonly isAgentRunning?: () => boolean;
+  /** `up`: start the agent; the returned pid is reported by `h2a remote status`. */
+  readonly startAgent?: () => { readonly ok: boolean; readonly pid?: number; readonly reason?: string };
+  /** `down`: stop the agent (the runner also stops the link). */
+  readonly stopAgent?: (reason: string) => boolean;
 }
 
 /**
@@ -198,6 +207,26 @@ export function runRemoteControlVerb(
   if (verb === "kill") {
     const killFlagFile = setRemoteControlKillFlag(options.root);
     return { ok: true, verb, state: "ok", killFlagFile };
+  }
+  if (verb === "up" || verb === "down") {
+    const reason = verb === "down" ? "down" : "up";
+    if (verb === "up" && (options.isAgentRunning?.() ?? false)) {
+      return { ok: true, verb, state: "ok", agentRunning: true, alreadyRunning: true };
+    }
+    const started = verb === "up" ? options.startAgent?.() : undefined;
+    if (started !== undefined && !started.ok) {
+      return {
+        ok: false,
+        verb,
+        reason: started.reason ?? "agent-start-failed",
+        message: `h2a remote up: agent start failed (${started.reason ?? "agent-start-failed"})`
+      };
+    }
+    if (verb === "down") {
+      options.stopAgent?.(reason);
+    }
+    writeLinkStatusFile(options.root, { state: "stopped", reason, updatedAt: Date.now() });
+    return { ok: true, verb, state: "ok", agentRunning: started !== undefined };
   }
   if (verb === "status") {
     const flag = readRemoteControlKillFlag(options.root);

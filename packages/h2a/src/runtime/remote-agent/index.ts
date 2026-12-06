@@ -358,3 +358,21 @@ export {
   type ShareRevocationControllerOptions,
   type RevokeSessionShareOptions
 } from "./share-revocation.js";
+export {
+  REMOTE_UP_ENROLMENT_ENV,
+  resolveRemoteUpPaths,
+  createEmptyCatalogueSource,
+  createRemoteUpRunner,
+  type RemoteUpEnrolment,
+  type RemoteUpPathsResult,
+  type RemoteUpPathsOptions,
+  type RemoteUpRunnerOptions,
+  type RemoteUpRunnerStatus,
+  type RemoteUpRunner
+} from "./up-runner.js";
+export {
+  createWebSocketTrunkConnector,
+  type WebSocketLike,
+  type WebSocketFactory,
+  type WebSocketTrunkConnectorOptions
+} from "./trunk-websocket.js";
