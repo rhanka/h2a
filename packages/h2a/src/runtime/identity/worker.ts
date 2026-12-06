@@ -260,3 +260,35 @@ process.on("disconnect", () => {
   abort.abort("disconnect");
   setTimeout(() => process.exit(0), 50).unref?.();
 });
+
+/**
+ * The central that forked this worker is the ONLY thing that ever waits for it.
+ * A channel event cannot cover every way that central can disappear: a parent
+ * killed mid-flight, a central blocked in synchronous work that never processes
+ * the channel, or a worker holding another live handle so the loop never drains.
+ * None of those emit anything this process can act on, and a reparented worker
+ * would sit inside the dead central's systemd scope forever, holding a full V8
+ * heap. So the pid is re-read periodically: a changed getppid (reparented to
+ * init or the user manager) or an unreachable parent means the worker is an
+ * orphan, and it leaves at once. Overridable for tests only.
+ */
+const PARENT_CHECK_MS = 1_000;
+const parentPid = process.ppid;
+function parentGone(): boolean {
+  if (process.ppid !== parentPid) return true;
+  try {
+    process.kill(parentPid, 0);
+    return false;
+  } catch (err) {
+    // EPERM: the pid exists and is not ours to signal any more — not an orphan.
+    return (err as NodeJS.ErrnoException).code === "ESRCH";
+  }
+}
+const parentCheck = setInterval(() => {
+  if (!parentGone()) return;
+  abort.abort("parent_gone");
+  // Unref'd: this timer must never keep a finished worker alive by itself.
+  process.stderr.write("identity worker: parent gone, exiting\n");
+  process.exit(0);
+}, PARENT_CHECK_MS);
+parentCheck.unref?.();
