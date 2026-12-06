@@ -25,7 +25,9 @@ export async function ensureCentralForRoot(root: string, paths: CentralMcpPathsO
   onSpawn?: (child: ChildProcess) => void;
   logPath?: () => string;
   env?: NodeJS.ProcessEnv;
-  probeOptions?: { now: () => number };
+  probeOptions?: { now?: () => number; pingTimeoutMs?: number; pingAttempts?: number; pingBackoffMs?: number;
+    startupGraceMs?: number; loadSource?: () => { oneMinute: number; cpuCount: number } | undefined };
+  evictionOptions?: Record<string, unknown>;
   scopeOptions?: { runBusctl: (args: string[], env: NodeJS.ProcessEnv) => Promise<unknown> };
 } = {}): Promise<CentralMcpMarker> {
   const { launchCentral } = await import("./handover/launch.js");
@@ -44,7 +46,8 @@ export async function ensureCentralForRoot(root: string, paths: CentralMcpPathsO
   const result = await launchCentral({ directory: markerDirectory(paths), root, installation,
     physicalPrefix: physicalPrefixForEntry(entry) ?? fileURLToPath(new URL("../../", import.meta.url)), fallbackEntry: entry,
     environment: { ...centralDaemonEnvironment(env), ...temporary, H2A_MCP_CENTRAL: "1", ...(endpoint ? { H2A_MCP_CENTRAL_ENDPOINT: endpoint } : {}) },
-    onSpawn: paths.onSpawn, logPath: paths.logPath, probeOptions: paths.probeOptions, scopeOptions: paths.scopeOptions });
+    onSpawn: paths.onSpawn, logPath: paths.logPath, probeOptions: paths.probeOptions,
+    evictionOptions: paths.evictionOptions, scopeOptions: paths.scopeOptions });
   return result.marker;
 }
 export async function ensureCentralForShim(defaultEnabled = false, paths: CentralMcpPathsOptions = {}): Promise<CentralMcpMarker> {

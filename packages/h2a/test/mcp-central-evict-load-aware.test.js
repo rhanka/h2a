@@ -1,0 +1,454 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import test from "node:test";
+
+import * as admission from "../dist/runtime/handover/admission.js";
+import { acquirePreclaim } from "../dist/runtime/handover/authority.js";
+import { establishWriterControl } from "../dist/runtime/handover/mutation.js";
+import { classifyDurableProcFrame } from "../dist/runtime/handover/proc-identity.js";
+import { publishState } from "../dist/runtime/handover/state.js";
+import { digest } from "../dist/runtime/handover/wire.js";
+
+const linux = process.platform === "linux" ? {} : { skip: "central MCP requires Linux /proc semantics" };
+
+function mkFixture(prefix = "h2a-central-evict-") {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  chmodSync(dir, 0o700);
+  const root = join(dir, "store");
+  const stateDir = join(dir, "runtime", "h2a-mcp-central");
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  chmodSync(root, 0o700);
+  chmodSync(stateDir, 0o700);
+  return {
+    dir,
+    root,
+    stateDir,
+    markerPath: join(stateDir, "marker.json"),
+    cleanup() { rmSync(dir, { recursive: true, force: true }); }
+  };
+}
+
+async function killSpawnedPid(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) return;
+  try { process.kill(pid, "SIGKILL"); } catch { /* already dead */ }
+  const deadline = Date.now() + 3_000;
+  while (Date.now() < deadline) {
+    if (admission.observeProcess(pid).absent) return;
+    await delay(25);
+  }
+}
+
+function spawnVictim() {
+  return spawn(process.execPath, ["-e", "setInterval(() => {}, 10000);"], { stdio: "ignore" });
+}
+
+/** Loopback owner whose ping answers after `delayMs` (900 ms = slow but alive). */
+async function startSlowPingOwner(generation, delayMs) {
+  const server = createHttpServer((req, res) => {
+    if (req.url !== "/_h2a-central/ping") { res.writeHead(404); res.end(); return; }
+    setTimeout(() => {
+      if (res.writableEnded || res.destroyed) return;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ generation }));
+    }, delayMs);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return {
+    endpoint: `http://127.0.0.1:${server.address().port}/mcp`,
+    close: () => new Promise(resolve => { server.closeAllConnections(); server.close(() => resolve()); })
+  };
+}
+
+/** Loopback owner that never answers the ping (freezes, then holds the socket). */
+async function startSilentPingOwner() {
+  const sockets = new Set();
+  const server = createHttpServer(() => { /* never respond */ });
+  server.on("connection", socket => { sockets.add(socket); socket.on("close", () => sockets.delete(socket)); });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return {
+    endpoint: `http://127.0.0.1:${server.address().port}/mcp`,
+    close: () => new Promise(resolve => {
+      for (const socket of sockets) socket.destroy();
+      server.closeAllConnections();
+      server.close(() => resolve());
+    })
+  };
+}
+
+async function mkAuthority(f) {
+  const frame = admission.currentIdentity();
+  const authority = await admission.prepareAuthority({
+    directory: f.stateDir,
+    root: f.root,
+    physicalPrefix: f.dir,
+    frame
+  });
+  establishWriterControl(f.root, authority.stateDirectory);
+  return { frame, authority };
+}
+
+function markerDoc({ authority, frame, victim, generation, endpoint, startedAtMs }) {
+  return {
+    schemaVersion: 2,
+    service: "h2a-mcp-central",
+    namespaceId: authority.domain.namespaceId,
+    stateDirectory: authority.stateDirectory,
+    prefixId: authority.domain.prefixId,
+    endpoint,
+    endpointMode: "discovered",
+    generation,
+    publicationEpoch: { bootId: frame.bootId, counter: 1 },
+    processIdentity: victim.identity,
+    predecessorGeneration: null,
+    root: authority.domain.canonicalRoot,
+    uid: process.getuid(),
+    pid: victim.pid,
+    startedAt: new Date(startedAtMs).toISOString(),
+    packageVersion: "0.98.11",
+    buildId: "test-build",
+    manifestDigest: digest({ test: 1 }),
+    protocol: 2,
+    handoverProtocol: 1,
+    handoverCapabilities: {
+      managedImage: false,
+      endpointPinned: false,
+      restrictions: [],
+      primitives: [],
+      attachTransfer: false,
+      liveCoordinator: false
+    },
+    mcpProtocolVersions: ["2025-06-18"],
+    descriptorDigest: digest({ tools: [] }),
+    contractDigest: digest({ tools: [] }),
+    state: "ready",
+    token: randomUUID(),
+    authKeyReference: authority.authKeyReference
+  };
+}
+
+test("load-aware probe: a live owner answering pings in 900 ms under high simulated load is not evicted", { ...linux, timeout: 60_000 }, async () => {
+  const f = mkFixture("h2a-evict-slow-");
+  const victim = spawnVictim();
+  const generation = randomUUID();
+  let owner;
+  try {
+    owner = await startSlowPingOwner(generation, 900);
+    const { frame, authority } = await mkAuthority(f);
+    const proc = admission.observeProcess(victim.pid);
+    assert.ok(Number.isSafeInteger(proc.startTime));
+    const victimRef = { pid: victim.pid, identity: { ...frame, pid: victim.pid, startTime: proc.startTime } };
+    const doc = markerDoc({ authority, frame, victim: victimRef, generation, endpoint: owner.endpoint, startedAtMs: Date.now() - 120_000 });
+    const observed = publishState(f.markerPath, doc, "marker");
+
+    // Simulated saturation: 16x the CPU count keeps the scaled timeout at 16x.
+    const loadSource = () => ({ oneMinute: 16 * 4, cpuCount: 4 });
+    const probe = await admission.probeOwnerHealth(f.markerPath, observed, authority, {
+      loadSource,
+      pingBackoffMs: 0,
+      now: () => Date.now()
+    });
+    assert.equal(probe.status, "healthy", `slow but live owner (900 ms) must be healthy under load 16, got ${probe.status}`);
+    assert.equal(probe.effective.pingTimeoutMs, 15_000, "load 16 must clamp the ping timeout to the 15 s ceiling");
+    assert.equal(probe.effective.pingAttempts, 4);
+    assert.equal(probe.effective.startupGraceMs, 20_000);
+    assert.equal(admission.ownerLiveness(doc, frame), "alive", "a healthy probe must never signal the owner");
+  } finally {
+    await owner?.close();
+    await killSpawnedPid(victim.pid);
+    f.cleanup();
+  }
+});
+
+test("load-aware probe: an owner that never answers pings is reported unresponsive (and then evicted)", { ...linux, timeout: 60_000 }, async () => {
+  const f = mkFixture("h2a-evict-silent-");
+  const victim = spawnVictim();
+  const generation = randomUUID();
+  const signals = [];
+  let owner;
+  try {
+    owner = await startSilentPingOwner();
+    const { frame, authority } = await mkAuthority(f);
+    const proc = admission.observeProcess(victim.pid);
+    const victimRef = { pid: victim.pid, identity: { ...frame, pid: victim.pid, startTime: proc.startTime } };
+    const doc = markerDoc({ authority, frame, victim: victimRef, generation, endpoint: owner.endpoint, startedAtMs: Date.now() - 120_000 });
+    const observed = publishState(f.markerPath, doc, "marker");
+
+    const loadSource = () => ({ oneMinute: 0, cpuCount: 4 });
+    const probe = await admission.probeOwnerHealth(f.markerPath, observed, authority, {
+      loadSource,
+      pingBackoffMs: 0,
+      now: () => Date.now()
+    });
+    assert.equal(probe.status, "unresponsive", "a silent owner with a live pid must be unresponsive, not starting/dead");
+    assert.equal(probe.effective.pingTimeoutMs, 3_000, "idle host keeps the 3 s base ping timeout");
+    assert.equal(probe.effective.pingAttempts, 4);
+
+    const lock = await acquirePreclaim(authority.domain, frame, authority.lockKey, classifyDurableProcFrame);
+    try {
+      const evicted = await admission.evictUnresponsiveOwnerLocked(authority, observed, {
+        alreadyProbed: true,
+        loadSource,
+        killProcess: (pid, sig) => { signals.push([pid, sig]); process.kill(pid, sig); }
+      });
+      assert.equal(evicted.evicted, true, `eviction must succeed, got ${JSON.stringify(evicted)}`);
+      assert.deepEqual(signals.map(([, sig]) => sig), ["SIGTERM"], "one SIGTERM, no SIGKILL needed");
+      assert.equal(admission.ownerLiveness(doc, frame), "dead", "victim must be dead after eviction");
+    } finally {
+      await lock.release();
+    }
+  } finally {
+    await owner?.close();
+    await killSpawnedPid(victim.pid);
+    f.cleanup();
+  }
+});
+
+test("load-aware probe: a just-started owner inside the grace window is not evicted", { ...linux, timeout: 30_000 }, async () => {
+  const f = mkFixture("h2a-evict-grace-");
+  const victim = spawnVictim();
+  const generation = randomUUID();
+  let owner;
+  try {
+    owner = await startSilentPingOwner();
+    const { frame, authority } = await mkAuthority(f);
+    const proc = admission.observeProcess(victim.pid);
+    const victimRef = { pid: victim.pid, identity: { ...frame, pid: victim.pid, startTime: proc.startTime } };
+    const startedAtMs = Date.now() - 8_000;
+    const doc = markerDoc({ authority, frame, victim: victimRef, generation, endpoint: owner.endpoint, startedAtMs });
+    const observed = publishState(f.markerPath, doc, "marker");
+
+    // An idle host with the wide defaults: 8 s < 20 s grace, so still starting.
+    const probe = await admission.probeOwnerHealth(f.markerPath, observed, authority, { loadSource: () => ({ oneMinute: 0, cpuCount: 4 }), pingBackoffMs: 0 });
+    assert.equal(probe.status, "starting", `an owner started 8 s ago must still be starting, got ${probe.status}`);
+    assert.equal(probe.effective.startupGraceMs, 20_000);
+
+    // Age the clock instead of waiting: past 20 s the same owner is unresponsive.
+    const aged = await admission.probeOwnerHealth(f.markerPath, observed, authority, {
+      loadSource: () => ({ oneMinute: 0, cpuCount: 4 }),
+      pingBackoffMs: 0,
+      now: () => startedAtMs + 21_000
+    });
+    assert.equal(aged.status, "unresponsive", "past the grace window the silent owner must be unresponsive");
+    assert.equal(admission.ownerLiveness(doc, frame), "alive", "a starting verdict must never signal the owner");
+  } finally {
+    await owner?.close();
+    await killSpawnedPid(victim.pid);
+    f.cleanup();
+  }
+});
+
+test("load-aware probe: the ping timeout scales by max(1, load/cpu) with the 15 s ceiling and reports the measured load", { ...linux, timeout: 15_000 }, async () => {
+  const cases = [
+    { load: 0, cpu: 4, expectedMs: 3_000, expectedLoad: 0, factor: 1 },
+    { load: 32, cpu: 4, expectedMs: 24_000, expectedLoad: 8, factor: 8 },
+    { load: 240, cpu: 4, expectedMs: 180_000, expectedLoad: 60, factor: 60 },
+    { load: 6, cpu: 8, expectedMs: 3_000, expectedLoad: 0.75, factor: 1 }
+  ];
+  for (const c of cases) {
+    const resolved = admission.resolvePingPolicy({ loadSource: () => ({ oneMinute: c.load, cpuCount: c.cpu }) });
+    assert.equal(resolved.basePingTimeoutMs, 3_000);
+    assert.equal(resolved.pingAttempts, 4);
+    assert.equal(resolved.startupGraceMs, 20_000);
+    assert.equal(resolved.factor, c.factor, `factor for load ${c.load} on ${c.cpu} cpus`);
+    assert.equal(resolved.pingTimeoutMs, c.expectedMs, `ping timeout for load ${c.load} on ${c.cpu} cpus`);
+    assert.equal(resolved.load, c.expectedLoad);
+  }
+  const saturated = admission.resolvePingPolicy({ loadSource: () => ({ oneMinute: 400, cpuCount: 4 }) });
+  assert.equal(saturated.pingTimeoutMs, 15_000, "the scaled timeout is clamped to the 15 s hard ceiling");
+  assert.equal(saturated.factor, 100);
+  const unknown = admission.resolvePingPolicy({ loadSource: () => null });
+  assert.equal(unknown.pingTimeoutMs, 3_000, "an unavailable load source falls back to the base timeout");
+  assert.equal(unknown.load, null);
+  // Explicit overrides still win over the load-scaled defaults (existing tests and CI rely on it).
+  const overridden = admission.resolvePingPolicy({
+    loadSource: () => ({ oneMinute: 32, cpuCount: 4 }),
+    pingTimeoutMs: 500,
+    pingAttempts: 2,
+    startupGraceMs: 200
+  });
+  assert.equal(overridden.pingTimeoutMs, 500);
+  assert.equal(overridden.pingAttempts, 2);
+  assert.equal(overridden.startupGraceMs, 200);
+  assert.equal(overridden.scaled, false);
+});
+
+test("eviction re-check: an owner whose generation changed is never signalled", { ...linux, timeout: 30_000 }, async () => {
+  const f = mkFixture("h2a-evict-gen-");
+  const victim = spawnVictim();
+  const generation = randomUUID();
+  const signals = [];
+  let owner;
+  try {
+    owner = await startSilentPingOwner();
+    const { frame, authority } = await mkAuthority(f);
+    const proc = admission.observeProcess(victim.pid);
+    const victimRef = { pid: victim.pid, identity: { ...frame, pid: victim.pid, startTime: proc.startTime } };
+    const doc = markerDoc({ authority, frame, victim: victimRef, generation, endpoint: owner.endpoint, startedAtMs: Date.now() - 120_000 });
+    const oldMarker = publishState(f.markerPath, doc, "marker");
+    // A successor takes the marker over between probe and eviction.
+    const successor = { ...doc, generation: randomUUID(), publicationEpoch: { bootId: frame.bootId, counter: 2 } };
+    publishState(f.markerPath, successor, "marker");
+
+    const lock = await acquirePreclaim(authority.domain, frame, authority.lockKey, classifyDurableProcFrame);
+    try {
+      const result = await admission.evictUnresponsiveOwnerLocked(authority, oldMarker, {
+        alreadyProbed: true,
+        killProcess: (pid, sig) => { signals.push([pid, sig]); process.kill(pid, sig); }
+      });
+      assert.equal(result.evicted, false);
+      assert.equal(result.reason, "generation_changed");
+      assert.deepEqual(signals, [], "no signal may be sent when the generation changed");
+      assert.equal(admission.ownerLiveness(doc, frame), "alive", "the old owner must survive a generation change");
+    } finally {
+      await lock.release();
+    }
+  } finally {
+    await owner?.close();
+    await killSpawnedPid(victim.pid);
+    f.cleanup();
+  }
+});
+
+test("eviction re-check: an owner that answered in the meantime is never signalled", { ...linux, timeout: 30_000 }, async () => {
+  const f = mkFixture("h2a-evict-late-");
+  const victim = spawnVictim();
+  const generation = randomUUID();
+  const signals = [];
+  let owner;
+  try {
+    // Unresponsive to the probe (1 s timeout), but answers the final liveness ping.
+    owner = await startSlowPingOwner(generation, 1_200);
+    const { frame, authority } = await mkAuthority(f);
+    const proc = admission.observeProcess(victim.pid);
+    const victimRef = { pid: victim.pid, identity: { ...frame, pid: victim.pid, startTime: proc.startTime } };
+    const doc = markerDoc({ authority, frame, victim: victimRef, generation, endpoint: owner.endpoint, startedAtMs: Date.now() - 120_000 });
+    const observed = publishState(f.markerPath, doc, "marker");
+
+    const probe = await admission.probeOwnerHealth(f.markerPath, observed, authority, {
+      pingTimeoutMs: 200,
+      pingAttempts: 1,
+      pingBackoffMs: 0,
+      loadSource: () => ({ oneMinute: 0, cpuCount: 4 })
+    });
+    assert.equal(probe.status, "unresponsive", "a 1.2 s answer exceeds a 200 ms probe timeout");
+
+    const lock = await acquirePreclaim(authority.domain, frame, authority.lockKey, classifyDurableProcFrame);
+    try {
+      const result = await admission.evictUnresponsiveOwnerLocked(authority, observed, {
+        alreadyProbed: true,
+        finalPingTimeoutMs: 3_000,
+        killProcess: (pid, sig) => { signals.push([pid, sig]); process.kill(pid, sig); }
+      });
+      assert.equal(result.evicted, false);
+      assert.equal(result.reason, "healthy", "a late answer before SIGTERM must cancel the eviction");
+      assert.deepEqual(signals, [], "no signal may be sent when the owner answered");
+      assert.equal(admission.ownerLiveness(doc, frame), "alive");
+    } finally {
+      await lock.release();
+    }
+  } finally {
+    await owner?.close();
+    await killSpawnedPid(victim.pid);
+    f.cleanup();
+  }
+});
+
+test("eviction re-check: a pid that is no longer live at signal time is never signalled", { ...linux, timeout: 30_000 }, async () => {
+  const f = mkFixture("h2a-evict-dead-");
+  const victim = spawnVictim();
+  const generation = randomUUID();
+  const signals = [];
+  let owner;
+  try {
+    owner = await startSilentPingOwner();
+    const { frame, authority } = await mkAuthority(f);
+    const proc = admission.observeProcess(victim.pid);
+    const victimRef = { pid: victim.pid, identity: { ...frame, pid: victim.pid, startTime: proc.startTime } };
+    const doc = markerDoc({ authority, frame, victim: victimRef, generation, endpoint: owner.endpoint, startedAtMs: Date.now() - 120_000 });
+    const observed = publishState(f.markerPath, doc, "marker");
+    // The owner exits on its own between probe and eviction: the marker still
+    // names it, but /proc no longer does.
+    victim.kill("SIGKILL");
+    await once(victim, "exit").catch(() => {});
+
+    const lock = await acquirePreclaim(authority.domain, frame, authority.lockKey, classifyDurableProcFrame);
+    try {
+      const result = await admission.evictUnresponsiveOwnerLocked(authority, observed, {
+        alreadyProbed: true,
+        killProcess: (pid, sig) => { signals.push([pid, sig]); process.kill(pid, sig); }
+      });
+      assert.equal(result.evicted, true);
+      assert.deepEqual(signals, [], "a dead pid is never signalled");
+      assert.equal(result.reason.startsWith("dead"), true, `reason must name the dead owner, got ${result.reason}`);
+      assert.equal(existsSync(f.markerPath), false, "the stale marker must be gone");
+    } finally {
+      await lock.release();
+    }
+  } finally {
+    await owner?.close();
+    await killSpawnedPid(victim.pid);
+    f.cleanup();
+  }
+});
+
+test("eviction line logs the measured load and the effective timeout", { ...linux, timeout: 30_000 }, async () => {
+  const f = mkFixture("h2a-evict-log-");
+  const victim = spawnVictim();
+  const generation = randomUUID();
+  const lines = [];
+  let owner;
+  try {
+    owner = await startSilentPingOwner();
+    const { frame, authority } = await mkAuthority(f);
+    const proc = admission.observeProcess(victim.pid);
+    const victimRef = { pid: victim.pid, identity: { ...frame, pid: victim.pid, startTime: proc.startTime } };
+    const doc = markerDoc({ authority, frame, victim: victimRef, generation, endpoint: owner.endpoint, startedAtMs: Date.now() - 120_000 });
+    const observed = publishState(f.markerPath, doc, "marker");
+
+    const lock = await acquirePreclaim(authority.domain, frame, authority.lockKey, classifyDurableProcFrame);
+    try {
+      const evicted = await admission.evictUnresponsiveOwnerLocked(authority, observed, {
+        alreadyProbed: true,
+        loadSource: () => ({ oneMinute: 48, cpuCount: 8 }),
+        writeStderr: (line) => { lines.push(line); }
+      });
+      assert.equal(evicted.evicted, true);
+    } finally {
+      await lock.release();
+    }
+    const line = lines.find(l => l.startsWith("h2a central: evicted unresponsive owner"));
+    assert.ok(line, `expected an eviction line, got ${JSON.stringify(lines)}`);
+    assert.match(line, /pid=\d+/);
+    assert.match(line, new RegExp(`generation=${generation}`));
+    assert.match(line, /load=48/, "the eviction line must carry the measured 1-minute load");
+    assert.match(line, /cpu=8/);
+    assert.match(line, /loadFactor=6/, "48 / 8 cpus = factor 6");
+    assert.match(line, /pingTimeoutMs=\d+/);
+    assert.match(line, /pingAttempts=4/);
+  } finally {
+    await owner?.close();
+    await killSpawnedPid(victim.pid);
+    f.cleanup();
+  }
+});
+
+test("resolvePingPolicy reads /proc/loadavg and the CPU count by default", { ...linux, timeout: 15_000 }, async () => {
+  const resolved = admission.resolvePingPolicy();
+  assert.equal(resolved.pingAttempts, 4);
+  assert.equal(resolved.startupGraceMs, 20_000);
+  assert.equal(resolved.basePingTimeoutMs, 3_000);
+  assert.equal(typeof resolved.load, "number", "the default load source reads the machine load");
+  assert.ok(resolved.load >= 0);
+  assert.ok(resolved.pingTimeoutMs >= 3_000 && resolved.pingTimeoutMs <= 15_000);
+  assert.equal(resolved.cpuCount, admission.readCpuCount());
+});

@@ -11,7 +11,8 @@ import {
   readMarkerObservation,
   probeOwnerHealth,
   evictUnresponsiveOwnerLocked,
-  centralMcpPing
+  centralMcpPing,
+  resolvePingPolicy
 } from './admission.js';
 import { acquirePreclaim } from './authority.js';
 import { classifyDurableProcFrame } from './proc-identity.js';
@@ -48,6 +49,8 @@ export async function launchCentral({ directory, root, installation, physicalPre
   const stateDirectory = authority.stateDirectory;
   const slotPath = join(stateDirectory, 'startup-reservation.json');
   const pingFn = probeOptions?.ping ?? centralMcpPing;
+  // Reuse ping and unresponsive verdict share one load-aware budget.
+  const pingPolicy = resolvePingPolicy(probeOptions);
   const observeMarkerUnlocked = () => {
     try { return readMarkerObservation(authority.domain.canonicalMarkerLocation); }
     catch (error) {
@@ -62,7 +65,7 @@ export async function launchCentral({ directory, root, installation, physicalPre
       throw new Error('foreign_installation_authority');
     }
     if (ownerLiveness(observed.value, identity) !== 'alive') return undefined;
-    const ping = await pingFn(observed.value.endpoint, probeOptions?.pingTimeoutMs ?? 500).catch(() => ({ kind: 'ambiguous' }));
+    const ping = await pingFn(observed.value.endpoint, pingPolicy.pingTimeoutMs).catch(() => ({ kind: 'ambiguous' }));
     return ping.kind === 'generation' && ping.generation === observed.value.generation
       ? { reused: true, marker: observed.value } : undefined;
   };
