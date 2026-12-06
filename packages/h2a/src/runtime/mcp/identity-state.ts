@@ -332,9 +332,13 @@ export interface IdentityWorkerRun {
  */
 export interface IdentityWorkerGate {
   readonly limit: number;
-  /** A slot is available and nothing is waiting: `acquire` can admit now. */
-  free(): boolean;
-  acquire(request: { abandon: boolean }): Promise<IdentityWorkerRun | undefined>;
+  /**
+   * Take a slot NOW, or nothing. The returned run is a REAL admission: it counts
+   * against the limit until `release`, exactly like an `acquire`. A caller that
+   * needs no queueing uses this and gets the same bookkeeping.
+   */
+  tryAcquire(): IdentityWorkerRun | undefined;
+  acquire(request: { isAbandoned: () => boolean }): Promise<IdentityWorkerRun | undefined>;
 }
 
 export function createIdentityWorkerGate(
@@ -342,36 +346,43 @@ export function createIdentityWorkerGate(
 ): IdentityWorkerGate {
   const limit = options.limit ?? parseConcurrency((options.env ?? process.env).H2A_IDENTITY_WORKER_CONCURRENCY);
   let live = 0;
-  const queue: Array<{ abandon: boolean; admit: (run: IdentityWorkerRun | undefined) => void }> = [];
+  const queue: Array<{ isAbandoned: () => boolean; admit: (run: IdentityWorkerRun | undefined) => void }> = [];
+
+  /** Admit one caller: bump `live` and hand back the one-shot release handle. */
+  const admit = (): IdentityWorkerRun => {
+    live += 1;
+    let released = false;
+    return {
+      release: () => {
+        // A double release would silently double the concurrency: refuse it.
+        if (released) return;
+        released = true;
+        live -= 1;
+        admitNext();
+      }
+    };
+  };
 
   const admitNext = (): void => {
     while (live < limit && queue.length > 0) {
       const next = queue.shift()!;
       // The attachment behind a queued request may be gone: start nothing for it.
-      if (next.abandon) { next.admit(undefined); continue; }
-      live += 1;
-      let released = false;
-      next.admit({
-        release: () => {
-          // A double release would silently double the concurrency: refuse it.
-          if (released) return;
-          released = true;
-          live -= 1;
-          admitNext();
-        }
-      });
+      if (next.isAbandoned()) { next.admit(undefined); continue; }
+      next.admit(admit());
     }
   };
 
-  /** True when a slot is free RIGHT NOW, so an admission needs no queueing. */
-  const free = (): boolean => live < limit && queue.length === 0;
-
   return {
     limit,
-    free,
+    tryAcquire() {
+      // Nothing is waiting, so a free slot is immediately this caller's: the
+      // FIFO order is not overtaken by a late synchronous request.
+      if (live >= limit || queue.length > 0) return undefined;
+      return admit();
+    },
     acquire(request) {
       return new Promise<IdentityWorkerRun | undefined>((resolve) => {
-        queue.push({ abandon: request.abandon, admit: resolve });
+        queue.push({ isAbandoned: request.isAbandoned, admit: resolve });
         admitNext();
       });
     }
@@ -779,12 +790,17 @@ export function createIdentityController<P = unknown>(
   function launchWorker(thisAttempt: string): void {
     // Synchronous admission when a slot is free: the caller of `beginAttempt`
     // observes a spawned worker in the same turn, as it did before the gate.
-    if (gate.free()) {
-      takeSlot(thisAttempt, undefined);
+    // The handle is a REAL admission (it counts against the limit), so the
+    // central's bound holds across every controller sharing this gate.
+    const immediate = gate.tryAcquire();
+    if (immediate) {
+      takeSlot(thisAttempt, immediate);
       forkAttempt(thisAttempt);
       return;
     }
-    void gate.acquire({ abandon: cancelled || attemptId !== thisAttempt }).then((run) => {
+    void gate.acquire({
+      isAbandoned: () => cancelled || terminal || attemptId !== thisAttempt
+    }).then((run) => {
       if (!run) return;
       // Superseded, cancelled or timed out while it waited: hand the slot back at
       // once instead of forking for a request nobody is waiting for any more.
@@ -795,11 +811,18 @@ export function createIdentityController<P = unknown>(
   }
 
   /** Record that `thisAttempt` now owns a slot; `releaseOf` frees it exactly once. */
-  function takeSlot(thisAttempt: string, run: IdentityWorkerRun | undefined): void {
-    held = {
-      attempt: thisAttempt,
-      release: () => run?.release("resolved")
-    };
+  function takeSlot(thisAttempt: string, run: IdentityWorkerRun): void {
+    // A superseded attempt can still be admitted after we already moved on: its
+    // slot must go back at once rather than be held by an attempt that is gone.
+    if (cancelled || terminal || attemptId !== thisAttempt) {
+      run.release("abandoned");
+      return;
+    }
+    // A retry admits its own slot before the previous attempt's is released (the
+    // old worker may still be winding down): one live slot per controller, so
+    // the one it no longer needs goes back HERE, not when `releaseOf` runs.
+    held?.release();
+    held = { attempt: thisAttempt, release: () => run.release("resolved") };
   }
 
   function forkAttempt(thisAttempt: string): void {
