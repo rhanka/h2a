@@ -37,16 +37,20 @@ function writeRegistry(entries: RegistryEntry[]): void {
 }
 
 it.each([false, true, "unknown"] as const)("should preserve a supplied native liveness verdict of %s in the run guard", async verdict => {
+  // Legacy row: a pid with no start-time anchor cannot be proven either way,
+  // so the injected HOST probe still decides.
   writeRegistry([entry({ kind: "local-native", convId: "native-conversation", tmuxSession: "h2a-native", pid: 424242 })]);
   const nativeSessionLiveness = vi.fn(() => verdict);
   expect(await guardConvWriters({ convId: "native-conversation", cwd: "/project", registryPath: regPath,
-    nativeSessionLiveness })).toBe(verdict === false);
+    pidAlive: () => true, nativeSessionLiveness })).toBe(verdict === false);
   expect(nativeSessionLiveness).toHaveBeenCalledExactlyOnceWith("h2a-native");
 });
 
 const NOW = "2026-06-07T10:00:00.000Z";
 
-it("should refuse a live native conversation owner even when its registry pid is absent", async () => {
+it("should only WARN on a live native host whose row records no agent pid (B3)", async () => {
+  // A native row with no agent pid cannot prove a writer: the pty host may be
+  // an empty shell, and refusing on it is exactly the B3 refusal.
   writeRegistry([entry({
     kind: "local-native",
     convId: "native-conversation",
@@ -57,9 +61,84 @@ it("should refuse a live native conversation owner even when its registry pid is
     convId: "native-conversation",
     cwd: "/project",
     registryPath: regPath,
+    pidAlive: () => true,
     nativeSessionLiveness,
-  })).toBe(false);
+  })).toBe(true);
   expect(nativeSessionLiveness).toHaveBeenCalledExactlyOnceWith("h2a-native");
+});
+
+describe("convOwners — a native row is its AGENT pid, not its pty host", () => {
+  const agentStart = 4242;
+  const row = (over: Partial<RegistryEntry> = {}) =>
+    writeRegistry([
+      entry({
+        id: "kvm",
+        label: "kvm",
+        kind: "local-native",
+        convId: "conv-1",
+        tmuxSession: "h2a-kvm",
+        pid: 3990933,
+        pidStartTime: agentStart,
+        pidBootId: "boot-a",
+        ...over,
+      }),
+    ]);
+  const probes = (over: {
+    pidAlive?: (pid: number) => boolean;
+    processStartTime?: (pid: number) => number | undefined;
+    bootId?: string;
+  } = {}) => ({
+    registryPath: regPath,
+    // The pty host is alive: it hosts an EMPTY shell after the agent died.
+    nativeSessionLiveness: () => true as const,
+    pidAlive: (pid: number) => pid === 3990933,
+    processStartTime: (pid: number) => (pid === 3990933 ? agentStart : undefined),
+    bootId: "boot-a",
+    ...over,
+  });
+
+  it("should NOT flag a native row whose pty host is alive but whose agent pid is dead", () => {
+    row();
+    const owners = convOwners("conv-1", probes({ pidAlive: () => false }));
+    expect(owners).toEqual([]);
+  });
+
+  it("should NOT flag a native row whose agent pid was recycled by another process", () => {
+    row();
+    const owners = convOwners("conv-1", probes({ processStartTime: () => agentStart + 99 }));
+    expect(owners).toEqual([]);
+  });
+
+  it("should NOT flag a native row recorded before the current boot", () => {
+    row();
+    const owners = convOwners("conv-1", probes({ bootId: "boot-b" }));
+    expect(owners).toEqual([]);
+  });
+
+  it("should flag a native row whose agent pid is alive and identical", () => {
+    row();
+    const owners = convOwners("conv-1", probes());
+    expect(owners).toHaveLength(1);
+    expect(owners[0]).toMatchObject({ where: "local", label: "kvm" });
+    expect(owners[0]!.detail).toContain("pid 3990933");
+    expect(owners[0]!.suspect).toBeUndefined();
+  });
+
+  it("should treat a native row with no recorded agent pid as a SUSPECT, not a hard writer", () => {
+    row({ pid: undefined, pidStartTime: undefined, pidBootId: undefined });
+    const owners = convOwners("conv-1", probes());
+    expect(owners).toHaveLength(1);
+    expect(owners[0]!.suspect).toBe(true);
+  });
+
+  it("should keep the host probe for a legacy pid with no start-time anchor", () => {
+    // A pid without its start-time cannot be told apart from a recycled one:
+    // it neither refuses on the pid nor silently disappears.
+    row({ pidStartTime: undefined, pidBootId: undefined });
+    const owners = convOwners("conv-1", probes());
+    expect(owners).toHaveLength(1);
+    expect(owners[0]!.detail).toContain("pid 3990933");
+  });
 });
 
 function entry(over: Partial<RegistryEntry>): RegistryEntry {
