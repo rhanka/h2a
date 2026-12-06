@@ -815,16 +815,62 @@ function headlessRunCompletion(value: Record<string, unknown>): Record<string, u
   return undefined;
 }
 
-/** Server lifetime registry: a caller cancellation never owns the runtime. */
+/**
+ * A launch name is immutable within a server lifetime: a second request for it
+ * with different arguments is refused. The message NAMES the launch and both
+ * briefs, because the bare code read like a broken name and hid the real
+ * refusal (a missing conductor) one step behind it.
+ */
+function launchArgumentsConflict(name: string, previous: H2aRunRequest, next: H2aRunRequest): Error {
+  const brief = (request: H2aRunRequest): string => {
+    const prompt = typeof request.prompt === "string" ? request.prompt.replace(/\s+/g, " ").trim() : "";
+    const excerpt = prompt.length > 80 ? `${prompt.slice(0, 80)}...` : prompt;
+    return excerpt.length > 0 ? `"${excerpt}"` : "(empty prompt)";
+  };
+  const differences = Object.keys({ ...previous, ...next })
+    .filter((key) => key !== "launchAuthority")
+    .filter((key) => argumentsDigest({ [key]: (previous as Record<string, unknown>)[key] }) !==
+      argumentsDigest({ [key]: (next as Record<string, unknown>)[key] }))
+    .sort()
+    .slice(0, 6);
+  return Object.assign(
+    new Error(
+      `launch_arguments_conflict: launch ${name} was already started with ${brief(previous)}; ` +
+      `it cannot be relaunched with ${brief(next)} (changed: ${differences.join(", ") || "unknown"}). ` +
+      "Choose another launch name to start a different run."
+    ),
+    { code: "launch_arguments_conflict", launchId: name, changed: differences }
+  );
+}
+
+/**
+ * Server lifetime registry: a caller cancellation never owns the runtime.
+ *
+ * `authorize` runs FIRST, on every call: a refusing delegation is the answer,
+ * even for a name this registry already holds. Ordering it after the
+ * name-conflict check reported a collision the caller could not fix while the
+ * actual blocker (no live conductor) stayed invisible.
+ */
 export function createH2aRunLauncher(
   execute: H2aRunExecutor = executeH2aRun,
   responseBudgetMs = 49_000,
   onCompleted?: (request: H2aRunRequest, result: Record<string, unknown>) => void | Promise<void>,
+  authorize?: (request: H2aRunRequest) => void,
 ): H2aRunExecutor {
   const launches = new Map<string, Record<string, unknown>>();
   const previousResults = new Map<string, Stats>();
   const argumentsByName = new Map<string, string>();
+  const requestsByName = new Map<string, H2aRunRequest>();
   return request => {
+    const refused = (error: unknown): Record<string, unknown> => ({
+      error: error instanceof Error ? error.message : String(error),
+      ...((error as { code?: string } | undefined)?.code ? { code: (error as { code: string }).code } : {}),
+      state: "not-started", launchId: request.name, retrySafe: false
+    });
+    // Authorization answers FIRST, before any name bookkeeping: a refusing
+    // delegation is the operator's verdict, never a launch-name collision.
+    try { authorize?.(request); }
+    catch (error) { return refused(error); }
     const agyHeadless = request.profile === "agy" && request.headless;
     const museHeadless = request.profile === "muse" && request.headless;
     const vibeHeadless = request.profile === "vibe" && request.headless;
@@ -833,7 +879,9 @@ export function createH2aRunLauncher(
     const digest = argumentsDigest(initialArguments);
     const existing = launches.get(request.name);
     if (existing) {
-      if (argumentsByName.get(request.name) !== digest) throw new Error("launch_arguments_conflict");
+      if (argumentsByName.get(request.name) !== digest) {
+        return refused(launchArgumentsConflict(request.name, requestsByName.get(request.name)!, request));
+      }
       // A run-once launch outlives the initial MCP response. Read its durable
       // completion on polling; never launch again or return stale "started".
       if (runOnceHeadless && existing.state === "started") {
@@ -863,6 +911,7 @@ export function createH2aRunLauncher(
       return existing;
     }
     argumentsByName.set(request.name, digest);
+    requestsByName.set(request.name, request);
     // Limits are known from the request alone, so they are on the very first
     // status a second call can observe, not only on the started receipt.
     const limits = vibeRunLimits(request);
