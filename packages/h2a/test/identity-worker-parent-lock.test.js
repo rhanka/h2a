@@ -72,6 +72,9 @@ function fixtures(t) {
     child.on("error", () => {});
     return child;
   };
+  // The worker this fixture's parent forks is a grandchild: tracked explicitly
+  // as soon as the fixture reports it, or an orphan would outlive the group.
+  const track = (pid) => { if (Number.isInteger(pid) && !pids.includes(pid)) pids.push(pid); };
   t.after(async () => {
     for (const pid of [...pids].reverse()) {
       // The group first (a parent and the fork it made share it), then the pid
@@ -83,7 +86,7 @@ function fixtures(t) {
     const survivors = pids.filter((pid) => !gone(pid));
     assert.deepEqual(survivors, [], `fixture pids must not survive the test: ${survivors.join(", ")}`);
   });
-  return { spawnTracked };
+  return { spawnTracked, track };
 }
 
 // The harness forbids work under the host's /tmp: the store lives in the
@@ -143,9 +146,12 @@ function fenceOwnerPid(root) {
 
 test("a worker cancelled by its parent's death releases the identity fence", { timeout: 90_000 }, async (t) => {
   const dir = storeRoot(t);
-  const { spawnTracked } = fixtures(t);
+  const { spawnTracked, track } = fixtures(t);
   // The parent forks the REAL worker, reports its pid, forwards our request, and
-  // then waits. It self-exits after 30 s, so even a hung run cannot leave it.
+  // then waits. Both carried a bounded, ref'd lifetime that expired MID-TEST on
+  // a loaded box, and an unref'd timer is no lifetime at all: the parent and the
+  // worker hold each other's IPC channel open instead, so the pair lives exactly
+  // as long as this case needs and dies with the `after` above.
   const script = `
     const { fork } = require('node:child_process');
     const child = fork(${JSON.stringify(WORKER)}, [], {
@@ -160,8 +166,6 @@ test("a worker cancelled by its parent's death releases the identity fence", { t
       if (m && (m.kind === 'identity_resolved' || m.kind === 'identity_error')) process.send({ kind: 'settled', m });
     });
     process.stdout.write(child.pid + '\\n');
-    setTimeout(() => process.exit(0), 30_000);
-    setInterval(() => {}, 1_000);
   `;
   const parent = spawnTracked(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "ignore", "ipc"] });
   const workerPid = await new Promise((resolve, reject) => {
@@ -170,7 +174,7 @@ test("a worker cancelled by its parent's death releases the identity fence", { t
     parent.stdout.on("data", (chunk) => {
       buf += String(chunk);
       const line = buf.split("\n")[0];
-      if (/^\d+$/.test(line ?? "")) { clearTimeout(timer); resolve(Number(line)); }
+      if (/^\d+$/.test(line ?? "")) { clearTimeout(timer); track(Number(line)); resolve(Number(line)); }
     });
     parent.on("exit", () => { clearTimeout(timer); reject(new Error("the parent exited before reporting a worker pid")); });
   });
