@@ -22,6 +22,8 @@ export type ProcEntry = {
   readonly cpuMs: number;
   /** /proc stat field 22: ticks since boot, preserved as a string. */
   readonly startTime: string;
+  /** /proc stat field 3. 'T' is a stopped (SIGSTOPped) process. */
+  readonly state?: string;
 };
 
 export type WorkerAttribution = {
@@ -88,16 +90,18 @@ export type ProcView = {
 export function parseProcStat(
   content: string,
   clockTicksPerSecond = DEFAULT_CLOCK_TICKS_PER_SECOND,
-): { readonly ppid: number; readonly cpuMs: number; readonly startTime: string } | undefined {
+): { readonly ppid: number; readonly cpuMs: number; readonly startTime: string; readonly state: string } | undefined {
   const close = content.lastIndexOf(")");
   if (close === -1) return undefined;
   const fields = content.slice(close + 1).trim().split(/\s+/);
   // After comm: [0]=state, [1]=ppid … [11]=utime, [12]=stime (procfs 3,4,14,15).
+  const state = fields[0] ?? "";
   const ppid = Number.parseInt(fields[1] ?? "", 10);
   const utime = Number.parseInt(fields[11] ?? "", 10);
   const stime = Number.parseInt(fields[12] ?? "", 10);
   const startTime = fields[19];
   if (
+    state === "" ||
     !Number.isInteger(ppid) ||
     !Number.isInteger(utime) ||
     !Number.isInteger(stime) ||
@@ -110,6 +114,7 @@ export function parseProcStat(
     ppid,
     cpuMs: ((utime + stime) / clockTicksPerSecond) * 1000,
     startTime,
+    state,
   };
 }
 
@@ -207,9 +212,50 @@ export function snapshotProc(deps: ProcReaderDeps): ProcEntry[] {
       ppid: parsed.ppid,
       cpuMs: parsed.cpuMs,
       startTime: parsed.startTime,
+      state: parsed.state,
     });
   }
   return entries;
+}
+
+/** /proc state letters that mean "stopped by a signal", not "running". */
+const STOPPED_STATES = new Set(["T", "t"]);
+
+/**
+ * Is the process tree rooted at `rootPid` suspended? A stopped process burns no
+ * CPU and writes no output by construction, so a supervisor that reads its
+ * silence as a stall kills a deliberately suspended run.
+ *
+ * ANY stopped member is enough to make the tree's silence untrustworthy: a
+ * SIGSTOP aimed at a process group stops the group leader while a descendant
+ * retargeted into its own group keeps its state, and vice versa. Requiring the
+ * whole tree to be stopped would miss exactly the case this guards.
+ * `undefined` means "cannot tell" — a tree we cannot observe is never assumed
+ * suspended, so an unreadable /proc still trips the ordinary watchdog.
+ */
+export function isTreeStopped(
+  rootPid: number,
+  deps: ProcReaderDeps,
+): boolean | undefined {
+  const entries = snapshotProc(deps);
+  if (!entries.some((entry) => entry.pid === rootPid)) return undefined;
+  const tree = new Set<number>([rootPid]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const entry of entries) {
+      if (tree.has(entry.pid) || !tree.has(entry.ppid)) continue;
+      tree.add(entry.pid);
+      grew = true;
+    }
+  }
+  let observed = false;
+  for (const entry of entries) {
+    if (!tree.has(entry.pid) || entry.state === undefined) continue;
+    observed = true;
+    if (STOPPED_STATES.has(entry.state)) return true;
+  }
+  return observed ? false : undefined;
 }
 
 const DEFAULT_BOOT_ID_READER = (): string | undefined => {

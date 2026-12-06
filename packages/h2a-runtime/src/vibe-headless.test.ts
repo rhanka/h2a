@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildVibeHeadlessArgs, createVibeIdleWatchdog, launchVibeHeadless, vibeTimeLimitSeconds } from "../dist/vibe-headless.js";
+import { buildVibeHeadlessArgs, createVibeIdleWatchdog, launchVibeHeadless, setVibeHeadlessSuspend, vibeTimeLimitSeconds } from "../dist/vibe-headless.js";
 
 let root: string;
 let checkout: string;
@@ -17,8 +17,9 @@ function git(...args: string[]) {
   return execFileSync("git", args, { cwd: checkout, stdio: "pipe" });
 }
 
-async function receipt(path: string) {
-  for (let attempt = 0; attempt < 160; attempt++) {
+async function receipt(path: string, budgetMs = 4000) {
+  const deadline = Date.now() + budgetMs;
+  while (Date.now() < deadline) {
     if (existsSync(path)) return JSON.parse(readFileSync(path, "utf8"));
     await delay(25);
   }
@@ -30,6 +31,36 @@ function fakeVibe(code: string) {
   mkdirSync(bin);
   writeFileSync(join(bin, "vibe"), `#!${process.execPath}\n${code}\n`, { mode: 0o700 });
   vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+}
+
+/** The live pid of a named descendant of `root`, once the kernel shows it. */
+async function waitForDescendant(root: number, name: string): Promise<number> {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    for (const pid of readProcTree(root)) {
+      try {
+        if (readFileSync(`/proc/${pid}/comm`, "utf8").trim() === name) return pid;
+      } catch { /* Exited between the listing and the read. */ }
+    }
+    await delay(50);
+  }
+  throw new Error(`No live ${name} under ${root}`);
+}
+
+function readProcTree(root: number): number[] {
+  const seen = new Set<number>([root]);
+  const pending = [root];
+  while (pending.length > 0) {
+    const pid = pending.pop()!;
+    let children = "";
+    try { children = readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8"); }
+    catch { continue; }
+    for (const child of children.trim().split(/\s+/).map(Number)) {
+      if (!Number.isSafeInteger(child) || seen.has(child)) continue;
+      seen.add(child);
+      pending.push(child);
+    }
+  }
+  return [...seen];
 }
 
 it.each(["deepseek-4.1-flash", "GLM"])("passes the exact model alias %s and keeps the prompt in a file", model => {
@@ -241,8 +272,88 @@ describe.runIf(process.platform === "linux")("delegated Vibe headless", () => {
     expect(await receipt(launch.result.path)).toMatchObject({ state: "done", idleTimeoutMs: 899_999 });
   });
 
-  it("refuses a worktree that already hosts a live session", async () => {
-    const occupied = { ...fixture(), liveSessions: () => ["sess:interactive-owner"] };
+  // Pause and resume are a supervisor capability, not a caller's signal: a tree
+  // that is merely SIGSTOPped keeps being timed and would be killed as a stall,
+  // and a budget that keeps running while suspended is a budget the owner was
+  // never given. These drive the real supervisor through its control file.
+  it("freezes the idle watchdog while the owner has paused the run", async () => {
+    const marker = join(root, "resumed.txt");
+    // The build is silent for far longer than its watchdog, then proves it ran.
+    fakeVibe(`
+      import { writeFileSync } from 'node:fs';
+      setTimeout(() => { writeFileSync(${JSON.stringify(marker)}, 'resumed'); console.log('finished'); }, 8000);
+    `);
+    const run = fixture(lane, "paused-watchdog");
+    const launch = await launchVibeHeadless({ ...run, idleTimeoutMs: 3000 }, authorize);
+    if (launch.state !== "started") throw new Error(launch.error);
+    // Pause well inside the watchdog delay, then hold the pause past it.
+    const paused = setVibeHeadlessSuspend(lane, run.name, true);
+    expect(paused.state).toBe("paused");
+    await delay(6000);
+    const stillRunning = !existsSync(launch.result.path);
+    setVibeHeadlessSuspend(lane, run.name, false);
+    // Silence far longer than the idle threshold must not be read as a stall.
+    expect(stillRunning).toBe(true);
+    expect(await receipt(launch.result.path, 30_000)).toMatchObject({ state: "done", exitCode: 0 });
+    expect(readFileSync(marker, "utf8")).toBe("resumed");
+    const record = JSON.parse(readFileSync(launch.result.path, "utf8"));
+    // The frozen time is reported, never charged to the run.
+    expect(record.pausedMs).toBeGreaterThanOrEqual(5000);
+    expect(record.pausedIntervals).toHaveLength(1);
+    expect(record.pausedIntervals[0]).toMatchObject({ from: expect.any(String), to: expect.any(String) });
+  }, 40_000);
+
+  it("does not let a suspended run outlive its total budget", async () => {
+    fakeVibe(`
+      import { appendFileSync } from 'node:fs';
+      setInterval(() => appendFileSync(${JSON.stringify(join(root, "kept.txt"))}, 'tick\\n'), 100);
+    `);
+    const run = fixture(lane, "paused-budget");
+    const launch = await launchVibeHeadless({ ...run, maxDurationMs: 4000, idleTimeoutMs: 60_000 }, authorize);
+    if (launch.state !== "started") throw new Error(launch.error);
+    setVibeHeadlessSuspend(lane, run.name, true);
+    // Twice the budget spent suspended: the run must still be alive.
+    await delay(8000);
+    expect(existsSync(launch.result.path)).toBe(false);
+    setVibeHeadlessSuspend(lane, run.name, false);
+    // Resumed, it still owes the budget it was given, measured on run time.
+    expect(await receipt(launch.result.path, 30_000)).toMatchObject({ state: "failed", code: "vibe-process-failed",
+      error: "Vibe stopped: time-limit (maxDurationMs=4000)" });
+  }, 60_000);
+
+  it("treats a kernel-suspended child tree as suspended, not as stalled", async () => {
+    // Silence until well past the suspension, then output: only a supervisor
+    // that reads the kernel's stop state can tell this from a stall.
+    fakeVibe(`
+      import { writeFileSync } from 'node:fs';
+      setTimeout(() => { writeFileSync(${JSON.stringify(join(root, "woke.txt"))}, 'ok'); console.log('done'); }, 12000);
+    `);
+    const run = fixture(lane, "external-sigstop");
+    const launch = await launchVibeHeadless({ ...run, idleTimeoutMs: 3000 }, authorize);
+    if (launch.state !== "started") throw new Error(launch.error);
+    // A bare SIGSTOP on the agent's own process group: no control file, no
+    // cooperation. The supervisor keeps running and must still read it right.
+    const supervisor = Number((launch.session as { pid?: number }).pid);
+    const vibePid = await waitForDescendant(supervisor, "vibe");
+    process.kill(-vibePid, "SIGSTOP");
+    await delay(6000);
+    process.kill(-vibePid, "SIGCONT");
+    // The watchdog reads /proc state, so the silence is not misread as a stall.
+    expect(await receipt(launch.result.path, 30_000)).toMatchObject({ state: "done", exitCode: 0 });
+    expect(readFileSync(join(root, "woke.txt"), "utf8")).toBe("ok");
+  }, 40_000);
+
+  it("reports a pause request on a finished run as a no-op", async () => {
+    fakeVibe("console.log('already finished');");
+    const run = fixture(lane, "pause-after-done");
+    const launch = await launchVibeHeadless(run, authorize);
+    if (launch.state !== "started") throw new Error(launch.error);
+    expect(await receipt(launch.result.path)).toMatchObject({ state: "done" });
+    expect(setVibeHeadlessSuspend(lane, run.name, true)).toMatchObject({ state: "done", paused: false });
+    expect(() => setVibeHeadlessSuspend(lane, "../escape", true)).toThrow(/valid run name/);
+  });
+
+  it("refuses a worktree that already hosts a live session", async () => {    const occupied = { ...fixture(), liveSessions: () => ["sess:interactive-owner"] };
     expect(await launchVibeHeadless(occupied, authorize)).toMatchObject({
       state: "not-started", error: expect.stringMatching(/already hosts a live session.*sess:interactive-owner/),
     });
