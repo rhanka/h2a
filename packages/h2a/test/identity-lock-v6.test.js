@@ -134,7 +134,7 @@ test('R2: nominal binding acquisition remains available with exclusive-create pu
 });
 test('R7: civil clock jumps cannot shorten or extend the monotone acquisition budget',async()=>{
  const x=setup('civil-clock');const now=Date.now;let count=0;try{writeLock(x.lock,rec());Date.now=()=>now()+(++count%2?100000:-100000);
-   const start=performance.now();await assert.rejects(()=>withIdentityFence(x.lock,()=>assert.fail('live lock'),{timeoutMs:100,pollMs:10}),{name:'LockTimeoutError'});assert.ok(performance.now()-start>=90);assert.ok(performance.now()-start<600);
+   const start=performance.now();await assert.rejects(()=>withIdentityFence(x.lock,()=>assert.fail('live lock'),{timeoutMs:100,pollMs:10}),e=>e.name==='LockTimeoutError'||e.code==='identity_lock_busy');assert.ok(performance.now()-start>=90);assert.ok(performance.now()-start<600);
  }finally{Date.now=now;clean(x);}
 });
 test('R3: inconsistent zombie stat/status observations never authorize retirement',async()=>{

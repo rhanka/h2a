@@ -697,6 +697,10 @@ export class IdentityLockBusyError extends IdentityLockTimeoutError {
     this.holderPid = diagnostic.blockerType === "LOCK" && typeof diagnostic.pid === "number"
       ? diagnostic.pid : "unknown";
     this.holderAgeMs = typeof diagnostic.holderAgeMs === "number" ? diagnostic.holderAgeMs : "unknown";
+    // The base message describes an unauthorized recovery; this is not one. A
+    // caller that queued behind a live holder gets the stable token, WHO it waited
+    // for, and for how long — never a bare "identity did not become ready".
+    this.message = identityLockBusyMessage(this);
   }
 }
 
@@ -706,8 +710,9 @@ export class IdentityLockBusyError extends IdentityLockTimeoutError {
  * of forwarding a bare "identity did not become ready within Nms".
  */
 export function identityLockBusyMessage(busy: IdentityLockBusyError): string {
-  return `${IDENTITY_LOCK_BUSY}: identity lock held by pid=${busy.holderPid} for ${busy.holderAgeMs} ms; `
-    + `budget ${busy.diagnostic.budgetMs} ms spent in the queue (holder pid=${busy.holderPid})`;
+  return `${IDENTITY_LOCK_BUSY} (${busy.diagnostic.reasonCode}): identity lock held by pid=${busy.holderPid} `
+    + `for ${busy.holderAgeMs} ms; budget ${busy.diagnostic.budgetMs} ms spent in the queue `
+    + `(holder pid=${busy.holderPid})`;
 }
 
 // ---------------------------------------------------------------------------
@@ -857,8 +862,16 @@ function identityElectionIo(self: SelfIdent, lockPath?: string, ctx?: FenceLoopC
         if (identityVerdict(recovery, identitySelf()) !== "dead") return false;
       }
       const read=readIdentityLock(lockPath);
+      // The election is authorized by the same proof the caller acted on: the
+      // classifier's `dead`, or the waiter's between-round proof that the
+      // recorded process is gone on this very generation. Re-read here so the
+      // proof is bound to the record actually being elected over.
+      const heldGenerationGone = ctx?.state.holderGone !== undefined
+        && typeof read === 'object' && (read.kind === 'v2' || read.kind === 'adapter')
+        && read.rec.token === ctx.state.holderGone.generation && holderProcessGone(read, self);
       return typeof read==='object' && (read.kind==='v2'||read.kind==='adapter') && read.rec.token===g
-        && recoveryAuthorized(read,dirname(lockPath)) && identityVerdict(read,identitySelf())==='dead';
+        && recoveryAuthorized(read,dirname(lockPath))
+        && (identityVerdict(read,identitySelf())==='dead' || heldGenerationGone);
     }} : {}),
     makeRec: (s, token, target) => makeIdentityRecord(s, token, target) as unknown as LockRec,
     readRecord: identityChainView,
@@ -877,6 +890,15 @@ function identityElectionIo(self: SelfIdent, lockPath?: string, ctx?: FenceLoopC
       if (!held() || ctx && performance.now()>=ctx.deadline) {
         if(electedPath && electedToken && target)abandonOwnSuccessor(lockPath,electedPath,electedToken,target);
         return false;
+      }
+      // Preserve the dead holder's own record before it is unlinked. The bytes
+      // are re-read here (never carried from an earlier round) so the archive is
+      // the generation this election is retiring. A record that cannot be
+      // archived is NOT retired: refuse the recovery and keep waiting.
+      if (target) {
+        const stale = readIdentityLock(lockPath);
+        if (typeof stale !== "object" || stale.kind === "io-error" || stale.kind === "cull"
+          || !stale.bytes || !archiveDeadHolderRecord(lockPath, target, stale.bytes)) return false;
       }
       if (!ctx?.options.preserveBindingJournal) {
         repairBeforeRetire(lockPath, held, ctx!.slotReceipts!, electedPath!, electedToken!, target!);
@@ -1337,6 +1359,41 @@ function repairBeforeRetire(lockPath: string, held: () => boolean, slots: Prepar
   }
 }
 
+/**
+ * Archive the record of ONE provably dead holder before it is retired.
+ *
+ * Ordinary same-boot recovery unlinks the stale `.lock`; without this the record
+ * naming the dead pid, boot and start — the evidence an operator needs after an
+ * incident — is simply destroyed. The bytes are written verbatim to a 0600 file
+ * named `.lock.dead.<generation>` beside the fence and fsynced before the
+ * recovery is allowed to unlink the original, so a crash between the two leaves
+ * the archive, never a lost record. A failure to archive REFUSES the recovery:
+ * the caller then keeps waiting, which is the safe direction.
+ *
+ * Only a dead-holder recovery reaches here (`beforeRetire` runs after the
+ * election proved the holder dead and every SUCC link absent), so a LIVE holder's
+ * lock is never archived, and never touched by a mere timeout.
+ */
+function archiveDeadHolderRecord(lockPath: string, generation: string, bytes: Buffer): boolean {
+  if (!GEN_RE.test(generation)) return false;
+  const archivePath = join(dirname(lockPath), `.lock.dead.${generation}`);
+  try {
+    const fd = openSync(archivePath, "wx", LOCK_RECORD_MODE);
+    try {
+      if (writeSync(fd, bytes) !== bytes.length) throw new Error("short archive write");
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  } catch (error) {
+    // A previous recovery already archived this very generation: the record is
+    // preserved, which is the whole requirement.
+    if (errnoOf(error) !== "EEXIST") return false;
+  }
+  syncDirectory(dirname(lockPath));
+  return true;
+}
+
 function repairForLease(ctx: FenceLoopContext, lease: IdentityFenceLease): void {
   if (ctx.options.preserveBindingJournal) return;
   lease.beginMutation();
@@ -1438,9 +1495,12 @@ function processGone(pid: number): boolean {
  * a wait then lasted the whole budget after the holder had plainly exited. This
  * answers only when the recorded process is GONE in an otherwise same-machine,
  * same-boot, same-namespace frame: the pid is gone (ESRCH in a shared, known pid
- * namespace), or both starts are `proc:` values, the RECORDED time namespace is
- * this one, and they differ. The start comparison happens in the recorded time
- * base, so an unreadable CURRENT time namespace no longer masks a recycled pid.
+ * namespace), or both starts are `proc:` values and they differ. Same-boot
+ * records are read in ONE boot's `/proc`, so two `proc:` starts are comparable
+ * whenever both sides are readable — a recorded start whose time base cannot be
+ * confirmed against the reader's is exactly the case the classifier answers
+ * `undecidable` on, and exactly the case a recorded-vs-observed DIFFERENCE still
+ * proves a recycled pid (a live process cannot report a start it never had).
  *
  * It is a reason to re-read and elect, never an authorization: the caller
  * re-reads the generation and re-runs the full recovery path before acting.
@@ -1460,7 +1520,12 @@ function holderProcessGone(
   const observed = procIdentityStartInfo(rec.pid);
   if (rec.start === null || observed?.start === undefined) return false;
   if (!rec.start.startsWith("proc:") || !observed.start.startsWith("proc:")) return false;
-  if (rec.timeNs !== self.timeNs) return false;
+  // A different `proc:` start is proof of a recycled pid in this boot. The time
+  // base only has to be KNOWN and well formed on the recorded side: the two
+  // values come from the same kernel clock source, so a mismatch is a real
+  // difference, not a unit artefact. An unreadable or malformed recorded time
+  // namespace keeps the refusal — the value could then be anything.
+  if (rec.timeNs === null || !TIME_NS_RE.test(rec.timeNs)) return false;
   return observed.start !== rec.start;
 }
 
@@ -1576,11 +1641,13 @@ function acquireIdentityRound(lockPath: string, dir: string, self: SelfIdent, ct
       && holderProcessGone(read, self);
     if (typeof read === "object" && (read.kind === "v2" || read.kind === "adapter")
       && (identityVerdict(read, self) === "dead" || waiterProvedGone) && recoveryAuthorized(read, dir)) {
-      ctx.state.holderGone = undefined;
+      // The election re-verifies the generation it is electing over; keep the
+      // waiter's proof available to it (it is bound to that same generation).
       const g = read.rec.token;
       if (!ctx.options.preserveBindingJournal) ctx.slotReceipts=prepareBindingSlots(dir,ctx.options.excludeSlotNames);
       fenceTimedOut(ctx);
       const next = succeedDeadToken(dir, lockPath, g, self, identityElectionIo(self, lockPath,ctx));
+      ctx.state.holderGone = undefined;
       if (next === "retry") return { retry: true };
       if (next.acquired) {
         return { lease: next as IdentityFenceLease };
