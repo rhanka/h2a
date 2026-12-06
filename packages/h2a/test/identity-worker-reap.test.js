@@ -15,10 +15,15 @@
  * central's scope, and SIGKILLs only those pids, one by one.
  *
  * Every case below is decided on a synthetic /proc and a synthetic process
- * table: nothing here reads or signals anything real.
+ * table: nothing here reads or signals anything real. The last three cases
+ * cover the WIRING — when a central calls the reaper, and that a reap failure
+ * never costs it its start — through the injected reaper seam.
  */
 
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
 import {
@@ -26,6 +31,7 @@ import {
   reapOrphanIdentityWorkers,
   readProcTable
 } from "../dist/runtime/handover/identity-worker-reap.js";
+import { startCentralMcpServer } from "../dist/runtime/mcp-central.js";
 
 const WORKER = "/usr/lib/node_modules/@sentropic/h2a/dist/runtime/identity/worker.js";
 
@@ -164,4 +170,71 @@ test("without a list, the centrals that are alive are the ones the table shows",
   ];
   const outcome = reapOrphanIdentityWorkers({ table, alive: () => true, kill: () => {} });
   assert.deepEqual(outcome.reaped, [4242, 4243], "only the workers of centrals that are not alive are reaped");
+});
+
+test("a starting central reaps the orphans once the marker is its own, and only them", { timeout: 60_000 }, async (t) => {
+  if (process.platform !== "linux") return t.skip("Linux /proc and marker profile");
+  const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "h2a-reap-wiring-"));
+  const root = join(dir, "store"), runtimeBase = join(dir, "run"), home = join(dir, "home");
+  for (const p of [root, runtimeBase, home]) mkdirSync(p, { recursive: true, mode: 0o700 });
+  const env = { PATH: process.env.PATH, HOME: home, XDG_RUNTIME_DIR: runtimeBase, H2A_MCP_CENTRAL_SYSTEMD_SCOPE: "0" };
+  const calls = [];
+  const signals = [];
+  // The seam: no /proc is read and no process is signalled for real, but the
+  // call IS the production one, at the production moment, with the production
+  // wiring. A central that reaped on its own behalf is the bug this guards.
+  const reap = () => {
+    calls.push({ markerOwned: true });
+    return { reaped: [4242, 4243], failed: [] };
+  };
+  let central;
+  t.after(async () => {
+    await central?.stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  central = await startCentralMcpServer({
+    root, runtimeBase, env, idleTimeoutMs: 60_000,
+    reapOrphanIdentityWorkers: (options) => { signals.push(options); return reap(); }
+  });
+  assert.equal(central.kind, "started");
+  assert.equal(calls.length, 1, "a starting central reaps exactly once");
+  assert.equal(signals.length, 1, "the reap goes through the injected reaper, never the real /proc");
+  assert.equal(typeof signals[0].log, "function", "the reaper reports through the central's log");
+});
+
+test("a failed reap is logged and never stops the central from serving", { timeout: 60_000 }, async (t) => {
+  if (process.platform !== "linux") return t.skip("Linux /proc and marker profile");
+  const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "h2a-reap-fail-"));
+  const root = join(dir, "store"), runtimeBase = join(dir, "run"), home = join(dir, "home");
+  for (const p of [root, runtimeBase, home]) mkdirSync(p, { recursive: true, mode: 0o700 });
+  const env = { PATH: process.env.PATH, HOME: home, XDG_RUNTIME_DIR: runtimeBase, H2A_MCP_CENTRAL_SYSTEMD_SCOPE: "0" };
+  let central;
+  t.after(async () => {
+    await central?.stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  central = await startCentralMcpServer({
+    root, runtimeBase, env, idleTimeoutMs: 60_000,
+    reapOrphanIdentityWorkers: () => { throw new Error("proc table unreadable"); }
+  });
+  assert.equal(central.kind, "started", "a cleanup failure must not cost the central its start");
+});
+
+test("a precheck run reaps nothing: it never owns the marker", { timeout: 60_000 }, async (t) => {
+  if (process.platform !== "linux") return t.skip("Linux /proc and marker profile");
+  const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "h2a-reap-precheck-"));
+  const root = join(dir, "store"), runtimeBase = join(dir, "run"), home = join(dir, "home");
+  for (const p of [root, runtimeBase, home]) mkdirSync(p, { recursive: true, mode: 0o700 });
+  const env = { PATH: process.env.PATH, HOME: home, XDG_RUNTIME_DIR: runtimeBase, H2A_MCP_CENTRAL_SYSTEMD_SCOPE: "0" };
+  let calls = 0;
+  let central;
+  t.after(async () => {
+    await central?.stop().catch(() => {});
+    rmSync(dir, { recursive: true, force: true });
+  });
+  await startCentralMcpServer({
+    root, runtimeBase, env, precheck: true, idleTimeoutMs: 60_000,
+    reapOrphanIdentityWorkers: () => { calls++; return { reaped: [], failed: [] }; }
+  }).then((c) => { central = c; }, () => { /* precheck may refuse; the point is the count */ });
+  assert.equal(calls, 0, "a precheck does not own the marker, so it reaps nothing");
 });

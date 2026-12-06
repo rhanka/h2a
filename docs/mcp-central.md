@@ -86,6 +86,37 @@ cap; any other value is ignored and the default applies. Each start writes the
 effective cap, and an ignored override, as a line of `mcp-central.log`. The
 supervised unit sets the same default through `NODE_OPTIONS`; override it in
 `central.env` together with `MemoryMax`.
+
+### Identity workers
+
+Each attachment asks the central for a resolved identity, and the central forks
+one worker (`runtime/identity/worker.js`) per request. Three settings bound that
+fan-out; all are read from the environment of the central.
+
+- `H2A_IDENTITY_WORKER=off` (also `0`, `false`, `no`) is the kill switch: the
+  central forks no worker at all and reports the typed `identity_disabled` state
+  with reason `identity_worker_off`, instead of retrying a fork that cannot
+  succeed. Add it to `central.env` for the supervised unit, or export it in the
+  environment that auto-starts the central.
+- `H2A_IDENTITY_WORKER_CONCURRENCY` (default `2`) caps how many workers run at
+  once for one central. Further requests queue FIFO inside their existing budget,
+  and a queued request whose attachment is already gone is dropped, not run.
+- A worker never outlives its central: IPC `disconnect` and a periodic parent-pid
+  check make it exit and release its lock as soon as the forking central
+  disappears.
+
+A central killed with `SIGKILL` cannot run that exit path, so it can leave workers
+behind, each holding a V8 heap in the dead central's scope. On startup, a central
+reaps those orphans and only those: it reads the process table, keeps the entries
+whose argv is the h2a `runtime/identity/worker.js` entrypoint under a `dist`
+directory *and* whose cgroup names a central scope carrying a GENUINE pid that is
+not alive, then sends `SIGKILL` to each kept pid individually. It never runs
+`systemctl stop`, never stops or signals a scope or a process group, and never
+touches another process in that scope: agent lanes (claude, codex, agy, muse,
+vibe) launched from inside a central scope live in that same scope, and stopping
+the scope killed four live lanes on 2025-06-12. A reap failure is logged to
+`mcp-central.log` and stderr and is never fatal.
+
 Prefix trust (`handover/upg-trust.js`) accepts `0775` owned by an exclusive User
 Private Group (UPG) while rejecting shared groups and world-writable modes (`0777`).
 
