@@ -566,7 +566,9 @@ export function createCatalogueProjector(
             presence: winner?.session,
             presenceFresh: winner?.fresh ?? false,
             instanceStatus,
-            socketPath: cur.socketPath
+            socketPath: cur.socketPath,
+            generation: cur.generation,
+            incarnation: cur.incarnation
           })
         );
       } else if (matches.length === 0 && liveRec) {
@@ -590,7 +592,9 @@ export function createCatalogueProjector(
             presence: winner?.session,
             presenceFresh: winner?.fresh ?? false,
             instanceStatus,
-            socketPath: liveRec.socketPath
+            socketPath: liveRec.socketPath,
+            generation: liveRec.generation,
+            incarnation: liveRec.incarnation
           })
         );
       } else if (matches.length === 0 && !liveRec && winner && winner.fresh) {

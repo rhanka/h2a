@@ -203,6 +203,10 @@ export interface CatalogueSessionRow {
   readonly operable: boolean;
   readonly excluded?: boolean;
   readonly operabilityReason?: CatalogueOperabilityReason;
+  /** Native terminal host generation; absent when the host never reported one. */
+  readonly generation?: string;
+  /** Per-PTY incarnation; an opt-in matches on the exact `(sid, generation, incarnation)`. */
+  readonly incarnation?: string;
 }
 
 export type CatalogueWireRow = Readonly<Record<string, unknown>>;

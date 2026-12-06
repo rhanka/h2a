@@ -1,0 +1,181 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync
+} from "node:fs";
+import { join, resolve } from "node:path";
+
+import {
+  projectCatalogueRow,
+  nativeCatalogueSid,
+  setSessionExcluded,
+  clearSessionExcluded,
+  readShareAllowlist,
+  resolveShareAllowlistFilePath,
+  setShareOptIn,
+  clearShareOptIn,
+  isShareOptedIn,
+  revokeAllShareOptIns,
+  validateAgainstAllowlist,
+  writeCatalogueIdsIndex
+} from "../dist/runtime/remote-agent/index.js";
+
+// RA-1 (BRIEF §5, r3b deltas): default-deny opt-in bound to the exact
+// (sid, hostGeneration, incarnation) triple, exclusions still deny, catalogue
+// rows and term.* carry generation/incarnation, mismatches answer
+// `stale-incarnation`. The r3b owner decision removes the isolation clause:
+// there is no `isolationArgvSha256` in an entry and no `refused-not-sandboxed`.
+
+function makeFixture() {
+  assert.ok(process.env.TMPDIR && resolve(process.env.TMPDIR) !== "/tmp", "Supply a disposable TMPDIR");
+  const base = mkdtempSync(join(process.env.TMPDIR, "ra1-"));
+  const root = join(base, "store");
+  const configHome = join(base, "config");
+  for (const dir of [root, configHome]) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const env = {
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    HOME: join(base, "home"),
+    TMPDIR: process.env.TMPDIR,
+    XDG_CONFIG_HOME: configHome,
+    H2A_ROOT: root,
+    H2A_REMOTE_CONTROL: "1",
+    H2A_TEST_FAKES: "1"
+  };
+  mkdirSync(env.HOME, { recursive: true, mode: 0o700 });
+  return { base, root, configHome, env, options: { root, configDir: configHome, env } };
+}
+
+function cleanup(fx) {
+  rmSync(fx.base, { recursive: true, force: true });
+}
+
+test("RA-1 opt-in: default-deny, exact triple match, exclusions still deny", () => {
+  const fx = makeFixture();
+  try {
+    const sid = nativeCatalogueSid("h2a-ra1-optin");
+    const triple = { sid, hostGeneration: "gen-1", incarnation: "inc-1" };
+
+    // Default-deny: with no allowlist file at all, nothing is shared.
+    const emptyRead = readShareAllowlist(fx.options);
+    assert.equal(emptyRead.ok, true);
+    assert.deepEqual(emptyRead.file.entries, []);
+    assert.equal(isShareOptedIn(emptyRead.file, triple), false);
+
+    // Opt-in creates a 0600 entry with exactly the documented fields.
+    const opted = setShareOptIn({ ...triple, ...fx.options, now: () => Date.parse("2026-12-06T10:00:00.000Z") });
+    assert.equal(opted.ok, true);
+    assert.equal(opted.entry.sid, sid);
+    assert.equal(opted.entry.hostGeneration, "gen-1");
+    assert.equal(opted.entry.incarnation, "inc-1");
+    assert.equal(opted.entry.optedInAt, "2026-12-06T10:00:00.000Z");
+    assert.equal("isolationArgvSha256" in opted.entry, false, "r3b: no isolation hash in an opt-in entry");
+
+    const allowlistPath = resolveShareAllowlistFilePath(fx.options);
+    assert.equal(statSync(allowlistPath).mode & 0o777, 0o600);
+    assert.equal(statSync(join(fx.configHome, "remote-control")).mode & 0o777, 0o700);
+
+    const stored = JSON.parse(readFileSync(allowlistPath, "utf8"));
+    assert.equal(stored.version, 1);
+    assert.equal(stored.entries.length, 1);
+    assert.deepEqual(Object.keys(stored.entries[0]).sort(), [
+      "hostGeneration",
+      "incarnation",
+      "optedInAt",
+      "sid"
+    ]);
+
+    // Exact triple matches; the same sid under a new incarnation or a new host
+    // generation does not (a restarted CLI, an exited PTY, a restarted host).
+    const read = readShareAllowlist(fx.options);
+    assert.equal(isShareOptedIn(read.file, triple), true);
+    assert.equal(isShareOptedIn(read.file, { ...triple, incarnation: "inc-2" }), false);
+    assert.equal(isShareOptedIn(read.file, { ...triple, hostGeneration: "gen-2" }), false);
+
+    // Mismatch answers `stale-incarnation`; match is allowed.
+    assert.deepEqual(validateAgainstAllowlist(read.file, triple), { allowed: true });
+    assert.deepEqual(validateAgainstAllowlist(read.file, { ...triple, incarnation: "inc-2" }), {
+      allowed: false,
+      reason: "stale-incarnation"
+    });
+    assert.deepEqual(validateAgainstAllowlist(read.file, { ...triple, hostGeneration: "gen-2" }), {
+      allowed: false,
+      reason: "stale-incarnation"
+    });
+
+    // Exclusions stay a deny: an excluded sid cannot be opted in.
+    writeCatalogueIdsIndex([sid], fx.options);
+    const excluded = setSessionExcluded(sid, fx.options);
+    assert.equal(excluded.ok, true);
+    const refused = setShareOptIn({ ...triple, ...fx.options });
+    assert.equal(refused.ok, false);
+    assert.equal(refused.reason, "excluded");
+
+    // `opt-in` mode is the default and an unavailable allowlist fails closed.
+    writeFileSync(allowlistPath, "{ not json", { mode: 0o600 });
+    const corrupt = readShareAllowlist(fx.options);
+    assert.equal(corrupt.ok, false);
+    assert.equal(corrupt.reason, "share-allowlist-unavailable");
+    const closed = validateAgainstAllowlist(null, triple);
+    assert.deepEqual(closed, { allowed: false, reason: "share-allowlist-unavailable" });
+
+    // revokeAll wipes every entry (used by `down` / `kill`).
+    writeFileSync(allowlistPath, JSON.stringify({ version: 1, entries: [opted.entry] }), { mode: 0o600 });
+    const revokedAll = revokeAllShareOptIns(fx.options);
+    assert.equal(revokedAll.ok, true);
+    assert.equal(readShareAllowlist(fx.options).file.entries.length, 0);
+
+    // Individual revoke removes the entry and is reported (lift the exclusion
+    // recorded above first: exclusions stay a deny).
+    assert.equal(clearSessionExcluded(sid, fx.options).ok, true);
+    const reOpted = setShareOptIn({ ...triple, ...fx.options });
+    assert.equal(reOpted.ok, true);
+    assert.equal(reOpted.replaced, false);
+    const cleared = clearShareOptIn(triple.sid, fx.options);
+    assert.equal(cleared.ok, true);
+    assert.equal(cleared.removed, true);
+    assert.equal(isShareOptedIn(readShareAllowlist(fx.options).file, triple), false);
+  } finally {
+    cleanup(fx);
+  }
+});
+
+test("RA-1 wire: catalogue rows carry generation and incarnation", () => {
+  const row = projectCatalogueRow(
+    {
+      sessionId: nativeCatalogueSid("h2a-ra1-wire"),
+      instance: "claude:ra1-wire:abcdef123456",
+      host: "claude",
+      name: "session-ra1-wire",
+      startedAt: "2026-12-06T10:00:00.000Z",
+      heartbeatAt: "2026-12-06T10:00:30.000Z",
+      state: "live",
+      interests: { scopes: [], negotiations: [] },
+      subscribedTopics: [],
+      workStatus: "working"
+    },
+    { hostKind: "native", operable: true, generation: "gen-9", incarnation: "inc-9" }
+  );
+  assert.equal(row.generation, "gen-9");
+  assert.equal(row.incarnation, "inc-9");
+  // Absent generation/incarnation stays absent: no fabricated value on a row
+  // the host never reported.
+  const bare = projectCatalogueRow(
+    {
+      sessionId: nativeCatalogueSid("h2a-ra1-bare"),
+      instance: "claude:ra1-bare:abcdef123456",
+      startedAt: "2026-12-06T10:00:00.000Z",
+      heartbeatAt: "2026-12-06T10:00:30.000Z",
+      state: "live",
+      interests: { scopes: [], negotiations: [] },
+      subscribedTopics: []
+    },
+    { hostKind: "native", operable: true }
+  );
+  assert.equal("generation" in bare, false);
+  assert.equal("incarnation" in bare, false);
+});
