@@ -99,7 +99,7 @@ const [__cliMod, __focusMod, __ptMod] = __needsNativeHandlers
   : [undefined, undefined, undefined] as const;
 const {
   cmdKeepalive, runCli, runCentralMcpConnect, runCentralMcpServe, runDriveServe,
-  runMcpServe, runRemoteSend, runRemoteServe, runMirrorServe, runMirrorPush,
+  runMcpServe, runRemoteSend, runRemoteServe, runRemoteSessionVerb, runMirrorServe, runMirrorPush,
   runCanevasServeCli, runTrackMcpServe, runDrumbeatRelanceInbox, runDrumbeatWatch,
   runLoopEngineCli, runSysmlVerify,
 } = (__cliMod ?? {}) as unknown as CliModule;
@@ -209,6 +209,17 @@ if (argv[0] === "__operator-break") {
   runAsync(
     "track-mcp",
     runTrackMcpServe(parseFlagsFrom(1), { stderr: process.stderr, signal: ac.signal })
+  );
+} else if (argv[0] === "remote" && (argv[1] === "off" || argv[1] === "on")) {
+  // `off`/`on` read the native inventory and wait for the local cleanup
+  // acknowledgement, so they run on this async branch instead of the
+  // synchronous `runCli` dispatcher.
+  runAsync(
+    `remote ${argv[1]}`,
+    runRemoteSessionVerb(argv[1] as "off" | "on", argv, parseFlagsFrom(2), {
+      stdout: process.stdout,
+      stderr: process.stderr
+    })
   );
 } else if (argv[0] === "remote" && argv[1] === "serve") {
   runAsync("remote serve", runRemoteServe(parseFlagsFrom(2)));

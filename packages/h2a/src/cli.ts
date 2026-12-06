@@ -210,7 +210,8 @@ import { isRemoteControlEnabled } from "./runtime/remote-agent/flag.js";
 import {
   isRemoteControlVerb,
   remoteControlUnknownMessage,
-  runRemoteControlVerb
+  runRemoteControlVerb,
+  runRemoteControlVerbAsync
 } from "./runtime/remote-agent/service.js";
 import {
   buildInstanceMirror,
@@ -2987,6 +2988,76 @@ export async function runCentralMcpConnect(
     io.stderr.write(`h2a mcp-central-connect: ${(error as Error).message}\n`);
     return 1;
   }
+}
+
+/**
+ * `h2a remote off <sid>` / `h2a remote on <sid>`: both read or wait for state
+ * the synchronous dispatcher cannot reach -- the native inventory that names
+ * the exact current identity, and the 500 ms local cleanup acknowledgement.
+ * They print the same JSON document as the synchronous verbs.
+ */
+export async function runRemoteSessionVerb(
+  verb: "off" | "on",
+  argv: readonly string[],
+  flags: Record<string, string> = {},
+  streams: { stdout: { write(chunk: string): unknown }; stderr: { write(chunk: string): unknown } } = {
+    stdout: process.stdout,
+    stderr: process.stderr
+  },
+  options?: { env?: Readonly<Record<string, string | undefined>> }
+): Promise<number> {
+  const tokens = argv.slice(2);
+  let root: string | undefined;
+  let confirm: string | undefined;
+  let session: string | undefined;
+  let parseError: string | undefined;
+  const positionals: string[] = [];
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i]!;
+    if (tok === "--root" || tok === "--confirm" || tok === "--session") {
+      const value = tokens[i + 1];
+      if (value === undefined || value.startsWith("-")) {
+        parseError ??= `invalid-session: missing value for ${tok}`;
+      } else {
+        if (tok === "--root") root = value;
+        else if (tok === "--confirm") confirm = value;
+        else session = value;
+        i += 1;
+      }
+    } else if (tok.startsWith("-")) {
+      parseError ??= `invalid-session: unknown option "${tok}"`;
+    } else {
+      positionals.push(tok);
+    }
+  }
+  if (parseError === undefined && positionals.length > 1) {
+    parseError = "invalid-session: exactly one session target is required";
+  }
+  if (parseError === undefined && positionals.length === 1 && session !== undefined) {
+    parseError = "invalid-session: positional <session> and --session are mutually exclusive";
+  }
+  const target = session ?? positionals[0];
+  if (parseError === undefined && (target === undefined || target.trim().length === 0)) {
+    parseError = "invalid-session: exactly one non-empty session target is required";
+  }
+  if (parseError !== undefined) {
+    streams.stderr.write(`h2a remote ${verb}: ${parseError}\n`);
+    return 1;
+  }
+
+  const result = await runRemoteControlVerbAsync(verb, {
+    root: root ?? flags["root"] ?? resolveRoot(flags, process.cwd),
+    ...(options?.env !== undefined ? { env: options.env } : {}),
+    ...(confirm !== undefined ? { confirm } : {}),
+    session: target!
+  });
+  if (!result.ok) {
+    streams.stderr.write(`${result.message}\n`);
+    return 1;
+  }
+  streams.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  return 0;
 }
 
 /**

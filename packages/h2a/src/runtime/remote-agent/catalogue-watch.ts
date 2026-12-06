@@ -28,10 +28,10 @@ import {
   isSidExcluded,
   linkExclusionAlias,
   readExclusions,
-  withExclusionShareAllowed,
   writeCatalogueIdsIndex,
   type ShareAllowedResult
 } from "./exclusions.js";
+import { readShareOptIn, withShareGateDecision } from "./share-allowlist.js";
 
 export const CATALOGUE_DEFAULT_POLL_INTERVAL_MS = 2_000 as const;
 export const CATALOGUE_DEFAULT_COALESCE_WINDOW_MS = 250 as const;
@@ -863,9 +863,33 @@ export function createCatalogueProjector(
     };
   }
 
+  /**
+   * The share gate the native host and the bridges call: the opt-in store is
+   * the authorization, exclusions stay an additional deny, and the caller's
+   * effect runs inside the same critical section as a revocation.
+   */
   function withShareAllowed(sid: string, enqueue: () => void): ShareAllowedResult {
     const aliases = sidAliases.get(sid) ?? [];
-    return withExclusionShareAllowed({ sid, aliases, configDir, env }, enqueue);
+    const identity = privateIndex.get(sid);
+    const entry = readShareOptIn({ sid, configDir, env });
+    // An entry that exists but names another generation or incarnation is
+    // stale; no entry at all is simply not shared.
+    if (entry !== undefined && identity !== undefined && identity.generation && identity.incarnation) {
+      if (entry.hostGeneration !== identity.generation || entry.incarnation !== identity.incarnation) {
+        return { allowed: false, reason: "stale-incarnation" };
+      }
+    }
+    return withShareGateDecision(
+      {
+        sid,
+        hostGeneration: entry?.hostGeneration ?? "",
+        incarnation: entry?.incarnation ?? "",
+        aliases,
+        configDir,
+        env
+      },
+      enqueue
+    );
   }
 
   function onUnavailable(callback: (event: CatalogueUnavailableEvent) => void): () => void {
