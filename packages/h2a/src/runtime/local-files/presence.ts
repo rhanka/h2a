@@ -64,6 +64,39 @@ function readKernelBootId(): string | undefined {
   }
 }
 
+/** The kernel writes boot ids (and every writer here copies them verbatim) as
+ * 8-4-4-4-12 lowercase hex digits; anything else proves nothing. */
+const WELL_FORMED_BOOT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+function isWellFormedBootId(value: unknown): value is string {
+  return typeof value === "string" && WELL_FORMED_BOOT_ID_RE.test(value);
+}
+
+/**
+ * True when a record names a boot that is not `current`. Both sides must be
+ * known and well-formed: an unknown reader epoch or a malformed stamp proves
+ * nothing, so the caller keeps its older rule instead of guessing death.
+ */
+function recordedUnderAnotherBoot(
+  recorded: string | undefined,
+  current: string | undefined,
+): boolean {
+  if (!isWellFormedBootId(recorded) || !isWellFormedBootId(current)) return false;
+  return recorded !== current;
+}
+
+/** System boot time in ms epoch (now minus `/proc/uptime`); undefined when the
+ * reader cannot prove it, which keeps the timestamp fallback out of force. */
+function readBootTimeMs(): number | undefined {
+  if (process.platform !== "linux") return undefined;
+  try {
+    const seconds = Number(readFileSync("/proc/uptime", "utf8").trim().split(/\s+/)[0]);
+    return Number.isFinite(seconds) && seconds > 0 ? Date.now() - seconds * 1000 : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Atomically write a session's presence file under `<root>/.h2a/presence/`.
  * Uses a temp file + rename so concurrent readers always see a complete
@@ -195,11 +228,62 @@ export interface ListPresenceOptions {
   readonly includeExpired?: boolean;
   /** Collect orphan temporary files (default true). Never deletes published presence. */
   readonly sweep?: boolean;
+  /**
+   * Kernel boot id the READER runs under (`readBootId`). undefined → read here,
+   * once per pass. A record written under another boot describes a process that
+   * cannot be running now (a reboot, an OOM kill before it), so it is dropped
+   * even when its pid was recycled by an unrelated process. Explicit `null`
+   * disables the proof (tests of the pre-boot rules, non-Linux hosts).
+   */
+  readonly bootId?: string | null | undefined;
+  /** System boot time in ms epoch (`readBootTimeMs`); same semantics as `bootId`. */
+  readonly bootTimeMs?: number | null | undefined;
 }
 
 export interface ListPresenceResult {
   readonly sessions: H2ASession[];
   readonly warnings: string[];
+}
+
+/** The epoch ONE presence pass judges records against (resolved once). */
+interface PresenceEpoch {
+  readonly bootId: string | undefined;
+  readonly bootTimeMs: number | undefined;
+}
+
+function resolvePresenceEpoch(options: ListPresenceOptions): PresenceEpoch {
+  const bootId = options.bootId === undefined ? readKernelBootId() : options.bootId ?? undefined;
+  const bootTimeMs =
+    options.bootTimeMs === undefined ? readBootTimeMs() : options.bootTimeMs ?? undefined;
+  return { bootId, bootTimeMs };
+}
+
+/**
+ * True when a presence record was written by a process that ended before this
+ * boot. Two proofs, strongest first:
+ *  - the record's `bootId` (stamped by `writePresence` at every write) differs
+ *    from the reader's — a recycled pid cannot revive it;
+ *  - the record carries no `bootId` (written before this field shipped): its
+ *    last liveness evidence (`heartbeatAt`, else `startedAt`) predates the
+ *    machine boot, so the process it names ended at the reboot.
+ *
+ * A MIRRORED record (`mirroredAt`) is exempt: its `pid` and its stamps are the
+ * ORIGIN's, judged by the origin's clock and boot, and its freshness is its
+ * heartbeat, exactly as before.
+ */
+export function presenceFromAnotherBoot(
+  session: H2ASession,
+  epoch: PresenceEpoch = resolvePresenceEpoch({}),
+): boolean {
+  if (session.mirroredAt !== undefined) return false;
+  if (isWellFormedBootId(session.bootId)) {
+    return recordedUnderAnotherBoot(session.bootId, epoch.bootId);
+  }
+  const bootTimeMs = epoch.bootTimeMs;
+  if (bootTimeMs === undefined || bootTimeMs <= 0) return false;
+  const observed = Date.parse(session.heartbeatAt ?? "") || Date.parse(session.startedAt ?? "");
+  if (Number.isNaN(observed) || observed === 0) return false;
+  return observed < bootTimeMs;
 }
 
 /**
@@ -228,6 +312,7 @@ export function listPresenceWithDiagnostics(
   const now = options.now ?? Date.now();
   if (options.sweep !== false) sweepOrphanFiles(paths.presence, "presence", now);
   const expiryMs = options.expiryMs ?? H2A_SESSION_DEFAULT_EXPIRY_MS;
+  const epoch = resolvePresenceEpoch(options);
   const all: H2ASession[] = [];
   for (const entry of entries) {
     if (!entry.endsWith(".json")) continue;
@@ -237,6 +322,9 @@ export function listPresenceWithDiagnostics(
       warnings.push(`presence ${entry} is malformed or unreadable`);
       continue;
     }
+    // A record of a previous boot describes a process that ended at (or
+    // before) the reboot. It is CLOSED: it stays out of every live listing.
+    if (presenceFromAnotherBoot(session, epoch)) continue;
     all.push(session);
   }
   if (options.includeExpired) return { sessions: all, warnings };
@@ -281,12 +369,23 @@ export function listRecipientEvidence(root: string) {
   return [...listRecipientHints(root), ...listPresence(root, { includeExpired: true, sweep: false })];
 }
 
-/** Fresh mirrored records carry remote PIDs. Probe only local owners. */
-export function hasLivePresenceOwner(session: H2ASession): boolean {
+/**
+ * Fresh mirrored records carry remote PIDs. Probe only local owners.
+ *
+ * A record of a PREVIOUS boot has no live owner whatever `kill(pid, 0)` says:
+ * the pid it names belongs to an epoch that ended, and a recycled pid would
+ * otherwise make a dead session read as live. Mirrored records keep their
+ * historical answer (their pid is the origin's).
+ */
+export function hasLivePresenceOwner(
+  session: H2ASession,
+  options: Pick<ListPresenceOptions, "bootId" | "bootTimeMs"> = {},
+): boolean {
   const cliPid = session.launchContext?.nativePty?.cliPid;
-  return session.mirroredAt !== undefined ||
-    (session.pid !== undefined && Number.isSafeInteger(session.pid) && defaultPidAlive(session.pid) &&
-      (cliPid === undefined || defaultPidAlive(cliPid)));
+  if (session.mirroredAt !== undefined) return true;
+  if (presenceFromAnotherBoot(session, resolvePresenceEpoch(options))) return false;
+  return session.pid !== undefined && Number.isSafeInteger(session.pid) && defaultPidAlive(session.pid) &&
+    (cliPid === undefined || defaultPidAlive(cliPid));
 }
 
 /**
@@ -441,7 +540,16 @@ export function reapAllDeadPresence(
 }
 
 type ReapedPresence = { sessionId: string; instance: string; pid: number };
-export type PresenceJanitorOptions = { limit?: number; budgetMs?: number; periodMs?: number; now?: () => number; isAlive?: (pid: number) => boolean };
+export type PresenceJanitorOptions = {
+  limit?: number;
+  budgetMs?: number;
+  periodMs?: number;
+  now?: () => number;
+  isAlive?: (pid: number) => boolean;
+  /** Reader epoch (see ListPresenceOptions); `null` disables the previous-boot proof. */
+  bootId?: string | null | undefined;
+  bootTimeMs?: number | null | undefined;
+};
 
 /**
  * One bounded janitor slice: examines at most `limit` (default 50) presence
@@ -463,11 +571,22 @@ export async function reapDeadPresenceBatch(
   }
   const start = after === undefined ? 0 : ids.findIndex((id) => id > after);
   const slice = start < 0 ? [] : ids.slice(start, start + limit);
+  const epoch = resolvePresenceEpoch({
+    ...(options.bootId !== undefined ? { bootId: options.bootId } : {}),
+    ...(options.bootTimeMs !== undefined ? { bootTimeMs: options.bootTimeMs } : {}),
+  });
   const dead = slice.flatMap((id) => {
     const session = readPresence(root, id);
     const pid = (session as { pid?: number } | undefined)?.pid;
+    if (!session) return [];
     // A mirrored presence carries a REMOTE pid: never probe it locally.
-    return session && session.mirroredAt === undefined && typeof pid === "number" && !isAlive(pid) ? [{ id, session, pid }] : [];
+    if (session.mirroredAt !== undefined) return [];
+    // A record of a previous boot is dead even when its pid was recycled by a
+    // live process: `isAlive` would otherwise keep it forever.
+    if (presenceFromAnotherBoot(session, epoch)) {
+      return typeof pid === "number" ? [{ id, session, pid }] : [];
+    }
+    return typeof pid === "number" && !isAlive(pid) ? [{ id, session, pid }] : [];
   });
   try {
     if (dead.length > 0) await withWriterMutationAsync(root, 'presence-janitor', () => {

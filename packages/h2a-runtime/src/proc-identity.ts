@@ -315,3 +315,39 @@ export function recordedUnderAnotherBoot(
   if (!WELL_FORMED_BOOT_ID_RE.test(recordedBootId)) return false;
   return recordedBootId !== currentBootId;
 }
+
+/** True when `value` is a boot id a writer could have copied from the kernel. */
+export function isWellFormedBootId(value: unknown): value is string {
+  return typeof value === "string" && WELL_FORMED_BOOT_ID_RE.test(value);
+}
+
+/**
+ * A durable ROW's own record of the epoch it describes, for rows that carry
+ * boot stamps (`bootId` on a registry row or a presence file, `pgidBootId` on
+ * the synthetic PTY-group rows). Order: the row's own stamp first, the PTY
+ * frame second — the row stamp is the freshest observation of the process,
+ * the frame only says when its group was created.
+ *
+ * Two row shapes are deliberately NOT judged here:
+ *  - a MIRRORED row (`mirroredAt`): its stamps are the ORIGIN's epoch, which
+ *    the receiver has never seen, and its pid is remote. It is judged by its
+ *    heartbeat, as before.
+ *  - a row whose stamps are absent (written before this field shipped) or
+ *    malformed: "unknown" never proves death, so callers keep their older rule.
+ */
+export function rowRecordedUnderAnotherBoot(
+  row: {
+    readonly bootId?: string | undefined;
+    readonly pgidBootId?: string | undefined;
+    readonly mirroredAt?: string | undefined;
+  },
+  currentBootId: string | undefined = readBootId(),
+): boolean {
+  if (currentBootId === undefined || row.mirroredAt !== undefined) return false;
+  const recorded = isWellFormedBootId(row.bootId)
+    ? row.bootId
+    : isWellFormedBootId(row.pgidBootId)
+      ? row.pgidBootId
+      : undefined;
+  return recordedUnderAnotherBoot(recorded, currentBootId);
+}
