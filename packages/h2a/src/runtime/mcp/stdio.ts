@@ -28,6 +28,7 @@ import {
 import {
   createIdentityController,
   type ActivationResult,
+  type IdentityWorkerGate,
   type McpIdentityController,
   type McpIdentityRequest,
   type ResolvedIdentityMessage
@@ -102,6 +103,11 @@ export interface RunMcpStdioOptions {
   runExecutor?: H2aRunExecutor;
   /** Shared central Focus build manager (when hosted behind mcp-central). */
   focusBuildManager?: FocusBuildManager;
+  /**
+   * The shared identity-worker admission gate (when hosted behind mcp-central).
+   * Absent for a standalone stdio server, which then bounds its own single fork.
+   */
+  identityWorkerGate?: IdentityWorkerGate;
   /** Trusted signer resolved by mcp-serve, never from JSON-RPC arguments. */
   sendContext?: H2ASendSigner;
   messageBackend?: H2AMessageBackend;
@@ -1145,6 +1151,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     const activate = options.centralAttachment ? activateAsync : activateSync;
     identityController = createIdentityController({
       request: options.identityRequest,
+      ...(options.identityWorkerGate ? { workerGate: options.identityWorkerGate } : {}),
       ...(sessionEnv.H2A_IDENTITY_RETRY_MIN_MS !== undefined ? { retryMinIntervalMs: Number(sessionEnv.H2A_IDENTITY_RETRY_MIN_MS) } : {}),
       activate,
       ...(prepare ? { prepare } : {}),

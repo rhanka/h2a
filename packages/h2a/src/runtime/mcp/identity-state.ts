@@ -239,6 +239,13 @@ export interface CreateIdentityControllerOptions<P = unknown> {
    * H2A_IDENTITY_RETRY_MIN_MS or MCP_IDENTITY_RETRY_MIN_MS. Tests set it small.
    */
   readonly retryMinIntervalMs?: number;
+  /**
+   * The worker admission gate to join. Defaults to a per-controller gate built
+   * from H2A_IDENTITY_WORKER_CONCURRENCY (or 2), so a controller used on its own
+   * is still bounded. The central passes ONE shared gate to every attachment it
+   * serves: the fan-out being bounded is the central's, not one attachment's.
+   */
+  readonly workerGate?: IdentityWorkerGate;
 }
 
 /** Minimal handle over the identity worker child (real fork or test double). */
@@ -254,6 +261,83 @@ export interface IdentityWorkerHandle {
 export interface IdentityWorkerContext { attemptId: string; diagnosticKey: string; deadlineNs?:string; }
 export interface IdentityContentionObservation { attemptId: string; sequence: number; diagnostic: IdentityBlockerInfo; stabilityKey: string; }
 export type IdentityPhase = "registry_lock_wait" | "fence_wait" | "worker";
+
+/**
+ * How many identity workers may run at once for ONE central.
+ *
+ * A central forks a worker per attachment, and every (re)start attaches all
+ * sessions in the same tick: twenty cold V8 heaps, gigabytes of RSS, memory
+ * pressure past the oomd threshold. The bottleneck is the shared registry and
+ * identity locks anyway — a wider fan-out buys no latency, it only multiplies
+ * the contention and the memory. Setting 1 serialises every attachment.
+ */
+export const DEFAULT_IDENTITY_WORKER_CONCURRENCY = 2;
+
+function parseConcurrency(raw: string | undefined): number {
+  const parsed = Number.parseInt(raw ?? "", 10);
+  return Number.isFinite(parsed) && parsed >= 1 ? parsed : DEFAULT_IDENTITY_WORKER_CONCURRENCY;
+}
+
+/** One admitted worker. `release` MUST be called exactly once, whatever happens. */
+export interface IdentityWorkerRun {
+  /** Give the slot back: a result, a failure, a cancel and a crash all do. */
+  readonly release: (outcome: "resolved" | "failed" | "cancelled" | "abandoned") => void;
+}
+
+/**
+ * The per-central admission gate over identity workers. Requests queue FIFO and
+ * are admitted only while fewer than `limit` workers are alive. A request whose
+ * attachment went away while it waited is DROPPED (resolves `undefined`): the
+ * central's `identity_failed` for that attachment has already been decided, and
+ * forking a worker for it would only re-take the locks for nobody.
+ */
+export interface IdentityWorkerGate {
+  readonly limit: number;
+  /** A slot is available and nothing is waiting: `acquire` can admit now. */
+  free(): boolean;
+  acquire(request: { abandon: boolean }): Promise<IdentityWorkerRun | undefined>;
+}
+
+export function createIdentityWorkerGate(
+  options: { limit?: number; env?: Readonly<Record<string, string | undefined>> } = {}
+): IdentityWorkerGate {
+  const limit = options.limit ?? parseConcurrency((options.env ?? process.env).H2A_IDENTITY_WORKER_CONCURRENCY);
+  let live = 0;
+  const queue: Array<{ abandon: boolean; admit: (run: IdentityWorkerRun | undefined) => void }> = [];
+
+  const admitNext = (): void => {
+    while (live < limit && queue.length > 0) {
+      const next = queue.shift()!;
+      // The attachment behind a queued request may be gone: start nothing for it.
+      if (next.abandon) { next.admit(undefined); continue; }
+      live += 1;
+      let released = false;
+      next.admit({
+        release: () => {
+          // A double release would silently double the concurrency: refuse it.
+          if (released) return;
+          released = true;
+          live -= 1;
+          admitNext();
+        }
+      });
+    }
+  };
+
+  /** True when a slot is free RIGHT NOW, so an admission needs no queueing. */
+  const free = (): boolean => live < limit && queue.length === 0;
+
+  return {
+    limit,
+    free,
+    acquire(request) {
+      return new Promise<IdentityWorkerRun | undefined>((resolve) => {
+        queue.push({ abandon: request.abandon, admit: resolve });
+        admitNext();
+      });
+    }
+  };
+}
 
 function randomAttemptId(): string {
   // A short, non-secret correlation id for the attempt (never a nonce/key).
@@ -426,6 +510,17 @@ export function createIdentityController<P = unknown>(
   let preparation = new AbortController();
   // Monotonic timestamp of the last transient failure, for the retry min-interval gate.
   let failedAtNs = 0n;
+  const gate = options.workerGate ?? createIdentityWorkerGate();
+  // The gate slot this controller holds, if any. `held` is the attempt that took
+  // it, so a superseded attempt can never free the slot of the attempt that
+  // replaced it, and a release is never applied twice.
+  let held: { attempt: string; release: () => void } | undefined;
+  const releaseOf = (attempt: string): void => {
+    if (!held || held.attempt !== attempt) return;
+    const release = held.release;
+    held = undefined;
+    release();
+  };
 
   const elapsedMs = (): number => Number((nowNs() - startedNs) / 1_000_000n);
 
@@ -439,6 +534,7 @@ export function createIdentityController<P = unknown>(
   const fail = (cause: IdentityFailureCode, message: string, reported?: IdentityLockDiagnostic): void => {
     if (terminal || cancelled) return;
     terminal = true;
+    releaseOf(attemptId);
     preparation.abort();
     clearTimer();
     failedAtNs = nowNs();
@@ -560,6 +656,7 @@ export function createIdentityController<P = unknown>(
       // parent timer; if activation itself fails, `activate` rolls its own partial
       // work back before returning `{ok:false}`.
       terminal = true;
+      releaseOf(thisAttempt);
       clearTimer();
       liveSigner = result.signer;
       state = {
@@ -625,6 +722,45 @@ export function createIdentityController<P = unknown>(
     };
     deadlineTimer = setTimeout(onDeadline, timeoutMs);
     deadlineTimer.unref?.();
+    launchWorker(thisAttempt);
+  };
+
+  /**
+   * Take a slot from the per-central gate, then fork. The fork happens in the
+   * SAME turn whenever a slot is free (so a worker double is still subscribed to
+   * synchronously by `beginAttempt`'s caller); only a request that has to QUEUE
+   * is resumed later, once a slot frees. The slot is released exactly once, by
+   * whichever comes first: a result or an error, an "exited without result", a
+   * cancel, or the deadline. A request whose attachment went away while it
+   * waited never forks at all.
+   */
+  function launchWorker(thisAttempt: string): void {
+    // Synchronous admission when a slot is free: the caller of `beginAttempt`
+    // observes a spawned worker in the same turn, as it did before the gate.
+    if (gate.free()) {
+      takeSlot(thisAttempt, undefined);
+      forkAttempt(thisAttempt);
+      return;
+    }
+    void gate.acquire({ abandon: cancelled || attemptId !== thisAttempt }).then((run) => {
+      if (!run) return;
+      // Superseded, cancelled or timed out while it waited: hand the slot back at
+      // once instead of forking for a request nobody is waiting for any more.
+      if (cancelled || terminal || attemptId !== thisAttempt) { run.release("abandoned"); return; }
+      takeSlot(thisAttempt, run);
+      forkAttempt(thisAttempt);
+    });
+  }
+
+  /** Record that `thisAttempt` now owns a slot; `releaseOf` frees it exactly once. */
+  function takeSlot(thisAttempt: string, run: IdentityWorkerRun | undefined): void {
+    held = {
+      attempt: thisAttempt,
+      release: () => run?.release("resolved")
+    };
+  }
+
+  function forkAttempt(thisAttempt: string): void {
     worker = spawnWorker(options.request, Math.max(0,timeoutMs-elapsedMs()), {attemptId,diagnosticKey,deadlineNs:(startedNs+BigInt(Math.floor(timeoutMs))*1_000_000n).toString()});
     worker.onPhase?.(value => {
       if (terminal || cancelled || attemptId !== thisAttempt) return;
@@ -727,6 +863,7 @@ export function createIdentityController<P = unknown>(
     },
     cancel(reason): void {
       cancelled = true;
+      releaseOf(attemptId);
       preparation.abort();
       clearTimer();
       try {

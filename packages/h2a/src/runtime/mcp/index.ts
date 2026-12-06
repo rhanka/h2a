@@ -102,12 +102,16 @@ export {
 
 export {
   createIdentityController,
+  createIdentityWorkerGate,
+  DEFAULT_IDENTITY_WORKER_CONCURRENCY,
   forkIdentityWorker,
   MCP_IDENTITY_TIMEOUT_MS,
   type ActivationResult,
   type CreateIdentityControllerOptions,
   type IdentityFailureCode,
+  type IdentityWorkerGate,
   type IdentityWorkerHandle,
+  type IdentityWorkerRun,
   type McpIdentityController,
   type McpIdentityRequest,
   type McpIdentityStatus,
