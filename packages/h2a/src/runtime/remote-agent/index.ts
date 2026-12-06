@@ -171,13 +171,17 @@ export {
   remoteControlKillFlagFile,
   setRemoteControlKillFlag,
   readRemoteControlKillFlag,
+  remoteControlDurableKill,
+  RemoteControlKillNotDurable,
   runRemoteControlVerb,
   runRemoteControlVerbAsync,
   resolveNativeShareIdentity,
   type RemoteControlVerb,
   type RemoteControlResult,
   type RemoteControlRunOptions,
-  type RemoteShareEnforcement
+  type RemoteShareEnforcement,
+  type RemoteControlDurableKillResult,
+  type RemoteControlKillBye
 } from "./service.js";
 export {
   resolveFleetValve,

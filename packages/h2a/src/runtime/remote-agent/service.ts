@@ -10,8 +10,22 @@
  * 5. Disk exclusion read/write (`exclusions.ts`)
  */
 
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeSync
+} from "node:fs";
 import { join } from "node:path";
+
+import { syncDirectory } from "../identity/durable.js";
 
 import {
   isRemoteControlEnabled,
@@ -20,7 +34,7 @@ import {
 } from "./flag.js";
 import { validateSessionTarget, type ExclusionsLocationOptions } from "./exclusions.js";
 import { readLinkStatusFile, writeLinkStatusFile, type TrunkLinkRefusal, type TrunkLinkStatus } from "./trunk-client.js";
-import { revokeAllShareOptIns, setShareOptIn } from "./share-allowlist.js";
+import { readShareAllowlist, revokeAllShareOptIns, setShareOptIn } from "./share-allowlist.js";
 import { revokeSessionShare } from "./share-revocation.js";
 import {
   defaultListNativeInventoryForRemote,
@@ -72,17 +86,47 @@ export function remoteControlKillFlagFile(root: string): string {
   return join(root, "remote-control", "kill");
 }
 
+/**
+ * Durably write one private JSON document: a fresh `0600` temp file, `fsync` on
+ * the file, an atomic `rename` over the target, then `fsync` on the directory
+ * so the replacement itself survives a crash (BRIEF r4 §9.2). Any step that
+ * fails throws; the caller decides whether that is fail-closed.
+ */
+function writeDurablePrivateJson(dir: string, file: string, payload: unknown): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmp = join(dir, `.tmp-${process.pid}-${randomBytes(6).toString("hex")}.json`);
+  const body = Buffer.from(`${JSON.stringify(payload)}\n`, "utf8");
+  const fd = openSync(tmp, "wx", 0o600);
+  try {
+    try {
+      let offset = 0;
+      while (offset < body.length) {
+        const n = writeSync(fd, body, offset, body.length - offset);
+        if (n <= 0) throw Object.assign(new Error("short write on kill flag"), { code: "ENOSPC" });
+        offset += n;
+      }
+      chmodSync(tmp, 0o600);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmp, file);
+    syncDirectory(dir);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
+
 export function setRemoteControlKillFlag(root: string): string {
   const dir = join(root, "remote-control");
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = join(dir, "kill");
-  writeFileSync(file, JSON.stringify({ at: new Date().toISOString() }) + "\n", { mode: 0o600 });
-  try {
-    chmodSync(file, 0o600);
-  } catch {
-    // mode already requested at write
-  }
+  writeDurablePrivateJson(dir, file, { at: new Date().toISOString() });
   return file;
+}
+
+/** A kill flag that could not be made durable: the caller must stay closed. */
+export class RemoteControlKillNotDurable extends Error {
+  readonly code = "durable-flag-unconfirmed" as const;
 }
 
 export function readRemoteControlKillFlag(root: string): { readonly kill: boolean; readonly at?: string } {
@@ -94,6 +138,115 @@ export function readRemoteControlKillFlag(root: string): { readonly kill: boolea
   } catch {
     return { kill: true };
   }
+}
+
+/** The explicit wire answer a kill may send, and only on a confirmed commit. */
+export interface RemoteControlKillBye {
+  readonly t: "bye";
+  readonly ch: 0;
+  readonly reason: "killed";
+}
+
+export type RemoteControlDurableKillResult =
+  | {
+      readonly ok: true;
+      readonly flagWritten: true;
+      readonly denyConfirmed: true;
+      readonly revoked: number;
+      readonly bye: RemoteControlKillBye;
+      /**
+       * Always `true` on this branch: the bye is built only after the durable
+       * flag and the deny state were both read back. The field exists so a
+       * caller cannot mistake the order for an assumption.
+       */
+      readonly byeAfterFlagAndDeny: true;
+    }
+  | {
+      readonly ok: false;
+      readonly flagWritten: false;
+      readonly reason: "durable-flag-unconfirmed";
+      readonly message: string;
+    }
+  | {
+      readonly ok: false;
+      readonly flagWritten: true;
+      readonly denyConfirmed: false;
+      readonly revoked: 0;
+      readonly reason: "deny-unconfirmed";
+      readonly message: string;
+    };
+
+/**
+ * The kill sequence of BRIEF r4 §9: fence and commit the durable flag, revoke
+ * every share, and answer the explicit `bye` only when both are confirmed.
+ *
+ * On this function's own authority the bye is a LOCAL decision -- the caller
+ * (the trunk client) hands it to the live connection. A failure at either step
+ * returns `ok: false` with no `bye`: the workstation stays fail-closed rather
+ * than claiming a shutdown it could not persist or enforce.
+ */
+export function remoteControlDurableKill(
+  root: string,
+  options: ExclusionsLocationOptions,
+  _wiring: { readonly namespace?: string } = {}
+): RemoteControlDurableKillResult {
+  let flagWritten = false;
+  try {
+    setRemoteControlKillFlag(root);
+    // Read back: a flag this process cannot observe is not a durable flag.
+    flagWritten = readRemoteControlKillFlag(root).kill;
+  } catch (err) {
+    return {
+      ok: false,
+      flagWritten: false,
+      reason: "durable-flag-unconfirmed",
+      message: `durable-flag-unconfirmed: ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    };
+  }
+  if (!flagWritten) {
+    return {
+      ok: false,
+      flagWritten: false,
+      reason: "durable-flag-unconfirmed",
+      message: "durable-flag-unconfirmed: the kill flag did not survive the read-back"
+    };
+  }
+
+  const revoked = revokeAllShareOptIns(options);
+  if (!revoked.ok) {
+    return {
+      ok: false,
+      flagWritten: true,
+      denyConfirmed: false,
+      revoked: 0,
+      reason: "deny-unconfirmed",
+      message: `deny-unconfirmed: ${revoked.message}`
+    };
+  }
+  // Re-read the deny: the store is the enforcement, so "revoked" must be
+  // observable, not merely reported by the write it just performed.
+  const after = readShareAllowlist(options);
+  if (!after.ok || after.file.entries.length !== 0) {
+    return {
+      ok: false,
+      flagWritten: true,
+      denyConfirmed: false,
+      revoked: 0,
+      reason: "deny-unconfirmed",
+      message: "deny-unconfirmed: the opt-in store still lists entries after the revoke"
+    };
+  }
+
+  return {
+    ok: true,
+    flagWritten: true,
+    denyConfirmed: true,
+    revoked: revoked.revoked,
+    bye: { t: "bye", ch: 0, reason: "killed" },
+    byeAfterFlagAndDeny: true
+  };
 }
 
 export type RemoteControlResult =
