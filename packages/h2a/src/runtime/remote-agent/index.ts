@@ -411,3 +411,18 @@ export {
   type RunnerLockResult,
   type AcquireRunnerLockOptions
 } from "./runner-lock.js";
+export {
+  RUNNER_AUTHORITY_FILENAME,
+  resolveRunnerAuthorityPath,
+  publishRunnerAuthority,
+  readRunnerAuthority,
+  isRunnerAuthorityCurrent,
+  invalidateRunnerAuthority,
+  runnerAuthorityHost,
+  type RunnerAuthorityRefusal,
+  type RunnerAuthorityRecord,
+  type RunnerAuthorityState,
+  type RunnerAuthorityCheck,
+  type RunnerAuthorityQuery,
+  type RunnerAuthorityStoreOptions
+} from "./runner-authority.js";
