@@ -172,12 +172,16 @@ process.on("message", (raw: unknown) => {
   const prepCache: { prepared?: unknown } = {};
   let attempt = 0;
   let sequence = 0;
+  // The last contention failure is what the bounded loop reports when it gives
+  // up: rethrowing it keeps the typed busy code, the holder pid and its age
+  // instead of degrading them into a bare "did not become ready".
+  let lastContention: unknown;
   const resolveWithRetry = async () => {
     while (!abort.signal.aborted) {
       const budget = remainingMs();
-      if (budget <= 0) throw new LockTimeoutError("identity", undefined, budgetMs);
+      if (budget <= 0) throw lastContention ?? new LockTimeoutError("identity", undefined, budgetMs);
       if (attempt >= IDENTITY_WORKER_BACKOFF.maxAttempts) {
-        throw new LockTimeoutError("identity", undefined, budgetMs);
+        throw lastContention ?? new LockTimeoutError("identity", undefined, budgetMs);
       }
       try {
         const identity=await resolveLiveIdentityAsync(input, {
@@ -192,12 +196,13 @@ process.on("message", (raw: unknown) => {
           ,...(req.diagnosticKey && /^[0-9a-f]{64}$/.test(req.diagnosticKey) ? {diagnosticKey:Buffer.from(req.diagnosticKey,'hex')} : {}),
           onBlocker: (diagnostic,stabilityKey) => send({kind:'identity_observation',v:1,attemptId:req.attemptId ?? req.traceAttemptId ?? 'legacy-parent',sequence:++sequence,diagnostic,stabilityKey})
         });
-        if(remainingMs()<=0)throw new LockTimeoutError('identity/.lock',undefined,budgetMs);
+        if(remainingMs()<=0)throw lastContention ?? new LockTimeoutError('identity/.lock',undefined,budgetMs);
         return identity;
       } catch (err) {
         if (abort.signal.aborted) throw err;
         const contention = err instanceof LockTimeoutError || (err instanceof Error && err.message === "mutation_lock_unavailable");
         if (!contention || remainingMs() <= 0) throw err;
+        lastContention = err;
         // Sleep on the holder: the backoff is the whole point, so this delay is
         // also the window in which an IPC cancel is observed.
         await cancellableDelay(identityWorkerBackoffDelayMs(attempt, Math.random()));
