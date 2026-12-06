@@ -136,7 +136,14 @@ export async function launchCentral({ directory, root, installation, physicalPre
       if (probe.status === 'starting') { nextDeferReason = 'startup_reserved'; break locked; }
       if (probe.status === 'unknown') throw new Error('owner_liveness_unknown');
       if (probe.status === 'unresponsive') {
-        const evicted = await evictUnresponsiveOwnerLocked(authority, marker, { ...evictionOptions, alreadyProbed: true });
+        // A caller-pinned ping budget carries into the final confirmation ping;
+        // the load-scaled probe timeout never does, so the eviction stays
+        // bounded. Explicit eviction options still win.
+        const evicted = await evictUnresponsiveOwnerLocked(authority, marker, {
+          ...(probe.effective?.scaled === false ? { finalPingTimeoutMs: probe.effective.pingTimeoutMs } : {}),
+          ...evictionOptions,
+          alreadyProbed: true
+        });
         if (!evicted.evicted && evicted.reason === 'healthy' && evicted.marker) {
           return { reused: true, marker: evicted.marker };
         }
