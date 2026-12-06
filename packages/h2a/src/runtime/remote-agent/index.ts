@@ -388,3 +388,14 @@ export {
   type LeaseDeadlineClock,
   type ClockContinuityResult
 } from "./lease-deadline.js";
+export {
+  AUTHORITY_IDS_VERSION,
+  isCanonicalDecimalString,
+  isShareRevision,
+  isAbsoluteDeadlineMs,
+  serializeAuthorityIds,
+  parseAuthorityIds,
+  type RemoteAuthorityIds,
+  type RemoteRunnerAuthorityIds,
+  type AuthorityIdsParseResult
+} from "./authority-ids.js";
