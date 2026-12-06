@@ -129,8 +129,28 @@ test("AGY MCP excludes an existing custom result path even with a future timesta
   assert.equal(calls,1);
 }));
 
-test("AGY MCP reads a canonical completion published before the launch response", () => workspace(dir => {
+test("AGY MCP surfaces an auto-denied tool as a failed run, never as done", () => workspace(dir => {
   const req=validateH2aRunRequest(request(dir),dir);
+  const runDir=join(dir,".h2a/runs",req.name);
+  mkdirSync(runDir,{recursive:true});
+  const path=join(runDir,"result.json");
+  const launch=createH2aRunLauncher(()=>{
+    return {state:"started",result:{path}};
+  });
+  assert.equal(launch(req).state,"started");
+  // The supervisor exits 0 but records the auto-denial it observed.
+  const denied={kind:"h2a.run.failure",version:1,state:"failed",exitCode:0,code:"agy-permission-denied",
+    error:"AGY auto-denied a tool in headless mode",deniedActions:[{action:"command",display_name:"Bash"}],retrySafe:false};
+  writeFileSync(path,JSON.stringify(denied));
+  utimesSync(path,new Date(0),new Date(0));
+  const result=launch(req);
+  assert.equal(result.state,"failed");
+  assert.equal(result.code,"agy-permission-denied");
+  assert.deepEqual(result.deniedActions,[{action:"command",display_name:"Bash"}]);
+  assert.notEqual(result.state,"done");
+}));
+
+test("AGY MCP reads a canonical completion published before the launch response", () => workspace(dir => {  const req=validateH2aRunRequest(request(dir),dir);
   const path=join(dir,".h2a/runs",req.name,"result.json");
   mkdirSync(join(dir,".h2a/runs",req.name),{recursive:true});
   const completed={kind:"h2a.run.completion",version:1,state:"done",model:req.model};

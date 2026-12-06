@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertAgentLaunchModel, assertAgentLaunchPrompt } from "./agent-launch-args.js";
 import { scrubCallerSessionEnv } from "./caller-session-env.js";
 import { canDelegateAtDepth, childDepthEnvValue, DEPTH_ENV, inheritedDepthBudget } from "./delegate.js";
-import { readProcessTreeCpuMs } from "./proc-cpu.js";
+import { isTreeStopped, readProcessTreeCpuMs } from "./proc-cpu.js";
 import { procReaderDeps } from "./tmux.js";
 import { recordLane } from "./lane-journal.js";
 
@@ -322,6 +322,81 @@ export function createVibeIdleWatchdog(idleMs: number) {
 }
 
 /**
+ * Suspend / resume of one run, driven by the CLI and by the MCP surface.
+ *
+ * The supervisor owns the child, so the pause is a file protocol rather than a
+ * signal from the caller: whoever pauses cannot know whether the supervisor is
+ * between its checks, and a SIGSTOP sent to a tree the supervisor keeps
+ * timing would be killed as a stall a few minutes later. The supervisor polls
+ * `pause` beside its own receipt, stops the whole child process group, freezes
+ * both the idle watchdog and the wall budget, and records the paused interval
+ * in `result.json`. Writing the file twice is idempotent; `resume` clears it.
+ */
+const PAUSE_POLL_MS = 500;
+
+export type VibeSuspendState = Readonly<{
+  paused: boolean;
+  pausedMs: number;
+  intervals: ReadonlyArray<{ readonly from: string; readonly to: string | null }>;
+}>;
+
+function pauseControlPath(directory: string): string {
+  return join(directory, "pause.json");
+}
+
+/**
+ * A paused run must be resumable after a supervisor restart too, so the
+ * request carries the requester and the instant it was asked for instead of
+ * relying on a live in-memory flag.
+ */
+export function readVibeSuspend(directory: string): VibeSuspendState {
+  let parsed: { paused?: unknown; pausedAt?: unknown; pausedMs?: unknown;
+    intervals?: unknown } | undefined;
+  try { parsed = JSON.parse(readFileSync(pauseControlPath(directory), "utf8")) as typeof parsed; }
+  catch { return { paused: false, pausedMs: 0, intervals: [] }; }
+  const intervals = Array.isArray(parsed?.intervals)
+    ? (parsed!.intervals as Array<{ from?: unknown; to?: unknown }>)
+      .filter(entry => typeof entry?.from === "string")
+      .map(entry => ({ from: entry.from as string, to: typeof entry.to === "string" ? entry.to : null }))
+    : [];
+  return { paused: parsed?.paused === true, intervals,
+    pausedMs: typeof parsed?.pausedMs === "number" && Number.isFinite(parsed.pausedMs) ? parsed.pausedMs : 0 };
+}
+
+/** Freeze the schedule: the interval opens now and is closed by a resume. */
+export function writeVibePause(directory: string, reason?: string): VibeSuspendState {
+  const previous = readVibeSuspend(directory);
+  if (previous.paused) return previous;
+  const intervals = [...previous.intervals.filter(interval => interval.to !== null),
+    { from: new Date().toISOString(), to: null }];
+  const value = { version: 1, paused: true, pausedMs: previous.pausedMs, intervals,
+    ...(reason ? { reason } : {}) };
+  const path = pauseControlPath(directory);
+  const temporary = `${path}.pending`;
+  writeFileSync(temporary, `${JSON.stringify(value)}\n`, { mode: 0o600 });
+  renameSync(temporary, path);
+  return { paused: true, pausedMs: previous.pausedMs, intervals };
+}
+
+/** Reopen the schedule; `pausedMs` is the total frozen time so far. */
+export function clearVibePause(directory: string): VibeSuspendState {
+  const previous = readVibeSuspend(directory);
+  if (!previous.paused) return previous;
+  const now = new Date();
+  const open = previous.intervals.findIndex(interval => interval.to === null);
+  const intervals = previous.intervals.map((interval, index) => index === open
+    ? { from: interval.from, to: now.toISOString() } : interval);
+  const lastPaused = open >= 0 ? Date.parse(intervals[open]!.from) : Number.NaN;
+  const pausedMs = previous.pausedMs + (Number.isFinite(lastPaused) ? Math.max(0, now.getTime() - lastPaused) : 0);
+  const value = { version: 1, paused: false, pausedMs, intervals };
+  const path = pauseControlPath(directory);
+  const temporary = `${path}.pending`;
+  writeFileSync(temporary, `${JSON.stringify(value)}\n`, { mode: 0o600 });
+  renameSync(temporary, path);
+  return { paused: false, pausedMs, intervals };
+}
+
+/**
  * The supervisor is a separate executable entry point, so it re-proves what the
  * launcher proved instead of trusting inherited argv: a direct invocation gets
  * the same workspace guard, the same claim identity and a run directory that
@@ -390,32 +465,100 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
       if (stopReason) return;
       stopReason = reason;
       killGroup("SIGTERM");
+      // A suspended tree cannot act on SIGTERM: wake it so the grace delay is
+      // an actual delay and not an invisible pause before the SIGKILL.
+      killGroup("SIGCONT");
       escalation = setTimeout(() => killGroup("SIGKILL"), KILL_GRACE_MS);
     };
     const onSignal = () => stop("interrupted");
     process.once("SIGTERM", onSignal);
     process.once("SIGINT", onSignal);
     const isStalled = createVibeIdleWatchdog(idleMs);
-    const watchdog = setInterval(() => {
+    // Both limits are measured on RUN time, never wall time: a paused run owes
+    // its budget and its watchdog nothing while it is suspended.
+    let startedAt = performance.now();
+    let frozenMs = 0;
+    let frozenAt: number | undefined;
+    let suspended = false;
+    // A SIGSTOP aimed at the supervisor itself is invisible while it lasts: the
+    // poll that would have noticed simply did not run. The gap between two
+    // consecutive ticks is therefore the only evidence of it, and a gap far
+    // longer than the tick interval is time the run must not be charged.
+    let lastTickAt = startedAt;
+    let tickMs = 0;
+    /** When the tree was last seen stopped by someone else, if it still is. */
+    let externallySuspendedAt: number | undefined;
+    const runNow = () => (frozenAt === undefined ? performance.now() : frozenAt) - startedAt - frozenMs;
+    const suspend = (reason: string) => {
+      if (suspended || stopReason) return;
+      suspended = true;
+      frozenAt = performance.now();
+      killGroup("SIGSTOP");
+      writeVibePause(directory, reason);
+    };
+    const resume = () => {
+      if (!suspended) return;
+      suspended = false;
+      const reopened = clearVibePause(directory);
+      frozenMs = reopened.pausedMs;
+      frozenAt = undefined;
+      // The watchdog must not count the suspension as idleness.
+      isStalled(performance.now(), undefined, 0);
+      killGroup("SIGCONT");
+    };
+    // Credit a gap the supervisor could not observe as frozen time.
+    const accountUnobservedGap = (now: number) => {
+      if (tickMs <= 0) return;
+      const gap = now - lastTickAt;
+      if (gap > tickMs * 4) frozenMs += gap - tickMs;
+      lastTickAt = now;
+    };
+    const onPauseSignal = () => suspend("signal");
+    process.once("SIGUSR1", onPauseSignal);
+    tickMs = Math.max(50, Math.min(PAUSE_POLL_MS, Math.floor(idleMs / 4)));
+    const poll = setInterval(() => {
       if (!child.pid || stopReason) return;
+      const at = performance.now();
+      accountUnobservedGap(at);
+      const snapshot = readVibeSuspend(directory);
+      if (snapshot.paused) { suspend("control-file"); return; }
+      if (suspended) resume();
       const bytes = fstatSync(stdoutFd!).size + fstatSync(stderrFd!).size;
-      const cpu = readProcessTreeCpuMs(child.pid, procReaderDeps(child.pid));
-      if (isStalled(performance.now(), cpu, bytes)) stop("stalled");
-    }, Math.min(1_000, Math.floor(idleMs / 4)));
-    // The stop happens AT the deadline: the grace delay below only bounds the
-    // cleanup of a process that ignored SIGTERM.
-    const wallTimer = setTimeout(() => stop("time-limit"), maxDurationMs);
+      const deps = procReaderDeps(child.pid);
+      // A tree stopped from outside (a bare SIGSTOP on the lane) is suspended,
+      // not slow: the watchdog must not read kernel silence as a stall, and the
+      // run must not be charged for the time it spends frozen. `runNow()`
+      // already subtracts `frozenMs`, so the interval is credited exactly once.
+      if (isTreeStopped(child.pid, deps) === true) {
+        externallySuspendedAt ??= at;
+        isStalled(runNow(), undefined, 0);
+        return;
+      }
+      if (externallySuspendedAt !== undefined) {
+        frozenMs += at - externallySuspendedAt;
+        externallySuspendedAt = undefined;
+        // Resuming is progress, not idleness: the watchdog restarts from here.
+        isStalled(runNow(), undefined, 0);
+      }
+      const cpu = readProcessTreeCpuMs(child.pid, deps);
+      if (isStalled(runNow(), cpu, bytes)) stop("stalled");
+    }, tickMs);
+    // Measured on run time: a resumed run gets exactly the budget it was given.
+    const wallTimer = setInterval(() => {
+      if (!suspended && runNow() >= maxDurationMs) stop("time-limit");
+    }, Math.max(50, Math.min(1_000, Math.floor(maxDurationMs / 4))));
     try {
       [exitCode, signal] = await new Promise<[number | null, NodeJS.Signals | null]>((resolveExit, reject) => {
         child.once("error", reject);
         child.once("close", (code, sig) => resolveExit([code, sig]));
       });
     } finally {
-      clearInterval(watchdog);
-      clearTimeout(wallTimer);
+      clearInterval(poll);
+      clearInterval(wallTimer);
       clearTimeout(escalation);
       process.removeListener("SIGTERM", onSignal);
       process.removeListener("SIGINT", onSignal);
+      process.removeListener("SIGUSR1", onPauseSignal);
       // Reap any remaining command descendants in the Vibe process group.
       killGroup("SIGKILL");
     }
@@ -440,13 +583,49 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
   }
   const final = join(directory, "result.json");
   const temporary = `${final}.pending`;
+  // A run stopped while suspended still reports the time it actually spent
+  // running, and the intervals it spent frozen.
+  const suspend = clearVibePause(directory);
   writeFileSync(temporary, `${JSON.stringify({ kind: state === "done" ? "h2a.run.completion" : "h2a.run.failure",
     version: 1, state, exitCode, signal, maxDurationMs, idleTimeoutMs: idleMs,
+    ...(suspend.intervals.length > 0 ? { pausedMs: suspend.pausedMs, pausedIntervals: suspend.intervals } : {}),
     ...(error ? { error, code: state === "stalled" ? "vibe-stalled" : "vibe-process-failed", retrySafe: false } : {}) })}\n`,
   { mode: 0o600, flag: "wx" });
   renameSync(temporary, final);
   if (active) recordLane({ id: basename(directory), cwd: process.cwd(), close_reason: state });
   if (active) rmSync(active, { recursive: true, force: true });
+}
+
+/**
+ * Where one run keeps its state inside a workspace. `name` has already been
+ * validated at launch, so a caller pausing a run uses the same directory the
+ * supervisor publishes to.
+ */
+function runDirectory(workspace: string, name: string): string {
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(name)) throw new Error("Vibe headless requires a valid run name");
+  return join(realpathSync(workspace), ".h2a", "runs", name);
+}
+
+/**
+ * Pause or resume one headless Vibe run by name.
+ *
+ * The call is deliberately a request, not a signal: it writes the control file
+ * the supervisor already polls, so pausing a finished run is a no-op it can
+ * report honestly instead of a signal aimed at a recycled pid.
+ */
+export function setVibeHeadlessSuspend(
+  workspace: string, name: string, paused: boolean,
+): { readonly name: string; readonly directory: string } & VibeSuspendState & { readonly state: string } {
+  const directory = runDirectory(workspace, name);
+  let state = "running";
+  try { state = (JSON.parse(readFileSync(join(directory, "result.json"), "utf8")) as { state?: string }).state ?? state; }
+  catch { /* No receipt yet: the run is still going. */ }
+  if (state !== "running" && state !== "done" && state !== "failed" && state !== "stalled") state = "running";
+  if (state === "done" || state === "failed" || state === "stalled") {
+    return { name, directory, state, ...readVibeSuspend(directory) };
+  }
+  const suspend = paused ? writeVibePause(directory, "cli") : clearVibePause(directory);
+  return { name, directory, state: suspend.paused ? "paused" : "running", ...suspend };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {

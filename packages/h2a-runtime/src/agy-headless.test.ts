@@ -174,4 +174,55 @@ describe("AGY Claude run-once supervisor with an offline binary", () => {
       expect(JSON.parse(readFileSync(join(dir,"seen.json"),"utf8"))).toEqual({ args:["--model","claude-opus-5-5-high"],input:prompt });
     } finally { rmSync(dir,{recursive:true,force:true}); }
   });
+  // agy headless cannot prompt, so it auto-denies a tool and still exits 0.
+  // A run that lost its tool calls must never be reported as a success.
+  it("fails a run whose agent had a tool auto-denied, keeping the denial in the result", () => {
+    const dir = mkdtempSync(join(tmpdir(), "agy-denied-"));
+    try {
+      const denial = `jetski: no output produced — a tool required the "command" permission that ` +
+        `headless mode cannot prompt for, so it was auto-denied. Add an allow-rule under ` +
+        `permissions.allow in settings.json (e.g. command(<target>)).`;
+      const resultEvent = JSON.stringify({ event: "result", result: { conversation_id: "c-1", status: "SUCCESS",
+        response: "", duration_seconds: 19.2, denied_actions: [{ action: "command", display_name: "Bash" }] } });
+      writeFileSync(join(dir, "prompt"), "run the build");
+      writeFileSync(join(dir, "fake.mjs"), `import fs from 'node:fs';process.stdin.resume();process.stdin.on('end',()=>{` +
+        `console.log(${JSON.stringify(resultEvent)});process.stderr.write(${JSON.stringify(denial + "\n")});process.exit(0);});`);
+      const child = spawnSync(process.execPath, [fileURLToPath(new URL("../dist/agy-headless.js", import.meta.url)),
+        join(dir, "result.json"), join(dir, "output.log"), join(dir, "prompt"), "gemini-4-argon", "",
+        process.execPath, join(dir, "fake.mjs")], {
+        env: { ...process.env, HOME: dir, XDG_RUNTIME_DIR: dir, XDG_STATE_HOME: join(dir, "state") },
+        encoding: "utf8", timeout: 10_000 });
+      // The provider exited 0; the supervisor must still fail the run.
+      expect(child.status, child.stderr).toBe(1);
+      const result = JSON.parse(readFileSync(join(dir, "result.json"), "utf8"));
+      expect(result.kind).toBe("h2a.run.failure");
+      expect(result.state).toBe("failed");
+      expect(result.code).toBe("agy-permission-denied");
+      expect(result.exitCode).toBe(0);
+      expect(result.retrySafe).toBe(false);
+      expect(result.deniedActions).toEqual([{ action: "command", display_name: "Bash" }]);
+      expect(result.error).toContain("auto-denied");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("still completes a run with no denied action", () => {
+    const dir = mkdtempSync(join(tmpdir(), "agy-allowed-"));
+    try {
+      const resultEvent = JSON.stringify({ event: "result", result: { conversation_id: "c-2", status: "SUCCESS",
+        response: "done", duration_seconds: 1, denied_actions: [] } });
+      writeFileSync(join(dir, "prompt"), "say done");
+      writeFileSync(join(dir, "fake.mjs"), `process.stdin.resume();process.stdin.on('end',()=>{` +
+        `console.log(${JSON.stringify(resultEvent)});process.exit(0);});`);
+      const child = spawnSync(process.execPath, [fileURLToPath(new URL("../dist/agy-headless.js", import.meta.url)),
+        join(dir, "result.json"), join(dir, "output.log"), join(dir, "prompt"), "gemini-4-argon", "",
+        process.execPath, join(dir, "fake.mjs")], {
+        env: { ...process.env, HOME: dir, XDG_RUNTIME_DIR: dir, XDG_STATE_HOME: join(dir, "state") },
+        encoding: "utf8", timeout: 10_000 });
+      expect(child.status, child.stderr).toBe(0);
+      const result = JSON.parse(readFileSync(join(dir, "result.json"), "utf8"));
+      expect(result.kind).toBe("h2a.run.completion");
+      expect(result.state).toBe("done");
+      expect(result).not.toHaveProperty("deniedActions");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
 });
