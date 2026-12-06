@@ -19,6 +19,7 @@
 import { resolveLiveIdentityAsync } from "./live.js";
 import type { ResolveLiveIdentityInput } from "./live.js";
 import { LockCancelledError, LockTimeoutError, observeLocks } from "../local-files/locks.js";
+import { IdentityLockBusyError, identityLockBusyMessage } from "../local-files/identity-fence.js";
 import type { IdentityPhase } from "../mcp/identity-state.js";
 import { createMcpTrace, setActiveMcpTrace } from "../mcp/phase-trace.js";
 
@@ -55,6 +56,11 @@ type IdentityFailureCode =
   | "readiness_ack_failed";
 
 function classify(err: unknown): { cause: IdentityFailureCode; message: string } {
+  // Queueing behind a LIVE identity holder keeps its typed code and names the
+  // holder, instead of collapsing into a bare "did not become ready" timeout.
+  if (err instanceof IdentityLockBusyError) {
+    return { cause: "identity_timeout", message: identityLockBusyMessage(err) };
+  }
   const message = err instanceof Error ? err.message : String(err);
   if (err instanceof LockCancelledError) {
     return { cause: "identity_timeout", message };

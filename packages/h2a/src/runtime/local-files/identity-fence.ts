@@ -485,6 +485,12 @@ export interface IdentityLockDiagnostic extends IdentityBlockerInfo {
   readonly legacyNote?: string;
   /** Operator command with a root placeholder, never an absolute path. */
   readonly command?: string;
+  /**
+   * Milliseconds the observed generation had been held at the LAST observation,
+   * from the record's own `at`; absent when it carried no usable value. It only
+   * quantifies a busy wait and never influences any verdict.
+   */
+  readonly holderAgeMs?: number;
 }
 
 const LEGACY_NOTE =
@@ -583,7 +589,8 @@ function blockerFromRead(
     ns: view.ns ?? "unknown",
     start: view.start ?? "unknown",
     generation: view.token,
-    target: view.target ?? "unknown"
+    target: view.target ?? "unknown",
+    ...(Number.isFinite(view.at) && view.at > 0 ? { holderAgeMs: Math.max(0, Math.round(Date.now() - view.at)) } : {})
   };
   if(isV2 && v2?.platform!=='linux')return {...base,reasonCode:'platform-unsupported',reason:'automatic identity recovery requires a Linux record and reader',retryCondition:'blocker-change'};
   if (verdict === "live") {
@@ -655,6 +662,52 @@ export class IdentityLockTimeoutError extends LockTimeoutError {
     this.diagnostic = diagnostic;
     this.message = diagnosticMessage(diagnostic);
   }
+}
+
+/**
+ * Code every consumer may branch on. A spent budget while ANOTHER process
+ * legitimately holds the identity fence is not the same failure as an empty
+ * budget or an unrecoverable blocker: the caller queued behind a live holder,
+ * nothing is broken, and the retry is a matter of the holder releasing. The
+ * holder pid and its age at the last observation are carried so the operator
+ * sees WHO to wait for instead of a bare timeout.
+ */
+export const IDENTITY_LOCK_BUSY = "identity_lock_busy";
+
+/** `IdentityLockBusyError.code` — stable, never localized. */
+export const IDENTITY_LOCK_BUSY_CODE = IDENTITY_LOCK_BUSY;
+
+/**
+ * The bounded wait behind the identity fence was spent while a LIVE holder kept
+ * the lock (the queueing case). Subclasses `IdentityLockTimeoutError` so every
+ * existing `instanceof LockTimeoutError` branch keeps its behaviour (transient,
+ * retryable); only the `code` and the holder fields are new.
+ */
+export class IdentityLockBusyError extends IdentityLockTimeoutError {
+  /** Stable machine-readable code: `identity_lock_busy`. */
+  readonly code = IDENTITY_LOCK_BUSY_CODE;
+  /** The live holder's pid (`"unknown"` when it could not be observed). */
+  readonly holderPid: number | "unknown";
+  /** Age of the held generation at the LAST observation, in ms (`"unknown"`). */
+  readonly holderAgeMs: number | "unknown";
+
+  constructor(lockPath: string, diagnostic: IdentityLockDiagnostic) {
+    super(lockPath, diagnostic);
+    this.name = "IdentityLockBusyError";
+    this.holderPid = diagnostic.blockerType === "LOCK" && typeof diagnostic.pid === "number"
+      ? diagnostic.pid : "unknown";
+    this.holderAgeMs = typeof diagnostic.holderAgeMs === "number" ? diagnostic.holderAgeMs : "unknown";
+  }
+}
+
+/**
+ * The busy error as the identity worker / MCP layer reports it: one stable
+ * token, the holder pid and its age, so a caller that queued says so instead
+ * of forwarding a bare "identity did not become ready within Nms".
+ */
+export function identityLockBusyMessage(busy: IdentityLockBusyError): string {
+  return `${IDENTITY_LOCK_BUSY}: identity lock held by pid=${busy.holderPid} for ${busy.holderAgeMs} ms; `
+    + `budget ${busy.diagnostic.budgetMs} ms spent in the queue (holder pid=${busy.holderPid})`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1363,6 +1416,54 @@ function unreadableBlocker(code: string): BlockerObservation {
  * wait on, or a retry signal. Never throws for contention; storage errors
  * propagate (errno preserved for the worker's cause classification).
  */
+/**
+ * `kill(pid, 0)` narrowed to the ONE answer that is proof: ESRCH. Every other
+ * outcome (a signal delivered, EPERM, an unexpected errno) returns false —
+ * "cannot prove gone", never "prove it dead".
+ */
+function processGone(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return errnoOf(error) === "ESRCH";
+  }
+}
+
+/**
+ * Waiter-side dead-holder re-check, run between poll rounds.
+ *
+ * The classifier refuses to decide whenever an anchor cannot be compared (an
+ * unreadable time namespace, a start from another source, an EPERM probe), and
+ * a wait then lasted the whole budget after the holder had plainly exited. This
+ * answers only when the recorded process is GONE in an otherwise same-machine,
+ * same-boot, same-namespace frame: the pid is gone (ESRCH in a shared, known pid
+ * namespace), or both starts are `proc:` values, the RECORDED time namespace is
+ * this one, and they differ. The start comparison happens in the recorded time
+ * base, so an unreadable CURRENT time namespace no longer masks a recycled pid.
+ *
+ * It is a reason to re-read and elect, never an authorization: the caller
+ * re-reads the generation and re-runs the full recovery path before acting.
+ */
+function holderProcessGone(
+  read: { kind: "v2"; rec: IdentityLockRec } | { kind: "adapter"; rec: LockRec },
+  self: SelfIdent
+): boolean {
+  if (process.platform !== "linux") return false;
+  if (read.kind === "v2" && (read.rec.platform !== "linux" || read.rec.publication !== "link")) return false;
+  const rec = read.kind === "v2" ? identityLockView(read.rec) : read.rec;
+  if (rec.hostKind !== "machine-id" || self.hostKind !== "machine-id") return false;
+  if (rec.host !== self.host) return false;
+  if (rec.boot === null || self.boot === null || rec.boot !== self.boot) return false;
+  if (rec.ns === null || self.ns === null || rec.ns !== self.ns) return false;
+  if (processGone(rec.pid)) return true;
+  const observed = procIdentityStartInfo(rec.pid);
+  if (rec.start === null || observed?.start === undefined) return false;
+  if (!rec.start.startsWith("proc:") || !observed.start.startsWith("proc:")) return false;
+  if (rec.timeNs !== self.timeNs) return false;
+  return observed.start !== rec.start;
+}
+
 function acquireIdentityRound(lockPath: string, dir: string, self: SelfIdent, ctx: FenceLoopContext): AcquireOutcome {
   const read = readIdentityLock(lockPath);
   if (typeof read === "object" && read.kind === "io-error") {
@@ -1467,8 +1568,15 @@ function acquireIdentityRound(lockPath: string, dir: string, self: SelfIdent, ct
   const scan = scanSuccession(lockPath, self, read);
   if (scan.blockingLink === undefined) {
     // The LOCK itself is the effective blocker. Dead + authorized ⇒ recovery.
+    // Dead is either the classifier's verdict or the waiter's between-round
+    // proof that the recorded process is gone, on this very generation.
+    const waiterProvedGone = ctx.state.holderGone !== undefined
+      && typeof read === "object" && (read.kind === "v2" || read.kind === "adapter")
+      && read.rec.token === ctx.state.holderGone.generation
+      && holderProcessGone(read, self);
     if (typeof read === "object" && (read.kind === "v2" || read.kind === "adapter")
-      && identityVerdict(read, self) === "dead" && recoveryAuthorized(read, dir)) {
+      && (identityVerdict(read, self) === "dead" || waiterProvedGone) && recoveryAuthorized(read, dir)) {
+      ctx.state.holderGone = undefined;
       const g = read.rec.token;
       if (!ctx.options.preserveBindingJournal) ctx.slotReceipts=prepareBindingSlots(dir,ctx.options.excludeSlotNames);
       fenceTimedOut(ctx);
@@ -1577,6 +1685,7 @@ interface WaitState {
   stable: boolean;
   firstInfo?: IdentityBlockerInfo;
   lastInfo?: IdentityBlockerInfo;
+  holderGone?: { readonly generation: string };
 }
 
 function observeBlocker(state: WaitState, blocker: BlockerObservation): void {
@@ -1632,6 +1741,13 @@ function timeoutDiagnostic(
       : {})
     ,...(isB ? {legacyNote:`Legacy identity lock retained: independent recovery evidence is incomplete (${info.reasonCode}). Normal release may still allow acquisition.`} : {})
   };
+  // Queueing is its own failure, not a bare timeout: the LOCK is held by a
+  // holder the classifier found ALIVE, so nothing is broken and the wait is
+  // simply longer than the budget. Recovery never follows a mere timeout — this
+  // error only names WHO the caller queued behind.
+  if (info?.blockerType === "LOCK" && info.reasonCode === "holder-live") {
+    return new IdentityLockBusyError(lockPath, diagnostic);
+  }
   return new IdentityLockTimeoutError(lockPath, diagnostic);
 }
 
@@ -1841,9 +1957,30 @@ function acquireIdentityRoundOnce(ctx: FenceLoopContext): IdentityFenceLease | u
   }
   if (outcome.blocker !== undefined) {
     observeBlocker(ctx.state, outcome.blocker);
+    observeHolderGone(ctx, self);
     ctx.options.onBlocker?.(outcome.blocker.info, outcome.blocker.key);
   } else ctx.state.stable = false;
   return undefined;
+}
+
+/**
+ * Record, for the NEXT round, that the holder observed right now is gone.
+ * The LOCK is re-read so the proof is bound to the generation it was taken on:
+ * a waiter never carries a stale generation into a recovery.
+ */
+function observeHolderGone(ctx: FenceLoopContext, self: SelfIdent): void {
+  const info = ctx.state.lastInfo;
+  if (info === undefined || info.blockerType !== "LOCK") {
+    ctx.state.holderGone = undefined;
+    return;
+  }
+  const read = readIdentityLock(ctx.lockPath);
+  if (typeof read !== "object" || (read.kind !== "v2" && read.kind !== "adapter")
+    || read.rec.token !== info.generation) {
+    ctx.state.holderGone = undefined;
+    return;
+  }
+  ctx.state.holderGone = holderProcessGone(read, self) ? { generation: read.rec.token } : undefined;
 }
 
 // ---------------------------------------------------------------------------
