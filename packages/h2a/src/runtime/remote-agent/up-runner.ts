@@ -1,0 +1,230 @@
+/**
+ * RA-3a (BRIEF §7.1, §7.5, §7.7): the `h2a remote up` / `down` runner.
+ *
+ * `up` replaces the `{ state: "stubbed" }` fallthrough of `service.ts`. It wires
+ * the pieces that already exist and were each tested on their own:
+ * `keyring.ts` / `node-key.ts` for the node identity, `trunk-client.ts` for the
+ * link (handshake, catalogue, credit, instance binding), and
+ * `share-allowlist.ts` for the default-deny opt-in. Nothing here speaks to the
+ * broker itself: the transport is the connector the caller injects -- a real
+ * WebSocket in production, a fake peer in the tests.
+ *
+ * `down` is local-first: every opt-in is revoked and the link is stopped
+ * without contacting the broker, so it works with the trunk blackholed.
+ */
+
+import { loadNodeKey } from "./node-key.js";
+import { revokeAllShareOptIns } from "./share-allowlist.js";
+import {
+  TrunkClient,
+  readLinkStatusFile,
+  type TrunkClock,
+  type TrunkConnector,
+  type TrunkContractProvider,
+  type TrunkCatalogueSource,
+  type TrunkLinkStatus,
+  type TrunkTerminalConsumer
+} from "./trunk-client.js";
+import type { ExclusionsLocationOptions } from "./exclusions.js";
+import type { CatalogueClock } from "./catalogue-watch.js";
+
+/** Environment names of the enrolment record, resolved once by `up`. */
+export const REMOTE_UP_ENROLMENT_ENV = {
+  meshId: "H2A_REMOTE_MESH_ID",
+  tenantId: "H2A_REMOTE_TENANT_ID",
+  endpoint: "H2A_REMOTE_ENDPOINT",
+  enrolmentRef: "H2A_REMOTE_ENROLMENT_REF"
+} as const;
+
+export interface RemoteUpEnrolment {
+  readonly meshId: string;
+  readonly tenantId: string;
+  readonly endpoint: string;
+  readonly enrolmentRef: string;
+  readonly nodeId: string;
+}
+
+export type RemoteUpPathsResult =
+  | { readonly ok: true; readonly enrolment: RemoteUpEnrolment }
+  | {
+      readonly ok: false;
+      readonly reason: "requires-enrolment" | "requires-node-key";
+      readonly message: string;
+    };
+
+export interface RemoteUpPathsOptions extends ExclusionsLocationOptions {
+  readonly env?: Readonly<Record<string, string | undefined>>;
+}
+
+/**
+ * Resolve the enrolment from the environment and the node identity from the
+ * keyring. A missing value is a named refusal, never a default: `up` must not
+ * invent a mesh, a tenant or an endpoint.
+ */
+export function resolveRemoteUpPaths(options: RemoteUpPathsOptions = {}): RemoteUpPathsResult {
+  const env = options.env ?? process.env;
+  const read = (name: string): string | null => {
+    const value = env[name];
+    return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+  };
+  const meshId = read(REMOTE_UP_ENROLMENT_ENV.meshId);
+  const tenantId = read(REMOTE_UP_ENROLMENT_ENV.tenantId);
+  const endpoint = read(REMOTE_UP_ENROLMENT_ENV.endpoint);
+  const enrolmentRef = read(REMOTE_UP_ENROLMENT_ENV.enrolmentRef);
+  const missing = [
+    meshId === null ? REMOTE_UP_ENROLMENT_ENV.meshId : null,
+    tenantId === null ? REMOTE_UP_ENROLMENT_ENV.tenantId : null,
+    endpoint === null ? REMOTE_UP_ENROLMENT_ENV.endpoint : null,
+    enrolmentRef === null ? REMOTE_UP_ENROLMENT_ENV.enrolmentRef : null
+  ].filter((name) => name !== null);
+  if (missing.length > 0) {
+    return {
+      ok: false,
+      reason: "requires-enrolment",
+      message: `requires-enrolment: ${missing.join(", ")} unset (run \`h2a remote enrol\` first)`
+    };
+  }
+  const key = loadNodeKey({ configDir: options.configDir, env });
+  if (key.state !== "present") {
+    return {
+      ok: false,
+      reason: "requires-node-key",
+      message: `requires-node-key: no node identity in the keyring (${key.state}); run \`h2a remote enrol\` first`
+    };
+  }
+  return {
+    ok: true,
+    enrolment: {
+      meshId: meshId!,
+      tenantId: tenantId!,
+      endpoint: endpoint!,
+      enrolmentRef: enrolmentRef!,
+      nodeId: key.nodeId
+    }
+  };
+}
+
+/** A catalogue source that publishes nothing, for a runner with no inventory. */
+export function createEmptyCatalogueSource(): TrunkCatalogueSource {
+  return {
+    startWatch: () => undefined,
+    stopWatch: () => undefined,
+    applyRevokedInstances: () => undefined,
+    setInstanceStatus: () => undefined
+  };
+}
+
+const DEFAULT_TRUNK_CLOCK: TrunkClock = {
+  now: () => Date.now(),
+  setTimeout: (fn, ms) => {
+    const timer = setTimeout(fn, ms);
+    timer.unref?.();
+    return timer;
+  },
+  clearTimeout: (handle) => {
+    clearTimeout(handle as ReturnType<typeof setTimeout>);
+  }
+};
+
+export interface RemoteUpRunnerOptions extends ExclusionsLocationOptions {
+  /** The store root holding `remote-control/link-status.json`. */
+  readonly root: string;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  /** The transport. Production passes `createWebSocketTrunkConnector()`. */
+  readonly connector: TrunkConnector;
+  readonly contract?: TrunkContractProvider;
+  readonly catalogue?: TrunkCatalogueSource;
+  readonly terminalConsumer?: TrunkTerminalConsumer;
+  readonly clock?: TrunkClock;
+  readonly catalogueClock?: CatalogueClock;
+}
+
+export interface RemoteUpRunnerStatus {
+  /** The link state the trunk client persisted, not a second source of truth. */
+  readonly state: string;
+  readonly linkGeneration?: number;
+  readonly reason?: string;
+}
+
+export interface RemoteUpRunner {
+  /** Start the link; a refusal is returned, never thrown. */
+  start(): { readonly ok: boolean; readonly reason?: string; readonly message?: string };
+  status(): RemoteUpRunnerStatus;
+  /** `down` / `kill`: revoke every opt-in, stop the link, persist the stop. */
+  stop(reason?: string): RemoteUpRunnerStatus;
+  readonly client: TrunkClient | null;
+}
+
+export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRunner {
+  const env = options.env ?? process.env;
+  const clock = options.clock ?? DEFAULT_TRUNK_CLOCK;
+  const catalogue = options.catalogue ?? createEmptyCatalogueSource();
+  let client: TrunkClient | null = null;
+  let stopped: { readonly reason: string } | null = null;
+
+  function status(): RemoteUpRunnerStatus {
+    const file: TrunkLinkStatus | undefined =
+      client?.readLinkStatus() ?? readLinkStatusFile(options.root);
+    return {
+      state: stopped !== null ? "stopped" : (file?.state ?? "idle"),
+      ...(file?.linkGeneration !== undefined ? { linkGeneration: file.linkGeneration } : {}),
+      ...(stopped !== null
+        ? { reason: stopped.reason }
+        : file?.reason !== undefined
+          ? { reason: file.reason }
+          : {})
+    };
+  }
+
+  function start(): { readonly ok: boolean; readonly reason?: string; readonly message?: string } {
+    if (client !== null && stopped === null) {
+      return { ok: false, reason: "already-running" };
+    }
+    const paths = resolveRemoteUpPaths(options);
+    if (!paths.ok) {
+      return { ok: false, reason: paths.reason, message: paths.message };
+    }
+    if (!options.contract) {
+      return { ok: false, reason: "contract-unavailable" };
+    }
+    stopped = null;
+    client = new TrunkClient({
+      root: options.root,
+      env,
+      enrolment: paths.enrolment,
+      ...(options.configDir !== undefined
+        ? { nodeKeyOptions: { configDir: options.configDir, env } }
+        : { nodeKeyOptions: { env } }),
+      connector: options.connector,
+      contract: options.contract,
+      clock,
+      catalogue,
+      ...(options.terminalConsumer !== undefined
+        ? { terminalConsumer: options.terminalConsumer }
+        : {})
+    });
+    const res = client.start();
+    if (!res.ok) {
+      return { ok: false, ...(res.reason !== undefined ? { reason: res.reason } : {}) };
+    }
+    return { ok: true };
+  }
+
+  function stop(reason = "stopped"): RemoteUpRunnerStatus {
+    if (client !== null) {
+      client.stop(reason);
+    }
+    stopped = { reason };
+    revokeAllShareOptIns(options);
+    return status();
+  }
+
+  return {
+    start,
+    status,
+    stop,
+    get client() {
+      return client;
+    }
+  };
+}
