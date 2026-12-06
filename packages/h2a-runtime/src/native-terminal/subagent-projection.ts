@@ -22,6 +22,7 @@ import { open, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { RegistryEntry } from "../registry.js";
+import { readBootId } from "../proc-identity.js";
 import {
   projectDelegatedExecutions,
   type H2AMcpDelegationAttestationV1,
@@ -640,6 +641,11 @@ export function projectChildrenForConductor(args: {
     roleBySessionId,
   } = args;
 
+  // A row written during another boot carries a pid and a socket that no
+  // running process can match; the session id is what still joins it to its
+  // live handle after a reboot+resume.
+  const currentBootId = readBootId();
+
   const liveTmuxNames = new Set(liveTmuxSessions.map((s) => s.name));
   const resolveUnambiguousNativeWorkerPid = (workerSession: string): number | undefined => {
     const owner = resolveNativeOwner(workerSession, nativeInventory);
@@ -686,7 +692,7 @@ export function projectChildrenForConductor(args: {
       if (seenChildIds.has(exec.id)) continue;
       seenChildIds.add(exec.id);
       const entry = registryById.get(exec.id);
-      const nativeRes = resolveAttachableNativeChild(entry, nativeInventory);
+      const nativeRes = resolveAttachableNativeChild(entry, nativeInventory, { currentBootId });
       const suspended = subagentProjection.auditIncomplete;
       const sessionId = nativeRes.state === "attachable" ? nativeRes.binding.sessionId : entry?.tmuxSession;
       const role = delegatedChildRole(entry, exec.id, sessionId, roleBySessionId);
@@ -758,7 +764,7 @@ export function projectChildrenForConductor(args: {
 
     seenChildIds.add(entry.id);
     const label = delegatedChildLabel(entry, entry.id);
-    const nativeRes = resolveAttachableNativeChild(entry, nativeInventory);
+    const nativeRes = resolveAttachableNativeChild(entry, nativeInventory, { currentBootId });
 
     // Separate registration from observed live execution (`ARCH.md §1 L2.1`).
     let state: RightPanelDelegatedChild["state"];

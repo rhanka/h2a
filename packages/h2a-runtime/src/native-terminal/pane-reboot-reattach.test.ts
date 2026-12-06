@@ -113,7 +113,9 @@ describe("post-reboot reattachment", () => {
       }),
     ]);
 
-    const resolution = resolveAttachableNativeChild(staleWorkerEntry(), inventory);
+    const resolution = resolveAttachableNativeChild(staleWorkerEntry(), inventory, {
+      currentBootId: CURRENT_BOOT_ID,
+    });
 
     expect(resolution.state).toBe("attachable");
     expect(resolution.state === "attachable" && resolution.binding.sessionId).toBe("h2a-lane-build");
