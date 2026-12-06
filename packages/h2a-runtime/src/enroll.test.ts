@@ -77,7 +77,7 @@ const entryEnd = `${ENTRY} enroll --hook claude-end`;
 
 describe("installClaudeHooks", () => {
   it("creates settings.json with both hooks when none exists (no backup)", () => {
-    const result = installClaudeHooks(settingsPath);
+    const result = installClaudeHooks(settingsPath, { entry: ENTRY });
     expect(result.changed).toBe(true);
     expect(result.installed.sort()).toEqual(["SessionEnd", "SessionStart"]);
     expect(result.backupPath).toBeUndefined();
@@ -101,14 +101,14 @@ describe("installClaudeHooks", () => {
       "utf8",
     );
 
-    const first = installClaudeHooks(settingsPath);
+    const first = installClaudeHooks(settingsPath, { entry: ENTRY });
     expect(first.changed).toBe(true);
     expect(first.backupPath).toBeTruthy();
     expect(existsSync(first.backupPath!)).toBe(true);
     // backup contains the PRE-modification content
     expect(JSON.parse(readFileSync(first.backupPath!, "utf8")).hooks.SessionStart).toHaveLength(1);
 
-    const second = installClaudeHooks(settingsPath);
+    const second = installClaudeHooks(settingsPath, { entry: ENTRY });
     expect(second.changed).toBe(false);
     expect(second.installed).toEqual([]);
     expect(second.migrated).toEqual([]);
@@ -150,7 +150,7 @@ describe("installClaudeHooks", () => {
       "utf8",
     );
 
-    const first = installClaudeHooks(settingsPath);
+    const first = installClaudeHooks(settingsPath, { entry: ENTRY });
     expect(first.changed).toBe(true);
     expect(first.installed).toEqual([]);
     expect(first.migrated.sort()).toEqual(["SessionEnd", "SessionStart"]);
@@ -164,7 +164,7 @@ describe("installClaudeHooks", () => {
     expect(countCommand(settings, "SessionStart", "echo user-hook")).toBe(1);
     expect(settings.model).toBe("opus");
 
-    const second = installClaudeHooks(settingsPath);
+    const second = installClaudeHooks(settingsPath, { entry: ENTRY });
     expect(second).toEqual({
       settingsPath,
       changed: false,
@@ -251,7 +251,9 @@ describe("resolveHookEntryPath", () => {
     const shim = join(scratch, "h2a");
     writeFileSync(shim, "#!/bin/sh\n", "utf8");
     expect(resolveHookEntryPath(shim)).toBeUndefined();
-    expect(resolveHookEntryPath(undefined)).toBeUndefined();
+    // An explicit `undefined` selects the default (this process's own entry);
+    // an EMPTY value is the "nothing to resolve" input.
+    expect(resolveHookEntryPath("")).toBeUndefined();
   });
 
   it("keeps the hook's argument tail when an entry is substituted", () => {

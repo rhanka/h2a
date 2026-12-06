@@ -163,8 +163,12 @@ test("no recovery of a live holder: bounded timeout, expurgated reason, lock unt
     await assert.rejects(
       () => reclaimOrMintAsync(root, KEY, deps(), { deadlineMs: 800 }),
       (err) => {
-        assert.equal(err.name, "LockTimeoutError");
-        assert.match(err.message, /Automatic recovery is not authorized: holder-live/);
+        // Queueing behind a LIVE holder is its own typed failure, not a bare
+        // timeout: the stable `identity_lock_busy` code plus WHO was waited for.
+        assert.equal(err.code, "identity_lock_busy");
+        assert.equal(err.holderPid, process.pid);
+        assert.match(err.message, /identity_lock_busy/);
+        assert.match(err.message, /holder-live/);
         const after = readFileSync(join(identityDir, ".lock"));
         assert.equal(after.toString(), before.toString(), "a live holder's lock bytes must be untouched");
         return true;
