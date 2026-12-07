@@ -101,14 +101,18 @@ The owner penalised the 05/12 deliveries and added strict rules on 05/12 and 06/
 - Put the first diagram before the first question. Place it first in `sections`
   or immediately after a single opening prose section.
 - Declare `sentropic:diagram-intent@1` (`contract: "engram-diagram-intents-1"`,
-  `purpose`, `justification`, optional `subjectRepos`) on every diagram section.
-  Show components, architecture or deployment with `engram:archi@2`
-  (`profileRefs: ["archi@2", "generic@2"]`): boxes are repo-managed components
-  only (zero steps, states, decisions, documents or actor actions); component
-  reuse gets `>= 2` data-flow arrows on 1 entity, never 2 boxes. Non-architecture
-  intents (`process@1`, `sequence@1`, `state@1`, `erd@1`, `dataflow@1`) are
-  accepted standalone without an architecture diagram and carry zero `archi@2`
-  boxes (never use `process@1` for components or actor-to-actor exchanges).
+  `purpose`, `justification`, optional `subjectRepos`) on diagram sections (strictly
+  validated whenever declared, required immediately on `archi@2`, and mandatory
+  on all sections once `0.22.x` ships). On `0.21.0`, show components,
+  architecture or deployment with `generic@2` or `archimate@2` (`diagram-presentation@2`
+  with non-empty `kicker`+`subtitle`/`body` and `ds-layout-hints@2`). Target
+  architecture profile `engram:archi@2` (`profileRefs: ["archi@2", "generic@2"]`,
+  pending `>= 0.22.x`) restricts boxes to repo-managed components only (zero
+  steps, states, decisions, documents or actor actions; component reuse gets
+  `>= 2` data-flow arrows on 1 entity, never 2 boxes). Non-architecture intents
+  (`process@1`, `sequence@1`, `state@1`, `erd@1`, `dataflow@1`) are accepted
+  standalone without an architecture diagram and carry zero `archi@2` boxes
+  (never use `process@1` for components or actor-to-actor exchanges).
 - In a portable `diagram` section, supply `kind`, `id`, `targetRef`, a one-sentence
   `alt`, and a diagram-core semantic document in `scene`. The Focus 0.6 inline
   envelope also requires `syntax: "mermaid"` and a non-empty `source`. Use a
@@ -126,14 +130,16 @@ The owner penalised the 05/12 deliveries and added strict rules on 05/12 and 06/
   carries its matching `id`, `profile`, `type` and typed `attributes`. For
   example, use `{ "kind": "text", "value": "Reader" }` for the `name` attribute.
   A relation adds `endpoints` whose `role` and `target` follow its profile.
-- Use `engram:archi@2` for architecture components and deployment: every card
-  declares `ownershipScope` (`this-repo | other-repo | third-party`),
-  `managingRepo` or `vendorRef`, `lifecycle` (`current | new | changed`), and
-  explicit `qualifiedPath` (`repo › lib › module › function`) below `repo` rank;
-  include a legend so colour is never the only carrier; label data-flow arrows
-  with byte-bound `dataPayload` (R8 default until a process-arrow variant is
-  decided); omit `grids.root.stage_columns` over bare cards so 9:16 renders 2
-  equal-width cards per row. The builder refuses immediately on any error.
+- On `0.21.0`, use `generic@2` or `archimate@2` for architecture (combinable,
+  supporting `diagram-presentation@2` and `ds-layout-hints@2`). Once `>= 0.22.x`
+  and `engram:archi@2` ship, every architecture card declares `ownershipScope`
+  (`this-repo | other-repo | third-party`), `managingRepo` or `vendorRef`,
+  `lifecycle` (`current | new | changed`), and explicit `qualifiedPath`
+  (`repo › lib › module › function`) below `repo` rank; include a legend so
+  colour is never the only carrier; label data-flow arrows with byte-bound
+  `dataPayload` (R8 default until a process-arrow variant is decided); omit
+  `grids.root.stage_columns` over bare cards so 9:16 renders 2 equal-width
+  cards per row. The builder refuses immediately on any error.
   Use `sequence@1` for actor-to-actor exchanges, `state@1` for lifecycles,
   `process@1` for step workflows, `erd@1` for data models, `dataflow@1` for
   pipelines, and `generic@1` for legacy macros.
@@ -181,21 +187,51 @@ Use **MCP tools only** for every Focus, artifact, review, and coordination step.
   - **Informational report (`ReportDocument:1.1.0`):** `kind: "report"`, `schemaVersion: 2`, `sources`, `citations`, `evidenceGroups`, `annexes`, `interactions: []`, `readability`, and `sections` restricted strictly to `prose`, `diagram`, and `amendmentTrace` (no `question`, `optionSet`, or `outcome`).
   - **Diagrams:** follow the diagram-core scene grammar above and pick the profile from the table below (`@sentropic/design-system-elements@0.21.0`).
 
-#### Diagram profile & R6 intent table (`engram-diagram-intents-1`)
+#### Diagram profile & R6 intent table (`@sentropic/design-system-elements@0.21.0` & `engram-diagram-intents-1`)
 
 | Profile (`scene.profileRefs`) | R6 `purpose` | Status | Use for | Rules |
 | --- | --- | --- | --- | --- |
-| `archi@2` (+ `generic@2` legend) | `architecture-components`, `architecture-mixed-erd`, `architecture-deployment` | **AVAILABLE (`engram:archi@2`)** | Architecture, components, zones, deployment | R1–R5: boxes = repo-managed components only (`0` steps/actions/docs); reuse = `>= 2` data-flow arrows on `1` entity; `ownershipScope` (`this-repo \| other-repo \| third-party`) + `managingRepo`/`vendorRef` + `lifecycle` + legend; `qualifiedPath` below `repo` rank; `dataPayload` on arrows (R8 default); R6 card `origin {repo, path}`; R7 non-empty `kicker` + `subtitle`/`body` and 2 equal-width cards/row in 9:16 (no `grids.root.stage_columns` over bare cards). |
+| `generic@2` / `archimate@2` | *(0.21.0 active)* | **AVAILABLE** | Architecture, components, zones, deployment (`0.21.0`) | R6 card `origin {repo, path}` (repo & package on every card); R7 non-empty `kicker` + `subtitle` on every zone and `kicker` + `body` on every card. |
+| `archi@2` (+ `generic@2` legend) | `architecture-components`, `architecture-mixed-erd`, `architecture-deployment` | **PENDING L3 (`engram:archi@2` + `ds >= 0.22.x`)** | Target architecture, components, zones, deployment | Refused by `0.21.0`; activates at L3. R1–R5: boxes = repo-managed components only (`0` steps/actions/docs); reuse = `>= 2` data-flow arrows on `1` entity; `ownershipScope` + `managingRepo`/`vendorRef` + `lifecycle` + legend; `qualifiedPath` below `repo` rank; `dataPayload` on arrows (R8 default); 2 equal-width cards/row in 9:16. |
 | `sequence@1` | `actor-sequence` | **AVAILABLE** | Actor-to-actor exchanges, lifelines, sync/async/return messages | Required for every actor-to-actor exchange; standalone without architecture; `0` `archi@2` boxes. |
 | `state@1` | `state-lifecycle` | **AVAILABLE** | Lifecycle / finite-state machines | Standalone without architecture; `0` `archi@2` boxes. |
 | `erd@1` | `data-model` | **AVAILABLE** | Entity-relationship / data models | Accepts `erd@1` scenes or Mermaid `erDiagram`; standalone; `0` `archi@2` boxes. |
-| `process@1` | `process-flow` | **AVAILABLE (step workflows only)** | Sequential workflow steps | **FORBIDDEN** for components (use `archi@2`) and **FORBIDDEN** for actor-to-actor exchanges (use `sequence@1`). Standalone without architecture; `0` `archi@2` boxes. |
+| `process@1` | `process-flow` | **AVAILABLE (step workflows only)** | Sequential workflow steps | **FORBIDDEN** for components (use `generic@2`/`archimate@2` on `0.21.0`, `archi@2` at L3) and **FORBIDDEN** for actor-to-actor exchanges (use `sequence@1`). Standalone without architecture; `0` `archi@2` boxes. |
 | `dataflow@1` | `data-pipeline` | **AVAILABLE** | Data-flow pipelines | Standalone without architecture; `0` `archi@2` boxes. |
 | `generic@1` | *(legacy)* | **AVAILABLE (legacy)** | Ecosystem macros (`ecosystem:overview`) | Legacy macro compatibility only. |
 
 - **R6 editorial review (human/peer):** mechanical gates enforce `sentropic:diagram-intent@1` JCS/`fnv1a64` integrity and zero component boxes in non-architecture diagrams; peer review MUST also audit `justification` to confirm the chosen diagram family fits the decision subject.
 
-#### Compliant `engram:archi@2` + `sentropic:diagram-intent@1` positive witness
+#### Active `0.21.0` R7 `generic@2` scene example (compiling baseline until L3)
+
+```json
+{
+  "documentId": "document:r7-example", "schemaVersion": { "major": 1, "minor": 1 }, "revision": 0,
+  "profileRefs": ["generic@2"], "typeDefinitions": {},
+  "entities": {
+    "entity:client": { "id": "entity:client", "profile": "generic@2", "type": "container", "attributes": { "name": { "kind": "text", "value": "Client" } } },
+    "entity:plateforme": { "id": "entity:plateforme", "profile": "generic@2", "type": "container", "attributes": { "name": { "kind": "text", "value": "Plateforme" } } },
+    "entity:stockage": { "id": "entity:stockage", "profile": "generic@2", "type": "container", "attributes": { "name": { "kind": "text", "value": "Stockage" } } },
+    "entity:ui": { "id": "entity:ui", "profile": "generic@2", "type": "node", "attributes": { "name": { "kind": "text", "value": "Navigateur" } } },
+    "entity:api": { "id": "entity:api", "profile": "generic@2", "type": "node", "attributes": { "name": { "kind": "text", "value": "Passerelle" } } },
+    "entity:db": { "id": "entity:db", "profile": "generic@2", "type": "node", "attributes": { "name": { "kind": "text", "value": "Registre" } } }
+  },
+  "relations": {
+    "relation:c1": { "id": "relation:c1", "profile": "generic@2", "type": "contains", "endpoints": [{ "role": "parent", "target": "entity:client" }, { "role": "child", "target": "entity:ui" }], "attributes": {} },
+    "relation:c2": { "id": "relation:c2", "profile": "generic@2", "type": "contains", "endpoints": [{ "role": "parent", "target": "entity:plateforme" }, { "role": "child", "target": "entity:api" }], "attributes": {} },
+    "relation:c3": { "id": "relation:c3", "profile": "generic@2", "type": "contains", "endpoints": [{ "role": "parent", "target": "entity:stockage" }, { "role": "child", "target": "entity:db" }], "attributes": {} },
+    "relation:l1": { "id": "relation:l1", "profile": "generic@2", "type": "link", "endpoints": [{ "role": "source", "target": "entity:ui" }, { "role": "target", "target": "entity:api" }], "attributes": { "label": { "kind": "text", "value": "appelle" } } },
+    "relation:l2": { "id": "relation:l2", "profile": "generic@2", "type": "link", "endpoints": [{ "role": "source", "target": "entity:api" }, { "role": "target", "target": "entity:db" }], "attributes": { "label": { "kind": "text", "value": "écrit" } } }
+  },
+  "ports": {}, "resources": {},
+  "extensions": [
+    { "namespace": "sentropic:diagram-presentation", "schemaVersion": "2", "scope": { "kind": "document" }, "validation": "validated", "contentHash": "fnv1a64:ec00898368d77936", "source": "{\"anatomy\":\"v1\",\"entities\":{\"entity:client\":{\"text\":{\"kicker\":\"Zone\",\"title\":\"Client\",\"subtitle\":\"Poste utilisateur\"}},\"entity:plateforme\":{\"text\":{\"kicker\":\"Zone\",\"title\":\"Plateforme\",\"subtitle\":\"Services centraux\"}},\"entity:stockage\":{\"text\":{\"kicker\":\"Zone\",\"title\":\"Stockage\",\"subtitle\":\"Persistance locale\"}},\"entity:ui\":{\"anatomy\":\"v1\",\"icon\":\"web\",\"text\":{\"kicker\":\"Interface\",\"title\":\"Navigateur\",\"body\":\"Affiche le dossier\",\"footer\":\"sentropic · ui\"}},\"entity:api\":{\"anatomy\":\"v1\",\"icon\":\"api\",\"text\":{\"kicker\":\"Composant\",\"title\":\"Passerelle\",\"body\":\"Route les appels\",\"footer\":\"h2a · packages/h2a\"}},\"entity:db\":{\"anatomy\":\"v1\",\"icon\":\"db\",\"text\":{\"kicker\":\"Données\",\"title\":\"Registre\",\"body\":\"Stocke les révisions\",\"footer\":\"track · packages/track\"}}}}" },
+    { "namespace": "sentropic:ds-layout-hints", "schemaVersion": "2", "scope": { "kind": "document" }, "validation": "validated", "contentHash": "fnv1a64:b3928514ba5b1826", "source": "{\"vocabulary\":\"ds-layout-hints@2\",\"mode\":\"stage-columns\",\"grids\":{\"root\":{\"stage_columns\":[\"client\",\"plateforme\",\"stockage\"],\"transverse_bands\":[{\"id\":\"tier\",\"items\":[\"entity:client\",\"entity:plateforme\",\"entity:stockage\"]}],\"cells\":{\"entity:client\":{\"column\":\"client\"},\"entity:plateforme\":{\"column\":\"plateforme\"},\"entity:stockage\":{\"column\":\"stockage\"}}}}}" }
+  ]
+}
+```
+
+#### Target `engram:archi@2` + `sentropic:diagram-intent@1` positive witness (pending L3, `ds >= 0.22.x`)
 
 ```json
 {
