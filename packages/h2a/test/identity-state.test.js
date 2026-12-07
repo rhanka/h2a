@@ -348,3 +348,53 @@ test('deadline: an early timer wakeup waits for the authoritative monotonic dead
   assert.equal(failed.cause, 'identity_timeout');
   assert.ok(failed.elapsedMs >= 20);
 });
+
+// --- identity_lock_busy survives all the way to the MCP surface --------------
+// The worker already reports queueing behind a LIVE holder as the typed
+// `identity_lock_busy` (holder pid + age). The controller used to REPLACE that
+// message with a generic diagnostic built from the blocker, so the token and the
+// holder age vanished from the surface an MCP client reads. Queueing is not a
+// broken identity: the message must keep naming WHO the caller waited for.
+
+const busyDiagnostic = {
+  lock: "identity/.lock",
+  blockerType: "LOCK",
+  pid: 424242,
+  machineClass: "machine-id",
+  bootClass: "same-boot",
+  ns: "pid:[4026531836]",
+  start: "proc:12345",
+  generation: "abcd1234abcd1234abcd1234abcd1234",
+  target: "succ-abcd1234abcd1234abcd1234abcd1234",
+  reasonCode: "holder-live",
+  reason: "the recorded holder is alive",
+  retryCondition: "interval",
+  stable: true,
+  elapsedMs: 20_000,
+  budgetMs: 20_000,
+  holderAgeMs: 7_500
+};
+
+test("queueing behind a live holder reaches the MCP surface as identity_lock_busy with holder pid and age", () => {
+  const w = drivenWorker();
+  const controller = createIdentityController({
+    request, timeoutMs: 5_000, retryMinIntervalMs: 0,
+    nowNs: () => 0n, spawnWorker: w.make,
+    activate: () => { throw new Error("a busy identity must never activate"); }
+  });
+  controller.start();
+  w.handle.error(
+    "identity_timeout",
+    "identity_lock_busy (holder-live): identity lock held by pid=424242 for 7500 ms; budget 20000 ms spent in the queue (holder pid=424242)",
+    busyDiagnostic
+  );
+  const st = controller.status();
+  assert.equal(st.state, "identity_failed");
+  assert.equal(st.cause, "identity_timeout");
+  assert.match(st.message, /identity_lock_busy/, "the typed token survives to the MCP surface");
+  assert.match(st.message, /pid=424242/, "the surface names the holder");
+  assert.match(st.message, /7500 ms/, "the surface reports how long the holder has held the lock");
+  assert.equal(st.diagnostic.reasonCode, "holder-live");
+  assert.equal(st.retryable, true, "queueing is transient: the holder eventually releases");
+  controller.cancel("transport_closed");
+});

@@ -11372,7 +11372,11 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         label?: string;
       }) => {
         if (opts.installHooks) {
-          const result = installClaudeHooks(opts.settings);
+          // A hook whose entry cannot be resolved is a hook that will not run:
+          // the reason must reach the operator, not just a missing hook.
+          const result = installClaudeHooks(opts.settings, {
+            warn: (line: string) => process.stderr.write(`${line}\n`),
+          });
           if (!result.changed) {
             process.stderr.write(
               `[h2a] enroll hooks already installed in ${result.settingsPath}\n`,

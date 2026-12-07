@@ -69,6 +69,12 @@ operations to `unknown` (`execution_owner_dead`) on `drain()` once
 the shim verifies `/_h2a-central/ping` (`500 ms`) and triggers `ensure()`
 outside active `live-transfer` `PUBLISHED`/`RETIRED` states.
 
+An attached shim also relaunches a crashed owner. When its marker still names
+its own generation, the recorded process is dead (`ownerLiveness`) and the
+ping fails, the shim calls `ensure()`. The preclaim and the startup reservation
+admit a single launcher: the other shims are refused and attach to the
+published successor. An operator pause refuses the relaunch (`deferred_paused`).
+
 For always-on local operation, use `h2a mcp-central-serve --supervised` with the
 official user unit `contrib/systemd/h2a-mcp-central.service` (`Restart=on-failure`,
 `RestartPreventExitStatus=2 3`, `TimeoutStopSec=15`, `MemoryMax=1536M`,
