@@ -833,9 +833,12 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
               ) {
                 const appended = tailWithAnchor.subarray(tailAnchorLen);
                 const lines = appended.toString("utf8").split("\n");
+                const added: H2AActorRegistration[] = [];
                 for (const line of lines) {
                   if (line.length === 0) continue;
-                  const parsed = normalizeInstance(JSON.parse(line) as H2AActorRegistration);
+                  added.push(normalizeInstance(JSON.parse(line) as H2AActorRegistration));
+                }
+                for (const parsed of added) {
                   // `all` keeps every row, exactly like a full read; `byId` keeps
                   // the first registration of an id, which is what findInstance()
                   // resolved to before the cache existed.
@@ -867,6 +870,10 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
       }
     }
     const all = readInstancesFile();
+    const byId = new Map<string, H2AActorRegistration>();
+    for (const entry of all) {
+      if (!byId.has(entry.id)) byId.set(entry.id, entry);
+    }
     const after = statSync(paths.instances, { bigint: true, throwIfNoEntry: false });
     if (
       after &&
@@ -895,10 +902,6 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
         }
       }
       if (headAnchor && tailAnchor && (fileSize === 0 || tailAnchor[tailAnchor.length - 1] === 10)) {
-        const byId = new Map<string, H2AActorRegistration>();
-        for (const entry of all) {
-          if (!byId.has(entry.id)) byId.set(entry.id, entry);
-        }
         instanceIndex = {
           dev: after.dev,
           ino: after.ino,
@@ -916,7 +919,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     // Uncached torn read (the file moved under us): consistent but not reusable.
     instanceIndex = undefined;
     return { dev: st.dev, ino: st.ino, size: st.size, mtimeNs: st.mtimeNs, ctimeNs: st.ctimeNs,
-      headAnchor: Buffer.alloc(0), tailAnchor: Buffer.alloc(0), all, byId: new Map() };
+      headAnchor: Buffer.alloc(0), tailAnchor: Buffer.alloc(0), all, byId };
   }
 
   function findInstance(id: string): H2AActorRegistration | undefined {
