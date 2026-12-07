@@ -3,12 +3,13 @@ import { canonicalJson } from '@sentropic/focus/editing';
 // layout also yields the views.json companion without laying the scene out a second time.
 // A test asserts the drawings are byte-identical to renderDossierDiagramSvg (generic@1 reuses its wide
 // drawing for the narrow view, see below).
-import { FOCUS_NARROW_TARGET_WIDTH, prepareDossierDiagram } from '../node_modules/@sentropic/design-system-elements/dist/focus-diagrams/diagram-layout.js';
+import { FOCUS_NARROW_TARGET_WIDTH, diagramGeometryDiagnostics, prepareDossierDiagram } from '../node_modules/@sentropic/design-system-elements/dist/focus-diagrams/diagram-layout.js';
 import { resolveDossierScene } from '../node_modules/@sentropic/design-system-elements/dist/focus-diagrams/diagram-source.js';
-import { checkDiagramDrawing, explainDiagramError, scopeSvgIds } from './diagram-gates.js';
+import { checkDiagramDrawing, checkDiagramGeometry, checkProcessActorFlow, explainDiagramError, scopeSvgIds, svgViewBox } from './diagram-gates.js';
 
 export { renderDossierDiagramSvg } from '@sentropic/design-system-elements/diagram-svg';
-export { FocusDiagramGateError, checkDiagramDrawing, diagramCards, svgViewBox, PHONE_MAX_WIDTH, NARROW_MAX_WIDTH } from './diagram-gates.js';
+export { FOCUS_NARROW_TARGET_WIDTH, diagramGeometryDiagnostics };
+export { FocusDiagramGateError, checkDiagramDrawing, checkDiagramGeometry, checkProcessActorFlow, diagramCards, svgViewBox, PHONE_MAX_WIDTH, NARROW_MAX_WIDTH, OWNER_NARROW_CHECK_WIDTH } from './diagram-gates.js';
 
 /** The DS package that draws every dossier diagram (pinned in the kit lockfile). */
 export const DIAGRAM_RENDERER = { name: '@sentropic/design-system-elements', entry: './diagram-svg', version: __DS_ELEMENTS_VERSION__ };
@@ -16,9 +17,11 @@ export const DIAGRAM_RENDERER = { name: '@sentropic/design-system-elements', ent
 /** Resolve and validate the section scene (Mermaid, ecosystem macro or embedded scene), without layout. */
 export function resolveDiagramScene(section) {
   try {
-    return JSON.parse(canonicalJson(resolveDossierScene(section)));
+    const resolved = JSON.parse(canonicalJson(resolveDossierScene(section)));
+    checkProcessActorFlow(section.id, resolved);
+    return resolved;
   } catch (error) {
-    throw explainDiagramError(section, error);
+    throw explainDiagramError(section, error, FOCUS_NARROW_TARGET_WIDTH);
   }
 }
 
@@ -37,6 +40,10 @@ function layoutDiagram(section) {
       narrow: { expandedSvg: narrow.expanded.svg, foldedSvg: narrow.folded.svg },
       wide: { expandedSvg: wide.expanded.svg, foldedSvg: wide.folded.svg },
     },
+    drawings: {
+      narrow: { expanded: narrow.expanded, folded: narrow.folded },
+      wide: { expanded: wide.expanded, folded: wide.folded },
+    },
     views: { expanded: wide.expanded.result.view, folded: wide.folded.result.view },
   };
 }
@@ -48,13 +55,22 @@ function layoutDiagram(section) {
  * the views.json entry.
  */
 export function drawDiagram(section) {
+  checkProcessActorFlow(section.id, section.scene);
   let laid;
   try {
     laid = layoutDiagram(section);
   } catch (error) {
-    throw explainDiagramError(section, error);
+    throw explainDiagramError(section, error, FOCUS_NARROW_TARGET_WIDTH);
   }
-  const { result } = laid;
+  const { result, drawings } = laid;
+  const narrowGeometry = [
+    ...diagramGeometryDiagnostics(drawings.narrow.expanded),
+    ...(drawings.narrow.folded === drawings.narrow.expanded ? [] : diagramGeometryDiagnostics(drawings.narrow.folded)),
+  ];
+  const narrowWidth = drawings.narrow.expanded?.scene?.bounds?.width
+    ?? svgViewBox(result.narrow.expandedSvg)?.width
+    ?? FOCUS_NARROW_TARGET_WIDTH;
+  checkDiagramGeometry(section.id, narrowGeometry, narrowWidth);
   const { views } = checkDiagramDrawing(section.id, section.scene, result);
   const scope = section.id.replace(/[^A-Za-z0-9_-]/gu, '_');
   const variant = name => {
