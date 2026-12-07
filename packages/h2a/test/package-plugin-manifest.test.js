@@ -33,7 +33,7 @@ test("default packaged hooks omit the workspace scope guard and retain the manua
       timeout: 5
     }]
   }, {
-    matcher: "mcp__claude-artifacts__publish_files|mcp__claude-artifacts__publish_version|mcp__claude-artifacts__edit_version",
+    matcher: "^(mcp__claude-artifacts__publish_files|mcp__claude-artifacts__publish_version|mcp__claude-artifacts__edit_version)$",
     hooks: [{
       type: "command",
       command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/deny-non-focus-publish.mjs"',
