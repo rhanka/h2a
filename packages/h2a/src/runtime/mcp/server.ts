@@ -533,9 +533,11 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
   }
 
   const executor = options.runExecutor ?? createMcpRunExecutor(store.paths.root, options.focusEnv);
-  const authorizeRun = (request: H2aRunRequest): void => {
-    // A pure presence verdict; the launch re-proves it before spawning.
-    preflightMcpRunAuthorization(options.root, request);
+  const authorizeRun = (request: H2aRunRequest): Promise<void> => {
+    // A pure presence verdict; the launch re-proves it before spawning. Async:
+    // the lane derivation lives in the lazily-loaded runtime peer (dynamic
+    // import, never a static edge from the core CLI).
+    return preflightMcpRunAuthorization(options.root, request);
   };
   const launch = createH2aRunLauncher(options.participant
     ? request => (typeof options.participant!.executeLaunchAsync === "function"
@@ -757,10 +759,13 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
         return inspectTempUsage(options.workspaceRoot ?? process.cwd());
       case "h2a_workspace_lanes": return import("@sentropic/h2a-runtime").then(runtime => runtime.queryLanes(workspaceRoot));
       case "h2a_run":
-        return handleH2aRun(args, workspaceRoot, request => {
+        return handleH2aRun(args, workspaceRoot, async request => {
           // Authorization answers BEFORE any name bookkeeping: a refusing
-          // delegation must never surface as a launch-name collision.
-          authorizeRun(request);
+          // delegation must never surface as a launch-name collision. The
+          // executor is async-capable (handleH2aRun maps a rejection to the
+          // refusal error, same shape as a synchronous throw), so awaiting the
+          // verdict here keeps the refusal first without changing the outcome.
+          await authorizeRun(request);
           if (request.profile !== "codex" || !hasSubcontractorJournal(store)) return launch(request);
           return import("../subcontractors/service.js").then(({ runSubcontractorOperation }) =>
             runSubcontractorOperation(subcontractorOptions,
