@@ -141,11 +141,22 @@ test('bibliography anchors and decision response work through CDP, clipboard and
     await page.goto(portable(root, legacy).url);
     assert.equal(await line.innerText(), "D2 —");
     assert.equal(await page.getByRole('heading', { name: legacyQuestion.question, exact: true }).count(), 1);
-    await page.locator("#hosted").click();
-    assert.equal(await line.innerText(), "D2 B — Page hébergée");
-    // A free comment per answer: empty keeps the line untouched, then it is copied with the answer.
+    // A comment typed before any option is kept and shown as pending, never dropped in silence.
     const comment = page.getByLabel("Commentaire pour D2 (facultatif)", { exact: true });
     assert.equal(await comment.count(), 1);
+    const pending = "Sélectionnez une option pour inclure ce commentaire dans la ligne copiée.";
+    assert.equal(await comment.getAttribute("aria-describedby"), null);
+    await comment.fill("à inclure après choix");
+    assert.equal(await page.locator("#comment-D2-pending").innerText(), pending);
+    assert.equal(await comment.getAttribute("aria-describedby"), "comment-D2-pending");
+    assert.equal(await line.innerText(), "D2 —", "an unanswered decision carries no comment");
+    await page.locator("#hosted").click();
+    assert.equal(await line.innerText(), "D2 B — Page hébergée (commentaire : à inclure après choix)");
+    assert.equal(await page.locator("#comment-D2-pending").count(), 0, "the pending note goes once an option is chosen");
+    assert.equal(await comment.getAttribute("aria-describedby"), null);
+    await comment.fill("");
+    assert.equal(await line.innerText(), "D2 B — Page hébergée");
+    // A free comment per answer: empty keeps the line untouched, then it is copied with the answer.
     await page.getByRole("button", { name: "Copier", exact: true }).click();
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "D2 B — Page hébergée");
     // The comment may not cut the copied line: separators and parentheses are neutralised.
