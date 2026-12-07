@@ -4,7 +4,7 @@ import { checkFocusArtifact } from "../src/artifact/index.js";
 import { canonicalJson } from "../src/editing/digest.js";
 import type { InlineDiagramNode } from "../src/model.js";
 import { fnv1a64Hex, validateDiagramIntent } from "../src/validation/diagram-intent.js";
-import { validateFocusDocument } from "../src/validation/index.js";
+import { validateDecisionDossierStructure, validateFocusDocument } from "../src/validation/index.js";
 import { accessibleDossierFixture } from "./readability.fixture.js";
 
 const makeExt = (payload: Record<string, unknown>, overrides: Record<string, unknown> = {}) => {
@@ -38,7 +38,14 @@ describe("R6 diagram-intent router and JCS/fnv1a64 verification", () => {
       sceneSection("process@1", "step", [makeExt(p, { source: nonJcs, contentHash: fnv1a64Hex(nonJcs) })]),
       sceneSection("process@1", "step", [makeExt(p), makeExt(p)]),
       sceneSection("archi@2", "component", []),
+      sceneSection("process@1", "step", []),
+      sceneSection("generic@2", "node", []),
     ]) expect(validateDiagramIntent(bad, "$.sections[0]")).toMatchObject({ ok: false, issues: [{ code: "archi_intent_invalid" }] });
+    // Through checkFocusArtifact: archi@2 without intent is always refused; pre-L4 non-archi@2 without intent stays accepted until L4 template/ds migration; read-only structure validation preserves published dossiers.
+    const archiNoIntent = sceneSection("archi@2", "component", []);
+    expect(checkFocusArtifact({ ...accessibleDossierFixture, sections: [archiNoIntent, ...accessibleDossierFixture.sections] })).toMatchObject({ ok: false, issues: [{ code: "archi_intent_invalid" }] });
+    expect(validateDecisionDossierStructure({ ...accessibleDossierFixture, sections: [archiNoIntent, ...accessibleDossierFixture.sections] }).ok).toBe(true);
+    expect(checkFocusArtifact({ ...accessibleDossierFixture, sections: [sceneSection("process@1", "step", []), ...accessibleDossierFixture.sections] }).ok).toBe(true);
   });
   it("refuses archi@2 records inside a non-architecture diagram", () => {
     const ext = makeExt({ contract: "engram-diagram-intents-1", purpose: "process-flow", justification: "Flux métier sans aucune boîte de composant." });
