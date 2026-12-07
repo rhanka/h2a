@@ -26,7 +26,7 @@ const HOLDER_SCRIPT = `
     process.send?.({ released: true });
   };
   fd = fs.openSync(lockPath, 'r+');
-  const c = spawn(tool, ['--exclusive', '--nonblock', '3'], { stdio: ['ignore', 'ignore', 'ignore', fd], env: {} });
+  const c = spawn(tool, ['--exclusive', '--timeout', '5', '3'], { stdio: ['ignore', 'ignore', 'ignore', fd], env: {} });
   c.once('error', () => { release(); process.exit(1); });
   c.once('exit', status => {
     if (fd === undefined) return;
@@ -46,6 +46,7 @@ export async function holdWriterLock(path, { tool }) {
   const waiters = [];
   child.on('message', m => { messages.push(m); for (const w of waiters.splice(0)) w(); });
   const exited = once(child, 'exit');
+  child.once('exit', () => { for (const w of waiters.splice(0)) w(); });
   const next = async pred => {
     for (;;) {
       const hit = messages.find(pred);
