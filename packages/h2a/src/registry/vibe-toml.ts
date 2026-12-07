@@ -19,13 +19,20 @@ export interface VibeServerBlock {
   command?: string;
   args?: string[];
   url?: string;
+  // Operator-disabled block: Vibe headless delegation keeps the h2a server
+  // inert through exactly this key (packages/h2a-runtime/src/vibe-headless.ts),
+  // so every rewrite below must carry it over.
+  disabled?: boolean;
   startLine: number;
   endLine: number;
 }
 
-const TABLE_HEADER = /^\s*\[\[([^\]]+)\]\]\s*(#.*)?$/;
+// Configurations are read and spliced line by line, so a `\r\n` file keeps its
+// `\r` at the end of every line: the regexes and the splices below tolerate it.
+const EOL = "\r\n";
+const TABLE_HEADER = /^\s*\[\[([^\]]+)\]\]\s*(#.*)?\r?$/;
 const SINGLE_TABLE = /^\s*\[[^\[].*$/;
-const KEY_VALUE = /^\s*([A-Za-z0-9_-]+)\s*=\s*(.+?)\s*(#.*)?$/;
+const KEY_VALUE = /^\s*([A-Za-z0-9_-]+)\s*=\s*(.+?)\s*(#.*)?\r?$/;
 
 function parseStringLiteral(literal: string): string {
   const text = literal.trim();
@@ -143,11 +150,14 @@ export function readVibeServers(text: string): VibeServerBlock[] {
     const fields = blockFields(block);
     const name = fields["name"];
     if (typeof name !== "string") fail("every [[mcp_servers]] block must carry a string name");
-    const server: VibeServerBlock = { name, startLine: block.headerLine, endLine: block.headerLine + block.lines.length };
+    // `endLine` is the last body line, header excluded: a splice over
+    // `[startLine, endLine]` therefore replaces the block and nothing else.
+    const server: VibeServerBlock = { name, startLine: block.headerLine, endLine: block.headerLine + block.lines.length - 1 };
     if (typeof fields["transport"] === "string") server.transport = fields["transport"];
     if (typeof fields["command"] === "string") server.command = fields["command"];
     if (Array.isArray(fields["args"])) server.args = fields["args"];
     if (typeof fields["url"] === "string") server.url = fields["url"];
+    if (fields["disabled"] === "true") server.disabled = true;
     return server;
   });
 }
@@ -172,13 +182,14 @@ export function isBridgeServer(server: VibeServerBlock): boolean {
   return isH2aServerName(server.name) && (server.args ?? []).includes("registry-bridge");
 }
 
-export function renderVibeBridgeBlock(command: string, args: string[]): string {
+export function renderVibeBridgeBlock(command: string, args: string[], disabled = false): string {
   return [
     "[[mcp_servers]]",
     `name = "h2a"`,
     `transport = "stdio"`,
     `command = ${JSON.stringify(command)}`,
     `args = ${JSON.stringify(args)}`,
+    ...(disabled ? ["disabled = true"] : []),
     ""
   ].join("\n");
 }
@@ -186,21 +197,44 @@ export function renderVibeBridgeBlock(command: string, args: string[]): string {
 /**
  * Replace the owned h2a block(s) or append the bridge block. More than one
  * h2a block is a conflict (never merged silently). Returns the new text.
+ *
+ * An existing operator-disabled `h2a` block stays disabled: a registry
+ * installation or migration must not re-enable what the operator turned off.
+ * A fresh install keeps the enabled default.
  */
-export function upsertVibeH2a(text: string, command: string, args: string[]): { text: string; changed: boolean; replacedH2a: boolean } {
+export function upsertVibeH2a(
+  text: string,
+  command: string,
+  args: string[],
+  options?: { preserveDisabled?: boolean }
+): { text: string; changed: boolean; replacedH2a: boolean } {
   const servers = readVibeServers(text);
   const owned = servers.filter((server) => isH2aServerName(server.name));
   if (owned.length > 1) fail("duplicate h2a [[mcp_servers]] blocks: resolve the conflict by hand");
-  const wanted = renderVibeBridgeBlock(command, args);
+  const preserveDisabled = options?.preserveDisabled !== false &&
+    owned.some((server) => server.disabled === true);
+  const wanted = renderVibeBridgeBlock(command, args, preserveDisabled);
   const lines = text.split("\n");
+  // A `\r\n` config splits into lines that already end with `\r`, so joining
+  // on `\n` reproduces both endings; only an appended block needs the explicit
+  // `\r\n` terminators or Python `tomllib` (Vibe's parser) sees a stray `\r`.
+  const crlf = text.includes(EOL);
+  const wantedLines = wanted.trimEnd().split("\n");
+  if (owned.length === 0 && crlf) {
+    const separator = text.length === 0 || text.endsWith(`${EOL}${EOL}`) ? "" : text.endsWith(EOL) ? EOL : EOL + EOL;
+    return { text: `${text}${separator}${wantedLines.join(EOL)}${EOL}`, changed: true, replacedH2a: false };
+  }
   if (owned.length === 0) {
     const separator = text.length === 0 || text.endsWith("\n\n") ? "" : text.endsWith("\n") ? "\n" : "\n\n";
-    return { text: `${text}${separator}${wanted}`, changed: true, replacedH2a: false };
+    return { text: `${text}${separator}${wantedLines.join("\n")}\n`, changed: true, replacedH2a: false };
   }
   const target = owned[0] as VibeServerBlock;
   const current = lines.slice(target.startLine, target.endLine + 1).join("\n");
   if (current.trim() === wanted.trim()) return { text, changed: false, replacedH2a: true };
-  lines.splice(target.startLine, target.endLine - target.startLine + 1, ...wanted.trimEnd().split("\n"));
+  // In place, the block is re-split on `\n`: every replacement line needs its
+  // own `\r` in a `\r\n` document, or the rewrite mixes endings.
+  const spliced = crlf ? wantedLines.map((line) => `${line}\r`) : wantedLines;
+  lines.splice(target.startLine, target.endLine - target.startLine + 1, ...spliced);
   return { text: lines.join("\n"), changed: true, replacedH2a: true };
 }
 
