@@ -19,6 +19,7 @@ import {
   statfsSync,
   statSync,
   fstatSync,
+  linkSync,
   lstatSync,
   unlinkSync,
   writeSync
@@ -485,6 +486,12 @@ export interface IdentityLockDiagnostic extends IdentityBlockerInfo {
   readonly legacyNote?: string;
   /** Operator command with a root placeholder, never an absolute path. */
   readonly command?: string;
+  /**
+   * Milliseconds the observed generation had been held at the LAST observation,
+   * from the record's own `at`; absent when it carried no usable value. It only
+   * quantifies a busy wait and never influences any verdict.
+   */
+  readonly holderAgeMs?: number;
 }
 
 const LEGACY_NOTE =
@@ -583,7 +590,8 @@ function blockerFromRead(
     ns: view.ns ?? "unknown",
     start: view.start ?? "unknown",
     generation: view.token,
-    target: view.target ?? "unknown"
+    target: view.target ?? "unknown",
+    ...(Number.isFinite(view.at) && view.at > 0 ? { holderAgeMs: Math.max(0, Math.round(Date.now() - view.at)) } : {})
   };
   if(isV2 && v2?.platform!=='linux')return {...base,reasonCode:'platform-unsupported',reason:'automatic identity recovery requires a Linux record and reader',retryCondition:'blocker-change'};
   if (verdict === "live") {
@@ -657,18 +665,130 @@ export class IdentityLockTimeoutError extends LockTimeoutError {
   }
 }
 
+/**
+ * Code every consumer may branch on. A spent budget while ANOTHER process
+ * legitimately holds the identity fence is not the same failure as an empty
+ * budget or an unrecoverable blocker: the caller queued behind a live holder,
+ * nothing is broken, and the retry is a matter of the holder releasing. The
+ * holder pid and its age at the last observation are carried so the operator
+ * sees WHO to wait for instead of a bare timeout.
+ */
+export const IDENTITY_LOCK_BUSY = "identity_lock_busy";
+
+/** `IdentityLockBusyError.code` — stable, never localized. */
+export const IDENTITY_LOCK_BUSY_CODE = IDENTITY_LOCK_BUSY;
+
+/**
+ * The bounded wait behind the identity fence was spent while a LIVE holder kept
+ * the lock (the queueing case). Subclasses `IdentityLockTimeoutError` so every
+ * existing `instanceof LockTimeoutError` branch keeps its behaviour (transient,
+ * retryable); only the `code` and the holder fields are new.
+ */
+export class IdentityLockBusyError extends IdentityLockTimeoutError {
+  /** Stable machine-readable code: `identity_lock_busy`. */
+  readonly code = IDENTITY_LOCK_BUSY_CODE;
+  /** The live holder's pid (`"unknown"` when it could not be observed). */
+  readonly holderPid: number | "unknown";
+  /** Age of the held generation at the LAST observation, in ms (`"unknown"`). */
+  readonly holderAgeMs: number | "unknown";
+
+  constructor(lockPath: string, diagnostic: IdentityLockDiagnostic) {
+    super(lockPath, diagnostic);
+    this.name = "IdentityLockBusyError";
+    this.holderPid = diagnostic.blockerType === "LOCK" && typeof diagnostic.pid === "number"
+      ? diagnostic.pid : "unknown";
+    this.holderAgeMs = typeof diagnostic.holderAgeMs === "number" ? diagnostic.holderAgeMs : "unknown";
+    // The base message describes an unauthorized recovery; this is not one. A
+    // caller that queued behind a live holder gets the stable token, WHO it waited
+    // for, and for how long — never a bare "identity did not become ready".
+    this.message = identityLockBusyMessage(this);
+  }
+}
+
+/**
+ * Reason codes of a holder this frame can never prove dead: the record exists,
+ * its process was not shown to be gone, and the comparison that would prove a
+ * recycled pid is unavailable (or forbidden, as across time namespaces). They are
+ * queueing, exactly like `holder-live`.
+ */
+function identityUndecidableCode(reasonCode: string): boolean {
+  return reasonCode.startsWith("undecidable-")
+    || reasonCode === "foreign-machine" || reasonCode === "foreign-namespace";
+}
+
+/**
+ * The busy error as the identity worker / MCP layer reports it: one stable
+ * token, the holder pid and its age, so a caller that queued says so instead
+ * of forwarding a bare "identity did not become ready within Nms".
+ */
+export function identityLockBusyMessage(busy: IdentityLockBusyError): string {
+  return `${IDENTITY_LOCK_BUSY} (${busy.diagnostic.reasonCode}): identity lock held by pid=${busy.holderPid} `
+    + `for ${busy.holderAgeMs} ms; budget ${busy.diagnostic.budgetMs} ms spent in the queue `
+    + `(holder pid=${busy.holderPid})`;
+}
+
 // ---------------------------------------------------------------------------
 // Acquisition.
 // ---------------------------------------------------------------------------
+
+/** Backoff schedule shared by WAITERS and the identity worker's own retries. */
+export const IDENTITY_WAIT_BACKOFF = {
+  /** First wait gap (ms), identical to the historical fixed poll. */
+  baseMs: DEFAULT_POLL_MS,
+  /** Hard cap on any single wait gap (ms). */
+  capMs: 1_000,
+  /** Gap growth factor per contiguous round on the SAME blocker. */
+  factor: 2
+} as const;
+
+/**
+ * Gap before the next acquisition round, in ms.
+ *
+ * A waiting acquirer used to re-read the fence and re-probe `/proc` every 50 ms
+ * for the whole budget behind a live holder: ~400 rounds per worker, which is
+ * what kept nineteen conductors at 88 % CPU. The gap now DOUBLES on each
+ * contiguous round that observes the SAME blocker (so a blocker that changes
+ * resets it: a new generation is re-read at once), is capped, and is JITTERED
+ * over its upper half so waiters on one generation do not wake in lockstep and
+ * re-collide. `jitterRatio = 0` is the bare schedule, which keeps it testable.
+ */
+export function identityWaitBackoffDelayMs(round: number, jitterRatio: number): number {
+  const { baseMs, capMs, factor } = IDENTITY_WAIT_BACKOFF;
+  const step = Math.min(capMs, baseMs * factor ** Math.min(Math.max(round, 0), 16));
+  const floor = step > baseMs ? Math.ceil(step / 2) : step;
+  const span = step - floor;
+  const draw = Number.isFinite(jitterRatio) ? Math.min(Math.max(jitterRatio, 0), 1) : 0.5;
+  return Math.max(baseMs, Math.min(capMs, step - Math.floor(draw * span)));
+}
 
 export interface IdentityFenceOptions {
   readonly onBlocker?: (info: IdentityBlockerInfo, stabilityKey: string) => void;
   readonly diagnosticKey?: Buffer;
   /** Monotone budget bounding the whole wait (default 5000 ms). */
   readonly timeoutMs?: number;
+  /**
+   * @deprecated Ignored: the wait gap is the jittered exponential
+   * `IDENTITY_WAIT_BACKOFF` schedule (`backoffDelayMs` overrides it). Kept so an
+   * existing caller compiles.
+   */
   readonly pollMs?: number;
   /** L0 passive observation, same contract as the store locks. */
   readonly observe?: (event: LockObservation) => void;
+  /**
+   * Monotone clock the wait loop reads for its budget and its gaps (default
+   * `performance.now`). Injected by tests so a wait costs no real time.
+   */
+  readonly now?: () => number;
+  /**
+   * How the wait loop sleeps for `ms` (default: block / `setTimeout`). Injected
+   * by tests together with `now` to measure the rounds of a real queue.
+   */
+  readonly waitMs?: (ms: number) => void;
+  /**
+   * Gap before the next round (default `identityWaitBackoffDelayMs`, jittered
+   * with `Math.random`). Injected by tests for a deterministic schedule.
+   */
+  readonly backoffDelayMs?: (round: number) => number;
   /** Cooperative cancellation while WAITING (async variant only). */
   readonly signal?: AbortSignal;
   /** Diagnostic label (default: the lock path relative to the store root). */
@@ -794,7 +914,7 @@ function identityElectionIo(self: SelfIdent, lockPath?: string, ctx?: FenceLoopC
   };
   return {
     ...(lockPath ? {beforeElection:(g:string):boolean=>{
-      if(ctx && performance.now()>=ctx.deadline)return false;
+      if(ctx && ctx.now()>=ctx.deadline)return false;
       // Quarantine moves successors before the lock. Until it moves the
       // lock last, an ordinary acquirer must not elect itself through a
       // temporarily shortened chain and replace the generation being moved.
@@ -804,8 +924,16 @@ function identityElectionIo(self: SelfIdent, lockPath?: string, ctx?: FenceLoopC
         if (identityVerdict(recovery, identitySelf()) !== "dead") return false;
       }
       const read=readIdentityLock(lockPath);
+      // The election is authorized by the same proof the caller acted on: the
+      // classifier's `dead`, or the waiter's between-round proof that the
+      // recorded process is gone on this very generation. Re-read here so the
+      // proof is bound to the record actually being elected over.
+      const heldGenerationGone = ctx?.state.holderGone !== undefined
+        && typeof read === 'object' && (read.kind === 'v2' || read.kind === 'adapter')
+        && read.rec.token === ctx.state.holderGone.generation && holderProcessGone(read, self);
       return typeof read==='object' && (read.kind==='v2'||read.kind==='adapter') && read.rec.token===g
-        && recoveryAuthorized(read,dirname(lockPath)) && identityVerdict(read,identitySelf())==='dead';
+        && recoveryAuthorized(read,dirname(lockPath))
+        && (identityVerdict(read,identitySelf())==='dead' || heldGenerationGone);
     }} : {}),
     makeRec: (s, token, target) => makeIdentityRecord(s, token, target) as unknown as LockRec,
     readRecord: identityChainView,
@@ -821,12 +949,31 @@ function identityElectionIo(self: SelfIdent, lockPath?: string, ctx?: FenceLoopC
     },
     onElected: (path, token, g) => { electedPath = path; electedToken = token; target = g; },
     ...(lockPath ? { beforeRetire: () => {
-      if (!held() || ctx && performance.now()>=ctx.deadline) {
+      if (!held() || ctx && ctx.now()>=ctx.deadline) {
         if(electedPath && electedToken && target)abandonOwnSuccessor(lockPath,electedPath,electedToken,target);
         return false;
       }
+      // Preserve the dead holder's own record before it is unlinked. The bytes
+      // are re-read here (never carried from an earlier round) so the archive is
+      // the generation this election is retiring. A record that cannot be
+      // archived is NOT retired: refuse the recovery and keep waiting. Every
+      // refusal from here on abandons OUR OWN successor first — a refused
+      // election that leaves its SUCC link behind blocks every peer.
+      if (target) {
+        const stale = readIdentityLock(lockPath);
+        if (typeof stale !== "object" || stale.kind === "io-error" || stale.kind === "cull"
+          || !stale.bytes || !archiveDeadHolderRecord(lockPath, target, stale.bytes)) {
+          abandonOwnSuccessor(lockPath, electedPath!, electedToken!, target);
+          return false;
+        }
+      }
       if (!ctx?.options.preserveBindingJournal) {
-        repairBeforeRetire(lockPath, held, ctx!.slotReceipts!, electedPath!, electedToken!, target!);
+        try {
+          repairBeforeRetire(lockPath, held, ctx!.slotReceipts!, electedPath!, electedToken!, target!);
+        } catch (error) {
+          abandonOwnSuccessor(lockPath, electedPath!, electedToken!, target!);
+          throw error;
+        }
       }
       return held();
     }, afterRetire: dir=>{syncDirectory(dir);if(ctx)ctx.recovered=true;} } : {}),
@@ -1284,6 +1431,64 @@ function repairBeforeRetire(lockPath: string, held: () => boolean, slots: Prepar
   }
 }
 
+/**
+ * Archive the record of ONE provably dead holder before it is retired.
+ *
+ * Ordinary same-boot recovery unlinks the stale `.lock`; without this the record
+ * naming the dead pid, boot and start — the evidence an operator needs after an
+ * incident — is simply destroyed. The bytes are written verbatim to a 0600 file
+ * named `.lock.dead.<generation>` beside the fence and fsynced before the
+ * recovery is allowed to unlink the original, so a crash between the two leaves
+ * the archive, never a lost record. A failure to archive REFUSES the recovery:
+ * the caller then keeps waiting, which is the safe direction.
+ *
+ * Publication is ATOMIC, exactly like `publishLockRecord`: a private tmp is
+ * written and fsynced, then `link(2)`-ed into place. Creating the archive path
+ * directly would leave a truncated `.lock.dead.<gen>` behind whenever the write
+ * or the fsync failed; the next attempt would then receive `EEXIST`, treat the
+ * debris as "already archived", and retire the live `.lock` with NO intact
+ * archive beside it — the evidence lost silently, which is what this function
+ * exists to prevent.
+ *
+ * Only a dead-holder recovery reaches here (`beforeRetire` runs after the
+ * election proved the holder dead and every SUCC link absent), so a LIVE holder's
+ * lock is never archived, and never touched by a mere timeout.
+ */
+function archiveDeadHolderRecord(lockPath: string, generation: string, bytes: Buffer): boolean {
+  if (!GEN_RE.test(generation)) return false;
+  const dir = dirname(lockPath);
+  const archivePath = join(dir, `.lock.dead.${generation}`);
+  const tmp = join(dir, `.lock.dead.${generation}.tmp.${process.pid}.${Date.now()}`);
+  try {
+    const fd = openSync(tmp, "wx", LOCK_RECORD_MODE);
+    try {
+      if (writeSync(fd, bytes) !== bytes.length) throw new Error("short archive write");
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    try {
+      linkSync(tmp, archivePath);
+    } catch (error) {
+      // A previous recovery already archived this very generation: the record is
+      // preserved, which is the whole requirement.
+      if (errnoOf(error) !== "EEXIST") return false;
+    }
+  } catch {
+    // Whatever the failure (ENOSPC, EIO, EACCES, EEXIST on the tmp name), the
+    // recovery is refused and NO partial archive is left behind.
+    return false;
+  } finally {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      // best-effort: the tmp never becomes the evidence
+    }
+  }
+  syncDirectory(dir);
+  return true;
+}
+
 function repairForLease(ctx: FenceLoopContext, lease: IdentityFenceLease): void {
   if (ctx.options.preserveBindingJournal) return;
   lease.beginMutation();
@@ -1336,6 +1541,12 @@ export function breakIdentityLockAsOperator(lockPath: string, options: BreakLock
 interface AcquireOutcome {
   readonly lease?: IdentityFenceLease;
   readonly blocker?: BlockerObservation;
+  /**
+   * The record this round ALREADY read for the blocking holder, when it read one.
+   * The gone-observer decides on these bytes instead of reading the fence a
+   * second time (a second disk read plus a second `/proc` probe per round).
+   */
+  readonly holderRead?: Exclude<IdentityLockRead, "absent" | { kind: "io-error" }>;
   readonly retry?: boolean;
 }
 
@@ -1363,6 +1574,43 @@ function unreadableBlocker(code: string): BlockerObservation {
  * wait on, or a retry signal. Never throws for contention; storage errors
  * propagate (errno preserved for the worker's cause classification).
  */
+/**
+ * `kill(pid, 0)` narrowed to the ONE answer that is proof: ESRCH. Every other
+ * outcome (a signal delivered, EPERM, an unexpected errno) returns false —
+ * "cannot prove gone", never "prove it dead".
+ */
+/**
+ * Waiter-side dead-holder re-check, run between poll rounds.
+ *
+ * The classifier refuses to decide whenever an anchor cannot be compared (an
+ * unreadable time namespace, a start from another source, an EPERM probe), and
+ * a wait then lasted the whole budget after the holder had plainly exited. This
+ * answers only when the recorded process is GONE, and it answers EXACTLY what
+ * `classifyIdentityLiveness` answers: the proof it may act on is the
+ * classifier's `dead` verdict, nothing weaker.
+ *
+ * In particular there is NO start-comparison shortcut here. Under
+ * `time_namespaces(7)`, `/proc/<pid>/stat` field 22 is relative to the READER's
+ * time namespace, so two processes in different time namespaces read two
+ * different `proc:` values for the SAME live process. A recorded-vs-observed
+ * start difference therefore proves a recycled pid only when both values share
+ * one time base — which is precisely the `self.timeNs !== null &&
+ * rec.timeNs === self.timeNs` condition the classifier enforces, and which this
+ * function must never bypass: a false death proof steals a LIVE holder's fence.
+ *
+ * It stays a reason to re-read and elect (never a direct mutation): the caller
+ * re-reads the generation and re-runs the full recovery path before acting.
+ */
+function holderProcessGone(
+  read: { kind: "v2"; rec: IdentityLockRec } | { kind: "adapter"; rec: LockRec },
+  self: SelfIdent
+): boolean {
+  if (process.platform !== "linux") return false;
+  if (read.kind === "v2" && (read.rec.platform !== "linux" || read.rec.publication !== "link")) return false;
+  const rec = read.kind === "v2" ? identityLockView(read.rec) : read.rec;
+  return classifyLiveness(rec, self, { protocol: "identity" }).verdict === "dead";
+}
+
 function acquireIdentityRound(lockPath: string, dir: string, self: SelfIdent, ctx: FenceLoopContext): AcquireOutcome {
   const read = readIdentityLock(lockPath);
   if (typeof read === "object" && read.kind === "io-error") {
@@ -1416,7 +1664,7 @@ function acquireIdentityRound(lockPath: string, dir: string, self: SelfIdent, ct
         const capture=attempt.capture;
         const g=read.holder.token;
         const io=identityElectionIo(self);
-        io.beforeElection=()=>legacyCaptureHeld(capture,identitySelf()) && performance.now()<ctx.deadline;
+        io.beforeElection=()=>legacyCaptureHeld(capture,identitySelf()) && ctx.now()<ctx.deadline;
         const chainRead=io.readRecord;
         io.readRecord=path=>path===lockPath && legacyCaptureHeld(capture,identitySelf())
           ? {host:'',hostKind:'weak',boot:null,ns:null,timeNs:null,pid:read.holder.pid,start:null,token:g,at:0}:chainRead(path);
@@ -1461,18 +1709,27 @@ function acquireIdentityRound(lockPath: string, dir: string, self: SelfIdent, ct
     }
     const base=blockerFromRead(read,self,'LOCK',ctx.options.diagnosticKey);
     return {blocker:{key:`${blockerKey(read,lockPath)}:${evidence.reasonCode}`,info:{...base,reasonCode:evidence.reasonCode,reason:evidence.reason,
-      retryCondition:evidence.structural?'blocker-change':'interval'}}};
+      retryCondition:evidence.structural?'blocker-change':'interval'}},holderRead:read};
   }
   // A blocker exists: classify fresh, then decide recovery or wait (R3/R4).
   const scan = scanSuccession(lockPath, self, read);
   if (scan.blockingLink === undefined) {
     // The LOCK itself is the effective blocker. Dead + authorized ⇒ recovery.
+    // Dead is either the classifier's verdict or the waiter's between-round
+    // proof that the recorded process is gone, on this very generation.
+    const waiterProvedGone = ctx.state.holderGone !== undefined
+      && typeof read === "object" && (read.kind === "v2" || read.kind === "adapter")
+      && read.rec.token === ctx.state.holderGone.generation
+      && holderProcessGone(read, self);
     if (typeof read === "object" && (read.kind === "v2" || read.kind === "adapter")
-      && identityVerdict(read, self) === "dead" && recoveryAuthorized(read, dir)) {
+      && (identityVerdict(read, self) === "dead" || waiterProvedGone) && recoveryAuthorized(read, dir)) {
+      // The election re-verifies the generation it is electing over; keep the
+      // waiter's proof available to it (it is bound to that same generation).
       const g = read.rec.token;
       if (!ctx.options.preserveBindingJournal) ctx.slotReceipts=prepareBindingSlots(dir,ctx.options.excludeSlotNames);
       fenceTimedOut(ctx);
       const next = succeedDeadToken(dir, lockPath, g, self, identityElectionIo(self, lockPath,ctx));
+      ctx.state.holderGone = undefined;
       if (next === "retry") return { retry: true };
       if (next.acquired) {
         return { lease: next as IdentityFenceLease };
@@ -1502,7 +1759,8 @@ function acquireIdentityRound(lockPath: string, dir: string, self: SelfIdent, ct
       blocker: {
         key: blockerKey(read, lockPath),
         info: blockerFromRead(read, self, "LOCK",ctx.options.diagnosticKey)
-      }
+      },
+      holderRead: read
     };
   }
   if (scan.exhausted) {
@@ -1577,6 +1835,7 @@ interface WaitState {
   stable: boolean;
   firstInfo?: IdentityBlockerInfo;
   lastInfo?: IdentityBlockerInfo;
+  holderGone?: { readonly generation: string };
 }
 
 function observeBlocker(state: WaitState, blocker: BlockerObservation): void {
@@ -1632,6 +1891,16 @@ function timeoutDiagnostic(
       : {})
     ,...(isB ? {legacyNote:`Legacy identity lock retained: independent recovery evidence is incomplete (${info.reasonCode}). Normal release may still allow acquisition.`} : {})
   };
+  // Queueing is its own failure, not a bare timeout: the LOCK is either held by
+  // a holder the classifier found ALIVE, or held by a holder this frame can
+  // NEVER prove dead (different time namespace, unknown start, foreign
+  // namespace, EPERM probe). Both are "wait, do not repair": NOTHING is broken
+  // in the store, and no amount of retrying inside this budget changes it.
+  // Recovery never follows a mere timeout — this error only names WHO the caller
+  // queued behind, so the operator sees the holder and its age.
+  if (info?.blockerType === "LOCK" && (info.reasonCode === "holder-live" || identityUndecidableCode(info.reasonCode))) {
+    return new IdentityLockBusyError(lockPath, diagnostic);
+  }
   return new IdentityLockTimeoutError(lockPath, diagnostic);
 }
 
@@ -1650,6 +1919,14 @@ interface FenceLoopContext {
   readonly observe?: (event: LockObservation) => void;
   readonly startedAt: number;
   readonly deadline: number;
+  /** Monotone clock of this loop (`options.now` or `performance.now`). */
+  readonly now: () => number;
+  /** Holder record reads performed by the wait loop (one per round). */
+  holderReads: number;
+  /** Stability key of the previous round (the "same blocker" test). */
+  waitKey?: string;
+  /** Contiguous rounds observed on `waitKey`. */
+  waitRound: number;
   readonly state: WaitState;
   attempts: number;
 }
@@ -1661,6 +1938,8 @@ function newLoopContext(lockPath: string, options: IdentityFenceOptions): FenceL
   const observe = options.observe;
   const quota=options.signal ? LEGACY_PASS_QUOTAS.get(options.signal) ?? {passes:0} : {passes:0};
   if(options.signal)LEGACY_PASS_QUOTAS.set(options.signal,quota);
+  const now = options.now ?? (() => performance.now());
+  const started = now();
   return {
     quota,
     options,
@@ -1669,8 +1948,11 @@ function newLoopContext(lockPath: string, options: IdentityFenceOptions): FenceL
     relative: options.relativeLockPath ?? defaultRelativeLockPath(lockPath),
     lock: logicalLockId(lockPath),
     ...(observe ? { observe } : {}),
-    startedAt: performance.now(),
-    deadline: performance.now() + (options.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+    startedAt: started,
+    deadline: started + (options.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+    now,
+    holderReads: 0,
+    waitRound: 0,
     state: { stable: true },
     attempts: 0
   };
@@ -1684,12 +1966,13 @@ function legacyPass(ctx: FenceLoopContext,capture:LegacyCapture):LegacyEvidenceR
 
 /** Throw the bounded R7 diagnostic when the budget is spent; else return. */
 function fenceTimedOut(ctx: FenceLoopContext): void {
-  if (performance.now() < ctx.deadline) return;
+  if (ctx.now() < ctx.deadline) return;
   notifyObserver(ctx.observe, {
     lock: ctx.lock,
     event: "timeout",
-    waitMs: performance.now() - ctx.startedAt,
-    attempts: ctx.attempts
+    waitMs: ctx.now() - ctx.startedAt,
+    attempts: ctx.attempts,
+    holderReads: ctx.holderReads
   });
   throw timeoutDiagnostic(
     ctx.lockPath,
@@ -1698,6 +1981,24 @@ function fenceTimedOut(ctx: FenceLoopContext): void {
     ctx.deadline - ctx.startedAt,
     ctx.relative
   );
+}
+
+/**
+ * Gap before the next round: exponential on a CONTIGUOUS blocker (the same
+ * stability key observed again), reset to the base gap as soon as the blocker
+ * changes — a new generation is re-read at once — capped and jittered. A dead
+ * holder is reclaimed on the FIRST round, so this only ever spaces out rounds
+ * that observed a holder the classifier called undecidable or alive: the
+ * queueing shape that used to burn the CPU at a fixed 50 ms.
+ */
+function nextWaitGapMs(ctx: FenceLoopContext): number {
+  const key = ctx.state.lastKey;
+  ctx.waitRound = key !== undefined && key === ctx.waitKey ? ctx.waitRound + 1 : 0;
+  ctx.waitKey = key;
+  const remaining = Math.max(0, ctx.deadline - ctx.now());
+  const gap = ctx.options.backoffDelayMs?.(ctx.waitRound)
+    ?? identityWaitBackoffDelayMs(ctx.waitRound, Math.random());
+  return Math.max(0, Math.min(gap, remaining));
 }
 
 /** Synchronous identity fence (CLI / sync binding writer). */
@@ -1715,8 +2016,10 @@ function withIdentityFenceSyncInternal<T>(
   options: IdentityFenceOptions
 ): T {
   const ctx = newLoopContext(lockPath, options);
+  const sleep = options.waitMs ?? ((ms: number) => {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  });
   try {
-  const pollMs = options.pollMs ?? DEFAULT_POLL_MS;
   // `wait` fires only when a round actually fails by contention (live holder or
   // retry), never before an uncontended first round.
   let waited = false;
@@ -1730,9 +2033,12 @@ function withIdentityFenceSyncInternal<T>(
     }
     if (!waited) { waited = true; notifyObserver(ctx.observe, { lock: ctx.lock, event: "wait" }); }
     fenceTimedOut(ctx);
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(pollMs, Math.max(0, ctx.deadline - performance.now())));
+    // Back off on the SAME blocker instead of re-polling at a fixed rate: the
+    // fence record and /proc are re-read once per round, and the round count
+    // behind a live holder is what used to cost the whole machine's CPU.
+    sleep(nextWaitGapMs(ctx));
   }
-  const acquiredAt = performance.now();
+  const acquiredAt = ctx.now();
   try {
     repairForLease(ctx, lease);
     fenceTimedOut(ctx);
@@ -1744,7 +2050,7 @@ function withIdentityFenceSyncInternal<T>(
     notifyObserver(ctx.observe, {
       lock: ctx.lock,
       event: "released",
-      holdMs: performance.now() - acquiredAt
+      holdMs: ctx.now() - acquiredAt
     });
   }
   } finally { if(ctx.legacyAttempt?.capture)closeSync(ctx.legacyAttempt.capture.fd); }
@@ -1765,9 +2071,8 @@ async function withIdentityFenceInternal<T>(
   options: IdentityFenceOptions
 ): Promise<T> {
   const ctx = newLoopContext(lockPath, options);
-  try {
-  const pollMs = options.pollMs ?? DEFAULT_POLL_MS;
   const signal = options.signal;
+  try {
   // Same lazy `wait` as the sync variant above: real contention only.
   let waited = false;
   let lease: IdentityFenceLease | undefined;
@@ -1777,8 +2082,9 @@ async function withIdentityFenceInternal<T>(
       notifyObserver(ctx.observe, {
         lock: ctx.lock,
         event: "timeout",
-        waitMs: performance.now() - ctx.startedAt,
-        attempts: ctx.attempts
+        waitMs: ctx.now() - ctx.startedAt,
+        attempts: ctx.attempts,
+        holderReads: ctx.holderReads
       });
       throw new LockCancelledError(lockPath, String(signal.reason ?? "aborted"));
     }
@@ -1789,22 +2095,31 @@ async function withIdentityFenceInternal<T>(
     }
     if (!waited) { waited = true; notifyObserver(ctx.observe, { lock: ctx.lock, event: "wait" }); }
     fenceTimedOut(ctx);
+    // Same jittered, capped, exponential gap as the sync loop: one record read
+    // and one /proc probe per round, never a fixed 50 ms re-poll of a live holder.
+    const gap = nextWaitGapMs(ctx);
     // Cooperative cancellation between poll attempts only; a transaction
-    // already entered under the fence finishes (released in the finally).
-    if (signal !== undefined) {
+    // already entered under the fence finishes (released in the finally). An
+    // injected `waitMs` REPLACES the timer entirely (a test's clock advances when
+    // it is asked to wait, and no real time passes).
+    const injected = ctx.options.waitMs;
+    if (injected !== undefined) {
+      if (signal?.aborted) continue;
+      injected(gap);
+    } else if (signal !== undefined) {
       if (signal.aborted) continue;
       await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, Math.min(pollMs, Math.max(0, ctx.deadline - performance.now())));
+        const timer = setTimeout(resolve, gap);
         signal.addEventListener("abort", () => {
           clearTimeout(timer);
           resolve();
         }, { once: true });
       });
     } else {
-      await new Promise<void>((resolve) => setTimeout(resolve, Math.min(pollMs, Math.max(0, ctx.deadline - performance.now()))));
+      await new Promise<void>((resolve) => setTimeout(resolve, gap));
     }
   }
-  const acquiredAt = performance.now();
+  const acquiredAt = ctx.now();
   try {
     repairForLease(ctx, lease);
     fenceTimedOut(ctx);
@@ -1816,7 +2131,7 @@ async function withIdentityFenceInternal<T>(
     notifyObserver(ctx.observe, {
       lock: ctx.lock,
       event: "released",
-      holdMs: performance.now() - acquiredAt
+      holdMs: ctx.now() - acquiredAt
     });
   }
   } finally { if(ctx.legacyAttempt?.capture)closeSync(ctx.legacyAttempt.capture.fd); }
@@ -1834,16 +2149,42 @@ function acquireIdentityRoundOnce(ctx: FenceLoopContext): IdentityFenceLease | u
     notifyObserver(ctx.observe, {
       lock: ctx.lock,
       event: "acquired",
-      waitMs: performance.now() - ctx.startedAt,
+      waitMs: ctx.now() - ctx.startedAt,
       attempts: ctx.attempts
     });
     return outcome.lease;
   }
   if (outcome.blocker !== undefined) {
     observeBlocker(ctx.state, outcome.blocker);
+    observeHolderGone(ctx, self, outcome.holderRead);
     ctx.options.onBlocker?.(outcome.blocker.info, outcome.blocker.key);
   } else ctx.state.stable = false;
   return undefined;
+}
+
+/**
+ * Record, for the NEXT round, that the holder observed right now is gone.
+ *
+ * The decision is taken on the record the round ALREADY read (`read`), so the
+ * proof is bound to the generation it was taken on — a waiter never carries a
+ * stale generation into a recovery — and the wait costs ONE disk read and ONE
+ * `/proc` probe per round instead of two of each, which is half of what a fixed
+ * 50 ms poll was burning.
+ */
+function observeHolderGone(
+  ctx: FenceLoopContext,
+  self: SelfIdent,
+  read: Exclude<IdentityLockRead, "absent" | { kind: "io-error" }> | undefined
+): void {
+  const info = ctx.state.lastInfo;
+  ctx.holderReads += 1;
+  if (info === undefined || info.blockerType !== "LOCK"
+    || typeof read !== "object" || (read.kind !== "v2" && read.kind !== "adapter")
+    || read.rec.token !== info.generation) {
+    ctx.state.holderGone = undefined;
+    return;
+  }
+  ctx.state.holderGone = holderProcessGone(read, self) ? { generation: read.rec.token } : undefined;
 }
 
 // ---------------------------------------------------------------------------

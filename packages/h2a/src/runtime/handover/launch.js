@@ -139,10 +139,13 @@ export async function launchCentral({ directory, root, installation, physicalPre
         // A caller-pinned ping budget carries into the final confirmation ping;
         // the load-scaled probe timeout never does, so the eviction stays
         // bounded. Explicit eviction options still win.
+        // The eviction happens before `startupLog` is resolved, so name the file
+        // explicitly: a relauncher's stderr is not a durable record.
         const evicted = await evictUnresponsiveOwnerLocked(authority, marker, {
           ...(probe.effective?.scaled === false ? { finalPingTimeoutMs: probe.effective.pingTimeoutMs } : {}),
           ...evictionOptions,
-          alreadyProbed: true
+          alreadyProbed: true,
+          logPath: evictionOptions?.logPath ?? ((typeof logPath === 'function' ? logPath() : logPath) || join(directory, 'mcp-central.log'))
         });
         if (!evicted.evicted && evicted.reason === 'healthy' && evicted.marker) {
           return { reused: true, marker: evicted.marker };
@@ -188,7 +191,7 @@ export async function launchCentral({ directory, root, installation, physicalPre
     const slot = { schemaVersion: 1, revision: (old?.value.revision ?? 0) + 1, starterIdentity: identity,
       candidateIdentity: null, entrypoint: plan.entrypoint, createdAt: Date.now(), state: 'RESERVED' };
     const reserved = old ? replaceState(slotPath, slot, 'startupReservation', old) : publishState(slotPath, slot, 'startupReservation');
-    startupLog = logPath?.() ?? join(directory, 'mcp-central.log');
+    startupLog = (typeof logPath === 'function' ? logPath() : logPath) || join(directory, 'mcp-central.log');
     const log = fs.openSync(startupLog, 'a', 0o600);
     const heap = centralMaxOldSpaceMb(environment);
     try {

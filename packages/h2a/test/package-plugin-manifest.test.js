@@ -32,6 +32,13 @@ test("default packaged hooks omit the workspace scope guard and retain the manua
       command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/deny-attribution-trailer.mjs"',
       timeout: 5
     }]
+  }, {
+    matcher: "^(mcp__claude-artifacts__publish_files|mcp__claude-artifacts__publish_version|mcp__claude-artifacts__edit_version)$",
+    hooks: [{
+      type: "command",
+      command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/deny-non-focus-publish.mjs"',
+      timeout: 5
+    }]
   }]);
 });
 

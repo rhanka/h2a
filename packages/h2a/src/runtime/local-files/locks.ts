@@ -47,6 +47,12 @@ export interface LockObservation {
   readonly waitMs?: number;
   readonly holdMs?: number;
   readonly attempts?: number;
+  /**
+   * Identity fence only: how many times the wait loop read the holder record.
+   * One per round — the load-bearing cost of a waiter, so a fixed-rate poll
+   * shows up here as ~400 reads for a 20 s budget.
+   */
+  readonly holderReads?: number;
 }
 
 const lockObserver = new AsyncLocalStorage<(event: LockObservation) => void>();
