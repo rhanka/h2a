@@ -343,13 +343,27 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
       return { ok: false, reason: claimed.reason, message: claimed.message };
     }
     lock = claimed.handle;
+    // A revocation that did not happen is a refusal, not a zero: opening the
+    // trunk would serve with whatever a previous runner left shared. The lock
+    // is released and the authority fenced before the caller is told.
+    if (!revocation || !revocation.ok) {
+      invalidateRunnerAuthority({ ...options });
+      lock.release();
+      lock = null;
+      runnerIncarnation = null;
+      return {
+        ok: false,
+        reason: revocation?.reason ?? "share-allowlist-unavailable",
+        ...(revocation && !revocation.ok ? { message: revocation.message } : {})
+      };
+    }
     revokedOnStart = countRevoked(revocation);
     // The authority a fresh runner serves under. It is published only once the
     // slot is owned, so a refused `up` leaves the serving runner untouched. The
     // deadline is refreshed from `ready` as soon as the broker names it; until
     // then the record carries the conservative horizon the caller supplied.
     runnerIncarnation = claimed.handle.owner.token;
-    publishRunnerAuthority({
+    const publishedAuthority = publishRunnerAuthority({
       ...options,
       brokerGeneration: "0",
       bootId: "0",
@@ -357,6 +371,19 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
       authorityExpiresAtMs: (options.now ?? Date.now)() + RUNNER_AUTHORITY_PENDING_MS,
       runnerIncarnation
     });
+    if (publishedAuthority.state !== "valid") {
+      // An authority the effect boundary cannot read must not be followed by a
+      // link that believes it is authorized: fence and give the slot back.
+      invalidateRunnerAuthority({ ...options });
+      lock.release();
+      lock = null;
+      runnerIncarnation = null;
+      return {
+        ok: false,
+        reason: publishedAuthority.reason,
+        message: `runner-authority-unavailable: ${publishedAuthority.reason}`
+      };
+    }
     stopped = null;
     client = new TrunkClient({
       root: options.root,
@@ -379,10 +406,13 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
     const res = client.start();
     if (!res.ok) {
       // A link that never opened must not keep the slot: the next `up` would
-      // otherwise be told a runner is active when none is serving.
+      // otherwise be told a runner is active when none is serving. Fence the
+      // authority FIRST, while we still own the slot: releasing the lock before
+      // the fence opens a window where a second `up` claims the slot, publishes
+      // its authority, and has it erased by this runner's late invalidate.
+      invalidateRunnerAuthority({ ...options });
       lock?.release();
       lock = null;
-      invalidateRunnerAuthority({ ...options });
       runnerIncarnation = null;
       return { ok: false, ...(res.reason !== undefined ? { reason: res.reason } : {}) };
     }

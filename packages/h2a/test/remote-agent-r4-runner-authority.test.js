@@ -207,6 +207,14 @@ test("a fresh up publishes an authority for its own runner incarnation", () => {
     const started = runner.start();
     assert.equal(started.ok, false, "no link was opened by this connector");
     assert.equal(runner.runnerIncarnation, null, "a failed start publishes nothing");
+    // Read BEFORE any stop: a `stop` would clear the store on its own and hide
+    // a `start` that forgot to.
+    assert.deepEqual(
+      readRunnerAuthority(fx.options),
+      { state: "invalid", reason: "authority-absent" },
+      "a start that failed invalidates the authority before it returns"
+    );
+    assert.equal(runner.lock, null, "a failed start releases the slot");
     runner.stop("down");
     assert.deepEqual(readRunnerAuthority(fx.options), {
       state: "invalid",
@@ -218,6 +226,52 @@ test("a fresh up publishes an authority for its own runner incarnation", () => {
       "down fences the previous authority: its generation is refused afterwards"
     );
     assert.equal(existsSync(resolveRunnerAuthorityPath(fx.options)), false);
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("a fresh up whose revocation failed refuses instead of opening the trunk", () => {
+  const fx = makeFixture();
+  try {
+    generateNodeKey({ configDir: fx.configHome, env: fx.env });
+    // An unreadable share store is a revocation we could not perform. Opening
+    // the trunk anyway would serve with shares a previous runner left behind.
+    const allowlistPath = join(resolve(fx.configHome), "remote-control", "share-allowlist.json");
+    mkdirSync(join(resolve(fx.configHome), "remote-control"), { recursive: true, mode: 0o700 });
+    writeFileSync(allowlistPath, "{not-json\n", { mode: 0o600 });
+
+    let connected = 0;
+    const runner = createRemoteUpRunner({
+      root: fx.root,
+      configDir: fx.configHome,
+      env: fx.env,
+      connector: {
+        connect: () => {
+          connected += 1;
+          return { close: () => undefined };
+        }
+      },
+      contract: {
+        canonicalAuthBytes: () => Buffer.from(""),
+        canonicalInstanceBindBytes: () => Buffer.from(""),
+        canonicalTrunkJson: () => Buffer.from(""),
+        sign: () => new Uint8Array(),
+        verify: () => false,
+        protocolVersions: [1]
+      },
+      catalogue: createEmptyCatalogueSource()
+    });
+    const started = runner.start();
+    assert.equal(started.ok, false, "no unverified revocation, no trunk");
+    assert.equal(started.reason, "share-allowlist-unavailable");
+    assert.equal(connected, 0, "the connector is never asked to open a link");
+    assert.equal(runner.lock, null, "the slot is released");
+    assert.deepEqual(
+      readRunnerAuthority(fx.options),
+      { state: "invalid", reason: "authority-absent" },
+      "no authority is left readable for a runner that never started"
+    );
   } finally {
     rmSync(fx.base, { recursive: true, force: true });
   }
