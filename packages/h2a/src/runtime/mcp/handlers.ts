@@ -832,6 +832,8 @@ export interface SessionOpenArgs {
   workspace?: H2AWorkspaceRef;
   name?: string;
   pid?: number;
+  /** Agent process start-time (conv-guard epoch); stamped when the bridge knows it. */
+  startTime?: number;
   interests?: Partial<H2ASessionInterests>;
   subscribedTopics?: readonly string[];
   sessionId?: string;
@@ -883,6 +885,7 @@ export function sessionOpenRequest(args: SessionOpenArgs, binding: SessionOpenBi
     ...(args.name !== undefined ? { name: args.name } : {}),
     version: agentVersion(typeof args.host === "string" ? args.host : undefined),
     ...(args.pid !== undefined ? { pid: args.pid } : {}),
+    ...(args.startTime !== undefined ? { startTime: args.startTime } : {}),
     ...(args.interests !== undefined ? { interests: args.interests } : {}),
     ...(args.subscribedTopics !== undefined
       ? { subscribedTopics: args.subscribedTopics as readonly H2ASessionNotificationTopic[] }
