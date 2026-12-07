@@ -184,6 +184,13 @@ export interface RunMcpStdioOptions {
    */
   identityRequest?: McpIdentityRequest;
   /**
+   * A1: this bridge registers LAZILY. Boot does NOT start the identity worker
+   * nor the notification scan; the first tool call that needs identity or
+   * presence activates both in-band, and a bridge that only reads (or exits)
+   * never writes a session, never touches `.mutation.lock` / `.presence.lock`.
+   */
+  lazyAutoOpen?: boolean;
+  /**
    * L2: how to activate once the worker resolved a valid identity. `buildAutoOpen`
    * turns the resolved identity into the presence-session config (same shape as
    * `autoOpen`); `buildWake` builds the inbox-wake config from the private key
@@ -727,7 +734,26 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
 
   // DEC-052: start the periodic diff scan so subscribed sessions receive
   // pushed presence/inbox/negotiation notifications.
-  server.notifications.start();
+  //
+  // A1: a LAZY bridge owns no session yet, so it starts the scan with its
+  // registration instead of at boot.
+  const lazyAutoOpen = options.lazyAutoOpen === true;
+  let lazyActivationRun: Promise<unknown> | undefined;
+  let lazyStarted: Promise<unknown> | undefined;
+  const startLazyActivation = (): Promise<unknown> => {
+    lazyStarted ??= lazyActivationRun = (async () => {
+      try {
+        await identityController?.ensureReady();
+      } finally {
+        // Only the LIVE registration arms the scan: a shutdown-requested one
+        // must not resurrect it.
+        if (lazyActivationRun !== undefined && !didShutdown) server.notifications.start();
+      }
+    })();
+    void lazyStarted.catch(() => {});
+    return lazyStarted;
+  };
+  if (!lazyAutoOpen) server.notifications.start();
 
   let meshTimer: ReturnType<typeof setInterval> | undefined;
   let didShutdown = false;
@@ -738,6 +764,9 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     if (didShutdown) return;
     didShutdown = true;
     if (meshTimer) clearInterval(meshTimer);
+    // A1: a stop requested while the lazy registration is still in flight must
+    // prevent the scan from arming behind it.
+    lazyActivationRun = undefined;
     try {
       // L2: the transport is gone — cancel any in-flight identity resolution so
       // no NEW transaction starts and no late activation/ACK can follow. A
@@ -1299,6 +1328,14 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
             ...(requestId !== undefined ? { requestId } : {})
           });
         }
+        // A1: a LAZY bridge has not registered yet. The first call that needs
+        // identity/presence waits for it here (the server activates in-band);
+        // until that moment the notification scan stays stopped.
+        if (lazyAutoOpen && !lazyStarted && request.method === "tools/call") {
+          const name = (request.params as { name?: unknown } | undefined)?.name;
+          const args = (request.params as { arguments?: Record<string, unknown> } | undefined)?.arguments;
+          if (typeof name === "string" && server.needsActivation(name, args)) startLazyActivation();
+        }
         const pending = handleMethod(server, request.method, request.params, connection);
         // Drain asynchronous mesh requests at EOF while detached launches stay
         // independent of the client transport's lifetime.
@@ -1407,6 +1444,11 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     // start to the first tool call left such a session invisible. The CPU cost
     // of a queued worker is the retry SCHEDULE (see identity/backoff.ts), not
     // the moment it starts.
-    identityController?.start();
+    //
+    // A1: the ONE exception is a LAZY bridge, whose host invocation is a
+    // one-shot print run nobody can address: it keeps the eager boot only when
+    // a persistent-session invariant holds, and otherwise registers in-band on
+    // the first identity-requiring call (`startLazyActivation`).
+    if (!lazyAutoOpen) identityController?.start();
   });
 }

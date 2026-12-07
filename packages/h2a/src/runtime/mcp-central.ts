@@ -828,6 +828,7 @@ function createCentralApp(
       try {
         participant = await participants()!.attachAsync(logicalId, { workspace, ...(captured ? { attachment: captured } : {}) });
       } catch (error) {
+        try { process.stderr.write(`PROBE attach-error ${(error as Error)?.message}\n`); } catch {}
         if (isLockUnavailableError(error)) {
           return context.json({ error: "mutation_lock_unavailable", accepted: false, execution: "not_started", retrySafe: true }, 503);
         }
