@@ -581,8 +581,14 @@ export function updatePresence(...args: Parameters<typeof updatePresenceUnfenced
 export async function updatePresenceAsync(
   root: string,
   sessionId: string,
-  patch: Parameters<typeof updatePresenceUnfenced>[2],
+  patch: Parameters<typeof updatePresenceUnfenced>[2] | (() => Parameters<typeof updatePresenceUnfenced>[2]),
   options?: { timeoutMs?: number; nonBlocking?: boolean; waitMs?: number; onLockAttempt?: PresenceLockAttempt }
 ): Promise<H2ASession | undefined> {
-  return withPresenceMutationAsync(root, sessionId, () => readPresence(root, sessionId)?.instance, () => updatePresenceUnfenced(root, sessionId, patch), options);
+  return withPresenceMutationAsync(
+    root,
+    sessionId,
+    () => readPresence(root, sessionId)?.instance,
+    () => updatePresenceUnfenced(root, sessionId, typeof patch === "function" ? patch() : patch),
+    options
+  );
 }

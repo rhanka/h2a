@@ -132,6 +132,12 @@ interface SessionEntry {
    */
   suppressedSinceReport?: number;
   /**
+   * Epoch ms of the last heartbeat written to disk (seeded from `open()` and
+   * updated on every successful touch). Used to escalate from short probes to
+   * a TTL-guarded blocking wait before the session can expire under churn.
+   */
+  lastHeartbeatMs: number;
+  /**
    * Spec 2026-07-25-h2a-lane-addressing §D1b: re-reads the host-native display
    * title (Claude `customTitle` / Codex `thread_name`) so a mid-session rename
    * converges into presence within one heartbeat. Installed only when the
@@ -214,19 +220,36 @@ export class SessionRegistry {
   /**
    * The longest a single backoff window can delay the next attempt.
    *
-   * Presence must survive a busy writer lock, so this is the number the TTL is
-   * measured against: the counter stops growing at the cap, and jitter only
-   * ever shortens a window below it. Recovery adds at most two ticks (the one
-   * that fires on the cap and the write itself).
-   *
-   * On the defaults that is 8 × 5s + 2 × 5s = 50s of the 90s TTL, so even a
-   * heartbeat first refused right after a successful write is republished with
-   * 40s to spare. The margin is deliberate: `expiryMs` (90s) and
-   * `heartbeatIntervalMs` (5s) are the only knobs that can break it, and
-   * `presence-heartbeat-backoff` pins the inequality.
+   * Presence must survive a busy writer lock: the counter stops growing at the
+   * cap and jitter only shortens a window below it. Under ongoing lock churn
+   * where consecutive short probes can still miss, `scheduleHeartbeat` also
+   * escalates to a TTL-guarded blocking wait (`heartbeatUrgentLockWait()`)
+   * once presence ages past half its TTL, and `recordAttempt` clamps backoff
+   * delays so urgent attempts always fit before `expiryMs`.
    */
   heartbeatBackoffMaxWaitMs(): number {
     return this.heartbeatBackoffCapMs();
+  }
+
+  /**
+   * Bounded blocking wait used once presence has aged past half its TTL.
+   * Long enough to queue behind normal writer/handover holds and acquire the
+   * lock on release, yet bounded so a genuinely wedged lock still times out.
+   */
+  heartbeatUrgentLockWait(): number {
+    return Math.min(5_000, Math.max(this.heartbeatLockWaitMs, Math.floor(this.expiryMs / 4)));
+  }
+
+  private heartbeatUrgentThresholdMs(): number {
+    return Math.floor(this.expiryMs / 2);
+  }
+
+  private heartbeatAttemptWaitMs(entry: SessionEntry, now: number): number {
+    const ageMs = Math.max(0, now - entry.lastHeartbeatMs);
+    if (ageMs < this.heartbeatUrgentThresholdMs()) {
+      return this.heartbeatLockWaitMs;
+    }
+    return this.heartbeatUrgentLockWait();
   }
 
   /**
@@ -271,11 +294,13 @@ export class SessionRegistry {
       }
       return;
     }
-    if (entry.lockFailures && Date.now() < (entry.nextAttemptAt ?? 0)) {
+    const now = Date.now();
+    if (entry.lockFailures && now < (entry.nextAttemptAt ?? 0)) {
       entry.suppressedSinceReport = (entry.suppressedSinceReport ?? 0) + 1;
       return;
     }
-    await this.touchAsync(sessionId, { nonBlocking: true, waitMs: this.heartbeatLockWaitMs })
+    const waitMs = this.heartbeatAttemptWaitMs(entry, now);
+    await this.touchAsync(sessionId, { nonBlocking: true, waitMs })
       .catch((error) => {
         // `touchAsync` records every failure it can attribute; only a failure
         // that never reached that point is recorded here, and `recordAttempt`
@@ -309,9 +334,15 @@ export class SessionRegistry {
         try { this.onHeartbeatError?.({ sessionId: attempt.sessionId, code: HEARTBEAT_RECOVERED, message: HEARTBEAT_RECOVERED, suppressed: 0, windowMs: 0, failures }); } catch { /* diagnostic only */ }
       }
     } else {
+      const now = Date.now();
       entry.lockFailures = (entry.lockFailures ?? 0) + 1;
-      const waitMs = this.heartbeatBackoffMs(entry.lockFailures);
-      entry.nextAttemptAt = Date.now() + waitMs;
+      const baseWaitMs = this.heartbeatBackoffMs(entry.lockFailures);
+      // Never let a backoff window sleep past the half-TTL urgent threshold:
+      // once presence ages past half its TTL, urgent blocking retries run on
+      // tick cadence so the entire second half of the TTL is available.
+      const urgentAt = entry.lastHeartbeatMs + this.heartbeatUrgentThresholdMs();
+      const waitMs = Math.min(baseWaitMs, Math.max(this.heartbeatIntervalMs, urgentAt - now));
+      entry.nextAttemptAt = now + waitMs;
       const coalesced = (entry.suppressedSinceReport ?? 0) + 1;
       entry.suppressedSinceReport = 0;
       const err = error as { code?: unknown; message?: unknown } | undefined;
@@ -377,7 +408,7 @@ export class SessionRegistry {
     const now = nowIso();
     const session = this.buildSession(request, sessionId, now);
     writePresence(this.root, session);
-    const entry: SessionEntry = { session, lastActivityAt: now };
+    const entry: SessionEntry = { session, lastActivityAt: now, lastHeartbeatMs: Date.parse(now) };
     if (this.autoHeartbeat) {
       this.armHeartbeat(sessionId, entry);
     }
@@ -399,7 +430,7 @@ export class SessionRegistry {
       const now = nowIso();
       const session = this.buildSession(request, sessionId, now);
       await writePresenceAsync(this.root, session);
-      const entry: SessionEntry = { session, lastActivityAt: now };
+      const entry: SessionEntry = { session, lastActivityAt: now, lastHeartbeatMs: Date.parse(now) };
       if (this.autoHeartbeat) {
         this.armHeartbeat(sessionId, entry);
       }
@@ -515,7 +546,10 @@ export class SessionRegistry {
       };
       writePresence(this.root, updated);
     }
-    if (updated) entry.session = updated;
+    if (updated) {
+      entry.session = updated;
+      entry.lastHeartbeatMs = Date.parse(updated.heartbeatAt);
+    }
     return updated;
   }
 
@@ -541,11 +575,11 @@ export class SessionRegistry {
       const nextName = this.nextDisplayName(entry);
       let updated: H2ASession | undefined;
       try {
-        updated = await updatePresenceAsync(this.root, sessionId, {
+        updated = await updatePresenceAsync(this.root, sessionId, () => ({
           heartbeatAt: nowIso(),
           ...(entry.lastActivityAt ? { lastMcpActivityAt: entry.lastActivityAt } : {}),
           ...(nextName ? { name: nextName } : {})
-        }, attemptOptions);
+        }), attemptOptions);
         if (!updated) {
           updated = {
             ...entry.session,
@@ -562,6 +596,7 @@ export class SessionRegistry {
         throw Object.assign(error instanceof Error ? error : new Error(String(error)), { heartbeatRecorded: true });
       }
       entry.session = updated;
+      entry.lastHeartbeatMs = Date.parse(updated.heartbeatAt);
       this.recordAttempt(entry, { sessionId, lock: refused.lock, ok: true });
       return updated;
     } finally {

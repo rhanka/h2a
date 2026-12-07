@@ -489,3 +489,78 @@ test('suppressed ticks do not inflate lockFailures or skip backoff exponent step
   assert.equal(recovered.failures, realFailures,
     `recovered.failures (${recovered.failures}) must equal actual failed attempts (${realFailures}), not suppressed ticks`);
 });
+
+test('past half TTL, heartbeat escalates to a bounded blocking wait and clamps backoff inside TTL', { timeout: 30_000 }, async t => {
+  const root = makeRoot(t, 'ttl-escalation');
+  createLocalStore({ root });
+  armWriterControl(root);
+  const reports = [];
+  const touches = [];
+  const reg = new SessionRegistry(root, {
+    heartbeatIntervalMs: TICK_MS,
+    expiryMs: EXPIRY_MS,
+    heartbeatLockWaitMs: 5,
+    touchAttempted: attempt => touches.push({ at: Date.now(), ...attempt }),
+    onHeartbeatError: report => reports.push({ at: Date.now(), ...report })
+  });
+  const opened = reg.open({ instance: 'claude:escalate:aaaaaaaaaaaa', sessionId: 'sess:escalate' });
+  // Tight churn (180ms hold, 10ms gap) where a 5ms probe almost always misses,
+  // but urgent lock wait (expiryMs / 4 = 500ms) queues on the lock and wins on release.
+  const churn = await churnPresenceLock(t, root, { holdMs: 180, gapMs: 10 });
+  t.after(async () => { await churn.stop(); reg.closeAll(); });
+
+  assert.equal(reg.heartbeatUrgentLockWait(), Math.floor(EXPIRY_MS / 4));
+
+  let maxAge = 0;
+  let lastHeartbeatMs = Date.parse(opened.heartbeatAt);
+  const sampleUntil = Date.now() + EXPIRY_MS + TICK_MS * 10;
+  while (Date.now() < sampleUntil) {
+    await delay(TICK_MS);
+    const live = readPresence(root, 'sess:escalate');
+    assert.ok(live, 'presence row must remain on disk');
+    const hb = Date.parse(live.heartbeatAt);
+    if (hb > lastHeartbeatMs) lastHeartbeatMs = hb;
+    maxAge = Math.max(maxAge, Date.now() - lastHeartbeatMs);
+  }
+  await churn.stop();
+
+  assert.ok(lastHeartbeatMs > Date.parse(opened.heartbeatAt),
+    'presence heartbeatAt must advance under tight churn');
+  assert.ok(maxAge < EXPIRY_MS,
+    `presence aged ${maxAge}ms >= ${EXPIRY_MS}ms TTL despite urgent escalation`);
+  const failures = reports.filter(r => r.code === 'mutation_lock_unavailable');
+  assert.ok(failures.length >= 1, 'expected normal backoff failures before urgent escalation');
+
+  // Under a continuous hold past half TTL, backoff windows clamp to TICK_MS so
+  // urgent retries keep firing across the second half of the TTL.
+  const clampRoot = makeRoot(t, 'ttl-clamp');
+  createLocalStore({ root: clampRoot });
+  armWriterControl(clampRoot);
+  const clampReports = [];
+  const clampReg = new SessionRegistry(clampRoot, {
+    heartbeatIntervalMs: TICK_MS,
+    expiryMs: EXPIRY_MS,
+    heartbeatLockWaitMs: 10,
+    onHeartbeatError: report => clampReports.push({ at: Date.now(), ...report })
+  });
+  t.after(() => clampReg.closeAll());
+  const clampOpened = clampReg.open({ instance: 'claude:clamp:bbbbbbbbbbbb', sessionId: 'sess:clamp' });
+  clampReg.suspend();
+  const holder = await holdPresenceLock(t, clampRoot);
+  const heldHeartbeatMs = Date.parse(clampOpened.heartbeatAt);
+  clampReg.resume();
+  try {
+    const deadline = heldHeartbeatMs + EXPIRY_MS + 500;
+    while (Date.now() < deadline && !clampReports.some(r => r.at - heldHeartbeatMs >= Math.floor(EXPIRY_MS / 2) + TICK_MS)) {
+      await delay(TICK_MS / 2);
+    }
+  } finally {
+    await holder.release();
+    clampReg.suspend();
+  }
+  const halfPlusTick = Math.floor(EXPIRY_MS / 2) + TICK_MS;
+  const lateReports = clampReports.filter(r => r.code === 'mutation_lock_unavailable' && r.at - heldHeartbeatMs >= halfPlusTick);
+  assert.ok(lateReports.length >= 1, 'expected at least one late failure report past half TTL');
+  assert.ok(lateReports.every(r => r.windowMs <= TICK_MS),
+    `expected late backoff windowMs <= ${TICK_MS}ms past half TTL, saw ${lateReports.map(r => r.windowMs).join(',')}`);
+});
