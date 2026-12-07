@@ -128,8 +128,18 @@ test('bibliography anchors and decision response work through CDP, clipboard and
     assert.equal(await page.getByRole('heading', { name: legacyQuestion.question, exact: true }).count(), 1);
     await page.locator("#hosted").click();
     assert.equal(await line.innerText(), "D2 B — Page hébergée");
+    // A free comment per answer: empty keeps the line untouched, then it is copied with the answer.
+    const comment = page.getByLabel("Commentaire sur cette réponse (facultatif)", { exact: true });
+    assert.equal(await comment.count(), 1);
     await page.getByRole("button", { name: "Copier", exact: true }).click();
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "D2 B — Page hébergée");
+    await comment.fill("version (beta) · relue");
+    assert.equal(await line.innerText(), "D2 B — Page hébergée (commentaire : version (beta) · relue)");
+    await page.getByRole("button", { name: "Copier", exact: true }).click();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()),
+      "D2 B — Page hébergée (commentaire : version (beta) · relue)");
+    await comment.fill("   ");
+    assert.equal(await line.innerText(), "D2 B — Page hébergée");
     assert.deepEqual(errors, []);
     console.log(`CDP 127.0.0.1:${port} : ancres, deux thèmes, choix, Copier, sélection souris, Ctrl+C et repli validés.`);
   } finally {
