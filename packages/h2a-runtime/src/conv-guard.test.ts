@@ -44,7 +44,7 @@ it.each([false, true, "unknown"] as const)("should preserve a supplied native li
   expect(nativeSessionLiveness).toHaveBeenCalledExactlyOnceWith("h2a-native");
 });
 
-const NOW = "2026-06-07T10:00:00.000Z";
+const NOW = new Date().toISOString();
 
 it("should refuse a live native conversation owner even when its registry pid is absent", async () => {
   writeRegistry([entry({

@@ -53,6 +53,7 @@ import {
 import type { SessionClass } from "./session-class.js";
 import { nativeSessionLiveness } from "./native-host.js";
 import {
+  isWellFormedBootId,
   readBootTimeMs,
   type DurableProcFrame,
   readBootId,
@@ -2609,6 +2610,13 @@ export function isLive(e: RegistryEntry, opts: LivenessOpts = {}): boolean {
   // reader's own boot id is read HERE unless a caller injects one — a default
   // of `undefined` would have made the proof below dead code in production.
   if (writtenByAnotherBoot(e, opts.bootId ?? readBootId())) return false;
+  // Pre-rc.16 rows carry neither `bootId` nor `pgidBootId`: a local process
+  // cannot survive a reboot, so lastSeenAt predating system boot proves death
+  // for `local-native` and `local-tmux` too (not only `local`).
+  if (e.kind !== "remote" && !isWellFormedBootId(e.bootId) && !isWellFormedBootId(e.pgidBootId)) {
+    const bootMs = opts.bootTimeMs ?? defaultBootTimeMs();
+    if (bootMs !== undefined && bootMs > 0 && Date.parse(e.lastSeenAt) < bootMs) return false;
+  }
   if (e.kind === "local-native") {
     const liveness = opts.nativeSessionLiveness ?? defaultNativeSessionLiveness;
     // "unknown" deliberately counts as possibly-live here (`!== false`):
