@@ -1868,6 +1868,8 @@ var checkDecisionDossierDiagrams = (sections, issues) => {
       "Place the first diagram before the first question, either as the first section or immediately after a single opening prose section."
     ));
   }
+};
+var checkDiagramIntents = (sections, issues) => {
   sections.forEach((section, index) => {
     if (section.kind !== "diagram") return;
     const intent = validateDiagramIntent(section, `$.sections[${index}]`, { requireIntent: hasArchi2Records(section) });
@@ -1877,6 +1879,7 @@ var checkDecisionDossierDiagrams = (sections, issues) => {
 var validateDocumentSemantics = (doc, kind) => {
   const issues = [];
   if (kind === "decision") checkDecisionDossierDiagrams(doc.sections, issues);
+  checkDiagramIntents(doc.sections, issues);
   const seen = /* @__PURE__ */ new Map();
   const registerId = (id, path) => {
     const first = seen.get(id);

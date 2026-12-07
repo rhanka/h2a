@@ -1,8 +1,10 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { checkFocusArtifact } from "../src/artifact/index.js";
 import { canonicalJson } from "../src/editing/digest.js";
 import type { InlineDiagramNode } from "../src/model.js";
 import { fnv1a64Hex, validateDiagramIntent } from "../src/validation/diagram-intent.js";
+import { validateFocusDocument } from "../src/validation/index.js";
 import { accessibleDossierFixture } from "./readability.fixture.js";
 
 const makeExt = (payload: Record<string, unknown>, overrides: Record<string, unknown> = {}) => {
@@ -43,5 +45,24 @@ describe("R6 diagram-intent router and JCS/fnv1a64 verification", () => {
     const mixed = sceneSection("process@1", "step", [ext], { "entity:leak": { id: "entity:leak", profile: "archi@2", type: "component", attributes: { name: { kind: "text", value: "Leak" } } } });
     expect(validateDiagramIntent(mixed, "$.sections[0]")).toMatchObject({ ok: false, issues: [{ code: "archi_intent_invalid" }] });
     expect(checkFocusArtifact({ ...accessibleDossierFixture, sections: [mixed, ...accessibleDossierFixture.sections] })).toMatchObject({ ok: false, issues: [{ code: "archi_intent_invalid" }] });
+  });
+  it("enforces validateDiagramIntent on ReportDocument while keeping diagram_placement decision-only", () => {
+    const baseReport = JSON.parse(readFileSync(new URL("./fixtures/benchmark-report.json", import.meta.url), "utf8"));
+    const p = { contract: "engram-diagram-intents-1", purpose: "process-flow", justification: "Flux autonome vérifié dans un rapport." };
+    const nonJcs = `{ "purpose": "process-flow", "contract": "engram-diagram-intents-1", "justification": "Flux autonome vérifié dans un rapport." }`;
+    const validProc = sceneSection("process@1", "step", [makeExt(p)]);
+    const reportOk = { ...baseReport, sections: [...baseReport.sections, validProc] };
+    expect(validateFocusDocument(reportOk).ok).toBe(true);
+    expect(checkFocusArtifact(reportOk).ok).toBe(true);
+    for (const badSection of [
+      sceneSection("archi@2", "component", []),
+      sceneSection("process@1", "step", [makeExt(p, { contentHash: "fnv1a64:0000000000000000" })]),
+      sceneSection("process@1", "step", [makeExt(p, { source: nonJcs, contentHash: fnv1a64Hex(nonJcs) })]),
+      sceneSection("process@1", "step", [makeExt(p)], { "entity:leak": { id: "entity:leak", profile: "archi@2", type: "component", attributes: { name: { kind: "text", value: "Leak" } } } }),
+    ]) {
+      const badReport = { ...baseReport, sections: [...baseReport.sections, badSection] };
+      expect(validateFocusDocument(badReport)).toMatchObject({ ok: false, issues: [{ code: "archi_intent_invalid" }] });
+      expect(checkFocusArtifact(badReport)).toMatchObject({ ok: false, issues: [{ code: "archi_intent_invalid" }] });
+    }
   });
 });
