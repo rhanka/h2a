@@ -560,7 +560,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
   function resolveSendLockTarget(rawTo: string): string | undefined {
     const requestedRecipient = rawTo.trim();
     if (!requestedRecipient || requestedRecipient.includes("\0")) return undefined;
-    const live = listPresence(paths.root).filter(hasLivePresenceOwner);
+    const live = listPresence(paths.root).filter((session) => hasLivePresenceOwner(session));
     const { resolution, recipient } = resolveSendRecipient(
       requestedRecipient, listInstances(), live, true, () => listRecipientEvidence(paths.root)
     );

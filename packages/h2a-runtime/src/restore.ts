@@ -80,6 +80,7 @@ import {
   type LocalSession,
 } from "./tmux.js";
 import { listNativeSessions } from "./native-host.js";
+import { readBootId } from "./proc-identity.js";
 import { applicationForeground } from "./native-terminal/protocol.js";
 import { withAttachTerminalRecovery } from "./native-terminal/attach-recovery.js";
 import { STATION_STATE_FILE_NAME } from "./native-terminal/station-state.js";
@@ -661,7 +662,7 @@ export function restore(opts: RestoreOptions = {}): RestoreResult {
       customTitleFor,
       remoteTabs,
     },
-    { group: opts.group },
+    { group: opts.group, currentBootId: readBootId() },
   );
 
   // Persist the resolved conversation ids back onto the run entries so the state
