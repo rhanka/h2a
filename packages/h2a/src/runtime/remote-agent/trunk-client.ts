@@ -22,6 +22,18 @@ import { join } from "node:path";
 import { LockTimeoutError, withLockSync } from "../local-files/locks.js";
 import { planCatalogueUpdate, type CatalogueProjection } from "./catalogue-plan.js";
 import { isRemoteControlEnabled, isRemoteControlKilledByEnv } from "./flag.js";
+import {
+  checkAuthorityRenewal,
+  createDeadlineFloor,
+  parseReadyGenerationAuthority,
+  type DeadlineFloor,
+  type GenerationAuthority
+} from "./generation-authority.js";
+import {
+  invalidateRunnerAuthority,
+  publishRunnerAuthority,
+  type RunnerAuthorityStoreOptions
+} from "./runner-authority-store.js";
 import { loadNodeKey, type NodeKeyOptions } from "./node-key.js";
 import {
   readRemoteControlKillFlag,
@@ -52,6 +64,7 @@ import {
   isTrunkRecord,
   signTrunkBytes,
   TRUNK_PROTOCOL_VERSION,
+  type AuthorityRenewRecord,
   type CatalogueDelta,
   type CatalogueSessionRow,
   type CatalogueSnapshotEnd,
@@ -281,6 +294,13 @@ export interface TrunkClientOptions {
     readonly outageMs?: number;
   }) => void;
   readonly protocolVersions?: readonly number[];
+  /**
+   * Where the durable runner authority lives (BRIEF §8). Defaults to the plain
+   * `root`/`env` pair, which is what `remote up` uses.
+   */
+  readonly authorityStore?: RunnerAuthorityStoreOptions;
+  /** Incarnation token of the runner that owns the slot, propagated into the durable authority. */
+  readonly runnerIncarnation?: string;
 }
 
 export function linkStatusFilePath(root: string): string {
@@ -432,9 +452,17 @@ interface ActiveConnectionState {
   earlyOutboundQueue: Uint8Array[];
   closed: boolean;
   phase: "awaiting-hello" | "awaiting-ready" | "syncing" | "ready";
+  /** Server-time reading of the last `hello`/`ready`, epoch milliseconds. */
+  serverTimeMs: number;
+  /** Local instant at which `serverTimeMs` was read; null before any stamp. */
+  serverTimeAnchorMs: number | null;
   expectedInboundSeq: number;
   outboundSeq: number;
   linkGeneration?: number;
+  /** The generation authority `ready` bound this link to (BRIEF §4). */
+  authority: GenerationAuthority | null;
+  /** Monotone floor on the session hard deadline (BRIEF §4, §7). */
+  hardDeadlineFloor: DeadlineFloor | null;
   loadedPrivateKeyPem: string;
   credit: TrunkCreditManager;
   activeChannels: Set<number>;
@@ -445,6 +473,8 @@ interface ActiveConnectionState {
   livenessTimer: unknown;
   killWatchdogTimer: unknown;
   syncDeadlineTimer: unknown;
+  /** Fires at the authority deadline this link is bound to (BRIEF §4, §7). */
+  authorityDeadlineTimer: unknown;
   sync: SyncConnectionState | null;
   // Catalogue streaming state for this connection generation
   catSeq: number;
@@ -605,6 +635,55 @@ export class TrunkClient {
     return typeof this.#opts.env === "function" ? this.#opts.env() : this.#opts.env;
   }
 
+  /**
+   * Where the durable runner authority lives. An explicit `authorityStore` wins;
+   * otherwise it follows the NODE KEY (`nodeKeyOptions`, or this client's own
+   * `configDir`/`env`), which is the same store the share gate and the runner
+   * lock address. It must never fall back to a bare `{}`: that resolves to the
+   * host's real `~/.config/h2a/remote-control`, where a test or a second runner
+   * would fence the operator's live authority.
+   */
+  #authorityStoreOptions(): RunnerAuthorityStoreOptions {
+    if (this.#opts.authorityStore !== undefined) return this.#opts.authorityStore;
+    const nodeKeyOptions = this.#opts.nodeKeyOptions;
+    if (nodeKeyOptions !== undefined) {
+      return {
+        ...(nodeKeyOptions.configDir !== undefined ? { configDir: nodeKeyOptions.configDir } : {}),
+        env: nodeKeyOptions.env ?? this.#resolveEnv()
+      };
+    }
+    return this.#exclusionsLocation();
+  }
+
+  /**
+   * Fence the durable authority. Every way a link stops serving — supersede,
+   * revocation, kill, auth refusal, the kill switch, a lost link or an expired
+   * authority — must leave nothing readable behind it, or lane A would authorize
+   * an effect under an authority this workstation no longer holds.
+   */
+  #fenceRunnerAuthority(): void {
+    invalidateRunnerAuthority(this.#authorityStoreOptions());
+  }
+
+  /** Stop serving when the authority this link was bound to has passed. */
+  #armAuthorityDeadline(conn: ActiveConnectionState, expiresAtMs: number): void {
+    this.#clearAuthorityDeadline(conn);
+    const delayMs = Math.max(0, expiresAtMs - this.#serverNowMs(conn));
+    conn.authorityDeadlineTimer = this.#opts.clock.setTimeout(() => {
+      conn.authorityDeadlineTimer = null;
+      if (this.#activeConn !== conn || conn.closed) return;
+      this.#fenceRunnerAuthority();
+      this.#handleConnectionLoss(conn, "authority-expired", true);
+    }, delayMs);
+  }
+
+  #clearAuthorityDeadline(conn: ActiveConnectionState): void {
+    if (conn.authorityDeadlineTimer !== null) {
+      this.#opts.clock.clearTimeout(conn.authorityDeadlineTimer);
+      conn.authorityDeadlineTimer = null;
+    }
+  }
+
   /** The opt-in store this runner reads and revokes: the same one `on`/`off` use. */
   #exclusionsLocation(): { readonly configDir?: string; readonly env: Readonly<Record<string, string | undefined>> } {
     return {
@@ -617,6 +696,8 @@ export class TrunkClient {
     const env = this.#resolveEnv();
     if (!isRemoteControlEnabled(env)) {
       this.#clearReconnectTimer();
+      // Remote control is off: nothing local may keep authorizing effects.
+      this.#fenceRunnerAuthority();
       this.#state = "disabled";
       this.#opts.terminalConsumer?.onLinkTerminated?.({ cause: "disabled", at: this.#opts.clock.now() });
       return { ok: false, reason: "remote-control-disabled" };
@@ -630,6 +711,7 @@ export class TrunkClient {
       this.#persistStatus({ state: "killed", reason: "killed-by-env", updatedAt: at });
       this.#emitAudit({ kind: "kill-switch-env", reason: "killed-by-env" });
       this.#emitLinkEvent({ kind: "killed", at, reason: "killed-by-env" });
+      this.#fenceRunnerAuthority();
       this.#opts.terminalConsumer?.onLinkTerminated?.({ cause: "killed", at });
       return { ok: false, reason: "killed-by-env" };
     }
@@ -641,6 +723,7 @@ export class TrunkClient {
       this.#persistStatus({ state: "killed", reason: "killed", updatedAt: at });
       this.#emitAudit({ kind: "kill-switch-file", reason: "killed" });
       this.#emitLinkEvent({ kind: "killed", at, reason: "killed" });
+      this.#fenceRunnerAuthority();
       this.#opts.terminalConsumer?.onLinkTerminated?.({ cause: "killed", at });
       return { ok: false, reason: "killed" };
     }
@@ -704,8 +787,12 @@ export class TrunkClient {
       earlyOutboundQueue: [],
       closed: false,
       phase: "awaiting-hello",
+      serverTimeMs: this.#opts.clock.now(),
+      serverTimeAnchorMs: null,
       expectedInboundSeq: 1,
       outboundSeq: 0,
+      authority: null,
+      hardDeadlineFloor: null,
       loadedPrivateKeyPem: keyResult.privateKeyPem,
       credit: new TrunkCreditManager(),
       activeChannels: new Set(),
@@ -716,6 +803,7 @@ export class TrunkClient {
       livenessTimer: null,
       killWatchdogTimer: null,
       syncDeadlineTimer: null,
+      authorityDeadlineTimer: null,
       sync: null,
       catSeq: 0,
       delivered: null,
@@ -769,6 +857,10 @@ export class TrunkClient {
       return false;
     }
     const nextSeq = conn.outboundSeq + 1;
+    // `partial` may carry an `s` (a prepared record, or a caller that copied a
+    // wire template): the stream counter is owned by the connection, so it
+    // always overwrites the caller's value. Keeping it at the end is what makes
+    // `s` the dispatch sequence the peer validates, never a record's own field.
     const record = {
       ...partial,
       v: TRUNK_PROTOCOL_VERSION,
@@ -884,6 +976,11 @@ export class TrunkClient {
       return;
     }
     const clientTime = this.#opts.clock.now();
+    // The `ready` deadlines are stamped in SERVER time, so the first moment we
+    // read the server's clock is the anchor for the whole connection: a
+    // handshake that takes three seconds is three seconds of the authority
+    // consumed, never three seconds granted.
+    this.#readServerClock(conn, hello.serverTime);
     const authPayload: TrunkAuthPayload = {
       nonce: hello.nonce,
       meshId: hello.meshId,
@@ -927,6 +1024,9 @@ export class TrunkClient {
       const at = this.#opts.clock.now();
       this.#terminalStopped = true;
       this.#clearReconnectTimer();
+      // The broker no longer accepts this workstation's authority: fence the
+      // durable authority so nothing local keeps authorizing effects for it.
+      this.#fenceRunnerAuthority();
       this.#state = "auth-refused";
       this.#persistStatus({
         state: "auth-refused",
@@ -941,6 +1041,52 @@ export class TrunkClient {
   }
 
   #handleReady(conn: ActiveConnectionState, ready: TrunkReadyRecord): void {
+    // BRIEF §4: a `ready` is only usable if it names the generation authority
+    // it serves under and that authority is still live in SERVER time. There is
+    // no permissive fallback: a broker that omits the fields cannot authorize
+    // effects on this workstation, so the link closes instead of running
+    // unbounded.
+    //
+    // The stamp is READ BEFORE it is judged. Judging first would measure the
+    // deadlines against the reading left over from `hello`: a local clock that
+    // was suspended during the handshake would then accept a `ready` that its
+    // own `serverTime` already shows as expired.
+    const readyServerTimeMs = Date.parse(ready.serverTime);
+    if (!Number.isFinite(readyServerTimeMs)) {
+      this.#closeProtocolError(conn, "sync-state-invalid");
+      return;
+    }
+    this.#readServerClock(conn, readyServerTimeMs);
+    const parse = parseReadyGenerationAuthority(ready, this.#serverNowMs(conn));
+    if (!parse.ok) {
+      this.#closeProtocolError(conn, parse.reason);
+      return;
+    }
+    conn.authority = parse.authority;
+    conn.hardDeadlineFloor = createDeadlineFloor(parse.hardExpiresAtMs);
+    // The durable authority lane A checks at the native boundary must speak the
+    // same identity this link was just bound to. A record the boundary cannot
+    // read is a refusal, not a link that merely logs and runs on.
+    const boundExpiresAtMs = Math.min(parse.authority.authorityExpiresAtMs, conn.hardDeadlineFloor.current());
+    const published = publishRunnerAuthority({
+      ...this.#authorityStoreOptions(),
+      ...(this.#opts.runnerIncarnation !== undefined ? { runnerIncarnation: this.#opts.runnerIncarnation } : {}),
+      brokerGeneration: parse.authority.brokerGeneration,
+      bootId: parse.authority.bootId,
+      trunkId: parse.authority.trunkId,
+      authorityExpiresAtMs: boundExpiresAtMs,
+      // The deadline is a SERVER stamp, so the calibration anchor stored with
+      // it is the server reading of this same `ready`, not the local clock.
+      serverNowMs: Math.round(this.#serverNowMs(conn)),
+      now: () => this.#opts.clock.now()
+    });
+    if (published.state !== "valid") {
+      this.#closeProtocolError(conn, published.reason);
+      return;
+    }
+    // The link may not outlive the authority it was bound to: the deadline the
+    // broker stamped is a bound on serving, not a hint.
+    this.#armAuthorityDeadline(conn, boundExpiresAtMs);
     conn.credit = new TrunkCreditManager({
       maxWindowRecords: MAX_CREDIT_WINDOW_RECORDS,
       maxWindowBytes: MAX_CREDIT_WINDOW_BYTES
@@ -989,6 +1135,50 @@ export class TrunkClient {
     });
     this.#startLiveTimers(conn);
     this.#armSyncDeadline(conn);
+  }
+
+  /**
+   * The server's clock, as this connection currently reads it (BRIEF §4, §7).
+   *
+   * `serverTimeAnchorMs` holds the LOCAL instant at which the last server
+   * stamp was read, next to `serverTimeMs` which holds what the server said
+   * then. The
+   * server time is therefore assumed to advance at the same rate as the local
+   * clock, and a handshake that spends three seconds in flight consumes three
+   * seconds of the authority instead of granting them: the workstation cannot
+   * be made to believe it has more time than the broker left it.
+   *
+   * Before any server stamp has been read there is nothing to extrapolate from,
+   * so the local clock is the best available estimate.
+   */
+  #serverNowMs(conn: ActiveConnectionState): number {
+    if (conn.serverTimeAnchorMs === null) return this.#opts.clock.now();
+    return conn.serverTimeMs + Math.max(0, this.#opts.clock.now() - conn.serverTimeAnchorMs);
+  }
+
+  /**
+   * Record a server timestamp the broker just sent and re-anchor the
+   * connection on it. `hello` carries epoch milliseconds and `ready` an
+   * ISO-8601 UTC string, so both shapes are accepted.
+   *
+   * Two bounds, both fail-closed:
+   *
+   * 1. An UNREADABLE stamp changes nothing. Re-anchoring on a stamp we could
+   *    not parse would move `serverTimeAnchorMs` to now while keeping the old
+   *    `serverTimeMs`, making `#serverNowMs` fall back by everything elapsed.
+   * 2. The reading never moves backwards. A broker that restarts and reports an
+   *    earlier time would otherwise buy the link that much extra life; the
+   *    authority deadline is measured against this reading, so it is clamped to
+   *    what we have already seen.
+   */
+  #readServerClock(conn: ActiveConnectionState, serverTime: number | string): void {
+    const parsed = typeof serverTime === "number" ? serverTime : Date.parse(serverTime);
+    if (!Number.isFinite(parsed)) return;
+    // Clamp only against a reading we already hold: an unanchored connection has
+    // no server reading to protect, and `#serverNowMs` would answer with the
+    // local clock, which is not a server time at all.
+    conn.serverTimeMs = conn.serverTimeAnchorMs === null ? parsed : Math.max(this.#serverNowMs(conn), parsed);
+    conn.serverTimeAnchorMs = this.#opts.clock.now();
   }
 
   #armSyncDeadline(conn: ActiveConnectionState): void {
@@ -1249,6 +1439,9 @@ export class TrunkClient {
         case "prop.grant":
           this.#handlePropGrant(conn, rec);
           return;
+        case "authority.renew":
+          this.#handleAuthorityRenew(conn, rec);
+          return;
         case "ping":
           this.#sendRecord(conn, { t: "pong", ch: 0, at: rec.at });
           return;
@@ -1336,6 +1529,37 @@ export class TrunkClient {
     }
 
     this.#opts.terminalConsumer?.onRecord?.(rec.ch, rec as TrunkTerminalRecord);
+  }
+
+  #handleAuthorityRenew(conn: ActiveConnectionState, rec: AuthorityRenewRecord): void {
+    if (!conn.authority || !conn.hardDeadlineFloor) {
+      this.#closeProtocolError(conn, "authority-unavailable");
+      return;
+    }
+    const serverNowMs = this.#serverNowMs(conn);
+    const hardExpiresAtMs = conn.hardDeadlineFloor.current();
+    const checked = checkAuthorityRenewal(conn.authority, rec, serverNowMs, hardExpiresAtMs);
+    if (!checked.ok) {
+      this.#closeProtocolError(conn, checked.reason);
+      return;
+    }
+    const boundExpiresAtMs = Math.min(checked.authority.authorityExpiresAtMs, hardExpiresAtMs);
+    const published = publishRunnerAuthority({
+      ...this.#authorityStoreOptions(),
+      ...(this.#opts.runnerIncarnation !== undefined ? { runnerIncarnation: this.#opts.runnerIncarnation } : {}),
+      brokerGeneration: checked.authority.brokerGeneration,
+      bootId: checked.authority.bootId,
+      trunkId: checked.authority.trunkId,
+      authorityExpiresAtMs: boundExpiresAtMs,
+      serverNowMs: Math.round(serverNowMs),
+      now: () => this.#opts.clock.now()
+    });
+    if (published.state !== "valid") {
+      this.#closeProtocolError(conn, published.reason);
+      return;
+    }
+    conn.authority = checked.authority;
+    this.#armAuthorityDeadline(conn, boundExpiresAtMs);
   }
 
   #handleTermOpen(conn: ActiveConnectionState, open: TermOpen): void {
@@ -1632,12 +1856,17 @@ export class TrunkClient {
       conn.killWatchdogTimer = null;
     }
     this.#clearSyncDeadline(conn);
+    this.#clearAuthorityDeadline(conn);
     this.#stopIdleLiveness(conn);
   }
 
   #handleTerminalCause(conn: ActiveConnectionState, state: "superseded" | "revoked" | "killed" | "stopped", reason: string): void {
     this.#terminalStopped = true;
     this.#clearReconnectTimer();
+    // Every terminal cause ends this runner's authority: a superseded link
+    // serves another runner's trunk now, a revoked or killed one must never act
+    // again. Fence before the teardown so no effect races the removal.
+    this.#fenceRunnerAuthority();
 
     // BRIEF r4 §9: commit the durable flag, then the deny, and answer `bye`
     // only once both are confirmed. A failure at either step sends nothing:
@@ -1706,6 +1935,13 @@ export class TrunkClient {
     if (conn.closed) return;
     conn.closed = true;
     this.#clearConnectionTimers(conn);
+    // A link that was bound to an authority leaves nothing readable behind it,
+    // whichever way it ended: superseded, revoked, killed, auth-refused, the
+    // kill switch, or a lost transport. The next `ready` republishes.
+    if (conn.authority !== null) {
+      this.#fenceRunnerAuthority();
+      conn.authority = null;
+    }
 
     if (conn.watching) {
       conn.watching = false;
