@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/h2a-runtime",
-  "version": "0.98.12-rc.18",
+  "version": "0.98.12-rc.19",
   "type": "module",
   "exports": {
     ".": {
