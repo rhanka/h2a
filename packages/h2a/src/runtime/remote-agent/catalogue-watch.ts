@@ -161,8 +161,12 @@ export async function defaultListNativeInventoryForRemote(options: {
   return runtime.listNativeInventoryForRemote(options);
 }
 
-function defaultReadPresences(root: string): readonly H2ASession[] {
-  return listPresenceWithDiagnostics(root, { includeExpired: true, sweep: false }).sessions;
+function defaultReadPresences(root: string, now?: number): readonly H2ASession[] {
+  return listPresenceWithDiagnostics(root, {
+    includeExpired: true,
+    sweep: false,
+    ...(now !== undefined ? { now } : {})
+  }).sessions;
 }
 
 interface EvaluatedPresence {
@@ -220,8 +224,9 @@ export function createCatalogueProjector(
   const configDir = options.configDir;
   const env = options.env;
   const readNativeInventory = options.readNativeInventory ?? defaultListNativeInventoryForRemote;
-  const readPresences = options.readPresences ?? defaultReadPresences;
   const clock = options.clock ?? DEFAULT_CLOCK;
+  const readPresences =
+    options.readPresences ?? ((presenceRoot: string) => defaultReadPresences(presenceRoot, clock.now()));
   const pollIntervalMs = options.pollIntervalMs ?? CATALOGUE_DEFAULT_POLL_INTERVAL_MS;
   const coalesceWindowMs = options.coalesceWindowMs ?? CATALOGUE_DEFAULT_COALESCE_WINDOW_MS;
   const presenceFreshnessMs = options.presenceFreshnessMs ?? CATALOGUE_DEFAULT_PRESENCE_FRESHNESS_MS;

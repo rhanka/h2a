@@ -23,6 +23,12 @@ import { join } from "node:path";
 
 import type { RegistryEntry } from "../registry.js";
 import {
+  isWellFormedBootId,
+  readBootId,
+  readBootTimeMs,
+  rowRecordedUnderAnotherBoot,
+} from "../proc-identity.js";
+import {
   projectDelegatedExecutions,
   type H2AMcpDelegationAttestationV1,
 } from "../status-projection.js";
@@ -478,10 +484,22 @@ export type AttachableNativeChildResolution =
  * - A `local-tmux` row with a homonymous session name NEVER matches a native terminal.
  * - Two native hosts carrying the same session id return `"ambiguous-owner"`.
  * - A host socket or PID mismatch against the registry row returns `"mismatch"`.
+ *
+ * The SESSION ID is the join key, never the pid or the socket: a session
+ * resumed after a reboot (`claude --resume`, or a relaunch with Remote Control)
+ * legitimately comes back under a NEW pid and a NEW socket, and the registry
+ * row keeps describing the old ones. Such a row is compared on its boot id
+ * instead — a row written during another boot cannot describe a process that
+ * is running now, so its pid and socket are stale evidence and are ignored.
+ * A row written during the SAME boot keeps the strict pid/socket proof.
  */
 export function resolveAttachableNativeChild(
   entry: RegistryEntry | undefined,
   nativeInventory: NativeInventory<NativeInventoryClient>,
+  opts: {
+    readonly currentBootId?: string | undefined;
+    readonly currentBootTimeMs?: number | undefined;
+  } = {},
 ): AttachableNativeChildResolution {
   if (
     entry === undefined ||
@@ -517,10 +535,12 @@ export function resolveAttachableNativeChild(
     return { state: "mismatch", detail: "missing host generation/incarnation" };
   }
 
+  const anotherBoot = registryRowFromAnotherBoot(entry, opts);
   if (
     entry.ownerHostSocketPath !== undefined &&
     entry.ownerHostSocketPath.length > 0 &&
-    entry.ownerHostSocketPath !== owner.socketPath
+    entry.ownerHostSocketPath !== owner.socketPath &&
+    !anotherBoot
   ) {
     return { state: "mismatch", detail: "ownerHostSocketPath mismatch" };
   }
@@ -529,7 +549,8 @@ export function resolveAttachableNativeChild(
     entry.pid !== undefined &&
     entry.pid > 0 &&
     owner.session.pid > 0 &&
-    entry.pid !== owner.session.pid
+    entry.pid !== owner.session.pid &&
+    !anotherBoot
   ) {
     return { state: "mismatch", detail: "pid mismatch" };
   }
@@ -544,6 +565,32 @@ export function resolveAttachableNativeChild(
       ...(owner.session.pid > 0 ? { pid: owner.session.pid } : {}),
     },
   };
+}
+
+/**
+ * True when the row was written during a DIFFERENT boot than the reader's, so
+ * every pid/socket it records belongs to a process that cannot be the one
+ * running now. Checks the row's own `bootId` first, then `pgidBootId`, and
+ * falls back to `lastSeenAt < currentBootTimeMs` for pre-rc.16 rows carrying
+ * neither stamp.
+ */
+export function registryRowFromAnotherBoot(
+  entry: Pick<RegistryEntry, "bootId" | "pgidBootId" | "lastSeenAt">,
+  opts: {
+    readonly currentBootId?: string | undefined;
+    readonly currentBootTimeMs?: number | undefined;
+  } = {},
+): boolean {
+  const currentBootId = opts.currentBootId ?? readBootId();
+  if (rowRecordedUnderAnotherBoot(entry, currentBootId)) return true;
+  if (!isWellFormedBootId(entry.bootId) && !isWellFormedBootId(entry.pgidBootId)) {
+    const bootMs = opts.currentBootTimeMs ?? readBootTimeMs();
+    if (bootMs !== undefined && bootMs > 0) {
+      const seenMs = Date.parse(entry.lastSeenAt);
+      if (Number.isFinite(seenMs) && seenMs > 0 && seenMs < bootMs) return true;
+    }
+  }
+  return false;
 }
 
 function delegatedChildLabel(entry: RegistryEntry | undefined, fallbackId: string): string {
@@ -617,6 +664,12 @@ export function projectChildrenForConductor(args: {
     roleBySessionId,
   } = args;
 
+  // A row written during another boot carries a pid and a socket that no
+  // running process can match; the session id is what still joins it to its
+  // live handle after a reboot+resume.
+  const currentBootId = readBootId();
+  const currentBootTimeMs = readBootTimeMs();
+
   const liveTmuxNames = new Set(liveTmuxSessions.map((s) => s.name));
   const resolveUnambiguousNativeWorkerPid = (workerSession: string): number | undefined => {
     const owner = resolveNativeOwner(workerSession, nativeInventory);
@@ -663,7 +716,10 @@ export function projectChildrenForConductor(args: {
       if (seenChildIds.has(exec.id)) continue;
       seenChildIds.add(exec.id);
       const entry = registryById.get(exec.id);
-      const nativeRes = resolveAttachableNativeChild(entry, nativeInventory);
+      const nativeRes = resolveAttachableNativeChild(entry, nativeInventory, {
+        currentBootId,
+        currentBootTimeMs,
+      });
       const suspended = subagentProjection.auditIncomplete;
       const sessionId = nativeRes.state === "attachable" ? nativeRes.binding.sessionId : entry?.tmuxSession;
       const role = delegatedChildRole(entry, exec.id, sessionId, roleBySessionId);
@@ -735,7 +791,7 @@ export function projectChildrenForConductor(args: {
 
     seenChildIds.add(entry.id);
     const label = delegatedChildLabel(entry, entry.id);
-    const nativeRes = resolveAttachableNativeChild(entry, nativeInventory);
+    const nativeRes = resolveAttachableNativeChild(entry, nativeInventory, { currentBootId });
 
     // Separate registration from observed live execution (`ARCH.md §1 L2.1`).
     let state: RightPanelDelegatedChild["state"];

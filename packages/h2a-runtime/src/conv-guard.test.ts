@@ -51,7 +51,7 @@ it.each([false, true, "unknown"] as const)("should preserve a supplied native li
   if (verdict !== false) expect(stderr.mock.calls.flat().join("")).toContain("h2a-native");
 });
 
-const NOW = "2026-06-07T10:00:00.000Z";
+const NOW = new Date().toISOString();
 
 it("should only WARN on a live native host whose row records no agent pid (B3)", async () => {
   // A native row with no agent pid cannot prove a writer: the pty host may be

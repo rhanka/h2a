@@ -461,6 +461,12 @@ describe("registry", () => {
       const removed = prune(48, {
         path: regPath,
         tmuxHasSession: (name) => name === "remote-c",
+        // Époque simulée plus ancienne que les fixtures (long uptime) : sans
+        // elle, « old » (100 h) précède le vrai boot CI (frais) et #699
+        // reclasse live-old en pré-boot mort, alors que l'intention est
+        // « live et vieux (mais post-boot) -> conservé ».
+        bootTimeMs: Date.now() - 200 * 3600 * 1000,
+        bootId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
       });
       expect(removed).toBe(1);
       expect(loadEntries(regPath).map((e) => e.id).sort()).toEqual([

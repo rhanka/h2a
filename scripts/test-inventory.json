@@ -131,7 +131,6 @@
   "packages/h2a-runtime/src/native-terminal/op.test.ts": [],
   "packages/h2a-runtime/src/native-terminal/process.functional.test.ts": [
     "native terminal host process should keep two real PTYs alive through client reconnect without per-operation Node spawns",
-    "native terminal host process should kill a signal-resistant PTY tree after hard host death and forced host reaping",
     "native terminal host process should refuse reconciliation when the fresh PGID lookup differs from its immutable snapshot",
     "native terminal host process should re-read a row rewritten under a reconcile pass instead of blocking on the snapshot mismatch",
     "native terminal host process should let a FRESH host — one that never knew the session — reap it from its durably persisted pgid after brutal host death",
