@@ -104,9 +104,11 @@ questions. It is not a reason to produce a longer dossier.
 - Put the first diagram before the first question. Place it first in `sections`
   or immediately after a single opening prose section.
 - Show components, architecture or deployment with `archimate@2` or
-  `generic@2`. Use `process@1` for supplementary workflows when the order
-  of steps matters. Focus refuses a decision dossier with a `process@1`
-  diagram unless the dossier also shows architecture.
+  `generic@2`. Use `sequence@1` for actor-to-actor exchanges, `state@1` for
+  lifecycles, `erd@1` for data models, and `process@1` only for supplementary
+  step workflows (never for components or actor-to-actor exchanges). Focus
+  refuses a decision dossier with a `process@1` diagram unless the dossier also
+  shows architecture.
 - In a portable `diagram` section, supply `kind`, `id`, `targetRef`, a one-sentence
   `alt`, and a diagram-core semantic document in `scene`. The Focus 0.6 inline
   envelope also requires `syntax: "mermaid"` and a non-empty `source`. Use a
@@ -126,10 +128,12 @@ questions. It is not a reason to produce a longer dossier.
   A relation adds `endpoints` whose `role` and `target` follow its profile.
 - Use `generic@1` for nodes and explicit containers. A `contains` relation
   uses `parent` and `child`, and a `link` uses `source` and `target`.
-  Use `process@1` for steps and transitions, `erd@1` for tables and
-  relationships, and `generic@2` or `archimate@2` for architecture. The
-  architecture profiles can be combined and support optional
-  `diagram-presentation@2` and `ds-layout-hints@2` document extensions.
+  Use `sequence@1` for actor-to-actor exchanges, `state@1` for lifecycles,
+  `process@1` for step workflows, `erd@1` for tables and relationships, and
+  `generic@2` or `archimate@2` for architecture. The architecture profiles can
+  be combined and support `diagram-presentation@2` (non-empty `kicker` and
+  `subtitle` on every zone, `kicker` and `body` on every card) and
+  `ds-layout-hints@2` document extensions.
 - Follow the [diagram-core profiles](https://github.com/rhanka/sent-tech-design-system/tree/69769139/packages/diagram-core/src/profiles)
   for entity and relation types, endpoint roles, and typed attributes. Use
   `buildDossierViews` from `@sentropic/design-system-elements/dossier-views`
