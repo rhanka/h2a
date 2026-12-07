@@ -6,7 +6,7 @@ import test from 'node:test';
 
 import { H2A_SESSION_DEFAULT_EXPIRY_MS, H2A_SESSION_DEFAULT_HEARTBEAT_INTERVAL_MS } from '@sentropic/h2a';
 import { createLocalStore, listPresence, readPresence } from '../dist/index.js';
-import { SessionRegistry } from '../dist/runtime/mcp/sessions.js';
+import { HEARTBEAT_RECOVERED, SessionRegistry } from '../dist/runtime/mcp/sessions.js';
 import { establishWriterControl, mutationLockAsync, MutationLockUnavailableError, resolveMutationFlock, updateWriterControl, writerDirectory } from '../dist/runtime/handover/mutation.js';
 import { churnWriterLock, holdWriterLock } from './helpers/writer-lock-churn.mjs';
 
@@ -448,4 +448,44 @@ test('writePresenceAsync fallback failures in touchAsync are recorded once with 
   assert.equal(touches.length, 1);
   assert.equal(touches[0].lock, undefined);
   assert.equal(reports.length, 1, `expected exactly one onHeartbeatError report, saw ${reports.length}`);
+});
+
+test('suppressed ticks do not inflate lockFailures or skip backoff exponent steps', { timeout: 15_000 }, async t => {
+  const root = makeRoot(t, 'suppressed-count');
+  createLocalStore({ root });
+  armWriterControl(root);
+  const reports = [];
+  const touches = [];
+  const reg = new SessionRegistry(root, {
+    heartbeatIntervalMs: TICK_MS,
+    expiryMs: EXPIRY_MS,
+    heartbeatLockWaitMs: 10,
+    touchAttempted: attempt => touches.push(attempt),
+    onHeartbeatError: report => reports.push(report)
+  });
+  t.after(() => reg.closeAll());
+  reg.open({ instance: 'claude:suppressed:999999999999', sessionId: 'sess:suppressed' });
+
+  const holder = await holdPresenceLock(t, root);
+  const waitDeadline = Date.now() + 2_000;
+  while (Date.now() < waitDeadline && reports.filter(r => r.code === 'mutation_lock_unavailable').length < 3) {
+    await delay(10);
+  }
+  await holder.release();
+  const recoverDeadline = Date.now() + 1_500;
+  while (Date.now() < recoverDeadline && !reports.some(r => r.code === HEARTBEAT_RECOVERED)) {
+    await delay(10);
+  }
+  reg.suspend();
+
+  const failedReports = reports.filter(r => r.code === 'mutation_lock_unavailable');
+  const recovered = reports.find(r => r.code === HEARTBEAT_RECOVERED);
+  assert.ok(failedReports.length >= 3, `expected >= 3 real failed attempts, saw ${failedReports.length}`);
+  assert.ok(recovered, 'expected HEARTBEAT_RECOVERED report after lock release');
+  assert.ok(failedReports[0].windowMs <= TICK_MS, `1st failure window ${failedReports[0].windowMs}ms > 1 tick`);
+  assert.ok(failedReports[1].windowMs <= TICK_MS * 2, `2nd failure window ${failedReports[1].windowMs}ms > 2 ticks`);
+  assert.ok(failedReports[2].windowMs <= TICK_MS * 4, `3rd failure window ${failedReports[2].windowMs}ms > 4 ticks`);
+  const realFailures = touches.filter(a => !a.ok).length;
+  assert.equal(recovered.failures, realFailures,
+    `recovered.failures (${recovered.failures}) must equal actual failed attempts (${realFailures}), not suppressed ticks`);
 });
