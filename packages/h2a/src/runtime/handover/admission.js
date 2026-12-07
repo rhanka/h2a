@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { dirname, join, basename, resolve } from 'node:path';
 import { digest } from './wire.js';
@@ -11,6 +12,7 @@ import { assertTrustedPrefixDirectory } from './upg-trust.js';
 
 const CENTRAL_PING_PATH = '/_h2a-central/ping';
 const DEFAULT_PING_TIMEOUT_MS = 1_500;
+const DEFAULT_FINAL_PING_TIMEOUT_MS = 1_500;
 const TERMINAL_TX_STATES = new Set(['ABORTED', 'READY', 'STOPPED']);
 
 function isLoopbackHost(hostname) {
@@ -79,23 +81,114 @@ function sleepMs(ms) {
   });
 }
 
+// Saturation multipliers on the LOAD-AVERAGE RATIO `loadavg1 / cpuCount` for
+// the unresponsive verdict. A live owner is declared unresponsive only after
+// `pingTimeoutMs * pingAttempts + pingBackoffMs * (pingAttempts - 1)` with no
+// answer at all, and a saturated host must answer its own health ping slower
+// than an idle one: the budget scales with the ratio, because a verdict of
+// "unresponsive" ends in SIGTERM -> SIGKILL of a healthy process.
+const BASE_PING_ATTEMPTS = 4;
+const BASE_STARTUP_GRACE_MS = 20_000;
+const PING_TIMEOUT_MS_PER_LOAD_FACTOR = 3_000;
+const PING_TIMEOUT_MS_PER_LOAD_CEILING = 15_000;
+const PING_BACKOFF_MS_PER_LOAD_FACTOR = 50;
+const PING_BACKOFF_MS_CEILING = 250;
+const DEFAULT_CPU_COUNT = 1;
+// Hard upper ceilings for programmatic overrides so a misconfigured caller
+// cannot stretch failover probes or signal waits indefinitely.
+const MAX_PING_TIMEOUT_MS = 30_000;
+const MAX_PING_ATTEMPTS = 10;
+const MAX_PING_BACKOFF_MS = 5_000;
+const MAX_STARTUP_GRACE_MS = 120_000;
+const MAX_FINAL_PING_TIMEOUT_MS = 15_000;
+const MAX_SIGTERM_WAIT_MS = 10_000;
+const MAX_SIGKILL_WAIT_MS = 5_000;
+const MAX_POLL_INTERVAL_MS = 1_000;
+
+function boundedInt(value, fallback, min, max) {
+  return Number.isSafeInteger(value) && value >= min ? Math.min(max, value) : fallback;
+}
+
+/** CPU count the load average is measured against (at least 1). */
+export function readCpuCount() {
+  const count = os.availableParallelism?.() ?? os.cpus?.().length;
+  return Number.isSafeInteger(count) && count > 0 ? count : DEFAULT_CPU_COUNT;
+}
+
+/**
+ * Default load source: the kernel 1-minute load average (`/proc/loadavg`) and
+ * the CPU count it is expressed against. Returns undefined when unavailable so
+ * the caller falls back to the base timeouts instead of guessing.
+ */
+export function readLoadAverage() {
+  try {
+    const oneMinute = Number(fs.readFileSync('/proc/loadavg', 'utf8').trim().split(/\s+/)[0]);
+    return Number.isFinite(oneMinute) && oneMinute >= 0 ? { oneMinute, cpuCount: readCpuCount() } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Load-aware ping policy shared by the health probe and the eviction. The ratio
+ * is saturated at 0 (idle host: every base timeout stands, factor 1) and every
+ * budget keeps a hard ceiling so a pathologically high load cannot stretch a
+ * failover past the operator's patience. Explicit options always win: tests,
+ * CI and the supervised path pin their own timings.
+ */
+export function resolvePingPolicy(options = {}) {
+  const { loadSource = readLoadAverage } = options;
+  let measured;
+  try { measured = loadSource(); } catch { measured = undefined; }
+  const oneMinute = measured && Number.isFinite(measured.oneMinute) && measured.oneMinute >= 0 ? measured.oneMinute : null;
+  const cpuCount = Number.isSafeInteger(measured?.cpuCount) && measured.cpuCount > 0 ? measured.cpuCount : DEFAULT_CPU_COUNT;
+  const ratio = oneMinute === null ? null : oneMinute / cpuCount;
+  const factor = ratio === null ? 1 : Math.max(1, ratio);
+  const scaled = (value, base, ceiling) => Math.min(ceiling, Math.round(base * value));
+  const hasExplicitTimeout = Number.isSafeInteger(options.pingTimeoutMs) && options.pingTimeoutMs > 0;
+  const boundedTimeout = hasExplicitTimeout ? Math.min(MAX_PING_TIMEOUT_MS, options.pingTimeoutMs) : undefined;
+  const basePingTimeoutMs = boundedTimeout ?? PING_TIMEOUT_MS_PER_LOAD_FACTOR;
+  const pingTimeoutMs = boundedTimeout
+    ?? scaled(factor, PING_TIMEOUT_MS_PER_LOAD_FACTOR, PING_TIMEOUT_MS_PER_LOAD_CEILING);
+  const pingBackoffMs = boundedInt(
+    options.pingBackoffMs,
+    scaled(factor, PING_BACKOFF_MS_PER_LOAD_FACTOR, PING_BACKOFF_MS_CEILING),
+    0,
+    MAX_PING_BACKOFF_MS
+  );
+  return {
+    load: ratio,
+    loadavg1: oneMinute,
+    cpuCount,
+    loadFactor: factor,
+    scaled: !hasExplicitTimeout,
+    basePingTimeoutMs,
+    pingTimeoutMs,
+    pingAttempts: boundedInt(options.pingAttempts, BASE_PING_ATTEMPTS, 1, MAX_PING_ATTEMPTS),
+    pingBackoffMs,
+    startupGraceMs: boundedInt(options.startupGraceMs, BASE_STARTUP_GRACE_MS, 1, MAX_STARTUP_GRACE_MS)
+  };
+}
+
 /**
  * Probe health of an observed marker owner without sending any signal.
- * Combines `/proc` liveness with bounded loopback HTTP pings.
+ * Combines `/proc` liveness with bounded loopback HTTP pings whose budget
+ * scales with the machine load (see `resolvePingPolicy`).
  */
 export async function probeOwnerHealth(markerPath, observedMarker, authority, options = {}) {
   const {
-    pingTimeoutMs = 500,
-    pingAttempts = 3,
-    pingBackoffMs = 150,
-    startupGraceMs = 5_000,
     ping = centralMcpPing,
     now = () => Date.now()
   } = options;
+  const policy = resolvePingPolicy(options);
+  const { pingTimeoutMs, pingAttempts, pingBackoffMs, startupGraceMs } = policy;
+  // The grace window is judged at the instant the probe starts: the probe's own
+  // ping budget (up to 4 x pingTimeoutMs) must never age a young owner past it.
+  const probedAtMs = now();
   const marker = observedMarker.value;
   const liveness = ownerLiveness(marker, authority.frame, authority.observe);
-  if (liveness === 'dead') return { status: 'dead', marker };
-  if (liveness === 'unknown') return { status: 'unknown', marker };
+  if (liveness === 'dead') return { status: 'dead', marker, effective: policy };
+  if (liveness === 'unknown') return { status: 'unknown', marker, effective: policy };
 
   const expectedRoot = authority.domain?.canonicalRoot;
   for (let attempt = 0; attempt < pingAttempts; attempt++) {
@@ -107,7 +200,7 @@ export async function probeOwnerHealth(markerPath, observedMarker, authority, op
     }
     if (result.kind === 'generation') {
       if (result.generation === marker.generation) {
-        return { status: 'healthy', marker };
+        return { status: 'healthy', marker, effective: policy };
       }
       // Another healthy generation responded (B-08): re-read marker immediately
       // and reuse if compatible — never signal a healthy successor.
@@ -119,7 +212,7 @@ export async function probeOwnerHealth(markerPath, observedMarker, authority, op
           fresh.value.protocol === 2 &&
           (!expectedRoot || fresh.value.root === expectedRoot)
         ) {
-          return { status: 'healthy', marker: fresh.value };
+          return { status: 'healthy', marker: fresh.value, effective: policy };
         }
       } catch { /* ignore transient marker read failure */ }
     }
@@ -131,19 +224,19 @@ export async function probeOwnerHealth(markerPath, observedMarker, authority, op
   // Startup grace check: never kill a starting central within startupGraceMs or
   // covered by an active STARTING startup-reservation.json.
   const startedAtMs = Date.parse(marker.startedAt);
-  if (Number.isFinite(startedAtMs) && now() - startedAtMs < startupGraceMs) {
-    return { status: 'starting', marker };
+  if (Number.isFinite(startedAtMs) && probedAtMs - startedAtMs < startupGraceMs) {
+    return { status: 'starting', marker, effective: policy };
   }
   const stateDir = authority.stateDirectory ?? marker.stateDirectory ?? dirname(markerPath);
   try {
     const slot = readState(join(stateDir, 'startup-reservation.json'), 'startupReservation')?.value;
     if (slot && slot.state === 'STARTING' && slot.candidateIdentity?.pid === marker.pid) {
       const slotLiveness = ownerLiveness({ processIdentity: slot.candidateIdentity }, authority.frame, authority.observe);
-      if (slotLiveness === 'alive') return { status: 'starting', marker };
+      if (slotLiveness === 'alive') return { status: 'starting', marker, effective: policy };
     }
   } catch { /* ignore absent/unreadable reservation */ }
 
-  return { status: 'unresponsive', marker };
+  return { status: 'unresponsive', marker, effective: policy };
 }
 
 function defaultCentralLogPath(authority) {
@@ -179,34 +272,59 @@ function recordEvictionLog(logPath, line) {
  */
 export async function evictUnresponsiveOwnerLocked(authority, oldMarker, options = {}) {
   const {
-    finalPingTimeoutMs = 300,
+    finalPingTimeoutMs,
     sigtermWaitMs = 1_000,
     sigkillWaitMs = 500,
     pollIntervalMs = 50,
     ping = centralMcpPing,
     killProcess = (pid, sig) => process.kill(pid, sig),
+    writeStderr = (line) => process.stderr.write(line),
     // Default to the central's own log: an eviction must be durable even when a
     // caller forgets the option, since the relauncher's stderr is not.
     logPath = defaultCentralLogPath(authority)
   } = options;
+  // Carry the probe's measured policy into the eviction log when available,
+  // while keeping the final confirmation ping explicitly bounded (never scaled
+  // up to 15 s) unless the caller overrides finalPingTimeoutMs.
+  const policy = options.loadSource
+    ? resolvePingPolicy(options)
+    : (options.probePolicy ?? resolvePingPolicy(options));
+  const finalTimeoutMs = boundedInt(finalPingTimeoutMs, DEFAULT_FINAL_PING_TIMEOUT_MS, 1, MAX_FINAL_PING_TIMEOUT_MS);
+  const boundedSigtermWaitMs = boundedInt(sigtermWaitMs, 1_000, 1, MAX_SIGTERM_WAIT_MS);
+  const boundedSigkillWaitMs = boundedInt(sigkillWaitMs, 500, 1, MAX_SIGKILL_WAIT_MS);
+  const boundedPollIntervalMs = boundedInt(pollIntervalMs, 50, 1, MAX_POLL_INTERVAL_MS);
   const path = authority.domain.canonicalMarkerLocation;
   const stateDir = authority.stateDirectory ?? oldMarker?.value?.stateDirectory ?? dirname(path);
 
-  // 1. Re-read marker under already-held preclaim and run a final sanity ping
-  // (skipped only when the caller just finished probeOwnerHealth on the exact same
-  // marker inode under this same preclaim lock).
+  // 1. Re-read marker under already-held preclaim. A marker that moved to
+  // another inode (successor swap) or another generation is never signalled.
   const freshMarker = readMarkerObservation(path);
   if (!freshMarker) return { evicted: false, reason: 'marker_absent' };
   if (freshMarker.value.generation !== oldMarker.value.generation) {
     return { evicted: false, reason: 'generation_changed', marker: freshMarker.value };
   }
-  const sameProbedInode =
-    options.alreadyProbed === true &&
-    freshMarker.dev === oldMarker.dev &&
-    freshMarker.ino === oldMarker.ino;
-  if (!sameProbedInode) {
+
+  // 2. Strict target PID identity & /proc liveness check before any HTTP ping
+  // (fast-path #677: a dead PID never waits for a lingering socket timeout).
+  const identity = freshMarker.value.processIdentity;
+  if (!identity || freshMarker.value.pid !== identity.pid) {
+    throw new Error('marker_corrupt');
+  }
+  const initialLiveness = ownerLiveness(freshMarker.value, authority.frame, authority.observe);
+  if (initialLiveness === 'unknown') {
+    throw new Error('owner_liveness_unknown');
+  }
+  const targetPid = identity.pid;
+  // A process must never signal itself during eviction: matching pid + startTime
+  // proves this very process is the live owner.
+  if (initialLiveness === 'alive' && targetPid === process.pid) {
+    throw new Error('owner_alive');
+  }
+
+  // 3. Final bounded confirmation ping for live owners before guards/SIGTERM.
+  if (initialLiveness === 'alive') {
     try {
-      const finalPing = await ping(freshMarker.value.endpoint, finalPingTimeoutMs);
+      const finalPing = await ping(freshMarker.value.endpoint, finalTimeoutMs);
       if (finalPing.kind === 'generation') {
         if (finalPing.generation === freshMarker.value.generation) {
           return { evicted: false, reason: 'healthy', marker: freshMarker.value };
@@ -222,9 +340,14 @@ export async function evictUnresponsiveOwnerLocked(authority, oldMarker, options
         }
       }
     } catch { /* proceed to eviction checks */ }
+    const afterPing = readMarkerObservation(path);
+    if (!afterPing) return { evicted: false, reason: 'marker_absent' };
+    if (afterPing.value.generation !== freshMarker.value.generation) {
+      return { evicted: false, reason: 'generation_changed', marker: afterPing.value };
+    }
   }
 
-  // 2. O(1) guards: active non-terminal transaction or non-OPEN writer gate (0 reads of operation-*.json).
+  // 4. O(1) guards: active non-terminal transaction or non-OPEN writer gate (0 reads of operation-*.json).
   const controlPath = join(stateDir, 'component-control.json');
   const control = readState(controlPath, 'componentControl');
   if (control?.value.activeTransaction) {
@@ -243,64 +366,96 @@ export async function evictUnresponsiveOwnerLocked(authority, oldMarker, options
     throw new Error('eviction_refused_writer_gate_closed');
   }
 
-  // 3. Strict target PID identity verification (B-08).
-  const identity = freshMarker.value.processIdentity;
-  if (!identity || freshMarker.value.pid !== identity.pid) {
-    throw new Error('marker_corrupt');
+  // 5. Re-check the target immediately before signalling: the marker must still
+  // name this generation and /proc must still show the SAME process (pid and
+  // startTime). An owner that exited, was recycled into another pid, or was
+  // succeeded while this eviction waited is retired, never killed.
+  const currentMarker = readMarkerObservation(path);
+  if (!currentMarker) return { evicted: false, reason: 'marker_absent' };
+  if (currentMarker.value.generation !== freshMarker.value.generation) {
+    return { evicted: false, reason: 'generation_changed', marker: currentMarker.value };
   }
-  const initialLiveness = ownerLiveness(freshMarker.value, authority.frame, authority.observe);
-  if (initialLiveness === 'unknown') {
-    throw new Error('owner_liveness_unknown');
-  }
-  const targetPid = identity.pid;
-  // A process must never signal itself during eviction: matching pid + startTime
-  // proves this very process is the live owner.
-  if (targetPid === process.pid) {
-    throw new Error('owner_alive');
-  }
+  const currentLiveness = ownerLiveness(currentMarker.value, authority.frame, authority.observe);
+  if (currentLiveness === 'unknown') throw new Error('owner_liveness_unknown');
+  if (currentLiveness === 'dead') return retireDeadOwnerLocked(authority, currentMarker, policy, { logPath, writeStderr });
 
-  // 4. Bounded SIGTERM -> SIGKILL escalation (skip signaling if already dead).
+  // 5. Bounded SIGTERM -> SIGKILL escalation of the process re-proven alive above.
   // The signal that actually ended the owner is what the log must name.
   let signal = 'none';
-  if (initialLiveness === 'alive') {
-    try { killProcess(targetPid, 'SIGTERM'); signal = 'SIGTERM'; }
-    catch (error) { if (error?.code !== 'ESRCH') throw error; }
+  try { killProcess(targetPid, 'SIGTERM'); signal = 'SIGTERM'; }
+  catch (error) { if (error?.code !== 'ESRCH') throw error; }
 
-    const termDeadline = Date.now() + sigtermWaitMs;
-    let liveness = ownerLiveness(freshMarker.value, authority.frame, authority.observe);
-    while (liveness === 'alive' && Date.now() < termDeadline) {
-      await sleepMs(pollIntervalMs);
-      liveness = ownerLiveness(freshMarker.value, authority.frame, authority.observe);
-    }
-
-    if (liveness === 'alive') {
-      // Anti-PID-recycling re-verification right before SIGKILL.
-      if (ownerLiveness(freshMarker.value, authority.frame, authority.observe) === 'alive') {
-        try { killProcess(targetPid, 'SIGKILL'); signal = 'SIGKILL'; }
-        catch (error) { if (error?.code !== 'ESRCH') throw error; }
-      }
-      const killDeadline = Date.now() + sigkillWaitMs;
-      const killPollMs = Math.min(pollIntervalMs, 20);
-      liveness = ownerLiveness(freshMarker.value, authority.frame, authority.observe);
-      while (liveness !== 'dead' && Date.now() < killDeadline) {
-        await sleepMs(killPollMs);
-        liveness = ownerLiveness(freshMarker.value, authority.frame, authority.observe);
-      }
-      if (liveness !== 'dead') {
-        throw new Error('eviction_kill_unconfirmed');
-      }
-    } else if (liveness !== 'dead') {
-      throw new Error('eviction_kill_unconfirmed');
-    }
+  const termDeadline = Date.now() + boundedSigtermWaitMs;
+  let liveness = ownerLiveness(freshMarker.value, authority.frame, authority.observe);
+  while (liveness === 'alive' && Date.now() < termDeadline) {
+    await sleepMs(boundedPollIntervalMs);
+    liveness = ownerLiveness(freshMarker.value, authority.frame, authority.observe);
   }
 
-  // 5. Remove marker, mark component-control.json CLOSED if matching generation, log to stderr.
-  removeMarker(path, freshMarker);
+  if (liveness === 'alive') {
+    // Anti-PID-recycling re-verification right before SIGKILL.
+    if (ownerLiveness(freshMarker.value, authority.frame, authority.observe) === 'alive') {
+      try { killProcess(targetPid, 'SIGKILL'); signal = 'SIGKILL'; }
+      catch (error) { if (error?.code !== 'ESRCH') throw error; }
+    }
+    const killDeadline = Date.now() + boundedSigkillWaitMs;
+    const killPollMs = Math.min(boundedPollIntervalMs, 20);
+    liveness = ownerLiveness(freshMarker.value, authority.frame, authority.observe);
+    while (liveness !== 'dead' && Date.now() < killDeadline) {
+      await sleepMs(killPollMs);
+      liveness = ownerLiveness(freshMarker.value, authority.frame, authority.observe);
+    }
+    if (liveness !== 'dead') {
+      throw new Error('eviction_kill_unconfirmed');
+    }
+  } else if (liveness !== 'dead') {
+    throw new Error('eviction_kill_unconfirmed');
+  }
+
+  // 6. Remove marker, mark component-control.json CLOSED if matching generation, log to central log and stderr.
+  return retireOwnerLocked(authority, freshMarker, {
+    policy,
+    verb: 'evicted unresponsive owner',
+    signal,
+    logPath,
+    writeStderr
+  });
+}
+
+/** The load and the budget an unresponsive verdict actually used, for the eviction line. */
+function describeLoadPolicy(policy) {
+  return `load=${policy.loadavg1 === null ? 'unavailable' : policy.loadavg1} cpu=${policy.cpuCount} loadFactor=${Number(policy.loadFactor.toFixed(2))}`
+    + ` pingTimeoutMs=${policy.pingTimeoutMs} pingAttempts=${policy.pingAttempts} startupGraceMs=${policy.startupGraceMs}`;
+}
+
+/**
+ * Retire an owner PROVEN dead at signal time: no signal is sent, the stale
+ * marker is removed under the same guards as an eviction. Caller holds preclaim.
+ */
+function retireDeadOwnerLocked(authority, marker, policy, { logPath, writeStderr = (line) => process.stderr.write(line) } = {}) {
+  return retireOwnerLocked(authority, marker, {
+    policy,
+    verb: 'retired dead owner',
+    signal: 'none',
+    logPath,
+    writeStderr,
+    reason: 'dead_before_signal'
+  });
+}
+
+/** Shared tail of an eviction: drop the marker, close the control, report once. */
+function retireOwnerLocked(authority, marker, { policy, verb, signal = 'none', logPath, writeStderr = (line) => process.stderr.write(line), reason }) {
+  const path = authority.domain.canonicalMarkerLocation;
+  const stateDir = authority.stateDirectory ?? marker.value?.stateDirectory ?? dirname(path);
+  const controlPath = join(stateDir, 'component-control.json');
+  const pid = marker.value.processIdentity?.pid ?? marker.value.pid;
+  const generation = marker.value.generation;
+  removeMarker(path, marker);
   const latestControl = readState(controlPath, 'componentControl');
   if (
     latestControl &&
     latestControl.value.ownerState === 'ACTIVE' &&
-    latestControl.value.sourceGeneration === freshMarker.value.generation
+    latestControl.value.sourceGeneration === generation
   ) {
     replaceState(
       controlPath,
@@ -310,10 +465,10 @@ export async function evictUnresponsiveOwnerLocked(authority, oldMarker, options
     );
   }
   const evictionLine =
-    `h2a central: evicted unresponsive owner pid=${targetPid} generation=${freshMarker.value.generation} signal=${signal}\n`;
+    `h2a central: ${verb} pid=${pid} generation=${generation} signal=${signal} ${describeLoadPolicy(policy)}\n`;
   recordEvictionLog(logPath, evictionLine);
-  process.stderr.write(evictionLine);
-  return { evicted: true, pid: targetPid, generation: freshMarker.value.generation, signal };
+  writeStderr(evictionLine);
+  return { evicted: true, pid, generation, signal, ...(reason ? { reason } : {}) };
 }
 
 export function currentIdentity() {
@@ -488,9 +643,15 @@ export async function admitGeneration(authority, ready, afterPublish = (_publica
         if (probe.status === 'starting') throw new Error('startup_reserved');
         if (probe.status === 'unknown') throw new Error('owner_liveness_unknown');
         if (probe.status === 'unresponsive') {
+          // A caller that pinned a tight ping budget (tests, CI, the supervised
+          // path) keeps it for the final confirmation ping; otherwise the
+          // eviction uses its own bounded default, never the load-scaled probe
+          // timeout, so an eviction stays as fast as it was before the verdict
+          // became load-aware. Explicit eviction options always win.
           const evicted = await evictUnresponsiveOwnerLocked(authority, old, {
-            ...options.evictionOptions,
-            alreadyProbed: true
+            probePolicy: probe.effective,
+            ...(probe.effective?.scaled === false ? { finalPingTimeoutMs: probe.effective.pingTimeoutMs } : {}),
+            ...options.evictionOptions
           });
           if (!evicted.evicted) {
             if (evicted.reason === 'healthy') throw new Error('owner_alive');
