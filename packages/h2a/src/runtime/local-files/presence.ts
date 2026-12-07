@@ -543,7 +543,7 @@ export function writePresence(...args: Parameters<typeof writePresenceUnfenced>)
 export async function writePresenceAsync(
   root: string,
   session: H2ASession,
-  options?: { timeoutMs?: number; nonBlocking?: boolean }
+  options?: { timeoutMs?: number; nonBlocking?: boolean; waitMs?: number; onLockAttempt?: PresenceLockAttempt }
 ): Promise<PresenceWriteResult> {
   return withPresenceMutationAsync(root, session.sessionId, session.instance, () => writePresenceUnfenced(root, session), options);
 }
@@ -582,7 +582,7 @@ export async function updatePresenceAsync(
   root: string,
   sessionId: string,
   patch: Parameters<typeof updatePresenceUnfenced>[2],
-  options?: { timeoutMs?: number; nonBlocking?: boolean; onLockAttempt?: PresenceLockAttempt }
+  options?: { timeoutMs?: number; nonBlocking?: boolean; waitMs?: number; onLockAttempt?: PresenceLockAttempt }
 ): Promise<H2ASession | undefined> {
   return withPresenceMutationAsync(root, sessionId, () => readPresence(root, sessionId)?.instance, () => updatePresenceUnfenced(root, sessionId, patch), options);
 }

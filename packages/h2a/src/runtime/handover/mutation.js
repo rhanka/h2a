@@ -109,7 +109,7 @@ export function mutationLock(directory, fn, options = {}) {
   }
 }
 
-async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonBlocking = false, deadline: explicitDeadline, onLockAttempt } = {}) {
+async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonBlocking = false, waitMs = 0, deadline: explicitDeadline, onLockAttempt } = {}) {
   privateDirectory(directory);
   assertLockOrder(directory, lockFile);
   const path = join(directory, lockFile);
@@ -118,9 +118,14 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
     onLockAttempt?.(lockFile === '.presence.lock' ? 'presence' : 'mutation', 'taken');
     return { path, alreadyHeld: true, release() {} };
   }
-  const deadline = explicitDeadline ?? (performance.now() + timeoutMs);
+  // `waitMs` is the bounded blocking variant of `nonBlocking`: the attempt still
+  // refuses a busy local queue immediately, but lets flock wait a few tens of
+  // milliseconds for a hold to end. Pure `--nonblock` loses to every concurrent
+  // holder, however short the hold, which is what starved the heartbeat.
+  const bounded = waitMs > 0;
+  const deadline = explicitDeadline ?? (performance.now() + (bounded ? waitMs : timeoutMs));
   const prev = localQueues.get(path);
-  if (nonBlocking && prev) {
+  if (nonBlocking && !bounded && prev) {
     onLockAttempt?.(lockFile === '.presence.lock' ? 'presence' : 'mutation', 'refused');
     throw new MutationLockUnavailableError({ status: 1, signal: null });
   }
@@ -165,9 +170,11 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
     const remainingSec = Math.max(0.05, remainingMs / 1000).toFixed(3);
     fd = openPrivateLockFd(path);
     const tool = resolveMutationFlock();
-    const args = nonBlocking
-      ? ['--exclusive', '--nonblock', '3']
-      : ['--exclusive', '--timeout', remainingSec, '3'];
+    const args = bounded
+      ? ['--exclusive', '--timeout', remainingSec, '3']
+      : nonBlocking
+        ? ['--exclusive', '--nonblock', '3']
+        : ['--exclusive', '--timeout', remainingSec, '3'];
     const result = await new Promise(resolveFlock => {
       const child = spawn(tool, args, { stdio: ['ignore', 'ignore', 'ignore', fd], env: {} });
       let settled = false;
@@ -177,7 +184,7 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
         clearTimeout(killTimer);
         resolveFlock(res);
       };
-      const killBudget = nonBlocking ? 5000 : Math.ceil(Math.max(50, remainingMs)) + 250;
+      const killBudget = nonBlocking && !bounded ? 5000 : Math.ceil(Math.max(50, remainingMs)) + 250;
       const killTimer = setTimeout(() => {
         try { child.kill('SIGKILL'); } catch { /* ignore */ }
         finish({ status: null, signal: 'SIGKILL', error: new Error('flock_watchdog_timeout') });
@@ -215,12 +222,12 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
 }
 
 export async function mutationLockAsync(directory, fn, options = {}) {
-  const { timeoutMs = 5000, nonBlocking = false, lockFile = '.mutation.lock', bothLocks = false, onLockAttempt } = options;
+  const { timeoutMs = 5000, nonBlocking = false, waitMs = 0, lockFile = '.mutation.lock', bothLocks = false, onLockAttempt } = options;
   if (bothLocks) {
-    const deadline = performance.now() + timeoutMs;
-    const h1 = await acquireFlockFdAsync(directory, '.mutation.lock', { timeoutMs, nonBlocking, deadline, onLockAttempt });
+    const deadline = performance.now() + (waitMs > 0 ? waitMs : timeoutMs);
+    const h1 = await acquireFlockFdAsync(directory, '.mutation.lock', { timeoutMs, nonBlocking, waitMs, deadline, onLockAttempt });
     try {
-      const h2 = await acquireFlockFdAsync(directory, '.presence.lock', { timeoutMs, nonBlocking, deadline, onLockAttempt });
+      const h2 = await acquireFlockFdAsync(directory, '.presence.lock', { timeoutMs, nonBlocking, waitMs, deadline, onLockAttempt });
       try {
         const nextMap = new Map(lockOwnership.getStore() ?? undefined);
         nextMap.set(h1.path, Symbol('.mutation.lock'));
@@ -235,7 +242,7 @@ export async function mutationLockAsync(directory, fn, options = {}) {
       h1.release();
     }
   }
-  const h = await acquireFlockFdAsync(directory, lockFile, { timeoutMs, nonBlocking, onLockAttempt });
+  const h = await acquireFlockFdAsync(directory, lockFile, { timeoutMs, nonBlocking, waitMs, onLockAttempt });
   try {
     if (h.alreadyHeld) {
       const value = fn();
@@ -396,12 +403,12 @@ export async function withPresenceMutationAsync(root, sessionId, instance, fn, o
     ? { onLockAttempt: (lock, outcome) => forward(lock, outcome) }
     : {};
   const lockOpts = dual
-    ? { ...observed, timeoutMs: options.timeoutMs, nonBlocking: options.nonBlocking, bothLocks: true }
-    : { ...observed, timeoutMs: options.timeoutMs, nonBlocking: options.nonBlocking, lockFile: '.presence.lock' };
+    ? { ...observed, timeoutMs: options.timeoutMs, nonBlocking: options.nonBlocking, waitMs: options.waitMs, bothLocks: true }
+    : { ...observed, timeoutMs: options.timeoutMs, nonBlocking: options.nonBlocking, waitMs: options.waitMs, lockFile: '.presence.lock' };
   const result = await mutationLockAsync(directory, () => runPresenceCritical(root, directory, sessionId, instance, fn, dual), lockOpts);
   if (result === NEED_DUAL_RETRY) {
     return mutationLockAsync(directory, () => runPresenceCritical(root, directory, sessionId, instance, fn, true), {
-      ...observed, timeoutMs: options.timeoutMs, nonBlocking: options.nonBlocking, bothLocks: true
+      ...observed, timeoutMs: options.timeoutMs, nonBlocking: options.nonBlocking, waitMs: options.waitMs, bothLocks: true
     });
   }
   return result;
