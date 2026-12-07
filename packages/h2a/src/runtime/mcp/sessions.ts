@@ -197,7 +197,8 @@ export class SessionRegistry {
     this.autoHeartbeat = options.autoHeartbeat ?? true;
     this.onHeartbeatError = options.onHeartbeatError;
     this.touchAttempted = options.touchAttempted;
-    this.heartbeatLockWaitMs = options.heartbeatLockWaitMs ?? Math.max(1, Math.floor(this.heartbeatIntervalMs / 4));
+    this.heartbeatLockWaitMs =
+      options.heartbeatLockWaitMs ?? Math.min(250, Math.max(1, Math.floor(this.heartbeatIntervalMs / 4)));
   }
 
   /**

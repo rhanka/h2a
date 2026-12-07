@@ -118,15 +118,16 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
     onLockAttempt?.(lockFile === '.presence.lock' ? 'presence' : 'mutation', 'taken');
     return { path, alreadyHeld: true, release() {} };
   }
-  // `waitMs` is the bounded blocking variant of `nonBlocking`: the attempt still
-  // refuses a busy local queue immediately, but lets flock wait a few tens of
-  // milliseconds for a hold to end. Pure `--nonblock` loses to every concurrent
-  // holder, however short the hold, which is what starved the heartbeat.
+  // `waitMs` is the bounded blocking variant of `nonBlocking`: callers share
+  // the intra-process FIFO queue and wait on flock against one shared deadline,
+  // refusing with MutationLockUnavailableError once `waitMs` elapses. Pure
+  // `--nonblock` (`waitMs === 0`) still refuses a busy local queue immediately.
   const bounded = waitMs > 0;
+  const lockKind = lockFile === '.presence.lock' ? 'presence' : 'mutation';
   const deadline = explicitDeadline ?? (performance.now() + (bounded ? waitMs : timeoutMs));
   const prev = localQueues.get(path);
   if (nonBlocking && !bounded && prev) {
-    onLockAttempt?.(lockFile === '.presence.lock' ? 'presence' : 'mutation', 'refused');
+    onLockAttempt?.(lockKind, 'refused');
     throw new MutationLockUnavailableError({ status: 1, signal: null });
   }
 
@@ -160,14 +161,16 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
       ]);
       clearTimeout(timer);
       if (timedOut) {
+        onLockAttempt?.(lockKind, 'refused');
         throw new MutationLockUnavailableError({ status: 1, signal: null });
       }
     }
     const remainingMs = deadline - performance.now();
-    if (!nonBlocking && remainingMs <= 0) {
+    if ((!nonBlocking || bounded) && remainingMs <= 0) {
+      onLockAttempt?.(lockKind, 'refused');
       throw new MutationLockUnavailableError({ status: 1, signal: null });
     }
-    const remainingSec = Math.max(0.05, remainingMs / 1000).toFixed(3);
+    const remainingSec = Math.max(bounded ? 0.001 : 0.05, remainingMs / 1000).toFixed(3);
     fd = openPrivateLockFd(path);
     const tool = resolveMutationFlock();
     const args = bounded
@@ -184,7 +187,7 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
         clearTimeout(killTimer);
         resolveFlock(res);
       };
-      const killBudget = nonBlocking && !bounded ? 5000 : Math.ceil(Math.max(50, remainingMs)) + 250;
+      const killBudget = nonBlocking && !bounded ? 5000 : Math.ceil(Math.max(bounded ? 1 : 50, remainingMs)) + 250;
       const killTimer = setTimeout(() => {
         try { child.kill('SIGKILL'); } catch { /* ignore */ }
         finish({ status: null, signal: 'SIGKILL', error: new Error('flock_watchdog_timeout') });
@@ -196,10 +199,10 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
     if (result.status !== 0) {
       // A refused or timed-out flock leaves the file untouched: report it, so a
       // caller that asked for `nonBlocking` can tell contention from "no work".
-      onLockAttempt?.(lockFile === '.presence.lock' ? 'presence' : 'mutation', 'refused');
+      onLockAttempt?.(lockKind, 'refused');
       throw new MutationLockUnavailableError(result);
     }
-    onLockAttempt?.(lockFile === '.presence.lock' ? 'presence' : 'mutation', 'taken');
+    onLockAttempt?.(lockKind, 'taken');
     const acquiredFd = fd;
     fd = undefined;
     let closed = false;
