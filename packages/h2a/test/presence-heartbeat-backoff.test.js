@@ -7,7 +7,7 @@ import test from 'node:test';
 import { H2A_SESSION_DEFAULT_EXPIRY_MS, H2A_SESSION_DEFAULT_HEARTBEAT_INTERVAL_MS } from '@sentropic/h2a';
 import { createLocalStore, listPresence, readPresence } from '../dist/index.js';
 import { SessionRegistry } from '../dist/runtime/mcp/sessions.js';
-import { establishWriterControl, resolveMutationFlock, writerDirectory } from '../dist/runtime/handover/mutation.js';
+import { establishWriterControl, mutationLockAsync, MutationLockUnavailableError, resolveMutationFlock, writerDirectory } from '../dist/runtime/handover/mutation.js';
 import { churnWriterLock, holdWriterLock } from './helpers/writer-lock-churn.mjs';
 
 /**
@@ -132,7 +132,7 @@ test('a contended heartbeat backs off, logs one line per window, and keeps prese
     onHeartbeatError: report => reports.push(report)
   });
   const opened = reg.open({ instance: 'claude:contended:222222222222', sessionId: 'sess:contended' });
-  const churn = await churnPresenceLock(t, root);
+  const churn = await churnPresenceLock(t, root, { holdMs: 180, gapMs: 30 });
   t.after(async () => { await churn.stop(); reg.closeAll(); });
 
   const startedAt = Date.now();
@@ -240,7 +240,7 @@ test('five concurrent participants keep presence fresh with bounded log volume',
     reg.open({ instance, sessionId: `sess:concurrent-${index}` });
   }
   const opened = new Map(listPresence(root).map(session => [session.sessionId, session.heartbeatAt]));
-  const churn = await churnPresenceLock(t, root, { holdMs: 100, gapMs: 25 });
+  const churn = await churnPresenceLock(t, root, { holdMs: 140, gapMs: 35 });
   t.after(async () => {
     // Stop the churn FIRST: `closeAll()` writes presence synchronously.
     await churn.stop();
@@ -265,4 +265,107 @@ test('five concurrent participants keep presence fresh with bounded log volume',
     `expected coalesced ticks (${suppressed} attempts across ${failures.length} lines)`);
   assert.ok(failures.length <= Math.ceil((instances.length * ticks) / 3),
     `expected bounded failure lines, saw ${failures.length} across ${instances.length * ticks} ticks`);
+});
+
+test('bounded lock wait enforces waitMs, reports queue/budget refusals, and caps the default wait', { timeout: 15_000 }, async t => {
+  const root = makeRoot(t, 'lock-budget');
+  createLocalStore({ root });
+  armWriterControl(root);
+  const reg = new SessionRegistry(root, { autoHeartbeat: false });
+  t.after(() => reg.closeAll());
+  assert.ok(reg.heartbeatLockWait() <= 250,
+    `default heartbeatLockWaitMs must stay short (<=250ms), saw ${reg.heartbeatLockWait()}ms`);
+
+  const dir = writerDirectory(root);
+  const tool = resolveMutationFlock();
+  const holder = await holdWriterLock(writerLockPath(root, '.mutation.lock'), { tool });
+  t.after(() => holder.release());
+
+  // Single bounded wait of 15ms must NOT be stretched to the 50ms unbounded floor.
+  const t0 = performance.now();
+  const singleEvents = [];
+  await assert.rejects(
+    mutationLockAsync(dir, () => {}, {
+      nonBlocking: true,
+      waitMs: 15,
+      lockFile: '.mutation.lock',
+      onLockAttempt: (lock, outcome) => singleEvents.push([lock, outcome])
+    }),
+    MutationLockUnavailableError
+  );
+  const singleElapsed = performance.now() - t0;
+  assert.ok(singleElapsed < 45, `waitMs=15 should not hit a 50ms floor, took ${Math.round(singleElapsed)}ms`);
+  assert.deepEqual(singleEvents, [['mutation', 'refused']]);
+
+  // Queue-wait timeout must report 'refused' via onLockAttempt and honor waitMs.
+  const firstWaiter = mutationLockAsync(dir, () => {}, { timeoutMs: 150, lockFile: '.mutation.lock' }).catch(() => {});
+  await delay(10);
+  const queueEvents = [];
+  const q0 = performance.now();
+  await assert.rejects(
+    mutationLockAsync(dir, () => {}, {
+      nonBlocking: true,
+      waitMs: 15,
+      lockFile: '.mutation.lock',
+      onLockAttempt: (lock, outcome) => queueEvents.push([lock, outcome])
+    }),
+    MutationLockUnavailableError
+  );
+  const qElapsed = performance.now() - q0;
+  assert.ok(qElapsed < 45, `queued bounded waiter exceeded waitMs, took ${Math.round(qElapsed)}ms`);
+  assert.deepEqual(queueEvents, [['mutation', 'refused']]);
+  await firstWaiter;
+  await holder.release();
+
+  // Expired budget before second lock in bothLocks must throw without spawning flock and report 'refused'.
+  const pHolder = await holdPresenceLock(t, root);
+  const dualEvents = [];
+  const d0 = performance.now();
+  await assert.rejects(
+    mutationLockAsync(dir, () => {}, {
+      nonBlocking: true,
+      waitMs: 1,
+      bothLocks: true,
+      onLockAttempt: (lock, outcome) => dualEvents.push([lock, outcome])
+    }),
+    MutationLockUnavailableError
+  );
+  const dElapsed = performance.now() - d0;
+  await pHolder.release();
+  assert.ok(dElapsed < 40, `expired bothLocks budget must not spawn flock --timeout 0.050, took ${Math.round(dElapsed)}ms`);
+  assert.deepEqual(dualEvents, [['mutation', 'taken'], ['presence', 'refused']]);
+});
+
+test('bounded wait on a contended writer lock keeps the event loop responsive (<50ms lag)', { timeout: 15_000 }, async t => {
+  const root = makeRoot(t, 'event-loop');
+  createLocalStore({ root });
+  armWriterControl(root);
+  const reg = new SessionRegistry(root, { autoHeartbeat: false });
+  t.after(() => reg.closeAll());
+  reg.open({ instance: 'claude:evloop:555555555555', sessionId: 'sess:evloop' });
+
+  const holder = await holdPresenceLock(t, root);
+  let last = performance.now();
+  let maxLag = 0;
+  let ticks = 0;
+  const probe = setInterval(() => {
+    const now = performance.now();
+    maxLag = Math.max(maxLag, now - last - 10);
+    last = now;
+    ticks += 1;
+  }, 10);
+  t.after(() => clearInterval(probe));
+
+  const t0 = performance.now();
+  await assert.rejects(
+    reg.touchAsync('sess:evloop', { nonBlocking: true, waitMs: 250 }),
+    MutationLockUnavailableError
+  );
+  const elapsed = performance.now() - t0;
+  clearInterval(probe);
+  await holder.release();
+
+  assert.ok(elapsed >= 200, `expected bounded wait of ~250ms, finished in ${Math.round(elapsed)}ms`);
+  assert.ok(ticks >= 10, `expected event-loop timer probe to keep firing during wait, saw ${ticks} ticks`);
+  assert.ok(maxLag < 50, `event loop blocked during writer-lock wait: max lag ${maxLag.toFixed(1)}ms >= 50ms`);
 });
