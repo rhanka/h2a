@@ -43,6 +43,7 @@ export {
   type TrunkHelloRecord,
   type TrunkAuthRecord,
   type TrunkReadyRecord,
+  type AuthorityRenewRecord,
   type StateBeginRecord,
   type StatePartRecord,
   type StateEndRecord,

@@ -150,8 +150,12 @@ export type RenewalCheck =
 export function checkAuthorityRenewal(
   current: GenerationAuthority,
   renewal: unknown,
-  serverNowMs: number
+  serverNowMs: number,
+  hardExpiresAtMs: number
 ): RenewalCheck {
+  if (!isAbsoluteDeadlineMs(hardExpiresAtMs)) {
+    return { ok: false, reason: "hard-deadline-malformed" };
+  }
   if (!renewal || typeof renewal !== "object" || Array.isArray(renewal)) {
     return { ok: false, reason: "generation-field-malformed" };
   }
@@ -167,12 +171,22 @@ export function checkAuthorityRenewal(
   if (!isAbsoluteDeadlineMs(rec["authorityExpiresAtMs"])) {
     return { ok: false, reason: "generation-field-malformed" };
   }
-  // The local authority must still be live: a renewal cannot revive it.
-  if (!Number.isFinite(serverNowMs) || serverNowMs >= current.authorityExpiresAtMs) {
+  // Neither the local authority nor the session hard deadline may have passed.
+  if (!Number.isFinite(serverNowMs)) {
+    return { ok: false, reason: "authority-already-expired" };
+  }
+  if (serverNowMs >= hardExpiresAtMs) {
+    return { ok: false, reason: "hard-deadline-passed" };
+  }
+  if (serverNowMs >= current.authorityExpiresAtMs) {
     return { ok: false, reason: "authority-already-expired" };
   }
   if (rec["authorityExpiresAtMs"] < current.authorityExpiresAtMs) {
     return { ok: false, reason: "generation-field-malformed" };
+  }
+  // A renewal can never extend past the session's hard deadline.
+  if (rec["authorityExpiresAtMs"] > hardExpiresAtMs) {
+    return { ok: false, reason: "hard-deadline-passed" };
   }
   return {
     ok: true,

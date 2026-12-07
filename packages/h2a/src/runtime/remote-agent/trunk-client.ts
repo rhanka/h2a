@@ -22,7 +22,13 @@ import { join } from "node:path";
 import { LockTimeoutError, withLockSync } from "../local-files/locks.js";
 import { planCatalogueUpdate, type CatalogueProjection } from "./catalogue-plan.js";
 import { isRemoteControlEnabled, isRemoteControlKilledByEnv } from "./flag.js";
-import { parseReadyGenerationAuthority, type GenerationAuthority } from "./generation-authority.js";
+import {
+  checkAuthorityRenewal,
+  createDeadlineFloor,
+  parseReadyGenerationAuthority,
+  type DeadlineFloor,
+  type GenerationAuthority
+} from "./generation-authority.js";
 import {
   invalidateRunnerAuthority,
   publishRunnerAuthority,
@@ -58,6 +64,7 @@ import {
   isTrunkRecord,
   signTrunkBytes,
   TRUNK_PROTOCOL_VERSION,
+  type AuthorityRenewRecord,
   type CatalogueDelta,
   type CatalogueSessionRow,
   type CatalogueSnapshotEnd,
@@ -454,6 +461,8 @@ interface ActiveConnectionState {
   linkGeneration?: number;
   /** The generation authority `ready` bound this link to (BRIEF §4). */
   authority: GenerationAuthority | null;
+  /** Monotone floor on the session hard deadline (BRIEF §4, §7). */
+  hardDeadlineFloor: DeadlineFloor | null;
   loadedPrivateKeyPem: string;
   credit: TrunkCreditManager;
   activeChannels: Set<number>;
@@ -783,6 +792,7 @@ export class TrunkClient {
       expectedInboundSeq: 1,
       outboundSeq: 0,
       authority: null,
+      hardDeadlineFloor: null,
       loadedPrivateKeyPem: keyResult.privateKeyPem,
       credit: new TrunkCreditManager(),
       activeChannels: new Set(),
@@ -1053,11 +1063,11 @@ export class TrunkClient {
       return;
     }
     conn.authority = parse.authority;
+    conn.hardDeadlineFloor = createDeadlineFloor(parse.hardExpiresAtMs);
     // The durable authority lane A checks at the native boundary must speak the
-    // same identity this link was just bound to; until `ready` arrives the
-    // runner record only carries the pending placeholder. A record the boundary
-    // cannot read is a refusal, not a link that merely logs and runs on.
-    const boundExpiresAtMs = Math.min(parse.authority.authorityExpiresAtMs, parse.hardExpiresAtMs);
+    // same identity this link was just bound to. A record the boundary cannot
+    // read is a refusal, not a link that merely logs and runs on.
+    const boundExpiresAtMs = Math.min(parse.authority.authorityExpiresAtMs, conn.hardDeadlineFloor.current());
     const published = publishRunnerAuthority({
       ...this.#authorityStoreOptions(),
       ...(this.#opts.runnerIncarnation !== undefined ? { runnerIncarnation: this.#opts.runnerIncarnation } : {}),
@@ -1429,6 +1439,9 @@ export class TrunkClient {
         case "prop.grant":
           this.#handlePropGrant(conn, rec);
           return;
+        case "authority.renew":
+          this.#handleAuthorityRenew(conn, rec);
+          return;
         case "ping":
           this.#sendRecord(conn, { t: "pong", ch: 0, at: rec.at });
           return;
@@ -1516,6 +1529,37 @@ export class TrunkClient {
     }
 
     this.#opts.terminalConsumer?.onRecord?.(rec.ch, rec as TrunkTerminalRecord);
+  }
+
+  #handleAuthorityRenew(conn: ActiveConnectionState, rec: AuthorityRenewRecord): void {
+    if (!conn.authority || !conn.hardDeadlineFloor) {
+      this.#closeProtocolError(conn, "authority-unavailable");
+      return;
+    }
+    const serverNowMs = this.#serverNowMs(conn);
+    const hardExpiresAtMs = conn.hardDeadlineFloor.current();
+    const checked = checkAuthorityRenewal(conn.authority, rec, serverNowMs, hardExpiresAtMs);
+    if (!checked.ok) {
+      this.#closeProtocolError(conn, checked.reason);
+      return;
+    }
+    const boundExpiresAtMs = Math.min(checked.authority.authorityExpiresAtMs, hardExpiresAtMs);
+    const published = publishRunnerAuthority({
+      ...this.#authorityStoreOptions(),
+      ...(this.#opts.runnerIncarnation !== undefined ? { runnerIncarnation: this.#opts.runnerIncarnation } : {}),
+      brokerGeneration: checked.authority.brokerGeneration,
+      bootId: checked.authority.bootId,
+      trunkId: checked.authority.trunkId,
+      authorityExpiresAtMs: boundExpiresAtMs,
+      serverNowMs: Math.round(serverNowMs),
+      now: () => this.#opts.clock.now()
+    });
+    if (published.state !== "valid") {
+      this.#closeProtocolError(conn, published.reason);
+      return;
+    }
+    conn.authority = checked.authority;
+    this.#armAuthorityDeadline(conn, boundExpiresAtMs);
   }
 
   #handleTermOpen(conn: ActiveConnectionState, open: TermOpen): void {

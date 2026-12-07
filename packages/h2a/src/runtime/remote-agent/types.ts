@@ -98,6 +98,15 @@ export interface TrunkReadyRecord extends TrunkEnvelope {
   readonly hardExpiresAt?: number;
 }
 
+export interface AuthorityRenewRecord extends TrunkEnvelope {
+  readonly t: "authority.renew";
+  readonly brokerGeneration: string;
+  readonly bootId: string;
+  readonly stateGeneration: string;
+  readonly trunkId: string;
+  readonly authorityExpiresAtMs: number;
+}
+
 export interface StateBeginRecord extends TrunkEnvelope {
   readonly t: "state.begin";
   readonly syncGeneration: number;
@@ -185,6 +194,7 @@ export type TrunkLinkRecord =
   | TrunkHelloRecord
   | TrunkAuthRecord
   | TrunkReadyRecord
+  | AuthorityRenewRecord
   | (TrunkEnvelope & { readonly t: "ping"; readonly at: number })
   | (TrunkEnvelope & { readonly t: "pong"; readonly at: number })
   | (TrunkEnvelope & { readonly t: "revoked"; readonly reason?: string })
@@ -658,6 +668,15 @@ export function isTrunkRecord(value: unknown): value is TrunkRecord {
         isGenerationField(rec["trunkId"]) &&
         isDeadlineMs(rec["authorityExpiresAtMs"]) &&
         isDeadlineMs(rec["hardExpiresAt"])
+      );
+    case "authority.renew":
+      return (
+        ch === 0 &&
+        isGenerationField(rec["brokerGeneration"]) &&
+        isGenerationField(rec["bootId"]) &&
+        isGenerationField(rec["stateGeneration"]) &&
+        isGenerationField(rec["trunkId"]) &&
+        isDeadlineMs(rec["authorityExpiresAtMs"])
       );
     case "state.begin":
       return (

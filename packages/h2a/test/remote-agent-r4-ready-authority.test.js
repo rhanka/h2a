@@ -5,6 +5,7 @@ import test from "node:test";
 
 import {
   TrunkClient,
+  buildAuthorityRenewRecord,
   createEmptyCatalogueSource,
   createRemoteUpRunner,
   generateNodeKey,
@@ -553,6 +554,103 @@ test("a server clock that jumps backwards never extends an authority", () => {
       readRunnerAuthority({ configDir: fx.configDir, env: fx.env }).state,
       "invalid",
       "and its authority is fenced at that deadline"
+    );
+    client.stop("test-teardown");
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("authority.renew updates the live authority and timer up to hardExpiresAt and refuses past it", () => {
+  const fx = makeFixture();
+  const contract = createSimulatedTrunkContractProvider();
+  const clock = new FakeClock(NOW);
+  try {
+    const baseAuth = {
+      brokerGeneration: "18446744073709551617",
+      bootId: "7",
+      stateGeneration: "9",
+      trunkId: "42",
+      authorityExpiresAtMs: NOW + 60_000
+    };
+    const validWire = buildAuthorityRenewRecord(baseAuth, 2, NOW + 150_000);
+    assert.equal(isTrunkRecord(validWire), true, "authority.renew is a valid wire record");
+    assert.equal(isTrunkRecord({ ...validWire, ch: 1 }), false, "authority.renew is channel 0 only");
+    assert.equal(isTrunkRecord({ ...validWire, bootId: "07" }), false, "non-canonical ids are rejected");
+
+    const key = generateNodeKey({ configDir: fx.configDir, env: fx.env });
+    assert.equal(key.state, "present");
+    const peer = new FakeBinaryTrunkPeer({
+      meshId: MESH,
+      tenantId: TENANT,
+      endpoint: ENDPOINT,
+      contract,
+      env: fx.env,
+      clock
+    });
+    peer.registerEnrolment({
+      nodeId: key.nodeId,
+      enrolmentRef: ENROLMENT_REF,
+      publicKeyPem: key.publicKeyPem,
+      fingerprint: key.fingerprint
+    });
+    const hard = NOW + 180_000;
+    peer.setReadyGeneration(liveAuthority({ authorityExpiresAtMs: NOW + 60_000, hardExpiresAt: hard }));
+    const client = new TrunkClient({
+      root: join(fx.base, "root-renew"),
+      env: fx.env,
+      enrolment: {
+        meshId: MESH,
+        tenantId: TENANT,
+        endpoint: ENDPOINT,
+        enrolmentRef: ENROLMENT_REF,
+        nodeId: key.nodeId
+      },
+      nodeKeyOptions: { configDir: fx.configDir, env: fx.env },
+      connector: peer.createConnector("r4ready-renew"),
+      contract,
+      clock,
+      catalogue: createEmptyCatalogueSource(),
+      authorityStore: { configDir: fx.configDir, env: fx.env }
+    });
+    client.start();
+    assert.equal(client.getState(), "ready");
+    const conn = peer.allConnections()[0];
+
+    // Renew within hardExpiresAt: durable authority and expiry timer both move out.
+    clock.advance(30_000);
+    peer.sendRecord(conn, {
+      t: "authority.renew",
+      ch: 0,
+      brokerGeneration: baseAuth.brokerGeneration,
+      bootId: baseAuth.bootId,
+      stateGeneration: baseAuth.stateGeneration,
+      trunkId: baseAuth.trunkId,
+      authorityExpiresAtMs: NOW + 150_000
+    });
+    const renewed = readRunnerAuthority({ configDir: fx.configDir, env: fx.env });
+    assert.equal(renewed.state, "valid");
+    assert.equal(renewed.record.authorityExpiresAtMs, NOW + 150_000);
+
+    // Past the ORIGINAL 60 s deadline, the renewed link is still serving.
+    clock.advance(40_000);
+    assert.equal(client.getState(), "ready", "renewal extended the live expiry timer");
+
+    // Attempting to renew BEYOND hardExpiresAt must fail closed and fence the authority.
+    peer.sendRecord(conn, {
+      t: "authority.renew",
+      ch: 0,
+      brokerGeneration: baseAuth.brokerGeneration,
+      bootId: baseAuth.bootId,
+      stateGeneration: baseAuth.stateGeneration,
+      trunkId: baseAuth.trunkId,
+      authorityExpiresAtMs: hard + 1
+    });
+    assert.notEqual(client.getState(), "ready", "renewal exceeding hardExpiresAt closes the link");
+    assert.deepEqual(
+      readRunnerAuthority({ configDir: fx.configDir, env: fx.env }),
+      { state: "invalid", reason: "authority-absent" },
+      "refused renewal fences the durable authority"
     );
     client.stop("test-teardown");
   } finally {
