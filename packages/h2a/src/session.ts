@@ -99,6 +99,13 @@ export interface H2ASession {
   readonly host?: string;
   /** Optional PID of the process holding the session (for same-machine staleness checks). */
   readonly pid?: number;
+  /**
+   * Agent process start-time (same epoch as conv-guard's `observeProcess` /
+   * `currentIdentity().startTime`). Stamped by the bridge that knows the
+   * agent, so a later reader can tell a recycled pid from the live owner.
+   * Additive; absent on legacy records.
+   */
+  readonly startTime?: number;
   /** ISO timestamp when the session was opened. */
   readonly startedAt: string;
   /** ISO timestamp of the last heartbeat. Drives expiry. */
@@ -220,6 +227,9 @@ export function isH2ASession(value: unknown): value is H2ASession {
   }
   if (v.host !== undefined && typeof v.host !== "string") return false;
   if (v.pid !== undefined && (typeof v.pid !== "number" || !Number.isInteger(v.pid))) {
+    return false;
+  }
+  if (v.startTime !== undefined && (typeof v.startTime !== "number" || !Number.isSafeInteger(v.startTime))) {
     return false;
   }
   if (
