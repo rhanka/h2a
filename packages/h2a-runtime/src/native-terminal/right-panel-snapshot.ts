@@ -1545,16 +1545,18 @@ export function placeLiveSessionsUnderPins(
   pinnedRows: ReadonlyArray<readonly RightPanelPinnedRow[]>,
 ): PanelLiveSession[] {
   const bySessionId = new Map<string, RightPanelPinnedRow>();
+  const byConvId = new Map<string, RightPanelPinnedRow>();
   for (const rows of pinnedRows) {
     for (const pin of rows) {
       if (pin.sessionId !== undefined && !bySessionId.has(pin.sessionId)) {
         bySessionId.set(pin.sessionId, pin);
       }
+      if (!byConvId.has(pin.convId)) byConvId.set(pin.convId, pin);
     }
   }
-  if (bySessionId.size === 0) return [...sessions];
+  if (bySessionId.size === 0 && byConvId.size === 0) return [...sessions];
   return sessions.map((s) => {
-    const pin = bySessionId.get(s.id);
+    const pin = bySessionId.get(s.id) ?? (s.convId !== undefined ? byConvId.get(s.convId) : undefined);
     if (pin === undefined) return s;
     return {
       ...s,
@@ -3163,7 +3165,9 @@ export function resolveUnmanagedRows(args: {
   listClaudeSessions?: ActiveWriterProbes["listClaudeSessions"];
   probe?: UnmanagedSessionProbe;
   managedTmuxPanePids?: ReadonlySet<number>;
-}): Array<{ row: RightPanelSession; project: string }> {
+  roleByConvId?: ReadonlyMap<string, string>;
+  profileByConvId?: ReadonlyMap<string, string>;
+}): Array<{ row: RightPanelSession; project: string; convId?: string }> {
   const managedRootPids = new Set<number>(args.managedTmuxPanePids ?? []);
   for (const s of args.nativeInventory.sessions) {
     if (Number.isSafeInteger(s.pid) && s.pid > 1) managedRootPids.add(s.pid);
@@ -3186,7 +3190,7 @@ export function resolveUnmanagedRows(args: {
           [...managedRootPids].sort((a, b) => a - b).join(","),
           compute,
         );
-  const rows: Array<{ row: RightPanelSession; project: string }> = [];
+  const rows: Array<{ row: RightPanelSession; project: string; convId?: string }> = [];
   const claudeSessions = args.home && scan.sessions.some((s) => s.tool === "claude" && s.startedAt !== undefined)
     ? (args.listClaudeSessions ?? defaultListClaudeSessions)(args.home, args.env ?? process.env)
     : [];
@@ -3203,19 +3207,26 @@ export function resolveUnmanagedRows(args: {
           rec.startedAt !== undefined && Math.abs(rec.startedAt - s.startedAt!) < 60_000 &&
           /^[0-9a-f-]{36}$/i.test(rec.sessionId))
       : undefined;
-    const customTitle = claude && args.home && s.cwd
-      ? readConversationCustomTitle(args.home, s.cwd, claude.sessionId)
+    const convId = claude?.sessionId ?? s.resumeSessionId;
+    const customTitle = convId && args.home && s.cwd
+      ? readConversationCustomTitle(args.home, s.cwd, convId)
       : undefined;
+    const role = convId ? args.roleByConvId?.get(convId) : undefined;
+    const profile = convId ? args.profileByConvId?.get(convId) : undefined;
     const mission = missionText(customTitle) || missionText(title);
     const age = sessionAge(s.startedAt, args.nowMs);
     rows.push({
       project,
+      ...(convId !== undefined ? { convId } : {}),
       row: {
         id: s.id,
+        ...(convId !== undefined ? { convId } : {}),
         label: mission || worktree || s.model || (age ? `Session · ${age}` : "Mission inconnue"),
         status: "idle",
         project,
         workspace: formatWorkspaceRepoName(project),
+        ...(role !== undefined ? { role } : {}),
+        ...(profile !== undefined ? { profile } : {}),
         tool: s.tool,
         identityDetails: identityDetails(s.tool, s.model, age, mission ? worktree : undefined),
         unmanaged: true,
@@ -3692,7 +3703,15 @@ export async function buildLiveRightPanelSnapshot(
             nowMs,
             ...(opts.listManagedTmuxPanes !== undefined ? { listPanes: opts.listManagedTmuxPanes } : {}),
           }),
+          roleByConvId: consultRoles.roleByConvId,
+          profileByConvId: consultRoles.profileByConvId,
         })) {
+          if (u.convId !== undefined && pinnedConvIds.has(u.convId)) {
+            if (!liveByConvId.has(u.convId) && !externalByConvId.has(u.convId)) {
+              liveByConvId.set(u.convId, u.row);
+            }
+            continue;
+          }
           unpinnedLive.push(u);
         }
 
@@ -3742,7 +3761,7 @@ export async function buildLiveRightPanelSnapshot(
               hasActiveDelegationCandidates: live !== undefined && consultHasDelegationCandidates,
               roleBySessionId: consultRoles.roleBySessionId,
           });
-          deleg.children.push(...localClaudeChildren(live?.tool ?? registeredParent?.tool, registeredParent?.cwd, convId, undefined, { home, env }, nowMs));
+          deleg.children.push(...localClaudeChildren(live?.tool ?? registeredParent?.tool, live?.unmanagedProcess?.cwd ?? registeredParent?.cwd, convId, live?.unmanagedProcess, { home, env }, nowMs));
           consultDelegBySession.set(convId, deleg);
         }
         // Delegated workers of the unpinned live sessions stay folded under
@@ -4405,15 +4424,20 @@ export async function buildLiveRightPanelSnapshot(
         nowMs,
         ...(opts.listManagedTmuxPanes !== undefined ? { listPanes: opts.listManagedTmuxPanes } : {}),
       }),
+      roleByConvId: roleMaps.roleByConvId,
+      profileByConvId: roleMaps.profileByConvId,
     })) {
       if (seenSessionIds.has(u.row.id)) continue;
       seenSessionIds.add(u.row.id);
       liveCandidates.push({
         id: u.row.id,
+        ...(u.convId !== undefined ? { convId: u.convId } : {}),
         label: u.row.label,
         project: u.project,
         cwd: u.row.unmanagedProcess?.cwd ?? join(srcRoot, u.project),
         tool: u.row.tool ?? "unknown",
+        ...(u.row.role !== undefined ? { role: u.row.role } : {}),
+        ...(u.row.profile !== undefined ? { profile: u.row.profile } : {}),
         mtimeMs: 0,
         ambiguous: false,
         displayedHere: false,
@@ -4725,6 +4749,27 @@ export async function buildLiveRightPanelSnapshot(
           controlledElsewhere:
             owner.session.controlled === true && managedName !== opts.currentSessionId,
           tool: entry.tool,
+        });
+      }
+      // Reattach resumed live sessions (including unmanaged `claude --resume`)
+      // to their pinned conductor by exact conversation id.
+      for (const s of liveSessions) {
+        if (!s.convId || livePinMap.has(s.convId)) continue;
+        liveConvIdSet.add(s.convId);
+        livePinMap.set(s.convId, {
+          id: s.id,
+          convId: s.convId,
+          label: s.label,
+          status: s.status,
+          project: s.project,
+          workspace: formatWorkspaceRepoName(s.project),
+          ...(s.role !== undefined ? { role: s.role } : {}),
+          ...(s.profile !== undefined ? { profile: s.profile } : {}),
+          displayedHere: s.displayedHere,
+          controlledElsewhere: s.controlledElsewhere,
+          tool: s.tool,
+          ...(s.unmanaged === true ? { unmanaged: true } : {}),
+          ...(s.unmanagedProcess !== undefined ? { unmanagedProcess: s.unmanagedProcess } : {}),
         });
       }
 
