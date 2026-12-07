@@ -15,7 +15,7 @@
 
 import { loadNodeKey } from "./node-key.js";
 import { acquireRunnerLock, type RunnerLockHandle } from "./runner-lock.js";
-import { invalidateRunnerAuthority, publishRunnerAuthority } from "./runner-authority.js";
+import { invalidateRunnerAuthority, publishRunnerAuthority } from "./runner-authority-store.js";
 import { revokeAllShareOptIns, type ShareRevokeAllResult } from "./share-allowlist.js";
 import {
   TrunkClient,

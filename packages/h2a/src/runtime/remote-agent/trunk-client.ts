@@ -23,9 +23,14 @@ import { LockTimeoutError, withLockSync } from "../local-files/locks.js";
 import { planCatalogueUpdate, type CatalogueProjection } from "./catalogue-plan.js";
 import { isRemoteControlEnabled, isRemoteControlKilledByEnv } from "./flag.js";
 import { parseReadyGenerationAuthority, type GenerationAuthority } from "./generation-authority.js";
-import { publishRunnerAuthority, type RunnerAuthorityStoreOptions } from "./runner-authority.js";
+import { publishRunnerAuthority, type RunnerAuthorityStoreOptions } from "./runner-authority-store.js";
 import { loadNodeKey, type NodeKeyOptions } from "./node-key.js";
-import { readRemoteControlKillFlag, setRemoteControlKillFlag } from "./service.js";
+import {
+  readRemoteControlKillFlag,
+  remoteControlDurableKill,
+  setRemoteControlKillFlag,
+  type RemoteControlDurableKillResult
+} from "./service.js";
 import {
   MAX_CREDIT_WINDOW_BYTES,
   MAX_CREDIT_WINDOW_RECORDS,
@@ -257,6 +262,8 @@ export interface TrunkLinkStatus {
 
 export interface TrunkClientOptions {
   readonly root: string;
+  /** Where `<configDir>/remote-control/share-allowlist.json` lives, if not the default. */
+  readonly configDir?: string;
   readonly env: Readonly<Record<string, string | undefined>> | (() => Readonly<Record<string, string | undefined>>);
   readonly enrolment: TrunkEnrolment;
   readonly nodeKeyOptions?: NodeKeyOptions;
@@ -609,6 +616,14 @@ export class TrunkClient {
 
   #resolveEnv(): Readonly<Record<string, string | undefined>> {
     return typeof this.#opts.env === "function" ? this.#opts.env() : this.#opts.env;
+  }
+
+  /** The opt-in store this runner reads and revokes: the same one `on`/`off` use. */
+  #exclusionsLocation(): { readonly configDir?: string; readonly env: Readonly<Record<string, string | undefined>> } {
+    return {
+      ...(this.#opts.configDir !== undefined ? { configDir: this.#opts.configDir } : {}),
+      env: this.#resolveEnv()
+    };
   }
 
   #checkPreConnectGuards(): { readonly ok: true; readonly env: Readonly<Record<string, string | undefined>> } | { readonly ok: false; readonly reason: string } {
@@ -1702,12 +1717,30 @@ export class TrunkClient {
   #handleTerminalCause(conn: ActiveConnectionState, state: "superseded" | "revoked" | "killed" | "stopped", reason: string): void {
     this.#terminalStopped = true;
     this.#clearReconnectTimer();
+
+    // BRIEF r4 §9: commit the durable flag, then the deny, and answer `bye`
+    // only once both are confirmed. A failure at either step sends nothing:
+    // the workstation closes fail-closed rather than claiming a killed state
+    // it could not persist or enforce.
+    let kill: RemoteControlDurableKillResult | undefined;
+    if (state === "killed") {
+      kill = remoteControlDurableKill(this.#opts.root, this.#exclusionsLocation());
+      if (kill.ok && !conn.closed) {
+        this.#sendRecord(conn, { v: TRUNK_PROTOCOL_VERSION, ...kill.bye });
+        this.#emitAudit({ kind: "kill-bye", reason, linkGeneration: conn.linkGeneration });
+      } else if (!kill.ok) {
+        this.#emitAudit({
+          kind: "kill-unconfirmed",
+          reason: kill.reason,
+          linkGeneration: conn.linkGeneration
+        });
+      }
+    }
+
     this.#teardownConnection(conn, reason, { notifyLoss: false });
     this.#state = state;
 
-    if (state === "killed") {
-      setRemoteControlKillFlag(this.#opts.root);
-    } else if (state === "revoked") {
+    if (state === "revoked") {
       this.#opts.onEnrolmentRevoked?.(this.#opts.enrolment);
     }
 

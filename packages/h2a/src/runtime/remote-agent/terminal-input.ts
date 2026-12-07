@@ -6,6 +6,11 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 
 import { isRemoteControlKilledByEnv } from "./flag.js";
+import {
+  askRunnerAuthority,
+  denyAllRunnerAuthority,
+  type RunnerAuthorityCheck
+} from "./runner-authority.js";
 import type { ShareAllowedResult } from "./exclusions.js";
 import { readRemoteControlKillFlag } from "./service.js";
 import type { LeaseDeadlineClock } from "./lease-deadline.js";
@@ -110,7 +115,19 @@ export interface TerminalInputOptions {
   readonly connectControlPort?: TerminalControlPortFactory | null;
   readonly isKilled?: () => boolean;
   readonly env?: Readonly<Record<string, string | undefined>>;
-  readonly withShareAllowed: (sid: string, enqueue: () => void) => ShareAllowedResult;
+  readonly withShareAllowed: (
+    sid: string,
+    enqueue: () => void,
+    frame?: { readonly shareRevision?: string }
+  ) => ShareAllowedResult;
+  /**
+   * BRIEF r4 §8: the native host's own authorization, asked at the EFFECT
+   * boundary -- in the same synchronous turn as the PTY dispatch, not at the
+   * remote-agent queue insertion. Absent means "no runner authority check
+   * wired", which DENIES: the interface fails closed until lane B supplies the
+   * real check.
+   */
+  readonly runnerAuthority?: RunnerAuthorityCheck;
   readonly onAudit?: (event: TerminalInputAuditEvent) => void;
   /**
    * RA-3b (BRIEF §7.2–§7.4): the per-lease deadline. When present, an
@@ -281,6 +298,8 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     options.isKilled ??
     (() => isRemoteControlKilledByEnv(env) || readRemoteControlKillFlag(root).kill);
   const withShareAllowed = options.withShareAllowed;
+  // No wired check refuses: an unqualified runner authority never authorizes.
+  const runnerAuthority = options.runnerAuthority ?? denyAllRunnerAuthority;
   const onAudit = options.onAudit;
 
   const channels = new Map<number, AttachedChannelState>();
@@ -1273,6 +1292,20 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         sendErr(chState, "not-controller", false);
         return;
       }
+      // BRIEF r4 §8: the native authority is asked in this same turn, right
+      // before the resize, not at the queue hop that may have outlived it.
+      const resizeAuth = askRunnerAuthority(runnerAuthority, {
+        sid: chState.sid,
+        generation: chState.generation,
+        incarnation: chState.incarnation,
+        operation: "term.resize",
+        epoch: String(existing.lease.epoch)
+      });
+      if (!resizeAuth.allowed) {
+        sendErr(chState, resizeAuth.reason, false);
+        audit("control-refused", chState.ch, chState.sid, { reason: resizeAuth.reason });
+        return;
+      }
       try {
         await existing.port.resize(existing.lease, cols, rows);
         audit("terminal-resize", chState.ch, chState.sid);
@@ -1308,6 +1341,20 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       existing.generation === chState.generation &&
       existing.incarnation === chState.incarnation
     ) {
+      // BRIEF r4 §8: stopping a CLI is an effect like any other -- it asks the
+      // native authority in the same turn, immediately before the dispatch.
+      const stopAuth = askRunnerAuthority(runnerAuthority, {
+        sid: chState.sid,
+        generation: chState.generation,
+        incarnation: chState.incarnation,
+        operation: "term.stop",
+        epoch: String(existing.lease.epoch)
+      });
+      if (!stopAuth.allowed) {
+        sendErr(chState, stopAuth.reason, false);
+        audit("control-refused", chState.ch, chState.sid, { reason: stopAuth.reason });
+        return;
+      }
       try {
         await existing.port.stopIfIncarnation(chState.nativeId, chState.generation, chState.incarnation);
         audit("terminal-stop", chState.ch, chState.sid, { result: "stopped" });
@@ -1327,6 +1374,17 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       const postConnectGuard = checkLocalControlGuard(chState.sid);
       if (postConnectGuard !== null) {
         sendErr(chState, postConnectGuard, false);
+        return;
+      }
+      const lateStopAuth = askRunnerAuthority(runnerAuthority, {
+        sid: chState.sid,
+        generation: chState.generation,
+        incarnation: chState.incarnation,
+        operation: "term.stop"
+      });
+      if (!lateStopAuth.allowed) {
+        sendErr(chState, lateStopAuth.reason, false);
+        audit("control-refused", chState.ch, chState.sid, { reason: lateStopAuth.reason });
         return;
       }
       await port.stopIfIncarnation(chState.nativeId, chState.generation, chState.incarnation);

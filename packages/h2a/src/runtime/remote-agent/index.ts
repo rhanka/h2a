@@ -171,10 +171,17 @@ export {
   remoteControlKillFlagFile,
   setRemoteControlKillFlag,
   readRemoteControlKillFlag,
+  remoteControlDurableKill,
+  RemoteControlKillNotDurable,
   runRemoteControlVerb,
+  runRemoteControlVerbAsync,
+  resolveNativeShareIdentity,
   type RemoteControlVerb,
   type RemoteControlResult,
-  type RemoteControlRunOptions
+  type RemoteControlRunOptions,
+  type RemoteShareEnforcement,
+  type RemoteControlDurableKillResult,
+  type RemoteControlKillBye
 } from "./service.js";
 export {
   resolveFleetValve,
@@ -327,7 +334,11 @@ export {
   resolveShareMode,
   resolveShareAllowlistFilePath,
   readShareAllowlist,
+  readShareOptIn,
+  withShareGateDecision,
+  mintShareRevision,
   isShareOptedIn,
+  isShareEntryOptedIn,
   validateAgainstAllowlist,
   setShareOptIn,
   clearShareOptIn,
@@ -340,8 +351,28 @@ export {
   type ShareOptInResult,
   type ShareOptOutResult,
   type ShareRevokeAllResult,
-  type ShareGateResult
+  type ShareGateResult,
+  type ShareGateDecision,
+  type ShareGateFailureReason
 } from "./share-allowlist.js";
+export {
+  denyAllRunnerAuthority,
+  askRunnerAuthority,
+  type RunnerAuthorityCheck,
+  type RunnerAuthorityDecision,
+  type RunnerAuthorityRefusal,
+  type RunnerAuthorityRequest
+} from "./runner-authority.js";
+export {
+  SERVING_STATE_FILENAME,
+  resolveShareServingStatePath,
+  readRemoteControlServingState,
+  disableRemoteControlServing,
+  enableRemoteControlServing,
+  type ServingDisabledReason,
+  type ServingStateRead,
+  type StoredServingState
+} from "./serving-state.js";
 export {
   SHARE_REVOCATION_ACK_TIMEOUT_MS,
   SHARE_REVOCATION_POLL_INTERVAL_MS,
@@ -391,7 +422,9 @@ export {
   type ClockSource,
   type LeaseDeadlineClockOptions,
   type LeaseDeadlineClock,
-  type ClockContinuityResult
+  type ClockContinuityResult,
+  type AuthorityRenewalRefusal,
+  type AuthorityRenewalResult
 } from "./lease-deadline.js";
 export {
   AUTHORITY_IDS_VERSION,
@@ -402,8 +435,17 @@ export {
   parseAuthorityIds,
   type RemoteAuthorityIds,
   type RemoteRunnerAuthorityIds,
-  type AuthorityIdsParseResult
+  type AuthorityIdsParseResult,
+  type TrunkReadyAuthority,
+  type AuthorityDeadlines
 } from "./authority-ids.js";
+export {
+  parseTrunkReadyAuthority,
+  readTrunkReadyAuthority,
+  serializeTrunkReadyAuthority,
+  type TrunkReadyAuthorityParseResult,
+  type TrunkReadyRecordResult
+} from "./ready-authority.js";
 export {
   RUNNER_LOCK_FILENAME,
   RUNNER_LOCK_WAIT_MS,
@@ -424,13 +466,11 @@ export {
   isRunnerAuthorityCurrent,
   invalidateRunnerAuthority,
   runnerAuthorityHost,
-  type RunnerAuthorityRefusal,
   type RunnerAuthorityRecord,
   type RunnerAuthorityState,
-  type RunnerAuthorityCheck,
   type RunnerAuthorityQuery,
   type RunnerAuthorityStoreOptions
-} from "./runner-authority.js";
+} from "./runner-authority-store.js";
 export {
   parseReadyGenerationAuthority,
   createDeadlineFloor,
