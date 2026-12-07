@@ -12,7 +12,7 @@
     "evidence-download",
     "evidence-annexes"
   ],
-  "rendererVersion": "0.98.12-rc.10",
+  "rendererVersion": "0.98.12-rc.15",
   "validatorVersion": "0.6.1",
   "sources": {
     "package.json": "7aaf03d16df67de90e05aaafa8ad758178be1e0e2289d4fafc6e1ebd91b40b7b",
@@ -38,9 +38,9 @@
     "../../focus/src/render/presentation.ts": "6ad68086de1ed48ab30fae1f8b5a096f3e98358ed4c7224ea0b821a4587f93f4",
     "../../focus/src/render/markdown-table.ts": "e3b9f4a297b3218279710ce2f85ec347b39bf8be40a13e6fa6f90e19d06e8286",
     "../../focus/src/render/prose.ts": "541afabb4e5911104f058cf214d22b464466fe3903a19ea23ac43becec4c6421",
-    "../../focus-interactive/src/response-line.ts": "755cc740610905d260d34ccfcd03650bbc914fad410b2da2b1eb96a69ece7e9b",
+    "../../focus-interactive/src/response-line.ts": "08baf1b8c60a9724ef2fb13ca384c73819aea4600c92aedc8430929648eaffa8",
     "../../focus/LICENSE": "cbed2af93b9617fadad7651b98326b96a789a6059126966459230d89742f6c0d",
-    "src/App.svelte": "8fce50197541eb9c48c9703b1fa11c493551c9fa967562535c321d42529a4f29",
+    "src/App.svelte": "2da18fc858d94bb81bfdd78fdbd456ff6ff3cbee9c60f51a21d84979e7e345d8",
     "src/Canvas.svelte": "3b3e13ee496243ed989daa8aaf27be8d90dbf1e6acc4c0d4055ea77d7272ead4",
     "src/Citation.svelte": "862668c7f22766aadb144f2613ac4f71b180cf174eae85ada97300562848c1f1",
     "src/Evidence.svelte": "1c8bba03991a789cc6f8fada14b5c1917474ef4e751ba4a88ceaea789af523c8",
@@ -57,7 +57,7 @@
     "src/themes.js": "d11b2016ea27678bfa2a35986389c189147cc86a1bb99de41d3f454e79d50caf",
     "src/validator.js": "3b6f8fcffa0e72d0e530a09438cccb54325837e9bc9dbad8a66edd7c75c3f185"
   },
-  "html": "c03905d8636d159d1bf891ed21924570f39d78e90f58ff75f0e841b863b80a51",
+  "html": "8c145190bbfbf376913148e7b271b64173f9bad15ce3b7df2149f4dad242e7fc",
   "validator": "aaeb673b09a4e7df6111f1620c138c8fc4d5298ee2742efb12f933e66538c1f2",
   "diagramViews": "578e443e25a9d4bdcedc919f955ff53b28bbf42a79b2418c4cd419bed9d2822c",
   "diagramRenderer": {

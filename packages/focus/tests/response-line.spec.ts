@@ -22,6 +22,18 @@ describe('portable decision response', () => {
     expect(responseLine([], [], new Map())).toBe('');
     expect([0, 25, 26, 27].map(optionCode)).toEqual(['A', 'Z', 'AA', 'AB']);
   });
+  it('should append the owner comment to an answered decision only', () => {
+    const selected = new Map([['one', 'one-a'], ['two', 'two-b']]);
+    const commented = new Map([['one', '  Je préfère  le fichier portable. '], ['two', '   '], ['three', 'sans réponse']]);
+    expect(responseLine(questions, sets, selected, commented))
+      .toBe('D1 A — Option one A (commentaire : Je préfère le fichier portable.) · D2 B — Option two B · D3 —');
+    expect(responseLine(questions, sets, selected, new Map())).toBe('D1 A — Option one A · D2 B — Option two B · D3 —');
+  });
+  it('should keep a comment attached without a label and preserve separators and parentheses inside it', () => {
+    expect(responseLine([{ id: 'one' }], [{ questionId: 'one', options: [{ id: 'one-a' }] }],
+      new Map([['one', 'one-a']]), new Map([['one', 'version (beta) · ligne 2']])))
+      .toBe('D1 A (commentaire : version (beta) · ligne 2)');
+  });
   it('should preserve authored decision numbers without colliding with generated codes', () => {
     const numbered = [{ id: 'D2' }, { id: 'D11' }];
     expect(responseLine(numbered, [{ questionId: 'D2', options: [{ id: 'D2-A' }] }], new Map([['D2', 'D2-A']]))).toBe('D2 A · D11 —');

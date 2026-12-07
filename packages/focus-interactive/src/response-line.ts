@@ -18,16 +18,27 @@ export function decisionCodes(questions: readonly { id: string }[]): string[] {
   });
 }
 
+/**
+ * The owner's free comment on one decision. A comment is only meaningful next
+ * to an answer, so an unanswered decision never carries one in the copied line.
+ */
+export function formatAnswerComment(comment: string | undefined): string {
+  const text = (comment ?? '').replace(/\s+/g, ' ').trim();
+  return text ? ` (commentaire : ${text})` : '';
+}
+
 export function responseLine(
   questions: readonly { id: string }[],
   optionSets: readonly { questionId: string; options: readonly { id: string; label?: string }[] }[],
   selections: ReadonlyMap<string, string>,
+  comments: ReadonlyMap<string, string> = new Map(),
 ): string {
   const codes = decisionCodes(questions);
   return questions.map((q, i) => {
     const options = optionSets.filter(s => s.questionId === q.id).flatMap(s => s.options);
     const index = options.findIndex(o => o.id === selections.get(q.id));
     const label = index < 0 ? '' : options[index]!.label;
-    return `${codes[i]} ${index < 0 ? '—' : optionCode(index)}${label ? ` — ${label}` : ''}`;
+    const comment = index < 0 ? '' : formatAnswerComment(comments.get(q.id));
+    return `${codes[i]} ${index < 0 ? '—' : optionCode(index)}${label ? ` — ${label}` : ''}${comment}`;
   }).join(' · ');
 }
