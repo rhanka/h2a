@@ -1,15 +1,14 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { closeSync, constants, mkdirSync, mkdtempSync, openSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { once } from 'node:events';
 import test from 'node:test';
 
 import { H2A_SESSION_DEFAULT_EXPIRY_MS, H2A_SESSION_DEFAULT_HEARTBEAT_INTERVAL_MS } from '@sentropic/h2a';
 import { createLocalStore, listPresence, readPresence } from '../dist/index.js';
 import { SessionRegistry } from '../dist/runtime/mcp/sessions.js';
 import { establishWriterControl, resolveMutationFlock, writerDirectory } from '../dist/runtime/handover/mutation.js';
+import { churnWriterLock, holdWriterLock } from './helpers/writer-lock-churn.mjs';
 
 /**
  * The 2026-12-06 incident, reproduced as a test: the heartbeat and every
@@ -24,6 +23,12 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 const TICK_MS = 40;
 const EXPIRY_MS = 2_000;
+/**
+ * The heartbeat's bounded wait on the lock. Shorter than a hold on purpose:
+ * every attempt during the churn loses, which is the starvation these tests
+ * exist to survive.
+ */
+const LOCK_WAIT_MS = 20;
 
 function makeRoot(t, prefix) {
   const root = mkdtempSync(join(tmpdir(), `h2a-hb-backoff-${prefix}-`));
@@ -41,64 +46,21 @@ function writerLockPath(root, name) {
   return join(writerDirectory(root), name);
 }
 
-function ensurePrivateLock(path) {
-  mkdirSync(join(path, '..'), { recursive: true, mode: 0o700 });
-  closeSync(openSync(path, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600));
+/**
+ * `.presence.lock` changing hands while the heartbeat tries to land. Each turn
+ * holds for 100 ms (longer than the 50 ms flock floor and the 20 ms lock wait)
+ * and releases for 25 ms so a retrying heartbeat can land between handovers.
+ */
+async function churnPresenceLock(t, root, options) {
+  const churn = await churnWriterLock(writerLockPath(root, '.presence.lock'), { tool: resolveMutationFlock(), ...options });
+  t.after(() => churn.stop());
+  return churn;
 }
 
-/**
- * The production churn: `.presence.lock` changes hands every few milliseconds,
- * and the presence writes that follow each handover are not instantaneous. A
- * holder that only arrives on an interval would let heartbeats look healthy, so
- * the churn runs as a child (the write path is synchronous: an in-process
- * churner would freeze the event loop) and holds the lock for a few ms per turn,
- * non-blocking so a lost race never stalls the loop.
- *
- * `stop()` must leave no holder behind: the child's flock grandchildren inherit
- * the lock fd, so ending only the child keeps the lock busy for seconds and
- * turns "contention stopped" into a lie.
- */
-async function churnWriterLock(t, path) {
-  ensurePrivateLock(path);
-  const script = `
-    const fs = require('node:fs');
-    const { spawn } = require('node:child_process');
-    const [lockPath, tool] = process.argv.slice(1);
-    const fd = fs.openSync(lockPath, 'r+');
-    const live = new Set();
-    const turn = () => {
-      if (stopping) return;
-      const child = spawn(tool, ['--exclusive', '--nonblock', '3'],
-        { stdio: ['ignore', 'ignore', 'ignore', fd], env: {} });
-      live.add(child);
-      child.once('exit', status => {
-        live.delete(child);
-        if (stopping) return;
-        if (status !== 0) return setImmediate(turn);
-        setTimeout(() => { child.kill('SIGTERM'); setImmediate(turn); }, 3);
-      });
-    };
-    let stopping = false;
-    process.on('SIGTERM', () => {
-      stopping = true;
-      for (const child of live) { try { child.kill('SIGKILL'); } catch { /* gone */ } }
-      process.exit(0);
-    });
-    turn();
-    process.stdin.resume();
-  `;
-  const churn = spawn(process.execPath, ['-e', script, path, resolveMutationFlock()],
-    { stdio: ['pipe', 'ignore', 'ignore'] });
-  const exited = once(churn, 'exit');
-  const stop = async () => {
-    // Signal the churner to reap its own grandchildren first: SIGKILLing it
-    // directly would orphan a flock holder that keeps the lock for good.
-    try { churn.kill('SIGTERM'); } catch { /* already gone */ }
-    await Promise.race([exited, delay(3000).then(() => churn.kill('SIGKILL'))]);
-    try { churn.stdin.end(); } catch { /* already closed */ }
-  };
-  t.after(stop);
-  return { child: churn, stop };
+async function holdPresenceLock(t, root) {
+  const holder = await holdWriterLock(writerLockPath(root, '.presence.lock'), { tool: resolveMutationFlock() });
+  t.after(() => holder.release());
+  return holder;
 }
 
 test('the backoff window stays inside the presence TTL on the production defaults', t => {
@@ -143,51 +105,60 @@ test('a freerunning heartbeat on a clean store is never throttled', { timeout: 1
   assert.ok(successes >= 3, `an uncontended store must be attempted on every tick, saw ${successes}`);
 });
 
-test('a contended heartbeat backs off, logs one line per window, and keeps presence alive', { timeout: 30_000 }, async t => {
+test('a contended heartbeat backs off, logs one line per window, and keeps presence alive', { timeout: 60_000 }, async t => {
   const root = makeRoot(t, 'contended');
   createLocalStore({ root });
   armWriterControl(root);
-  const churn = await churnWriterLock(t, writerLockPath(root, '.presence.lock'));
   const reports = [];
   const reg = new SessionRegistry(root, {
     heartbeatIntervalMs: TICK_MS,
     expiryMs: EXPIRY_MS,
+    heartbeatLockWaitMs: LOCK_WAIT_MS,
     onHeartbeatError: report => reports.push(report)
   });
-  t.after(() => reg.closeAll());
   const opened = reg.open({ instance: 'claude:contended:222222222222', sessionId: 'sess:contended' });
+  const churn = await churnPresenceLock(t, root);
+  t.after(async () => { await churn.stop(); reg.closeAll(); });
 
-  // Wait until the backoff has actually been exercised, rather than assuming the
-  // host scheduled 25 ticks: under load the timer fires late and a fixed sleep
-  // measures the machine, not the fix.
-  const contendedUntil = Date.now() + EXPIRY_MS;
-  while (Date.now() < contendedUntil && reports.length < 2) await delay(TICK_MS / 2);
-  await delay(TICK_MS * 3);
+  const startedAt = Date.now();
+  const contendedUntil = startedAt + EXPIRY_MS;
+  while (Date.now() < contendedUntil && reports.filter(r => r.code === 'mutation_lock_unavailable').length < 2) {
+    await delay(TICK_MS / 2);
+  }
+  await delay(EXPIRY_MS + TICK_MS * 5);
+  const elapsedMs = Date.now() - startedAt;
 
-  const suppressed = reports.reduce((sum, report) => sum + (report.suppressed ?? 1), 0);
-  assert.ok(reports.length >= 1, 'expected the contended heartbeat to report a backoff window');
-  assert.ok(suppressed >= 2, `expected the missing ticks to be coalesced, saw ${suppressed} failed attempts`);
-  // One line per window, not per tick: the window count must stay small however
-  // many ticks the contention swallowed.
-  assert.ok(reports.length <= 6, `expected one line per backoff window, saw ${reports.length}`);
-  assert.equal(reports[0].code, 'mutation_lock_unavailable');
+  const failures = reports.filter(report => report.code === 'mutation_lock_unavailable');
+  const suppressed = failures.reduce((sum, report) => sum + (report.suppressed ?? 1), 0);
+  assert.ok(failures.length >= 1, 'expected the contended heartbeat to report a backoff window');
+  assert.ok(suppressed > failures.length,
+    `expected missing ticks to be coalesced (${suppressed} attempts across ${failures.length} lines)`);
+  const naiveTicks = Math.floor(elapsedMs / TICK_MS);
+  assert.ok(failures.length < Math.ceil(naiveTicks / 2),
+    `expected coalesced backoff windows, saw ${failures.length} lines over ${naiveTicks} ticks`);
+  assert.equal(failures[0].code, 'mutation_lock_unavailable');
   const live = readPresence(root, 'sess:contended');
   assert.ok(live, 'a contended heartbeat must never drop the presence row');
-  assert.ok(Date.now() - Date.parse(live.heartbeatAt) < EXPIRY_MS,
-    'presence must not expire while the writer lock merely churns');
+  // The heartbeats that did land during the contention are what keeps the row
+  // alive: a heartbeat that never wins a slot would leave the row at the time
+  // `open()` wrote it and expire on the next scan.
+  assert.ok(Date.parse(live.heartbeatAt) > Date.parse(opened.heartbeatAt),
+    'the heartbeat must land between two handovers while the lock churns');
+  const age = Date.now() - Date.parse(live.heartbeatAt);
+  assert.ok(age < EXPIRY_MS, `presence aged ${age}ms past the ${EXPIRY_MS}ms TTL under contention`);
 
   await churn.stop();
   const deadline = Date.now() + EXPIRY_MS;
   let recovered = readPresence(root, 'sess:contended');
-  while (Date.now() < deadline && Date.parse(recovered.heartbeatAt) === Date.parse(opened.heartbeatAt)) {
+  while (Date.now() < deadline && Date.parse(recovered.heartbeatAt) <= Date.parse(live.heartbeatAt)) {
     await delay(TICK_MS);
     recovered = readPresence(root, 'sess:contended');
   }
-  assert.ok(Date.parse(recovered.heartbeatAt) > Date.parse(opened.heartbeatAt),
+  assert.ok(Date.parse(recovered.heartbeatAt) > Date.parse(live.heartbeatAt),
     'the heartbeat must land as soon as the lock is free');
 });
 
-test('the backoff resets on the first success', { timeout: 30_000 }, async t => {
+test('the backoff resets on the first success', { timeout: 60_000 }, async t => {
   const root = makeRoot(t, 'reset');
   createLocalStore({ root });
   armWriterControl(root);
@@ -196,7 +167,8 @@ test('the backoff resets on the first success', { timeout: 30_000 }, async t => 
   const reg = new SessionRegistry(root, {
     heartbeatIntervalMs: TICK_MS,
     expiryMs: EXPIRY_MS,
-    touchAttempted: attempt => touches.push(attempt),
+    heartbeatLockWaitMs: LOCK_WAIT_MS,
+    touchAttempted: attempt => touches.push({ at: Date.now(), ...attempt }),
     onHeartbeatError: report => reports.push(report)
   });
   t.after(() => reg.closeAll());
@@ -204,20 +176,34 @@ test('the backoff resets on the first success', { timeout: 30_000 }, async t => 
 
   for (const round of [1, 2]) {
     const beforeWindows = reports.filter(report => report.code === 'mutation_lock_unavailable').length;
-    const beforeSuccesses = touches.filter(attempt => attempt.ok).length;
-    const churn = await churnWriterLock(t, writerLockPath(root, '.presence.lock'));
+    const holder = await holdPresenceLock(t, root);
+    // Hold continuously long enough to hit the 8-tick cap (320 ms) without resetting.
     await delay(TICK_MS * 15);
-    await churn.stop();
-    // Contention is over: the VERY NEXT attempts must land, which is only true
-    // if the counter went back to zero. A stale backoff would keep skipping
-    // ticks for up to 8 more of them.
-    const deadline = Date.now() + EXPIRY_MS;
-    while (Date.now() < deadline && touches.filter(attempt => attempt.ok).length === beforeSuccesses) await delay(TICK_MS / 2);
-    assert.ok(touches.filter(attempt => attempt.ok).length > beforeSuccesses,
-      `round ${round}: the heartbeat must recover once contention stops`);
     const windows = reports.filter(report => report.code === 'mutation_lock_unavailable').length - beforeWindows;
-    assert.ok(windows <= 6,
-      `round ${round}: one line per backoff window over 15 contended ticks, saw ${windows}`);
+    assert.ok(windows >= 2 && windows <= 6,
+      `round ${round}: expected 2..6 backoff windows over 15 contended ticks, saw ${windows}`);
+    await holder.release();
+    const afterRelease = touches.length;
+    // Wait for the in-progress window to finish and the first attempt after release to land.
+    const recoverDeadline = Date.now() + reg.heartbeatBackoffMaxWaitMs() + TICK_MS * 4;
+    while (Date.now() < recoverDeadline && !touches.slice(afterRelease).some(attempt => attempt.ok)) {
+      await delay(TICK_MS / 4);
+    }
+    const recoveredAt = touches.findIndex((attempt, index) => index >= afterRelease && attempt.ok);
+    assert.ok(recoveredAt >= afterRelease,
+      `round ${round}: the heartbeat must recover once contention stops`);
+    // After recovery, the counter is back to 0 so the next 3 ticks land at TICK_MS
+    // rhythm (<= 6 ticks). Without a reset, a capped backoff waits >= 4 ticks per try.
+    const settled = Date.now() + TICK_MS * 6;
+    while (Date.now() < settled && touches.slice(recoveredAt + 1).filter(a => a.ok).length < 3) {
+      await delay(TICK_MS / 4);
+    }
+    const followingOk = touches.slice(recoveredAt + 1).filter(attempt => attempt.ok);
+    assert.ok(followingOk.length >= 3,
+      `round ${round}: expected 3 successful ticks within 6 ticks after recovery, saw ${followingOk.length}`);
+    const span = followingOk[2].at - touches[recoveredAt].at;
+    assert.ok(span <= TICK_MS * 6,
+      `round ${round}: post-recovery ticks must run at TICK_MS rhythm, took ${span}ms`);
   }
 });
 
@@ -225,24 +211,28 @@ test('five concurrent participants keep presence fresh with bounded log volume',
   const root = makeRoot(t, 'concurrent');
   createLocalStore({ root });
   armWriterControl(root);
-  const churn = await churnWriterLock(t, writerLockPath(root, '.presence.lock'));
   const reports = [];
   const registries = [];
-  t.after(() => {
-    for (const reg of registries) reg.closeAll();
-    return churn.stop();
-  });
   const instances = Array.from({ length: 5 }, (_, index) => `claude:concurrent-${index}:44444444444${index}`);
   for (const [index, instance] of instances.entries()) {
     const reg = new SessionRegistry(root, {
       heartbeatIntervalMs: TICK_MS,
       expiryMs: EXPIRY_MS,
+      heartbeatLockWaitMs: LOCK_WAIT_MS,
       onHeartbeatError: report => reports.push({ index, ...report })
     });
     registries.push(reg);
     reg.open({ instance, sessionId: `sess:concurrent-${index}` });
   }
-  const ticks = 20;
+  const opened = new Map(listPresence(root).map(session => [session.sessionId, session.heartbeatAt]));
+  const churn = await churnPresenceLock(t, root, { holdMs: 100, gapMs: 25 });
+  t.after(async () => {
+    // Stop the churn FIRST: `closeAll()` writes presence synchronously.
+    await churn.stop();
+    for (const reg of registries) reg.closeAll();
+  });
+  // Longer than one TTL, so a row that only held its `open()` write is gone.
+  const ticks = Math.ceil((EXPIRY_MS + TICK_MS * 5) / TICK_MS);
   await delay(TICK_MS * ticks);
 
   const live = listPresence(root, { expiryMs: EXPIRY_MS });
@@ -250,8 +240,14 @@ test('five concurrent participants keep presence fresh with bounded log volume',
   for (const session of live) {
     const age = Date.now() - Date.parse(session.heartbeatAt);
     assert.ok(age < EXPIRY_MS, `${session.sessionId} aged ${age}ms past the ${EXPIRY_MS}ms TTL under contention`);
+    assert.ok(Date.parse(session.heartbeatAt) > Date.parse(opened.get(session.sessionId)),
+      `${session.sessionId} must be republished while the lock churns`);
   }
-  // Naively that is one line per tick per participant: 100 lines. The fix owes a
-  // line per backoff window instead, and a bounded number of attempts.
-  assert.ok(reports.length <= 5 * 5, `expected at most one line per window per participant, saw ${reports.length}`);
+  const failures = reports.filter(report => report.code === 'mutation_lock_unavailable');
+  const suppressed = failures.reduce((sum, report) => sum + (report.suppressed ?? 1), 0);
+  assert.ok(failures.length >= 1, 'expected contention to exercise backoff');
+  assert.ok(suppressed > failures.length,
+    `expected coalesced ticks (${suppressed} attempts across ${failures.length} lines)`);
+  assert.ok(failures.length <= Math.ceil((instances.length * ticks) / 3),
+    `expected bounded failure lines, saw ${failures.length} across ${instances.length * ticks} ticks`);
 });
