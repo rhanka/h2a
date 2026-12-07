@@ -2428,6 +2428,12 @@ export async function runMcpServe(
     centralAttachment?: boolean;
     runExecutor?: H2aRunExecutor;
     focusBuildManager?: import("./runtime/mcp/focus-jobs.js").FocusBuildManager;
+    /**
+     * The central's shared identity-worker gate. Every attachment of one central
+     * must join the SAME gate, or the concurrency bound applies per attachment
+     * (one worker each) instead of over the central's whole fan-out.
+     */
+    identityWorkerGate?: import("./runtime/mcp/identity-state.js").IdentityWorkerGate;
   } = {
     stdin: process.stdin,
     stdout: process.stdout,
@@ -2654,6 +2660,7 @@ export async function runMcpServe(
         runExecutor: request => executeH2aRunWithAsyncSpawn(request, spawn, undefined, readinessEnv)
       } : {}),
       ...(io.focusBuildManager ? { focusBuildManager: io.focusBuildManager } : {}),
+      ...(io.identityWorkerGate ? { identityWorkerGate: io.identityWorkerGate } : {}),
       stdin: io.stdin as never,
       stdout: io.stdout as never,
       stderr: io.stderr as never,
@@ -5069,7 +5076,7 @@ function cmdVibeSetupWrite(flags: Record<string, string>, streams: H2ACliStreams
   }
   let edited;
   try {
-    edited = editVibeMcpServers(original, wanted);
+    edited = editVibeMcpServers(original, wanted, { preserveDisabled: false });
   } catch (error) {
     streams.stderr.write(
       `h2a host setup: ${targetPath} refused (${(error as Error).message}); invalid or incompatible TOML is never overwritten, even with --force.\n`

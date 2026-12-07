@@ -221,6 +221,32 @@ export async function probeOwnerHealth(markerPath, observedMarker, authority, op
   return { status: 'unresponsive', marker, effective: policy };
 }
 
+function defaultCentralLogPath(authority) {
+  const dir =
+    authority?.directory ??
+    (typeof authority?.domain?.canonicalMarkerLocation === 'string'
+      ? dirname(authority.domain.canonicalMarkerLocation)
+      : undefined) ??
+    authority?.stateDirectory;
+  return typeof dir === 'string' && dir.length > 0 ? join(dir, 'mcp-central.log') : undefined;
+}
+
+/**
+ * A relauncher lives for seconds and its stderr is captured nowhere durable: an
+ * eviction reported only there is invisible after the fact (the incident that
+ * lost pid 3293006). `logPath` is the same file the central itself appends to,
+ * so the eviction keeps its place in the central's history.
+ * @param {string | (() => string) | undefined} logPath
+ * @param {string} line
+ */
+function recordEvictionLog(logPath, line) {
+  try {
+    const file = typeof logPath === 'function' ? logPath() : logPath;
+    if (!file) return;
+    fs.appendFileSync(file, line, { encoding: 'utf8', mode: 0o600 });
+  } catch { /* the stderr line below remains the record of last resort */ }
+}
+
 /**
  * Unique eviction owner. Caller MUST already hold `acquirePreclaim`.
  * Enforces O(1) transaction & writer-gate guards (0 reads of operation-*.json),
@@ -234,7 +260,10 @@ export async function evictUnresponsiveOwnerLocked(authority, oldMarker, options
     pollIntervalMs = 50,
     ping = centralMcpPing,
     killProcess = (pid, sig) => process.kill(pid, sig),
-    writeStderr = (line) => process.stderr.write(line)
+    writeStderr = (line) => process.stderr.write(line),
+    // Default to the central's own log: an eviction must be durable even when a
+    // caller forgets the option, since the relauncher's stderr is not.
+    logPath = defaultCentralLogPath(authority)
   } = options;
   // The last liveness ping has to clear the same load-scaled bar as the probe:
   // an owner that was merely slow must answer here and cancel the eviction.
@@ -243,7 +272,7 @@ export async function evictUnresponsiveOwnerLocked(authority, oldMarker, options
     ? finalPingTimeoutMs
     : policy.pingTimeoutMs;
   const path = authority.domain.canonicalMarkerLocation;
-  const stateDir = authority.stateDirectory;
+  const stateDir = authority.stateDirectory ?? oldMarker?.value?.stateDirectory ?? dirname(path);
 
   // 1. Re-read marker under already-held preclaim. A marker that moved to
   // another inode (successor swap) or another generation is never signalled.
@@ -324,10 +353,12 @@ export async function evictUnresponsiveOwnerLocked(authority, oldMarker, options
   }
   const currentLiveness = ownerLiveness(currentMarker.value, authority.frame, authority.observe);
   if (currentLiveness === 'unknown') return { evicted: false, reason: 'liveness_unknown', marker: currentMarker.value };
-  if (currentLiveness === 'dead') return retireDeadOwnerLocked(authority, currentMarker, policy, writeStderr);
+  if (currentLiveness === 'dead') return retireDeadOwnerLocked(authority, currentMarker, policy, { logPath, writeStderr });
 
   // 5. Bounded SIGTERM -> SIGKILL escalation of the process re-proven alive above.
-  try { killProcess(targetPid, 'SIGTERM'); }
+  // The signal that actually ended the owner is what the log must name.
+  let signal = 'none';
+  try { killProcess(targetPid, 'SIGTERM'); signal = 'SIGTERM'; }
   catch (error) { if (error?.code !== 'ESRCH') throw error; }
 
   const termDeadline = Date.now() + sigtermWaitMs;
@@ -340,7 +371,7 @@ export async function evictUnresponsiveOwnerLocked(authority, oldMarker, options
   if (liveness === 'alive') {
     // Anti-PID-recycling re-verification right before SIGKILL.
     if (ownerLiveness(freshMarker.value, authority.frame, authority.observe) === 'alive') {
-      try { killProcess(targetPid, 'SIGKILL'); }
+      try { killProcess(targetPid, 'SIGKILL'); signal = 'SIGKILL'; }
       catch (error) { if (error?.code !== 'ESRCH') throw error; }
     }
     const killDeadline = Date.now() + sigkillWaitMs;
@@ -357,8 +388,14 @@ export async function evictUnresponsiveOwnerLocked(authority, oldMarker, options
     throw new Error('eviction_kill_unconfirmed');
   }
 
-  // 6. Remove marker, mark component-control.json CLOSED if matching generation, log to stderr.
-  return retireOwnerLocked(authority, freshMarker, { policy, verb: 'evicted unresponsive owner', writeStderr });
+  // 6. Remove marker, mark component-control.json CLOSED if matching generation, log to central log and stderr.
+  return retireOwnerLocked(authority, freshMarker, {
+    policy,
+    verb: 'evicted unresponsive owner',
+    signal,
+    logPath,
+    writeStderr
+  });
 }
 
 /** The load and the budget an unresponsive verdict actually used, for the eviction line. */
@@ -371,14 +408,22 @@ function describeLoadPolicy(policy) {
  * Retire an owner PROVEN dead at signal time: no signal is sent, the stale
  * marker is removed under the same guards as an eviction. Caller holds preclaim.
  */
-function retireDeadOwnerLocked(authority, marker, policy, writeStderr = (line) => process.stderr.write(line)) {
-  return retireOwnerLocked(authority, marker, { policy, verb: 'retired dead owner', writeStderr, reason: 'dead_before_signal' });
+function retireDeadOwnerLocked(authority, marker, policy, { logPath, writeStderr = (line) => process.stderr.write(line) } = {}) {
+  return retireOwnerLocked(authority, marker, {
+    policy,
+    verb: 'retired dead owner',
+    signal: 'none',
+    logPath,
+    writeStderr,
+    reason: 'dead_before_signal'
+  });
 }
 
 /** Shared tail of an eviction: drop the marker, close the control, report once. */
-function retireOwnerLocked(authority, marker, { policy, verb, writeStderr = (line) => process.stderr.write(line), reason }) {
+function retireOwnerLocked(authority, marker, { policy, verb, signal = 'none', logPath, writeStderr = (line) => process.stderr.write(line), reason }) {
   const path = authority.domain.canonicalMarkerLocation;
-  const controlPath = join(authority.stateDirectory, 'component-control.json');
+  const stateDir = authority.stateDirectory ?? marker.value?.stateDirectory ?? dirname(path);
+  const controlPath = join(stateDir, 'component-control.json');
   const pid = marker.value.processIdentity?.pid ?? marker.value.pid;
   const generation = marker.value.generation;
   removeMarker(path, marker);
@@ -395,8 +440,11 @@ function retireOwnerLocked(authority, marker, { policy, verb, writeStderr = (lin
       latestControl
     );
   }
-  writeStderr(`h2a central: ${verb} pid=${pid} generation=${generation} ${describeLoadPolicy(policy)}\n`);
-  return { evicted: true, pid, generation, ...(reason ? { reason } : {}) };
+  const evictionLine =
+    `h2a central: ${verb} pid=${pid} generation=${generation} signal=${signal} ${describeLoadPolicy(policy)}\n`;
+  recordEvictionLog(logPath, evictionLine);
+  writeStderr(evictionLine);
+  return { evicted: true, pid, generation, signal, ...(reason ? { reason } : {}) };
 }
 
 export function currentIdentity() {

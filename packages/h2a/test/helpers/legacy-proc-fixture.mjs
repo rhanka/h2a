@@ -14,11 +14,22 @@ export function simulatedReboot(dir, options={}) {
     ...(options.innerPid ? [['/proc/4194000/status',status(4194000)]] : [])
   ]);
   const files=new Map();let index=0;for(const [path,data] of sources){const file=join(dir,`proc-source-${index++}`);originals.openSync;fs.writeFileSync(file,data);files.set(path,file);}
-  fs.readFileSync=(p,...args)=>{if(files.has(p))return originals.readFileSync(files.get(p),...args);return originals.readFileSync(p,...args);};
+  const uptimeText=()=>`${(uptime+(options.now===undefined?(dateNow()-capturedNow)/1000:0)).toFixed(3)} 0.00\n`;
+  fs.readFileSync=(p,...args)=>{
+    // locks.ts reads /proc/uptime via readFileSync rather than openSync; keep it
+    // advancing with the fixture's clock just like openSync below.
+    if(p==='/proc/uptime'){
+      const enc=typeof args[0]==='string'?args[0]:args[0]?.encoding;
+      const text=uptimeText();
+      return enc?Buffer.from(text).toString(enc):Buffer.from(text);
+    }
+    if(files.has(p))return originals.readFileSync(files.get(p),...args);
+    return originals.readFileSync(p,...args);
+  };
   fs.openSync=(p,...args)=>{
     // btime is a boot constant; uptime must advance with the fixture's clock.
     // Worker startup under load can take longer than the 2 s evidence tolerance.
-    if(p==='/proc/uptime')fs.writeFileSync(files.get(p),`${(uptime+(options.now===undefined?(dateNow()-capturedNow)/1000:0)).toFixed(3)} 0.00\n`);
+    if(p==='/proc/uptime')fs.writeFileSync(files.get(p),uptimeText());
     if(/^\/proc\/[0-9]+\/status$/.test(String(p)) && !files.has(p)) {
     if(options.statusError)throw Object.assign(new Error('synthetic status failure'),{code:options.statusError});
     return originals.openSync(join(dir,'vanished-proc-entry'),...args);
