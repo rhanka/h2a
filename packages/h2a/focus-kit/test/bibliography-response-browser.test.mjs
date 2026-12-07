@@ -85,6 +85,13 @@ test('bibliography anchors and decision response work through CDP, clipboard and
       await page.getByRole('button', { name: 'Copier', exact: true }).click();
       assert.equal(await page.evaluate(() => navigator.clipboard.readText()), expected);
       assert.equal(await status.innerText(), 'Copié.');
+      // Each question exposes its own comment field: the accessible name carries the decision code.
+      for (const code of ['D1', 'D2', 'D3']) {
+        assert.equal(await page.getByLabel(`Commentaire pour ${code} (facultatif)`, { exact: true }).count(), 1,
+          `exactly one comment field is named for ${code}`);
+      }
+      assert.equal(await page.getByLabel('Commentaire sur cette réponse (facultatif)', { exact: true }).count(), 0,
+        'the generic comment label is gone');
       // Select the actual rendered text by dragging the mouse, then use native Ctrl+C.
       await line.scrollIntoViewIfNeeded();
       const box = await line.evaluate(el => {
@@ -129,7 +136,7 @@ test('bibliography anchors and decision response work through CDP, clipboard and
     await page.locator("#hosted").click();
     assert.equal(await line.innerText(), "D2 B — Page hébergée");
     // A free comment per answer: empty keeps the line untouched, then it is copied with the answer.
-    const comment = page.getByLabel("Commentaire sur cette réponse (facultatif)", { exact: true });
+    const comment = page.getByLabel("Commentaire pour D2 (facultatif)", { exact: true });
     assert.equal(await comment.count(), 1);
     await page.getByRole("button", { name: "Copier", exact: true }).click();
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "D2 B — Page hébergée");
