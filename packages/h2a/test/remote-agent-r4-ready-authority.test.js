@@ -4,6 +4,8 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 
 import {
+  TrunkClient,
+  createEmptyCatalogueSource,
   createRemoteUpRunner,
   generateNodeKey,
   isRunnerAuthorityCurrent,
@@ -75,6 +77,19 @@ function withReady(patch) {
     if (value === undefined) delete rec[key];
   }
   return rec;
+}
+
+/** The runner's clock shape: `Date` alone is not a TrunkClock. */
+function wallClock() {
+  return {
+    now: () => Date.now(),
+    setTimeout: (fn, ms) => {
+      const timer = setTimeout(fn, ms);
+      timer.unref?.();
+      return timer;
+    },
+    clearTimeout: (handle) => clearTimeout(handle)
+  };
 }
 
 function makeFixture() {
@@ -278,6 +293,142 @@ test("a refused ready leaves no authority readable behind it", { timeout: 30_000
     );
     runner.stop("down");
     runner = null;
+  } finally {
+    runner?.stop("test-teardown");
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("a superseded link invalidates the durable authority it was serving", { timeout: 30_000 }, async () => {
+  const fx = makeFixture();
+  const contract = createSimulatedTrunkContractProvider();
+  try {
+    const key = generateNodeKey({ configDir: fx.configDir, env: fx.env });
+    assert.equal(key.state, "present");
+    const peer = makePeer(fx, contract, key);
+    const client = (tag, root) =>
+      new TrunkClient({
+        root,
+        env: fx.env,
+        enrolment: {
+          meshId: MESH,
+          tenantId: TENANT,
+          endpoint: ENDPOINT,
+          enrolmentRef: ENROLMENT_REF,
+          nodeId: key.nodeId
+        },
+        nodeKeyOptions: { configDir: fx.configDir, env: fx.env },
+        connector: peer.createConnector(tag),
+        contract,
+        clock: wallClock(),
+        catalogue: createEmptyCatalogueSource(),
+        authorityStore: { ...fx.options }
+      });
+    const first = client("r4ready-supersede-1", join(fx.base, "root-1"));
+    first.start();
+    await eventually(() => first.getState(), (state) => state === "ready", "the first link is ready");
+    const firstRecord = readRunnerAuthority(fx.options);
+    assert.equal(firstRecord.state, "valid", "a ready link publishes its authority");
+    const firstIncarnation = firstRecord.record.runnerIncarnation;
+
+    // A second link for the same enrolment supersedes the first: the first must
+    // not leave an authority readable for a trunk it no longer serves.
+    const second = client("r4ready-supersede-2", join(fx.base, "root-2"));
+    second.start();
+    await eventually(() => first.getState(), (state) => state === "superseded", "the first link is superseded");
+    // The FIRST link must fence what it published. The second link republishes
+    // its own authority right after, so the surviving record must be the second
+    // link's -- never one the superseded client left readable.
+    const surviving = readRunnerAuthority(fx.options);
+    assert.equal(surviving.state, "valid", "the surviving link serves under its own authority");
+    assert.notEqual(
+      surviving.record.runnerIncarnation,
+      firstIncarnation,
+      "the superseded client's authority is gone, not merely overwritten by itself"
+    );
+    // Fence the survivor too: nothing may be left readable at the end.
+    second.stop("test-teardown");
+    assert.deepEqual(
+      readRunnerAuthority(fx.options),
+      { state: "invalid", reason: "authority-absent" },
+      "a stopped link leaves no authority readable"
+    );
+    first.stop("test-teardown");
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("the trunk client writes its authority where its node key lives, not in the host config", { timeout: 30_000 }, async () => {
+  const fx = makeFixture();
+  const contract = createSimulatedTrunkContractProvider();
+  try {
+    const key = generateNodeKey({ configDir: fx.configDir, env: fx.env });
+    assert.equal(key.state, "present");
+    const peer = makePeer(fx, contract, key);
+    // No `authorityStore`: the client must fall back to its NODE KEY location,
+    // never to a bare `{}` -- which resolves to the developer's real
+    // ~/.config/h2a/remote-control and would fence a live runner there.
+    const client = new TrunkClient({
+      root: join(fx.base, "root-store"),
+      env: fx.env,
+      enrolment: {
+        meshId: MESH,
+        tenantId: TENANT,
+        endpoint: ENDPOINT,
+        enrolmentRef: ENROLMENT_REF,
+        nodeId: key.nodeId
+      },
+      nodeKeyOptions: { configDir: fx.configDir, env: fx.env },
+      connector: peer.createConnector("r4ready-store"),
+      contract,
+      clock: wallClock(),
+      catalogue: createEmptyCatalogueSource()
+    });
+    client.start();
+    await eventually(() => client.getState(), (state) => state === "ready", "the link is ready");
+    const bound = readRunnerAuthority({ configDir: fx.configDir, env: fx.env });
+    assert.equal(bound.state, "valid", "the authority lands beside the node key");
+    assert.equal(bound.record.trunkId, readyRecord().trunkId);
+    client.stop("test-teardown");
+    assert.equal(
+      readRunnerAuthority({ configDir: fx.configDir, env: fx.env }).state,
+      "invalid",
+      "and the same place is fenced on stop"
+    );
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("a link whose authority expires is closed and fenced, not served indefinitely", { timeout: 30_000 }, async () => {
+  const fx = makeFixture();
+  const contract = createSimulatedTrunkContractProvider();
+  let runner = null;
+  try {
+    const key = generateNodeKey({ configDir: fx.configDir, env: fx.env });
+    assert.equal(key.state, "present");
+    // An authority that lands a second away IN SERVER TIME (the peer stamps
+    // `serverTime` at the virtual NOW): the link may become ready, but it must
+    // not outlive its own deadline.
+    const soon = NOW + 1_500;
+    const peer = makePeer(fx, contract, key, liveAuthority({ authorityExpiresAtMs: soon, hardExpiresAt: soon + 60_000 }));
+    runner = createRemoteUpRunner({
+      ...fx.options,
+      connector: peer.createConnector("r4ready-expiry"),
+      contract,
+      readNativeInventory: async () => ({ complete: true, sessions: [] })
+    });
+    assert.equal(runner.start().ok, true);
+    await eventually(() => runner.status().state, (state) => state === "ready", "the link is ready");
+    assert.equal(readRunnerAuthority(fx.options).state, "valid");
+    // Past the deadline the workstation stops serving and stops authorizing.
+    await eventually(() => runner.status().state, (state) => state !== "ready", "the link left ready");
+    assert.equal(
+      readRunnerAuthority(fx.options).state,
+      "invalid",
+      "an expired authority is fenced, not left readable"
+    );
   } finally {
     runner?.stop("test-teardown");
     rmSync(fx.base, { recursive: true, force: true });
