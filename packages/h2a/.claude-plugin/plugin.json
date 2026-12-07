@@ -1,7 +1,7 @@
 {
   "name": "h2a",
   "description": "H2A coordination with one MCP endpoint (including Track read tools) and the H2A, Track, Harness, and Decision Dossier operating skills.",
-  "version": "0.98.12-rc.16",
+  "version": "0.98.12-rc.17",
   "author": {
     "name": "Fabien Antoine"
   },
