@@ -28,6 +28,11 @@ test('bibliography anchors and decision response work through CDP, clipboard and
     doc.sources[0].origin = { repo: 'fixture', revision: 'main', path: 'spec.md' };
     doc.citations.push({ id: 'early', sourceId: 'long', label: 'Passage initial', locator: { kind: 'lines', start: 3, end: 4 } });
     doc.sections[0].citationRefs.push('early');
+    // D2 splits its options over two option sets that share one questionId, as Focus allows.
+    const split = structuredClone(doc.sections.find(s => s.id === 'formats1'));
+    split.id = 'formats1b'; split.targetRef += 'b';
+    split.options.forEach(option => { option.id += 'b'; option.targetRef += 'b'; });
+    doc.sections.splice(doc.sections.indexOf(doc.sections.find(s => s.id === 'rationale1')), 0, split);
     doc.sections[0].id = 'focus-source-1';
     doc.sections[1].id = `src-${Buffer.from(doc.ref).toString('hex')}-1`;
     doc.annexes[0].backRefs = [doc.sections[0].id];
@@ -77,19 +82,22 @@ test('bibliography anchors and decision response work through CDP, clipboard and
         const target = await link.getAttribute('href');
         assert.equal(await page.locator(target).count(), 1);
       }
+      // D2 splits its options over two sets, so its second set continues the option codes.
       await page.locator('#portable0').click();
-      await page.locator('#hosted1').click();
+      await page.locator('#hosted1b').click();
       await page.locator('#portable2').click();
-      const expected = 'D1 A — Fichier portable · D2 B — Page hébergée · D3 A — Fichier portable';
+      const expected = 'D1 A — Fichier portable · D2 D — Page hébergée · D3 A — Fichier portable';
       assert.equal(await line.innerText(), expected);
       await page.getByRole('button', { name: 'Copier', exact: true }).click();
       assert.equal(await page.evaluate(() => navigator.clipboard.readText()), expected);
       assert.equal(await status.innerText(), 'Copié.');
-      // Each question exposes its own comment field: the accessible name carries the decision code.
+      // Each question exposes exactly one comment field, named after its decision code, even when
+      // several option sets share its questionId.
       for (const code of ['D1', 'D2', 'D3']) {
         assert.equal(await page.getByLabel(`Commentaire pour ${code} (facultatif)`, { exact: true }).count(), 1,
           `exactly one comment field is named for ${code}`);
       }
+      assert.equal(await page.locator('.response-comment').count(), 3, 'one comment field per question');
       assert.equal(await page.getByLabel('Commentaire sur cette réponse (facultatif)', { exact: true }).count(), 0,
         'the generic comment label is gone');
       // Select the actual rendered text by dragging the mouse, then use native Ctrl+C.
@@ -104,7 +112,7 @@ test('bibliography anchors and decision response work through CDP, clipboard and
       await page.keyboard.press('Control+c');
       assert.equal(await page.evaluate(() => navigator.clipboard.readText()), expected);
       await page.locator('#hosted0').click();
-      assert.equal(await line.innerText(), 'D1 B — Page hébergée · D2 B — Page hébergée · D3 A — Fichier portable');
+      assert.equal(await line.innerText(), 'D1 B — Page hébergée · D2 D — Page hébergée · D3 A — Fichier portable');
       assert.equal(await status.innerText(), '');
       const blocked = await page.locator('main').evaluate(el => [...el.querySelectorAll('*')]
         .filter(node => node.textContent.trim() && getComputedStyle(node).userSelect === 'none').map(node => node.tagName));
@@ -113,7 +121,7 @@ test('bibliography anchors and decision response work through CDP, clipboard and
       await page.locator(anchor).getByRole('link', { name: 'Télécharger', exact: true }).click();
       assert.equal(digest(readFileSync(await (await download).path())), doc.sources[0].sha256);
     }
-    const updated = 'D1 B — Page hébergée · D2 B — Page hébergée · D3 A — Fichier portable';
+    const updated = 'D1 B — Page hébergée · D2 D — Page hébergée · D3 A — Fichier portable';
     // Clipboard unavailable or denied: selection remains visible and native copy still works.
     await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true,
       value: { writeText: async () => { throw new Error('denied'); } } }));
