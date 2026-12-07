@@ -1,4 +1,5 @@
 import { realpathSync } from "node:fs";
+import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join, parse, resolve, sep } from "node:path";
 import { effectiveOrgInstances } from "../../org.js";
@@ -7,7 +8,9 @@ import { localSessionOwner } from "../local-files/presence.js";
 import { createLocalStore } from "../local-files/store.js";
 import type { H2ASession } from "../../session.js";
 import { conductorFor } from "./conductor.js";
-import { dedicatedRunWorktree as dedicatedWorktreeForRun } from "@sentropic/h2a-runtime";
+// Golden rule: the core CLI (help, focus build/serve help, tarball install)
+// must load with the runtime peer absent, so `@sentropic/h2a-runtime` is
+// resolved lazily at the single call site below, never statically here.
 
 const REFUSAL = "Vibe headless requires a live conductor or swarm (CONTROL) authorized in the target workspace";
 
@@ -142,6 +145,11 @@ export function preflightMcpRunAuthorization(root: string, request: {
   readonly delegation?: { delegatorInstance: string; delegatorTmuxSession: string } | undefined;
 }): void {
   if (request.profile !== "vibe" || !request.headless) return;
+  const { dedicatedRunWorktree: dedicatedWorktreeForRun } = createRequire(import.meta.url)(
+    "@sentropic/h2a-runtime",
+  ) as {
+    dedicatedRunWorktree: (workspace: string) => { lane: string; main: string };
+  };
   const { lane, main } = dedicatedWorktreeForRun(request.workspace);
   authorizeMcpVibeDelegation(root, lane, main, request.delegation);
 }
