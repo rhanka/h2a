@@ -4,7 +4,7 @@ import { getStaticTOMLValue, parseForESLint } from 'toml-eslint-parser';
 import { atomicNativeWrite, digest, readNativeManifest, snapshot } from './native-files.js';
 import type { NativeManifest } from './native-files.js';
 import { editVibeHooks, parseNativeToml, recoverNativeHooks, renderVibeHook, semanticDigest } from './native-toml.js';
-import { editVibeMcpServers, isValidVibeH2aEntry, isVibeDirectRemoved, isVibeH2aServer } from './vibe-mcp.js';
+import { editVibeMcpServers, isVibeDirectRemoved, isVibeH2aServer, vibeMcpRepairMode } from './vibe-mcp.js';
 import type { VibeHook } from './native-toml.js';
 import type { NativeArtifact } from './native-artifacts.js';
 import { fileFingerprint, inspectNativeQualification, mcpFingerprint } from './native-proof.js';
@@ -39,10 +39,8 @@ function vibeMcpNeedsRepair(source: string): boolean {
         getStaticTOMLValue(n.key.keys[0]) === 'mcp_servers'
     );
     if (assignment) return true;
-    const h2aEntries = (servers as unknown[]).filter(isVibeH2aServer);
-    if (h2aEntries.length === 0) return true;
-    if (h2aEntries.length > 1) return true;
-    return !isValidVibeH2aEntry(h2aEntries[0]);
+    if (vibeMcpRepairMode(servers as unknown[]) === 'preserve') return false;
+    return true;
   } catch {
     return true;
   }

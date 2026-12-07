@@ -266,6 +266,75 @@ test('doctor --repair preserves a valid remote entry instead of overwriting it w
   assert.equal(vibeHostReport(repaired).mcp.changed, false);
 });
 
+// Headless delegation needs the h2a block inert:
+// packages/h2a-runtime/src/vibe-headless.ts:150 (tomlEnablesMcp) treats a
+// `[[mcp_servers]]` block as harmless only when it carries its own
+// `disabled = true`, and :139 refuses the run otherwise (MCP_REFUSAL).
+// `isValidVibeH2aEntry` (packages/h2a/src/hosts/vibe-mcp.ts:78) reads a
+// disabled entry as degraded, so convergence used to rewrite it enabled.
+test('doctor --repair keeps an operator-disabled h2a block disabled and byte-stable', t => {
+  const { dir, vibe } = fixture(t);
+  const target = join(vibe, 'config.toml');
+  const previous = '[[mcp_servers]]\nname = "h2a"\ntransport = "stdio"\ncommand = "h2a"\nargs = ["mcp-serve"]\ndisabled = true\n' +
+    '# keep h2a off: headless delegation cannot auto-approve while it attaches\n\n[ui]\ntheme = "dark"\n';
+  fs.writeFileSync(target, previous);
+  cli(['init', '--root', join(dir, 'bus')], dir);
+  const repaired = cli(['doctor', '--root', join(dir, 'bus'), '--host', 'vibe', '--repair'], dir);
+  assert.equal(repaired.code, 0, repaired.err);
+  assert.equal(fs.readFileSync(target, 'utf8'), previous);
+  const report = vibeHostReport(repaired);
+  assert.equal(report.mcp.changed, false);
+  assert.equal(report.mcp.planned, false);
+  assert.equal(report.installation, 'coherent');
+  assert.equal(report.observation.mcpAvailable, false);
+});
+
+test('doctor --repair repairs a disabled h2a block in place instead of re-enabling it', t => {
+  const { dir, vibe } = fixture(t);
+  const target = join(vibe, 'config.toml');
+  cli(['init', '--root', join(dir, 'bus')], dir);
+  // A degraded disabled entry is repaired in place, still disabled, and every
+  // surrounding byte (comments, neighbours, position) stays where it was.
+  const previous = '# operator notes\n\n[[mcp_servers]]\nname = "h2a"\ncommand = "h2a"\nargs = ["broken"]\ndisabled = true\n\n[ui]\ntheme = "dark"\n';
+  fs.writeFileSync(target, previous);
+  assert.equal(cli(['doctor', '--root', join(dir, 'bus'), '--host', 'vibe', '--repair'], dir).code, 0);
+  const body = fs.readFileSync(target, 'utf8');
+  assert.match(body, /^disabled = true$/m);
+  assert.match(body, /transport = "stdio"/);
+  assert.doesNotMatch(body, /"broken"/);
+  assert.match(body, /^# operator notes$/m);
+  assert.match(body, /^\[ui\]$/m);
+  assert.match(body, /^theme = "dark"$/m);
+  assert.ok(body.indexOf('[[mcp_servers]]') < body.indexOf('[ui]'));
+  assert.equal(body.match(/\[\[mcp_servers\]\]/g).length, 1);
+});
+
+test('a fresh install keeps the enabled default (no disabled key) for the h2a block', t => {
+  const { dir, vibe } = fixture(t);
+  fs.writeFileSync(join(vibe, 'config.toml'), 'mcp_servers = []\n');
+  cli(['init', '--root', join(dir, 'bus')], dir);
+  assert.equal(cli(['doctor', '--root', join(dir, 'bus'), '--host', 'vibe', '--repair'], dir).code, 0);
+  const body = fs.readFileSync(join(vibe, 'config.toml'), 'utf8');
+  assert.match(body, /transport = "stdio"/);
+  assert.doesNotMatch(body, /disabled/);
+});
+
+test('repair stays idempotent around a disabled h2a block (no rewrite, no duplicate)', t => {
+  const { dir, vibe } = fixture(t);
+  const target = join(vibe, 'config.toml');
+  fs.writeFileSync(target, '[[mcp_servers]]\nname = "h2a"\ntransport = "stdio"\ncommand = "h2a"\nargs = ["mcp-serve"]\ndisabled = true\n');
+  cli(['init', '--root', join(dir, 'bus')], dir);
+  assert.equal(cli(['doctor', '--root', join(dir, 'bus'), '--host', 'vibe', '--repair'], dir).code, 0);
+  const first = fs.readFileSync(target, 'utf8');
+  const mtime = fs.statSync(target).mtimeMs;
+  const second = cli(['doctor', '--root', join(dir, 'bus'), '--host', 'vibe', '--repair'], dir);
+  assert.equal(second.code, 0, second.err);
+  assert.equal(fs.readFileSync(target, 'utf8'), first);
+  assert.equal(fs.statSync(target).mtimeMs, mtime);
+  assert.equal(vibeHostReport(second).mcp.changed, false);
+  assert.equal(first.match(/\[\[mcp_servers\]\]/g).length, 1);
+});
+
 test('doctor --repair preserves a valid custom local entry (custom binary, no-wake style args)', t => {
   const { dir, vibe } = fixture(t);
   const target = join(vibe, 'config.toml');

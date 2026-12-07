@@ -12,6 +12,9 @@ export interface VibeMcpEntry {
   command?: string;
   args?: string[];
   url?: string;
+  // Convergence keeps an operator-disabled block inert (see
+  // `vibeMcpRepairMode`); only an explicit `host setup --write` omits it.
+  disabled?: true;
 }
 
 export const VIBE_MCP_REMOVAL_MARKER = 'vibe-mcp-direct-removed.json';
@@ -91,6 +94,28 @@ export function isValidVibeH2aEntry(server: unknown): boolean {
   return false;
 }
 
+/**
+ * How convergence treats the single `h2a` block it found.
+ *
+ * An operator-disabled block is a selection, not drift: Vibe headless
+ * delegation keeps the block inert through exactly this key
+ * (packages/h2a-runtime/src/vibe-headless.ts:150), so no automatic path may
+ * drop it. It is preserved verbatim when healthy, repaired in place (still
+ * disabled) when degraded, and a later explicit `host setup --write` owns
+ * re-enabling it. Absent or degraded entries stay repairable as before.
+ */
+export function vibeMcpRepairMode(servers: readonly unknown[]): 'preserve' | 'repair' | 'absent' {
+  const entries = servers.filter(isVibeH2aServer);
+  if (entries.length !== 1) return 'absent';
+  const entry = entries[0] as Record<string, unknown>;
+  if (entry.disabled !== true) return isValidVibeH2aEntry(entry) ? 'preserve' : 'repair';
+  return isValidVibeH2aEntry({ ...entry, disabled: undefined }) ? 'preserve' : 'repair';
+}
+
+export function isDisabledVibeH2aServer(server: unknown): boolean {
+  return isVibeH2aServer(server) && (server as Record<string, unknown>).disabled === true;
+}
+
 // Removal of one `[[mcp_servers]]` block must never consume the newline that
 // terminates a preceding non-empty line, otherwise adjacent blocks fuse
 // (`active_model = "devstral-2"[[mcp_servers]]`) and consecutive removals
@@ -117,6 +142,7 @@ export function renderVibeMcpEntry(entry: VibeMcpEntry): string {
     lines.push(`command = ${JSON.stringify(entry.command ?? 'h2a')}`);
     lines.push(`args = ${JSON.stringify(entry.args ?? ['mcp-serve'])}`);
   }
+  if (entry.disabled === true) lines.push('disabled = true');
   return lines.join('\n') + '\n';
 }
 
@@ -188,16 +214,20 @@ export function editVibeMcpServers(
       edits.push({ start, end, bytes: '' });
     });
   } else {
-    const wantedDigest = semanticDigest(wanted);
+    // An operator-disabled block keeps its own state when rewritten: only an
+    // explicit `--write` (wanted without `disabled`) may re-enable it.
+    const effective = (server: any): VibeMcpEntry =>
+      isDisabledVibeH2aServer(server) ? { ...wanted, disabled: true } : wanted;
     servers.forEach((server: any, index: number) => {
       if (!isVibeH2aServer(server)) return;
       if (!placed) {
         placed = true;
-        if (entryDigest(server) !== wantedDigest) {
+        const wantedEntry = effective(server);
+        if (entryDigest(server) !== semanticDigest(wantedEntry)) {
           replacedH2a = true;
           const node = tables[index];
           if (!node) throw new Error('unsupported mcp_servers table layout');
-          edits.push({ start: node.range[0], end: node.range[1], bytes: renderVibeMcpEntry(wanted).trimEnd() });
+          edits.push({ start: node.range[0], end: node.range[1], bytes: renderVibeMcpEntry(wantedEntry).trimEnd() });
         }
       } else {
         removed.push(typeof server.name === 'string' ? server.name : `mcp_servers[${index}]`);
