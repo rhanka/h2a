@@ -206,7 +206,8 @@ export class SessionRegistry {
    * short enough to stay a small fraction of the presence TTL.
    */
   heartbeatBackoffCapMs(): number {
-    return this.heartbeatIntervalMs * 8;
+    const ttlBound = this.expiryMs - 2 * this.heartbeatIntervalMs - this.heartbeatLockWaitMs - 1;
+    return Math.max(this.heartbeatIntervalMs, Math.min(this.heartbeatIntervalMs * 8, ttlBound));
   }
 
   /**

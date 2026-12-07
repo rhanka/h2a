@@ -79,6 +79,21 @@ test('the backoff window stays inside the presence TTL on the production default
   }
 });
 
+test('the backoff cap stays inside a reduced TTL or enlarged tick by construction', t => {
+  const root = makeRoot(t, 'ttl-bound');
+  for (const [heartbeatIntervalMs, expiryMs] of [[5_000, 30_000], [15_000, 90_000]]) {
+    const reg = new SessionRegistry(root, { autoHeartbeat: false, heartbeatIntervalMs, expiryMs });
+    try {
+      const budget = reg.heartbeatBackoffMaxWaitMs() + 2 * heartbeatIntervalMs + reg.heartbeatLockWait();
+      assert.ok(budget < expiryMs,
+        `tick=${heartbeatIntervalMs}ms expiry=${expiryMs}ms: worst window ${budget}ms must stay below TTL`);
+      assert.ok(reg.heartbeatBackoffCapMs() >= heartbeatIntervalMs);
+    } finally {
+      reg.closeAll();
+    }
+  }
+});
+
 test('a freerunning heartbeat on a clean store is never throttled', { timeout: 15_000 }, async t => {
   const root = makeRoot(t, 'clean');
   createLocalStore({ root });
