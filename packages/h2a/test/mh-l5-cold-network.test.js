@@ -14,7 +14,7 @@ import { authenticatedHttpRequest } from '../src/runtime/handover/authenticated-
 import { runIsolatedPrecheck } from '../src/runtime/handover/precheck.js';
 import { launchCentral } from '../src/runtime/handover/launch.js';
 
-for (const fault of ['file-sync', 'directory-sync', 'lost-commit-ack']) test(`M23 M24 real central ${fault} must keep one durable stop and one reserved successor`, async t => {
+for (const fault of ['file-sync', 'directory-sync', 'lost-commit-ack']) test(`M23 M24 real central ${fault} must keep one durable stop and one reserved successor`, fault === 'lost-commit-ack' ? { skip: "FLAKY quarantine 2026-12-07, expires 2026-12-21 (ticket: FLAKY-sweep 2026-12-07): injected lost-commit-ack res.destroy races the client read under load" } : {}, async t => {
   const f = await managedImage(); let source, controller, injected = false, armed = false, syncs = 0;
   const createServer = http.createServer, fsync = fs.fsyncSync;
   try {

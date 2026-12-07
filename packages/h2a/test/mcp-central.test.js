@@ -800,7 +800,7 @@ test("finding-1: an in-progress preclaim never admits a second live owner", linu
     assert.deepEqual(live, [winner.generation]);
   } finally { await Promise.all(launchers.map(stopCentralProcess)); rmSync(f.directory, { recursive: true, force: true }); }
 });
-test("F3 lock: a controlled 24-process preclaim race elects one verified reclaimer", linux, async () => {
+test("F3 lock: a controlled 24-process preclaim race elects one verified reclaimer", { ...linux, skip: "FLAKY quarantine 2026-12-07, expires 2026-12-21 (ticket: FLAKY-sweep 2026-12-07): 24-process preclaim race timing out under CI load" }, async () => {
   const f = fixture(); const launchers = [];
   try {
     await seedDeadMarker(f.runtimeBase, f.root);

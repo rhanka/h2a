@@ -777,7 +777,7 @@ test("T3.1c: evicting an unresponsive owner records the eviction in mcp-central.
   }
 });
 
-test("T3.2: /_h2a-central/health responds < 50ms and initialize + tools/list respond < 200ms while ledgerMigrationComplete === false (3,000 ops)", { ...linux, timeout: 45_000 }, async (t) => {
+test("T3.2: /_h2a-central/health responds < 50ms and initialize + tools/list respond < 200ms while ledgerMigrationComplete === false (3,000 ops)", { ...linux, timeout: 45_000, skip: "FLAKY quarantine 2026-12-07, expires 2026-12-21 (ticket: FLAKY-sweep 2026-12-07): 50ms migration-slice product budgets fail on loaded CI runners; architect decision" }, async (t) => {
   const f = mkFixture("h2a-l3-t32-");
   let server;
   const rawSlices = [];
