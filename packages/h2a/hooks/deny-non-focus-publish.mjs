@@ -52,11 +52,19 @@ function isFocusBuild(html) {
 
 /** The published pages this call would ship, with their unreadable reason when any. */
 function pages(tool, input) {
-  const unsheets = [];
-  if (typeof input?.content === "string") {
-    unsheets.push({ label: "content", html: input.content });
+  // Fail closed on a shape the guard cannot verify: an unchecked call is an open door.
+  if (tool === "mcp__claude-artifacts__publish_files") {
+    const files = input?.files;
+    if (!Array.isArray(files) || files.length === 0) return { unsheets: [{ label: "files", reason: "no files given" }] };
+    if (!files.every((file) => file && typeof file === "object")) return { unsheets: [{ label: "files", reason: "malformed files" }] };
+  } else if (typeof input?.content !== "string") {
+    // `edit_version`/`publish_version` must carry the whole page: a partial rewrite would
+    // replace a checked build with HTML this guard never saw.
+    return { unsheets: [{ label: "content", reason: "no full page given" }] };
   }
-  const files = Array.isArray(input?.files) ? input.files : [];
+  // Passing the shape check above, only the lane's own page source is read from the call.
+  const unsheets = tool === "mcp__claude-artifacts__publish_files" ? [] : [{ label: "content", html: input.content }];
+  const files = tool === "mcp__claude-artifacts__publish_files" ? input.files : [];
   for (const file of files) {
     const path = file && typeof file === "object" ? file.path : undefined;
     const as = file && typeof file === "object" ? file.as : undefined;
@@ -73,7 +81,9 @@ function pages(tool, input) {
       unsheets.push({ label, html: undefined, reason: error?.code ?? "unreadable" });
     }
   }
-  return { tool, unsheets };
+  // An HTML asset shipped inline is opaque: its bytes never reach the host to be inspected.
+  if (unsheets.length === 0) return { unsheets: [{ label: "files", reason: "no inspectable page given" }] };
+  return { unsheets };
 }
 
 let input = {};

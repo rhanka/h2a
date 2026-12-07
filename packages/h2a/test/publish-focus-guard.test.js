@@ -77,6 +77,35 @@ test("a hand-written page is refused in every publishing lane", (t) => {
   }
 });
 
+test("a version rewrite that carries no full page is refused instead of skipped", (t) => {
+  const root = sandbox(t);
+  const page = join(root, "fragment.html");
+  writeFileSync(page, focusFragment);
+  // Publishing a built page is allowed; the rewrite that would follow it is not:
+  // a patch/partial update never ships the full HTML this guard can verify.
+  assert.equal(invoke("mcp__claude-artifacts__edit_version", { content: focusFragment }).status, 0);
+  for (const [tool, payload] of [
+    ["mcp__claude-artifacts__edit_version", { version_id: "v1", patch: [{ op: "replace", path: "/body", value: handWritten }] }],
+    ["mcp__claude-artifacts__edit_version", { version_id: "v1", old_string: "Décision", new_string: "<svg/>" }],
+    ["mcp__claude-artifacts__edit_version", {}],
+    ["mcp__claude-artifacts__publish_version", { title: "Décision" }],
+    ["mcp__claude-artifacts__publish_version", { content: null }],
+    ["mcp__claude-artifacts__publish_version", {}],
+  ]) {
+    const denied = invoke(tool, payload);
+    assert.equal(denied.status, 2, `${tool} ${JSON.stringify(payload)}`);
+    assert.match(denied.stderr, /Blocked artifact publish/);
+    assert.equal(JSON.parse(denied.stdout).decision, "block");
+  }
+  // A batch that names no asset at all (or nothing inspectable) is refused too. A batch whose
+  // `.css` asset happens to end in `.html` is still read, see the allowed case above.
+  for (const payload of [{}, { files: [] }, { files: ["page.html"] }, { files: [{ as: "page.html" }] }]) {
+    const denied = invoke("mcp__claude-artifacts__publish_files", payload);
+    assert.equal(denied.status, 2, JSON.stringify(payload));
+    assert.match(denied.stderr, /Blocked artifact publish/);
+  }
+});
+
 test("an unsigned index.html in a publish batch is refused even beside a built page", (t) => {
   const root = sandbox(t);
   writeFileSync(join(root, "index.html"), handWritten);
