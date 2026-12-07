@@ -220,9 +220,14 @@ describe("F1 — resume host precedence", () => {
   it("RECORDED_NATIVE_LIVE_RESUME_CANNOT_BE_OVERRIDDEN_BY_TMUX_FLAG", async () => {
     const slug = `f1-native-${process.pid}`;
     writeRegistry([nativeRow(slug)]);
-    // The homonymous native process is LIVE; the option must lose to the
-    // recorded host — resume serves the native session, never a tmux twin.
+    // The homonymous native process is LIVE and an AGENT owns its foreground
+    // (B1: a bare shell is not a running session); the option must lose to
+    // the recorded host — resume serves the native session, never a tmux twin.
     nativeSessionLiveness.mockReturnValue(true);
+    nativeSessionState.mockReturnValue({
+      state: "found",
+      session: { status: "running", applicationFacet: "cli", applicationIncarnation: "app-1" },
+    });
 
     const code = await main(["node", "h2a", "resume", slug, "--tmux"]);
 
@@ -371,6 +376,90 @@ describe("dead legacy tmux row relaunch policy — NAMED DEBT, not covered", () 
   // the ratified behavior (native migration, tmux resurrection, or fail
   // closed) and assert the registry row's post-relaunch `kind` explicitly.
   it.todo("DEAD_LEGACY_TMUX_ROW_RELAUNCHES_NATIVE_NOT_TMUX — pending dead-tmux-relaunch host policy decision (reopened by owner tmux-permanent ratification 2026-08-08)");
+});
+
+describe("B1 — resume never leaves an empty pty", () => {
+  // A native host session that outlived its agent reports `running`: the pty
+  // is a bare login shell. `h2a resume` used to adopt it and print
+  // "attach: h2a attach <slug>" without ever starting an agent.
+  const shellOnly = (slug: string, foreground: Record<string, unknown> = {}) => ({
+    state: "found",
+    session: {
+      id: `h2a-${slug}`,
+      generation: "gen-1",
+      incarnation: "inc-1",
+      pid: 4242,
+      status: "running",
+      exit: null,
+      socketPath: "/run/user/1000/h2a-native/host.sock",
+      applicationFacet: "shell",
+      ...foreground,
+    },
+  });
+  // The HOST is alive in every case below (it owns a running pty); only the
+  // owner of its foreground differs. Liveness must therefore say "live", or
+  // the resume would never reach the adoption-or-refuse decision at all.
+  const hostWith = (detail: ReturnType<typeof shellOnly>): void => {
+    nativeSessionState.mockImplementation(() => detail);
+    nativeSessionLiveness.mockReturnValue(true);
+  };
+
+  it("B1_RESUME_REFUSES_A_SHELL_ONLY_NATIVE_SESSION_WITH_A_TYPED_ERROR", async () => {
+    const slug = `b1-shell-${process.pid}`;
+    writeRegistry([nativeRow(slug)]);
+    hostWith(shellOnly(slug));
+
+    const code = await main(["node", "h2a", "resume", slug]);
+
+    expect(code).toBe(1);
+    // The bug: adoption printed the attach hint and returned 0.
+    const said = stderrLines.join("");
+    expect(said).not.toContain(`[h2a] resumed local session ${slug}`);
+    expect(said).toContain("CE_SESSION_EMPTY_PTY");
+    expect(said).toContain("--replace");
+    // Nothing was adopted, nothing was killed behind the operator's back.
+    expect(startNativeSession).not.toHaveBeenCalled();
+    expect(killNativeSessionTree).not.toHaveBeenCalled();
+  });
+
+  it("B1_REPLACE_RELAUNCHES_THE_AGENT_IN_A_SHELL_ONLY_SESSION", async () => {
+    const slug = `b1-replace-${process.pid}`;
+    writeRegistry([nativeRow(slug)]);
+    hostWith(shellOnly(slug));
+
+    const code = await main(["node", "h2a", "resume", slug, "--replace"]);
+
+    expect(code).toBe(0);
+    expect(killNativeSessionTree).toHaveBeenCalledWith(`h2a-${slug}`);
+    expect(startNativeSession).toHaveBeenCalledTimes(1);
+    expect(stderrLines.join("")).toContain(`[h2a] resumed local session ${slug}`);
+  });
+
+  it("B1_RESUME_ADOPTS_A_NATIVE_SESSION_WHOSE_AGENT_IS_RUNNING", async () => {
+    const slug = `b1-live-${process.pid}`;
+    writeRegistry([nativeRow(slug)]);
+    hostWith(
+      shellOnly(slug, { applicationFacet: "cli", applicationIncarnation: "app-1" }),
+    );
+
+    const code = await main(["node", "h2a", "resume", slug]);
+
+    expect(code).toBe(0);
+    expect(stderrLines.join("")).toContain(`[h2a] attach: h2a attach ${slug}`);
+    expect(killNativeSessionTree).not.toHaveBeenCalled();
+  });
+
+  it("B1_RESUME_REFUSES_WHEN_THE_RUNNING_AGENT_CANNOT_BE_PROVEN", async () => {
+    // An older host reports no facet: adoption is not proven, so refuse.
+    const slug = `b1-unproven-${process.pid}`;
+    writeRegistry([nativeRow(slug)]);
+    hostWith(shellOnly(slug, { applicationFacet: undefined }));
+
+    const code = await main(["node", "h2a", "resume", slug]);
+
+    expect(code).toBe(1);
+    expect(stderrLines.join("")).toContain("CE_SESSION_EMPTY_PTY");
+  });
 });
 
 describe("registry write boundary", () => {

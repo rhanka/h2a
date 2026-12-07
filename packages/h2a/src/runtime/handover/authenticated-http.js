@@ -57,6 +57,11 @@ export function readAuthenticationKey(markerPath, marker) {
 // nothing was dispatched; logical, authentication and abort errors never do.
 // Each attempt re-reads the marker, so a truly retired server still fails
 // fast instead of masking.
+// A verified response the central SENT is proof it was reached, even when the
+// status is a refusal: the marker is stamped so a caller can tell "the central
+// answered and judged me" from a transport outage (no marker means the request
+// never got an authenticated answer).
+const markReached = response => { if (response && typeof response === 'object') response.reachedCentral = true; return response; };
 const transientHandshakeDeath = error =>
   error?.message === 'challenge_connection_lost' || error?.message === 'socket hang up' ||
   (typeof error?.code === 'string' && ['ECONNRESET', 'ECONNREFUSED', 'EPIPE'].includes(error.code));
@@ -104,9 +109,9 @@ export async function authenticatedHttpRequest(markerPath, marker, url, options 
       const payload = verifier.accept(frame, expected);
       agent.destroy();
       const serialized = payload.body === null ? '' : JSON.stringify(payload.body);
-      return { ok: payload.status >= 200 && payload.status < 300, status: payload.status,
+      return markReached({ ok: payload.status >= 200 && payload.status < 300, status: payload.status,
         headers: { get: name => payload.headers[name.toLowerCase()] ?? null },
-        body: null, text: async () => serialized, json: async () => payload.body };
+        body: null, text: async () => serialized, json: async () => payload.body });
     }
     // SSE frames authenticate metadata and each message before a caller sees it.
     const metadata = JSON.parse(Buffer.from(String(incoming.headers['x-h2a-response']), 'base64url').toString());
@@ -131,10 +136,10 @@ export async function authenticatedHttpRequest(markerPath, marker, url, options 
         }
       } finally { agent.destroy(); }
     }
-    return { ok: status.status >= 200 && status.status < 300, status: status.status,
+    return markReached({ ok: status.status >= 200 && status.status < 300, status: status.status,
       headers: { get: name => status.headers[name.toLowerCase()] ?? null }, body: stream(),
       text: async () => { let result = ''; for await (const chunk of stream()) result += chunk; return result; },
-      json: async () => { throw new Error('sse_not_json'); } };
+      json: async () => { throw new Error('sse_not_json'); } });
   } catch (error) {
     agent.destroy();
     error.applicationDispatched = applicationDispatched;
