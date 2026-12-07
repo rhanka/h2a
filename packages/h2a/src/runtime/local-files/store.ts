@@ -710,9 +710,11 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
   // reaches tens of MB (44k rows), so re-reading it per call blocked the
   // central's main thread on every `h2a_send`/`h2a_inbox` and discovery. The
   // authoritative read stays in `readInstancesFile`; `getInstanceIndex` decides
-  // when it is due again (file identity unchanged => no read at all).
+  // when it is due again (file identity unchanged => no read at all). Rows are
+  // cloned for the same reason `findInstance` clones: a caller must never be
+  // able to edit the cache.
   function listInstances(): H2AActorRegistration[] {
-    return getInstanceIndex().all.slice();
+    return getInstanceIndex().all.map(cloneInstance);
   }
 
   // The authoritative parse, used only when the cache has to (re)build.
@@ -788,8 +790,14 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
   // append costs one tail read; an unchanged file costs one `statSync`.
   function getInstanceIndex(): InstanceIndexCache {
     const st = statSync(paths.instances, { bigint: true, throwIfNoEntry: false });
-    if (!st) return { dev: 0n, ino: 0n, size: 0n, mtimeNs: 0n, ctimeNs: 0n,
-      headAnchor: Buffer.alloc(0), tailAnchor: Buffer.alloc(0), all: [], byId: new Map() };
+    if (!st) {
+      // An absent registry has no cached view: keeping the old rows would serve
+      // ids that no longer exist AND hide a later re-created file whose size
+      // never exceeds the dead cache's.
+      instanceIndex = undefined;
+      return { dev: 0n, ino: 0n, size: 0n, mtimeNs: 0n, ctimeNs: 0n,
+        headAnchor: Buffer.alloc(0), tailAnchor: Buffer.alloc(0), all: [], byId: new Map() };
+    }
     if (instanceIndex && instanceIndex.dev === st.dev && instanceIndex.ino === st.ino) {
       if (
         instanceIndex.size === st.size &&
@@ -828,8 +836,9 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
                 for (const line of lines) {
                   if (line.length === 0) continue;
                   const parsed = normalizeInstance(JSON.parse(line) as H2AActorRegistration);
-                  // Appends never rewrite a row: the first registration of an id
-                  // stays the one `listInstances()` reports, as on a full read.
+                  // `all` keeps every row, exactly like a full read; `byId` keeps
+                  // the first registration of an id, which is what findInstance()
+                  // resolved to before the cache existed.
                   if (!instanceIndex.byId.has(parsed.id)) instanceIndex.byId.set(parsed.id, parsed);
                   instanceIndex.all.push(parsed);
                 }

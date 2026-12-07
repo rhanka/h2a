@@ -287,7 +287,18 @@ test("listInstances serves repeat calls from the instance index and only re-read
   assert.deepEqual(afterRewrite.map((r) => r.id), ["inst:rewritten"]);
   assert.equal(fullReads, 2, "a rewrite falls back to one authoritative re-read");
 
-  // The returned array is a copy: callers cannot corrupt the cached view.
+  // The returned rows are copies: a caller cannot edit the cached registry.
+  afterRewrite[0].roles.push("HACKED");
   afterRewrite.length = 0;
+  assert.deepEqual(store.listInstances()[0].roles, ["AGENTS"]);
   assert.deepEqual(store.listInstances().map((r) => r.id), ["inst:rewritten"]);
+
+  // A deleted registry has no cached view left: the store reports no instances
+  // and a registry re-created afterwards is read back, not shadowed.
+  rmSync(store.paths.instances);
+  assert.deepEqual(store.listInstances(), []);
+  assert.equal(store.findInstance("inst:rewritten"), undefined);
+  writeFileSync(store.paths.instances, JSON.stringify(makeReg("inst:recreated")) + "\n", "utf8");
+  assert.deepEqual(store.listInstances().map((r) => r.id), ["inst:recreated"]);
+  assert.equal(store.findInstance("inst:recreated")?.id, "inst:recreated");
 });
