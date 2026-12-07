@@ -43,6 +43,22 @@ export function inventoryFailures(root, inventory, discovered) {
 
 // One result model for Node, Track and runtime: unique file/test identities,
 // observed statuses, recomputed counts, and an independently versioned scope.
+
+// A skip exception only authorizes its exact file/name/status while it
+// carries its tracking metadata and has not expired. An expired, malformed
+// or untracked entry authorizes nothing: the observed skip then fails as an
+// unauthorized test result, so the gate fails closed after the expiry date
+// instead of silently keeping the quarantine.
+export function isSkipExceptionUsable(entry, today = new Date().toISOString().slice(0, 10)) {
+  if (!entry || typeof entry !== 'object') return false
+  if (typeof entry.file !== 'string' || !entry.file) return false
+  if (typeof entry.fullName !== 'string' || !entry.fullName.trim()) return false
+  if (typeof entry.owner !== 'string' || !entry.owner.trim()) return false
+  if (typeof entry.ticket !== 'string' || !entry.ticket.trim()) return false
+  if (typeof entry.expiry !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(entry.expiry)) return false
+  return entry.expiry >= today
+}
+
 export function verifyExecutionReport(report, requiredFiles, policy = {}) {
   if (!report || !Array.isArray(report.testResults)) return ['the execution report is missing or unreadable']
   if (!Array.isArray(requiredFiles) || requiredFiles.length === 0) return ['the required suite set is empty or could not be enumerated']
@@ -75,8 +91,14 @@ export function verifyExecutionReport(report, requiredFiles, policy = {}) {
       if (status === 'passed' || status === 'failed') executed++
       if (status === 'passed') passedNames.push(name)
       if (status === 'failed') failures.push(`${file} :: ${name}: failed assertion`)
-      if (status !== 'passed' && status !== 'failed' && ![...(policy.allowedSkips ?? []), ...nonTests].some((entry) =>
-        identityPath(entry.file) === file && entry.fullName === name && entry.status === status)) {
+      // Declared non-tests are versioned declarations with their own lifecycle
+      // checks below; skip exceptions additionally need live tracking metadata.
+      const skipAllowed = (policy.allowedSkips ?? []).some((entry) =>
+        entry.status === status && isSkipExceptionUsable(entry) &&
+        identityPath(entry.file) === file && entry.fullName === name)
+      const nonTestAllowed = nonTests.some((entry) =>
+        identityPath(entry.file) === file && entry.fullName === name && entry.status === status)
+      if (status !== 'passed' && status !== 'failed' && !skipAllowed && !nonTestAllowed) {
         failures.push(`${file} :: ${name}: status "${status}" is not an authorized test result`)
       }
     }
