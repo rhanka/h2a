@@ -14,7 +14,10 @@
  */
 
 import { loadNodeKey } from "./node-key.js";
-import { revokeAllShareOptIns } from "./share-allowlist.js";
+import { acquireRunnerLock, type RunnerLockHandle } from "./runner-lock.js";
+import { invalidateRunnerAuthority } from "./runner-authority-store.js";
+import { readRemoteControlKillFlag } from "./service.js";
+import { revokeAllShareOptIns, type ShareRevokeAllResult } from "./share-allowlist.js";
 import {
   TrunkClient,
   readLinkStatusFile,
@@ -44,13 +47,122 @@ export interface RemoteUpEnrolment {
   readonly nodeId: string;
 }
 
+export type RemoteUpEndpointRefusal =
+  | "endpoint-not-trusted"
+  | "invalid-mesh-id"
+  | "invalid-tenant-id";
+
+export type RemoteUpEndpointCheck =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: RemoteUpEndpointRefusal; readonly message: string };
+
 export type RemoteUpPathsResult =
   | { readonly ok: true; readonly enrolment: RemoteUpEnrolment }
   | {
       readonly ok: false;
-      readonly reason: "requires-enrolment" | "requires-node-key";
+      readonly reason: "requires-enrolment" | "requires-node-key" | RemoteUpEndpointRefusal;
       readonly message: string;
     };
+
+/** Mesh and tenant are identifiers: no whitespace, no path separator. */
+const TIER_IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+/** `wss` host[:port] with a path: no query, no fragment, no userinfo, no scheme case tricks. */
+const WSS_ENDPOINT =
+  /^wss:\/\/[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?\/[A-Za-z0-9._~\-/]*$/;
+
+/** The tier the workstation is enrolled for, as the enrolment recorded it. */
+export interface RemoteUpTier {
+  readonly meshId: string;
+  readonly tenantId: string;
+  readonly endpoint: string;
+}
+
+/**
+ * BRIEF §3 "Startup rules": validate the configured tier before anything is
+ * claimed. Only the configured trusted WSS endpoint with normal TLS
+ * verification is acceptable — a plaintext `ws://`, another host, a different
+ * path or an extra query would each mean the workstation serves effects for a
+ * tier the enrolment never named.
+ *
+ * The values are configuration, not secrets, so a refusal may quote them.
+ */
+export function validateRemoteUpEndpoints(input: {
+  readonly meshId: string;
+  readonly tenantId: string;
+  readonly endpoint: string;
+  /**
+   * The tier the enrolment record pinned. When supplied, the configured values
+   * must match it EXACTLY: a well-formed `wss://` endpoint on another host is
+   * still not the configured trusted one.
+   */
+  readonly enrolled?: RemoteUpTier;
+}): RemoteUpEndpointCheck {
+  if (!TIER_IDENTIFIER.test(input.meshId)) {
+    return {
+      ok: false,
+      reason: "invalid-mesh-id",
+      message: `${REMOTE_UP_ENROLMENT_ENV.meshId} is not a tier identifier: ${JSON.stringify(input.meshId)}`
+    };
+  }
+  if (!TIER_IDENTIFIER.test(input.tenantId)) {
+    return {
+      ok: false,
+      reason: "invalid-tenant-id",
+      message: `${REMOTE_UP_ENROLMENT_ENV.tenantId} is not a tier identifier: ${JSON.stringify(input.tenantId)}`
+    };
+  }
+  if (!WSS_ENDPOINT.test(input.endpoint)) {
+    return {
+      ok: false,
+      reason: "endpoint-not-trusted",
+      message: `${REMOTE_UP_ENROLMENT_ENV.endpoint} must be the configured trusted wss:// endpoint: ${JSON.stringify(
+        input.endpoint
+      )}`
+    };
+  }
+  if (input.enrolled !== undefined) {
+    const drifted = (["meshId", "tenantId", "endpoint"] as const).filter(
+      (field) => input[field] !== input.enrolled![field]
+    );
+    if (drifted.length > 0) {
+      return {
+        ok: false,
+        reason: "endpoint-not-trusted",
+        message: `configured tier does not match the enrolment record: ${drifted
+          .map((field) => `${REMOTE_UP_ENROLMENT_ENV[field]} is ${JSON.stringify(input[field])}, enrolled as ${JSON.stringify(input.enrolled![field])}`)
+          .join("; ")}`
+      };
+    }
+  }
+  return { ok: true };
+}
+
+/**
+ * BRIEF §3 "Startup rules": the informational warning a fresh `up` prints.
+ *
+ * A shared session is not a sandbox. Whoever drives it reaches the owner's
+ * account, credentials and files, so the warning says that in one line instead
+ * of implying remote access is scoped.
+ */
+export const OWNER_ACCESS_WARNING =
+  "warning: a shared session keeps the owner's access — the remote driver acts with your " +
+  "account, credentials and files. Share only sessions you are willing to hand over, and " +
+  "`h2a remote off` when you are done.";
+
+/**
+ * Environment variable NAMES that look like production secrets, for the
+ * warning above. Names only, sorted: a value is never read out of this
+ * environment into a log, a status line or a test failure.
+ */
+export function productionEnvironmentVariableNames(
+  env: Readonly<Record<string, string | undefined>> = process.env
+): readonly string[] {
+  const looksLikeProduction = /^(?:PROD|PRODUCTION|LIVE)_|_(?:PROD|PRODUCTION|LIVE)($|_)|_SECRET|_TOKEN|_API_KEY|_PASSWORD|_PRIVATE_KEY|^DATABASE_URL$/;
+  return Object.keys(env)
+    .filter((name) => looksLikeProduction.test(name))
+    .sort();
+}
 
 export interface RemoteUpPathsOptions extends ExclusionsLocationOptions {
   readonly env?: Readonly<Record<string, string | undefined>>;
@@ -83,6 +195,12 @@ export function resolveRemoteUpPaths(options: RemoteUpPathsOptions = {}): Remote
       reason: "requires-enrolment",
       message: `requires-enrolment: ${missing.join(", ")} unset (run \`h2a remote enrol\` first)`
     };
+  }
+  // The tier is validated before the keyring: a configuration error is what the
+  // operator must fix, and it must not be hidden behind a missing identity.
+  const tier = validateRemoteUpEndpoints({ meshId: meshId!, tenantId: tenantId!, endpoint: endpoint! });
+  if (!tier.ok) {
+    return { ok: false, reason: tier.reason, message: tier.message };
   }
   const key = loadNodeKey({ configDir: options.configDir, env });
   if (key.state !== "present") {
@@ -136,6 +254,8 @@ export interface RemoteUpRunnerOptions extends ExclusionsLocationOptions {
   readonly catalogue?: TrunkCatalogueSource;
   readonly terminalConsumer?: TrunkTerminalConsumer;
   readonly clock?: TrunkClock;
+  /** Wall clock for authority stamps; injected by tests. */
+  readonly now?: () => number;
   readonly catalogueClock?: CatalogueClock;
 }
 
@@ -153,6 +273,16 @@ export interface RemoteUpRunner {
   /** `down` / `kill`: revoke every opt-in, stop the link, persist the stop. */
   stop(reason?: string): RemoteUpRunnerStatus;
   readonly client: TrunkClient | null;
+  /** The exclusive runner lock, absent until a successful `start`. */
+  readonly lock: RunnerLockHandle | null;
+  /** How many previous shares the last fresh `start` revoked. */
+  readonly revokedOnStart: number;
+  /** Incarnation of the runner that owns the current authority. */
+  readonly runnerIncarnation: string | null;
+}
+
+function countRevoked(result: ShareRevokeAllResult | undefined): number {
+  return result !== undefined && result.ok ? result.revoked : 0;
 }
 
 export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRunner {
@@ -161,6 +291,9 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
   const catalogue = options.catalogue ?? createEmptyCatalogueSource();
   let client: TrunkClient | null = null;
   let stopped: { readonly reason: string } | null = null;
+  let lock: RunnerLockHandle | null = null;
+  let revokedOnStart = 0;
+  let runnerIncarnation: string | null = null;
 
   function status(): RemoteUpRunnerStatus {
     const file: TrunkLinkStatus | undefined =
@@ -180,6 +313,11 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
     if (client !== null && stopped === null) {
       return { ok: false, reason: "already-running" };
     }
+    // Check the durable kill flag before touching the runner lock, shares or
+    // authority: a killed workstation must refuse immediately without side effects.
+    if (readRemoteControlKillFlag(options.root).kill) {
+      return { ok: false, reason: "killed" };
+    }
     const paths = resolveRemoteUpPaths(options);
     if (!paths.ok) {
       return { ok: false, reason: paths.reason, message: paths.message };
@@ -187,6 +325,42 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
     if (!options.contract) {
       return { ok: false, reason: "contract-unavailable" };
     }
+    // BRIEF §3: exactly one runner owns the keyring/runner pair, and a fresh
+    // `up` starts with zero shared entries -- including after a revocation that
+    // failed. Both facts are decided in the same critical section: the share
+    // store is emptied while the runner lock is published, so no window exists
+    // in which a previous share survives under the new authority.
+    let revocation: ShareRevokeAllResult | undefined;
+    const claimed = acquireRunnerLock({
+      ...options,
+      onClaim: () => {
+        revocation = revokeAllShareOptIns(options);
+      }
+    });
+    if (!claimed.ok) {
+      return { ok: false, reason: claimed.reason, message: claimed.message };
+    }
+    lock = claimed.handle;
+    // A revocation that did not happen is a refusal, not a zero: opening the
+    // trunk would serve with whatever a previous runner left shared. The lock
+    // is released and the authority fenced before the caller is told.
+    if (!revocation || !revocation.ok) {
+      invalidateRunnerAuthority({ ...options });
+      lock.release();
+      lock = null;
+      runnerIncarnation = null;
+      return {
+        ok: false,
+        reason: revocation?.reason ?? "share-allowlist-unavailable",
+        ...(revocation && !revocation.ok ? { message: revocation.message } : {})
+      };
+    }
+    revokedOnStart = countRevoked(revocation);
+    // Clear any stale authority left on disk and wait for `ready` to publish
+    // the broker-authenticated identity: never publish an unauthenticated
+    // `"0"/"0"/"0"` placeholder that could be mistaken for a live grant.
+    runnerIncarnation = claimed.handle.owner.token;
+    invalidateRunnerAuthority({ ...options });
     stopped = null;
     client = new TrunkClient({
       root: options.root,
@@ -201,10 +375,23 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
       catalogue,
       ...(options.terminalConsumer !== undefined
         ? { terminalConsumer: options.terminalConsumer }
-        : {})
+        : {}),
+      // `ready` republishes this same record with the broker's real identity
+      // and deadline, so both writers must address one store.
+      authorityStore: { ...options },
+      runnerIncarnation
     });
     const res = client.start();
     if (!res.ok) {
+      // A link that never opened must not keep the slot: the next `up` would
+      // otherwise be told a runner is active when none is serving. Fence the
+      // authority FIRST, while we still own the slot: releasing the lock before
+      // the fence opens a window where a second `up` claims the slot, publishes
+      // its authority, and has it erased by this runner's late invalidate.
+      invalidateRunnerAuthority({ ...options });
+      lock?.release();
+      lock = null;
+      runnerIncarnation = null;
       return { ok: false, ...(res.reason !== undefined ? { reason: res.reason } : {}) };
     }
     return { ok: true };
@@ -215,7 +402,13 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
       client.stop(reason);
     }
     stopped = { reason };
+    // Fence first, revoke second: an authority that is already gone cannot
+    // authorize an effect that races the revocation write.
+    invalidateRunnerAuthority({ ...options });
     revokeAllShareOptIns(options);
+    lock?.release();
+    lock = null;
+    runnerIncarnation = null;
     return status();
   }
 
@@ -225,6 +418,15 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
     stop,
     get client() {
       return client;
+    },
+    get lock() {
+      return lock;
+    },
+    get revokedOnStart() {
+      return revokedOnStart;
+    },
+    get runnerIncarnation() {
+      return runnerIncarnation;
     }
   };
 }

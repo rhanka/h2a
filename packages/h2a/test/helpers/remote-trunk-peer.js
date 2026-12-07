@@ -758,6 +758,8 @@ export class FakeBinaryTrunkPeer {
   #nextConnId = 1;
   #autoPong = true;
   #manualAuthoritySync = false;
+  #readyGeneration = null;
+  #pendingHandshakes = [];
 
   constructor(options = {}) {
     this.#meshId = options.meshId ?? "mesh-test";
@@ -789,6 +791,45 @@ export class FakeBinaryTrunkPeer {
 
   setManualAuthoritySync(enabled) {
     this.#manualAuthoritySync = Boolean(enabled);
+  }
+
+  /**
+   * Override the generation authority carried by `ready` (BRIEF §4). `null`
+   * restores the default: every field present, canonical and live. The
+   * envelope keys (`t`, `ch`, `s`, ...) are stripped: `s` is the server stream
+   * counter, which only `sendRecord` may stamp.
+   */
+  setReadyGeneration(fields) {
+    if (fields === null) {
+      this.#readyGeneration = null;
+      return;
+    }
+    const { t: _t, ch: _ch, s: _s, v: _v, ...authority } = fields;
+    this.#readyGeneration = authority;
+  }
+
+  /**
+   * The `ready` authority: canonical decimal generations plus an absolute
+   * `authorityExpiresAtMs` deadline. A test may drop or corrupt one field to
+   * check that the workstation refuses instead of falling back.
+   */
+  #readyAuthorityFields() {
+    // The default deadlines are measured against the clock this peer STAMPS
+    // `hello`/`ready` with, which is the same clock the workstation extrapolates
+    // server time from. Using `Date.now()` here would be wrong: the peer may
+    // serve a virtual time far from the wall clock, and the record would then
+    // arrive already expired. A test that drives time supplies its own absolute
+    // deadlines instead.
+    const nowMs = this.#clock.now();
+    const defaults = {
+      brokerGeneration: "18446744073709551617",
+      bootId: "1",
+      stateGeneration: "1",
+      trunkId: "1",
+      authorityExpiresAtMs: nowMs + 900_000,
+      hardExpiresAt: nowMs + 7_200_000
+    };
+    return { ...defaults, ...(this.#readyGeneration ?? {}) };
   }
 
   registerEnrolment(input) {
@@ -868,7 +909,20 @@ export class FakeBinaryTrunkPeer {
     return this.liveConnections().length;
   }
 
-  createConnector(clientTag = "default") {
+  /**
+   * Deliver the `hello` of every connection opened with
+   * `createConnector(tag, { holdHandshake: true })`. Until this runs the client
+   * is still in `awaiting-hello`, which is the only way to observe the state a
+   * runner holds before `ready` binds it.
+   */
+  releaseHandshakes() {
+    for (const release of this.#pendingHandshakes.splice(0)) release();
+  }
+
+  createConnector(clientTag = "default", options = {}) {
+    // `holdHandshake`: keep `hello` queued until the test releases it, so a test
+    // can inspect the state a runner holds BEFORE it is bound to a `ready`.
+    const holdHandshake = options.holdHandshake === true;
     return {
       open: (endpoint, handlers) => {
         this.#attemptsByClient.set(clientTag, (this.#attemptsByClient.get(clientTag) ?? 0) + 1);
@@ -879,7 +933,7 @@ export class FakeBinaryTrunkPeer {
         if (endpoint !== this.#endpoint) {
           throw new Error(`unexpected-endpoint:${endpoint}`);
         }
-        const conn = this.#openConnection(clientTag, handlers);
+        const conn = this.#openConnection(clientTag, handlers, { holdHandshake });
         return {
           send: (frame) => this.#handleClientFrame(conn, frame),
           close: (reason) => {
@@ -898,7 +952,7 @@ export class FakeBinaryTrunkPeer {
     };
   }
 
-  #openConnection(clientTag, handlers) {
+  #openConnection(clientTag, handlers, { holdHandshake = false } = {}) {
     const nonce = this.#nonceGenerator();
     const serverTime = this.#clock.now();
     const conn = {
@@ -938,6 +992,12 @@ export class FakeBinaryTrunkPeer {
       tenantId: this.#tenantId,
       serverTime
     };
+    if (holdHandshake) {
+      // Queued, not dropped: the client stays in `awaiting-hello` until the
+      // test releases the handshake, so the pre-`ready` state is observable.
+      this.#pendingHandshakes.push(() => this.#sendToClient(conn, hello));
+      return conn;
+    }
     this.#sendToClient(conn, hello);
     return conn;
   }
@@ -1418,7 +1478,8 @@ export class FakeBinaryTrunkPeer {
       serverTime: new Date(this.#clock.now()).toISOString(),
       bindNonce: conn.currentBindNonce,
       syncGeneration: 1,
-      stateSync: "full"
+      stateSync: "full",
+      ...this.#readyAuthorityFields()
     });
     if (!this.#manualAuthoritySync) {
       this.#sendFullAuthorityImage(conn, 1, enrolment);

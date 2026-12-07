@@ -113,8 +113,14 @@ export type ShareGateResult =
 export type ShareGateDecision = ShareGateResult;
 
 /**
- * The share mode is `opt-in` unless the environment names another mode. No
- * other mode is implemented: anything else keeps default-deny.
+ * BRIEF §3 "Startup rules": `H2A_REMOTE_SHARE_MODE=opt-in` behavior is
+ * required and there is no permissive default.
+ *
+ * `opt-in` is therefore the only mode this build implements, and it is what
+ * every environment resolves to — including an unset one. The parameter is kept
+ * so a caller reads the mode through this single function instead of the
+ * environment, which is what makes "no other mode" checkable rather than
+ * aspirational.
  */
 export function resolveShareMode(env: Readonly<Record<string, string | undefined>> = process.env): typeof SHARE_MODE_OPT_IN {
   return SHARE_MODE_OPT_IN;

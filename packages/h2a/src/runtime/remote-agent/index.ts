@@ -43,6 +43,7 @@ export {
   type TrunkHelloRecord,
   type TrunkAuthRecord,
   type TrunkReadyRecord,
+  type AuthorityRenewRecord,
   type StateBeginRecord,
   type StatePartRecord,
   type StateEndRecord,
@@ -392,9 +393,14 @@ export {
 export {
   REMOTE_UP_ENROLMENT_ENV,
   resolveRemoteUpPaths,
+  validateRemoteUpEndpoints,
+  productionEnvironmentVariableNames,
+  OWNER_ACCESS_WARNING,
   createEmptyCatalogueSource,
   createRemoteUpRunner,
   type RemoteUpEnrolment,
+  type RemoteUpEndpointCheck,
+  type RemoteUpEndpointRefusal,
   type RemoteUpPathsResult,
   type RemoteUpPathsOptions,
   type RemoteUpRunnerOptions,
@@ -441,3 +447,40 @@ export {
   type TrunkReadyAuthorityParseResult,
   type TrunkReadyRecordResult
 } from "./ready-authority.js";
+export {
+  RUNNER_LOCK_FILENAME,
+  RUNNER_LOCK_WAIT_MS,
+  RUNNER_LOCK_POLL_MS,
+  resolveRunnerLockPath,
+  readRunnerLockOwner,
+  acquireRunnerLock,
+  type RunnerLockOwner,
+  type RunnerLockHandle,
+  type RunnerLockResult,
+  type AcquireRunnerLockOptions
+} from "./runner-lock.js";
+export {
+  RUNNER_AUTHORITY_FILENAME,
+  resolveRunnerAuthorityPath,
+  publishRunnerAuthority,
+  readRunnerAuthority,
+  isRunnerAuthorityCurrent,
+  invalidateRunnerAuthority,
+  runnerAuthorityHost,
+  type RunnerAuthorityRecord,
+  type RunnerAuthorityState,
+  type RunnerAuthorityQuery,
+  type RunnerAuthorityStoreOptions
+} from "./runner-authority-store.js";
+export {
+  parseReadyGenerationAuthority,
+  createDeadlineFloor,
+  checkAuthorityRenewal,
+  buildAuthorityRenewRecord,
+  type GenerationAuthority,
+  type HardDeadline,
+  type GenerationAuthorityRefusal,
+  type GenerationAuthorityParse,
+  type DeadlineFloor,
+  type RenewalCheck
+} from "./generation-authority.js";
