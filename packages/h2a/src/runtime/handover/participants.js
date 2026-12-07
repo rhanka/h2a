@@ -62,6 +62,7 @@ export class Participants {
     }
   }
   _attachLocked(attachmentId, context = {}) {
+    try { process.stderr.write(`PROBE attach ${attachmentId} resume=${context.attachment?.resume} gen=${this.generation}\n`); } catch {}
     if (this.writerControl().gate !== 'OPEN') throw new Error('store_admission_closed');
     const input = { attachmentId, presenceSessionId: `pending:${attachmentId}`, expectedInstance: context.expectedInstance ?? 'identity_disabled' };
     const previous = readState(this.registry.ownerPath(attachmentId), 'ownership');
@@ -71,6 +72,7 @@ export class Participants {
       : this.registry.claim(input);
     const participant = new AttachmentParticipant(this, token, context);
     this.attachments.set(attachmentId, participant); this.inventoryRevision++;
+    try { process.stderr.write(`PROBE attach ok ${attachmentId}\n`); } catch {}
     return participant;
   }
   attach(attachmentId, context = {}) {

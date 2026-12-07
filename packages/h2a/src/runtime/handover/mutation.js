@@ -166,6 +166,7 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
       ? ['--exclusive', '--nonblock', '3']
       : ['--exclusive', '--timeout', remainingSec, '3'];
     const result = await new Promise(resolveFlock => {
+      try { process.stderr.write(`PROBE flock ${tool} ${args.join(' ')} ${path} t=${Date.now()}\n`); } catch {}
       const child = spawn(tool, args, { stdio: ['ignore', 'ignore', 'ignore', fd], env: {} });
       let settled = false;
       const finish = res => {
@@ -183,7 +184,9 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
       child.once('error', error => finish({ status: null, signal: null, error }));
       child.once('exit', (status, signal) => finish({ status, signal, error: undefined }));
     });
+    try { process.stderr.write(`PROBE flock exit ${JSON.stringify({status:result.status,signal:result.signal})} ${path} t=${Date.now()}\n`); } catch {}
     if (result.status !== 0) {
+      try { process.stderr.write(`PROBE flock failed ${JSON.stringify({status:result.status,signal:result.signal,msg:result.error?.message})} ${path} t=${Date.now()}\n`); } catch {}
       throw new MutationLockUnavailableError(result);
     }
     const acquiredFd = fd;
@@ -199,6 +202,7 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
       }
     };
   } catch (error) {
+    try { process.stderr.write(`PROBE acquire failed ${error?.constructor?.name} ${error?.message} ${path}\n`); } catch {}
     if (fd !== undefined) {
       try { fs.closeSync(fd); } catch { /* ignore */ }
     }

@@ -153,6 +153,13 @@ export interface CreateMcpServerOptions {
    */
   identity?: McpIdentityController;
   /**
+   * A1: this attachment registers LAZILY (`CentralMcpAttachment.lazy`). The boot
+   * `start()`/`notifications.start()` are skipped and the first tool call that
+   * needs identity or presence activates them before it runs; the read surface
+   * (Track reads, uiRender, identity-independent reads) never activates.
+   */
+  lazyAutoOpen?: boolean;
+  /**
    * L2: the LIVE signing identity, read on each `h2a_send` so a signer that only
    * becomes available after asynchronous activation is picked up without
    * rebuilding the server. Falls back to `sendContext` when absent.
@@ -206,6 +213,11 @@ export interface McpCallContext {
 
 export interface McpServer {
   listTools(): McpToolDescriptor[];
+  /**
+   * A1: would this call need a LAZY bridge to register first? The transport
+   * asks before it lets the call wait on activation.
+   */
+  needsActivation(name: string, args: Record<string, unknown> | undefined): boolean;
   callTool(
     name: string,
     args: Record<string, unknown> | undefined,
@@ -432,6 +444,24 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
   }
 
   /**
+   * A1: does THIS call need the lazy bridge to register first? A read-only
+   * resource never does — that is what keeps an ephemeral run lock-free. Every
+   * other KNOWN tool may open presence or attribute a session, so it activates
+   * before running instead of being refused for an identity it never got to
+   * request.
+   */
+  function needsActivation(name: string, args: Record<string, unknown> | undefined): boolean {
+    if (TRACK_READ_TOOL_NAMES.has(name) || IDENTITY_INDEPENDENT_TOOLS.has(name)) return false;
+    if (name === "h2a_inbox" && args?.action === "read") return false;
+    return KNOWN_TOOL_NAMES.has(name) || !name.startsWith("h2a_");
+  }
+
+  /** A1: register on demand — exactly one attempt, joined by concurrent calls. */
+  function activateLazily(): Promise<unknown> | undefined {
+    return options.lazyAutoOpen && options.identity ? options.identity.ensureReady() : undefined;
+  }
+
+  /**
    * L2 guard: while identity is pending/failed, refuse a KNOWN tool that is not
    * identity-independent (and refuse `h2a_inbox` unless it is a read) with a
    * bounded typed error. Returns undefined to let the call proceed. An UNKNOWN
@@ -558,6 +588,12 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     args: Record<string, unknown> | undefined,
     _context?: McpCallContext
   ): ReturnType<McpServer["callTool"]> {
+    // A1: a lazy bridge registers in-band on the first call that needs it, then
+    // runs exactly as an eagerly-registered one would.
+    if (needsActivation(name, args)) {
+      const activation = activateLazily();
+      if (activation) return activation.then(() => callToolUnfenced(name, args, _context));
+    }
     // Status/discovery are often the only calls an unbound client makes.
     // They must drive the same bounded recovery as signed calls. The
     // controller keeps pending/permanent failures and the retry gates inert.
@@ -769,6 +805,12 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
 
   function callTool(name: string, args: Record<string, unknown> | undefined, context?: McpCallContext): ReturnType<McpServer['callTool']> {
     if (!options.participant || name === 'h2a_identity_status') return callToolUnfenced(name, args, context);
+    // A1: register lazily BEFORE taking the participant fence — an unregistered
+    // attachment holds no fence to enter, and the activated one is a plain call.
+    if (needsActivation(name, args)) {
+      const activation = activateLazily();
+      if (activation) return activation.then(() => callTool(name, args, context));
+    }
     const invoke = typeof options.participant.callAsync === "function"
       ? (fn: () => Promise<McpToolResult | McpErrorResult | McpTransportResult>) => options.participant!.callAsync(fn)
       : (fn: () => Promise<McpToolResult | McpErrorResult | McpTransportResult>) => options.participant!.call(fn);
@@ -827,6 +869,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       options.uiRender
         ? [...H2A_CLI_MCP_TOOL_DESCRIPTORS, ...options.uiRender.tools.listTools()]
         : H2A_CLI_MCP_TOOL_DESCRIPTORS.slice(),
+    needsActivation,
     callTool,
     listResources: (context?: McpCallContext) =>
       options.uiRender?.resources.listResources(context) ?? { resources: [] },
