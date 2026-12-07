@@ -148,11 +148,12 @@ test('bibliography anchors and decision response work through CDP, clipboard and
     assert.equal(await comment.count(), 1);
     await page.getByRole("button", { name: "Copier", exact: true }).click();
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "D2 B — Page hébergée");
+    // The comment may not cut the copied line: separators and parentheses are neutralised.
+    const commented = "D2 B — Page hébergée (commentaire : version [beta] / relue)";
     await comment.fill("version (beta) · relue");
-    assert.equal(await line.innerText(), "D2 B — Page hébergée (commentaire : version (beta) · relue)");
+    assert.equal(await line.innerText(), commented);
     await page.getByRole("button", { name: "Copier", exact: true }).click();
-    assert.equal(await page.evaluate(() => navigator.clipboard.readText()),
-      "D2 B — Page hébergée (commentaire : version (beta) · relue)");
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), commented);
     await comment.fill("   ");
     assert.equal(await line.innerText(), "D2 B — Page hébergée");
     assert.deepEqual(errors, []);

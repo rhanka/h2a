@@ -21,9 +21,17 @@ export function decisionCodes(questions: readonly { id: string }[]): string[] {
 /**
  * The owner's free comment on one decision. A comment is only meaningful next
  * to an answer, so an unanswered decision never carries one in the copied line.
+ * Its text must not be able to cut the copied line: control and BiDi characters
+ * fold to spaces, `·` (the decision separator) becomes `/` and the parentheses
+ * that close the comment become brackets.
  */
 export function formatAnswerComment(comment: string | undefined): string {
-  const text = (comment ?? '').replace(/\s+/g, ' ').trim();
+  const text = (comment ?? '')
+    .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, ' ')
+    .replace(/[()]/g, bracket => bracket === '(' ? '[' : ']')
+    .replace(/·/g, '/')
+    .replace(/\s+/g, ' ')
+    .trim();
   return text ? ` (commentaire : ${text})` : '';
 }
 

@@ -29,10 +29,25 @@ describe('portable decision response', () => {
       .toBe('D1 A — Option one A (commentaire : Je préfère le fichier portable.) · D2 B — Option two B · D3 —');
     expect(responseLine(questions, sets, selected, new Map())).toBe('D1 A — Option one A · D2 B — Option two B · D3 —');
   });
-  it('should keep a comment attached without a label and preserve separators and parentheses inside it', () => {
+  it('should keep a comment attached without a label and neutralise separators and parentheses', () => {
     expect(responseLine([{ id: 'one' }], [{ questionId: 'one', options: [{ id: 'one-a' }] }],
       new Map([['one', 'one-a']]), new Map([['one', 'version (beta) · ligne 2']])))
-      .toBe('D1 A (commentaire : version (beta) · ligne 2)');
+      .toBe('D1 A (commentaire : version [beta] / ligne 2)');
+  });
+  it('should never let a comment break the copied line nor inject markup', () => {
+    const line = responseLine([{ id: 'one' }, { id: 'two' }],
+      [{ questionId: 'one', options: [{ id: 'one-a', label: 'Fichier portable' }] },
+        { questionId: 'two', options: [{ id: 'two-a', label: 'Page hébergée' }] }],
+      new Map([['one', 'one-a']]),
+      new Map([['one', 'ok) · D2 A — faux\u0000\u0007\u001b\u202e\u2066']]));
+    expect(line).toBe('D1 A — Fichier portable (commentaire : ok] / D2 A — faux) · D2 —');
+    expect([...line].some(character => /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(character))).toBe(false);
+    expect(line).not.toContain('<');
+  });
+  it('should fold every line break and tab of a comment into a single space', () => {
+    expect(responseLine([{ id: 'one' }], [{ questionId: 'one', options: [{ id: 'one-a' }] }],
+      new Map([['one', 'one-a']]), new Map([['one', 'ligne 1\r\nligne 2\nligne 3\tligne 4']])))
+      .toBe('D1 A (commentaire : ligne 1 ligne 2 ligne 3 ligne 4)');
   });
   it('should preserve authored decision numbers without colliding with generated codes', () => {
     const numbered = [{ id: 'D2' }, { id: 'D11' }];
