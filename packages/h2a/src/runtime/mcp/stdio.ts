@@ -552,6 +552,9 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     workspaceRoot: options.workspaceRoot ?? process.cwd(),
     ...(options.runExecutor ? { runExecutor: options.runExecutor } : {}),
     ...(options.focusBuildManager ? { focusBuildManager: options.focusBuildManager } : {}),
+    // A launch whose completion failed (fenced operation included) is logged
+    // here instead of killing the process: bounded cause, never a secret.
+    onCompletionError: info => stderr.write(`h2a mcp-serve: launch completion failed${info.fenced ? ' (operation fenced)' : ''}: ${info.launchId}: ${info.cause}\n`),
     focusEnv: sessionEnv,
     ...(options.sendContext ? { sendContext: options.sendContext } : {}),
     messageBackend: options.messageBackend,
