@@ -77,12 +77,12 @@ describe("convOwners — a native row is its AGENT pid, not its pty host", () =>
   const row = (over: Partial<RegistryEntry> = {}) =>
     writeRegistry([
       entry({
-        id: "kvm",
-        label: "kvm",
+        id: "agent-a",
+        label: "agent-a",
         kind: "local-native",
         convId: "conv-1",
-        tmuxSession: "h2a-kvm",
-        pid: 3990933,
+        tmuxSession: "h2a-agent-a",
+        pid: 424242,
         pidStartTime: agentStart,
         pidBootId: "boot-a",
         ...over,
@@ -96,8 +96,8 @@ describe("convOwners — a native row is its AGENT pid, not its pty host", () =>
     registryPath: regPath,
     // The pty host is alive: it hosts an EMPTY shell after the agent died.
     nativeSessionLiveness: () => true as const,
-    pidAlive: (pid: number) => pid === 3990933,
-    processStartTime: (pid: number) => (pid === 3990933 ? agentStart : undefined),
+    pidAlive: (pid: number) => pid === 424242,
+    processStartTime: (pid: number) => (pid === 424242 ? agentStart : undefined),
     bootId: "boot-a",
     ...over,
   });
@@ -124,8 +124,8 @@ describe("convOwners — a native row is its AGENT pid, not its pty host", () =>
     row();
     const owners = convOwners("conv-1", probes());
     expect(owners).toHaveLength(1);
-    expect(owners[0]).toMatchObject({ where: "local", label: "kvm" });
-    expect(owners[0]!.detail).toContain("pid 3990933");
+    expect(owners[0]).toMatchObject({ where: "local", label: "agent-a" });
+    expect(owners[0]!.detail).toContain("pid 424242");
     expect(owners[0]!.suspect).toBeUndefined();
   });
 
@@ -144,7 +144,7 @@ describe("convOwners — a native row is its AGENT pid, not its pty host", () =>
     row({ pidStartTime: undefined, pidBootId: undefined });
     const owners = convOwners("conv-1", probes());
     expect(owners).toHaveLength(1);
-    expect(owners[0]!.detail).toContain("pid 3990933");
+    expect(owners[0]!.detail).toContain("pid 424242");
     expect(owners[0]!.suspect).toBe(true);
   });
 
