@@ -300,3 +300,58 @@ test("frozen 20-prompt evaluation corpus covers decision/report/evidence/diagram
     "gate must report structured R6 refusal"
   );
 });
+
+test("decision-dossier skill documents diagram profiles (0.21.0), R5-R7 rules, 10-point penalty log, and a valid R7 generic@2 example", async () => {
+  const dossierSkill = readFileSync(DECISION_DOSSIER_SKILL_URL, "utf8");
+  const presentSkill = readFileSync(new URL("SKILL.md", PRESENT_DECISION_DIR), "utf8");
+
+  // Diagram profile availability: sequence@1, state@1, erd@1 available; process@1 forbidden for actor exchanges.
+  assert.match(dossierSkill, /sequence@1.*AVAILABLE/i);
+  assert.match(dossierSkill, /state@1.*AVAILABLE/i);
+  assert.match(dossierSkill, /erd@1.*AVAILABLE/i);
+  assert.doesNotMatch(dossierSkill, /upcoming lot/i);
+  assert.match(dossierSkill, /process@1.*FORBIDDEN.*actor-to-actor.*sequence@1/i);
+  assert.match(presentSkill, /sequence@1/);
+  assert.match(presentSkill, /state@1/);
+
+  // Rules R5, R6, R7 and verbatim penalty log entries.
+  assert.match(dossierSkill, /\*\*R5\b/);
+  assert.match(dossierSkill, /https:\/\/claude\.ai\/artifact\/LQBHoQ32fZ3x2jSutjDvfw/);
+  assert.match(dossierSkill, /1 point additionnel de pénalité/);
+  assert.match(dossierSkill, /COMMENTABLE/i);
+  assert.match(dossierSkill, /\*\*R6\b/);
+  assert.match(dossierSkill, /origin\s*\{?\s*repo,\s*path\s*\}?/i);
+  assert.match(dossierSkill, /\*\*R7\b/);
+  assert.match(dossierSkill, /R7 container occurrence:e\.<zone> requires non-empty kicker and subtitle text/);
+  assert.match(dossierSkill, /10 points de penalité/);
+  assert.match(dossierSkill, /conductor never writes or publishes a decision page/i);
+  assert.match(dossierSkill, /withdrawn dossier is taken out of reach/i);
+
+  // Extract the R7 generic@2 JSON example block from SKILL.md and verify it compiles through diagram-views.mjs.
+  const match = dossierSkill.match(/```json\r?\n([\s\S]*?"profileRefs":\s*\[\s*"generic@2"\s*\][\s\S]*?)\r?\n```/);
+  assert.ok(match, "decision-dossier SKILL.md must include a generic@2 JSON scene example");
+  const scene = JSON.parse(match[1]);
+  const presExt = scene.extensions.find((e) => e.namespace === "sentropic:diagram-presentation");
+  assert.ok(presExt, "generic@2 example must include sentropic:diagram-presentation");
+  const pres = JSON.parse(presExt.source);
+  const containers = Object.values(scene.entities).filter((e) => e.type === "container");
+  assert.ok(containers.length > 0, "generic@2 example must contain at least one zone container");
+  for (const c of containers) {
+    assert.ok(pres.entities[c.id]?.text?.kicker?.trim(), `${c.id} must have non-empty kicker`);
+    assert.ok(pres.entities[c.id]?.text?.subtitle?.trim(), `${c.id} must have non-empty subtitle`);
+  }
+  const { resolveDiagramScene, drawDiagram } = await import("../focus-kit/diagram-views.mjs");
+  const section = {
+    kind: "diagram",
+    id: "r7-skill-example",
+    targetRef: "r7-skill-example",
+    syntax: "mermaid",
+    source: "The embedded scene is authoritative.",
+    alt: "Exemple d'architecture R7 conforme.",
+    scene
+  };
+  const resolved = resolveDiagramScene(section);
+  const { drawing } = drawDiagram({ ...section, scene: resolved });
+  assert.match(drawing.wide.expandedSvg, /^<svg\b/);
+  assert.match(drawing.narrow.expandedSvg, /^<svg\b/);
+});
