@@ -14,7 +14,7 @@ import { createMcpServer, type McpCallContext, type McpServer } from "./mcp/serv
 import { createUiRenderModule, type UiRenderModule } from "./mcp/ui-render/index.js";
 import type { H2aRunExecutor } from "./mcp/agent-launch.js";
 import type { BrowserAttachment, BrowserDriver } from "./browser/driver.js";
-import type { McpIdentityStatus } from "./mcp/identity-state.js";
+import type { IdentityWorkerGate, McpIdentityStatus } from "./mcp/identity-state.js";
 import type { FocusBuildManager } from "./mcp/focus-jobs.js";
 import { CENTRAL_ATTACHMENT_ENV, type CentralMcpAttachment } from "./mcp-central-context.js";
 import type { AttachmentParticipant } from "./handover/participants.js";
@@ -71,6 +71,11 @@ export function openCentralAttachment(
     focusBuildManager?: FocusBuildManager;
     browserDriver?: BrowserDriver;
     browserLeaseLive?: () => boolean;
+    /**
+     * The central's ONE identity-worker gate. Every attachment joins it, so the
+     * bound is over the central's workers, not over each attachment's single one.
+     */
+    identityWorkerGate?: IdentityWorkerGate;
   }
 ): CentralAttachmentHandle {
   if (!context) {
@@ -149,6 +154,7 @@ export function openCentralAttachment(
     reclaimOnly: Boolean(context.resume && context.expectedInstance),
     expectedInstance: context.expectedInstance,
     signal: controller.signal,
+    ...(attachmentOptions?.identityWorkerGate ? { identityWorkerGate: attachmentOptions.identityWorkerGate } : {}),
     onServer(server) { mcp = server; participant?.bind(server); },
     ...(runExecutor ? { runExecutor } : {}),
     ...(attachmentOptions?.focusBuildManager ? { focusBuildManager: attachmentOptions.focusBuildManager } : {})

@@ -21,6 +21,7 @@ import {
   isLive,
   loadRegistry,
   probeManagedRowLiveness,
+  recordedAgentLiveness,
   type LivenessOpts,
   type RegistryEntry,
 } from "./registry.js";
@@ -78,9 +79,9 @@ function ownerFromEntry(e: RegistryEntry, verifiedNative = false): ConvOwner {
     detail: `local ${e.tool} process${e.pid !== undefined ? ` (pid ${e.pid})` : ""} in ${e.cwd}${nativeTag} — exit that CLI first`,
     // A no-pid hook entry is UNVERIFIABLE (no process to probe): a crash leaves
     // it "live" forever. Demote it to a SUSPECT (warn) so it never hard-blocks
-    // a relaunch; only verifiable writers (live tmux / pid+cmdline / remote)
-    // refuse. A pid'd entry that reached here passed the liveness check → hard.
-    ...(e.pid === undefined && !verifiedNative ? { suspect: true } : {}),
+    // a relaunch; only verifiable writers (live tmux / a PROVEN native agent
+    // pid / a live plain-terminal pid / remote) refuse.
+    ...((e.kind === "local-native" ? !verifiedNative : e.pid === undefined) ? { suspect: true } : {}),
   };
 }
 
@@ -143,7 +144,12 @@ export function convOwners(
       // Only an AGENT-pid verdict proves a writer: a pty host that merely
       // outlived its agent (an empty shell) is exactly the B3 false positive,
       // so a host-probe "live" is a SUSPECT that warns instead of refusing.
-      const proven = verdict === "live" && e.pid !== undefined && e.pidStartTime !== undefined;
+      // `proven` therefore asks `recordedAgentLiveness` DIRECTLY, not
+      // `probeManagedRowLiveness`: the latter answers "live" for the host
+      // FALLBACK too, and a row with a pid but no readable process identity
+      // (a legacy row, an unreadable /proc entry) would then be stamped
+      // `proven` on the strength of an empty shell.
+      const proven = recordedAgentLiveness(e, opts) === true;
       owners.push(ownerFromEntry(e, proven));
     } else if (isLive(e, opts)) {
       owners.push(ownerFromEntry(e));
@@ -222,6 +228,8 @@ export async function guardConvWriters(
   const owners = convOwners(args.convId, {
     cwd: args.cwd,
     ...(args.excludeId !== undefined ? { excludeId: args.excludeId } : {}),
+    // The liveness probes flow through convOwners (single source of truth);
+    // what matters here is that a HOST-only verdict is never a hard refusal.
     ...(remoteSessions !== undefined ? { remoteSessions } : {}),
     ...(args.registryPath ? { registryPath: args.registryPath } : {}),
     ...(args.tmuxHasSession ? { tmuxHasSession: args.tmuxHasSession } : {}),

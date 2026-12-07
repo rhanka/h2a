@@ -255,7 +255,7 @@ test('registry-admitted bridge should complete its handshake with the central do
     if (m.method === 'notifications/initialized') return new Response(null, { status: 202 });
     served++;
     return json({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: JSON.stringify({ state: 'identity_ready', instance: 'fixture' }) }] } });
-  }, () => ({ registryTools: descriptor.tools, ensure: async () => {} }));
+  }, () => ({ registryTools: descriptor.tools, ensure: async () => {} }), { centralDown: true });
   try {
     const started = Date.now();
     f.send({ id: 'init', method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {} } });
@@ -264,17 +264,29 @@ test('registry-admitted bridge should complete its handshake with the central do
     assert.equal(init.error, undefined, `initialize must not fail on a central outage: ${JSON.stringify(init)}`);
     assert.equal(init.result.capabilities.tools.listChanged, true);
     assert.ok(Date.now() - started < 5000, 'the handshake must not wait on the central');
-    // The served catalogue is the admitted one, so the client can list tools.
+    // No generation has been proven, so the catalogue is NOT served yet: the
+    // client gets the typed outage error instead of memory tools a refused
+    // binding would have to take back, and nothing was dispatched.
     f.send({ id: 'list', method: 'tools/list' });
-    assert.ok((await f.wait(m => m.id === 'list')).result.tools.length > 0);
-    // With the central down, a call answers a typed retry-safe refusal.
-    f.send({ id: 'down', method: 'tools/call', params: { name: 'h2a_identity_status', arguments: {} } });
-    const down = await f.wait(m => m.id === 'down');
-    assert.equal(down.result, undefined);
-    assert.match(down.error.data.code, /^(central_unavailable|initialize_required)$/);
-    // The central returns. The bridge reconnects by itself: no restart, no
-    // second initialize — the same stdio process serves the call.
+    const list = await f.wait(m => m.id === 'list');
+    assert.equal(list.result, undefined, JSON.stringify(list));
+    assert.equal(list.error.data.code, 'central_unavailable');
+    assert.equal(list.error.data.retrySafe, true);
+    // An admitted tool call made blindly (during the outage) answers the typed
+    // outage error, and it is RETRY-SAFE: the request never left the bridge
+    // (`dispatchState !== 'possible'`), so a client may replay it verbatim once
+    // admission lands. `initialize_required` would mean the handshake itself
+    // failed, which the assertions above rule out.
+    f.send({ id: 'blind', method: 'tools/call', params: { name: 'h2a_identity_status', arguments: {} } });
+    const blind = await f.wait(m => m.id === 'blind');
+    assert.equal(blind.result, undefined, 'a tool call cannot dispatch without admission');
+    assert.equal(blind.error.data.code, 'central_unavailable', JSON.stringify(blind.error));
+    assert.equal(blind.error.data.retrySafe, true, 'a call that never dispatched is retry-safe');
+    // The central returns on its published address. The bridge reconnects by
+    // itself: no restart, no second initialize — the same stdio process serves
+    // the call, and the client is told once that the catalogue grew.
     up = true;
+    await f.heal();
     let reply;
     for (let attempt = 0; attempt < 200; attempt++) {
       if (tick) { tick(); await new Promise(r => setTimeout(r, 20)); }
@@ -286,7 +298,57 @@ test('registry-admitted bridge should complete its handshake with the central do
     }
     assert.ok(reply?.result, `the same bridge must serve the call after the central returns: ${JSON.stringify(reply)}`);
     assert.ok(served >= 1);
+    // The catalog grew once: admission is announced once, not on every retry.
+    assert.equal(f.frames.filter(m => m.method === 'notifications/tools/list_changed').length, 1,
+      'admission is announced to the client exactly once');
     assert.equal(f.frames.filter(m => m.id === 'init').length, 1, 'the client handshake happens exactly once');
     assert.equal(f.output.writableEnded, false);
+  } finally { t.mock.restoreAll(); await f.close(); }
+});
+
+test('registry-admitted bridge must not admit the catalogue until upstream proves its contract', async t => {
+  let failCatalogue = true, tick = null;
+  const interval = globalThis.setInterval;
+  t.mock.method(globalThis, 'setInterval', (fn, ms, ...args) => {
+    if (ms === 1000) { tick = fn; return interval(() => {}, 60_000); }
+    return interval(fn, ms, ...args);
+  });
+  const f = await fixture(async request => {
+    if (request.method === 'DELETE') return new Response(null, { status: 204 });
+    if (new URL(request.url).pathname.startsWith('/_h2a-central/lease/')) return json({ state: 'identity_disabled' });
+    if (request.method === 'GET') return new Response(': ready\n\n', { headers: { 'content-type': 'text/event-stream' } });
+    const m = await request.json();
+    if (m.method === 'initialize') return json({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'fixture', version: '1' } } }, 'cat-gate-session');
+    if (m.method === 'notifications/initialized') return new Response(null, { status: 202 });
+    return json({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: '{}' }] } });
+  }, () => ({
+    registryTools: descriptor.tools,
+    fetchCatalogue: async (_owner, perform) => failCatalogue
+      ? { ok: false, status: 503, json: async () => ({ error: 'catalogue_unavailable' }) }
+      : perform(),
+  }));
+  try {
+    f.send({ id: 'init', method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {} } });
+    const init = await f.wait(m => m.id === 'init');
+    assert.equal(init.error, undefined);
+    // The generation connected but failed to prove its catalogue: admission
+    // must stay pending (no tools/list_changed, tools/list still gated).
+    assert.equal(f.frames.filter(m => m.method === 'notifications/tools/list_changed').length, 0,
+      'unproven catalogue must not emit tools/list_changed');
+    f.send({ id: 'list', method: 'tools/list' });
+    const list = await f.wait(m => m.id === 'list');
+    assert.equal(list.result, undefined, 'unproven catalogue must not be served');
+    assert.equal(list.error.data.code, 'central_unavailable');
+    assert.equal(list.error.data.retrySafe, true);
+    // Once upstream proves the matching catalogue, supervision admits it once
+    // and notifies tools/list_changed.
+    failCatalogue = false;
+    assert.ok(tick, 'supervision loop must be scheduled');
+    tick();
+    await f.wait(m => m.method === 'notifications/tools/list_changed');
+    f.send({ id: 'list-after', method: 'tools/list' });
+    const after = await f.wait(m => m.id === 'list-after');
+    assert.ok(after.result?.tools?.length > 0, 'admitted catalogue must be served after proof');
+    assert.equal(f.frames.filter(m => m.method === 'notifications/tools/list_changed').length, 1);
   } finally { t.mock.restoreAll(); await f.close(); }
 });
