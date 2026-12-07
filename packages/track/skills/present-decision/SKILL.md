@@ -74,9 +74,9 @@ Owner penalty rules R1–R7 bind every dossier (`decision-dossier` skill):
 **R5** published artifacts use Focus publication (DS diagrams, selectable options, commentable anchored blocks);
 **R6** architecture cards name repo/package (`origin {repo, path}`);
 **R7** R7 zones/cards carry non-empty `kicker` and `subtitle`/`body`.
-Profiles: `generic@2`/`archimate@2` architecture, `sequence@1` actor exchanges (never `process@1`), `state@1` lifecycle, `erd@1` data, `process@1` workflows only.
+Profiles & R6 `sentropic:diagram-intent@1`: `engram:archi@2` for architecture components/deployment (`0` steps-as-boxes), `sequence@1` for actor exchanges (never `process@1`), `state@1` for lifecycle, `erd@1` for data, `dataflow@1` for pipelines, `process@1` standalone for step workflows (`0` component boxes). Peer review audits `justification` for editorial fit.
 
-Refusals block output verbatim. Check real output at 390 and ~800 px: light/dark, cards, pinch zoom, no sideways scroll. Cards never record approval.
+Refusals block output verbatim. **R10 full-viewport proof:** capture full-viewport screenshots (never element clips) at **360, 412 and 1440 px** (light/dark, expanded/folded), proving `document.scrollingElement.scrollWidth <= window.innerWidth`, 2 equal-width cards/row in 9:16, and zero clipping. Cards never record approval.
 Read `assets/native-questions.md`, then use the native question tool after a decision dossier with a diagram; if unavailable, leave the decision pending.
 
 Record when `.track/` exists or the owner approves tracking:

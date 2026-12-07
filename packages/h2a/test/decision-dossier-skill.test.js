@@ -6,6 +6,7 @@ import { join, sep } from "node:path";
 import test from "node:test";
 
 import { checkFocusArtifact } from "@sentropic/focus/artifact";
+import { validateDiagramIntent } from "@sentropic/focus/validate";
 import { runCli } from "../dist/index.js";
 import { parseNativeToml } from "../dist/hosts/native-toml.js";
 
@@ -86,6 +87,12 @@ test("focus/SKILL.md delimits a neutral writing block with FOCUS-WRITING-START/F
   assert.match(writingBlock, /sourceRef.*renderComponent/);
   assert.match(writingBlock, /buildDossierViews/);
   assert.doesNotMatch(writingBlock, /\bdiagramType\b/);
+  assert.doesNotMatch(writingBlock, /unless the dossier also\s+shows architecture/i);
+  assert.match(writingBlock, /sentropic:diagram-intent@1/);
+  assert.match(writingBlock, /engram:archi@2/);
+  assert.match(writingBlock, /ownershipScope/);
+  assert.match(writingBlock, /qualifiedPath/);
+  assert.match(writingBlock, /dataPayload/);
 
   for (const pattern of FORBIDDEN_WRITING_PATTERNS) {
     assert.doesNotMatch(
@@ -301,7 +308,7 @@ test("frozen 20-prompt evaluation corpus covers decision/report/evidence/diagram
   );
 });
 
-test("decision-dossier skill documents diagram profiles (0.21.0), R5-R7 rules, 10-point penalty log, and a valid R7 generic@2 example", async () => {
+test("decision-dossier skill documents diagram profiles, R6 intent table, R10 proof, penalty log, and a valid engram:archi@2 witness", async () => {
   const dossierSkill = readFileSync(DECISION_DOSSIER_SKILL_URL, "utf8");
   const presentSkill = readFileSync(new URL("SKILL.md", PRESENT_DECISION_DIR), "utf8");
 
@@ -327,31 +334,32 @@ test("decision-dossier skill documents diagram profiles (0.21.0), R5-R7 rules, 1
   assert.match(dossierSkill, /conductor never writes or publishes a decision page/i);
   assert.match(dossierSkill, /withdrawn dossier is taken out of reach/i);
 
-  // Extract the R7 generic@2 JSON example block from SKILL.md and verify it compiles through diagram-views.mjs.
-  const match = dossierSkill.match(/```json\r?\n([\s\S]*?"profileRefs":\s*\[\s*"generic@2"\s*\][\s\S]*?)\r?\n```/);
-  assert.ok(match, "decision-dossier SKILL.md must include a generic@2 JSON scene example");
+  // R6 intent table, editorial review of justification, and R10 full-viewport proof.
+  assert.doesNotMatch(dossierSkill, /Requires an architecture diagram in the same dossier/i);
+  assert.match(dossierSkill, /engram-diagram-intents-1/);
+  assert.match(dossierSkill, /architecture-components/);
+  assert.match(dossierSkill, /process-flow/);
+  assert.match(dossierSkill, /justification/i);
+  assert.match(dossierSkill, /360.*412.*1440/);
+  assert.match(dossierSkill, /scrollWidth\s*<=\s*(?:window\.)?innerWidth/);
+  assert.match(presentSkill, /sentropic:diagram-intent@1/);
+  assert.match(presentSkill, /justification/i);
+  assert.match(presentSkill, /360.*412.*1440/);
+  assert.match(presentSkill, /scrollWidth\s*<=\s*(?:window\.)?innerWidth/);
+
+  // Extract the archi@2 witness JSON block from SKILL.md and verify its JCS/fnv1a64 intent and R1-R5 shape.
+  const match = dossierSkill.match(/```json\r?\n([\s\S]*?"profileRefs":\s*\[\s*"archi@2"[\s\S]*?)\r?\n```/);
+  assert.ok(match, "decision-dossier SKILL.md must include an engram:archi@2 JSON witness");
   const scene = JSON.parse(match[1]);
-  const presExt = scene.extensions.find((e) => e.namespace === "sentropic:diagram-presentation");
-  assert.ok(presExt, "generic@2 example must include sentropic:diagram-presentation");
-  const pres = JSON.parse(presExt.source);
-  const containers = Object.values(scene.entities).filter((e) => e.type === "container");
-  assert.ok(containers.length > 0, "generic@2 example must contain at least one zone container");
-  for (const c of containers) {
-    assert.ok(pres.entities[c.id]?.text?.kicker?.trim(), `${c.id} must have non-empty kicker`);
-    assert.ok(pres.entities[c.id]?.text?.subtitle?.trim(), `${c.id} must have non-empty subtitle`);
-  }
-  const { resolveDiagramScene, drawDiagram } = await import("../focus-kit/diagram-views.mjs");
-  const section = {
-    kind: "diagram",
-    id: "r7-skill-example",
-    targetRef: "r7-skill-example",
-    syntax: "mermaid",
-    source: "The embedded scene is authoritative.",
-    alt: "Exemple d'architecture R7 conforme.",
-    scene
-  };
-  const resolved = resolveDiagramScene(section);
-  const { drawing } = drawDiagram({ ...section, scene: resolved });
-  assert.match(drawing.wide.expandedSvg, /^<svg\b/);
-  assert.match(drawing.narrow.expandedSvg, /^<svg\b/);
+  const section = { kind: "diagram", id: "archi-witness", targetRef: "archi-witness", syntax: "mermaid", source: "The embedded scene is authoritative.", alt: "Témoin archi@2 conforme.", scene };
+  const intentRes = validateDiagramIntent(section, "$.sections[0]");
+  assert.equal(intentRes.ok, true, JSON.stringify(intentRes));
+  assert.equal(intentRes.isArchitecture, true);
+  assert.equal(intentRes.viewKind, "component");
+  const intentExt = scene.extensions.find((e) => e.namespace === "sentropic:diagram-intent");
+  assert.equal(intentExt?.contentHash, "fnv1a64:f9b7fde50468cf0c");
+  const scopes = new Set(Object.values(scene.entities).map((e) => e.attributes?.ownershipScope?.value).filter(Boolean));
+  assert.deepEqual([...scopes].sort(), ["other-repo", "third-party", "this-repo"]);
+  const keyringArrows = Object.values(scene.relations).filter((r) => r.profile === "archi@2" && r.type === "calls" && r.endpoints?.some((ep) => ep.target === "entity:svc-keyring"));
+  assert.ok(keyringArrows.length >= 2, "archi@2 witness must demonstrate component reuse (>= 2 data-flow arrows on 1 entity)");
 });
