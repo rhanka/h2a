@@ -286,8 +286,8 @@ export function presenceFromAnotherBoot(
   epoch: PresenceEpoch = resolvePresenceEpoch({}),
 ): boolean {
   if (session.mirroredAt !== undefined) return false;
-  if (isWellFormedBootId(session.bootId)) {
-    return recordedUnderAnotherBoot(session.bootId, epoch.bootId);
+  if (session.bootId !== undefined) {
+    return isWellFormedBootId(session.bootId) && recordedUnderAnotherBoot(session.bootId, epoch.bootId);
   }
   const bootTimeMs = epoch.bootTimeMs;
   if (bootTimeMs === undefined || bootTimeMs <= 0) return false;
@@ -322,7 +322,12 @@ export function listPresenceWithDiagnostics(
   const now = options.now ?? Date.now();
   if (options.sweep !== false) sweepOrphanFiles(paths.presence, "presence", now);
   const expiryMs = options.expiryMs ?? H2A_SESSION_DEFAULT_EXPIRY_MS;
-  const epoch = resolvePresenceEpoch(options);
+  const rawEpoch = resolvePresenceEpoch(options);
+  const epoch: PresenceEpoch =
+    options.bootTimeMs === undefined && options.now !== undefined &&
+    rawEpoch.bootTimeMs !== undefined && options.now < rawEpoch.bootTimeMs
+      ? { bootId: rawEpoch.bootId, bootTimeMs: undefined }
+      : rawEpoch;
   const all: H2ASession[] = [];
   for (const entry of entries) {
     if (!entry.endsWith(".json")) continue;
