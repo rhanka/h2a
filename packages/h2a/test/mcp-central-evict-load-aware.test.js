@@ -532,3 +532,64 @@ test("launchCentral with load-aware defaults evicts an unresponsive owner and sp
     f.cleanup();
   }
 });
+
+test("dead-PID fast-path (#677): probeOwnerHealth and evictUnresponsiveOwnerLocked skip ping under high load", { ...linux, timeout: 15_000 }, async () => {
+  const f = mkFixture("h2a-evict-dead-fast-"), victim = spawnVictim(), signals = [];
+  let pingCalls = 0, owner;
+  try {
+    owner = await startSilentPingOwner();
+    const { frame, authority } = await mkAuthority(f);
+    const proc = admission.observeProcess(victim.pid);
+    const victimRef = { pid: victim.pid, identity: { ...frame, pid: victim.pid, startTime: proc.startTime } };
+    const doc = markerDoc({ authority, frame, victim: victimRef, generation: randomUUID(), endpoint: owner.endpoint, startedAtMs: Date.now() - 120_000 });
+    const observed = publishState(f.markerPath, doc, "marker");
+    await killSpawnedPid(victim.pid);
+    const ping = async () => { pingCalls += 1; return { kind: "ambiguous" }; };
+    const probe = await admission.probeOwnerHealth(f.markerPath, observed, authority, { loadSource: () => ({ oneMinute: 128, cpuCount: 4 }), ping });
+    assert.equal(probe.status, "dead");
+    assert.equal(pingCalls, 0, "probeOwnerHealth must not ping a dead PID");
+    const lock = await acquirePreclaim(authority.domain, frame, authority.lockKey, classifyDurableProcFrame);
+    try {
+      const res = await admission.evictUnresponsiveOwnerLocked(authority, observed, {
+        probePolicy: probe.effective, ping, killProcess: (pid, sig) => signals.push([pid, sig])
+      });
+      assert.equal(res.evicted, true);
+      assert.equal(res.reason, "dead_before_signal");
+      assert.equal(pingCalls, 0, "evictUnresponsiveOwnerLocked must check ownerLiveness before finalPing");
+      assert.deepEqual(signals, [], "a dead PID is never signalled");
+    } finally { await lock.release(); }
+  } finally { await owner?.close(); await killSpawnedPid(victim.pid); f.cleanup(); }
+});
+
+test("evictUnresponsiveOwnerLocked bounds default finalPing, logs probePolicy load, and throws on pre-signal liveness_unknown", { ...linux, timeout: 15_000 }, async () => {
+  const f = mkFixture("h2a-evict-final-bounds-"), victim = spawnVictim(), seenTimeouts = [], lines = [], signals = [];
+  let owner;
+  try {
+    owner = await startSilentPingOwner();
+    const { frame, authority } = await mkAuthority(f);
+    const proc = admission.observeProcess(victim.pid);
+    const victimRef = { pid: victim.pid, identity: { ...frame, pid: victim.pid, startTime: proc.startTime } };
+    const doc = markerDoc({ authority, frame, victim: victimRef, generation: randomUUID(), endpoint: owner.endpoint, startedAtMs: Date.now() - 120_000 });
+    const observed = publishState(f.markerPath, doc, "marker");
+    const highPolicy = admission.resolvePingPolicy({ loadSource: () => ({ oneMinute: 64, cpuCount: 4 }) });
+    let observeCalls = 0;
+    const flakyAuthority = { ...authority, observe: () => (++observeCalls === 1 ? { startTime: proc.startTime } : {}) };
+    const lock = await acquirePreclaim(authority.domain, frame, authority.lockKey, classifyDurableProcFrame);
+    try {
+      await assert.rejects(() => admission.evictUnresponsiveOwnerLocked(flakyAuthority, observed, {
+        probePolicy: highPolicy,
+        ping: async (_ep, ms) => { seenTimeouts.push(ms); return { kind: "ambiguous" }; },
+        killProcess: (pid, sig) => signals.push([pid, sig]),
+        writeStderr: l => lines.push(l)
+      }), /owner_liveness_unknown/);
+      assert.deepEqual(signals, []);
+      assert.equal(existsSync(f.markerPath), true);
+      assert.ok(seenTimeouts.length === 1 && seenTimeouts[0] <= 1_500, `bounded finalPing expected <= 1500 ms, got ${seenTimeouts}`);
+      const res = await admission.evictUnresponsiveOwnerLocked(authority, observed, {
+        probePolicy: highPolicy, ping: async () => ({ kind: "ambiguous" }), writeStderr: l => lines.push(l)
+      });
+      assert.equal(res.evicted, true);
+      assert.match(lines.find(l => l.startsWith("h2a central: evicted unresponsive owner")), /load=64 cpu=4 loadFactor=16 pingTimeoutMs=15000/);
+    } finally { await lock.release(); }
+  } finally { await owner?.close(); await killSpawnedPid(victim.pid); f.cleanup(); }
+});

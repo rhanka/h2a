@@ -143,9 +143,9 @@ export async function launchCentral({ directory, root, installation, physicalPre
         // The eviction happens before `startupLog` is resolved, so name the file
         // explicitly: a relauncher's stderr is not a durable record.
         const evicted = await evictUnresponsiveOwnerLocked(authority, marker, {
+          probePolicy: probe.effective,
           ...(probe.effective?.scaled === false ? { finalPingTimeoutMs: probe.effective.pingTimeoutMs } : {}),
           ...evictionOptions,
-          alreadyProbed: true,
           logPath: evictionOptions?.logPath ?? ((typeof logPath === 'function' ? logPath() : logPath) || join(directory, 'mcp-central.log'))
         });
         if (!evicted.evicted && evicted.reason === 'healthy' && evicted.marker) {
