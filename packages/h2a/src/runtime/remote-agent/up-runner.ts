@@ -363,12 +363,16 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
     // deadline is refreshed from `ready` as soon as the broker names it; until
     // then the record carries the conservative horizon the caller supplied.
     runnerIncarnation = claimed.handle.owner.token;
+    const pendingNowMs = (options.now ?? Date.now)();
     const publishedAuthority = publishRunnerAuthority({
       ...options,
       brokerGeneration: "0",
       bootId: "0",
       trunkId: "0",
-      authorityExpiresAtMs: (options.now ?? Date.now)() + RUNNER_AUTHORITY_PENDING_MS,
+      authorityExpiresAtMs: pendingNowMs + RUNNER_AUTHORITY_PENDING_MS,
+      // The pending horizon is expressed against this host's clock, so that is
+      // the anchor: `ready` replaces both together.
+      serverNowMs: pendingNowMs,
       runnerIncarnation
     });
     if (publishedAuthority.state !== "valid") {

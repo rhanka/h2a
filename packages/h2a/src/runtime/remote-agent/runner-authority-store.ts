@@ -32,6 +32,7 @@ import {
 } from "./authority-ids.js";
 import type { ExclusionsLocationOptions } from "./exclusions.js";
 import { resolveExclusionsDir } from "./exclusions.js";
+import { readProcUptime } from "./lease-deadline.js";
 
 export const RUNNER_AUTHORITY_FILENAME = "runner-authority.json";
 
@@ -47,13 +48,22 @@ export type RunnerAuthorityRefusal =
 
 /** The durable record: the identity the whole workstation serves under. */
 export interface RunnerAuthorityRecord extends RemoteRunnerAuthorityIds {
-  /** Absolute deadline of this authority, epoch milliseconds. */
+  /** Absolute deadline of this authority, SERVER epoch milliseconds. */
   readonly authorityExpiresAtMs: number;
   readonly version: 1;
   /** Stable per claim of the runner lock: a new runner is a new authority. */
   readonly runnerIncarnation: string;
-  /** When this record was published (epoch ms), for status only. */
+  /** When this record was published (LOCAL epoch ms), for status only. */
   readonly issuedAtMs: number;
+  /**
+   * The calibration that makes `authorityExpiresAtMs` readable by a host whose
+   * wall clock disagrees with the broker's: the server reading at publication,
+   * and the suspend-aware boot uptime at that same instant. Both are required;
+   * an authority that cannot be converted fails closed rather than being
+   * compared against `Date.now()`.
+   */
+  readonly serverNowMs: number;
+  readonly serverBootMs: number;
 }
 
 export type RunnerAuthorityState =
@@ -72,13 +82,31 @@ export interface RunnerAuthorityQuery {
   readonly brokerGeneration?: string;
   /** The boot the effect was issued for, when known. */
   readonly bootId?: string;
-  /** The workstation's current UTC reading, for the deadline comparison. */
-  readonly nowMs?: number;
 }
 
 export interface RunnerAuthorityStoreOptions extends ExclusionsLocationOptions {
   /** Injected for tests and for the qualified clock; defaults to `Date.now`. */
   readonly now?: () => number;
+  /**
+   * Suspend-aware boot uptime in milliseconds (`CLOCK_BOOTTIME`). Defaults to
+   * `/proc/uptime`; returning `null` means "cannot tell", which fails closed.
+   */
+  readonly readBootMs?: () => number | null;
+}
+
+/** The default boot source: `CLOCK_BOOTTIME` via `/proc/uptime`. */
+function defaultBootMs(): number | null {
+  return readProcUptime()?.bootMs ?? null;
+}
+
+function readBootMs(options: RunnerAuthorityStoreOptions): number | null {
+  try {
+    const value = (options.readBootMs ?? defaultBootMs)();
+    if (value === null || !Number.isFinite(value) || value < 0) return null;
+    return Math.round(value);
+  } catch {
+    return null;
+  }
 }
 
 export function resolveRunnerAuthorityPath(options: ExclusionsLocationOptions = {}): string {
@@ -108,6 +136,11 @@ function parseRecord(raw: string): RunnerAuthorityRecord | null {
   if (!isNonEmpty(rec["runnerIncarnation"])) return null;
   if (typeof rec["issuedAtMs"] !== "number" || !Number.isSafeInteger(rec["issuedAtMs"])) return null;
   if (!isAbsoluteDeadlineMs(rec["authorityExpiresAtMs"])) return null;
+  // Without both calibration fields the deadline is an absolute server stamp
+  // this host cannot convert, so the record is not usable at all.
+  if (!isAbsoluteDeadlineMs(rec["serverNowMs"])) return null;
+  if (typeof rec["serverBootMs"] !== "number" || !Number.isSafeInteger(rec["serverBootMs"])) return null;
+  if (rec["serverBootMs"] < 0) return null;
   // An extra field is a record this build cannot reason about: refuse it
   // rather than silently ignoring something another writer added.
   const expected = [
@@ -116,6 +149,8 @@ function parseRecord(raw: string): RunnerAuthorityRecord | null {
     "brokerGeneration",
     "issuedAtMs",
     "runnerIncarnation",
+    "serverBootMs",
+    "serverNowMs",
     "trunkId",
     "version"
   ];
@@ -127,7 +162,9 @@ function parseRecord(raw: string): RunnerAuthorityRecord | null {
     trunkId: rec["trunkId"] as string,
     runnerIncarnation: rec["runnerIncarnation"] as string,
     issuedAtMs: rec["issuedAtMs"],
-    authorityExpiresAtMs: rec["authorityExpiresAtMs"]
+    authorityExpiresAtMs: rec["authorityExpiresAtMs"],
+    serverNowMs: rec["serverNowMs"],
+    serverBootMs: rec["serverBootMs"]
   };
 }
 
@@ -156,16 +193,28 @@ function writeRecord(path: string, record: RunnerAuthorityRecord): void {
 /**
  * Publish the authority a fresh `up` serves under. Called once per runner
  * claim, after the lock is won and before any remote effect is accepted.
+ *
+ * `serverNowMs` is the broker's clock reading carried by `ready`; it is stored
+ * next to the boot uptime at the same instant so a later reader can convert the
+ * absolute server deadline without consulting a possibly-wrong wall clock.
  */
 export function publishRunnerAuthority(
   input: RemoteRunnerAuthorityIds &
     RunnerAuthorityStoreOptions & {
       readonly runnerIncarnation?: string;
-      /** Absolute deadline; the `ready`-stamped value once the broker names it. */
+      /** Absolute deadline in SERVER time; `ready`-stamped once the broker names it. */
       readonly authorityExpiresAtMs: number;
+      /** The server clock reading this deadline is expressed in. */
+      readonly serverNowMs: number;
     }
 ): RunnerAuthorityState {
   const nowMs = (input.now ?? Date.now)();
+  const bootMs = readBootMs(input);
+  if (bootMs === null) {
+    // No monotonic anchor means the deadline could only be compared against the
+    // wall clock later, which is the bug this field exists to avoid.
+    return { state: "invalid", reason: "authority-unavailable" };
+  }
   const record: RunnerAuthorityRecord = {
     version: 1,
     brokerGeneration: input.brokerGeneration,
@@ -173,13 +222,16 @@ export function publishRunnerAuthority(
     trunkId: input.trunkId,
     runnerIncarnation: input.runnerIncarnation ?? randomUUID(),
     issuedAtMs: nowMs,
-    authorityExpiresAtMs: input.authorityExpiresAtMs
+    authorityExpiresAtMs: input.authorityExpiresAtMs,
+    serverNowMs: input.serverNowMs,
+    serverBootMs: bootMs
   };
   if (
     !isCanonicalDecimalString(record.brokerGeneration) ||
     !isCanonicalDecimalString(record.bootId) ||
     !isCanonicalDecimalString(record.trunkId) ||
-    !isAbsoluteDeadlineMs(record.authorityExpiresAtMs)
+    !isAbsoluteDeadlineMs(record.authorityExpiresAtMs) ||
+    !isAbsoluteDeadlineMs(record.serverNowMs)
   ) {
     return { state: "invalid", reason: "authority-invalid" };
   }
@@ -238,8 +290,17 @@ export function isRunnerAuthorityCurrent(
   if (query.trunkId !== undefined && query.trunkId !== record.trunkId) {
     return { valid: false, reason: "authority-trunk-mismatch" };
   }
-  const nowMs = query.nowMs ?? (options.now ?? Date.now)();
-  if (!Number.isFinite(nowMs) || nowMs >= record.authorityExpiresAtMs) {
+  // The deadline is a SERVER stamp. Comparing it to the local wall clock is off
+  // by the workstation/broker clock difference, in whichever direction that
+  // happens to point: a slow workstation would be granted effects past the
+  // deadline. Advance the anchor by the suspend-aware boot uptime instead, and
+  // fail closed when that anchor is unavailable or has gone backwards.
+  const bootMs = readBootMs(options);
+  if (bootMs === null || bootMs < record.serverBootMs) {
+    return { valid: false, reason: "authority-unavailable" };
+  }
+  const serverNowMs = record.serverNowMs + (bootMs - record.serverBootMs);
+  if (!Number.isFinite(serverNowMs) || serverNowMs >= record.authorityExpiresAtMs) {
     return { valid: false, reason: "authority-expired" };
   }
   return { valid: true, record };
