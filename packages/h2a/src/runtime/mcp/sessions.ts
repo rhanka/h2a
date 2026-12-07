@@ -80,8 +80,14 @@ export interface OpenSessionRequest {
   readonly workspace?: H2AWorkspaceRef;
   /** Mutable display name for the perennial agent. */
   readonly name?: string;
-  /** PID of the holding process. Defaults to process.pid. */
+  /**
+   * PID of the holding process. The bridge always passes the AGENT's own pid;
+   * when omitted the registry falls back to `defaultPid` (central-hosted) or
+   * `process.pid` (standalone) — or refuses when `requireExplicitPid` is set.
+   */
   readonly pid?: number;
+  /** Agent process start-time (conv-guard epoch); stamped when the bridge knows it. */
+  readonly startTime?: number;
   /** Scopes / negotiations the session wants to follow. Defaults to empty arrays. */
   readonly interests?: Partial<H2ASessionInterests>;
   /** Topics the session subscribes to. Defaults to all four canonical topics. */
@@ -127,6 +133,19 @@ export interface SessionRegistryOptions {
    * consume the interval it is scheduled on.
    */
   readonly heartbeatLockWaitMs?: number;
+  /**
+   * Agent-side pid stamped when the caller omits `pid` (a registry hosted
+   * behind the central, where `process.pid` would be the CENTRAL's pid — the
+   * original bug). An explicit `request.pid` always wins.
+   */
+  readonly defaultPid?: number;
+  /**
+   * When true, a pid-less open is REFUSED with `session_pid_required` instead
+   * of silently stamping the local process pid. Set by central-hosted servers
+   * that could not resolve the agent pid: a loud typed error beats a row that
+   * names the wrong owner.
+   */
+  readonly requireExplicitPid?: boolean;
 }
 
 interface SessionEntry {
@@ -177,7 +196,20 @@ interface SessionEntry {
    * later `open` of the same id, even though its presence file was deleted.
    */
   closed?: true;
+  /**
+   * Set by `resume()` (the central-reconnect path): the next eligible tick —
+   * or the resume loop itself — re-asserts this session even when its row
+   * still looks intact, because a reconnect may have voided the claim while
+   * the presence survived. Cleared once a re-assert settles without a store
+   * error (a live adverse claim clears it too: the store answered).
+   */
+  needsReassert?: boolean;
+  /** A re-assert is already running for this id; ticks coalesce into it. */
+  reassertInFlight?: boolean;
 }
+
+/** Typed refusal for a pid-less open behind a central (never stamp its pid). */
+export const SESSION_PID_REQUIRED = "session_pid_required";
 
 const SESSION_WORKSPACE_CONFLICT = "session_workspace_conflict";
 
@@ -240,6 +272,10 @@ export class SessionRegistry {
   private readonly onHeartbeatError?: (error: unknown) => void;
   private readonly touchAttempted?: (attempt: HeartbeatAttempt) => void;
   private readonly heartbeatLockWaitMs: number;
+  private readonly defaultPid?: number;
+  private readonly requireExplicitPid: boolean;
+  /** Guards the resume-time re-assert loop: reconnects never stack it. */
+  private resumeReasserting = false;
 
   constructor(
     private readonly root: string,
@@ -253,6 +289,26 @@ export class SessionRegistry {
     this.touchAttempted = options.touchAttempted;
     this.heartbeatLockWaitMs =
       options.heartbeatLockWaitMs ?? Math.min(250, Math.max(1, Math.floor(this.heartbeatIntervalMs / 4)));
+    this.defaultPid = options.defaultPid;
+    this.requireExplicitPid = options.requireExplicitPid ?? false;
+  }
+
+  /**
+   * Whose pid a new presence names. Explicit beats bridge-resolved beats
+   * standalone process — and behind a central with no agent pid known, the
+   * open is refused instead of stamping the central's own pid (the bug this
+   * replaced: `request.pid ?? process.pid` named the wrong owner).
+   */
+  private resolvePid(request: OpenSessionRequest): number {
+    if (request.pid !== undefined) return request.pid;
+    if (this.defaultPid !== undefined) return this.defaultPid;
+    if (this.requireExplicitPid) {
+      throw Object.assign(
+        new Error("SessionRegistry.open: 'pid' is required behind a central (refusing to stamp the central pid)"),
+        { code: SESSION_PID_REQUIRED }
+      );
+    }
+    return process.pid;
   }
 
   /**
@@ -348,6 +404,21 @@ export class SessionRegistry {
       return;
     }
     const waitMs = this.heartbeatAttemptWaitMs(entry, now);
+    // The automatic re-registration (B4) runs BEFORE the touch, on this same
+    // heartbeat: a touch only refreshes a row that is still there — it would
+    // merely refresh a STALE row and keep an `opening` row parked, hiding both
+    // from the repair, and neither path re-asserts the conductor claim. The
+    // repair is bounded to one attempt: a sick store reports through the SAME
+    // `recordAttempt` backoff as a failed touch (coalescence +
+    // `nextAttemptAt`), never one burst per tick, and a live adverse claim is
+    // never stolen (`reassertAttachment` reports a typed conflict and leaves
+    // the log untouched).
+    if (entry.needsReassert || this.repairDue(sessionId)) {
+      // A failed repair already reported through the backoff: the touch would
+      // fail the same way on the same sick store, so it waits for the next
+      // window instead of doubling the tick's reports.
+      if (!await this.maybeReassertAsync(sessionId, entry)) return;
+    }
     await this.touchAsync(sessionId, { nonBlocking: true, waitMs })
       .catch((error) => {
         // `touchAsync` records every failure it can attribute; only a failure
@@ -356,6 +427,55 @@ export class SessionRegistry {
         if ((error as { heartbeatRecorded?: boolean })?.heartbeatRecorded) return;
         this.recordAttempt(entry, { sessionId, lock: "unknown", ok: false }, error);
       });
+  }
+
+  /**
+   * One bounded re-assert when it is due: the row is gone, stale, or parked
+   * in `opening`, or a reconnect flagged this session. Returns whether the
+   * tick may proceed to the touch: a success — and a reached store that
+   * reports a live adverse claim — clears the flag, so a healthy bridge never
+   * re-asserts twice; a store error keeps the flag, arms the #706 backoff,
+   * and returns false so the touch (which would fail the same way) waits for
+   * the next window instead of doubling the tick's reports.
+   */
+  private async maybeReassertAsync(sessionId: string, entry: SessionEntry): Promise<boolean> {
+    if (entry.closed || entry.reassertInFlight) return true;
+    if (!entry.needsReassert && !this.repairDue(sessionId)) return true;
+    entry.reassertInFlight = true;
+    try {
+      const outcome = await this.reassertAsync(sessionId, { maxAttempts: 1 });
+      if (outcome.error === undefined) {
+        entry.needsReassert = false;
+        return true;
+      }
+      entry.needsReassert = true;
+      this.recordAttempt(entry, { sessionId, lock: undefined, ok: false }, new Error(outcome.error));
+      return false;
+    } catch (error) {
+      entry.needsReassert = true;
+      this.recordAttempt(entry, { sessionId, lock: undefined, ok: false }, error);
+      return false;
+    } finally {
+      entry.reassertInFlight = false;
+    }
+  }
+
+  /**
+   * Whether the row needs the repair path right now: gone (swept), stale
+   * past the heartbeat the stall outran, or parked in `opening` (a handshake
+   * that never completed). A read failure counts as due — the repair is
+   * idempotent, and a sick store reports through the bounded attempt.
+   */
+  private repairDue(sessionId: string): boolean {
+    let current: H2ASession | undefined;
+    try {
+      current = readPresence(this.root, sessionId);
+    } catch {
+      return true;
+    }
+    if (current === undefined) return true;
+    if (current.state === "opening") return true;
+    return isSessionExpired(current, { expiryMs: this.expiryMs });
   }
 
   /**
@@ -431,7 +551,8 @@ export class SessionRegistry {
       ...(request.name !== undefined ? { name: request.name } : {}),
       ...(request.version !== undefined ? { version: request.version } : {}),
       ...(request.launchContext !== undefined ? { launchContext: request.launchContext } : {}),
-      pid: request.pid ?? process.pid,
+      pid: this.resolvePid(request),
+      ...(request.startTime !== undefined ? { startTime: request.startTime } : {}),
       startedAt: now,
       heartbeatAt: now,
       // WP-F: boot = a live MCP channel (the initialize handshake just landed).
@@ -595,6 +716,7 @@ export class SessionRegistry {
     if (request.name !== undefined) patch.name = request.name;
     if (request.version !== undefined) patch.version = request.version;
     if (request.pid !== undefined) patch.pid = request.pid;
+    if (request.startTime !== undefined) patch.startTime = request.startTime;
     if (request.launchContext !== undefined) patch.launchContext = request.launchContext;
     if (request.interests !== undefined) {
       patch.interests = {
@@ -870,11 +992,14 @@ export class SessionRegistry {
    * The bridge-side repair, on the heartbeat that already runs: re-publish a
    * row that is no longer live while this session lives, then re-assert a claim
    * this instance still holds. Never after a close, never over another LIVE
-   * claim, never for a claim a release took away.
+   * claim, never for a claim a release took away. Heartbeat and reconnect
+   * callers pass `maxAttempts: 1`: the tick-level #706 backoff spaces retries,
+   * so a sick store never takes a burst per tick.
    */
-  async reassertAsync(sessionId: string): Promise<ReassertResult> {
+  async reassertAsync(sessionId: string, options?: { readonly maxAttempts?: number }): Promise<ReassertResult> {
     const entry = this.entries.get(sessionId);
     if (!entry || entry.closed) return { repaired: false, reasserted: false, attempts: 0 };
+    const attemptOptions = options?.maxAttempts !== undefined ? { maxAttempts: options.maxAttempts } : {};
     return reassertAttachment(
       {
         sessionId,
@@ -892,7 +1017,8 @@ export class SessionRegistry {
         liveInWorkspace: (workspaceId) =>
           liveWorkspaceInstances(this.root, workspaceId),
         appendClaim: (event) => appendConductorClaim(this.root, event)
-      }
+      },
+      attemptOptions
     );
   }
 
@@ -927,12 +1053,47 @@ export class SessionRegistry {
     }
   }
 
+  /**
+   * Re-arm owner heartbeats after a suspend, and re-assert what is still held
+   * (the central-reconnect path): a reconnect may have voided the claim while
+   * the presence survived, so every live session is flagged and re-asserted
+   * immediately instead of waiting a full interval. Bounded: one attempt per
+   * session, sequential, never stacked across reconnects; a store error keeps
+   * the flag so the next eligible tick retries through the #706 backoff.
+   */
   resume(): void {
     if (!this.autoHeartbeat) return;
     for (const [id, entry] of this.entries) {
       if (!entry.heartbeatHandle && !entry.closed) {
         this.armHeartbeat(id, entry);
       }
+      if (!entry.closed) entry.needsReassert = true;
+    }
+    void this.resumeReassertAll();
+  }
+
+  private async resumeReassertAll(): Promise<void> {
+    if (this.resumeReasserting) return;
+    this.resumeReasserting = true;
+    try {
+      for (const [id, entry] of this.entries) {
+        if (entry.closed || !entry.needsReassert || entry.reassertInFlight) continue;
+        entry.reassertInFlight = true;
+        try {
+          const outcome = await this.reassertAsync(id, { maxAttempts: 1 });
+          if (outcome.error === undefined) {
+            entry.needsReassert = false;
+          } else {
+            this.recordAttempt(entry, { sessionId: id, lock: undefined, ok: false }, new Error(outcome.error));
+          }
+        } catch (error) {
+          this.recordAttempt(entry, { sessionId: id, lock: undefined, ok: false }, error);
+        } finally {
+          entry.reassertInFlight = false;
+        }
+      }
+    } finally {
+      this.resumeReasserting = false;
     }
   }
 
