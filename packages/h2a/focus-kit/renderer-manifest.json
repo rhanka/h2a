@@ -12,7 +12,7 @@
     "evidence-download",
     "evidence-annexes"
   ],
-  "rendererVersion": "0.98.12-rc.15",
+  "rendererVersion": "0.98.12-rc.17",
   "validatorVersion": "0.6.1",
   "sources": {
     "package.json": "1b19099b96e3611b46d8e4f3c19e116b476e20a5f21dd3db7cbf17db733d3abf",
@@ -27,9 +27,10 @@
     "../../focus/src/validation/evidence.ts": "4ed0466516ff36fa237fefcd93a3d3612b34da512ecd8d0761571991646c69ab",
     "../../focus/src/render/evidence.ts": "a1dc9dab018773645cd3cbe5adc1622fcb670b4931352b1878f92e7b1411bfe0",
     "../../focus/schemas/report-document.v1.schema.json": "1ce80be5833313d9169d7eff4f11c004e07328b713daec79392d85911ec5af68",
-    "../../../scripts/build-focus-dossier.mjs": "0f33097d609f7565b2479cd089e1f1af9cc5b25285824fe4c18650376b545e74",
+    "../../../scripts/build-focus-dossier.mjs": "89ba381a86e3d17946b7418be6f72d6ce1b6d693834e1c009a8c7add725605c9",
     "../../focus/schemas/decision-dossier-document.v1.schema.json": "ce666588e36f1387818f1be6a2dd0f9b1285d6c1f7a18b695228eea8e2df2a16",
-    "../../focus/src/validation/index.ts": "d2cd33e2b70e4abbe64a92a1c5ac9defdf022989fd0fdb7f16b49db16a5fa952",
+    "../../focus/src/validation/index.ts": "a32c6f66557d25c8eabc834faf618402e373c5e479185c78e30ae763ae082d06",
+    "../../focus/src/validation/diagram-intent.ts": "b656f5f358bb1b771d89baa8e16c30954b2b033016977905bb89d5e50cf82a82",
     "../../focus/src/validation/readability.ts": "59e2ce44af621f4ba7b56e97251bba2d00eed8f3f748f23b7abf7e63b6a603ed",
     "../../focus/src/model.ts": "8d4309dbec42af5b5d2a0281d524bc0a1c81e489cb25101fdf8413552fbc5896",
     "../../focus/src/artifact/check.ts": "95e669e6180e5fed9692b3dbbf6422c70aef3dd460e84aa7f47e50c4e9bf7514",
@@ -57,8 +58,8 @@
     "src/themes.js": "d11b2016ea27678bfa2a35986389c189147cc86a1bb99de41d3f454e79d50caf",
     "src/validator.js": "3b6f8fcffa0e72d0e530a09438cccb54325837e9bc9dbad8a66edd7c75c3f185"
   },
-  "html": "e39d62cddb1c53627a2ae29e44e7dad58c25997de747caea8d3453785e91d14f",
-  "validator": "aaeb673b09a4e7df6111f1620c138c8fc4d5298ee2742efb12f933e66538c1f2",
+  "html": "5d3faf7d2d1d1d7033e6042132c76302525a270bba810a40e641a28ad0b1cecf",
+  "validator": "0f4f9a05c8127d05174d1ccb362b2708f4fac692b413d0617af378235026a28f",
   "diagramViews": "b3a15b21b2e7930528f709b968fd243c56b4b545093f332fe864e6a9b1aa49a5",
   "diagramRenderer": {
     "name": "@sentropic/design-system-elements",

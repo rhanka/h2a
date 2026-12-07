@@ -21,8 +21,11 @@
 import { validateDecisionDossierReadability } from "./readability.js";
 import type { ReadabilityOptions } from "./readability.js";
 import { checkEvidence } from './evidence.js';
+import { hasArchi2Records, validateDiagramIntent } from "./diagram-intent.js";
 export { PROSE_LIMITS, READABILITY_LIMITS, READABILITY_BUDGETS, validateDecisionDossierReadability } from "./readability.js";
 export type { ProseLimits, ProseLengthOptions, ReadabilityOptions, ReadabilityProfile } from "./readability.js";
+export { DIAGRAM_INTENTS, DIAGRAM_INTENT_CONTRACT, DIAGRAM_INTENT_NAMESPACE, fnv1a64Hex, hasArchi2Records, validateDiagramIntent } from "./diagram-intent.js";
+export type { DiagramIntentPayload, DiagramIntentResult, DiagramPurpose } from "./diagram-intent.js";
 
 import type {
   Affordance,
@@ -720,41 +723,6 @@ export const validateDecisionDossierStructure = (value: unknown): ValidationResu
   return validateLegacyStructure(value);
 };
 
-const isArchitectureProfile = (profile: unknown): boolean =>
-  profile === "archimate@2" || profile === "generic@2";
-
-/**
- * Profiles a diagram section draws with, resolved the way the build resolves it.
- *
- * A section carrying a `scene` is read directly. A section carrying only a
- * Mermaid `source` is resolved by the diagram-core DSL: an inline flowchart
- * becomes a `process@1` scene, and an `ecosystem:<scene>` reference draws the
- * catalog's components. `null` means the source is not resolvable here (another
- * syntax, a host reference, or a macro this layer does not model), so the rule
- * has no profile evidence for it and stays silent — the build still refuses it.
- */
-const resolveDiagramProfiles = (section: DiagramNode): { profileRefs: readonly unknown[]; entities: Readonly<Record<string, unknown>> } | null => {
-  if (section.scene !== undefined) {
-    const { profileRefs, entities } = section.scene;
-    if (!Array.isArray(profileRefs)) return null;
-    return { profileRefs, entities: isRecord(entities) ? entities : {} };
-  }
-  if (section.syntax !== "mermaid" || typeof section.source !== "string") return null;
-  if (section.source.startsWith("ecosystem:")) {
-    // The ecosystem catalog ships with the kit, not with this pure validator:
-    // its scenes are `generic@1` component diagrams, never a bare workflow.
-    return { profileRefs: ["generic@1"], entities: {} };
-  }
-  return isMermaidFlowchart(section.source) ? { profileRefs: ["process@1"], entities: {} } : null;
-};
-
-/** True for the documented `flowchart LR|TB|TD` source profile the DSL lowers to `process@1`. */
-const isMermaidFlowchart = (source: string): boolean => {
-  const header = source.trim().split(/\r?\n/).map((line) => line.trim())
-    .find((line) => line && !line.startsWith("%%")) ?? "";
-  return /^flowchart (?:LR|TB|TD)$/.test(header);
-};
-
 const checkDecisionDossierDiagrams = (sections: readonly FocusNode[], issues: ValidationIssue[]): void => {
   const firstDiagram = sections.findIndex((section) => section.kind === "diagram");
   if (firstDiagram === -1) return;
@@ -766,27 +734,11 @@ const checkDecisionDossierDiagrams = (sections: readonly FocusNode[], issues: Va
     ));
   }
 
-  let firstWorkflow = -1;
-  let hasArchitecture = false;
   sections.forEach((section, index) => {
     if (section.kind !== "diagram") return;
-    const resolved = resolveDiagramProfiles(section);
-    if (resolved === null) return;
-    const { profileRefs, entities } = resolved;
-    if (firstWorkflow === -1 && profileRefs.includes("process@1")) firstWorkflow = index;
-    if (Object.values(entities).some((entity) =>
-      isRecord(entity) && isArchitectureProfile(entity.profile) && profileRefs.includes(entity.profile)
-    )) {
-      hasArchitecture = true;
-    }
+    const intent = validateDiagramIntent(section, `$.sections[${index}]`, { requireIntent: hasArchi2Records(section) });
+    if (!intent.ok) issues.push(...intent.issues);
   });
-  if (firstWorkflow !== -1 && !hasArchitecture) {
-    issues.push(issue(
-      `$.sections[${firstWorkflow}].scene.profileRefs`,
-      "diagram_architecture_required",
-      "Add a component, architecture or deployment diagram using archimate@2 or generic@2. Use process@1 for supplementary workflows.",
-    ));
-  }
 };
 
 const validateDocumentSemantics = (
