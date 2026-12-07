@@ -279,12 +279,11 @@ export class SessionRegistry {
     }
     await this.touchAsync(sessionId, { nonBlocking: true, waitMs: this.heartbeatLockWaitMs })
       .catch((error) => {
-        // `touchAsync` records every failure it can attribute to a lock; only a
-        // failure that never reached that point is recorded here, so one failed
-        // attempt stays one failed attempt.
+        // `touchAsync` records every failure it can attribute; only a failure
+        // that never reached that point is recorded here, and `recordAttempt`
+        // already notifies `onHeartbeatError` once.
         if ((error as { heartbeatRecorded?: boolean })?.heartbeatRecorded) return;
         this.recordAttempt(entry, { sessionId, lock: "unknown", ok: false }, error);
-        try { this.onHeartbeatError?.(error); } catch { /* diagnostic only */ }
       });
   }
 
@@ -549,20 +548,20 @@ export class SessionRegistry {
           ...(entry.lastActivityAt ? { lastMcpActivityAt: entry.lastActivityAt } : {}),
           ...(nextName ? { name: nextName } : {})
         }, attemptOptions);
+        if (!updated) {
+          updated = {
+            ...entry.session,
+            heartbeatAt: nowIso(),
+            ...(entry.lastActivityAt ? { lastMcpActivityAt: entry.lastActivityAt } : {}),
+            ...(nextName ? { name: nextName } : {})
+          };
+          await writePresenceAsync(this.root, updated, attemptOptions);
+        }
       } catch (error) {
         // A refused lock or write error leaves the row untouched, so nothing
         // was refreshed and the attempt must count as a failure.
         this.recordAttempt(entry, { sessionId, lock: refused.lock, ok: false }, error);
         throw Object.assign(error instanceof Error ? error : new Error(String(error)), { heartbeatRecorded: true });
-      }
-      if (!updated) {
-        updated = {
-          ...entry.session,
-          heartbeatAt: nowIso(),
-          ...(entry.lastActivityAt ? { lastMcpActivityAt: entry.lastActivityAt } : {}),
-          ...(nextName ? { name: nextName } : {})
-        };
-        await writePresenceAsync(this.root, updated, attemptOptions);
       }
       entry.session = updated;
       this.recordAttempt(entry, { sessionId, lock: refused.lock, ok: true });
