@@ -16,10 +16,9 @@
  * `remote run` (source "run") and the restore filesystem-scan fallback.
  */
 
-import { copyFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-
 import {
   advanceJob,
   coerceRegistryTool,
@@ -305,15 +304,133 @@ export function manualEnroll(
 // --install-hooks
 // ---------------------------------------------------------------------------
 
-const HOOK_COMMANDS: ReadonlyArray<readonly [event: string, command: string]> = [
-  ["SessionStart", "h2a enroll --hook claude-start"],
-  ["SessionEnd", "h2a enroll --hook claude-end"],
-];
+/** The historical PATH-resolved command name. */
+const hookWord = "h2a";
+
+/** The argument tail of each event's enrol hook. */
+const HOOK_TAILS: Readonly<Record<string, string>> = {
+  SessionStart: "enroll --hook claude-start",
+  SessionEnd: "enroll --hook claude-end",
+};
+
+const HOOK_COMMANDS: ReadonlyArray<readonly [event: string, command: string]> =
+  Object.entries(HOOK_TAILS).map(([event, tail]) => [event, `${hookWord} ${tail}`] as const);
 
 const LEGACY_HOOK_COMMANDS: Readonly<Record<string, string>> = {
   SessionStart: "remote enroll --hook claude-start",
   SessionEnd: "remote enroll --hook claude-end",
 };
+
+/**
+ * The entry the hooks must call: the ABSOLUTE, resolved path of the script this
+ * process runs from (`dist/index.js` or the installed bin). Resolved at INSTALL
+ * time, once, because a hook's PATH is not the shell's: Claude Code runs it from
+ * a restricted environment where `~/.local/bin` is commonly absent, so a bare
+ * `h2a` printed `h2a: not found` and every SessionEnd enrolment was silently
+ * lost.
+ *
+ * The path is REALPATH-resolved. A production install reaches this process
+ * through `~/.local/bin/h2a` (a symlink or a wrapper), so rejecting a `basename
+ * === "h2a"` would reject the only entry a real install ever has. What matters is
+ * the real file it points to: a regular file this interpreter can run.
+ *
+ * `undefined` means this process cannot name a callable entry (a bare
+ * `node -e`, an unreadable path): the caller then keeps the historical PATH
+ * command and LOGS the reason, rather than pretending it installed a hook that
+ * cannot run.
+ */
+export function resolveHookEntryPath(argv1: string | undefined = process.argv[1]): string | undefined {
+  if (argv1 === undefined || argv1.length === 0) return undefined;
+  const absolute = resolve(argv1);
+  let real: string;
+  try {
+    real = realpathSync(absolute);
+  } catch {
+    return undefined;
+  }
+  try {
+    return statSync(real).isFile() ? real : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Quote one argv word for the hook's shell, always.
+ *
+ * Always-quoted rather than "quoted when it looks unsafe": the command is
+ * assembled as text and handed to `/bin/sh`, so a bare word that happens to be
+ * safe today becomes a split word or a second command the day a path grows a
+ * space or a metacharacter.
+ */
+/** Quote one argv word for the hook's shell, always. */
+export function shellQuote(word: string): string {
+  return `'${word.replaceAll("'", `'\\''`)}'`;
+}
+
+/**
+ * Whether `entry` may be handed to the hook's shell at all.
+ *
+ * A hook command is assembled as text and executed by `/bin/sh`, so the entry
+ * must be an absolute path with no control character and no shell metacharacter
+ * of its own: every path we write is either under a filesystem root or under the
+ * operator's home, and nothing else is a script this CLI installed. Refusing here
+ * (and warning) is what keeps an arbitrary string out of the command.
+ */
+export function hookEntryIsSafe(entry: string): boolean {
+  if (!entry.startsWith("/")) return false;
+  if (entry.includes("\0")) return false;
+  return /^[\w@%+=:,./-]+$/.test(entry);
+}
+
+/**
+ * The hook command for `event`: THIS interpreter running the ABSOLUTE entry, as
+ * a shell-quoted argv, or the historical PATH form when no entry is known.
+ *
+ * Quoting is not cosmetic. `${entry} enroll --hook claude-end` is unquoted shell
+ * text: an entry containing a space splits into two argv words (the hook then
+ * runs the wrong program) and an entry containing `;` runs a second command. The
+ * interpreter is `process.execPath` by absolute path too, so the hook does not
+ * depend on `node` being on the hook's PATH either.
+ *
+ * The `[ -r … ]` guard is what keeps a MISSING entry from surfacing as node's
+ * MODULE_NOT_FOUND stack and exit 1. The entry cannot log its own absence — it
+ * is the file that is gone (an upgrade moved it, a package was removed) — so the
+ * shell answers instead: one line on stderr and exit 0, because a hook host must
+ * never see a failing session teardown. What is left is a recorded reason in the
+ * host's hook log rather than a silent `h2a: not found`.
+ */
+export function hookCommandFor(event: string, entry: string | undefined): string {
+  const tail = hookTail(event);
+  if (entry === undefined) return `${hookWord} ${tail}`;
+  const argv = `${shellQuote(process.execPath)} ${shellQuote(entry)} ${tail}`;
+  const reason = shellQuote(`[h2a] enroll hook ignored: hook entry missing at ${entry}; reinstall the enroll hooks`);
+  // `if` rather than `[ -r … ] && hook || echo`: with `&&`/`||` a hook that runs
+  // and exits non-zero would also print the "missing" reason.
+  return `if [ -r ${shellQuote(entry)} ]; then ${argv}; else echo ${reason} >&2; fi`;
+}
+
+/** The argument tail (`enroll --hook claude-end`) of an event's command. */
+function hookTail(event: string): string {
+  const tail = HOOK_TAILS[event];
+  if (tail === undefined) throw new Error(`unknown hook event ${event}`);
+  return tail;
+}
+
+/**
+ * Whether a hook command is this event's enrol hook: the canonical PATH form,
+ * the legacy `remote …` form, or an installed absolute form (this installer's
+ * quoted argv, or the pre-quoting `<entry> enroll --hook claude-…` shape).
+ * Matching on the tail (not on the whole string) is what makes the migration
+ * idempotent across an entry path change or a quoting change. The tail is
+ * CONTAINED, not necessarily final: the installed command wraps the tail in the
+ * `if [ -r … ]` guard, so it ends with `>&2; fi`.
+ */
+function hookCommandMatches(event: string, command: string): boolean {
+  if (command === hookCommandFor(event, undefined)) return true;
+  if (command === LEGACY_HOOK_COMMANDS[event]) return true;
+  return command.includes(hookTail(event)) && command !== hookTail(event);
+}
 
 export function defaultClaudeSettingsPath(): string {
   return join(homedir(), ".claude", "settings.json");
@@ -341,14 +458,33 @@ type HookMatcher = {
 
 /**
  * Idempotently merge the enroll hooks into Claude Code's settings.json.
- * Duplicate detection is by command string. Unrelated hooks are kept verbatim;
- * legacy `remote enroll` hooks are replaced by one canonical `h2a enroll` hook.
- * The pre-existing file is backed up to settings.json.bak.<epoch> before the
- * first modification. A corrupt settings file ABORTS (never overwritten).
+ * Duplicate detection is by the enrol hook's SHAPE (PATH form, legacy `remote`
+ * form, or an absolute entry this installer wrote), so re-running after the
+ * entry path changed normalises instead of duplicating. Unrelated hooks are kept
+ * verbatim. The pre-existing file is backed up to settings.json.bak.<epoch>
+ * before the first modification. A corrupt settings file ABORTS (never
+ * overwritten).
+ *
+ * `entry` defaults to `resolveHookEntryPath()`: the absolute script this process
+ * runs from, so the installed hook never depends on the hook's PATH. When it
+ * cannot be resolved — or when the supplied path is not one this installer may
+ * hand to a shell — the historical `h2a …` command is kept and the reason is
+ * reported through `warn` (never written to the session's stdout).
  */
 export function installClaudeHooks(
   settingsPath: string = defaultClaudeSettingsPath(),
+  options: { readonly entry?: string | undefined; readonly warn?: (line: string) => void } = {},
 ): InstallHooksResult {
+  const resolved = "entry" in options ? options.entry : resolveHookEntryPath();
+  const warn = options.warn;
+  let entry = resolved;
+  if (entry !== undefined && !hookEntryIsSafe(entry)) {
+    warn?.(
+      `[h2a] hook entry unsafe: ${JSON.stringify(entry)} is not an absolute script path `
+      + "this installer may execute; keeping the PATH-based enrol command",
+    );
+    entry = undefined;
+  }
   let settings: Record<string, unknown> = {};
   let existed = false;
   let raw: string | undefined;
@@ -385,17 +521,24 @@ export function installClaudeHooks(
   }
   const hooks = hooksRaw as Record<string, unknown>;
 
+  if (entry === undefined && resolved === undefined) {
+    warn?.(
+      `[h2a] hook entry unresolved: process.argv[1] (${JSON.stringify(process.argv[1] ?? null)}) `
+      + "is not a readable script; keeping the PATH-based enrol command, "
+      + "which is NOT found from a hook whose PATH lacks the h2a bin directory",
+    );
+  }
   const installed: string[] = [];
   const migrated: string[] = [];
-  for (const [event, command] of HOOK_COMMANDS) {
+  for (const [event] of HOOK_COMMANDS) {
+    const command = hookCommandFor(event, entry);
     const matchers: HookMatcher[] = Array.isArray(hooks[event])
       ? (hooks[event] as HookMatcher[])
       : [];
-    const legacyCommand = LEGACY_HOOK_COMMANDS[event];
     const hasCanonical = matchers.some(
       (m) =>
         Array.isArray(m?.hooks) &&
-        m.hooks.some((h) => h?.command === command),
+        m.hooks.some((h) => typeof h?.command === "string" && hookCommandMatches(event, h.command)),
     );
     let canonicalKept = false;
     let normalised = false;
@@ -407,19 +550,16 @@ export function installClaudeHooks(
       }
       const nextHooks: HookCommand[] = [];
       for (const hook of matcher.hooks) {
-        if (hook?.command === command) {
+        if (typeof hook?.command === "string" && hookCommandMatches(event, hook.command)) {
+          // Keep ONE, normalised to the command this run would install: that is
+          // what makes a re-run after an entry-path change rewrite in place
+          // instead of adding a second hook.
           if (canonicalKept) {
             normalised = true;
             continue;
           }
           canonicalKept = true;
-          nextHooks.push(hook);
-          continue;
-        }
-        if (legacyCommand !== undefined && hook?.command === legacyCommand) {
-          normalised = true;
-          if (hasCanonical || canonicalKept) continue;
-          canonicalKept = true;
+          if (hook.command !== command) normalised = true;
           nextHooks.push({ ...hook, command });
           continue;
         }

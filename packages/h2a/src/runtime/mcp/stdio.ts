@@ -1410,6 +1410,11 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     rl.on("error", (err) => {
       void shutdownAsync().finally(() => reject(err));
     });
+    // Started once, at boot. NOT because the transport "might" need identity:
+    // a launched session registers its presence through it, so deferring the
+    // start to the first tool call left such a session invisible. The CPU cost
+    // of a queued worker is the retry SCHEDULE (see identity/backoff.ts), not
+    // the moment it starts.
     identityController?.start();
   });
 }
