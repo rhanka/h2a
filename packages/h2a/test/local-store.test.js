@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import fs, { appendFileSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import fs, { appendFileSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -256,10 +256,16 @@ test("listInstances serves repeat calls from the instance index and only re-read
   );
 
   const originalRead = fs.readFileSync;
+  const originalParse = JSON.parse;
   let fullReads = 0;
+  let jsonParses = 0;
   t.mock.method(fs, "readFileSync", function (p, ...args) {
     if (p === store.paths.instances) fullReads++;
     return Reflect.apply(originalRead, this, [p, ...args]);
+  });
+  t.mock.method(JSON, "parse", function (...args) {
+    jsonParses++;
+    return Reflect.apply(originalParse, this, args);
   });
   syncBuiltinESMExports();
   t.after(() => {
@@ -270,8 +276,10 @@ test("listInstances serves repeat calls from the instance index and only re-read
   const first = store.listInstances();
   assert.equal(first.length, 20000);
   assert.equal(fullReads, 1, "the first call warms the index from the registry");
+  assert.equal(jsonParses, 20000, "the first call parses all 20000 rows once");
   for (let i = 0; i < 5; i++) store.listInstances();
   assert.equal(fullReads, 1, `unchanged registry must be parsed once, got ${fullReads} full reads`);
+  assert.equal(jsonParses, 20000, "unchanged repeats must perform 0 additional JSON.parse calls");
 
   // An external append is visible on the very next call, without a full re-read.
   appendFileSync(store.paths.instances, JSON.stringify(makeReg("inst:appended")) + "\n", "utf8");
@@ -279,13 +287,42 @@ test("listInstances serves repeat calls from the instance index and only re-read
   assert.equal(afterAppend.length, 20001);
   assert.equal(afterAppend.at(-1)?.id, "inst:appended");
   assert.equal(fullReads, 1, "an append is tailed, not re-parsed");
+  assert.equal(jsonParses, 20001, "an append must parse only the 1 appended row");
   assert.equal(store.listInstances().length, 20001);
+  assert.equal(jsonParses, 20001, "repeat after append must perform 0 additional JSON.parse calls");
 
   // A rewrite (truncation + replacement) invalidates the cached prefix.
   writeFileSync(store.paths.instances, JSON.stringify(makeReg("inst:rewritten")) + "\n", "utf8");
   const afterRewrite = store.listInstances();
   assert.deepEqual(afterRewrite.map((r) => r.id), ["inst:rewritten"]);
   assert.equal(fullReads, 2, "a rewrite falls back to one authoritative re-read");
+
+  // Atomic renameSync replacement of the exact same byte size must invalidate by inode.
+  const sameSizeA = JSON.stringify(makeReg("inst:same-size-a")) + "\n";
+  const sameSizeB = JSON.stringify(makeReg("inst:same-size-b")) + "\n";
+  assert.equal(Buffer.byteLength(sameSizeA), Buffer.byteLength(sameSizeB));
+  writeFileSync(store.paths.instances, sameSizeA, "utf8");
+  assert.deepEqual(store.listInstances().map((r) => r.id), ["inst:same-size-a"]);
+  const beforeRenameStat = statSync(store.paths.instances, { bigint: true });
+  const sameSizeTmp = join(root, "instances-same-size.tmp");
+  writeFileSync(sameSizeTmp, sameSizeB, "utf8");
+  renameSync(sameSizeTmp, store.paths.instances);
+  const afterRenameStat = statSync(store.paths.instances, { bigint: true });
+  assert.equal(afterRenameStat.size, beforeRenameStat.size);
+  assert.notEqual(afterRenameStat.ino, beforeRenameStat.ino);
+  assert.deepEqual(store.listInstances().map((r) => r.id), ["inst:same-size-b"]);
+  assert.equal(store.findInstance("inst:same-size-b")?.id, "inst:same-size-b");
+  assert.equal(store.findInstance("inst:same-size-a"), undefined);
+
+  // Appending a duplicate id preserves full order in listInstances() while
+  // keeping the first registration as the winner in findInstance().
+  writeFileSync(store.paths.instances, JSON.stringify({ ...makeReg("inst:dup"), roles: ["AGENTS"] }) + "\n", "utf8");
+  assert.deepEqual(store.listInstances().map((r) => r.roles), [["AGENTS"]]);
+  const fullReadsBeforeDup = fullReads;
+  appendFileSync(store.paths.instances, JSON.stringify({ ...makeReg("inst:dup"), roles: ["PRINCIPAL"] }) + "\n", "utf8");
+  assert.deepEqual(store.listInstances().map((r) => r.roles), [["AGENTS"], ["PRINCIPAL"]]);
+  assert.deepEqual(store.findInstance("inst:dup")?.roles, ["AGENTS"]);
+  assert.equal(fullReads, fullReadsBeforeDup, "duplicate-id append must still use tail read");
 
   // The returned rows are copies: a caller cannot edit the cached registry,
   // including authority-bearing arrays and nested composite fields.
