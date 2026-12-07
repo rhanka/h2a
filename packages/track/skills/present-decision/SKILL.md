@@ -74,7 +74,7 @@ Owner penalty rules R1–R7 bind every dossier (`decision-dossier` skill):
 **R5** published artifacts use Focus publication (DS diagrams, selectable options, commentable anchored blocks);
 **R6** architecture cards name repo/package (`origin {repo, path}`);
 **R7** R7 zones/cards carry non-empty `kicker` and `subtitle`/`body`.
-Profiles & R6 `sentropic:diagram-intent@1`: `engram:archi@2` for architecture components/deployment (`0` steps-as-boxes), `sequence@1` for actor exchanges (never `process@1`), `state@1` for lifecycle, `erd@1` for data, `dataflow@1` for pipelines, `process@1` standalone for step workflows (`0` component boxes). Peer review audits `justification` for editorial fit.
+Profiles & R6 `sentropic:diagram-intent@1`: on `0.21.0`, use `generic@2`/`archimate@2` for architecture (with R6 repo/package origin and R7 zone `kicker`+`subtitle`); `engram:archi@2` (`0` steps-as-boxes) activates at L3 (`>= 0.22.x`). Standalone non-architecture diagrams (`0` component boxes): `sequence@1` for actor exchanges (never `process@1`), `state@1` for lifecycle, `erd@1` for data, `dataflow@1` for pipelines, `process@1` for step workflows. Peer review audits `justification` for editorial fit.
 
 Refusals block output verbatim. **R10 full-viewport proof:** capture full-viewport screenshots (never element clips) at **360, 412 and 1440 px** (light/dark, expanded/folded), proving `document.scrollingElement.scrollWidth <= window.innerWidth`, 2 equal-width cards/row in 9:16, and zero clipping. Cards never record approval.
 Read `assets/native-questions.md`, then use the native question tool after a decision dossier with a diagram; if unavailable, leave the decision pending.
