@@ -202,7 +202,12 @@ import {
   type ResolvedIdentityMessage,
   type RunMcpStdioOptions
 } from "./runtime/mcp/index.js";
-import { bridgeCentralMcpStdio, startCentralMcpServer } from "./runtime/mcp-central.js";
+import {
+  bridgeCentralMcpStdio,
+  startCentralMcpServer,
+  type CentralEvictionOptions,
+  type CentralProbeOptions
+} from "./runtime/mcp-central.js";
 import { renderK8sSidecar } from "./runtime/deploy/k8s-sidecar.js";
 import { renderK8sTenant } from "./runtime/deploy/k8s-tenant.js";
 import { remoteServerForStore, sendRemoteEnvelope } from "./runtime/remote/index.js";
@@ -2786,8 +2791,8 @@ export async function runCentralMcpServe(
     watchdogIntervalMs?: number;
     watchdogTimeoutMs?: number;
     watchdogMaxFailures?: number;
-    probeOptions?: Record<string, unknown>;
-    evictionOptions?: Record<string, unknown>;
+    probeOptions?: CentralProbeOptions;
+    evictionOptions?: CentralEvictionOptions;
     onStateChange?: (state: "ACQUIRING" | "STANDBY" | "SERVING" | "STOPPING") => void;
     /** Test seam for the supervised re-exec after a committed unmanaged handover. */
     reexec?: () => boolean;

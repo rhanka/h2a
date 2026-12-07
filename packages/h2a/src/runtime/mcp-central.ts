@@ -981,6 +981,33 @@ function createCentralApp(
   } };
 }
 
+export interface CentralLoadSample {
+  oneMinute: number;
+  cpuCount: number;
+}
+
+export interface CentralProbeOptions {
+  now?: () => number;
+  ping?: (endpoint: string, timeoutMs?: number) => Promise<{ kind: string; generation?: string }>;
+  pingTimeoutMs?: number;
+  pingAttempts?: number;
+  pingBackoffMs?: number;
+  startupGraceMs?: number;
+  loadSource?: () => CentralLoadSample | null | undefined;
+}
+
+export interface CentralEvictionOptions {
+  finalPingTimeoutMs?: number;
+  sigtermWaitMs?: number;
+  sigkillWaitMs?: number;
+  pollIntervalMs?: number;
+  ping?: (endpoint: string, timeoutMs?: number) => Promise<{ kind: string; generation?: string }>;
+  killProcess?: (pid: number, signal: NodeJS.Signals) => void;
+  writeStderr?: (line: string) => void;
+  logPath?: string | (() => string);
+  loadSource?: () => CentralLoadSample | null | undefined;
+}
+
 export interface StartCentralMcpServerOptions extends CentralMcpPathsOptions {
   root: string;
   precheck?: boolean;
@@ -1015,9 +1042,9 @@ export interface StartCentralMcpServerOptions extends CentralMcpPathsOptions {
   /** Clock for the unmanaged handover drain budget and its reported duration. */
   drainNow?: () => number;
   /** Optional probe tuning passed to probeOwnerHealth (L3 §3.1). */
-  probeOptions?: Record<string, unknown>;
+  probeOptions?: CentralProbeOptions;
   /** Optional eviction tuning passed to evictUnresponsiveOwnerLocked (L3 §3.1). */
-  evictionOptions?: Record<string, unknown>;
+  evictionOptions?: CentralEvictionOptions;
   /**
    * Unmanaged quiesce-and-swap successor: atomically replace the marker of a
    * live source that durably declared STANDBY for this handover.

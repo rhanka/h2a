@@ -634,3 +634,37 @@ test("supervised runCentralMcpServe forwards io.evictionOptions when evicting an
     f.cleanup();
   }
 });
+
+test("programmatic probe and eviction overrides are bounded by hard upper ceilings", { ...linux, timeout: 15_000 }, async () => {
+  const huge = admission.resolvePingPolicy({
+    loadSource: () => ({ oneMinute: 0, cpuCount: 4 }),
+    pingTimeoutMs: 999_999,
+    pingAttempts: 999,
+    pingBackoffMs: 999_999,
+    startupGraceMs: 999_999
+  });
+  assert.equal(huge.pingTimeoutMs, 30_000, "explicit pingTimeoutMs must be clamped at 30 s");
+  assert.equal(huge.pingAttempts, 10, "explicit pingAttempts must be clamped at 10");
+  assert.equal(huge.pingBackoffMs, 5_000, "explicit pingBackoffMs must be clamped at 5 s");
+  assert.equal(huge.startupGraceMs, 120_000, "explicit startupGraceMs must be clamped at 120 s");
+  assert.equal(huge.scaled, false);
+
+  const f = mkFixture("h2a-evict-bound-final-"), victim = spawnVictim(), seenTimeouts = [];
+  let owner;
+  try {
+    owner = await startSilentPingOwner();
+    const { frame, authority } = await mkAuthority(f);
+    const proc = admission.observeProcess(victim.pid);
+    const victimRef = { pid: victim.pid, identity: { ...frame, pid: victim.pid, startTime: proc.startTime } };
+    const doc = markerDoc({ authority, frame, victim: victimRef, generation: randomUUID(), endpoint: owner.endpoint, startedAtMs: Date.now() - 120_000 });
+    const observed = publishState(f.markerPath, doc, "marker");
+    const lock = await acquirePreclaim(authority.domain, frame, authority.lockKey, classifyDurableProcFrame);
+    try {
+      await admission.evictUnresponsiveOwnerLocked(authority, observed, {
+        finalPingTimeoutMs: 999_999,
+        ping: async (_ep, ms) => { seenTimeouts.push(ms); return { kind: "generation", generation: doc.generation }; }
+      });
+    } finally { await lock.release(); }
+    assert.deepEqual(seenTimeouts, [15_000], "explicit finalPingTimeoutMs must be clamped at 15 s");
+  } finally { await owner?.close(); await killSpawnedPid(victim.pid); f.cleanup(); }
+});

@@ -94,6 +94,20 @@ const PING_TIMEOUT_MS_PER_LOAD_CEILING = 15_000;
 const PING_BACKOFF_MS_PER_LOAD_FACTOR = 50;
 const PING_BACKOFF_MS_CEILING = 250;
 const DEFAULT_CPU_COUNT = 1;
+// Hard upper ceilings for programmatic overrides so a misconfigured caller
+// cannot stretch failover probes or signal waits indefinitely.
+const MAX_PING_TIMEOUT_MS = 30_000;
+const MAX_PING_ATTEMPTS = 10;
+const MAX_PING_BACKOFF_MS = 5_000;
+const MAX_STARTUP_GRACE_MS = 120_000;
+const MAX_FINAL_PING_TIMEOUT_MS = 15_000;
+const MAX_SIGTERM_WAIT_MS = 10_000;
+const MAX_SIGKILL_WAIT_MS = 5_000;
+const MAX_POLL_INTERVAL_MS = 1_000;
+
+function boundedInt(value, fallback, min, max) {
+  return Number.isSafeInteger(value) && value >= min ? Math.min(max, value) : fallback;
+}
 
 /** CPU count the load average is measured against (at least 1). */
 export function readCpuCount() {
@@ -131,25 +145,28 @@ export function resolvePingPolicy(options = {}) {
   const ratio = oneMinute === null ? null : oneMinute / cpuCount;
   const factor = ratio === null ? 1 : Math.max(1, ratio);
   const scaled = (value, base, ceiling) => Math.min(ceiling, Math.round(base * value));
-  const explicit = value => Number.isSafeInteger(value) && value > 0;
-  const basePingTimeoutMs = explicit(options.pingTimeoutMs) ? options.pingTimeoutMs : PING_TIMEOUT_MS_PER_LOAD_FACTOR;
-  const pingTimeoutMs = explicit(options.pingTimeoutMs)
-    ? options.pingTimeoutMs
-    : scaled(factor, PING_TIMEOUT_MS_PER_LOAD_FACTOR, PING_TIMEOUT_MS_PER_LOAD_CEILING);
-  const pingBackoffMs = Number.isSafeInteger(options.pingBackoffMs) && options.pingBackoffMs >= 0
-    ? options.pingBackoffMs
-    : scaled(factor, PING_BACKOFF_MS_PER_LOAD_FACTOR, PING_BACKOFF_MS_CEILING);
+  const hasExplicitTimeout = Number.isSafeInteger(options.pingTimeoutMs) && options.pingTimeoutMs > 0;
+  const boundedTimeout = hasExplicitTimeout ? Math.min(MAX_PING_TIMEOUT_MS, options.pingTimeoutMs) : undefined;
+  const basePingTimeoutMs = boundedTimeout ?? PING_TIMEOUT_MS_PER_LOAD_FACTOR;
+  const pingTimeoutMs = boundedTimeout
+    ?? scaled(factor, PING_TIMEOUT_MS_PER_LOAD_FACTOR, PING_TIMEOUT_MS_PER_LOAD_CEILING);
+  const pingBackoffMs = boundedInt(
+    options.pingBackoffMs,
+    scaled(factor, PING_BACKOFF_MS_PER_LOAD_FACTOR, PING_BACKOFF_MS_CEILING),
+    0,
+    MAX_PING_BACKOFF_MS
+  );
   return {
     load: ratio,
     loadavg1: oneMinute,
     cpuCount,
     loadFactor: factor,
-    scaled: !explicit(options.pingTimeoutMs),
+    scaled: !hasExplicitTimeout,
     basePingTimeoutMs,
     pingTimeoutMs,
-    pingAttempts: explicit(options.pingAttempts) ? options.pingAttempts : BASE_PING_ATTEMPTS,
+    pingAttempts: boundedInt(options.pingAttempts, BASE_PING_ATTEMPTS, 1, MAX_PING_ATTEMPTS),
     pingBackoffMs,
-    startupGraceMs: explicit(options.startupGraceMs) ? options.startupGraceMs : BASE_STARTUP_GRACE_MS
+    startupGraceMs: boundedInt(options.startupGraceMs, BASE_STARTUP_GRACE_MS, 1, MAX_STARTUP_GRACE_MS)
   };
 }
 
@@ -272,9 +289,10 @@ export async function evictUnresponsiveOwnerLocked(authority, oldMarker, options
   const policy = options.loadSource
     ? resolvePingPolicy(options)
     : (options.probePolicy ?? resolvePingPolicy(options));
-  const finalTimeoutMs = Number.isSafeInteger(finalPingTimeoutMs) && finalPingTimeoutMs > 0
-    ? finalPingTimeoutMs
-    : DEFAULT_FINAL_PING_TIMEOUT_MS;
+  const finalTimeoutMs = boundedInt(finalPingTimeoutMs, DEFAULT_FINAL_PING_TIMEOUT_MS, 1, MAX_FINAL_PING_TIMEOUT_MS);
+  const boundedSigtermWaitMs = boundedInt(sigtermWaitMs, 1_000, 1, MAX_SIGTERM_WAIT_MS);
+  const boundedSigkillWaitMs = boundedInt(sigkillWaitMs, 500, 1, MAX_SIGKILL_WAIT_MS);
+  const boundedPollIntervalMs = boundedInt(pollIntervalMs, 50, 1, MAX_POLL_INTERVAL_MS);
   const path = authority.domain.canonicalMarkerLocation;
   const stateDir = authority.stateDirectory ?? oldMarker?.value?.stateDirectory ?? dirname(path);
 
@@ -367,10 +385,10 @@ export async function evictUnresponsiveOwnerLocked(authority, oldMarker, options
   try { killProcess(targetPid, 'SIGTERM'); signal = 'SIGTERM'; }
   catch (error) { if (error?.code !== 'ESRCH') throw error; }
 
-  const termDeadline = Date.now() + sigtermWaitMs;
+  const termDeadline = Date.now() + boundedSigtermWaitMs;
   let liveness = ownerLiveness(freshMarker.value, authority.frame, authority.observe);
   while (liveness === 'alive' && Date.now() < termDeadline) {
-    await sleepMs(pollIntervalMs);
+    await sleepMs(boundedPollIntervalMs);
     liveness = ownerLiveness(freshMarker.value, authority.frame, authority.observe);
   }
 
@@ -380,8 +398,8 @@ export async function evictUnresponsiveOwnerLocked(authority, oldMarker, options
       try { killProcess(targetPid, 'SIGKILL'); signal = 'SIGKILL'; }
       catch (error) { if (error?.code !== 'ESRCH') throw error; }
     }
-    const killDeadline = Date.now() + sigkillWaitMs;
-    const killPollMs = Math.min(pollIntervalMs, 20);
+    const killDeadline = Date.now() + boundedSigkillWaitMs;
+    const killPollMs = Math.min(boundedPollIntervalMs, 20);
     liveness = ownerLiveness(freshMarker.value, authority.frame, authority.observe);
     while (liveness !== 'dead' && Date.now() < killDeadline) {
       await sleepMs(killPollMs);

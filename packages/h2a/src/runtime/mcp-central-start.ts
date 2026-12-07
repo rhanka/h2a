@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { centralMcpMarkerPath, readCentralClientMarker, readCentralMcpMarker, type CentralMcpMarker, type CentralMcpPathsOptions } from "./mcp-central-discovery.js";
 import { centralPausePath } from "./mcp-central-operator.js";
 import { canonicalCentralRoot, centralRoutingEnabled, centralSettings } from "./mcp-central-policy.js";
+import type { CentralEvictionOptions, CentralProbeOptions } from "./mcp-central.js";
 
 export function centralDaemonEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const filtered: NodeJS.ProcessEnv = {};
@@ -25,9 +26,8 @@ export async function ensureCentralForRoot(root: string, paths: CentralMcpPathsO
   onSpawn?: (child: ChildProcess) => void;
   logPath?: () => string;
   env?: NodeJS.ProcessEnv;
-  probeOptions?: { now?: () => number; pingTimeoutMs?: number; pingAttempts?: number; pingBackoffMs?: number;
-    startupGraceMs?: number; loadSource?: () => { oneMinute: number; cpuCount: number } | undefined };
-  evictionOptions?: Record<string, unknown>;
+  probeOptions?: CentralProbeOptions;
+  evictionOptions?: CentralEvictionOptions;
   scopeOptions?: { runBusctl: (args: string[], env: NodeJS.ProcessEnv) => Promise<unknown> };
 } = {}): Promise<CentralMcpMarker> {
   const { launchCentral } = await import("./handover/launch.js");
