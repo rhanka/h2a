@@ -23,7 +23,11 @@ import { LockTimeoutError, withLockSync } from "../local-files/locks.js";
 import { planCatalogueUpdate, type CatalogueProjection } from "./catalogue-plan.js";
 import { isRemoteControlEnabled, isRemoteControlKilledByEnv } from "./flag.js";
 import { parseReadyGenerationAuthority, type GenerationAuthority } from "./generation-authority.js";
-import { publishRunnerAuthority, type RunnerAuthorityStoreOptions } from "./runner-authority-store.js";
+import {
+  invalidateRunnerAuthority,
+  publishRunnerAuthority,
+  type RunnerAuthorityStoreOptions
+} from "./runner-authority-store.js";
 import { loadNodeKey, type NodeKeyOptions } from "./node-key.js";
 import {
   readRemoteControlKillFlag,
@@ -458,6 +462,8 @@ interface ActiveConnectionState {
   livenessTimer: unknown;
   killWatchdogTimer: unknown;
   syncDeadlineTimer: unknown;
+  /** Fires at the authority deadline this link is bound to (BRIEF §4, §7). */
+  authorityDeadlineTimer: unknown;
   sync: SyncConnectionState | null;
   // Catalogue streaming state for this connection generation
   catSeq: number;
@@ -618,6 +624,55 @@ export class TrunkClient {
     return typeof this.#opts.env === "function" ? this.#opts.env() : this.#opts.env;
   }
 
+  /**
+   * Where the durable runner authority lives. An explicit `authorityStore` wins;
+   * otherwise it follows the NODE KEY (`nodeKeyOptions`, or this client's own
+   * `configDir`/`env`), which is the same store the share gate and the runner
+   * lock address. It must never fall back to a bare `{}`: that resolves to the
+   * host's real `~/.config/h2a/remote-control`, where a test or a second runner
+   * would fence the operator's live authority.
+   */
+  #authorityStoreOptions(): RunnerAuthorityStoreOptions {
+    if (this.#opts.authorityStore !== undefined) return this.#opts.authorityStore;
+    const nodeKeyOptions = this.#opts.nodeKeyOptions;
+    if (nodeKeyOptions !== undefined) {
+      return {
+        ...(nodeKeyOptions.configDir !== undefined ? { configDir: nodeKeyOptions.configDir } : {}),
+        env: nodeKeyOptions.env ?? this.#resolveEnv()
+      };
+    }
+    return this.#exclusionsLocation();
+  }
+
+  /**
+   * Fence the durable authority. Every way a link stops serving — supersede,
+   * revocation, kill, auth refusal, the kill switch, a lost link or an expired
+   * authority — must leave nothing readable behind it, or lane A would authorize
+   * an effect under an authority this workstation no longer holds.
+   */
+  #fenceRunnerAuthority(): void {
+    invalidateRunnerAuthority(this.#authorityStoreOptions());
+  }
+
+  /** Stop serving when the authority this link was bound to has passed. */
+  #armAuthorityDeadline(conn: ActiveConnectionState, expiresAtMs: number): void {
+    this.#clearAuthorityDeadline(conn);
+    const delayMs = Math.max(0, expiresAtMs - this.#serverNowMs(conn));
+    conn.authorityDeadlineTimer = this.#opts.clock.setTimeout(() => {
+      conn.authorityDeadlineTimer = null;
+      if (this.#activeConn !== conn || conn.closed) return;
+      this.#fenceRunnerAuthority();
+      this.#handleConnectionLoss(conn, "authority-expired", true);
+    }, delayMs);
+  }
+
+  #clearAuthorityDeadline(conn: ActiveConnectionState): void {
+    if (conn.authorityDeadlineTimer !== null) {
+      this.#opts.clock.clearTimeout(conn.authorityDeadlineTimer);
+      conn.authorityDeadlineTimer = null;
+    }
+  }
+
   /** The opt-in store this runner reads and revokes: the same one `on`/`off` use. */
   #exclusionsLocation(): { readonly configDir?: string; readonly env: Readonly<Record<string, string | undefined>> } {
     return {
@@ -630,6 +685,8 @@ export class TrunkClient {
     const env = this.#resolveEnv();
     if (!isRemoteControlEnabled(env)) {
       this.#clearReconnectTimer();
+      // Remote control is off: nothing local may keep authorizing effects.
+      this.#fenceRunnerAuthority();
       this.#state = "disabled";
       this.#opts.terminalConsumer?.onLinkTerminated?.({ cause: "disabled", at: this.#opts.clock.now() });
       return { ok: false, reason: "remote-control-disabled" };
@@ -643,6 +700,7 @@ export class TrunkClient {
       this.#persistStatus({ state: "killed", reason: "killed-by-env", updatedAt: at });
       this.#emitAudit({ kind: "kill-switch-env", reason: "killed-by-env" });
       this.#emitLinkEvent({ kind: "killed", at, reason: "killed-by-env" });
+      this.#fenceRunnerAuthority();
       this.#opts.terminalConsumer?.onLinkTerminated?.({ cause: "killed", at });
       return { ok: false, reason: "killed-by-env" };
     }
@@ -654,6 +712,7 @@ export class TrunkClient {
       this.#persistStatus({ state: "killed", reason: "killed", updatedAt: at });
       this.#emitAudit({ kind: "kill-switch-file", reason: "killed" });
       this.#emitLinkEvent({ kind: "killed", at, reason: "killed" });
+      this.#fenceRunnerAuthority();
       this.#opts.terminalConsumer?.onLinkTerminated?.({ cause: "killed", at });
       return { ok: false, reason: "killed" };
     }
@@ -732,6 +791,7 @@ export class TrunkClient {
       livenessTimer: null,
       killWatchdogTimer: null,
       syncDeadlineTimer: null,
+      authorityDeadlineTimer: null,
       sync: null,
       catSeq: 0,
       delivered: null,
@@ -952,6 +1012,9 @@ export class TrunkClient {
       const at = this.#opts.clock.now();
       this.#terminalStopped = true;
       this.#clearReconnectTimer();
+      // The broker no longer accepts this workstation's authority: fence the
+      // durable authority so nothing local keeps authorizing effects for it.
+      this.#fenceRunnerAuthority();
       this.#state = "auth-refused";
       this.#persistStatus({
         state: "auth-refused",
@@ -980,15 +1043,24 @@ export class TrunkClient {
     conn.authority = parse.authority;
     // The durable authority lane A checks at the native boundary must speak the
     // same identity this link was just bound to; until `ready` arrives the
-    // runner record only carries the pending placeholder.
-    publishRunnerAuthority({
-      ...this.#opts.authorityStore,
+    // runner record only carries the pending placeholder. A record the boundary
+    // cannot read is a refusal, not a link that merely logs and runs on.
+    const boundExpiresAtMs = Math.min(parse.authority.authorityExpiresAtMs, parse.hardExpiresAtMs);
+    const published = publishRunnerAuthority({
+      ...this.#authorityStoreOptions(),
       brokerGeneration: parse.authority.brokerGeneration,
       bootId: parse.authority.bootId,
       trunkId: parse.authority.trunkId,
-      authorityExpiresAtMs: Math.min(parse.authority.authorityExpiresAtMs, parse.hardExpiresAtMs),
+      authorityExpiresAtMs: boundExpiresAtMs,
       now: () => this.#opts.clock.now()
     });
+    if (published.state !== "valid") {
+      this.#closeProtocolError(conn, published.reason);
+      return;
+    }
+    // The link may not outlive the authority it was bound to: the deadline the
+    // broker stamped is a bound on serving, not a hint.
+    this.#armAuthorityDeadline(conn, boundExpiresAtMs);
     conn.credit = new TrunkCreditManager({
       maxWindowRecords: MAX_CREDIT_WINDOW_RECORDS,
       maxWindowBytes: MAX_CREDIT_WINDOW_BYTES
@@ -1711,12 +1783,17 @@ export class TrunkClient {
       conn.killWatchdogTimer = null;
     }
     this.#clearSyncDeadline(conn);
+    this.#clearAuthorityDeadline(conn);
     this.#stopIdleLiveness(conn);
   }
 
   #handleTerminalCause(conn: ActiveConnectionState, state: "superseded" | "revoked" | "killed" | "stopped", reason: string): void {
     this.#terminalStopped = true;
     this.#clearReconnectTimer();
+    // Every terminal cause ends this runner's authority: a superseded link
+    // serves another runner's trunk now, a revoked or killed one must never act
+    // again. Fence before the teardown so no effect races the removal.
+    this.#fenceRunnerAuthority();
 
     // BRIEF r4 §9: commit the durable flag, then the deny, and answer `bye`
     // only once both are confirmed. A failure at either step sends nothing:
@@ -1785,6 +1862,13 @@ export class TrunkClient {
     if (conn.closed) return;
     conn.closed = true;
     this.#clearConnectionTimers(conn);
+    // A link that was bound to an authority leaves nothing readable behind it,
+    // whichever way it ended: superseded, revoked, killed, auth-refused, the
+    // kill switch, or a lost transport. The next `ready` republishes.
+    if (conn.authority !== null) {
+      this.#fenceRunnerAuthority();
+      conn.authority = null;
+    }
 
     if (conn.watching) {
       conn.watching = false;
