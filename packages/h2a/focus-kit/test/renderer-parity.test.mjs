@@ -94,7 +94,7 @@ test('the shipped page and validator refuse a badly ordered dossier', async () =
   const digest = name => createHash('sha256').update(readFileSync(new URL(`../${name}`, import.meta.url))).digest('hex');
   assert.equal(manifest.validator, digest('validator.mjs'), 'the shipped validator is in phase with its manifest');
   assert.equal(manifest.html, digest('renderer.html'), 'the shipped page is in phase with its manifest');
-  assert.ok(readFileSync(new URL('../renderer.html', import.meta.url), 'utf8').includes('diagram_architecture_required'),
+  assert.ok(readFileSync(new URL('../renderer.html', import.meta.url), 'utf8').includes('archi_intent_invalid'),
     'the shipped page carries the diagram rules');
 
   // Same fictitious dossier as the corpus, with the architecture diagram moved after the question.
