@@ -165,8 +165,12 @@ test("a worker cancelled by its parent's death releases the identity fence", { t
     child.on('message', (m) => {
       if (m && (m.kind === 'identity_resolved' || m.kind === 'identity_error')) process.send({ kind: 'settled', m });
       // Forwarded so the test can wait for the worker to actually PARK on the
-      // fence instead of sleeping a fixed window and hoping it got there.
+      // fence instead of sleeping a fixed window and hoping it got there. The
+      // structured blocker is what PROVES the park: the fence_wait PHASE alone
+      // is only the LAST phase transition, and the worker re-enters the fence
+      // wait on every backoff round without announcing that it is back.
       if (m && m.kind === 'identity_phase') process.send({ kind: 'phase', m });
+      if (m && m.kind === 'identity_observation') process.send({ kind: 'blocker', m });
     });
     process.stdout.write(child.pid + '\\n');
   `;
@@ -199,12 +203,26 @@ test("a worker cancelled by its parent's death releases the identity fence", { t
   assert.equal(fenceIsFiled(dir), true, "the fence is filed while we hold it");
 
   // The worker cannot get past the fence we hold, so it waits — and while it
-  // waits it holds nothing. Wait for the `fence_wait` phase the worker itself
-  // reports, not for a fixed wall-clock window: on a loaded box the parent can
-  // take longer than the worker's idle-exit window to forward the request, and
-  // a sleep would then assert liveness of a worker that never got the request.
+  // waits it holds nothing. What we wait for is the CONTENTION the worker
+  // reports (`identity_observation` carrying a `holder-live` LOCK), not the
+  // phase transition: the fence_wait PHASE is only the LAST transition, and the
+  // wait loop re-reads the fence on every backoff round without announcing that
+  // it is back. A parent stalled long enough on a loaded box to miss that one
+  // announcement leaves this assertion waiting on a `fence_wait` nobody resends,
+  // which is exactly how this case failed on node-shard 0. The observation is
+  // re-emitted every round on the same IPC channel, so it is the park itself,
+  // and no fixed wall-clock sleep is involved.
   let parked = false;
-  parent.on("message", (m) => { if (m && m.kind === "phase" && m.m.phase === "fence_wait") parked = true; });
+  parent.on("message", (m) => {
+    if (!m || m.kind !== "blocker") return;
+    // A `holder-live` LOCK names the pid that holds the generation the worker
+    // queued behind: only OUR pid is the park this case measures — a fence
+    // record read before our own acquisition is not.
+    const blocker = m.m?.diagnostic;
+    if (blocker?.blockerType !== "LOCK" || blocker?.reasonCode !== "holder-live") return;
+    if (String(blocker.pid) !== String(process.pid)) return;
+    parked = true;
+  });
   parent.send({
     kind: "request",
     request: {
