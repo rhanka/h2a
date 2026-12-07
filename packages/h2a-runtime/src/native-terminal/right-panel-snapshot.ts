@@ -50,7 +50,7 @@ import {
   type RemoteCliConfig,
 } from "../config.js";
 import type { HostViewSnapshot } from "../launch-layout.js";
-import { readBootId } from "../proc-identity.js";
+import { readBootId, readBootTimeMs, recordedUnderAnotherBoot } from "../proc-identity.js";
 import {
   isConversationStoppedByOwner,
   isEntryStoppedByOwner,
@@ -1112,6 +1112,7 @@ async function readPresenceWorkRecords(
   env: NodeJS.ProcessEnv,
   signal?: AbortSignal,
   currentBootId: string | undefined = readBootId(),
+  currentBootTimeMs: number | undefined = readBootTimeMs(),
 ): Promise<{ records: PresenceWorkRecord[]; degraded: boolean; known: boolean }> {
   if (!h2aRoot || !existsSync(h2aRoot)) {
     return { records: [], degraded: false, known: false };
@@ -1186,17 +1187,23 @@ async function readPresenceWorkRecords(
             }
             if (raw.state === "closed" || raw.state === "expired") continue;
             if (nowMs - heartbeatMs > expiryMs) continue;
-            // A record written during ANOTHER boot describes a process that
-            // ended at the reboot (or was killed before it): its pid may since
-            // have been recycled, so `pidAlive` proves nothing here. Such a
-            // record is CLOSED, not live, whatever its heartbeat says.
-            if (
-              currentBootId !== undefined &&
-              typeof raw.bootId === "string" &&
-              raw.bootId.length > 0 &&
-              raw.bootId !== currentBootId
-            ) {
-              continue;
+            // A local record written during ANOTHER boot describes a process that
+            // ended at the reboot: its pid may since have been recycled. Mirrored
+            // records carry the origin's bootId and clock and are exempt; malformed
+            // stamps never prove death; pre-rc.16 records without bootId fall back
+            // to heartbeat/startedAt against system boot time (same clock epoch only).
+            if (!raw.mirroredAt) {
+              if (typeof raw.bootId === "string" && raw.bootId.length > 0) {
+                if (recordedUnderAnotherBoot(raw.bootId, currentBootId)) continue;
+              } else if (
+                currentBootTimeMs !== undefined &&
+                currentBootTimeMs > 0 &&
+                nowMs >= currentBootTimeMs
+              ) {
+                const startedMs = typeof raw.startedAt === "string" ? Date.parse(raw.startedAt) : Number.NaN;
+                const observedMs = Number.isFinite(heartbeatMs) && heartbeatMs > 0 ? heartbeatMs : startedMs;
+                if (Number.isFinite(observedMs) && observedMs > 0 && observedMs < currentBootTimeMs) continue;
+              }
             }
             if (
               !raw.mirroredAt &&
@@ -3378,6 +3385,7 @@ export async function buildLiveRightPanelSnapshot(
   // process that ended at the reboot and must read as closed/interrupted, never
   // as live and never as a manual stop the owner never asked for.
   const currentBootId = readBootId();
+  const currentBootTimeMs = readBootTimeMs();
   let degraded = false;
 
   let config: RemoteCliConfig | undefined = opts.config;
@@ -3452,7 +3460,7 @@ export async function buildLiveRightPanelSnapshot(
           }
         }
         const h2aRootConsult = resolvePanelH2aRoot(home, opts.h2aRoot ?? env.H2A_ROOT);
-        const consultPresence = await readPresenceWorkRecords(h2aRootConsult, nowMs, env, opts.signal);
+        const consultPresence = await readPresenceWorkRecords(h2aRootConsult, nowMs, env, opts.signal, currentBootId, currentBootTimeMs);
         if (consultPresence.degraded) degraded = true;
         const consultRoles = resolveRoleMaps({
           h2aRoot: h2aRootConsult,
@@ -4191,7 +4199,7 @@ export async function buildLiveRightPanelSnapshot(
     ).filter(isRestorableDiscoveredSession);
 
     const h2aRoot = resolvePanelH2aRoot(home, opts.h2aRoot ?? env.H2A_ROOT);
-    const presence = await readPresenceWorkRecords(h2aRoot, nowMs, env, opts.signal, currentBootId);
+    const presence = await readPresenceWorkRecords(h2aRoot, nowMs, env, opts.signal, currentBootId, currentBootTimeMs);
     if (presence.degraded) degraded = true;
     const roleMaps = resolveRoleMaps({
       h2aRoot,
