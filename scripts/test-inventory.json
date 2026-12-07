@@ -1282,5 +1282,6 @@
   "packages/track/src/wp-active-roster.test.ts": [],
   "packages/track/src/wp-codes-golden.test.ts": [],
   "packages/h2a/test/h2a-run-authorization-order.test.js": [],
-  "packages/h2a/test/session-open-workspace-binding.test.js": []
+  "packages/h2a/test/session-open-workspace-binding.test.js": [],
+  "packages/h2a/test/bridge-reregister-presence.test.js": []
 }
