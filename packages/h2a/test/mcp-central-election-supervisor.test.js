@@ -344,6 +344,12 @@ test("T3.1a: SIGSTOP central with 1 pending op and 15,500 files is evicted (< 7s
       "dead",
       "SIGSTOP central #1 must be proven dead after eviction"
     );
+    const launchLog = readFileSync(join(f.stateDir, "mcp-central.log"), "utf8");
+    assert.match(
+      launchLog,
+      new RegExp(`evicted unresponsive owner pid=${child1.pid} .*signal=SIGKILL`),
+      `launch path eviction must be logged in mcp-central.log, got: ${JSON.stringify(launchLog)}`
+    );
 
     const marker2 = JSON.parse(readFileSync(f.markerPath, "utf8"));
     spawnedPids.add(marker2.pid);
@@ -612,7 +618,7 @@ test("T3.1b: eviction guards refuse active transactions (BARRIER/FROZEN/SUCCESSO
   }
 });
 
-test("T3.1c: evicting an unresponsive owner records the eviction in mcp-central.log, not only stderr", { ...linux, timeout: 30_000 }, async () => {
+test("T3.1c: evicting an unresponsive owner records the eviction in mcp-central.log, not only stderr", { ...linux, timeout: 30_000 }, async (t) => {
   const f = mkFixture("h2a-l3-t31c-");
   const spawnedPids = new Set();
   try {
@@ -679,6 +685,12 @@ test("T3.1c: evicting an unresponsive owner records the eviction in mcp-central.
 
     const logFile = join(authority.stateDirectory, "mcp-central.log");
     assert.equal(existsSync(logFile), false, "the eviction is the first writer of the central log");
+    let stderrCaptured = "";
+    const origStderrWrite = process.stderr.write.bind(process.stderr);
+    t.mock.method(process.stderr, "write", (chunk, ...rest) => {
+      stderrCaptured += String(chunk);
+      return origStderrWrite(chunk, ...rest);
+    });
     const lock = await acquirePreclaim(authority.domain, frame, authority.lockKey, classifyDurableProcFrame);
     try {
       // No logPath: the launch path must default to the central's own log.
@@ -694,8 +706,9 @@ test("T3.1c: evicting an unresponsive owner records the eviction in mcp-central.
 
     assert.equal(existsSync(logFile), true, "eviction must open mcp-central.log");
     const log = readFileSync(logFile, "utf8");
-    assert.match(log, new RegExp(`evicted unresponsive owner pid=${victim.pid}`), `log must record the eviction, got: ${JSON.stringify(log)}`);
-    assert.match(log, /signal=SIGTERM/, "the record names the signal that was sent to the owner");
+    const expectedLine = new RegExp(`evicted unresponsive owner pid=${victim.pid} .*signal=SIGTERM`);
+    assert.match(log, expectedLine, `log must record the eviction, got: ${JSON.stringify(log)}`);
+    assert.match(stderrCaptured, expectedLine, `stderr must also record the eviction, got: ${JSON.stringify(stderrCaptured)}`);
   } finally {
     for (const pid of spawnedPids) await killSpawnedPid(pid);
     f.cleanup();
@@ -942,6 +955,12 @@ test("T3.3a: --supervised state machine enters STANDBY on healthy central, takes
     while (!states.includes("SERVING") && Date.now() < srvDeadline) await delay(50);
     assert.ok(states.includes("SERVING"), `expected SERVING takeover after SIGSTOP, states=${JSON.stringify(states)} stderr=${stderr}`);
     assert.equal(admission.ownerLiveness(marker1, admission.currentIdentity()), "dead", "old SIGSTOP central must be evicted");
+    const admissionLog = readFileSync(join(f.stateDir, "mcp-central.log"), "utf8");
+    assert.match(
+      admissionLog,
+      new RegExp(`evicted unresponsive owner pid=${child1.pid} .*signal=SIGKILL`),
+      `admission eviction must be logged in mcp-central.log, got: ${JSON.stringify(admissionLog)}`
+    );
 
     const marker2 = JSON.parse(readFileSync(f.markerPath, "utf8"));
     assert.notEqual(marker2.generation, marker1.generation);
