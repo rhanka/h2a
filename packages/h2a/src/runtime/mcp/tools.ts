@@ -111,7 +111,8 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
     description:
       "Report this MCP server's identity readiness. A live MCP connection does NOT mean the " +
       "identity is ready: initialize / tools/list answer immediately while the shared identity is " +
-      "acquired asynchronously. Returns one of { state:'identity_disabled' } | " +
+      "acquired asynchronously. Returns one of { state:'identity_disabled' } (with " +
+      "reason:'identity_worker_off' when H2A_IDENTITY_WORKER=off switched the worker off) | " +
       "{ state:'identity_pending', attemptId, elapsedMs, timeoutMs:20000 } | " +
       "{ state:'identity_ready', attemptId, instance, sessionId, signingAvailable } | " +
       "{ state:'identity_failed', attemptId, cause, message, retryable, elapsedMs }. " +
