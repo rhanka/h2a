@@ -767,8 +767,9 @@ describe.skipIf(process.platform !== "linux")("native terminal host process", ()
     2 * SPAWN_TERMINATION_GRACE_MS +
     1_000;
 
-  // FLAKY quarantine 2026-12-07, expires 2026-12-21 (ticket: FLAKY-sweep 2026-12-07):
-  // host-death/reaping timing flakes on loaded runners; tracked in scripts/test-skip-exceptions.json.
+  // FLAKY quarantine 2026-12-07, expires 2026-12-21 (ticket: https://github.com/rhanka/h2a/issues/719):
+  // host-death/reaping timing flakes on loaded runners (measured run 45533019678 h2a-runtime job
+  // 138943641965 failed, rerun job 138947530848 green); tracked in scripts/test-skip-exceptions.json.
   it.skip("should kill a signal-resistant PTY tree after hard host death and forced host reaping", async () => {
     const directory = await mkdtemp(join(tmpdir(), "n-"));
     directories.add(directory);
