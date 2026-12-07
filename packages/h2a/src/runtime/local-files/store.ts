@@ -766,7 +766,25 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
   let instanceIndex: InstanceIndexCache | undefined;
 
   function cloneInstance(reg: H2AActorRegistration): H2AActorRegistration {
-    return { ...reg, roles: [...reg.roles], scopes: [...reg.scopes] };
+    return {
+      ...reg,
+      roles: [...reg.roles],
+      scopes: [...reg.scopes],
+      capabilities: Array.isArray(reg.capabilities) ? [...reg.capabilities] : reg.capabilities,
+      endpoints: Array.isArray(reg.endpoints)
+        ? reg.endpoints.map((e) => (e && typeof e === "object" ? { ...e } : e))
+        : reg.endpoints,
+      publicKeys: Array.isArray(reg.publicKeys) ? [...reg.publicKeys] : reg.publicKeys,
+      acceptedPolicies: Array.isArray(reg.acceptedPolicies)
+        ? [...reg.acceptedPolicies]
+        : reg.acceptedPolicies,
+      ...(Array.isArray(reg.declaredCapabilities)
+        ? { declaredCapabilities: [...reg.declaredCapabilities] }
+        : {}),
+      ...(reg.workspace && typeof reg.workspace === "object"
+        ? { workspace: { ...reg.workspace } }
+        : {})
+    };
   }
 
   function normalizeInstance(reg: H2AActorRegistration): H2AActorRegistration {

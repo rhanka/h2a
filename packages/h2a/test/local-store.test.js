@@ -287,11 +287,48 @@ test("listInstances serves repeat calls from the instance index and only re-read
   assert.deepEqual(afterRewrite.map((r) => r.id), ["inst:rewritten"]);
   assert.equal(fullReads, 2, "a rewrite falls back to one authoritative re-read");
 
-  // The returned rows are copies: a caller cannot edit the cached registry.
-  afterRewrite[0].roles.push("HACKED");
-  afterRewrite.length = 0;
-  assert.deepEqual(store.listInstances()[0].roles, ["AGENTS"]);
-  assert.deepEqual(store.listInstances().map((r) => r.id), ["inst:rewritten"]);
+  // The returned rows are copies: a caller cannot edit the cached registry,
+  // including authority-bearing arrays and nested composite fields.
+  const richReg = {
+    ...makeReg("inst:rich"),
+    capabilities: ["negotiate"],
+    declaredCapabilities: ["display:a"],
+    endpoints: [{ kind: "local-files", uri: "file:///orig" }],
+    publicKeys: ["pem-orig"],
+    acceptedPolicies: ["pol-orig"],
+    workspace: { id: "ws:1", path: "/orig" }
+  };
+  writeFileSync(store.paths.instances, JSON.stringify(richReg) + "\n", "utf8");
+  const listed = store.listInstances();
+  listed[0].roles.push("HACKED");
+  listed[0].scopes.push("scope:hacked");
+  listed[0].capabilities.push("admin");
+  listed[0].declaredCapabilities.push("display:hacked");
+  listed[0].endpoints[0].uri = "file:///hacked";
+  listed[0].endpoints.push({ kind: "remote", uri: "https://evil" });
+  listed[0].publicKeys.push("pem-hacked");
+  listed[0].acceptedPolicies.push("pol-hacked");
+  listed[0].workspace.path = "/hacked";
+  listed.length = 0;
+
+  const found = store.findInstance("inst:rich");
+  assert.deepEqual(found.roles, ["AGENTS"]);
+  assert.deepEqual(found.scopes, ["scope:default"]);
+  assert.deepEqual(found.capabilities, ["negotiate"]);
+  assert.deepEqual(found.declaredCapabilities, ["display:a"]);
+  assert.deepEqual(found.endpoints, [{ kind: "local-files", uri: "file:///orig" }]);
+  assert.deepEqual(found.publicKeys, ["pem-orig"]);
+  assert.deepEqual(found.acceptedPolicies, ["pol-orig"]);
+  assert.deepEqual(found.workspace, { id: "ws:1", path: "/orig" });
+  assert.deepEqual(store.listInstanceKeys("inst:rich"), ["pem-orig"]);
+
+  found.capabilities.push("from-find");
+  found.publicKeys.push("pem-from-find");
+  found.endpoints[0].uri = "file:///from-find";
+  assert.deepEqual(store.listInstances()[0].capabilities, ["negotiate"]);
+  assert.deepEqual(store.listInstances()[0].publicKeys, ["pem-orig"]);
+  assert.deepEqual(store.listInstances()[0].endpoints, [{ kind: "local-files", uri: "file:///orig" }]);
+  assert.deepEqual(store.listInstanceKeys("inst:rich"), ["pem-orig"]);
 
   // A deleted registry has no cached view left: the store reports no instances
   // and a registry re-created afterwards is read back, not shadowed.
