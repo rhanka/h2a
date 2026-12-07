@@ -301,4 +301,27 @@ test("listInstances serves repeat calls from the instance index and only re-read
   writeFileSync(store.paths.instances, JSON.stringify(makeReg("inst:recreated")) + "\n", "utf8");
   assert.deepEqual(store.listInstances().map((r) => r.id), ["inst:recreated"]);
   assert.equal(store.findInstance("inst:recreated")?.id, "inst:recreated");
+
+  // An uncached read (e.g. a file without a trailing newline, or a torn read)
+  // must still populate byId so findInstance agrees with listInstances.
+  writeFileSync(store.paths.instances, JSON.stringify(makeReg("inst:no-newline")), "utf8");
+  assert.deepEqual(store.listInstances().map((r) => r.id), ["inst:no-newline"]);
+  assert.equal(store.findInstance("inst:no-newline")?.id, "inst:no-newline");
+
+  // A malformed tail append must not partially mutate the cached rows before failing.
+  writeFileSync(store.paths.instances, JSON.stringify(makeReg("inst:base")) + "\n", "utf8");
+  assert.deepEqual(store.listInstances().map((r) => r.id), ["inst:base"]);
+  appendFileSync(
+    store.paths.instances,
+    JSON.stringify(makeReg("inst:good-before-bad")) + "\n{not-json\n",
+    "utf8"
+  );
+  assert.throws(() => store.listInstances(), SyntaxError);
+  // Fixing the file back to base+good must not produce duplicate rows from the failed tail.
+  writeFileSync(
+    store.paths.instances,
+    JSON.stringify(makeReg("inst:base")) + "\n" + JSON.stringify(makeReg("inst:good-before-bad")) + "\n",
+    "utf8"
+  );
+  assert.deepEqual(store.listInstances().map((r) => r.id), ["inst:base", "inst:good-before-bad"]);
 });
