@@ -6684,13 +6684,14 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             throw error;
           }
         }
-        // The native start reports the AGENT pid running in the pty; the tmux
-        // twin has none (enrollFromRun stamps it from its own pane).
+        // The native start REPORTS the pty leader, which is the launch wrapper —
+        // never the agent (`nativeAgentPid`). The tmux twin has no pid at all
+        // (enrollFromRun stamps it from its own pane).
         let resumedAgentPid: number | undefined;
         const { name } =
           resumeHost === "native"
             ? ((nativeStart) => {
-                resumedAgentPid = nativeStart.pid;
+                resumedAgentPid = nativeStart.agentPid;
                 return nativeStart;
               })(startNativeSession(
                 profile,
@@ -9967,7 +9968,9 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                   slug: candidate.id,
                   tmuxSession: respawned.name,
                   hostKind: "local-native",
-                  pid: respawned.pid,
+                  // The leader is the launch wrapper; only a proven agent pid is
+                  // ever recorded (see nativeAgentPid).
+                  ...(respawned.agentPid !== undefined ? { pid: respawned.agentPid } : {}),
                   cwd: candidate.cwd,
                   sessionClass: candidate.sessionClass ?? "human",
                   ...(candidate.convId !== undefined
@@ -10018,7 +10021,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                   slug: candidate.id,
                   tmuxSession: relaunched.name,
                   hostKind: "local-native",
-                  pid: relaunched.pid,
+                  ...(relaunched.agentPid !== undefined ? { pid: relaunched.agentPid } : {}),
                   cwd: candidate.cwd,
                   sessionClass: candidate.sessionClass ?? "human",
                   ...(candidate.convId !== undefined
@@ -10241,7 +10244,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             slug,
             tmuxSession: relaunched.name,
             hostKind: "local-native",
-            ...(relaunched.pid !== undefined ? { pid: relaunched.pid } : {}),
+            // Only a proven AGENT pid is recorded; the leader is the wrapper.
+            ...(relaunched.agentPid !== undefined ? { pid: relaunched.agentPid } : {}),
             cwd: nativeEntry.cwd,
             sessionClass: nativeEntry.sessionClass ?? "human",
             // No new CLI choice here: preserve the recorded pin verbatim so a

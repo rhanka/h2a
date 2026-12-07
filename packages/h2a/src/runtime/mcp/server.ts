@@ -129,6 +129,13 @@ export interface CreateMcpServerOptions {
   workspaceRoot?: string;
   /** Test seam for the canonical h2a run subprocess bridge. */
   runExecutor?: H2aRunExecutor;
+  /**
+   * Diagnostic sink for a launch whose server-side completion failed (for
+   * example after the operation was fenced). The stdio transport routes it to
+   * stderr; it only ever receives the launch id, a bounded cause and the
+   * fenced flag, never a prompt or a credential.
+   */
+  onCompletionError?: (info: { launchId: string; cause: string; fenced: boolean }) => void;
   /** Trusted context of this MCP sidecar, read only when a launch occurs. */
   delegationContext?: () => H2aRunDelegation | undefined;
   /** Hermetic trust and hook adapters for the subcontractor harness. */
@@ -539,7 +546,8 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       ? (typeof options.participant.completeLaunchAsync === "function"
           ? options.participant.completeLaunchAsync(request, result, (eventId: string) => recordMcpRunDelegationAsync(store.paths.root, result, request.delegation, eventId))
           : options.participant.completeLaunch(request, result, (eventId: string) => recordMcpRunDelegation(store.paths.root, result, request.delegation, eventId)))
-      : recordMcpRunDelegation(store.paths.root, result, request.delegation));
+      : recordMcpRunDelegation(store.paths.root, result, request.delegation),
+    options.onCompletionError);
 
   const workspaceRoot = options.workspaceRoot ?? process.cwd();
   const subcontractorOptions: SubcontractorOptions = {

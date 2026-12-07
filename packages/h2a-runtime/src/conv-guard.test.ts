@@ -37,13 +37,18 @@ function writeRegistry(entries: RegistryEntry[]): void {
 }
 
 it.each([false, true, "unknown"] as const)("should preserve a supplied native liveness verdict of %s in the run guard", async verdict => {
-  // Legacy row: a pid with no start-time anchor cannot be proven either way,
-  // so the injected HOST probe still decides.
+  // Legacy row: a pid with no start-time anchor cannot be PROVEN either way, so
+  // the injected HOST probe still decides whether the row survives at all — but
+  // only a positive verdict about the AGENT pid may refuse a relaunch. A host
+  // that is alive (or unprovable) with no agent proof is a warning: refusing on
+  // it is the empty-pty false positive this guard exists to avoid.
   writeRegistry([entry({ kind: "local-native", convId: "native-conversation", tmuxSession: "h2a-native", pid: 424242 })]);
   const nativeSessionLiveness = vi.fn(() => verdict);
   expect(await guardConvWriters({ convId: "native-conversation", cwd: "/project", registryPath: regPath,
-    pidAlive: () => true, nativeSessionLiveness })).toBe(verdict === false);
+    pidAlive: () => true, nativeSessionLiveness })).toBe(true);
   expect(nativeSessionLiveness).toHaveBeenCalledExactlyOnceWith("h2a-native");
+  // A PROVEN DEATH leaves nothing to warn about; the other two warn and proceed.
+  if (verdict !== false) expect(stderr.mock.calls.flat().join("")).toContain("h2a-native");
 });
 
 const NOW = "2026-06-07T10:00:00.000Z";
@@ -72,12 +77,12 @@ describe("convOwners — a native row is its AGENT pid, not its pty host", () =>
   const row = (over: Partial<RegistryEntry> = {}) =>
     writeRegistry([
       entry({
-        id: "kvm",
-        label: "kvm",
+        id: "agent-a",
+        label: "agent-a",
         kind: "local-native",
         convId: "conv-1",
-        tmuxSession: "h2a-kvm",
-        pid: 3990933,
+        tmuxSession: "h2a-agent-a",
+        pid: 424242,
         pidStartTime: agentStart,
         pidBootId: "boot-a",
         ...over,
@@ -91,8 +96,8 @@ describe("convOwners — a native row is its AGENT pid, not its pty host", () =>
     registryPath: regPath,
     // The pty host is alive: it hosts an EMPTY shell after the agent died.
     nativeSessionLiveness: () => true as const,
-    pidAlive: (pid: number) => pid === 3990933,
-    processStartTime: (pid: number) => (pid === 3990933 ? agentStart : undefined),
+    pidAlive: (pid: number) => pid === 424242,
+    processStartTime: (pid: number) => (pid === 424242 ? agentStart : undefined),
     bootId: "boot-a",
     ...over,
   });
@@ -119,8 +124,8 @@ describe("convOwners — a native row is its AGENT pid, not its pty host", () =>
     row();
     const owners = convOwners("conv-1", probes());
     expect(owners).toHaveLength(1);
-    expect(owners[0]).toMatchObject({ where: "local", label: "kvm" });
-    expect(owners[0]!.detail).toContain("pid 3990933");
+    expect(owners[0]).toMatchObject({ where: "local", label: "agent-a" });
+    expect(owners[0]!.detail).toContain("pid 424242");
     expect(owners[0]!.suspect).toBeUndefined();
   });
 
@@ -131,13 +136,46 @@ describe("convOwners — a native row is its AGENT pid, not its pty host", () =>
     expect(owners[0]!.suspect).toBe(true);
   });
 
-  it("should keep the host probe for a legacy pid with no start-time anchor", () => {
-    // A pid without its start-time cannot be told apart from a recycled one:
-    // it neither refuses on the pid nor silently disappears.
+  it("should keep the host probe for a legacy pid with no start-time anchor, as a SUSPECT", () => {
+    // A pid without its start-time cannot be told apart from a recycled one, so
+    // the host probe decides — and a host probe can only ever reach "the pty is
+    // alive", which is exactly the empty shell that outlived its agent. Carrying
+    // `e.pid` must not upgrade that into a proven writer.
     row({ pidStartTime: undefined, pidBootId: undefined });
     const owners = convOwners("conv-1", probes());
     expect(owners).toHaveLength(1);
-    expect(owners[0]!.detail).toContain("pid 3990933");
+    expect(owners[0]!.detail).toContain("pid 424242");
+    expect(owners[0]!.suspect).toBe(true);
+  });
+
+  it("should treat an unreadable start-time as a SUSPECT, never a hard writer", () => {
+    // `unknown` means "cannot prove": the host is alive, but nothing proves the
+    // AGENT behind the recorded pid is. A hard refusal here demands --force for
+    // a session that may be perfectly free.
+    row();
+    const owners = convOwners("conv-1", probes({ processStartTime: () => undefined }));
+    expect(owners).toHaveLength(1);
+    expect(owners[0]!.suspect).toBe(true);
+  });
+
+  it("should treat a row from another boot as dead, never a writer", () => {
+    // Nothing survives a reboot: a row recorded under another boot names a pid
+    // the boot ended, so the pid is never trusted (and the host it named is gone
+    // with it).
+    row();
+    const owners = convOwners("conv-1", probes({ bootId: "previous-boot" }));
+    expect(owners).toEqual([]);
+  });
+
+  it("should only PROVE a writer on a positive agent-pid verdict, not on the host fallback", () => {
+    // proven == the guard refuses. A dead agent behind a live pty host (an
+    // empty shell, the B3 false positive) must warn, never refuse.
+    row({ pidAlive: undefined } as Partial<RegistryEntry>);
+    const deadAgent = convOwners("conv-1", probes({ pidAlive: () => false }));
+    expect(deadAgent).toEqual([]);
+    const recycled = convOwners("conv-1", probes({ processStartTime: () => agentStart + 99 }));
+    expect(recycled).toEqual([]);
+    expect(convOwners("conv-1", probes())![0]!.suspect).toBeUndefined();
   });
 });
 
@@ -212,6 +250,44 @@ describe("convOwners", () => {
     expect(owners).toHaveLength(1);
     expect(owners[0]).toMatchObject({ where: "local" });
     expect(owners[0]!.detail).toContain("pid 4242");
+    expect(owners[0]!.suspect).toBeUndefined();
+  });
+
+  it("refuses in guardConvWriters on a live plain-terminal local session with a pid", async () => {
+    writeRegistry([
+      entry({
+        id: "uuid-claude-hard",
+        kind: "local",
+        convId: "conv-1",
+        pid: 4242,
+        source: "hook",
+      }),
+    ]);
+    const ok = await guardConvWriters({
+      convId: "conv-1",
+      cwd: "/home/u/src/projA",
+      registryPath: regPath,
+      pidAlive: (pid) => pid === 4242,
+      bootTimeMs: 0,
+    });
+    expect(ok).toBe(false);
+  });
+
+  it("marks a no-pid plain-terminal local session as suspect (warning-grade)", () => {
+    writeRegistry([
+      entry({
+        id: "uuid-claude-nopid",
+        kind: "local",
+        convId: "conv-1",
+        source: "hook",
+      }),
+    ]);
+    const owners = convOwners("conv-1", {
+      registryPath: regPath,
+      bootTimeMs: 0,
+    });
+    expect(owners).toHaveLength(1);
+    expect(owners[0]).toMatchObject({ where: "local", suspect: true });
   });
 
   it("treats a hook-enrolled local session as DEAD if last seen before boot (PID reuse after reboot)", () => {

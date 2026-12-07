@@ -2108,12 +2108,25 @@ function applyEnroll(
     entry.pid = pid;
     // Stamp the pid's identity on the same write: a bare pid cannot be told
     // apart from a recycled one, and the single-writer guard then has nothing
-    // to prove a live AGENT with. A REUSED pid (same number, new anchors on an
-    // already-recorded one) is re-stamped, never trusted from the old row.
-    const startTime = readProcessStartTime(pid);
-    const bootId = readBootId();
-    if (startTime !== undefined) entry.pidStartTime = startTime;
-    if (bootId !== undefined) entry.pidBootId = bootId;
+    // to prove a live AGENT with.
+    //
+    // ONLY for a pid the caller SUPPLIES. A re-enroll that names no pid (a hook
+    // event, a rename) inherits `prev.pid` and must inherit its anchors too: the
+    // process behind that pid may be gone, and reading /proc for it NOW would
+    // drop the stored start-time (unreadable) while stamping the CURRENT boot —
+    // turning "written under another boot, or by a process that is no longer
+    // there" into an unprovable row, or into a proof of a recycled pid.
+    if (input.pid !== undefined) {
+      const startTime = readProcessStartTime(input.pid);
+      const bootId = readBootId();
+      if (startTime !== undefined) entry.pidStartTime = startTime;
+      if (bootId !== undefined) entry.pidBootId = bootId;
+    } else {
+      const prevStartTime = prev?.pidStartTime;
+      const prevBootId = prev?.pidBootId;
+      if (prevStartTime !== undefined) entry.pidStartTime = prevStartTime;
+      if (prevBootId !== undefined) entry.pidBootId = prevBootId;
+    }
   }
   entry.sessionClass = input.sessionClass;
   const delegationOrigin = input.delegationOrigin ?? prev?.delegationOrigin;
@@ -2507,7 +2520,7 @@ function processIsTool(
  *
  * The host probe alone is the wrong question: a host that outlived its agent
  * keeps an EMPTY SHELL alive, so "host alive" says nothing about whether a
- * conversation still has a writer — it made a dead kvm row refuse every
+ * conversation still has a writer — it made a dead native row refuse every
  * `run --resume` while the pid it named did not exist.
  *
  * A recorded pid is DEAD only on positive proof: it no longer exists, or its
@@ -2517,14 +2530,18 @@ function processIsTool(
  * nothing and yields "unknown" — the caller then keeps the host probe, so a
  * reader without /proc (macOS, tests) never loses a writer it used to see.
  */
-function recordedAgentLiveness(
+export function recordedAgentLiveness(
   e: RegistryEntry,
   opts: LivenessOpts,
 ): true | false | "unknown" | "unrecorded" {
   if (e.pid === undefined) return "unrecorded";
   // Positive proof of death FIRST: neither of these reads /proc, so a reader
   // that cannot read /proc still refuses nothing it used to refuse.
-  if (e.pidBootId !== undefined && opts.bootId !== undefined && e.pidBootId !== opts.bootId) {
+  // The reader's OWN boot id is the default: no production caller injects one,
+  // so requiring `opts.bootId` left this check dead outside tests and a pid
+  // inherited from a previous boot was never discarded.
+  const currentBootId = opts.bootId ?? readBootId();
+  if (e.pidBootId !== undefined && currentBootId !== undefined && e.pidBootId !== currentBootId) {
     return false;
   }
   if (!(opts.pidAlive ?? defaultPidAlive)(e.pid)) return false;

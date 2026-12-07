@@ -706,7 +706,19 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     return Array.isArray(value) ? value : [value];
   }
 
+  // SERVES THE INSTANCE INDEX, NOT A FRESH PARSE. A production `instances.jsonl`
+  // reaches tens of MB (44k rows), so re-reading it per call blocked the
+  // central's main thread on every `h2a_send`/`h2a_inbox` and discovery. The
+  // authoritative read stays in `readInstancesFile`; `getInstanceIndex` decides
+  // when it is due again (file identity unchanged => no read at all). Rows are
+  // cloned for the same reason `findInstance` clones: a caller must never be
+  // able to edit the cache.
   function listInstances(): H2AActorRegistration[] {
+    return getInstanceIndex().all.map(cloneInstance);
+  }
+
+  // The authoritative parse, used only when the cache has to (re)build.
+  function readInstancesFile(): H2AActorRegistration[] {
     // L0 registry-read measurement (detailed-gated so the hot path is untouched
     // when not tracing): the registry file size in bytes, recorded SEPARATELY
     // from any lock hold. This is the read the identity-resolution boot performs
@@ -719,15 +731,12 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
       } catch {
         /* a missing/rotating registry is not a measurement failure */
       }
-      return trace.span("registry_read", () =>
-        readJsonl<H2AActorRegistration>(paths.instances).map((reg) => ({
-          ...reg,
-          roles: toArray(reg.roles),
-          scopes: toArray(reg.scopes)
-        })),
-        { bytes }
-      );
+      return trace.span("registry_read", () => readInstancesRows(), { bytes });
     }
+    return readInstancesRows();
+  }
+
+  function readInstancesRows(): H2AActorRegistration[] {
     return readJsonl<H2AActorRegistration>(paths.instances).map((reg) => ({
       ...reg,
       roles: toArray(reg.roles),
@@ -739,7 +748,9 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
   // launch index exists. Validated by (dev, ino, size, mtimeNs, ctimeNs) plus
   // head/tail byte anchors; true appends read only the new byte tail, while
   // replacement, truncation, or in-place rewrites (including same-inode grows)
-  // invalidate and rebuild from `listInstances()`.
+  // invalidate and rebuild from `readInstancesFile()`. Both `listInstances()`
+  // and `findInstance()` are served from it: it is the single derivation of the
+  // registry, so a full call never re-parses the file.
   const ANCHOR_BYTES = 128;
   type InstanceIndexCache = {
     dev: bigint;
@@ -749,12 +760,31 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     ctimeNs: bigint;
     headAnchor: Buffer;
     tailAnchor: Buffer;
+    all: H2AActorRegistration[];
     byId: Map<string, H2AActorRegistration>;
   };
   let instanceIndex: InstanceIndexCache | undefined;
 
   function cloneInstance(reg: H2AActorRegistration): H2AActorRegistration {
-    return { ...reg, roles: [...reg.roles], scopes: [...reg.scopes] };
+    return {
+      ...reg,
+      roles: [...reg.roles],
+      scopes: [...reg.scopes],
+      capabilities: Array.isArray(reg.capabilities) ? [...reg.capabilities] : reg.capabilities,
+      endpoints: Array.isArray(reg.endpoints)
+        ? reg.endpoints.map((e) => (e && typeof e === "object" ? { ...e } : e))
+        : reg.endpoints,
+      publicKeys: Array.isArray(reg.publicKeys) ? [...reg.publicKeys] : reg.publicKeys,
+      acceptedPolicies: Array.isArray(reg.acceptedPolicies)
+        ? [...reg.acceptedPolicies]
+        : reg.acceptedPolicies,
+      ...(Array.isArray(reg.declaredCapabilities)
+        ? { declaredCapabilities: [...reg.declaredCapabilities] }
+        : {}),
+      ...(reg.workspace && typeof reg.workspace === "object"
+        ? { workspace: { ...reg.workspace } }
+        : {})
+    };
   }
 
   function normalizeInstance(reg: H2AActorRegistration): H2AActorRegistration {
@@ -773,16 +803,18 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     return buf;
   }
 
-  function findInstance(id: string): H2AActorRegistration | undefined {
-    const indexed = lookupLaunchRows<H2AActorRegistration>(paths.instances, "instances", launchLookupKey(id));
-    if (indexed !== undefined) {
-      const reg = indexed[0];
-      return reg ? normalizeInstance(reg) : undefined;
-    }
+  // The current view of `instances.jsonl`, valid for the file identity observed
+  // right now. A cache miss costs one authoritative parse (plus anchors); a true
+  // append costs one tail read; an unchanged file costs one `statSync`.
+  function getInstanceIndex(): InstanceIndexCache {
     const st = statSync(paths.instances, { bigint: true, throwIfNoEntry: false });
     if (!st) {
+      // An absent registry has no cached view: keeping the old rows would serve
+      // ids that no longer exist AND hide a later re-created file whose size
+      // never exceeds the dead cache's.
       instanceIndex = undefined;
-      return undefined;
+      return { dev: 0n, ino: 0n, size: 0n, mtimeNs: 0n, ctimeNs: 0n,
+        headAnchor: Buffer.alloc(0), tailAnchor: Buffer.alloc(0), all: [], byId: new Map() };
     }
     if (instanceIndex && instanceIndex.dev === st.dev && instanceIndex.ino === st.ino) {
       if (
@@ -790,12 +822,10 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
         instanceIndex.mtimeNs === st.mtimeNs &&
         instanceIndex.ctimeNs === st.ctimeNs
       ) {
-        const hit = instanceIndex.byId.get(id);
-        return hit ? cloneInstance(hit) : undefined;
+        return instanceIndex;
       }
       if (st.size > instanceIndex.size && instanceIndex.size > 0n) {
         let fd: number | undefined;
-        let tailed = false;
         try {
           fd = openSync(paths.instances, "r");
           const fdStat = fstatSync(fd, { bigint: true });
@@ -821,12 +851,17 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
               ) {
                 const appended = tailWithAnchor.subarray(tailAnchorLen);
                 const lines = appended.toString("utf8").split("\n");
+                const added: H2AActorRegistration[] = [];
                 for (const line of lines) {
                   if (line.length === 0) continue;
-                  const parsed = normalizeInstance(JSON.parse(line) as H2AActorRegistration);
-                  if (!instanceIndex.byId.has(parsed.id)) {
-                    instanceIndex.byId.set(parsed.id, parsed);
-                  }
+                  added.push(normalizeInstance(JSON.parse(line) as H2AActorRegistration));
+                }
+                for (const parsed of added) {
+                  // `all` keeps every row, exactly like a full read; `byId` keeps
+                  // the first registration of an id, which is what findInstance()
+                  // resolved to before the cache existed.
+                  if (!instanceIndex.byId.has(parsed.id)) instanceIndex.byId.set(parsed.id, parsed);
+                  instanceIndex.all.push(parsed);
                 }
                 const nextTailLen = Math.min(ANCHOR_BYTES, newSize);
                 instanceIndex.tailAnchor = Buffer.from(
@@ -843,68 +878,81 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
                 instanceIndex.size = fdStat.size;
                 instanceIndex.mtimeNs = fdStat.mtimeNs;
                 instanceIndex.ctimeNs = fdStat.ctimeNs;
-                tailed = true;
+                return instanceIndex;
               }
             }
           }
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
         } finally {
           if (fd !== undefined) closeSync(fd);
         }
-        if (tailed) {
-          const hit = instanceIndex.byId.get(id);
-          return hit ? cloneInstance(hit) : undefined;
-        }
       }
     }
-    instanceIndex = undefined;
-    const all = listInstances();
-    const after = statSync(paths.instances, { bigint: true, throwIfNoEntry: false });
-    if (
-      after &&
-      after.dev === st.dev &&
-      after.ino === st.ino &&
-      after.size === st.size &&
-      after.mtimeNs === st.mtimeNs &&
-      after.ctimeNs === st.ctimeNs &&
-      Number.isSafeInteger(Number(after.size))
-    ) {
-      const fileSize = Number(after.size);
-      let headAnchor: Buffer | undefined;
-      let tailAnchor: Buffer | undefined;
-      if (fileSize === 0) {
-        headAnchor = Buffer.alloc(0);
-        tailAnchor = Buffer.alloc(0);
-      } else {
-        let fd: number | undefined;
-        try {
-          fd = openSync(paths.instances, "r");
+    const all = readInstancesFile();
+    const byId = new Map<string, H2AActorRegistration>();
+    for (const entry of all) {
+      if (!byId.has(entry.id)) byId.set(entry.id, entry);
+    }
+    if (Number.isSafeInteger(Number(st.size))) {
+      const fileSize = Number(st.size);
+      let fd: number | undefined;
+      try {
+        fd = openSync(paths.instances, "r");
+        let headAnchor: Buffer | undefined;
+        let tailAnchor: Buffer | undefined;
+        if (fileSize === 0) {
+          headAnchor = Buffer.alloc(0);
+          tailAnchor = Buffer.alloc(0);
+        } else {
           const len = Math.min(ANCHOR_BYTES, fileSize);
           headAnchor = readExact(fd, 0, len);
           tailAnchor = fileSize <= ANCHOR_BYTES ? headAnchor : readExact(fd, fileSize - len, len);
-        } finally {
-          if (fd !== undefined) closeSync(fd);
         }
-      }
-      if (headAnchor && tailAnchor && (fileSize === 0 || tailAnchor[tailAnchor.length - 1] === 10)) {
-        const byId = new Map<string, H2AActorRegistration>();
-        for (const entry of all) {
-          if (!byId.has(entry.id)) byId.set(entry.id, entry);
+        const after = fstatSync(fd, { bigint: true });
+        if (
+          after.dev === st.dev &&
+          after.ino === st.ino &&
+          after.size === st.size &&
+          after.mtimeNs === st.mtimeNs &&
+          after.ctimeNs === st.ctimeNs &&
+          headAnchor &&
+          tailAnchor &&
+          (fileSize === 0 || tailAnchor[tailAnchor.length - 1] === 10)
+        ) {
+          instanceIndex = {
+            dev: after.dev,
+            ino: after.ino,
+            size: after.size,
+            mtimeNs: after.mtimeNs,
+            ctimeNs: after.ctimeNs,
+            headAnchor,
+            tailAnchor,
+            all,
+            byId
+          };
+          return instanceIndex;
         }
-        instanceIndex = {
-          dev: after.dev,
-          ino: after.ino,
-          size: after.size,
-          mtimeNs: after.mtimeNs,
-          ctimeNs: after.ctimeNs,
-          headAnchor,
-          tailAnchor,
-          byId
-        };
-        const hit = byId.get(id);
-        return hit ? cloneInstance(hit) : undefined;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+      } finally {
+        if (fd !== undefined) closeSync(fd);
       }
     }
-    return all.find((entry) => entry.id === id);
+    // Uncached torn read (the file moved under us): consistent but not reusable.
+    instanceIndex = undefined;
+    return { dev: st.dev, ino: st.ino, size: st.size, mtimeNs: st.mtimeNs, ctimeNs: st.ctimeNs,
+      headAnchor: Buffer.alloc(0), tailAnchor: Buffer.alloc(0), all, byId };
+  }
+
+  function findInstance(id: string): H2AActorRegistration | undefined {
+    const indexed = lookupLaunchRows<H2AActorRegistration>(paths.instances, "instances", launchLookupKey(id));
+    if (indexed !== undefined) {
+      const reg = indexed[0];
+      return reg ? normalizeInstance(reg) : undefined;
+    }
+    const hit = getInstanceIndex().byId.get(id);
+    return hit ? cloneInstance(hit) : undefined;
   }
 
   function registerInstance(reg: H2AActorRegistration): void {
