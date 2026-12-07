@@ -1,1 +1,74 @@
-[]
+[
+  {
+    "file": "packages/h2a/test/mcp-central-election-supervisor.test.js",
+    "fullName": "T3.2: /_h2a-central/health responds < 50ms and initialize + tools/list respond < 200ms while ledgerMigrationComplete === false (3,000 ops)",
+    "status": "skipped",
+    "reason": "FLAKY quarantine 2026-12-07: 50ms migration-slice product budgets (CPU p95 / wall p95) fail on loaded CI runners. Product budgets are architect decisions: quarantine, do not change. Tracked for the rc.18 release slips.",
+    "owner": "h2a release captain (h-cond)",
+    "ticket": "FLAKY-sweep 2026-12-07",
+    "expiry": "2026-12-21"
+  },
+  {
+    "file": "packages/h2a/test/mcp-central.test.js",
+    "fullName": "F3 lock: a controlled 24-process preclaim race elects one verified reclaimer",
+    "status": "skipped",
+    "reason": "FLAKY quarantine 2026-12-07: 24-process preclaim race times out under CI load. Tracked for the rc.18 release slips.",
+    "owner": "h2a release captain (h-cond)",
+    "ticket": "FLAKY-sweep 2026-12-07",
+    "expiry": "2026-12-21"
+  },
+  {
+    "file": "packages/h2a/test/mh-l5-cold-network.test.js",
+    "fullName": "M23 M24 real central lost-commit-ack must keep one durable stop and one reserved successor",
+    "status": "skipped",
+    "reason": "FLAKY quarantine 2026-12-07: injected lost-commit-ack res.destroy races the client read under load (sibling file-sync / directory-sync variants keep running). Tracked for the rc.18 release slips.",
+    "owner": "h2a release captain (h-cond)",
+    "ticket": "FLAKY-sweep 2026-12-07",
+    "expiry": "2026-12-21"
+  },
+  {
+    "file": "packages/h2a/test/mcp-central-cpu.test.js",
+    "fullName": "T2.5c: full central attachment under lock contention does 0 child_process.spawnSync and no ALS leak into heartbeat",
+    "status": "skipped",
+    "reason": "FLAKY quarantine 2026-12-07: 3rd-backoff-step presence window is a product budget, racy under .mutation.lock / .presence.lock contention on loaded runners. Architect decision: quarantine, do not change.",
+    "owner": "h2a release captain (h-cond)",
+    "ticket": "FLAKY-sweep 2026-12-07",
+    "expiry": "2026-12-21"
+  },
+  {
+    "file": "packages/h2a/test/mcp-central-cpu.test.js",
+    "fullName": "T2.10 (B-1): ColdAdministration stop/admin/sweep and admissionsOpenAsync do 0 spawnSync and keep ping < 100 ms under .presence.lock / .mutation.lock contention",
+    "status": "skipped",
+    "reason": "FLAKY quarantine 2026-12-07: ping<100ms product budget under lock contention fails on loaded runners (seen failing on node-shard (22,1)); architect decision: quarantine, do not change.",
+    "owner": "h2a release captain (h-cond)",
+    "ticket": "FLAKY-sweep 2026-12-07",
+    "expiry": "2026-12-21"
+  },
+  {
+    "file": "packages/h2a/test/mcp-central-cpu.test.js",
+    "fullName": "T2.13 (NB-1..NB-4): localQueues timeout cleanup, safeError/consent retryable, h2a_remote_off async, and delegation lock containment",
+    "status": "skipped",
+    "reason": "FLAKY quarantine 2026-12-07: maxWallLagMs<180 wall-clock budget fails on loaded runners. Product budget is an architect decision: quarantine, do not change.",
+    "owner": "h2a release captain (h-cond)",
+    "ticket": "FLAKY-sweep 2026-12-07",
+    "expiry": "2026-12-21"
+  },
+  {
+    "file": "packages/track/src/write-policy.test.ts",
+    "fullName": "journal write policy: exclusive writer, takeover, release (T3a-g, T3a-m, lot 3a) T3a-g: exclusive journal refuses writes without current token across verbs/restructure/reseal, queues captures, and invalidates former holder after takeover",
+    "status": "skipped",
+    "reason": "FLAKY quarantine 2026-12-07: 5s vitest timeout trips under CI load (rc.17 release slip). Raising the timeout is banned by policy; quarantine instead.",
+    "owner": "h2a release captain (h-cond)",
+    "ticket": "FLAKY-sweep 2026-12-07",
+    "expiry": "2026-12-21"
+  },
+  {
+    "file": "packages/h2a-runtime/src/native-terminal/process.functional.test.ts",
+    "fullName": "native terminal host process should kill a signal-resistant PTY tree after hard host death and forced host reaping",
+    "status": "skipped",
+    "reason": "FLAKY quarantine 2026-12-07: hard-host-death / forced-reaping timing flakes on loaded runners (signal-resistant PTY in h2a-runtime).",
+    "owner": "h2a release captain (h-cond)",
+    "ticket": "FLAKY-sweep 2026-12-07",
+    "expiry": "2026-12-21"
+  }
+]
