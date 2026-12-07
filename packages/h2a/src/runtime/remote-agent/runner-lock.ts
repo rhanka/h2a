@@ -17,7 +17,7 @@
  * operator can act.
  */
 
-import { closeSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -98,6 +98,16 @@ export function readRunnerLockOwner(
   }
 }
 
+/**
+ * Does a lock record exist at all? Distinct from `readRunnerLockOwner`, which
+ * answers `null` for both "no record" and "unreadable record". The difference
+ * matters: an absent record is claimable, an unreadable one belongs to someone
+ * whose release we cannot see, so it is never waited out.
+ */
+function recordExists(options: ExclusionsLocationOptions): boolean {
+  return existsSync(resolveRunnerLockPath(options));
+}
+
 function publish(path: string, owner: RunnerLockOwner): "published" | "exists" {
   const raw = Buffer.from(`${JSON.stringify(owner)}\n`, "utf8");
   const staging = `${path}.tmp-${owner.token}`;
@@ -114,8 +124,15 @@ function publish(path: string, owner: RunnerLockOwner): "published" | "exists" {
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "EEXIST") return "exists";
     if ((err as NodeJS.ErrnoException).code === "EPERM" || (err as NodeJS.ErrnoException).code === "ENOTSUP") {
-      // Filesystem without hard links: exclusive-create is still a publish.
-      const direct = openSync(path, "wx", 0o600);
+      // Filesystem without hard links: exclusive-create is still a publish, and
+      // a record that appeared meanwhile is still someone else's.
+      let direct: number;
+      try {
+        direct = openSync(path, "wx", 0o600);
+      } catch (fallbackErr) {
+        if ((fallbackErr as NodeJS.ErrnoException).code === "EEXIST") return "exists";
+        throw fallbackErr;
+      }
       try {
         writeFileSync(direct, raw);
         fsyncSync(direct);
@@ -141,10 +158,12 @@ export interface AcquireRunnerLockOptions extends ExclusionsLocationOptions {
   readonly now?: () => number;
   readonly sleep?: (ms: number) => void;
   /**
-   * Runs INSIDE the claim, before the record is published. That is where a
-   * fresh `up` revokes every previous share (BRIEF §3: a fresh up starts with
-   * zero shared entries): the runner's belief that nothing is shared and the
-   * record that makes it the only runner become the same event.
+   * Runs INSIDE the claim, once the record is published, before the handle is
+   * returned. That is where a fresh `up` revokes every previous share (BRIEF
+   * §3: a fresh up starts with zero shared entries): the record that makes this
+   * claim the only runner and the revocation become the same event, and a claim
+   * that LOSES never runs it — a refused `up` must not strip the shares of the
+   * runner that is actually serving.
    */
   readonly onClaim?: () => void;
 }
@@ -181,7 +200,8 @@ export function acquireRunnerLock(options: AcquireRunnerLockOptions = {}): Runne
   const waitMs = options.waitMs ?? RUNNER_LOCK_WAIT_MS;
   const pollMs = options.pollMs ?? RUNNER_LOCK_POLL_MS;
   const sleep = options.sleep ?? defaultSleep;
-  const startedAtMs = (options.now ?? Date.now)();
+  const now = options.now ?? Date.now;
+  const startedAtMs = now();
   const owner: RunnerLockOwner = {
     pid: process.pid,
     hostname: hostname(),
@@ -193,19 +213,20 @@ export function acquireRunnerLock(options: AcquireRunnerLockOptions = {}): Runne
   // shares for an `up` that is then refused would let a refused `up` strip the
   // shares of the runner that is actually serving.
   for (;;) {
-    if (readRunnerLockOwner(options) !== null) {
-      const holder = readRunnerLockOwner(options);
-      if (Date.now() - startedAtMs < waitMs) {
+    const holder = readRunnerLockOwner(options);
+    if (holder !== null) {
+      if (now() - startedAtMs < waitMs) {
         sleep(pollMs);
         continue;
       }
       return heldRefusal(path, holder);
     }
+    if (recordExists(options)) {
+      // Present but unparseable: no owner to report, no release to wait for.
+      return heldRefusal(path, null);
+    }
     let published: "published" | "exists";
     try {
-      // Inside the claim, so the record cannot appear from another process
-      // between the decision and the publication.
-      options.onClaim?.();
       published = publish(path, owner);
     } catch (err) {
       return {
@@ -217,8 +238,32 @@ export function acquireRunnerLock(options: AcquireRunnerLockOptions = {}): Runne
       };
     }
     if (published === "published") break;
-    if (Date.now() - startedAtMs >= waitMs) return heldRefusal(path, readRunnerLockOwner(options));
+    if (now() - startedAtMs >= waitMs) return heldRefusal(path, readRunnerLockOwner(options));
     sleep(pollMs);
+  }
+
+  // The record is ours now, so the side effect that makes the claim true runs
+  // OUTSIDE the wait loop: a losing `up` never reaches it, and a corrupt record
+  // cannot replay it once per poll. A side effect that fails takes the record
+  // back down with it -- a claim whose revocation did not happen must not be
+  // visible as the active runner.
+  try {
+    options.onClaim?.();
+  } catch (err) {
+    if (readRunnerLockOwner(options)?.token === owner.token) {
+      try {
+        unlinkSync(path);
+      } catch {
+        // a claim that is already gone is the state we wanted
+      }
+    }
+    return {
+      ok: false,
+      reason: "runner-lock-unavailable",
+      message: `runner-lock-unavailable: claim side effect failed (${
+        err instanceof Error ? err.message : String(err)
+      })`
+    };
   }
 
   const handle: RunnerLockHandle = {

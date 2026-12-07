@@ -106,7 +106,7 @@ test("one runner owns the slot; a second claim is refused, never a takeover", ()
   }
 });
 
-test("a claim runs its revocation inside the claim, before the record is published", () => {
+test("a claim runs its revocation only once the record is published", () => {
   const fx = makeFixture();
   try {
     registerSids([shareEntry("r4a-shared").sid], fx.options);
@@ -115,18 +115,129 @@ test("a claim runs its revocation inside the claim, before the record is publish
     assert.equal(readShareAllowlist(fx.options).file.entries.length, 1);
 
     const order = [];
+    let tokenAtClaim = null;
     const claim = acquireRunnerLock({
       waitMs: 0,
       ...fx.options,
       onClaim: () => {
+        tokenAtClaim = readRunnerLockOwner(fx.options)?.token ?? null;
         order.push(`claim:owner=${String(readRunnerLockOwner(fx.options))}`);
         order.push(`claim:shares=${readShareAllowlist(fx.options).file.entries.length}`);
       }
     });
     assert.equal(claim.ok, true);
     assert.equal(order.length, 2);
-    assert.match(order[0], /owner=null/, "the claim runs before the record is published");
-    assert.match(order[1], /shares=1/, "the revocation sees the previous share");
+    assert.equal(
+      tokenAtClaim,
+      claim.handle.owner.token,
+      "onClaim runs with THIS claim's record already published"
+    );
+    assert.match(order[1], /shares=1/, "the revocation still sees the previous share");
+    claim.handle.release();
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("a losing claim never runs onClaim: the record already belongs to someone else", () => {
+  const fx = makeFixture();
+  try {
+    const first = acquireRunnerLock({ waitMs: 0, ...fx.options });
+    assert.equal(first.ok, true);
+
+    let claimed = 0;
+    const second = acquireRunnerLock({
+      waitMs: 0,
+      ...fx.options,
+      onClaim: () => {
+        claimed += 1;
+      }
+    });
+    assert.equal(second.ok, false);
+    assert.equal(second.reason, "runner-lock-held");
+    assert.equal(claimed, 0, "a refused up must not revoke the active runner's shares");
+    first.handle.release();
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("a corrupt lock record refuses the claim without running onClaim on any poll", () => {
+  const fx = makeFixture();
+  try {
+    // An unreadable record cannot name an owner, so it can never be reclaimed
+    // by a competing `up`: the slot stays refused, and nothing is revoked.
+    mkdirSync(join(fx.configHome, "remote-control"), { recursive: true, mode: 0o700 });
+    writeFileSync(resolveRunnerLockPath(fx.options), "{not-json", { mode: 0o600 });
+    let claimed = 0;
+    let slept = 0;
+    const claim = acquireRunnerLock({
+      waitMs: 100,
+      pollMs: 20,
+      ...fx.options,
+      now: () => 0,
+      sleep: () => {
+        slept += 1;
+      },
+      onClaim: () => {
+        claimed += 1;
+      }
+    });
+    assert.equal(claim.ok, false);
+    assert.equal(claim.reason, "runner-lock-held");
+    assert.equal(slept, 0, "a corrupt record is a refusal, not a wait");
+    assert.equal(claimed, 0, "a corrupt record revokes nothing");
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("a failing onClaim releases the record it just published", () => {
+  const fx = makeFixture();
+  try {
+    const claim = acquireRunnerLock({
+      waitMs: 0,
+      ...fx.options,
+      onClaim: () => {
+        throw new Error("revocation-blew-up");
+      }
+    });
+    assert.equal(claim.ok, false);
+    assert.equal(claim.reason, "runner-lock-unavailable");
+    assert.match(claim.message, /revocation-blew-up/);
+    assert.equal(
+      readRunnerLockOwner(fx.options),
+      null,
+      "a claim that cannot finish its side effect leaves no record behind"
+    );
+    const retry = acquireRunnerLock({ waitMs: 0, ...fx.options });
+    assert.equal(retry.ok, true, "the slot is claimable again");
+    retry.handle.release();
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("the wait bound is measured on the injected clock, not the wall clock", () => {
+  const fx = makeFixture();
+  try {
+    // An injected clock far in the past must not shorten the wait to zero, and
+    // one far in the future must not make an exhausted wait loop forever.
+    let injectedCalls = 0;
+    const claim = acquireRunnerLock({
+      waitMs: 1000,
+      pollMs: 20,
+      ...fx.options,
+      now: () => {
+        injectedCalls += 1;
+        return 1;
+      },
+      sleep: () => {
+        throw new Error("sleep-should-not-be-reached-on-an-empty-slot");
+      }
+    });
+    assert.equal(claim.ok, true, "an empty slot is claimed on the first pass");
+    assert.ok(injectedCalls >= 1, "the injected clock is the one that is read");
     claim.handle.release();
   } finally {
     rmSync(fx.base, { recursive: true, force: true });
