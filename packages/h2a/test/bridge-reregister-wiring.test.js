@@ -21,7 +21,7 @@ import {
 } from "../dist/runtime/governance/claims.js";
 import { conductorFor } from "../dist/runtime/governance/conductor.js";
 import { SessionRegistry } from "../dist/runtime/mcp/sessions.js";
-import { durableWorkspaceId } from "../dist/runtime/identity/workspace-id.js";
+import { computeDurableWorkspaceId } from "../dist/runtime/identity/workspace-id.js";
 import { readPresence, writePresence } from "../dist/runtime/local-files/presence.js";
 import { localStorePaths, presenceFile } from "../dist/runtime/local-files/paths.js";
 
@@ -36,8 +36,12 @@ function fixture(t) {
   const root = realpathSync(mkdtempSync(join(scratch, "bridge-wiring-")));
   const bus = join(root, "bus", ".h2a");
   const workspace = root;
-  const workspaceId = durableWorkspaceId(root);
-  assert.ok(workspaceId, "fixture needs a derived workspace id");
+  // Deterministic fixture id: the pure derivation over fixed inputs keeps the
+  // production `ws:<hex>` shape with no live `git` call, so the id resolves
+  // identically inside the D16 sandbox (where the outer checkout is unreadable
+  // to git) and outside it.
+  const workspaceId = computeDurableWorkspaceId("ci-705-bridge-wiring-fixture", "");
+  assert.match(workspaceId, /^ws:[a-f0-9]{64}$/);
   // Capture the heartbeat timers the registry arms so ticks are driven
   // manually: no real time passes, no load-dependent sleeps.
   const ticks = [];

@@ -22,7 +22,7 @@ import test from "node:test";
 import { SessionRegistry } from "../dist/runtime/mcp/sessions.js";
 import { sessionOpenRequest } from "../dist/runtime/mcp/handlers.js";
 import { isH2ASession } from "../dist/session.js";
-import { durableWorkspaceId } from "../dist/runtime/identity/workspace-id.js";
+import { computeDurableWorkspaceId } from "../dist/runtime/identity/workspace-id.js";
 import { readPresence } from "../dist/runtime/local-files/presence.js";
 
 /** Fictive agent pid: far above any real pid, so it can never match central. */
@@ -36,8 +36,12 @@ function fixture(t) {
   const root = realpathSync(mkdtempSync(join(scratch, "bridge-pid-")));
   const bus = join(root, "bus", ".h2a");
   const workspace = root;
-  const workspaceId = durableWorkspaceId(root);
-  assert.ok(workspaceId, "fixture needs a derived workspace id");
+  // Deterministic fixture id: the pure derivation over fixed inputs keeps the
+  // production `ws:<hex>` shape with no live `git` call, so the id resolves
+  // identically inside the D16 sandbox (where the outer checkout is unreadable
+  // to git) and outside it.
+  const workspaceId = computeDurableWorkspaceId("ci-705-bridge-pid-fixture", "");
+  assert.match(workspaceId, /^ws:[a-f0-9]{64}$/);
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const workspaceRef = { id: workspaceId, path: workspace, host: "codex", label: "swarm" };
   return { bus, workspaceRef };
