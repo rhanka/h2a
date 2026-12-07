@@ -24,7 +24,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { constants, openSync, fstatSync, readSync, closeSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { identityBlockerSnapshot } from './identity-blocker-snapshot.js';
-import { diagnosticMessage, type IdentityBlockerInfo, type IdentityLockDiagnostic } from '../local-files/identity-fence.js';
+import { IDENTITY_LOCK_BUSY, diagnosticMessage, type IdentityBlockerInfo, type IdentityLockDiagnostic } from '../local-files/identity-fence.js';
 
 import type { H2ASendSigner } from "../send.js";
 import { identityKeyPaths } from "../identity/live.js";
@@ -52,6 +52,23 @@ export type IdentityFailureCode =
   | "session_open_failed"
   | "readiness_ack_failed"
   | "messaging_backend_failed";
+
+/**
+ * The holder-live shape of a failed attempt, in the worker's own words.
+ *
+ * `reasonCode: "holder-live"` means the classifier found the recorded holder
+ * ALIVE: the caller simply queued longer than its budget. The identity worker
+ * reports that as `identity_lock_busy` with the holder pid and age; the MCP
+ * surface must forward the SAME sentence instead of degrading it into a bare
+ * "identity unavailable", so a client can see WHO to wait for.
+ */
+function busyMessageFor(diagnostic: IdentityLockDiagnostic): string | undefined {
+  if (diagnostic.reasonCode !== "holder-live") return undefined;
+  const pid = typeof diagnostic.pid === "number" ? diagnostic.pid : "unknown";
+  const age = typeof diagnostic.holderAgeMs === "number" ? diagnostic.holderAgeMs : "unknown";
+  return `${IDENTITY_LOCK_BUSY} (holder-live): identity lock held by pid=${pid} for ${age} ms; `
+    + `budget ${diagnostic.budgetMs} ms spent in the queue (holder pid=${pid})`;
+}
 
 /**
  * TRANSIENT failure causes: a fresh attempt can succeed once the external blocker clears
@@ -465,6 +482,8 @@ export function forkIdentityWorker(
         errorCb?.(e.cause ?? "identity_worker_failed", e.message ?? "identity worker error", e.diagnostic);
       }
       // A `cancel_ack` needs no parent action beyond letting the child exit.
+      // `identity_idle_exit` is the same: the child sends its reason, then exits
+      // on its own, and the `close` handler below reports the missing result.
     });
     child.on("error", (err) => {
       if (sawResult) return;
@@ -607,7 +626,11 @@ export function createIdentityController<P = unknown>(
         machineClass: 'unknown', bootClass: 'unknown', ns: 'unknown', start: 'unknown', generation: 'unknown', target: 'unknown'
       };
     }
-    if (diagnostic) message=diagnosticMessage(diagnostic);
+    // Queueing behind a LIVE holder is NOT an unauthorized-recovery timeout:
+    // the worker already named the holder (`identity_lock_busy`, its pid and its
+    // age), and replacing that message with the generic diagnostic is exactly how
+    // the typed token used to vanish from this surface.
+    if (diagnostic) message = busyMessageFor(diagnostic) ?? diagnosticMessage(diagnostic);
     state = {
       state: "identity_failed",
       attemptId,
