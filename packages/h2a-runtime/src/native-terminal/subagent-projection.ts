@@ -22,7 +22,12 @@ import { open, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { RegistryEntry } from "../registry.js";
-import { readBootId } from "../proc-identity.js";
+import {
+  isWellFormedBootId,
+  readBootId,
+  readBootTimeMs,
+  rowRecordedUnderAnotherBoot,
+} from "../proc-identity.js";
 import {
   projectDelegatedExecutions,
   type H2AMcpDelegationAttestationV1,
@@ -491,7 +496,10 @@ export type AttachableNativeChildResolution =
 export function resolveAttachableNativeChild(
   entry: RegistryEntry | undefined,
   nativeInventory: NativeInventory<NativeInventoryClient>,
-  opts: { readonly currentBootId?: string | undefined } = {},
+  opts: {
+    readonly currentBootId?: string | undefined;
+    readonly currentBootTimeMs?: number | undefined;
+  } = {},
 ): AttachableNativeChildResolution {
   if (
     entry === undefined ||
@@ -527,11 +535,12 @@ export function resolveAttachableNativeChild(
     return { state: "mismatch", detail: "missing host generation/incarnation" };
   }
 
+  const anotherBoot = registryRowFromAnotherBoot(entry, opts);
   if (
     entry.ownerHostSocketPath !== undefined &&
     entry.ownerHostSocketPath.length > 0 &&
     entry.ownerHostSocketPath !== owner.socketPath &&
-    !writtenByAnotherBoot(entry, opts.currentBootId)
+    !anotherBoot
   ) {
     return { state: "mismatch", detail: "ownerHostSocketPath mismatch" };
   }
@@ -541,7 +550,7 @@ export function resolveAttachableNativeChild(
     entry.pid > 0 &&
     owner.session.pid > 0 &&
     entry.pid !== owner.session.pid &&
-    !writtenByAnotherBoot(entry, opts.currentBootId)
+    !anotherBoot
   ) {
     return { state: "mismatch", detail: "pid mismatch" };
   }
@@ -561,13 +570,27 @@ export function resolveAttachableNativeChild(
 /**
  * True when the row was written during a DIFFERENT boot than the reader's, so
  * every pid/socket it records belongs to a process that cannot be the one
- * running now. Both ids must be known and differ: an unknown current boot
- * (non-Linux, unreadable `/proc`) keeps the strict pid/socket proof.
+ * running now. Checks the row's own `bootId` first, then `pgidBootId`, and
+ * falls back to `lastSeenAt < currentBootTimeMs` for pre-rc.16 rows carrying
+ * neither stamp.
  */
-function writtenByAnotherBoot(entry: RegistryEntry, currentBootId: string | undefined): boolean {
-  return currentBootId !== undefined &&
-    entry.pgidBootId !== undefined &&
-    entry.pgidBootId !== currentBootId;
+export function registryRowFromAnotherBoot(
+  entry: Pick<RegistryEntry, "bootId" | "pgidBootId" | "lastSeenAt">,
+  opts: {
+    readonly currentBootId?: string | undefined;
+    readonly currentBootTimeMs?: number | undefined;
+  } = {},
+): boolean {
+  const currentBootId = opts.currentBootId ?? readBootId();
+  if (rowRecordedUnderAnotherBoot(entry, currentBootId)) return true;
+  if (!isWellFormedBootId(entry.bootId) && !isWellFormedBootId(entry.pgidBootId)) {
+    const bootMs = opts.currentBootTimeMs ?? readBootTimeMs();
+    if (bootMs !== undefined && bootMs > 0) {
+      const seenMs = Date.parse(entry.lastSeenAt);
+      if (Number.isFinite(seenMs) && seenMs > 0 && seenMs < bootMs) return true;
+    }
+  }
+  return false;
 }
 
 function delegatedChildLabel(entry: RegistryEntry | undefined, fallbackId: string): string {
@@ -645,6 +668,7 @@ export function projectChildrenForConductor(args: {
   // running process can match; the session id is what still joins it to its
   // live handle after a reboot+resume.
   const currentBootId = readBootId();
+  const currentBootTimeMs = readBootTimeMs();
 
   const liveTmuxNames = new Set(liveTmuxSessions.map((s) => s.name));
   const resolveUnambiguousNativeWorkerPid = (workerSession: string): number | undefined => {
@@ -692,7 +716,10 @@ export function projectChildrenForConductor(args: {
       if (seenChildIds.has(exec.id)) continue;
       seenChildIds.add(exec.id);
       const entry = registryById.get(exec.id);
-      const nativeRes = resolveAttachableNativeChild(entry, nativeInventory, { currentBootId });
+      const nativeRes = resolveAttachableNativeChild(entry, nativeInventory, {
+        currentBootId,
+        currentBootTimeMs,
+      });
       const suspended = subagentProjection.auditIncomplete;
       const sessionId = nativeRes.state === "attachable" ? nativeRes.binding.sessionId : entry?.tmuxSession;
       const role = delegatedChildRole(entry, exec.id, sessionId, roleBySessionId);
