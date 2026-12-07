@@ -52,7 +52,7 @@ import {
 } from "./tmux.js";
 import type { SessionClass } from "./session-class.js";
 import { nativeSessionLiveness } from "./native-host.js";
-import { readBootTimeMs, type DurableProcFrame, readBootId, readMachineId, readPidNamespaceId } from "./proc-identity.js";
+import { readBootTimeMs, type DurableProcFrame, readBootId, readMachineId, readPidNamespaceId, readProcessStartTime } from "./proc-identity.js";
 
 export type RegistryTool = "claude" | "codex" | "agy" | "muse" | "vibe";
 export type RegistryKind = "local-tmux" | "local-native" | "local" | "remote";
@@ -113,8 +113,19 @@ export type RegistryEntry = {
   remoteId?: string;
   /** Full tmux session name (kind "local-tmux"), e.g. `h2a-surch`. */
   tmuxSession?: string;
-  /** Local process id (kind "local"); liveness = process.kill(pid, 0). */
+  /** Local process id (kind "local"); liveness = process.kill(pid, 0). On a
+   * kind "local-native" row this is the AGENT's pid — the pty host's pid says
+   * nothing about whether anything is still writing the conversation (a host
+   * that survived its agent keeps an empty shell alive). */
   pid?: number;
+  /**
+   * The recorded `pid`'s OWN start-time (`/proc/<pid>/stat` field 22) and the
+   * kernel boot id it was read under — the pid-recycling proof for an agent
+   * pid, written next to it by whoever records it. Absent on rows that carry
+   * no pid and on legacy rows; such a row's pid alone is never trusted.
+   */
+  pidStartTime?: number;
+  pidBootId?: string;
   /**
    * Process-group id of a native-terminal PTY session (see
    * native-terminal/host.ts's `persistNativeTerminalPgid`). Persisted at
@@ -386,6 +397,12 @@ export type LivenessOpts = {
   bootTimeMs?: number;
   /** cmdline of a pid (to detect PID reuse after a crash). Injectable for tests. */
   processCmdline?: (pid: number) => string | undefined;
+  /** Linux start-time (clock ticks since boot) of a pid — the pid-recycling
+   * discriminant re-read before trusting a recorded agent pid. */
+  processStartTime?: (pid: number) => number | undefined;
+  /** The kernel boot id this reader runs under, compared with the one a row
+   * recorded for its pid: a previous boot ended every process it names. */
+  bootId?: string;
 };
 
 /** System boot time in ms epoch (now minus uptime). */
@@ -2087,7 +2104,30 @@ function applyEnroll(
   const tmuxSession = input.tmuxSession ?? prev?.tmuxSession;
   if (tmuxSession !== undefined) entry.tmuxSession = tmuxSession;
   const pid = input.pid ?? prev?.pid;
-  if (pid !== undefined) entry.pid = pid;
+  if (pid !== undefined) {
+    entry.pid = pid;
+    // Stamp the pid's identity on the same write: a bare pid cannot be told
+    // apart from a recycled one, and the single-writer guard then has nothing
+    // to prove a live AGENT with.
+    //
+    // ONLY for a pid the caller SUPPLIES. A re-enroll that names no pid (a hook
+    // event, a rename) inherits `prev.pid` and must inherit its anchors too: the
+    // process behind that pid may be gone, and reading /proc for it NOW would
+    // drop the stored start-time (unreadable) while stamping the CURRENT boot —
+    // turning "written under another boot, or by a process that is no longer
+    // there" into an unprovable row, or into a proof of a recycled pid.
+    if (input.pid !== undefined) {
+      const startTime = readProcessStartTime(input.pid);
+      const bootId = readBootId();
+      if (startTime !== undefined) entry.pidStartTime = startTime;
+      if (bootId !== undefined) entry.pidBootId = bootId;
+    } else {
+      const prevStartTime = prev?.pidStartTime;
+      const prevBootId = prev?.pidBootId;
+      if (prevStartTime !== undefined) entry.pidStartTime = prevStartTime;
+      if (prevBootId !== undefined) entry.pidBootId = prevBootId;
+    }
+  }
   entry.sessionClass = input.sessionClass;
   const delegationOrigin = input.delegationOrigin ?? prev?.delegationOrigin;
   if (delegationOrigin !== undefined) entry.delegationOrigin = delegationOrigin;
@@ -2474,17 +2514,61 @@ function processIsTool(
 }
 
 /**
+ * Liveness of the AGENT a kind:"local-native" row names (`entry.pid`), as a
+ * three-state verdict; "unrecorded" means the row carries no agent pid and the
+ * caller must fall back to the pty-HOST probe (see `probeManagedRowLiveness`).
+ *
+ * The host probe alone is the wrong question: a host that outlived its agent
+ * keeps an EMPTY SHELL alive, so "host alive" says nothing about whether a
+ * conversation still has a writer — it made a dead native row refuse every
+ * `run --resume` while the pid it named did not exist.
+ *
+ * A recorded pid is DEAD only on positive proof: it no longer exists, or its
+ * current start-time differs from the one recorded beside it (a recycled pid is
+ * a different process), or the row was written under another boot (nothing
+ * survives a reboot). A start-time that cannot be re-read right now proves
+ * nothing and yields "unknown" — the caller then keeps the host probe, so a
+ * reader without /proc (macOS, tests) never loses a writer it used to see.
+ */
+export function recordedAgentLiveness(
+  e: RegistryEntry,
+  opts: LivenessOpts,
+): true | false | "unknown" | "unrecorded" {
+  if (e.pid === undefined) return "unrecorded";
+  // Positive proof of death FIRST: neither of these reads /proc, so a reader
+  // that cannot read /proc still refuses nothing it used to refuse.
+  // The reader's OWN boot id is the default: no production caller injects one,
+  // so requiring `opts.bootId` left this check dead outside tests and a pid
+  // inherited from a previous boot was never discarded.
+  const currentBootId = opts.bootId ?? readBootId();
+  if (e.pidBootId !== undefined && currentBootId !== undefined && e.pidBootId !== currentBootId) {
+    return false;
+  }
+  if (!(opts.pidAlive ?? defaultPidAlive)(e.pid)) return false;
+  if (e.pidStartTime === undefined) return "unknown";
+  const current = (opts.processStartTime ?? readProcessStartTime)(e.pid);
+  if (current === undefined) return "unknown";
+  return current === e.pidStartTime;
+}
+
+/**
  * Liveness:
  *  - local-tmux -> the tmux session exists,
  *  - local      -> pid alive (when recorded) AND not endedAt; without a pid
  *                  (hook-enrolled: the hook's parent pid is a throwaway shell)
  *                  we trust SessionEnd + prune,
+ *  - local-native -> the recorded AGENT pid when the row has one (the pty host
+ *                  surviving its agent, i.e. an empty shell, proves nothing),
+ *                  else the host probe,
  *  - remote     -> always "live" here; the CALLER reconciles against
  *                  listRemoteSessions (the registry cannot probe the cluster).
  */
 export function isLive(e: RegistryEntry, opts: LivenessOpts = {}): boolean {
   if (e.endedAt) return false;
   if (e.kind === "local-native") {
+    const agent = recordedAgentLiveness(e, opts);
+    if (agent === true) return true;
+    if (agent === false) return false;
     const liveness = opts.nativeSessionLiveness ?? defaultNativeSessionLiveness;
     // "unknown" deliberately counts as possibly-live here (`!== false`):
     // isLive feeds views AND prune — erasing the host pin of an unprovable
@@ -2978,16 +3062,27 @@ export function probeTmuxSession(name: string): ManagedHostProbeResult {
  * must never be pruned (fail closed). A positively-ENDED row (endedAt) is
  * provably dead without a probe. Probes are injectable so tests stay
  * deterministic (no tmux/native host needed).
+ *
+ * A kind:"local-native" row that PROVES something about its recorded agent pid
+ * is answered by that pid (see `recordedAgentLiveness`) and never by the pty
+ * HOST probe: the host outliving its agent (an empty shell) is not a writer.
+ * Rows with no agent pid — legacy, or a synthetic stop-intent row — and rows
+ * whose pid cannot be re-read keep the host probe.
  */
 export function probeManagedRowLiveness(
   entry: RegistryEntry,
   probes: {
     readonly native?: (name: string) => ManagedHostProbeResult;
     readonly tmux?: (name: string) => ManagedHostProbeResult;
-  } = {},
+  } & Pick<LivenessOpts, "pidAlive" | "processStartTime" | "bootId"> = {},
 ): ManagedHostProbeResult {
   if (!isManagedLocalKind(entry.kind)) return "unknown";
   if (entry.endedAt !== undefined) return "dead";
+  if (entry.kind === "local-native") {
+    const agent = recordedAgentLiveness(entry, probes);
+    if (agent === true) return "live";
+    if (agent === false) return "dead";
+  }
   const names = entry.tmuxSession !== undefined
     ? [entry.tmuxSession]
     : managedSessionCandidates(entry.id);

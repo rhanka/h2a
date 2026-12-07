@@ -38,6 +38,8 @@ import {
   probeStructuredReadiness,
 } from "./tmux.js";
 import { readProcessTreeCpuMs, readWorkerPid, parseProcStat } from "./proc-cpu.js";
+import { nativeAgentPid, type NativeLaunchForeground } from "./native-agent-presence.js";
+import { applicationForeground } from "./native-terminal/protocol.js";
 import {
   detectHostModal,
   paneHasBlockingActivity,
@@ -276,7 +278,17 @@ export type NativeSessionState = {
 export type NativeStartResult = {
   readonly name: string;
   readonly slug: string;
+  /** The pty LEADER pid — the launch wrapper, NOT the agent (see nativeAgentPid). */
   readonly pid: number;
+  /**
+   * The pid a registry row may record as the session's AGENT, when this launch
+   * could prove one. The leader is the `LOCAL_WRAPPER` bash, which `exec`s the
+   * login shell in the same pid and start-time, so recording it makes an empty
+   * pty read as a live agent to every pid-based guard.
+   */
+  readonly agentPid?: number;
+  /** The application foreground the host published at creation (facet proof). */
+  readonly foreground?: NativeLaunchForeground;
 };
 
 function opEntryPath(): string {
@@ -730,7 +742,9 @@ export function startNativeSession(
       if (!state || typeof state.pid !== "number") {
         throw new Error(`native host did not return a session state for ${slug}`);
       }
-      return { result: { name, slug, pid: state.pid }, workerPid: state.pid };
+      const foreground = applicationForeground(state);
+      const agentPid = nativeAgentPid({ ...foreground, pid: state.pid });
+      return { result: { name, slug, pid: state.pid, ...(agentPid !== undefined ? { agentPid } : {}), foreground }, workerPid: state.pid };
     } finally {
       rmSync(envDir, { recursive: true, force: true });
     }
@@ -1029,7 +1043,10 @@ export class NativeHostSoftRespawnUnsupportedError extends Error {
 export type NativeSoftRespawnResult = Readonly<{
   name: string;
   slug: string;
+  /** The pty leader — the wrapper shell, NOT the agent (see `nativeAgentPid`). */
   pid: number;
+  /** The proven agent pid, when the respawn reply could prove one. */
+  agentPid?: number;
   generation: string;
   incarnation: string;
   latestSeq: number;
@@ -1127,10 +1144,12 @@ export function softRespawnNativeSessionIfIncarnation(
     if (status !== 0 || !record || typeof record.pid !== "number") {
       throw new Error(`fenced soft respawn failed for ${slug}`);
     }
+    const agentPid = nativeAgentPid({ ...applicationForeground(record), pid: record.pid });
     return {
       name,
       slug,
       pid: record.pid,
+      ...(agentPid !== undefined ? { agentPid } : {}),
       generation: record.generation,
       incarnation: record.incarnation,
       latestSeq: typeof record.latestSeq === "number" ? record.latestSeq : 0,
