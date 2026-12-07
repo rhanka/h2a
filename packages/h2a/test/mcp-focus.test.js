@@ -579,10 +579,9 @@ test("h2a_focus_build refuses the removed diagramType and keeps DS layout diagno
     const wfInput = join(workspace, "workflow.json");
     const wfOutput = join(workspace, "workflow.html");
     writeFileSync(wfInput, JSON.stringify(wfDoc), "utf8");
-    // A workflow alone is refused by the check, exactly as the build refuses it.
+    // R6: a standalone workflow is accepted without forcing an architecture diagram.
     const wfChecked = await server.callTool("h2a_focus_check", { input: wfInput });
-    assert.equal(wfChecked.ok, false, JSON.stringify(wfChecked));
-    assert.ok(wfChecked.refusals.some((r) => r.code === "diagram_architecture_required"));
+    assert.equal(wfChecked.ok, true, JSON.stringify(wfChecked));
 
     // The same workflow is accepted once a component diagram carries the architecture.
     const wfWithArchitecture = structuredClone(wfDoc);
