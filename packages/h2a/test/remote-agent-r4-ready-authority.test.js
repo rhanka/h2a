@@ -203,18 +203,23 @@ test("up binds the durable runner authority to the ready identity, not a placeho
     const started = runner.start();
     assert.equal(started.ok, true, JSON.stringify(started));
     const conn = await eventually(() => peer.allConnections()[0], Boolean, "the runner opened a link");
-    // Until `ready` arrives the record only names the pending placeholder (the
-    // zero generation/boot/trunk tuple), so it can never authorize an effect on
-    // a real trunk.
-    assert.equal(
-      isRunnerAuthorityCurrent({ nowMs: Date.now(), trunkId: readyRecord().trunkId }, fx.options).valid,
-      false,
-      "the pending placeholder never authorizes the broker's trunk"
+    // Until `ready` arrives no authority is readable on disk: there is no
+    // unauthenticated `"0"/"0"/"0"` placeholder that a partial query could treat
+    // as valid.
+    const expectedIds = {
+      brokerGeneration: readyRecord().brokerGeneration,
+      bootId: readyRecord().bootId,
+      trunkId: readyRecord().trunkId
+    };
+    assert.deepEqual(
+      readRunnerAuthority(fx.options),
+      { state: "invalid", reason: "authority-absent" },
+      "no authority record is published before ready succeeds"
     );
-    assert.equal(
-      readRunnerAuthority(fx.options).record.trunkId,
-      "0",
-      "the placeholder is the zero tuple until the broker names the trunk"
+    assert.deepEqual(
+      isRunnerAuthorityCurrent(expectedIds, fx.options),
+      { valid: false, reason: "authority-absent" },
+      "before ready nothing is authorized"
     );
     peer.releaseHandshakes();
     await eventually(() => conn.phase, (phase) => phase === "ready", "the runner reached ready");
@@ -235,12 +240,12 @@ test("up binds the durable runner authority to the ready identity, not a placeho
     // it, so expiry is measured on that anchor -- not on a wall clock the test
     // gets to pick. The record is live right now, and past it one ms later.
     assert.equal(
-      isRunnerAuthorityCurrent({ trunkId: readyRecord().trunkId }, fx.options).valid,
+      isRunnerAuthorityCurrent(expectedIds, fx.options).valid,
       true,
       "the record the runner just published is live"
     );
     const expired = isRunnerAuthorityCurrent(
-      { trunkId: readyRecord().trunkId },
+      expectedIds,
       {
         ...fx.options,
         readBootMs: () => bound.record.serverBootMs + (bound.record.authorityExpiresAtMs - bound.record.serverNowMs)
@@ -288,18 +293,23 @@ test("a refused ready leaves no authority readable behind it", { timeout: 30_000
     assert.equal(runner.start().ok, true);
     await eventually(() => runner.status().state, (state) => state !== "syncing" && state !== "idle", "link settled");
     assert.notEqual(runner.status().state, "ready", "an expired authority never becomes a live link");
-    // The durable authority this runner serves under is its own: the pending
-    // placeholder, never the broker identity a refused `ready` named.
-    const after = readRunnerAuthority(fx.options);
-    assert.equal(after.state, "valid");
-    assert.equal(
-      after.record.trunkId,
-      "0",
-      "a refused ready must not publish the broker identity"
+    // Neither a placeholder nor the broker identity a refused `ready` named may
+    // be readable after refusal.
+    assert.deepEqual(
+      readRunnerAuthority(fx.options),
+      { state: "invalid", reason: "authority-absent" },
+      "a refused ready leaves no authority readable behind it"
     );
-    assert.equal(
-      isRunnerAuthorityCurrent({ nowMs: Date.now(), trunkId: readyRecord().trunkId }, fx.options).valid,
-      false,
+    assert.deepEqual(
+      isRunnerAuthorityCurrent(
+        {
+          brokerGeneration: readyRecord().brokerGeneration,
+          bootId: readyRecord().bootId,
+          trunkId: readyRecord().trunkId
+        },
+        fx.options
+      ),
+      { valid: false, reason: "authority-absent" },
       "the refused generation authorizes nothing"
     );
     runner.stop("down");
