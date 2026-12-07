@@ -1034,12 +1034,22 @@ export class TrunkClient {
     // no permissive fallback: a broker that omits the fields cannot authorize
     // effects on this workstation, so the link closes instead of running
     // unbounded.
+    //
+    // The stamp is READ BEFORE it is judged. Judging first would measure the
+    // deadlines against the reading left over from `hello`: a local clock that
+    // was suspended during the handshake would then accept a `ready` that its
+    // own `serverTime` already shows as expired.
+    const readyServerTimeMs = Date.parse(ready.serverTime);
+    if (!Number.isFinite(readyServerTimeMs)) {
+      this.#closeProtocolError(conn, "sync-state-invalid");
+      return;
+    }
+    this.#readServerClock(conn, readyServerTimeMs);
     const parse = parseReadyGenerationAuthority(ready, this.#serverNowMs(conn));
     if (!parse.ok) {
       this.#closeProtocolError(conn, parse.reason);
       return;
     }
-    this.#readServerClock(conn, ready.serverTime);
     conn.authority = parse.authority;
     // The durable authority lane A checks at the native boundary must speak the
     // same identity this link was just bound to; until `ready` arrives the
@@ -1133,13 +1143,26 @@ export class TrunkClient {
   /**
    * Record a server timestamp the broker just sent and re-anchor the
    * connection on it. `hello` carries epoch milliseconds and `ready` an
-   * ISO-8601 UTC string, so both shapes are accepted; an unreadable stamp
-   * leaves the previous reading in place rather than inventing one.
+   * ISO-8601 UTC string, so both shapes are accepted.
+   *
+   * Two bounds, both fail-closed:
+   *
+   * 1. An UNREADABLE stamp changes nothing. Re-anchoring on a stamp we could
+   *    not parse would move `serverTimeAnchorMs` to now while keeping the old
+   *    `serverTimeMs`, making `#serverNowMs` fall back by everything elapsed.
+   * 2. The reading never moves backwards. A broker that restarts and reports an
+   *    earlier time would otherwise buy the link that much extra life; the
+   *    authority deadline is measured against this reading, so it is clamped to
+   *    what we have already seen.
    */
   #readServerClock(conn: ActiveConnectionState, serverTime: number | string): void {
     const parsed = typeof serverTime === "number" ? serverTime : Date.parse(serverTime);
+    if (!Number.isFinite(parsed)) return;
+    // Clamp only against a reading we already hold: an unanchored connection has
+    // no server reading to protect, and `#serverNowMs` would answer with the
+    // local clock, which is not a server time at all.
+    conn.serverTimeMs = conn.serverTimeAnchorMs === null ? parsed : Math.max(this.#serverNowMs(conn), parsed);
     conn.serverTimeAnchorMs = this.#opts.clock.now();
-    if (Number.isFinite(parsed)) conn.serverTimeMs = parsed;
   }
 
   #armSyncDeadline(conn: ActiveConnectionState): void {

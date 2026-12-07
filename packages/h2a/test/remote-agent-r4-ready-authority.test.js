@@ -16,6 +16,7 @@ import {
 } from "../dist/runtime/remote-agent/index.js";
 import {
   FakeBinaryTrunkPeer,
+  FakeClock,
   createSimulatedTrunkContractProvider
 } from "./helpers/remote-trunk-peer.js";
 
@@ -431,6 +432,97 @@ test("a link whose authority expires is closed and fenced, not served indefinite
     );
   } finally {
     runner?.stop("test-teardown");
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("a server clock that jumps backwards never extends an authority", () => {
+  const fx = makeFixture();
+  const contract = createSimulatedTrunkContractProvider();
+  // One virtual clock for the peer AND the client, so a rewind is exact and
+  // observable rather than a race against the wall clock.
+  const clock = new FakeClock(NOW);
+  try {
+    const key = generateNodeKey({ configDir: fx.configDir, env: fx.env });
+    assert.equal(key.state, "present");
+    const peer = new FakeBinaryTrunkPeer({
+      meshId: MESH,
+      tenantId: TENANT,
+      endpoint: ENDPOINT,
+      contract,
+      env: fx.env,
+      clock
+    });
+    peer.registerEnrolment({
+      nodeId: key.nodeId,
+      enrolmentRef: ENROLMENT_REF,
+      publicKeyPem: key.publicKeyPem,
+      fingerprint: key.fingerprint
+    });
+    // An authority 10 minutes out, in the shared virtual time.
+    peer.setReadyGeneration(liveAuthority({ authorityExpiresAtMs: NOW + 600_000, hardExpiresAt: NOW + 3_600_000 }));
+    const client = new TrunkClient({
+      root: join(fx.base, "root-rewind"),
+      env: fx.env,
+      enrolment: {
+        meshId: MESH,
+        tenantId: TENANT,
+        endpoint: ENDPOINT,
+        enrolmentRef: ENROLMENT_REF,
+        nodeId: key.nodeId
+      },
+      nodeKeyOptions: { configDir: fx.configDir, env: fx.env },
+      connector: peer.createConnector("r4ready-rewind"),
+      contract,
+      clock,
+      catalogue: createEmptyCatalogueSource(),
+      authorityStore: { configDir: fx.configDir, env: fx.env }
+    });
+    client.start();
+    assert.equal(client.getState(), "ready", "the link is ready");
+    const first = readRunnerAuthority({ configDir: fx.configDir, env: fx.env });
+    assert.equal(first.state, "valid");
+    const deadline = first.record.authorityExpiresAtMs;
+    assert.equal(deadline, NOW + 600_000);
+
+    // Move 5 minutes forward: the authority now has 5 of its 10 minutes left.
+    clock.advance(300_000);
+    assert.equal(readRunnerAuthority({ configDir: fx.configDir, env: fx.env }).state, "valid");
+    // The broker restarts and stamps a serverTime an HOUR in the past on the
+    // next connection. Re-anchoring on it would hand the link a fresh 10
+    // minutes; the reading must never move backwards instead.
+    peer.setReadyGeneration(
+      liveAuthority({
+        authorityExpiresAtMs: NOW + 600_000,
+        hardExpiresAt: NOW + 3_600_000,
+        serverTime: new Date(NOW - 3_600_000).toISOString()
+      })
+    );
+    const conn = peer.allConnections()[0];
+    peer.dropConnection(conn, "peer-restart");
+    assert.equal(client.getState(), "disconnected", "the drop is observed");
+    // Reconnect runs on the virtual clock's backoff timer.
+    clock.advance(60_000);
+    assert.equal(client.getState(), "ready", "the link reconnected");
+    const second = readRunnerAuthority({ configDir: fx.configDir, env: fx.env });
+    assert.equal(second.state, "valid");
+    assert.equal(
+      second.record.authorityExpiresAtMs,
+      deadline,
+      "a rewound server stamp does not move the recorded deadline"
+    );
+    // The real proof lives in the timer: the link is bound to the ORIGINAL
+    // remaining 5 minutes of authority, not a fresh 10 handed out by the
+    // rewound stamp. Past that horizon it must stop serving.
+    clock.advance(300_001);
+    assert.notEqual(client.getState(), "ready", "the link does not outlive the original deadline");
+    assert.equal(
+      readRunnerAuthority({ configDir: fx.configDir, env: fx.env }).state,
+      "invalid",
+      "and its authority is fenced at that deadline"
+    );
+    client.stop("test-teardown");
+  } finally {
     rmSync(fx.base, { recursive: true, force: true });
   }
 });
