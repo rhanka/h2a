@@ -882,6 +882,8 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
               }
             }
           }
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
         } finally {
           if (fd !== undefined) closeSync(fd);
         }
@@ -892,46 +894,49 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     for (const entry of all) {
       if (!byId.has(entry.id)) byId.set(entry.id, entry);
     }
-    const after = statSync(paths.instances, { bigint: true, throwIfNoEntry: false });
-    if (
-      after &&
-      after.dev === st.dev &&
-      after.ino === st.ino &&
-      after.size === st.size &&
-      after.mtimeNs === st.mtimeNs &&
-      after.ctimeNs === st.ctimeNs &&
-      Number.isSafeInteger(Number(after.size))
-    ) {
-      const fileSize = Number(after.size);
-      let headAnchor: Buffer | undefined;
-      let tailAnchor: Buffer | undefined;
-      if (fileSize === 0) {
-        headAnchor = Buffer.alloc(0);
-        tailAnchor = Buffer.alloc(0);
-      } else {
-        let fd: number | undefined;
-        try {
-          fd = openSync(paths.instances, "r");
+    if (Number.isSafeInteger(Number(st.size))) {
+      const fileSize = Number(st.size);
+      let fd: number | undefined;
+      try {
+        fd = openSync(paths.instances, "r");
+        let headAnchor: Buffer | undefined;
+        let tailAnchor: Buffer | undefined;
+        if (fileSize === 0) {
+          headAnchor = Buffer.alloc(0);
+          tailAnchor = Buffer.alloc(0);
+        } else {
           const len = Math.min(ANCHOR_BYTES, fileSize);
           headAnchor = readExact(fd, 0, len);
           tailAnchor = fileSize <= ANCHOR_BYTES ? headAnchor : readExact(fd, fileSize - len, len);
-        } finally {
-          if (fd !== undefined) closeSync(fd);
         }
-      }
-      if (headAnchor && tailAnchor && (fileSize === 0 || tailAnchor[tailAnchor.length - 1] === 10)) {
-        instanceIndex = {
-          dev: after.dev,
-          ino: after.ino,
-          size: after.size,
-          mtimeNs: after.mtimeNs,
-          ctimeNs: after.ctimeNs,
-          headAnchor,
-          tailAnchor,
-          all,
-          byId
-        };
-        return instanceIndex;
+        const after = fstatSync(fd, { bigint: true });
+        if (
+          after.dev === st.dev &&
+          after.ino === st.ino &&
+          after.size === st.size &&
+          after.mtimeNs === st.mtimeNs &&
+          after.ctimeNs === st.ctimeNs &&
+          headAnchor &&
+          tailAnchor &&
+          (fileSize === 0 || tailAnchor[tailAnchor.length - 1] === 10)
+        ) {
+          instanceIndex = {
+            dev: after.dev,
+            ino: after.ino,
+            size: after.size,
+            mtimeNs: after.mtimeNs,
+            ctimeNs: after.ctimeNs,
+            headAnchor,
+            tailAnchor,
+            all,
+            byId
+          };
+          return instanceIndex;
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+      } finally {
+        if (fd !== undefined) closeSync(fd);
       }
     }
     // Uncached torn read (the file moved under us): consistent but not reusable.
