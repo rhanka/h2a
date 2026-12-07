@@ -272,6 +272,32 @@ test('doctor --repair preserves a valid remote entry instead of overwriting it w
 // `disabled = true`, and :139 refuses the run otherwise (MCP_REFUSAL).
 // `isValidVibeH2aEntry` (packages/h2a/src/hosts/vibe-mcp.ts:78) reads a
 // disabled entry as degraded, so convergence used to rewrite it enabled.
+// `host setup --write` is the one path that owns enabling: it re-enables an
+// operator-disabled block, while every convergence caller (doctor --repair,
+// install-skills, host plugin, upgrade) preserves it.
+test('setup --write re-enables an operator-disabled h2a block', t => {
+  const { dir, vibe } = fixture(t);
+  const target = join(vibe, 'config.toml');
+  fs.writeFileSync(target, '[[mcp_servers]]\nname = "h2a"\ntransport = "stdio"\ncommand = "h2a"\nargs = ["mcp-serve"]\ndisabled = true\n');
+  const written = cli(['host', 'setup', '--host', 'vibe', '--write', target], dir);
+  assert.equal(written.code, 0, written.err);
+  assert.equal(written.json().merged, true);
+  const body = fs.readFileSync(target, 'utf8');
+  assert.doesNotMatch(body, /disabled/);
+  assert.match(body, /transport = "stdio"/);
+  assert.equal((body.match(/\[\[mcp_servers\]\]/g) ?? []).length, 1);
+});
+
+test('install-skills --host vibe never re-enables a disabled h2a block', t => {
+  const { dir, vibe } = fixture(t);
+  const target = join(vibe, 'config.toml');
+  const previous = '[[mcp_servers]]\nname = "h2a"\ntransport = "stdio"\ncommand = "h2a"\nargs = ["mcp-serve"]\ndisabled = true\n';
+  fs.writeFileSync(target, previous);
+  const installed = cli(['install-skills', '--host', 'vibe'], dir);
+  assert.equal(installed.code, 0, installed.err);
+  assert.match(fs.readFileSync(target, 'utf8'), /^disabled = true$/m);
+});
+
 test('doctor --repair keeps an operator-disabled h2a block disabled and byte-stable', t => {
   const { dir, vibe } = fixture(t);
   const target = join(vibe, 'config.toml');
