@@ -550,6 +550,9 @@ const checkDecisionDossierDiagrams = (sections, issues) => {
     }
 };
 const checkDiagramIntents = (sections, issues) => {
+    // Pre-L4 boundary (no advisory build flag): require intent immediately on any archi@2 scene
+    // and strictly validate any declared intent on all scenes; flipping non-archi@2 sections to
+    // requireIntent: true waits for L3–L4 (ds >= 0.22.x + template and parity-fixture migration).
     sections.forEach((section, index) => {
         if (section.kind !== "diagram")
             return;
