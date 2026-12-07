@@ -14,6 +14,12 @@ import {
   hasLivePresenceOwner,
   reapDeadPresenceBatch
 } from "../dist/runtime/local-files/presence.js";
+import {
+  createCatalogueProjector,
+  nativeCatalogueSid,
+  presenceCatalogueSid,
+  setSessionExcluded
+} from "../dist/runtime/remote-agent/index.js";
 
 const PREV_BOOT = "11111111-2222-3333-4444-555555555555";
 const CURR_BOOT = "66666666-7777-8888-9999-aaaaaaaaaaaa";
@@ -109,5 +115,76 @@ test("hasLivePresenceOwner, isSessionExpired and reapDeadPresenceBatch close pre
     assert.deepEqual(reaped.map((r) => r.sessionId).sort(), ["r-legacy", "r-prev"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("remote-agent exclusions resolve previous-boot aliases and refuse previous-boot companions; projector forwards clock.now()", async () => {
+  const base = mkdtempSync(join(tmpdir(), "h2a-boot-remote-"));
+  const root = join(base, ".h2a");
+  const configDir = join(base, "config");
+  const oldMs = Date.parse("2026-11-21T10:00:30.000Z");
+  const oldIso = new Date(oldMs).toISOString();
+  try {
+    writeRawPresence(root, baseSession({
+      sessionId: "prev-alias",
+      bootId: PREV_BOOT,
+      startedAt: oldIso,
+      heartbeatAt: oldIso,
+      launchContext: { cwd: "/fictitious/work", command: "claude", nativePty: { session: "h2a-fictitious" } }
+    }));
+    writeRawPresence(root, baseSession({
+      sessionId: "prev-companion",
+      bootId: PREV_BOOT,
+      startedAt: oldIso,
+      heartbeatAt: oldIso,
+      launchContext: { cwd: "/fictitious/work", command: "mcp-serve", nativePty: { session: "h2a-fictitious.h2a" } }
+    }));
+    writeRawPresence(root, baseSession({
+      sessionId: "hist-tmux",
+      startedAt: oldIso,
+      heartbeatAt: oldIso,
+      launchContext: { cwd: "/fictitious/work", command: "codex", tmux: { session: "t-fict", pane: "%1" } }
+    }));
+
+    // Exclusions resolve a previous-boot presence alias to its canonical native sid
+    const aliasRes = setSessionExcluded("prev-alias", { root, configDir, env: {} });
+    assert.equal(aliasRes.ok, true);
+    assert.equal(aliasRes.sessionId, nativeCatalogueSid("h2a-fictitious"));
+
+    // Exclusions refuse a previous-boot MCP companion presence with unknown-session
+    const compRes = setSessionExcluded("prev-companion", { root, configDir, env: {} });
+    assert.equal(compRes.ok, false);
+    assert.equal(compRes.reason, "unknown-session");
+
+    // Catalogue projector forwards clock.now(): historical stamp-less row stays visible
+    // under a matching synthetic clock, while a row stamped with a foreign bootId is dropped
+    // on Linux hosts that expose /proc/sys/kernel/random/boot_id.
+    const emitted = [];
+    const clock = {
+      now: () => oldMs,
+      setTimeout: () => ({ unref() {} }),
+      clearTimeout: () => {}
+    };
+    const projector = createCatalogueProjector({
+      root,
+      configDir,
+      env: {},
+      clock,
+      readNativeInventory: async () => ({ complete: true, sessions: [] })
+    });
+    projector.startWatch((msg) => emitted.push(msg));
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    projector.stopWatch();
+
+    assert.equal(emitted.length, 1);
+    const sids = emitted[0].rows.map((r) => r.sessionId);
+    assert.equal(sids.includes(presenceCatalogueSid("hist-tmux")), true);
+    if (process.platform === "linux") {
+      assert.equal(sids.includes(nativeCatalogueSid("h2a-fictitious")), false);
+    }
+  } finally {
+    rmSync(base, { recursive: true, force: true });
   }
 });
