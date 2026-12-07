@@ -428,6 +428,80 @@ describe("registry isLive across boots", () => {
   });
 });
 
+describe("folded subagents count suffix", () => {
+  it("(3) never renders (0) for a non-repo agent whose delegated children are all folded", async () => {
+    const { RightPanelController } = await import("./right-panel.js");
+    const chunks: string[] = [];
+    const out = {
+      isTTY: true,
+      columns: 120,
+      rows: 24,
+      write(chunk: string): boolean {
+        chunks.push(String(chunk));
+        return true;
+      },
+    };
+    const panel = new RightPanelController({
+      stdout: out as unknown as NodeJS.WriteStream,
+      snapshot: {
+        workspaces: [{
+          title: "Fictitious",
+          groupKey: "group:fictitious",
+          isConfiguredGroup: true,
+          open: true,
+          members: ["fictitious"],
+          sessions: [
+            {
+              id: "unmanaged:81234",
+              label: "fictitious-folded",
+              status: "idle",
+              project: "fictitious",
+              workspace: "fictitious",
+              tool: "claude",
+              unmanaged: true,
+              displayedHere: false,
+              controlledElsewhere: false,
+              delegatedChildren: [
+                { id: "c-folded", label: "done-sub", tool: "claude", state: "done", origin: "claude-subagent", folded: true },
+                { id: "c-fold-row", label: "1 fermé", tool: "claude", state: "done", origin: "claude-subagent", fold: true },
+              ],
+            },
+            {
+              id: "unmanaged:81235",
+              label: "fictitious-active",
+              status: "running",
+              project: "fictitious",
+              workspace: "fictitious",
+              tool: "claude",
+              unmanaged: true,
+              displayedHere: false,
+              controlledElsewhere: false,
+              delegatedChildren: [
+                { id: "c-live-1", label: "live-1", tool: "claude", state: "running", origin: "claude-subagent" },
+                { id: "c-live-2", label: "live-2", tool: "claude", state: "running", origin: "claude-subagent" },
+              ],
+            },
+          ],
+        }],
+        decisions: [],
+        attentionCount: 0,
+        collapsedLit: false,
+        degraded: false,
+      },
+      autoWidth: true,
+      emoji: false,
+      side: "left",
+      isStatusBarActive: () => false,
+    });
+    panel.setOpen(true, { focus: true });
+    panel.paint();
+    const plain = chunks.join("").replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+    expect(plain).toContain("fictitious-folded");
+    expect(plain).not.toContain("fictitious-folded (0)");
+    expect(plain).toContain("fictitious-active (2)");
+  });
+});
+
 /**
  * (d)/(e) The "stop" wording. A pin renders "arrêt manuel" from ONE field:
  * `stoppedByOwner` (`pinStatusAndTags`, right-panel.ts:2087-2103), which comes
