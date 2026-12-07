@@ -386,6 +386,38 @@ test('doctor --repair deduplicates h2a duplicates without re-enabling a disabled
   assert.equal(vibeHostReport(repaired).mcp.changed, true);
 });
 
+// A `\r\n` config must stay on `\r\n`. Consuming only the `\n` of a removed
+// block leaves a stray `\r` (`\r\r\n`): toml-eslint-parser tolerates it, Vibe's
+// Python `tomllib` raises TOMLDecodeError at startup, so the host stops booting.
+test('doctor --repair keeps a CRLF config on CRLF when it removes a duplicate', t => {
+  const { dir, vibe } = fixture(t);
+  const target = join(vibe, 'config.toml');
+  const crlf = body => body.replace(/\n/g, '\r\n');
+  fs.writeFileSync(target, crlf(
+    '[[mcp_servers]]\nname = "h2a"\ntransport = "stdio"\ncommand = "h2a"\nargs = ["mcp-serve"]\ndisabled = true\n\n' +
+    '[[mcp_servers]]\nname = "h2a-old"\ncommand = "h2a"\nargs = ["mcp-serve"]\n'));
+  cli(['init', '--root', join(dir, 'bus')], dir);
+  const repaired = cli(['doctor', '--root', join(dir, 'bus'), '--host', 'vibe', '--repair'], dir);
+  assert.equal(repaired.code, 0, repaired.err);
+  const body = fs.readFileSync(target, 'utf8');
+  assert.doesNotMatch(body, /h2a-old/);
+  assert.match(body, /^disabled = true\r$/m);
+  assert.equal((body.match(/[^\r]\n/g) ?? []).length, 0, 'no bare LF line ending left behind');
+  assert.doesNotMatch(body, /\r\r/, 'no doubled CR');
+});
+
+test('setup --write re-enables a disabled block in a CRLF config on CRLF', t => {
+  const { dir, vibe } = fixture(t);
+  const target = join(vibe, 'config.toml');
+  fs.writeFileSync(target, '[[mcp_servers]]\r\nname = "h2a"\r\ntransport = "stdio"\r\ncommand = "h2a"\r\nargs = ["mcp-serve"]\r\ndisabled = true\r\n');
+  const written = cli(['host', 'setup', '--host', 'vibe', '--write', target], dir);
+  assert.equal(written.code, 0, written.err);
+  const body = fs.readFileSync(target, 'utf8');
+  assert.doesNotMatch(body, /disabled/);
+  assert.equal((body.match(/[^\r]\n/g) ?? []).length, 0, 'no bare LF line ending introduced');
+  assert.doesNotMatch(body, /\r\r/, 'no doubled CR');
+});
+
 test('doctor --repair preserves a valid custom local entry (custom binary, no-wake style args)', t => {
   const { dir, vibe } = fixture(t);
   const target = join(vibe, 'config.toml');
