@@ -305,3 +305,50 @@ test('registry-admitted bridge should complete its handshake with the central do
     assert.equal(f.output.writableEnded, false);
   } finally { t.mock.restoreAll(); await f.close(); }
 });
+
+test('registry-admitted bridge must not admit the catalogue until upstream proves its contract', async t => {
+  let failCatalogue = true, tick = null;
+  const interval = globalThis.setInterval;
+  t.mock.method(globalThis, 'setInterval', (fn, ms, ...args) => {
+    if (ms === 1000) { tick = fn; return interval(() => {}, 60_000); }
+    return interval(fn, ms, ...args);
+  });
+  const f = await fixture(async request => {
+    if (request.method === 'DELETE') return new Response(null, { status: 204 });
+    if (new URL(request.url).pathname.startsWith('/_h2a-central/lease/')) return json({ state: 'identity_disabled' });
+    if (request.method === 'GET') return new Response(': ready\n\n', { headers: { 'content-type': 'text/event-stream' } });
+    const m = await request.json();
+    if (m.method === 'initialize') return json({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'fixture', version: '1' } } }, 'cat-gate-session');
+    if (m.method === 'notifications/initialized') return new Response(null, { status: 202 });
+    return json({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: '{}' }] } });
+  }, () => ({
+    registryTools: descriptor.tools,
+    fetchCatalogue: async (_owner, perform) => failCatalogue
+      ? { ok: false, status: 503, json: async () => ({ error: 'catalogue_unavailable' }) }
+      : perform(),
+  }));
+  try {
+    f.send({ id: 'init', method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {} } });
+    const init = await f.wait(m => m.id === 'init');
+    assert.equal(init.error, undefined);
+    // The generation connected but failed to prove its catalogue: admission
+    // must stay pending (no tools/list_changed, tools/list still gated).
+    assert.equal(f.frames.filter(m => m.method === 'notifications/tools/list_changed').length, 0,
+      'unproven catalogue must not emit tools/list_changed');
+    f.send({ id: 'list', method: 'tools/list' });
+    const list = await f.wait(m => m.id === 'list');
+    assert.equal(list.result, undefined, 'unproven catalogue must not be served');
+    assert.equal(list.error.data.code, 'central_unavailable');
+    assert.equal(list.error.data.retrySafe, true);
+    // Once upstream proves the matching catalogue, supervision admits it once
+    // and notifies tools/list_changed.
+    failCatalogue = false;
+    assert.ok(tick, 'supervision loop must be scheduled');
+    tick();
+    await f.wait(m => m.method === 'notifications/tools/list_changed');
+    f.send({ id: 'list-after', method: 'tools/list' });
+    const after = await f.wait(m => m.id === 'list-after');
+    assert.ok(after.result?.tools?.length > 0, 'admitted catalogue must be served after proof');
+    assert.equal(f.frames.filter(m => m.method === 'notifications/tools/list_changed').length, 1);
+  } finally { t.mock.restoreAll(); await f.close(); }
+});

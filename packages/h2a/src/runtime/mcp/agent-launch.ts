@@ -816,6 +816,33 @@ function headlessRunCompletion(value: Record<string, unknown>): Record<string, u
 }
 
 /**
+ * A completion that threw (typically operation_fenced: the operation was fenced
+ * while the launch ran) is reported, never propagated. The launch outcome stays
+ * the one the launcher proved — its own failure cause included — so neither a
+ * proven start nor a proven failure is rewritten by the bookkeeping error.
+ */
+function completionFailure(current: Record<string, unknown>, error: unknown): Record<string, unknown> {
+  // Reading `error.code` runs an arbitrary getter: a throwing cause must still
+  // produce a bounded diagnostic and never escape the launcher.
+  let cause = "launch completion failed";
+  try {
+    const code = (error as { code?: unknown } | undefined)?.code;
+    const text = typeof code === "string" ? code
+      : error instanceof Error ? error.message : String(error);
+    if (typeof text === "string" && text.length > 0) cause = text.slice(0, 200);
+  } catch { /* An unreadable cause keeps the fixed diagnostic. */ }
+  // The credential one-shot grant never reaches a diagnostic.
+  const { credential: _credential, ...safe } = current;
+  const launchError = typeof safe.error === "string" ? safe.error : undefined;
+  const { ok: _ok, ...rest } = safe;
+  // The completion failure is typed on both paths: a proven start keeps its
+  // state but never a contradictory ok:true beside an error.
+  return { ...rest, launchCompleted: false, launchFenced: cause.includes("operation_fenced"),
+    completionError: cause,
+    ...(launchError !== undefined ? {} : { error: `h2a_run: launch completion failed: ${cause}` }) };
+}
+
+/**
  * A launch name is immutable within a server lifetime: a second request for it
  * with different arguments is refused. The message NAMES the launch and both
  * briefs, because the bare code read like a broken name and hid the real
@@ -855,6 +882,7 @@ export function createH2aRunLauncher(
   execute: H2aRunExecutor = executeH2aRun,
   responseBudgetMs = 49_000,
   onCompleted?: (request: H2aRunRequest, result: Record<string, unknown>) => void | Promise<void>,
+  onCompletionError?: (info: { launchId: string; cause: string; fenced: boolean }) => void,
   authorize?: (request: H2aRunRequest) => void,
 ): H2aRunExecutor {
   const launches = new Map<string, Record<string, unknown>>();
@@ -940,22 +968,84 @@ export function createH2aRunLauncher(
         catch { /* No previous generation at the custom path. */ }
       }
       launches.set(request.name, current);
-      const completed = onCompleted?.(request, current);
+      // A completion failure is the reported outcome as well as the registry
+      // entry: a later idempotent poll reads the typed failure, never the raw
+      // receipt that still carries the one-shot credential.
+      const report = (error: unknown): Record<string, unknown> => {
+        const reported = completionFailure(current, error);
+        launches.set(request.name, reported);
+        if (onCompletionError) try {
+          onCompletionError({ launchId: request.name, cause: String(reported.completionError),
+            fenced: reported.launchFenced === true });
+        } catch { /* A diagnostic sink never fails a launch. */ }
+        return reported;
+      };
+      // The completion is server bookkeeping, never the launch outcome: an
+      // operation fenced meanwhile throws operation_fenced out of it, and an
+      // escaping rejection used to kill the central on a failed launch.
+      let completed: void | Promise<void>;
+      try {
+        completed = onCompleted?.(request, current);
+      } catch (error) {
+        return report(error);
+      }
       if (completed && typeof (completed as Promise<void>).then === "function") {
-        return (completed as Promise<void>).then(() => current);
+        return (completed as Promise<void>).then(() => current, report);
       }
       return current;
     };
+    // One outcome per launch, whatever the launcher returns: the completion is
+    // server bookkeeping that may throw (operation_fenced on a fenced launch)
+    // or reject, and the response budget may expire before it finishes. The
+    // caller only ever reads a typed outcome — never a raw receipt, whose
+    // one-shot credential must not survive a failure.
+    const budgeted = (pending: Record<string, unknown>, run: () => Record<string, unknown> | Promise<Record<string, unknown>>) =>
+      new Promise<Record<string, unknown>>(resolve => {
+        let settled = false;
+        const terminal = (error: unknown): Record<string, unknown> => {
+          const observed = launches.get(request.name);
+          const state = observed && observed.state !== "launching" ? observed
+            : { state: "unknown", launchId: request.name, retrySafe: false, launchCompleted: false,
+              error: `h2a_run: launch completion failed: ${String(error)}` };
+          launches.set(request.name, state);
+          return state;
+        };
+        const settle = (value: Record<string, unknown>): void => {
+          if (!settled) { settled = true; clearTimeout(timer); resolve(value); }
+          else launches.set(request.name, value);
+        };
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          resolve(pending);
+        }, Math.max(1, Math.min(responseBudgetMs, 49_000)));
+        let outcome: Record<string, unknown> | Promise<Record<string, unknown>>;
+        try { outcome = run(); } catch (error) { return settle(terminal(error)); }
+        Promise.resolve(outcome).then(
+          value => settle(value),
+          error => settle(terminal(error)));
+      });
     const failed = (error: unknown) => finish({ error: error instanceof Error ? error.message : String(error),
       state: "unknown", launchId: request.name, retrySafe: false });
     try {
       const result = execute(request);
-      if (!(result instanceof Promise)) return finish(result);
-      const pending = result.then(finish, failed);
-      return new Promise<Record<string, unknown>>(resolve => {
-        const timer = setTimeout(() => resolve(launches.get(request.name)!), Math.min(responseBudgetMs, 49_000));
-        pending.then(value => { clearTimeout(timer); resolve(value); });
-      });
+      // The pending entry is captured while it is still pending: once `finish`
+      // runs, the registry may already hold a receipt that must not be returned
+      // past the budget.
+      const pending = launches.get(request.name)
+        ?? { state: "launching", launchId: request.name, retrySafe: false };
+      if (!(result instanceof Promise)) {
+        // A synchronous launch keeps answering synchronously unless its own
+        // completion is still pending, which only the budget can bound.
+        const outcome = finish(result);
+        return outcome instanceof Promise ? budgeted(pending, () => outcome) : outcome;
+      }
+      // A launcher rejection is reported as the launch failure and still runs
+      // the completion, so a fenced operation is typed rather than orphaned.
+      return budgeted(pending, () => result.then(
+        value => finish(value),
+        error => failed(error),
+      ));
     } catch (error) { return failed(error); }
   };
 }

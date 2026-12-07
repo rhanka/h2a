@@ -168,9 +168,11 @@ export async function bridgeCentralMcpStdio(options) {
   const post = async (owner, message, signal, binding) => {
     const response = await request(owner, owner.marker.endpoint, { method: 'POST', headers: headers(owner),
       body: JSON.stringify(message), signal, requestUid: binding?.requestUid, requestNonce: binding?.requestNonce });
-    if (response.reachedCentral) reachedCentral = true;
     if (!response.ok) {
-      const e = new Error(`central MCP HTTP ${response.status}`); e.refusal = await response.json(); throw e;
+      const e = new Error(`central MCP HTTP ${response.status}`);
+      e.refusal = await response.json();
+      if (response.reachedCentral) e.reachedCentral = true;
+      throw e;
     }
     return { response, frames: response.status === 202 || response.status === 204 ? [] : messages(await response.text(), response.headers.get('content-type')) };
   };
@@ -219,6 +221,13 @@ export async function bridgeCentralMcpStdio(options) {
     catalogueRefresh = { owner, promise };
     return promise;
   };
+  const admitCatalogue = () => {
+    if (admitted && admission === 'pending' && view.upstream?.contractDigest === admitted.served.contractDigest) {
+      admission = 'admitted';
+      view.adopt(admitted.served);
+      write({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
+    }
+  };
   const refreshCatalogue = async owner => {
     // Until this generation/revision is complete, no individual upstream tool
     // contract is demonstrated. Keep the served list, close tool dispatch.
@@ -231,6 +240,7 @@ export async function bridgeCentralMcpStdio(options) {
     adoptSuccessorCatalogue = false;
     if (adopted || view.install(next)) viewOrigin = { ...viewOrigin, generation: owner.marker.generation, buildId: owner.marker.buildId };
     if (view.served.descriptorDigest !== before) write({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
+    admitCatalogue();
   };
   const finishAcceptance = async owner => {
     const { offer, receipt } = owner.pendingAcceptance;
@@ -307,14 +317,7 @@ export async function bridgeCentralMcpStdio(options) {
       .catch(() => { if (!signal.aborted && current === owner) recover(); })
       .finally(() => { if (eventOwner === owner) eventOwner = undefined; }));
   };
-  // Did a central actually ANSWER this attempt? A transport failure (no marker,
-  // ECONNREFUSED, timeout) is the outage case; a verified HTTP response — even
-  // a refusal — means the central was reached and judged the attachment, which
-  // is a different state. `post` seeks it on the response itself, so a stale
-  // attempt cannot vouch for a later one.
-  let reachedCentral = false;
   const connect = () => {
-    reachedCentral = false;
     if (!connecting) healthySince = undefined;
     connecting ??= (async () => {
       let marker;
@@ -539,11 +542,7 @@ export async function bridgeCentralMcpStdio(options) {
     })().then(owner => {
       // A generation that proved its catalogue admits the registry tools: swap
       // the served list and tell the host, once per admission.
-      if (admitted && admission === 'pending') {
-        admission = 'admitted';
-        view.adopt(admitted.served);
-        write({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
-      }
+      admitCatalogue();
       healthySince ??= Date.now(); unavailableReason = 'central_unavailable';
       relaunch = { generation: null, attempts: 0 }; return owner;
     }).catch(e => {
@@ -659,23 +658,30 @@ export async function bridgeCentralMcpStdio(options) {
       const handshake = { protocolVersion };
       initialized = handshake;
       const reply = () => write({ jsonrpc: '2.0', id: message.id, result: { protocolVersion, capabilities: { tools: { listChanged: true } }, serverInfo: { name: '@sentropic/h2a', version: buildInfo.packageVersion } } });
-      // Answer the handshake NOW. A central OUTAGE must never fail initialize:
-      // a downstream host caches a failed handshake for ~15 minutes and pins
-      // itself to a dead server. A central that ANSWERED and refused admittance
-      // (no memory binding, a lock mismatch, a signed non-admission proof) still
-      // fails it, so a real misconfiguration is reported instead of hiding
-      // behind a reduced catalogue. The reconnect stays the supervision loop's
-      // job, and the wait is bounded so a client is always served.
+      if (!options.registryTools) {
+        answered = true;
+        reply();
+        track(connect().catch(() => {}));
+        return;
+      }
+      // Answer the handshake locally on a central OUTAGE: a downstream host
+      // caches a failed handshake for ~15 minutes and pins itself to a dead
+      // server. A central that ANSWERED and refused admittance (no memory
+      // binding, a lock mismatch, a signed non-admission proof) still fails
+      // it, so a real misconfiguration is reported instead of hiding behind an
+      // unadmitted catalogue. Wait for this initial connect() attempt to settle
+      // (every network call inside connect() is timeout-bounded, and ensure()
+      // may legitimately need several seconds to evict a frozen central and
+      // launch its successor before answering).
       const answerLocal = () => { if (initialized === handshake && !answered) { answered = true; reply(); } };
       // A TYPED non-admission the central ANSWERED (an unconfigured central
       // trips no memory binding, a reachable one refuses a bad lock digest) is
-      // a refusal, not an outage: hosts derive `reachedCentral` from that proof
-      // only (`post` seeks the attempt's response). A transport death carries
-      // no verified response, so it stays a local acknowledgement.
+      // a refusal, not an outage: `post` stamps `reachedCentral` on the error
+      // directly from the verified response. A transport death carries no
+      // verified response, so it stays a local acknowledgement.
       const refused = e => nonAdmissionMatches(e.refusal, handshake, message) ||
-        (reachedCentral && typeof e.refusal?.error === 'string');
-      const settled = connect().then(() => false, e => refused(e));
-      track(Promise.race([settled, new Promise(resolve => setTimeout(() => resolve(false), 2000))])
+        (e?.reachedCentral === true && typeof e.refusal?.error === 'string');
+      track(connect().then(() => false, e => refused(e))
         .then(isRefusal => {
           if (!isRefusal) { answerLocal(); return; }
           // The central refused admittance: the handshake fails and the

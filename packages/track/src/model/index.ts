@@ -2,6 +2,7 @@
 export {
   DomainError,
   REOPEN_MOTIVES,
+  WORK_LEVELS,
   assertRealizationTransition,
   assertReopenPayload,
   assertReopenTransition,
@@ -26,6 +27,8 @@ export {
   type ReopenRecord,
   type ScopeDecl,
   type SpecStatus,
+  type WorkLevel,
+  type WorkRank,
 } from './item.js'
 export {
   assertManualResolve,

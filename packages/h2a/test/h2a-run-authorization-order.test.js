@@ -42,6 +42,7 @@ test("a refusing authorization answers before any launch-name conflict", async (
     },
     49_000,
     undefined,
+    undefined,
     () => {
       throw new Error(REFUSAL);
     }

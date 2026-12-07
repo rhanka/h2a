@@ -2520,7 +2520,7 @@ function processIsTool(
  *
  * The host probe alone is the wrong question: a host that outlived its agent
  * keeps an EMPTY SHELL alive, so "host alive" says nothing about whether a
- * conversation still has a writer — it made a dead kvm row refuse every
+ * conversation still has a writer — it made a dead native row refuse every
  * `run --resume` while the pid it named did not exist.
  *
  * A recorded pid is DEAD only on positive proof: it no longer exists, or its

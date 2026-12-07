@@ -24,13 +24,52 @@ import {
   writePresence,
   writePresenceAsync
 } from "../local-files/presence.js";
-import { withoutLockOwnership } from "../handover/mutation.js";
+import { MutationLockUnavailableError, withoutLockOwnership } from "../handover/mutation.js";
 import { appendConductorClaim, listConductorClaims } from "../governance/claims.js";
 import {
   liveWorkspaceInstances,
   reassertAttachment,
   type ReassertResult
 } from "../governance/reassert.js";
+
+/**
+ * One heartbeat attempt, reported to `SessionRegistryOptions.touchAttempted`.
+ * `lock` names the lock that refused the attempt — the presence lock, or the
+ * mutation lock when presence ownership still has to be claimed — is
+ * `undefined` when the presence file was reached, and is `unknown` when the
+ * failure never got as far as the presence layer. `ok` is false for a refusal
+ * AND for a failed write: `nonBlocking` used to answer a refused flock with
+ * "nothing to do", which read as success and kept the backoff disarmed.
+ */
+export interface HeartbeatAttempt {
+  readonly sessionId: string;
+  readonly lock: "presence" | "mutation" | "unknown" | undefined;
+  readonly ok: boolean;
+}
+
+/**
+ * The one diagnostic a contended heartbeat emits. Its absence is what a quiet
+ * window means: a busier writer lock must not produce more lines, only lines
+ * later, and `suppressed` counts the ticks that choice skipped.
+ */
+export interface HeartbeatFailureReport {
+  readonly sessionId: string;
+  readonly code: string;
+  readonly message: string;
+  /** Consecutive failed attempts this window coalesced, including its own. */
+  readonly suppressed: number;
+  /** This window's wait, i.e. how long the next attempt is delayed. */
+  readonly windowMs: number;
+  /** On a closing line, how many consecutive failures the window held. */
+  readonly failures?: number;
+}
+
+/**
+ * Marks a failure report as the closing line of a contention window rather than
+ * the opening one. `stdio.ts` renders it as "recovered after N".
+ */
+export const HEARTBEAT_RECOVERED = "heartbeat_recovered";
+
 
 export interface OpenSessionRequest {
   /** Identity of the live attachment. Required. */
@@ -74,12 +113,46 @@ export interface SessionRegistryOptions {
    */
   readonly autoHeartbeat?: boolean;
   readonly onHeartbeatError?: (error: unknown) => void;
+  /**
+   * Every heartbeat attempt is reported here as it starts settling, so callers
+   * can account for REFUSED attempts too: `nonBlocking` reports a refused
+   * flock as no change at all, which would otherwise read as a quiet store.
+   */
+  readonly touchAttempted?: (attempt: HeartbeatAttempt) => void;
+  /**
+   * How long a heartbeat may WAIT for the writer lock before giving up and
+   * backing off (ms). A pure non-blocking attempt loses to any concurrent
+   * holder, however short the hold; a short bounded wait lets a heartbeat slip
+   * between two handovers. Defaults to a quarter of the tick, so it can never
+   * consume the interval it is scheduled on.
+   */
+  readonly heartbeatLockWaitMs?: number;
 }
 
 interface SessionEntry {
   session: H2ASession;
   heartbeatHandle?: ReturnType<typeof setInterval>;
   touchInFlight?: boolean;
+  /**
+   * Consecutive ticks that failed to reach the presence file (0 = none). It
+   * only grows while the presence update is turned away, so a heartbeat that
+   * lands and a row that did not need moving both count as successes.
+   */
+  lockFailures?: number;
+  /** Earliest time the next attempt may run; 0 while nothing is backing off. */
+  nextAttemptAt?: number;
+  /**
+   * Ticks coalesced into the NEXT report. A window emits one line and then
+   * counts quietly, so this carries the suppressed attempts forward instead of
+   * letting each new window restart the count at one.
+   */
+  suppressedSinceReport?: number;
+  /**
+   * Epoch ms of the last heartbeat written to disk (seeded from `open()` and
+   * updated on every successful touch). Used to escalate from short probes to
+   * a TTL-guarded blocking wait before the session can expire under churn.
+   */
+  lastHeartbeatMs: number;
   /**
    * Spec 2026-07-25-h2a-lane-addressing §D1b: re-reads the host-native display
    * title (Claude `customTitle` / Codex `thread_name`) so a mid-session rename
@@ -165,6 +238,8 @@ export class SessionRegistry {
   private readonly expiryMs: number;
   private readonly autoHeartbeat: boolean;
   private readonly onHeartbeatError?: (error: unknown) => void;
+  private readonly touchAttempted?: (attempt: HeartbeatAttempt) => void;
+  private readonly heartbeatLockWaitMs: number;
 
   constructor(
     private readonly root: string,
@@ -175,19 +250,176 @@ export class SessionRegistry {
     this.expiryMs = options.expiryMs ?? H2A_SESSION_DEFAULT_EXPIRY_MS;
     this.autoHeartbeat = options.autoHeartbeat ?? true;
     this.onHeartbeatError = options.onHeartbeatError;
+    this.touchAttempted = options.touchAttempted;
+    this.heartbeatLockWaitMs =
+      options.heartbeatLockWaitMs ?? Math.min(250, Math.max(1, Math.floor(this.heartbeatIntervalMs / 4)));
+  }
+
+  /**
+   * The tick count at which the backoff stops growing. Eight ticks of wait is
+   * long enough to stop competing with a writer that is actively working, and
+   * short enough to stay a small fraction of the presence TTL.
+   */
+  heartbeatBackoffCapMs(): number {
+    const ttlBound = this.expiryMs - 2 * this.heartbeatIntervalMs - this.heartbeatLockWaitMs - 1;
+    return Math.max(this.heartbeatIntervalMs, Math.min(this.heartbeatIntervalMs * 8, ttlBound));
+  }
+
+  /**
+   * The longest a single backoff window can delay the next attempt.
+   *
+   * Presence must survive a busy writer lock: the counter stops growing at the
+   * cap and jitter only shortens a window below it. Under ongoing lock churn
+   * where consecutive short probes can still miss, `scheduleHeartbeat` also
+   * escalates to a TTL-guarded blocking wait (`heartbeatUrgentLockWait()`)
+   * once presence ages past half its TTL, and `recordAttempt` clamps backoff
+   * delays so urgent attempts always fit before `expiryMs`.
+   */
+  heartbeatBackoffMaxWaitMs(): number {
+    return this.heartbeatBackoffCapMs();
+  }
+
+  /**
+   * Bounded blocking wait used once presence has aged past half its TTL.
+   * Long enough to queue behind normal writer/handover holds and acquire the
+   * lock on release, yet bounded so a genuinely wedged lock still times out.
+   */
+  heartbeatUrgentLockWait(): number {
+    return Math.min(5_000, Math.max(this.heartbeatLockWaitMs, Math.floor(this.expiryMs / 4)));
+  }
+
+  private heartbeatUrgentThresholdMs(): number {
+    return Math.floor(this.expiryMs / 2);
+  }
+
+  private heartbeatAttemptWaitMs(entry: SessionEntry, now: number): number {
+    const ageMs = Math.max(0, now - entry.lastHeartbeatMs);
+    if (ageMs < this.heartbeatUrgentThresholdMs()) {
+      return this.heartbeatLockWaitMs;
+    }
+    return this.heartbeatUrgentLockWait();
+  }
+
+  /**
+   * The wait before the NEXT attempt after `failures` consecutive ones:
+   * exponential in ticks, jittered into the upper half of [tick/2, ceiling] so
+   * that every attaching process in a burst does not come back on the same
+   * tick, and zero when nothing failed. The ceiling never exceeds
+   * `heartbeatBackoffCapMs()`, which is what the TTL is measured against.
+   */
+  private heartbeatBackoffMs(failures: number): number {
+    if (failures === 0) return 0;
+    const ceiling = Math.min(this.heartbeatBackoffCapMs(), this.heartbeatIntervalMs * 2 ** (failures - 1));
+    return ceiling * (0.5 + Math.random() / 2);
+  }
+
+  /** The wait a single heartbeat attempt is allowed on the writer lock. */
+  heartbeatLockWait(): number {
+    return this.heartbeatLockWaitMs;
   }
 
   private armHeartbeat(sessionId: string, entry: SessionEntry): void {
     // R2-04: never arm long-lived timers while lockOwnership ALS is bound.
     withoutLockOwnership(() => {
       entry.heartbeatHandle = setInterval(() => {
-        if (entry.touchInFlight) return;
-        void this.touchAsync(sessionId, { nonBlocking: true }).catch((error) => {
-          try { this.onHeartbeatError?.(error); } catch { /* diagnostic only */ }
-        });
+        void this.scheduleHeartbeat(sessionId, entry);
       }, this.heartbeatIntervalMs);
       entry.heartbeatHandle.unref?.();
     });
+  }
+
+  /**
+   * One tick. A tick that still belongs to an open backoff window is COALESCED
+   * into the window's single report instead of retrying: under writer-lock
+   * churn, retrying every tick cannot succeed anyway and each failure was a
+   * line on the central's stderr.
+   */
+  private async scheduleHeartbeat(sessionId: string, entry: SessionEntry): Promise<void> {
+    if (entry.touchInFlight) {
+      // An attempt that outlived its tick is still contention, not a quiet store.
+      if (entry.lockFailures) {
+        entry.suppressedSinceReport = (entry.suppressedSinceReport ?? 0) + 1;
+      }
+      return;
+    }
+    const now = Date.now();
+    if (entry.lockFailures && now < (entry.nextAttemptAt ?? 0)) {
+      entry.suppressedSinceReport = (entry.suppressedSinceReport ?? 0) + 1;
+      return;
+    }
+    const waitMs = this.heartbeatAttemptWaitMs(entry, now);
+    await this.touchAsync(sessionId, { nonBlocking: true, waitMs })
+      .catch((error) => {
+        // `touchAsync` records every failure it can attribute; only a failure
+        // that never reached that point is recorded here, and `recordAttempt`
+        // already notifies `onHeartbeatError` once.
+        if ((error as { heartbeatRecorded?: boolean })?.heartbeatRecorded) return;
+        this.recordAttempt(entry, { sessionId, lock: "unknown", ok: false }, error);
+      });
+  }
+
+  /**
+   * Record an attempt's outcome and arm the next backoff step. A success — a
+   * heartbeat that landed, or a row already fresh enough to need no write —
+   * resets the counter, so the tick after it is attempted immediately again.
+   *
+   * One line per WINDOW: the opening failure is reported with the attempts it
+   * coalesced so far, and a further attempt inside the same window only bumps
+   * the count. `suppressedSinceReport` is what the next window opens with, so
+   * the count never restarts at 1 after the first line — that would put one
+   * line per tick back on the central's stderr.
+   */
+  private recordAttempt(entry: SessionEntry, attempt: HeartbeatAttempt, error?: unknown): void {
+    if (attempt.ok) {
+      const failures = entry.lockFailures ?? 0;
+      entry.lockFailures = 0;
+      entry.nextAttemptAt = 0;
+      entry.suppressedSinceReport = 0;
+      if (failures) {
+        // Closing line of the window. `failures` is the window's length, not a
+        // count of attempts folded into THIS line: the window's own lines
+        // already reported theirs, so reporting them again would double-count.
+        try { this.onHeartbeatError?.({ sessionId: attempt.sessionId, code: HEARTBEAT_RECOVERED, message: HEARTBEAT_RECOVERED, suppressed: 0, windowMs: 0, failures }); } catch { /* diagnostic only */ }
+      }
+    } else {
+      const now = Date.now();
+      entry.lockFailures = (entry.lockFailures ?? 0) + 1;
+      const baseWaitMs = this.heartbeatBackoffMs(entry.lockFailures);
+      // Never let a backoff window sleep past the half-TTL urgent threshold:
+      // once presence ages past half its TTL, urgent blocking retries run on
+      // tick cadence so the entire second half of the TTL is available.
+      const urgentAt = entry.lastHeartbeatMs + this.heartbeatUrgentThresholdMs();
+      const waitMs = Math.min(baseWaitMs, Math.max(this.heartbeatIntervalMs, urgentAt - now));
+      entry.nextAttemptAt = now + waitMs;
+      const coalesced = (entry.suppressedSinceReport ?? 0) + 1;
+      entry.suppressedSinceReport = 0;
+      const err = error as { code?: unknown; message?: unknown } | undefined;
+      const isLockUnavailable =
+        error instanceof MutationLockUnavailableError || err?.code === "mutation_lock_unavailable";
+      const code = isLockUnavailable
+        ? "mutation_lock_unavailable"
+        : typeof err?.code === "string" && err.code.length > 0
+          ? err.code
+          : error instanceof Error && error.message.length > 0
+            ? error.message
+            : "heartbeat_failed";
+      const message = isLockUnavailable
+        ? "mutation_lock_unavailable"
+        : error instanceof Error && error.message.length > 0
+          ? error.message
+          : typeof err?.message === "string" && err.message.length > 0
+            ? err.message
+            : String(error ?? code);
+      const report: HeartbeatFailureReport = {
+        sessionId: attempt.sessionId,
+        code,
+        message,
+        suppressed: coalesced,
+        windowMs: Math.round(waitMs)
+      };
+      try { this.onHeartbeatError?.(report); } catch { /* diagnostic only */ }
+    }
+    try { this.touchAttempted?.(attempt); } catch { /* diagnostic only */ }
   }
 
   private buildSession(request: OpenSessionRequest, sessionId: string, now: string): H2ASession {
@@ -235,11 +467,11 @@ export class SessionRegistry {
     }
     const sessionId = request.sessionId ?? generateSessionId();
     if (this.entries.has(sessionId) || this.openingSessionIds.has(sessionId)) {
-      const held = this.entries.get(sessionId)!;
+      const held = this.entries.get(sessionId);
       // A retry from the same attachment (same instance) rewrites its own row
       // instead of failing: `already open` stranded a live attachment whose
       // presence had been swept, with no way to repair it over MCP.
-      if (held.closed || held.session.instance !== request.instance) {
+      if (!held || held.closed || held.session.instance !== request.instance) {
         throw new Error(`SessionRegistry.open: session ${sessionId} already open`);
       }
       return this.refresh(sessionId, held, request);
@@ -248,7 +480,7 @@ export class SessionRegistry {
     const now = nowIso();
     const session = this.buildSession({ ...request, workspace }, sessionId, now);
     writePresence(this.root, session);
-    const entry: SessionEntry = { session, lastActivityAt: now };
+    const entry: SessionEntry = { session, lastActivityAt: now, lastHeartbeatMs: Date.parse(now) };
     if (workspace !== undefined) entry.workspaceBinding = workspace;
     if (this.autoHeartbeat) {
       this.armHeartbeat(sessionId, entry);
@@ -276,7 +508,7 @@ export class SessionRegistry {
       const now = nowIso();
       const session = this.buildSession({ ...request, workspace }, sessionId, now);
       await writePresenceAsync(this.root, session);
-      const entry: SessionEntry = { session, lastActivityAt: now };
+      const entry: SessionEntry = { session, lastActivityAt: now, lastHeartbeatMs: Date.parse(now) };
       if (workspace !== undefined) entry.workspaceBinding = workspace;
       if (this.autoHeartbeat) {
         this.armHeartbeat(sessionId, entry);
@@ -311,6 +543,7 @@ export class SessionRegistry {
     };
     writePresence(this.root, next);
     entry.session = next;
+    entry.lastHeartbeatMs = Date.parse(now);
     return next;
   }
 
@@ -331,6 +564,7 @@ export class SessionRegistry {
     };
     await writePresenceAsync(this.root, next);
     entry.session = next;
+    entry.lastHeartbeatMs = Date.parse(now);
     return next;
   }
 
@@ -482,34 +716,58 @@ export class SessionRegistry {
       };
       writePresence(this.root, updated);
     }
-    if (updated) entry.session = updated;
+    if (updated) {
+      entry.session = updated;
+      entry.lastHeartbeatMs = Date.parse(updated.heartbeatAt);
+    }
     return updated;
   }
 
   async touchAsync(
     sessionId: string,
-    options?: { timeoutMs?: number; nonBlocking?: boolean }
+    options?: { timeoutMs?: number; nonBlocking?: boolean; waitMs?: number }
   ): Promise<H2ASession | undefined> {
     const entry = this.entries.get(sessionId);
     if (!entry || entry.closed || entry.touchInFlight) return undefined;
     entry.touchInFlight = true;
+    // `nonBlocking` answers a refused flock by throwing, and a refusal is not
+    // "nothing to do": recording it is the only way the backoff ever engages.
+    // The lock that refused comes from the presence layer, which is the only
+    // code that knows whether presence ownership still needed the mutation lock.
+    const refused = { lock: undefined as "presence" | "mutation" | undefined };
+    const attemptOptions = {
+      ...options,
+      onLockAttempt: (lock: "presence" | "mutation", result: "taken" | "refused"): void => {
+        if (result === "refused") refused.lock ??= lock;
+      }
+    };
     try {
       const nextName = this.nextDisplayName(entry);
-      let updated = await updatePresenceAsync(this.root, sessionId, {
-        heartbeatAt: nowIso(),
-        ...(entry.lastActivityAt ? { lastMcpActivityAt: entry.lastActivityAt } : {}),
-        ...(nextName ? { name: nextName } : {})
-      }, options);
-      if (!updated) {
-        updated = {
-          ...entry.session,
+      let updated: H2ASession | undefined;
+      try {
+        updated = await updatePresenceAsync(this.root, sessionId, () => ({
           heartbeatAt: nowIso(),
           ...(entry.lastActivityAt ? { lastMcpActivityAt: entry.lastActivityAt } : {}),
           ...(nextName ? { name: nextName } : {})
-        };
-        await writePresenceAsync(this.root, updated, options);
+        }), attemptOptions);
+        if (!updated) {
+          updated = {
+            ...entry.session,
+            heartbeatAt: nowIso(),
+            ...(entry.lastActivityAt ? { lastMcpActivityAt: entry.lastActivityAt } : {}),
+            ...(nextName ? { name: nextName } : {})
+          };
+          await writePresenceAsync(this.root, updated, attemptOptions);
+        }
+      } catch (error) {
+        // A refused lock or write error leaves the row untouched, so nothing
+        // was refreshed and the attempt must count as a failure.
+        this.recordAttempt(entry, { sessionId, lock: refused.lock, ok: false }, error);
+        throw Object.assign(error instanceof Error ? error : new Error(String(error)), { heartbeatRecorded: true });
       }
-      if (updated) entry.session = updated;
+      entry.session = updated;
+      entry.lastHeartbeatMs = Date.parse(updated.heartbeatAt);
+      this.recordAttempt(entry, { sessionId, lock: refused.lock, ok: true });
       return updated;
     } finally {
       entry.touchInFlight = false;
@@ -566,6 +824,7 @@ export class SessionRegistry {
       repaired = true;
     }
     entry.session = updated;
+    entry.lastHeartbeatMs = Date.parse(updated.heartbeatAt);
     return { repaired, session: updated };
   }
 
@@ -603,6 +862,7 @@ export class SessionRegistry {
       repaired = true;
     }
     entry.session = updated;
+    entry.lastHeartbeatMs = Date.parse(updated.heartbeatAt);
     return { repaired, session: updated };
   }
 
@@ -697,7 +957,6 @@ export class SessionRegistry {
    */
   closeAll(finalState: H2ASessionState = "closed"): void {
     for (const sessionId of Array.from(this.entries.keys())) {
-      if (this.entries.get(sessionId)?.closed) continue;
       try {
         this.close(sessionId, finalState);
       } catch {
@@ -711,7 +970,6 @@ export class SessionRegistry {
     options?: { timeoutMs?: number; nonBlocking?: boolean }
   ): Promise<void> {
     for (const sessionId of Array.from(this.entries.keys())) {
-      if (this.entries.get(sessionId)?.closed) continue;
       try {
         await this.closeAsync(sessionId, finalState, options);
       } catch {

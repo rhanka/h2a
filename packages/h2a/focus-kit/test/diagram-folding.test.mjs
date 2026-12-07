@@ -9,7 +9,9 @@ import { assembleStandaloneDossier } from '@sentropic/design-system-elements/foc
 import { buildFocusDossier, buildFocusReleaseBundle } from '../../dist/focus-build.js';
 
 const readJson = path => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-const svgSelector = '.st-dossier__diagramViewport > svg';
+// Elements 0.21.0 mounts live Svelte DiagramSceneFigure (.st-diagramSceneFigure-viewport)
+// for architecture/foldable scenes and static SVG (.st-dossier__diagramViewport > svg) for flow/ERD scenes.
+const liveViewportSelector = '.st-diagramSceneFigure-viewport, .st-dossier__diagramViewport > svg';
 // Static DS drawings (renderDossierDiagramSvg at build time) in the h2a page.
 const staticSvg = state => `.focus-diagram-${state === 'folded' ? 'fold' : 'expanded'} > .focus-diagram-view:visible > svg`;
 const wrapArtifact = fragment => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><body>${fragment}</body>`;
@@ -64,20 +66,31 @@ test('DS fold-diagram hides children and internal links and restores the expande
         // The DS standalone reader (assembled from views.json) keeps its own live fold control.
         for (const section of doc.sections.filter(s => s.kind === 'diagram')) {
           await page.locator(`[data-st-diagram="${section.id}"]`).scrollIntoViewIfNeeded();
-          await page.locator(`[data-st-diagram="${section.id}"]`).locator(svgSelector).waitFor({ state: 'visible', timeout: 4000 });
+          await page.locator(`[data-st-diagram="${section.id}"]`).locator(liveViewportSelector).first().waitFor({ state: 'visible', timeout: 4000 });
         }
-        for (const [id, child] of pairs) {
+        const releasedPairs = [
+          ['fold-diagram', 'group', 'child'],
+          ['fold-internal-link', 'group', 'reviewer'],
+          ['arch-diagram', 'plateforme', 'api'],
+          ['generic2-diagram', 'plateforme', 'api'],
+        ];
+        for (const [id, zone, child] of releasedPairs) {
           const figure = page.locator(`[data-st-diagram="${id}"]`);
-          const svg = figure.locator(svgSelector);
-          const control = figure.locator('button[aria-expanded]');
-          const node = svg.locator(`[data-scene-occurrence="occurrence:e.${child}"]`);
-          const expanded = await svg.evaluate(el => el.outerHTML);
+          const viewport = figure.locator(liveViewportSelector).first();
+          const zoneNode = viewport.locator(`[data-scene-occurrence="occurrence:e.${zone}"]`);
+          const control = zoneNode.locator('button[aria-expanded]').first();
+          const node = viewport.locator(`[data-scene-occurrence="occurrence:e.${child}"]`);
           assert.equal(await node.isVisible(), true, `${name}/${id}`);
           await control.click();
-          assert.equal(await control.getAttribute('aria-expanded'), 'false');
+          await page.waitForFunction(
+            ({ diagramId, childOcc }) => document.querySelector(`[data-st-diagram="${diagramId}"] [data-scene-occurrence="${childOcc}"]`) === null,
+            { diagramId: id, childOcc: `occurrence:e.${child}` },
+          );
+          assert.equal(await zoneNode.locator('button[aria-expanded]').first().getAttribute('aria-expanded'), 'false');
           assert.equal(await node.count(), 0);
-          await control.click();
-          assert.equal(await svg.evaluate(el => el.outerHTML), expanded);
+          await zoneNode.locator('button[aria-expanded]').first().click();
+          await node.waitFor({ state: 'visible', timeout: 4000 });
+          assert.equal(await zoneNode.locator('button[aria-expanded]').first().getAttribute('aria-expanded'), 'true');
         }
       } else {
         // The h2a page shows the expanded DS drawing; <details> swaps in the DS folded drawing without JS.
