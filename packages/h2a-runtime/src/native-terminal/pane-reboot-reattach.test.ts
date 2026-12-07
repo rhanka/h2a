@@ -517,10 +517,9 @@ describe("owner-stop wording after a reboot", () => {
     ...overrides,
   });
 
-  it("(e) an unrequested death (previous-boot OOM/signal) never reads as a manual stop", async () => {
+  it("(e) an unrequested death (previous-boot or same-boot OOM without stopIntent) never reads as a manual stop", async () => {
     const { isEntryStoppedByOwner, isConversationStoppedByOwner } = await import("../registry.js");
-    // The plan stamped `manual` while scanning the shared worktree, in the
-    // PREVIOUS boot; nobody ran `h2a stop` on this conversation.
+    // Previous-boot bare manual stamp.
     const row = entryWith({ restorePolicy: "manual", restorePolicyRevision: 7 });
 
     expect(isEntryStoppedByOwner(row, { currentBootId: CURRENT_BOOT_ID })).toBe(false);
@@ -530,57 +529,88 @@ describe("owner-stop wording after a reboot", () => {
       }).stoppedByOwner,
     ).toBe(false);
 
-    // Same epoch: the row's PTY frame belongs to the boot the reader runs under,
-    // so nothing proves the stamp foreign and the historical rule keeps its force.
-    const sameBoot = entryWith({
+    // Same-boot OOM/kill on a boot-stamped row carrying bare `manual` WITHOUT
+    // `stopIntent`: not an explicit `h2a stop`, never rendered "arrêt manuel".
+    const sameBootOom = entryWith({
       restorePolicy: "manual",
       restorePolicyRevision: 7,
       bootId: CURRENT_BOOT_ID,
     });
-    expect(isEntryStoppedByOwner(sameBoot, { currentBootId: CURRENT_BOOT_ID })).toBe(true);
+    expect(isEntryStoppedByOwner(sameBootOom, { currentBootId: CURRENT_BOOT_ID })).toBe(false);
     expect(
-      isConversationStoppedByOwner([sameBoot], { convId: "h2a-lane-build" }, {
+      isConversationStoppedByOwner([sameBootOom], { convId: "h2a-lane-build" }, {
         currentBootId: CURRENT_BOOT_ID,
       }).stoppedByOwner,
-    ).toBe(true);
-  });
+    ).toBe(false);
 
-  it("(e) keeps a manual stop that an explicit stop action recorded", async () => {
-    const { isEntryStoppedByOwner } = await import("../registry.js");
-    const requestedAt = new Date().toISOString();
-    // A stop action rewrites the row AND its PTY frame in the boot that ran it,
-    // so both stamps name the reading boot here. `pgidBootId` must not veto it.
-    const row = entryWith({
+    // ConvId-less stop from a previous boot must not spill via slug in exactStopTargets.
+    const prevConvLess = entryWith({
+      id: "lane-build",
+      convId: undefined,
+      tmuxSession: "remote-lane-build",
       restorePolicy: "manual",
-      restorePolicyRevision: 7,
-      bootId: CURRENT_BOOT_ID,
-      pgidBootId: CURRENT_BOOT_ID,
       stopIntent: {
-        opId: "op-fictitious-0001",
-        revision: 7,
+        opId: "op-fictitious-prev",
+        revision: 5,
         state: "effect.succeeded",
-        requestedAt,
-        updatedAt: requestedAt,
+        requestedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
       },
     });
-
-    expect(isEntryStoppedByOwner(row, { currentBootId: CURRENT_BOOT_ID })).toBe(true);
-
-    // Even when a stale PTY frame survived the action, the intent is evidence
-    // of a stop action and keeps the stop; only the row stamp can refute it.
-    const staleFrame = { ...row, pgidBootId: PREVIOUS_BOOT_ID };
-    expect(isEntryStoppedByOwner(staleFrame, { currentBootId: CURRENT_BOOT_ID })).toBe(true);
-
-    // And when the ROW itself was last written in a previous boot, the intent
-    // is not evidence of anything the owner did in this epoch.
-    const previousBootRow = { ...row, bootId: PREVIOUS_BOOT_ID };
-    expect(isEntryStoppedByOwner(previousBootRow, { currentBootId: CURRENT_BOOT_ID })).toBe(false);
+    expect(
+      isConversationStoppedByOwner([prevConvLess], { managedName: "h2a-lane-build" }, {
+        currentBootId: CURRENT_BOOT_ID,
+      }).stoppedByOwner,
+    ).toBe(false);
   });
 
-  it("(e) keeps an in-flight stop recorded in this boot", async () => {
+  it("(e) keeps an explicit h2a stop recorded in this boot, even on a pre-reboot row", async () => {
+    const {
+      finalizeOwnerStopIntent,
+      isEntryStoppedByOwner,
+      loadRegistry,
+      markStoppedByOwner,
+      recordOwnerStopIntent,
+    } = await import("../registry.js");
+    const home = makeTempHome();
+    const regPath = join(home, "registry.json");
+    const preRebootRow = entryWith({ bootId: PREVIOUS_BOOT_ID, pgidBootId: PREVIOUS_BOOT_ID });
+    writeFileSync(regPath, JSON.stringify({ version: 1, entries: [preRebootRow] }), "utf8");
+
+    const receipt = recordOwnerStopIntent(
+      { convId: preRebootRow.convId, id: preRebootRow.id, managedName: preRebootRow.tmuxSession },
+      { path: regPath, currentBootId: CURRENT_BOOT_ID },
+    );
+    finalizeOwnerStopIntent(
+      { convId: preRebootRow.convId, id: preRebootRow.id, managedName: preRebootRow.tmuxSession },
+      { opId: receipt.opId, state: "effect.succeeded" },
+      { path: regPath, currentBootId: CURRENT_BOOT_ID },
+    );
+    const loaded = loadRegistry(regPath);
+    expect(loaded.state).toBe("ok");
+    const updated = loaded.state === "ok" ? loaded.entries[0] : undefined;
+    expect(updated?.bootId).toBe(CURRENT_BOOT_ID);
+    expect(isEntryStoppedByOwner(updated, { currentBootId: CURRENT_BOOT_ID })).toBe(true);
+    expect(isEntryStoppedByOwner({ ...updated!, bootId: PREVIOUS_BOOT_ID }, { currentBootId: CURRENT_BOOT_ID })).toBe(false);
+
+    // Direct markStoppedByOwner also stamps currentBootId on a fresh row.
+    const regPath2 = join(home, "registry-2.json");
+    writeFileSync(regPath2, JSON.stringify({ version: 1, entries: [preRebootRow] }), "utf8");
+    markStoppedByOwner(
+      { convId: preRebootRow.convId, id: preRebootRow.id, managedName: preRebootRow.tmuxSession },
+      { path: regPath2, currentBootId: CURRENT_BOOT_ID },
+    );
+    const loaded2 = loadRegistry(regPath2);
+    const updated2 = loaded2.state === "ok" ? loaded2.entries[0] : undefined;
+    expect(updated2?.bootId).toBe(CURRENT_BOOT_ID);
+    expect(isEntryStoppedByOwner(updated2, { currentBootId: CURRENT_BOOT_ID })).toBe(true);
+  });
+
+  it("(e) keeps an in-flight pending stop in this boot, clears a previous-boot pending stop", async () => {
     const { isEntryStoppedByOwner } = await import("../registry.js");
     const requestedAt = new Date().toISOString();
     const inFlight = entryWith({
+      bootId: CURRENT_BOOT_ID,
       restorePolicy: "manual",
       stopIntent: {
         opId: "op-fictitious-0002",
@@ -592,13 +622,11 @@ describe("owner-stop wording after a reboot", () => {
     });
 
     expect(isEntryStoppedByOwner(inFlight, { currentBootId: CURRENT_BOOT_ID })).toBe(true);
-    // An in-flight stop is an ongoing operation, not a posture a reboot can
-    // authenticate away: it stands whatever boot wrote the row.
     expect(
       isEntryStoppedByOwner({ ...inFlight, bootId: PREVIOUS_BOOT_ID }, {
         currentBootId: CURRENT_BOOT_ID,
       }),
-    ).toBe(true);
+    ).toBe(false);
   });
 
   it("(d) projects an interrupted pin, not a manual stop, for a previous-boot stamp", async () => {
@@ -619,8 +647,8 @@ describe("owner-stop wording after a reboot", () => {
     expect(afterReboot.pinned[0]?.stoppedByOwner).toBeUndefined();
     expect(afterReboot.pinned[0]?.reason).not.toBe("stopped-by-owner");
 
-    // Same epoch: the stamp belongs to the boot the panel runs under, so the
-    // pin keeps rendering the durable owner stop.
+    // Same epoch with explicit stopIntent: pin keeps rendering the owner stop.
+    const requestedAt = new Date().toISOString();
     const sameBoot = resolvePinnedRowsForGroup({
       group,
       home: "/home/tester",
@@ -628,6 +656,13 @@ describe("owner-stop wording after a reboot", () => {
         restorePolicy: "manual",
         restorePolicyRevision: 3,
         bootId: CURRENT_BOOT_ID,
+        stopIntent: {
+          opId: "op-fictitious-0003",
+          revision: 3,
+          state: "effect.succeeded",
+          requestedAt,
+          updatedAt: requestedAt,
+        },
       })],
       currentBootId: CURRENT_BOOT_ID,
     });
