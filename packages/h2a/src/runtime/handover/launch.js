@@ -138,7 +138,7 @@ export async function launchCentral({ directory, root, installation, physicalPre
         const evicted = await evictUnresponsiveOwnerLocked(authority, marker, {
           ...evictionOptions,
           alreadyProbed: true,
-          logPath: evictionOptions?.logPath ?? logPath?.() ?? join(directory, 'mcp-central.log')
+          logPath: evictionOptions?.logPath ?? ((typeof logPath === 'function' ? logPath() : logPath) || join(directory, 'mcp-central.log'))
         });
         if (!evicted.evicted && evicted.reason === 'healthy' && evicted.marker) {
           return { reused: true, marker: evicted.marker };
@@ -184,7 +184,7 @@ export async function launchCentral({ directory, root, installation, physicalPre
     const slot = { schemaVersion: 1, revision: (old?.value.revision ?? 0) + 1, starterIdentity: identity,
       candidateIdentity: null, entrypoint: plan.entrypoint, createdAt: Date.now(), state: 'RESERVED' };
     const reserved = old ? replaceState(slotPath, slot, 'startupReservation', old) : publishState(slotPath, slot, 'startupReservation');
-    startupLog = logPath?.() ?? join(directory, 'mcp-central.log');
+    startupLog = (typeof logPath === 'function' ? logPath() : logPath) || join(directory, 'mcp-central.log');
     const log = fs.openSync(startupLog, 'a', 0o600);
     const heap = centralMaxOldSpaceMb(environment);
     try {

@@ -146,6 +146,16 @@ export async function probeOwnerHealth(markerPath, observedMarker, authority, op
   return { status: 'unresponsive', marker };
 }
 
+function defaultCentralLogPath(authority) {
+  const dir =
+    authority?.directory ??
+    (typeof authority?.domain?.canonicalMarkerLocation === 'string'
+      ? dirname(authority.domain.canonicalMarkerLocation)
+      : undefined) ??
+    authority?.stateDirectory;
+  return typeof dir === 'string' && dir.length > 0 ? join(dir, 'mcp-central.log') : undefined;
+}
+
 /**
  * A relauncher lives for seconds and its stderr is captured nowhere durable: an
  * eviction reported only there is invisible after the fact (the incident that
@@ -177,10 +187,10 @@ export async function evictUnresponsiveOwnerLocked(authority, oldMarker, options
     killProcess = (pid, sig) => process.kill(pid, sig),
     // Default to the central's own log: an eviction must be durable even when a
     // caller forgets the option, since the relauncher's stderr is not.
-    logPath = join(authority.stateDirectory, 'mcp-central.log')
+    logPath = defaultCentralLogPath(authority)
   } = options;
   const path = authority.domain.canonicalMarkerLocation;
-  const stateDir = authority.stateDirectory;
+  const stateDir = authority.stateDirectory ?? oldMarker?.value?.stateDirectory ?? dirname(path);
 
   // 1. Re-read marker under already-held preclaim and run a final sanity ping
   // (skipped only when the caller just finished probeOwnerHealth on the exact same
@@ -480,8 +490,7 @@ export async function admitGeneration(authority, ready, afterPublish = (_publica
         if (probe.status === 'unresponsive') {
           const evicted = await evictUnresponsiveOwnerLocked(authority, old, {
             ...options.evictionOptions,
-            alreadyProbed: true,
-            logPath: options.evictionOptions?.logPath ?? join(authority.stateDirectory, 'mcp-central.log')
+            alreadyProbed: true
           });
           if (!evicted.evicted) {
             if (evicted.reason === 'healthy') throw new Error('owner_alive');
