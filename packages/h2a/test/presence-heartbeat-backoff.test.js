@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -395,4 +395,57 @@ test('non-lock heartbeat errors preserve their real code/message and leave lock 
   assert.equal(touches.length, 1);
   assert.equal(touches[0].ok, false);
   assert.equal(touches[0].lock, undefined);
+});
+
+test('writePresenceAsync fallback failures in touchAsync are recorded once with no duplicate report', async t => {
+  const root = makeRoot(t, 'rewrite-fail');
+  createLocalStore({ root });
+  const reports = [];
+  const touches = [];
+  const reg = new SessionRegistry(root, {
+    heartbeatIntervalMs: TICK_MS,
+    autoHeartbeat: false,
+    touchAttempted: attempt => touches.push(attempt),
+    onHeartbeatError: report => reports.push(report)
+  });
+  t.after(() => reg.closeAll());
+  reg.open({ instance: 'claude:rewrite:777777777777', sessionId: 'sess:rewrite' });
+  // Replace the presence file with a directory: readPresence returns undefined,
+  // so updatePresenceAsync returns undefined and writePresenceAsync fails on rename.
+  const presenceDir = join(root, 'presence');
+  const [file] = readdirSync(presenceDir).filter(name => name.endsWith('.json'));
+  const target = join(presenceDir, file);
+  rmSync(target);
+  mkdirSync(target);
+
+  await assert.rejects(reg.touchAsync('sess:rewrite'), err => {
+    assert.equal(err.heartbeatRecorded, true);
+    return true;
+  });
+  assert.equal(touches.length, 1);
+  assert.equal(touches[0].ok, false);
+  assert.equal(touches[0].lock, undefined);
+  assert.equal(reports.length, 1);
+  assert.notEqual(reports[0].code, 'mutation_lock_unavailable');
+
+  // Scheduled heartbeat must also emit exactly one report per failed attempt (no double stderr).
+  reports.length = 0;
+  touches.length = 0;
+  const reg2 = new SessionRegistry(root, {
+    heartbeatIntervalMs: TICK_MS,
+    autoHeartbeat: true,
+    touchAttempted: attempt => touches.push(attempt),
+    onHeartbeatError: report => reports.push(report)
+  });
+  t.after(() => reg2.closeAll());
+  reg2.open({ instance: 'claude:rewrite2:888888888888', sessionId: 'sess:rewrite2' });
+  const [file2] = readdirSync(presenceDir).filter(name => name.includes('rewrite2') && name.endsWith('.json'));
+  rmSync(join(presenceDir, file2));
+  mkdirSync(join(presenceDir, file2));
+  const deadline = Date.now() + 1_000;
+  while (Date.now() < deadline && touches.length < 1) await delay(10);
+  reg2.suspend();
+  assert.equal(touches.length, 1);
+  assert.equal(touches[0].lock, undefined);
+  assert.equal(reports.length, 1, `expected exactly one onHeartbeatError report, saw ${reports.length}`);
 });
