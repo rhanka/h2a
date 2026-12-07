@@ -1,5 +1,4 @@
 import { realpathSync } from "node:fs";
-import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join, parse, resolve, sep } from "node:path";
 import { effectiveOrgInstances } from "../../org.js";
@@ -10,7 +9,10 @@ import type { H2ASession } from "../../session.js";
 import { conductorFor } from "./conductor.js";
 // Golden rule: the core CLI (help, focus build/serve help, tarball install)
 // must load with the runtime peer absent, so `@sentropic/h2a-runtime` is
-// resolved lazily at the single call site below, never statically here.
+// loaded by dynamic `import()` at the single call site below, never
+// statically here — and never by `createRequire`, which cannot resolve the
+// peer's ESM-only export map ("No exports main defined") while `import`
+// can (same lazy pattern as `h2a_workspace_lanes` in `mcp/server.ts`).
 
 const REFUSAL = "Vibe headless requires a live conductor or swarm (CONTROL) authorized in the target workspace";
 
@@ -138,18 +140,16 @@ export function authorizeCliVibeDelegation(lane: string, main: string): void {
  * Only headless Vibe runs are authorized; every other profile passes through
  * unchanged (the launch owns that decision).
  */
-export function preflightMcpRunAuthorization(root: string, request: {
+export async function preflightMcpRunAuthorization(root: string, request: {
   readonly profile?: string;
   readonly headless?: boolean;
   readonly workspace: string;
   readonly delegation?: { delegatorInstance: string; delegatorTmuxSession: string } | undefined;
-}): void {
+}): Promise<void> {
   if (request.profile !== "vibe" || !request.headless) return;
-  const { dedicatedRunWorktree: dedicatedWorktreeForRun } = createRequire(import.meta.url)(
-    "@sentropic/h2a-runtime",
-  ) as {
-    dedicatedRunWorktree: (workspace: string) => { lane: string; main: string };
-  };
+  const { dedicatedRunWorktree: dedicatedWorktreeForRun } = await import(
+    "@sentropic/h2a-runtime"
+  );
   const { lane, main } = dedicatedWorktreeForRun(request.workspace);
   authorizeMcpVibeDelegation(root, lane, main, request.delegation);
 }
