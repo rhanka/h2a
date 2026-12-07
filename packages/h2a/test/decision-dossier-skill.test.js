@@ -351,6 +351,19 @@ test("decision-dossier skill documents diagram profiles, R6 intent table, R10 pr
   assert.match(presentSkill, /360.*412.*1440/);
   assert.match(presentSkill, /scrollWidth\s*<=\s*(?:window\.)?innerWidth/);
 
+  // Present-decision assets (dossier-template.md & self-audit.md) stay synced with L2 + 0.21.0/L3 boundary.
+  const templateAsset = readFileSync(new URL("assets/dossier-template.md", PRESENT_DECISION_DIR), "utf8");
+  const auditAsset = readFileSync(new URL("assets/self-audit.md", PRESENT_DECISION_DIR), "utf8");
+  for (const [label, text] of [["dossier-template.md", templateAsset], ["self-audit.md", auditAsset]]) {
+    assert.match(text, /sentropic:diagram-intent@1/, `${label} must document sentropic:diagram-intent@1`);
+    assert.match(text, /engram:archi@2/, `${label} must document engram:archi@2`);
+    assert.match(text, /0\.22|L3/, `${label} must mark engram:archi@2 pending L3 (>= 0.22)`);
+    assert.match(text, /justification/i, `${label} must document editorial review of justification`);
+  }
+  assert.match(auditAsset, /360.*412.*1440/, "self-audit.md must require R10 full-viewport proof at 360, 412, 1440 px");
+  assert.match(auditAsset, /scrollWidth\s*<=\s*(?:window\.)?innerWidth/, "self-audit.md must assert scrollWidth <= window.innerWidth");
+  assert.doesNotMatch(auditAsset, /390\/~800/, "self-audit.md must replace stale 390/~800 check with R10 proof");
+
   // Extract the active 0.21.0 R7 generic@2 example and verify it compiles through diagram-views.mjs.
   const r7Match = dossierSkill.match(/```json\r?\n((?:(?!```)[\s\S])*?"profileRefs":\s*\[\s*"generic@2"\s*\](?:(?!```)[\s\S])*?)\r?\n```/);
   assert.ok(r7Match, "decision-dossier SKILL.md must include a compiling generic@2 JSON scene example for 0.21.0");
