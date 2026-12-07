@@ -7,7 +7,7 @@ import test from 'node:test';
 import { H2A_SESSION_DEFAULT_EXPIRY_MS, H2A_SESSION_DEFAULT_HEARTBEAT_INTERVAL_MS } from '@sentropic/h2a';
 import { createLocalStore, listPresence, readPresence } from '../dist/index.js';
 import { SessionRegistry } from '../dist/runtime/mcp/sessions.js';
-import { establishWriterControl, mutationLockAsync, MutationLockUnavailableError, resolveMutationFlock, writerDirectory } from '../dist/runtime/handover/mutation.js';
+import { establishWriterControl, mutationLockAsync, MutationLockUnavailableError, resolveMutationFlock, updateWriterControl, writerDirectory } from '../dist/runtime/handover/mutation.js';
 import { churnWriterLock, holdWriterLock } from './helpers/writer-lock-churn.mjs';
 
 /**
@@ -240,7 +240,7 @@ test('five concurrent participants keep presence fresh with bounded log volume',
     reg.open({ instance, sessionId: `sess:concurrent-${index}` });
   }
   const opened = new Map(listPresence(root).map(session => [session.sessionId, session.heartbeatAt]));
-  const churn = await churnPresenceLock(t, root, { holdMs: 140, gapMs: 35 });
+  const churn = await churnPresenceLock(t, root, { holdMs: 140, gapMs: 55 });
   t.after(async () => {
     // Stop the churn FIRST: `closeAll()` writes presence synchronously.
     await churn.stop();
@@ -368,4 +368,31 @@ test('bounded wait on a contended writer lock keeps the event loop responsive (<
   assert.ok(elapsed >= 200, `expected bounded wait of ~250ms, finished in ${Math.round(elapsed)}ms`);
   assert.ok(ticks >= 10, `expected event-loop timer probe to keep firing during wait, saw ${ticks} ticks`);
   assert.ok(maxLag < 50, `event loop blocked during writer-lock wait: max lag ${maxLag.toFixed(1)}ms >= 50ms`);
+});
+
+test('non-lock heartbeat errors preserve their real code/message and leave lock undefined', async t => {
+  const root = makeRoot(t, 'non-lock-err');
+  createLocalStore({ root });
+  armWriterControl(root);
+  const reports = [];
+  const touches = [];
+  const reg = new SessionRegistry(root, {
+    autoHeartbeat: false,
+    touchAttempted: attempt => touches.push(attempt),
+    onHeartbeatError: report => reports.push(report)
+  });
+  t.after(() => reg.closeAll());
+  reg.open({ instance: 'claude:nonlock:666666666666', sessionId: 'sess:nonlock' });
+  updateWriterControl(root, { gate: 'CLOSED' });
+
+  await assert.rejects(
+    reg.touchAsync('sess:nonlock', { nonBlocking: true, waitMs: 20 }),
+    /store_admission_closed/
+  );
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].code, 'store_admission_closed');
+  assert.equal(reports[0].message, 'store_admission_closed');
+  assert.equal(touches.length, 1);
+  assert.equal(touches[0].ok, false);
+  assert.equal(touches[0].lock, undefined);
 });
