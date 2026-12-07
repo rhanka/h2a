@@ -25,6 +25,7 @@ import {
   isMcpTransportResult,
   type McpServer
 } from "./server.js";
+import { HEARTBEAT_RECOVERED, type HeartbeatFailureReport } from "./sessions.js";
 import {
   createIdentityController,
   type ActivationResult,
@@ -575,7 +576,20 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     delegationContext: () => delegation,
     sessions: {
       autoHeartbeat: true,
-      onHeartbeatError: (error) => stderr.write(`h2a mcp-serve: presence heartbeat failed; retrying next tick: ${error instanceof Error ? error.message : String(error)}\n`),
+      // One line per backoff window, not per tick: `suppressed` is how many
+      // consecutive attempts that window folded into this line. `heartbeat_recovered`
+      // closes the window instead of opening another one.
+      onHeartbeatError: (error) => {
+        const report = error as Partial<HeartbeatFailureReport> & { code?: string };
+        if (report?.code === HEARTBEAT_RECOVERED) {
+          stderr.write(`h2a mcp-serve: presence heartbeat recovered after ${report.failures ?? 0} failed attempt(s)\n`);
+          return;
+        }
+        const detail = report?.suppressed !== undefined
+          ? `${report.message ?? report.code}; ${report.suppressed} suppressed attempt(s), retrying in ~${report.windowMs}ms`
+          : `${error instanceof Error ? error.message : String(error)}; retrying next tick`;
+        stderr.write(`h2a mcp-serve: presence heartbeat failed; ${detail}\n`);
+      },
       ...(heartbeatIntervalMs !== undefined ? { heartbeatIntervalMs } : {}),
       ...(expiryMs !== undefined ? { expiryMs } : {})
     },
