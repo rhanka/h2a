@@ -79,10 +79,9 @@ function ownerFromEntry(e: RegistryEntry, verifiedNative = false): ConvOwner {
     detail: `local ${e.tool} process${e.pid !== undefined ? ` (pid ${e.pid})` : ""} in ${e.cwd}${nativeTag} — exit that CLI first`,
     // A no-pid hook entry is UNVERIFIABLE (no process to probe): a crash leaves
     // it "live" forever. Demote it to a SUSPECT (warn) so it never hard-blocks
-    // a relaunch; only verifiable writers (live tmux / a PROVEN agent pid /
-    // remote) refuse.
-    ...
-    (!verifiedNative ? { suspect: true } : {}),
+    // a relaunch; only verifiable writers (live tmux / a PROVEN native agent
+    // pid / a live plain-terminal pid / remote) refuse.
+    ...((e.kind === "local-native" ? !verifiedNative : e.pid === undefined) ? { suspect: true } : {}),
   };
 }
 
