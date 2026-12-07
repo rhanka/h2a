@@ -14,6 +14,7 @@ import * as admission from "../dist/runtime/handover/admission.js";
 import { launchCentral } from "../dist/runtime/handover/launch.js";
 import { installationForEntry, physicalPrefixForEntry } from "../dist/runtime/handover/selection.js";
 import { centralDaemonEnvironment } from "../dist/runtime/mcp-central-start.js";
+import { runCentralMcpServe } from "../dist/cli.js";
 import { scopedMkdtemp } from "../dist/runtime/scoped-temp.mjs";
 import { acquirePreclaim } from "../dist/runtime/handover/authority.js";
 import { establishWriterControl } from "../dist/runtime/handover/mutation.js";
@@ -592,4 +593,44 @@ test("evictUnresponsiveOwnerLocked bounds default finalPing, logs probePolicy lo
       assert.match(lines.find(l => l.startsWith("h2a central: evicted unresponsive owner")), /load=64 cpu=4 loadFactor=16 pingTimeoutMs=15000/);
     } finally { await lock.release(); }
   } finally { await owner?.close(); await killSpawnedPid(victim.pid); f.cleanup(); }
+});
+
+test("supervised runCentralMcpServe forwards io.evictionOptions when evicting an unresponsive predecessor", { ...linux, timeout: 30_000 }, async () => {
+  const f = mkFixture("h2a-evict-sup-opts-", { scoped: true });
+  const victim = spawnVictim();
+  const evictionLines = [];
+  const ac = new AbortController();
+  let owner;
+  try {
+    owner = await startSilentPingOwner();
+    const { frame, authority } = await mkAuthority(f);
+    const proc = admission.observeProcess(victim.pid);
+    const victimRef = { pid: victim.pid, identity: { ...frame, pid: victim.pid, startTime: proc.startTime } };
+    const doc = markerDoc({ authority, frame, victim: victimRef, generation: randomUUID(), endpoint: owner.endpoint, startedAtMs: Date.now() - 120_000 });
+    publishState(f.markerPath, doc, "marker");
+    const runtimeBase = join(f.dir, "runtime");
+    const env = { ...centralDaemonEnvironment(process.env), HOME: f.dir, TMPDIR: f.dir, XDG_RUNTIME_DIR: runtimeBase, H2A_ROOT: f.root, H2A_MCP_CENTRAL: "1" };
+    const exitCode = await runCentralMcpServe(
+      { supervised: "true", root: f.root, "runtime-base": runtimeBase },
+      {
+        stderr: { write() { return true; } },
+        env,
+        signal: ac.signal,
+        physicalPrefix: f.dir,
+        probeOptions: { pingTimeoutMs: 50, pingAttempts: 1, pingBackoffMs: 0, startupGraceMs: 100 },
+        evictionOptions: { finalPingTimeoutMs: 50, writeStderr: (line) => evictionLines.push(line) },
+        onStateChange: (state) => { if (state === "SERVING") ac.abort(); }
+      }
+    );
+    assert.equal(exitCode, 0);
+    assert.ok(
+      evictionLines.some(l => l.includes(`evicted unresponsive owner pid=${victim.pid}`)),
+      `supervised mode must forward evictionOptions to evictUnresponsiveOwnerLocked, got ${JSON.stringify(evictionLines)}`
+    );
+  } finally {
+    ac.abort();
+    await owner?.close();
+    await killSpawnedPid(victim.pid);
+    f.cleanup();
+  }
 });
