@@ -612,6 +612,94 @@ test("T3.1b: eviction guards refuse active transactions (BARRIER/FROZEN/SUCCESSO
   }
 });
 
+test("T3.1c: evicting an unresponsive owner records the eviction in mcp-central.log, not only stderr", { ...linux, timeout: 30_000 }, async () => {
+  const f = mkFixture("h2a-l3-t31c-");
+  const spawnedPids = new Set();
+  try {
+    const victim = spawn(process.execPath, ["-e", "setInterval(() => {}, 10000);"], { stdio: "ignore" });
+    spawnedPids.add(victim.pid);
+    const victimProc = admission.observeProcess(victim.pid);
+    const frame = admission.currentIdentity();
+    const authority = await admission.prepareAuthority({
+      directory: f.stateDir,
+      root: f.root,
+      physicalPrefix: f.dir,
+      frame
+    });
+    establishWriterControl(f.root, authority.stateDirectory);
+
+    // A closed loopback port makes the owner's ping fail: it is unresponsive.
+    const srv = createNetServer();
+    srv.listen(0, "127.0.0.1");
+    await once(srv, "listening");
+    const closedPort = srv.address().port;
+    await new Promise((r) => srv.close(r));
+
+    const victimGen = randomUUID();
+    const oldMarker = publishState(
+      f.markerPath,
+      {
+        schemaVersion: 2,
+        service: "h2a-mcp-central",
+        namespaceId: authority.domain.namespaceId,
+        stateDirectory: authority.stateDirectory,
+        prefixId: authority.domain.prefixId,
+        endpoint: `http://127.0.0.1:${closedPort}/mcp`,
+        endpointMode: "discovered",
+        generation: victimGen,
+        publicationEpoch: { bootId: frame.bootId, counter: 1 },
+        processIdentity: { ...frame, pid: victim.pid, startTime: victimProc.startTime },
+        predecessorGeneration: null,
+        root: authority.domain.canonicalRoot,
+        uid: process.getuid(),
+        pid: victim.pid,
+        startedAt: new Date(Date.now() - 30_000).toISOString(),
+        packageVersion: "0.98.11",
+        buildId: "test-build",
+        manifestDigest: digest({ test: 1 }),
+        protocol: 2,
+        handoverProtocol: 1,
+        handoverCapabilities: {
+          managedImage: false,
+          endpointPinned: false,
+          restrictions: [],
+          primitives: [],
+          attachTransfer: false,
+          liveCoordinator: false
+        },
+        mcpProtocolVersions: ["2025-06-18"],
+        descriptorDigest: digest({ tools: [] }),
+        contractDigest: digest({ tools: [] }),
+        state: "ready",
+        token: randomUUID(),
+        authKeyReference: authority.authKeyReference
+      },
+      "marker"
+    );
+
+    const logFile = join(f.stateDir, "mcp-central.log");
+    const lock = await acquirePreclaim(authority.domain, frame, authority.lockKey, classifyDurableProcFrame);
+    try {
+      const evicted = await admission.evictUnresponsiveOwnerLocked(authority, oldMarker, {
+        finalPingTimeoutMs: 100,
+        logPath: () => logFile
+      });
+      assert.equal(evicted.evicted, true);
+      assert.equal(evicted.pid, victim.pid);
+    } finally {
+      await lock.release();
+    }
+
+    assert.equal(existsSync(logFile), true, "eviction must open mcp-central.log");
+    const log = readFileSync(logFile, "utf8");
+    assert.match(log, new RegExp(`evicted unresponsive owner pid=${victim.pid}`), `log must record the eviction, got: ${JSON.stringify(log)}`);
+    assert.match(log, /signal=SIGTERM/, "the escalation that actually ended the owner must be named");
+  } finally {
+    for (const pid of spawnedPids) await killSpawnedPid(pid);
+    f.cleanup();
+  }
+});
+
 test("T3.2: /_h2a-central/health responds < 50ms and initialize + tools/list respond < 200ms while ledgerMigrationComplete === false (3,000 ops)", { ...linux, timeout: 45_000 }, async (t) => {
   const f = mkFixture("h2a-l3-t32-");
   let server;

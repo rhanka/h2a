@@ -147,6 +147,22 @@ export async function probeOwnerHealth(markerPath, observedMarker, authority, op
 }
 
 /**
+ * A relauncher lives for seconds and its stderr is captured nowhere durable: an
+ * eviction reported only there is invisible after the fact (the incident that
+ * lost pid 3293006). `logPath` is the same file the central itself appends to,
+ * so the eviction keeps its place in the central's history.
+ * @param {string | (() => string) | undefined} logPath
+ * @param {string} line
+ */
+function recordEvictionLog(logPath, line) {
+  try {
+    const file = typeof logPath === 'function' ? logPath() : logPath;
+    if (!file) return;
+    fs.appendFileSync(file, line, { encoding: 'utf8', mode: 0o600 });
+  } catch { /* the stderr line below remains the record of last resort */ }
+}
+
+/**
  * Unique eviction owner. Caller MUST already hold `acquirePreclaim`.
  * Enforces O(1) transaction & writer-gate guards (0 reads of operation-*.json),
  * strict processIdentity.pid + startTime verification, and bounded SIGTERM -> SIGKILL.
@@ -158,7 +174,8 @@ export async function evictUnresponsiveOwnerLocked(authority, oldMarker, options
     sigkillWaitMs = 500,
     pollIntervalMs = 50,
     ping = centralMcpPing,
-    killProcess = (pid, sig) => process.kill(pid, sig)
+    killProcess = (pid, sig) => process.kill(pid, sig),
+    logPath
   } = options;
   const path = authority.domain.canonicalMarkerLocation;
   const stateDir = authority.stateDirectory;
@@ -231,9 +248,12 @@ export async function evictUnresponsiveOwnerLocked(authority, oldMarker, options
   }
 
   // 4. Bounded SIGTERM -> SIGKILL escalation (skip signaling if already dead).
+  // The signal that actually ended the owner is what the log must name.
+  let signal = 'none';
   if (initialLiveness === 'alive') {
     try { killProcess(targetPid, 'SIGTERM'); }
     catch (error) { if (error?.code !== 'ESRCH') throw error; }
+    signal = 'SIGTERM';
 
     const termDeadline = Date.now() + sigtermWaitMs;
     let liveness = ownerLiveness(freshMarker.value, authority.frame, authority.observe);
@@ -247,6 +267,7 @@ export async function evictUnresponsiveOwnerLocked(authority, oldMarker, options
       if (ownerLiveness(freshMarker.value, authority.frame, authority.observe) === 'alive') {
         try { killProcess(targetPid, 'SIGKILL'); }
         catch (error) { if (error?.code !== 'ESRCH') throw error; }
+        signal = 'SIGKILL';
       }
       const killDeadline = Date.now() + sigkillWaitMs;
       const killPollMs = Math.min(pollIntervalMs, 20);
@@ -278,10 +299,11 @@ export async function evictUnresponsiveOwnerLocked(authority, oldMarker, options
       latestControl
     );
   }
-  process.stderr.write(
-    `h2a central: evicted unresponsive owner pid=${targetPid} generation=${freshMarker.value.generation}\n`
-  );
-  return { evicted: true, pid: targetPid, generation: freshMarker.value.generation };
+  const evictionLine =
+    `h2a central: evicted unresponsive owner pid=${targetPid} generation=${freshMarker.value.generation} signal=${signal}\n`;
+  recordEvictionLog(logPath, evictionLine);
+  process.stderr.write(evictionLine);
+  return { evicted: true, pid: targetPid, generation: freshMarker.value.generation, signal };
 }
 
 export function currentIdentity() {
@@ -456,7 +478,8 @@ export async function admitGeneration(authority, ready, afterPublish = (_publica
         if (probe.status === 'starting') throw new Error('startup_reserved');
         if (probe.status === 'unknown') throw new Error('owner_liveness_unknown');
         if (probe.status === 'unresponsive') {
-          const evicted = await evictUnresponsiveOwnerLocked(authority, old, { ...options.evictionOptions, alreadyProbed: true });
+          const evicted = await evictUnresponsiveOwnerLocked(authority, old, { ...options.evictionOptions, alreadyProbed: true,
+            logPath: options.evictionOptions?.logPath ?? join(stateDir, 'mcp-central.log') });
           if (!evicted.evicted) {
             if (evicted.reason === 'healthy') throw new Error('owner_alive');
             if (evicted.reason === 'generation_changed') {
