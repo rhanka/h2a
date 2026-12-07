@@ -175,7 +175,9 @@ export async function evictUnresponsiveOwnerLocked(authority, oldMarker, options
     pollIntervalMs = 50,
     ping = centralMcpPing,
     killProcess = (pid, sig) => process.kill(pid, sig),
-    logPath
+    // Default to the central's own log: an eviction must be durable even when a
+    // caller forgets the option, since the relauncher's stderr is not.
+    logPath = join(authority.stateDirectory, 'mcp-central.log')
   } = options;
   const path = authority.domain.canonicalMarkerLocation;
   const stateDir = authority.stateDirectory;
