@@ -11,7 +11,8 @@ import {
   readMarkerObservation,
   probeOwnerHealth,
   evictUnresponsiveOwnerLocked,
-  centralMcpPing
+  centralMcpPing,
+  resolvePingPolicy
 } from './admission.js';
 import { acquirePreclaim } from './authority.js';
 import { classifyDurableProcFrame } from './proc-identity.js';
@@ -48,6 +49,8 @@ export async function launchCentral({ directory, root, installation, physicalPre
   const stateDirectory = authority.stateDirectory;
   const slotPath = join(stateDirectory, 'startup-reservation.json');
   const pingFn = probeOptions?.ping ?? centralMcpPing;
+  // Reuse ping and unresponsive verdict share one load-aware budget.
+  const pingPolicy = resolvePingPolicy(probeOptions);
   const observeMarkerUnlocked = () => {
     try { return readMarkerObservation(authority.domain.canonicalMarkerLocation); }
     catch (error) {
@@ -62,7 +65,7 @@ export async function launchCentral({ directory, root, installation, physicalPre
       throw new Error('foreign_installation_authority');
     }
     if (ownerLiveness(observed.value, identity) !== 'alive') return undefined;
-    const ping = await pingFn(observed.value.endpoint, probeOptions?.pingTimeoutMs ?? 500).catch(() => ({ kind: 'ambiguous' }));
+    const ping = await pingFn(observed.value.endpoint, pingPolicy.pingTimeoutMs).catch(() => ({ kind: 'ambiguous' }));
     return ping.kind === 'generation' && ping.generation === observed.value.generation
       ? { reused: true, marker: observed.value } : undefined;
   };
@@ -70,7 +73,7 @@ export async function launchCentral({ directory, root, installation, physicalPre
     const live = await tryReuseLiveMarker();
     if (live) return live;
   }
-  const waitDeadline = Date.now() + (startupBudgetMs ?? 10_000);
+  let waitDeadline = Date.now() + (startupBudgetMs ?? 10_000);
   const hasLiveReservation = () => {
     try {
       const slot = readState(slotPath, 'startupReservation');
@@ -128,16 +131,21 @@ export async function launchCentral({ directory, root, installation, physicalPre
       if (marker.value.prefixId && marker.value.prefixId !== authority.domain.prefixId) {
         throw new Error('foreign_installation_authority');
       }
+      const probeStartedAt = Date.now();
       const probe = await probeOwnerHealth(authority.domain.canonicalMarkerLocation, marker, authority, probeOptions);
       if (probe.status === 'healthy') return { reused: true, marker: probe.marker };
       if (probe.status === 'starting') { nextDeferReason = 'startup_reserved'; break locked; }
       if (probe.status === 'unknown') throw new Error('owner_liveness_unknown');
       if (probe.status === 'unresponsive') {
+        // A caller-pinned ping budget carries into the final confirmation ping;
+        // the load-scaled probe timeout never does, so the eviction stays
+        // bounded. Explicit eviction options still win.
         // The eviction happens before `startupLog` is resolved, so name the file
         // explicitly: a relauncher's stderr is not a durable record.
         const evicted = await evictUnresponsiveOwnerLocked(authority, marker, {
+          probePolicy: probe.effective,
+          ...(probe.effective?.scaled === false ? { finalPingTimeoutMs: probe.effective.pingTimeoutMs } : {}),
           ...evictionOptions,
-          alreadyProbed: true,
           logPath: evictionOptions?.logPath ?? ((typeof logPath === 'function' ? logPath() : logPath) || join(directory, 'mcp-central.log'))
         });
         if (!evicted.evicted && evicted.reason === 'healthy' && evicted.marker) {
@@ -152,6 +160,10 @@ export async function launchCentral({ directory, root, installation, physicalPre
           }
         }
       }
+      // Probe and eviction time is not reservation-wait time: exclude it from
+      // waitDeadline so load-aware probe defaults (> 10 s) still allow the
+      // post-eviction spawn, while preserving explicit startupBudgetMs: 0.
+      waitDeadline += Math.max(0, Date.now() - probeStartedAt);
     }
     const owner = readState(join(stateDirectory, 'component-control.json'), 'componentControl');
     if (owner?.value.ownerState === 'ACTIVE') {

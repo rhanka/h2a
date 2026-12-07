@@ -18,6 +18,7 @@ import {
   removeMarker,
   ownerLiveness,
   probeOwnerHealth,
+  resolvePingPolicy,
   centralMcpPing as handoverCentralMcpPing
 } from "./handover/admission.js";
 import { readState, replaceState, publishState } from "./handover/state.js";
@@ -980,6 +981,33 @@ function createCentralApp(
   } };
 }
 
+export interface CentralLoadSample {
+  oneMinute: number;
+  cpuCount: number;
+}
+
+export interface CentralProbeOptions {
+  now?: () => number;
+  ping?: (endpoint: string, timeoutMs?: number) => Promise<{ kind: string; generation?: string }>;
+  pingTimeoutMs?: number;
+  pingAttempts?: number;
+  pingBackoffMs?: number;
+  startupGraceMs?: number;
+  loadSource?: () => CentralLoadSample | null | undefined;
+}
+
+export interface CentralEvictionOptions {
+  finalPingTimeoutMs?: number;
+  sigtermWaitMs?: number;
+  sigkillWaitMs?: number;
+  pollIntervalMs?: number;
+  ping?: (endpoint: string, timeoutMs?: number) => Promise<{ kind: string; generation?: string }>;
+  killProcess?: (pid: number, signal: NodeJS.Signals) => void;
+  writeStderr?: (line: string) => void;
+  logPath?: string | (() => string);
+  loadSource?: () => CentralLoadSample | null | undefined;
+}
+
 export interface StartCentralMcpServerOptions extends CentralMcpPathsOptions {
   root: string;
   precheck?: boolean;
@@ -1014,9 +1042,9 @@ export interface StartCentralMcpServerOptions extends CentralMcpPathsOptions {
   /** Clock for the unmanaged handover drain budget and its reported duration. */
   drainNow?: () => number;
   /** Optional probe tuning passed to probeOwnerHealth (L3 §3.1). */
-  probeOptions?: Record<string, unknown>;
+  probeOptions?: CentralProbeOptions;
   /** Optional eviction tuning passed to evictUnresponsiveOwnerLocked (L3 §3.1). */
-  evictionOptions?: Record<string, unknown>;
+  evictionOptions?: CentralEvictionOptions;
   /**
    * Unmanaged quiesce-and-swap successor: atomically replace the marker of a
    * live source that durably declared STANDBY for this handover.
@@ -1102,12 +1130,13 @@ export async function startCentralMcpServer(
       return reuseCompatibleMarker(probe.marker);
     }
     if (probe.status === "starting") {
-      const graceMs = typeof options.probeOptions?.startupGraceMs === "number" ? options.probeOptions.startupGraceMs : 5_000;
+      const graceMs = probe.effective?.startupGraceMs
+        ?? resolvePingPolicy(options.probeOptions).startupGraceMs;
       const startedAtMs = Date.parse(current.value.startedAt);
       const remainingMs = Number.isFinite(startedAtMs) ? Math.max(0, graceMs - (Date.now() - startedAtMs)) : 0;
       const graceDeadline = Date.now() + Math.min(graceMs, remainingMs + 250);
       while (Date.now() < graceDeadline) {
-        const ping = await centralMcpPing(current.value.endpoint, 400);
+        const ping = await centralMcpPing(current.value.endpoint, Math.min(graceMs, 1_000));
         if (ping.kind === "generation") {
           const latest = readMarkerObservation(markerPath);
           if (latest && latest.value.generation === ping.generation) return reuseCompatibleMarker(latest.value);
@@ -1118,7 +1147,7 @@ export async function startCentralMcpServer(
       }
       const afterGrace = readMarkerObservation(markerPath);
       if (afterGrace) {
-        const recheck = await probeOwnerHealth(markerPath, afterGrace, authority, { ...options.probeOptions, pingAttempts: 1, pingTimeoutMs: 400 });
+        const recheck = await probeOwnerHealth(markerPath, afterGrace, authority, options.probeOptions);
         if (recheck.status === "healthy") return reuseCompatibleMarker(recheck.marker);
         if (recheck.status === "unknown") throw new Error("owner_liveness_unknown");
       }
@@ -1217,7 +1246,7 @@ export async function startCentralMcpServer(
     if (observed.value.prefixId !== marker.prefixId || observed.value.root !== marker.root || observed.value.protocol !== 2) {
       return { ok: false, reason: "successor_authority_mismatch" } as const;
     }
-    const ping = await centralMcpPing(observed.value.endpoint, 1_500);
+    const ping = await centralMcpPing(observed.value.endpoint, resolvePingPolicy(options.probeOptions).pingTimeoutMs);
     if (ping.kind !== "generation" || ping.generation !== observed.value.generation) return { ok: false, reason: "successor_unresponsive" } as const;
     return { ok: true, marker: observed.value } as const;
   };

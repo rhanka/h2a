@@ -304,8 +304,17 @@ test("T3.1a: SIGSTOP central with 1 pending op and 15,500 files is evicted (< 7s
               DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(f.runtimeBase, "fixture-bus")}`
             },
             // Age only the eviction probe's clock. The shim, pings, the
-            // SIGSTOP, and the measured failover budget all stay real.
-            probeOptions: { now: () => Date.parse(marker1.startedAt) + 5_000 },
+            // SIGSTOP, and the measured failover budget all stay real. The age
+            // has to clear the load-aware startup grace (20 s), or the frozen
+            // owner is still within grace and is never evicted. The pinned ping
+            // budget keeps the probe as fast as the pre-load-aware 500 ms
+            // default, so the failover SLA still measures the eviction itself.
+            probeOptions: {
+              now: () => Date.parse(marker1.startedAt) + 25_000,
+              pingTimeoutMs: 500,
+              pingAttempts: 3,
+              pingBackoffMs: 150
+            },
             scopeOptions: {
               runBusctl: async () => {
                 // Force the ordering of the CI race without a real user bus.
