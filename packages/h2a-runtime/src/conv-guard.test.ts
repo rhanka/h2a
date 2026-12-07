@@ -250,6 +250,44 @@ describe("convOwners", () => {
     expect(owners).toHaveLength(1);
     expect(owners[0]).toMatchObject({ where: "local" });
     expect(owners[0]!.detail).toContain("pid 4242");
+    expect(owners[0]!.suspect).toBeUndefined();
+  });
+
+  it("refuses in guardConvWriters on a live plain-terminal local session with a pid", async () => {
+    writeRegistry([
+      entry({
+        id: "uuid-claude-hard",
+        kind: "local",
+        convId: "conv-1",
+        pid: 4242,
+        source: "hook",
+      }),
+    ]);
+    const ok = await guardConvWriters({
+      convId: "conv-1",
+      cwd: "/home/u/src/projA",
+      registryPath: regPath,
+      pidAlive: (pid) => pid === 4242,
+      bootTimeMs: 0,
+    });
+    expect(ok).toBe(false);
+  });
+
+  it("marks a no-pid plain-terminal local session as suspect (warning-grade)", () => {
+    writeRegistry([
+      entry({
+        id: "uuid-claude-nopid",
+        kind: "local",
+        convId: "conv-1",
+        source: "hook",
+      }),
+    ]);
+    const owners = convOwners("conv-1", {
+      registryPath: regPath,
+      bootTimeMs: 0,
+    });
+    expect(owners).toHaveLength(1);
+    expect(owners[0]).toMatchObject({ where: "local", suspect: true });
   });
 
   it("treats a hook-enrolled local session as DEAD if last seen before boot (PID reuse after reboot)", () => {
