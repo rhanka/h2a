@@ -100,12 +100,19 @@ The owner penalised the 05/12 deliveries and added strict rules on 05/12 and 06/
   `completionCriterion` states a short verifiable exit condition (1 sentence within the active limit, ≤ 160 characters).
 - Put the first diagram before the first question. Place it first in `sections`
   or immediately after a single opening prose section.
-- Show components, architecture or deployment with `archimate@2` or
-  `generic@2`. Use `sequence@1` for actor-to-actor exchanges, `state@1` for
-  lifecycles, `erd@1` for data models, and `process@1` only for supplementary
-  step workflows (never for components or actor-to-actor exchanges). Focus
-  refuses a decision dossier with a `process@1` diagram unless the dossier also
-  shows architecture.
+- Declare `sentropic:diagram-intent@1` (`contract: "engram-diagram-intents-1"`,
+  `purpose`, `justification`, optional `subjectRepos`) on diagram sections (strictly
+  validated whenever declared, required immediately on `archi@2`, and mandatory
+  on all sections once `0.22.x` ships). On `0.21.0`, show components,
+  architecture or deployment with `generic@2` or `archimate@2` (`diagram-presentation@2`
+  with non-empty `kicker`+`subtitle`/`body` and `ds-layout-hints@2`). Target
+  architecture profile `engram:archi@2` (`profileRefs: ["archi@2", "generic@2"]`,
+  pending `>= 0.22.x`) restricts boxes to repo-managed components only (zero
+  steps, states, decisions, documents or actor actions; component reuse gets
+  `>= 2` data-flow arrows on 1 entity, never 2 boxes). Non-architecture intents
+  (`process@1`, `sequence@1`, `state@1`, `erd@1`, `dataflow@1`) are accepted
+  standalone without an architecture diagram and carry zero `archi@2` boxes
+  (never use `process@1` for components or actor-to-actor exchanges).
 - In a portable `diagram` section, supply `kind`, `id`, `targetRef`, a one-sentence
   `alt`, and a diagram-core semantic document in `scene`. The Focus 0.6 inline
   envelope also requires `syntax: "mermaid"` and a non-empty `source`. Use a
@@ -123,14 +130,19 @@ The owner penalised the 05/12 deliveries and added strict rules on 05/12 and 06/
   carries its matching `id`, `profile`, `type` and typed `attributes`. For
   example, use `{ "kind": "text", "value": "Reader" }` for the `name` attribute.
   A relation adds `endpoints` whose `role` and `target` follow its profile.
-- Use `generic@1` for nodes and explicit containers. A `contains` relation
-  uses `parent` and `child`, and a `link` uses `source` and `target`.
+- On `0.21.0`, use `generic@2` or `archimate@2` for architecture (combinable,
+  supporting `diagram-presentation@2` and `ds-layout-hints@2`). Once `>= 0.22.x`
+  and `engram:archi@2` ship, every architecture card declares `ownershipScope`
+  (`this-repo | other-repo | third-party`), `managingRepo` or `vendorRef`,
+  `lifecycle` (`current | new | changed`), and explicit `qualifiedPath`
+  (`repo › lib › module › function`) below `repo` rank; include a legend so
+  colour is never the only carrier; label data-flow arrows with byte-bound
+  `dataPayload` (R8 default until a process-arrow variant is decided); omit
+  `grids.root.stage_columns` over bare cards so 9:16 renders 2 equal-width
+  cards per row. The builder refuses immediately on any error.
   Use `sequence@1` for actor-to-actor exchanges, `state@1` for lifecycles,
-  `process@1` for step workflows, `erd@1` for tables and relationships, and
-  `generic@2` or `archimate@2` for architecture. The architecture profiles can
-  be combined and support `diagram-presentation@2` (non-empty `kicker` and
-  `subtitle` on every zone, `kicker` and `body` on every card) and
-  `ds-layout-hints@2` document extensions.
+  `process@1` for step workflows, `erd@1` for data models, `dataflow@1` for
+  pipelines, and `generic@1` for legacy macros.
 - Follow the [diagram-core profiles](https://github.com/rhanka/sent-tech-design-system/tree/69769139/packages/diagram-core/src/profiles)
   for entity and relation types, endpoint roles, and typed attributes. Use
   `buildDossierViews` from `@sentropic/design-system-elements/dossier-views`
@@ -175,27 +187,27 @@ Use **MCP tools only** for every Focus, artifact, review, and coordination step.
   - **Informational report (`ReportDocument:1.1.0`):** `kind: "report"`, `schemaVersion: 2`, `sources`, `citations`, `evidenceGroups`, `annexes`, `interactions: []`, `readability`, and `sections` restricted strictly to `prose`, `diagram`, and `amendmentTrace` (no `question`, `optionSet`, or `outcome`).
   - **Diagrams:** follow the diagram-core scene grammar above and pick the profile from the table below (`@sentropic/design-system-elements@0.21.0`).
 
-#### Diagram profile table (`@sentropic/design-system-elements@0.21.0`)
+#### Diagram profile & R6 intent table (`@sentropic/design-system-elements@0.21.0` & `engram-diagram-intents-1`)
 
-| Profile (`scene.profileRefs`) | Status | Use for | Rules |
-| --- | --- | --- | --- |
-| `generic@2` / `archimate@2` | **AVAILABLE** | Architecture, components, zones, deployment | R6 card `origin {repo, path}` (repo & package on every card); R7 non-empty `kicker` + `subtitle` on every zone and `kicker` + `body` on every card. |
-| `sequence@1` | **AVAILABLE** | Actor-to-actor exchanges, lifelines, sync/async/return messages, activations, alt/loop frames | Required for every actor-to-actor exchange. |
-| `state@1` | **AVAILABLE** | Lifecycle / finite-state machines (`initial`, `normal`, `final`, `composite` states, guarded transitions) | Preferred for state/lifecycle transitions. |
-| `erd@1` | **AVAILABLE** | Entity-relationship / data models (tables, PK/FK fields, cardinalities) | Accepts `erd@1` scenes or Mermaid `erDiagram`. |
-| `process@1` | **AVAILABLE (step workflows only)** | Sequential workflow steps performed by actors | **FORBIDDEN** for components (use `generic@2`/`archimate@2`) and **FORBIDDEN** for actor-to-actor exchanges (use `sequence@1`). Requires an architecture diagram in the same dossier. |
-| `dataflow@1` | **AVAILABLE** | Data-flow pipelines | Pipeline stages and data streams. |
-| `generic@1` | **AVAILABLE (legacy)** | Ecosystem macros (`ecosystem:overview`) and simple node/container graphs | No presentation/layout extensions. |
+| Profile (`scene.profileRefs`) | R6 `purpose` | Status | Use for | Rules |
+| --- | --- | --- | --- | --- |
+| `generic@2` / `archimate@2` | *(0.21.0 active)* | **AVAILABLE** | Architecture, components, zones, deployment (`0.21.0`) | R6 card `origin {repo, path}` (repo & package on every card); R7 non-empty `kicker` + `subtitle` on every zone and `kicker` + `body` on every card. |
+| `archi@2` (+ `generic@2` legend) | `architecture-components`, `architecture-mixed-erd`, `architecture-deployment` | **PENDING L3 (`engram:archi@2` + `ds >= 0.22.x`)** | Target architecture, components, zones, deployment | Refused by `0.21.0`; activates at L3. R1–R5: boxes = repo-managed components only (`0` steps/actions/docs); reuse = `>= 2` data-flow arrows on `1` entity; `ownershipScope` + `managingRepo`/`vendorRef` + `lifecycle` + legend; `qualifiedPath` below `repo` rank; `dataPayload` on arrows (R8 default); 2 equal-width cards/row in 9:16. |
+| `sequence@1` | `actor-sequence` | **AVAILABLE** | Actor-to-actor exchanges, lifelines, sync/async/return messages | Required for every actor-to-actor exchange; standalone without architecture; `0` `archi@2` boxes. |
+| `state@1` | `state-lifecycle` | **AVAILABLE** | Lifecycle / finite-state machines | Standalone without architecture; `0` `archi@2` boxes. |
+| `erd@1` | `data-model` | **AVAILABLE** | Entity-relationship / data models | Accepts `erd@1` scenes or Mermaid `erDiagram`; standalone; `0` `archi@2` boxes. |
+| `process@1` | `process-flow` | **AVAILABLE (step workflows only)** | Sequential workflow steps | **FORBIDDEN** for components (use `generic@2`/`archimate@2` on `0.21.0`, `archi@2` at L3) and **FORBIDDEN** for actor-to-actor exchanges (use `sequence@1`). Standalone without architecture; `0` `archi@2` boxes. |
+| `dataflow@1` | `data-pipeline` | **AVAILABLE** | Data-flow pipelines | Standalone without architecture; `0` `archi@2` boxes. |
+| `generic@1` | *(legacy)* | **AVAILABLE (legacy)** | Ecosystem macros (`ecosystem:overview`) | Legacy macro compatibility only. |
 
-#### R7-compliant `generic@2` scene example (kicker + subtitle on every zone, repo/package on every card)
+- **R6 editorial review (human/peer):** mechanical gates enforce `sentropic:diagram-intent@1` JCS/`fnv1a64` integrity and zero component boxes in non-architecture diagrams; peer review MUST also audit `justification` to confirm the chosen diagram family fits the decision subject.
+
+#### Active `0.21.0` R7 `generic@2` scene example (compiling baseline until L3)
 
 ```json
 {
-  "documentId": "document:r7-example",
-  "schemaVersion": { "major": 1, "minor": 1 },
-  "revision": 0,
-  "profileRefs": ["generic@2"],
-  "typeDefinitions": {},
+  "documentId": "document:r7-example", "schemaVersion": { "major": 1, "minor": 1 }, "revision": 0,
+  "profileRefs": ["generic@2"], "typeDefinitions": {},
   "entities": {
     "entity:client": { "id": "entity:client", "profile": "generic@2", "type": "container", "attributes": { "name": { "kind": "text", "value": "Client" } } },
     "entity:plateforme": { "id": "entity:plateforme", "profile": "generic@2", "type": "container", "attributes": { "name": { "kind": "text", "value": "Plateforme" } } },
@@ -211,26 +223,45 @@ Use **MCP tools only** for every Focus, artifact, review, and coordination step.
     "relation:l1": { "id": "relation:l1", "profile": "generic@2", "type": "link", "endpoints": [{ "role": "source", "target": "entity:ui" }, { "role": "target", "target": "entity:api" }], "attributes": { "label": { "kind": "text", "value": "appelle" } } },
     "relation:l2": { "id": "relation:l2", "profile": "generic@2", "type": "link", "endpoints": [{ "role": "source", "target": "entity:api" }, { "role": "target", "target": "entity:db" }], "attributes": { "label": { "kind": "text", "value": "écrit" } } }
   },
-  "ports": {},
-  "resources": {},
+  "ports": {}, "resources": {},
   "extensions": [
-    {
-      "namespace": "sentropic:diagram-presentation",
-      "schemaVersion": "2",
-      "scope": { "kind": "document" },
-      "validation": "validated",
-      "contentHash": "fnv1a64:ec00898368d77936",
-      "source": "{\"anatomy\":\"v1\",\"entities\":{\"entity:client\":{\"text\":{\"kicker\":\"Zone\",\"title\":\"Client\",\"subtitle\":\"Poste utilisateur\"}},\"entity:plateforme\":{\"text\":{\"kicker\":\"Zone\",\"title\":\"Plateforme\",\"subtitle\":\"Services centraux\"}},\"entity:stockage\":{\"text\":{\"kicker\":\"Zone\",\"title\":\"Stockage\",\"subtitle\":\"Persistance locale\"}},\"entity:ui\":{\"anatomy\":\"v1\",\"icon\":\"web\",\"text\":{\"kicker\":\"Interface\",\"title\":\"Navigateur\",\"body\":\"Affiche le dossier\",\"footer\":\"sentropic · ui\"}},\"entity:api\":{\"anatomy\":\"v1\",\"icon\":\"api\",\"text\":{\"kicker\":\"Composant\",\"title\":\"Passerelle\",\"body\":\"Route les appels\",\"footer\":\"h2a · packages/h2a\"}},\"entity:db\":{\"anatomy\":\"v1\",\"icon\":\"db\",\"text\":{\"kicker\":\"Données\",\"title\":\"Registre\",\"body\":\"Stocke les révisions\",\"footer\":\"track · packages/track\"}}}}"
-    },
-    {
-      "namespace": "sentropic:ds-layout-hints",
-      "schemaVersion": "2",
-      "scope": { "kind": "document" },
-      "validation": "validated",
-      "contentHash": "fnv1a64:b3928514ba5b1826",
-      "source": "{\"vocabulary\":\"ds-layout-hints@2\",\"mode\":\"stage-columns\",\"grids\":{\"root\":{\"stage_columns\":[\"client\",\"plateforme\",\"stockage\"],\"transverse_bands\":[{\"id\":\"tier\",\"items\":[\"entity:client\",\"entity:plateforme\",\"entity:stockage\"]}],\"cells\":{\"entity:client\":{\"column\":\"client\"},\"entity:plateforme\":{\"column\":\"plateforme\"},\"entity:stockage\":{\"column\":\"stockage\"}}}}}"
-    }
+    { "namespace": "sentropic:diagram-presentation", "schemaVersion": "2", "scope": { "kind": "document" }, "validation": "validated", "contentHash": "fnv1a64:ec00898368d77936", "source": "{\"anatomy\":\"v1\",\"entities\":{\"entity:client\":{\"text\":{\"kicker\":\"Zone\",\"title\":\"Client\",\"subtitle\":\"Poste utilisateur\"}},\"entity:plateforme\":{\"text\":{\"kicker\":\"Zone\",\"title\":\"Plateforme\",\"subtitle\":\"Services centraux\"}},\"entity:stockage\":{\"text\":{\"kicker\":\"Zone\",\"title\":\"Stockage\",\"subtitle\":\"Persistance locale\"}},\"entity:ui\":{\"anatomy\":\"v1\",\"icon\":\"web\",\"text\":{\"kicker\":\"Interface\",\"title\":\"Navigateur\",\"body\":\"Affiche le dossier\",\"footer\":\"sentropic · ui\"}},\"entity:api\":{\"anatomy\":\"v1\",\"icon\":\"api\",\"text\":{\"kicker\":\"Composant\",\"title\":\"Passerelle\",\"body\":\"Route les appels\",\"footer\":\"h2a · packages/h2a\"}},\"entity:db\":{\"anatomy\":\"v1\",\"icon\":\"db\",\"text\":{\"kicker\":\"Données\",\"title\":\"Registre\",\"body\":\"Stocke les révisions\",\"footer\":\"track · packages/track\"}}}}" },
+    { "namespace": "sentropic:ds-layout-hints", "schemaVersion": "2", "scope": { "kind": "document" }, "validation": "validated", "contentHash": "fnv1a64:b3928514ba5b1826", "source": "{\"vocabulary\":\"ds-layout-hints@2\",\"mode\":\"stage-columns\",\"grids\":{\"root\":{\"stage_columns\":[\"client\",\"plateforme\",\"stockage\"],\"transverse_bands\":[{\"id\":\"tier\",\"items\":[\"entity:client\",\"entity:plateforme\",\"entity:stockage\"]}],\"cells\":{\"entity:client\":{\"column\":\"client\"},\"entity:plateforme\":{\"column\":\"plateforme\"},\"entity:stockage\":{\"column\":\"stockage\"}}}}}" }
   ]
+}
+```
+
+#### Target `engram:archi@2` + `sentropic:diagram-intent@1` positive witness (pending L3, `ds >= 0.22.x`)
+
+```json
+{
+  "documentId": "document:archi-gate-v3", "schemaVersion": { "major": 1, "minor": 1 }, "revision": 0,
+  "profileRefs": ["archi@2", "generic@2"], "typeDefinitions": {},
+  "entities": {
+    "entity:pkg-focus": { "id": "entity:pkg-focus", "profile": "archi@2", "type": "package", "attributes": { "name": { "kind": "text", "value": "focus" }, "form": { "kind": "enum", "value": "library" }, "version": { "kind": "text", "value": "0.7.0" }, "role": { "kind": "text", "value": "Validation des dossiers Focus" }, "lifecycle": { "kind": "enum", "value": "changed" }, "ownershipScope": { "kind": "enum", "value": "this-repo" }, "managingRepo": { "kind": "text", "value": "h2a" }, "qualifiedPath": { "kind": "text", "value": "h2a › focus" }, "evidence": { "kind": "collection", "items": [{ "kind": "text", "value": "packages/focus/package.json" }] } } },
+    "entity:mod-digest": { "id": "entity:mod-digest", "profile": "archi@2", "type": "component", "attributes": { "name": { "kind": "text", "value": "digest" }, "form": { "kind": "enum", "value": "module" }, "role": { "kind": "text", "value": "Empreinte canonique JCS" }, "lifecycle": { "kind": "enum", "value": "current" }, "ownershipScope": { "kind": "enum", "value": "this-repo" }, "managingRepo": { "kind": "text", "value": "h2a" }, "qualifiedPath": { "kind": "text", "value": "h2a › focus › digest" }, "evidence": { "kind": "collection", "items": [{ "kind": "text", "value": "packages/focus/src/editing/digest.ts" }] } } },
+    "entity:fn-gate": { "id": "entity:fn-gate", "profile": "archi@2", "type": "component", "attributes": { "name": { "kind": "text", "value": "checkArchi" }, "form": { "kind": "enum", "value": "function" }, "role": { "kind": "text", "value": "Valide le graphe de composants" }, "lifecycle": { "kind": "enum", "value": "new" }, "ownershipScope": { "kind": "enum", "value": "this-repo" }, "managingRepo": { "kind": "text", "value": "h2a" }, "qualifiedPath": { "kind": "text", "value": "h2a › focus › checkArchi" }, "evidence": { "kind": "collection", "items": [{ "kind": "text", "value": "packages/h2a/focus-kit/src/archi-gate.js" }] } } },
+    "entity:svc-keyring": { "id": "entity:svc-keyring", "profile": "archi@2", "type": "service", "attributes": { "name": { "kind": "text", "value": "Keyring" }, "form": { "kind": "enum", "value": "backend" }, "serviceModel": { "kind": "enum", "value": "on-prem" }, "granularity": { "kind": "enum", "value": "module" }, "role": { "kind": "text", "value": "Signe et vérifie les clés locales" }, "lifecycle": { "kind": "enum", "value": "current" }, "ownershipScope": { "kind": "enum", "value": "this-repo" }, "managingRepo": { "kind": "text", "value": "h2a" }, "qualifiedPath": { "kind": "text", "value": "h2a › h2a › keyring" }, "evidence": { "kind": "collection", "items": [{ "kind": "text", "value": "packages/h2a/src/index.ts" }] } } },
+    "entity:svc-artifacts": { "id": "entity:svc-artifacts", "profile": "archi@2", "type": "service", "attributes": { "name": { "kind": "text", "value": "Artifacts" }, "form": { "kind": "enum", "value": "backend" }, "serviceModel": { "kind": "enum", "value": "on-prem" }, "granularity": { "kind": "enum", "value": "package" }, "role": { "kind": "text", "value": "Publie les bundles Focus" }, "lifecycle": { "kind": "enum", "value": "current" }, "ownershipScope": { "kind": "enum", "value": "other-repo" }, "managingRepo": { "kind": "text", "value": "sentropic" }, "qualifiedPath": { "kind": "text", "value": "sentropic › artifacts" }, "evidence": { "kind": "collection", "items": [{ "kind": "text", "value": "packages/h2a/package.json" }] } } },
+    "entity:store-s3": { "id": "entity:store-s3", "profile": "archi@2", "type": "store", "attributes": { "name": { "kind": "text", "value": "MinIO S3" }, "form": { "kind": "enum", "value": "object-store" }, "writerPolicy": { "kind": "enum", "value": "single-writer" }, "dataClass": { "kind": "enum", "value": "internal" }, "serviceModel": { "kind": "enum", "value": "on-prem" }, "granularity": { "kind": "enum", "value": "package" }, "role": { "kind": "text", "value": "Stockage objet des archives" }, "lifecycle": { "kind": "enum", "value": "current" }, "ownershipScope": { "kind": "enum", "value": "third-party" }, "vendorRef": { "kind": "text", "value": "vendor:minio-s3" }, "qualifiedPath": { "kind": "text", "value": "vendor:minio-s3 › s3" }, "evidence": { "kind": "collection", "items": [{ "kind": "text", "value": "vendor:minio-s3" }] } } },
+    "entity:leg": { "id": "entity:leg", "profile": "generic@2", "type": "legend", "attributes": { "name": { "kind": "text", "value": "Statuts" } } },
+    "entity:k-ex": { "id": "entity:k-ex", "profile": "generic@2", "type": "legend-key", "attributes": { "name": { "kind": "text", "value": "Existant" }, "category": { "kind": "text", "value": "existing" } } },
+    "entity:k-new": { "id": "entity:k-new", "profile": "generic@2", "type": "legend-key", "attributes": { "name": { "kind": "text", "value": "Nouveau" }, "category": { "kind": "text", "value": "new" } } },
+    "entity:k-3p": { "id": "entity:k-3p", "profile": "generic@2", "type": "legend-key", "attributes": { "name": { "kind": "text", "value": "Tiers hors dépôt" }, "category": { "kind": "text", "value": "third-party" } } }
+  },
+  "relations": {
+    "relation:p1": { "id": "relation:p1", "profile": "archi@2", "type": "partOf", "endpoints": [{ "role": "source", "target": "entity:mod-digest" }, { "role": "target", "target": "entity:pkg-focus" }], "attributes": { "lifecycle": { "kind": "enum", "value": "current" }, "evidence": { "kind": "collection", "items": [{ "kind": "text", "value": "packages/focus/src/editing/digest.ts" }] } } },
+    "relation:p2": { "id": "relation:p2", "profile": "archi@2", "type": "partOf", "endpoints": [{ "role": "source", "target": "entity:fn-gate" }, { "role": "target", "target": "entity:pkg-focus" }], "attributes": { "lifecycle": { "kind": "enum", "value": "new" }, "evidence": { "kind": "collection", "items": [{ "kind": "text", "value": "packages/h2a/focus-kit/src/archi-gate.js" }] } } },
+    "relation:lk1": { "id": "relation:lk1", "profile": "generic@2", "type": "contains", "endpoints": [{ "role": "parent", "target": "entity:leg" }, { "role": "child", "target": "entity:k-ex" }], "attributes": {} },
+    "relation:lk2": { "id": "relation:lk2", "profile": "generic@2", "type": "contains", "endpoints": [{ "role": "parent", "target": "entity:leg" }, { "role": "child", "target": "entity:k-new" }], "attributes": {} },
+    "relation:lk3": { "id": "relation:lk3", "profile": "generic@2", "type": "contains", "endpoints": [{ "role": "parent", "target": "entity:leg" }, { "role": "child", "target": "entity:k-3p" }], "attributes": {} },
+    "relation:df1": { "id": "relation:df1", "profile": "archi@2", "type": "calls", "endpoints": [{ "role": "source", "target": "entity:mod-digest" }, { "role": "target", "target": "entity:svc-keyring" }], "attributes": { "lifecycle": { "kind": "enum", "value": "current" }, "protocol": { "kind": "enum", "value": "ipc-unix" }, "dataPayload": { "kind": "text", "value": "clé publique Ed25519" }, "label": { "kind": "text", "value": "appelle [ipc-unix] · clé publique Ed25519" }, "evidence": { "kind": "collection", "items": [{ "kind": "text", "value": "packages/h2a/src/index.ts" }] } } },
+    "relation:df2": { "id": "relation:df2", "profile": "archi@2", "type": "calls", "endpoints": [{ "role": "source", "target": "entity:fn-gate" }, { "role": "target", "target": "entity:svc-keyring" }], "attributes": { "lifecycle": { "kind": "enum", "value": "new" }, "protocol": { "kind": "enum", "value": "ipc-unix" }, "dataPayload": { "kind": "text", "value": "empreinte JCS SHA-256" }, "label": { "kind": "text", "value": "appelle [ipc-unix] · empreinte JCS SHA-256" }, "evidence": { "kind": "collection", "items": [{ "kind": "text", "value": "packages/h2a/focus-kit/src/archi-gate.js" }] } } },
+    "relation:df3": { "id": "relation:df3", "profile": "archi@2", "type": "calls", "endpoints": [{ "role": "source", "target": "entity:fn-gate" }, { "role": "target", "target": "entity:svc-artifacts" }], "attributes": { "lifecycle": { "kind": "enum", "value": "new" }, "protocol": { "kind": "enum", "value": "http-rest" }, "dataPayload": { "kind": "text", "value": "bundle focus-dossier/1" }, "label": { "kind": "text", "value": "appelle [http-rest] · bundle focus-dossier/1" }, "evidence": { "kind": "collection", "items": [{ "kind": "text", "value": "packages/h2a/focus-kit/src/archi-gate.js" }] } } },
+    "relation:df4": { "id": "relation:df4", "profile": "archi@2", "type": "accesses", "endpoints": [{ "role": "source", "target": "entity:svc-artifacts" }, { "role": "target", "target": "entity:store-s3" }], "attributes": { "lifecycle": { "kind": "enum", "value": "current" }, "mode": { "kind": "enum", "value": "write" }, "protocol": { "kind": "enum", "value": "s3" }, "dataPayload": { "kind": "text", "value": "archive immuable tar.zst" }, "label": { "kind": "text", "value": "écrit [s3] · archive immuable tar.zst" }, "evidence": { "kind": "collection", "items": [{ "kind": "text", "value": "packages/h2a/package.json" }] } } }
+  },
+  "ports": {}, "resources": {},
+  "extensions": [{ "namespace": "sentropic:diagram-intent", "schemaVersion": "1", "scope": { "kind": "document" }, "validation": "validated", "contentHash": "fnv1a64:f9b7fde50468cf0c", "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Composants gérés par h2a, sentropic et un stockage objet tiers impliqués dans la vérification et la publication Focus.\",\"purpose\":\"architecture-components\",\"subjectRepos\":[\"h2a\"]}" }]
 }
 ```
 
@@ -254,7 +285,7 @@ Use **MCP tools only** for every Focus, artifact, review, and coordination step.
   - **No automatic send on a simple time-series render:** a simple temporal / time-series render never triggers an automatic publication or external send; publish only when persistence or sharing as an artifact is explicitly intended.
   - Report the stable URL (`stableUrl`), version URL (`versionUrl`), release id (`releaseId`), and artifact `digest` returned in `publish` by `h2a_focus_build_result` (along with canonical `documentDigest` from `h2a_focus_check`).
   - Use surface `artifacts_*` tools (`artifacts_list_versions`, `artifacts_revert`, `artifacts_delete` with human confirmation) or `h2a_focus_status` / `h2a_focus_get` when exposed by the bound surface to inspect release state and retrieve canonical sources.
-- **Deliver both versions (R2, R4):** the interactive Focus release or live shell with selectable option cards and the copyable answer line (`Réponse : D1 A · D2 B`), plus the static export for reading only. Inspect every diagram zoomed at 412 px width in addition to the overview before delivery; clipped text or a card escaping its zone in narrow view blocks delivery.
+- **Deliver both versions and R10 full-viewport proof (R2, R4, R10):** deliver the interactive Focus release with selectable option cards and the copyable answer line (`Réponse : D1 A · D2 B`), plus the static export for reading only. Capture Playwright **full-viewport screenshots** (`fullPage: false`, never element clips) at **`360`, `412`, and `1440` px** across light/dark and expanded/folded views, asserting `document.scrollingElement.scrollWidth <= window.innerWidth`, 2 equal-width cards per row in 9:16, visible legend, and zero clipped text or escaped cards before delivery.
 - **Ask every question natively too (R3):** after delivery, ask each question through the host's native question tool, recommended option first and labelled as recommended, then record the answer through the Track writer in step 5.
 
 ### 4. Follow review threads and republish
