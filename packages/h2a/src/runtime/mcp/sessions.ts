@@ -267,13 +267,11 @@ export class SessionRegistry {
     if (entry.touchInFlight) {
       // An attempt that outlived its tick is still contention, not a quiet store.
       if (entry.lockFailures) {
-        entry.lockFailures += 1;
         entry.suppressedSinceReport = (entry.suppressedSinceReport ?? 0) + 1;
       }
       return;
     }
     if (entry.lockFailures && Date.now() < (entry.nextAttemptAt ?? 0)) {
-      entry.lockFailures += 1;
       entry.suppressedSinceReport = (entry.suppressedSinceReport ?? 0) + 1;
       return;
     }
