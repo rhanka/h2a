@@ -98,11 +98,16 @@
               </div>
               <p class="selection" aria-live="polite">{selections.get(section.questionId) ? `Sélection locale : ${optionLabel(section.questionId, selections.get(section.questionId))}. Communiquez ce choix au présentateur pour l’enregistrer.` : 'Sélectionnez une option pour préparer votre réponse.'}</p>
               {#if optionSets.findLast(s => s.questionId === section.questionId)?.id === section.id}
+                {@const pendingComment = comments.get(section.questionId)?.trim() && !selections.get(section.questionId)}
                 <label class="response-comment">Commentaire pour {codes[questions.findIndex(q => q.id === section.questionId)]} (facultatif)
                   <textarea id={`comment-${section.questionId}`} rows="2" maxlength="600" value={comments.get(section.questionId) ?? ''}
+                    aria-describedby={pendingComment ? `comment-${section.questionId}-pending` : undefined}
                     placeholder="Précisez votre réponse en une phrase."
                     oninput={event => comments.set(section.questionId, event.currentTarget.value)}></textarea>
                 </label>
+                {#if pendingComment}
+                  <p class="comment-pending" id={`comment-${section.questionId}-pending`}>Sélectionnez une option pour inclure ce commentaire dans la ligne copiée.</p>
+                {/if}
               {/if}
             {:else if section.kind === 'diagram'}
               <Canvas {section} drawing={Object.hasOwn(diagrams, section.id) ? diagrams[section.id] : undefined} />
