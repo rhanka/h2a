@@ -4313,9 +4313,12 @@ export class RightPanelController {
         const expanded = repo?.expanded ?? entry.delegatedExpanded;
         const foldSymbol = hasChildren ? (expanded ? "▾" : "▸") : undefined;
         const profile = repo ? repoProfileLabel(ag.profile) : undefined;
+        const visibleChildren = !repo && hasChildren && !ag.delegatedDegraded
+          ? ag.delegatedChildren.filter((child) => child.fold !== true && child.folded !== true).length
+          : 0;
         const countSuffix = profile && ag.label.toLowerCase() !== profile
           ? ` · ${profile}`
-          : !repo && hasChildren && !ag.delegatedDegraded ? ` (${ag.delegatedChildren.filter((child) => child.fold !== true && child.folded !== true).length})` : "";
+          : visibleChildren > 0 ? ` (${visibleChildren})` : "";
         const delegKey = ag.sessionId ?? ag.agentKey;
         const state = repo && !repo.expanded
           ? this.#foldedBranchState(repo.agents, this.#scopeForEntry(entry, entries))
