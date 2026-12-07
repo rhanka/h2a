@@ -31,6 +31,11 @@ export type ItemKind = 'feature' | 'bug' | 'chore' | 'decision' | 'defect'
 // `WP<n>`/code; (c) `stream`, `S<n>`/code. A `stream` is NEVER a `wpRoot` (that stays STRICT workpackage).
 export type ItemRole = 'workpackage' | 'spec-phase' | 'stream'
 
+/** Closed 4-rank target ontology (14/11 ruling); read-only on `ItemState` in Lot L1 (zero write path). */
+export const WORK_LEVELS = ['epic', 'feature', 'user-story', 'task'] as const
+export type WorkLevel = (typeof WORK_LEVELS)[number]
+export type WorkRank = 0 | 1 | 2 | 3
+
 /**
  * Scope §B(a) — a declarative scope on a WP/spec-phase: INERT path globs (track stores the strings,
  * NEVER matches them — the harness reads them to compute the path verdict). Additive/optional on
@@ -156,6 +161,8 @@ export interface ItemState {
   priority?: PriorityAssessment // latest assessment, live sort key (SPEC §2.8)
   parentId?: ItemId
   role?: ItemRole // additive container marker (Workpackages §2); present ⇒ a workpackage / spec-phase
+  /** Read-only explicit governance level (C8); omitted from ItemCreatedPayload/ingest in Lot L1. */
+  readonly level?: WorkLevel
   /**
    * WP-codes (DESIGN wp-codes A1) — a DURABLE, re-assignable DISPLAY label for a role-container (WP/
    * spec-phase) that DECOUPLES stability from the derived `WP<n>` numbering. Additive/optional; set/

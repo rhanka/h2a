@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
 import fs, { chmodSync, cpSync, symlinkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -646,3 +647,75 @@ test('L0 MCP selection: opencode preserves enabled and disabled choices', t => m
 test('L0 MCP selection: muse preserves enabled and disabled choices', t => mcpSelection(t, 'muse'));
 
 test('L0 MCP selection: vibe preserves enabled and disabled choices', t => mcpSelection(t, 'vibe'));
+
+test('L0 probes: MCP and hook timeouts fail fast with ETIMEDOUT instead of returning false', async t => {
+  const realSpawnSync = childProcess.spawnSync;
+  const hangScript = 'setInterval(() => {}, 60_000);\n';
+
+  // 1. Hung MCP candidate probe must throw ETIMEDOUT on the first host instead
+  // of returning false and multiplying the 60 s timeout across hosts/calls.
+  const mcpFixture = fixture(t);
+  put(mcpFixture.a.cli, hangScript);
+  writeMcp(mcpFixture.hosts.find(h => h.host === 'codex'), mcpFixture.a, ['mcp-serve', '--host', 'codex']);
+  const mcpCalls = [];
+  t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
+    mcpCalls.push({ command, args, timeout: options?.timeout, killSignal: options?.killSignal });
+    return realSpawnSync(command, args, { ...options, timeout: 100 });
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(
+      () => observeHosts(mcpFixture.a, mcpFixture.hosts),
+      error => error?.code === 'ETIMEDOUT',
+      'hung MCP probe must surface ETIMEDOUT',
+    );
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+  assert.equal(mcpCalls.length, 1, 'observeHosts must abort on the first timed-out MCP probe');
+  assert.equal(mcpCalls[0].timeout, 60_000, 'MCP probe keeps the 60 s cold-start budget');
+  assert.equal(mcpCalls[0].killSignal, 'SIGKILL');
+
+  // Non-timeout probe failure still returns false rather than throwing.
+  put(mcpFixture.a.cli, 'process.exit(1);\n');
+  assert.equal((await observation(mcpFixture, 'claude', 'MCP resolves activated prefix')).actual, false);
+
+  // 2. Hung workspace-scope-guard hook probe must throw ETIMEDOUT on the first
+  // hook instead of returning false and repeating on every hook/observeHosts call.
+  const hookFixture = fixture(t);
+  put(join(hookFixture.a.packages, 'h2a/hooks/workspace-scope-guard.mjs'), hangScript);
+  for (const h of hookFixture.hosts.filter(h => h.helper)) {
+    put(h.helper, hangScript);
+  }
+  const hookCalls = [];
+  t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
+    const isHook = Array.isArray(args) && args.some(arg => typeof arg === 'string' && arg.endsWith('workspace-scope-guard.mjs'));
+    if (isHook) {
+      hookCalls.push({ command, args, timeout: options?.timeout, killSignal: options?.killSignal });
+      return realSpawnSync(command, args, { ...options, timeout: 100 });
+    }
+    return realSpawnSync(command, args, options);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(
+      () => observeHosts(hookFixture.a, hookFixture.hosts),
+      error => error?.code === 'ETIMEDOUT',
+      'hung hook probe must surface ETIMEDOUT',
+    );
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+  assert.equal(hookCalls.length, 1, 'observeHosts must abort on the first timed-out hook probe');
+  assert.equal(hookCalls[0].timeout, 60_000, 'hook probe keeps the 60 s cold-start budget');
+  assert.equal(hookCalls[0].killSignal, 'SIGKILL');
+
+  // Non-timeout hook failure still returns false rather than throwing.
+  put(join(hookFixture.a.packages, 'h2a/hooks/workspace-scope-guard.mjs'), 'process.exit(1);\n');
+  for (const h of hookFixture.hosts.filter(h => h.helper)) {
+    put(h.helper, 'process.exit(1);\n');
+  }
+  assert.equal((await observation(hookFixture, 'agy', 'selected hook registration')).actual, false);
+});

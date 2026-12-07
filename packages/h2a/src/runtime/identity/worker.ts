@@ -219,7 +219,7 @@ process.on("message", (raw: unknown) => {
   // the phase, so the sync staging fsync of a free lock cannot surface as
   // `registry_lock_wait` or overwrite a fence observation with `worker`.
   const contended = new Set<string>();
-  void observeLocks(event => {
+  const resolution = observeLocks(event => {
     if (event.event === 'wait') contended.add(event.lock);
     const next: IdentityPhase = event.event === 'wait'
       ? event.lock === 'registry' ? 'registry_lock_wait' : event.lock === 'identity' ? 'fence_wait' : phase
@@ -228,7 +228,8 @@ process.on("message", (raw: unknown) => {
     if (next === phase) return;
     phase = next;
     send({ kind: 'identity_phase', v: 1, phase });
-  }, resolveWithRetry)
+  }, resolveWithRetry);
+  void resolution
     .then((identity) => {
       send({
         kind: "identity_resolved",
@@ -283,6 +284,46 @@ process.on("disconnect", () => {
   abort.abort("disconnect");
   setTimeout(() => process.exit(0), 50).unref?.();
 });
+
+/**
+ * The central that forked this worker is the ONLY thing that ever waits for it.
+ * A channel event cannot cover every way that central can disappear: a parent
+ * killed mid-flight, a central blocked in synchronous work that never processes
+ * the channel, or a worker holding another live handle so the loop never drains.
+ * None of those emit anything this process can act on, and a reparented worker
+ * would sit inside the dead central's systemd scope forever, holding a full V8
+ * heap. So the pid is re-read periodically: a changed getppid (reparented to
+ * init or the user manager) or an unreachable parent means the worker is an
+ * orphan, and it leaves at once. Overridable for tests only.
+ */
+const PARENT_CHECK_MS = 1_000;
+// How long a cancelled resolution gets to finish its `finally` blocks and let
+// the locks go. Well inside the parent's own deadline, and only a backstop.
+const PARENT_GONE_GRACE_MS = 1_000;
+const parentPid = process.ppid;
+function parentGone(): boolean {
+  if (process.ppid !== parentPid) return true;
+  try {
+    process.kill(parentPid, 0);
+    return false;
+  } catch (err) {
+    // EPERM: the pid exists and is not ours to signal any more — not an orphan.
+    return (err as NodeJS.ErrnoException).code === "ESRCH";
+  }
+}
+const parentCheck = setInterval(() => {
+  if (!parentGone()) return;
+  abort.abort("parent_gone");
+  // Unref'd: this timer must never keep a finished worker alive by itself.
+  process.stderr.write("identity worker: parent gone, exiting\n");
+  // Nothing is under a lock: the exit is immediate. A resolution already
+  // running is cancelled cooperatively — its `finally` must release
+  // `identity/.lock` and `registry/.lock` before this process goes away, so the
+  // exit is only a bounded backstop for a transaction that never yields.
+  if (!handled) process.exit(0);
+  setTimeout(() => process.exit(0), PARENT_GONE_GRACE_MS).unref?.();
+}, PARENT_CHECK_MS);
+parentCheck.unref?.();
 
 // A worker is spawned for ONE request. One spawned for a session whose identity
 // is never requested (or whose request never lands) must not idle holding a

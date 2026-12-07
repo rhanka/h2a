@@ -89,9 +89,13 @@ document in the section’s `scene` and supply `alt`, `syntax` and `source` for
 the Focus envelope. Select a profile with `scene.profileRefs`. The Focus
 schema reports a field-level error for the former `diagramType` field.
 
-The DS accepts `generic@1`, `process@1`, `erd@1`, `generic@2` and `archimate@2`.
+The DS accepts `generic@1`, `process@1`, `dataflow@1`, `erd@1`, `sequence@1`,
+`state@1`, `generic@2` and `archimate@2`.
 The architecture profiles can be combined and carry the DS
-`diagram-presentation@2` and `ds-layout-hints@2` extensions.
+`diagram-presentation@2` (R7: non-empty `kicker` and `subtitle` on every zone
+container, `kicker` and `body` on every card) and `ds-layout-hints@2` extensions.
+`sequence@1` is used for actor-to-actor exchanges (`process@1` is refused for
+both components and actor-to-actor flows), and `state@1` is used for lifecycles.
 The Focus skill describes the section grammar. Existing ecosystem references
 such as `ecosystem:overview` and supported Mermaid inputs go through the DS
 source resolver. A supplied scene takes precedence and keeps its semantics.
@@ -100,8 +104,8 @@ source resolver. A supplied scene takes precedence and keeps its semantics.
 
 Every build path (`h2a focus build`, the `h2a_focus_build` MCP tool and the
 release bundle) draws each diagram at build time with `renderDossierDiagramSvg`
-from `@sentropic/design-system-elements@0.12.0` (`./diagram-svg`, with
-`@sentropic/diagram-canvas@0.16.0` and `@sentropic/diagram-core@0.13.0`, pinned
+from `@sentropic/design-system-elements@0.21.0` (`./diagram-svg`, with
+`@sentropic/diagram-canvas@0.30.0` and `@sentropic/diagram-core@0.19.0`, pinned
 with their integrity in `packages/h2a/focus-kit/package-lock.json`). The Svelte
 and Vue pages only display the embedded drawings: a narrow DS phone layout under
 900 px, the wide layout from 900 px, the expanded drawing by default and the DS
@@ -119,10 +123,13 @@ The build refuses to produce a dossier, and names the section, when:
 - the narrow view of such a scene is wider than 900 px, or is the wide drawing
   wider than 430 px (declare `ds-layout-hints@2` stage columns with more than
   two root zones so the DS stacks them);
-- the DS refuses the scene, including `card-overflow` and `zone-overflow`
-  (shorten the listed labels) and the workflow family guard (a `process@1`
-  workflow or Mermaid flowchart whose content describes components must be an
-  architecture scene).
+- the DS refuses the scene, including `diagramGeometryDiagnostics` geometry
+  violations (`card-outside-zone`, `zone-outside-viewbox`, `label-outside-viewbox`
+  under the 412 px narrow check), `card-overflow` and `zone-overflow`
+  (shorten the listed labels), R7 missing container `kicker`/`subtitle` text,
+  the workflow family guard (a `process@1` workflow or Mermaid flowchart whose
+  content describes components must be an architecture scene), and the
+  actor-to-actor guard (a `process@1` actor exchange must use `sequence@1`).
 
 The Node closure also calls `buildDossierViews` from the same DS package. A
 release can carry the expanded and folded views in `views.json` alongside the

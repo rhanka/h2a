@@ -46,7 +46,10 @@ test(`portable ${backend}: frozen data, visible content and offline browser pari
         assert.equal(result.glossaryFolded, true); assert.equal(result.overflow, false);
         const diagramIds = new Set(doc.sections.filter(s => s.kind === 'diagram').map(s => s.id));
         const documentSections = items => items.filter(s => !diagramIds.has(s.id)).map(s => ({ ...s,
-          text: report ? s.text.replace('Sélectionnez une option pour préparer votre réponse.', '').trim() : s.text }));
+          // A report is read-only: it shows neither the prompt nor the owner's comment field, and the
+          // hidden field label leaves a double space in the rendered text of both engines.
+          text: s.text.replace(/Sélectionnez une option pour préparer votre réponse\./g, '')
+            .replace(report ? /Commentaire pour D\d+ \(facultatif\)/g : /(?!)/g, '').replace(/\s+/g, ' ').trim() }));
         assert.deepEqual(documentSections(result.sections), documentSections(baseline.sections));
         for (const section of payload.document.sections.filter(s => s.kind === 'diagram')) {
           const svg = page.locator(`#${section.id} .focus-diagram-expanded > .focus-diagram-view:visible > svg`);

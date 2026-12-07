@@ -26,9 +26,11 @@ import {
   type McpServer
 } from "./server.js";
 import { sessionOpenRequest } from "./handlers.js";
+import { HEARTBEAT_RECOVERED, type HeartbeatFailureReport } from "./sessions.js";
 import {
   createIdentityController,
   type ActivationResult,
+  type IdentityWorkerGate,
   type McpIdentityController,
   type McpIdentityRequest,
   type ResolvedIdentityMessage
@@ -103,6 +105,11 @@ export interface RunMcpStdioOptions {
   runExecutor?: H2aRunExecutor;
   /** Shared central Focus build manager (when hosted behind mcp-central). */
   focusBuildManager?: FocusBuildManager;
+  /**
+   * The shared identity-worker admission gate (when hosted behind mcp-central).
+   * Absent for a standalone stdio server, which then bounds its own single fork.
+   */
+  identityWorkerGate?: IdentityWorkerGate;
   /** Trusted signer resolved by mcp-serve, never from JSON-RPC arguments. */
   sendContext?: H2ASendSigner;
   messageBackend?: H2AMessageBackend;
@@ -553,6 +560,9 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     workspaceRoot: options.workspaceRoot ?? process.cwd(),
     ...(options.runExecutor ? { runExecutor: options.runExecutor } : {}),
     ...(options.focusBuildManager ? { focusBuildManager: options.focusBuildManager } : {}),
+    // A launch whose completion failed (fenced operation included) is logged
+    // here instead of killing the process: bounded cause, never a secret.
+    onCompletionError: info => stderr.write(`h2a mcp-serve: launch completion failed${info.fenced ? ' (operation fenced)' : ''}: ${info.launchId}: ${info.cause}\n`),
     focusEnv: sessionEnv,
     ...(options.sendContext ? { sendContext: options.sendContext } : {}),
     messageBackend: options.messageBackend,
@@ -573,7 +583,20 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     delegationContext: () => delegation,
     sessions: {
       autoHeartbeat: true,
-      onHeartbeatError: (error) => stderr.write(`h2a mcp-serve: presence heartbeat failed; retrying next tick: ${error instanceof Error ? error.message : String(error)}\n`),
+      // One line per backoff window, not per tick: `suppressed` is how many
+      // consecutive attempts that window folded into this line. `heartbeat_recovered`
+      // closes the window instead of opening another one.
+      onHeartbeatError: (error) => {
+        const report = error as Partial<HeartbeatFailureReport> & { code?: string };
+        if (report?.code === HEARTBEAT_RECOVERED) {
+          stderr.write(`h2a mcp-serve: presence heartbeat recovered after ${report.failures ?? 0} failed attempt(s)\n`);
+          return;
+        }
+        const detail = report?.suppressed !== undefined
+          ? `${report.message ?? report.code}; ${report.suppressed} suppressed attempt(s), retrying in ~${report.windowMs}ms`
+          : `${error instanceof Error ? error.message : String(error)}; retrying next tick`;
+        stderr.write(`h2a mcp-serve: presence heartbeat failed; ${detail}\n`);
+      },
       ...(heartbeatIntervalMs !== undefined ? { heartbeatIntervalMs } : {}),
       ...(expiryMs !== undefined ? { expiryMs } : {})
     },
@@ -830,17 +853,19 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     const delegatorTmuxSession = currentTmuxSessionForSidecar(sessionEnv);
     const lc = sidecarLaunchContext(cfg, delegatorTmuxSession);
     const binding = autoOpenWorkspaceBinding(cfg);
-    const opened = server.sessions.open(sessionOpenRequest({
-      instance: cfg.instance,
-      ...(cfg.host !== undefined ? { host: cfg.host } : {}),
-      ...(cfg.workspace !== undefined ? { workspace: cfg.workspace } : {}),
-      ...(cfg.name !== undefined ? { name: cfg.name } : {}),
-      ...(lc ? { launchContext: lc } : {}),
-      interests: {
-        scopes: [...(cfg.scopes ?? ["scope:default"])],
-        negotiations: []
-      }
-    }, binding));
+    const opened = server.sessions.open({
+      ...sessionOpenRequest({
+        instance: cfg.instance,
+        ...(cfg.host !== undefined ? { host: cfg.host } : {}),
+        ...(cfg.workspace !== undefined ? { workspace: cfg.workspace } : {}),
+        ...(cfg.name !== undefined ? { name: cfg.name } : {}),
+        interests: {
+          scopes: [...(cfg.scopes ?? ["scope:default"])],
+          negotiations: []
+        }
+      }, binding),
+      ...(lc ? { launchContext: lc } : {})
+    });
     trace?.phase("session_open");
     // Spec 2026-07-25-h2a-lane-addressing §D1b: follow the host-native title
     // for the life of the session so a rename converges into presence within
@@ -879,12 +904,19 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
   async function openAutoOpenSessionAsync(cfg: AutoOpenConfig): Promise<string> {
     const delegatorTmuxSession = await currentTmuxSessionForSidecarAsync(sessionEnv);
     const lc = sidecarLaunchContext(cfg, delegatorTmuxSession);
-    const opened = await server.sessions.openAsync(sessionOpenRequest({
-      instance: cfg.instance,
-      ...(cfg.host !== undefined ? { host: cfg.host } : {}),
-      ...(cfg.workspace !== undefined ? { workspace: cfg.workspace } : {}),
-      ...(cfg.name !== undefined ? { name: cfg.name } : {})
-    }, autoOpenWorkspaceBinding(cfg)));
+    const opened = await server.sessions.openAsync({
+      ...sessionOpenRequest({
+        instance: cfg.instance,
+        ...(cfg.host !== undefined ? { host: cfg.host } : {}),
+        ...(cfg.workspace !== undefined ? { workspace: cfg.workspace } : {}),
+        ...(cfg.name !== undefined ? { name: cfg.name } : {}),
+        interests: {
+          scopes: [...(cfg.scopes ?? ["scope:default"])],
+          negotiations: []
+        }
+      }, autoOpenWorkspaceBinding(cfg)),
+      ...(lc ? { launchContext: lc } : {})
+    });
     trace?.phase("session_open");
     if (cfg.refreshDisplayName) {
       server.sessions.setDisplayNameResolver(opened.sessionId, cfg.refreshDisplayName);
@@ -1151,6 +1183,8 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     const activate = options.centralAttachment ? activateAsync : activateSync;
     identityController = createIdentityController({
       request: options.identityRequest,
+      ...(options.identityWorkerGate ? { workerGate: options.identityWorkerGate } : {}),
+      env: sessionEnv,
       ...(sessionEnv.H2A_IDENTITY_RETRY_MIN_MS !== undefined ? { retryMinIntervalMs: Number(sessionEnv.H2A_IDENTITY_RETRY_MIN_MS) } : {}),
       activate,
       ...(prepare ? { prepare } : {}),

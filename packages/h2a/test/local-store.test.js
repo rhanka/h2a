@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import fs, { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs, { appendFileSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -230,4 +230,239 @@ test("findInstance incrementally reads appended registry rows without re-reading
   );
   assert.deepEqual(store.findInstance("inst:rewritten")?.roles, ["PRINCIPAL"]);
   assert.deepEqual(store.findInstance("inst:rewritten")?.scopes, ["scope:expanded-longer-value"]);
+});
+
+test("listInstances serves repeat calls from the instance index and only re-reads on a real change", (t) => {
+  const root = freshRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const store = createLocalStore({ root });
+  const makeReg = (id) => ({
+    id,
+    instance: id,
+    roles: ["AGENTS"],
+    scopes: ["scope:default"],
+    capabilities: [],
+    endpoints: [],
+    publicKeys: [],
+    acceptedPolicies: [],
+    createdAt: "2026-05-18T00:00:00.000Z"
+  });
+  // Production-sized registry (44k lines / 30 MB): the fixture keeps the shape,
+  // a 20k-line log, so a per-call full parse is measurable by read count.
+  writeFileSync(
+    store.paths.instances,
+    Array.from({ length: 20000 }, (_, i) => JSON.stringify(makeReg(`inst:${i}`))).join("\n") + "\n",
+    "utf8"
+  );
+
+  const originalRead = fs.readFileSync;
+  const originalParse = JSON.parse;
+  let fullReads = 0;
+  let jsonParses = 0;
+  t.mock.method(fs, "readFileSync", function (p, ...args) {
+    if (p === store.paths.instances) fullReads++;
+    return Reflect.apply(originalRead, this, [p, ...args]);
+  });
+  t.mock.method(JSON, "parse", function (...args) {
+    jsonParses++;
+    return Reflect.apply(originalParse, this, args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+
+  const first = store.listInstances();
+  assert.equal(first.length, 20000);
+  assert.equal(fullReads, 1, "the first call warms the index from the registry");
+  assert.equal(jsonParses, 20000, "the first call parses all 20000 rows once");
+  for (let i = 0; i < 5; i++) store.listInstances();
+  assert.equal(fullReads, 1, `unchanged registry must be parsed once, got ${fullReads} full reads`);
+  assert.equal(jsonParses, 20000, "unchanged repeats must perform 0 additional JSON.parse calls");
+
+  // An external append is visible on the very next call, without a full re-read.
+  appendFileSync(store.paths.instances, JSON.stringify(makeReg("inst:appended")) + "\n", "utf8");
+  const afterAppend = store.listInstances();
+  assert.equal(afterAppend.length, 20001);
+  assert.equal(afterAppend.at(-1)?.id, "inst:appended");
+  assert.equal(fullReads, 1, "an append is tailed, not re-parsed");
+  assert.equal(jsonParses, 20001, "an append must parse only the 1 appended row");
+  assert.equal(store.listInstances().length, 20001);
+  assert.equal(jsonParses, 20001, "repeat after append must perform 0 additional JSON.parse calls");
+
+  // A rewrite (truncation + replacement) invalidates the cached prefix.
+  writeFileSync(store.paths.instances, JSON.stringify(makeReg("inst:rewritten")) + "\n", "utf8");
+  const afterRewrite = store.listInstances();
+  assert.deepEqual(afterRewrite.map((r) => r.id), ["inst:rewritten"]);
+  assert.equal(fullReads, 2, "a rewrite falls back to one authoritative re-read");
+
+  // Atomic renameSync replacement of the exact same byte size must invalidate by inode.
+  const sameSizeA = JSON.stringify(makeReg("inst:same-size-a")) + "\n";
+  const sameSizeB = JSON.stringify(makeReg("inst:same-size-b")) + "\n";
+  assert.equal(Buffer.byteLength(sameSizeA), Buffer.byteLength(sameSizeB));
+  writeFileSync(store.paths.instances, sameSizeA, "utf8");
+  assert.deepEqual(store.listInstances().map((r) => r.id), ["inst:same-size-a"]);
+  const beforeRenameStat = statSync(store.paths.instances, { bigint: true });
+  const sameSizeTmp = join(root, "instances-same-size.tmp");
+  writeFileSync(sameSizeTmp, sameSizeB, "utf8");
+  renameSync(sameSizeTmp, store.paths.instances);
+  const afterRenameStat = statSync(store.paths.instances, { bigint: true });
+  assert.equal(afterRenameStat.size, beforeRenameStat.size);
+  assert.notEqual(afterRenameStat.ino, beforeRenameStat.ino);
+  assert.deepEqual(store.listInstances().map((r) => r.id), ["inst:same-size-b"]);
+  assert.equal(store.findInstance("inst:same-size-b")?.id, "inst:same-size-b");
+  assert.equal(store.findInstance("inst:same-size-a"), undefined);
+
+  // Appending a duplicate id preserves full order in listInstances() while
+  // keeping the first registration as the winner in findInstance().
+  writeFileSync(store.paths.instances, JSON.stringify({ ...makeReg("inst:dup"), roles: ["AGENTS"] }) + "\n", "utf8");
+  assert.deepEqual(store.listInstances().map((r) => r.roles), [["AGENTS"]]);
+  const fullReadsBeforeDup = fullReads;
+  appendFileSync(store.paths.instances, JSON.stringify({ ...makeReg("inst:dup"), roles: ["PRINCIPAL"] }) + "\n", "utf8");
+  assert.deepEqual(store.listInstances().map((r) => r.roles), [["AGENTS"], ["PRINCIPAL"]]);
+  assert.deepEqual(store.findInstance("inst:dup")?.roles, ["AGENTS"]);
+  assert.equal(fullReads, fullReadsBeforeDup, "duplicate-id append must still use tail read");
+
+  // The returned rows are copies: a caller cannot edit the cached registry,
+  // including authority-bearing arrays and nested composite fields.
+  const richReg = {
+    ...makeReg("inst:rich"),
+    capabilities: ["negotiate"],
+    declaredCapabilities: ["display:a"],
+    endpoints: [{ kind: "local-files", uri: "file:///orig" }],
+    publicKeys: ["pem-orig"],
+    acceptedPolicies: ["pol-orig"],
+    workspace: { id: "ws:1", path: "/orig" }
+  };
+  writeFileSync(store.paths.instances, JSON.stringify(richReg) + "\n", "utf8");
+  const listed = store.listInstances();
+  listed[0].roles.push("HACKED");
+  listed[0].scopes.push("scope:hacked");
+  listed[0].capabilities.push("admin");
+  listed[0].declaredCapabilities.push("display:hacked");
+  listed[0].endpoints[0].uri = "file:///hacked";
+  listed[0].endpoints.push({ kind: "remote", uri: "https://evil" });
+  listed[0].publicKeys.push("pem-hacked");
+  listed[0].acceptedPolicies.push("pol-hacked");
+  listed[0].workspace.path = "/hacked";
+  listed.length = 0;
+
+  const found = store.findInstance("inst:rich");
+  assert.deepEqual(found.roles, ["AGENTS"]);
+  assert.deepEqual(found.scopes, ["scope:default"]);
+  assert.deepEqual(found.capabilities, ["negotiate"]);
+  assert.deepEqual(found.declaredCapabilities, ["display:a"]);
+  assert.deepEqual(found.endpoints, [{ kind: "local-files", uri: "file:///orig" }]);
+  assert.deepEqual(found.publicKeys, ["pem-orig"]);
+  assert.deepEqual(found.acceptedPolicies, ["pol-orig"]);
+  assert.deepEqual(found.workspace, { id: "ws:1", path: "/orig" });
+  assert.deepEqual(store.listInstanceKeys("inst:rich"), ["pem-orig"]);
+
+  found.capabilities.push("from-find");
+  found.publicKeys.push("pem-from-find");
+  found.endpoints[0].uri = "file:///from-find";
+  assert.deepEqual(store.listInstances()[0].capabilities, ["negotiate"]);
+  assert.deepEqual(store.listInstances()[0].publicKeys, ["pem-orig"]);
+  assert.deepEqual(store.listInstances()[0].endpoints, [{ kind: "local-files", uri: "file:///orig" }]);
+  assert.deepEqual(store.listInstanceKeys("inst:rich"), ["pem-orig"]);
+
+  // A deleted registry has no cached view left: the store reports no instances
+  // and a registry re-created afterwards is read back, not shadowed.
+  rmSync(store.paths.instances);
+  assert.deepEqual(store.listInstances(), []);
+  assert.equal(store.findInstance("inst:rewritten"), undefined);
+  writeFileSync(store.paths.instances, JSON.stringify(makeReg("inst:recreated")) + "\n", "utf8");
+  assert.deepEqual(store.listInstances().map((r) => r.id), ["inst:recreated"]);
+  assert.equal(store.findInstance("inst:recreated")?.id, "inst:recreated");
+
+  // An uncached read (e.g. a file without a trailing newline, or a torn read)
+  // must still populate byId so findInstance agrees with listInstances.
+  writeFileSync(store.paths.instances, JSON.stringify(makeReg("inst:no-newline")), "utf8");
+  assert.deepEqual(store.listInstances().map((r) => r.id), ["inst:no-newline"]);
+  assert.equal(store.findInstance("inst:no-newline")?.id, "inst:no-newline");
+
+  // A malformed tail append must not partially mutate the cached rows before failing.
+  writeFileSync(store.paths.instances, JSON.stringify(makeReg("inst:base")) + "\n", "utf8");
+  assert.deepEqual(store.listInstances().map((r) => r.id), ["inst:base"]);
+  appendFileSync(
+    store.paths.instances,
+    JSON.stringify(makeReg("inst:good-before-bad")) + "\n{not-json\n",
+    "utf8"
+  );
+  assert.throws(() => store.listInstances(), SyntaxError);
+  // Fixing the file back to base+good must not produce duplicate rows from the failed tail.
+  writeFileSync(
+    store.paths.instances,
+    JSON.stringify(makeReg("inst:base")) + "\n" + JSON.stringify(makeReg("inst:good-before-bad")) + "\n",
+    "utf8"
+  );
+  assert.deepEqual(store.listInstances().map((r) => r.id), ["inst:base", "inst:good-before-bad"]);
+});
+
+test("getInstanceIndex handles concurrent ENOENT and anchor-open replacement without crashing or poisoning the cache", (t) => {
+  const root = freshRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const store = createLocalStore({ root });
+  const makeReg = (id) => ({
+    id, instance: id, roles: ["AGENTS"], scopes: ["scope:default"],
+    capabilities: [], endpoints: [], publicKeys: [], acceptedPolicies: [],
+    createdAt: "2026-05-18T00:00:00.000Z"
+  });
+
+  const originalRead = fs.readFileSync;
+  const originalOpen = fs.openSync;
+  let fullReads = 0;
+  let onNextOpen;
+  t.mock.method(fs, "readFileSync", function (p, ...args) {
+    if (p === store.paths.instances) fullReads++;
+    return Reflect.apply(originalRead, this, [p, ...args]);
+  });
+  t.mock.method(fs, "openSync", function (p, ...args) {
+    if (p === store.paths.instances && onNextOpen) {
+      const hook = onNextOpen;
+      onNextOpen = undefined;
+      return hook(() => Reflect.apply(originalOpen, this, [p, ...args]));
+    }
+    return Reflect.apply(originalOpen, this, [p, ...args]);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+  // (a1) ENOENT between statSync and tail-read openSync falls back cleanly to [].
+  writeFileSync(store.paths.instances, JSON.stringify(makeReg("inst:base")) + "\n", "utf8");
+  assert.deepEqual(store.listInstances().map((r) => r.id), ["inst:base"]);
+  appendFileSync(store.paths.instances, JSON.stringify(makeReg("inst:tail")) + "\n", "utf8");
+  onNextOpen = (open) => { rmSync(store.paths.instances); return open(); };
+  assert.deepEqual(store.listInstances(), []);
+
+  // (a2) ENOENT between readInstancesFile() and anchor openSync returns the read rows uncached.
+  writeFileSync(store.paths.instances, JSON.stringify(makeReg("inst:surviving")) + "\n", "utf8");
+  onNextOpen = (open) => { rmSync(store.paths.instances); return open(); };
+  assert.deepEqual(store.listInstances().map((r) => r.id), ["inst:surviving"]);
+  assert.deepEqual(store.listInstances(), []);
+
+  // (b) File swapped right as anchor openSync runs: fstatSync(fd) must detect the
+  //     inode mismatch and refuse to cache mismatched anchors with `all`.
+  writeFileSync(store.paths.instances, JSON.stringify(makeReg("inst:file-a")) + "\n", "utf8");
+  const fileB = join(root, "file-b.jsonl");
+  const savedA = join(root, "saved-a.jsonl");
+  writeFileSync(fileB, JSON.stringify(makeReg("inst:file-b")) + "\n", "utf8");
+  fullReads = 0;
+  onNextOpen = (open) => {
+    renameSync(store.paths.instances, savedA);
+    renameSync(fileB, store.paths.instances);
+    const fd = open();
+    renameSync(savedA, store.paths.instances);
+    return fd;
+  };
+  assert.deepEqual(store.listInstances().map((r) => r.id), ["inst:file-a"]);
+  assert.equal(fullReads, 1);
+  // Because the raced read must NOT have been cached, the next call re-reads
+  // authoritatively and then tails cleanly with the true anchors of file-a.
+  assert.deepEqual(store.listInstances().map((r) => r.id), ["inst:file-a"]);
+  assert.equal(fullReads, 2, "raced anchor openSync must not populate instanceIndex");
+  appendFileSync(store.paths.instances, JSON.stringify(makeReg("inst:tail-ok")) + "\n", "utf8");
+  assert.deepEqual(store.listInstances().map((r) => r.id), ["inst:file-a", "inst:tail-ok"]);
+  assert.equal(fullReads, 2, "subsequent append must tail cleanly using true anchors");
 });

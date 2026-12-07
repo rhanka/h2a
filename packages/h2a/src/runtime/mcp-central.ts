@@ -18,6 +18,7 @@ import {
   removeMarker,
   ownerLiveness,
   probeOwnerHealth,
+  resolvePingPolicy,
   centralMcpPing as handoverCentralMcpPing
 } from "./handover/admission.js";
 import { readState, replaceState, publishState } from "./handover/state.js";
@@ -29,6 +30,8 @@ import { PassiveLiveSource } from "./handover/live-source.js";
 import { AttachmentTransports } from "./handover/attachment-transports.js";
 import { describeCatalogue } from "./handover/catalogue.js";
 import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from "./mcp/tools.js";
+import { createIdentityWorkerGate } from "./mcp/identity-state.js";
+import { reapOrphanIdentityWorkers } from "./handover/identity-worker-reap.js";
 import { validate } from "./handover/formats.js";
 import { recordGenerationEnd } from "./handover/generation-end.js";
 import { EvidenceAcceptances, recordShimAcceptance } from "./handover/evidence.js";
@@ -381,6 +384,11 @@ function createCentralApp(
     })();
     return attachment.closing;
   };
+  // ONE identity-worker gate for the whole central: a restart attaches every
+  // conductor at once, and the bound that matters is over the central's workers,
+  // not over each attachment's single one. H2A_IDENTITY_WORKER_CONCURRENCY tunes
+  // it (default 2); the environment is read once, at central start.
+  const identityWorkerGate = createIdentityWorkerGate({ env: options.env ?? process.env });
   const idleEnabled = options.idleTimeoutMs > 0;
   const sweepPeriodMs = Math.max(
     25,
@@ -884,7 +892,8 @@ function createCentralApp(
       }, makeRunExecutor, participant, registry, {
         env: options.env, focusBuildManager, browserDriver: options.browserDriver,
         browserLeaseLive: () => created?.browserTouched !== undefined &&
-          clock.now() - created.browserTouched <= options.sessionLeaseMs && !created.disconnected && !closing
+          clock.now() - created.browserTouched <= options.sessionLeaseMs && !created.disconnected && !closing,
+        identityWorkerGate
       }));
       try { await handle.ready; }
       catch (error) { await closeParticipantResilient(participant, () => handle.close()).catch(() => {}); await transport.close().catch(() => {}); throw error; }
@@ -972,6 +981,33 @@ function createCentralApp(
   } };
 }
 
+export interface CentralLoadSample {
+  oneMinute: number;
+  cpuCount: number;
+}
+
+export interface CentralProbeOptions {
+  now?: () => number;
+  ping?: (endpoint: string, timeoutMs?: number) => Promise<{ kind: string; generation?: string }>;
+  pingTimeoutMs?: number;
+  pingAttempts?: number;
+  pingBackoffMs?: number;
+  startupGraceMs?: number;
+  loadSource?: () => CentralLoadSample | null | undefined;
+}
+
+export interface CentralEvictionOptions {
+  finalPingTimeoutMs?: number;
+  sigtermWaitMs?: number;
+  sigkillWaitMs?: number;
+  pollIntervalMs?: number;
+  ping?: (endpoint: string, timeoutMs?: number) => Promise<{ kind: string; generation?: string }>;
+  killProcess?: (pid: number, signal: NodeJS.Signals) => void;
+  writeStderr?: (line: string) => void;
+  logPath?: string | (() => string);
+  loadSource?: () => CentralLoadSample | null | undefined;
+}
+
 export interface StartCentralMcpServerOptions extends CentralMcpPathsOptions {
   root: string;
   precheck?: boolean;
@@ -991,6 +1027,12 @@ export interface StartCentralMcpServerOptions extends CentralMcpPathsOptions {
   automatic?: boolean;
   /** Test seam for forcing scheduling around a successful marker claim. */
   afterMarkerClaim?: () => Promise<void>;
+  /**
+   * Reaper for the identity workers a DEAD central left behind. The default
+   * reads the real `/proc` and SIGKILLs the orphaned worker pids one by one;
+   * tests inject a double so no process table is ever read or signalled.
+   */
+  reapOrphanIdentityWorkers?: typeof reapOrphanIdentityWorkers;
   /** Test seam for scheduling contenders after identity-CAS and before rename. */
   beforeMarkerReclaimReplace?: (candidate: CentralMcpMarker) => Promise<void>;
   /** Test seam for scheduling exclusive publication after staging complete content. */
@@ -1000,9 +1042,9 @@ export interface StartCentralMcpServerOptions extends CentralMcpPathsOptions {
   /** Clock for the unmanaged handover drain budget and its reported duration. */
   drainNow?: () => number;
   /** Optional probe tuning passed to probeOwnerHealth (L3 §3.1). */
-  probeOptions?: Record<string, unknown>;
+  probeOptions?: CentralProbeOptions;
   /** Optional eviction tuning passed to evictUnresponsiveOwnerLocked (L3 §3.1). */
-  evictionOptions?: Record<string, unknown>;
+  evictionOptions?: CentralEvictionOptions;
   /**
    * Unmanaged quiesce-and-swap successor: atomically replace the marker of a
    * live source that durably declared STANDBY for this handover.
@@ -1088,12 +1130,13 @@ export async function startCentralMcpServer(
       return reuseCompatibleMarker(probe.marker);
     }
     if (probe.status === "starting") {
-      const graceMs = typeof options.probeOptions?.startupGraceMs === "number" ? options.probeOptions.startupGraceMs : 5_000;
+      const graceMs = probe.effective?.startupGraceMs
+        ?? resolvePingPolicy(options.probeOptions).startupGraceMs;
       const startedAtMs = Date.parse(current.value.startedAt);
       const remainingMs = Number.isFinite(startedAtMs) ? Math.max(0, graceMs - (Date.now() - startedAtMs)) : 0;
       const graceDeadline = Date.now() + Math.min(graceMs, remainingMs + 250);
       while (Date.now() < graceDeadline) {
-        const ping = await centralMcpPing(current.value.endpoint, 400);
+        const ping = await centralMcpPing(current.value.endpoint, Math.min(graceMs, 1_000));
         if (ping.kind === "generation") {
           const latest = readMarkerObservation(markerPath);
           if (latest && latest.value.generation === ping.generation) return reuseCompatibleMarker(latest.value);
@@ -1104,7 +1147,7 @@ export async function startCentralMcpServer(
       }
       const afterGrace = readMarkerObservation(markerPath);
       if (afterGrace) {
-        const recheck = await probeOwnerHealth(markerPath, afterGrace, authority, { ...options.probeOptions, pingAttempts: 1, pingTimeoutMs: 400 });
+        const recheck = await probeOwnerHealth(markerPath, afterGrace, authority, options.probeOptions);
         if (recheck.status === "healthy") return reuseCompatibleMarker(recheck.marker);
         if (recheck.status === "unknown") throw new Error("owner_liveness_unknown");
       }
@@ -1203,7 +1246,7 @@ export async function startCentralMcpServer(
     if (observed.value.prefixId !== marker.prefixId || observed.value.root !== marker.root || observed.value.protocol !== 2) {
       return { ok: false, reason: "successor_authority_mismatch" } as const;
     }
-    const ping = await centralMcpPing(observed.value.endpoint, 1_500);
+    const ping = await centralMcpPing(observed.value.endpoint, resolvePingPolicy(options.probeOptions).pingTimeoutMs);
     if (ping.kind !== "generation" || ping.generation !== observed.value.generation) return { ok: false, reason: "successor_unresponsive" } as const;
     return { ok: true, marker: observed.value } as const;
   };
@@ -1512,6 +1555,24 @@ export async function startCentralMcpServer(
       application!.ready(selectedCatalogue);
       (authentication as any).ready = true;
       if (!options.precheck) {
+        // Storm 4: a central that was SIGKILLed leaves identity workers behind,
+        // each holding a V8 heap in a scope nothing will ever tear down. Reap
+        // them here, once the marker is ours — and ONLY them: never a scope,
+        // never a process that is not an h2a identity worker of a dead central
+        // (agent lanes live in central scopes; stopping one would SIGKILL them).
+        try {
+          const outcome = (options.reapOrphanIdentityWorkers ?? reapOrphanIdentityWorkers)({
+            log: (line) => {
+              try { process.stderr.write(`h2a central: ${line}\n`); } catch { /* diagnostics only */ }
+            }
+          });
+          if (outcome.reaped.length > 0) {
+            try { process.stderr.write(`h2a central: reaped ${outcome.reaped.length} orphaned identity worker(s) of dead centrals: ${outcome.reaped.join(", ")}\n`); } catch { /* diagnostics only */ }
+          }
+        } catch (error) {
+          // Never fatal: a failed cleanup must not stop a central from serving.
+          try { process.stderr.write(`h2a central: identity worker reap failed: ${(error as Error)?.message ?? String(error)}\n`); } catch { /* diagnostics only */ }
+        }
         const pollFromEnv = Number(env.H2A_CENTRAL_DRIFT_POLL_MS);
         drift = new DriftSensor({ entry: entrypoint, servedVersion: marker.packageVersion,
           pollMs: options.driftPollMs ?? (Number.isSafeInteger(pollFromEnv) && pollFromEnv >= 100 ? pollFromEnv : 30_000),
