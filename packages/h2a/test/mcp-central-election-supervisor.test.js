@@ -677,15 +677,17 @@ test("T3.1c: evicting an unresponsive owner records the eviction in mcp-central.
       "marker"
     );
 
-    const logFile = join(f.stateDir, "mcp-central.log");
+    const logFile = join(authority.stateDirectory, "mcp-central.log");
+    assert.equal(existsSync(logFile), false, "the eviction is the first writer of the central log");
     const lock = await acquirePreclaim(authority.domain, frame, authority.lockKey, classifyDurableProcFrame);
     try {
+      // No logPath: the launch path must default to the central's own log.
       const evicted = await admission.evictUnresponsiveOwnerLocked(authority, oldMarker, {
-        finalPingTimeoutMs: 100,
-        logPath: () => logFile
+        finalPingTimeoutMs: 100
       });
       assert.equal(evicted.evicted, true);
       assert.equal(evicted.pid, victim.pid);
+      assert.equal(evicted.signal, "SIGTERM");
     } finally {
       await lock.release();
     }
@@ -693,7 +695,7 @@ test("T3.1c: evicting an unresponsive owner records the eviction in mcp-central.
     assert.equal(existsSync(logFile), true, "eviction must open mcp-central.log");
     const log = readFileSync(logFile, "utf8");
     assert.match(log, new RegExp(`evicted unresponsive owner pid=${victim.pid}`), `log must record the eviction, got: ${JSON.stringify(log)}`);
-    assert.match(log, /signal=SIGTERM/, "the escalation that actually ended the owner must be named");
+    assert.match(log, /signal=SIGTERM/, "the record names the signal that was sent to the owner");
   } finally {
     for (const pid of spawnedPids) await killSpawnedPid(pid);
     f.cleanup();
