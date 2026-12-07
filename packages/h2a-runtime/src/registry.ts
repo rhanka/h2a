@@ -2670,6 +2670,14 @@ export function recordedAgentLiveness(
   if (e.pidBootId !== undefined && currentBootId !== undefined && e.pidBootId !== currentBootId) {
     return false;
   }
+  // Ligne sans ancrage conv-guard (ni pidStartTime ni pidBootId, avant #698) :
+  // la mort du seul pid n'est pas une preuve positive — ce pid peut être un
+  // numéro périmé jamais prouvé dans cette époque (ligne rafraîchie vers le
+  // boot courant par touchEntry, qui timbre bootId sans ré-prouver le pid).
+  // La sonde hôte tranche (« unknown », la garde conv-guard reste suspect).
+  if (e.pidStartTime === undefined && e.pidBootId === undefined) {
+    return "unknown";
+  }
   if (!(opts.pidAlive ?? defaultPidAlive)(e.pid)) return false;
   if (e.pidStartTime === undefined) return "unknown";
   const current = (opts.processStartTime ?? readProcessStartTime)(e.pid);
