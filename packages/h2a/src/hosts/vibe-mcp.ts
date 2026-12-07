@@ -123,17 +123,31 @@ export function isDisabledVibeH2aServer(server: unknown): boolean {
 // overlap by one byte. When a trailing newline exists it is consumed and the
 // preceding newline only when it opens a blank line; at EOF only the
 // preceding newline is consumed.
-function vibeBlockRemovalRange(source: string, node: { range: [number, number] }): { start: number; end: number } {
-  if (source[node.range[1]] === '\n') {
-    const end = node.range[1] + 1;
+//
+// A `\r\n` document uses `\r\n` as one indivisible unit: consuming only the
+// `\n` leaves an isolated `\r`, which `toml-eslint-parser` tolerates but Vibe's
+// Python `tomllib` rejects (`TOMLDecodeError` at startup).
+function vibeBlockRemovalRange(
+  source: string,
+  node: { range: [number, number] },
+  eol: '\n' | '\r\n'
+): { start: number; end: number } {
+  const length = eol.length;
+  const endsLine = source.startsWith(eol, node.range[1]);
+  if (endsLine) {
+    const end = node.range[1] + length;
     const blankBefore =
-      node.range[0] >= 2 && source[node.range[0] - 1] === '\n' && source[node.range[0] - 2] === '\n';
-    return { start: blankBefore ? node.range[0] - 1 : node.range[0], end };
+      source.startsWith(eol, node.range[0] - length) &&
+      source.startsWith(eol, node.range[0] - 2 * length);
+    return { start: blankBefore ? node.range[0] - length : node.range[0], end };
   }
-  return { start: source[node.range[0] - 1] === '\n' ? node.range[0] - 1 : node.range[0], end: node.range[1] };
+  return {
+    start: source.startsWith(eol, node.range[0] - length) ? node.range[0] - length : node.range[0],
+    end: node.range[1]
+  };
 }
 
-export function renderVibeMcpEntry(entry: VibeMcpEntry): string {
+export function renderVibeMcpEntry(entry: VibeMcpEntry, eol: '\n' | '\r\n' = '\n'): string {
   const lines = ['[[mcp_servers]]', `name = ${JSON.stringify(entry.name)}`];
   if (entry.url !== undefined) {
     lines.push(`transport = ${JSON.stringify(entry.transport ?? 'streamable-http')}`);
@@ -144,7 +158,7 @@ export function renderVibeMcpEntry(entry: VibeMcpEntry): string {
     lines.push(`args = ${JSON.stringify(entry.args ?? ['mcp-serve'])}`);
   }
   if (entry.disabled === true) lines.push('disabled = true');
-  return lines.join('\n') + '\n';
+  return lines.join(eol) + eol;
 }
 
 export interface EditVibeMcpOptions {
@@ -171,6 +185,9 @@ export function editVibeMcpServers(
   options?: EditVibeMcpOptions
 ): { text: string; changed: boolean; replacedH2a: boolean; removed: string[] } {
   const source = text;
+  // A `\r\n` document keeps `\r\n` as one unit in every range and splice:
+  // consuming only the `\n` leaves a stray `\r` that Vibe's `tomllib` rejects.
+  const eol: '\n' | '\r\n' = source.includes('\r\n') ? '\r\n' : '\n';
   const ast = parseForESLint(source, { tomlVersion: '1.0.0' }).ast;
   const value = (
     source.trim().length === 0 ? {} : getStaticTOMLValue(ast)
@@ -221,7 +238,7 @@ export function editVibeMcpServers(
       replacedH2a = true;
       const node = tables[index];
       if (!node) throw new Error('unsupported mcp_servers table layout');
-      const { start, end } = vibeBlockRemovalRange(source, node);
+      const { start, end } = vibeBlockRemovalRange(source, node, eol);
       edits.push({ start, end, bytes: '' });
     });
   } else {
@@ -243,21 +260,21 @@ export function editVibeMcpServers(
           replacedH2a = true;
           const node = tables[index];
           if (!node) throw new Error('unsupported mcp_servers table layout');
-          edits.push({ start: node.range[0], end: node.range[1], bytes: renderVibeMcpEntry(wantedEntry).trimEnd() });
+          edits.push({ start: node.range[0], end: node.range[1], bytes: renderVibeMcpEntry(wantedEntry, eol).trimEnd() });
         }
       } else {
         removed.push(typeof server.name === 'string' ? server.name : `mcp_servers[${index}]`);
         replacedH2a = true;
         const node = tables[index];
         if (!node) throw new Error('unsupported mcp_servers table layout');
-        const { start, end } = vibeBlockRemovalRange(source, node);
+        const { start, end } = vibeBlockRemovalRange(source, node, eol);
         edits.push({ start, end, bytes: '' });
       }
     });
     if (!placed) {
       if (assignment) edits.push({ start: (assignment as any).range[0], end: (assignment as any).range[1], bytes: '' });
-      const prefix = source.length === 0 ? '' : '\n';
-      edits.push({ start: source.length, end: source.length, bytes: `${prefix}${renderVibeMcpEntry(wanted).trimEnd()}\n` });
+      const prefix = source.length === 0 ? '' : eol;
+      edits.push({ start: source.length, end: source.length, bytes: `${prefix}${renderVibeMcpEntry(wanted, eol).trimEnd()}${eol}` });
     } else if (assignment) {
       edits.push({ start: (assignment as any).range[0], end: (assignment as any).range[1], bytes: '' });
     }
