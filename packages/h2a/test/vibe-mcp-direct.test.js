@@ -345,6 +345,34 @@ test('a fresh install keeps the enabled default (no disabled key) for the h2a bl
   assert.doesNotMatch(body, /disabled/);
 });
 
+// `mcp_servers = [{ ... }]` cannot be spliced by the writer (it throws
+// "nonempty inline mcp_servers array cannot be safely edited"). Repair used to
+// ask for the edit anyway and doctor --repair aborted on a valid config.
+test('doctor --repair leaves a nonempty inline mcp_servers array alone instead of crashing', t => {
+  const { dir, vibe } = fixture(t);
+  const target = join(vibe, 'config.toml');
+  const initial = 'mcp_servers = [{ name = "h2a", transport = "stdio", command = "h2a", args = ["mcp-serve"], disabled = true }]\n';
+  fs.writeFileSync(target, initial);
+  cli(['init', '--root', join(dir, 'bus')], dir);
+  const repaired = cli(['doctor', '--root', join(dir, 'bus'), '--host', 'vibe', '--repair'], dir);
+  assert.equal(repaired.code, 0, repaired.err);
+  assert.equal(fs.readFileSync(target, 'utf8'), initial);
+  assert.equal(vibeHostReport(repaired).mcp.changed, false);
+});
+
+test('doctor --repair still replaces an empty inline mcp_servers array', t => {
+  const { dir, vibe } = fixture(t);
+  const target = join(vibe, 'config.toml');
+  fs.writeFileSync(target, 'mcp_servers = []\n');
+  cli(['init', '--root', join(dir, 'bus')], dir);
+  const repaired = cli(['doctor', '--root', join(dir, 'bus'), '--host', 'vibe', '--repair'], dir);
+  assert.equal(repaired.code, 0, repaired.err);
+  const body = fs.readFileSync(target, 'utf8');
+  assert.doesNotMatch(body, /mcp_servers = \[\]/);
+  assert.match(body, /\[\[mcp_servers\]\]/);
+  assert.doesNotMatch(body, /disabled/);
+});
+
 // A healthy disabled block is a selection, not drift: convergence must leave
 // the file byte for byte as it found it, or a rewrite would re-enable the very
 // block headless delegation depends on being inert.

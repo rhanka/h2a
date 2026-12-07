@@ -40,7 +40,11 @@ function vibeMcpNeedsRepair(source: string): boolean {
         n.key.keys.length === 1 &&
         getStaticTOMLValue(n.key.keys[0]) === 'mcp_servers'
     );
-    if (assignment) return true;
+    // `mcp_servers = []` is a scalar leftover convergence can safely replace.
+    // A nonempty inline array (`mcp_servers = [{ ... }]`) cannot be spliced by
+    // the writer, which throws; repair is only warranted when the h2a entry
+    // inside it is genuinely missing or degraded.
+    if (assignment) return servers.length === 0;
     if (vibeMcpRepairMode(servers as unknown[]) === 'preserve') return false;
     return true;
   } catch {
