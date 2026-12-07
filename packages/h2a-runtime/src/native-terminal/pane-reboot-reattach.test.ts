@@ -219,6 +219,54 @@ describe("previous-boot presence rows", () => {
 
     expect(read.records.map((record) => record.instance)).toEqual(["fictitious-conductor"]);
   });
+
+  it("(c) closes a pre-rc.16 presence without bootId via bootTimeMs, keeps mirrored and malformed", async () => {
+    const { readPresenceWorkRecordsForTest } = await import("./right-panel-snapshot.js");
+    const home = makeTempHome();
+    const h2aRoot = join(home, ".h2a");
+    const presenceDir = join(h2aRoot, "presence");
+    mkdirSync(presenceDir, { recursive: true });
+
+    const nowMs = Date.now();
+    const bootTimeMs = nowMs - 5_000;
+    const preBootIso = new Date(bootTimeMs - 1_000).toISOString();
+    const nowIso = new Date(nowMs).toISOString();
+    const base = {
+      pid: process.pid,
+      state: "live",
+      interests: { scopes: [], negotiations: [] },
+      subscribedTopics: [],
+    };
+    writeFileSync(
+      join(presenceDir, "01ARZ3NDEKTSV4RRFFQ69G5FA2.json"),
+      JSON.stringify({ ...base, sessionId: "01ARZ3NDEKTSV4RRFFQ69G5FA2", instance: "fictitious-legacy", startedAt: preBootIso, heartbeatAt: preBootIso }),
+      "utf8",
+    );
+    writeFileSync(
+      join(presenceDir, "01ARZ3NDEKTSV4RRFFQ69G5FA3.json"),
+      JSON.stringify({ ...base, sessionId: "01ARZ3NDEKTSV4RRFFQ69G5FA3", instance: "fictitious-mirror", startedAt: nowIso, heartbeatAt: nowIso, bootId: PREVIOUS_BOOT_ID, mirroredAt: nowIso }),
+      "utf8",
+    );
+    writeFileSync(
+      join(presenceDir, "01ARZ3NDEKTSV4RRFFQ69G5FA4.json"),
+      JSON.stringify({ ...base, sessionId: "01ARZ3NDEKTSV4RRFFQ69G5FA4", instance: "fictitious-malformed", startedAt: preBootIso, heartbeatAt: preBootIso, bootId: "not-a-uuid" }),
+      "utf8",
+    );
+
+    const read = await readPresenceWorkRecordsForTest(
+      h2aRoot,
+      nowMs + 1_000,
+      {},
+      undefined,
+      CURRENT_BOOT_ID,
+      bootTimeMs,
+    );
+
+    expect(read.records.map((record) => record.instance).sort()).toEqual([
+      "fictitious-malformed",
+      "fictitious-mirror",
+    ]);
+  });
 });
 
 /**
