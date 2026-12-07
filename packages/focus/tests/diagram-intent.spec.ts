@@ -46,6 +46,33 @@ describe("R6 diagram-intent router and JCS/fnv1a64 verification", () => {
     expect(validateDiagramIntent(mixed, "$.sections[0]")).toMatchObject({ ok: false, issues: [{ code: "archi_intent_invalid" }] });
     expect(checkFocusArtifact({ ...accessibleDossierFixture, sections: [mixed, ...accessibleDossierFixture.sections] })).toMatchObject({ ok: false, issues: [{ code: "archi_intent_invalid" }] });
   });
+  it("enforces allowedProfiles, archi@2 presence, ports and scene presence for architecture and non-architecture intents", () => {
+    const archiPayload = { contract: "engram-diagram-intents-1", purpose: "architecture-components", justification: "Architecture des composants applicatifs vérifiée." };
+    const archiExt = makeExt(archiPayload);
+    const procExt = makeExt({ contract: "engram-diagram-intents-1", purpose: "process-flow", justification: "Flux métier autonome sans composant d'architecture." });
+    const mermaidArchi: InlineDiagramNode = { kind: "diagram", id: "fig-m", targetRef: "fig-m", syntax: "mermaid", source: `%% sentropic:diagram-intent ${canonicalJson(archiPayload)}\nflowchart LR\n  a["Alpha"]`, alt: "Diagramme." };
+    const emptyRefs = sceneSection("process@1", "step", [procExt]);
+    (emptyRefs.scene as Record<string, unknown>).profileRefs = [];
+    const archiPort = sceneSection("process@1", "step", [procExt]);
+    (archiPort.scene as Record<string, unknown>).ports = { "port:p1": { id: "port:p1", profile: "archi@2", type: "port", owner: "entity:a", name: "p", direction: "in", attributes: {} } };
+    const genericInProc = sceneSection("process@1", "step", [procExt], { "entity:g": { id: "entity:g", profile: "generic@2", type: "node", attributes: { name: { kind: "text", value: "Card" } } } });
+    const archimateInProc = sceneSection("process@1", "step", [procExt], { "entity:am": { id: "entity:am", profile: "archimate@2", type: "node", attributes: { name: { kind: "text", value: "Comp" } } } });
+    const fakeArchiRefs = sceneSection("generic@2", "node", [archiExt]);
+    (fakeArchiRefs.scene as Record<string, unknown>).profileRefs = ["archi@2", "generic@2"];
+    for (const bad of [
+      sceneSection("process@1", "step", [archiExt]),
+      sceneSection("generic@2", "node", [archiExt]),
+      fakeArchiRefs,
+      mermaidArchi,
+      emptyRefs,
+      archiPort,
+      genericInProc,
+      archimateInProc,
+    ]) {
+      expect(validateDiagramIntent(bad, "$.sections[0]")).toMatchObject({ ok: false, issues: [{ code: "archi_intent_invalid" }] });
+      expect(checkFocusArtifact({ ...accessibleDossierFixture, sections: [bad, ...accessibleDossierFixture.sections] })).toMatchObject({ ok: false, issues: [{ code: "archi_intent_invalid" }] });
+    }
+  });
   it("enforces validateDiagramIntent on ReportDocument while keeping diagram_placement decision-only", () => {
     const baseReport = JSON.parse(readFileSync(new URL("./fixtures/benchmark-report.json", import.meta.url), "utf8"));
     const p = { contract: "engram-diagram-intents-1", purpose: "process-flow", justification: "Flux autonome vérifié dans un rapport." };

@@ -34,10 +34,17 @@ export const fnv1a64Hex = (input: string): string => {
   return `fnv1a64:${h.toString(16).padStart(16, "0")}`;
 };
 
+const recordBags = (scene: Record<string, unknown>): readonly unknown[] => [scene.entities, scene.relations, scene.ports];
+const hasDisallowedSceneProfile = (scene: Record<string, unknown>, allowed: readonly string[]): boolean => {
+  const refs = Array.isArray(scene.profileRefs) ? scene.profileRefs : [];
+  if (refs.length === 0 || refs.some((p) => typeof p !== "string" || !allowed.includes(p))) return true;
+  return recordBags(scene).some((bag) => isObj(bag) && Object.values(bag).some((r) => !isObj(r) || typeof r.profile !== "string" || !allowed.includes(r.profile)));
+};
+
 export const hasArchi2Records = (section: DiagramNode): boolean =>
   isObj(section.scene) &&
   ((Array.isArray(section.scene.profileRefs) && section.scene.profileRefs.includes("archi@2")) ||
-    [section.scene.entities, section.scene.relations].some((bag) => isObj(bag) && Object.values(bag).some((r) => isObj(r) && r.profile === "archi@2")));
+    recordBags(section.scene).some((bag) => isObj(bag) && Object.values(bag).some((r) => isObj(r) && r.profile === "archi@2")));
 
 export const validateDiagramIntent = (section: DiagramNode, path: string, options: { requireIntent?: boolean } = {}): DiagramIntentResult => {
   const req = options.requireIntent ?? true;
@@ -66,9 +73,17 @@ export const validateDiagramIntent = (section: DiagramNode, path: string, option
   if (typeof justification !== "string" || justification.normalize("NFC") !== justification || justification.trim().length < 10 || justification.trim().length > 200) return fail(intentPath, "Diagram intent justification must be 10..200 NFC chars.");
   if (subjectRepos !== undefined && (!Array.isArray(subjectRepos) || subjectRepos.some((r) => typeof r !== "string" || r.normalize("NFC") !== r || r.length > 80 || !REPO_KEY_RE.test(r)))) return fail(intentPath, "Invalid subjectRepos in diagram intent.");
   const spec = DIAGRAM_INTENTS[purpose as DiagramPurpose];
-  if (spec.kind === "non-architecture" && isObj(section.scene)) {
+  if (spec.kind === "architecture") {
+    if (!isObj(section.scene)) return fail(path, `Architecture intent "${purpose}" requires an embedded archi@2 scene.`);
     const refs = Array.isArray(section.scene.profileRefs) ? section.scene.profileRefs : [];
-    if (refs.some((p) => typeof p !== "string" || !(spec.allowedProfiles as readonly string[]).includes(p)) || hasArchi2Records(section)) return fail(`${path}.scene`, `Non-architecture intent "${purpose}" forbids disallowed profiles and archi@2 records.`);
+    const hasArchiEntity = isObj(section.scene.entities) && Object.values(section.scene.entities).some((r) => isObj(r) && r.profile === "archi@2");
+    if (!refs.includes("archi@2") || !hasArchiEntity || hasDisallowedSceneProfile(section.scene, spec.allowedProfiles)) {
+      return fail(`${path}.scene`, `Architecture intent "${purpose}" requires archi@2 and forbids disallowed profiles.`);
+    }
+  } else if (isObj(section.scene)) {
+    if (hasDisallowedSceneProfile(section.scene, spec.allowedProfiles) || hasArchi2Records(section)) {
+      return fail(`${path}.scene`, `Non-architecture intent "${purpose}" forbids disallowed profiles and archi@2 records.`);
+    }
   }
   return { ok: true, intent: parsed as DiagramIntentPayload, viewKind: spec.viewKind, isArchitecture: spec.kind === "architecture" };
 };
