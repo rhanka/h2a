@@ -17,7 +17,10 @@ import type { RegistryEntry } from "../registry.js";
 import type { NativeTerminalClient } from "./client.js";
 import type { NativeInventory } from "./fleet.js";
 import type { NativeTerminalSessionState } from "./host.js";
-import { resolveAttachableNativeChild } from "./subagent-projection.js";
+import {
+  registryRowFromAnotherBoot,
+  resolveAttachableNativeChild,
+} from "./subagent-projection.js";
 
 const PREVIOUS_BOOT_ID = "11111111-2222-3333-4444-555555555555";
 const CURRENT_BOOT_ID = "66666666-7777-8888-9999-aaaaaaaaaaaa";
@@ -95,7 +98,7 @@ function staleWorkerEntry(overrides: Partial<RegistryEntry> = {}): RegistryEntry
     convId: "9f1c2d3e-4a5b-4c6d-8e7f-001122334455",
     ownerHostSocketPath: "/run/user/1000/h2a/previous-boot.sock",
     pid: 41_777,
-    pgidBootId: PREVIOUS_BOOT_ID,
+    bootId: PREVIOUS_BOOT_ID,
     enrolledAt: nowIso,
     lastSeenAt: nowIso,
     source: "run",
@@ -146,6 +149,36 @@ describe("post-reboot reattachment", () => {
     ]);
 
     expect(resolveAttachableNativeChild(staleWorkerEntry(), inventory).state).toBe("ambiguous-owner");
+  });
+
+  it("(a) attaches a pre-rc.16 row without bootId via bootTimeMs, while rejecting same-boot socket/pid drift", () => {
+    const nowMs = Date.now();
+    const bootTimeMs = nowMs - 5_000;
+    const preBootIso = new Date(bootTimeMs - 1_000).toISOString();
+    const inventory = makeInventory([
+      makeNativeState("h2a-lane-build", {
+        socketPath: "/run/user/1000/h2a/current.sock",
+        pid: 91_001,
+      }),
+    ]);
+
+    const legacy = staleWorkerEntry({ bootId: undefined, enrolledAt: preBootIso, lastSeenAt: preBootIso });
+    expect(
+      resolveAttachableNativeChild(legacy, inventory, {
+        currentBootId: CURRENT_BOOT_ID,
+        currentBootTimeMs: bootTimeMs,
+      }).state,
+    ).toBe("attachable");
+
+    const sameBoot = staleWorkerEntry({ bootId: CURRENT_BOOT_ID });
+    expect(
+      resolveAttachableNativeChild(sameBoot, inventory, {
+        currentBootId: CURRENT_BOOT_ID,
+        currentBootTimeMs: bootTimeMs,
+      }).state,
+    ).toBe("mismatch");
+    expect(registryRowFromAnotherBoot(staleWorkerEntry(), { currentBootId: CURRENT_BOOT_ID })).toBe(true);
+    expect(registryRowFromAnotherBoot(sameBoot, { currentBootId: CURRENT_BOOT_ID })).toBe(false);
   });
 });
 
@@ -356,7 +389,7 @@ describe("owner-stop wording after a reboot", () => {
     const sameBoot = entryWith({
       restorePolicy: "manual",
       restorePolicyRevision: 7,
-      pgidBootId: CURRENT_BOOT_ID,
+      bootId: CURRENT_BOOT_ID,
     });
     expect(isEntryStoppedByOwner(sameBoot, { currentBootId: CURRENT_BOOT_ID })).toBe(true);
     expect(
@@ -374,6 +407,7 @@ describe("owner-stop wording after a reboot", () => {
     const row = entryWith({
       restorePolicy: "manual",
       restorePolicyRevision: 7,
+      bootId: CURRENT_BOOT_ID,
       pgidBootId: CURRENT_BOOT_ID,
       stopIntent: {
         opId: "op-fictitious-0001",
@@ -447,7 +481,7 @@ describe("owner-stop wording after a reboot", () => {
       registryEntries: [entryWith({
         restorePolicy: "manual",
         restorePolicyRevision: 3,
-        pgidBootId: CURRENT_BOOT_ID,
+        bootId: CURRENT_BOOT_ID,
       })],
       currentBootId: CURRENT_BOOT_ID,
     });
