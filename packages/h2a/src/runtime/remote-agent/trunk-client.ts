@@ -1062,6 +1062,9 @@ export class TrunkClient {
       bootId: parse.authority.bootId,
       trunkId: parse.authority.trunkId,
       authorityExpiresAtMs: boundExpiresAtMs,
+      // The deadline is a SERVER stamp, so the calibration anchor stored with
+      // it is the server reading of this same `ready`, not the local clock.
+      serverNowMs: Math.round(this.#serverNowMs(conn)),
       now: () => this.#opts.clock.now()
     });
     if (published.state !== "valid") {

@@ -231,12 +231,22 @@ test("up binds the durable runner authority to the ready identity, not a placeho
       liveAuthority().authorityExpiresAtMs,
       "the generation authority bounds the record"
     );
-    const expiry = bound.record.authorityExpiresAtMs;
-    assert.equal(isRunnerAuthorityCurrent({ nowMs: expiry - 1, trunkId: readyRecord().trunkId }, fx.options).valid, true);
-    assert.deepEqual(
-      isRunnerAuthorityCurrent({ nowMs: expiry, trunkId: readyRecord().trunkId }, fx.options),
-      { valid: false, reason: "authority-expired" }
+    // The deadline is a SERVER stamp carried with the boot uptime that anchored
+    // it, so expiry is measured on that anchor -- not on a wall clock the test
+    // gets to pick. The record is live right now, and past it one ms later.
+    assert.equal(
+      isRunnerAuthorityCurrent({ trunkId: readyRecord().trunkId }, fx.options).valid,
+      true,
+      "the record the runner just published is live"
     );
+    const expired = isRunnerAuthorityCurrent(
+      { trunkId: readyRecord().trunkId },
+      {
+        ...fx.options,
+        readBootMs: () => bound.record.serverBootMs + (bound.record.authorityExpiresAtMs - bound.record.serverNowMs)
+      }
+    );
+    assert.deepEqual(expired, { valid: false, reason: "authority-expired" });
     // Nothing written by this path is group/world accessible.
     const dir = resolveExclusionsDir(fx.options);
     for (const name of readdirSync(dir)) {

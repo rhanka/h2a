@@ -25,6 +25,7 @@ const NOW = 1_700_000_000_000;
 function makeFixture() {
   assert.ok(process.env.TMPDIR && resolve(process.env.TMPDIR) !== "/tmp", "Supply a disposable TMPDIR");
   const base = mkdtempSync(join(process.env.TMPDIR, "r4auth-"));
+  let bootMs = 1_000_000;
   const root = join(base, "store");
   const configHome = join(base, "config");
   for (const dir of [root, configHome, join(base, "home")]) {
@@ -42,11 +43,17 @@ function makeFixture() {
     H2A_REMOTE_ENDPOINT: "wss://remote-preprod.example.invalid/trunk",
     H2A_REMOTE_ENROLMENT_REF: "enrol-test"
   };
-  return { base, root, configHome, env, options: { root, configDir: configHome, env, now: () => NOW } };
+  // The deadline is a SERVER stamp carried next to the boot uptime that was
+  // current when it was read; `bootMs` lets a test move that anchor forward.
+  const options = { root, configDir: configHome, env, now: () => NOW, readBootMs: () => bootMs };
+  return { base, root, configHome, env, options, setBootMs: (value) => void (bootMs = value) };
 }
 
 function publish(options, overrides = {}) {
   return publishRunnerAuthority({
+    // The pending placeholder and every `ready` anchor the deadline to a server
+    // reading; here the server and the host agree, at NOW.
+    serverNowMs: NOW,
     brokerGeneration: "18446744073709551617",
     bootId: "7",
     trunkId: "42",
@@ -61,17 +68,21 @@ test("a published authority is current until its deadline", () => {
   try {
     const published = publish(fx.options);
     assert.equal(published.state, "valid");
-    const ok = isRunnerAuthorityCurrent({ nowMs: NOW }, fx.options);
+    const ok = isRunnerAuthorityCurrent({}, fx.options);
     assert.equal(ok.valid, true);
     assert.equal(ok.record.brokerGeneration, "18446744073709551617");
     // The record is 0600: identity and deadline, never a key.
     assert.equal(statSync(resolveRunnerAuthorityPath(fx.options)).mode & 0o777, 0o600);
+    // Time is measured on the boot anchor, which is what makes the SERVER
+    // deadline comparable without trusting the local wall clock.
+    fx.setBootMs(1_059_999);
     assert.equal(
-      isRunnerAuthorityCurrent({ nowMs: NOW + 59_999 }, fx.options).valid,
+      isRunnerAuthorityCurrent({}, fx.options).valid,
       true,
       "one millisecond before the deadline is still authorized"
     );
-    const expired = isRunnerAuthorityCurrent({ nowMs: NOW + 60_000 }, fx.options);
+    fx.setBootMs(1_060_000);
+    const expired = isRunnerAuthorityCurrent({}, fx.options);
     assert.equal(expired.valid, false);
     assert.equal(expired.reason, "authority-expired");
   } finally {
@@ -103,7 +114,9 @@ test("an absent, unreadable or malformed record refuses instead of granting", ()
         trunkId: "42",
         runnerIncarnation: "inc",
         issuedAtMs: NOW,
-        authorityExpiresAtMs: NOW + 1_000
+        authorityExpiresAtMs: NOW + 1_000,
+        serverNowMs: NOW,
+        serverBootMs: 1_000_000
       })}\n`
     );
     assert.deepEqual(isRunnerAuthorityCurrent({ nowMs: NOW }, fx.options), {
@@ -121,6 +134,8 @@ test("an absent, unreadable or malformed record refuses instead of granting", ()
         runnerIncarnation: "inc",
         issuedAtMs: NOW,
         authorityExpiresAtMs: NOW + 1_000,
+        serverNowMs: NOW,
+        serverBootMs: 1_000_000,
         legacyPermissive: true
       })}\n`
     );
@@ -271,6 +286,100 @@ test("a fresh up whose revocation failed refuses instead of opening the trunk", 
       readRunnerAuthority(fx.options),
       { state: "invalid", reason: "authority-absent" },
       "no authority is left readable for a runner that never started"
+    );
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("the authority deadline is judged in server time, not against the local wall clock", () => {
+  const fx = makeFixture();
+  try {
+    // The broker's clock is an hour AHEAD of this workstation's. The deadline
+    // it stamps is therefore an hour ahead of anything Date.now() will report,
+    // and the record carries the calibration that lets a reader convert.
+    const serverNow = NOW + 3_600_000;
+    const published = publishRunnerAuthority({
+      ...fx.options,
+      brokerGeneration: "18446744073709551617",
+      bootId: "7",
+      trunkId: "42",
+      authorityExpiresAtMs: serverNow + 60_000,
+      serverNowMs: serverNow,
+      readBootMs: () => 1_000_000
+    });
+    assert.equal(published.state, "valid");
+    assert.equal(published.record.serverNowMs, serverNow, "the calibration anchor is persisted");
+    assert.equal(published.record.serverBootMs, 1_000_000);
+
+    // 30 s of server time have passed. The local wall clock still reads NOW,
+    // which is an hour BEHIND the deadline: a wall-clock comparison would call
+    // this live by an hour, which is exactly the bug.
+    assert.equal(
+      isRunnerAuthorityCurrent(
+        { nowMs: NOW, brokerGeneration: "18446744073709551617", bootId: "7", trunkId: "42" },
+        { ...fx.options, readBootMs: () => 1_030_000 }
+      ).valid,
+      true,
+      "30 s into a 60 s authority, measured on the calibrated clock"
+    );
+
+    // 61 s in: past the deadline, even though the wall clock has not moved.
+    const expired = isRunnerAuthorityCurrent(
+      { nowMs: NOW, brokerGeneration: "18446744073709551617", bootId: "7", trunkId: "42" },
+      { ...fx.options, readBootMs: () => 1_061_000 }
+    );
+    assert.deepEqual(expired, { valid: false, reason: "authority-expired" });
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("an authority whose calibration cannot be read fails closed", () => {
+  const fx = makeFixture();
+  try {
+    const serverNow = NOW + 3_600_000;
+    assert.equal(
+      publishRunnerAuthority({
+        ...fx.options,
+        brokerGeneration: "18446744073709551617",
+        bootId: "7",
+        trunkId: "42",
+        authorityExpiresAtMs: serverNow + 60_000,
+        serverNowMs: serverNow,
+        readBootMs: () => 1_000_000
+      }).state,
+      "valid"
+    );
+    assert.deepEqual(
+      publishRunnerAuthority({
+        ...fx.options,
+        brokerGeneration: "18446744073709551617",
+        bootId: "7",
+        trunkId: "42",
+        authorityExpiresAtMs: serverNow + 60_000,
+        serverNowMs: serverNow,
+        readBootMs: () => null
+      }),
+      { state: "invalid", reason: "authority-unavailable" }
+    );
+    // No uptime available and no monotonic certainty: the reader cannot tell how
+    // much time passed, so it must not guess in the caller's favour.
+    assert.deepEqual(
+      isRunnerAuthorityCurrent(
+        { nowMs: NOW, brokerGeneration: "18446744073709551617", bootId: "7", trunkId: "42" },
+        { ...fx.options, readBootMs: () => null }
+      ),
+      { valid: false, reason: "authority-unavailable" }
+    );
+    // A boot-time reading that went BACKWARDS means the machine rebooted or the
+    // source is lying: the calibration is void, not merely stale.
+    assert.deepEqual(
+      isRunnerAuthorityCurrent(
+        { nowMs: NOW, brokerGeneration: "18446744073709551617", bootId: "7", trunkId: "42" },
+        { ...fx.options, readBootMs: () => 999_000 }
+      ),
+      { valid: false, reason: "authority-unavailable" }
     );
   } finally {
     rmSync(fx.base, { recursive: true, force: true });
