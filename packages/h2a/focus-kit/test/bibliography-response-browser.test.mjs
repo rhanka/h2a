@@ -100,6 +100,18 @@ test('bibliography anchors and decision response work through CDP, clipboard and
       assert.equal(await page.locator('.response-comment').count(), 3, 'one comment field per question');
       assert.equal(await page.getByLabel('Commentaire sur cette réponse (facultatif)', { exact: true }).count(), 0,
         'the generic comment label is gone');
+      // Independent comments on two questions, with a real line break and raw HTML in the first.
+      const first = page.getByLabel('Commentaire pour D1 (facultatif)', { exact: true });
+      const third = page.getByLabel('Commentaire pour D3 (facultatif)', { exact: true });
+      await first.fill('ligne 1\nligne 2 <img src=x onerror=alert(1)>');
+      await third.fill('troisième avis');
+      const printed = 'D1 A — Fichier portable (commentaire : ligne 1 ligne 2 <img src=x onerror=alert[1]>) · D2 D — Page hébergée · D3 A — Fichier portable (commentaire : troisième avis)';
+      assert.equal(await line.innerText(), printed);
+      assert.equal(await line.locator('*').count(), 0, 'the copied line renders its text without markup');
+      await page.getByRole('button', { name: 'Copier', exact: true }).click();
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), printed);
+      await first.fill(''); await third.fill('');
+      assert.equal(await line.innerText(), expected);
       // Select the actual rendered text by dragging the mouse, then use native Ctrl+C.
       await line.scrollIntoViewIfNeeded();
       const box = await line.evaluate(el => {
