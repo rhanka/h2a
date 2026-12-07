@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1826,13 +1827,12 @@ describe("recordedAgentLiveness — the reader's own boot id is the default", ()
  * a live one. Anchors are stamped only for a pid the caller actually supplies.
  */
 describe("applyEnroll — pid anchors follow the pid it was given", () => {
-  const deadPid = () =>
-    new Promise<number>((resolve, reject) => {
-      const { spawn } = require("node:child_process") as typeof import("node:child_process");
-      const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
-      child.once("error", reject);
-      child.once("exit", () => resolve(child.pid!));
-    }).catch(() => 2 ** 22 + 7);
+  // A pid whose process is provably gone: the shell that printed it exited
+  // before this returns, so no liveness probe can resurrect it.
+  const deadPid = (): number => {
+    const r = spawnSync("/bin/sh", ["-c", "echo $$"], { encoding: "utf8" });
+    return Number(r.stdout.trim());
+  };
   const staleInput = (pid: number) => ({
     id: "anchor-agent",
     tool: "claude" as const,
@@ -1844,8 +1844,8 @@ describe("applyEnroll — pid anchors follow the pid it was given", () => {
     pid,
   });
 
-  it("keeps the stored anchors when the input names no pid", async () => {
-    const pid = await deadPid();
+  it("keeps the stored anchors when the input names no pid", () => {
+    const pid = deadPid();
     // A row written while its agent was alive: the anchors are what a later
     // reader proves "same process" with.
     enroll(staleInput(pid), regPath);
