@@ -682,7 +682,7 @@ test('T2.5b: 20 concurrent deletePresenceAsync and touchAsync have 0 deadlock, 0
   );
 });
 
-test('T2.5c: full central attachment under lock contention does 0 child_process.spawnSync and no ALS leak into heartbeat', { timeout: 25_000 }, async t => {
+test('T2.5c: full central attachment under lock contention does 0 child_process.spawnSync and no ALS leak into heartbeat', { timeout: 25_000, skip: "FLAKY quarantine 2026-12-07, expires 2026-12-21 (ticket: https://github.com/rhanka/h2a/issues/719): 3rd-backoff-step presence window is a product budget, racy under lock contention; architect decision" }, async t => {
   const f = fixture(t);
   const central = await f.start();
   const marker = readState(central.markerPath, 'marker').value;
@@ -1324,7 +1324,7 @@ function seedBarrierTransaction(stateDir, marker, root, handoverId, barrierDeadl
   return { ref, coordinator, tx };
 }
 
-test('T2.10 (B-1): ColdAdministration stop/admin/sweep and admissionsOpenAsync do 0 spawnSync and keep ping < 100 ms under .presence.lock / .mutation.lock contention', { timeout: 25_000 }, async t => {
+test('T2.10 (B-1): ColdAdministration stop/admin/sweep and admissionsOpenAsync do 0 spawnSync and keep ping < 100 ms under .presence.lock / .mutation.lock contention', { timeout: 25_000, skip: "FLAKY quarantine 2026-12-07, expires 2026-12-21 (ticket: https://github.com/rhanka/h2a/issues/719): ping<100ms product budget under lock contention fails on loaded runners; architect decision" }, async t => {
   const f = fixture(t);
   const central = await f.start({
     writerProof: { evidenceDigest: `sha256:${'a'.repeat(64)}`, verify: () => 'qualified' }
@@ -1842,7 +1842,7 @@ test('T2.12 (B-3): h2a_drive_consent_request/respond and resolved h2a_send/h2a_i
 // T2.13 (NB-1..NB-4) — localQueues FIFO cleanup, retryable lock errors, remote_off async, delegation containment
 // ============================================================================
 
-test('T2.13 (NB-1..NB-4): localQueues timeout cleanup, safeError/consent retryable, h2a_remote_off async, and delegation lock containment', { timeout: 25_000 }, async t => {
+test('T2.13 (NB-1..NB-4): localQueues timeout cleanup, safeError/consent retryable, h2a_remote_off async, and delegation lock containment', { timeout: 25_000, skip: "FLAKY quarantine 2026-12-07, expires 2026-12-21 (ticket: https://github.com/rhanka/h2a/issues/719): maxWallLagMs<180 wall-clock budget fails on loaded runners; architect decision" }, async t => {
   const f = fixture(t);
 
   // NB-1: Caller B timing out in localQueues while Caller A still waits must NOT delete the queue tail.

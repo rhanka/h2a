@@ -349,7 +349,15 @@ function resolveTarget(
 
   let presences: ReturnType<typeof listPresenceWithDiagnostics>["sessions"] = [];
   try {
-    presences = listPresenceWithDiagnostics(root, { includeExpired: true, sweep: false }).sessions;
+    // Target resolution needs all on-disk presence records (including expired
+    // and previous-boot rows) so aliases map to their canonical native sid and
+    // internal `*.h2a` companion presences are refused before name fallback.
+    presences = listPresenceWithDiagnostics(root, {
+      includeExpired: true,
+      sweep: false,
+      bootId: null,
+      bootTimeMs: null
+    }).sessions;
   } catch {
     presences = [];
   }

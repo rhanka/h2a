@@ -19,7 +19,7 @@ Use the following as the content checklist for the document sections, not an alt
 **Context:** <current behavior and representative problem/scenario; affected people and constraints>.
 **Facts [FACT]:** <decisive evidence with source>. **Assumptions / unknowns:** <what remains uncertain>.
 
-**Diagram:** <show the decision's architecture (`generic@2`/`archimate@2` with R6 repo/package origin and R7 zone `kicker`+`subtitle`), actor exchanges (`sequence@1` — `process@1` forbidden), lifecycle (`state@1`), data (`erd@1`), or step workflow (`process@1`) before calling the native question tool>.
+**Diagram:** <declare `sentropic:diagram-intent@1` (`purpose`, `justification` audited in peer review); show architecture with `generic@2`/`archimate@2` on `0.21.0` (R6 repo/package origin, R7 zone `kicker`+`subtitle`) — transitioning to `engram:archi@2` (`0` steps-as-boxes) at L3 (`>= 0.22.x`) — or standalone non-architecture diagrams (`0` component boxes): actor exchanges (`sequence@1`, never `process@1`), lifecycle (`state@1`), data (`erd@1`), pipelines (`dataflow@1`), or step workflows (`process@1`), placed before calling the native question tool>.
 
 | Option | Choice | Owner consequence: main benefit and drawback | Cost / rollback |
 | --- | --- | --- | --- |

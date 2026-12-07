@@ -142,6 +142,14 @@ export interface H2ASession {
    * (which refreshes `heartbeatAt` from tmux-pane liveness) cannot fake it.
    */
   readonly lastMcpActivityAt?: string;
+  /**
+   * Kernel boot id (`/proc/sys/kernel/random/boot_id`) the writing process ran
+   * under. A record whose boot id differs from the reader's was written by a
+   * process that cannot be running now: it is CLOSED, and its `pid` may since
+   * have been recycled. Stamped by the local presence writer; absent on
+   * legacy/mirrored records (where freshness keeps its heartbeat rule).
+   */
+  readonly bootId?: string;
 }
 
 /** Deployed-version stamp for an agent session (see {@link H2ASession.version}). */
@@ -230,6 +238,9 @@ export function isH2ASession(value: unknown): value is H2ASession {
   if (v.name !== undefined && typeof v.name !== "string") {
     return false;
   }
+  if (v.bootId !== undefined && (typeof v.bootId !== "string" || v.bootId.length === 0)) {
+    return false;
+  }
   if (v.mirroredAt !== undefined && typeof v.mirroredAt !== "string") {
     return false;
   }
@@ -253,11 +264,53 @@ export interface H2ASessionExpiryOptions {
   readonly now?: number;
   /** Expiry window in ms; defaults to H2A_SESSION_DEFAULT_EXPIRY_MS. */
   readonly expiryMs?: number;
+  /**
+   * Kernel boot id the READER runs under. A record stamped with another boot
+   * describes a process that cannot be running now, so it is not fresh
+   * whatever its heartbeat says (`bootId` first, `startedAt`/`heartbeatAt`
+   * against `bootTimeMs` for records written before the stamp shipped).
+   * Undefined keeps the heartbeat rule only; mirrored records are exempt.
+   */
+  readonly bootId?: string | undefined;
+  /** System boot time in ms epoch, the fallback proof for stamp-less records. */
+  readonly bootTimeMs?: number | undefined;
 }
 
 function parseHeartbeat(session: H2ASession): number {
   const parsed = Date.parse(session.heartbeatAt);
   return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+/** The kernel writes boot ids as 8-4-4-4-12 lowercase hex digits. */
+const WELL_FORMED_BOOT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * True when the record was written by a process of a PREVIOUS boot (the epoch
+ * its `pid` belongs to ended at the reboot), so it is CLOSED and must not count
+ * as a live session. Pure, no I/O: the reader passes its own epoch in.
+ *
+ *  - `bootId` decides when both sides are well-formed: a recycled pid cannot
+ *    revive a record of an earlier boot.
+ *  - without a stamp (records written before it shipped), the last liveness
+ *    evidence (`heartbeatAt`, else `startedAt`) predating the machine boot
+ *    proves the process ended there.
+ *  - a MIRRORED record (`mirroredAt`) is exempt: its clock and its pid are the
+ *    origin's, so only its heartbeat can judge it.
+ */
+export function sessionFromAnotherBoot(
+  session: H2ASession,
+  epoch: { readonly bootId?: string | undefined; readonly bootTimeMs?: number | undefined } = {}
+): boolean {
+  if (session.mirroredAt !== undefined) return false;
+  const current = epoch.bootId;
+  if (current !== undefined && WELL_FORMED_BOOT_ID_RE.test(current) && session.bootId !== undefined) {
+    return WELL_FORMED_BOOT_ID_RE.test(session.bootId) && session.bootId !== current;
+  }
+  const bootTimeMs = epoch.bootTimeMs;
+  if (bootTimeMs === undefined || !(bootTimeMs > 0)) return false;
+  const beat = parseHeartbeat(session);
+  const observed = beat > 0 ? beat : Date.parse(session.startedAt);
+  return Number.isFinite(observed) && observed > 0 && observed < bootTimeMs;
 }
 
 /**
@@ -271,6 +324,7 @@ export function isSessionExpired(
   options: H2ASessionExpiryOptions = {}
 ): boolean {
   if (session.state === "closed" || session.state === "expired") return true;
+  if (sessionFromAnotherBoot(session, options)) return true;
   const now = options.now ?? Date.now();
   const expiryMs = options.expiryMs ?? H2A_SESSION_DEFAULT_EXPIRY_MS;
   const beat = parseHeartbeat(session);
