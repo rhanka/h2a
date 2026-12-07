@@ -1,4 +1,5 @@
 export { resolveProviderSession } from "./resolver.js";
+export { IDENTITY_WORKER_BACKOFF, identityWorkerBackoffDelayMs } from "./backoff.js";
 export type {
   ProviderSession,
   ProviderSessionReaders,

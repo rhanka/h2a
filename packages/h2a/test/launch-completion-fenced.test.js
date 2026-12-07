@@ -1,0 +1,252 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import test from 'node:test';
+import { marker } from './helpers/mh-l0-fixtures.js';
+import { Participants } from '../dist/runtime/handover/participants.js';
+import { createH2aRunLauncher } from '../dist/runtime/mcp/agent-launch.js';
+import { createMcpServer } from '../dist/runtime/mcp/server.js';
+import { currentIdentity } from '../dist/runtime/handover/admission.js';
+
+// The live central died of an operation_fenced thrown by the launch-completion
+// callback on the FAILURE path of a launch whose operation was fenced meanwhile:
+// nothing caught it, so the process exited and every session lost the central.
+
+function stateDirectory(t, name) {
+  const directory = fs.mkdtempSync(join(tmpdir(), `launch-completion-fenced-${name}-`));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  return directory;
+}
+
+/** Records every rejection/exception that would otherwise kill the process. */
+function crashWatch(t) {
+  const crashes = [];
+  const record = event => error => crashes.push({ event, error });
+  const onRejection = record('unhandledRejection');
+  const onException = record('uncaughtException');
+  process.on('unhandledRejection', onRejection);
+  process.on('uncaughtException', onException);
+  t.after(() => {
+    process.removeListener('unhandledRejection', onRejection);
+    process.removeListener('uncaughtException', onException);
+  });
+  return crashes;
+}
+
+function centralFixture(t, name) {
+  const root = stateDirectory(t, name);
+  const state = join(root, 'state');
+  fs.mkdirSync(state, { mode: 0o700 });
+  const participants = new Participants({ directory: state, root,
+    marker: { ...marker(), pid: process.pid, processIdentity: currentIdentity() } });
+  const attachment = participants.attach('fixture-attachment', { workspace: root });
+  // A fenced operation leaves no launch memo behind: its journal is gone from
+  // disk, so the next registry sync cannot resurrect it.
+  const fence = () => {
+    for (const file of fs.readdirSync(state)) {
+      if (/^(launch-[0-9a-f]{64}|launch-location-[0-9a-f-]+)[.]json$/.test(file)) {
+        fs.rmSync(join(state, file), { force: true });
+      }
+    }
+    participants.registry.launchesByAttachment.clear();
+  };
+  // Delegated launches are the only ones that complete a launch participant.
+  const request = (launchName, prompt) => ({ name: launchName, workspace: root, prompt,
+    delegation: { delegationId: 'fixture-delegation' } });
+  // A valid spawn receipt leaves a real launch memo behind, which the fence
+  // below then removes mid-flight. The fixture does not spawn a child, so the
+  // recorded identity is this process's own (a complete frame, pid included).
+  const launchedGuest = () => ({ ...currentIdentity(), startTime: currentIdentity().startTime ?? 0 });
+  return { root, state, participants, attachment, fence, request, launchedGuest };
+}
+
+test('should not crash the central when completing a FAILED launch whose operation is fenced', async t => {
+  const crashes = crashWatch(t);
+  const { attachment, fence, request } = centralFixture(t, 'failed');
+  const launch = createH2aRunLauncher(async () => {
+    throw new Error('fixture launcher exited 1: headless start refused');
+  }, 49_000, (launched, result) => {
+    fence();
+    return attachment.completeLaunchAsync(launched, result);
+  });
+
+  const result = await launch(request('fixture-failed', 'fixture brief'));
+  await new Promise(resolve => setTimeout(resolve, 20));
+
+  assert.deepEqual(crashes, [], 'no unhandled rejection or uncaught exception may reach the process');
+  assert.equal(result.state, 'unknown');
+  // The original launch failure stays the reported cause; the fenced completion is typed.
+  assert.match(result.error, /headless start refused/);
+  assert.match(result.completionError, /^operation_fenced$/);
+  assert.equal(result.launchFenced, true);
+  assert.equal(result.retrySafe, false);
+});
+
+test('should not crash the central when completing a STARTED launch whose operation is fenced', async t => {
+  const crashes = crashWatch(t);
+  const { attachment, fence, request } = centralFixture(t, 'started');
+  const credential = { atRestBytes: 0, oneShotGrant: 'fixture-grant', oneShotGrantLength: 16 };
+  const launch = createH2aRunLauncher(async () => ({ ok: true, state: 'started', credential }), 49_000, (launched, result) => {
+    fence();
+    return attachment.completeLaunchAsync(launched, result);
+  });
+
+  const result = await launch(request('fixture-started', 'fixture brief'));
+  await new Promise(resolve => setTimeout(resolve, 20));
+
+  assert.deepEqual(crashes, [], 'no unhandled rejection or uncaught exception may reach the process');
+  // A proven start is never rewritten into an unproven one.
+  assert.equal(result.state, 'started');
+  assert.equal(result.launchFenced, true);
+  assert.equal(result.completionError, 'operation_fenced');
+  // No contradictory ok:true alongside the typed completion error.
+  assert.equal(result.ok, undefined);
+  assert.doesNotMatch(JSON.stringify(result), /fixture-grant/);
+});
+
+test('should report a synchronously throwing completion and keep the typed failure', async t => {
+  const crashes = crashWatch(t);
+  const { root, request } = centralFixture(t, 'sync-throw');
+  const credential = { atRestBytes: 0, oneShotGrant: 'fixture-grant', oneShotGrantLength: 16 };
+  const launch = createH2aRunLauncher(async () => ({ ok: true, state: 'started', credential }), 49_000, () => {
+    throw Object.assign(new Error('operation fenced while completing'), { code: 'operation_fenced' });
+  });
+
+  const result = await launch(request('fixture-sync-throw', 'fixture brief'));
+  await new Promise(resolve => setTimeout(resolve, 20));
+
+  assert.deepEqual(crashes, []);
+  // A proven start is not rewritten; the completion failure is typed beside it.
+  assert.equal(result.state, 'started');
+  assert.equal(result.launchFenced, true);
+  assert.equal(result.completionError, 'operation_fenced');
+  assert.equal(result.launchCompleted, false);
+  assert.doesNotMatch(JSON.stringify(result), /fixture-grant/);
+  assert.ok(root);
+});
+
+test('should never leak the credential nor lose the failure on an idempotent re-poll', async t => {
+  const crashes = crashWatch(t);
+  const { attachment, fence, request } = centralFixture(t, 're-poll');
+  const credential = { atRestBytes: 0, oneShotGrant: 'fixture-grant', oneShotGrantLength: 16 };
+  let executions = 0;
+  const launch = createH2aRunLauncher(async () => {
+    executions += 1;
+    return { ok: true, state: 'started', credential };
+  }, 49_000, (launched, result) => {
+    fence();
+    return attachment.completeLaunchAsync(launched, result);
+  });
+
+  const first = await launch(request('fixture-re-poll', 'fixture brief'));
+  // A later poll of the same launch must read the TYPED failure, not the raw
+  // start receipt that still carries the one-shot grant.
+  const second = await launch(request('fixture-re-poll', 'fixture brief'));
+  await new Promise(resolve => setTimeout(resolve, 20));
+
+  assert.deepEqual(crashes, []);
+  assert.equal(executions, 1, 'an idempotent poll never launches again');
+  for (const [label, result] of [['first', first], ['second', second]]) {
+    assert.equal(result.state, 'started', label);
+    assert.equal(result.launchFenced, true, label);
+    assert.equal(result.completionError, 'operation_fenced', label);
+    assert.equal(result.credential, undefined, `${label}: the one-shot grant never comes back`);
+    assert.doesNotMatch(JSON.stringify(result), /fixture-grant/, label);
+  }
+  assert.deepEqual(second, first);
+});
+
+test('should record a late completion failure after the response budget expired', async t => {
+  const crashes = crashWatch(t);
+  const { request } = centralFixture(t, 'budget');
+  const credential = { atRestBytes: 0, oneShotGrant: 'fixture-grant', oneShotGrantLength: 16 };
+  const launch = createH2aRunLauncher(() => ({ ok: true, state: 'started', credential }), 49_000, () =>
+    new Promise((_resolve, reject) => setTimeout(() =>
+      reject(Object.assign(new Error('operation fenced late'), { code: 'operation_fenced' })), 120)));
+
+  // The server answered before the completion settled; the late failure must
+  // still reach the registry instead of being dropped as an orphan rejection.
+  const later = await launch(request('fixture-budget', 'fixture brief'));
+  assert.deepEqual(crashes, []);
+  assert.equal(later.state, 'started');
+  assert.equal(later.launchFenced, true);
+  assert.equal(later.completionError, 'operation_fenced');
+  assert.equal(later.credential, undefined);
+
+  // A launch whose completion never settles is answered by the budget with the
+  // still-in-flight entry, and that entry never carries the credential.
+  const stalled = createH2aRunLauncher(() => ({ ok: true, state: 'started', credential }), 20,
+    () => new Promise((_resolve, reject) => setTimeout(() => reject(new Error('never completes')), 300)));
+  const early = await stalled(request('fixture-budget-b', 'fixture brief'));
+  assert.equal(early.state, 'launching');
+  assert.equal(early.credential, undefined);
+  assert.doesNotMatch(JSON.stringify(early), /fixture-grant/);
+});
+
+test('should survive a fenced failed launch through createMcpServer and stay answerable', async t => {
+  const crashes = crashWatch(t);
+  const { root, attachment, fence, launchedGuest } = centralFixture(t, 'server');
+  const logged = [];
+  const participant = Object.assign(Object.create(attachment), {
+    executeLaunchAsync: (request, execute) => attachment.executeLaunchAsync(request, async enriched => {
+      await enriched.launchAuthority.onSpawn(launchedGuest());
+      return execute(enriched);
+    }),
+    completeLaunchAsync: (request, result) => {
+      if (request.name === 'fixture-fenced') fence();
+      return attachment.completeLaunchAsync(request, result, () => {});
+    },
+  });
+  const server = createMcpServer({ root, workspaceRoot: root, participant,
+    runExecutor: async () => { throw new Error('fixture launcher exited 1: headless start refused'); },
+    delegationContext: () => ({ delegationId: 'fixture-delegation' }),
+    onCompletionError: info => logged.push(info) });
+
+  // In-process callTool answers the structured result; only the transport
+  // wraps it into a text content frame.
+  const fenced = await server.callTool('h2a_run',
+    { name: 'fixture-fenced', prompt: 'fixture brief secret', workspace: root,
+      profile: 'codex', background: true });
+  await new Promise(resolve => setTimeout(resolve, 20));
+
+  assert.deepEqual(crashes, [], 'no unhandled rejection or uncaught exception may reach the process');
+  assert.equal(fenced.state, 'unknown');
+  assert.match(fenced.error, /headless start refused/);
+  assert.equal(fenced.completionError, 'operation_fenced');
+  assert.equal(fenced.launchFenced, true);
+  // The sanitized diagnostic names the launch and the cause, nothing secret.
+  assert.equal(logged.length, 1);
+  assert.deepEqual(Object.keys(logged[0]).sort(), ['cause', 'fenced', 'launchId']);
+  assert.equal(logged[0].launchId, 'fixture-fenced');
+  assert.equal(logged[0].fenced, true);
+  assert.match(logged[0].cause, /operation_fenced/);
+  assert.doesNotMatch(JSON.stringify(logged[0]), /prompt|credential|fixture brief/);
+
+  // The same server keeps serving: a later launch still answers.
+  const next = await server.callTool('h2a_run',
+    { name: 'fixture-after', prompt: 'fixture brief', workspace: root,
+      profile: 'codex', background: true });
+  assert.equal(next.state, 'unknown');
+  assert.match(next.error, /headless start refused/);
+  const status = await server.callTool('h2a_identity_status', {});
+  assert.equal(status.error, undefined);
+  assert.match(status.content[0].text, new RegExp(root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+});
+
+test('should keep a fenced launch terminal when the completion bookkeeping itself rejects', async t => {
+  const crashes = crashWatch(t);
+  const { request } = centralFixture(t, 'bookkeeping');
+  const launch = createH2aRunLauncher(async () => ({ ok: true, state: 'started' }), 49_000, () => {
+    throw Object.assign(new Error('completion bookkeeping blew up'), { code: 'operation_fenced' });
+  });
+
+  const result = await launch(request('fixture-bookkeeping', 'fixture brief'));
+  await new Promise(resolve => setTimeout(resolve, 20));
+
+  assert.deepEqual(crashes, []);
+  assert.equal(result.state, 'started');
+  assert.equal(result.launchCompleted, false);
+  assert.equal(result.completionError, 'operation_fenced');
+  assert.equal(result.launchFenced, true);
+});
