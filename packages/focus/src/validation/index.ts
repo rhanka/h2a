@@ -733,7 +733,9 @@ const checkDecisionDossierDiagrams = (sections: readonly FocusNode[], issues: Va
       "Place the first diagram before the first question, either as the first section or immediately after a single opening prose section.",
     ));
   }
+};
 
+const checkDiagramIntents = (sections: readonly FocusNode[], issues: ValidationIssue[]): void => {
   sections.forEach((section, index) => {
     if (section.kind !== "diagram") return;
     const intent = validateDiagramIntent(section, `$.sections[${index}]`, { requireIntent: hasArchi2Records(section) });
@@ -747,6 +749,7 @@ const validateDocumentSemantics = (
 ): ValidationIssue[] => {
   const issues: ValidationIssue[] = [];
   if (kind === "decision") checkDecisionDossierDiagrams(doc.sections, issues);
+  checkDiagramIntents(doc.sections, issues);
   const seen = new Map<string, string>();
   const registerId = (id: string, path: string): void => {
     const first = seen.get(id);

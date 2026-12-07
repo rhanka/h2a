@@ -548,6 +548,8 @@ const checkDecisionDossierDiagrams = (sections, issues) => {
     if (firstDiagram !== 0 && !(firstDiagram === 1 && sections[0]?.kind === "prose")) {
         issues.push(issue(`$.sections[${firstDiagram}]`, "diagram_placement", "Place the first diagram before the first question, either as the first section or immediately after a single opening prose section."));
     }
+};
+const checkDiagramIntents = (sections, issues) => {
     sections.forEach((section, index) => {
         if (section.kind !== "diagram")
             return;
@@ -560,6 +562,7 @@ const validateDocumentSemantics = (doc, kind) => {
     const issues = [];
     if (kind === "decision")
         checkDecisionDossierDiagrams(doc.sections, issues);
+    checkDiagramIntents(doc.sections, issues);
     const seen = new Map();
     const registerId = (id, path) => {
         const first = seen.get(id);
