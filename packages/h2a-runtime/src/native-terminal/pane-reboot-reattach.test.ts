@@ -269,6 +269,60 @@ describe("previous-boot presence rows", () => {
   });
 });
 
+describe("registry isLive across boots", () => {
+  it("(c) marks pre-rc.16 local-native and local-tmux rows without bootId dead when lastSeenAt predates boot", async () => {
+    const { isLive } = await import("../registry.js");
+    const nowMs = Date.now();
+    const bootTimeMs = nowMs - 5_000;
+    const preBootIso = new Date(bootTimeMs - 1_000).toISOString();
+    const nativePreRc16 = staleWorkerEntry({
+      bootId: undefined,
+      pgidBootId: undefined,
+      enrolledAt: preBootIso,
+      lastSeenAt: preBootIso,
+    });
+    const tmuxPreRc16 = staleWorkerEntry({
+      id: "h2a-lane-tmux",
+      kind: "local-tmux",
+      tmuxSession: "h2a-lane-tmux",
+      bootId: undefined,
+      pgidBootId: undefined,
+      enrolledAt: preBootIso,
+      lastSeenAt: preBootIso,
+    });
+
+    expect(
+      isLive(nativePreRc16, {
+        bootId: CURRENT_BOOT_ID,
+        bootTimeMs,
+        nativeSessionLiveness: () => true,
+      }),
+    ).toBe(false);
+    expect(
+      isLive(tmuxPreRc16, {
+        bootId: CURRENT_BOOT_ID,
+        bootTimeMs,
+        tmuxHasSession: () => true,
+      }),
+    ).toBe(false);
+  });
+
+  it("(4) keeps a current-boot row alive even when an old pgidBootId lingers", async () => {
+    const { isLive } = await import("../registry.js");
+    const refreshed = staleWorkerEntry({
+      bootId: CURRENT_BOOT_ID,
+      pgidBootId: PREVIOUS_BOOT_ID,
+    });
+
+    expect(
+      isLive(refreshed, {
+        bootId: CURRENT_BOOT_ID,
+        nativeSessionLiveness: () => true,
+      }),
+    ).toBe(true);
+  });
+});
+
 /**
  * (d)/(e) The "stop" wording. A pin renders "arrêt manuel" from ONE field:
  * `stoppedByOwner` (`pinStatusAndTags`, right-panel.ts:2087-2103), which comes
