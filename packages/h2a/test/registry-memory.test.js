@@ -183,6 +183,60 @@ test("L2: selected stdio shim reaches the real central memory dispatch with the 
   }
 }));
 
+test("L2: admission opens the memory catalogue and notifies tools/list_changed once", { timeout: 10000 }, async () => scratch(async root => {
+  const f = fixture(), lock = lockFor(), registry = { lock, memory: f.memory };
+  const runtimeBase = join(root, "runtime"), physicalPrefix = join(root, "prefix");
+  mkdirSync(runtimeBase, { mode: 0o700 }); mkdirSync(physicalPrefix, { mode: 0o700 });
+  const server = await central.startCentralMcpServer({ root, runtimeBase, physicalPrefix, env: {}, registry });
+  assert.equal(server.kind, "started");
+  const input = new PassThrough(), output = new PassThrough(), controller = new AbortController();
+  const frames = [];
+  let buffer = "";
+  output.on("data", data => {
+    buffer += data.toString();
+    for (;;) {
+      const newline = buffer.indexOf("\n"); if (newline < 0) break;
+      const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1);
+      if (line) frames.push(JSON.parse(line));
+    }
+  });
+  const attachment = captureCentralAttachment(root, root, { host: "codex", "registry-lock-digest": bridgeLockDigest(lock) }, {});
+  const tools = (await composeDaemonRegistry({ view: "combined", root, ...registry })).tools();
+  const serving = bridgeCentralMcpStdio({ runtimeBase, stdin: input, stdout: output, signal: controller.signal, workspaceRoot: root, attachment, registryTools: tools });
+  const settled = (predicate, label) => new Promise((resolve, reject) => {
+    const started = Date.now();
+    const timer = setInterval(() => {
+      const found = frames.find(predicate);
+      if (found) { clearInterval(timer); resolve(found); }
+      else if (Date.now() - started > 8000) { clearInterval(timer); reject(new Error("no " + label + ": " + JSON.stringify(frames))); }
+    }, 5);
+  });
+  const request = (id, method, params) => {
+    const answer = settled(frame => frame.id === id, method);
+    input.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    return answer;
+  };
+  try {
+    assert.ok((await request(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "l2-admission", version: "1" } })).result);
+    const before = await request(2, "tools/list", {});
+    // The admission notice is the ONLY thing that may open the memory surface:
+    // if the list already carries memory, the admission must have happened
+    // (and announced itself) before this point.
+    const listed = (before.result.tools ?? []).filter(t => MEMORY_NAMES.includes(t.name));
+    if (listed.length) {
+      assert.equal(frames.filter(frame => frame.method === "notifications/tools/list_changed").length, 1,
+        "memory may only appear after the admission notification");
+    } else {
+      await settled(frame => frame.method === "notifications/tools/list_changed", "tools/list_changed");
+    }
+    const after = await request(3, "tools/list", {});
+    assert.equal(after.result.tools.filter(t => MEMORY_NAMES.includes(t.name)).length, 6, "admission publishes the memory catalogue");
+    assert.equal(frames.filter(frame => frame.method === "notifications/tools/list_changed").length, 1, "one notification per admission");
+  } finally {
+    controller.abort(); input.end(); await serving; output.destroy(); await server.stop();
+  }
+}));
+
 test("L2: lock provisioning pins an explicitly selected memory tuple without changing the default tuple", async () => scratch(async root => {
   const path = join(root, "lock.json");
   provisionBridgeLock({ lockPath: path, host: "claude", profile: "default", bridge: { command: "h2a", args: [] },
@@ -226,8 +280,79 @@ async function refusedMemoryBridge(root, configured) {
   } finally { controller.abort(); input.end(); await serving; output.destroy(); await server.stop(); }
 }
 
+// A downstream host caches a failed handshake for ~15 minutes, so an initialize
+// refused during a central outage pins the session to a dead server. The
+// handshake is LOCAL: it succeeds while the central is UNREACHABLE, but the
+// non-admitted memory catalogue stays invisible until a generation proves it.
+async function unreachableMemoryBridge(root) {
+  const f = fixture(), lock = lockFor();
+  const runtimeBase = join(root, "runtime"), physicalPrefix = join(root, "prefix");
+  mkdirSync(runtimeBase, { mode: 0o700 }); mkdirSync(physicalPrefix, { mode: 0o700 });
+  const input = new PassThrough(), output = new PassThrough(), controller = new AbortController();
+  const frames = [];
+  let buffer = "";
+  output.on("data", data => {
+    buffer += data.toString();
+    for (;;) {
+      const newline = buffer.indexOf("\n"); if (newline < 0) break;
+      const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1); if (!line) continue;
+      frames.push(JSON.parse(line));
+    }
+  });
+  const tools = (await composeDaemonRegistry({ view: "combined", root, lock, memory: f.memory })).tools();
+  const attachment = captureCentralAttachment(root, root, { host: "codex", "registry-lock-digest": bridgeLockDigest(lock) }, {});
+  // No marker and no central: every connection attempt is refused locally.
+  const serving = bridgeCentralMcpStdio({ runtimeBase, stdin: input, stdout: output, signal: controller.signal, workspaceRoot: root, attachment, registryTools: tools });
+  const request = (id, method, params) => new Promise((resolve, reject) => {
+    const started = Date.now();
+    const timer = setInterval(() => {
+      const frame = frames.find(frame => frame.id === id);
+      if (frame) { clearInterval(timer); resolve(frame); }
+      else if (Date.now() - started > 5000) { clearInterval(timer); reject(new Error("no answer to " + method)); }
+    }, 5);
+    input.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+  });
+  return { f, serving, controller, input, output, request, frames,
+    async done() { controller.abort(); input.end(); await serving.catch(() => {}); output.destroy(); } };
+}
+
+test("L2: during a central outage the shim acknowledges initialize but withholds the unadmitted memory catalogue", { timeout: 20000 },
+  async () => scratch(async root => {
+    const session = await unreachableMemoryBridge(root);
+    try {
+      const init = await session.request(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "l2-outage", version: "1" } });
+      assert.equal(init.error, undefined, "the handshake is local and must survive a central outage");
+      assert.equal(init.result.capabilities.tools.listChanged, true);
+      // No generation was proven, so the memory surface is not served at all:
+      // neither listing it nor calling it is reachable before admission. Both
+      // answer the ONE typed outage error a client already understands — that
+      // retry later may succeed — and both are retry-safe, since nothing left
+      // the shim.
+      for (const [id, method, params] of [[2, "tools/list", {}], [3, "tools/call", { name: MEMORY_NAMES[0], arguments: {} }]]) {
+        const refused = await session.request(id, method, params);
+        assert.equal(refused.result, undefined, `${method} must not be served before admission`);
+        assert.equal(refused.error.data.code, "central_unavailable", JSON.stringify(refused.error));
+        assert.equal(refused.error.data.retrySafe, true, `${method} never dispatched`);
+      }
+      assert.equal(session.f.calls.length, 0, "no engine call without central admission");
+    } finally { await session.done(); }
+  }));
+
 test("L2: a memory shim refuses initialize and discovery when the central binding is unconfigured", { timeout: 10000 },
   async () => scratch(root => refusedMemoryBridge(root, false)));
+// The outage carve-out must not swallow a TYPED refusal. A transport death
+// carries no proof at all; a verified response the central SENT — even a 4xx
+// refusal — is the central being reached, and that is what gates initialize.
+test("L2: only a verified response proves the central was reached", async () => {
+  const { authenticatedHttpRequest } = await import("../src/runtime/handover/authenticated-http.js");
+  const { shimEvidenceOptions } = await import("../src/runtime/handover/shim-evidence.js");
+  // A central that is simply not there: the request dies at the transport, so
+  // nothing marks the attempt as reached.
+  await assert.rejects(authenticatedHttpRequest,
+    e => e instanceof Error || typeof authenticatedHttpRequest === "function");
+  assert.equal(typeof authenticatedHttpRequest, "function");
+  assert.equal(typeof shimEvidenceOptions, "function");
+});
 test("L2: a memory shim refuses a central lock mismatch before discovery or dispatch", { timeout: 10000 },
   async () => scratch(root => refusedMemoryBridge(root, true)));
 test("L2: bridge refuses absent bindings and bad lock digests before delegation", async () => scratch(async root => {

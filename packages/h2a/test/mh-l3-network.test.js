@@ -265,18 +265,22 @@ test('registry-admitted bridge should complete its handshake with the central do
     assert.equal(init.result.capabilities.tools.listChanged, true);
     assert.ok(Date.now() - started < 5000, 'the handshake must not wait on the central');
     // No generation has been proven, so the catalogue is NOT served yet: the
-    // client is told to wait for admission instead of receiving memory tools a
-    // refused binding would have to take back.
+    // client gets the typed outage error instead of memory tools a refused
+    // binding would have to take back, and nothing was dispatched.
     f.send({ id: 'list', method: 'tools/list' });
     const list = await f.wait(m => m.id === 'list');
     assert.equal(list.result, undefined, JSON.stringify(list));
-    assert.equal(list.error.data.code, 'admission_pending');
-    // A call made blindly answers the same typed refusal: nothing dispatched,
-    // so the client may replay it once admission lands.
+    assert.equal(list.error.data.code, 'central_unavailable');
+    assert.equal(list.error.data.retrySafe, true);
+    // An admitted tool call made blindly (during the outage) answers the typed
+    // outage error, and it is RETRY-SAFE: the request never left the bridge
+    // (`dispatchState !== 'possible'`), so a client may replay it verbatim once
+    // admission lands. `initialize_required` would mean the handshake itself
+    // failed, which the assertions above rule out.
     f.send({ id: 'blind', method: 'tools/call', params: { name: 'h2a_identity_status', arguments: {} } });
     const blind = await f.wait(m => m.id === 'blind');
     assert.equal(blind.result, undefined, 'a tool call cannot dispatch without admission');
-    assert.equal(blind.error.data.code, 'admission_pending');
+    assert.equal(blind.error.data.code, 'central_unavailable', JSON.stringify(blind.error));
     assert.equal(blind.error.data.retrySafe, true, 'a call that never dispatched is retry-safe');
     // The central returns on its published address. The bridge reconnects by
     // itself: no restart, no second initialize — the same stdio process serves
