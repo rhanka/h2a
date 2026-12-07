@@ -97,8 +97,8 @@
                 {/each}
               </div>
               <p class="selection" aria-live="polite">{selections.get(section.questionId) ? `Sélection locale : ${optionLabel(section.questionId, selections.get(section.questionId))}. Communiquez ce choix au présentateur pour l’enregistrer.` : 'Sélectionnez une option pour préparer votre réponse.'}</p>
-              <label class="response-comment">Commentaire sur cette réponse (facultatif)
-                <textarea rows="2" maxlength="600" value={comments.get(section.questionId) ?? ''}
+              <label class="response-comment">Commentaire pour {codes[questions.findIndex(q => q.id === section.questionId)]} (facultatif)
+                <textarea id={`comment-${section.questionId}`} rows="2" maxlength="600" value={comments.get(section.questionId) ?? ''}
                   placeholder="Précisez votre réponse en une phrase."
                   oninput={event => comments.set(section.questionId, event.currentTarget.value)}></textarea>
               </label>
