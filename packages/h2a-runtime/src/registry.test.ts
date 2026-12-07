@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,6 +20,7 @@ import {
   localTmuxSessionForName,
   markStoppedByOwner,
   persistNativeTerminalPgid,
+  probeManagedRowLiveness,
   readNativeTerminalPgid,
   recordOwnerStopIntent,
   resolveLocalTmuxSessionForName,
@@ -36,7 +38,7 @@ import { resolveStopTargetMetadata } from "./index.js";
 import { DEFAULT_LAYOUT } from "./config.js";
 import * as laneJournal from "./lane-journal.js";
 import { queryLanes, recordLane } from "./lane-journal.js";
-import { readMachineId } from "./proc-identity.js";
+import { readBootId, readMachineId } from "./proc-identity.js";
 import { acquireFileLock, releaseFileLock } from "./file-lock.js";
 
 // Scratch dir inside the package (never /tmp), like the other test suites.
@@ -1771,5 +1773,101 @@ describe("L3 — markStoppedByOwner and restorePolicy persistence", () => {
         { path: exactOtherPath, waitForLock: false },
       ),
     ).toMatchObject({ state: "ok", stoppedByOwner: false });
+  });
+});
+
+/**
+ * Review #698 point 3: `recordedAgentLiveness` compared the row's boot id with
+ * `opts.bootId` ONLY — no caller in production passes it, so the check was dead
+ * outside tests and a pid inherited from a previous boot was never discarded.
+ * The reader's own boot id is the default, exactly like the other probes.
+ */
+describe("recordedAgentLiveness — the reader's own boot id is the default", () => {
+  const agentRow = (bootId?: string): RegistryEntry => ({
+    id: "boot-agent",
+    tool: "claude",
+    kind: "local-native",
+    cwd: "/repo/boot",
+    source: "run",
+    sessionClass: "human",
+    tmuxSession: "h2a-boot-agent",
+    pid: 4242,
+    pidStartTime: 900,
+    ...(bootId === undefined ? {} : { pidBootId: bootId }),
+  });
+
+  it("reads the current boot id when no probe is injected", () => {
+    // A row written under ANOTHER boot names a process the reboot ended; the
+    // comparison must still happen with no opts.bootId supplied.
+    expect(probeManagedRowLiveness(agentRow("previous-boot"), {
+      pidAlive: () => true,
+      processStartTime: () => 900,
+      native: () => "live",
+    })).toBe("dead");
+  });
+
+  it("keeps a row from the CURRENT boot live when both probes agree", () => {
+    const boot = readBootId();
+    // skip when the platform has no boot id (no /proc): the fallback is a no-op
+    // there by design, so the assertion would be vacuous.
+    if (boot === undefined) return;
+    expect(probeManagedRowLiveness(agentRow(boot), {
+      pidAlive: () => true,
+      processStartTime: () => 900,
+      native: () => "live",
+    })).toBe("live");
+  });
+});
+
+/**
+ * Review #698 point 5: a re-enroll that does NOT name a pid kept the stored pid
+ * but re-read its anchors NOW. For a pid whose process has since died that
+ * erases the only discriminator the guards have (the stored start-time and boot
+ * go away, a fresh boot is stamped), so a stale row can no longer be told from
+ * a live one. Anchors are stamped only for a pid the caller actually supplies.
+ */
+describe("applyEnroll — pid anchors follow the pid it was given", () => {
+  // A pid whose process is provably gone: the shell that printed it exited
+  // before this returns, so no liveness probe can resurrect it.
+  const deadPid = (): number => {
+    const r = spawnSync("/bin/sh", ["-c", "echo $$"], { encoding: "utf8" });
+    return Number(r.stdout.trim());
+  };
+  const staleInput = (pid: number) => ({
+    id: "anchor-agent",
+    tool: "claude" as const,
+    kind: "local-native" as const,
+    cwd: "/repo/anchor",
+    source: "run" as const,
+    sessionClass: "human" as const,
+    tmuxSession: "h2a-anchor-agent",
+    pid,
+  });
+
+  it("keeps the stored anchors when the input names no pid", () => {
+    const pid = deadPid();
+    // A row written while its agent was alive: the anchors are what a later
+    // reader proves "same process" with.
+    enroll(staleInput(pid), regPath);
+    const [first] = loadEntries(regPath);
+    const stored = { pid: first?.pid, pidStartTime: first?.pidStartTime ?? 12345, pidBootId: first?.pidBootId ?? "boot-x" };
+    writeFileSync(regPath, JSON.stringify({ version: 1, entries: [{ ...first, ...stored }] }), "utf8");
+
+    // A passive re-enroll (hook event, rename) carries no pid: it inherits the
+    // pid AND the anchors that make it meaningful.
+    enroll({ ...staleInput(pid), pid: undefined, label: "renamed" }, regPath);
+    const [second] = loadEntries(regPath);
+    expect(second?.pid).toBe(stored.pid);
+    expect(second?.pidStartTime).toBe(stored.pidStartTime);
+    expect(second?.pidBootId).toBe(stored.pidBootId);
+  });
+
+  it("stamps fresh anchors for a pid the input supplies", () => {
+    enroll({ ...staleInput(process.pid) }, regPath);
+    const [entry] = loadEntries(regPath);
+    expect(entry?.pid).toBe(process.pid);
+    // A live pid on Linux carries a start-time; elsewhere the anchor is simply
+    // unavailable and must stay absent rather than be invented.
+    if (process.platform === "linux") expect(entry?.pidStartTime).toBeDefined();
   });
 });

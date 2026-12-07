@@ -429,6 +429,7 @@ import { operatorBreak as operatorBreakToCore } from "./identity-operator-break.
 // load-time edge of this barrel — isolated installs of this package have
 // no core beside them.
 import { guardConvWriters } from "./conv-guard.js";
+import { nativeAgentPresence, NativeSessionEmptyPtyError } from "./native-agent-presence.js";
 import {
   handleClaudeHook,
   installClaudeHooks,
@@ -6289,6 +6290,25 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         const liveActTarget = hostIsExisting && actLiveness === "live"
           ? { kind: hostResolution.kind, name: hostResolution.name }
           : undefined;
+        // A live NATIVE session can be an EMPTY PTY: the pty host outlives its
+        // agent and keeps a bare login shell alive, so "running" is not "an
+        // agent is running". Adoption is only correct when the host proves an
+        // agent owns the foreground; otherwise resume must refuse with a typed
+        // cause instead of printing an attach hint for a shell (B1).
+        if (liveActTarget?.kind === "local-native" && !opts.replace) {
+          const presence = (() => {
+            const detail = nativeSessionState(liveActTarget.name);
+            return detail.state === "found"
+              ? nativeAgentPresence(detail.session)
+              : nativeAgentPresence(undefined);
+          })();
+          if (presence.state === "empty") {
+            const refusal = new NativeSessionEmptyPtyError(liveActTarget.name, presence.facet);
+            process.stderr.write(`${refusal.toMessage()}\n`);
+            process.exitCode = 1;
+            return;
+          }
+        }
         // Idle is a TMUX pane concept; a live native session is conservatively
         // NOT idle (never auto-replaced without an explicit --replace).
         const actIdle =
@@ -6664,9 +6684,16 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             throw error;
           }
         }
+        // The native start REPORTS the pty leader, which is the launch wrapper —
+        // never the agent (`nativeAgentPid`). The tmux twin has no pid at all
+        // (enrollFromRun stamps it from its own pane).
+        let resumedAgentPid: number | undefined;
         const { name } =
           resumeHost === "native"
-            ? startNativeSession(
+            ? ((nativeStart) => {
+                resumedAgentPid = nativeStart.agentPid;
+                return nativeStart;
+              })(startNativeSession(
                 profile,
                 command,
                 resumeCwd,
@@ -6676,7 +6703,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                   sessionClass,
                   ...(entry.convId ? { resumeId: entry.convId } : {}),
                 },
-              )
+              ))
             : startLocalSession(
                 profile,
                 command,
@@ -6694,6 +6721,10 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           hostKind: resumeHost === "native" ? "local-native" : "local-tmux",
           cwd: entry.cwd,
           sessionClass,
+          // A native row's pid IS the agent running in the pty (the host's own
+          // pid says nothing about a writer); enroll stamps its start-time and
+          // boot id beside it.
+          ...(resumedAgentPid !== undefined ? { pid: resumedAgentPid } : {}),
           ...(entry.convId ? { convId: entry.convId } : {}),
           // Only an explicit CLI choice becomes a new proven pin; otherwise
           // the previous pin (if any) is preserved untouched by the merge.
@@ -9937,7 +9968,9 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                   slug: candidate.id,
                   tmuxSession: respawned.name,
                   hostKind: "local-native",
-                  pid: respawned.pid,
+                  // The leader is the launch wrapper; only a proven agent pid is
+                  // ever recorded (see nativeAgentPid).
+                  ...(respawned.agentPid !== undefined ? { pid: respawned.agentPid } : {}),
                   cwd: candidate.cwd,
                   sessionClass: candidate.sessionClass ?? "human",
                   ...(candidate.convId !== undefined
@@ -9988,7 +10021,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                   slug: candidate.id,
                   tmuxSession: relaunched.name,
                   hostKind: "local-native",
-                  pid: relaunched.pid,
+                  ...(relaunched.agentPid !== undefined ? { pid: relaunched.agentPid } : {}),
                   cwd: candidate.cwd,
                   sessionClass: candidate.sessionClass ?? "human",
                   ...(candidate.convId !== undefined
@@ -10211,7 +10244,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             slug,
             tmuxSession: relaunched.name,
             hostKind: "local-native",
-            ...(relaunched.pid !== undefined ? { pid: relaunched.pid } : {}),
+            // Only a proven AGENT pid is recorded; the leader is the wrapper.
+            ...(relaunched.agentPid !== undefined ? { pid: relaunched.agentPid } : {}),
             cwd: nativeEntry.cwd,
             sessionClass: nativeEntry.sessionClass ?? "human",
             // No new CLI choice here: preserve the recorded pin verbatim so a
