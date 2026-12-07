@@ -9,6 +9,13 @@ import { getStaticTOMLValue, parseForESLint } from 'toml-eslint-parser';
 import YAML from 'yaml';
 import { hash, json } from './cleanse-artifact.mjs';
 import { mcpState, toolVisible } from './cleanse-host-state.mjs';
+import { UNMANAGED_HANDOVER_DEFAULTS } from '../../dist/runtime/unmanaged-handover.js';
+
+// Cold-start probe deadline derived from the product's unmanaged-install
+// startup budget (packages/h2a/src/runtime/unmanaged-handover.ts, matching
+// handover/schemas.js startupWaitBudgetMs maximum). A fixed 5 s cutoff kills
+// cold `node <cli> mcp-serve` probes under CI CPU contention.
+const CANDIDATE_PROBE_TIMEOUT_MS = UNMANAGED_HANDOVER_DEFAULTS.successorStartupBudgetMs;
 
 const oldSkill = readFileSync(new URL('./fixtures/cleanse-old-run.md', import.meta.url), 'utf8');
 const put = (p, bytes) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, bytes); };
@@ -263,7 +270,7 @@ function servesMcp(a, command, context) {
     { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
   ].map(JSON.stringify).join('\n') + '\n';
   const result = spawnSync(command[0], command.slice(1), { ...context, input,
-    encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL', maxBuffer: 2 * 1024 ** 2 });
+    encoding: 'utf8', timeout: CANDIDATE_PROBE_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 2 * 1024 ** 2 });
   if (result.error || result.status !== 0) return false;
   try {
     const messages = result.stdout.trim().split('\n').map(JSON.parse);
@@ -307,7 +314,7 @@ function selectedHook(a, item, config, helpersCurrent) {
   const anchorIndex = options.indexOf(anchor);
   if (anchorIndex >= 0 ? options[anchorIndex + 1] !== expected : item.host === 'agy') return false;
   const result = spawnSync(command[0], command.slice(1), { cwd: item.host === 'muse' ? expected : a.root, env: a.env, input: '{',
-    encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL' });
+    encoding: 'utf8', timeout: CANDIDATE_PROBE_TIMEOUT_MS, killSignal: 'SIGKILL' });
   return !result.error && /H2A_SCOPE:UNVERIFIABLE/.test(result.stderr) &&
     JSON.parse(result.stdout).hookSpecificOutput?.permissionDecision === 'deny';
 }
