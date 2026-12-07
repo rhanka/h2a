@@ -147,16 +147,35 @@ function fenceOwnerPid(root) {
 test("a worker cancelled by its parent's death releases the identity fence", { timeout: 90_000 }, async (t) => {
   const dir = storeRoot(t);
   const { spawnTracked, track } = fixtures(t);
+  assert.equal(lockIsFree(fencePath(dir)), true, "the fence starts free");
+
+  // We take the fence FIRST and hold it BEFORE spawning the parent/worker:
+  //   1. the worker provably parks on the fence instead of racing us through it;
+  //   2. no lock setup happens between `fork(WORKER)` and `parent.send(request)`,
+  //      so the worker's 2 s `IDLE_EXIT_MS` timer never races setup on a loaded host.
+  let releaseFence;
+  const fenceHeld = new Promise((resolve) => { releaseFence = resolve; });
+  // The fence outlives our own wait: releasing it is the point, so its hand-off
+  // may not be mistaken for a fence that timed out while we held it.
+  const fenced = withIdentityFence(fencePath(dir), async () => {
+    await fenceHeld;
+  }, { timeoutMs: 60_000, pollMs: 25 });
+  // Read-only from here on: the fence is OURS, and a probe that acquired it
+  // would be the one releasing it.
+  await waitFor(() => fenceOwnerPid(dir) === process.pid, 5_000);
+  assert.equal(fenceOwnerPid(dir), process.pid, "we hold the fence");
+  assert.equal(fenceIsFiled(dir), true, "the fence is filed while we hold it");
+
   // The parent forks the REAL worker, reports its pid, forwards our request, and
-  // then waits. Both carried a bounded, ref'd lifetime that expired MID-TEST on
-  // a loaded box, and an unref'd timer is no lifetime at all: the parent and the
-  // worker hold each other's IPC channel open instead, so the pair lives exactly
-  // as long as this case needs and dies with the `after` above.
+  // then waits. Setting `CLAUDE_CODE_SESSION_ID` explicitly is load-bearing:
+  // without a provider session id, `resolveLiveIdentityAsync` mints an unbound
+  // identity (`!P.key`) and NEVER enters `reclaimOrMintAsync` / `withIdentityFence`,
+  // which passed on a developer shell inheriting Claude's env and failed in CI.
   const script = `
     const { fork } = require('node:child_process');
     const child = fork(${JSON.stringify(WORKER)}, [], {
       cwd: ${JSON.stringify(dir)},
-      env: { ...process.env },
+      env: { ...process.env, CLAUDE_CODE_SESSION_ID: 'identity-worker-parent-lock-test' },
       stdio: ['ignore', 'ignore', 'ignore', 'ipc']
     });
     process.on('message', (m) => {
@@ -164,13 +183,14 @@ test("a worker cancelled by its parent's death releases the identity fence", { t
     });
     child.on('message', (m) => {
       if (m && (m.kind === 'identity_resolved' || m.kind === 'identity_error')) process.send({ kind: 'settled', m });
+      if (m && m.kind === 'identity_idle_exit') process.send({ kind: 'idle_exit', m });
       // Forwarded so the test can wait for the worker to actually PARK on the
-      // fence instead of sleeping a fixed window and hoping it got there. The
-      // structured blocker is what PROVES the park: the fence_wait PHASE alone
-      // is only the LAST phase transition, and the worker re-enters the fence
-      // wait on every backoff round without announcing that it is back.
+      // fence instead of sleeping a fixed window and hoping it got there.
       if (m && m.kind === 'identity_phase') process.send({ kind: 'phase', m });
       if (m && m.kind === 'identity_observation') process.send({ kind: 'blocker', m });
+    });
+    child.on('exit', (code, signal) => {
+      try { process.send({ kind: 'child_exit', code, signal }); } catch {}
     });
     process.stdout.write(child.pid + '\\n');
   `;
@@ -185,36 +205,20 @@ test("a worker cancelled by its parent's death releases the identity fence", { t
     });
     parent.on("exit", () => { clearTimeout(timer); reject(new Error("the parent exited before reporting a worker pid")); });
   });
-  assert.equal(lockIsFree(fencePath(dir)), true, "the fence starts free");
-
-  // We take the fence FIRST and hold it, so the worker provably parks on it
-  // instead of racing us through it.
-  let releaseFence;
-  const fenceHeld = new Promise((resolve) => { releaseFence = resolve; });
-  // The fence outlives our own wait: releasing it is the point, so its hand-off
-  // may not be mistaken for a fence that timed out while we held it.
-  const fenced = withIdentityFence(fencePath(dir), async () => {
-    await fenceHeld;
-  }, { timeoutMs: 60_000, pollMs: 25 });
-  // Read-only from here on: the fence is OURS, and a probe that acquired it
-  // would be the one releasing it.
-  await waitFor(() => fenceOwnerPid(dir) === process.pid, 5_000);
-  assert.equal(fenceOwnerPid(dir), process.pid, "we hold the fence");
-  assert.equal(fenceIsFiled(dir), true, "the fence is filed while we hold it");
 
   // The worker cannot get past the fence we hold, so it waits — and while it
-  // waits it holds nothing. What we wait for is the CONTENTION the worker
-  // reports (`identity_observation` carrying a `holder-live` LOCK), not the
-  // phase transition: the fence_wait PHASE is only the LAST transition, and the
-  // wait loop re-reads the fence on every backoff round without announcing that
-  // it is back. A parent stalled long enough on a loaded box to miss that one
-  // announcement leaves this assertion waiting on a `fence_wait` nobody resends,
-  // which is exactly how this case failed on node-shard 0. The observation is
-  // re-emitted every round on the same IPC channel, so it is the park itself,
-  // and no fixed wall-clock sleep is involved.
+  // waits it holds nothing. Wait for the worker's `identity_observation`
+  // naming our pid as the `holder-live` LOCK blocker (emitted on every backoff
+  // round), and fail fast if the worker settles or exits before parking.
   let parked = false;
+  let earlyFailure;
   parent.on("message", (m) => {
-    if (!m || m.kind !== "blocker") return;
+    if (!m) return;
+    if (m.kind === "settled" || m.kind === "idle_exit" || m.kind === "child_exit") {
+      if (!parked && !earlyFailure) earlyFailure = JSON.stringify(m);
+      return;
+    }
+    if (m.kind !== "blocker") return;
     // A `holder-live` LOCK names the pid that holds the generation the worker
     // queued behind: only OUR pid is the park this case measures — a fence
     // record read before our own acquisition is not.
@@ -233,8 +237,8 @@ test("a worker cancelled by its parent's death releases the identity fence", { t
       budgetMs: 60_000
     }
   });
-  await waitFor(() => parked, 30_000);
-  assert.equal(parked, true, "the worker reported that it parked on the fence we hold");
+  await waitFor(() => parked || earlyFailure !== undefined, 30_000);
+  assert.equal(parked, true, `the worker reported that it parked on the fence we hold${earlyFailure ? ` (worker ended early: ${earlyFailure})` : ""}`);
   assert.ok(!gone(workerPid), "the worker is alive while it waits");
   assert.notEqual(fenceOwnerPid(dir), workerPid, "the worker is NOT inside the fence: we are");
 
