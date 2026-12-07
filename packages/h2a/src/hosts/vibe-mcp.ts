@@ -215,14 +215,18 @@ export function editVibeMcpServers(
     });
   } else {
     // An operator-disabled block keeps its own state when rewritten: only an
-    // explicit `--write` (wanted without `disabled`) may re-enable it.
-    const effective = (server: any): VibeMcpEntry =>
-      isDisabledVibeH2aServer(server) ? { ...wanted, disabled: true } : wanted;
+    // explicit `--write` (wanted without `disabled`) may re-enable it. The
+    // flag is read from every h2a block, not from the one being rewritten:
+    // deduplication keeps the first h2a block, so a `disabled = true` carried
+    // by a later duplicate (`h2a-old` then `h2a`) must survive the merge too.
+    const preserveDisabled = servers.some(isDisabledVibeH2aServer);
+    const effective = (): VibeMcpEntry =>
+      preserveDisabled ? { ...wanted, disabled: true } : wanted;
     servers.forEach((server: any, index: number) => {
       if (!isVibeH2aServer(server)) return;
       if (!placed) {
         placed = true;
-        const wantedEntry = effective(server);
+        const wantedEntry = effective();
         if (entryDigest(server) !== semanticDigest(wantedEntry)) {
           replacedH2a = true;
           const node = tables[index];
