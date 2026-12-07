@@ -107,13 +107,12 @@ function toArtifactFragment(html: string, themeId?: string, themeStyleBlocks = '
     return `${html.slice(titleStart, titleEnd + '</title>'.length)}\n${html.slice(styleStart, styleEnd + '</style>'.length)}${themeStyleBlocks}\n${wrapped}`;
   };
   const body = html.slice(bodyStart + '<body>'.length, bodyEnd);
-  const fragment = buildFragment(body);
-  if (payload !== undefined && !fragment.includes(payload)) {
-    // The renderer never injects the payload, so reusing it verbatim keeps the marker out of
-    // reach of a content-scanning host that truncates a large `style` block.
-    return buildFragment(`${body}${payload}`);
+  // The build splices the payload into the body itself, at the head of the mount the bundle reads:
+  // appending it after the body instead would be too late for that bundle.
+  if (payload !== undefined && !body.includes(payload)) {
+    throw new Error('Invalid Focus renderer asset: the build payload is not in the body; rebuild the kit');
   }
-  return fragment;
+  return buildFragment(body);
 }
 
 export interface FocusBuildOutcome {

@@ -548,6 +548,19 @@ test('FA-H1: CLI focus check validates without mutation, enforces R2-R6/bounds, 
   })
 })
 
+test('the build payload sits at the head of the body the bundle reads', () => isolated((root) => {
+  const input = join(root, 'dossier.json'), frag = join(root, 'fragment.html')
+  writeFileSync(input, JSON.stringify(fixture()))
+  assert.equal(run(root, 'build', input, '-o', frag, '--target', 'artifact').status, 0)
+  const fragment = readFileSync(frag, 'utf8')
+  // The renderer's bundle reads `[data-focus-document]` synchronously, so the payload must come
+  // right after the stylesheet's newline — never appended after the mount it has to feed.
+  const payload = fragment.match(/<script type="application\/json" data-focus-document>[\s\S]*?<\/script>/)[0]
+  const bodyStart = fragment.indexOf('</style>') + '</style>'.length + '\n'.length
+  assert.equal(fragment.slice(bodyStart, bodyStart + payload.length), payload)
+  assert.ok(fragment.indexOf(payload) < fragment.indexOf('id="app"'))
+}))
+
 test('artifact target emits a shell-safe fragment without document shell or CSP meta', () => isolated((root) => {
   const doc = fixture()
   const input = join(root, 'dossier.json'), full = join(root, 'full.html'), frag = join(root, 'fragment.html')
