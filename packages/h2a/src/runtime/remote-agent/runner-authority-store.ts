@@ -75,14 +75,7 @@ export type RunnerAuthorityCheck =
   | { readonly valid: false; readonly reason: RunnerAuthorityRefusal };
 
 /** What a caller must present to be authorized under the current authority. */
-export interface RunnerAuthorityQuery {
-  /** The trunk identity the effect arrived on, when the caller knows it. */
-  readonly trunkId?: string;
-  /** The broker generation the effect was signed under, when known. */
-  readonly brokerGeneration?: string;
-  /** The boot the effect was issued for, when known. */
-  readonly bootId?: string;
-}
+export interface RunnerAuthorityQuery extends RemoteRunnerAuthorityIds {}
 
 export interface RunnerAuthorityStoreOptions extends ExclusionsLocationOptions {
   /** Injected for tests and for the qualified clock; defaults to `Date.now`. */
@@ -278,16 +271,25 @@ export function isRunnerAuthorityCurrent(
   query: RunnerAuthorityQuery,
   options: RunnerAuthorityStoreOptions = {}
 ): RunnerAuthorityCheck {
+  if (
+    !query ||
+    typeof query !== "object" ||
+    !isCanonicalDecimalString(query.brokerGeneration) ||
+    !isCanonicalDecimalString(query.bootId) ||
+    !isCanonicalDecimalString(query.trunkId)
+  ) {
+    return { valid: false, reason: "authority-invalid" };
+  }
   const read = readRunnerAuthority(options);
   if (read.state !== "valid") return { valid: false, reason: read.reason };
   const record = read.record;
-  if (query.brokerGeneration !== undefined && query.brokerGeneration !== record.brokerGeneration) {
+  if (query.brokerGeneration !== record.brokerGeneration) {
     return { valid: false, reason: "authority-generation-mismatch" };
   }
-  if (query.bootId !== undefined && query.bootId !== record.bootId) {
+  if (query.bootId !== record.bootId) {
     return { valid: false, reason: "authority-boot-mismatch" };
   }
-  if (query.trunkId !== undefined && query.trunkId !== record.trunkId) {
+  if (query.trunkId !== record.trunkId) {
     return { valid: false, reason: "authority-trunk-mismatch" };
   }
   // The deadline is a SERVER stamp. Comparing it to the local wall clock is off

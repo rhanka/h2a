@@ -15,7 +15,8 @@
 
 import { loadNodeKey } from "./node-key.js";
 import { acquireRunnerLock, type RunnerLockHandle } from "./runner-lock.js";
-import { invalidateRunnerAuthority, publishRunnerAuthority } from "./runner-authority-store.js";
+import { invalidateRunnerAuthority } from "./runner-authority-store.js";
+import { readRemoteControlKillFlag } from "./service.js";
 import { revokeAllShareOptIns, type ShareRevokeAllResult } from "./share-allowlist.js";
 import {
   TrunkClient,
@@ -243,14 +244,6 @@ const DEFAULT_TRUNK_CLOCK: TrunkClock = {
   }
 };
 
-/**
- * How long a runner authority stays readable before the broker names its real
- * `authorityExpiresAtMs`. It is a conservative placeholder, never an extension:
- * the `ready`-stamped deadline replaces it and a later sample can only shorten
- * the window.
- */
-export const RUNNER_AUTHORITY_PENDING_MS = 60_000 as const;
-
 export interface RemoteUpRunnerOptions extends ExclusionsLocationOptions {
   /** The store root holding `remote-control/link-status.json`. */
   readonly root: string;
@@ -320,6 +313,11 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
     if (client !== null && stopped === null) {
       return { ok: false, reason: "already-running" };
     }
+    // Check the durable kill flag before touching the runner lock, shares or
+    // authority: a killed workstation must refuse immediately without side effects.
+    if (readRemoteControlKillFlag(options.root).kill) {
+      return { ok: false, reason: "killed" };
+    }
     const paths = resolveRemoteUpPaths(options);
     if (!paths.ok) {
       return { ok: false, reason: paths.reason, message: paths.message };
@@ -358,36 +356,11 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
       };
     }
     revokedOnStart = countRevoked(revocation);
-    // The authority a fresh runner serves under. It is published only once the
-    // slot is owned, so a refused `up` leaves the serving runner untouched. The
-    // deadline is refreshed from `ready` as soon as the broker names it; until
-    // then the record carries the conservative horizon the caller supplied.
+    // Clear any stale authority left on disk and wait for `ready` to publish
+    // the broker-authenticated identity: never publish an unauthenticated
+    // `"0"/"0"/"0"` placeholder that could be mistaken for a live grant.
     runnerIncarnation = claimed.handle.owner.token;
-    const pendingNowMs = (options.now ?? Date.now)();
-    const publishedAuthority = publishRunnerAuthority({
-      ...options,
-      brokerGeneration: "0",
-      bootId: "0",
-      trunkId: "0",
-      authorityExpiresAtMs: pendingNowMs + RUNNER_AUTHORITY_PENDING_MS,
-      // The pending horizon is expressed against this host's clock, so that is
-      // the anchor: `ready` replaces both together.
-      serverNowMs: pendingNowMs,
-      runnerIncarnation
-    });
-    if (publishedAuthority.state !== "valid") {
-      // An authority the effect boundary cannot read must not be followed by a
-      // link that believes it is authorized: fence and give the slot back.
-      invalidateRunnerAuthority({ ...options });
-      lock.release();
-      lock = null;
-      runnerIncarnation = null;
-      return {
-        ok: false,
-        reason: publishedAuthority.reason,
-        message: `runner-authority-unavailable: ${publishedAuthority.reason}`
-      };
-    }
+    invalidateRunnerAuthority({ ...options });
     stopped = null;
     client = new TrunkClient({
       root: options.root,

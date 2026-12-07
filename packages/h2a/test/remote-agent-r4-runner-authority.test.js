@@ -49,14 +49,18 @@ function makeFixture() {
   return { base, root, configHome, env, options, setBootMs: (value) => void (bootMs = value) };
 }
 
+const LIVE_IDS = {
+  brokerGeneration: "18446744073709551617",
+  bootId: "7",
+  trunkId: "42"
+};
+
 function publish(options, overrides = {}) {
   return publishRunnerAuthority({
-    // The pending placeholder and every `ready` anchor the deadline to a server
-    // reading; here the server and the host agree, at NOW.
+    // Every `ready` anchors the deadline to a server reading; here the server
+    // and the host agree, at NOW.
     serverNowMs: NOW,
-    brokerGeneration: "18446744073709551617",
-    bootId: "7",
-    trunkId: "42",
+    ...LIVE_IDS,
     authorityExpiresAtMs: NOW + 60_000,
     ...options,
     ...overrides
@@ -68,7 +72,7 @@ test("a published authority is current until its deadline", () => {
   try {
     const published = publish(fx.options);
     assert.equal(published.state, "valid");
-    const ok = isRunnerAuthorityCurrent({}, fx.options);
+    const ok = isRunnerAuthorityCurrent(LIVE_IDS, fx.options);
     assert.equal(ok.valid, true);
     assert.equal(ok.record.brokerGeneration, "18446744073709551617");
     // The record is 0600: identity and deadline, never a key.
@@ -77,12 +81,12 @@ test("a published authority is current until its deadline", () => {
     // deadline comparable without trusting the local wall clock.
     fx.setBootMs(1_059_999);
     assert.equal(
-      isRunnerAuthorityCurrent({}, fx.options).valid,
+      isRunnerAuthorityCurrent(LIVE_IDS, fx.options).valid,
       true,
       "one millisecond before the deadline is still authorized"
     );
     fx.setBootMs(1_060_000);
-    const expired = isRunnerAuthorityCurrent({}, fx.options);
+    const expired = isRunnerAuthorityCurrent(LIVE_IDS, fx.options);
     assert.equal(expired.valid, false);
     assert.equal(expired.reason, "authority-expired");
   } finally {
@@ -93,14 +97,14 @@ test("a published authority is current until its deadline", () => {
 test("an absent, unreadable or malformed record refuses instead of granting", () => {
   const fx = makeFixture();
   try {
-    assert.deepEqual(isRunnerAuthorityCurrent({ nowMs: NOW }, fx.options), {
+    assert.deepEqual(isRunnerAuthorityCurrent(LIVE_IDS, fx.options), {
       valid: false,
       reason: "authority-absent"
     });
     const path = resolveRunnerAuthorityPath(fx.options);
     mkdirSync(join(path, ".."), { recursive: true, mode: 0o700 });
     writeFileSync(path, "{not json\n");
-    assert.deepEqual(isRunnerAuthorityCurrent({ nowMs: NOW }, fx.options), {
+    assert.deepEqual(isRunnerAuthorityCurrent(LIVE_IDS, fx.options), {
       valid: false,
       reason: "authority-invalid"
     });
@@ -119,7 +123,7 @@ test("an absent, unreadable or malformed record refuses instead of granting", ()
         serverBootMs: 1_000_000
       })}\n`
     );
-    assert.deepEqual(isRunnerAuthorityCurrent({ nowMs: NOW }, fx.options), {
+    assert.deepEqual(isRunnerAuthorityCurrent(LIVE_IDS, fx.options), {
       valid: false,
       reason: "authority-invalid"
     });
@@ -139,7 +143,7 @@ test("an absent, unreadable or malformed record refuses instead of granting", ()
         legacyPermissive: true
       })}\n`
     );
-    assert.deepEqual(isRunnerAuthorityCurrent({ nowMs: NOW }, fx.options), {
+    assert.deepEqual(isRunnerAuthorityCurrent(LIVE_IDS, fx.options), {
       valid: false,
       reason: "authority-invalid"
     });
@@ -152,28 +156,50 @@ test("identity mismatches refuse exactly, without coercing a generation", () => 
   const fx = makeFixture();
   try {
     assert.equal(publish(fx.options).state, "valid");
-    assert.equal(
-      isRunnerAuthorityCurrent({ nowMs: NOW, brokerGeneration: "18446744073709551617" }, fx.options).valid,
-      true
-    );
+    assert.equal(isRunnerAuthorityCurrent(LIVE_IDS, fx.options).valid, true);
     const wrongGeneration = isRunnerAuthorityCurrent(
-      { nowMs: NOW, brokerGeneration: "18446744073709551618" },
+      { ...LIVE_IDS, brokerGeneration: "18446744073709551618" },
       fx.options
     );
     assert.deepEqual(wrongGeneration, { valid: false, reason: "authority-generation-mismatch" });
-    assert.deepEqual(isRunnerAuthorityCurrent({ nowMs: NOW, bootId: "8" }, fx.options), {
+    assert.deepEqual(isRunnerAuthorityCurrent({ ...LIVE_IDS, bootId: "8" }, fx.options), {
       valid: false,
       reason: "authority-boot-mismatch"
     });
-    assert.deepEqual(isRunnerAuthorityCurrent({ nowMs: NOW, trunkId: "43" }, fx.options), {
+    assert.deepEqual(isRunnerAuthorityCurrent({ ...LIVE_IDS, trunkId: "43" }, fx.options), {
       valid: false,
       reason: "authority-trunk-mismatch"
     });
     // A numeric generation is not the string generation: no coercion.
-    assert.deepEqual(
-      isRunnerAuthorityCurrent({ nowMs: NOW, brokerGeneration: "7" }, fx.options),
-      { valid: false, reason: "authority-generation-mismatch" }
-    );
+    assert.deepEqual(isRunnerAuthorityCurrent({ ...LIVE_IDS, brokerGeneration: "7" }, fx.options), {
+      valid: false,
+      reason: "authority-generation-mismatch"
+    });
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("isRunnerAuthorityCurrent refuses omitted or non-canonical identity fields", () => {
+  const fx = makeFixture();
+  try {
+    assert.equal(publish(fx.options).state, "valid");
+    for (const bad of [
+      {},
+      { brokerGeneration: LIVE_IDS.brokerGeneration, bootId: LIVE_IDS.bootId },
+      { brokerGeneration: LIVE_IDS.brokerGeneration, trunkId: LIVE_IDS.trunkId },
+      { bootId: LIVE_IDS.bootId, trunkId: LIVE_IDS.trunkId },
+      { ...LIVE_IDS, brokerGeneration: "018446744073709551617" },
+      { ...LIVE_IDS, bootId: "07" },
+      { ...LIVE_IDS, trunkId: "" },
+      { ...LIVE_IDS, trunkId: 42 }
+    ]) {
+      assert.deepEqual(
+        isRunnerAuthorityCurrent(bad, fx.options),
+        { valid: false, reason: "authority-invalid" },
+        `query ${JSON.stringify(bad)} must fail closed`
+      );
+    }
   } finally {
     rmSync(fx.base, { recursive: true, force: true });
   }
@@ -189,7 +215,7 @@ test("a duplicate broker generation under a restarted runner is still refused af
     // Recovery is not evidence: the record is gone, so the same generation
     // presented by a delayed frame is refused.
     assert.deepEqual(
-      isRunnerAuthorityCurrent({ nowMs: NOW, brokerGeneration: "18446744073709551617" }, fx.options),
+      isRunnerAuthorityCurrent(LIVE_IDS, fx.options),
       { valid: false, reason: "authority-absent" }
     );
   } finally {
