@@ -12,7 +12,7 @@ const bin = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
 const kit = fileURLToPath(new URL("../focus-kit/", import.meta.url));
 
 // A real focus build, so the allowed case is a signature the kit actually emits.
-const focusFragment = (() => {
+const focusBuild = (() => {
   const root = mkdtempSync(join(tmpdir(), "focus-publish-guard-"));
   try {
     const input = join(root, "dossier.json"), output = join(root, "fragment.html");
@@ -22,11 +22,20 @@ const focusFragment = (() => {
         XDG_CONFIG_HOME: root, XDG_STATE_HOME: root, H2A_ROOT: join(root, "store") },
     });
     assert.equal(built.status, 0, built.stderr);
-    return readFileSync(output, "utf8");
+    // The standalone `document` target, so both shapes the build can emit are covered.
+    const document = spawnSync(process.execPath, [bin, "focus", "build", input, "-o", join(root, "document.html")], {
+      cwd: root, encoding: "utf8", env: { ...process.env, HOME: root, XDG_RUNTIME_DIR: root,
+        XDG_CONFIG_HOME: root, XDG_STATE_HOME: root, H2A_ROOT: join(root, "store") },
+    });
+    assert.equal(document.status, 0, document.stderr);
+    const [fragment, standalone] = [readFileSync(output, "utf8"), readFileSync(join(root, "document.html"), "utf8")];
+    return { fragment, standalone };
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 })();
+
+const { fragment: focusFragment, standalone: focusDocument } = focusBuild;
 
 const handWritten = `<!doctype html><html lang="fr"><head><style>:root{--accent:#c00}</style></head>
 <body><h1>Décision</h1><svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg></body></html>`;
@@ -49,6 +58,8 @@ test("a page built by the focus kit is publishable in both publishing lanes", (t
   writeFileSync(page, focusFragment);
   writeFileSync(join(root, "index.html"), focusFragment);
   assert.equal(invoke("mcp__claude-artifacts__publish_version", { content: focusFragment }).status, 0);
+  // The standalone `document` target is publishable too.
+  assert.equal(invoke("mcp__claude-artifacts__publish_version", { content: focusDocument }).status, 0);
   assert.equal(invoke("mcp__claude-artifacts__publish_files", {
     files: [{ path: join(root, "index.html"), as: "index.html" }],
   }).status, 0);
@@ -121,11 +132,12 @@ test("a page named by a relative path is refused", (t) => {
 
 test("a large built page is read whole instead of being cut at a head ceiling", (t) => {
   const root = sandbox(t);
-  // An evidence annex pushing the provenance payload past 2 MiB: only a full read keeps its
-  // closing tag reachable, and the build stays publishable.
-  const annex = `{"annex":"${"x".repeat(3 * 1024 * 1024)}"}`;
-  const cut = focusFragment.lastIndexOf("}");
-  const large = `${focusFragment.slice(0, cut)},"annexNote":${JSON.stringify(annex)}${focusFragment.slice(cut)}`;
+  // An evidence annex as a sibling payload field pushes the payload past the old 2 MiB head
+  // ceiling: only a full read keeps its closing tag reachable. Its `<` is escaped the way
+  // `jsonForHtml` escapes them, so it cannot close the script element early.
+  const escaped = JSON.stringify(`${"x".repeat(3 * 1024 * 1024)}</script><p>manqué</p>`).replace(/</g, "\\u003c");
+  const close = focusFragment.indexOf("</script>");
+  const large = `${focusFragment.slice(0, close - 1)},"annexNote":${escaped}${focusFragment.slice(close - 1)}`;
   assert.ok(large.length > 2 * 1024 * 1024);
   const page = join(root, "large.html");
   writeFileSync(page, large);
@@ -161,6 +173,33 @@ test("an unreadable or missing page fails closed", (t) => {
   const noPath = invoke("mcp__claude-artifacts__publish_files", { files: [{ as: "index.html" }] });
   assert.equal(noPath.status, 2);
   assert.match(noPath.stderr, /cannot be read/);
+});
+
+test("a hand-written page carrying a plausible provenance block is refused", () => {
+  // Everything a hand-written page can copy: a syntactically valid build block naming the kit's
+  // own renderer version and a well-formed document digest.
+  const caught = focusFragment.match(/<script type="application\/json" data-focus-document>([\s\S]*?)<\/script>/);
+  const real = JSON.parse(caught[1]);
+  const claim = JSON.stringify(real.build);
+  const forgeries = [
+    // The payload of a real build, pasted into a hand-written page.
+    `<script type="application/json" data-focus-document>${caught[1]}</script>`,
+    // The 137-byte block the review used: version and digest only.
+    `<script type="application/json" data-focus-document>{"build":{"rendererVersion":"${real.build.rendererVersion}","documentDigest":"sha256:${"0".repeat(64)}"}}</script>`,
+    // The whole build block lifted from a real build.
+    `<script type="application/json" data-focus-document>${claim}</script>`,
+    // A real payload whose document no longer matches the envelope digest it claims.
+    `<script type="application/json" data-focus-document>${JSON.stringify({ ...real, document: { ...real.document, title: "Retouché" } })}</script>`,
+    // A real payload whose build names a renderer this kit does not ship.
+    `<script type="application/json" data-focus-document>${JSON.stringify({ ...real, build: { ...real.build, rendererSha256: "0".repeat(64) } })}</script>`,
+  ];
+  for (const forged of forgeries) {
+    const page = handWritten.replace("</body>", `${forged}</body>`);
+    assert.equal(invoke("mcp__claude-artifacts__publish_version", { content: page }).status, 2, forged.slice(0, 120));
+    // The kit's own page with hand-written content spliced in is refused as well.
+    const spliced = focusFragment.replace('<div id="app"></div>', `<div id="app"></div><svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>`);
+    assert.equal(invoke("mcp__claude-artifacts__publish_version", { content: spliced }).status, 2);
+  }
 });
 
 test("a payload that only mimics the marker is refused", () => {
