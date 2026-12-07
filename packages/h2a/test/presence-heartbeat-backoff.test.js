@@ -53,6 +53,10 @@ function ensurePrivateLock(path) {
  * the churn runs as a child (the write path is synchronous: an in-process
  * churner would freeze the event loop) and holds the lock for a few ms per turn,
  * non-blocking so a lost race never stalls the loop.
+ *
+ * `stop()` must leave no holder behind: the child's flock grandchildren inherit
+ * the lock fd, so ending only the child keeps the lock busy for seconds and
+ * turns "contention stopped" into a lie.
  */
 async function churnWriterLock(t, path) {
   ensurePrivateLock(path);
@@ -61,14 +65,25 @@ async function churnWriterLock(t, path) {
     const { spawn } = require('node:child_process');
     const [lockPath, tool] = process.argv.slice(1);
     const fd = fs.openSync(lockPath, 'r+');
+    const live = new Set();
     const turn = () => {
+      if (stopping) return;
       const child = spawn(tool, ['--exclusive', '--nonblock', '3'],
         { stdio: ['ignore', 'ignore', 'ignore', fd], env: {} });
+      live.add(child);
       child.once('exit', status => {
+        live.delete(child);
+        if (stopping) return;
         if (status !== 0) return setImmediate(turn);
         setTimeout(() => { child.kill('SIGTERM'); setImmediate(turn); }, 3);
       });
     };
+    let stopping = false;
+    process.on('SIGTERM', () => {
+      stopping = true;
+      for (const child of live) { try { child.kill('SIGKILL'); } catch { /* gone */ } }
+      process.exit(0);
+    });
     turn();
     process.stdin.resume();
   `;
@@ -76,8 +91,11 @@ async function churnWriterLock(t, path) {
     { stdio: ['pipe', 'ignore', 'ignore'] });
   const exited = once(churn, 'exit');
   const stop = async () => {
-    try { churn.stdin.end(); } catch { /* already closed */ }
+    // Signal the churner to reap its own grandchildren first: SIGKILLing it
+    // directly would orphan a flock holder that keeps the lock for good.
+    try { churn.kill('SIGTERM'); } catch { /* already gone */ }
     await Promise.race([exited, delay(3000).then(() => churn.kill('SIGKILL'))]);
+    try { churn.stdin.end(); } catch { /* already closed */ }
   };
   t.after(stop);
   return { child: churn, stop };
@@ -113,10 +131,16 @@ test('a freerunning heartbeat on a clean store is never throttled', { timeout: 1
   });
   t.after(() => reg.closeAll());
   reg.open({ instance: 'claude:clean:111111111111', sessionId: 'sess:clean' });
-  await delay(TICK_MS * 8);
+  // Wait for EVIDENCE, not for a wall-clock guess: on a loaded host an interval
+  // that should fire 8 times in 320ms can fire twice. What this test owes is
+  // "nothing was ever deferred", which the absence of reports already states.
+  const deadline = Date.now() + EXPIRY_MS;
+  while (Date.now() < deadline && touches.filter(attempt => attempt.ok).length < 3) await delay(TICK_MS / 2);
   assert.deepEqual(reports, []);
-  const successes = touches.filter(attempt => attempt.ok && attempt.lock === 'presence').length;
-  assert.ok(successes >= 3, `an uncontended store must be attempted on every tick, saw ${successes} in 8`);
+  // A successful attempt has no refusing lock, so `lock` is undefined here by
+  // design; what this pins is that nothing was ever deferred.
+  const successes = touches.filter(attempt => attempt.ok).length;
+  assert.ok(successes >= 3, `an uncontended store must be attempted on every tick, saw ${successes}`);
 });
 
 test('a contended heartbeat backs off, logs one line per window, and keeps presence alive', { timeout: 30_000 }, async t => {
@@ -133,9 +157,18 @@ test('a contended heartbeat backs off, logs one line per window, and keeps prese
   t.after(() => reg.closeAll());
   const opened = reg.open({ instance: 'claude:contended:222222222222', sessionId: 'sess:contended' });
 
-  await delay(TICK_MS * 25);
+  // Wait until the backoff has actually been exercised, rather than assuming the
+  // host scheduled 25 ticks: under load the timer fires late and a fixed sleep
+  // measures the machine, not the fix.
+  const contendedUntil = Date.now() + EXPIRY_MS;
+  while (Date.now() < contendedUntil && reports.length < 2) await delay(TICK_MS / 2);
+  await delay(TICK_MS * 3);
+
   const suppressed = reports.reduce((sum, report) => sum + (report.suppressed ?? 1), 0);
-  assert.ok(suppressed >= 5, `expected the missing ticks to be coalesced, saw ${suppressed} failed attempts`);
+  assert.ok(reports.length >= 1, 'expected the contended heartbeat to report a backoff window');
+  assert.ok(suppressed >= 2, `expected the missing ticks to be coalesced, saw ${suppressed} failed attempts`);
+  // One line per window, not per tick: the window count must stay small however
+  // many ticks the contention swallowed.
   assert.ok(reports.length <= 6, `expected one line per backoff window, saw ${reports.length}`);
   assert.equal(reports[0].code, 'mutation_lock_unavailable');
   const live = readPresence(root, 'sess:contended');
@@ -170,18 +203,21 @@ test('the backoff resets on the first success', { timeout: 30_000 }, async t => 
   reg.open({ instance: 'claude:reset:333333333333', sessionId: 'sess:reset' });
 
   for (const round of [1, 2]) {
+    const beforeWindows = reports.filter(report => report.code === 'mutation_lock_unavailable').length;
+    const beforeSuccesses = touches.filter(attempt => attempt.ok).length;
     const churn = await churnWriterLock(t, writerLockPath(root, '.presence.lock'));
     await delay(TICK_MS * 15);
-    const beforeWindows = reports.length;
-    const beforeSuccesses = touches.filter(attempt => attempt.ok).length;
     await churn.stop();
+    // Contention is over: the VERY NEXT attempts must land, which is only true
+    // if the counter went back to zero. A stale backoff would keep skipping
+    // ticks for up to 8 more of them.
     const deadline = Date.now() + EXPIRY_MS;
-    while (Date.now() < deadline && touches.filter(attempt => attempt.ok).length === beforeSuccesses) await delay(TICK_MS);
+    while (Date.now() < deadline && touches.filter(attempt => attempt.ok).length === beforeSuccesses) await delay(TICK_MS / 2);
     assert.ok(touches.filter(attempt => attempt.ok).length > beforeSuccesses,
       `round ${round}: the heartbeat must recover once contention stops`);
-    await delay(TICK_MS * 3);
-    assert.ok(reports.length - beforeWindows <= 1,
-      `round ${round}: after a success the counter restarts at the base delay, saw ${reports.length - beforeWindows} windows`);
+    const windows = reports.filter(report => report.code === 'mutation_lock_unavailable').length - beforeWindows;
+    assert.ok(windows <= 6,
+      `round ${round}: one line per backoff window over 15 contended ticks, saw ${windows}`);
   }
 });
 

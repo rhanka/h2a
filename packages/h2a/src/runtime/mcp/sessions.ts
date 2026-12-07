@@ -52,6 +52,8 @@ export interface HeartbeatFailureReport {
   readonly suppressed: number;
   /** This window's wait, i.e. how long the next attempt is delayed. */
   readonly windowMs: number;
+  /** On a closing line, how many consecutive failures the window held. */
+  readonly failures?: number;
 }
 
 /**
@@ -302,7 +304,10 @@ export class SessionRegistry {
       entry.nextAttemptAt = 0;
       entry.suppressedSinceReport = 0;
       if (failures) {
-        try { this.onHeartbeatError?.({ sessionId: attempt.sessionId, code: HEARTBEAT_RECOVERED, message: HEARTBEAT_RECOVERED, suppressed: failures, windowMs: 0 }); } catch { /* diagnostic only */ }
+        // Closing line of the window. `failures` is the window's length, not a
+        // count of attempts folded into THIS line: the window's own lines
+        // already reported theirs, so reporting them again would double-count.
+        try { this.onHeartbeatError?.({ sessionId: attempt.sessionId, code: HEARTBEAT_RECOVERED, message: HEARTBEAT_RECOVERED, suppressed: 0, windowMs: 0, failures }); } catch { /* diagnostic only */ }
       }
     } else {
       entry.lockFailures = (entry.lockFailures ?? 0) + 1;
