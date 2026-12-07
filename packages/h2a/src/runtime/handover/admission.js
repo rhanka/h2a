@@ -146,6 +146,32 @@ export async function probeOwnerHealth(markerPath, observedMarker, authority, op
   return { status: 'unresponsive', marker };
 }
 
+function defaultCentralLogPath(authority) {
+  const dir =
+    authority?.directory ??
+    (typeof authority?.domain?.canonicalMarkerLocation === 'string'
+      ? dirname(authority.domain.canonicalMarkerLocation)
+      : undefined) ??
+    authority?.stateDirectory;
+  return typeof dir === 'string' && dir.length > 0 ? join(dir, 'mcp-central.log') : undefined;
+}
+
+/**
+ * A relauncher lives for seconds and its stderr is captured nowhere durable: an
+ * eviction reported only there is invisible after the fact (the incident that
+ * lost pid 3293006). `logPath` is the same file the central itself appends to,
+ * so the eviction keeps its place in the central's history.
+ * @param {string | (() => string) | undefined} logPath
+ * @param {string} line
+ */
+function recordEvictionLog(logPath, line) {
+  try {
+    const file = typeof logPath === 'function' ? logPath() : logPath;
+    if (!file) return;
+    fs.appendFileSync(file, line, { encoding: 'utf8', mode: 0o600 });
+  } catch { /* the stderr line below remains the record of last resort */ }
+}
+
 /**
  * Unique eviction owner. Caller MUST already hold `acquirePreclaim`.
  * Enforces O(1) transaction & writer-gate guards (0 reads of operation-*.json),
@@ -158,10 +184,13 @@ export async function evictUnresponsiveOwnerLocked(authority, oldMarker, options
     sigkillWaitMs = 500,
     pollIntervalMs = 50,
     ping = centralMcpPing,
-    killProcess = (pid, sig) => process.kill(pid, sig)
+    killProcess = (pid, sig) => process.kill(pid, sig),
+    // Default to the central's own log: an eviction must be durable even when a
+    // caller forgets the option, since the relauncher's stderr is not.
+    logPath = defaultCentralLogPath(authority)
   } = options;
   const path = authority.domain.canonicalMarkerLocation;
-  const stateDir = authority.stateDirectory;
+  const stateDir = authority.stateDirectory ?? oldMarker?.value?.stateDirectory ?? dirname(path);
 
   // 1. Re-read marker under already-held preclaim and run a final sanity ping
   // (skipped only when the caller just finished probeOwnerHealth on the exact same
@@ -231,8 +260,10 @@ export async function evictUnresponsiveOwnerLocked(authority, oldMarker, options
   }
 
   // 4. Bounded SIGTERM -> SIGKILL escalation (skip signaling if already dead).
+  // The signal that actually ended the owner is what the log must name.
+  let signal = 'none';
   if (initialLiveness === 'alive') {
-    try { killProcess(targetPid, 'SIGTERM'); }
+    try { killProcess(targetPid, 'SIGTERM'); signal = 'SIGTERM'; }
     catch (error) { if (error?.code !== 'ESRCH') throw error; }
 
     const termDeadline = Date.now() + sigtermWaitMs;
@@ -245,7 +276,7 @@ export async function evictUnresponsiveOwnerLocked(authority, oldMarker, options
     if (liveness === 'alive') {
       // Anti-PID-recycling re-verification right before SIGKILL.
       if (ownerLiveness(freshMarker.value, authority.frame, authority.observe) === 'alive') {
-        try { killProcess(targetPid, 'SIGKILL'); }
+        try { killProcess(targetPid, 'SIGKILL'); signal = 'SIGKILL'; }
         catch (error) { if (error?.code !== 'ESRCH') throw error; }
       }
       const killDeadline = Date.now() + sigkillWaitMs;
@@ -278,10 +309,11 @@ export async function evictUnresponsiveOwnerLocked(authority, oldMarker, options
       latestControl
     );
   }
-  process.stderr.write(
-    `h2a central: evicted unresponsive owner pid=${targetPid} generation=${freshMarker.value.generation}\n`
-  );
-  return { evicted: true, pid: targetPid, generation: freshMarker.value.generation };
+  const evictionLine =
+    `h2a central: evicted unresponsive owner pid=${targetPid} generation=${freshMarker.value.generation} signal=${signal}\n`;
+  recordEvictionLog(logPath, evictionLine);
+  process.stderr.write(evictionLine);
+  return { evicted: true, pid: targetPid, generation: freshMarker.value.generation, signal };
 }
 
 export function currentIdentity() {
@@ -456,7 +488,10 @@ export async function admitGeneration(authority, ready, afterPublish = (_publica
         if (probe.status === 'starting') throw new Error('startup_reserved');
         if (probe.status === 'unknown') throw new Error('owner_liveness_unknown');
         if (probe.status === 'unresponsive') {
-          const evicted = await evictUnresponsiveOwnerLocked(authority, old, { ...options.evictionOptions, alreadyProbed: true });
+          const evicted = await evictUnresponsiveOwnerLocked(authority, old, {
+            ...options.evictionOptions,
+            alreadyProbed: true
+          });
           if (!evicted.evicted) {
             if (evicted.reason === 'healthy') throw new Error('owner_alive');
             if (evicted.reason === 'generation_changed') {
