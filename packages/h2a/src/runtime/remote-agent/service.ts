@@ -10,22 +10,41 @@
  * 5. Disk exclusion read/write (`exclusions.ts`)
  */
 
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeSync
+} from "node:fs";
 import { join } from "node:path";
+
+import { syncDirectory } from "../identity/durable.js";
 
 import {
   isRemoteControlEnabled,
   isRemoteControlKilledByEnv,
   REMOTE_CONTROL_DISABLED_MESSAGE
 } from "./flag.js";
-import {
-  clearSessionExcluded,
-  clearSessionExcludedAsync,
-  setSessionExcluded,
-  setSessionExcludedAsync,
-  validateSessionTarget
-} from "./exclusions.js";
+import { validateSessionTarget, type ExclusionsLocationOptions } from "./exclusions.js";
 import { readLinkStatusFile, writeLinkStatusFile, type TrunkLinkRefusal, type TrunkLinkStatus } from "./trunk-client.js";
+import { readShareAllowlist, revokeAllShareOptIns, setShareOptIn } from "./share-allowlist.js";
+import { revokeSessionShare } from "./share-revocation.js";
+import {
+  disableRemoteControlServing,
+  readRemoteControlServingState
+} from "./serving-state.js";
+import {
+  defaultListNativeInventoryForRemote,
+  type RemoteNativeInventory,
+  type RemoteNativeInventoryReader
+} from "./catalogue-watch.js";
 
 export const REMOTE_CONTROL_VERBS = [
   "enrol",
@@ -71,17 +90,47 @@ export function remoteControlKillFlagFile(root: string): string {
   return join(root, "remote-control", "kill");
 }
 
+/**
+ * Durably write one private JSON document: a fresh `0600` temp file, `fsync` on
+ * the file, an atomic `rename` over the target, then `fsync` on the directory
+ * so the replacement itself survives a crash (BRIEF r4 §9.2). Any step that
+ * fails throws; the caller decides whether that is fail-closed.
+ */
+function writeDurablePrivateJson(dir: string, file: string, payload: unknown): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmp = join(dir, `.tmp-${process.pid}-${randomBytes(6).toString("hex")}.json`);
+  const body = Buffer.from(`${JSON.stringify(payload)}\n`, "utf8");
+  const fd = openSync(tmp, "wx", 0o600);
+  try {
+    try {
+      let offset = 0;
+      while (offset < body.length) {
+        const n = writeSync(fd, body, offset, body.length - offset);
+        if (n <= 0) throw Object.assign(new Error("short write on kill flag"), { code: "ENOSPC" });
+        offset += n;
+      }
+      chmodSync(tmp, 0o600);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmp, file);
+    syncDirectory(dir);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
+
 export function setRemoteControlKillFlag(root: string): string {
   const dir = join(root, "remote-control");
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = join(dir, "kill");
-  writeFileSync(file, JSON.stringify({ at: new Date().toISOString() }) + "\n", { mode: 0o600 });
-  try {
-    chmodSync(file, 0o600);
-  } catch {
-    // mode already requested at write
-  }
+  writeDurablePrivateJson(dir, file, { at: new Date().toISOString() });
   return file;
+}
+
+/** A kill flag that could not be made durable: the caller must stay closed. */
+export class RemoteControlKillNotDurable extends Error {
+  readonly code = "durable-flag-unconfirmed" as const;
 }
 
 export function readRemoteControlKillFlag(root: string): { readonly kill: boolean; readonly at?: string } {
@@ -95,11 +144,120 @@ export function readRemoteControlKillFlag(root: string): { readonly kill: boolea
   }
 }
 
+/** The explicit wire answer a kill may send, and only on a confirmed commit. */
+export interface RemoteControlKillBye {
+  readonly t: "bye";
+  readonly ch: 0;
+  readonly reason: "killed";
+}
+
+export type RemoteControlDurableKillResult =
+  | {
+      readonly ok: true;
+      readonly flagWritten: true;
+      readonly denyConfirmed: true;
+      readonly revoked: number;
+      readonly bye: RemoteControlKillBye;
+      /**
+       * Always `true` on this branch: the bye is built only after the durable
+       * flag and the deny state were both read back. The field exists so a
+       * caller cannot mistake the order for an assumption.
+       */
+      readonly byeAfterFlagAndDeny: true;
+    }
+  | {
+      readonly ok: false;
+      readonly flagWritten: false;
+      readonly reason: "durable-flag-unconfirmed";
+      readonly message: string;
+    }
+  | {
+      readonly ok: false;
+      readonly flagWritten: true;
+      readonly denyConfirmed: false;
+      readonly revoked: 0;
+      readonly reason: "deny-unconfirmed";
+      readonly message: string;
+    };
+
+/**
+ * The kill sequence of BRIEF r4 §9: fence and commit the durable flag, revoke
+ * every share, and answer the explicit `bye` only when both are confirmed.
+ *
+ * On this function's own authority the bye is a LOCAL decision -- the caller
+ * (the trunk client) hands it to the live connection. A failure at either step
+ * returns `ok: false` with no `bye`: the workstation stays fail-closed rather
+ * than claiming a shutdown it could not persist or enforce.
+ */
+export function remoteControlDurableKill(
+  root: string,
+  options: ExclusionsLocationOptions,
+  _wiring: { readonly namespace?: string } = {}
+): RemoteControlDurableKillResult {
+  let flagWritten = false;
+  try {
+    setRemoteControlKillFlag(root);
+    // Read back: a flag this process cannot observe is not a durable flag.
+    flagWritten = readRemoteControlKillFlag(root).kill;
+  } catch (err) {
+    return {
+      ok: false,
+      flagWritten: false,
+      reason: "durable-flag-unconfirmed",
+      message: `durable-flag-unconfirmed: ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    };
+  }
+  if (!flagWritten) {
+    return {
+      ok: false,
+      flagWritten: false,
+      reason: "durable-flag-unconfirmed",
+      message: "durable-flag-unconfirmed: the kill flag did not survive the read-back"
+    };
+  }
+
+  const revoked = revokeAllShareOptIns(options);
+  if (!revoked.ok) {
+    return {
+      ok: false,
+      flagWritten: true,
+      denyConfirmed: false,
+      revoked: 0,
+      reason: "deny-unconfirmed",
+      message: `deny-unconfirmed: ${revoked.message}`
+    };
+  }
+  // Re-read the deny: the store is the enforcement, so "revoked" must be
+  // observable, not merely reported by the write it just performed.
+  const after = readShareAllowlist(options);
+  if (!after.ok || after.file.entries.length !== 0) {
+    return {
+      ok: false,
+      flagWritten: true,
+      denyConfirmed: false,
+      revoked: 0,
+      reason: "deny-unconfirmed",
+      message: "deny-unconfirmed: the opt-in store still lists entries after the revoke"
+    };
+  }
+
+  return {
+    ok: true,
+    flagWritten: true,
+    denyConfirmed: true,
+    revoked: revoked.revoked,
+    bye: { t: "bye", ch: 0, reason: "killed" },
+    byeAfterFlagAndDeny: true
+  };
+}
+
 export type RemoteControlResult =
   | {
       readonly ok: true;
       readonly verb: RemoteControlVerb;
-      readonly state: "stubbed" | "ok";
+      readonly state: "stubbed" | "ok" | "deferred";
       readonly killFlagFile?: string;
       readonly kill?: boolean;
       readonly killByEnv?: boolean;
@@ -112,6 +270,13 @@ export type RemoteControlResult =
       readonly agentRunning?: boolean;
       readonly alreadyRunning?: boolean;
       readonly revokedOptIns?: number;
+      readonly optedIn?: boolean;
+      readonly entryRemoved?: boolean;
+      readonly acked?: boolean;
+      readonly ackWaitMs?: number;
+      readonly generation?: string;
+      readonly incarnation?: string;
+      readonly enforcement?: RemoteShareEnforcement;
     }
   | { readonly ok: false; readonly verb: string; readonly reason: string; readonly message: string };
 
@@ -128,6 +293,156 @@ export interface RemoteControlRunOptions {
   readonly startAgent?: () => { readonly ok: boolean; readonly pid?: number; readonly reason?: string };
   /** `down`: stop the agent (the runner also stops the link). */
   readonly stopAgent?: (reason: string) => boolean;
+  /** `on`/`off`: the native inventory that names the exact current identity. */
+  readonly readNativeInventory?: RemoteNativeInventoryReader;
+  /** `off`: how long the verb waits for the local cleanup acknowledgement. */
+  readonly ackTimeoutMs?: number;
+}
+
+/**
+ * BRIEF r4 §6: the verb distinguishes a committed local revocation from a
+ * cleanup the workstation could not confirm.
+ */
+export type RemoteShareEnforcement = "committed" | "committed-cleanup-unconfirmed";
+
+/**
+ * The exact current native identity of one `sid`, or the refusal of the
+ * day. A restarted host, an exited PTY and an ambiguous owner all answer null.
+ */
+export async function resolveNativeShareIdentity(
+  session: string | undefined,
+  readNativeInventory: RemoteNativeInventoryReader,
+  options: ExclusionsLocationOptions & { readonly env?: Readonly<Record<string, string | undefined>> }
+): Promise<
+  | { readonly ok: true; readonly sid: string; readonly generation: string; readonly incarnation: string }
+  | { readonly ok: false; readonly reason: string; readonly message: string }
+> {
+  const { nativeCatalogueSid, isCanonicalCatalogueSid } = await import("./wire-ids.js");
+  const sid =
+    session !== undefined && isCanonicalCatalogueSid(session) ? session : nativeCatalogueSid(session ?? "");
+  let inventory: RemoteNativeInventory;
+  try {
+    inventory = await readNativeInventory({ ...(options.env !== undefined ? { env: options.env } : {}) });
+  } catch {
+    return { ok: false, reason: "native-inventory-unavailable", message: "native inventory is unavailable" };
+  }
+  if (!inventory.complete) {
+    return { ok: false, reason: "native-inventory-unavailable", message: "native inventory is incomplete" };
+  }
+  // The catalogue sid is a digest of the native id, so the exact native
+  // session is found by digesting each candidate, never by stripping the prefix.
+  const matches = inventory.sessions.filter((s) => nativeCatalogueSid(s.id) === sid);
+  if (matches.length !== 1) {
+    return {
+      ok: false,
+      reason: "invalid-session",
+      message: `invalid-session: no single current native session answers to "${session ?? ""}"`
+    };
+  }
+  const owner = matches[0]!;
+  if (owner.status !== "running") {
+    return { ok: false, reason: "invalid-session", message: "invalid-session: the native session is not running" };
+  }
+  return { ok: true, sid, generation: owner.generation, incarnation: owner.incarnation };
+}
+
+async function remoteOff(
+  options: RemoteControlRunOptions,
+  env: Readonly<Record<string, string | undefined>>
+): Promise<RemoteControlResult> {
+  const sid = options.session;
+  if (sid === undefined) {
+    return { ok: false, verb: "off", reason: "invalid-session", message: "h2a remote off: invalid-session" };
+  }
+  const result = await revokeSessionShare({
+    root: options.root,
+    ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
+    env,
+    sid,
+    ...(options.ackTimeoutMs !== undefined ? { ackTimeoutMs: options.ackTimeoutMs } : {})
+  });
+  if (!result.ok) {
+    // A deny that could not commit is the one case with no enforcement left:
+    // latch the runner closed rather than report a revocation we do not hold.
+    try {
+      disableRemoteControlServing(options.root);
+    } catch {
+      // The latch itself failed; the caller still sees the failure below.
+    }
+    return { ok: false, verb: "off", reason: result.reason, message: `h2a remote off: ${result.message}` };
+  }
+  if (!result.acked) {
+    // BRIEF r4 §6.3: the deny is committed, the cleanup is not confirmed. The
+    // marker is the deny the NEXT operation meets, so a lost channel cannot
+    // keep serving even if the agent never answers.
+    try {
+      disableRemoteControlServing(options.root);
+    } catch (err) {
+      return {
+        ok: false,
+        verb: "off",
+        reason: "share-allowlist-unavailable",
+        message: `h2a remote off: the revocation committed but the fail-closed marker could not be written (${
+          err instanceof Error ? err.message : String(err)
+        })`
+      };
+    }
+  }
+  return {
+    ok: true,
+    verb: "off",
+    state: "ok",
+    sessionId: result.sessionId ?? sid,
+    entryRemoved: result.entryRemoved,
+    acked: result.acked,
+    ackWaitMs: result.ackWaitMs,
+    enforcement: result.acked ? "committed" : "committed-cleanup-unconfirmed"
+  };
+}
+
+async function remoteOn(
+  options: RemoteControlRunOptions,
+  env: Readonly<Record<string, string | undefined>>
+): Promise<RemoteControlResult> {
+  // A latched runner serves nothing: `on` cannot re-enable it, only a fresh
+  // interactive `up` after verified native denial can.
+  const serving = readRemoteControlServingState(options.root);
+  if (!serving.serving) {
+    return {
+      ok: false,
+      verb: "on",
+      reason: "serving-disabled",
+      message:
+        "h2a remote on: serving-disabled (a revocation left cleanup unconfirmed; run a fresh interactive `h2a remote up` after verified native denial)"
+    };
+  }
+  const readNativeInventory = options.readNativeInventory ?? defaultListNativeInventoryForRemote;
+  const identity = await resolveNativeShareIdentity(options.session, readNativeInventory, {
+    ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
+    env
+  });
+  if (!identity.ok) {
+    return { ok: false, verb: "on", reason: identity.reason, message: `h2a remote on: ${identity.message}` };
+  }
+  const opted = setShareOptIn({
+    sid: identity.sid,
+    hostGeneration: identity.generation,
+    incarnation: identity.incarnation,
+    ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
+    env
+  });
+  if (!opted.ok) {
+    return { ok: false, verb: "on", reason: opted.reason, message: `h2a remote on: ${opted.message}` };
+  }
+  return {
+    ok: true,
+    verb: "on",
+    state: "ok",
+    sessionId: identity.sid,
+    generation: identity.generation,
+    incarnation: identity.incarnation,
+    optedIn: true
+  };
 }
 
 /**
@@ -176,32 +491,14 @@ export function runRemoteControlVerb(
         message: `h2a remote ${verb}: invalid-session (exactly one non-empty session target is required)`
       };
     }
-    const mutation =
-      verb === "off"
-        ? setSessionExcluded(options.session, {
-            root: options.root,
-            configDir: options.configDir,
-            env
-          })
-        : clearSessionExcluded(options.session, {
-            root: options.root,
-            configDir: options.configDir,
-            env
-          });
-    if (!mutation.ok) {
-      return {
-        ok: false,
-        verb,
-        reason: mutation.reason,
-        message: `h2a remote ${verb}: ${mutation.message}`
-      };
-    }
+    // Both verbs need an await: `on` reads the native inventory, `off` waits
+    // for the local cleanup acknowledgement. Answering `ok` here would report
+    // a revocation that never happened.
     return {
-      ok: true,
+      ok: false,
       verb,
-      state: "ok",
-      sessionId: mutation.sessionId,
-      excluded: mutation.excluded
+      reason: "async-required",
+      message: `h2a remote ${verb}: runRemoteControlVerbAsync is required`
     };
   }
   if (verb === "kill") {
@@ -224,6 +521,11 @@ export function runRemoteControlVerb(
     }
     if (verb === "down") {
       options.stopAgent?.(reason);
+      // `down` executes the global revoke path for every entry.
+      revokeAllShareOptIns({
+        ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
+        env
+      });
     }
     writeLinkStatusFile(options.root, { state: "stopped", reason, updatedAt: Date.now() });
     return { ok: true, verb, state: "ok", agentRunning: started !== undefined };
@@ -289,31 +591,5 @@ export async function runRemoteControlVerbAsync(
       message: `h2a remote ${verb}: invalid-session (exactly one non-empty session target is required)`
     };
   }
-  const mutation =
-    verb === "off"
-      ? await setSessionExcludedAsync(options.session, {
-          root: options.root,
-          configDir: options.configDir,
-          env
-        })
-      : await clearSessionExcludedAsync(options.session, {
-          root: options.root,
-          configDir: options.configDir,
-          env
-        });
-  if (!mutation.ok) {
-    return {
-      ok: false,
-      verb,
-      reason: mutation.reason,
-      message: `h2a remote ${verb}: ${mutation.message}`
-    };
-  }
-  return {
-    ok: true,
-    verb,
-    state: "ok",
-    sessionId: mutation.sessionId,
-    excluded: mutation.excluded
-  };
+  return verb === "off" ? remoteOff(options, env) : remoteOn(options, env);
 }

@@ -148,3 +148,21 @@ export function parseAuthorityIds(raw: unknown): AuthorityIdsParseResult {
     }
   };
 }
+
+/**
+ * The r4 authority block a `ready` record carries (BRIEF §4 "Required `ready`
+ * fields", §7 "generation-authority deadline"). `stateGeneration` names the
+ * generation whose deadline is `stateExpiresAtMs`; both deadlines are absolute
+ * epoch milliseconds, and the earliest of them wins.
+ */
+export interface TrunkReadyAuthority extends RemoteRunnerAuthorityIds {
+  readonly stateGeneration: string;
+  readonly authorityExpiresAtMs: number;
+  readonly stateExpiresAtMs: number;
+}
+
+/** The absolute bounds the workstation serves under. */
+export interface AuthorityDeadlines {
+  readonly authorityExpiresAtMs: number;
+  readonly stateExpiresAtMs: number;
+}

@@ -86,6 +86,7 @@ test("RA-1 opt-in: default-deny, exact triple match, exclusions still deny", () 
       "hostGeneration",
       "incarnation",
       "optedInAt",
+      "shareRevision",
       "sid"
     ]);
 
