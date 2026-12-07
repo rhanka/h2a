@@ -548,6 +548,19 @@ test('FA-H1: CLI focus check validates without mutation, enforces R2-R6/bounds, 
   })
 })
 
+test('the build payload sits at the head of the body the bundle reads', () => isolated((root) => {
+  const input = join(root, 'dossier.json'), frag = join(root, 'fragment.html')
+  writeFileSync(input, JSON.stringify(fixture()))
+  assert.equal(run(root, 'build', input, '-o', frag, '--target', 'artifact').status, 0)
+  const fragment = readFileSync(frag, 'utf8')
+  // The renderer's bundle reads `[data-focus-document]` synchronously, so the payload must come
+  // right after the stylesheet's newline — never appended after the mount it has to feed.
+  const payload = fragment.match(/<script type="application\/json" data-focus-document>[\s\S]*?<\/script>/)[0]
+  const bodyStart = fragment.indexOf('</style>') + '</style>'.length + '\n'.length
+  assert.equal(fragment.slice(bodyStart, bodyStart + payload.length), payload)
+  assert.ok(fragment.indexOf(payload) < fragment.indexOf('id="app"'))
+}))
+
 test('artifact target emits a shell-safe fragment without document shell or CSP meta', () => isolated((root) => {
   const doc = fixture()
   const input = join(root, 'dossier.json'), full = join(root, 'full.html'), frag = join(root, 'fragment.html')
@@ -1057,6 +1070,23 @@ test('the kit drawings are byte-identical to the DS renderDossierDiagramSvg', as
     for (const state of ['expandedSvg', 'foldedSvg']) assert.equal(actual[variant][state], expected[variant][state], `${variant}.${state}`)
   }
 })
+
+test('artifact fragment keeps the Focus build provenance inside the body it publishes', () => isolated((root) => {
+  const doc = fixture()
+  const input = join(root, 'dossier.json'), frag = join(root, 'fragment.html')
+  writeFileSync(input, JSON.stringify(doc))
+  assert.equal(run(root, 'build', input, '-o', frag, '--target', 'artifact').status, 0)
+  const fragment = readFileSync(frag, 'utf8')
+  const markers = fragment.match(/<script type="application\/json" data-focus-document>/g) ?? []
+  assert.equal(markers.length, 1, 'exactly one provenance payload, so the page reads one document')
+  const payloadText = fragment.match(/<script type="application\/json" data-focus-document>([\s\S]*?)<\/script>/)[1]
+  const payload = JSON.parse(payloadText)
+  assert.equal(payload.target, 'artifact')
+  assert.equal(payload.build.rendererVersion, JSON.parse(readFileSync(join(kit, 'renderer-manifest.json'), 'utf8')).rendererVersion)
+  assert.match(payload.build.documentDigest, /^sha256:[0-9a-f]{64}$/)
+  assert.ok(payloadText.length > 0)
+  assert.ok(fragment.length > 200_000)
+}))
 
 test('diagramGeometryDiagnostics guard refuses a narrow drawing whose card escapes its zone or viewBox (412 px check)', async () => {
   const { diagramGeometryDiagnostics, checkDiagramGeometry, FocusDiagramGateError, OWNER_NARROW_CHECK_WIDTH } = await import('../focus-kit/diagram-views.mjs')
