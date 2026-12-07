@@ -1135,13 +1135,19 @@ function bootAwareStoppedByOwner(
   currentBootId: string | undefined,
 ): boolean {
   if (!entry) return false;
-  const authenticated = !stopPostureFromAnotherBoot(entry, currentBootId);
-  if (entry.restorePolicy === "manual" && authenticated) return true;
+  if (stopPostureFromAnotherBoot(entry, currentBootId)) return false;
   const st = entry.stopIntent?.state;
-  if (st === "pending") return true;
-  // `effect.unknown` means "we signalled it and could not observe the result".
-  // After a reboot that observation is gone for good, so the stop stands.
-  return st === "effect.unknown" && authenticated;
+  if (st === "pending" || st === "effect.unknown") return true;
+  if (entry.restorePolicy !== "manual") return false;
+  // On a boot-stamped row (written by a version where every explicit `h2a stop`
+  // records a `stopIntent`), a bare `restorePolicy: "manual"` without an active
+  // `stopIntent` is not an owner stop: an OOM/kill in the same boot must read
+  // as interrupted, not "arrêt manuel". Unstamped legacy rows keep the old rule.
+  const hasBootStamp = isWellFormedBootId(entry.bootId) || isWellFormedBootId(entry.pgidBootId);
+  if (hasBootStamp) {
+    return st !== undefined && st !== "effect.reconciled";
+  }
+  return true;
 }
 
 /**
@@ -1683,6 +1689,7 @@ function exactStopTargets(
   entries: readonly RegistryEntry[],
   target: Pick<OwnerStopTarget, "id" | "managedName" | "convId" | "kind">,
   mode: "write" | "read" = "read",
+  currentBootId: string | undefined = readBootId(),
 ): {
   readonly matched: Set<RegistryEntry>;
   readonly convIds: Set<string>;
@@ -1745,7 +1752,7 @@ function exactStopTargets(
     const canonicalConvLessStopMatch =
       mode === "read" &&
       rowConv === undefined &&
-      isEntryStoppedByOwner(e) &&
+      bootAwareStoppedByOwner(e, currentBootId) &&
       entryMatchesCanonicalSlugs(e, targetSlugs);
     if (exactManaged || exactId || exactShortId || canonicalConvLessStopMatch) {
       matched.add(e);
@@ -1951,8 +1958,8 @@ export function isConversationStoppedByOwner(
   target: { convId?: string; id?: string; managedName?: string },
   opts: { readonly currentBootId?: string | undefined } = {},
 ): { stoppedByOwner: boolean; revision: number; stopIntentState?: OwnerStopEffectState } {
-  const { matched } = exactStopTargets(entries, target);
   const currentBootId = opts.currentBootId ?? readBootId();
+  const { matched } = exactStopTargets(entries, target, "read", currentBootId);
   let stoppedByOwner = false;
   let revision = 0;
   let stopIntentState: OwnerStopEffectState | undefined;
@@ -2010,7 +2017,8 @@ export function checkOwnerStopUnderLock(
       return { state: "unknown", reason: raw.reason };
     }
     const entries = raw.rows.filter(isRegistryEntry);
-    const { matched } = exactStopTargets(entries, target);
+    const currentBootId = opts.bootId ?? readBootId();
+    const { matched } = exactStopTargets(entries, target, "read", currentBootId);
     let stoppedByOwner = false;
     let revision = 0;
     let stopIntentState: OwnerStopEffectState | undefined;
@@ -2023,7 +2031,7 @@ export function checkOwnerStopUnderLock(
       if (typeof e.stopIntent?.revision === "number" && e.stopIntent.revision > revision) {
         revision = e.stopIntent.revision;
       }
-      if (isEntryStoppedByOwner(e)) {
+      if (bootAwareStoppedByOwner(e, currentBootId)) {
         stoppedByOwner = true;
         if (e.stopIntent?.state !== undefined && stopIntentState !== "effect.unknown") {
           stopIntentState = e.stopIntent.state;

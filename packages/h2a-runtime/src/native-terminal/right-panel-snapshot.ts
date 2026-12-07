@@ -2010,8 +2010,9 @@ export function resolveLocalSnapshotPartition(args: {
       }));
     }
     if (args.registryEntries !== undefined) {
+      const currentBootId = readBootId();
       const stopSummary = args.registryEntries
-        .filter((e) => isEntryStoppedByOwner(e) || e.restorePolicyRevision !== undefined)
+        .filter((e) => isEntryStoppedByOwner(e, { currentBootId }) || e.restorePolicyRevision !== undefined)
         .map((e) => `${e.id}:${e.convId ?? ""}:${e.restorePolicy ?? ""}:${e.restorePolicyRevision ?? 0}:${e.stopIntent?.state ?? ""}`)
         .sort();
       h.update(JSON.stringify(stopSummary));
@@ -2751,8 +2752,9 @@ function stationRestorableFromPlan(args: {
   liveManagedNames?: ReadonlySet<string>;
   /** Registry entries used to surface `effect.unknown` stop outcomes (`ARCH.md §1 L3.1`). */
   registryEntries?: readonly RegistryEntry[];
+  currentBootId?: string | undefined;
 }): Map<string, RightPanelRestorableRow[]> {
-  const { layoutCfg, plan, hostView, forceGateway, liveManagedNames, registryEntries } = args;
+  const { layoutCfg, plan, hostView, forceGateway, liveManagedNames, registryEntries, currentBootId } = args;
   const launchOpts = forceGateway ? { forceGateway } : {};
   const closedGroupKeys = new Set<string>();
   const groupKeyByTitle = new Map<string, string>();
@@ -2947,13 +2949,17 @@ function stationRestorableFromPlan(args: {
     if (reason === "stopped-by-owner" && registryEntries !== undefined) {
       const convId = classification.session?.sid;
       const registryId = classification.session?.registryId;
-      const stopMatch = isConversationStoppedByOwner(registryEntries, {
-        ...(convId !== undefined ? { convId } : {}),
-        ...(registryId !== undefined ? { id: registryId } : {}),
-        ...(classification.session?.managedName !== undefined
-          ? { managedName: classification.session.managedName }
-          : {}),
-      });
+      const stopMatch = isConversationStoppedByOwner(
+        registryEntries,
+        {
+          ...(convId !== undefined ? { convId } : {}),
+          ...(registryId !== undefined ? { id: registryId } : {}),
+          ...(classification.session?.managedName !== undefined
+            ? { managedName: classification.session.managedName }
+            : {}),
+        },
+        { currentBootId },
+      );
       if (stopMatch.stopIntentState === "effect.unknown") stopOutcome = "effect.unknown";
     }
     push(groupKeyOfProject(classification.project), {
@@ -4620,6 +4626,7 @@ export async function buildLiveRightPanelSnapshot(
           hostView,
           registryEntries,
           ...(opts.forceGateway !== undefined ? { forceGateway: opts.forceGateway } : {}),
+          currentBootId,
         }),
       };
     };
@@ -4845,7 +4852,7 @@ export async function buildLiveRightPanelSnapshot(
         let stoppedPins = 0;
         let activePins = 0;
         for (const pin of pins) {
-          if (isConversationStoppedByOwner(registryEntries, { convId: pin.convId }).stoppedByOwner) {
+          if (isConversationStoppedByOwner(registryEntries, { convId: pin.convId }, { currentBootId }).stoppedByOwner) {
             stoppedPins += 1;
           }
           if (liveConvIdSet.has(pin.convId)) {
