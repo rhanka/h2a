@@ -22,7 +22,7 @@ import {
   writePresence,
   writePresenceAsync
 } from "../local-files/presence.js";
-import { withoutLockOwnership } from "../handover/mutation.js";
+import { MutationLockUnavailableError, withoutLockOwnership } from "../handover/mutation.js";
 
 /**
  * One heartbeat attempt, reported to `SessionRegistryOptions.touchAttempted`.
@@ -283,7 +283,7 @@ export class SessionRegistry {
         // failure that never reached that point is recorded here, so one failed
         // attempt stays one failed attempt.
         if ((error as { heartbeatRecorded?: boolean })?.heartbeatRecorded) return;
-        this.recordAttempt(entry, { sessionId, lock: "unknown", ok: false });
+        this.recordAttempt(entry, { sessionId, lock: "unknown", ok: false }, error);
         try { this.onHeartbeatError?.(error); } catch { /* diagnostic only */ }
       });
   }
@@ -299,7 +299,7 @@ export class SessionRegistry {
    * the count never restarts at 1 after the first line — that would put one
    * line per tick back on the central's stderr.
    */
-  private recordAttempt(entry: SessionEntry, attempt: HeartbeatAttempt): void {
+  private recordAttempt(entry: SessionEntry, attempt: HeartbeatAttempt, error?: unknown): void {
     if (attempt.ok) {
       const failures = entry.lockFailures ?? 0;
       entry.lockFailures = 0;
@@ -317,10 +317,27 @@ export class SessionRegistry {
       entry.nextAttemptAt = Date.now() + waitMs;
       const coalesced = (entry.suppressedSinceReport ?? 0) + 1;
       entry.suppressedSinceReport = 0;
+      const err = error as { code?: unknown; message?: unknown } | undefined;
+      const isLockUnavailable =
+        error instanceof MutationLockUnavailableError || err?.code === "mutation_lock_unavailable";
+      const code = isLockUnavailable
+        ? "mutation_lock_unavailable"
+        : typeof err?.code === "string" && err.code.length > 0
+          ? err.code
+          : error instanceof Error && error.message.length > 0
+            ? error.message
+            : "heartbeat_failed";
+      const message = isLockUnavailable
+        ? "mutation_lock_unavailable"
+        : error instanceof Error && error.message.length > 0
+          ? error.message
+          : typeof err?.message === "string" && err.message.length > 0
+            ? err.message
+            : String(error ?? code);
       const report: HeartbeatFailureReport = {
         sessionId: attempt.sessionId,
-        code: "mutation_lock_unavailable",
-        message: "mutation_lock_unavailable",
+        code,
+        message,
         suppressed: coalesced,
         windowMs: Math.round(waitMs)
       };
@@ -533,9 +550,9 @@ export class SessionRegistry {
           ...(nextName ? { name: nextName } : {})
         }, attemptOptions);
       } catch (error) {
-        // A refused lock leaves the row untouched, so nothing was refreshed and
-        // the attempt must count as a failure — not as a quiet store.
-        this.recordAttempt(entry, { sessionId, lock: refused.lock ?? "presence", ok: false });
+        // A refused lock or write error leaves the row untouched, so nothing
+        // was refreshed and the attempt must count as a failure.
+        this.recordAttempt(entry, { sessionId, lock: refused.lock, ok: false }, error);
         throw Object.assign(error instanceof Error ? error : new Error(String(error)), { heartbeatRecorded: true });
       }
       if (!updated) {
