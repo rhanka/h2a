@@ -34,6 +34,16 @@ import { getActiveMcpTrace } from "./phase-trace.js";
 export const MCP_IDENTITY_TIMEOUT_MS = 20_000;
 
 /**
+ * How long a cancelled identity worker gets to leave on its own before it is
+ * TOLD to. Cancellation is cooperative — a worker must finish the transaction
+ * it already entered so its `finally` releases `identity/.lock` — so the signal
+ * comes after the grace, never instead of it. The grace stays well inside the
+ * parent's own deadline: the slot it frees is the live-worker bound, and an
+ * operator waiting on a wedged worker must not wait for the next deadline too.
+ */
+export const WORKER_CANCEL_GRACE_MS = 2_000;
+
+/**
  * Minimum wall-clock gap between identity attempts after a TRANSIENT failure. A stuck
  * attempt (a dead / contended / expired lock surfaces as identity_timeout) latches
  * identity_failed; a later tool call re-attempts, but at most one attempt per this
@@ -254,6 +264,8 @@ export interface CreateIdentityControllerOptions<P = unknown> {
   readonly log?: (line: string) => void;
   /** Test seam: fork a worker child. Production uses the real fork below. */
   readonly spawnWorker?: (request: McpIdentityRequest, budgetMs: number, context?: IdentityWorkerContext) => IdentityWorkerHandle;
+  /** Test seam: grace window (ms) after IPC `cancel` before SIGTERM. Defaults to WORKER_CANCEL_GRACE_MS. */
+  readonly workerCancelGraceMs?: number;
   /** Test seam: monotonic clock in ns. Defaults to process.hrtime.bigint. */
   readonly nowNs?: () => bigint;
   /** Test seam: deadline in ms. Defaults to MCP_IDENTITY_TIMEOUT_MS. */
@@ -285,6 +297,14 @@ export interface IdentityWorkerHandle {
   onError(cb: (cause: IdentityFailureCode, message: string, diagnostic?: IdentityLockDiagnostic) => void): void;
   /** Fires when the child exits WITHOUT having produced a result. */
   onExitWithoutResult(cb: () => void): void;
+  /**
+   * Fires once the child has ACTUALLY exited — after its stdio and IPC are
+   * drained. This is the only event that proves the process is gone, so it is
+   * the only one that may give a gate slot back: the slot bounds LIVE workers,
+   * and a deadline reaches the child as nothing more than a cooperative IPC
+   * `cancel`. A double that never exits never reports this.
+   */
+  onClosed?(cb: () => void): void;
   cancel(reason: string): void;
 }
 export interface IdentityWorkerContext { attemptId: string; diagnosticKey: string; deadlineNs?:string; }
@@ -421,31 +441,53 @@ export function forkIdentityWorker(
   request: McpIdentityRequest,
   budgetMs: number,
   log?: (line: string) => void,
-  context?: IdentityWorkerContext
+  context?: IdentityWorkerContext,
+  options?: { cancelGraceMs?: number; workerModuleUrl?: URL }
 ): IdentityWorkerHandle {
   const capturedEnv: NodeJS.ProcessEnv = { ...process.env, ...(request.providerEnv ?? {}) };
+  const cancelGraceMs = options?.cancelGraceMs ?? WORKER_CANCEL_GRACE_MS;
+  const workerModuleUrl = options?.workerModuleUrl ?? new URL("../identity/worker.js", import.meta.url);
   let child: ChildProcess | undefined;
   let resolvedCb: ((identity: ResolvedIdentityMessage) => void) | undefined;
   let errorCb: ((cause: IdentityFailureCode, message: string, diagnostic?: IdentityLockDiagnostic) => void) | undefined;
   let observationCb: ((observation: IdentityContentionObservation) => void) | undefined;
   let phaseCb: ((phase: IdentityPhase) => void) | undefined;
   let exitCb: (() => void) | undefined;
+  let closedCb: (() => void) | undefined;
   let sawResult = false;
   let started = false;
+  let closed = false;
+  let closedNotified = false;
+  let graceTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const markClosed = (): void => {
+    closed = true;
+    if (graceTimer) {
+      clearTimeout(graceTimer);
+      graceTimer = undefined;
+    }
+  };
+  const notifyClosed = (): void => {
+    markClosed();
+    if (closedNotified) return;
+    closedNotified = true;
+    closedCb?.();
+  };
 
   const ensureStarted = (): void => {
     if (started) return;
     started = true;
     try {
-      child = fork(new URL("../identity/worker.js", import.meta.url), [], {
+      child = fork(workerModuleUrl, [], {
         cwd: request.cwd,
         env: capturedEnv,
         stdio: ["ignore", "ignore", "pipe", "ipc"]
       });
     } catch (err) {
-      queueMicrotask(() =>
-        errorCb?.("identity_worker_failed", err instanceof Error ? err.message : String(err))
-      );
+      queueMicrotask(() => {
+        errorCb?.("identity_worker_failed", err instanceof Error ? err.message : String(err));
+        notifyClosed();
+      });
       return;
     }
     // Forward the worker's stderr LINE BY LINE so a `h2a.mcp.phase …` trace span
@@ -486,14 +528,22 @@ export function forkIdentityWorker(
       // on its own, and the `close` handler below reports the missing result.
     });
     child.on("error", (err) => {
-      if (sawResult) return;
-      errorCb?.("identity_worker_failed", err instanceof Error ? err.message : String(err));
+      if (!sawResult) {
+        errorCb?.("identity_worker_failed", err instanceof Error ? err.message : String(err));
+      }
+      // If spawn itself failed asynchronously, no child process exists and
+      // 'close' may never fire: free the gate slot instead of leaking it.
+      if (child?.pid === undefined) notifyClosed();
     });
     // 'exit' can be emitted while the child's last IPC message is still queued
     // on the channel; 'close' fires only after stdio and IPC are drained, so a
-    // result sent just before exiting is never misread as a missing result.
+    // result sent just before exiting is never misread as a missing result — and
+    // it is the only proof the PROCESS is gone, which is what a gate slot is
+    // held for.
     child.on("close", () => {
+      markClosed();
       if (!sawResult) exitCb?.();
+      notifyClosed();
     });
     try {
       // Correlate the worker's L0 spans to THIS attempt's trace (same attemptId,
@@ -526,12 +576,38 @@ export function forkIdentityWorker(
     onExitWithoutResult(cb) {
       exitCb = cb;
     },
+    onClosed(cb) {
+      closedCb = cb;
+      if (closed && !closedNotified) {
+        closedNotified = true;
+        queueMicrotask(() => cb());
+      }
+    },
     cancel(reason) {
+      if (closed) return;
       try {
         child?.send({ kind: "cancel", reason });
       } catch {
         /* channel already gone; the child's own finally releases its lock */
       }
+      // Cancellation is COOPERATIVE: the worker stops before its next transaction
+      // and its `finally` releases the locks, which is what keeps a binding
+      // half-written from being left behind. A worker that cannot reach that
+      // point — one wedged in a synchronous critical section — would otherwise
+      // outlive the cancel forever, and the caller holds its slot for nothing.
+      // So the grace above is a TERMINATION, not a second wait: after it, the pid
+      // is told to go.
+      if (closed || child === undefined) return;
+      graceTimer ??= setTimeout(() => {
+        graceTimer = undefined;
+        if (closed) return;
+        try {
+          child?.kill("SIGTERM");
+        } catch {
+          /* already gone: the close handler is what the caller waits for */
+        }
+      }, cancelGraceMs);
+      graceTimer.unref?.();
     }
   };
 }
@@ -552,7 +628,14 @@ export function createIdentityController<P = unknown>(
   const nowNs = options.nowNs ?? process.hrtime.bigint;
   const spawnWorker =
     options.spawnWorker ??
-    ((req, budget, context) => forkIdentityWorker(req, budget, options.log, context));
+    ((req, budget, context) =>
+      forkIdentityWorker(
+        req,
+        budget,
+        options.log,
+        context,
+        options.workerCancelGraceMs !== undefined ? { cancelGraceMs: options.workerCancelGraceMs } : undefined
+      ));
   const diagnosticKey = randomBytes(32).toString('hex');
   let lastObservation: IdentityContentionObservation | undefined;
   let phase: IdentityPhase = 'worker';
@@ -583,14 +666,15 @@ export function createIdentityController<P = unknown>(
   // Monotonic timestamp of the last transient failure, for the retry min-interval gate.
   let failedAtNs = 0n;
   const gate = options.workerGate ?? createIdentityWorkerGate();
-  // The gate slot this controller holds, if any. `held` is the attempt that took
-  // it, so a superseded attempt can never free the slot of the attempt that
-  // replaced it, and a release is never applied twice.
-  let held: { attempt: string; release: () => void } | undefined;
-  const releaseOf = (attempt: string): void => {
-    if (!held || held.attempt !== attempt) return;
-    const release = held.release;
-    held = undefined;
+  // Fallback gate-slot ownership for legacy test doubles that do not implement
+  // `onClosed`. Real workers (and close-aware doubles) NEVER use this: their
+  // slot stays held until `worker.onClosed` proves the child process has exited,
+  // even after an identity timeout, failure, cancel, or retry.
+  let heldFallback: { attempt: string; release: () => void } | undefined;
+  const releaseFallbackOf = (attempt: string): void => {
+    if (!heldFallback || heldFallback.attempt !== attempt) return;
+    const release = heldFallback.release;
+    heldFallback = undefined;
     release();
   };
 
@@ -606,7 +690,9 @@ export function createIdentityController<P = unknown>(
   const fail = (cause: IdentityFailureCode, message: string, reported?: IdentityLockDiagnostic): void => {
     if (terminal || cancelled) return;
     terminal = true;
-    releaseOf(attemptId);
+    // Real workers hold their gate slot until `close` proves the process is
+    // gone; only doubles without `onClosed` release here.
+    releaseFallbackOf(attemptId);
     preparation.abort();
     clearTimer();
     failedAtNs = nowNs();
@@ -732,7 +818,7 @@ export function createIdentityController<P = unknown>(
       // parent timer; if activation itself fails, `activate` rolls its own partial
       // work back before returning `{ok:false}`.
       terminal = true;
-      releaseOf(thisAttempt);
+      releaseFallbackOf(thisAttempt);
       clearTimer();
       liveSigner = result.signer;
       state = {
@@ -805,10 +891,10 @@ export function createIdentityController<P = unknown>(
    * Take a slot from the per-central gate, then fork. The fork happens in the
    * SAME turn whenever a slot is free (so a worker double is still subscribed to
    * synchronously by `beginAttempt`'s caller); only a request that has to QUEUE
-   * is resumed later, once a slot frees. The slot is released exactly once, by
-   * whichever comes first: a result or an error, an "exited without result", a
-   * cancel, or the deadline. A request whose attachment went away while it
-   * waited never forks at all.
+   * is resumed later, once a slot frees. For real workers (any handle providing
+   * `onClosed`), the slot is released ONLY once the child has actually exited —
+   * never early on a 20 s timeout or cancel — so the gate bounds LIVE worker
+   * processes. A request whose attachment went away while it waited never forks.
    */
   function launchWorker(thisAttempt: string): void {
     // Synchronous admission when a slot is free: the caller of `beginAttempt`
@@ -817,8 +903,7 @@ export function createIdentityController<P = unknown>(
     // central's bound holds across every controller sharing this gate.
     const immediate = gate.tryAcquire();
     if (immediate) {
-      takeSlot(thisAttempt, immediate);
-      forkAttempt(thisAttempt);
+      forkAttempt(thisAttempt, immediate);
       return;
     }
     void gate.acquire({
@@ -828,29 +913,38 @@ export function createIdentityController<P = unknown>(
       // Superseded, cancelled or timed out while it waited: hand the slot back at
       // once instead of forking for a request nobody is waiting for any more.
       if (cancelled || terminal || attemptId !== thisAttempt) { run.release("abandoned"); return; }
-      takeSlot(thisAttempt, run);
-      forkAttempt(thisAttempt);
+      forkAttempt(thisAttempt, run);
     });
   }
 
-  /** Record that `thisAttempt` now owns a slot; `releaseOf` frees it exactly once. */
-  function takeSlot(thisAttempt: string, run: IdentityWorkerRun): void {
-    // A superseded attempt can still be admitted after we already moved on: its
-    // slot must go back at once rather than be held by an attempt that is gone.
+  function forkAttempt(thisAttempt: string, run: IdentityWorkerRun): void {
     if (cancelled || terminal || attemptId !== thisAttempt) {
       run.release("abandoned");
       return;
     }
-    // A retry admits its own slot before the previous attempt's is released (the
-    // old worker may still be winding down): one live slot per controller, so
-    // the one it no longer needs goes back HERE, not when `releaseOf` runs.
-    held?.release();
-    held = { attempt: thisAttempt, release: () => run.release("resolved") };
-  }
-
-  function forkAttempt(thisAttempt: string): void {
-    worker = spawnWorker(options.request, Math.max(0,timeoutMs-elapsedMs()), {attemptId,diagnosticKey,deadlineNs:(startedNs+BigInt(Math.floor(timeoutMs))*1_000_000n).toString()});
-    worker.onPhase?.(value => {
+    let spawned: IdentityWorkerHandle;
+    try {
+      spawned = spawnWorker(options.request, Math.max(0,timeoutMs-elapsedMs()), {attemptId: thisAttempt,diagnosticKey,deadlineNs:(startedNs+BigInt(Math.floor(timeoutMs))*1_000_000n).toString()});
+    } catch (err) {
+      run.release("failed");
+      if (attemptId === thisAttempt) {
+        fail("identity_worker_failed", err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+    worker = spawned;
+    let slotOutcome: "resolved" | "failed" | "cancelled" | "abandoned" = "resolved";
+    const releaseSlot = (): void => run.release(slotOutcome);
+    if (typeof spawned.onClosed === "function") {
+      // Bound the slot to THIS worker's actual exit (`close`), wired BEFORE
+      // `onResolved` starts the fork so no close event can ever be missed.
+      spawned.onClosed(releaseSlot);
+    } else {
+      // Legacy test double without `onClosed`: release when the attempt settles.
+      heldFallback?.release();
+      heldFallback = { attempt: thisAttempt, release: releaseSlot };
+    }
+    spawned.onPhase?.(value => {
       if (terminal || cancelled || attemptId !== thisAttempt) return;
       if (value !== 'registry_lock_wait' && value !== 'fence_wait' && value !== 'worker') return;
       // A return to `worker` (e.g. an uncontended registry acquisition on a
@@ -866,7 +960,7 @@ export function createIdentityController<P = unknown>(
         failedBlockerBytes = undefined;
       }
     });
-    worker.onObservation?.(observation => {
+    spawned.onObservation?.(observation => {
       if (terminal || cancelled || attemptId !== thisAttempt || observation.attemptId !== thisAttempt || !Number.isSafeInteger(observation.sequence)
         || observation.sequence <= (lastObservation?.sequence ?? 0)) return;
       if (lastObservation && (lastObservation.stabilityKey !== observation.stabilityKey || lastObservation.diagnostic.reasonCode !== observation.diagnostic.reasonCode)) observationStable=false;
@@ -877,15 +971,17 @@ export function createIdentityController<P = unknown>(
           .finally(()=>{changeCheckPending=false;});
       }
     });
-    worker.onError((cause, message, diagnostic) => {
+    spawned.onError((cause, message, diagnostic) => {
+      slotOutcome = "failed";
       if (attemptId === thisAttempt) fail(cause, message, diagnostic);
     });
-    worker.onExitWithoutResult(() => {
+    spawned.onExitWithoutResult(() => {
+      slotOutcome = "failed";
       if (attemptId === thisAttempt) {
         fail("identity_worker_failed", "identity worker exited without a result");
       }
     });
-    worker.onResolved((identity) => {
+    spawned.onResolved((identity) => {
       if (attemptId === thisAttempt) onResolved(identity);
     });
   };
@@ -956,7 +1052,7 @@ export function createIdentityController<P = unknown>(
     },
     cancel(reason): void {
       cancelled = true;
-      releaseOf(attemptId);
+      releaseFallbackOf(attemptId);
       preparation.abort();
       clearTimer();
       try {
