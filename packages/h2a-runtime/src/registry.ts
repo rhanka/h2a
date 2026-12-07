@@ -2108,12 +2108,25 @@ function applyEnroll(
     entry.pid = pid;
     // Stamp the pid's identity on the same write: a bare pid cannot be told
     // apart from a recycled one, and the single-writer guard then has nothing
-    // to prove a live AGENT with. A REUSED pid (same number, new anchors on an
-    // already-recorded one) is re-stamped, never trusted from the old row.
-    const startTime = readProcessStartTime(pid);
-    const bootId = readBootId();
-    if (startTime !== undefined) entry.pidStartTime = startTime;
-    if (bootId !== undefined) entry.pidBootId = bootId;
+    // to prove a live AGENT with.
+    //
+    // ONLY for a pid the caller SUPPLIES. A re-enroll that names no pid (a hook
+    // event, a rename) inherits `prev.pid` and must inherit its anchors too: the
+    // process behind that pid may be gone, and reading /proc for it NOW would
+    // drop the stored start-time (unreadable) while stamping the CURRENT boot —
+    // turning "written under another boot, or by a process that is no longer
+    // there" into an unprovable row, or into a proof of a recycled pid.
+    if (input.pid !== undefined) {
+      const startTime = readProcessStartTime(input.pid);
+      const bootId = readBootId();
+      if (startTime !== undefined) entry.pidStartTime = startTime;
+      if (bootId !== undefined) entry.pidBootId = bootId;
+    } else {
+      const prevStartTime = prev?.pidStartTime;
+      const prevBootId = prev?.pidBootId;
+      if (prevStartTime !== undefined) entry.pidStartTime = prevStartTime;
+      if (prevBootId !== undefined) entry.pidBootId = prevBootId;
+    }
   }
   entry.sessionClass = input.sessionClass;
   const delegationOrigin = input.delegationOrigin ?? prev?.delegationOrigin;
@@ -2517,7 +2530,7 @@ function processIsTool(
  * nothing and yields "unknown" — the caller then keeps the host probe, so a
  * reader without /proc (macOS, tests) never loses a writer it used to see.
  */
-function recordedAgentLiveness(
+export function recordedAgentLiveness(
   e: RegistryEntry,
   opts: LivenessOpts,
 ): true | false | "unknown" | "unrecorded" {
