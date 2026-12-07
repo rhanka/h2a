@@ -27,7 +27,7 @@ import {
 import { conductorFor } from "../dist/runtime/governance/conductor.js";
 import { reassertAttachment } from "../dist/runtime/governance/reassert.js";
 import { SessionRegistry } from "../dist/runtime/mcp/sessions.js";
-import { durableWorkspaceId } from "../dist/runtime/identity/workspace-id.js";
+import { computeDurableWorkspaceId } from "../dist/runtime/identity/workspace-id.js";
 import { canonicalAddress } from "../dist/runtime/local-files/index.js";
 import { listPresence, readPresence, writePresence } from "../dist/runtime/local-files/presence.js";
 import { localStorePaths, presenceFile } from "../dist/runtime/local-files/paths.js";
@@ -45,7 +45,13 @@ function fixture(t) {
   const bus = join(root, "bus", ".h2a");
   const session = new SessionRegistry(bus, { autoHeartbeat: false });
   t.after(() => session.closeAll());
-  return { root, bus, workspace: root, workspaceId: durableWorkspaceId(root), session };
+  // Deterministic fixture id: the pure derivation over fixed inputs keeps the
+  // production `ws:<hex>` shape with no live `git` call, so the id resolves
+  // identically inside the D16 sandbox (where the outer checkout is unreadable
+  // to git) and outside it.
+  const workspaceId = computeDurableWorkspaceId("ci-705-bridge-reregister-fixture", "");
+  assert.match(workspaceId, /^ws:[a-f0-9]{64}$/);
+  return { root, bus, workspace: root, workspaceId, session };
 }
 
 /** Open a session the way the bridge does, attributed to the workspace. */
