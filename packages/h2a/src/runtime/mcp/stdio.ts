@@ -89,6 +89,15 @@ export interface RunMcpStdioOptions {
   participant?: import('../handover/participants.js').AttachmentParticipant;
   /** True when hosted inside the machine-local central daemon (enforces 0 spawnSync). */
   centralAttachment?: boolean;
+  /**
+   * The AGENT's own pid, resolved by the bridge that knows it (the central
+   * attachment passes the shim process identity). Auto-open stamps it instead
+   * of `process.pid`, which behind a central would be the CENTRAL's pid.
+   * Absent in standalone mode, where this process IS the agent sidecar.
+   */
+  agentPid?: number;
+  /** Agent process start-time (conv-guard epoch) matching `agentPid`, when known. */
+  agentStartTime?: number;
   /** Captured launch environment, never the daemon's environment. */
   sessionEnv?: NodeJS.ProcessEnv;
   /** Internal transport adapter seam; does not change the MCP tool contract. */
@@ -598,7 +607,13 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
         stderr.write(`h2a mcp-serve: presence heartbeat failed; ${detail}\n`);
       },
       ...(heartbeatIntervalMs !== undefined ? { heartbeatIntervalMs } : {}),
-      ...(expiryMs !== undefined ? { expiryMs } : {})
+      ...(expiryMs !== undefined ? { expiryMs } : {}),
+      // Tool-call opens (`h2a_session_open` without `pid`) stamp the agent
+      // pid the bridge resolved — never this process, which behind a central
+      // would be the central's pid. With no agent pid known the registry
+      // refuses pid-less opens instead of naming the wrong owner.
+      ...(options.agentPid !== undefined ? { defaultPid: options.agentPid } : {}),
+      ...(options.centralAttachment && options.agentPid === undefined ? { requireExplicitPid: true } : {})
     },
     notifications: {
       onError: (error) => stderr.write(`h2a mcp-serve: notification scan failed; retrying next tick: ${error instanceof Error ? error.message : String(error)}\n`),
@@ -849,16 +864,33 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     };
   }
 
+  // The pid the auto-opened presence names: the agent's own. Standalone the
+  // sidecar IS agent-side so `process.pid` is right; behind a central it
+  // would be the CENTRAL's pid (the original bug), so the bridge-resolved
+  // `agentPid` is stamped instead — and when no agent pid is known the pid is
+  // omitted so the registry refuses (`session_pid_required`) rather than
+  // naming the wrong owner.
+  function autoOpenPid(): number | undefined {
+    if (options.agentPid !== undefined) return options.agentPid;
+    return options.centralAttachment ? undefined : process.pid;
+  }
+  function autoOpenStartTime(): number | undefined {
+    return options.agentStartTime;
+  }
   function openAutoOpenSession(cfg: AutoOpenConfig): string {
     const delegatorTmuxSession = currentTmuxSessionForSidecar(sessionEnv);
     const lc = sidecarLaunchContext(cfg, delegatorTmuxSession);
     const binding = autoOpenWorkspaceBinding(cfg);
+    const pid = autoOpenPid();
+    const startTime = autoOpenStartTime();
     const opened = server.sessions.open({
       ...sessionOpenRequest({
         instance: cfg.instance,
         ...(cfg.host !== undefined ? { host: cfg.host } : {}),
         ...(cfg.workspace !== undefined ? { workspace: cfg.workspace } : {}),
         ...(cfg.name !== undefined ? { name: cfg.name } : {}),
+        ...(pid !== undefined ? { pid } : {}),
+        ...(startTime !== undefined ? { startTime } : {}),
         interests: {
           scopes: [...(cfg.scopes ?? ["scope:default"])],
           negotiations: []
@@ -904,12 +936,16 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
   async function openAutoOpenSessionAsync(cfg: AutoOpenConfig): Promise<string> {
     const delegatorTmuxSession = await currentTmuxSessionForSidecarAsync(sessionEnv);
     const lc = sidecarLaunchContext(cfg, delegatorTmuxSession);
+    const pid = autoOpenPid();
+    const startTime = autoOpenStartTime();
     const opened = await server.sessions.openAsync({
       ...sessionOpenRequest({
         instance: cfg.instance,
         ...(cfg.host !== undefined ? { host: cfg.host } : {}),
         ...(cfg.workspace !== undefined ? { workspace: cfg.workspace } : {}),
         ...(cfg.name !== undefined ? { name: cfg.name } : {}),
+        ...(pid !== undefined ? { pid } : {}),
+        ...(startTime !== undefined ? { startTime } : {}),
         interests: {
           scopes: [...(cfg.scopes ?? ["scope:default"])],
           negotiations: []
