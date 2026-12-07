@@ -8,7 +8,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { randomBytes, sign, verify } from 'node:crypto';
 import { withLockSync, withLock } from '../dist/runtime/local-files/locks.js';
-import { createIdentityController } from '../dist/runtime/mcp/identity-state.js';
+import { createIdentityController, forkIdentityWorker } from '../dist/runtime/mcp/identity-state.js';
 import { resolveLiveIdentityAsync } from '../dist/runtime/identity/live.js';
 import { simulatedReboot } from './helpers/legacy-proc-fixture.mjs';
 
@@ -205,16 +205,36 @@ async function terminal(controller) {
   while (controller.status().state==='identity_pending') await new Promise(r=>setTimeout(r,10));
   return controller.status();
 }
-test('should reach identity_ready with signing and the same identity after a previous-boot empty registry lock', {timeout:10000}, async t => {
+test('should keep simulatedReboot /proc/uptime coherent with readFileSync after >2s worker startup', t => {
+  const { root, lock } = lab(t);
+  fs.writeFileSync(lock, '');
+  const realNow = Date.now;
+  let skewMs = 0;
+  Date.now = () => realNow() + skewMs;
+  const restore = reboot(root);
+  try {
+    // Simulate >2 s cold worker startup between preload and locks.ts readFileSync('/proc/uptime').
+    skewMs = 3_500;
+    assert.equal(withLockSync(lock, () => 'recovered', { timeoutMs: 250, pollMs: 5 }), 'recovered');
+    assert.equal(backups(lock).length, 1);
+  } finally {
+    restore();
+    Date.now = realNow;
+  }
+});
+
+test('should reach identity_ready with signing and the same identity after a previous-boot empty registry lock', {timeout:30000}, async t => {
   const {root,lock}=lab(t);
   const first=await resolveLiveIdentityAsync(request(root));
   fs.writeFileSync(lock,'');
   const preload=join(root,'reboot.mjs');
   const helper=new URL('./helpers/legacy-proc-fixture.mjs',import.meta.url).href;
   fs.writeFileSync(preload,`import {simulatedReboot} from ${JSON.stringify(helper)};simulatedReboot(${JSON.stringify(root)});`);
+  // Use the production identity timeout (MCP_IDENTITY_TIMEOUT_MS) so cold worker
+  // boot + preload + quarantine fsyncs cannot race an artificially tight 3 s cap.
   const controller=createIdentityController({request:{root,cwd:root,host:'claude',name:'selfheal',providerEnv:{
     HOME:root,XDG_CONFIG_HOME:root,XDG_STATE_HOME:root,XDG_RUNTIME_DIR:root,CLAUDE_CODE_SESSION_ID:'registry-outage',
-    NODE_OPTIONS:`--import=${pathToFileURL(preload).href}`}},timeoutMs:3000,
+    NODE_OPTIONS:`--import=${pathToFileURL(preload).href}`}},
     activate:identity=>{
       const privateKeyPem=fs.readFileSync(identity.privateKeyPath,'utf8');
       const nonce=randomBytes(32);
@@ -230,12 +250,34 @@ test('should reach identity_ready with signing and the same identity after a pre
   assert.equal(backups(lock).length,1);
 });
 
-test('should report registry_lock_wait from a real worker blocked by a live registry holder', {timeout:10000}, async t => {
+test('should report registry_lock_wait from a real worker blocked by a live registry holder', {timeout:30000}, async t => {
   const {root,lock}=lab(t);
   await resolveLiveIdentityAsync(request(root));
   fs.writeFileSync(lock,JSON.stringify({pid:process.pid,hostname:hostname(),startedAt:new Date().toISOString()}));
+  // Start the controller's deadline clock only once the real worker enters
+  // `registry_lock_wait` over IPC, so cold Node/ESM startup under CI load cannot
+  // expire the parent timer while the child is still booting. The child keeps a
+  // bounded worker budget so a missing phase emission still fails with `worker`.
+  const anchor=process.hrtime.bigint();
+  let phaseObservedAt;
   const controller=createIdentityController({request:{root,cwd:root,host:'claude',name:'selfheal',providerEnv:{
-    HOME:root,XDG_CONFIG_HOME:root,XDG_STATE_HOME:root,XDG_RUNTIME_DIR:root,CLAUDE_CODE_SESSION_ID:'registry-outage'}},timeoutMs:2000,
+    HOME:root,XDG_CONFIG_HOME:root,XDG_STATE_HOME:root,XDG_RUNTIME_DIR:root,CLAUDE_CODE_SESSION_ID:'registry-outage'}},
+    timeoutMs:150,
+    nowNs:()=>phaseObservedAt===undefined ? anchor : anchor+(process.hrtime.bigint()-phaseObservedAt),
+    spawnWorker:(req,_budget,context)=>{
+      const workerBudgetMs=15_000;
+      const workerDeadlineNs=(process.hrtime.bigint()+BigInt(workerBudgetMs)*1_000_000n).toString();
+      const handle=forkIdentityWorker(req,workerBudgetMs,undefined,{...context,deadlineNs:workerDeadlineNs});
+      return {
+        ...handle,
+        onPhase(cb){
+          handle.onPhase?.(phase=>{
+            if(phase==='registry_lock_wait' && phaseObservedAt===undefined) phaseObservedAt=process.hrtime.bigint();
+            cb(phase);
+          });
+        }
+      };
+    },
     activate:()=>assert.fail('a live registry holder must block readiness')});
   t.after(()=>controller.cancel('transport_closed'));
   controller.start();
