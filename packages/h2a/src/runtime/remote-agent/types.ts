@@ -83,6 +83,19 @@ export interface TrunkReadyRecord extends TrunkEnvelope {
   readonly bindNonce: string;
   readonly syncGeneration: number;
   readonly stateSync: "full";
+  /**
+   * Generation authority this link is served under (BRIEF §4). Every
+   * generation is a canonical decimal string, and `authorityExpiresAtMs` is an
+   * absolute server-time deadline in epoch milliseconds: the workstation must
+   * refuse a `ready` that omits them rather than assume a permissive default.
+   */
+  readonly brokerGeneration?: string;
+  readonly bootId?: string;
+  readonly stateGeneration?: string;
+  readonly trunkId?: string;
+  readonly authorityExpiresAtMs?: number;
+  /** v1 hard deadline of the session, epoch milliseconds. */
+  readonly hardExpiresAt?: number;
 }
 
 export interface StateBeginRecord extends TrunkEnvelope {
@@ -535,6 +548,18 @@ function isFiniteNumber(v: unknown): v is number {
   return typeof v === "number" && Number.isFinite(v);
 }
 
+const CANONICAL_DECIMAL = /^(?:0|[1-9][0-9]*)$/;
+
+/** Wire generations are canonical decimal strings, never JSON numbers. */
+function isGenerationField(v: unknown): v is string {
+  return typeof v === "string" && CANONICAL_DECIMAL.test(v);
+}
+
+/** Absolute deadlines are epoch milliseconds; `0` is never a deadline. */
+function isDeadlineMs(v: unknown): v is number {
+  return typeof v === "number" && Number.isSafeInteger(v) && v > 0;
+}
+
 function isStringArray(v: unknown): v is readonly string[] {
   return Array.isArray(v) && v.every((x) => typeof x === "string");
 }
@@ -612,13 +637,22 @@ export function isTrunkRecord(value: unknown): value is TrunkRecord {
         isNonEmptyString(rec["signature"])
       );
     case "ready":
+      // BRIEF §4: the generation authority is part of the record's shape. A
+      // `ready` that omits it is not a usable record, so it is rejected at
+      // framing rather than half-read and defaulted later.
       return (
         ch === 0 &&
         isSafePosInt(rec["linkGeneration"]) &&
         isIsoUtc24(rec["serverTime"]) &&
         isBase64Url22(rec["bindNonce"]) &&
         isSafePosInt(rec["syncGeneration"]) &&
-        rec["stateSync"] === "full"
+        rec["stateSync"] === "full" &&
+        isGenerationField(rec["brokerGeneration"]) &&
+        isGenerationField(rec["bootId"]) &&
+        isGenerationField(rec["stateGeneration"]) &&
+        isGenerationField(rec["trunkId"]) &&
+        isDeadlineMs(rec["authorityExpiresAtMs"]) &&
+        isDeadlineMs(rec["hardExpiresAt"])
       );
     case "state.begin":
       return (

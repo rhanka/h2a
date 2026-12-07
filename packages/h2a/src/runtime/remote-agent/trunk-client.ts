@@ -22,6 +22,8 @@ import { join } from "node:path";
 import { LockTimeoutError, withLockSync } from "../local-files/locks.js";
 import { planCatalogueUpdate, type CatalogueProjection } from "./catalogue-plan.js";
 import { isRemoteControlEnabled, isRemoteControlKilledByEnv } from "./flag.js";
+import { parseReadyGenerationAuthority, type GenerationAuthority } from "./generation-authority.js";
+import { publishRunnerAuthority, type RunnerAuthorityStoreOptions } from "./runner-authority.js";
 import { loadNodeKey, type NodeKeyOptions } from "./node-key.js";
 import { readRemoteControlKillFlag, setRemoteControlKillFlag } from "./service.js";
 import {
@@ -274,6 +276,11 @@ export interface TrunkClientOptions {
     readonly outageMs?: number;
   }) => void;
   readonly protocolVersions?: readonly number[];
+  /**
+   * Where the durable runner authority lives (BRIEF §8). Defaults to the plain
+   * `root`/`env` pair, which is what `remote up` uses.
+   */
+  readonly authorityStore?: RunnerAuthorityStoreOptions;
 }
 
 export function linkStatusFilePath(root: string): string {
@@ -425,9 +432,15 @@ interface ActiveConnectionState {
   earlyOutboundQueue: Uint8Array[];
   closed: boolean;
   phase: "awaiting-hello" | "awaiting-ready" | "syncing" | "ready";
+  /** Server-time reading of the last `hello`/`ready`, epoch milliseconds. */
+  serverTimeMs: number;
+  /** Local instant at which `serverTimeMs` was read; null before any stamp. */
+  serverTimeAnchorMs: number | null;
   expectedInboundSeq: number;
   outboundSeq: number;
   linkGeneration?: number;
+  /** The generation authority `ready` bound this link to (BRIEF §4). */
+  authority: GenerationAuthority | null;
   loadedPrivateKeyPem: string;
   credit: TrunkCreditManager;
   activeChannels: Set<number>;
@@ -689,8 +702,11 @@ export class TrunkClient {
       earlyOutboundQueue: [],
       closed: false,
       phase: "awaiting-hello",
+      serverTimeMs: this.#opts.clock.now(),
+      serverTimeAnchorMs: null,
       expectedInboundSeq: 1,
       outboundSeq: 0,
+      authority: null,
       loadedPrivateKeyPem: keyResult.privateKeyPem,
       credit: new TrunkCreditManager(),
       activeChannels: new Set(),
@@ -754,6 +770,10 @@ export class TrunkClient {
       return false;
     }
     const nextSeq = conn.outboundSeq + 1;
+    // `partial` may carry an `s` (a prepared record, or a caller that copied a
+    // wire template): the stream counter is owned by the connection, so it
+    // always overwrites the caller's value. Keeping it at the end is what makes
+    // `s` the dispatch sequence the peer validates, never a record's own field.
     const record = {
       ...partial,
       v: TRUNK_PROTOCOL_VERSION,
@@ -869,6 +889,11 @@ export class TrunkClient {
       return;
     }
     const clientTime = this.#opts.clock.now();
+    // The `ready` deadlines are stamped in SERVER time, so the first moment we
+    // read the server's clock is the anchor for the whole connection: a
+    // handshake that takes three seconds is three seconds of the authority
+    // consumed, never three seconds granted.
+    this.#readServerClock(conn, hello.serverTime);
     const authPayload: TrunkAuthPayload = {
       nonce: hello.nonce,
       meshId: hello.meshId,
@@ -926,6 +951,29 @@ export class TrunkClient {
   }
 
   #handleReady(conn: ActiveConnectionState, ready: TrunkReadyRecord): void {
+    // BRIEF §4: a `ready` is only usable if it names the generation authority
+    // it serves under and that authority is still live in SERVER time. There is
+    // no permissive fallback: a broker that omits the fields cannot authorize
+    // effects on this workstation, so the link closes instead of running
+    // unbounded.
+    const parse = parseReadyGenerationAuthority(ready, this.#serverNowMs(conn));
+    if (!parse.ok) {
+      this.#closeProtocolError(conn, parse.reason);
+      return;
+    }
+    this.#readServerClock(conn, ready.serverTime);
+    conn.authority = parse.authority;
+    // The durable authority lane A checks at the native boundary must speak the
+    // same identity this link was just bound to; until `ready` arrives the
+    // runner record only carries the pending placeholder.
+    publishRunnerAuthority({
+      ...this.#opts.authorityStore,
+      brokerGeneration: parse.authority.brokerGeneration,
+      bootId: parse.authority.bootId,
+      trunkId: parse.authority.trunkId,
+      authorityExpiresAtMs: Math.min(parse.authority.authorityExpiresAtMs, parse.hardExpiresAtMs),
+      now: () => this.#opts.clock.now()
+    });
     conn.credit = new TrunkCreditManager({
       maxWindowRecords: MAX_CREDIT_WINDOW_RECORDS,
       maxWindowBytes: MAX_CREDIT_WINDOW_BYTES
@@ -974,6 +1022,37 @@ export class TrunkClient {
     });
     this.#startLiveTimers(conn);
     this.#armSyncDeadline(conn);
+  }
+
+  /**
+   * The server's clock, as this connection currently reads it (BRIEF §4, §7).
+   *
+   * `serverTimeAnchorMs` holds the LOCAL instant at which the last server
+   * stamp was read, next to `serverTimeMs` which holds what the server said
+   * then. The
+   * server time is therefore assumed to advance at the same rate as the local
+   * clock, and a handshake that spends three seconds in flight consumes three
+   * seconds of the authority instead of granting them: the workstation cannot
+   * be made to believe it has more time than the broker left it.
+   *
+   * Before any server stamp has been read there is nothing to extrapolate from,
+   * so the local clock is the best available estimate.
+   */
+  #serverNowMs(conn: ActiveConnectionState): number {
+    if (conn.serverTimeAnchorMs === null) return this.#opts.clock.now();
+    return conn.serverTimeMs + Math.max(0, this.#opts.clock.now() - conn.serverTimeAnchorMs);
+  }
+
+  /**
+   * Record a server timestamp the broker just sent and re-anchor the
+   * connection on it. `hello` carries epoch milliseconds and `ready` an
+   * ISO-8601 UTC string, so both shapes are accepted; an unreadable stamp
+   * leaves the previous reading in place rather than inventing one.
+   */
+  #readServerClock(conn: ActiveConnectionState, serverTime: number | string): void {
+    const parsed = typeof serverTime === "number" ? serverTime : Date.parse(serverTime);
+    conn.serverTimeAnchorMs = this.#opts.clock.now();
+    if (Number.isFinite(parsed)) conn.serverTimeMs = parsed;
   }
 
   #armSyncDeadline(conn: ActiveConnectionState): void {
