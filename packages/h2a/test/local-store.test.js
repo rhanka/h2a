@@ -231,3 +231,63 @@ test("findInstance incrementally reads appended registry rows without re-reading
   assert.deepEqual(store.findInstance("inst:rewritten")?.roles, ["PRINCIPAL"]);
   assert.deepEqual(store.findInstance("inst:rewritten")?.scopes, ["scope:expanded-longer-value"]);
 });
+
+test("listInstances serves repeat calls from the instance index and only re-reads on a real change", (t) => {
+  const root = freshRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const store = createLocalStore({ root });
+  const makeReg = (id) => ({
+    id,
+    instance: id,
+    roles: ["AGENTS"],
+    scopes: ["scope:default"],
+    capabilities: [],
+    endpoints: [],
+    publicKeys: [],
+    acceptedPolicies: [],
+    createdAt: "2026-05-18T00:00:00.000Z"
+  });
+  // Production-sized registry (44k lines / 30 MB): the fixture keeps the shape,
+  // a 20k-line log, so a per-call full parse is measurable by read count.
+  writeFileSync(
+    store.paths.instances,
+    Array.from({ length: 20000 }, (_, i) => JSON.stringify(makeReg(`inst:${i}`))).join("\n") + "\n",
+    "utf8"
+  );
+
+  const originalRead = fs.readFileSync;
+  let fullReads = 0;
+  t.mock.method(fs, "readFileSync", function (p, ...args) {
+    if (p === store.paths.instances) fullReads++;
+    return Reflect.apply(originalRead, this, [p, ...args]);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+
+  const first = store.listInstances();
+  assert.equal(first.length, 20000);
+  assert.equal(fullReads, 1, "the first call warms the index from the registry");
+  for (let i = 0; i < 5; i++) store.listInstances();
+  assert.equal(fullReads, 1, `unchanged registry must be parsed once, got ${fullReads} full reads`);
+
+  // An external append is visible on the very next call, without a full re-read.
+  appendFileSync(store.paths.instances, JSON.stringify(makeReg("inst:appended")) + "\n", "utf8");
+  const afterAppend = store.listInstances();
+  assert.equal(afterAppend.length, 20001);
+  assert.equal(afterAppend.at(-1)?.id, "inst:appended");
+  assert.equal(fullReads, 1, "an append is tailed, not re-parsed");
+  assert.equal(store.listInstances().length, 20001);
+
+  // A rewrite (truncation + replacement) invalidates the cached prefix.
+  writeFileSync(store.paths.instances, JSON.stringify(makeReg("inst:rewritten")) + "\n", "utf8");
+  const afterRewrite = store.listInstances();
+  assert.deepEqual(afterRewrite.map((r) => r.id), ["inst:rewritten"]);
+  assert.equal(fullReads, 2, "a rewrite falls back to one authoritative re-read");
+
+  // The returned array is a copy: callers cannot corrupt the cached view.
+  afterRewrite.length = 0;
+  assert.deepEqual(store.listInstances().map((r) => r.id), ["inst:rewritten"]);
+});
