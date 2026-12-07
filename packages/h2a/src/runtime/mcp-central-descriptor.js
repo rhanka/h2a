@@ -2666,4 +2666,4 @@ export const embeddedTools = [
     }
   }
 ];
-export const embeddedPackageVersion = "0.98.12-rc.16";
+export const embeddedPackageVersion = "0.98.12-rc.17";
