@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 const script = fileURLToPath(new URL("../hooks/deny-non-focus-publish.mjs", import.meta.url));
+const { MAX_PAGE_BYTES } = await import(new URL("../hooks/focus-provenance.mjs", import.meta.url));
 const bin = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
 const kit = fileURLToPath(new URL("../focus-kit/", import.meta.url));
 
@@ -104,6 +105,37 @@ test("a version rewrite that carries no full page is refused instead of skipped"
     assert.equal(denied.status, 2, JSON.stringify(payload));
     assert.match(denied.stderr, /Blocked artifact publish/);
   }
+});
+
+test("a page named by a relative path is refused", (t) => {
+  const root = sandbox(t);
+  writeFileSync(join(root, "fragment.html"), focusFragment);
+  const denied = spawnSync(process.execPath, [script], {
+    cwd: root,
+    input: JSON.stringify({ tool_name: "mcp__claude-artifacts__publish_files", tool_input: { files: [{ path: "fragment.html", as: "index.html" }] } }),
+    encoding: "utf8",
+  });
+  assert.equal(denied.status, 2);
+  assert.match(denied.stderr, /cannot be read \(no absolute path given\)/);
+});
+
+test("a large built page is read whole instead of being cut at a head ceiling", (t) => {
+  const root = sandbox(t);
+  // An evidence annex pushing the provenance payload past 2 MiB: only a full read keeps its
+  // closing tag reachable, and the build stays publishable.
+  const annex = `{"annex":"${"x".repeat(3 * 1024 * 1024)}"}`;
+  const cut = focusFragment.lastIndexOf("}");
+  const large = `${focusFragment.slice(0, cut)},"annexNote":${JSON.stringify(annex)}${focusFragment.slice(cut)}`;
+  assert.ok(large.length > 2 * 1024 * 1024);
+  const page = join(root, "large.html");
+  writeFileSync(page, large);
+  assert.equal(invoke("mcp__claude-artifacts__publish_files", { files: [{ path: page, as: "index.html" }] }).status, 0);
+  // Past the explicit ceiling the page is refused with a clear reason, never truncated.
+  const huge = join(root, "huge.html");
+  writeFileSync(huge, `${focusFragment}${" ".repeat(MAX_PAGE_BYTES)}`);
+  const denied = invoke("mcp__claude-artifacts__publish_files", { files: [{ path: huge, as: "index.html" }] });
+  assert.equal(denied.status, 2);
+  assert.match(denied.stderr, /cannot be read \(file too large/);
 });
 
 test("an unsigned index.html in a publish batch is refused even beside a built page", (t) => {
