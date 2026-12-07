@@ -13,6 +13,7 @@ const props = defineProps({ proseLimits: Object, document: { type: Object, requi
 const dossier = computed(() => props.document);
 const dark = ref(matchMedia('(prefers-color-scheme: dark)').matches);
 const selections = reactive(new Map());
+const comments = reactive(new Map());
 const evidencePanel = ref(null), glossary = ref(null);
 const questions = computed(() => dossier.value.sections.filter(s => s.kind === 'question'));
 const sections = computed(() => preparePresentation(dossier.value, props.proseLimits).sections);
@@ -23,7 +24,10 @@ const recommended = (set, option) => questions.value.find(q => q.id === set.ques
 const codes = computed(() => decisionCodes(questions.value));
 const questionHeading = section => { const code = codes.value[questions.value.findIndex(q => q.id === section.id)]; return section.question.startsWith(`${code} · `) ? section.question : `${code} ·${section.question}`; };
 const optionIndex = (set, option) => optionSets.value.filter(s => s.questionId === set.questionId).flatMap(s => s.options).findIndex(o => o.id === option.id);
-const response = computed(() => responseLine(questions.value, optionSets.value, selections));
+const response = computed(() => responseLine(questions.value, optionSets.value, selections, comments));
+const commentCode = section => codes.value[questions.value.findIndex(q => q.id === section.questionId)];
+const lastOptionSet = section => optionSets.value.findLast(s => s.questionId === section.questionId)?.id === section.id;
+const pendingComment = section => Boolean(comments.get(section.questionId)?.trim()) && !selections.get(section.questionId);
 const responseText = ref(null), copyStatus = ref('');
 async function copyResponse() {
   try { await navigator.clipboard.writeText(response.value); copyStatus.value = 'Copié.'; }
@@ -78,6 +82,15 @@ onUnmounted(() => window.removeEventListener('hashchange', revealTerm));
               </button>
             </div>
             <p v-if="mode !== 'report'" class="selection" aria-live="polite">{{ selections.get(section.questionId) ? `Sélection locale : ${optionLabel(section.questionId, selections.get(section.questionId))}. Communiquez ce choix au présentateur pour l’enregistrer.` : 'Sélectionnez une option pour préparer votre réponse.' }}</p>
+            <template v-if="mode !== 'report' && lastOptionSet(section)">
+              <label class="response-comment">Commentaire pour {{ commentCode(section) }} (facultatif)
+                <textarea :id="`comment-${section.questionId}`" rows="2" maxlength="600" :value="comments.get(section.questionId) ?? ''"
+                  :aria-describedby="pendingComment(section) ? `comment-${section.questionId}-pending` : undefined"
+                  placeholder="Précisez votre réponse en une phrase."
+                  @input="comments.set(section.questionId, $event.currentTarget.value)"></textarea>
+              </label>
+              <p v-if="pendingComment(section)" class="comment-pending" :id="`comment-${section.questionId}-pending`">Sélectionnez une option pour inclure ce commentaire dans la ligne copiée.</p>
+            </template>
           </template>
           <Canvas v-else-if="section.kind === 'diagram'" :section="section" :drawing="Object.hasOwn(props.diagrams, section.id) ? props.diagrams[section.id] : undefined" />
           <Card v-else-if="section.kind === 'outcome'"><h3>Conclusion proposée</h3><Prose :markdown="section.statement" /></Card>
