@@ -95,7 +95,12 @@ export async function bridgeCentralMcpStdio(options) {
   const controller = new AbortController(), work = new Set();
   let current, pendingOwner, connecting, initialized, stopped = false, writer = Promise.resolve(), queued = 0;
   let viewOrigin = { generation: null, buildId: buildInfo.buildId, profileId: `linux-${process.arch}-node${process.versions.node.split('.')[0]}` };
-  let transportState = 'CONNECTING', buffer = '', discarding = false, eventOwner;
+  // A1: an ephemeral (print/headless) host run starts LAZY — initialize and
+  // tools/list answer from the local catalogue with zero central traffic, and
+  // the first dispatch is what attaches. Memory registry tools must be admitted
+  // before they are advertised, so they stay eager.
+  const lazy = Boolean(options.attachment?.lazy) && !options.registryTools;
+  let transportState = lazy ? 'LAZY' : 'CONNECTING', buffer = '', discarding = false, eventOwner;
   let leasing = false, nextRecovery = 0, failures = 0, recoveryStarted, healthySince, unavailableReason = 'central_unavailable';
   let relaunch = { generation: null, attempts: 0 };
   // Set when the previous generation ended (or died) and the successor is the
@@ -521,7 +526,8 @@ export async function bridgeCentralMcpStdio(options) {
   const available = async () => {
     if (connecting) return connecting;
     if (current && transportState === 'READY') return current;
-    if (Date.now() < nextRecovery) throw new Error(unavailableReason);
+    // LAZY is not a degraded transport: demand (not supervision) opens it.
+    if (transportState !== 'LAZY' && Date.now() < nextRecovery) throw new Error(unavailableReason);
     return connect();
   };
   // A not_started refusal carrying a handover hint (unmanaged quiesce-and-swap)
@@ -624,7 +630,7 @@ export async function bridgeCentralMcpStdio(options) {
           if (view.state !== 'CURRENT') throw new Error('catalogue_unavailable');
           registryAdmitted = true; reply();
         }).catch(e => { error(message.id, e?.code ?? 'central_unavailable', e.message); }));
-      } else { reply(); track(connect().catch(() => {})); }
+      } else { reply(); if (!lazy) track(connect().catch(() => {})); }
       return;
     }
     if (!initialized || !registryAdmitted) { if (message.id !== undefined) error(message.id, 'initialize_required'); return; }
@@ -666,7 +672,7 @@ export async function bridgeCentralMcpStdio(options) {
   options.stdin.on('data', onData); options.stdin.once('end', stop); options.stdin.once('close', stop);
   options.signal?.addEventListener('abort', stop, { once: true }); if (options.signal?.aborted) stop();
   const supervision = setInterval(() => {
-    if (stopped || !initialized || leasing) return; leasing = true;
+    if (stopped || !initialized || leasing || transportState === 'LAZY') return; leasing = true;
     track((async () => {
       if (transportState !== 'READY') {
         if (Date.now() < nextRecovery) return;

@@ -180,6 +180,14 @@ export interface McpIdentityController {
   status(): McpIdentityStatus;
   start(): void;
   /**
+   * A1: on-demand boot for a LAZY bridge — start the (still inert) controller
+   * and resolve once the first attempt settled in `identity_ready` or
+   * `identity_failed`. Resolves immediately when identity is already ready, or
+   * when the transport was cancelled. A pending attempt is joined, never
+   * duplicated, so concurrent tool calls activate exactly once.
+   */
+  ensureReady(): Promise<McpIdentityStatus>;
+  /**
    * On-demand bounded retry from a TRANSIENT identity_failed. Returns true iff it kicked
    * a fresh attempt (state → identity_pending with a new attemptId). Returns false and
    * leaves the memoized state untouched when: the state is not a transient failure, a
@@ -445,6 +453,17 @@ export function createIdentityController<P = unknown>(
   let preparation = new AbortController();
   // Monotonic timestamp of the last transient failure, for the retry min-interval gate.
   let failedAtNs = 0n;
+  // A1: `ensureReady()` waiters — settled by the FIRST outcome (ready, failed or
+  // cancelled); a later retry never re-resolves them (a bounded retry answers a
+  // refusal, it does not hold a queued tool call open).
+  let settleWaiters: ((status: McpIdentityStatus) => void) | undefined;
+  let settled = false;
+  const settle = (): void => {
+    settled = true;
+    settleWaiters?.(state);
+    settleWaiters = undefined;
+  };
+  let readyWaiters: Promise<McpIdentityStatus> | undefined;
 
   const elapsedMs = (): number => Number((nowNs() - startedNs) / 1_000_000n);
 
@@ -502,6 +521,7 @@ export function createIdentityController<P = unknown>(
     // registry / lock spans now run in the child, off this event loop).
     getActiveMcpTrace()?.phase("identity_failed", { code: cause });
     options.log?.(`identity failed (${cause}): ${message}`);
+    settle();
     try {
       worker?.cancel("failed");
     } catch {
@@ -595,6 +615,7 @@ export function createIdentityController<P = unknown>(
       getActiveMcpTrace()?.phase("identity_ready", {
         code: liveSigner ? "signing" : "presence_only"
       });
+      settle();
       options.log?.(
         `identity ready: ${identity.instance} (signing ${liveSigner ? "available" : "unavailable"})`
       );
@@ -703,6 +724,12 @@ export function createIdentityController<P = unknown>(
       if (cancelled || state.state !== "identity_disabled") return;
       beginAttempt();
     },
+    ensureReady(): Promise<McpIdentityStatus> {
+      if (settled) return Promise.resolve(this.status());
+      readyWaiters ??= new Promise(resolve => { settleWaiters = resolve; });
+      this.start();
+      return readyWaiters;
+    },
     retry(): boolean {
       if (cancelled) return false;
       // Only a TRANSIENT failure re-attempts; permanent stays terminal, pending/ready/disabled
@@ -760,6 +787,7 @@ export function createIdentityController<P = unknown>(
       // Transport is gone: no activation may follow. Keep the last observable
       // state for any in-flight status read, but disarm the signer.
       liveSigner = undefined;
+      settle();
     },
     signer(): H2ASendSigner | undefined {
       return liveSigner;

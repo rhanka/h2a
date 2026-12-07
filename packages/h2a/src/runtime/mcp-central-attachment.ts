@@ -142,6 +142,9 @@ export function openCentralAttachment(
     sharedStore: store,
     ...(participant ? { participant } : {}),
     centralAttachment: true,
+    // A1: an ephemeral (print/headless) host run holds no session anyone can
+    // address, so it opens one only when a tool call actually needs it.
+    ...(context.lazy ? { lazyAutoOpen: true } : {}),
     // Enforce reclaim-only once an identity was actually established on a prior
     // generation. If the previous central died before identity_ready landed,
     // participants.attach() still rebaselines ownership via context.resume while
