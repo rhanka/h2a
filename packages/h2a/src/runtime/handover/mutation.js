@@ -109,19 +109,22 @@ export function mutationLock(directory, fn, options = {}) {
   }
 }
 
-async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonBlocking = false, deadline: explicitDeadline } = {}) {
+async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonBlocking = false, deadline: explicitDeadline, onLockAttempt } = {}) {
   privateDirectory(directory);
   assertLockOrder(directory, lockFile);
   const path = join(directory, lockFile);
   const store = lockOwnership.getStore();
   if (store?.has(path)) {
+    onLockAttempt?.(lockFile === '.presence.lock' ? 'presence' : 'mutation', 'taken');
     return { path, alreadyHeld: true, release() {} };
   }
   const deadline = explicitDeadline ?? (performance.now() + timeoutMs);
   const prev = localQueues.get(path);
   if (nonBlocking && prev) {
+    onLockAttempt?.(lockFile === '.presence.lock' ? 'presence' : 'mutation', 'refused');
     throw new MutationLockUnavailableError({ status: 1, signal: null });
   }
+
   let releaseTurn;
   const turn = new Promise(resolveTurn => { releaseTurn = resolveTurn; });
   const queueTail = (prev ?? Promise.resolve()).then(() => turn);
@@ -184,8 +187,13 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
       child.once('exit', (status, signal) => finish({ status, signal, error: undefined }));
     });
     if (result.status !== 0) {
+      fs.appendFileSync('/home/antoinefa/src/h2a/tmp/worktrees/identity-worker-storm/.tmp/lock-attempts.log', `refused ${lockFile} hook=${typeof onLockAttempt} status=${result.status}\n`);
+      // A refused or timed-out flock leaves the file untouched: report it, so a
+      // caller that asked for `nonBlocking` can tell contention from "no work".
+      onLockAttempt?.(lockFile === '.presence.lock' ? 'presence' : 'mutation', 'refused');
       throw new MutationLockUnavailableError(result);
     }
+    onLockAttempt?.(lockFile === '.presence.lock' ? 'presence' : 'mutation', 'taken');
     const acquiredFd = fd;
     fd = undefined;
     let closed = false;
@@ -208,12 +216,12 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
 }
 
 export async function mutationLockAsync(directory, fn, options = {}) {
-  const { timeoutMs = 5000, nonBlocking = false, lockFile = '.mutation.lock', bothLocks = false } = options;
+  const { timeoutMs = 5000, nonBlocking = false, lockFile = '.mutation.lock', bothLocks = false, onLockAttempt } = options;
   if (bothLocks) {
     const deadline = performance.now() + timeoutMs;
-    const h1 = await acquireFlockFdAsync(directory, '.mutation.lock', { timeoutMs, nonBlocking, deadline });
+    const h1 = await acquireFlockFdAsync(directory, '.mutation.lock', { timeoutMs, nonBlocking, deadline, onLockAttempt });
     try {
-      const h2 = await acquireFlockFdAsync(directory, '.presence.lock', { timeoutMs, nonBlocking, deadline });
+      const h2 = await acquireFlockFdAsync(directory, '.presence.lock', { timeoutMs, nonBlocking, deadline, onLockAttempt });
       try {
         const nextMap = new Map(lockOwnership.getStore() ?? undefined);
         nextMap.set(h1.path, Symbol('.mutation.lock'));
@@ -228,7 +236,7 @@ export async function mutationLockAsync(directory, fn, options = {}) {
       h1.release();
     }
   }
-  const h = await acquireFlockFdAsync(directory, lockFile, { timeoutMs, nonBlocking });
+  const h = await acquireFlockFdAsync(directory, lockFile, { timeoutMs, nonBlocking, onLockAttempt });
   try {
     if (h.alreadyHeld) {
       const value = fn();
@@ -261,10 +269,10 @@ function establishWriterControlBody(root, stateDirectory, directory) {
     gate: 'OPEN', handoverId: null, restriction: 'store_writer_set_unknown', closureEvidenceDigest: null }, 'writerControl').value;
 }
 
-export function establishWriterControl(root, stateDirectory) {
+export function establishWriterControl(root, stateDirectory, options = {}) {
   const directory = writerDirectory(root);
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-  return mutationLock(directory, () => establishWriterControlBody(root, stateDirectory, directory));
+  return mutationLock(directory, () => establishWriterControlBody(root, stateDirectory, directory), options);
 }
 
 export async function establishWriterControlAsync(root, stateDirectory, options = {}) {
@@ -279,9 +287,9 @@ function updateWriterControlBody(directory, changes) {
   return replaceState(path, { ...old.value, ...changes, revision: old.value.revision + 1 }, 'writerControl', old).value;
 }
 
-export function updateWriterControl(root, changes) {
+export function updateWriterControl(root, changes, options = {}) {
   const directory = writerDirectory(root);
-  return mutationLock(directory, () => updateWriterControlBody(directory, changes), { bothLocks: true });
+  return mutationLock(directory, () => updateWriterControlBody(directory, changes), { ...options, bothLocks: true });
 }
 
 export async function updateWriterControlAsync(root, changes, options = {}) {
@@ -382,13 +390,19 @@ export async function withPresenceMutationAsync(root, sessionId, instance, fn, o
     return value;
   }
   const dual = presenceNeedsDualLock(root, options);
+  // A presence write takes the presence lock, and the mutation lock too while
+  // ownership is still pending; the caller must see whichever one refuses.
+  const forward = options.onLockAttempt;
+  const observed = forward
+    ? { onLockAttempt: (lock, outcome) => forward(lock, outcome) }
+    : {};
   const lockOpts = dual
-    ? { timeoutMs: options.timeoutMs, nonBlocking: options.nonBlocking, bothLocks: true }
-    : { timeoutMs: options.timeoutMs, nonBlocking: options.nonBlocking, lockFile: '.presence.lock' };
+    ? { ...observed, timeoutMs: options.timeoutMs, nonBlocking: options.nonBlocking, bothLocks: true }
+    : { ...observed, timeoutMs: options.timeoutMs, nonBlocking: options.nonBlocking, lockFile: '.presence.lock' };
   const result = await mutationLockAsync(directory, () => runPresenceCritical(root, directory, sessionId, instance, fn, dual), lockOpts);
   if (result === NEED_DUAL_RETRY) {
     return mutationLockAsync(directory, () => runPresenceCritical(root, directory, sessionId, instance, fn, true), {
-      timeoutMs: options.timeoutMs, nonBlocking: options.nonBlocking, bothLocks: true
+      ...observed, timeoutMs: options.timeoutMs, nonBlocking: options.nonBlocking, bothLocks: true
     });
   }
   return result;
