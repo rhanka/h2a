@@ -395,6 +395,60 @@ test('repair stays idempotent around a disabled h2a block (no rewrite, no duplic
   assert.equal(first.match(/\[\[mcp_servers\]\]/g).length, 1);
 });
 
+// The repaired block must itself be a fixed point: a degraded disabled block
+// rewritten in place has to come back byte-identical on the next repair, with
+// neither the flag nor a duplicate reappearing.
+test('repair is idempotent after repairing a degraded disabled block', t => {
+  const { dir, vibe } = fixture(t);
+  const target = join(vibe, 'config.toml');
+  fs.writeFileSync(target, '[[mcp_servers]]\nname = "h2a"\ncommand = "h2a"\nargs = ["mcp-serve"]\ndisabled = true\n');
+  cli(['init', '--root', join(dir, 'bus')], dir);
+  const first = cli(['doctor', '--root', join(dir, 'bus'), '--host', 'vibe', '--repair'], dir);
+  assert.equal(first.code, 0, first.err);
+  assert.equal(vibeHostReport(first).mcp.changed, true, 'the args are degraded, so repair writes once');
+  const afterFirst = fs.readFileSync(target, 'utf8');
+  assert.match(afterFirst, /^disabled = true$/m, 'the repair must not re-enable the block');
+  assert.match(afterFirst, /--auto-open/);
+  const second = cli(['doctor', '--root', join(dir, 'bus'), '--host', 'vibe', '--repair'], dir);
+  assert.equal(second.code, 0, second.err);
+  assert.equal(fs.readFileSync(target, 'utf8'), afterFirst);
+  assert.equal(vibeHostReport(second).mcp.changed, false);
+  assert.equal(afterFirst.match(/\[\[mcp_servers\]\]/g).length, 1);
+});
+
+// Neighbouring third-party entries must survive verbatim, and only one h2a
+// block may remain: deduplication deletes, never fuses.
+test('doctor --repair keeps neighbouring mcp_servers blocks while converging h2a', t => {
+  const { dir, vibe } = fixture(t);
+  const target = join(vibe, 'config.toml');
+  const other = '[[mcp_servers]]\nname = "graphify"\ntransport = "stdio"\ncommand = "npx"\nargs = ["graphify-ts"]\n';
+  fs.writeFileSync(target,
+    'active_model = "devstral-2"\n\n' + other + '\n' +
+    '[[mcp_servers]]\nname = "h2a"\ntransport = "stdio"\ncommand = "h2a"\nargs = ["mcp-serve"]\ndisabled = true\n');
+  cli(['init', '--root', join(dir, 'bus')], dir);
+  const repaired = cli(['doctor', '--root', join(dir, 'bus'), '--host', 'vibe', '--repair'], dir);
+  assert.equal(repaired.code, 0, repaired.err);
+  const body = fs.readFileSync(target, 'utf8');
+  assert.ok(body.includes(other), 'the third-party block is preserved verbatim');
+  assert.match(body, /^active_model = "devstral-2"$/m);
+  assert.match(body, /^disabled = true$/m);
+  assert.equal(body.match(/name = "h2a"/g).length, 1);
+});
+
+// A valid disabled block written with loose syntax (`disabled=true`, padded,
+// trailing comment) is a healthy selection: convergence must not touch it.
+test('repair tolerates disabled syntax variants without rewriting the block', t => {
+  const { dir, vibe } = fixture(t);
+  const target = join(vibe, 'config.toml');
+  const initial = '[[mcp_servers]]\nname = "h2a"\ntransport = "stdio"\ncommand = "h2a"\nargs = ["mcp-serve", "--auto-open", "--host", "vibe", "--auto-upgrade", "--wake", "auto"]\ndisabled=true   # owner keeps headless delegation inert\n';
+  fs.writeFileSync(target, initial);
+  cli(['init', '--root', join(dir, 'bus')], dir);
+  const repaired = cli(['doctor', '--root', join(dir, 'bus'), '--host', 'vibe', '--repair'], dir);
+  assert.equal(repaired.code, 0, repaired.err);
+  assert.equal(fs.readFileSync(target, 'utf8'), initial);
+  assert.equal(vibeHostReport(repaired).mcp.changed, false);
+});
+
 // Deduplication used to read the disabled state of the FIRST h2a block only.
 // With `h2a-old` (enabled) ahead of a disabled `h2a`, repair kept the enabled
 // block and deleted the disabled one, re-arming MCP for headless delegation.
