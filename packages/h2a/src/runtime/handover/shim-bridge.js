@@ -168,8 +168,8 @@ export async function bridgeCentralMcpStdio(options) {
   const post = async (owner, message, signal, binding) => {
     const response = await request(owner, owner.marker.endpoint, { method: 'POST', headers: headers(owner),
       body: JSON.stringify(message), signal, requestUid: binding?.requestUid, requestNonce: binding?.requestNonce });
+    if (response.reachedCentral) reachedCentral = true;
     if (!response.ok) {
-      reachedCentral = true;
       const e = new Error(`central MCP HTTP ${response.status}`); e.refusal = await response.json(); throw e;
     }
     return { response, frames: response.status === 202 || response.status === 204 ? [] : messages(await response.text(), response.headers.get('content-type')) };
@@ -308,8 +308,10 @@ export async function bridgeCentralMcpStdio(options) {
       .finally(() => { if (eventOwner === owner) eventOwner = undefined; }));
   };
   // Did a central actually ANSWER this attempt? A transport failure (no marker,
-  // ECONNREFUSED, timeout) is the outage case; a typed HTTP refusal means the
-  // central was reached and judged the attachment, which is a different state.
+  // ECONNREFUSED, timeout) is the outage case; a verified HTTP response — even
+  // a refusal — means the central was reached and judged the attachment, which
+  // is a different state. `post` seeks it on the response itself, so a stale
+  // attempt cannot vouch for a later one.
   let reachedCentral = false;
   const connect = () => {
     reachedCentral = false;
@@ -665,6 +667,11 @@ export async function bridgeCentralMcpStdio(options) {
       // behind a reduced catalogue. The reconnect stays the supervision loop's
       // job, and the wait is bounded so a client is always served.
       const answerLocal = () => { if (initialized === handshake && !answered) { answered = true; reply(); } };
+      // A TYPED non-admission the central ANSWERED (an unconfigured central
+      // trips no memory binding, a reachable one refuses a bad lock digest) is
+      // a refusal, not an outage: hosts derive `reachedCentral` from that proof
+      // only (`post` seeks the attempt's response). A transport death carries
+      // no verified response, so it stays a local acknowledgement.
       const refused = e => nonAdmissionMatches(e.refusal, handshake, message) ||
         (reachedCentral && typeof e.refusal?.error === 'string');
       const settled = connect().then(() => false, e => refused(e));
@@ -682,7 +689,12 @@ export async function bridgeCentralMcpStdio(options) {
     // catalogue is served as soon as the handshake is answered.
     if (!initialized || (admitted && admission !== 'admitted')) {
       // Nothing was dispatched: a request refused here is always retry-safe.
-      if (message.id !== undefined) error(message.id, initialized ? 'admission_pending' : 'initialize_required', undefined, true);
+      // An unadmitted catalogue is the OUTAGE case the client must retry, so it
+      // answers the typed outage error (a distinct `admission_pending` would
+      // force every client to learn a second, private error name); only a
+      // missing handshake stays `initialize_required`.
+      if (message.id !== undefined) error(message.id,
+        initialized ? 'central_unavailable' : 'initialize_required', undefined, true);
       return;
     }
     if (message.method === 'notifications/initialized') return;
