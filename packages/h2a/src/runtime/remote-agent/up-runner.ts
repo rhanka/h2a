@@ -256,7 +256,10 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
       catalogue,
       ...(options.terminalConsumer !== undefined
         ? { terminalConsumer: options.terminalConsumer }
-        : {})
+        : {}),
+      // `ready` republishes this same record with the broker's real identity
+      // and deadline, so both writers must address one store.
+      authorityStore: { ...options }
     });
     const res = client.start();
     if (!res.ok) {
