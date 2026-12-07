@@ -1,16 +1,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import {
   OWNER_ACCESS_WARNING,
+  createEmptyCatalogueSource,
+  createRemoteUpRunner,
   generateNodeKey,
+  nativeCatalogueSid,
   productionEnvironmentVariableNames,
   readRemoteControlKillFlag,
+  readRunnerAuthority,
+  readShareAllowlist,
   resolveRemoteUpPaths,
+  resolveRunnerLockPath,
   resolveShareMode,
   setRemoteControlKillFlag,
+  setShareOptIn,
   validateRemoteUpEndpoints
 } from "../dist/runtime/remote-agent/index.js";
 
@@ -165,14 +172,50 @@ test("a previous kill flag is never cleared by starting again", () => {
   try {
     const key = generateNodeKey({ configDir: fx.configDir, env: fx.env });
     assert.equal(key.state, "present");
+    assert.equal(
+      setShareOptIn({
+        ...fx.options,
+        sid: nativeCatalogueSid("r4-pre-kill"),
+        hostGeneration: "1",
+        incarnation: "inc-1"
+      }).ok,
+      true
+    );
     setRemoteControlKillFlag(fx.root);
     assert.equal(readRemoteControlKillFlag(fx.root).kill, true);
-    // `up` resolves its paths but never touches the flag: only an explicit
-    // interactive reactivation may clear it, and resolving a configuration is
-    // not one.
-    const resolved = resolveRemoteUpPaths({ configDir: fx.configDir, env: fx.env });
-    assert.equal(resolved.ok, true);
-    assert.equal(readRemoteControlKillFlag(fx.root).kill, true, "the kill flag survives a startup resolution");
+
+    let connected = 0;
+    const runner = createRemoteUpRunner({
+      ...fx.options,
+      connector: {
+        connect: () => {
+          connected += 1;
+          return { close: () => undefined };
+        }
+      },
+      contract: {
+        canonicalAuthBytes: () => Buffer.from(""),
+        canonicalInstanceBindBytes: () => Buffer.from(""),
+        canonicalTrunkJson: () => Buffer.from(""),
+        sign: () => new Uint8Array(),
+        verify: () => false,
+        protocolVersions: [1]
+      },
+      catalogue: createEmptyCatalogueSource()
+    });
+    const started = runner.start();
+    assert.deepEqual(started, { ok: false, reason: "killed" }, "a killed host refuses start");
+    assert.equal(readRemoteControlKillFlag(fx.root).kill, true, "the kill flag survives start()");
+    assert.equal(runner.lock, null, "no runner lock handle is claimed");
+    assert.equal(existsSync(resolveRunnerLockPath(fx.options)), false, "no runner lock file is created");
+    assert.deepEqual(
+      readRunnerAuthority(fx.options),
+      { state: "invalid", reason: "authority-absent" },
+      "no runner authority is published"
+    );
+    assert.equal(connected, 0, "the transport is never opened");
+    const allowlist = readShareAllowlist(fx.options);
+    assert.equal(allowlist.ok && allowlist.file.entries.length, 1, "start stopped before touching share state");
   } finally {
     rmSync(fx.base, { recursive: true, force: true });
   }

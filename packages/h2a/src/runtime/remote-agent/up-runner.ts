@@ -378,7 +378,8 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
         : {}),
       // `ready` republishes this same record with the broker's real identity
       // and deadline, so both writers must address one store.
-      authorityStore: { ...options }
+      authorityStore: { ...options },
+      runnerIncarnation
     });
     const res = client.start();
     if (!res.ok) {

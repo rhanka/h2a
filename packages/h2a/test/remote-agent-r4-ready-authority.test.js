@@ -290,6 +290,19 @@ test("a refused ready leaves no authority readable behind it", { timeout: 30_000
       contract,
       readNativeInventory: async () => ({ complete: true, sessions: [] })
     });
+    // Seed a prior authority on disk: a refused `ready` must leave NOTHING
+    // readable behind it, neither the prior record nor the refused identity.
+    assert.equal(
+      publishRunnerAuthority({
+        ...fx.options,
+        brokerGeneration: "1",
+        bootId: "1",
+        trunkId: "1",
+        authorityExpiresAtMs: NOW + 60_000,
+        serverNowMs: NOW
+      }).state,
+      "valid"
+    );
     assert.equal(runner.start().ok, true);
     await eventually(() => runner.status().state, (state) => state !== "syncing" && state !== "idle", "link settled");
     assert.notEqual(runner.status().state, "ready", "an expired authority never becomes a live link");
