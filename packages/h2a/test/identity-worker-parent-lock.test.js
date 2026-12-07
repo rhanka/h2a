@@ -164,6 +164,9 @@ test("a worker cancelled by its parent's death releases the identity fence", { t
     });
     child.on('message', (m) => {
       if (m && (m.kind === 'identity_resolved' || m.kind === 'identity_error')) process.send({ kind: 'settled', m });
+      // Forwarded so the test can wait for the worker to actually PARK on the
+      // fence instead of sleeping a fixed window and hoping it got there.
+      if (m && m.kind === 'identity_phase') process.send({ kind: 'phase', m });
     });
     process.stdout.write(child.pid + '\\n');
   `;
@@ -196,7 +199,12 @@ test("a worker cancelled by its parent's death releases the identity fence", { t
   assert.equal(fenceIsFiled(dir), true, "the fence is filed while we hold it");
 
   // The worker cannot get past the fence we hold, so it waits — and while it
-  // waits it holds nothing.
+  // waits it holds nothing. Wait for the `fence_wait` phase the worker itself
+  // reports, not for a fixed wall-clock window: on a loaded box the parent can
+  // take longer than the worker's idle-exit window to forward the request, and
+  // a sleep would then assert liveness of a worker that never got the request.
+  let parked = false;
+  parent.on("message", (m) => { if (m && m.kind === "phase" && m.m.phase === "fence_wait") parked = true; });
   parent.send({
     kind: "request",
     request: {
@@ -207,7 +215,8 @@ test("a worker cancelled by its parent's death releases the identity fence", { t
       budgetMs: 60_000
     }
   });
-  await new Promise((resolve) => setTimeout(resolve, 1_500));
+  await waitFor(() => parked, 30_000);
+  assert.equal(parked, true, "the worker reported that it parked on the fence we hold");
   assert.ok(!gone(workerPid), "the worker is alive while it waits");
   assert.notEqual(fenceOwnerPid(dir), workerPid, "the worker is NOT inside the fence: we are");
 
