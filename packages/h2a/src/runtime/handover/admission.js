@@ -253,9 +253,8 @@ export async function evictUnresponsiveOwnerLocked(authority, oldMarker, options
   // The signal that actually ended the owner is what the log must name.
   let signal = 'none';
   if (initialLiveness === 'alive') {
-    try { killProcess(targetPid, 'SIGTERM'); }
+    try { killProcess(targetPid, 'SIGTERM'); signal = 'SIGTERM'; }
     catch (error) { if (error?.code !== 'ESRCH') throw error; }
-    signal = 'SIGTERM';
 
     const termDeadline = Date.now() + sigtermWaitMs;
     let liveness = ownerLiveness(freshMarker.value, authority.frame, authority.observe);
@@ -267,9 +266,8 @@ export async function evictUnresponsiveOwnerLocked(authority, oldMarker, options
     if (liveness === 'alive') {
       // Anti-PID-recycling re-verification right before SIGKILL.
       if (ownerLiveness(freshMarker.value, authority.frame, authority.observe) === 'alive') {
-        try { killProcess(targetPid, 'SIGKILL'); }
+        try { killProcess(targetPid, 'SIGKILL'); signal = 'SIGKILL'; }
         catch (error) { if (error?.code !== 'ESRCH') throw error; }
-        signal = 'SIGKILL';
       }
       const killDeadline = Date.now() + sigkillWaitMs;
       const killPollMs = Math.min(pollIntervalMs, 20);
@@ -480,8 +478,11 @@ export async function admitGeneration(authority, ready, afterPublish = (_publica
         if (probe.status === 'starting') throw new Error('startup_reserved');
         if (probe.status === 'unknown') throw new Error('owner_liveness_unknown');
         if (probe.status === 'unresponsive') {
-          const evicted = await evictUnresponsiveOwnerLocked(authority, old, { ...options.evictionOptions, alreadyProbed: true,
-            logPath: options.evictionOptions?.logPath ?? join(stateDir, 'mcp-central.log') });
+          const evicted = await evictUnresponsiveOwnerLocked(authority, old, {
+            ...options.evictionOptions,
+            alreadyProbed: true,
+            logPath: options.evictionOptions?.logPath ?? join(authority.stateDirectory, 'mcp-central.log')
+          });
           if (!evicted.evicted) {
             if (evicted.reason === 'healthy') throw new Error('owner_alive');
             if (evicted.reason === 'generation_changed') {
