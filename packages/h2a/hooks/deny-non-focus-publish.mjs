@@ -9,46 +9,10 @@
  * reaches the artifact host.
  */
 import process from "node:process";
-import { openSync, readSync, closeSync, statSync } from "node:fs";
+import { isFocusBuild, readPage } from "./focus-provenance.mjs";
 
-/** Only the head of a page is scanned: the payload sits at the start of the body. */
-const MAX_SCAN_BYTES = 2 * 1024 * 1024;
 const HTML = /\.html?$/i;
 const PAYLOADS = ["mcp__claude-artifacts__publish_files", "mcp__claude-artifacts__publish_version", "mcp__claude-artifacts__edit_version"];
-
-/** Read the head of a regular file; throws on anything else so the caller fails closed. */
-function readHead(path) {
-  const stat = statSync(path);
-  if (!stat.isFile()) throw new Error("not a regular file");
-  const fd = openSync(path, "r");
-  try {
-    const buffer = Buffer.allocUnsafe(Math.min(stat.size, MAX_SCAN_BYTES));
-    const read = buffer.length === 0 ? 0 : readSync(fd, buffer, 0, buffer.length, 0);
-    return buffer.subarray(0, read).toString("utf8");
-  } finally {
-    closeSync(fd);
-  }
-}
-
-/**
- * Whether an HTML text carries the Focus build provenance: the build payload
- * script AND the build block naming the renderer that produced it.
- */
-function isFocusBuild(html) {
-  const start = html.indexOf('<script type="application/json" data-focus-document>');
-  if (start < 0) return false;
-  const end = html.indexOf("</script>", start);
-  if (end < 0) return false;
-  let payload;
-  try {
-    payload = JSON.parse(html.slice(start + '<script type="application/json" data-focus-document>'.length, end));
-  } catch {
-    return false;
-  }
-  const build = payload?.build;
-  return typeof build?.rendererVersion === "string" && build.rendererVersion.length > 0 &&
-    typeof build?.documentDigest === "string" && /^sha256:[0-9a-f]{64}$/.test(build.documentDigest);
-}
 
 /** The published pages this call would ship, with their unreadable reason when any. */
 function pages(tool, input) {
@@ -76,9 +40,9 @@ function pages(tool, input) {
       continue;
     }
     try {
-      unsheets.push({ label, html: readHead(path) });
+      unsheets.push({ label, html: readPage(path) });
     } catch (error) {
-      unsheets.push({ label, html: undefined, reason: error?.code ?? "unreadable" });
+      unsheets.push({ label, html: undefined, reason: error?.message ?? "unreadable" });
     }
   }
   // An HTML asset shipped inline is opaque: its bytes never reach the host to be inspected.
