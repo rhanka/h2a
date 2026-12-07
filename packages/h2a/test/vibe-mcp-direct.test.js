@@ -319,13 +319,19 @@ test('a fresh install keeps the enabled default (no disabled key) for the h2a bl
   assert.doesNotMatch(body, /disabled/);
 });
 
+// A healthy disabled block is a selection, not drift: convergence must leave
+// the file byte for byte as it found it, or a rewrite would re-enable the very
+// block headless delegation depends on being inert.
 test('repair stays idempotent around a disabled h2a block (no rewrite, no duplicate)', t => {
   const { dir, vibe } = fixture(t);
   const target = join(vibe, 'config.toml');
-  fs.writeFileSync(target, '[[mcp_servers]]\nname = "h2a"\ntransport = "stdio"\ncommand = "h2a"\nargs = ["mcp-serve"]\ndisabled = true\n');
+  const initial = '[[mcp_servers]]\nname = "h2a"\ntransport = "stdio"\ncommand = "h2a"\nargs = ["mcp-serve"]\ndisabled = true\n';
+  fs.writeFileSync(target, initial);
   cli(['init', '--root', join(dir, 'bus')], dir);
   assert.equal(cli(['doctor', '--root', join(dir, 'bus'), '--host', 'vibe', '--repair'], dir).code, 0);
   const first = fs.readFileSync(target, 'utf8');
+  assert.equal(first, initial);
+  assert.match(first, /^disabled = true$/m);
   const mtime = fs.statSync(target).mtimeMs;
   const second = cli(['doctor', '--root', join(dir, 'bus'), '--host', 'vibe', '--repair'], dir);
   assert.equal(second.code, 0, second.err);
@@ -333,6 +339,25 @@ test('repair stays idempotent around a disabled h2a block (no rewrite, no duplic
   assert.equal(fs.statSync(target).mtimeMs, mtime);
   assert.equal(vibeHostReport(second).mcp.changed, false);
   assert.equal(first.match(/\[\[mcp_servers\]\]/g).length, 1);
+});
+
+// Deduplication used to read the disabled state of the FIRST h2a block only.
+// With `h2a-old` (enabled) ahead of a disabled `h2a`, repair kept the enabled
+// block and deleted the disabled one, re-arming MCP for headless delegation.
+test('doctor --repair deduplicates h2a duplicates without re-enabling a disabled block', t => {
+  const { dir, vibe } = fixture(t);
+  const target = join(vibe, 'config.toml');
+  fs.writeFileSync(target,
+    '[[mcp_servers]]\nname = "h2a-old"\ncommand = "h2a"\nargs = ["mcp-serve"]\n\n' +
+    '[[mcp_servers]]\nname = "h2a"\ntransport = "stdio"\ncommand = "h2a"\nargs = ["mcp-serve"]\ndisabled = true\n');
+  cli(['init', '--root', join(dir, 'bus')], dir);
+  const repaired = cli(['doctor', '--root', join(dir, 'bus'), '--host', 'vibe', '--repair'], dir);
+  assert.equal(repaired.code, 0, repaired.err);
+  const body = fs.readFileSync(target, 'utf8');
+  assert.equal((body.match(/\[\[mcp_servers\]\]/g) ?? []).length, 1);
+  assert.doesNotMatch(body, /h2a-old/);
+  assert.match(body, /^disabled = true$/m);
+  assert.equal(vibeHostReport(repaired).mcp.changed, true);
 });
 
 test('doctor --repair preserves a valid custom local entry (custom binary, no-wake style args)', t => {
