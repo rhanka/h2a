@@ -46,13 +46,122 @@ export interface RemoteUpEnrolment {
   readonly nodeId: string;
 }
 
+export type RemoteUpEndpointRefusal =
+  | "endpoint-not-trusted"
+  | "invalid-mesh-id"
+  | "invalid-tenant-id";
+
+export type RemoteUpEndpointCheck =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: RemoteUpEndpointRefusal; readonly message: string };
+
 export type RemoteUpPathsResult =
   | { readonly ok: true; readonly enrolment: RemoteUpEnrolment }
   | {
       readonly ok: false;
-      readonly reason: "requires-enrolment" | "requires-node-key";
+      readonly reason: "requires-enrolment" | "requires-node-key" | RemoteUpEndpointRefusal;
       readonly message: string;
     };
+
+/** Mesh and tenant are identifiers: no whitespace, no path separator. */
+const TIER_IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+/** `wss` host[:port] with a path: no query, no fragment, no userinfo, no scheme case tricks. */
+const WSS_ENDPOINT =
+  /^wss:\/\/[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?\/[A-Za-z0-9._~\-/]*$/;
+
+/** The tier the workstation is enrolled for, as the enrolment recorded it. */
+export interface RemoteUpTier {
+  readonly meshId: string;
+  readonly tenantId: string;
+  readonly endpoint: string;
+}
+
+/**
+ * BRIEF §3 "Startup rules": validate the configured tier before anything is
+ * claimed. Only the configured trusted WSS endpoint with normal TLS
+ * verification is acceptable — a plaintext `ws://`, another host, a different
+ * path or an extra query would each mean the workstation serves effects for a
+ * tier the enrolment never named.
+ *
+ * The values are configuration, not secrets, so a refusal may quote them.
+ */
+export function validateRemoteUpEndpoints(input: {
+  readonly meshId: string;
+  readonly tenantId: string;
+  readonly endpoint: string;
+  /**
+   * The tier the enrolment record pinned. When supplied, the configured values
+   * must match it EXACTLY: a well-formed `wss://` endpoint on another host is
+   * still not the configured trusted one.
+   */
+  readonly enrolled?: RemoteUpTier;
+}): RemoteUpEndpointCheck {
+  if (!TIER_IDENTIFIER.test(input.meshId)) {
+    return {
+      ok: false,
+      reason: "invalid-mesh-id",
+      message: `${REMOTE_UP_ENROLMENT_ENV.meshId} is not a tier identifier: ${JSON.stringify(input.meshId)}`
+    };
+  }
+  if (!TIER_IDENTIFIER.test(input.tenantId)) {
+    return {
+      ok: false,
+      reason: "invalid-tenant-id",
+      message: `${REMOTE_UP_ENROLMENT_ENV.tenantId} is not a tier identifier: ${JSON.stringify(input.tenantId)}`
+    };
+  }
+  if (!WSS_ENDPOINT.test(input.endpoint)) {
+    return {
+      ok: false,
+      reason: "endpoint-not-trusted",
+      message: `${REMOTE_UP_ENROLMENT_ENV.endpoint} must be the configured trusted wss:// endpoint: ${JSON.stringify(
+        input.endpoint
+      )}`
+    };
+  }
+  if (input.enrolled !== undefined) {
+    const drifted = (["meshId", "tenantId", "endpoint"] as const).filter(
+      (field) => input[field] !== input.enrolled![field]
+    );
+    if (drifted.length > 0) {
+      return {
+        ok: false,
+        reason: "endpoint-not-trusted",
+        message: `configured tier does not match the enrolment record: ${drifted
+          .map((field) => `${REMOTE_UP_ENROLMENT_ENV[field]} is ${JSON.stringify(input[field])}, enrolled as ${JSON.stringify(input.enrolled![field])}`)
+          .join("; ")}`
+      };
+    }
+  }
+  return { ok: true };
+}
+
+/**
+ * BRIEF §3 "Startup rules": the informational warning a fresh `up` prints.
+ *
+ * A shared session is not a sandbox. Whoever drives it reaches the owner's
+ * account, credentials and files, so the warning says that in one line instead
+ * of implying remote access is scoped.
+ */
+export const OWNER_ACCESS_WARNING =
+  "warning: a shared session keeps the owner's access — the remote driver acts with your " +
+  "account, credentials and files. Share only sessions you are willing to hand over, and " +
+  "`h2a remote off` when you are done.";
+
+/**
+ * Environment variable NAMES that look like production secrets, for the
+ * warning above. Names only, sorted: a value is never read out of this
+ * environment into a log, a status line or a test failure.
+ */
+export function productionEnvironmentVariableNames(
+  env: Readonly<Record<string, string | undefined>> = process.env
+): readonly string[] {
+  const looksLikeProduction = /^(?:PROD|PRODUCTION|LIVE)_|_(?:PROD|PRODUCTION|LIVE)($|_)|_SECRET|_TOKEN|_API_KEY|_PASSWORD|_PRIVATE_KEY|^DATABASE_URL$/;
+  return Object.keys(env)
+    .filter((name) => looksLikeProduction.test(name))
+    .sort();
+}
 
 export interface RemoteUpPathsOptions extends ExclusionsLocationOptions {
   readonly env?: Readonly<Record<string, string | undefined>>;
@@ -85,6 +194,12 @@ export function resolveRemoteUpPaths(options: RemoteUpPathsOptions = {}): Remote
       reason: "requires-enrolment",
       message: `requires-enrolment: ${missing.join(", ")} unset (run \`h2a remote enrol\` first)`
     };
+  }
+  // The tier is validated before the keyring: a configuration error is what the
+  // operator must fix, and it must not be hidden behind a missing identity.
+  const tier = validateRemoteUpEndpoints({ meshId: meshId!, tenantId: tenantId!, endpoint: endpoint! });
+  if (!tier.ok) {
+    return { ok: false, reason: tier.reason, message: tier.message };
   }
   const key = loadNodeKey({ configDir: options.configDir, env });
   if (key.state !== "present") {
