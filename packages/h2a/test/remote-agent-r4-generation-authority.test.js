@@ -139,14 +139,15 @@ test("a later sample or renewal cannot extend an existing deadline", () => {
     trunkId: "4",
     authorityExpiresAtMs: SERVER_NOW + 100_000
   };
+  const hard = SERVER_NOW + 7_200_000;
   const renewal = buildAuthorityRenewRecord(current, 9, SERVER_NOW + 50_000);
-  assert.deepEqual(checkAuthorityRenewal(current, renewal, SERVER_NOW), {
+  assert.deepEqual(checkAuthorityRenewal(current, renewal, SERVER_NOW, hard), {
     ok: false,
     reason: "generation-field-malformed"
   });
 });
 
-test("only the exact live identity may renew, and not after its deadline", () => {
+test("only the exact live identity may renew, bounded by hardExpiresAtMs", () => {
   const current = {
     brokerGeneration: "18446744073709551617",
     bootId: "7",
@@ -154,15 +155,31 @@ test("only the exact live identity may renew, and not after its deadline", () =>
     trunkId: "42",
     authorityExpiresAtMs: SERVER_NOW + 900_000
   };
+  const hard = SERVER_NOW + 1_800_000;
   const renewed = SERVER_NOW + 1_800_000;
   const record = buildAuthorityRenewRecord(current, 12, renewed);
-  const ok = checkAuthorityRenewal(current, record, SERVER_NOW + 1_000);
-  assert.equal(ok.ok, true, "the matching identity renews");
+  const ok = checkAuthorityRenewal(current, record, SERVER_NOW + 1_000, hard);
+  assert.equal(ok.ok, true, "the matching identity renews up to hardExpiresAtMs");
   assert.equal(ok.authority.authorityExpiresAtMs, renewed);
+
+  // Exceeding hardExpiresAtMs or renewing after hardExpiresAtMs must refuse.
+  const pastHard = buildAuthorityRenewRecord(current, 13, hard + 1);
+  assert.deepEqual(checkAuthorityRenewal(current, pastHard, SERVER_NOW + 1_000, hard), {
+    ok: false,
+    reason: "hard-deadline-passed"
+  });
+  assert.deepEqual(checkAuthorityRenewal(current, record, hard, hard), {
+    ok: false,
+    reason: "hard-deadline-passed"
+  });
+  assert.deepEqual(checkAuthorityRenewal(current, record, SERVER_NOW + 1_000, 0), {
+    ok: false,
+    reason: "hard-deadline-malformed"
+  });
 
   for (const field of ["brokerGeneration", "bootId", "stateGeneration", "trunkId"]) {
     const tampered = { ...record, [field]: field === "authorityExpiresAtMs" ? renewed : "43" };
-    assert.deepEqual(checkAuthorityRenewal(current, tampered, SERVER_NOW + 1_000), {
+    assert.deepEqual(checkAuthorityRenewal(current, tampered, SERVER_NOW + 1_000, hard), {
       ok: false,
       reason: "generation-mismatch"
     }, `${field} must match exactly`);
@@ -170,11 +187,11 @@ test("only the exact live identity may renew, and not after its deadline", () =>
 
   // A delayed renewal that arrives after the local authority expired cannot
   // revive it, and there is no reason to accept a stale sequence either.
-  assert.deepEqual(checkAuthorityRenewal(current, record, current.authorityExpiresAtMs), {
+  assert.deepEqual(checkAuthorityRenewal(current, record, current.authorityExpiresAtMs, hard), {
     ok: false,
     reason: "authority-already-expired"
   });
-  assert.deepEqual(checkAuthorityRenewal(current, { ...record, t: "pong" }, SERVER_NOW), {
+  assert.deepEqual(checkAuthorityRenewal(current, { ...record, t: "pong" }, SERVER_NOW, hard), {
     ok: false,
     reason: "generation-field-malformed"
   });
