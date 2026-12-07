@@ -73,7 +73,7 @@ export async function launchCentral({ directory, root, installation, physicalPre
     const live = await tryReuseLiveMarker();
     if (live) return live;
   }
-  const waitDeadline = Date.now() + (startupBudgetMs ?? 10_000);
+  let waitDeadline = Date.now() + (startupBudgetMs ?? 10_000);
   const hasLiveReservation = () => {
     try {
       const slot = readState(slotPath, 'startupReservation');
@@ -131,6 +131,7 @@ export async function launchCentral({ directory, root, installation, physicalPre
       if (marker.value.prefixId && marker.value.prefixId !== authority.domain.prefixId) {
         throw new Error('foreign_installation_authority');
       }
+      const probeStartedAt = Date.now();
       const probe = await probeOwnerHealth(authority.domain.canonicalMarkerLocation, marker, authority, probeOptions);
       if (probe.status === 'healthy') return { reused: true, marker: probe.marker };
       if (probe.status === 'starting') { nextDeferReason = 'startup_reserved'; break locked; }
@@ -159,6 +160,10 @@ export async function launchCentral({ directory, root, installation, physicalPre
           }
         }
       }
+      // Probe and eviction time is not reservation-wait time: exclude it from
+      // waitDeadline so load-aware probe defaults (> 10 s) still allow the
+      // post-eviction spawn, while preserving explicit startupBudgetMs: 0.
+      waitDeadline += Math.max(0, Date.now() - probeStartedAt);
     }
     const owner = readState(join(stateDirectory, 'component-control.json'), 'componentControl');
     if (owner?.value.ownerState === 'ACTIVE') {
