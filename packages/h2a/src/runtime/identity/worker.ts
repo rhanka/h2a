@@ -18,7 +18,9 @@
 
 import { resolveLiveIdentityAsync } from "./live.js";
 import type { ResolveLiveIdentityInput } from "./live.js";
+import { IDENTITY_WORKER_BACKOFF, identityWorkerBackoffDelayMs } from "./backoff.js";
 import { LockCancelledError, LockTimeoutError, observeLocks } from "../local-files/locks.js";
+import { IdentityLockBusyError, identityLockBusyMessage } from "../local-files/identity-fence.js";
 import type { IdentityPhase } from "../mcp/identity-state.js";
 import { createMcpTrace, setActiveMcpTrace } from "../mcp/phase-trace.js";
 
@@ -55,6 +57,11 @@ type IdentityFailureCode =
   | "readiness_ack_failed";
 
 function classify(err: unknown): { cause: IdentityFailureCode; message: string } {
+  // Queueing behind a LIVE identity holder keeps its typed code and names the
+  // holder, instead of collapsing into a bare "did not become ready" timeout.
+  if (err instanceof IdentityLockBusyError) {
+    return { cause: "identity_timeout", message: identityLockBusyMessage(err) };
+  }
   const message = err instanceof Error ? err.message : String(err);
   if (err instanceof LockCancelledError) {
     return { cause: "identity_timeout", message };
@@ -151,9 +158,13 @@ process.on("message", (raw: unknown) => {
 
   // Retry on CONTENTION (a live lock holder) until the budget, ceding the event
   // loop between attempts so an IPC cancel is honored; the parent's 20 s deadline
-  // is authoritative. A PERMANENT error (EROFS / EACCES / …) is NOT retried — it
-  // is the failure. `reclaimOrMint*` stays the unique binding writer across
-  // attempts; a contended attempt writes no binding (it releases the lock first).
+  // is authoritative. The delay between attempts grows exponentially with jitter
+  // and the attempt count is bounded (see ./backoff.ts): a fixed 200 ms poll, once
+  // per attached session, was what kept 19 workers at 88 % CPU while every one of
+  // them queued on the same lock. A PERMANENT error (EROFS / EACCES / …) is NOT
+  // retried — it is the failure. `reclaimOrMint*` stays the unique binding writer
+  // across attempts; a contended attempt writes no binding (it releases the lock
+  // first).
   // Shared across attempts: the mint candidate is generated once (no keypair
   // leak) and the expensive OUTSIDE-lock reads are parsed once (no re-parse of
   // the ~17 MB registry per retry under contention).
@@ -161,10 +172,17 @@ process.on("message", (raw: unknown) => {
   const prepCache: { prepared?: unknown } = {};
   let attempt = 0;
   let sequence = 0;
+  // The last contention failure is what the bounded loop reports when it gives
+  // up: rethrowing it keeps the typed busy code, the holder pid and its age
+  // instead of degrading them into a bare "did not become ready".
+  let lastContention: unknown;
   const resolveWithRetry = async () => {
     while (!abort.signal.aborted) {
       const budget = remainingMs();
-      if (budget <= 0) throw new LockTimeoutError("identity", undefined, budgetMs);
+      if (budget <= 0) throw lastContention ?? new LockTimeoutError("identity", undefined, budgetMs);
+      if (attempt >= IDENTITY_WORKER_BACKOFF.maxAttempts) {
+        throw lastContention ?? new LockTimeoutError("identity", undefined, budgetMs);
+      }
       try {
         const identity=await resolveLiveIdentityAsync(input, {
           signal: abort.signal,
@@ -178,16 +196,17 @@ process.on("message", (raw: unknown) => {
           ,...(req.diagnosticKey && /^[0-9a-f]{64}$/.test(req.diagnosticKey) ? {diagnosticKey:Buffer.from(req.diagnosticKey,'hex')} : {}),
           onBlocker: (diagnostic,stabilityKey) => send({kind:'identity_observation',v:1,attemptId:req.attemptId ?? req.traceAttemptId ?? 'legacy-parent',sequence:++sequence,diagnostic,stabilityKey})
         });
-        if(remainingMs()<=0)throw new LockTimeoutError('identity/.lock',undefined,budgetMs);
+        if(remainingMs()<=0)throw lastContention ?? new LockTimeoutError('identity/.lock',undefined,budgetMs);
         return identity;
       } catch (err) {
-        attempt += 1;
         if (abort.signal.aborted) throw err;
-        if ((err instanceof LockTimeoutError || (err instanceof Error && err.message === "mutation_lock_unavailable")) && remainingMs() > 0) {
-          await cancellableDelay(200);
-          continue;
-        }
-        throw err;
+        const contention = err instanceof LockTimeoutError || (err instanceof Error && err.message === "mutation_lock_unavailable");
+        if (!contention || remainingMs() <= 0) throw err;
+        lastContention = err;
+        // Sleep on the holder: the backoff is the whole point, so this delay is
+        // also the window in which an IPC cancel is observed.
+        await cancellableDelay(identityWorkerBackoffDelayMs(attempt, Math.random()));
+        attempt += 1;
       }
     }
     throw new LockCancelledError("identity", "cancelled");
@@ -243,9 +262,13 @@ process.on("message", (raw: unknown) => {
     })
     .catch((err) => {
       const { cause, message } = classify(err);
+      // The typed diagnostic travels with the error, never re-derived: the
+      // crowded holder's pid and age are what makes `identity_lock_busy`
+      // actionable by the parent (and at the MCP surface).
       const diagnostic=(err as {diagnostic?:unknown})?.diagnostic;
       const safeMessage=message.replaceAll(req.request.root,'<store-root>').replace(/\/(?:[^\s,;:]+\/)+[^\s,;:]+/g,'<path>');
-      send({ kind: "identity_error", v: 1, cause, message:safeMessage, ...(diagnostic ? {diagnostic} : {}) });
+      send({ kind: "identity_error", v: 1, cause, message:safeMessage, ...(diagnostic ? {diagnostic} : {}),
+        ...(err instanceof IdentityLockBusyError ? { reasonCode: err.code, holderPid: err.holderPid, holderAgeMs: err.holderAgeMs } : {}) });
     })
     .finally(() => {
       // The worker's whole job is one resolution; exit so no orphan lingers to
@@ -260,3 +283,16 @@ process.on("disconnect", () => {
   abort.abort("disconnect");
   setTimeout(() => process.exit(0), 50).unref?.();
 });
+
+// A worker is spawned for ONE request. One spawned for a session whose identity
+// is never requested (or whose request never lands) must not idle holding a
+// process, a runtime and a live IPC channel: exit once no request is pending.
+// The parent sends its request synchronously after fork, so this window only
+// has to absorb channel/startup latency.
+const IDLE_EXIT_MS = 2_000;
+setTimeout(() => {
+  if (handled) return;
+  send({ kind: "identity_idle_exit", v: 1, reason: `no identity request within ${IDLE_EXIT_MS} ms` });
+  void Promise.race([lastSend, new Promise<void>((resolveWait) => { setTimeout(resolveWait, 500).unref?.(); })])
+    .then(() => process.exit(0));
+}, IDLE_EXIT_MS).unref?.();
