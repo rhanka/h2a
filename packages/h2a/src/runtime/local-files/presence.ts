@@ -44,6 +44,16 @@ export interface PresenceWriteResult {
   readonly path: string;
 }
 
+/**
+ * Reports which writer lock a presence update took or was refused, as it
+ * happens. `nonBlocking` answers a refusal with "nothing to do", which a
+ * heartbeat cannot tell apart from a fresh row; this is how it can.
+ */
+export type PresenceLockAttempt = (
+  lock: "presence" | "mutation",
+  outcome: "taken" | "refused"
+) => void;
+
 function ensurePresenceDir(paths: LocalStorePaths): void {
   mkdirSync(paths.presence, { recursive: true });
 }
@@ -680,7 +690,7 @@ export function writePresence(...args: Parameters<typeof writePresenceUnfenced>)
 export async function writePresenceAsync(
   root: string,
   session: H2ASession,
-  options?: { timeoutMs?: number; nonBlocking?: boolean }
+  options?: { timeoutMs?: number; nonBlocking?: boolean; waitMs?: number; onLockAttempt?: PresenceLockAttempt }
 ): Promise<PresenceWriteResult> {
   return withPresenceMutationAsync(root, session.sessionId, session.instance, () => writePresenceUnfenced(root, session), options);
 }
@@ -718,8 +728,14 @@ export function updatePresence(...args: Parameters<typeof updatePresenceUnfenced
 export async function updatePresenceAsync(
   root: string,
   sessionId: string,
-  patch: Parameters<typeof updatePresenceUnfenced>[2],
-  options?: { timeoutMs?: number; nonBlocking?: boolean }
+  patch: Parameters<typeof updatePresenceUnfenced>[2] | (() => Parameters<typeof updatePresenceUnfenced>[2]),
+  options?: { timeoutMs?: number; nonBlocking?: boolean; waitMs?: number; onLockAttempt?: PresenceLockAttempt }
 ): Promise<H2ASession | undefined> {
-  return withPresenceMutationAsync(root, sessionId, () => readPresence(root, sessionId)?.instance, () => updatePresenceUnfenced(root, sessionId, patch), options);
+  return withPresenceMutationAsync(
+    root,
+    sessionId,
+    () => readPresence(root, sessionId)?.instance,
+    () => updatePresenceUnfenced(root, sessionId, typeof patch === "function" ? patch() : patch),
+    options
+  );
 }

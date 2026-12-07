@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, parse, resolve, sep } from "node:path";
 import { effectiveOrgInstances } from "../../org.js";
 import { canonicalAddress, listPresence } from "../local-files/index.js";
 import { localSessionOwner } from "../local-files/presence.js";
@@ -16,18 +16,70 @@ function processAlive(pid: number): boolean {
   catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
 }
 
+function safeRealpath(path: string): string | null {
+  try { return realpathSync(path); } catch { return null; }
+}
+
+function isStrictAncestor(ancestor: string, target: string): boolean {
+  if (ancestor === target) return false;
+  return target.startsWith(ancestor.endsWith(sep) ? ancestor : `${ancestor}${sep}`);
+}
+
+function resolvedHome(): string | null {
+  try {
+    const raw = homedir();
+    return raw ? (safeRealpath(raw) ?? resolve(raw)) : null;
+  } catch { return null; }
+}
+
+function isAllowedAncestor(workspace: string, main: string, home: string | null): boolean {
+  if (!workspace || workspace === "/" || workspace === parse(workspace).root) return false;
+  if (!home || workspace === home || isStrictAncestor(workspace, home)) return false;
+  return isStrictAncestor(workspace, main);
+}
+
+function hasCloserConductor(
+  root: string,
+  live: readonly H2ASession[],
+  ancestor: string,
+  main: string,
+  caller: string,
+): boolean {
+  const checked = new Set<string>();
+  for (const session of live) {
+    if (!session.workspace?.path || !session.workspace?.id) continue;
+    const path = safeRealpath(session.workspace.path);
+    if (!path || !isStrictAncestor(ancestor, path)) continue;
+    if (path !== main && !isStrictAncestor(path, main)) continue;
+    const workspaceId = canonicalAddress(session.workspace.id);
+    if (checked.has(workspaceId)) continue;
+    checked.add(workspaceId);
+    const elected = conductorFor({ root, workspaceId }).conductor;
+    if (elected !== null && canonicalAddress(elected) !== caller) return true;
+  }
+  return false;
+}
+
 function checkDelegation(root: string, lane: string, main: string, ownsSession: (session: H2ASession) => boolean): void {
-  const candidates = listPresence(root, { sweep: false }).filter(session => {
-    if (!session.workspace?.path || !ownsSession(session)) return false;
-    try {
-      const path = realpathSync(session.workspace.path);
-      return path === lane || path === main;
-    } catch { return false; }
+  const targetLane = safeRealpath(lane) ?? lane;
+  const targetMain = safeRealpath(main) ?? main;
+  const home = resolvedHome();
+  const live = listPresence(root, { sweep: false });
+  const candidates = live.flatMap(session => {
+    if (!session.workspace?.path || !ownsSession(session)) return [];
+    const path = safeRealpath(session.workspace.path);
+    if (!path) return [];
+    const exact = path === targetLane || path === targetMain;
+    if (!exact && !isAllowedAncestor(path, targetMain, home)) return [];
+    return [{ session, path, exact }];
   });
-  const instances = new Set(candidates.map(session => canonicalAddress(session.instance)));
+  const instances = new Set(candidates.map(({ session }) => canonicalAddress(session.instance)));
   if (instances.size !== 1) throw new Error(REFUSAL);
   const instance = [...instances][0];
-  if (candidates.some(session => {
+  const authorized = candidates.filter(({ path, exact }) =>
+    exact || !hasCloserConductor(root, live, path, targetMain, instance));
+  if (authorized.length === 0) throw new Error(REFUSAL);
+  if (authorized.some(({ session }) => {
     const elected = conductorFor({ root, workspaceId: session.workspace!.id }).conductor;
     return elected !== null && canonicalAddress(elected) === instance;
   })) return;
