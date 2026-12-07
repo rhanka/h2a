@@ -5067,7 +5067,7 @@ function cmdVibeSetupWrite(flags: Record<string, string>, streams: H2ACliStreams
   }
   let edited;
   try {
-    edited = editVibeMcpServers(original, wanted);
+    edited = editVibeMcpServers(original, wanted, { preserveDisabled: false });
   } catch (error) {
     streams.stderr.write(
       `h2a host setup: ${targetPath} refused (${(error as Error).message}); invalid or incompatible TOML is never overwritten, even with --force.\n`

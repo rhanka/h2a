@@ -20,11 +20,13 @@ export interface VibeEquipmentOptions {
   ownerKey?: string; workspaceScope?: string;
 }
 // Convergence repairs config.toml toward the canonical entry only when no
-// unique valid enabled `h2a` entry exists: absent, duplicated, scalar
+// unique valid `h2a` entry exists: absent, duplicated, scalar
 // `mcp_servers = []` leftover, or a single degraded entry (wrong name,
-// disabled, missing/invalid transport target). A valid entry with custom
-// options (--endpoint remote, --no-wake, --root, test binary) is preserved;
-// `host setup --host vibe --write` owns argument changes.
+// missing/invalid transport target). A valid entry with custom options
+// (--endpoint remote, --no-wake, --root, test binary) is preserved, and an
+// operator-disabled block is preserved or repaired in place with its
+// `disabled = true` intact; `host setup --host vibe --write` owns argument and
+// enable-state changes.
 function vibeMcpNeedsRepair(source: string): boolean {
   try {
     const ast = parseForESLint(source, { tomlVersion: '1.0.0' }).ast;
@@ -85,12 +87,13 @@ export function planVibeEquipment(options: VibeEquipmentOptions) {
   const mcpRaw = mcpOriginal?.bytes.toString() ?? '';
   const mcpWanted = { name: 'h2a', transport: 'stdio' as const, command: 'h2a', args: ['mcp-serve', '--auto-open', '--host', 'vibe', '--auto-upgrade', '--wake', 'auto'] };
   // Doctor/install convergence installs the interim direct entry (owner
-  // 16/10) only when absent or degraded; a valid custom entry is preserved.
+  // 16/10) only when absent or degraded; a valid custom entry is preserved,
+  // and so is an operator-disabled block's `disabled = true`.
   // An explicit `host setup --host vibe --remove` persists a removal marker
   // that convergence respects until the next explicit `--write`.
   const removed = isVibeDirectRemoved(options.state);
   let mcpEdit = { text: mcpRaw, changed: false, replacedH2a: false, removed: [] as string[] };
-  if (!removed && vibeMcpNeedsRepair(mcpRaw)) mcpEdit = editVibeMcpServers(mcpRaw, mcpWanted);
+  if (!removed && vibeMcpNeedsRepair(mcpRaw)) mcpEdit = editVibeMcpServers(mcpRaw, mcpWanted, { preserveDisabled: true });
   const repairingNow = options.repair && !options.dryRun && mcpEdit.changed;
   const effectiveConfig = repairingNow ? parseNativeToml(mcpEdit.text) : options.config;
   const effectiveMcpAvailable = repairingNow ? vibeMcpAvailable(effectiveConfig) : options.mcpAvailable;

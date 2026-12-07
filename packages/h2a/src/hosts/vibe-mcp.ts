@@ -13,7 +13,7 @@ export interface VibeMcpEntry {
   args?: string[];
   url?: string;
   // Convergence keeps an operator-disabled block inert (see
-  // `vibeMcpRepairMode`); only an explicit `host setup --write` omits it.
+  // `vibeMcpRepairMode`); only `host setup --host vibe --write` drops it.
   disabled?: true;
 }
 
@@ -95,13 +95,14 @@ export function isValidVibeH2aEntry(server: unknown): boolean {
 }
 
 /**
- * How convergence treats the single `h2a` block it found.
+ * How convergence reshapes the single `h2a` block it found.
  *
  * An operator-disabled block is a selection, not drift: Vibe headless
  * delegation keeps the block inert through exactly this key
  * (packages/h2a-runtime/src/vibe-headless.ts:150), so no automatic path may
- * drop it. It is preserved verbatim when healthy, repaired in place (still
- * disabled) when degraded, and a later explicit `host setup --write` owns
+ * drop it. `editVibeMcpServers` therefore preserves a `disabled = true` block
+ * by default and rewrites it in place when it is degraded; only an explicit
+ * `host setup --host vibe --write` passes `preserveDisabled: false` and owns
  * re-enabling it. Absent or degraded entries stay repairable as before.
  */
 export function vibeMcpRepairMode(servers: readonly unknown[]): 'preserve' | 'repair' | 'absent' {
@@ -146,6 +147,12 @@ export function renderVibeMcpEntry(entry: VibeMcpEntry): string {
   return lines.join('\n') + '\n';
 }
 
+export interface EditVibeMcpOptions {
+  // Convergence writes (`doctor --repair`, `install-skills`, `host plugin`,
+  // `upgrade`) default to true; only `host setup --host vibe --write` opts out.
+  preserveDisabled?: boolean;
+}
+
 /**
  * Interim direct MCP writer for Vibe (`~/.vibe/config.toml`).
  *
@@ -154,10 +161,14 @@ export function renderVibeMcpEntry(entry: VibeMcpEntry): string {
  * Migration trigger: R5/R7 registry bootstrap ready -> remove this direct
  * entry (`h2a host setup --host vibe --remove`) and migrate to the
  * cluster-mesh registry path. A restored direct entry stays "non migree".
+ *
+ * A `disabled = true` block is re-enabled only when `preserveDisabled` is
+ * explicitly false; every other caller must leave that state untouched.
  */
 export function editVibeMcpServers(
   text: string,
-  wanted: VibeMcpEntry | null
+  wanted: VibeMcpEntry | null,
+  options?: EditVibeMcpOptions
 ): { text: string; changed: boolean; replacedH2a: boolean; removed: string[] } {
   const source = text;
   const ast = parseForESLint(source, { tomlVersion: '1.0.0' }).ast;
@@ -214,12 +225,13 @@ export function editVibeMcpServers(
       edits.push({ start, end, bytes: '' });
     });
   } else {
-    // An operator-disabled block keeps its own state when rewritten: only an
-    // explicit `--write` (wanted without `disabled`) may re-enable it. The
-    // flag is read from every h2a block, not from the one being rewritten:
-    // deduplication keeps the first h2a block, so a `disabled = true` carried
-    // by a later duplicate (`h2a-old` then `h2a`) must survive the merge too.
-    const preserveDisabled = servers.some(isDisabledVibeH2aServer);
+    // An operator-disabled block keeps its own state when rewritten unless
+    // the caller owns enabling (an explicit `--write`). The flag is read from
+    // every h2a block, not from the one being rewritten: deduplication keeps
+    // the first h2a block, so a `disabled = true` carried by a later
+    // duplicate (`h2a-old` then `h2a`) must survive the merge too.
+    const preserveDisabled = options?.preserveDisabled !== false &&
+      servers.some(isDisabledVibeH2aServer);
     const effective = (): VibeMcpEntry =>
       preserveDisabled ? { ...wanted, disabled: true } : wanted;
     servers.forEach((server: any, index: number) => {
