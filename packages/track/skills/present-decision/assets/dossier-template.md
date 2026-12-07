@@ -19,7 +19,7 @@ Use the following as the content checklist for the document sections, not an alt
 **Context:** <current behavior and representative problem/scenario; affected people and constraints>.
 **Facts [FACT]:** <decisive evidence with source>. **Assumptions / unknowns:** <what remains uncertain>.
 
-**Diagram:** <show the decision's flow, options or consequences before calling the native question tool>.
+**Diagram:** <show the decision's architecture (`generic@2`/`archimate@2` with R6 repo/package origin and R7 zone `kicker`+`subtitle`), actor exchanges (`sequence@1` — `process@1` forbidden), lifecycle (`state@1`), data (`erd@1`), or step workflow (`process@1`) before calling the native question tool>.
 
 | Option | Choice | Owner consequence: main benefit and drawback | Cost / rollback |
 | --- | --- | --- | --- |
