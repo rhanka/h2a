@@ -8,8 +8,13 @@ import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import * as admission from "../dist/runtime/handover/admission.js";
+import { launchCentral } from "../dist/runtime/handover/launch.js";
+import { installationForEntry, physicalPrefixForEntry } from "../dist/runtime/handover/selection.js";
+import { centralDaemonEnvironment } from "../dist/runtime/mcp-central-start.js";
+import { scopedMkdtemp } from "../dist/runtime/scoped-temp.mjs";
 import { acquirePreclaim } from "../dist/runtime/handover/authority.js";
 import { establishWriterControl } from "../dist/runtime/handover/mutation.js";
 import { classifyDurableProcFrame } from "../dist/runtime/handover/proc-identity.js";
@@ -18,8 +23,8 @@ import { digest } from "../dist/runtime/handover/wire.js";
 
 const linux = process.platform === "linux" ? {} : { skip: "central MCP requires Linux /proc semantics" };
 
-function mkFixture(prefix = "h2a-central-evict-") {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
+function mkFixture(prefix = "h2a-central-evict-", { scoped = false } = {}) {
+  const dir = scoped ? scopedMkdtemp(prefix) : mkdtempSync(join(tmpdir(), prefix));
   chmodSync(dir, 0o700);
   const root = join(dir, "store");
   const stateDir = join(dir, "runtime", "h2a-mcp-central");
@@ -85,12 +90,12 @@ async function startSilentPingOwner() {
   };
 }
 
-async function mkAuthority(f) {
+async function mkAuthority(f, physicalPrefix = f.dir) {
   const frame = admission.currentIdentity();
   const authority = await admission.prepareAuthority({
     directory: f.stateDir,
     root: f.root,
-    physicalPrefix: f.dir,
+    physicalPrefix,
     frame
   });
   establishWriterControl(f.root, authority.stateDirectory);
@@ -464,4 +469,66 @@ test("resolvePingPolicy measures the load against the real CPU count (node:os), 
   assert.equal(resolved.load, oneMinute / expected, "the ratio is loadavg1 / cpuCount");
   assert.equal(resolved.loadFactor, Math.max(1, oneMinute / expected));
   assert.equal(resolved.pingTimeoutMs, Math.min(15_000, Math.round(3_000 * Math.max(1, oneMinute / expected))));
+});
+
+test("launchCentral with load-aware defaults evicts an unresponsive owner and spawns its replacement instead of hitting startup_budget_exhausted", { ...linux, timeout: 60_000 }, async () => {
+  const f = mkFixture("h2a-launch-load-aware-", { scoped: true });
+  const home = join(f.dir, "home");
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  const victim = spawnVictim();
+  const generation = randomUUID();
+  let owner;
+  let spawnedPid;
+  try {
+    owner = await startSilentPingOwner();
+    const binEntry = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
+    const installation = installationForEntry(binEntry);
+    const physicalPrefix = installation?.canonicalPrefix ?? physicalPrefixForEntry(binEntry) ?? fileURLToPath(new URL("..", import.meta.url));
+    const { frame, authority } = await mkAuthority(f, physicalPrefix);
+    const proc = admission.observeProcess(victim.pid);
+    assert.ok(Number.isSafeInteger(proc.startTime));
+    const victimRef = { pid: victim.pid, identity: { ...frame, pid: victim.pid, startTime: proc.startTime } };
+    const doc = markerDoc({ authority, frame, victim: victimRef, generation, endpoint: owner.endpoint, startedAtMs: Date.now() - 120_000 });
+    publishState(f.markerPath, doc, "marker");
+
+    const runtimeBase = join(f.dir, "runtime");
+    const env = {
+      ...centralDaemonEnvironment(process.env),
+      HOME: home,
+      TMPDIR: f.dir,
+      XDG_RUNTIME_DIR: runtimeBase,
+      XDG_CONFIG_HOME: join(home, ".config"),
+      XDG_STATE_HOME: join(home, ".local/state"),
+      XDG_DATA_HOME: join(home, ".local/share"),
+      XDG_CACHE_HOME: join(home, ".cache"),
+      H2A_ROOT: f.root,
+      H2A_MCP_CENTRAL: "1",
+      H2A_MCP_CENTRAL_SYSTEMD_SCOPE: "0",
+      H2A_MCP_CENTRAL_QUIET_SCOPE_FALLBACK: "1"
+    };
+
+    // No pingTimeoutMs / pingAttempts / startupBudgetMs overrides: default
+    // load-aware probe (4 x 3 s + 3 x 50 ms = 12.15 s) exceeds the 10 s
+    // reservation wait budget and must NOT abort the post-eviction spawn.
+    const launched = await launchCentral({
+      directory: f.stateDir,
+      root: f.root,
+      installation,
+      physicalPrefix,
+      fallbackEntry: binEntry,
+      environment: env,
+      probeOptions: { loadSource: () => ({ oneMinute: 0, cpuCount: 4 }) },
+      onSpawn: (child) => { spawnedPid = child.pid; }
+    });
+    spawnedPid ??= launched.spawnedPid ?? launched.marker?.pid;
+    assert.equal(launched.reused, false, "must launch a replacement central after eviction");
+    assert.notEqual(launched.marker.generation, generation, "replacement must publish a new generation");
+    assert.notEqual(launched.marker.pid, victim.pid, "replacement must be a new process");
+    assert.equal(admission.ownerLiveness(doc, frame), "dead", "evicted victim must be dead");
+  } finally {
+    await owner?.close();
+    await killSpawnedPid(victim.pid);
+    await killSpawnedPid(spawnedPid);
+    f.cleanup();
+  }
 });
