@@ -13,8 +13,117 @@ const PRESENTATION_NAMESPACE = 'sentropic:diagram-presentation';
 const ANATOMY_SIZES = { v1: '460x200', v2: '352x154' };
 /** The narrow view must fit a phone column. */
 export const PHONE_MAX_WIDTH = 430;
+/** Owner phone zoom check width (R4). */
+export const OWNER_NARROW_CHECK_WIDTH = 412;
 /** Above this width a narrow view is a desktop drawing, unreadable on a phone. */
 export const NARROW_MAX_WIDTH = 900;
+/** Geometry diagnostics reported by DS `diagramGeometryDiagnostics`. */
+const GEOMETRY_DIAGNOSTIC_CODES = new Set(['card-outside-zone', 'zone-outside-viewbox', 'label-outside-viewbox']);
+/** Actor role terms (FR + EN) that indicate an actor-to-actor sequence instead of a step workflow. */
+const WORKFLOW_ACTOR_TERMS = new Set([
+  'actor', 'actors', 'acteur', 'acteurs',
+  'user', 'users', 'utilisateur', 'utilisateurs',
+  'owner', 'owners', 'proprietaire', 'proprietaires',
+  'client', 'clients', 'agent', 'agents',
+  'operator', 'operators', 'operateur', 'operateurs',
+  'conductor', 'conductors', 'conducteur', 'conducteurs',
+  'reviewer', 'reviewers', 'relecteur', 'relecteurs',
+  'builder', 'builders', 'worker', 'workers',
+  'human', 'humain', 'browser', 'navigateur',
+  'participant', 'participants', 'admin', 'administrateur',
+  'approver', 'approbateur',
+]);
+/** Message-exchange verbs (FR + EN) typical of actor-to-actor sequences. */
+const WORKFLOW_EXCHANGE_VERBS = new Set([
+  'envoie', 'envoyer', 'send', 'sends',
+  'repond', 'repondre', 'reply', 'replies', 'respond', 'responds',
+  'demande', 'demander', 'ask', 'asks', 'request', 'requests',
+  'notifie', 'notifier', 'notify', 'notifies',
+  'transmet', 'transmettre', 'forward', 'forwards',
+  'ping', 'pings', 'ack', 'acks', 'acquitte', 'acquitter',
+  'handover', 'delegue', 'deleguer', 'delegate', 'delegates',
+]);
+
+function normalizeTokens(value) {
+  if (typeof value !== 'string' || value.length === 0) return [];
+  const normalized = value.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase()
+    .replace(/[^a-z0-9]+/gu, ' ').trim();
+  return normalized === '' ? [] : normalized.split(' ');
+}
+
+function textAttr(attributes) {
+  for (const key of ['name', 'label']) {
+    const attr = attributes?.[key];
+    if (attr?.kind === 'text' && typeof attr.value === 'string' && attr.value !== '') return attr.value;
+  }
+  return '';
+}
+
+/**
+ * Refuse a `process@1` workflow whose steps/edges represent actor-to-actor
+ * exchanges rather than a sequence of steps (must use `sequence@1`).
+ */
+export function checkProcessActorFlow(sectionId, scene) {
+  const profiles = Array.isArray(scene?.profileRefs) ? scene.profileRefs : [];
+  if (profiles.length !== 1 || profiles[0] !== 'process@1') return;
+  const steps = Object.values(scene.entities ?? {}).filter(entity => entity && entity.type !== 'lane');
+  const relations = Object.values(scene.relations ?? {}).filter(Boolean);
+  if (steps.length < 2) return;
+  const actorSteps = new Set();
+  for (const step of steps) {
+    if (normalizeTokens(textAttr(step.attributes)).some(token => WORKFLOW_ACTOR_TERMS.has(token))) {
+      actorSteps.add(step.id);
+    }
+  }
+  const majorityActors = actorSteps.size * 2 > steps.length;
+  const edges = new Map();
+  let actorExchangeEdge = false;
+  for (const rel of relations) {
+    const source = rel.endpoints?.find(ep => ep.role === 'source')?.target;
+    const target = rel.endpoints?.find(ep => ep.role === 'target')?.target;
+    if (!source || !target) continue;
+    const hasVerb = normalizeTokens(textAttr(rel.attributes)).some(token => WORKFLOW_EXCHANGE_VERBS.has(token));
+    if ((actorSteps.has(source) && actorSteps.has(target)) || (hasVerb && (actorSteps.has(source) || actorSteps.has(target)))) {
+      actorExchangeEdge = true;
+    }
+    edges.set(`${source}->${target}`, hasVerb);
+  }
+  let roundTripExchange = false;
+  for (const [key, hasVerb] of edges) {
+    const [source, target] = key.split('->');
+    const reverseKey = `${target}->${source}`;
+    if (source !== target && edges.has(reverseKey)) {
+      if (hasVerb || edges.get(reverseKey) || actorSteps.has(source) || actorSteps.has(target)) {
+        roundTripExchange = true;
+        break;
+      }
+    }
+  }
+  if (!majorityActors && !actorExchangeEdge && !roundTripExchange) return;
+  const reason = majorityActors
+    ? `${actorSteps.size}/${steps.length} nodes are actors`
+    : 'relations describe actor-to-actor exchanges';
+  throw new FocusDiagramGateError(sectionId, 'diagram-process-actor-flow',
+    `Diagram "${sectionId}": Workflow (process@1) describes actor-to-actor exchanges (${reason}); use sequence@1 instead.`,
+    [{ code: 'diagram-process-actor-flow', message: `process@1 actor-to-actor flow (${reason})` }]);
+}
+
+/**
+ * Refuse any geometry diagnostic returned by DS `diagramGeometryDiagnostics`
+ * with a typed error naming the figure and the narrow width (412 px check).
+ */
+export function checkDiagramGeometry(sectionId, diagnostics, narrowWidth) {
+  const list = Array.isArray(diagnostics) ? diagnostics.filter(Boolean) : [];
+  if (list.length === 0) return;
+  const codes = [...new Set(list.map(item => item.code).filter(Boolean))].join(', ');
+  const details = list.map(item => item.message ?? item.code).join('; ');
+  const widthLabel = typeof narrowWidth === 'number' && Number.isFinite(narrowWidth)
+    ? `${Math.round(narrowWidth)} px`
+    : 'narrow';
+  throw new FocusDiagramGateError(sectionId, 'diagram-geometry-overflow',
+    `Diagram "${sectionId}": narrow view (${widthLabel}, ${OWNER_NARROW_CHECK_WIDTH} px check) fails geometry guard (${codes}): ${details}. Fix zone/card layout and rebuild.`,
+    list);
+}
 
 export class FocusDiagramGateError extends Error {
   constructor(sectionId, code, message, diagnostics = []) {
@@ -114,7 +223,7 @@ function checkNarrowView(sectionId, wide, narrow) {
   if (narrow.width > NARROW_MAX_WIDTH || (identical && narrow.width > PHONE_MAX_WIDTH)) {
     throw new FocusDiagramGateError(sectionId, 'diagram-narrow-missing',
       `Diagram "${sectionId}": the narrow (phone) view is ${Math.round(narrow.width)} px wide` +
-      `${identical ? ', identical to the wide view' : ''} (limit ${NARROW_MAX_WIDTH} px, phone ${PHONE_MAX_WIDTH} px): unreadable on a phone. ` +
+      `${identical ? ', identical to the wide view' : ''} (limit ${NARROW_MAX_WIDTH} px, phone ${PHONE_MAX_WIDTH} px, ${OWNER_NARROW_CHECK_WIDTH} px check): unreadable on a phone. ` +
       'Place the zones in ds-layout-hints@2 stage columns (more than two root zones) so the DS stacks them, and rebuild.');
   }
 }
@@ -145,9 +254,17 @@ export function checkDiagramDrawing(sectionId, scene, result) {
 }
 
 /** Turn a DS refusal into one clear author-facing message naming the section. */
-export function explainDiagramError(section, error) {
+export function explainDiagramError(section, error, narrowWidth) {
   if (error instanceof FocusDiagramGateError) return error;
   const diagnostics = Array.isArray(error?.diagnostics) ? error.diagnostics : [];
+  const geometry = diagnostics.filter(item => GEOMETRY_DIAGNOSTIC_CODES.has(item?.code));
+  if (geometry.length > 0) {
+    try {
+      checkDiagramGeometry(section.id, geometry, narrowWidth);
+    } catch (gateError) {
+      return gateError;
+    }
+  }
   const overflow = diagnostics.filter(item => item?.code === 'card-overflow' || item?.code === 'zone-overflow');
   if (error?.code === 'diagram-layout-refused' && overflow.length > 0) {
     const labels = [...new Set(overflow.map(item => {

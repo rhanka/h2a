@@ -15,8 +15,8 @@
   "rendererVersion": "0.98.12-rc.15",
   "validatorVersion": "0.6.1",
   "sources": {
-    "package.json": "7aaf03d16df67de90e05aaafa8ad758178be1e0e2289d4fafc6e1ebd91b40b7b",
-    "package-lock.json": "f0375dcf47c919dc0c1e72ed8b28e4168b28671c851ab9024062482cd4d34cb1",
+    "package.json": "1b19099b96e3611b46d8e4f3c19e116b476e20a5f21dd3db7cbf17db733d3abf",
+    "package-lock.json": "95e16604c444c97ddb097c535e96a0fb368055dc57b8091ffb616f0938759df0",
     "dossier.template.json": "7ad4bbb6fe0bb7c6a0cb040d920f9b0ea8116422f5557da1ce6f64412a1fc477",
     "ecosystem.json": "f28ebf603131cbb0388dfb04f09db4991110af5e40c18873056aad9bd974f2df",
     "dossier.evidence.template.json": "3cf812a5241151e7ee531b96ae360b62132ce34287c0a6200845f9d6db6aafe4",
@@ -48,8 +48,8 @@
     "src/ReportProse.svelte": "3b9d0296c88966475b371c6553d7de6f0be661d8d654d829ade0aa9867c87802",
     "src/SourceViewer.svelte": "5fe70fb84056aa5782c04fcab7b0c11cb0e44e75bec80f2df85157e14287e229",
     "src/diagram-dossier.js": "e95b78612b36a2d625466edd42ee4b6fae19d54153bd769822a4859ffb07a985",
-    "src/diagram-gates.js": "adc333822ec473f315669343f8050749dc5bfd4a95da4a6866e2ee6c5b9b4e01",
-    "src/diagram-views.js": "234148f0a4e57bd9fbb9742c8df4dfde401398934f4671f01922670131aa171e",
+    "src/diagram-gates.js": "4fb5e98092c0c1bc584b24a010d473a407a93df4a36bdcb231d808e33c4954f8",
+    "src/diagram-views.js": "e325804febaa2e3e81bafcb2d5407002b0b5b46503eb79cacff12586072ee1d6",
     "src/evidence-search.js": "ba531b0680e85c2fcac108de34ccce8d1638bf3a89650804fd716cda9e31f2ff",
     "src/main.js": "063a974c2976843388d221e6a539f229a16426f34dc298ab1f2a9e6f2cb2542a",
     "src/style.css": "cd01c9ca543e9a9562411a3b884e270870adb5cabb4f88dfe5322ecd23328f21",
@@ -59,10 +59,10 @@
   },
   "html": "8c145190bbfbf376913148e7b271b64173f9bad15ce3b7df2149f4dad242e7fc",
   "validator": "aaeb673b09a4e7df6111f1620c138c8fc4d5298ee2742efb12f933e66538c1f2",
-  "diagramViews": "578e443e25a9d4bdcedc919f955ff53b28bbf42a79b2418c4cd419bed9d2822c",
+  "diagramViews": "b3a15b21b2e7930528f709b968fd243c56b4b545093f332fe864e6a9b1aa49a5",
   "diagramRenderer": {
     "name": "@sentropic/design-system-elements",
     "entry": "./diagram-svg",
-    "version": "0.12.0"
+    "version": "0.21.0"
   }
 }
