@@ -4,6 +4,7 @@ import {
   H2A_SESSION_DEFAULT_EXPIRY_MS,
   H2A_SESSION_DEFAULT_HEARTBEAT_INTERVAL_MS,
   H2A_SESSION_NOTIFICATION_TOPICS,
+  isSessionExpired,
   type H2AAgentVersion,
   type H2ALaunchContext,
   type H2ASession,
@@ -17,12 +18,19 @@ import {
   deletePresence,
   deletePresenceAsync,
   listPresence,
+  readPresence,
   updatePresence,
   updatePresenceAsync,
   writePresence,
   writePresenceAsync
 } from "../local-files/presence.js";
 import { withoutLockOwnership } from "../handover/mutation.js";
+import { appendConductorClaim, listConductorClaims } from "../governance/claims.js";
+import {
+  liveWorkspaceInstances,
+  reassertAttachment,
+  type ReassertResult
+} from "../governance/reassert.js";
 
 export interface OpenSessionRequest {
   /** Identity of the live attachment. Required. */
@@ -506,6 +514,132 @@ export class SessionRegistry {
     } finally {
       entry.touchInFlight = false;
     }
+  }
+
+  /**
+   * Re-publish this session's presence when it is no longer a LIVE row while the
+   * session lives on — the sweep case: a janitor pass (or an external reaper)
+   * removes a live row during an event-loop stall, nothing used to put it back,
+   * and the claim folds to its holder only through that row.
+   *
+   * Liveness is the ROW's, not this process's belief: a row that is gone, stale
+   * (a heartbeat the stall outran) or parked (`opening`, the state a session is
+   * left in when it never reached its handshake) is invisible to the election.
+   * Repairing the row means writing it live again.
+   *
+   * Idempotent by construction: a fresh, visible row is left untouched, and an
+   * unknown or explicitly closed id is never resurrected — close is a decision,
+   * a gap is not.
+   *
+   * @returns `{ repaired }` — true only when the row was written back.
+   */
+  reassertPresence(sessionId: string): { repaired: boolean; session?: H2ASession } {
+    const entry = this.entries.get(sessionId);
+    if (!entry || entry.closed) return { repaired: false };
+    const now = nowIso();
+    const next: H2ASession = {
+      ...entry.session,
+      ...(entry.lastActivityAt ? { lastMcpActivityAt: entry.lastActivityAt } : {}),
+      heartbeatAt: now
+    };
+    const patch = {
+      heartbeatAt: now,
+      ...(entry.lastActivityAt ? { lastMcpActivityAt: entry.lastActivityAt } : {})
+    };
+    let repaired = false;
+    const current = readPresence(this.root, sessionId);
+    // An update only reaches a row the store still reads back. A swept row, and
+    // a stale one the janitor would ignore, are both written whole instead.
+    const visible = current !== undefined &&
+      !isSessionExpired(current, { expiryMs: this.expiryMs });
+    let updated: H2ASession | undefined;
+    if (visible) {
+      updated = updatePresence(this.root, sessionId, patch);
+    } else if (current?.state === "opening") {
+      updated = updatePresence(this.root, sessionId, { ...patch, state: entry.session.state });
+    }
+    if (!updated) {
+      writePresence(this.root, next);
+      updated = next;
+      repaired = true;
+    } else if (current?.state === "opening") {
+      repaired = true;
+    }
+    entry.session = updated;
+    return { repaired, session: updated };
+  }
+
+  async reassertPresenceAsync(
+    sessionId: string,
+    options?: { timeoutMs?: number; nonBlocking?: boolean }
+  ): Promise<{ repaired: boolean; session?: H2ASession }> {
+    const entry = this.entries.get(sessionId);
+    if (!entry || entry.closed) return { repaired: false };
+    const now = nowIso();
+    const next: H2ASession = {
+      ...entry.session,
+      ...(entry.lastActivityAt ? { lastMcpActivityAt: entry.lastActivityAt } : {}),
+      heartbeatAt: now
+    };
+    const patch = {
+      heartbeatAt: now,
+      ...(entry.lastActivityAt ? { lastMcpActivityAt: entry.lastActivityAt } : {})
+    };
+    let repaired = false;
+    const current = readPresence(this.root, sessionId);
+    const visible = current !== undefined &&
+      !isSessionExpired(current, { expiryMs: this.expiryMs });
+    let updated: H2ASession | undefined;
+    if (visible) {
+      updated = await updatePresenceAsync(this.root, sessionId, patch, options);
+    } else if (current?.state === "opening") {
+      updated = await updatePresenceAsync(this.root, sessionId, { ...patch, state: entry.session.state }, options);
+    }
+    if (!updated) {
+      await writePresenceAsync(this.root, next, options);
+      updated = next;
+      repaired = true;
+    } else if (current?.state === "opening") {
+      repaired = true;
+    }
+    entry.session = updated;
+    return { repaired, session: updated };
+  }
+
+  /**
+   * The bridge-side repair, on the heartbeat that already runs: re-publish a
+   * row that is no longer live while this session lives, then re-assert a claim
+   * this instance still holds. Never after a close, never over another LIVE
+   * claim, never for a claim a release took away.
+   */
+  async reassertAsync(sessionId: string): Promise<ReassertResult> {
+    const entry = this.entries.get(sessionId);
+    if (!entry || entry.closed) return { repaired: false, reasserted: false, attempts: 0 };
+    return reassertAttachment(
+      {
+        sessionId,
+        instance: entry.session.instance,
+        ...(entry.session.workspace !== undefined ? { workspace: entry.session.workspace } : {})
+      },
+      {
+        holds: (id) => this.holds(id),
+        publish: () => this.reassertPresenceAsync(sessionId),
+        readClaims: () => listConductorClaims(this.root),
+        claimsRoot: this.root,
+        // Ourselves included: the re-assertion reads this view AFTER the publish
+        // and excludes its own row, so it must see every LIVE row to tell a
+        // repaired holder from a rival holding the workspace.
+        liveInWorkspace: (workspaceId) =>
+          liveWorkspaceInstances(this.root, workspaceId),
+        appendClaim: (event) => appendConductorClaim(this.root, event)
+      }
+    );
+  }
+
+  /** True while this id is held by a live (not explicitly closed) session. */
+  holds(sessionId: string): boolean {
+    const entry = this.entries.get(sessionId);
+    return entry !== undefined && !entry.closed;
   }
 
   /**
