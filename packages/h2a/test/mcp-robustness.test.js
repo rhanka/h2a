@@ -4,6 +4,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, re
 import { createServer } from "node:net";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
+import { setTimeout } from "node:timers/promises";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -52,6 +53,19 @@ function makeIsoLab(prefix = "h2a-mcp-robustness-") {
     mkdirSync(p, { recursive: true, mode: 0o700 });
   }
   return { dir, home, xdgConfig, xdgRuntime, root };
+}
+
+// Point 2b: a SIGTERM'd central daemon can still flush its log after the test
+// body ends; removing the lab before the pid is gone races the daemon
+// (ENOTEMPTY/ENOENT flakes on loaded CI runners). Callers SIGTERM every
+// tracked pid, await each exit, and only then remove the lab.
+async function waitForProcessExit(pid, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try { process.kill(pid, 0); } catch { return; }
+    if (Date.now() >= deadline) throw new Error(`daemon pid ${pid} still alive ${timeoutMs}ms after SIGTERM`);
+    await setTimeout(50);
+  }
 }
 
 function makeStreams(cwd = REPO_ROOT) {
@@ -635,7 +649,12 @@ test("central heap cap: 1024 MB by default, validated H2A_CENTRAL_MAX_OLD_SPACE_
 
 test("Point 2b: launchCentral requests unique generation scope and verifies /proc/<pid>/cgroup before setting isolated=true", async (t) => {
   const iso = makeIsoLab("mcp-robust-launch-");
-  t.after(() => rmSync(iso.dir, { recursive: true, force: true }));
+  const daemons = [];
+  t.after(async () => {
+    for (const pid of daemons) { try { process.kill(pid, "SIGTERM"); } catch {} }
+    for (const pid of daemons) await waitForProcessExit(pid);
+    rmSync(iso.dir, { recursive: true, force: true });
+  });
 
   // 1. Absent systemd --user (disposable XDG_RUNTIME_DIR with no bus socket, no DBUS_SESSION_BUS_ADDRESS)
   const dirNoSystemd = join(iso.dir, "run-absent", "h2a-mcp-central");
@@ -661,7 +680,7 @@ test("Point 2b: launchCentral requests unique generation scope and verifies /pro
     environment: envNoSystemd,
     stderr: { write: (s) => { errBuf1.push(s); return true; } }
   });
-  t.after(() => { try { process.kill(launched1.marker.pid, "SIGTERM"); } catch {} });
+  daemons.push(launched1.marker.pid);
   assert.equal(launched1.reused, false);
   assert.ok(Number.isInteger(launched1.marker.pid) && launched1.marker.pid > 0);
   const fallbackText = errBuf1.join("");
@@ -713,7 +732,7 @@ test("Point 2b: launchCentral requests unique generation scope and verifies /pro
     onSpawn: (_child, scope) => { if (scope) scopeEventsUnmoved.push(scope); },
     stderr: { write: () => true }
   });
-  t.after(() => { try { process.kill(launched2.marker.pid, "SIGTERM"); } catch {} });
+  daemons.push(launched2.marker.pid);
   assert.equal(scopeEventsUnmoved.length, 1);
   assert.ok(readFileSync(`/proc/${launched2.marker.pid}/cmdline`, "utf8").split("\0").includes("--max-old-space-size=512"));
   assert.match(readFileSync(join(dirWithSystemd, "mcp-central.log"), "utf8"), /^h2a mcp-central: V8 old-space cap 512 MB \(env\)\n/);
@@ -761,7 +780,7 @@ test("Point 2b: launchCentral requests unique generation scope and verifies /pro
     onSpawn: (_child, scope) => { if (scope) scopeEventsConfirmed.push(scope); },
     stderr: { write: () => true }
   });
-  t.after(() => { try { process.kill(launched3.marker.pid, "SIGTERM"); } catch {} });
+  daemons.push(launched3.marker.pid);
   assert.equal(scopeEventsConfirmed.length, 1);
   assert.equal(scopeEventsConfirmed[0].isolated, true);
   assert.match(scopeEventsConfirmed[0].unit, /^h2a-mcp-central-.*\.scope$/);
