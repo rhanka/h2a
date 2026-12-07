@@ -6,7 +6,7 @@
  * host keeps reporting the session `status: "running"` and `kill(pid, 0)`
  * keeps succeeding on its leader — both are true of an EMPTY shell. `h2a
  * resume` adopted such a session and printed its attach hint without ever
- * starting the CLI: `h2a resume kvm` said « [h2a] attach: h2a attach kvm »
+ * starting the CLI: `h2a resume agent-a` said « [h2a] attach: h2a attach agent-a »
  * and nothing ran.
  *
  * The host already publishes the discriminant: `applicationFacet` (see the
