@@ -292,6 +292,8 @@ export interface TrunkClientOptions {
    * `root`/`env` pair, which is what `remote up` uses.
    */
   readonly authorityStore?: RunnerAuthorityStoreOptions;
+  /** Incarnation token of the runner that owns the slot, propagated into the durable authority. */
+  readonly runnerIncarnation?: string;
 }
 
 export function linkStatusFilePath(root: string): string {
@@ -1058,6 +1060,7 @@ export class TrunkClient {
     const boundExpiresAtMs = Math.min(parse.authority.authorityExpiresAtMs, parse.hardExpiresAtMs);
     const published = publishRunnerAuthority({
       ...this.#authorityStoreOptions(),
+      ...(this.#opts.runnerIncarnation !== undefined ? { runnerIncarnation: this.#opts.runnerIncarnation } : {}),
       brokerGeneration: parse.authority.brokerGeneration,
       bootId: parse.authority.bootId,
       trunkId: parse.authority.trunkId,

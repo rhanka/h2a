@@ -13,6 +13,11 @@ import {
   readRunnerAuthority,
   resolveRunnerAuthorityPath
 } from "../dist/runtime/remote-agent/index.js";
+import {
+  FakeBinaryTrunkPeer,
+  FakeClock,
+  createSimulatedTrunkContractProvider
+} from "./helpers/remote-trunk-peer.js";
 
 // H2A-RA r4 (BRIEF §4 `ready` fields, §8 native authorization, §10
 // non-resurrection): the runner authority is one exact tuple with a deadline,
@@ -268,6 +273,61 @@ test("a fresh up publishes an authority for its own runner incarnation", () => {
     );
     assert.equal(existsSync(resolveRunnerAuthorityPath(fx.options)), false);
   } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("a ready runner propagates its runnerIncarnation into the durable authority", () => {
+  const fx = makeFixture();
+  const clock = new FakeClock(NOW);
+  const contract = createSimulatedTrunkContractProvider();
+  let runner = null;
+  try {
+    const key = generateNodeKey({ configDir: fx.configHome, env: fx.env });
+    assert.equal(key.state, "present");
+    const peer = new FakeBinaryTrunkPeer({
+      meshId: "remote-preprod",
+      tenantId: "sentropic",
+      endpoint: "wss://remote-preprod.example.invalid/trunk",
+      contract,
+      env: { ...fx.env, H2A_TEST_FAKES: "1" },
+      clock
+    });
+    peer.registerEnrolment({
+      nodeId: key.nodeId,
+      enrolmentRef: "enrol-test",
+      publicKeyPem: key.publicKeyPem,
+      fingerprint: key.fingerprint
+    });
+    peer.setReadyGeneration({
+      ...LIVE_IDS,
+      stateGeneration: "9",
+      serverTime: new Date(NOW).toISOString(),
+      authorityExpiresAtMs: NOW + 60_000,
+      hardExpiresAt: NOW + 120_000
+    });
+    runner = createRemoteUpRunner({
+      ...fx.options,
+      env: { ...fx.env, H2A_TEST_FAKES: "1" },
+      connector: peer.createConnector("r4auth-incarnation"),
+      contract,
+      clock,
+      catalogue: createEmptyCatalogueSource()
+    });
+    const started = runner.start();
+    assert.equal(started.ok, true, JSON.stringify(started));
+    assert.ok(runner.runnerIncarnation, "the live runner owns a non-empty incarnation token");
+    const bound = readRunnerAuthority(fx.options);
+    assert.equal(bound.state, "valid");
+    assert.equal(
+      bound.record.runnerIncarnation,
+      runner.runnerIncarnation,
+      "the published durable authority must carry the runner's exact incarnation token"
+    );
+    runner.stop("down");
+    runner = null;
+  } finally {
+    runner?.stop("test-teardown");
     rmSync(fx.base, { recursive: true, force: true });
   }
 });
