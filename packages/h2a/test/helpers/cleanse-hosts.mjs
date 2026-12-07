@@ -271,6 +271,7 @@ function servesMcp(a, command, context) {
   ].map(JSON.stringify).join('\n') + '\n';
   const result = spawnSync(command[0], command.slice(1), { ...context, input,
     encoding: 'utf8', timeout: CANDIDATE_PROBE_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 2 * 1024 ** 2 });
+  if (result.error?.code === 'ETIMEDOUT') throw result.error;
   if (result.error || result.status !== 0) return false;
   try {
     const messages = result.stdout.trim().split('\n').map(JSON.parse);
@@ -315,6 +316,7 @@ function selectedHook(a, item, config, helpersCurrent) {
   if (anchorIndex >= 0 ? options[anchorIndex + 1] !== expected : item.host === 'agy') return false;
   const result = spawnSync(command[0], command.slice(1), { cwd: item.host === 'muse' ? expected : a.root, env: a.env, input: '{',
     encoding: 'utf8', timeout: CANDIDATE_PROBE_TIMEOUT_MS, killSignal: 'SIGKILL' });
+  if (result.error?.code === 'ETIMEDOUT') throw result.error;
   return !result.error && /H2A_SCOPE:UNVERIFIABLE/.test(result.stderr) &&
     JSON.parse(result.stdout).hookSpecificOutput?.permissionDecision === 'deny';
 }
