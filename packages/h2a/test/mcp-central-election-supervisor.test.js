@@ -40,6 +40,7 @@ import { centralOperator } from "../dist/runtime/mcp-central-operator.js";
 import { ensureCentralForRoot } from "../dist/runtime/mcp-central-start.js";
 import { runCentralMcpServe } from "../dist/cli.js";
 import * as admission from "../dist/runtime/handover/admission.js";
+import { launchCentral } from "../dist/runtime/handover/launch.js";
 import { acquirePreclaim } from "../dist/runtime/handover/authority.js";
 import { authenticatedHttpRequest } from "../dist/runtime/handover/authenticated-http.js";
 import {
@@ -683,7 +684,13 @@ test("T3.1c: evicting an unresponsive owner records the eviction in mcp-central.
       "marker"
     );
 
-    const logFile = join(authority.stateDirectory, "mcp-central.log");
+    // Managed layout: authority.directory !== authority.stateDirectory; default
+    // logPath must resolve under authority.directory, not stateDirectory.
+    const managedStateDir = join(f.dir, "managed-state");
+    mkdirSync(managedStateDir, { recursive: true, mode: 0o700 });
+    const managedAuthority = { ...authority, directory: f.stateDir, stateDirectory: managedStateDir };
+    const logFile = join(f.stateDir, "mcp-central.log");
+    const wrongStateLog = join(managedStateDir, "mcp-central.log");
     assert.equal(existsSync(logFile), false, "the eviction is the first writer of the central log");
     let stderrCaptured = "";
     const origStderrWrite = process.stderr.write.bind(process.stderr);
@@ -693,8 +700,7 @@ test("T3.1c: evicting an unresponsive owner records the eviction in mcp-central.
     });
     const lock = await acquirePreclaim(authority.domain, frame, authority.lockKey, classifyDurableProcFrame);
     try {
-      // No logPath: the launch path must default to the central's own log.
-      const evicted = await admission.evictUnresponsiveOwnerLocked(authority, oldMarker, {
+      const evicted = await admission.evictUnresponsiveOwnerLocked(managedAuthority, oldMarker, {
         finalPingTimeoutMs: 100
       });
       assert.equal(evicted.evicted, true);
@@ -704,11 +710,58 @@ test("T3.1c: evicting an unresponsive owner records the eviction in mcp-central.
       await lock.release();
     }
 
-    assert.equal(existsSync(logFile), true, "eviction must open mcp-central.log");
+    assert.equal(existsSync(logFile), true, "eviction must open mcp-central.log in authority.directory");
+    assert.equal(existsSync(wrongStateLog), false, "eviction must not write to authority.stateDirectory");
     const log = readFileSync(logFile, "utf8");
     const expectedLine = new RegExp(`evicted unresponsive owner pid=${victim.pid} .*signal=SIGTERM`);
     assert.match(log, expectedLine, `log must record the eviction, got: ${JSON.stringify(log)}`);
     assert.match(stderrCaptured, expectedLine, `stderr must also record the eviction, got: ${JSON.stringify(stderrCaptured)}`);
+
+    const spawnVictim = () => {
+      const v = spawn(process.execPath, ["-e", "setInterval(() => {}, 10000);"], { stdio: "ignore" });
+      spawnedPids.add(v.pid);
+      const vp = admission.observeProcess(v.pid);
+      const marker = publishState(f.markerPath, {
+        ...oldMarker.value, generation: randomUUID(), pid: v.pid,
+        processIdentity: { ...frame, pid: v.pid, startTime: vp.startTime }
+      }, "marker");
+      return { v, marker };
+    };
+
+    // Absent stateDirectory + nonexistent logPath directory, and omitted logPath:
+    // never throws and always preserves the stderr trace.
+    for (const opts of [
+      { finalPingTimeoutMs: 100, logPath: join(f.dir, "missing-dir", "mcp-central.log") },
+      { finalPingTimeoutMs: 100 }
+    ]) {
+      stderrCaptured = "";
+      const { v, marker } = spawnVictim();
+      const l = await acquirePreclaim(authority.domain, frame, authority.lockKey, classifyDurableProcFrame);
+      try {
+        const res = await admission.evictUnresponsiveOwnerLocked(
+          { ...authority, directory: undefined, stateDirectory: undefined },
+          marker,
+          opts
+        );
+        assert.equal(res.evicted, true);
+      } finally { await l.release(); }
+      assert.match(stderrCaptured, new RegExp(`evicted unresponsive owner pid=${v.pid} .*signal=SIGTERM`));
+    }
+
+    // launchCentral must accept a string logPath during eviction (not only a thunk).
+    const stringLog = join(f.dir, "string-launch.log");
+    const dummyEntry = join(f.dir, "unused-entry.js");
+    writeFileSync(dummyEntry, "");
+    const { v: v4 } = spawnVictim();
+    await assert.rejects(
+      launchCentral({
+        directory: f.stateDir, root: f.root, physicalPrefix: f.dir, fallbackEntry: dummyEntry,
+        environment: f.env, logPath: stringLog, startupBudgetMs: 0,
+        probeOptions: { pingAttempts: 1, pingTimeoutMs: 50, pingBackoffMs: 0 }
+      }),
+      /startup_budget_exhausted/
+    );
+    assert.match(readFileSync(stringLog, "utf8"), new RegExp(`evicted unresponsive owner pid=${v4.pid} .*signal=SIGTERM`));
   } finally {
     for (const pid of spawnedPids) await killSpawnedPid(pid);
     f.cleanup();
