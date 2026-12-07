@@ -8,6 +8,9 @@ import { isAbsolute } from "node:path";
 /** Explicit read ceiling: a larger publish is refused outright, never truncated. */
 export const MAX_PAGE_BYTES = 16 * 1024 * 1024;
 
+/** The hook payload carries the whole page, so it needs headroom over the page ceiling. */
+export const MAX_STDIN_BYTES = MAX_PAGE_BYTES + 1024 * 1024;
+
 const MARKER = '<script type="application/json" data-focus-document>';
 
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");

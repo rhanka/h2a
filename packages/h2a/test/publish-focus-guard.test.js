@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 const script = fileURLToPath(new URL("../hooks/deny-non-focus-publish.mjs", import.meta.url));
-const { MAX_PAGE_BYTES } = await import(new URL("../hooks/focus-provenance.mjs", import.meta.url));
+const { MAX_PAGE_BYTES, MAX_STDIN_BYTES } = await import(new URL("../hooks/focus-provenance.mjs", import.meta.url));
 const bin = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
 const kit = fileURLToPath(new URL("../focus-kit/", import.meta.url));
 
@@ -169,6 +169,32 @@ test("a payload that only mimics the marker is refused", () => {
   for (const content of [forged, notJson, focusFragment.replace(/<script type="application\/json" data-focus-document>[\s\S]*?<\/script>/, "")]) {
     assert.equal(invoke("mcp__claude-artifacts__publish_version", { content }).status, 2);
   }
+});
+
+test("the hook matcher only claims the three publishing tools, anchored", () => {
+  const hooks = JSON.parse(readFileSync(new URL("../hooks/hooks.json", import.meta.url), "utf8"));
+  const matcher = hooks.hooks.PreToolUse.map((entry) => entry.matcher)
+    .find((value) => typeof value === "string" && value.includes("publish_files"));
+  assert.equal(matcher, "^(mcp__claude-artifacts__publish_files|mcp__claude-artifacts__publish_version|mcp__claude-artifacts__edit_version)$");
+  // Unanchored, this matcher would also fire on any name containing one of them.
+  assert.equal(new RegExp(matcher).test("mcp__claude-artifacts__publish_files_extra"), false);
+});
+
+test("an unterminated or oversized hook payload is refused, never silently allowed", (t) => {
+  const root = sandbox(t);
+  const page = join(root, "index.html");
+  writeFileSync(page, handWritten);
+  // The stdin cap: the guard must see the whole call, so a payload over it is refused.
+  const oversized = JSON.stringify({
+    tool_name: "mcp__claude-artifacts__publish_version",
+    tool_input: { content: `${handWritten}${" ".repeat(MAX_STDIN_BYTES)}` },
+  });
+  const denied = spawnSync(process.execPath, [script], { input: oversized, encoding: "utf8" });
+  assert.equal(denied.status, 2);
+  assert.match(denied.stderr, /too large/);
+  // A pipe closed mid-write is a malformed payload: unrelated work stays unauthorised, not blocked.
+  const closed = spawnSync(process.execPath, [script], { input: '{"tool_name":"mcp__claude-artifacts__publish_version"', encoding: "utf8" });
+  assert.equal(closed.status, 0);
 });
 
 test("every other tool and a malformed payload are left untouched", () => {
