@@ -41,7 +41,7 @@ test('heartbeat survives a transient write failure in a real MCP session process
   child.send('fail');
   const reply = await next();
   assert.equal(reply.recovered.sessionId, opened.sessionId);
-  assert.match(reply.diagnostics, /presence heartbeat failed; retrying next tick/);
+  assert.match(reply.diagnostics, /presence heartbeat failed; mutation_lock_unavailable; \d+ suppressed attempt\(s\), retrying in ~\d+ms/);
   assert.ok(reply.frames.split('\n').filter(Boolean).map(line => JSON.parse(line)).some(frame => frame.id === 42 && frame.result),
     'MCP still answers initialize after the failed heartbeat');
   assert.ok(Date.parse(listPresence(root)[0].heartbeatAt) > Date.parse(initial));
