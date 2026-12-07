@@ -4,7 +4,7 @@ import { getStaticTOMLValue, parseForESLint } from 'toml-eslint-parser';
 import { atomicNativeWrite, digest, readNativeManifest, snapshot } from './native-files.js';
 import type { NativeManifest } from './native-files.js';
 import { editVibeHooks, parseNativeToml, recoverNativeHooks, renderVibeHook, semanticDigest } from './native-toml.js';
-import { editVibeMcpServers, isValidVibeH2aEntry, isVibeDirectRemoved, isVibeH2aServer } from './vibe-mcp.js';
+import { editVibeMcpServers, isVibeDirectRemoved, isVibeH2aServer, vibeMcpRepairMode } from './vibe-mcp.js';
 import type { VibeHook } from './native-toml.js';
 import type { NativeArtifact } from './native-artifacts.js';
 import { fileFingerprint, inspectNativeQualification, mcpFingerprint } from './native-proof.js';
@@ -20,11 +20,13 @@ export interface VibeEquipmentOptions {
   ownerKey?: string; workspaceScope?: string;
 }
 // Convergence repairs config.toml toward the canonical entry only when no
-// unique valid enabled `h2a` entry exists: absent, duplicated, scalar
+// unique valid `h2a` entry exists: absent, duplicated, scalar
 // `mcp_servers = []` leftover, or a single degraded entry (wrong name,
-// disabled, missing/invalid transport target). A valid entry with custom
-// options (--endpoint remote, --no-wake, --root, test binary) is preserved;
-// `host setup --host vibe --write` owns argument changes.
+// missing/invalid transport target). A valid entry with custom options
+// (--endpoint remote, --no-wake, --root, test binary) is preserved, and an
+// operator-disabled block is preserved or repaired in place with its
+// `disabled = true` intact; `host setup --host vibe --write` owns argument and
+// enable-state changes.
 function vibeMcpNeedsRepair(source: string): boolean {
   try {
     const ast = parseForESLint(source, { tomlVersion: '1.0.0' }).ast;
@@ -38,11 +40,13 @@ function vibeMcpNeedsRepair(source: string): boolean {
         n.key.keys.length === 1 &&
         getStaticTOMLValue(n.key.keys[0]) === 'mcp_servers'
     );
-    if (assignment) return true;
-    const h2aEntries = (servers as unknown[]).filter(isVibeH2aServer);
-    if (h2aEntries.length === 0) return true;
-    if (h2aEntries.length > 1) return true;
-    return !isValidVibeH2aEntry(h2aEntries[0]);
+    // `mcp_servers = []` is a scalar leftover convergence can safely replace.
+    // A nonempty inline array (`mcp_servers = [{ ... }]`) cannot be spliced by
+    // the writer, which throws; repair is only warranted when the h2a entry
+    // inside it is genuinely missing or degraded.
+    if (assignment) return servers.length === 0;
+    if (vibeMcpRepairMode(servers as unknown[]) === 'preserve') return false;
+    return true;
   } catch {
     return true;
   }
@@ -87,12 +91,13 @@ export function planVibeEquipment(options: VibeEquipmentOptions) {
   const mcpRaw = mcpOriginal?.bytes.toString() ?? '';
   const mcpWanted = { name: 'h2a', transport: 'stdio' as const, command: 'h2a', args: ['mcp-serve', '--auto-open', '--host', 'vibe', '--auto-upgrade', '--wake', 'auto'] };
   // Doctor/install convergence installs the interim direct entry (owner
-  // 16/10) only when absent or degraded; a valid custom entry is preserved.
+  // 16/10) only when absent or degraded; a valid custom entry is preserved,
+  // and so is an operator-disabled block's `disabled = true`.
   // An explicit `host setup --host vibe --remove` persists a removal marker
   // that convergence respects until the next explicit `--write`.
   const removed = isVibeDirectRemoved(options.state);
   let mcpEdit = { text: mcpRaw, changed: false, replacedH2a: false, removed: [] as string[] };
-  if (!removed && vibeMcpNeedsRepair(mcpRaw)) mcpEdit = editVibeMcpServers(mcpRaw, mcpWanted);
+  if (!removed && vibeMcpNeedsRepair(mcpRaw)) mcpEdit = editVibeMcpServers(mcpRaw, mcpWanted, { preserveDisabled: true });
   const repairingNow = options.repair && !options.dryRun && mcpEdit.changed;
   const effectiveConfig = repairingNow ? parseNativeToml(mcpEdit.text) : options.config;
   const effectiveMcpAvailable = repairingNow ? vibeMcpAvailable(effectiveConfig) : options.mcpAvailable;
