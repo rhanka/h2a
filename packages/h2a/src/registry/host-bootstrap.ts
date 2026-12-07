@@ -749,7 +749,9 @@ function installVibeHost(
   const preflight = preflightInstall(configPath, lockPath);
   if (preview.action === "conflict") throw new RegistryError("invalid_entry", `not migrating ${configPath}: ${preview.reason}`);
   const lockTx = provisionTxLock(lockPath, "vibe", profile, tx.h2aEntry, tx.trackEntry);
-  const { text: next, changed } = upsertVibeH2a(raw, entry.h2a.command, entry.h2a.args);
+  // A `disabled = true` h2a block survives the migration: registry install
+  // must never re-enable what headless delegation keeps inert.
+  const { text: next, changed } = upsertVibeH2a(raw, entry.h2a.command, entry.h2a.args, { preserveDisabled: true });
   if (!changed) {
     if (!existsSync(preflight.receiptPath) && !dryRun) {
       writeReceipt(configPath, { host: "vibe", profile, mechanism: "file", bridge: entry.h2a, lockPath, action: "reinstall-identical" });
