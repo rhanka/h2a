@@ -180,6 +180,78 @@ describe("post-reboot reattachment", () => {
     expect(registryRowFromAnotherBoot(staleWorkerEntry(), { currentBootId: CURRENT_BOOT_ID })).toBe(true);
     expect(registryRowFromAnotherBoot(sameBoot, { currentBootId: CURRENT_BOOT_ID })).toBe(false);
   });
+
+  it("(a) reattaches an unmanaged claude --resume conductor to its pin and project without duplicates", async () => {
+    const { buildLiveRightPanelSnapshot, resolveUnmanagedRows } = await import("./right-panel-snapshot.js");
+    const home = makeTempHome();
+    const projectCwd = join(home, "src", "fictitious");
+    mkdirSync(projectCwd, { recursive: true });
+    const registryPath = join(home, "registry.json");
+    const convId = "9f1c2d3e-4a5b-4c6d-8e7f-001122334455";
+    writeFileSync(registryPath, JSON.stringify({ version: 1, entries: [] }), "utf8");
+    const nowMs = Date.now();
+    const bootTimeMs = nowMs - 60_000;
+    const probe = {
+      listProcesses: () => [
+        { pid: 81_234, ppid: 1, state: "S", argv: ["claude", "--resume", convId], startTimeTicks: 500 },
+      ],
+      readUid: () => process.getuid?.(),
+      readCwd: () => projectCwd,
+      bootTimeMs: () => bootTimeMs,
+    };
+
+    const unmanaged = resolveUnmanagedRows({
+      srcRoot: join(home, "src"),
+      configuredProjects: new Set(["fictitious"]),
+      registryEntries: [],
+      nativeInventory: makeInventory([]),
+      nowMs,
+      home,
+      env: {},
+      probe,
+      listClaudeSessions: () => [{ pid: 81_234, sessionId: convId, cwd: projectCwd, startedAt: bootTimeMs + 5_000 }],
+      roleByConvId: new Map([[convId, "conductor"]]),
+    });
+    expect(unmanaged).toHaveLength(1);
+    expect(unmanaged[0]?.convId).toBe(convId);
+    expect(unmanaged[0]?.row.convId).toBe(convId);
+    expect(unmanaged[0]?.row.role).toBe("conductor");
+
+    const config = {
+      layout: {
+        groups: [{
+          title: "Fictitious",
+          open: true,
+          projects: ["fictitious"],
+          pinned: [{ convId, label: "fictitious", role: "conductor" }],
+        }],
+      },
+    };
+    for (const consultationMode of [false, true] as const) {
+      const snap = await buildLiveRightPanelSnapshot({
+        home,
+        env: {},
+        registryPath,
+        config,
+        currentSessionId: "",
+        ...(consultationMode ? { consultationMode: true } : {}),
+        h2aRoot: join(home, ".h2a"),
+        trackSources: [],
+        listTmux: async () => ({ known: true, sessions: [] }),
+        collectNative: async () => makeInventory([]),
+        unmanagedProbe: probe,
+        activeWriterProbes: {
+          listTmuxPanes: () => ({ known: true, panes: [] }),
+          listClaudeSessions: () => [],
+          listProcProcesses: () => [],
+        },
+      });
+      const ws = snap.workspaces.find((w) => w.title === "Fictitious")!;
+      expect(ws.pinned?.[0]?.sessionId).toBe("unmanaged:81234");
+      expect(ws.pinned?.[0]?.role).toBe("conductor");
+      expect(ws.sessions.filter((s) => s.id === "unmanaged:81234")).toHaveLength(1);
+    }
+  });
 });
 
 describe("previous-boot presence rows", () => {
