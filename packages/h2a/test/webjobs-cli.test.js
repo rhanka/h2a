@@ -1,0 +1,237 @@
+// Increment 6 red-first suite: the `h2a subcontractor webjob` seam
+// (`enqueue` / `start` / `heartbeat` / `end` / `list`), the stdin EOF guard and
+// the reporting exit codes (DELTA r2 §2.3/§2.4/§4, r4 §2.2/§3.2, CLI contract).
+//
+// The single review found a forgery P0 in this seam, so every path here goes
+// through the real increment-5 signer and the real enrolled-key lookup: a
+// signature that does not verify against the ENROLLED public key answers `77`,
+// never `0`. Anything weaker would reintroduce the P0.
+//
+// Every fixture is fictitious: keys are generated at run time, nothing is committed.
+
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { generateKeyPairSync } from "node:crypto";
+import { dirname, join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { deriveWebjobSigner, signWebjobRequest } from "../../h2a-runtime/dist/subcontractors/webjobs-auth.js";
+import { webjobPaths } from "../../h2a-runtime/dist/subcontractors/webjobs.js";
+import { runWebjobCli } from "../dist/runtime/subcontractors/webjobs-cli.js";
+import { createLocalStore } from "../dist/runtime/local-files/store.js";
+
+/* Scratch dir inside the package (never /tmp, never an overlay). */
+const HERE = dirname(fileURLToPath(import.meta.url));
+const SCRATCH = join(HERE, "..", "src", ".test-scratch", "webjobs-cli");
+const BOOT = "11111111-2222-4333-8444-555555555555";
+const T0 = Date.parse("2027-03-01T00:00:00.000Z");
+const INSTANCE = "carbon";
+
+function pemPair() {
+  const pair = generateKeyPairSync("ed25519", {
+    publicKeyEncoding: { type: "spki", format: "pem" },
+    privateKeyEncoding: { type: "pkcs8", format: "pem" }
+  });
+  return { privateKey: pair.privateKey, publicKey: pair.publicKey };
+}
+const PRIMARY = pemPair();
+const STRANGER = pemPair();
+const REPORTER = deriveWebjobSigner(PRIMARY.publicKey).agentUuid;
+const key = (offset = 0) => `${T0 + offset}-0f3c1a2b-4d5e-4f60-8a7b-9c0d1e2f3a4b`;
+
+/** Capture streams: one JSON line to stdout, diagnostics to stderr. */
+function streams() {
+  const out = [];
+  const err = [];
+  return { out, err, stdout: { write: t => out.push(t) }, stderr: { write: t => err.push(t) } };
+}
+
+let root;
+const deps = overrides => ({
+  env: { H2A_INSTANCE: INSTANCE },
+  nowMs: T0,
+  bootId: BOOT,
+  resolveSigner: () => ({ instance: INSTANCE, privateKeyPem: PRIMARY.privateKey }),
+  ...overrides
+});
+
+/** The signed envelope a real caller hands the handler. */
+const signed = (subverb, args, pem = PRIMARY.privateKey) =>
+  signWebjobRequest({ root, subverb, instance: INSTANCE, signer: deriveWebjobSigner(pem), args });
+
+const run = (argv, overrides = {}) => {
+  const io = streams();
+  return runWebjobCli({ argv, root, streams: io, deps: deps(overrides) }).then(code => ({ code, ...io }));
+};
+
+function before() {
+  mkdirSync(SCRATCH, { recursive: true });
+  root = mkdtempSync(join(SCRATCH, "c-"));
+  const store = createLocalStore({ root, initialize: true });
+  store.registerInstance({ id: INSTANCE, instance: INSTANCE, roles: ["AGENTS"], scopes: [root],
+    capabilities: [], endpoints: [{ kind: "local-files", uri: root }], publicKeys: [PRIMARY.publicKey],
+    acceptedPolicies: [], createdAt: new Date(T0).toISOString(), agentUuid: REPORTER });
+  assert.deepEqual(store.listInstanceKeys(INSTANCE), [PRIMARY.publicKey]);
+}
+
+const ENQUEUE = (overrides = {}) => ["enqueue", "--key", key(), "--queue", "gemini-carbon",
+  "--model", "gemini-carbon", "--label", "carbon-review", "--order", "11.87", "--pid", "48000",
+  ...Object.entries(overrides).flat()];
+
+test("webjob-enqueue", async t => {
+  await t.test("commits a first registration and reports jobId and state", async () => {
+    before();
+    const r = await run(ENQUEUE());
+    assert.equal(r.code, 0);
+    assert.deepEqual({ ...JSON.parse(r.out.join("")), jobId: "present" },
+      { ok: true, v: 1, jobId: "present", state: "queued", deduped: false });
+    assert.match(readFileSync(webjobPaths(root).journal, "utf8"), /"event":"enqueue"/u);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("refuses --source llm-mesh on enqueue with 64", async () => {
+    before();
+    assert.equal((await run(ENQUEUE({ "--source": "llm-mesh" }))).code, 64);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("refuses an invalid queue with 64 and echoes nothing back", async () => {
+    before();
+    const r = await run(ENQUEUE({ "--queue": "chrome-not-approved" }));
+    assert.equal(r.code, 64);
+    assert.ok(!`${r.out.join("")}${r.err.join("")}`.includes("chrome-not-approved"));
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("answers 65 when an existing key is re-registered with different metadata", async () => {
+    before();
+    const jobKey = key();
+    assert.equal((await run(["enqueue", "--key", jobKey, "--queue", "gemini-carbon", "--model", "gemini-carbon",
+      "--label", "carbon-review", "--order", "11.87", "--pid", "48000"])).code, 0);
+    assert.equal((await run(["enqueue", "--key", jobKey, "--queue", "gemini-carbon", "--model", "gemini-carbon",
+      "--label", "carbon-review", "--order", "11.88", "--pid", "48000"])).code, 65);
+    rmSync(root, { recursive: true, force: true });
+  });
+});
+
+test("webjob-enrolled-key-door", async t => {
+  await t.test("refuses a request signed by a key the instance never enrolled, with 77", async () => {
+    before();
+    const forged = signed("enqueue", { kind: "enqueue" }, STRANGER.privateKey);
+    assert.equal((await run(ENQUEUE(), { resolveSigned: () => forged })).code, 77);
+    assert.notEqual(forged.payload.keyId, deriveWebjobSigner(PRIMARY.publicKey).keyId);
+    assert.equal(readFileSync(webjobPaths(root).journal, "utf8"), "", "a forged request wrote to the journal");
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("refuses an envelope whose agentUuid was rewritten after signing, with 77", async () => {
+    before();
+    const valid = signed("enqueue", { kind: "enqueue" });
+    const tampered = { ...valid, payload: { ...valid.payload,
+      agentUuid: deriveWebjobSigner(STRANGER.publicKey).agentUuid } };
+    assert.equal((await run(ENQUEUE(), { resolveSigned: () => tampered })).code, 77);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("refuses when no session signer can be resolved, with 77", async () => {
+    before();
+    assert.equal((await run(ENQUEUE(), { resolveSigner: () => undefined })).code, 77);
+    rmSync(root, { recursive: true, force: true });
+  });
+});
+
+test("webjob-stdin-eof-guard", async t => {
+  await t.test("refuses a non-EOF stdin with 64 before touching the journal", async () => {
+    before();
+    const r = await run(ENQUEUE(), { stdin: { read: () => Buffer.from("some piped text\n") } });
+    assert.equal(r.code, 64);
+    assert.equal(readFileSync(webjobPaths(root).journal, "utf8"), "");
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("admits an EOF stdin and an absent stdin", async () => {
+    before();
+    assert.equal((await run(ENQUEUE(), { stdin: { read: () => null } })).code, 0);
+    assert.equal((await run(ENQUEUE(), { stdin: undefined })).code, 0);
+    rmSync(root, { recursive: true, force: true });
+  });
+});
+
+test("webjob-lifecycle", async t => {
+  await t.test("walks one job through queued -> running -> heartbeat -> done", async () => {
+    before();
+    const jobKey = key();
+    assert.equal((await run(["enqueue", "--key", jobKey, "--queue", "gemini-carbon", "--model", "gemini-carbon",
+      "--label", "carbon-review", "--order", "11.87", "--pid", "48000"])).code, 0);
+    assert.equal((await run(["start", "--key", jobKey, "--pid", "48000"])).code, 0);
+    assert.equal((await run(["heartbeat", "--key", jobKey, "--pid", "48000", "--seq", "1"])).code, 0);
+    const ended = await run(["end", "--key", jobKey, "--pid", "48000", "--exit-code", "0"]);
+    assert.equal(ended.code, 0);
+    assert.equal(JSON.parse(ended.out.join("")).state, "done");
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("refuses a web-queue end that omits --exit-code, with 64", async () => {
+    before();
+    const jobKey = key();
+    await run(["enqueue", "--key", jobKey, "--queue", "gemini-carbon", "--model", "gemini-carbon",
+      "--label", "carbon-review", "--order", "11.87", "--pid", "48000"]);
+    assert.equal((await run(["end", "--key", jobKey, "--pid", "48000"])).code, 64);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("admits an atomic init-start and forbids --queue on it", async () => {
+    before();
+    assert.equal((await run(["start", "--key", key(), "--source", "llm-mesh", "--model", "gemini-carbon",
+      "--label", "mesh-call", "--pid", "48000"])).code, 0);
+    assert.equal((await run(["start", "--key", key(), "--source", "llm-mesh", "--model", "gemini-carbon",
+      "--label", "mesh-call", "--pid", "48000", "--queue", "gemini-carbon"])).code, 64);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("answers 65 for a heartbeat on an unknown key", async () => {
+    before();
+    assert.equal((await run(["heartbeat", "--key", key(), "--pid", "48000", "--seq", "1"])).code, 65);
+    rmSync(root, { recursive: true, force: true });
+  });
+});
+
+test("webjob-list", async t => {
+  await t.test("lists folded records and resolves conductorName from the enrollment", async () => {
+    before();
+    await run(ENQUEUE());
+    const r = await run(["list", "--active"]);
+    assert.equal(r.code, 0);
+    const body = JSON.parse(r.out.join(""));
+    assert.equal(body.ok, true);
+    assert.equal(body.v, 1);
+    assert.equal(body.jobs.length, 1);
+    assert.equal(body.jobs[0].state, "queued");
+    assert.equal(body.jobs[0].reporterUuid, REPORTER);
+    assert.equal(body.jobs[0].conductorName, INSTANCE);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("requires the enrolled signature for list too, answering 77 without it", async () => {
+    before();
+    assert.equal((await run(["list"], { resolveSigner: () => undefined })).code, 77);
+    rmSync(root, { recursive: true, force: true });
+  });
+});
+
+test("webjob-argument-surface", async t => {
+  await t.test("answers 64 on an unknown sub-verb", async () => {
+    before();
+    assert.equal((await run(["teleport"])).code, 64);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("answers 64 on an unexpected flag, without echoing it", async () => {
+    before();
+    const r = await run(["end", "--key", key(), "--exit-code", "0", "--prompt", "my-secret-prompt"]);
+    assert.equal(r.code, 64);
+    assert.ok(!`${r.out.join("")}${r.err.join("")}`.includes("my-secret-prompt"));
+    rmSync(root, { recursive: true, force: true });
+  });
+});
