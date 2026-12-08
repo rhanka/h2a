@@ -410,6 +410,12 @@ export {
   type RemoteUpRunner
 } from "./up-runner.js";
 export {
+  createRemoteUpNativeEffects,
+  type RemoteUpCatalogue,
+  type RemoteUpNativeEffects,
+  type RemoteUpNativeEffectsOptions
+} from "./up-native-effects.js";
+export {
   createWebSocketTrunkConnector,
   type WebSocketLike,
   type WebSocketFactory,

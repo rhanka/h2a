@@ -211,8 +211,13 @@ import {
   isRemoteControlVerb,
   remoteControlUnknownMessage,
   runRemoteControlVerb,
-  runRemoteControlVerbAsync
+  runRemoteControlVerbAsync,
+  type RemoteControlRunnerStart
 } from "./runtime/remote-agent/service.js";
+import {
+  startRemoteUpRunnerForCli,
+  stopRemoteUpRunnerForCli
+} from "./runtime/remote-agent/cli-up-runner.js";
 import {
   buildInstanceMirror,
   isPushableHttpUrl,
@@ -8903,10 +8908,22 @@ export function runCli(
         return 0;
       }
 
+      const cliRoot = resolveRoot(flags, streams.cwd ?? (() => process.cwd()));
+      const cliEnv = options?.env ?? process.env;
       const result = runRemoteControlVerb(sub, {
-        root: resolveRoot(flags, streams.cwd ?? (() => process.cwd())),
+        root: cliRoot,
         ...(options?.env !== undefined ? { env: options.env } : {}),
-        ...(flags.confirm !== undefined ? { confirm: flags.confirm } : {})
+        ...(flags.confirm !== undefined ? { confirm: flags.confirm } : {}),
+        // REVUE P0-2: `up`/`down` drive the real runner, which is what builds
+        // the native effect gate and the terminal bridge. Without this the verb
+        // reported success while the PTY boundary denied every effect.
+        ...(sub === "up"
+          ? {
+              startRunner: (): RemoteControlRunnerStart =>
+                startRemoteUpRunnerForCli({ root: cliRoot, env: cliEnv })
+            }
+          : {}),
+        ...(sub === "down" ? { stopAgent: () => stopRemoteUpRunnerForCli() } : {})
       });
       if (!result.ok) {
         streams.stderr.write(`${result.message}\n`);

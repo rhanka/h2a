@@ -307,6 +307,26 @@ export type RemoteControlResult =
     }
   | { readonly ok: false; readonly verb: string; readonly reason: string; readonly message: string };
 
+/**
+ * REVUE PR #691 P0-2: what the production `up` entry point must supply for the
+ * verb to actually start a link. The runner is built by the caller -- the CLI
+ * holds the transport -- but the verb owns the ORDER: a latched runner is
+ * cleared only here, after the terminal gate, and the runner's own start result
+ * is what the verb reports. A `startRunner` that returns `ok: false` is a
+ * refusal, never a silent success.
+ */
+export interface RemoteControlRunnerStart {
+  readonly ok: boolean;
+  readonly reason?: string;
+  readonly message?: string;
+  readonly pid?: number;
+  /**
+   * `up` clears the `serving.json` latch (P2-1). It returns whether a latch was
+   * actually lifted, so `status` can say the runner is serving again.
+   */
+  readonly servingRestored?: boolean;
+}
+
 export interface RemoteControlRunOptions {
   readonly root: string;
   readonly configDir?: string;
@@ -318,6 +338,13 @@ export interface RemoteControlRunOptions {
   readonly isAgentRunning?: () => boolean;
   /** `up`: start the agent; the returned pid is reported by `h2a remote status`. */
   readonly startAgent?: () => { readonly ok: boolean; readonly pid?: number; readonly reason?: string };
+  /**
+   * REVUE PR #691 P0-2: `up` builds the native effect boundary here, so the
+   * runner, the effect gate and the terminal bridge are one wiring instead of
+   * three pieces nobody connected. Absent means the verb starts no link, which
+   * is what a caller that only wants the refusal surface relies on.
+   */
+  readonly startRunner?: () => RemoteControlRunnerStart;
   /** `down`: stop the agent (the runner also stops the link). */
   readonly stopAgent?: (reason: string) => boolean;
   /** `on`/`off`: the native inventory that names the exact current identity. */
@@ -544,7 +571,14 @@ export function runRemoteControlVerb(
     if (verb === "up" && (options.isAgentRunning?.() ?? false)) {
       return { ok: true, verb, state: "ok", agentRunning: true, alreadyRunning: true };
     }
-    const started = verb === "up" ? options.startAgent?.() : undefined;
+    // REVUE PR #691 P0-2: `up` runs the runner, and the runner is what builds
+    // the effect gate and the terminal bridge. Reporting `ok` without calling
+    // it is the state the review found: a verb that starts nothing while the
+    // boundary denies everything.
+    const started =
+      verb === "up"
+        ? (options.startRunner?.() ?? options.startAgent?.())
+        : undefined;
     if (started !== undefined && !started.ok) {
       return {
         ok: false,

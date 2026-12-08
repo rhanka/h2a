@@ -322,6 +322,12 @@ export interface RemoteUpRunner {
   readonly revokedOnStart: number;
   /** Incarnation of the runner that owns the current authority. */
   readonly runnerIncarnation: string | null;
+  /**
+   * REVUE PR #691 P0-2: the check the PTY boundary must ask, read LIVE from the
+   * client. `undefined` before `start` and after `stop` is the fail-closed
+   * answer: an `up` that never installed a gate authorizes nothing.
+   */
+  readonly effectGate: RunnerAuthorityCheck | undefined;
 }
 
 function countRevoked(result: ShareRevokeAllResult | undefined): number {
@@ -485,6 +491,9 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
     },
     get runnerIncarnation() {
       return runnerIncarnation;
+    },
+    get effectGate() {
+      return client?.getRunnerAuthority() ?? options.runnerAuthority;
     }
   };
 }
