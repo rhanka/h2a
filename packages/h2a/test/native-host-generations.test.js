@@ -336,7 +336,16 @@ let text=''; process.stdin.on('data', bytes=>{
   const secondResult = JSON.parse(responses().find(response => response.id === 2).result.content[0].text);
   assert.deepEqual(secondResult, first);
   const conflictingResult = JSON.parse(responses().find(response => response.id === 3).result.content[0].text);
-  assert.deepEqual(conflictingResult, { error: "launch_arguments_conflict" });
+  // H4 binds the initial arguments: a same-name relaunch with different args is
+  // refused with the detailed conflict (name, both briefs, changed keys), not
+  // the bare code. The briefs below are the test's own fixed prompts.
+  assert.deepEqual(conflictingResult, {
+    error: 'launch_arguments_conflict: launch qualification-mcp was already started with "one qualification brief"; it cannot be relaunched with "must never deliver twice" (changed: prompt). Choose another launch name to start a different run.',
+    code: "launch_arguments_conflict",
+    state: "not-started",
+    launchId: "qualification-mcp",
+    retrySafe: false
+  });
   assert.deepEqual(readFileSync(delivered, "utf8").trim().split("\n").map(line => JSON.parse(line)), [request.prompt]);
   const second = await NativeTerminalClient.connect(compatible.socketPath);
   try {

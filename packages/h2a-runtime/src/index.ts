@@ -12887,6 +12887,7 @@ if (isEntryPoint()) {
 }
 
 export { main as dispatchH2a, launchVibeHeadless, queryLanes };
+export { dedicatedRunWorktree } from "./vibe-headless.js";
 /** @deprecated Compatibility for older h2a cores; new cores require dispatchH2a. */
 export { main as dispatch };
 export { ensureCentralMcp } from "./central-mcp.js";

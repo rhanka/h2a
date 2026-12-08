@@ -175,8 +175,8 @@ test("the shipped run CLI refuses Muse isolation overrides with a typed failure"
   }
 });
 
-test("h2a_run validates every structured profile and returns the real launcher result", () => {
-  withWorkspace(({ workspaceRoot, workspace, storeRoot }) => {
+test("h2a_run validates every structured profile and returns the real launcher result", async () => {
+  await withWorkspaceAsync(async ({ workspaceRoot, workspace, storeRoot }) => {
     for (const profile of ["claude", "codex", "agy", "muse", "vibe"]) {
       let captured;
       const server = createMcpServer({
@@ -197,7 +197,9 @@ test("h2a_run validates every structured profile and returns the real launcher r
           : {})
       });
 
-      const result = server.callTool("h2a_run", args);
+      // The server executor is async (it awaits the delegation preflight
+      // before launching), so callTool answers with a promise on this path.
+      const result = await server.callTool("h2a_run", args);
       assert.equal(result.error, undefined);
       assert.equal(result.session.id, `${profile}-worker`);
       assert.equal(result.session.profile, profile);
@@ -206,14 +208,16 @@ test("h2a_run validates every structured profile and returns the real launcher r
   });
 });
 
-test("h2a_run should admit Ember xhigh and max through Muse validation", () => {
-  withWorkspace(({ workspaceRoot, workspace, storeRoot }) => {
+test("h2a_run should admit Ember xhigh and max through Muse validation", async () => {
+  await withWorkspaceAsync(async ({ workspaceRoot, workspace, storeRoot }) => {
     for (const effort of ["xhigh", "max"]) {
       let captured;
       const server = createMcpServer({ root: storeRoot, workspaceRoot,
         runExecutor: (req) => { captured = req; return runtimeResult(req); } });
       const args = request(workspace, { profile: "muse", model: "muse-ember-1.0", effort, headless: false });
-      assert.equal(server.callTool("h2a_run", args).error, undefined);
+      // The server executor is async (it awaits the delegation preflight
+      // before launching), so callTool answers with a promise on this path.
+      assert.equal((await server.callTool("h2a_run", args)).error, undefined);
       assert.equal(captured.effort, effort);
       const invocation = buildH2aRunInvocation(captured, "/opt/h2a/bin.js");
       assert.equal(invocation.args[invocation.args.indexOf("--model") + 1], "muse-ember-1.0");
@@ -226,15 +230,17 @@ test("h2a_run should admit Ember xhigh and max through Muse validation", () => {
 });
 
 for (const [model, effort] of [["gpt-6.2-astra", "max"], ["gpt-6.2-sol", "xhigh"]]) {
-  test(`h2a_run forwards Codex ${model} with ${effort} effort`, () => {
-    withWorkspace(({ workspaceRoot, workspace, storeRoot }) => {
+  test(`h2a_run forwards Codex ${model} with ${effort} effort`, async () => {
+    await withWorkspaceAsync(async ({ workspaceRoot, workspace, storeRoot }) => {
       const server = createMcpServer({ root: storeRoot, workspaceRoot,
         runExecutor: (req) => {
           const invocation = buildH2aRunInvocation(req, "/opt/h2a/bin.js");
           assert.deepEqual(invocation.args.slice(-5), ["--model", model, "--effort", effort, "--headless"]);
           return runtimeResult(req);
         } });
-      const result = server.callTool("h2a_run", request(workspace, { model, effort }));
+      // The server executor is async (it awaits the delegation preflight
+      // before launching), so callTool answers with a promise on this path.
+      const result = await server.callTool("h2a_run", request(workspace, { model, effort }));
       assert.equal(result.error, undefined);
       assert.equal(result.session.profile, "codex");
     });
