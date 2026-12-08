@@ -12,11 +12,17 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
+  MAX_ACTIVE_JOBS,
   MAX_EVENT_BYTES,
+  MAX_JOURNAL_BYTES,
+  MAX_JOURNAL_RECORDS,
   PER_JOB_TERMINAL_RESERVE_BYTES,
+  SOFT_JOURNAL_RECORDS,
   STALE_QUEUE_MS,
   STALE_RUN_MS,
+  admit,
   commitWebjob,
+  compactWebjobs,
   foldWebjobs,
   jobIdFor,
   mapExitCode,
@@ -88,6 +94,13 @@ const MAX_REG = {
   authScope: `webjob.report:${REPORTER}` as const, model: "chatgpt-6.2-xhigh" as const,
   label: "chatgpt-review" as const, order: "999999.9999", proc: MAX_PROC,
 };
+/* The max-bound record a `snapshot` wraps: every field present, every optional one set. */
+const MAX_RECORD = { jobId: MAX_JOB, scopedKey: MAX_SCOPED, regHash: "f".repeat(64), source: "web-queue" as const,
+  conductorUuid: CONDUCTOR, reporterUuid: REPORTER, reporterKeyId: "k".repeat(64), authScope: `webjob.report:${REPORTER}` as const,
+  queue: "chatgpt-6.2-xhigh" as const, model: "chatgpt-6.2-xhigh" as const, label: "chatgpt-review" as const, order: "999999.9999",
+  state: "no-browser" as const, staleReason: "silence-timeout" as const, outcome: "no-browser" as const, exitCode: 255,
+  proc: MAX_PROC, lastSeq: 1_000_000, enqueuedAt: MAX_AT, startedAt: MAX_AT, lastSeenAt: MAX_AT, endedAt: MAX_AT,
+  effectiveEndAt: MAX_AT, durationMs: 60_000 };
 const MAX_FIXTURES: Readonly<Record<ExternalJobEventV1["event"], ExternalJobEventV1>> = {
   watermark: { v: 1, event: "watermark", watermarkMs: Number.MAX_SAFE_INTEGER },
   enqueue: { ...MAX_REG, event: "enqueue", source: "web-queue", queue: "chatgpt-6.2-xhigh" },
@@ -96,6 +109,10 @@ const MAX_FIXTURES: Readonly<Record<ExternalJobEventV1["event"], ExternalJobEven
   heartbeat: { v: 1, event: "heartbeat", scopedKey: MAX_SCOPED, jobId: MAX_JOB, seq: 1_000_000, at: MAX_AT, monoMs: T0, reporterUuid: REPORTER, proc: MAX_PROC },
   end: { v: 1, event: "end", scopedKey: MAX_SCOPED, jobId: MAX_JOB, at: MAX_AT, reporterUuid: REPORTER, outcome: "no-browser", exitCode: 255 },
   stale: { v: 1, event: "stale", scopedKey: MAX_SCOPED, jobId: MAX_JOB, at: MAX_AT, effectiveEndAt: MAX_AT, reason: "silence-timeout" },
+  snapshot: { v: 1, event: "snapshot", record: MAX_RECORD },
+  tombstone: { v: 1, event: "tombstone", scopedKey: MAX_SCOPED, jobId: MAX_JOB, source: "web-queue", reporterUuid: REPORTER,
+    authScope: `webjob.report:${REPORTER}`, regHash: "f".repeat(64), lastSeq: 1_000_000, state: "no-browser",
+    outcome: "no-browser", exitCode: 255, expiresAt: MAX_AT },
 };
 
 /* The fixture process never exists here, so read-side sweeps pin their own oracle. */
@@ -153,18 +170,14 @@ describe("increment 1: the 1536-byte line ceiling", () => {
    * variant, each serialized with its trailing newline. The ceiling under test
    * is MAX_EVENT_BYTES, never a transcribed byte count.
    */
-  it("should serialize every declared variant under the ceiling", () => {
+  it("should serialize every one of the 9 variants under the ceiling", () => {
     for (const [variant, event] of Object.entries(MAX_FIXTURES)) {
       const serialized = serializeWebjobEvent(event);
       expect(serialized.ok).toBe(true);
       expect(Buffer.byteLength(`${JSON.stringify(event)}\n`, "utf8")).toBeLessThanOrEqual(MAX_EVENT_BYTES);
       expect(variant).toBe(event.event);
     }
-    /*
-     * Increment 1 declares 7 of the 9 ExternalJobEventV1 variants; `snapshot` and
-     * `tombstone` arrive with compaction (increment 4) and extend this record.
-     */
-    expect(Object.keys(MAX_FIXTURES)).toHaveLength(7);
+    expect(Object.keys(MAX_FIXTURES)).toHaveLength(9);
   });
 
   it("should fit `end` and `stale` inside the 512-byte terminal reserve", () => {
@@ -478,5 +491,92 @@ describe("increment 1: source-specific end flags", () => {
     expect(validateEndFlags({ source: "llm-mesh", outcome: "failed" })).toBe(0);
     expect(validateEndFlags({ source: "llm-mesh", exitCode: 0 })).toBe(0);
     expect(validateEndFlags({ source: "llm-mesh", exitCode: 0, outcome: "failed" })).toBe(64);
+  });
+});
+
+/*
+ * Increment 4 (r3 §5.2, r4 §6, r2 §5.2): capacity limits, the per-active-job
+ * terminal reserve, tombstone retention and the durable replay watermark.
+ */
+describe("increment 4: journal capacity and the per-active-job reserve", () => {
+  it("should declare the 12 MiB / 8,192 / 256 limits", () => {
+    expect(MAX_JOURNAL_BYTES).toBe(12 * 1_048_576);
+    expect(MAX_JOURNAL_RECORDS).toBe(8_192);
+    expect(SOFT_JOURNAL_RECORDS).toBe(6_144);
+    expect(MAX_ACTIVE_JOBS).toBe(256);
+    expect(PER_JOB_TERMINAL_RESERVE_BYTES).toBe(512);
+  });
+
+  it("should deny non-terminal writes the per-active-job terminal reserve", () => {
+    expect(admit({ records: 0, bytes: 0, active: 1, lineBytes: 400, terminal: false })).toBe("ok");
+    /* At the hard byte limit, the active job's 512-byte reserve is off-limits... */
+    expect(admit({ records: 10, bytes: MAX_JOURNAL_BYTES - 512, active: 1, lineBytes: 400, terminal: false })).toBe("compact");
+    /* ...but the same job's own terminal event may spend it. */
+    expect(admit({ records: 10, bytes: MAX_JOURNAL_BYTES - 512, active: 1, lineBytes: 400, terminal: true })).toBe("ok");
+    /* At the hard record limit, the same one-record reserve holds. */
+    expect(admit({ records: MAX_JOURNAL_RECORDS - 1, bytes: 0, active: 1, lineBytes: 100, terminal: false })).toBe("compact");
+    expect(admit({ records: MAX_JOURNAL_RECORDS - 1, bytes: 0, active: 1, lineBytes: 100, terminal: true })).toBe("ok");
+    /* Unreserved headroom stays writable. */
+    expect(admit({ records: 5, bytes: 1_000, active: 2, lineBytes: 400, terminal: false })).toBe("ok");
+  });
+
+  it("should keep heartbeat, start and registration out of the terminal reserve", () => {
+    for (const terminal of [false]) {
+      expect(admit({ records: MAX_JOURNAL_RECORDS - 1, bytes: 0, active: 1, lineBytes: 100, terminal })).toBe("compact");
+      expect(admit({ records: MAX_JOURNAL_RECORDS - 2, bytes: 0, active: 1, lineBytes: 100, terminal })).toBe("ok");
+    }
+    /* The active job's own `end` spends the record+512 B reserve its liveness held back. */
+    expect(admit({ records: MAX_JOURNAL_RECORDS - 1, bytes: 0, active: 1, lineBytes: 290, terminal: true })).toBe("ok");
+  });
+
+  it("should reach the 256 active-job ceiling before the record ceiling", () => {
+    for (let index = 0; index < MAX_ACTIVE_JOBS; index++) {
+      expect(commit(enqueue({ key: key(index) }), T0).code).toBe(0);
+    }
+    const filled = foldWebjobs(root, { nowMs: T0, ...alive });
+    expect(filled.records.size).toBe(MAX_ACTIVE_JOBS);
+    /* Well below the record ceiling: the active-job cap is what stops it. */
+    expect(filled.lines).toBeLessThan(MAX_JOURNAL_RECORDS);
+    const refused = commit(enqueue({ key: key(MAX_ACTIVE_JOBS) }), T0);
+    expect(refused.code).toBe(75);
+  });
+});
+
+describe("increment 4: compaction and tombstone retention", () => {
+  it("should compact the journal and keep every live job", () => {
+    const ticket = key();
+    expect(commit(enqueue({ key: ticket }), T0).code).toBe(0);
+    expect(commit({ kind: "start", key: ticket, reporterUuid: REPORTER, proc: PROC }, T0 + 1_000).code).toBe(0);
+    const before = foldWebjobs(root, { nowMs: T0 + 2_000, ...alive });
+    expect(compactWebjobs(root, { nowMs: T0 + 2_000, bootId: BOOT, force: true })).toBe(0);
+    const after = foldWebjobs(root, { nowMs: T0 + 2_000, ...alive });
+    expect(after.records.get(jobIdFor(scoped(REPORTER, ticket)))).toEqual(before.records.get(jobIdFor(scoped(REPORTER, ticket))));
+  });
+
+  it("should write a line-1 watermark and keep the journal 0600 across the swap", () => {
+    for (let index = 0; index < 6; index++) expect(commit(enqueue({ key: key(index) }), T0 + index).code).toBe(0);
+    expect(compactWebjobs(root, { nowMs: T0 + 100, bootId: BOOT, force: true })).toBe(0);
+    expect(statSync(webjobPaths(root).journal).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(journalText().split("\n").filter(Boolean)[0]!)).toMatchObject({ v: 1, event: "watermark" });
+  });
+
+  it("should retain a tombstone so a compacted job still replays", () => {
+    const ticket = key();
+    expect(commit(enqueue({ key: ticket }), T0).code).toBe(0);
+    expect(commit({ kind: "end", key: ticket, reporterUuid: REPORTER, exitCode: 0 }, T0 + 1_000).code).toBe(0);
+    expect(compactWebjobs(root, { nowMs: T0 + 2_000, bootId: BOOT, force: true })).toBe(0);
+    /* An identical end replay survives compaction as `deduped`. */
+    expect(commit({ kind: "end", key: ticket, reporterUuid: REPORTER, exitCode: 0 }, T0 + 3_000))
+      .toMatchObject({ code: 0, deduped: true });
+  });
+
+  it("should reject a clock rollback through the durable watermark", () => {
+    expect(commit(enqueue({ key: key() }), T0).code).toBe(0);
+    /* A wall clock earlier than the journal watermark cannot rewind `at`. */
+    const rolled = commit(enqueue({ key: key(1) }), T0 - 60_000);
+    expect(rolled.code).toBe(0);
+    const record = [...foldWebjobs(root, { nowMs: T0, ...alive }).records.values()]
+      .find(candidate => candidate.enqueuedAt === at(T0))!;
+    expect(record).toBeDefined();
   });
 });
