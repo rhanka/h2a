@@ -10,7 +10,9 @@ export declare const DIAGRAM_INTENT_CONTRACT = "engram-diagram-intents-1";
  * (`dist/archi.js:1416` `ARCHIMATE_CATALOGUE`, materialised at `:1679-1698`,
  * governed at `:1798`): every `archimate@2` type whose `aspect` is
  * `"behaviour"`. `generic@2` publishes no step/decision entity type
- * (`dist/archi.js:1554-1600`), so its side of the list is empty. Nothing is
+ * (`dist/archi.js:1554-1600`), so its side of the list is empty; a `generic@2`
+ * box is refused in such a view by the typed-profile gate instead
+ * (`archi_intent_invalid`), legend and legend-key records excepted. Nothing is
  * inferred from a category at runtime and no label is ever read.
  */
 export declare const ARCHI2_REFUSED_ENTITY_TYPES: readonly ["application-event", "application-function", "application-interaction", "application-process", "application-service", "business-event", "business-function", "business-interaction", "business-process", "business-service", "capability", "course-of-action", "implementation-event", "technology-event", "technology-function", "technology-interaction", "technology-process", "technology-service", "value-stream", "work-package"];
@@ -18,17 +20,17 @@ export declare const DIAGRAM_INTENTS: {
     readonly "architecture-components": {
         readonly kind: "architecture";
         readonly viewKind: "component";
-        readonly allowedProfiles: readonly ["archi@2", "generic@2"];
+        readonly allowedProfiles: readonly ["archi@2", "archimate@2"];
     };
     readonly "architecture-mixed-erd": {
         readonly kind: "architecture";
         readonly viewKind: "component";
-        readonly allowedProfiles: readonly ["archi@2", "erd@1", "archi2-erd-bridge@1", "generic@2"];
+        readonly allowedProfiles: readonly ["archi@2", "archimate@2", "erd@1", "archi2-erd-bridge@1"];
     };
     readonly "architecture-deployment": {
         readonly kind: "architecture";
         readonly viewKind: "deployment";
-        readonly allowedProfiles: readonly ["archi@2", "generic@2"];
+        readonly allowedProfiles: readonly ["archi@2", "archimate@2"];
     };
     readonly "process-flow": {
         readonly kind: "non-architecture";
