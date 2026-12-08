@@ -1,5 +1,6 @@
 import { chmodSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { listModelProfilesByProvider } from "@sentropic/llm-mesh";
 
 /**
  * Vibe seat lane on the local llm-mesh gateway (mistral-vibe provider).
@@ -21,22 +22,38 @@ export const VIBE_GATEWAY_TOKEN_ENV = "H2A_VIBE_GATEWAY_TOKEN";
 /** Provider entry name inside the lane-local config.toml. */
 export const VIBE_GATEWAY_PROVIDER = "h2a-llm-gateway";
 
-/** Exact gateway catalogue ids the mistral-vibe provider serves. */
-export const VIBE_GATEWAY_CATALOGUE = [
-  "mistral-large-4",
-  "mistral-medium-3.5",
-  "mistral-small-2603",
-  "zai-glm-5-3",
-] as const;
+/**
+ * Exact gateway catalogue ids the mistral-vibe provider serves, DERIVED from
+ * the installed llm-mesh catalogue (`listModelProfilesByProvider("mistral")`,
+ * see node_modules/@sentropic/llm-mesh/dist/catalog.js:838, over the profile
+ * table at dist/catalog.js:628-731). A model the installed package does not
+ * carry is not served by the enrolled seat, so the lane refuses it instead of
+ * hand-maintaining a second list that drifts.
+ */
+export const VIBE_GATEWAY_CATALOGUE: readonly string[] = listModelProfilesByProvider(
+  "mistral",
+).map((profile) => profile.modelId);
 
-export type VibeGatewayModelId = (typeof VIBE_GATEWAY_CATALOGUE)[number];
+/** An exact catalogue id (validated by `resolveVibeGatewayModel`). */
+export type VibeGatewayModelId = string;
 
-/** Readable aliases accepted on the gateway lane (identity otherwise). */
-const VIBE_GATEWAY_ALIASES: Readonly<Record<string, VibeGatewayModelId>> = {
+/** Lane default when the caller names none; falls back to the first entry. */
+const VIBE_GATEWAY_DEFAULT_MODEL = "mistral-large-4";
+
+/**
+ * Readable aliases accepted on the gateway lane. Values are the stable aliases
+ * llm-mesh itself dereferences (`routing-targets.js:21-22`), resolved against
+ * the installed catalogue; identity otherwise.
+ */
+const VIBE_GATEWAY_ALIASES: Readonly<Record<string, string>> = {
   "glm-5.3": "zai-glm-5-3",
   "glm-5-3": "zai-glm-5-3",
   "glm5.3": "zai-glm-5-3",
   "zai-glm-5.3": "zai-glm-5-3",
+  "glm-5.3-flash": "zai-glm-5-3-flash",
+  "glm-5-3-flash": "zai-glm-5-3-flash",
+  "deepseek-4.1-flash": "deepseek-v4-1-flash-1017",
+  "deepseek-4-1-flash": "deepseek-v4-1-flash-1017",
   "mistral-large": "mistral-large-4",
   "mistral-medium": "mistral-medium-3.5",
   "mistral-medium-3-5": "mistral-medium-3.5",
@@ -47,8 +64,8 @@ export class VibeGatewayModelError extends Error {
   readonly code = "vibe-gateway-model-unsupported";
   constructor(model: string) {
     super(
-      `vibe gateway lane refuses model '${model}': not in the gateway catalogue ` +
-        `(${VIBE_GATEWAY_CATALOGUE.join(", ")})`,
+      `vibe gateway lane refuses model '${model}': not in the installed llm-mesh catalogue ` +
+        `for the mistral-vibe provider (${VIBE_GATEWAY_CATALOGUE.join(", ")})`,
     );
     this.name = "VibeGatewayModelError";
   }
@@ -67,18 +84,19 @@ export class VibeGatewayUnavailableError extends Error {
 
 /**
  * Resolve a requested model to its exact gateway catalogue id. `undefined`
- * stays undefined (the lane default applies). Anything the catalogue lacks
- * (for example deepseek-*) is refused with a typed error — never mapped.
+ * stays undefined (the lane default applies). Aliases dereference first, then
+ * the installed catalogue is the only authority: a model it lacks is refused
+ * with a typed error — never mapped, never sent upstream.
  */
 export function resolveVibeGatewayModel(
   model: string | undefined,
 ): VibeGatewayModelId | undefined {
   if (model === undefined) return undefined;
   const key = model.trim().toLowerCase();
-  if ((VIBE_GATEWAY_CATALOGUE as readonly string[]).includes(key)) {
-    return key as VibeGatewayModelId;
-  }
-  if (Object.hasOwn(VIBE_GATEWAY_ALIASES, key)) return VIBE_GATEWAY_ALIASES[key];
+  const requested = Object.hasOwn(VIBE_GATEWAY_ALIASES, key)
+    ? (VIBE_GATEWAY_ALIASES[key] as string)
+    : key;
+  if (VIBE_GATEWAY_CATALOGUE.includes(requested)) return requested;
   throw new VibeGatewayModelError(model);
 }
 
@@ -112,7 +130,11 @@ export function writeVibeGatewayHome(options: {
   if (!statSync(vibeHome).isDirectory()) {
     throw new Error("vibe gateway lane requires a local VIBE_HOME directory");
   }
-  const activeModel = options.model ?? "mistral-large-4";
+  const activeModel =
+    options.model ??
+    (VIBE_GATEWAY_CATALOGUE.includes(VIBE_GATEWAY_DEFAULT_MODEL)
+      ? VIBE_GATEWAY_DEFAULT_MODEL
+      : (VIBE_GATEWAY_CATALOGUE[0] as VibeGatewayModelId));
   const lines = [
     `active_model = ${tomlString(activeModel)}`,
     "",
