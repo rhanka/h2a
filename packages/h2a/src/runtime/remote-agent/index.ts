@@ -422,6 +422,12 @@ export {
   type WebSocketTrunkConnectorOptions
 } from "./trunk-websocket.js";
 export {
+  STATIC_CONTRACT_CATALOGUE_RECORD_MAX_BYTES,
+  STATIC_CONTRACT_SIGNALLING_RECORD_MAX_BYTES,
+  createStaticTrunkContractProvider,
+  type StaticTrunkContractProviderOptions
+} from "./trunk-contract.js";
+export {
   CLOCK_CONTINUITY_TICK_MS,
   readProcUptime,
   defaultMonoNow,
