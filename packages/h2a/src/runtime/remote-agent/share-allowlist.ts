@@ -100,6 +100,7 @@ export type ShareGateFailureReason =
   | "excluded"
   | "stale-incarnation"
   | "stale-share-revision"
+  | "share-mode-not-opt-in"
   | "share-allowlist-unavailable";
 
 export type ShareGateResult =
@@ -281,8 +282,20 @@ export function withShareGateDecision(
      */
     readonly shareRevision?: string;
   },
-  enqueue: () => void
+  enqueue: () => void,
+  /**
+   * The mode resolver, injectable so a test can pin that the gate reads it at
+   * all. Production never passes one: `resolveShareMode` is total.
+   */
+  mode: { readonly resolveMode?: (env: Readonly<Record<string, string | undefined>>) => string } = {}
 ): ShareGateDecision {
+  // The mode is read by the gate, not by whoever configured the process: a
+  // build that only implements `opt-in` must refuse rather than serve when it
+  // is asked for a mode it does not have.
+  const resolveMode = mode.resolveMode ?? resolveShareMode;
+  if (resolveMode(input.env ?? process.env) !== SHARE_MODE_OPT_IN) {
+    return { allowed: false, reason: "share-mode-not-opt-in" };
+  }
   const dir = resolveExclusionsDir(input);
   const filePath = resolveShareAllowlistFilePath(input);
   const lockPath = join(dir, ".exclusions.lock");
