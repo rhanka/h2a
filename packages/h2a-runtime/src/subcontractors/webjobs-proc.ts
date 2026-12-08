@@ -74,7 +74,8 @@ function expiryReason(record: ExternalJobRecord, options: SweepOptions, alive: (
 /**
  * Persist one absorbing `stale` per expired job, under `webjobs.jsonl.lock`
  * (r3 §3.3: at startup and every 5 s). Never throws: a lock it cannot take is `75`.
- */export function sweepExpiredWebjobs(root: string, options: SweepOptions): SweepResult {
+ */
+export function sweepExpiredWebjobs(root: string, options: SweepOptions): SweepResult {
   const folded = foldWebjobs(root, { nowMs: options.nowMs, bootId: options.bootId,
     ...(options.isAlive === undefined ? {} : { isAlive: options.isAlive }) });
   /* An absorbing `stale` already on disk is final: re-appending it would double the line. */
