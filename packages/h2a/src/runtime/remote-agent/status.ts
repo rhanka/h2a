@@ -77,7 +77,12 @@ export function readRemoteControlStatus(options: RemoteControlStatusOptions): Re
   const scope: ExclusionsLocationOptions = {
     ...(options.configDir !== undefined ? { configDir: options.configDir } : {})
   };
-  const lockOwner = readRunnerLockOwner(scope);
+  // The runner lock and the keyring share one directory (BRIEF §3), so the
+  // lock is resolved from the keyring options, never from the runtime store.
+  const lockOwner = readRunnerLockOwner({
+    ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
+    env
+  });
   const authority = readRunnerAuthority(scope);
   const link = readLinkStatusFile(options.root) ?? null;
   const flag = readRemoteControlKillFlag(options.root);

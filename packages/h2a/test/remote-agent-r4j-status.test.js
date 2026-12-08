@@ -14,6 +14,7 @@ import {
   enableRemoteControlServing
 } from "../dist/runtime/remote-agent/index.js";
 import { publishRunnerAuthority } from "../dist/runtime/remote-agent/index.js";
+import { resolveNodeKeyDir } from "../dist/runtime/remote-agent/keyring.js";
 
 // H2A-RA r4 (BRIEF §3 `h2a remote status`): the status line reports the runner
 // and link state, the share identities, the kill state and the local
@@ -73,7 +74,10 @@ test("status reports the runner, link, share identities and kill state without a
   // A runner that owns the slot and published its authority: the status names
   // both, and the runner incarnation comes from the authority record itself.
   const lockOwner = { pid: 4242, hostname: "workstation", startedAt: "2026-12-08T00:00:00.000Z", token: "runner-token" };
-  writeFileSync(join(fx.configHome, "remote-control", ".runner.lock"), `${JSON.stringify(lockOwner)}\n`, {
+  // The lock and the keyring share the keyring directory (BRIEF §3).
+  const keyringDir = resolveNodeKeyDir({ configDir: fx.configHome, env: fx.env });
+  mkdirSync(keyringDir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(keyringDir, ".runner.lock"), `${JSON.stringify(lockOwner)}\n`, {
     mode: 0o600
   });
   publishRunnerAuthority({
@@ -154,4 +158,25 @@ test("the status verb answers with the same report", (t) => {
   assert.equal(result.ok, true);
   assert.equal(result.status?.shares.length, 1);
   assert.equal(result.status?.runner.owned, false);
+});
+
+test("the runner lock lives beside the keyring it guards, and status reads that one", (t) => {
+  const fx = makeFixture();
+  t.after(() => rmSync(fx.base, { recursive: true, force: true }));
+  // BRIEF §3: "exactly one runner owns the active keyring/runner lock". The two
+  // must therefore be one exclusive claim on one directory, not two records in
+  // two places: status reads the slot the keyring was written under.
+  const keyringDir = resolveNodeKeyDir({ configDir: fx.configHome, env: fx.env });
+  mkdirSync(join(keyringDir, "keyring"), { recursive: true, mode: 0o700 });
+  const owner = { pid: 5151, hostname: "workstation", startedAt: "2026-12-08T00:00:00.000Z", token: "runner-2" };
+  writeFileSync(join(keyringDir, ".runner.lock"), `${JSON.stringify(owner)}\n`, { mode: 0o600 });
+  // A stale record under the wrong directory must not be mistaken for the slot.
+  mkdirSync(join(fx.configHome, "remote-control"), { recursive: true, mode: 0o700 });
+  writeFileSync(
+    join(fx.configHome, "remote-control", ".runner.lock"),
+    `${JSON.stringify({ ...owner, pid: 9999 })}\n`,
+    { mode: 0o600 }
+  );
+  const status = readRemoteControlStatus(fx.options);
+  assert.equal(status.runner.owner?.pid, 5151, "status reads the keyring-scoped lock");
 });
