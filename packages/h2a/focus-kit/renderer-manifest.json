@@ -12,11 +12,11 @@
     "evidence-download",
     "evidence-annexes"
   ],
-  "rendererVersion": "0.98.12-rc.17",
+  "rendererVersion": "0.98.12-rc.20",
   "validatorVersion": "0.6.1",
   "sources": {
-    "package.json": "1b19099b96e3611b46d8e4f3c19e116b476e20a5f21dd3db7cbf17db733d3abf",
-    "package-lock.json": "95e16604c444c97ddb097c535e96a0fb368055dc57b8091ffb616f0938759df0",
+    "package.json": "b53eaf6fb0f87cfeb2bcf7f59c0895aab14c5b158ad28f257fcf40a34f096896",
+    "package-lock.json": "c2d4844318574f4246c5d1add671bc1f0955eaf88fba31d9bcb2b3aa3bd7dbd9",
     "dossier.template.json": "7ad4bbb6fe0bb7c6a0cb040d920f9b0ea8116422f5557da1ce6f64412a1fc477",
     "ecosystem.json": "f28ebf603131cbb0388dfb04f09db4991110af5e40c18873056aad9bd974f2df",
     "dossier.evidence.template.json": "3cf812a5241151e7ee531b96ae360b62132ce34287c0a6200845f9d6db6aafe4",
@@ -60,10 +60,10 @@
   },
   "html": "a5571ba448dff2506077711cc4c1aacd8e82de486caed86eea64f2514156f99e",
   "validator": "da732ee8699b9b79810b0ecfbbb12d935a10c2c6df7135a00732a600df971aa2",
-  "diagramViews": "4095763bb615221d134869c9089395d65967dac7848bd41a927efe8a183f02ea",
+  "diagramViews": "7a64d4707ff5ce04f0ed95bf1a45991b02fbc3106dcd5e21b2255f965410a6bc",
   "diagramRenderer": {
     "name": "@sentropic/design-system-elements",
     "entry": "./diagram-svg",
-    "version": "0.21.0"
+    "version": "0.22.0"
   }
 }

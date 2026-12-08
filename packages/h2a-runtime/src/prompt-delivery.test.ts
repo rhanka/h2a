@@ -1087,6 +1087,37 @@ const VIBE_UPDATE_MODAL = `
                          └────────────────────────────────────────────────────────────────────┘
 `;
 
+describe("Claude account-mismatch prompt on resume (I0b)", () => {
+  // Fictive fixture only (never a live capture).
+  const ACCOUNT_SCREEN = [
+    "Resuming this session…",
+    "",
+    "This session belongs to another account",
+    "",
+    "❯ Exit",
+    "  Change login",
+    "  Copy to ops@example.invalid and continue",
+    "",
+    "↑/↓ to navigate · esc to cancel",
+  ].join("\n");
+
+  it("refuses at once, names the code, types nothing, and drops the capture (privacy)", () => {
+    const { deps, calls } = fakePane({ screen: ACCOUNT_SCREEN });
+    const result = deliverInitialPrompt("%1", "brief", deps, { profile: "claude" });
+
+    expect(result.state).toBe("host-modal");
+    if (result.state !== "host-modal") return;
+    expect(result.code).toBe("cli-account-mismatch");
+    expect(calls.clears).toBe(0);
+    expect(calls.pastes).toEqual([]);
+    expect(calls.submits).toBe(0);
+    // The menu carries an account label after "Copy to": the result must
+    // store the code only, never the pane text.
+    expect(result.capture).toBe("");
+    expect(result.capture).not.toContain("ops@example.invalid");
+  });
+});
+
 describe("Vibe update modal before the composer", () => {
   it("should refuse at once, name the modal and its documented remedy, and send no key", () => {
     const sent: string[] = [];
