@@ -206,7 +206,22 @@ test("RA-3a WebSocket connector carries binary trunk frames and refuses text fra
   const frames = createFrameServer();
   try {
     const port = await frames.listen();
-    frames.onSocket((peer) => peer.send(contract.encodeFrame({ v: 1, t: "hello", ch: 0, s: 1 })));
+    frames.onSocket((peer) =>
+      peer.send(
+        contract.encodeFrame({
+          v: 1,
+          t: "hello",
+          ch: 0,
+          s: 1,
+          protocolVersions: [1],
+          nonce: "ra3a-nonce-000000000000",
+          meshId: MESH,
+          endpoint: ENDPOINT,
+          tenantId: TENANT,
+          serverTime: 1_700_000_000_000
+        })
+      )
+    );
     const seen = [];
     const closed = [];
     const errors = [];
