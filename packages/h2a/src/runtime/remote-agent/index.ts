@@ -397,6 +397,7 @@ export {
   validateRemoteUpEndpoints,
   productionEnvironmentVariableNames,
   OWNER_ACCESS_WARNING,
+  ownerAccessWarningLines,
   createEmptyCatalogueSource,
   createRemoteUpRunner,
   type RemoteUpEnrolment,

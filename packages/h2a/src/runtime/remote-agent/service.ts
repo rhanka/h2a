@@ -35,6 +35,7 @@ import {
 import { validateSessionTarget, type ExclusionsLocationOptions } from "./exclusions.js";
 import { readLinkStatusFile, writeLinkStatusFile, type TrunkLinkRefusal, type TrunkLinkStatus } from "./trunk-client.js";
 import { readShareAllowlist, revokeAllShareOptIns, setShareOptIn } from "./share-allowlist.js";
+import { ownerAccessWarningLines } from "./up-runner.js";
 import { revokeSessionShare } from "./share-revocation.js";
 import {
   disableRemoteControlServing,
@@ -290,6 +291,8 @@ export type RemoteControlResult =
       readonly link?: TrunkLinkStatus;
       readonly lastRefusal?: TrunkLinkRefusal;
       readonly agentRunning?: boolean;
+      /** `up`: the owner-access warning lines to print, names only. */
+      readonly warning?: readonly string[];
       readonly alreadyRunning?: boolean;
       readonly revokedOptIns?: number;
       readonly optedIn?: boolean;
@@ -559,7 +562,16 @@ export function runRemoteControlVerb(
       });
     }
     writeLinkStatusFile(options.root, { state: "stopped", reason, updatedAt: Date.now() });
-    return { ok: true, verb, state: "ok", agentRunning: started !== undefined };
+    return {
+      ok: true,
+      verb,
+      state: "ok",
+      agentRunning: started !== undefined,
+      // BRIEF §3: a fresh `up` tells the operator that sharing hands over their
+      // access, and which production-looking variables this environment holds.
+      // Names only; the values never reach this line.
+      ...(verb === "up" ? { warning: ownerAccessWarningLines(env) } : {})
+    };
   }
   if (verb === "status") {
     const flag = readRemoteControlKillFlag(options.root);
