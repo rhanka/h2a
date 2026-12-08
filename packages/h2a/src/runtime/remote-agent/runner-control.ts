@@ -51,11 +51,13 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeSync
 } from "node:fs";
 import { createServer, connect, type Server, type Socket } from "node:net";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { syncDirectory } from "../identity/durable.js";
 import type { ExclusionsLocationOptions } from "./exclusions.js";
@@ -545,9 +547,63 @@ export interface RemoteRunnerWorkerSpawnOptions {
   readonly env: Readonly<Record<string, string | undefined>>;
   /** The node executable running the current CLI. */
   readonly execPath?: string;
-  /** The CLI entry the worker re-executes. */
+  /** The CLI entry the worker re-executes. REQUIRED: see `resolveRunnerWorkerEntry`. */
   readonly entry?: string;
   readonly startupTimeoutMs?: number;
+  /** Hard ceiling on the worker's own lifetime. Defaults to the constant below. */
+  readonly maxLifetimeMs?: number;
+}
+
+/**
+ * THE WORKER'S ENTRY IS RESOLVED, NEVER INHERITED.
+ *
+ * `process.argv[1]` is the entry of the process that happens to be RUNNING --
+ * the CLI when an operator types `h2a remote up`, but the TEST FILE when `up`
+ * is driven in-process by `runCli` (r4q, r4s). Spawning that argv re-runs the
+ * test file, which calls `up` again: a geometric fan-out of workers, one per
+ * generation, which is what filled the lanes to 8 GB.
+ *
+ * So the entry is the CLI searched from this module's own installed location,
+ * and `process.argv[1]` is NEVER read as a fallback.
+ */
+export const REMOTE_RUNNER_WORKER_ENTRY_ENV = "H2A_REMOTE_RUNNER_WORKER" as const;
+
+/** Set in the worker's environment; a process carrying it must not spawn one. */
+export const REMOTE_RUNNER_WORKER_MARKER = "1" as const;
+
+/** The worker's own hard ceiling: a leaked worker dies instead of accumulating. */
+export const REMOTE_RUNNER_MAX_LIFETIME_MS = 2 * 60 * 60 * 1000;
+
+/**
+ * The CLI entry this installation can actually execute, or `undefined`.
+ *
+ * `candidate` is `import.meta.url` resolved to a real path, so the search starts
+ * at the module that is RUNNING and not at the caller's $PWD. Both layouts are
+ * covered (`dist/bin.js` and the `dist/bin-heavy.js` it re-exports through).
+ */
+export function resolveRunnerWorkerEntry(candidate?: string): string | undefined {
+  const from = candidate ?? import.meta.url;
+  let start: string;
+  try {
+    start = from.startsWith("file:") ? fileURLToPath(from) : from;
+  } catch {
+    return undefined;
+  }
+  let dir = dirname(start);
+  for (let depth = 0; depth < 8; depth += 1) {
+    for (const name of ["bin.js", "bin-heavy.js"]) {
+      const entry = join(dir, name);
+      try {
+        if (statSync(entry).isFile()) return entry;
+      } catch {
+        // not here: keep looking
+      }
+    }
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return undefined;
 }
 
 export interface RemoteRunnerWorkerStartup {
@@ -594,13 +650,35 @@ export interface RemoteRunnerWorkerStartup {
 export function spawnRemoteRunnerWorker(
   options: RemoteRunnerWorkerSpawnOptions
 ): Promise<RemoteRunnerWorkerStartup> {
+  // A worker never spawns a worker. The marker is inherited by the child's
+  // whole environment, so re-entry is refused before `fork`, not after.
+  if (process.env[REMOTE_RUNNER_WORKER_ENTRY_ENV] === REMOTE_RUNNER_WORKER_MARKER) {
+    return Promise.resolve({
+      ok: false,
+      reason: "worker-cannot-spawn-worker",
+      message: "a detached runner worker must not spawn another one"
+    });
+  }
+  const entry =
+    options.entry !== undefined && options.entry !== ""
+      ? options.entry
+      : resolveRunnerWorkerEntry();
+  if (entry === undefined) {
+    // Named refusal, NEVER a fallback to `process.argv[1]`: argv names the
+    // caller, which in a test is the test file.
+    return Promise.resolve({
+      ok: false,
+      reason: "worker-entry-unresolved",
+      message: "the CLI entry to re-execute could not be resolved; pass an explicit `entry`"
+    });
+  }
   return new Promise<RemoteRunnerWorkerStartup>((resolve) => {
     let child: ChildProcess;
     try {
       child = spawn(
         options.execPath ?? process.execPath,
         [
-          options.entry ?? process.argv[1]!,
+          entry,
           "remote",
           "__runner-worker",
           "--root",
@@ -611,7 +689,10 @@ export function spawnRemoteRunnerWorker(
         {
           detached: true,
           stdio: ["ignore", "ignore", "ignore", "ipc"],
-          env: { ...options.env } as NodeJS.ProcessEnv
+          env: {
+            ...options.env,
+            [REMOTE_RUNNER_WORKER_ENTRY_ENV]: REMOTE_RUNNER_WORKER_MARKER
+          } as NodeJS.ProcessEnv
         }
       );
     } catch (err) {
@@ -620,10 +701,19 @@ export function spawnRemoteRunnerWorker(
     }
 
     let settled = false;
+    /**
+     * On a FAILED settle the child is killed BEFORE it is unref'd. It is
+     * `detached`, so it leads its own process group and a kill of this process
+     * would never reach it: an unreaped child at this exact point is how the
+     * workers accumulated until `systemd-oomd` took the lane.
+     */
     const settle = (result: RemoteRunnerWorkerStartup): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (!result.ok) {
+        killRunnerWorkerProcessGroup(child.pid);
+      }
       // Detach the CLI's end of the pipe: the worker must not be kept alive by,
       // nor wait on, a parent that is about to exit.
       child.removeAllListeners("message");
@@ -679,6 +769,30 @@ export function spawnRemoteRunnerWorker(
   });
 }
 
+/**
+ * Kill a detached worker AND its process group.
+ *
+ * `detached: true` gives the child its own group, so `kill(child.pid)` alone
+ * leaves the `flock(1)` holder and anything the worker started behind, and a
+ * plain `SIGTERM` to this process reaches none of them. The negative pid is the
+ * group; the positive one is the fallback for a child that already left it.
+ */
+export function killRunnerWorkerProcessGroup(pid: number | undefined): boolean {
+  if (pid === undefined || !Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(-pid, "SIGKILL");
+    return true;
+  } catch {
+    // no group of that id (the child never left ours, or it is already gone)
+  }
+  try {
+    process.kill(pid, "SIGKILL");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** The worker's half of the startup pipe: one verdict, then detach. */
 export function reportRemoteRunnerStartup(message: Record<string, unknown>): void {
   if (typeof process.send !== "function") return;
@@ -696,6 +810,79 @@ export function detachRemoteRunnerWorker(): void {
   } catch {
     // already disconnected
   }
+}
+
+/**
+ * The worker dies with its parent, before AND after readiness.
+ *
+ * `detached` + `disconnect()` sever the only liveness link a child process has,
+ * so a worker whose `up` ended (test process exited, lane killed, terminal
+ * closed) used to keep serving with nobody able to name it. Three independent
+ * signals, because each one can be missed on its own:
+ *
+ * - `disconnect`: the IPC channel the parent owned is gone.
+ * - `SIGHUP`: the controlling terminal went away.
+ * - a parent-pid poll: the parent died without either of the above.
+ *
+ * `onDie` runs the worker's OWN cleanup and must not throw; the exit is
+ * unconditional, because a cleanup that half-succeeds still must not leave a
+ * serving process behind.
+ */
+export function installRunnerWorkerParentDeathHandler(options: {
+  readonly parentPid?: number;
+  readonly onDie: (reason: string) => void;
+  readonly pollMs?: number;
+}): () => void {
+  const parentPid = options.parentPid ?? process.ppid;
+  let armed = true;
+  const die = (reason: string): void => {
+    if (!armed) return;
+    armed = false;
+    try {
+      options.onDie(reason);
+    } finally {
+      process.exit(0);
+    }
+  };
+  const onDisconnect = (): void => die("parent-gone");
+  const onHangup = (): void => die("sighup");
+  const onTerminate = (): void => die("sigterm");
+  process.on("disconnect", onDisconnect);
+  process.on("SIGHUP", onHangup);
+  process.on("SIGTERM", onTerminate);
+  const poll = setInterval(() => {
+    // `process.ppid` changes to 1 once the parent is reaped, and a reparented
+    // worker is by definition an orphan.
+    if (process.ppid !== parentPid || process.ppid === 1) die("parent-gone");
+  }, options.pollMs ?? 1_000);
+  poll.unref?.();
+  return () => {
+    armed = false;
+    clearInterval(poll);
+    process.removeListener("disconnect", onDisconnect);
+    process.removeListener("SIGHUP", onHangup);
+    process.removeListener("SIGTERM", onTerminate);
+  };
+}
+
+/**
+ * A worker may not outlive `maxLifetimeMs`. The timer is NOT unref'd: a worker
+ * that has parked on an empty promise must be woken by something, and this is
+ * the last line of defence between a leak and an OOM.
+ */
+export function installRunnerWorkerLifetimeDeadline(options: {
+  readonly onDie: (reason: string) => void;
+  readonly maxLifetimeMs?: number;
+}): () => void {
+  const bound = options.maxLifetimeMs ?? REMOTE_RUNNER_MAX_LIFETIME_MS;
+  const timer = setTimeout(() => {
+    try {
+      options.onDie("lifetime-exceeded");
+    } finally {
+      process.exit(0);
+    }
+  }, bound);
+  return () => clearTimeout(timer);
 }
 
 /** Host identity, for the record's operator-facing message only. */
