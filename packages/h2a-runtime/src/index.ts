@@ -18,7 +18,8 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { Command, Help } from "commander";
-import { launchVibeHeadless, type VibeDelegationCheck } from "./vibe-headless.js";
+import { injectVibeGatewayLane, launchVibeHeadless, type VibeDelegationCheck } from "./vibe-headless.js";
+import { resolveVibeGatewayModel } from "./vibe-gateway.js";
 import { journalLaneIntent, queryLanes, recordLane } from "./lane-journal.js";
 import { attachLaneStore, probeLaneStore } from "./lane-store.js";
 import { resolveSeatEnrollmentProvider } from "./cli-seat-codecs.js";
@@ -535,6 +536,7 @@ const H2A_RUNTIME_VERSION = (
 import {
   CLI_PROFILES,
   gatewayModeForProfile,
+  profileSupportsGatewayLane,
   profileUsesLlmMeshGateway,
   resolveResumedGatewayMode,
   type CliProfile,
@@ -6964,9 +6966,9 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           process.exitCode = 1;
           return;
         }
-        if (gatewayMode === "gateway" && !profileUsesLlmMeshGateway(profile)) {
+        if (gatewayMode === "gateway" && !profileSupportsGatewayLane(profile)) {
           process.stderr.write(
-            `[h2a] --llm-gateway/--gw is unsupported for ${profile}; this gateway is Anthropic-compatible and only Claude profiles consume it.\n`,
+            `[h2a] --llm-gateway/--gw is unsupported for ${profile}; the gateway serves Claude profiles and the dedicated Vibe lane only.\n`,
           );
           process.exitCode = 2;
           return;
@@ -7005,6 +7007,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           const result = await launchVibeHeadless({
             workspace: path ? resolve(path) : process.cwd(), name: opts.name ?? "", prompt: readFileSync(0, "utf8"),
             detached: opts.attach === false, h2aSidecar: opts.h2a === true,
+            gateway: gatewayMode === "gateway" ? "gateway" : "direct",
+            clientSessionId: localSessionName(slugify(opts.name ?? "")),
             ...(opts.model ? { model: opts.model } : {}), ...(opts.effort ? { effort: opts.effort } : {}),
             ...(opts.idleTimeoutMs !== undefined ? { idleTimeoutMs: Number(opts.idleTimeoutMs) } : {}),
             ...(opts.maxDurationMs !== undefined ? { maxDurationMs: Number(opts.maxDurationMs) } : {}),
@@ -7409,7 +7413,16 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         for (const label of labels) {
           const clientSessionId = localSessionName(slugify(label ?? cwd));
           try {
-            if (structuredLaunch) {
+            if (profile === "vibe" && launchGatewayMode === "gateway") {
+              // Dedicated Vibe gateway lane: lane-local VIBE_HOME + a minted
+              // client token. Typed refusal, never a silent direct fallback.
+              activeGateway = await injectVibeGatewayLane({
+                label: label ?? slugify(cwd),
+                cwd,
+                ...(opts.model !== undefined ? { model: opts.model } : {}),
+                clientSessionId,
+              });
+            } else if (structuredLaunch) {
               activeGateway = await prepareStructuredGateway(
                 launchGatewayMode,
                 (selectedMode) =>
@@ -7440,13 +7453,17 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           // H0 (#662): normalize readable gateway aliases (argon-high, carbon,
           // fable-5.2, wonder, wonder-full, spark) to their exact canonical
           // model id. Unknown names pass through unchanged for exact-model
-          // validation downstream.
-          const runModel =
-            opts.model !== undefined
-              ? (resolveGatewayModelAlias(opts.model) ?? opts.model)
-              : undefined;
+          // validation downstream. The Vibe gateway lane resolves against its
+          // own catalogue instead and refuses unknown models with a typed error.
+          let runModel: string | undefined;
           let args: string[];
           try {
+            runModel =
+              profile === "vibe" && launchGatewayMode === "gateway"
+                ? resolveVibeGatewayModel(opts.model)
+                : opts.model !== undefined
+                  ? (resolveGatewayModelAlias(opts.model) ?? opts.model)
+                  : undefined;
             args =
               structuredLaunch && isAgentLaunchProfile(profile)
                 ? buildAgentLaunchArgs({
@@ -10212,6 +10229,13 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           const relaunchMode = resolveResumedGatewayMode(
             nativeEntry.tool, "auto", nativeEntry.gatewayMode, nativeEntry.gatewayProvenance,
           );
+          if (nativeEntry.tool === "vibe" && relaunchMode === "gateway") {
+            process.stderr.write(
+              `[h2a] cannot relaunch native session ${slug}: the Vibe gateway lane needs a fresh \`h2a run vibe --gw\` launch; refusing a silent direct fallback.\n`,
+            );
+            process.exitCode = 1;
+            return;
+          }
           await injectLlmMeshGatewayEnv(relaunchMode, relaunchMode !== "gateway", actName);
           if (!killNativeSessionTree(actName)) {
             process.stderr.write(
@@ -10634,6 +10658,12 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           const gatewayMode = resolveResumedGatewayMode(
             action.profile, "auto", entry.gatewayMode, entry.gatewayProvenance,
           );
+          if (action.profile === "vibe" && gatewayMode === "gateway") {
+            process.stderr.write(
+              `[h2a] skipped ${action.slug}: the Vibe gateway lane needs a fresh \`h2a run vibe --gw\` launch; refusing a silent direct fallback.\n`,
+            );
+            continue;
+          }
           await injectLlmMeshGatewayEnv(gatewayMode, true, localSessionName(action.slug));
           const { name, agentPane } = startLocalSession(
             action.profile,

@@ -20,6 +20,7 @@ import {
 } from "../../h2a-runtime/dist/tmux-name-migration.js";
 import {
   gatewayModeForProfile,
+  profileSupportsGatewayLane,
   profileUsesLlmMeshGateway
 } from "../../h2a-runtime/dist/protocol-local.js";
 import {
@@ -66,6 +67,11 @@ test("runtime exposes only public Sentropic routing controls", () => {
 test("only Claude profiles consume the Anthropic-compatible gateway", () => {
   assert.equal(profileUsesLlmMeshGateway("claude"), true);
   assert.equal(profileUsesLlmMeshGateway("claude-code"), true);
+  assert.equal(profileUsesLlmMeshGateway("vibe"), false);
+  // Vibe never takes the Anthropic env, but "required" still selects its lane.
+  assert.equal(profileSupportsGatewayLane("vibe"), true);
+  assert.equal(profileSupportsGatewayLane("claude"), true);
+  assert.equal(profileSupportsGatewayLane("agy"), false);
   for (const profile of ["codex", "agy", "gemini", "opencode", "mistral", "shell"]) {
     assert.equal(profileUsesLlmMeshGateway(profile), false, profile);
     assert.equal(gatewayModeForProfile(profile, "auto"), "direct", profile);
@@ -77,6 +83,10 @@ test("only Claude profiles consume the Anthropic-compatible gateway", () => {
   assert.equal(gatewayModeForProfile("claude", "auto"), "direct");
   assert.equal(gatewayModeForProfile("claude", "gateway"), "gateway");
   assert.equal(gatewayModeForProfile("claude", "direct"), "direct");
+  // The Vibe lane is direct unless "required" selects it; other profiles stay direct.
+  assert.equal(gatewayModeForProfile("vibe", "auto"), "direct");
+  assert.equal(gatewayModeForProfile("vibe", "gateway"), "gateway");
+  assert.equal(gatewayModeForProfile("vibe", "direct"), "direct");
 });
 
 test("delegated launch gateway env is scrubbed and restores the caller exactly", () => {

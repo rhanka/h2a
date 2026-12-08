@@ -285,14 +285,10 @@ export function validateH2aRunRequest(
       "h2a_run: gateway 'required' is unsupported for muse (muse talks to the Meta provider, not the Anthropic-compatible llm-mesh)",
     );
   }
-  if (profile === "vibe" && gateway === "required") {
-    // Vibe talks to the Mistral provider directly with its own plan-billed
-    // credential (the mistral-vibe account transport mirrors it in the mesh),
-    // not to the Anthropic-compatible llm-mesh gateway.
-    throw new Error(
-      "h2a_run: gateway 'required' is unsupported for vibe (vibe talks to the Mistral provider directly, not the Anthropic-compatible llm-mesh)",
-    );
-  }
+  // Vibe "required" opts into the dedicated gateway lane: h2a mints a
+  // per-session client token and provisions a lane-local VIBE_HOME whose only
+  // provider targets the local gateway. "auto"/"off" stay direct on the
+  // owner's own plan-billed credential.
   // Vibe only turns headless for an explicit build role. Without a role the
   // caller asked for a plain detached session and keeps the interactive
   // default: the implicit switch made a re-attachable CLI resume impossible.
@@ -483,10 +479,11 @@ function contractResult(value: unknown, request: H2aRunRequest): unknown {
   // Owner decision (2026-09): a launch is direct unless the gateway is asked for
   // EXPLICITLY. "auto" (the MCP default) now resolves to direct, exactly like
   // "off"; only "required" engages the local llm-mesh gateway. AGY and Muse are
-  // always direct. The runtime is held to that posture, so every accepted mode has a
+  // always direct; Vibe is direct unless "required" selects its dedicated lane.
+  // The runtime is held to that posture, so every accepted mode has a
   // determined expected gateway (no undefined pass-through).
   const expectedGateway =
-    request.profile === "agy" || request.profile === "muse" || request.profile === "vibe"
+    request.profile === "agy" || request.profile === "muse"
       ? "direct"
       : request.gateway === "required"
         ? "gateway"
@@ -702,6 +699,9 @@ export function executeH2aRunWithSpawn(
       if (failure.kind === "h2a.run.failure" && request.profile === "muse" &&
           failure.retrySafe === false && typeof failure.code === "string" &&
           ["muse-process-failed", "muse-prompt-missing", "muse-model-mismatch", "muse-sandbox-violation", "muse-outer-isolation-failed"].includes(failure.code)) return failure;
+      if (failure.kind === "h2a.run.failure" && request.profile === "vibe" &&
+          failure.retrySafe === false && typeof failure.code === "string" &&
+          ["vibe-headless-refused", "vibe-gateway-unavailable", "vibe-gateway-model-unsupported"].includes(failure.code)) return failure;
       const prompt = failure.prompt as Record<string, unknown> | undefined;
       if (failure.kind === "h2a.run.failure" && failure.version === 1 &&
           failure.state === "provider-blocked" && failure.launchId === request.name &&
