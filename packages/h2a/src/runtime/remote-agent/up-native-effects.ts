@@ -15,7 +15,10 @@
  *
  * 1. ONE gate, built from the runner's own store locations after the durable
  *    authority exists. The gate re-reads the record on every check, so the
- *    identity is never a copy a later generation could leave stale.
+ *    identity is never a copy a later generation could leave stale. It is
+ *    built by `createRunnerEffectGate`, which takes its identity from the
+ *    record `ready` published: a gate with no identity can only check that a
+ *    record exists, never that it is the link this runner serves under.
  * 2. ONE consumer, the terminal bridge, holding the terminal input that asks
  *    that gate in the same synchronous turn as the PTY dispatch.
  * 3. ONE getter, so a check installed after `up` is honoured and a check
@@ -24,7 +27,10 @@
  */
 
 import type { CatalogueProjector } from "./catalogue-watch.js";
-import { createNativeEffectGate } from "./native-effect-gate.js";
+import { createLeaseDeadlineClock, readProcUptime, type LeaseDeadlineClock } from "./lease-deadline.js";
+import { createRunnerEffectGate } from "./native-effect-gate.js";
+import { readPublishedQualifiedClock } from "./qualified-clock-anchor.js";
+import { readRunnerAuthority } from "./runner-authority-store.js";
 import type { RunnerAuthorityCheck } from "./runner-authority.js";
 import type { RunnerAuthorityStoreOptions } from "./runner-authority-store.js";
 import { createTerminalBridge, type TerminalBridge, type TerminalBridgeOptions } from "./terminal-bridge.js";
@@ -64,7 +70,56 @@ export interface RemoteUpNativeEffects {
   readonly terminalConsumer: TrunkTerminalConsumer;
   /** The check `up` hands to the runner, so both sides share one object. */
   readonly runnerAuthority: RunnerAuthorityCheck;
+  /**
+   * REVUE DELTA PR #691 E: the per-lease deadline the PTY boundary judges,
+   * built from the authority `up` published. `undefined` when either the
+   * record or the qualified anchor is missing, which is the honest state: a
+   * deadline that cannot be judged is not one this process can enforce.
+   */
+  readonly deadlineClock?: LeaseDeadlineClock;
   dispose(): void;
+}
+
+/**
+ * The per-lease deadline clock, built from what `up` published.
+ *
+ * REVUE DELTA PR #691 E: without this the boundary's `leaseExpired` answered
+ * `false` for every lease, so a controller that obtained a short lease could
+ * keep typing for as long as the gate said yes. Both anchors are read from
+ * disk, not invented:
+ *
+ * - the server reading is the record's own `serverNowMs`/`serverBootMs` pair,
+ *   stamped once by `ready`;
+ * - the qualified sample is the anchor `ready` published.
+ *
+ * Either one missing means `undefined`: a lease whose deadline cannot be judged
+ * is one whose expiry this process cannot enforce, and `terminal-input`
+ * documents `undefined` as "no deadline is judged" rather than "no deadline".
+ */
+function buildLeaseDeadlineClock(
+  options: RemoteUpNativeEffectsOptions
+): LeaseDeadlineClock | undefined {
+  const record = readRunnerAuthority(options);
+  if (record.state !== "valid") return undefined;
+  const anchor = readPublishedQualifiedClock({ root: options.root });
+  if (anchor.state !== "valid") return undefined;
+  return createLeaseDeadlineClock({
+    wallNow: () => Date.now(),
+    monoNow: () => performance.now(),
+    // The same suspend-aware source the authority store judges its own deadline
+    // with, so the lease and the authority can never disagree about how much
+    // boot time has passed.
+    bootNow: () => {
+      const read = options.readBootMs ?? (() => readProcUptime()?.bootMs ?? null);
+      const bootMs = read();
+      if (bootMs === null || !Number.isFinite(bootMs)) throw new Error("boottime-unavailable");
+      return bootMs;
+    },
+    readyServerTimeMs: record.record.serverNowMs,
+    bootWhenAuthWasSentMs: record.record.serverBootMs,
+    monoWhenAuthWasSentMs: performance.now(),
+    qualifiedClock: anchor.sample
+  });
 }
 
 /**
@@ -77,15 +132,18 @@ export interface RemoteUpNativeEffects {
 export function createRemoteUpNativeEffects(
   options: RemoteUpNativeEffectsOptions
 ): RemoteUpNativeEffects {
-  const gate = createNativeEffectGate({
+  const gate = createRunnerEffectGate({
     ...options,
     ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
     ...(options.env !== undefined ? { env: options.env } : {})
   });
   // The boundary asks this on every effect, so a gate installed or withdrawn
-  // after construction is honoured. `?? gate` keeps the built gate as the
-  // floor: a client that answers nothing authorizes nothing new.
+  // after construction is honoured. While the link names no gate of its own --
+  // `cli-up-runner` answers `undefined` for the whole WSS handshake -- the
+  // boundary asks the gate `up` built rather than reporting `no-runner-authority`
+  // for a session that is merely not yet attached (REVUE DELTA PR #691 B.4).
   const readRunnerAuthority = options.readRunnerAuthority ?? (() => gate);
+  const deadlineClock = buildLeaseDeadlineClock(options);
 
   const input = createTerminalInput({
     ...(options.input ?? {}),
@@ -93,13 +151,15 @@ export function createRemoteUpNativeEffects(
     scope: options.scope,
     ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
     ...(options.env !== undefined ? { env: options.env } : {}),
-    withShareAllowed: (sid, enqueue) => options.catalogue.withShareAllowed(sid, enqueue),
-    runnerAuthority: (request) => {
-      const current = readRunnerAuthority();
-      // An absent check is not "trust the built gate": it is a link that
-      // published no authority, which authorizes nothing.
-      if (current === undefined) return { allowed: false, reason: "no-runner-authority" };
-      return current(request);
+    ...(deadlineClock !== undefined ? { deadlineClock } : {}),
+    withShareAllowed: (sid, enqueue, frame) =>
+      options.catalogue.withShareAllowed(sid, enqueue, frame),
+    runnerAuthority: (request, identity) => {
+      const current = readRunnerAuthority() ?? gate;
+      // The identity is the one the LIVE link was authenticated as. Without it
+      // the built gate is asked about the record as a whole, which is the most
+      // it can prove before a `ready` names a generation.
+      return identity === undefined ? current(request) : current(request, identity);
     }
   } as TerminalInputOptions);
 
@@ -112,6 +172,7 @@ export function createRemoteUpNativeEffects(
   return {
     terminalConsumer: bridge,
     runnerAuthority: gate,
+    deadlineClock,
     dispose() {
       bridge.dispose();
     }

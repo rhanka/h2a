@@ -18,6 +18,7 @@
  */
 
 import type { RunnerAuthorityRefusal as StoredRunnerAuthorityRefusal } from "./runner-authority-store.js";
+import type { RemoteRunnerAuthorityIds } from "./authority-ids.js";
 
 /**
  * Why the native effect was refused. `undefined` on an allow.
@@ -32,6 +33,8 @@ export type RunnerAuthorityRefusal =
   | "no-runner-authority"
   | "runner-authority-denied"
   | "runner-authority-unavailable"
+  /** The gate was built with no identity and the link named none either. */
+  | "identity-absent"
   | StoredRunnerAuthorityRefusal
   /** From the gate's own layers: serving latch, clock anchor, share opt-in. */
   | "serving-disabled"
@@ -64,7 +67,17 @@ export interface RunnerAuthorityRequest {
   readonly leaseExpiresAtMs?: number;
 }
 
-export type RunnerAuthorityCheck = (request: RunnerAuthorityRequest) => RunnerAuthorityDecision;
+/**
+ * The question the boundary asks, and — when the caller knows it — the identity
+ * the link it serves under was authenticated as. A check that receives the
+ * identity compares it against the published record; a check that receives
+ * none can only verify that a record exists, which is why `up` always supplies
+ * one.
+ */
+export type RunnerAuthorityCheck = (
+  request: RunnerAuthorityRequest,
+  identity?: RemoteRunnerAuthorityIds
+) => RunnerAuthorityDecision;
 
 /**
  * The default: no runner authority is wired, so nothing is authorized. This is
@@ -81,11 +94,12 @@ export const denyAllRunnerAuthority: RunnerAuthorityCheck = () => ({
  */
 export function askRunnerAuthority(
   check: RunnerAuthorityCheck | undefined,
-  request: RunnerAuthorityRequest
+  request: RunnerAuthorityRequest,
+  identity?: RemoteRunnerAuthorityIds
 ): RunnerAuthorityDecision {
   if (check === undefined) return { allowed: false, reason: "no-runner-authority" };
   try {
-    const decision: RunnerAuthorityDecision | undefined = check(request);
+    const decision: RunnerAuthorityDecision | undefined = check(request, identity);
     if (decision === undefined || decision === null) {
       return { allowed: false, reason: "runner-authority-unavailable" };
     }

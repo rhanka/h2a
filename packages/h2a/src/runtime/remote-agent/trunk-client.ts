@@ -35,6 +35,7 @@ import {
   type RunnerAuthorityStoreOptions
 } from "./runner-authority-store.js";
 import type { RunnerAuthorityCheck } from "./runner-authority.js";
+import type { RemoteRunnerAuthorityIds } from "./authority-ids.js";
 import { publishQualifiedClockAnchor } from "./qualified-clock-anchor.js";
 import { readQualifiedNativeClock, type QualifiedNativeClockOptions } from "./qualified-native-clock.js";
 import { loadNodeKey, type NodeKeyOptions } from "./node-key.js";
@@ -535,10 +536,28 @@ export class TrunkClient {
 
   /**
    * BRIEF §8: the check the terminal bridge must ask before each PTY effect.
-   * `undefined` when `up` supplied none, which the bridge treats as deny-all.
+   *
+   * REVUE DELTA PR #691 A: the identity this answers with is the one THIS
+   * link's `ready` bound it to, not the one an operator supplied and not the
+   * one currently on disk. Reading the record and asking it about itself can
+   * only prove "a record exists": a record a concurrent `up` rewrote under a
+   * foreign broker generation passes that check and describes a link this
+   * process does not hold. `undefined` when `up` supplied none, and the
+   * supplied check unwrapped until a `ready` has bound this connection, which
+   * the bridge treats as deny-all.
    */
   getRunnerAuthority(): RunnerAuthorityCheck | undefined {
-    return this.#opts.runnerAuthority;
+    const supplied = this.#opts.runnerAuthority;
+    if (supplied === undefined) return undefined;
+    const link = this.#activeConn;
+    const bound = link !== null && !link.closed ? link.authority : null;
+    if (bound === null) return supplied;
+    const identity: RemoteRunnerAuthorityIds = {
+      brokerGeneration: bound.brokerGeneration,
+      bootId: bound.bootId,
+      trunkId: bound.trunkId
+    };
+    return (request) => supplied(request, identity);
   }
 
   getAuthority(): TrunkAuthorityState | null {
