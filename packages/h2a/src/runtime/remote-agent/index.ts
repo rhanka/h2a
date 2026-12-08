@@ -428,6 +428,19 @@ export {
   type AuthorityRenewalResult
 } from "./lease-deadline.js";
 export {
+  MAX_UTC_ERROR_MS,
+  CLOCK_RATE_GUARD,
+  CLOCK_READ_GUARD_MS,
+  readQualifiedClockSample,
+  localBootDeadline,
+  checkQualifiedClock,
+  type QualifiedClockSample,
+  type QualifiedClockRefusal,
+  type QualifiedClockSampleResult,
+  type QualifiedClockSources,
+  type QualifiedClockCheck
+} from "./qualified-clock.js";
+export {
   AUTHORITY_IDS_VERSION,
   isCanonicalDecimalString,
   isShareRevision,
