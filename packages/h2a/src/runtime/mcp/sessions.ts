@@ -19,10 +19,13 @@ import {
   deletePresenceAsync,
   listPresence,
   readPresence,
+  sameInstanceWorkspace,
   updatePresence,
   updatePresenceAsync,
   writePresence,
-  writePresenceAsync
+  writePresenceAsync,
+  writePresenceSuperseding,
+  writePresenceSupersedingAsync
 } from "../local-files/presence.js";
 import { MutationLockUnavailableError, withoutLockOwnership } from "../handover/mutation.js";
 import { appendConductorClaim, listConductorClaims } from "../governance/claims.js";
@@ -146,6 +149,13 @@ export interface SessionRegistryOptions {
    * names the wrong owner.
    */
   readonly requireExplicitPid?: boolean;
+  /**
+   * Liveness probe for the AGENT pid stamped on presence (#705). The
+   * heartbeat must not renew a row whose agent is dead, or TTL expiry can
+   * never fire. Defaults to signal-0 (`EPERM` = alive). Injected in tests
+   * (fictive pids).
+   */
+  readonly isAlive?: (pid: number) => boolean;
 }
 
 interface SessionEntry {
@@ -241,6 +251,16 @@ function generateSessionId(): string {
   return `sess:${randomBytes(8).toString("hex")}`;
 }
 
+function defaultPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
 function normalizeTopics(
   raw: readonly string[] | undefined
 ): readonly H2ASessionNotificationTopic[] {
@@ -274,6 +294,7 @@ export class SessionRegistry {
   private readonly heartbeatLockWaitMs: number;
   private readonly defaultPid?: number;
   private readonly requireExplicitPid: boolean;
+  private readonly isAlive: (pid: number) => boolean;
   /** Guards the resume-time re-assert loop: reconnects never stack it. */
   private resumeReasserting = false;
 
@@ -291,6 +312,7 @@ export class SessionRegistry {
       options.heartbeatLockWaitMs ?? Math.min(250, Math.max(1, Math.floor(this.heartbeatIntervalMs / 4)));
     this.defaultPid = options.defaultPid;
     this.requireExplicitPid = options.requireExplicitPid ?? false;
+    this.isAlive = options.isAlive ?? defaultPidAlive;
   }
 
   /**
@@ -309,6 +331,46 @@ export class SessionRegistry {
       );
     }
     return process.pid;
+  }
+
+  /** The agent behind a row is still running (mirrored and pid-less rows pass). */
+  private agentAlive(session: H2ASession): boolean {
+    if (session.mirroredAt !== undefined) return true;
+    const pid = session.pid;
+    const cliPid = session.launchContext?.nativePty?.cliPid;
+    if (pid === undefined && cliPid === undefined) return true;
+    if (pid !== undefined && !this.isAlive(pid)) return false;
+    if (cliPid !== undefined && !this.isAlive(cliPid)) return false;
+    return true;
+  }
+
+  /** A newer sibling for the same instance + workspace already owns the place. */
+  private supersededBySibling(session: H2ASession): boolean {
+    return listPresence(this.root, { sweep: false })
+      .some((row) => row.sessionId !== session.sessionId && sameInstanceWorkspace(row, session));
+  }
+
+  /** Stop a dead or superseded entry: drop its timer and its row. */
+  private retireDead(sessionId: string, entry: SessionEntry): void {
+    if (entry.heartbeatHandle) {
+      clearInterval(entry.heartbeatHandle);
+      entry.heartbeatHandle = undefined;
+    }
+    entry.closed = true;
+    try { deletePresence(this.root, sessionId); } catch { /* best-effort */ }
+  }
+
+  /** Retire locally-held entries the superseding write just extinguished. */
+  private extinguishLocal(superseded: readonly string[]): void {
+    for (const sessionId of superseded) {
+      const entry = this.entries.get(sessionId);
+      if (!entry) continue;
+      if (entry.heartbeatHandle) {
+        clearInterval(entry.heartbeatHandle);
+        entry.heartbeatHandle = undefined;
+      }
+      entry.closed = true;
+    }
   }
 
   /**
@@ -391,6 +453,11 @@ export class SessionRegistry {
    * line on the central's stderr.
    */
   private async scheduleHeartbeat(sessionId: string, entry: SessionEntry): Promise<void> {
+    if (entry.closed) return;
+    if (!this.agentAlive(entry.session) || this.supersededBySibling(entry.session)) {
+      this.retireDead(sessionId, entry);
+      return;
+    }
     if (entry.touchInFlight) {
       // An attempt that outlived its tick is still contention, not a quiet store.
       if (entry.lockFailures) {
@@ -600,7 +667,8 @@ export class SessionRegistry {
     const workspace = this.boundWorkspace(request, "SessionRegistry.open");
     const now = nowIso();
     const session = this.buildSession({ ...request, workspace }, sessionId, now);
-    writePresence(this.root, session);
+    const published = writePresenceSuperseding(this.root, session);
+    this.extinguishLocal(published.superseded);
     const entry: SessionEntry = { session, lastActivityAt: now, lastHeartbeatMs: Date.parse(now) };
     if (workspace !== undefined) entry.workspaceBinding = workspace;
     if (this.autoHeartbeat) {
@@ -628,7 +696,8 @@ export class SessionRegistry {
       const workspace = this.boundWorkspace(request, "SessionRegistry.openAsync");
       const now = nowIso();
       const session = this.buildSession({ ...request, workspace }, sessionId, now);
-      await writePresenceAsync(this.root, session);
+      const published = await writePresenceSupersedingAsync(this.root, session);
+      this.extinguishLocal(published.superseded);
       const entry: SessionEntry = { session, lastActivityAt: now, lastHeartbeatMs: Date.parse(now) };
       if (workspace !== undefined) entry.workspaceBinding = workspace;
       if (this.autoHeartbeat) {
@@ -662,7 +731,8 @@ export class SessionRegistry {
       heartbeatAt: now,
       lastMcpActivityAt: entry.lastActivityAt
     };
-    writePresence(this.root, next);
+    const published = writePresenceSuperseding(this.root, next);
+    this.extinguishLocal(published.superseded);
     entry.session = next;
     entry.lastHeartbeatMs = Date.parse(now);
     return next;
@@ -683,7 +753,8 @@ export class SessionRegistry {
       heartbeatAt: now,
       lastMcpActivityAt: entry.lastActivityAt
     };
-    await writePresenceAsync(this.root, next);
+    const published = await writePresenceSupersedingAsync(this.root, next);
+    this.extinguishLocal(published.superseded);
     entry.session = next;
     entry.lastHeartbeatMs = Date.parse(now);
     return next;
@@ -820,6 +891,10 @@ export class SessionRegistry {
     const entry = this.entries.get(sessionId);
     // A closed session keeps no presence: its heartbeat must never resurrect it.
     if (!entry || entry.closed) return undefined;
+    if (!this.agentAlive(entry.session) || this.supersededBySibling(entry.session)) {
+      this.retireDead(sessionId, entry);
+      return undefined;
+    }
     const nextName = this.nextDisplayName(entry);
     let updated = updatePresence(this.root, sessionId, {
       heartbeatAt: nowIso(),
@@ -851,6 +926,10 @@ export class SessionRegistry {
   ): Promise<H2ASession | undefined> {
     const entry = this.entries.get(sessionId);
     if (!entry || entry.closed || entry.touchInFlight) return undefined;
+    if (!this.agentAlive(entry.session) || this.supersededBySibling(entry.session)) {
+      this.retireDead(sessionId, entry);
+      return undefined;
+    }
     entry.touchInFlight = true;
     // `nonBlocking` answers a refused flock by throwing, and a refusal is not
     // "nothing to do": recording it is the only way the backoff ever engages.
@@ -916,6 +995,10 @@ export class SessionRegistry {
   reassertPresence(sessionId: string): { repaired: boolean; session?: H2ASession } {
     const entry = this.entries.get(sessionId);
     if (!entry || entry.closed) return { repaired: false };
+    if (!this.agentAlive(entry.session) || this.supersededBySibling(entry.session)) {
+      this.retireDead(sessionId, entry);
+      return { repaired: false };
+    }
     const now = nowIso();
     const next: H2ASession = {
       ...entry.session,
@@ -956,6 +1039,10 @@ export class SessionRegistry {
   ): Promise<{ repaired: boolean; session?: H2ASession }> {
     const entry = this.entries.get(sessionId);
     if (!entry || entry.closed) return { repaired: false };
+    if (!this.agentAlive(entry.session) || this.supersededBySibling(entry.session)) {
+      this.retireDead(sessionId, entry);
+      return { repaired: false };
+    }
     const now = nowIso();
     const next: H2ASession = {
       ...entry.session,
@@ -999,6 +1086,10 @@ export class SessionRegistry {
   async reassertAsync(sessionId: string, options?: { readonly maxAttempts?: number }): Promise<ReassertResult> {
     const entry = this.entries.get(sessionId);
     if (!entry || entry.closed) return { repaired: false, reasserted: false, attempts: 0 };
+    if (!this.agentAlive(entry.session) || this.supersededBySibling(entry.session)) {
+      this.retireDead(sessionId, entry);
+      return { repaired: false, reasserted: false, attempts: 0 };
+    }
     const attemptOptions = options?.maxAttempts !== undefined ? { maxAttempts: options.maxAttempts } : {};
     return reassertAttachment(
       {
