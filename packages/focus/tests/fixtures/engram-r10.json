@@ -197,14 +197,15 @@
         },
         "revision": 0,
         "profileRefs": [
-          "generic@1"
+          "archi@2",
+          "generic@2"
         ],
         "typeDefinitions": {},
         "entities": {
           "entity:poste": {
             "id": "entity:poste",
             "type": "container",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -219,7 +220,7 @@
           "entity:stockage": {
             "id": "entity:stockage",
             "type": "container",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -234,7 +235,7 @@
           "entity:engram": {
             "id": "entity:engram",
             "type": "container",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -249,7 +250,7 @@
           "entity:lib-scrap": {
             "id": "entity:lib-scrap",
             "type": "container",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -264,7 +265,7 @@
           "entity:lib-noyau": {
             "id": "entity:lib-noyau",
             "type": "container",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -279,7 +280,7 @@
           "entity:lib-memoire": {
             "id": "entity:lib-memoire",
             "type": "container",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -294,7 +295,7 @@
           "entity:tiers": {
             "id": "entity:tiers",
             "type": "container",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -309,7 +310,7 @@
           "entity:sentropic": {
             "id": "entity:sentropic",
             "type": "container",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -324,7 +325,7 @@
           "entity:modeles": {
             "id": "entity:modeles",
             "type": "container",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -339,7 +340,7 @@
           "entity:atelier": {
             "id": "entity:atelier",
             "type": "node",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -358,7 +359,7 @@
           "entity:depot": {
             "id": "entity:depot",
             "type": "node",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -377,7 +378,7 @@
           "entity:tri": {
             "id": "entity:tri",
             "type": "node",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -396,7 +397,7 @@
           "entity:capture": {
             "id": "entity:capture",
             "type": "node",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -415,7 +416,7 @@
           "entity:rejeu": {
             "id": "entity:rejeu",
             "type": "node",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -434,7 +435,7 @@
           "entity:resultat": {
             "id": "entity:resultat",
             "type": "node",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -453,7 +454,7 @@
           "entity:prereq": {
             "id": "entity:prereq",
             "type": "node",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -472,7 +473,7 @@
           "entity:recettes": {
             "id": "entity:recettes",
             "type": "node",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -491,7 +492,7 @@
           "entity:recus": {
             "id": "entity:recus",
             "type": "node",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -510,7 +511,7 @@
           "entity:public": {
             "id": "entity:public",
             "type": "node",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -529,7 +530,7 @@
           "entity:siege": {
             "id": "entity:siege",
             "type": "node",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -548,7 +549,7 @@
           "entity:navigateur": {
             "id": "entity:navigateur",
             "type": "node",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -567,7 +568,7 @@
           "entity:flux": {
             "id": "entity:flux",
             "type": "node",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -586,7 +587,7 @@
           "entity:api-partenaires": {
             "id": "entity:api-partenaires",
             "type": "node",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -607,7 +608,7 @@
           "relation:engram-lib-scrap": {
             "id": "relation:engram-lib-scrap",
             "type": "contains",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -623,7 +624,7 @@
           "relation:engram-lib-noyau": {
             "id": "relation:engram-lib-noyau",
             "type": "contains",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -639,7 +640,7 @@
           "relation:engram-lib-memoire": {
             "id": "relation:engram-lib-memoire",
             "type": "contains",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -655,7 +656,7 @@
           "relation:sentropic-modeles": {
             "id": "relation:sentropic-modeles",
             "type": "contains",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -671,7 +672,7 @@
           "relation:poste-atelier": {
             "id": "relation:poste-atelier",
             "type": "contains",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -687,7 +688,7 @@
           "relation:stockage-depot": {
             "id": "relation:stockage-depot",
             "type": "contains",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -703,7 +704,7 @@
           "relation:lib-scrap-tri": {
             "id": "relation:lib-scrap-tri",
             "type": "contains",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -719,7 +720,7 @@
           "relation:lib-scrap-capture": {
             "id": "relation:lib-scrap-capture",
             "type": "contains",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -735,7 +736,7 @@
           "relation:lib-scrap-rejeu": {
             "id": "relation:lib-scrap-rejeu",
             "type": "contains",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -751,7 +752,7 @@
           "relation:lib-noyau-resultat": {
             "id": "relation:lib-noyau-resultat",
             "type": "contains",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -767,7 +768,7 @@
           "relation:lib-noyau-prereq": {
             "id": "relation:lib-noyau-prereq",
             "type": "contains",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -783,7 +784,7 @@
           "relation:lib-memoire-recettes": {
             "id": "relation:lib-memoire-recettes",
             "type": "contains",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -799,7 +800,7 @@
           "relation:lib-memoire-recus": {
             "id": "relation:lib-memoire-recus",
             "type": "contains",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -815,7 +816,7 @@
           "relation:tiers-public": {
             "id": "relation:tiers-public",
             "type": "contains",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -831,7 +832,7 @@
           "relation:modeles-siege": {
             "id": "relation:modeles-siege",
             "type": "contains",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -847,7 +848,7 @@
           "relation:sentropic-navigateur": {
             "id": "relation:sentropic-navigateur",
             "type": "contains",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -863,7 +864,7 @@
           "relation:sentropic-flux": {
             "id": "relation:sentropic-flux",
             "type": "contains",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -879,7 +880,7 @@
           "relation:sentropic-api-partenaires": {
             "id": "relation:sentropic-api-partenaires",
             "type": "contains",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -895,7 +896,7 @@
           "relation:recus-depot": {
             "id": "relation:recus-depot",
             "type": "link",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "endpoints": [
               {
                 "role": "source",
@@ -916,7 +917,7 @@
           "relation:rejeu-public": {
             "id": "relation:rejeu-public",
             "type": "link",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "endpoints": [
               {
                 "role": "source",
@@ -937,7 +938,7 @@
           "relation:prereq-capture": {
             "id": "relation:prereq-capture",
             "type": "link",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "endpoints": [
               {
                 "role": "source",
@@ -958,7 +959,7 @@
           "relation:capture-public": {
             "id": "relation:capture-public",
             "type": "link",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "endpoints": [
               {
                 "role": "source",
@@ -979,7 +980,7 @@
           "relation:atelier-capture": {
             "id": "relation:atelier-capture",
             "type": "link",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "endpoints": [
               {
                 "role": "source",
@@ -1000,7 +1001,7 @@
           "relation:atelier-navigateur": {
             "id": "relation:atelier-navigateur",
             "type": "link",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "endpoints": [
               {
                 "role": "source",
@@ -1021,7 +1022,7 @@
           "relation:recettes-depot": {
             "id": "relation:recettes-depot",
             "type": "link",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "endpoints": [
               {
                 "role": "source",
@@ -1042,7 +1043,7 @@
           "relation:capture-resultat": {
             "id": "relation:capture-resultat",
             "type": "link",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "endpoints": [
               {
                 "role": "source",
@@ -1063,7 +1064,7 @@
           "relation:capture-siege": {
             "id": "relation:capture-siege",
             "type": "link",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "endpoints": [
               {
                 "role": "source",
@@ -1084,7 +1085,7 @@
           "relation:capture-flux": {
             "id": "relation:capture-flux",
             "type": "link",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "endpoints": [
               {
                 "role": "source",
@@ -1105,7 +1106,7 @@
           "relation:atelier-flux": {
             "id": "relation:atelier-flux",
             "type": "link",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "endpoints": [
               {
                 "role": "source",
@@ -1126,7 +1127,7 @@
           "relation:tri-depot": {
             "id": "relation:tri-depot",
             "type": "link",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "endpoints": [
               {
                 "role": "source",
@@ -1147,7 +1148,7 @@
           "relation:capture-depot": {
             "id": "relation:capture-depot",
             "type": "link",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "endpoints": [
               {
                 "role": "source",
@@ -1168,7 +1169,18 @@
         },
         "ports": {},
         "resources": {},
-        "extensions": []
+        "extensions": [
+          {
+            "namespace": "sentropic:diagram-intent",
+            "schemaVersion": "1",
+            "scope": {
+              "kind": "document"
+            },
+            "validation": "validated",
+            "contentHash": "fnv1a64:c05586b620fc7989",
+            "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Schéma d’architecture de la plateforme et de ses liens d’appel.\",\"purpose\":\"architecture-components\"}"
+          }
+        ]
       }
     },
     {
@@ -1190,7 +1202,7 @@
       "kind": "diagram",
       "syntax": "mermaid",
       "alt": "Diagramme de workflow, qui présente les étapes dans leur ordre de réalisation. L’opérateur décrit comment lire la source et autorise cette lecture. Scrap relit ensuite la source, conserve la copie et y cherche le passage à citer.",
-      "source": "flowchart TB\nobserver[\"Repérer la source\"]\ndecrire[\"Décrire la lecture\"]\nrelire[\"Autoriser la lecture\"]\nrejouer[\"Relire la source\"]\ncontroler[\"Vérifier et citer\"]\nobserver -->|source| decrire\ndecrire -->|recette| relire\nrelire -->|accord| rejouer\nrejouer -->|copie| controler"
+      "source": "%% sentropic:diagram-intent {\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Flux métier du relevé des sources dans l’ordre de réalisation.\",\"purpose\":\"process-flow\"}\nflowchart TB\nobserver[\"Repérer la source\"]\ndecrire[\"Décrire la lecture\"]\nrelire[\"Autoriser la lecture\"]\nrejouer[\"Relire la source\"]\ncontroler[\"Vérifier et citer\"]\nobserver -->|source| decrire\ndecrire -->|recette| relire\nrelire -->|accord| rejouer\nrejouer -->|copie| controler"
     },
     {
       "id": "voies",

@@ -259,13 +259,13 @@
         },
         "revision": 0,
         "profileRefs": [
-          "generic@1"
+          "process@1"
         ],
         "typeDefinitions": {},
         "entities": {
           "entity:Lane_acteurs": {
             "id": "entity:Lane_acteurs",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "container",
             "attributes": {
               "name": {
@@ -276,7 +276,7 @@
           },
           "entity:Lane_ds": {
             "id": "entity:Lane_ds",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "container",
             "attributes": {
               "name": {
@@ -287,7 +287,7 @@
           },
           "entity:Lane_hote_nav": {
             "id": "entity:Lane_hote_nav",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "container",
             "attributes": {
               "name": {
@@ -298,7 +298,7 @@
           },
           "entity:Lane_hote_srv": {
             "id": "entity:Lane_hote_srv",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "container",
             "attributes": {
               "name": {
@@ -309,7 +309,7 @@
           },
           "entity:Lane_agents": {
             "id": "entity:Lane_agents",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "container",
             "attributes": {
               "name": {
@@ -320,7 +320,7 @@
           },
           "entity:Lane_mesh": {
             "id": "entity:Lane_mesh",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "container",
             "attributes": {
               "name": {
@@ -331,7 +331,7 @@
           },
           "entity:Lane_engram": {
             "id": "entity:Lane_engram",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "container",
             "attributes": {
               "name": {
@@ -342,7 +342,7 @@
           },
           "entity:Event_personne": {
             "id": "entity:Event_personne",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -353,7 +353,7 @@
           },
           "entity:Event_agent": {
             "id": "entity:Event_agent",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -364,7 +364,7 @@
           },
           "entity:Event_fin": {
             "id": "entity:Event_fin",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -375,7 +375,7 @@
           },
           "entity:Gateway_regime": {
             "id": "entity:Gateway_regime",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -386,7 +386,7 @@
           },
           "entity:Task_intention": {
             "id": "entity:Task_intention",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -397,7 +397,7 @@
           },
           "entity:Task_optimiste": {
             "id": "entity:Task_optimiste",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -408,7 +408,7 @@
           },
           "entity:Task_reconcilier": {
             "id": "entity:Task_reconcilier",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -419,7 +419,7 @@
           },
           "entity:Task_texte": {
             "id": "entity:Task_texte",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -430,7 +430,7 @@
           },
           "entity:Task_envoyer": {
             "id": "entity:Task_envoyer",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -441,7 +441,7 @@
           },
           "entity:Task_relire": {
             "id": "entity:Task_relire",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -452,7 +452,7 @@
           },
           "entity:Task_ecrire": {
             "id": "entity:Task_ecrire",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -463,7 +463,7 @@
           },
           "entity:Task_avis": {
             "id": "entity:Task_avis",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -474,7 +474,7 @@
           },
           "entity:Task_jalon": {
             "id": "entity:Task_jalon",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -485,7 +485,7 @@
           },
           "entity:Task_heberger_texte": {
             "id": "entity:Task_heberger_texte",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -496,7 +496,7 @@
           },
           "entity:Task_outil": {
             "id": "entity:Task_outil",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -507,7 +507,7 @@
           },
           "entity:Task_dossier": {
             "id": "entity:Task_dossier",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -518,7 +518,7 @@
           },
           "entity:Task_relayer": {
             "id": "entity:Task_relayer",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -529,7 +529,7 @@
           },
           "entity:Task_affirmer": {
             "id": "entity:Task_affirmer",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -540,7 +540,7 @@
           },
           "entity:DSR_brouillon": {
             "id": "entity:DSR_brouillon",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -551,7 +551,7 @@
           },
           "entity:DSR_collections": {
             "id": "entity:DSR_collections",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -562,7 +562,7 @@
           },
           "entity:DSR_session": {
             "id": "entity:DSR_session",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -573,7 +573,7 @@
           },
           "entity:DSR_postgres": {
             "id": "entity:DSR_postgres",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -584,7 +584,7 @@
           },
           "entity:DSR_acces": {
             "id": "entity:DSR_acces",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -595,7 +595,7 @@
           },
           "entity:DSR_jalons": {
             "id": "entity:DSR_jalons",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -606,7 +606,7 @@
           },
           "entity:DSR_texte": {
             "id": "entity:DSR_texte",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -617,7 +617,7 @@
           },
           "entity:DSR_dossiers": {
             "id": "entity:DSR_dossiers",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -628,7 +628,7 @@
           },
           "entity:DSR_neutre": {
             "id": "entity:DSR_neutre",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -639,7 +639,7 @@
           },
           "entity:DSR_memoire": {
             "id": "entity:DSR_memoire",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -650,7 +650,7 @@
           },
           "entity:DSR_profils": {
             "id": "entity:DSR_profils",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -663,7 +663,7 @@
         "relations": {
           "relation:r0": {
             "id": "relation:r0",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -679,7 +679,7 @@
           },
           "relation:r1": {
             "id": "relation:r1",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -695,7 +695,7 @@
           },
           "relation:r2": {
             "id": "relation:r2",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -711,7 +711,7 @@
           },
           "relation:r3": {
             "id": "relation:r3",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -727,7 +727,7 @@
           },
           "relation:r4": {
             "id": "relation:r4",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -743,7 +743,7 @@
           },
           "relation:r5": {
             "id": "relation:r5",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -759,7 +759,7 @@
           },
           "relation:r6": {
             "id": "relation:r6",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -775,7 +775,7 @@
           },
           "relation:r7": {
             "id": "relation:r7",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -791,7 +791,7 @@
           },
           "relation:r8": {
             "id": "relation:r8",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -807,7 +807,7 @@
           },
           "relation:r9": {
             "id": "relation:r9",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -823,7 +823,7 @@
           },
           "relation:r10": {
             "id": "relation:r10",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -839,7 +839,7 @@
           },
           "relation:r11": {
             "id": "relation:r11",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -855,7 +855,7 @@
           },
           "relation:r12": {
             "id": "relation:r12",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -871,7 +871,7 @@
           },
           "relation:r13": {
             "id": "relation:r13",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -887,7 +887,7 @@
           },
           "relation:r14": {
             "id": "relation:r14",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -903,7 +903,7 @@
           },
           "relation:r15": {
             "id": "relation:r15",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -919,7 +919,7 @@
           },
           "relation:r16": {
             "id": "relation:r16",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -935,7 +935,7 @@
           },
           "relation:r17": {
             "id": "relation:r17",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -951,7 +951,7 @@
           },
           "relation:r18": {
             "id": "relation:r18",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -967,7 +967,7 @@
           },
           "relation:r19": {
             "id": "relation:r19",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -983,7 +983,7 @@
           },
           "relation:r20": {
             "id": "relation:r20",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -999,7 +999,7 @@
           },
           "relation:r21": {
             "id": "relation:r21",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -1015,7 +1015,7 @@
           },
           "relation:r22": {
             "id": "relation:r22",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -1031,7 +1031,7 @@
           },
           "relation:r23": {
             "id": "relation:r23",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -1047,7 +1047,7 @@
           },
           "relation:r24": {
             "id": "relation:r24",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -1063,7 +1063,7 @@
           },
           "relation:r25": {
             "id": "relation:r25",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -1079,7 +1079,7 @@
           },
           "relation:r26": {
             "id": "relation:r26",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -1095,7 +1095,7 @@
           },
           "relation:r27": {
             "id": "relation:r27",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -1111,7 +1111,7 @@
           },
           "relation:r28": {
             "id": "relation:r28",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -1127,7 +1127,7 @@
           },
           "relation:r29": {
             "id": "relation:r29",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1148,7 +1148,7 @@
           },
           "relation:r30": {
             "id": "relation:r30",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1169,7 +1169,7 @@
           },
           "relation:r31": {
             "id": "relation:r31",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1190,7 +1190,7 @@
           },
           "relation:r32": {
             "id": "relation:r32",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1211,7 +1211,7 @@
           },
           "relation:r33": {
             "id": "relation:r33",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1232,7 +1232,7 @@
           },
           "relation:r34": {
             "id": "relation:r34",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1253,7 +1253,7 @@
           },
           "relation:r35": {
             "id": "relation:r35",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1274,7 +1274,7 @@
           },
           "relation:r36": {
             "id": "relation:r36",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1295,7 +1295,7 @@
           },
           "relation:r37": {
             "id": "relation:r37",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1316,7 +1316,7 @@
           },
           "relation:r38": {
             "id": "relation:r38",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1337,7 +1337,7 @@
           },
           "relation:r39": {
             "id": "relation:r39",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1358,7 +1358,7 @@
           },
           "relation:r40": {
             "id": "relation:r40",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1379,7 +1379,7 @@
           },
           "relation:r41": {
             "id": "relation:r41",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1400,7 +1400,7 @@
           },
           "relation:r42": {
             "id": "relation:r42",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1421,7 +1421,7 @@
           },
           "relation:r43": {
             "id": "relation:r43",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1442,7 +1442,7 @@
           },
           "relation:r44": {
             "id": "relation:r44",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1463,7 +1463,7 @@
           },
           "relation:r45": {
             "id": "relation:r45",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1484,7 +1484,7 @@
           },
           "relation:r46": {
             "id": "relation:r46",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1505,7 +1505,7 @@
           },
           "relation:r47": {
             "id": "relation:r47",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1526,7 +1526,7 @@
           },
           "relation:r48": {
             "id": "relation:r48",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1547,7 +1547,7 @@
           },
           "relation:r49": {
             "id": "relation:r49",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1568,7 +1568,7 @@
           },
           "relation:r50": {
             "id": "relation:r50",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1589,7 +1589,7 @@
           },
           "relation:r51": {
             "id": "relation:r51",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1610,7 +1610,7 @@
           },
           "relation:r52": {
             "id": "relation:r52",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1631,7 +1631,7 @@
           },
           "relation:r53": {
             "id": "relation:r53",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1652,7 +1652,7 @@
           },
           "relation:r54": {
             "id": "relation:r54",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1673,7 +1673,7 @@
           },
           "relation:r55": {
             "id": "relation:r55",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1694,7 +1694,7 @@
           },
           "relation:r56": {
             "id": "relation:r56",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1715,7 +1715,7 @@
           },
           "relation:r57": {
             "id": "relation:r57",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1736,7 +1736,7 @@
           },
           "relation:r58": {
             "id": "relation:r58",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1757,7 +1757,7 @@
           },
           "relation:r59": {
             "id": "relation:r59",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1778,7 +1778,7 @@
           },
           "relation:r60": {
             "id": "relation:r60",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1799,7 +1799,7 @@
           },
           "relation:r61": {
             "id": "relation:r61",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1820,7 +1820,7 @@
           },
           "relation:r62": {
             "id": "relation:r62",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1841,7 +1841,7 @@
           },
           "relation:r63": {
             "id": "relation:r63",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1862,7 +1862,7 @@
           },
           "relation:r64": {
             "id": "relation:r64",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1883,7 +1883,7 @@
           },
           "relation:r65": {
             "id": "relation:r65",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1904,7 +1904,7 @@
           },
           "relation:r66": {
             "id": "relation:r66",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1925,7 +1925,7 @@
           },
           "relation:r67": {
             "id": "relation:r67",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -1947,7 +1947,18 @@
         },
         "ports": {},
         "resources": {},
-        "extensions": []
+        "extensions": [
+          {
+            "namespace": "sentropic:diagram-intent",
+            "schemaVersion": "1",
+            "scope": {
+              "kind": "document"
+            },
+            "validation": "validated",
+            "contentHash": "fnv1a64:862ded7ca4c37d61",
+            "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Parcours d’écriture du canvas par couloirs d’exécution.\",\"purpose\":\"process-flow\"}"
+          }
+        ]
       }
     },
     {
@@ -2098,13 +2109,14 @@
         },
         "revision": 0,
         "profileRefs": [
-          "generic@1"
+          "archi@2",
+          "generic@2"
         ],
         "typeDefinitions": {},
         "entities": {
           "entity:repo-ds": {
             "id": "entity:repo-ds",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "container",
             "attributes": {
               "name": {
@@ -2115,7 +2127,7 @@
           },
           "entity:repo-h2a": {
             "id": "entity:repo-h2a",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "container",
             "attributes": {
               "name": {
@@ -2126,7 +2138,7 @@
           },
           "entity:repo-sentropic": {
             "id": "entity:repo-sentropic",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "container",
             "attributes": {
               "name": {
@@ -2137,7 +2149,7 @@
           },
           "entity:repo-engram": {
             "id": "entity:repo-engram",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "container",
             "attributes": {
               "name": {
@@ -2148,7 +2160,7 @@
           },
           "entity:repo-immo": {
             "id": "entity:repo-immo",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "container",
             "attributes": {
               "name": {
@@ -2159,7 +2171,7 @@
           },
           "entity:diagram-core": {
             "id": "entity:diagram-core",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -2170,7 +2182,7 @@
           },
           "entity:diagram-canvas": {
             "id": "entity:diagram-canvas",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -2181,7 +2193,7 @@
           },
           "entity:ds-svelte": {
             "id": "entity:ds-svelte",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -2192,7 +2204,7 @@
           },
           "entity:rich-text": {
             "id": "entity:rich-text",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -2203,7 +2215,7 @@
           },
           "entity:elements": {
             "id": "entity:elements",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -2214,7 +2226,7 @@
           },
           "entity:graph": {
             "id": "entity:graph",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -2225,7 +2237,7 @@
           },
           "entity:store": {
             "id": "entity:store",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -2236,7 +2248,7 @@
           },
           "entity:binding": {
             "id": "entity:binding",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -2247,7 +2259,7 @@
           },
           "entity:focus": {
             "id": "entity:focus",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -2258,7 +2270,7 @@
           },
           "entity:h2a-cli": {
             "id": "entity:h2a-cli",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -2269,7 +2281,7 @@
           },
           "entity:s-ui": {
             "id": "entity:s-ui",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -2280,7 +2292,7 @@
           },
           "entity:chat-ui": {
             "id": "entity:chat-ui",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -2291,7 +2303,7 @@
           },
           "entity:chat-core": {
             "id": "entity:chat-core",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -2302,7 +2314,7 @@
           },
           "entity:s-api": {
             "id": "entity:s-api",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -2313,7 +2325,7 @@
           },
           "entity:mesh": {
             "id": "entity:mesh",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -2324,7 +2336,7 @@
           },
           "entity:engram": {
             "id": "entity:engram",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -2335,7 +2347,7 @@
           },
           "entity:i-ui": {
             "id": "entity:i-ui",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -2346,7 +2358,7 @@
           },
           "entity:i-api": {
             "id": "entity:i-api",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -2357,7 +2369,7 @@
           },
           "entity:i-mcp": {
             "id": "entity:i-mcp",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -2370,7 +2382,7 @@
         "relations": {
           "relation:r0": {
             "id": "relation:r0",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "contains",
             "endpoints": [
               {
@@ -2386,7 +2398,7 @@
           },
           "relation:r1": {
             "id": "relation:r1",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "contains",
             "endpoints": [
               {
@@ -2402,7 +2414,7 @@
           },
           "relation:r2": {
             "id": "relation:r2",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "contains",
             "endpoints": [
               {
@@ -2418,7 +2430,7 @@
           },
           "relation:r3": {
             "id": "relation:r3",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "contains",
             "endpoints": [
               {
@@ -2434,7 +2446,7 @@
           },
           "relation:r4": {
             "id": "relation:r4",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "contains",
             "endpoints": [
               {
@@ -2450,7 +2462,7 @@
           },
           "relation:r5": {
             "id": "relation:r5",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "contains",
             "endpoints": [
               {
@@ -2466,7 +2478,7 @@
           },
           "relation:r6": {
             "id": "relation:r6",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "contains",
             "endpoints": [
               {
@@ -2482,7 +2494,7 @@
           },
           "relation:r7": {
             "id": "relation:r7",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "contains",
             "endpoints": [
               {
@@ -2498,7 +2510,7 @@
           },
           "relation:r8": {
             "id": "relation:r8",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "contains",
             "endpoints": [
               {
@@ -2514,7 +2526,7 @@
           },
           "relation:r9": {
             "id": "relation:r9",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "contains",
             "endpoints": [
               {
@@ -2530,7 +2542,7 @@
           },
           "relation:r10": {
             "id": "relation:r10",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "contains",
             "endpoints": [
               {
@@ -2546,7 +2558,7 @@
           },
           "relation:r11": {
             "id": "relation:r11",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "contains",
             "endpoints": [
               {
@@ -2562,7 +2574,7 @@
           },
           "relation:r12": {
             "id": "relation:r12",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "contains",
             "endpoints": [
               {
@@ -2578,7 +2590,7 @@
           },
           "relation:r13": {
             "id": "relation:r13",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "contains",
             "endpoints": [
               {
@@ -2594,7 +2606,7 @@
           },
           "relation:r14": {
             "id": "relation:r14",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "contains",
             "endpoints": [
               {
@@ -2610,7 +2622,7 @@
           },
           "relation:r15": {
             "id": "relation:r15",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "contains",
             "endpoints": [
               {
@@ -2626,7 +2638,7 @@
           },
           "relation:r16": {
             "id": "relation:r16",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "contains",
             "endpoints": [
               {
@@ -2642,7 +2654,7 @@
           },
           "relation:r17": {
             "id": "relation:r17",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "contains",
             "endpoints": [
               {
@@ -2658,7 +2670,7 @@
           },
           "relation:r18": {
             "id": "relation:r18",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "contains",
             "endpoints": [
               {
@@ -2674,7 +2686,7 @@
           },
           "relation:r19": {
             "id": "relation:r19",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -2695,7 +2707,7 @@
           },
           "relation:r20": {
             "id": "relation:r20",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -2716,7 +2728,7 @@
           },
           "relation:r21": {
             "id": "relation:r21",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -2737,7 +2749,7 @@
           },
           "relation:r22": {
             "id": "relation:r22",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -2758,7 +2770,7 @@
           },
           "relation:r23": {
             "id": "relation:r23",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -2779,7 +2791,7 @@
           },
           "relation:r24": {
             "id": "relation:r24",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -2800,7 +2812,7 @@
           },
           "relation:r25": {
             "id": "relation:r25",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -2821,7 +2833,7 @@
           },
           "relation:r26": {
             "id": "relation:r26",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -2842,7 +2854,7 @@
           },
           "relation:r27": {
             "id": "relation:r27",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -2863,7 +2875,7 @@
           },
           "relation:r28": {
             "id": "relation:r28",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -2884,7 +2896,7 @@
           },
           "relation:r29": {
             "id": "relation:r29",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -2905,7 +2917,7 @@
           },
           "relation:r30": {
             "id": "relation:r30",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -2926,7 +2938,7 @@
           },
           "relation:r31": {
             "id": "relation:r31",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -2947,7 +2959,7 @@
           },
           "relation:r32": {
             "id": "relation:r32",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -2968,7 +2980,7 @@
           },
           "relation:r33": {
             "id": "relation:r33",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -2989,7 +3001,7 @@
           },
           "relation:r34": {
             "id": "relation:r34",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -3010,7 +3022,7 @@
           },
           "relation:r35": {
             "id": "relation:r35",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -3031,7 +3043,7 @@
           },
           "relation:r36": {
             "id": "relation:r36",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -3052,7 +3064,7 @@
           },
           "relation:r37": {
             "id": "relation:r37",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -3073,7 +3085,7 @@
           },
           "relation:r38": {
             "id": "relation:r38",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -3094,7 +3106,7 @@
           },
           "relation:r39": {
             "id": "relation:r39",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -3115,7 +3127,7 @@
           },
           "relation:r40": {
             "id": "relation:r40",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -3136,7 +3148,7 @@
           },
           "relation:r41": {
             "id": "relation:r41",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -3157,7 +3169,7 @@
           },
           "relation:r42": {
             "id": "relation:r42",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -3178,7 +3190,7 @@
           },
           "relation:r43": {
             "id": "relation:r43",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -3199,7 +3211,7 @@
           },
           "relation:r44": {
             "id": "relation:r44",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -3221,7 +3233,18 @@
         },
         "ports": {},
         "resources": {},
-        "extensions": []
+        "extensions": [
+          {
+            "namespace": "sentropic:diagram-intent",
+            "schemaVersion": "1",
+            "scope": {
+              "kind": "document"
+            },
+            "validation": "validated",
+            "contentHash": "fnv1a64:4224d77040eb42d0",
+            "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Composants et dépendances des dépôts du catalogue.\",\"purpose\":\"architecture-components\"}"
+          }
+        ]
       }
     },
     {
@@ -3451,13 +3474,14 @@
         },
         "revision": 0,
         "profileRefs": [
-          "generic@1"
+          "archi@2",
+          "generic@2"
         ],
         "typeDefinitions": {},
         "entities": {
           "entity:interface": {
             "id": "entity:interface",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "container",
             "attributes": {
               "name": {
@@ -3468,7 +3492,7 @@
           },
           "entity:app": {
             "id": "entity:app",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "container",
             "attributes": {
               "name": {
@@ -3479,7 +3503,7 @@
           },
           "entity:sens": {
             "id": "entity:sens",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "container",
             "attributes": {
               "name": {
@@ -3490,7 +3514,7 @@
           },
           "entity:socle": {
             "id": "entity:socle",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "container",
             "attributes": {
               "name": {
@@ -3501,7 +3525,7 @@
           },
           "entity:magasin": {
             "id": "entity:magasin",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -3512,7 +3536,7 @@
           },
           "entity:serveur": {
             "id": "entity:serveur",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -3523,7 +3547,7 @@
           },
           "entity:base": {
             "id": "entity:base",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -3534,7 +3558,7 @@
           },
           "entity:contrat": {
             "id": "entity:contrat",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -3545,7 +3569,7 @@
           },
           "entity:profil": {
             "id": "entity:profil",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -3556,7 +3580,7 @@
           },
           "entity:histoire": {
             "id": "entity:histoire",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -3567,7 +3591,7 @@
           },
           "entity:relais": {
             "id": "entity:relais",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -3580,7 +3604,7 @@
         "relations": {
           "relation:interface-magasin": {
             "id": "relation:interface-magasin",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "contains",
             "endpoints": [
               {
@@ -3596,7 +3620,7 @@
           },
           "relation:app-serveur": {
             "id": "relation:app-serveur",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "contains",
             "endpoints": [
               {
@@ -3612,7 +3636,7 @@
           },
           "relation:app-base": {
             "id": "relation:app-base",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "contains",
             "endpoints": [
               {
@@ -3628,7 +3652,7 @@
           },
           "relation:socle-contrat": {
             "id": "relation:socle-contrat",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "contains",
             "endpoints": [
               {
@@ -3644,7 +3668,7 @@
           },
           "relation:sens-profil": {
             "id": "relation:sens-profil",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "contains",
             "endpoints": [
               {
@@ -3660,7 +3684,7 @@
           },
           "relation:sens-histoire": {
             "id": "relation:sens-histoire",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "contains",
             "endpoints": [
               {
@@ -3676,7 +3700,7 @@
           },
           "relation:socle-relais": {
             "id": "relation:socle-relais",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "contains",
             "endpoints": [
               {
@@ -3692,7 +3716,7 @@
           },
           "relation:echange-1": {
             "id": "relation:echange-1",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -3713,7 +3737,7 @@
           },
           "relation:echange-2": {
             "id": "relation:echange-2",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -3734,7 +3758,7 @@
           },
           "relation:echange-3": {
             "id": "relation:echange-3",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -3755,7 +3779,7 @@
           },
           "relation:echange-4": {
             "id": "relation:echange-4",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -3776,7 +3800,7 @@
           },
           "relation:echange-5": {
             "id": "relation:echange-5",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -3797,7 +3821,7 @@
           },
           "relation:echange-6": {
             "id": "relation:echange-6",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -3818,7 +3842,7 @@
           },
           "relation:echange-7": {
             "id": "relation:echange-7",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -3840,7 +3864,18 @@
         },
         "ports": {},
         "resources": {},
-        "extensions": []
+        "extensions": [
+          {
+            "namespace": "sentropic:diagram-intent",
+            "schemaVersion": "1",
+            "scope": {
+              "kind": "document"
+            },
+            "validation": "validated",
+            "contentHash": "fnv1a64:1458c224e7507773",
+            "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Composants de stockage et bus d’événements visés.\",\"purpose\":\"architecture-components\"}"
+          }
+        ]
       }
     },
     {
@@ -3921,13 +3956,13 @@
         },
         "revision": 0,
         "profileRefs": [
-          "generic@1"
+          "process@1"
         ],
         "typeDefinitions": {},
         "entities": {
           "entity:ds": {
             "id": "entity:ds",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "container",
             "attributes": {
               "name": {
@@ -3938,7 +3973,7 @@
           },
           "entity:im": {
             "id": "entity:im",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "container",
             "attributes": {
               "name": {
@@ -3949,7 +3984,7 @@
           },
           "entity:ecran": {
             "id": "entity:ecran",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -3960,7 +3995,7 @@
           },
           "entity:cache": {
             "id": "entity:cache",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -3971,7 +4006,7 @@
           },
           "entity:client": {
             "id": "entity:client",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -3982,7 +4017,7 @@
           },
           "entity:serveur": {
             "id": "entity:serveur",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -3995,7 +4030,7 @@
         "relations": {
           "relation:ds-ecran": {
             "id": "relation:ds-ecran",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -4011,7 +4046,7 @@
           },
           "relation:ds-cache": {
             "id": "relation:ds-cache",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -4027,7 +4062,7 @@
           },
           "relation:im-client": {
             "id": "relation:im-client",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -4043,7 +4078,7 @@
           },
           "relation:im-serveur": {
             "id": "relation:im-serveur",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -4059,7 +4094,7 @@
           },
           "relation:echange-1": {
             "id": "relation:echange-1",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -4080,7 +4115,7 @@
           },
           "relation:echange-2": {
             "id": "relation:echange-2",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -4101,7 +4136,7 @@
           },
           "relation:echange-3": {
             "id": "relation:echange-3",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -4122,7 +4157,7 @@
           },
           "relation:echange-4": {
             "id": "relation:echange-4",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -4143,7 +4178,7 @@
           },
           "relation:echange-5": {
             "id": "relation:echange-5",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -4165,7 +4200,18 @@
         },
         "ports": {},
         "resources": {},
-        "extensions": []
+        "extensions": [
+          {
+            "namespace": "sentropic:diagram-intent",
+            "schemaVersion": "1",
+            "scope": {
+              "kind": "document"
+            },
+            "validation": "validated",
+            "contentHash": "fnv1a64:b745be7bd58232ae",
+            "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Séries numérotées du champ au serveur puis retour.\",\"purpose\":\"process-flow\"}"
+          }
+        ]
       }
     },
     {
@@ -4224,13 +4270,13 @@
         },
         "revision": 0,
         "profileRefs": [
-          "generic@1"
+          "process@1"
         ],
         "typeDefinitions": {},
         "entities": {
           "entity:preparer": {
             "id": "entity:preparer",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "container",
             "attributes": {
               "name": {
@@ -4241,7 +4287,7 @@
           },
           "entity:verifier": {
             "id": "entity:verifier",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "container",
             "attributes": {
               "name": {
@@ -4252,7 +4298,7 @@
           },
           "entity:relever": {
             "id": "entity:relever",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -4263,7 +4309,7 @@
           },
           "entity:carte": {
             "id": "entity:carte",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -4274,7 +4320,7 @@
           },
           "entity:classer": {
             "id": "entity:classer",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -4285,7 +4331,7 @@
           },
           "entity:cles": {
             "id": "entity:cles",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -4296,7 +4342,7 @@
           },
           "entity:relire": {
             "id": "entity:relire",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "node",
             "attributes": {
               "name": {
@@ -4309,7 +4355,7 @@
         "relations": {
           "relation:r0": {
             "id": "relation:r0",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -4325,7 +4371,7 @@
           },
           "relation:r1": {
             "id": "relation:r1",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -4341,7 +4387,7 @@
           },
           "relation:r2": {
             "id": "relation:r2",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -4357,7 +4403,7 @@
           },
           "relation:r3": {
             "id": "relation:r3",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -4373,7 +4419,7 @@
           },
           "relation:r4": {
             "id": "relation:r4",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "contains",
             "endpoints": [
               {
@@ -4389,7 +4435,7 @@
           },
           "relation:r5": {
             "id": "relation:r5",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -4410,7 +4456,7 @@
           },
           "relation:r6": {
             "id": "relation:r6",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -4431,7 +4477,7 @@
           },
           "relation:r7": {
             "id": "relation:r7",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -4452,7 +4498,7 @@
           },
           "relation:r8": {
             "id": "relation:r8",
-            "profile": "generic@1",
+            "profile": "process@1",
             "type": "link",
             "endpoints": [
               {
@@ -4474,7 +4520,18 @@
         },
         "ports": {},
         "resources": {},
-        "extensions": []
+        "extensions": [
+          {
+            "namespace": "sentropic:diagram-intent",
+            "schemaVersion": "1",
+            "scope": {
+              "kind": "document"
+            },
+            "validation": "validated",
+            "contentHash": "fnv1a64:c0c6e2a4f95d67e6",
+            "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Étapes séquentielles de relevé et de contrôle des accès.\",\"purpose\":\"process-flow\"}"
+          }
+        ]
       }
     },
     {

@@ -13,7 +13,8 @@
     },
     "revision": 0,
     "profileRefs": [
-      "generic@1"
+      "archi@2",
+      "generic@2"
     ],
     "typeDefinitions": {},
     "ports": {},
@@ -26,14 +27,14 @@
           "kind": "document"
         },
         "validation": "validated",
-        "contentHash": "fnv1a64:96744e2899dc183b",
-        "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Le schéma montre les composants de l’écosystème et leurs liens de livraison.\",\"purpose\":\"architecture-components\"}"
+        "contentHash": "fnv1a64:18b9b6ceba876d43",
+        "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Composants et liens de livraison de la revue.\",\"purpose\":\"architecture-components\"}"
       }
     ],
     "entities": {
       "entity:group": {
         "id": "entity:group",
-        "profile": "generic@1",
+        "profile": "archi@2",
         "type": "container",
         "attributes": {
           "name": {
@@ -44,7 +45,7 @@
       },
       "entity:child": {
         "id": "entity:child",
-        "profile": "generic@1",
+        "profile": "archi@2",
         "type": "node",
         "attributes": {
           "name": {
@@ -55,7 +56,7 @@
       },
       "entity:outside": {
         "id": "entity:outside",
-        "profile": "generic@1",
+        "profile": "archi@2",
         "type": "node",
         "attributes": {
           "name": {
@@ -68,7 +69,7 @@
     "relations": {
       "relation:membership": {
         "id": "relation:membership",
-        "profile": "generic@1",
+        "profile": "archi@2",
         "type": "contains",
         "attributes": {},
         "endpoints": [
@@ -84,7 +85,7 @@
       },
       "relation:delivery": {
         "id": "relation:delivery",
-        "profile": "generic@1",
+        "profile": "archi@2",
         "type": "link",
         "attributes": {
           "label": {
