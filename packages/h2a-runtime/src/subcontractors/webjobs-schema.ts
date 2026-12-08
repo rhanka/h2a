@@ -4,15 +4,16 @@
  */
 import { createHash } from "node:crypto";
 
-export const MAX_EVENT_BYTES = 1_536;
+export const MAX_EVENT_BYTES = 1_536, PER_JOB_TERMINAL_RESERVE_BYTES = 512, MAX_JOURNAL_BYTES = 12 * 1_048_576;
 export type WatermarkEvent = { v: 1; event: "watermark"; watermarkMs: number };
 export const watermarkEvent = (nowMs: number): WatermarkEvent => ({ v: 1, event: "watermark", watermarkMs: nowMs });
 const WINDOW_MS = 24 * 3_600_000, SKEW_MS = 5 * 60_000;
-export const QUEUES = ["gemini-carbon", "chatgpt-6.2-xhigh"] as const, MODELS = QUEUES;
+export const QUEUES = ["gemini-carbon", "chatgpt-6.2-xhigh"] as const;
 export const LABELS = ["carbon-review", "chatgpt-review", "mesh-call"] as const;
 export const OUTCOMES = ["done", "quota", "no-browser", "signin", "incomplete", "failed"] as const;
 const BY_EXIT: Readonly<Record<number, (typeof OUTCOMES)[number]>> = { 0: "done", 75: "quota", 69: "no-browser", 77: "signin" };
 const AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/, ORDER = /^[0-9]{1,6}(\.[0-9]{1,4})?$/;
+const BOOT_ID = /^[!-~]{1,64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const KEY = /^[0-9]{13}-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const SCOPED = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}:[0-9]{13}-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -24,7 +25,7 @@ export type ExternalJobState = "queued" | "running" | ExternalJobOutcome | "stal
 export type StaleReason = "pid-dead" | "silence-timeout" | "max-lifetime" | "reboot";
 export type WebjobGrantScope = "webjob.report" | `webjob.report:${string}`;
 export type ApprovedQueueId = (typeof QUEUES)[number];
-export type ApprovedModelId = (typeof MODELS)[number];
+export type ApprovedModelId = (typeof QUEUES)[number];
 export type AllowedOpLabel = (typeof LABELS)[number];
 export type WebjobCode = 0 | 1 | 64 | 65 | 75 | 77;
 export interface ProcessIdentity { bootId: string; pid: number; pidStartTime: string }
@@ -75,14 +76,14 @@ const RULES: Readonly<Record<string, (value: unknown) => boolean>> = {
   reporterKeyId: str(KEY_ID), regHash: str(/^[0-9a-f]{64}$/), at: str(AT),
   monoMs: value => int(value, 0, Number.MAX_SAFE_INTEGER),
   watermarkMs: value => int(value, 0, Number.MAX_SAFE_INTEGER),
-  source: pick(["web-queue", "llm-mesh"]), model: pick(MODELS), label: pick(LABELS), queue: pick(QUEUES),
+  source: pick(["web-queue", "llm-mesh"]), model: pick(QUEUES), label: pick(LABELS), queue: pick(QUEUES),
   outcome: pick(OUTCOMES), seq: value => int(value, 1, 1_000_000), exitCode: value => value === undefined || int(value, 0, 255),
   reason: pick(["pid-dead", "silence-timeout", "max-lifetime", "reboot"]),
   effectiveEndAt: str(AT),
   order: value => value === undefined || (typeof value === "string" && value.length <= 11 && str(ORDER)(value)),
   authScope: value => value === "webjob.report" || (typeof value === "string" && value.startsWith("webjob.report:")),
   proc: value => typeof value === "object" && value !== null && Object.keys(value).length === 3 &&
-    str(/^[^\u0000-\u001f]{1,64}$/)((value as ProcessIdentity).bootId) &&
+    typeof (value as ProcessIdentity).bootId === "string" && BOOT_ID.test((value as ProcessIdentity).bootId) &&
     int((value as ProcessIdentity).pid, 1, 4_194_304) && /^[0-9]{1,20}$/.test(String((value as ProcessIdentity).pidStartTime ?? "")),
 };
 
@@ -105,10 +106,9 @@ export function parseWebjobEvent(raw: unknown): { ok: true; event: ExternalJobEv
   return { ok: true, event: event as unknown as ExternalJobEventV1 };
 }
 
-export const scopedKeyFor = (signerUuid: string, key: string) => `${signerUuid}:${key}`;
+/** Every event envelope carries the job id derived from its `scopedKey`. */
 export const jobIdFor = (scopedKey: string) =>
   `extjob:${createHash("sha256").update(scopedKey).digest("hex").slice(0, 24)}`;
-export const registerHash = (parts: readonly unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 export const mapExitCode = (exitCode: number): ExternalJobOutcome | undefined =>
   int(exitCode, 0, 255) ? BY_EXIT[exitCode] ?? "incomplete" : undefined;
 export const keyInWindow = (key: string, nowMs: number): boolean => {
@@ -141,23 +141,3 @@ export function serializeStale(record: { scopedKey: string; jobId: string }, rea
   return serialized.ok ? serialized.line : undefined;
 }
 
-/** Build the event one mutation appends; `start`/`heartbeat` carry no registration metadata. */
-export function mutationEvent(mutation: WebjobMutation, ids: { scopedKey: string; jobId: string; at: string }): unknown {
-  const proc = mutation.proc!, monoMs = Date.parse(ids.at);
-  if (mutation.kind === "end") {
-    return { v: 1, event: "end", scopedKey: ids.scopedKey, jobId: ids.jobId, at: ids.at, reporterUuid: mutation.reporterUuid,
-      outcome: mapExitCode(mutation.exitCode!), ...(mutation.exitCode === undefined ? {} : { exitCode: mutation.exitCode }) };
-  }
-  if (mutation.kind === "start" || mutation.kind === "heartbeat") {
-    const tail = { scopedKey: ids.scopedKey, jobId: ids.jobId, at: ids.at, monoMs, reporterUuid: mutation.reporterUuid, proc };
-    return mutation.kind === "start" ? { v: 1, event: "start", ...tail } : { v: 1, event: "heartbeat", seq: mutation.seq, ...tail };
-  }
-  const source = mutation.source ?? "web-queue";
-  const base = { v: 1, event: mutation.kind, scopedKey: ids.scopedKey, jobId: ids.jobId,
-    regHash: registerHash([mutation.reporterUuid, mutation.conductorUuid, source, mutation.queue ?? null, mutation.model,
-      mutation.label, mutation.order ?? null, proc, mutation.authScope]),
-    source, at: ids.at, monoMs, conductorUuid: mutation.conductorUuid, reporterUuid: mutation.reporterUuid,
-    reporterKeyId: mutation.reporterKeyId, authScope: mutation.authScope, model: mutation.model, label: mutation.label, proc };
-  return mutation.kind === "enqueue" ? { ...base, queue: mutation.queue, order: mutation.order }
-    : { ...base, ...(mutation.order === undefined ? {} : { order: mutation.order }) };
-}
