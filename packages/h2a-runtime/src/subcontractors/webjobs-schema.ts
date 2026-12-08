@@ -40,7 +40,9 @@ export type InitStartEvent = Registration & { event: "init-start"; source: "llm-
 export type StartEvent = Envelope & { v: 1; event: "start"; at: string; monoMs: number; proc: ProcessIdentity };
 export type HeartbeatEvent = Envelope & { v: 1; event: "heartbeat"; seq: number; at: string; monoMs: number; proc: ProcessIdentity };
 export type EndEvent = Envelope & { v: 1; event: "end"; at: string; outcome: ExternalJobOutcome; exitCode?: number };
-export type StaleEvent = Envelope & { v: 1; event: "stale"; at: string; effectiveEndAt: string; reason: StaleReason };
+/* A `stale` is written by the sweep, not by an instance, so it carries no reporter (r3 §2.2). */
+export type StaleEvent = { v: 1; event: "stale"; scopedKey: string; jobId: string; at: string;
+  effectiveEndAt: string; reason: StaleReason };
 /** Compaction output (inc 4): one snapshot per live record, one tombstone per retired job. */
 export type SnapshotEvent = { v: 1; event: "snapshot"; record: ExternalJobRecord };
 export type TombstoneEvent = { v: 1; event: "tombstone"; scopedKey: string; jobId: string; source: ExternalJobSource; reporterUuid: string;
