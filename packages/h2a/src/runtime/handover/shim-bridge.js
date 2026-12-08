@@ -634,7 +634,13 @@ export async function bridgeCentralMcpStdio(options) {
         if (entry.dispatchState === 'possible') recover();
         return redispatch(message, entry, 250);
       }
-      if (entry.dispatchState === 'possible') { recover(); if (e.applicationDispatched === false) entry.dispatchState = 'not-sent'; }
+      // In-process proof that the POST never left this process: a handshake
+      // that died before the body, or a socket the central never verified.
+      // Read it once, before the settle: a request that provably never ran is
+      // answered retrySafe (replaying it cannot double-dispatch), while any
+      // genuinely ambiguous death stays outcome_unknown.
+      const notDispatched = e.applicationDispatched === false;
+      if (entry.dispatchState === 'possible') { recover(); if (notDispatched) entry.dispatchState = 'not-sent'; }
       // A request that never reached the central answers retrySafe: replaying
       // it cannot double-dispatch. Only 'possible' means it may have run.
       if (mappings.settle(entry, 'error')) error(entry.downstreamId, entry.dispatchState === 'possible' ? 'outcome_unknown' : ['deadline_exceeded', 'legacy_requires_cold_upgrade'].includes(e.message) ? e.message : 'central_unavailable', e.message, entry.dispatchState !== 'possible');

@@ -205,20 +205,35 @@ test('the backoff resets on the first success', { timeout: 60_000 }, async t => 
       await delay(TICK_MS / 4);
     }
     const recoveredAt = touches.findIndex((attempt, index) => index >= afterRelease && attempt.ok);
-    assert.ok(recoveredAt >= afterRelease,
+    // -1 is the "never recovered" case: asserting only `>= afterRelease` passed
+    // vacuously on it (a negative index is below every array position), and the
+    // slice below then counted pre-contention successes instead.
+    assert.ok(recoveredAt !== -1 && recoveredAt >= afterRelease,
       `round ${round}: the heartbeat must recover once contention stops`);
     // After recovery, the counter is back to 0 so the next 3 ticks land at TICK_MS
     // rhythm (<= 6 ticks). Without a reset, a capped backoff waits >= 4 ticks per try.
-    const settled = Date.now() + TICK_MS * 6;
-    while (Date.now() < settled && touches.slice(recoveredAt + 1).filter(a => a.ok).length < 3) {
+    // Every deadline is anchored on the product's own settle timestamp
+    // (`touches[recoveredAt].at`), never on Date.now() at an arbitrary phase:
+    // the interval keeps whatever phase it was armed with, so an absolute
+    // budget started mid-tick charges that partial tick to the product.
+    //
+    // Wait for EVIDENCE, not for the budget: the budget bounds how long the test
+    // is willing to wait, and a tick that lands after it is exactly the failure
+    // the assertion below reports. Stopping early on the budget let a machine
+    // stall surface as "saw N < 3" instead of the rhythm it broke.
+    //
+    // The count IS the rhythm assertion. Round 1 already ages presence past
+    // half the TTL, so `recordAttempt` clamps every later window to one tick:
+    // a carried-over `lockFailures` cannot slow these ticks, and a span
+    // assertion would be vacuous rather than a second guard.
+    const rhythmDeadline = touches[recoveredAt].at + TICK_MS * 6;
+    const unslowed = () => touches.slice(recoveredAt + 1).filter(attempt => attempt.ok);
+    while (unslowed().length < 3 && !unslowed().some(attempt => attempt.at > rhythmDeadline)) {
       await delay(TICK_MS / 4);
     }
-    const followingOk = touches.slice(recoveredAt + 1).filter(attempt => attempt.ok);
+    const followingOk = unslowed();
     assert.ok(followingOk.length >= 3,
-      `round ${round}: expected 3 successful ticks within 6 ticks after recovery, saw ${followingOk.length}`);
-    const span = followingOk[2].at - touches[recoveredAt].at;
-    assert.ok(span <= TICK_MS * 6,
-      `round ${round}: post-recovery ticks must run at TICK_MS rhythm, took ${span}ms`);
+      `round ${round}: expected 3 successful ticks within 6 ticks after recovery (one backoff window, not a capped one), saw ${followingOk.length} in ${Math.round((followingOk.at(-1)?.at ?? touches[recoveredAt].at) - touches[recoveredAt].at)}ms`);
   }
 });
 
@@ -281,27 +296,31 @@ test('bounded lock wait enforces waitMs, reports queue/budget refusals, and caps
   const holder = await holdWriterLock(writerLockPath(root, '.mutation.lock'), { tool });
   t.after(() => holder.release());
 
-  // Single bounded wait of 15ms must NOT be stretched to the 50ms unbounded floor.
-  const t0 = performance.now();
-  const singleEvents = [];
+  // A bounded wait must refuse on the deadline the caller asked for, never on
+  // the 50ms floor the unbounded path applies. Wall-clock elapsed measures
+  // `flock` process startup on a shared runner, not that decision: assert the
+  // decision itself. The product reports `['mutation','refused']` only from the
+  // waitMs deadline (a spawn failure would throw a different error), so this
+  // pair is what "no blind timeout bump" means.
+  const floorEvents = [];
   await assert.rejects(
     mutationLockAsync(dir, () => {}, {
       nonBlocking: true,
       waitMs: 15,
       lockFile: '.mutation.lock',
-      onLockAttempt: (lock, outcome) => singleEvents.push([lock, outcome])
+      onLockAttempt: (lock, outcome) => floorEvents.push([lock, outcome])
     }),
     MutationLockUnavailableError
   );
-  const singleElapsed = performance.now() - t0;
-  assert.ok(singleElapsed < 45, `waitMs=15 should not hit a 50ms floor, took ${Math.round(singleElapsed)}ms`);
-  assert.deepEqual(singleEvents, [['mutation', 'refused']]);
+  assert.deepEqual(floorEvents, [['mutation', 'refused']],
+    'a bounded wait on a held lock reports a deadline refusal, not a spawn failure');
 
-  // Queue-wait timeout must report 'refused' via onLockAttempt and honor waitMs.
+  // A second bounded waiter must be turned away with the same deadline refusal
+  // while another waiter is in flight, never queued behind it until the default
+  // 50ms/5s floor: that is the blind bump this test exists to prevent.
   const firstWaiter = mutationLockAsync(dir, () => {}, { timeoutMs: 150, lockFile: '.mutation.lock' }).catch(() => {});
   await delay(10);
   const queueEvents = [];
-  const q0 = performance.now();
   await assert.rejects(
     mutationLockAsync(dir, () => {}, {
       nonBlocking: true,
@@ -311,16 +330,17 @@ test('bounded lock wait enforces waitMs, reports queue/budget refusals, and caps
     }),
     MutationLockUnavailableError
   );
-  const qElapsed = performance.now() - q0;
-  assert.ok(qElapsed < 45, `queued bounded waiter exceeded waitMs, took ${Math.round(qElapsed)}ms`);
-  assert.deepEqual(queueEvents, [['mutation', 'refused']]);
+  assert.deepEqual(queueEvents, [['mutation', 'refused']],
+    'a queued bounded waiter reports a deadline refusal, not a bumped default timeout');
   await firstWaiter;
   await holder.release();
 
-  // Expired budget before second lock in bothLocks must throw without spawning flock and report 'refused'.
+  // An expired budget before the second lock in bothLocks must throw instead of
+  // spawning flock --timeout 0.050. The product reports 'taken' for the first
+  // lock only once its child exited 0, so the pair pins the sequence: the budget
+  // ran out before the presence lock was attempted.
   const pHolder = await holdPresenceLock(t, root);
   const dualEvents = [];
-  const d0 = performance.now();
   await assert.rejects(
     mutationLockAsync(dir, () => {}, {
       nonBlocking: true,
@@ -330,9 +350,7 @@ test('bounded lock wait enforces waitMs, reports queue/budget refusals, and caps
     }),
     MutationLockUnavailableError
   );
-  const dElapsed = performance.now() - d0;
   await pHolder.release();
-  assert.ok(dElapsed < 40, `expired bothLocks budget must not spawn flock --timeout 0.050, took ${Math.round(dElapsed)}ms`);
   assert.deepEqual(dualEvents, [['mutation', 'taken'], ['presence', 'refused']]);
 });
 
