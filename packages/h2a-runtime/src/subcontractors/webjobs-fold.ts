@@ -6,10 +6,41 @@
  * Nothing here writes: a stale state is DERIVED on every read, so a pane
  * refresh mutates no disk.
  */
+import { createHash } from "node:crypto";
+
 import { parseJournal, readJournal } from "./webjobs-journal.js";
-import { KEY, parseWebjobEvent } from "./webjobs-schema.js";
-import type { ExternalJobOutcome, ExternalJobRecord, ExternalJobSource, ExternalJobState, ProcessIdentity,
-  StaleReason, WebjobGrantScope } from "./webjobs-schema.js";
+import { KEY, isActive, mapExitCode, parseWebjobEvent } from "./webjobs-schema.js";
+import type { ExternalJobRecord, ExternalJobState, ProcessIdentity, StaleReason, TombstoneEvent,
+  WebjobMutation } from "./webjobs-schema.js";
+
+/*
+ * Key, hash and event builders (QA-4). They are pure, so they live with the pure
+ * half of the module: `jobIdFor` stays in the schema, which needs it to check every
+ * event envelope, and the journal keeps only what touches a descriptor.
+ */
+export const scopedKeyFor = (signerUuid: string, key: string) => `${signerUuid}:${key}`;
+export const registerHash = (parts: readonly unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+
+/** Build the event one mutation appends; `start`/`heartbeat` carry no registration metadata. */
+export function mutationEvent(mutation: WebjobMutation, ids: { scopedKey: string; jobId: string; at: string }): unknown {
+  const proc = mutation.proc!, monoMs = Date.parse(ids.at);
+  if (mutation.kind === "end") {
+    return { v: 1, event: "end", scopedKey: ids.scopedKey, jobId: ids.jobId, at: ids.at, reporterUuid: mutation.reporterUuid,
+      outcome: mapExitCode(mutation.exitCode!), ...(mutation.exitCode === undefined ? {} : { exitCode: mutation.exitCode }) };
+  }
+  if (mutation.kind === "start" || mutation.kind === "heartbeat") {
+    const tail = { scopedKey: ids.scopedKey, jobId: ids.jobId, at: ids.at, monoMs, reporterUuid: mutation.reporterUuid, proc };
+    return mutation.kind === "start" ? { v: 1, event: "start", ...tail } : { v: 1, event: "heartbeat", seq: mutation.seq, ...tail };
+  }
+  const source = mutation.source ?? "web-queue";
+  const base = { v: 1, event: mutation.kind, scopedKey: ids.scopedKey, jobId: ids.jobId,
+    regHash: registerHash([mutation.reporterUuid, mutation.conductorUuid, source, mutation.queue ?? null, mutation.model,
+      mutation.label, mutation.order ?? null, proc, mutation.authScope]),
+    source, at: ids.at, monoMs, conductorUuid: mutation.conductorUuid, reporterUuid: mutation.reporterUuid,
+    reporterKeyId: mutation.reporterKeyId, authScope: mutation.authScope, model: mutation.model, label: mutation.label, proc };
+  return mutation.kind === "enqueue" ? { ...base, queue: mutation.queue, order: mutation.order }
+    : { ...base, ...(mutation.order === undefined ? {} : { order: mutation.order }) };
+}
 
 export const STALE_RUN_MS = 30 * 60_000, STALE_QUEUE_MS = 2 * 3_600_000;
 export const PANE_RETENTION_MS = 30 * 60_000, PANE_TERMINAL_ROWS = 8;
@@ -18,16 +49,14 @@ export const PANE_RETENTION_MS = 30 * 60_000, PANE_TERMINAL_ROWS = 8;
 export interface FoldOptions { nowMs: number; bootId: string; isAlive?: (proc: ProcessIdentity) => boolean; clockMs?: number
   /* The enrolled key of an `agentUuid`; the write path refuses an unenrolled reporter pair. */
   keyOwner?: (agentUuid: string) => string | undefined }
-export interface TombstoneRecord { v: 1; event: "tombstone"; jobId: string; scopedKey: string; regHash: string;
-  source: ExternalJobSource; reporterUuid: string; authScope: WebjobGrantScope; lastSeq: number;
-  state: ExternalJobState; outcome?: ExternalJobOutcome; exitCode?: number; expiresAt: string }
+/** The schema owns the only tombstone shape, and it already carries `jobId`. */
+export type TombstoneRecord = TombstoneEvent;
 export interface ProjectionSnapshot {
   records: ReadonlyMap<string, ExternalJobRecord>; rows: readonly ExternalJobRecord[];
   tombstones: ReadonlyMap<string, TombstoneRecord>; lines: number; bytes: number; watermarkMs: number;
 }
 
 const WINDOW_MS = 24 * 3_600_000, SKEW_MS = 5 * 60_000;
-export const isActive = (state: ExternalJobState) => state === "queued" || state === "running";
 /** r4 §2.2(1): the registration window, checked only for an unseen key. */
 export const keyInWindow = (key: string, nowMs: number): boolean => {
   const epoch = Number(key.slice(0, 13));

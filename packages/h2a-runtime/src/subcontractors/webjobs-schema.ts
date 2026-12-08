@@ -22,6 +22,9 @@ const KEY_ID = /^[A-Za-z0-9._:-]{1,64}$/;
 export type ExternalJobSource = "web-queue" | "llm-mesh";
 export type ExternalJobOutcome = (typeof OUTCOMES)[number];
 export type ExternalJobState = "queued" | "running" | ExternalJobOutcome | "stale";
+/** The one liveness predicate in the module: a record and its state answer alike. */
+export const isActive = (target: ExternalJobState | { state: ExternalJobState }) =>
+  (typeof target === "string" ? target : target.state).match(/^(queued|running)$/) !== null;
 export type StaleReason = "pid-dead" | "silence-timeout" | "max-lifetime" | "reboot";
 export type WebjobGrantScope = "webjob.report" | `webjob.report:${string}`;
 export type ApprovedQueueId = (typeof QUEUES)[number];
@@ -43,6 +46,18 @@ export type SnapshotEvent = { v: 1; event: "snapshot"; record: ExternalJobRecord
 export type TombstoneEvent = { v: 1; event: "tombstone"; scopedKey: string; jobId: string; source: ExternalJobSource; reporterUuid: string;
   authScope: WebjobGrantScope; regHash: string; lastSeq: number; state: ExternalJobOutcome | "stale"; outcome?: ExternalJobOutcome; exitCode?: number; expiresAt: string };
 export type ExternalJobEventV1 = EnqueueEvent | InitStartEvent | StartEvent | HeartbeatEvent | EndEvent | StaleEvent | SnapshotEvent | TombstoneEvent | WatermarkEvent;
+/**
+ * A registration is the only event carrying attribution to an instance, so it is
+ * the only one that can forge it: `reporterKeyId` must be the key of
+ * `reporterUuid`, never another instance's (P0).
+ */
+export function assertReporterKey(event: unknown, ownerOf: (agentUuid: string) => string | undefined): event is ExternalJobEventV1 {
+  if (!record(event)) return false;
+  const { event: kind, reporterUuid, reporterKeyId } = event as Record<string, unknown>;
+  if (kind !== "enqueue" && kind !== "init-start") return true;
+  return typeof reporterUuid === "string" && reporterKeyId === ownerOf(reporterUuid);
+}
+
 export interface ExternalJobRecord {
   jobId: string; scopedKey: string; regHash: string; source: ExternalJobSource; conductorUuid: string;
   reporterUuid: string; reporterKeyId: string; authScope: WebjobGrantScope; queue?: ApprovedQueueId;
@@ -115,43 +130,16 @@ export function parseWebjobEvent(raw: unknown): { ok: true; event: ExternalJobEv
 
 /** Every event envelope carries the job id derived from its `scopedKey`. */
 export const jobIdFor = (scopedKey: string) => `extjob:${digestHex(scopedKey).slice(0, 24)}`;
-const digestHex = (value: string) => createHash("sha256").update(value).digest("hex");
-/**
- * A registration is the only event carrying attribution to an instance, so it is
- * the only one that can forge it: `reporterKeyId` must be the key of
- * `reporterUuid`, never another instance's (P0). Every registration collects its
- * owner here, exactly as `caller()` collects the pair before signing.
- */
-export function assertReporterKey(event: unknown, ownerOf: (agentUuid: string) => string | undefined): event is ExternalJobEventV1 {
-  if (!record(event)) return false;
-  const { event: kind, reporterUuid, reporterKeyId } = event as Record<string, unknown>;
-  if (kind !== "enqueue" && kind !== "init-start") return true;
-  return typeof reporterUuid === "string" && reporterKeyId === ownerOf(reporterUuid);
-}
-export const mapExitCode = (exitCode: number): ExternalJobOutcome | undefined =>
+const digestHex = (value: string) => createHash("sha256").update(value).digest("hex");export const mapExitCode = (exitCode: number): ExternalJobOutcome | undefined =>
   int(exitCode, 0, 255) ? BY_EXIT[exitCode] ?? "incomplete" : undefined;
+/** Whether a value names one of the six approved outcomes, for the `end` flag rules. */
+export const isOutcome = (value: unknown): value is ExternalJobOutcome => RULES.outcome!(value);
 /** Source-specific `end` rules (r4 §2.2(3)), for live records and tombstones alike. */
-export function validateEndFlags(input: { source: ExternalJobSource; exitCode?: number; outcome?: unknown }): 0 | 64 {
-  const mapped = input.exitCode === undefined ? undefined : mapExitCode(input.exitCode);
-  if (input.exitCode !== undefined && mapped === undefined) return 64;
-  if (input.outcome !== undefined && !RULES.outcome!(input.outcome)) return 64;
-  if (mapped !== undefined && input.outcome !== undefined && mapped !== input.outcome) return 64;
-  if (input.source === "web-queue") return mapped === undefined ? 64 : 0;
-  return mapped === undefined && input.outcome === undefined ? 64 : 0;
-}
-
 /** Serialize a candidate event and enforce the 1536-byte ceiling before any write. */
 export function serializeWebjobEvent(event: unknown): { ok: true; line: string } | { ok: false; code: 64 } {
   const parsed = parseWebjobEvent(event);
   if (!parsed.ok) return parsed;
   const line = JSON.stringify(parsed.event);
   return Buffer.byteLength(`${line}\n`, "utf8") > MAX_EVENT_BYTES ? { ok: false, code: 64 } : { ok: true, line };
-}
-
-/** Serialize the absorbing `stale` line the writer persists before returning `65` (r3 §2.2 Step 2). */
-export function serializeStale(record: { scopedKey: string; jobId: string }, reason: StaleReason, at: string, effectiveEndAt: string): string | undefined {
-  const candidate = { v: 1, event: "stale", scopedKey: record.scopedKey, jobId: record.jobId, at, effectiveEndAt, reason };
-  const serialized = serializeWebjobEvent(candidate);
-  return serialized.ok ? serialized.line : undefined;
 }
 

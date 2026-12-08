@@ -9,40 +9,9 @@
 import { spawnSync } from "node:child_process";
 import { closeSync, constants, fchmodSync, fdatasyncSync, fstatSync, fsyncSync, ftruncateSync, mkdirSync, openSync,
   readSync, statSync, writeSync } from "node:fs";
-import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 
-import { mapExitCode, watermarkEvent } from "./webjobs-schema.js";
-import type { WebjobMutation } from "./webjobs-schema.js";
-
-/*
- * Key, hash and event builders (QA-4): they belong to the write path, not to the
- * closed validator, so they live beside the journal that appends their output.
- * `jobIdFor` stays in the schema, which needs it to check every event envelope.
- */
-export const scopedKeyFor = (signerUuid: string, key: string) => `${signerUuid}:${key}`;
-export const registerHash = (parts: readonly unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
-
-/** Build the event one mutation appends; `start`/`heartbeat` carry no registration metadata. */
-export function mutationEvent(mutation: WebjobMutation, ids: { scopedKey: string; jobId: string; at: string }): unknown {
-  const proc = mutation.proc!, monoMs = Date.parse(ids.at);
-  if (mutation.kind === "end") {
-    return { v: 1, event: "end", scopedKey: ids.scopedKey, jobId: ids.jobId, at: ids.at, reporterUuid: mutation.reporterUuid,
-      outcome: mapExitCode(mutation.exitCode!), ...(mutation.exitCode === undefined ? {} : { exitCode: mutation.exitCode }) };
-  }
-  if (mutation.kind === "start" || mutation.kind === "heartbeat") {
-    const tail = { scopedKey: ids.scopedKey, jobId: ids.jobId, at: ids.at, monoMs, reporterUuid: mutation.reporterUuid, proc };
-    return mutation.kind === "start" ? { v: 1, event: "start", ...tail } : { v: 1, event: "heartbeat", seq: mutation.seq, ...tail };
-  }
-  const source = mutation.source ?? "web-queue";
-  const base = { v: 1, event: mutation.kind, scopedKey: ids.scopedKey, jobId: ids.jobId,
-    regHash: registerHash([mutation.reporterUuid, mutation.conductorUuid, source, mutation.queue ?? null, mutation.model,
-      mutation.label, mutation.order ?? null, proc, mutation.authScope]),
-    source, at: ids.at, monoMs, conductorUuid: mutation.conductorUuid, reporterUuid: mutation.reporterUuid,
-    reporterKeyId: mutation.reporterKeyId, authScope: mutation.authScope, model: mutation.model, label: mutation.label, proc };
-  return mutation.kind === "enqueue" ? { ...base, queue: mutation.queue, order: mutation.order }
-    : { ...base, ...(mutation.order === undefined ? {} : { order: mutation.order }) };
-}
+import { watermarkEvent } from "./webjobs-schema.js";
 
 /** `code: 1` means a sync failed, so the caller must not acknowledge the mutation. */
 export interface SyncOutcome { code: 0 | 1 }
