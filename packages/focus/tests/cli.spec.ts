@@ -73,10 +73,10 @@ const baseArgs = (format: string): string[] => [
   format,
 ];
 
-// The frozen log is a historical dossier: it predates presentation metadata and carries no figure,
-// so the AUTHORING gate would stop on `missing_figure_section` before any readability diagnostic.
-// The mode-specific behaviour is pinned in packages/track/src/cli/focus.test.ts, on the Track
-// presentation path that is the only one reading recorded history.
+// The frozen log is a RECORDED, figureless dossier: it predates both the figure rule and the
+// presentation metadata. `.track` is append-only, so the CLI presents it in `history` mode, where
+// the figure absence is exempt and the readability gate is what refuses. The authoring side of the
+// rule is pinned in packages/track/src/cli/focus.test.ts.
 describe("focus CLI — blocks legacy decision presentation without inventing missing information", () => {
   it.each(["terminal", "md", "html", "json"])("refuses %s with an actionable diagnostic and no stdout", async (format) => {
     const c = capture();
