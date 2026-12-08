@@ -140,6 +140,15 @@ export interface AmendmentTraceNode extends FocusNodeBase {
   readonly steps: readonly AmendmentStep[];
 }
 
+/** Figure intent, carried once by the section field (single carrier, outside the scene). Prerequisite for presentation; absence is refused at the R6 gate. */
+export type DiagramIntentPurpose = "architecture-components" | "architecture-mixed-erd" | "architecture-deployment" | "process-flow" | "actor-sequence" | "state-lifecycle" | "data-model" | "data-pipeline";
+export interface DiagramIntentPayload {
+  readonly contract: "engram-diagram-intents-1";
+  readonly purpose: DiagramIntentPurpose;
+  readonly justification: string;
+  readonly subjectRepos?: readonly string[];
+}
+
 /** Inline diagram: carries syntax + source and an optional diagram-core scene. */
 export interface InlineDiagramNode extends FocusNodeBase {
   readonly kind: "diagram";
@@ -149,6 +158,7 @@ export interface InlineDiagramNode extends FocusNodeBase {
   /** diagram-core SemanticDocument without views or geometry.
    * Kept as plain JSON; profile validity is checked by the DS scene bridge. */
   readonly scene?: Readonly<Record<string, unknown>>;
+  readonly diagramIntent?: DiagramIntentPayload;
   readonly sourceRef?: undefined;
   readonly renderComponent?: undefined;
 }
@@ -159,6 +169,7 @@ export interface ReferenceDiagramNode extends FocusNodeBase {
   readonly sourceRef: string;
   readonly renderComponent: string;
   readonly alt: string;
+  readonly diagramIntent?: DiagramIntentPayload;
   readonly syntax?: undefined;
   readonly source?: undefined;
   readonly scene?: undefined;

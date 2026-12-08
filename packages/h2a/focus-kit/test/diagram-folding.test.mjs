@@ -29,21 +29,22 @@ test('DS fold-diagram hides children and internal links and restores the expande
   const fold = readJson('./fixtures/fold-diagram.section.json');
   const withInternalLink = structuredClone(fold);
   withInternalLink.id = withInternalLink.targetRef = 'fold-internal-link';
-  const entity = { ...withInternalLink.scene.entities['entity:child'], id: 'entity:reviewer',
-    attributes: { name: { kind: 'text', value: 'Reviewer' } } };
+  const child = withInternalLink.scene.entities['entity:child'];
+  const entity = { ...child, id: 'entity:reviewer',
+    attributes: { ...child.attributes, name: { kind: 'text', value: 'Reviewer' } } };
   withInternalLink.scene.entities[entity.id] = entity;
   const relations = withInternalLink.scene.relations;
   relations['relation:membership-reviewer'] = { ...relations['relation:membership'],
-    id: 'relation:membership-reviewer', endpoints: [{ role: 'parent', target: 'entity:group' }, { role: 'child', target: entity.id }] };
+    id: 'relation:membership-reviewer', endpoints: [{ role: 'lane', target: 'entity:group' }, { role: 'step', target: entity.id }] };
   relations['relation:internal'] = { ...relations['relation:delivery'], id: 'relation:internal',
     endpoints: [{ role: 'source', target: 'entity:child' }, { role: 'target', target: entity.id }],
-    attributes: { label: { kind: 'text', value: 'requests review' } } };
+    attributes: {} };
   const profiles = readJson('./fixtures/ds-profiles.sections.json');
   doc.sections = doc.sections.flatMap(section => section.kind === 'diagram' ? [fold, withInternalLink, ...profiles] : [section]);
   const { artifact } = buildFocusReleaseBundle(doc, { includeArtifact: true, includeHtml: false });
   const views = JSON.parse(artifact.viewsJson).diagrams;
   assert.deepEqual([fold, ...profiles].map(s => views[s.id].scene.profileRefs[0]),
-    ['generic@1', 'process@1', 'erd@1', 'archimate@2', 'generic@2']);
+    ['process@1', 'process@1', 'erd@1', 'archimate@2', 'archimate@2']);
   const root = mkdtempSync(join(tmpdir(), 'focus-ds-fold-'));
   let browser;
   try {

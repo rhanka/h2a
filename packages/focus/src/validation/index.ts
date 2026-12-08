@@ -33,6 +33,7 @@ import type {
   ComprehensionEvidence,
   DecisionDossierDocument,
   DecisionDossierDocumentV1,
+  DiagramIntentPayload,
   DiagramNode,
   DiagramSyntax,
   DossierReadability,
@@ -443,7 +444,7 @@ const checkSectionNode = (
       }
       const node = checkClosedObject(
         value, path,
-        ["kind", "id", "targetRef", "syntax", "source", "sourceRef", "renderComponent", "alt", "scene"],
+        ["kind", "id", "targetRef", "syntax", "source", "sourceRef", "renderComponent", "alt", "scene", "diagramIntent"],
         ["kind", "id", "targetRef", "alt"],
         ["id", "targetRef", "source", "sourceRef", "renderComponent", "alt"],
         issues,
@@ -470,6 +471,9 @@ const checkSectionNode = (
       // The pinned DS renderer validates the diagram-core scene.
       if (hasScene && !isRecord(node["scene"])) {
         issues.push(issue(`${path}.scene`, "invalid_type", "expected a diagram-core SemanticDocument object"));
+      }
+      if (node["diagramIntent"] !== undefined && !isRecord(node["diagramIntent"])) {
+        issues.push(issue(`${path}.diagramIntent`, "invalid_type", "expected a diagramIntent object"));
       }
       if (!hasSource && !hasSourceRef) {
         issues.push(issue(path, "diagram_source_missing", "diagram requires either inline (syntax + source) or reference (sourceRef + renderComponent)"));
@@ -506,6 +510,7 @@ const checkSectionNode = (
           source: node["source"] as string,
           alt: node["alt"] as string,
           ...(hasScene ? { scene: node["scene"] as Record<string, unknown> } : {}),
+          ...(node["diagramIntent"] !== undefined ? { diagramIntent: node["diagramIntent"] as DiagramIntentPayload } : {}),
         };
       }
       return {
@@ -515,6 +520,7 @@ const checkSectionNode = (
         sourceRef: node["sourceRef"] as string,
         renderComponent: node["renderComponent"] as string,
         alt: node["alt"] as string,
+        ...(node["diagramIntent"] !== undefined ? { diagramIntent: node["diagramIntent"] as DiagramIntentPayload } : {}),
       };
     }
   }
@@ -736,24 +742,12 @@ const checkDecisionDossierDiagrams = (sections: readonly FocusNode[], issues: Va
 };
 
 const checkDiagramIntents = (sections: readonly FocusNode[], issues: ValidationIssue[]): void => {
-  // R6: every diagram section of a decision dossier or a report must route itself by declaring
-  // its purpose. Without it a process drawn as an architecture diagram escapes every diagram-type
-  // check, so the intent is required from the first diagram, archi@2 or not. A reference diagram
-  // (sourceRef + renderComponent) has no scene and no source in the dossier: no host-side resolver
-  // checks it here and the renderers publish it as-is, so requiring an intent it cannot carry would
-  // be telling the author to do the impossible. It is refused instead of being left uncontrolled.
+  // R6: every diagram section (inline or by reference) must route itself by declaring its purpose
+  // in the single carrier section.diagramIntent. Without it a process drawn as an architecture
+  // diagram escapes every diagram-type check, so the intent is required on every diagram section.
   sections.forEach((section, index) => {
     if (section.kind !== "diagram") return;
-    const path = `$.sections[${index}]`;
-    if (section.sourceRef !== undefined) {
-      issues.push(issue(
-        path,
-        "diagram_intent_required",
-        `Reference diagram "${section.id}" cannot declare sentropic:diagram-intent@1 (a reference carries neither scene nor source) and no resolver checks its purpose, so R6 refuses it: inline the diagram (syntax + source, with the intent) instead of a sourceRef.`,
-      ));
-      return;
-    }
-    const intent = validateDiagramIntent(section, path, { requireIntent: true });
+    const intent = validateDiagramIntent(section, `$.sections[${index}]`, { requireIntent: true });
     if (!intent.ok) issues.push(...intent.issues);
   });
 };

@@ -11,7 +11,7 @@ Missing input means **Incomplete**. Request input, never validation.
   constraints clear without links. Plain words; no opaque codes.
 - [ ] **Penalty rules R1–R7 & R6 intent**: Focus builder/publication only; selectable cards+answer line;
   native tool recommended first; cards name repo/package; zones/cards carry `kicker`/`subtitle`/`body`;
-  declare `sentropic:diagram-intent@1` with `purpose`; peer review checks `justification`; architecture on
+  declare section `diagramIntent` with `purpose`; peer review checks `justification`; architecture on
   `0.21.0` via `generic@2`/`archimate@2`, `engram:archi@2` for L3 (`>= 0.22.x`); other diagrams free of
   component boxes; never `process@1` for actors.
 - [ ] **Evidence (H1):** original bytes/digests; resolved citations; primary summaries/annex consultation; offline search/download/back.

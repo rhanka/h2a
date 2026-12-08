@@ -6,8 +6,7 @@ import { join, sep } from "node:path";
 import test from "node:test";
 
 import { checkFocusArtifact } from "@sentropic/focus/artifact";
-import { fnv1a64Hex, validateDiagramIntent } from "@sentropic/focus/validate";
-import { canonicalJson } from "@sentropic/focus/editing";
+import { validateDiagramIntent } from "@sentropic/focus/validate";
 import { runCli } from "../dist/index.js";
 import { parseNativeToml } from "../dist/hosts/native-toml.js";
 
@@ -89,6 +88,7 @@ test("focus/SKILL.md delimits a neutral writing block with FOCUS-WRITING-START/F
   assert.match(writingBlock, /buildDossierViews/);
   assert.doesNotMatch(writingBlock, /\bdiagramType\b/);
   assert.doesNotMatch(writingBlock, /unless the dossier also\s+shows architecture/i);
+  assert.match(writingBlock, /diagramIntent/);
   assert.match(writingBlock, /sentropic:diagram-intent@1/);
   assert.match(writingBlock, /engram:archi@2/);
   assert.match(writingBlock, /ownershipScope/);
@@ -346,7 +346,7 @@ test("decision-dossier skill documents diagram profiles, R6 intent table, R10 pr
   assert.match(dossierSkill, /justification/i);
   assert.match(dossierSkill, /360.*412.*1440/);
   assert.match(dossierSkill, /scrollWidth\s*<=\s*(?:window\.)?innerWidth/);
-  assert.match(presentSkill, /sentropic:diagram-intent@1/);
+  assert.match(presentSkill, /diagramIntent/);
   assert.match(presentSkill, /justification/i);
   assert.match(presentSkill, /360.*412.*1440/);
   assert.match(presentSkill, /scrollWidth\s*<=\s*(?:window\.)?innerWidth/);
@@ -355,7 +355,7 @@ test("decision-dossier skill documents diagram profiles, R6 intent table, R10 pr
   const templateAsset = readFileSync(new URL("assets/dossier-template.md", PRESENT_DECISION_DIR), "utf8");
   const auditAsset = readFileSync(new URL("assets/self-audit.md", PRESENT_DECISION_DIR), "utf8");
   for (const [label, text] of [["dossier-template.md", templateAsset], ["self-audit.md", auditAsset]]) {
-    assert.match(text, /sentropic:diagram-intent@1/, `${label} must document sentropic:diagram-intent@1`);
+    assert.match(text, /diagramIntent/, `${label} must document diagramIntent`);
     assert.match(text, /engram:archi@2/, `${label} must document engram:archi@2`);
     assert.match(text, /0\.22|L3/, `${label} must mark engram:archi@2 pending L3 (>= 0.22)`);
     assert.match(text, /justification/i, `${label} must document editorial review of justification`);
@@ -384,31 +384,31 @@ test("decision-dossier skill documents diagram profiles, R6 intent table, R10 pr
   assert.match(r7Drawing.wide.expandedSvg, /^<svg\b/);
   assert.match(r7Drawing.narrow.expandedSvg, /^<svg\b/);
 
-  // A 0.21.0 non-architecture scene carrying sentropic:diagram-intent@1 must also compile and keep its intent.
-  const intentPayload = canonicalJson({ contract: "engram-diagram-intents-1", justification: "Flux métier séquentiel autonome sans composant d'architecture.", purpose: "process-flow" });
-  const procIntentExt = { namespace: "sentropic:diagram-intent", schemaVersion: "1", scope: { kind: "document" }, validation: "validated", contentHash: fnv1a64Hex(intentPayload), source: intentPayload };
+  // A 0.21.0 non-architecture section carries its intent once in the section field; the DS never sees it.
   const procSection = {
     kind: "diagram", id: "proc-intent", targetRef: "proc-intent", syntax: "mermaid", source: 'flowchart LR\n  a["Semer"] -->|puis| b["Arroser"]', alt: "Flux métier avec intention.",
-    scene: { documentId: "document:proc-intent", schemaVersion: { major: 1, minor: 1 }, revision: 0, profileRefs: ["process@1"], typeDefinitions: {}, entities: { "entity:a": { id: "entity:a", profile: "process@1", type: "step", attributes: { name: { kind: "text", value: "Semer" } } }, "entity:b": { id: "entity:b", profile: "process@1", type: "step", attributes: { name: { kind: "text", value: "Arroser" } } } }, relations: { "relation:r1": { id: "relation:r1", profile: "process@1", type: "transition", endpoints: [{ role: "source", target: "entity:a" }, { role: "target", target: "entity:b" }], attributes: { label: { kind: "text", value: "puis" } } } }, ports: {}, resources: {}, extensions: [procIntentExt] },
+    diagramIntent: { contract: "engram-diagram-intents-1", justification: "Flux métier séquentiel autonome sans composant d'architecture.", purpose: "process-flow" },
+    scene: { documentId: "document:proc-intent", schemaVersion: { major: 1, minor: 1 }, revision: 0, profileRefs: ["process@1"], typeDefinitions: {}, entities: { "entity:a": { id: "entity:a", profile: "process@1", type: "step", attributes: { name: { kind: "text", value: "Semer" } } }, "entity:b": { id: "entity:b", profile: "process@1", type: "step", attributes: { name: { kind: "text", value: "Arroser" } } } }, relations: { "relation:r1": { id: "relation:r1", profile: "process@1", type: "transition", endpoints: [{ role: "source", target: "entity:a" }, { role: "target", target: "entity:b" }], attributes: { label: { kind: "text", value: "puis" } } } }, ports: {}, resources: {}, extensions: [] },
   };
   const procResolved = resolveDiagramScene(procSection);
-  assert.ok(procResolved.extensions.some((e) => e.namespace === "sentropic:diagram-intent"), "resolved scene preserves sentropic:diagram-intent");
+  assert.equal(procResolved.extensions.some((e) => e.namespace === "sentropic:diagram-intent"), false, "resolved scene never carries the intent");
+  assert.equal(validateDiagramIntent(procSection, "$.sections[0]").ok, true);
   const { drawing: procDrawing, entry: procEntry } = drawDiagram({ ...procSection, scene: procResolved });
   assert.match(procDrawing.wide.expandedSvg, /^<svg\b/);
   assert.match(procDrawing.narrow.expandedSvg, /^<svg\b/);
-  assert.ok(procEntry.scene.extensions.some((e) => e.namespace === "sentropic:diagram-intent"), "views entry preserves sentropic:diagram-intent");
+  assert.equal(procEntry.scene.extensions.some((e) => e.namespace === "sentropic:diagram-intent"), false, "views entry never carries the intent");
 
-  // Extract the pending-L3 archi@2 witness JSON block from SKILL.md and verify its JCS/fnv1a64 intent and R1-R5 shape.
+  // Extract the pending-L3 archi@2 witness JSON block from SKILL.md and verify its section-field intent and R1-R5 shape.
   const match = dossierSkill.match(/```json\r?\n((?:(?!```)[\s\S])*?"profileRefs":\s*\[\s*"archi@2"(?:(?!```)[\s\S])*?)\r?\n```/);
   assert.ok(match, "decision-dossier SKILL.md must include an engram:archi@2 JSON witness");
   const scene = JSON.parse(match[1]);
-  const section = { kind: "diagram", id: "archi-witness", targetRef: "archi-witness", syntax: "mermaid", source: "The embedded scene is authoritative.", alt: "Témoin archi@2 conforme.", scene };
+  assert.equal(scene.extensions.some((e) => e.namespace === "sentropic:diagram-intent"), false, "witness scene carries no intent extension");
+  const section = { kind: "diagram", id: "archi-witness", targetRef: "archi-witness", syntax: "mermaid", source: "The embedded scene is authoritative.", alt: "Témoin archi@2 conforme.", scene,
+    diagramIntent: { contract: "engram-diagram-intents-1", justification: "Composants gérés par h2a, sentropic et un stockage objet tiers impliqués dans la vérification et la publication Focus.", purpose: "architecture-components", subjectRepos: ["h2a"] } };
   const intentRes = validateDiagramIntent(section, "$.sections[0]");
   assert.equal(intentRes.ok, true, JSON.stringify(intentRes));
   assert.equal(intentRes.isArchitecture, true);
   assert.equal(intentRes.viewKind, "component");
-  const intentExt = scene.extensions.find((e) => e.namespace === "sentropic:diagram-intent");
-  assert.equal(intentExt?.contentHash, "fnv1a64:f9b7fde50468cf0c");
   const scopes = new Set(Object.values(scene.entities).map((e) => e.attributes?.ownershipScope?.value).filter(Boolean));
   assert.deepEqual([...scopes].sort(), ["other-repo", "third-party", "this-repo"]);
   const keyringArrows = Object.values(scene.relations).filter((r) => r.profile === "archi@2" && r.type === "calls" && r.endpoints?.some((ep) => ep.target === "entity:svc-keyring"));

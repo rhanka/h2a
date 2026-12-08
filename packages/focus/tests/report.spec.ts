@@ -154,9 +154,9 @@ describe('explicit benchmark reports', () => {
     ]) { const d = fixture(); change(d); expect(check(d)).toBe(false); expect(validate(d).ok).toBe(false); }
     const frozen = [
       ['v1.0', '725bc07e7c6b6ad51a1f720cc9fb02649d8f31bc54e71c61c350fd20058c8852'],
-      ['v1', 'ce666588e36f1387818f1be6a2dd0f9b1285d6c1f7a18b695228eea8e2df2a16'],
+      ['v1', '89ae3950d02fd1b77585ba428c5fc500eb1663f802eef61bca7621d76c07c598'],
       ['v2.0', '1a8059e5264785cd15c74b7fcfc04cbe42c575203b4232af43819e094846f5a9'],
-      ['v2', 'd92066b86fe7345d00fd0c37013c254faa9e293ad5183e0124d4659f538fface'],
+      ['v2', '9895e96d476740b84a16baebc5e80410506e01431f488cdfef01acf05cad54d5'],
     ];
     for (const [version, digest] of frozen) {
       const bytes = readFileSync(new URL(`../schemas/decision-dossier-document.${version}.schema.json`, import.meta.url));

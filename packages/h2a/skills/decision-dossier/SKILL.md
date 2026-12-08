@@ -100,14 +100,17 @@ The owner penalised the 05/12 deliveries and added strict rules on 05/12 and 06/
   `completionCriterion` states a short verifiable exit condition (1 sentence within the active limit, ≤ 160 characters).
 - Put the first diagram before the first question. Place it first in `sections`
   or immediately after a single opening prose section.
-- Declare `sentropic:diagram-intent@1` (`contract: "engram-diagram-intents-1"`,
-  `purpose`, `justification`, optional `subjectRepos`) on diagram sections (strictly
-  validated whenever declared, required immediately on `archi@2`, and mandatory
-  on all sections once `0.22.x` ships). On `0.21.0`, show components,
-  architecture or deployment with a typed `archimate@2` view (`diagram-presentation@2`
-  with non-empty `kicker`+`subtitle`/`body` and `ds-layout-hints@2`); `generic@2`
-  boxes are refused in architecture intents, `generic@2` `legend`/`legend-key`
-  furniture excepted. Target
+- Declare the figure intent once in the section field `diagramIntent`
+  (`contract: "engram-diagram-intents-1"`, `purpose`, `justification`, optional
+  `subjectRepos`) on every diagram section, including reference sections.
+  The Mermaid header `%% sentropic:diagram-intent` and the scene extension
+  `sentropic:diagram-intent@1` are refused: the section field is the single
+  carrier. On `0.21.0`, show components, architecture or deployment with a typed
+  `archimate@2` view (`diagram-presentation@2` with non-empty
+  `kicker`+`subtitle`/`body` and `ds-layout-hints@2`); `archi@2` validates only
+  and the DS never sees it until a binding row exists; `generic@2` boxes are
+  refused in architecture intents, `generic@2` `legend`/`legend-key` furniture
+  excepted. Target
   architecture profile `engram:archi@2` (`profileRefs: ["archi@2", "generic@2"]`,
   pending `>= 0.22.x`) restricts boxes to repo-managed components only (zero
   steps, states, decisions, documents or actor actions; component reuse gets
@@ -195,8 +198,8 @@ Use **MCP tools only** for every Focus, artifact, review, and coordination step.
 
 | Profile (`scene.profileRefs`) | R6 `purpose` | Status | Use for | Rules |
 | --- | --- | --- | --- | --- |
-| `generic@2` legend only / `archimate@2` | *(0.21.0 active)* | **AVAILABLE** | Architecture via `archimate@2` (typed boxes) on `0.21.0`; `generic@2` zones/cards without an architecture intent | `generic@2` boxes are **REFUSED** in architecture intents (`legend`/`legend-key` furniture excepted); R6 card `origin {repo, path}` (repo & package on every card); R7 non-empty `kicker` + `subtitle` on every zone and `kicker` + `body` on every card. |
-| `archi@2` (+ `generic@2` legend) | `architecture-components`, `architecture-mixed-erd`, `architecture-deployment` | **PENDING L3 (`engram:archi@2` + `ds >= 0.22.x`)** | Target architecture, components, zones, deployment | Refused by `0.21.0`; activates at L3. R1–R5: boxes = repo-managed components only (`0` steps/actions/docs); reuse = `>= 2` data-flow arrows on `1` entity; `ownershipScope` + `managingRepo`/`vendorRef` + `lifecycle` + legend; `qualifiedPath` below `repo` rank; `dataPayload` on arrows (R8 default); 2 equal-width cards/row in 9:16. |
+| `generic@2` legend only / `archimate@2` | `architecture-components`, `architecture-mixed-erd`, `architecture-deployment` | **AVAILABLE** | Architecture via `archimate@2` (typed boxes) on `0.21.0`; `generic@2` zones/cards without an architecture intent | Architecture intents admit `archimate@2` or `archi@2`; `archimate@2` draws, `archi@2` validates only (the DS never sees it before it binds `archi@2`); `generic@2` boxes are **REFUSED** in architecture intents (`legend`/`legend-key` furniture excepted); R6 card `origin {repo, path}` (repo & package on every card); R7 non-empty `kicker` + `subtitle` on every zone and `kicker` + `body` on every card. |
+| `archi@2` (+ `generic@2` legend) | `architecture-components`, `architecture-mixed-erd`, `architecture-deployment` | **PENDING L3 (`engram:archi@2` + `ds >= 0.22.x`)** | Target architecture, components, zones, deployment | Not drawn by `0.21.0`; activates at L3 once a DS release binds `archi@2`. R1–R5: boxes = repo-managed components only (`0` steps/actions/docs); reuse = `>= 2` data-flow arrows on `1` entity; `ownershipScope` + `managingRepo`/`vendorRef` + `lifecycle` + legend; `qualifiedPath` below `repo` rank; `dataPayload` on arrows (R8 default); 2 equal-width cards/row in 9:16. |
 | `sequence@1` | `actor-sequence` | **AVAILABLE** | Actor-to-actor exchanges, lifelines, sync/async/return messages | Required for every actor-to-actor exchange; standalone without architecture; `0` `archi@2` boxes. |
 | `state@1` | `state-lifecycle` | **AVAILABLE** | Lifecycle / finite-state machines | Standalone without architecture; `0` `archi@2` boxes. |
 | `erd@1` | `data-model` | **AVAILABLE** | Entity-relationship / data models | Accepts `erd@1` scenes or Mermaid `erDiagram`; standalone; `0` `archi@2` boxes. |
@@ -204,7 +207,7 @@ Use **MCP tools only** for every Focus, artifact, review, and coordination step.
 | `dataflow@1` | `data-pipeline` | **AVAILABLE** | Data-flow pipelines | Standalone without architecture; `0` `archi@2` boxes. |
 | `generic@1` | *(legacy)* | **AVAILABLE (legacy)** | Ecosystem macros (`ecosystem:overview`) | Legacy macro compatibility only. |
 
-- **R6 editorial review (human/peer):** mechanical gates enforce `sentropic:diagram-intent@1` JCS/`fnv1a64` integrity and zero component boxes in non-architecture diagrams; peer review MUST also audit `justification` to confirm the chosen diagram family fits the decision subject.
+- **R6 editorial review (human/peer):** mechanical gates enforce the `diagramIntent` section field and zero component boxes in non-architecture diagrams; peer review MUST also audit `justification` to confirm the chosen diagram family fits the decision subject.
 
 #### Active `0.21.0` R7 `generic@2` scene example (compiling baseline until L3)
 
@@ -235,7 +238,9 @@ Use **MCP tools only** for every Focus, artifact, review, and coordination step.
 }
 ```
 
-#### Target `engram:archi@2` + `sentropic:diagram-intent@1` positive witness (pending L3, `ds >= 0.22.x`)
+#### Target `engram:archi@2` + section `diagramIntent` positive witness (pending L3, `ds >= 0.22.x`)
+
+The witness scene carries no intent extension, no Mermaid header: its section carries the intent once, `diagramIntent: { contract: "engram-diagram-intents-1", purpose: "architecture-components", justification: "Composants gérés par h2a, sentropic et un stockage objet tiers impliqués dans la vérification et la publication Focus.", subjectRepos: ["h2a"] }`. The scene is the validating `archi@2` target; until L3 the interim template draws the same figure with `archimate@2`.
 
 ```json
 {
@@ -262,7 +267,7 @@ Use **MCP tools only** for every Focus, artifact, review, and coordination step.
     "relation:df4": { "id": "relation:df4", "profile": "archi@2", "type": "accesses", "endpoints": [{ "role": "source", "target": "entity:svc-artifacts" }, { "role": "target", "target": "entity:store-s3" }], "attributes": { "lifecycle": { "kind": "enum", "value": "current" }, "mode": { "kind": "enum", "value": "write" }, "protocol": { "kind": "enum", "value": "s3" }, "dataPayload": { "kind": "text", "value": "archive immuable tar.zst" }, "label": { "kind": "text", "value": "écrit [s3] · archive immuable tar.zst" }, "evidence": { "kind": "collection", "items": [{ "kind": "text", "value": "packages/h2a/package.json" }] } } }
   },
   "ports": {}, "resources": {},
-  "extensions": [{ "namespace": "sentropic:diagram-intent", "schemaVersion": "1", "scope": { "kind": "document" }, "validation": "validated", "contentHash": "fnv1a64:f9b7fde50468cf0c", "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Composants gérés par h2a, sentropic et un stockage objet tiers impliqués dans la vérification et la publication Focus.\",\"purpose\":\"architecture-components\",\"subjectRepos\":[\"h2a\"]}" }]
+  "extensions": []
 }
 ```
 

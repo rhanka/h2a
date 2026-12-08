@@ -74,7 +74,7 @@ Penalty rules R1–R7 bind every dossier (`decision-dossier` skill):
 **R5** published artifacts use Focus publication (DS diagrams, selectable options, anchored comments);
 **R6** architecture cards name repo/package;
 **R7** Zones/cards carry non-empty `kicker` and `subtitle`/`body`.
-R6 intent `sentropic:diagram-intent@1`: declare it on every diagram. On `0.21.0` draw architecture with `generic@2`/`archimate@2`. Reserve `engram:archi@2` (`0` steps as boxes) for L3. Keep other diagrams free of component boxes. Map exchanges, lifecycle, data, pipelines, steps to `sequence@1`/`state@1`/`erd@1`/`dataflow@1`/`process@1` (never `process@1` for actors). Peer editorial review checks `justification`.
+R6 intent section `diagramIntent`: declare the section field diagramIntent on every diagram. On `0.21.0` draw architecture with `generic@2`/`archimate@2`. Reserve `engram:archi@2` (`0` steps as boxes) for L3. Keep other diagrams free of component boxes. Map exchanges, lifecycle, data, pipelines, steps to `sequence@1`/`state@1`/`erd@1`/`dataflow@1`/`process@1` (never `process@1` for actors). Peer editorial review checks `justification`.
 
 Refusals block output verbatim. **R10 full-viewport proof:** full-viewport screenshots at 360, 412, 1440 px. Cover light/dark, expanded/folded. Show `document.scrollingElement.scrollWidth <= window.innerWidth`, 2 equal-width cards per row in 9:16, zero clipping. Cards never record approval.
 Read `assets/native-questions.md`. Use the native question tool after a decision dossier with a diagram. If unavailable, leave the decision pending.

@@ -867,6 +867,872 @@ function checkEvidence(value, legacy) {
   }
 }
 
+// ../../focus/src/validation/diagram-intent.ts
+var DIAGRAM_INTENT_NAMESPACE = "sentropic:diagram-intent";
+var DIAGRAM_INTENT_CONTRACT = "engram-diagram-intents-1";
+var REPO_KEY_RE = /^[a-z0-9._-]+(?:\/[a-z0-9._-]+)?$/;
+var PAYLOAD_KEYS = /* @__PURE__ */ new Set(["contract", "purpose", "justification", "subjectRepos"]);
+var ARCHI2_REFUSED_ENTITY_TYPES = [
+  "application-event",
+  "application-function",
+  "application-interaction",
+  "application-process",
+  "application-service",
+  "business-event",
+  "business-function",
+  "business-interaction",
+  "business-process",
+  "business-service",
+  "capability",
+  "course-of-action",
+  "implementation-event",
+  "technology-event",
+  "technology-function",
+  "technology-interaction",
+  "technology-process",
+  "technology-service",
+  "value-stream",
+  "work-package"
+];
+var REFUSED_ENTITY_TYPES = { "archimate@2": ARCHI2_REFUSED_ENTITY_TYPES, "generic@2": [] };
+var REFUSED_RELATION_TYPES = /* @__PURE__ */ new Set(["triggering", "stepflow", "invokes", "triggers", "flow-sequence"]);
+var ARCHI_VIEW_EXTRA_ENTITY_TYPES = /* @__PURE__ */ new Set(["generic@2:legend", "generic@2:legend-key"]);
+var ARCHI_VIEW_PROFILES = ["archimate@2", "archi@2"];
+var pointerSegment = (segment) => `["${segment.replace(/~/g, "~0").replace(/\//g, "~1").replace(/"/g, '\\"')}"]`;
+var DIAGRAM_INTENTS = {
+  "architecture-components": { kind: "architecture", viewKind: "component", allowedProfiles: ["archi@2", "archimate@2"] },
+  "architecture-mixed-erd": { kind: "architecture", viewKind: "component", allowedProfiles: ["archi@2", "archimate@2", "erd@1", "archi2-erd-bridge@1"] },
+  "architecture-deployment": { kind: "architecture", viewKind: "deployment", allowedProfiles: ["archi@2", "archimate@2"] },
+  "process-flow": { kind: "non-architecture", viewKind: null, allowedProfiles: ["process@1", "bpmn@2"] },
+  "actor-sequence": { kind: "non-architecture", viewKind: null, allowedProfiles: ["sequence@1"] },
+  "state-lifecycle": { kind: "non-architecture", viewKind: null, allowedProfiles: ["state@1"] },
+  "data-model": { kind: "non-architecture", viewKind: null, allowedProfiles: ["erd@1"] },
+  "data-pipeline": { kind: "non-architecture", viewKind: null, allowedProfiles: ["dataflow@1"] }
+};
+var isObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var fail2 = (path, message) => ({ ok: false, issues: [{ path, code: "archi_intent_invalid", message }] });
+var DIAGRAM_INTENT_HELP = 'Every diagram section must declare diagramIntent { contract "engram-diagram-intents-1", purpose, justification, optional subjectRepos } with a purpose that states what the figure is: "process-flow" for a business process or workflow, "architecture-components" for application components ("architecture-deployment" for deployment, "architecture-mixed-erd" for components plus data), "actor-sequence", "state-lifecycle", "data-model" or "data-pipeline" for the other families, plus a 10..200 character "justification". The Mermaid header and the sentropic:diagram-intent scene extension are refused: the section field is the single carrier.';
+var missingIntentMessage = (where) => `Missing diagramIntent ${where}: declare the figure purpose in section.diagramIntent before anything else. ${DIAGRAM_INTENT_HELP}`;
+var passEmpty = { ok: true, intent: null, viewKind: null, isArchitecture: false };
+var fnv1a64Hex = (input) => {
+  let h = 0xcbf29ce484222325n;
+  for (const b of new TextEncoder().encode(input)) h = (h ^ BigInt(b)) * 0x100000001b3n & 0xffffffffffffffffn;
+  return `fnv1a64:${h.toString(16).padStart(16, "0")}`;
+};
+var recordBags = (scene) => [scene.entities, scene.relations, scene.ports];
+var hasDisallowedSceneProfile = (scene, allowed) => {
+  const refs = Array.isArray(scene.profileRefs) ? scene.profileRefs : [];
+  if (refs.length === 0 || refs.some((p) => typeof p !== "string" || !allowed.includes(p))) return true;
+  return recordBags(scene).some((bag) => isObj(bag) && Object.values(bag).some((r) => !isObj(r) || typeof r.profile !== "string" || !allowed.includes(r.profile)));
+};
+var hasTypedArchiSceneProfile = (scene) => {
+  const refs = Array.isArray(scene.profileRefs) ? scene.profileRefs : [];
+  if (!ARCHI_VIEW_PROFILES.some((p) => refs.includes(p))) return false;
+  const refused = (r) => !isObj(r) || typeof r.profile !== "string" || typeof r.type !== "string" || !ARCHI_VIEW_PROFILES.includes(r.profile) && !ARCHI_VIEW_EXTRA_ENTITY_TYPES.has(`${r.profile}:${r.type}`);
+  return !recordBags(scene).some((bag) => isObj(bag) && Object.values(bag).some(refused));
+};
+var hasArchi2Records = (section) => isObj(section.scene) && (Array.isArray(section.scene.profileRefs) && section.scene.profileRefs.includes("archi@2") || recordBags(section.scene).some((bag) => isObj(bag) && Object.values(bag).some((r) => isObj(r) && r.profile === "archi@2")));
+var SERVICE_TYPE_RE = /^(application|technology|business)-service$/;
+var stepBoxMessage = (label, type) => `"${label}" is a step/behaviour element ("${type}"), not a component. An architecture diagram shows components only: put the step on an arrow, or move it to a process diagram (intent purpose "process-flow").` + (SERVICE_TYPE_RE.test(type) ? ` A service is behaviour: use ${type.replace(/-service$/, "-component")} or ${type.replace(/-service$/, "-interface")} for the component that offers it.` : "");
+var stepBoxIssuesIn = (scene, path) => {
+  const out = [];
+  const bags = [["entities", scene.entities], ["relations", scene.relations]];
+  for (const [bagName, bag] of bags) {
+    if (!isObj(bag)) continue;
+    const refused = bagName === "entities" ? REFUSED_ENTITY_TYPES : null;
+    for (const [id, record2] of Object.entries(bag)) {
+      if (!isObj(record2) || typeof record2.profile !== "string" || typeof record2.type !== "string") continue;
+      const isStepBox = refused !== null && (refused[record2.profile] ?? []).includes(record2.type);
+      const isStepEdge = refused === null && REFUSED_RELATION_TYPES.has(record2.type.toLowerCase());
+      if (!isStepBox && !isStepEdge) continue;
+      const attributes = isObj(record2.attributes) ? record2.attributes : {};
+      const nameAttr = isObj(attributes.name) ? attributes.name.value : void 0;
+      out.push({
+        path: `${path}.scene.${bagName}${pointerSegment(id)}`,
+        code: isStepBox ? "archi2-foreign-record-disallowed" : "archi2-edge-class-disallowed",
+        message: stepBoxMessage(typeof nameAttr === "string" ? nameAttr : id, record2.type),
+        subjectRef: id
+      });
+    }
+  }
+  return out.sort((a, b) => a.path === b.path ? a.code.localeCompare(b.code) : a.path.localeCompare(b.path));
+};
+var validateDiagramIntent = (section, path, options = {}) => {
+  const req = options.requireIntent ?? true;
+  const intentPath = `${path}.diagramIntent`;
+  const stray = (where) => `Refused ${where}: the figure intent has exactly one carrier, the section field section.diagramIntent. Remove it and declare "diagramIntent" on the section.`;
+  if (isObj(section.scene) && Array.isArray(section.scene.extensions) && section.scene.extensions.some((e) => isObj(e) && e.namespace === DIAGRAM_INTENT_NAMESPACE)) return fail2(`${path}.scene.extensions`, stray("scene extension sentropic:diagram-intent@1"));
+  if (section.syntax === "mermaid" && typeof section.source === "string" && /^%%\s*sentropic:diagram-intent\s+/.test(section.source.split(/\r?\n/, 1)[0] ?? "")) return fail2(`${path}.source`, stray("Mermaid header"));
+  const parsed = section.diagramIntent;
+  if (parsed === void 0) return req ? fail2(intentPath, missingIntentMessage("in the section")) : passEmpty;
+  if (!isObj(parsed) || Object.keys(parsed).some((k) => !PAYLOAD_KEYS.has(k))) return fail2(intentPath, "Invalid diagramIntent payload keys.");
+  const { contract, purpose, justification, subjectRepos } = parsed;
+  if (contract !== DIAGRAM_INTENT_CONTRACT || typeof purpose !== "string" || !Object.hasOwn(DIAGRAM_INTENTS, purpose)) return fail2(intentPath, "Unknown diagram intent contract or purpose.");
+  if (typeof justification !== "string" || justification.normalize("NFC") !== justification || justification.trim().length < 10 || justification.trim().length > 200) return fail2(intentPath, "Diagram intent justification must be 10..200 NFC chars.");
+  if (subjectRepos !== void 0 && (!Array.isArray(subjectRepos) || subjectRepos.some((r) => typeof r !== "string" || r.normalize("NFC") !== r || r.length > 80 || !REPO_KEY_RE.test(r)))) return fail2(intentPath, "Invalid subjectRepos in diagram intent.");
+  const spec = DIAGRAM_INTENTS[purpose];
+  if (spec.kind === "architecture") {
+    if (!isObj(section.scene)) return fail2(path, `Architecture intent "${purpose}" requires an embedded scene.`);
+    const stepBoxIssues = stepBoxIssuesIn(section.scene, path);
+    if (stepBoxIssues.length > 0) return { ok: false, issues: stepBoxIssues };
+    if (!hasTypedArchiSceneProfile(section.scene)) {
+      return fail2(`${path}.scene`, `Architecture intent "${purpose}" requires a typed architecture profile (archimate@2 or archi@2) and forbids disallowed profiles.`);
+    }
+  } else if (isObj(section.scene)) {
+    if (hasDisallowedSceneProfile(section.scene, spec.allowedProfiles) || hasArchi2Records(section)) {
+      return fail2(`${path}.scene`, `Non-architecture intent "${purpose}" forbids disallowed profiles and archi@2 records.`);
+    }
+  }
+  return { ok: true, intent: parsed, viewKind: spec.viewKind, isArchitecture: spec.kind === "architecture" };
+};
+
+// ../../focus/src/validation/index.ts
+var DOSSIER_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:1.0.0";
+var DOSSIER_SCHEMA_VERSION = "1.0.0";
+var DOSSIER_V2_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:2.0.0";
+var DOSSIER_V1_1_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:1.1.0";
+var DOSSIER_V2_1_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:2.1.0";
+var DOSSIER_V1_2_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:1.2.0";
+var DOSSIER_V2_2_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:2.2.0";
+var REPORT_V1_1_SCHEMA_ID = "urn:sentropic:focus:ReportDocument:1.1.0";
+var DecisionDossierValidationError = class extends Error {
+  issues;
+  constructor(issues) {
+    super(
+      `invalid DecisionDossierDocument: ${issues.map((issue2) => `${issue2.path} ${issue2.code}: ${issue2.message}`).join("; ")}`
+    );
+    this.name = "DecisionDossierValidationError";
+    this.issues = issues;
+  }
+};
+var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+var issue = (path, code, message) => ({
+  path,
+  code,
+  message
+});
+var checkClosedObject = (value, path, allowed, required, stringKeys, issues) => {
+  if (!isRecord(value)) {
+    issues.push(issue(path, "invalid_type", "expected an object"));
+    return void 0;
+  }
+  const allowedSet = new Set(allowed);
+  for (const key of Object.keys(value)) {
+    if (!allowedSet.has(key)) {
+      issues.push(issue(`${path}.${key}`, "unknown_field", "field not in the closed schema"));
+    }
+  }
+  for (const key of required) {
+    if (value[key] === void 0) {
+      issues.push(issue(`${path}.${key}`, "missing_field", "required field is missing"));
+    }
+  }
+  for (const key of stringKeys) {
+    if (value[key] !== void 0 && typeof value[key] !== "string") {
+      issues.push(issue(`${path}.${key}`, "invalid_type", "expected a string"));
+    }
+  }
+  return value;
+};
+var checkEnum = (value, path, allowed, issues) => {
+  if (typeof value !== "string" || !allowed.includes(value)) {
+    issues.push(
+      issue(path, "invalid_enum", `expected one of: ${allowed.join(" | ")}`)
+    );
+  }
+};
+var TOP_REQUIRED = [
+  "ref",
+  "subject",
+  "title",
+  "hash",
+  "cursor",
+  "sections",
+  "interactions",
+  "provenance",
+  "amendmentTrace"
+];
+var TOP_STRINGS = ["ref", "subject", "title", "hash", "cursor"];
+var TOP_ALLOWED = [...TOP_REQUIRED, "readability"];
+var checkOptionNode = (value, path, issues) => {
+  const start = issues.length;
+  const node = checkClosedObject(
+    value,
+    path,
+    ["kind", "id", "targetRef", "label", "body", "annotation", "annotationComment", "consequence"],
+    ["kind", "id", "targetRef", "label", "annotation"],
+    ["id", "targetRef", "label", "body", "annotationComment", "consequence"],
+    issues
+  );
+  if (node === void 0) return void 0;
+  if (node["kind"] !== "option") {
+    issues.push(issue(`${path}.kind`, "invalid_discriminator", 'expected "option"'));
+  }
+  checkEnum(node["annotation"], `${path}.annotation`, ["none", "accept", "reject", "comment"], issues);
+  if (issues.length !== start) return void 0;
+  return {
+    kind: "option",
+    id: node["id"],
+    targetRef: node["targetRef"],
+    label: node["label"],
+    ...typeof node["body"] === "string" ? { body: node["body"] } : {},
+    annotation: node["annotation"],
+    ...typeof node["annotationComment"] === "string" ? { annotationComment: node["annotationComment"] } : {},
+    ...typeof node["consequence"] === "string" ? { consequence: node["consequence"] } : {}
+  };
+};
+var checkAmendmentStep = (value, path, issues) => {
+  const start = issues.length;
+  const step = checkClosedObject(
+    value,
+    path,
+    ["at", "author", "summary"],
+    ["at", "author", "summary"],
+    ["at", "author", "summary"],
+    issues
+  );
+  if (step === void 0 || issues.length !== start) return void 0;
+  return { at: step["at"], author: step["author"], summary: step["summary"] };
+};
+var SOURCE_REF_PATTERN = /^[A-Za-z][A-Za-z0-9+.-]*:\S+$/;
+var RENDER_COMPONENT_PATTERN = /^[A-Za-z][A-Za-z0-9-]*$/;
+var checkNonBlank = (value, path, issues) => {
+  if (typeof value === "string" && value.trim().length === 0) {
+    issues.push(issue(path, "invalid_type", "expected a non-blank string"));
+  }
+};
+var checkSectionInput = (value, path, issues) => {
+  const start = issues.length;
+  const input = checkClosedObject(
+    value,
+    path,
+    ["ref", "kind", "label"],
+    ["ref", "kind"],
+    ["ref", "kind", "label"],
+    issues
+  );
+  if (input === void 0) return void 0;
+  checkNonBlank(input["ref"], `${path}.ref`, issues);
+  checkNonBlank(input["kind"], `${path}.kind`, issues);
+  checkNonBlank(input["label"], `${path}.label`, issues);
+  if (issues.length !== start) return void 0;
+  return {
+    ref: input["ref"],
+    kind: input["kind"],
+    ...typeof input["label"] === "string" ? { label: input["label"] } : {}
+  };
+};
+var checkSectionInputs = (value, path, issues) => {
+  if (value === void 0) return void 0;
+  if (!Array.isArray(value)) {
+    issues.push(issue(path, "invalid_type", "expected an array"));
+    return void 0;
+  }
+  const inputs = [];
+  value.forEach((entry, index) => {
+    const checked = checkSectionInput(entry, `${path}[${index}]`, issues);
+    if (checked !== void 0) inputs.push(checked);
+  });
+  return inputs;
+};
+var checkSectionNode = (value, path, issues) => {
+  if (!isRecord(value)) {
+    issues.push(issue(path, "invalid_type", "expected an object"));
+    return void 0;
+  }
+  const kind = value["kind"];
+  if (kind !== "prose" && kind !== "question" && kind !== "optionSet" && kind !== "outcome" && kind !== "amendmentTrace" && kind !== "diagram") {
+    issues.push(
+      issue(
+        `${path}.kind`,
+        typeof kind === "undefined" ? "missing_field" : "unknown_node_kind",
+        `unknown section kind ${typeof kind === "string" ? `"${kind}"` : " discriminant"}`
+      )
+    );
+    return void 0;
+  }
+  const start = issues.length;
+  switch (kind) {
+    case "prose": {
+      const node = checkClosedObject(
+        value,
+        path,
+        ["kind", "id", "targetRef", "markdown", "questionId", "inputs", "completionCriterion"],
+        ["kind", "id", "targetRef", "markdown"],
+        ["id", "targetRef", "markdown", "questionId", "completionCriterion"],
+        issues
+      );
+      if (node === void 0) return void 0;
+      const inputs = checkSectionInputs(node["inputs"], `${path}.inputs`, issues);
+      checkNonBlank(node["completionCriterion"], `${path}.completionCriterion`, issues);
+      if (issues.length !== start) return void 0;
+      return {
+        kind: "prose",
+        id: node["id"],
+        targetRef: node["targetRef"],
+        markdown: node["markdown"],
+        ...typeof node["questionId"] === "string" ? { questionId: node["questionId"] } : {},
+        ...inputs !== void 0 ? { inputs } : {},
+        ...typeof node["completionCriterion"] === "string" ? { completionCriterion: node["completionCriterion"] } : {}
+      };
+    }
+    case "question": {
+      const node = checkClosedObject(
+        value,
+        path,
+        ["kind", "id", "targetRef", "question", "recommendedAnswer", "answer", "state", "context", "readingTimeMinutes", "recommendedOptionId", "inputs", "completionCriterion"],
+        ["kind", "id", "targetRef", "question", "state"],
+        ["id", "targetRef", "question", "recommendedAnswer", "answer", "context", "recommendedOptionId", "completionCriterion"],
+        issues
+      );
+      if (node === void 0) return void 0;
+      checkEnum(node["state"], `${path}.state`, ["open", "answered", "validated"], issues);
+      if (node["readingTimeMinutes"] !== void 0 && (typeof node["readingTimeMinutes"] !== "number" || !Number.isFinite(node["readingTimeMinutes"]))) {
+        issues.push(issue(`${path}.readingTimeMinutes`, "invalid_type", "expected a finite number"));
+      }
+      const inputs = checkSectionInputs(node["inputs"], `${path}.inputs`, issues);
+      checkNonBlank(node["completionCriterion"], `${path}.completionCriterion`, issues);
+      if (issues.length !== start) return void 0;
+      return {
+        kind: "question",
+        id: node["id"],
+        targetRef: node["targetRef"],
+        question: node["question"],
+        ...typeof node["recommendedAnswer"] === "string" ? { recommendedAnswer: node["recommendedAnswer"] } : {},
+        ...typeof node["answer"] === "string" ? { answer: node["answer"] } : {},
+        state: node["state"],
+        ...typeof node["context"] === "string" ? { context: node["context"] } : {},
+        ...typeof node["recommendedOptionId"] === "string" ? { recommendedOptionId: node["recommendedOptionId"] } : {},
+        ...typeof node["readingTimeMinutes"] === "number" ? { readingTimeMinutes: node["readingTimeMinutes"] } : {},
+        ...inputs !== void 0 ? { inputs } : {},
+        ...typeof node["completionCriterion"] === "string" ? { completionCriterion: node["completionCriterion"] } : {}
+      };
+    }
+    case "optionSet": {
+      const node = checkClosedObject(
+        value,
+        path,
+        ["kind", "id", "targetRef", "title", "options", "questionId"],
+        ["kind", "id", "targetRef", "options"],
+        ["id", "targetRef", "title", "questionId"],
+        issues
+      );
+      if (node === void 0) return void 0;
+      const options = [];
+      if (!Array.isArray(node["options"])) {
+        issues.push(issue(`${path}.options`, "invalid_type", "expected an array"));
+      } else {
+        node["options"].forEach((option, index) => {
+          const checked = checkOptionNode(option, `${path}.options[${index}]`, issues);
+          if (checked !== void 0) options.push(checked);
+        });
+      }
+      if (issues.length !== start) return void 0;
+      return {
+        kind: "optionSet",
+        id: node["id"],
+        targetRef: node["targetRef"],
+        ...typeof node["title"] === "string" ? { title: node["title"] } : {},
+        options,
+        ...typeof node["questionId"] === "string" ? { questionId: node["questionId"] } : {}
+      };
+    }
+    case "outcome": {
+      const node = checkClosedObject(
+        value,
+        path,
+        ["kind", "id", "targetRef", "modality", "statement", "questionId"],
+        ["kind", "id", "targetRef", "modality", "statement"],
+        ["id", "targetRef", "statement", "questionId"],
+        issues
+      );
+      if (node === void 0) return void 0;
+      checkEnum(node["modality"], `${path}.modality`, ["decision", "orientation", "amendment", "comment"], issues);
+      if (issues.length !== start) return void 0;
+      return {
+        kind: "outcome",
+        id: node["id"],
+        targetRef: node["targetRef"],
+        modality: node["modality"],
+        statement: node["statement"],
+        ...typeof node["questionId"] === "string" ? { questionId: node["questionId"] } : {}
+      };
+    }
+    case "amendmentTrace": {
+      const node = checkClosedObject(
+        value,
+        path,
+        ["kind", "id", "targetRef", "steps"],
+        ["kind", "id", "targetRef", "steps"],
+        ["id", "targetRef"],
+        issues
+      );
+      if (node === void 0) return void 0;
+      const steps = [];
+      if (!Array.isArray(node["steps"])) {
+        issues.push(issue(`${path}.steps`, "invalid_type", "expected an array"));
+      } else {
+        node["steps"].forEach((step, index) => {
+          const checked = checkAmendmentStep(step, `${path}.steps[${index}]`, issues);
+          if (checked !== void 0) steps.push(checked);
+        });
+      }
+      if (issues.length !== start) return void 0;
+      return {
+        kind: "amendmentTrace",
+        id: node["id"],
+        targetRef: node["targetRef"],
+        steps
+      };
+    }
+    case "diagram": {
+      if (Object.hasOwn(value, "diagramType")) {
+        issues.push(issue(
+          `${path}.diagramType`,
+          "unknown_field",
+          "diagramType was removed; remove the field and declare the diagram-core profile in scene.profileRefs"
+        ));
+        return void 0;
+      }
+      const node = checkClosedObject(
+        value,
+        path,
+        ["kind", "id", "targetRef", "syntax", "source", "sourceRef", "renderComponent", "alt", "scene", "diagramIntent"],
+        ["kind", "id", "targetRef", "alt"],
+        ["id", "targetRef", "source", "sourceRef", "renderComponent", "alt"],
+        issues
+      );
+      if (node === void 0) return void 0;
+      checkNonBlank(node["alt"], `${path}.alt`, issues);
+      const hasSource = node["source"] !== void 0;
+      const hasSourceRef = node["sourceRef"] !== void 0;
+      const hasSyntax = node["syntax"] !== void 0;
+      const hasRenderComponent = node["renderComponent"] !== void 0;
+      const hasScene = node["scene"] !== void 0;
+      if (hasSource) {
+        checkNonBlank(node["source"], `${path}.source`, issues);
+      }
+      if (hasSyntax) {
+        checkEnum(node["syntax"], `${path}.syntax`, ["mermaid", "plantuml"], issues);
+      }
+      if (hasSourceRef && typeof node["sourceRef"] === "string" && !SOURCE_REF_PATTERN.test(node["sourceRef"])) {
+        issues.push(issue(`${path}.sourceRef`, "invalid_type", "expected a URI-like <scheme>:<opaque-id> reference"));
+      }
+      if (hasRenderComponent && typeof node["renderComponent"] === "string" && !RENDER_COMPONENT_PATTERN.test(node["renderComponent"])) {
+        issues.push(issue(`${path}.renderComponent`, "invalid_type", "expected a component identifier matching /^[A-Za-z][A-Za-z0-9-]*$/"));
+      }
+      if (hasScene && !isRecord(node["scene"])) {
+        issues.push(issue(`${path}.scene`, "invalid_type", "expected a diagram-core SemanticDocument object"));
+      }
+      if (node["diagramIntent"] !== void 0 && !isRecord(node["diagramIntent"])) {
+        issues.push(issue(`${path}.diagramIntent`, "invalid_type", "expected a diagramIntent object"));
+      }
+      if (!hasSource && !hasSourceRef) {
+        issues.push(issue(path, "diagram_source_missing", "diagram requires either inline (syntax + source) or reference (sourceRef + renderComponent)"));
+        if (hasSyntax || hasRenderComponent) {
+          issues.push(issue(path, "diagram_source_conflict", "syntax requires source and renderComponent requires sourceRef"));
+        }
+      } else if (hasSource && hasSourceRef) {
+        issues.push(issue(path, "diagram_source_conflict", "diagram cannot mix inline source and reference sourceRef"));
+      } else if (hasSource) {
+        if (!hasSyntax) {
+          issues.push(issue(`${path}.syntax`, "diagram_source_conflict", "inline diagram source requires syntax"));
+        }
+        if (hasRenderComponent) {
+          issues.push(issue(`${path}.renderComponent`, "diagram_source_conflict", "inline diagram cannot declare renderComponent"));
+        }
+      } else {
+        if (!hasRenderComponent) {
+          issues.push(issue(`${path}.renderComponent`, "diagram_source_conflict", "reference diagram sourceRef requires renderComponent"));
+        }
+        if (hasSyntax) {
+          issues.push(issue(`${path}.syntax`, "diagram_source_conflict", "reference diagram cannot declare syntax"));
+        }
+        if (hasScene) {
+          issues.push(issue(`${path}.scene`, "diagram_source_conflict", "reference diagram cannot carry an inline scene"));
+        }
+      }
+      if (issues.length !== start) return void 0;
+      if (hasSource) {
+        return {
+          kind: "diagram",
+          id: node["id"],
+          targetRef: node["targetRef"],
+          syntax: node["syntax"],
+          source: node["source"],
+          alt: node["alt"],
+          ...hasScene ? { scene: node["scene"] } : {},
+          ...node["diagramIntent"] !== void 0 ? { diagramIntent: node["diagramIntent"] } : {}
+        };
+      }
+      return {
+        kind: "diagram",
+        id: node["id"],
+        targetRef: node["targetRef"],
+        sourceRef: node["sourceRef"],
+        renderComponent: node["renderComponent"],
+        alt: node["alt"],
+        ...node["diagramIntent"] !== void 0 ? { diagramIntent: node["diagramIntent"] } : {}
+      };
+    }
+  }
+};
+var checkInteraction = (value, path, issues) => {
+  const start = issues.length;
+  const affordance = checkClosedObject(
+    value,
+    path,
+    ["name", "targetRef", "label", "enabled"],
+    ["name", "targetRef", "label", "enabled"],
+    ["name", "targetRef", "label"],
+    issues
+  );
+  if (affordance === void 0) return void 0;
+  if (affordance["enabled"] !== false) {
+    issues.push(
+      issue(`${path}.enabled`, "enabled_action", "snapshot interactions must stay disabled (enabled:false)")
+    );
+  }
+  if (issues.length !== start) return void 0;
+  return {
+    name: affordance["name"],
+    targetRef: affordance["targetRef"],
+    label: affordance["label"],
+    enabled: false
+  };
+};
+var checkGlossaryEntry = (value, path, issues) => {
+  const start = issues.length;
+  const entry = checkClosedObject(
+    value,
+    path,
+    ["term", "definition"],
+    ["term", "definition"],
+    ["term", "definition"],
+    issues
+  );
+  if (entry === void 0 || issues.length !== start) return void 0;
+  return { term: entry["term"], definition: entry["definition"] };
+};
+var checkReadability = (value, path, issues) => {
+  const start = issues.length;
+  const block = checkClosedObject(
+    value,
+    path,
+    ["ownerRequestQuote", "noOwnerRequest", "stakes", "stakesLevel", "readingBudgetMinutes", "glossary"],
+    [],
+    ["ownerRequestQuote", "stakes"],
+    issues
+  );
+  if (block === void 0) return void 0;
+  if (block["stakesLevel"] !== void 0) {
+    checkEnum(block["stakesLevel"], `${path}.stakesLevel`, ["low", "medium", "high"], issues);
+  }
+  if (block["noOwnerRequest"] !== void 0 && typeof block["noOwnerRequest"] !== "boolean") {
+    issues.push(issue(`${path}.noOwnerRequest`, "invalid_type", "expected a boolean"));
+  }
+  if (block["readingBudgetMinutes"] !== void 0 && (typeof block["readingBudgetMinutes"] !== "number" || !Number.isFinite(block["readingBudgetMinutes"]))) {
+    issues.push(issue(`${path}.readingBudgetMinutes`, "invalid_type", "expected a finite number"));
+  }
+  let glossary;
+  if (block["glossary"] !== void 0) {
+    glossary = [];
+    if (!Array.isArray(block["glossary"])) {
+      issues.push(issue(`${path}.glossary`, "invalid_type", "expected an array"));
+    } else {
+      block["glossary"].forEach((entry, index) => {
+        const checked = checkGlossaryEntry(entry, `${path}.glossary[${index}]`, issues);
+        if (checked !== void 0) glossary.push(checked);
+      });
+    }
+  }
+  if (issues.length !== start) return void 0;
+  return {
+    ...typeof block["ownerRequestQuote"] === "string" ? { ownerRequestQuote: block["ownerRequestQuote"] } : {},
+    ...typeof block["noOwnerRequest"] === "boolean" ? { noOwnerRequest: block["noOwnerRequest"] } : {},
+    ...typeof block["stakes"] === "string" ? { stakes: block["stakes"] } : {},
+    ...block["stakesLevel"] !== void 0 ? { stakesLevel: block["stakesLevel"] } : {},
+    ...typeof block["readingBudgetMinutes"] === "number" ? { readingBudgetMinutes: block["readingBudgetMinutes"] } : {},
+    ...glossary !== void 0 ? { glossary } : {}
+  };
+};
+var validateLegacyStructure = (value) => {
+  const issues = [];
+  const doc = checkClosedObject(value, "$", [...TOP_ALLOWED], [...TOP_REQUIRED], [...TOP_STRINGS], issues);
+  if (doc === void 0) return { ok: false, issues };
+  const sections = [];
+  if (!Array.isArray(doc["sections"])) {
+    issues.push(issue("$.sections", "invalid_type", "expected an array"));
+  } else {
+    doc["sections"].forEach((section, index) => {
+      const checked = checkSectionNode(section, `$.sections[${index}]`, issues);
+      if (checked !== void 0) sections.push(checked);
+    });
+  }
+  const interactions = [];
+  if (!Array.isArray(doc["interactions"])) {
+    issues.push(issue("$.interactions", "invalid_type", "expected an array"));
+  } else {
+    doc["interactions"].forEach((interaction, index) => {
+      const checked = checkInteraction(interaction, `$.interactions[${index}]`, issues);
+      if (checked !== void 0) interactions.push(checked);
+    });
+  }
+  let provenance;
+  const rawProvenance = checkClosedObject(
+    doc["provenance"],
+    "$.provenance",
+    ["source", "readAt", "comprehensionEvidence"],
+    ["source", "readAt"],
+    ["source", "readAt"],
+    issues
+  );
+  if (rawProvenance !== void 0) {
+    let evidence;
+    if (rawProvenance["comprehensionEvidence"] !== void 0) {
+      const evidenceStart = issues.length;
+      const rawEvidence = checkClosedObject(
+        rawProvenance["comprehensionEvidence"],
+        "$.provenance.comprehensionEvidence",
+        ["subject", "dossierHash", "signature"],
+        ["subject", "dossierHash"],
+        ["subject", "dossierHash", "signature"],
+        issues
+      );
+      if (rawEvidence !== void 0 && issues.length === evidenceStart) {
+        evidence = {
+          subject: rawEvidence["subject"],
+          dossierHash: rawEvidence["dossierHash"],
+          ...typeof rawEvidence["signature"] === "string" ? { signature: rawEvidence["signature"] } : {}
+        };
+      }
+    }
+    provenance = {
+      source: rawProvenance["source"],
+      readAt: rawProvenance["readAt"],
+      ...evidence !== void 0 ? { comprehensionEvidence: evidence } : {}
+    };
+  }
+  const amendmentTrace = [];
+  if (!Array.isArray(doc["amendmentTrace"])) {
+    issues.push(issue("$.amendmentTrace", "invalid_type", "expected an array"));
+  } else {
+    doc["amendmentTrace"].forEach((step, index) => {
+      const checked = checkAmendmentStep(step, `$.amendmentTrace[${index}]`, issues);
+      if (checked !== void 0) amendmentTrace.push(checked);
+    });
+  }
+  let readability;
+  if (doc["readability"] !== void 0) {
+    readability = checkReadability(doc["readability"], "$.readability", issues);
+  }
+  if (issues.length > 0 || provenance === void 0 || doc["readability"] !== void 0 && readability === void 0) {
+    return { ok: false, issues };
+  }
+  if (typeof doc["ref"] !== "string" || typeof doc["subject"] !== "string" || typeof doc["title"] !== "string" || typeof doc["hash"] !== "string" || typeof doc["cursor"] !== "string") {
+    return { ok: false, issues };
+  }
+  return {
+    ok: true,
+    value: {
+      ref: doc["ref"],
+      subject: doc["subject"],
+      title: doc["title"],
+      hash: doc["hash"],
+      cursor: doc["cursor"],
+      sections,
+      interactions,
+      provenance,
+      amendmentTrace,
+      ...readability !== void 0 ? { readability } : {}
+    }
+  };
+};
+var validateDecisionDossierStructure = (value) => {
+  if (isRecord(value) && Object.hasOwn(value, "schemaVersion")) {
+    if (value.schemaVersion !== 2) return { ok: false, issues: [issue("$.schemaVersion", "unsupported_version", "Supported explicit version: 2; omit schemaVersion for legacy v1")] };
+    return checkEvidence(value, validateLegacyStructure);
+  }
+  return validateLegacyStructure(value);
+};
+var checkDecisionDossierDiagrams = (sections, issues) => {
+  const firstDiagram = sections.findIndex((section) => section.kind === "diagram");
+  if (firstDiagram === -1) return;
+  if (firstDiagram !== 0 && !(firstDiagram === 1 && sections[0]?.kind === "prose")) {
+    issues.push(issue(
+      `$.sections[${firstDiagram}]`,
+      "diagram_placement",
+      "Place the first diagram before the first question, either as the first section or immediately after a single opening prose section."
+    ));
+  }
+};
+var checkDiagramIntents = (sections, issues) => {
+  sections.forEach((section, index) => {
+    if (section.kind !== "diagram") return;
+    const intent = validateDiagramIntent(section, `$.sections[${index}]`, { requireIntent: true });
+    if (!intent.ok) issues.push(...intent.issues);
+  });
+};
+var validateDocumentSemantics = (doc, kind) => {
+  const issues = [];
+  if (kind === "decision") checkDecisionDossierDiagrams(doc.sections, issues);
+  checkDiagramIntents(doc.sections, issues);
+  const seen = /* @__PURE__ */ new Map();
+  const registerId = (id, path) => {
+    const first = seen.get(id);
+    if (first !== void 0) {
+      issues.push(issue(path, "duplicate_id", `node id "${id}" already used at ${first}`));
+    } else {
+      seen.set(id, path);
+    }
+  };
+  doc.sections.forEach((section, index) => {
+    const path = `$.sections[${index}]`;
+    registerId(section.id, `${path}.id`);
+    if (section.kind === "optionSet") {
+      section.options.forEach((option, optionIndex) => {
+        registerId(option.id, `${path}.options[${optionIndex}].id`);
+      });
+    }
+  });
+  const questionIds = new Set(
+    doc.sections.filter((s) => s.kind === "question").map((q) => q.id)
+  );
+  const seenInputsByQuestion = /* @__PURE__ */ new Map();
+  doc.sections.forEach((section, index) => {
+    if (section.kind !== "prose" && section.kind !== "question") return;
+    if (!section.inputs?.length) return;
+    const path = `$.sections[${index}]`;
+    const localSeen = /* @__PURE__ */ new Map();
+    const groupKey = section.kind === "question" ? section.id : section.questionId !== void 0 && questionIds.has(section.questionId) ? section.questionId : void 0;
+    let groupSeen = groupKey !== void 0 ? seenInputsByQuestion.get(groupKey) : void 0;
+    if (groupKey !== void 0 && groupSeen === void 0) {
+      groupSeen = /* @__PURE__ */ new Map();
+      seenInputsByQuestion.set(groupKey, groupSeen);
+    }
+    section.inputs.forEach((inp, inputIndex) => {
+      const inputPath = `${path}.inputs[${inputIndex}].ref`;
+      const prevLocal = localSeen.get(inp.ref);
+      if (prevLocal !== void 0) {
+        issues.push(
+          issue(
+            inputPath,
+            "duplicate_input_ref",
+            `input ref "${inp.ref}" already declared at ${prevLocal}`
+          )
+        );
+        return;
+      }
+      localSeen.set(inp.ref, inputPath);
+      if (groupSeen !== void 0) {
+        const prevGroup = groupSeen.get(inp.ref);
+        if (prevGroup !== void 0) {
+          issues.push(
+            issue(
+              inputPath,
+              "duplicate_input_ref",
+              `input ref "${inp.ref}" already declared on linked section at ${prevGroup}`
+            )
+          );
+          return;
+        }
+        groupSeen.set(inp.ref, inputPath);
+      }
+    });
+  });
+  const resolvable = /* @__PURE__ */ new Set([doc.ref]);
+  for (const section of doc.sections) {
+    resolvable.add(section.id);
+    resolvable.add(section.targetRef);
+    if (section.kind === "optionSet") {
+      for (const option of section.options) {
+        resolvable.add(option.id);
+        resolvable.add(option.targetRef);
+      }
+    }
+  }
+  doc.interactions.forEach((interaction, index) => {
+    if (!resolvable.has(interaction.targetRef)) {
+      issues.push(
+        issue(
+          `$.interactions[${index}].targetRef`,
+          "unresolved_target",
+          `interaction target "${interaction.targetRef}" resolves to no node`
+        )
+      );
+    }
+  });
+  const evidence = doc.provenance.comprehensionEvidence;
+  if (evidence !== void 0 && evidence.dossierHash !== doc.hash) {
+    issues.push(
+      issue(
+        "$.provenance.comprehensionEvidence.dossierHash",
+        "evidence_mismatch",
+        "comprehension evidence does not match the snapshot hash"
+      )
+    );
+  }
+  return issues;
+};
+var validateDecisionDossierSemantics = (doc) => validateDocumentSemantics(doc, "decision");
+var validateDocument = (value, kind) => {
+  const structural = validateDecisionDossierStructure(value);
+  if (!structural.ok) return structural;
+  const semantic = validateDocumentSemantics(structural.value, kind);
+  if (semantic.length > 0) return { ok: false, issues: semantic };
+  return structural;
+};
+var validateDecisionDossierDocument = (value) => validateDocument(value, "decision");
+var assertDecisionDossierDocument = (value) => {
+  const result = validateDecisionDossierDocument(value);
+  if (!result.ok) throw new DecisionDossierValidationError(result.issues);
+  return result.value;
+};
+var validateDecisionDossierForPresentation = (value, options) => {
+  const result = validateDecisionDossierDocument(value);
+  if (!result.ok) return result;
+  const issues = validateDecisionDossierReadability(result.value, options);
+  return issues.length > 0 ? { ok: false, issues } : result;
+};
+var assertDecisionDossierForPresentation = (value, options) => {
+  const result = validateDecisionDossierForPresentation(value, options);
+  if (!result.ok) throw new DecisionDossierValidationError(result.issues);
+  return result.value;
+};
+var REPORT_SCHEMA_ID = "urn:sentropic:focus:ReportDocument:1.0.0";
+var validateFocusDocument = (value) => {
+  if (!isRecord(value) || value.kind !== "report") return validateDecisionDossierDocument(value);
+  if (value.schemaVersion !== 2) return { ok: false, issues: [issue("$.schemaVersion", "unsupported_version", "Reports require the evidence envelope schemaVersion: 2.")] };
+  const { kind: _kind, ...base } = value;
+  const result = validateDocument(base, "report");
+  if (!result.ok) return result;
+  const issues = [];
+  result.value.sections.forEach((section, i) => {
+    if (!["prose", "diagram", "amendmentTrace"].includes(section.kind) || "questionId" in section) {
+      issues.push(issue("$.sections[" + i + "]", "report_decision_content", "Reports cannot contain questions, choices, outcomes or question references."));
+    }
+  });
+  if (result.value.interactions.length) issues.push(issue("$.interactions", "report_interactions", "Reports have no decision interactions."));
+  if (issues.length) return { ok: false, issues };
+  return { ok: true, value: { ...result.value, kind: "report" } };
+};
+var assertFocusDocument = (value) => {
+  const result = validateFocusDocument(value);
+  if (!result.ok) throw new DecisionDossierValidationError(result.issues);
+  return result.value;
+};
+var validateFocusForPresentation = (value, options) => {
+  const result = validateFocusDocument(value);
+  if (!result.ok) return result;
+  const issues = validateDecisionDossierReadability(result.value, options);
+  return issues.length ? { ok: false, issues } : result;
+};
+var assertFocusForPresentation = (value, options) => {
+  const result = validateFocusForPresentation(value, options);
+  if (!result.ok) throw new DecisionDossierValidationError(result.issues);
+  return result.value;
+};
+
 // node_modules/@noble/hashes/utils.js
 function isBytes(a) {
   return a instanceof Uint8Array || ArrayBuffer.isView(a) && a.constructor.name === "Uint8Array";
@@ -1231,893 +2097,6 @@ function canonicalJson(value) {
   };
   return encode(value);
 }
-
-// ../../focus/src/validation/diagram-intent.ts
-var DIAGRAM_INTENT_NAMESPACE = "sentropic:diagram-intent";
-var DIAGRAM_INTENT_CONTRACT = "engram-diagram-intents-1";
-var REPO_KEY_RE = /^[a-z0-9._-]+(?:\/[a-z0-9._-]+)?$/;
-var PAYLOAD_KEYS = /* @__PURE__ */ new Set(["contract", "purpose", "justification", "subjectRepos"]);
-var ARCHI2_REFUSED_ENTITY_TYPES = [
-  "application-event",
-  "application-function",
-  "application-interaction",
-  "application-process",
-  "application-service",
-  "business-event",
-  "business-function",
-  "business-interaction",
-  "business-process",
-  "business-service",
-  "capability",
-  "course-of-action",
-  "implementation-event",
-  "technology-event",
-  "technology-function",
-  "technology-interaction",
-  "technology-process",
-  "technology-service",
-  "value-stream",
-  "work-package"
-];
-var REFUSED_ENTITY_TYPES = { "archimate@2": ARCHI2_REFUSED_ENTITY_TYPES, "generic@2": [] };
-var REFUSED_RELATION_TYPES = /* @__PURE__ */ new Set(["triggering", "stepflow", "invokes", "triggers", "flow-sequence"]);
-var ARCHI_VIEW_EXTRA_ENTITY_TYPES = /* @__PURE__ */ new Set(["generic@2:legend", "generic@2:legend-key"]);
-var ARCHI_VIEW_PROFILES = ["archimate@2", "archi@2"];
-var pointerSegment = (segment) => `["${segment.replace(/~/g, "~0").replace(/\//g, "~1").replace(/"/g, '\\"')}"]`;
-var DIAGRAM_INTENTS = {
-  "architecture-components": { kind: "architecture", viewKind: "component", allowedProfiles: ["archi@2", "archimate@2"] },
-  "architecture-mixed-erd": { kind: "architecture", viewKind: "component", allowedProfiles: ["archi@2", "archimate@2", "erd@1", "archi2-erd-bridge@1"] },
-  "architecture-deployment": { kind: "architecture", viewKind: "deployment", allowedProfiles: ["archi@2", "archimate@2"] },
-  "process-flow": { kind: "non-architecture", viewKind: null, allowedProfiles: ["process@1", "bpmn@2"] },
-  "actor-sequence": { kind: "non-architecture", viewKind: null, allowedProfiles: ["sequence@1"] },
-  "state-lifecycle": { kind: "non-architecture", viewKind: null, allowedProfiles: ["state@1"] },
-  "data-model": { kind: "non-architecture", viewKind: null, allowedProfiles: ["erd@1"] },
-  "data-pipeline": { kind: "non-architecture", viewKind: null, allowedProfiles: ["dataflow@1"] }
-};
-var isObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
-var fail2 = (path, message) => ({ ok: false, issues: [{ path, code: "archi_intent_invalid", message }] });
-var DIAGRAM_INTENT_HELP = 'Every diagram section must declare sentropic:diagram-intent@1 (contract "engram-diagram-intents-1") with a purpose that states what the figure is: "process-flow" for a business process or workflow, "architecture-components" for application components ("architecture-deployment" for deployment, "architecture-mixed-erd" for components plus data), "actor-sequence", "state-lifecycle", "data-model" or "data-pipeline" for the other families, plus a 10..200 character "justification".';
-var missingIntentMessage = (where) => `Missing sentropic:diagram-intent@1 ${where}: declare the figure purpose before anything else. ${DIAGRAM_INTENT_HELP}`;
-var passEmpty = { ok: true, intent: null, viewKind: null, isArchitecture: false };
-var fnv1a64Hex = (input) => {
-  let h = 0xcbf29ce484222325n;
-  for (const b of new TextEncoder().encode(input)) h = (h ^ BigInt(b)) * 0x100000001b3n & 0xffffffffffffffffn;
-  return `fnv1a64:${h.toString(16).padStart(16, "0")}`;
-};
-var recordBags = (scene) => [scene.entities, scene.relations, scene.ports];
-var hasDisallowedSceneProfile = (scene, allowed) => {
-  const refs = Array.isArray(scene.profileRefs) ? scene.profileRefs : [];
-  if (refs.length === 0 || refs.some((p) => typeof p !== "string" || !allowed.includes(p))) return true;
-  return recordBags(scene).some((bag) => isObj(bag) && Object.values(bag).some((r) => !isObj(r) || typeof r.profile !== "string" || !allowed.includes(r.profile)));
-};
-var hasTypedArchiSceneProfile = (scene) => {
-  const refs = Array.isArray(scene.profileRefs) ? scene.profileRefs : [];
-  if (!ARCHI_VIEW_PROFILES.some((p) => refs.includes(p))) return false;
-  const refused = (r) => !isObj(r) || typeof r.profile !== "string" || typeof r.type !== "string" || !ARCHI_VIEW_PROFILES.includes(r.profile) && !ARCHI_VIEW_EXTRA_ENTITY_TYPES.has(`${r.profile}:${r.type}`);
-  return !recordBags(scene).some((bag) => isObj(bag) && Object.values(bag).some(refused));
-};
-var hasArchi2Records = (section) => isObj(section.scene) && (Array.isArray(section.scene.profileRefs) && section.scene.profileRefs.includes("archi@2") || recordBags(section.scene).some((bag) => isObj(bag) && Object.values(bag).some((r) => isObj(r) && r.profile === "archi@2")));
-var SERVICE_TYPE_RE = /^(application|technology|business)-service$/;
-var stepBoxMessage = (label, type) => `"${label}" is a step/behaviour element ("${type}"), not a component. An architecture diagram shows components only: put the step on an arrow, or move it to a process diagram (intent purpose "process-flow").` + (SERVICE_TYPE_RE.test(type) ? ` A service is behaviour: use ${type.replace(/-service$/, "-component")} or ${type.replace(/-service$/, "-interface")} for the component that offers it.` : "");
-var stepBoxIssuesIn = (scene, path) => {
-  const out = [];
-  const bags = [["entities", scene.entities], ["relations", scene.relations]];
-  for (const [bagName, bag] of bags) {
-    if (!isObj(bag)) continue;
-    const refused = bagName === "entities" ? REFUSED_ENTITY_TYPES : null;
-    for (const [id, record2] of Object.entries(bag)) {
-      if (!isObj(record2) || typeof record2.profile !== "string" || typeof record2.type !== "string") continue;
-      const isStepBox = refused !== null && (refused[record2.profile] ?? []).includes(record2.type);
-      const isStepEdge = refused === null && REFUSED_RELATION_TYPES.has(record2.type.toLowerCase());
-      if (!isStepBox && !isStepEdge) continue;
-      const attributes = isObj(record2.attributes) ? record2.attributes : {};
-      const nameAttr = isObj(attributes.name) ? attributes.name.value : void 0;
-      out.push({
-        path: `${path}.scene.${bagName}${pointerSegment(id)}`,
-        code: isStepBox ? "archi2-foreign-record-disallowed" : "archi2-edge-class-disallowed",
-        message: stepBoxMessage(typeof nameAttr === "string" ? nameAttr : id, record2.type),
-        subjectRef: id
-      });
-    }
-  }
-  return out.sort((a, b) => a.path === b.path ? a.code.localeCompare(b.code) : a.path.localeCompare(b.path));
-};
-var validateDiagramIntent = (section, path, options = {}) => {
-  const req = options.requireIntent ?? true;
-  let raw = null;
-  let intentPath = `${path}.scene.extensions`;
-  if (section.scene !== void 0) {
-    const matches = (Array.isArray(section.scene.extensions) ? section.scene.extensions : []).filter((e) => isObj(e) && e.namespace === DIAGRAM_INTENT_NAMESPACE);
-    if (matches.length > 1) return fail2(intentPath, "Duplicate sentropic:diagram-intent extension.");
-    if (matches.length === 0) return req ? fail2(intentPath, missingIntentMessage("in scene.extensions")) : passEmpty;
-    const ext = matches[0];
-    if (ext.schemaVersion !== "1" || !isObj(ext.scope) || Object.keys(ext.scope).length !== 1 || ext.scope.kind !== "document" || typeof ext.source !== "string" || typeof ext.contentHash !== "string") return fail2(intentPath, "Invalid sentropic:diagram-intent@1 envelope.");
-    if (fnv1a64Hex(ext.source) !== ext.contentHash) return fail2(intentPath, "sentropic:diagram-intent@1 contentHash mismatch.");
-    raw = ext.source;
-  } else if (section.syntax === "mermaid" && typeof section.source === "string") {
-    intentPath = `${path}.source`;
-    const m = (section.source.split(/\r?\n/, 1)[0] ?? "").match(/^%%\s*sentropic:diagram-intent\s+(.+)$/);
-    if (!m) return req ? fail2(intentPath, missingIntentMessage("on line 1 of the Mermaid source")) : passEmpty;
-    raw = m[1].trim();
-  } else return req ? fail2(path, missingIntentMessage("in the section")) : passEmpty;
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-    if (canonicalJson(parsed) !== raw) return fail2(intentPath, "sentropic:diagram-intent@1 source is not RFC 8785 JCS canonical.");
-  } catch {
-    return fail2(intentPath, "sentropic:diagram-intent@1 source is not valid JCS JSON.");
-  }
-  if (!isObj(parsed) || Object.keys(parsed).some((k) => !PAYLOAD_KEYS.has(k))) return fail2(intentPath, "Invalid sentropic:diagram-intent@1 payload keys.");
-  const { contract, purpose, justification, subjectRepos } = parsed;
-  if (contract !== DIAGRAM_INTENT_CONTRACT || typeof purpose !== "string" || !Object.hasOwn(DIAGRAM_INTENTS, purpose)) return fail2(intentPath, "Unknown diagram intent contract or purpose.");
-  if (typeof justification !== "string" || justification.normalize("NFC") !== justification || justification.trim().length < 10 || justification.trim().length > 200) return fail2(intentPath, "Diagram intent justification must be 10..200 NFC chars.");
-  if (subjectRepos !== void 0 && (!Array.isArray(subjectRepos) || subjectRepos.some((r) => typeof r !== "string" || r.normalize("NFC") !== r || r.length > 80 || !REPO_KEY_RE.test(r)))) return fail2(intentPath, "Invalid subjectRepos in diagram intent.");
-  const spec = DIAGRAM_INTENTS[purpose];
-  if (spec.kind === "architecture") {
-    if (!isObj(section.scene)) return fail2(path, `Architecture intent "${purpose}" requires an embedded scene.`);
-    const stepBoxIssues = stepBoxIssuesIn(section.scene, path);
-    if (stepBoxIssues.length > 0) return { ok: false, issues: stepBoxIssues };
-    if (!hasTypedArchiSceneProfile(section.scene)) {
-      return fail2(`${path}.scene`, `Architecture intent "${purpose}" requires a typed architecture profile (archimate@2 or archi@2) and forbids disallowed profiles.`);
-    }
-  } else if (isObj(section.scene)) {
-    if (hasDisallowedSceneProfile(section.scene, spec.allowedProfiles) || hasArchi2Records(section)) {
-      return fail2(`${path}.scene`, `Non-architecture intent "${purpose}" forbids disallowed profiles and archi@2 records.`);
-    }
-  }
-  return { ok: true, intent: parsed, viewKind: spec.viewKind, isArchitecture: spec.kind === "architecture" };
-};
-
-// ../../focus/src/validation/index.ts
-var DOSSIER_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:1.0.0";
-var DOSSIER_SCHEMA_VERSION = "1.0.0";
-var DOSSIER_V2_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:2.0.0";
-var DOSSIER_V1_1_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:1.1.0";
-var DOSSIER_V2_1_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:2.1.0";
-var DOSSIER_V1_2_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:1.2.0";
-var DOSSIER_V2_2_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:2.2.0";
-var REPORT_V1_1_SCHEMA_ID = "urn:sentropic:focus:ReportDocument:1.1.0";
-var DecisionDossierValidationError = class extends Error {
-  issues;
-  constructor(issues) {
-    super(
-      `invalid DecisionDossierDocument: ${issues.map((issue2) => `${issue2.path} ${issue2.code}: ${issue2.message}`).join("; ")}`
-    );
-    this.name = "DecisionDossierValidationError";
-    this.issues = issues;
-  }
-};
-var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
-var issue = (path, code, message) => ({
-  path,
-  code,
-  message
-});
-var checkClosedObject = (value, path, allowed, required, stringKeys, issues) => {
-  if (!isRecord(value)) {
-    issues.push(issue(path, "invalid_type", "expected an object"));
-    return void 0;
-  }
-  const allowedSet = new Set(allowed);
-  for (const key of Object.keys(value)) {
-    if (!allowedSet.has(key)) {
-      issues.push(issue(`${path}.${key}`, "unknown_field", "field not in the closed schema"));
-    }
-  }
-  for (const key of required) {
-    if (value[key] === void 0) {
-      issues.push(issue(`${path}.${key}`, "missing_field", "required field is missing"));
-    }
-  }
-  for (const key of stringKeys) {
-    if (value[key] !== void 0 && typeof value[key] !== "string") {
-      issues.push(issue(`${path}.${key}`, "invalid_type", "expected a string"));
-    }
-  }
-  return value;
-};
-var checkEnum = (value, path, allowed, issues) => {
-  if (typeof value !== "string" || !allowed.includes(value)) {
-    issues.push(
-      issue(path, "invalid_enum", `expected one of: ${allowed.join(" | ")}`)
-    );
-  }
-};
-var TOP_REQUIRED = [
-  "ref",
-  "subject",
-  "title",
-  "hash",
-  "cursor",
-  "sections",
-  "interactions",
-  "provenance",
-  "amendmentTrace"
-];
-var TOP_STRINGS = ["ref", "subject", "title", "hash", "cursor"];
-var TOP_ALLOWED = [...TOP_REQUIRED, "readability"];
-var checkOptionNode = (value, path, issues) => {
-  const start = issues.length;
-  const node = checkClosedObject(
-    value,
-    path,
-    ["kind", "id", "targetRef", "label", "body", "annotation", "annotationComment", "consequence"],
-    ["kind", "id", "targetRef", "label", "annotation"],
-    ["id", "targetRef", "label", "body", "annotationComment", "consequence"],
-    issues
-  );
-  if (node === void 0) return void 0;
-  if (node["kind"] !== "option") {
-    issues.push(issue(`${path}.kind`, "invalid_discriminator", 'expected "option"'));
-  }
-  checkEnum(node["annotation"], `${path}.annotation`, ["none", "accept", "reject", "comment"], issues);
-  if (issues.length !== start) return void 0;
-  return {
-    kind: "option",
-    id: node["id"],
-    targetRef: node["targetRef"],
-    label: node["label"],
-    ...typeof node["body"] === "string" ? { body: node["body"] } : {},
-    annotation: node["annotation"],
-    ...typeof node["annotationComment"] === "string" ? { annotationComment: node["annotationComment"] } : {},
-    ...typeof node["consequence"] === "string" ? { consequence: node["consequence"] } : {}
-  };
-};
-var checkAmendmentStep = (value, path, issues) => {
-  const start = issues.length;
-  const step = checkClosedObject(
-    value,
-    path,
-    ["at", "author", "summary"],
-    ["at", "author", "summary"],
-    ["at", "author", "summary"],
-    issues
-  );
-  if (step === void 0 || issues.length !== start) return void 0;
-  return { at: step["at"], author: step["author"], summary: step["summary"] };
-};
-var SOURCE_REF_PATTERN = /^[A-Za-z][A-Za-z0-9+.-]*:\S+$/;
-var RENDER_COMPONENT_PATTERN = /^[A-Za-z][A-Za-z0-9-]*$/;
-var checkNonBlank = (value, path, issues) => {
-  if (typeof value === "string" && value.trim().length === 0) {
-    issues.push(issue(path, "invalid_type", "expected a non-blank string"));
-  }
-};
-var checkSectionInput = (value, path, issues) => {
-  const start = issues.length;
-  const input = checkClosedObject(
-    value,
-    path,
-    ["ref", "kind", "label"],
-    ["ref", "kind"],
-    ["ref", "kind", "label"],
-    issues
-  );
-  if (input === void 0) return void 0;
-  checkNonBlank(input["ref"], `${path}.ref`, issues);
-  checkNonBlank(input["kind"], `${path}.kind`, issues);
-  checkNonBlank(input["label"], `${path}.label`, issues);
-  if (issues.length !== start) return void 0;
-  return {
-    ref: input["ref"],
-    kind: input["kind"],
-    ...typeof input["label"] === "string" ? { label: input["label"] } : {}
-  };
-};
-var checkSectionInputs = (value, path, issues) => {
-  if (value === void 0) return void 0;
-  if (!Array.isArray(value)) {
-    issues.push(issue(path, "invalid_type", "expected an array"));
-    return void 0;
-  }
-  const inputs = [];
-  value.forEach((entry, index) => {
-    const checked = checkSectionInput(entry, `${path}[${index}]`, issues);
-    if (checked !== void 0) inputs.push(checked);
-  });
-  return inputs;
-};
-var checkSectionNode = (value, path, issues) => {
-  if (!isRecord(value)) {
-    issues.push(issue(path, "invalid_type", "expected an object"));
-    return void 0;
-  }
-  const kind = value["kind"];
-  if (kind !== "prose" && kind !== "question" && kind !== "optionSet" && kind !== "outcome" && kind !== "amendmentTrace" && kind !== "diagram") {
-    issues.push(
-      issue(
-        `${path}.kind`,
-        typeof kind === "undefined" ? "missing_field" : "unknown_node_kind",
-        `unknown section kind ${typeof kind === "string" ? `"${kind}"` : " discriminant"}`
-      )
-    );
-    return void 0;
-  }
-  const start = issues.length;
-  switch (kind) {
-    case "prose": {
-      const node = checkClosedObject(
-        value,
-        path,
-        ["kind", "id", "targetRef", "markdown", "questionId", "inputs", "completionCriterion"],
-        ["kind", "id", "targetRef", "markdown"],
-        ["id", "targetRef", "markdown", "questionId", "completionCriterion"],
-        issues
-      );
-      if (node === void 0) return void 0;
-      const inputs = checkSectionInputs(node["inputs"], `${path}.inputs`, issues);
-      checkNonBlank(node["completionCriterion"], `${path}.completionCriterion`, issues);
-      if (issues.length !== start) return void 0;
-      return {
-        kind: "prose",
-        id: node["id"],
-        targetRef: node["targetRef"],
-        markdown: node["markdown"],
-        ...typeof node["questionId"] === "string" ? { questionId: node["questionId"] } : {},
-        ...inputs !== void 0 ? { inputs } : {},
-        ...typeof node["completionCriterion"] === "string" ? { completionCriterion: node["completionCriterion"] } : {}
-      };
-    }
-    case "question": {
-      const node = checkClosedObject(
-        value,
-        path,
-        ["kind", "id", "targetRef", "question", "recommendedAnswer", "answer", "state", "context", "readingTimeMinutes", "recommendedOptionId", "inputs", "completionCriterion"],
-        ["kind", "id", "targetRef", "question", "state"],
-        ["id", "targetRef", "question", "recommendedAnswer", "answer", "context", "recommendedOptionId", "completionCriterion"],
-        issues
-      );
-      if (node === void 0) return void 0;
-      checkEnum(node["state"], `${path}.state`, ["open", "answered", "validated"], issues);
-      if (node["readingTimeMinutes"] !== void 0 && (typeof node["readingTimeMinutes"] !== "number" || !Number.isFinite(node["readingTimeMinutes"]))) {
-        issues.push(issue(`${path}.readingTimeMinutes`, "invalid_type", "expected a finite number"));
-      }
-      const inputs = checkSectionInputs(node["inputs"], `${path}.inputs`, issues);
-      checkNonBlank(node["completionCriterion"], `${path}.completionCriterion`, issues);
-      if (issues.length !== start) return void 0;
-      return {
-        kind: "question",
-        id: node["id"],
-        targetRef: node["targetRef"],
-        question: node["question"],
-        ...typeof node["recommendedAnswer"] === "string" ? { recommendedAnswer: node["recommendedAnswer"] } : {},
-        ...typeof node["answer"] === "string" ? { answer: node["answer"] } : {},
-        state: node["state"],
-        ...typeof node["context"] === "string" ? { context: node["context"] } : {},
-        ...typeof node["recommendedOptionId"] === "string" ? { recommendedOptionId: node["recommendedOptionId"] } : {},
-        ...typeof node["readingTimeMinutes"] === "number" ? { readingTimeMinutes: node["readingTimeMinutes"] } : {},
-        ...inputs !== void 0 ? { inputs } : {},
-        ...typeof node["completionCriterion"] === "string" ? { completionCriterion: node["completionCriterion"] } : {}
-      };
-    }
-    case "optionSet": {
-      const node = checkClosedObject(
-        value,
-        path,
-        ["kind", "id", "targetRef", "title", "options", "questionId"],
-        ["kind", "id", "targetRef", "options"],
-        ["id", "targetRef", "title", "questionId"],
-        issues
-      );
-      if (node === void 0) return void 0;
-      const options = [];
-      if (!Array.isArray(node["options"])) {
-        issues.push(issue(`${path}.options`, "invalid_type", "expected an array"));
-      } else {
-        node["options"].forEach((option, index) => {
-          const checked = checkOptionNode(option, `${path}.options[${index}]`, issues);
-          if (checked !== void 0) options.push(checked);
-        });
-      }
-      if (issues.length !== start) return void 0;
-      return {
-        kind: "optionSet",
-        id: node["id"],
-        targetRef: node["targetRef"],
-        ...typeof node["title"] === "string" ? { title: node["title"] } : {},
-        options,
-        ...typeof node["questionId"] === "string" ? { questionId: node["questionId"] } : {}
-      };
-    }
-    case "outcome": {
-      const node = checkClosedObject(
-        value,
-        path,
-        ["kind", "id", "targetRef", "modality", "statement", "questionId"],
-        ["kind", "id", "targetRef", "modality", "statement"],
-        ["id", "targetRef", "statement", "questionId"],
-        issues
-      );
-      if (node === void 0) return void 0;
-      checkEnum(node["modality"], `${path}.modality`, ["decision", "orientation", "amendment", "comment"], issues);
-      if (issues.length !== start) return void 0;
-      return {
-        kind: "outcome",
-        id: node["id"],
-        targetRef: node["targetRef"],
-        modality: node["modality"],
-        statement: node["statement"],
-        ...typeof node["questionId"] === "string" ? { questionId: node["questionId"] } : {}
-      };
-    }
-    case "amendmentTrace": {
-      const node = checkClosedObject(
-        value,
-        path,
-        ["kind", "id", "targetRef", "steps"],
-        ["kind", "id", "targetRef", "steps"],
-        ["id", "targetRef"],
-        issues
-      );
-      if (node === void 0) return void 0;
-      const steps = [];
-      if (!Array.isArray(node["steps"])) {
-        issues.push(issue(`${path}.steps`, "invalid_type", "expected an array"));
-      } else {
-        node["steps"].forEach((step, index) => {
-          const checked = checkAmendmentStep(step, `${path}.steps[${index}]`, issues);
-          if (checked !== void 0) steps.push(checked);
-        });
-      }
-      if (issues.length !== start) return void 0;
-      return {
-        kind: "amendmentTrace",
-        id: node["id"],
-        targetRef: node["targetRef"],
-        steps
-      };
-    }
-    case "diagram": {
-      if (Object.hasOwn(value, "diagramType")) {
-        issues.push(issue(
-          `${path}.diagramType`,
-          "unknown_field",
-          "diagramType was removed; remove the field and declare the diagram-core profile in scene.profileRefs"
-        ));
-        return void 0;
-      }
-      const node = checkClosedObject(
-        value,
-        path,
-        ["kind", "id", "targetRef", "syntax", "source", "sourceRef", "renderComponent", "alt", "scene"],
-        ["kind", "id", "targetRef", "alt"],
-        ["id", "targetRef", "source", "sourceRef", "renderComponent", "alt"],
-        issues
-      );
-      if (node === void 0) return void 0;
-      checkNonBlank(node["alt"], `${path}.alt`, issues);
-      const hasSource = node["source"] !== void 0;
-      const hasSourceRef = node["sourceRef"] !== void 0;
-      const hasSyntax = node["syntax"] !== void 0;
-      const hasRenderComponent = node["renderComponent"] !== void 0;
-      const hasScene = node["scene"] !== void 0;
-      if (hasSource) {
-        checkNonBlank(node["source"], `${path}.source`, issues);
-      }
-      if (hasSyntax) {
-        checkEnum(node["syntax"], `${path}.syntax`, ["mermaid", "plantuml"], issues);
-      }
-      if (hasSourceRef && typeof node["sourceRef"] === "string" && !SOURCE_REF_PATTERN.test(node["sourceRef"])) {
-        issues.push(issue(`${path}.sourceRef`, "invalid_type", "expected a URI-like <scheme>:<opaque-id> reference"));
-      }
-      if (hasRenderComponent && typeof node["renderComponent"] === "string" && !RENDER_COMPONENT_PATTERN.test(node["renderComponent"])) {
-        issues.push(issue(`${path}.renderComponent`, "invalid_type", "expected a component identifier matching /^[A-Za-z][A-Za-z0-9-]*$/"));
-      }
-      if (hasScene && !isRecord(node["scene"])) {
-        issues.push(issue(`${path}.scene`, "invalid_type", "expected a diagram-core SemanticDocument object"));
-      }
-      if (!hasSource && !hasSourceRef) {
-        issues.push(issue(path, "diagram_source_missing", "diagram requires either inline (syntax + source) or reference (sourceRef + renderComponent)"));
-        if (hasSyntax || hasRenderComponent) {
-          issues.push(issue(path, "diagram_source_conflict", "syntax requires source and renderComponent requires sourceRef"));
-        }
-      } else if (hasSource && hasSourceRef) {
-        issues.push(issue(path, "diagram_source_conflict", "diagram cannot mix inline source and reference sourceRef"));
-      } else if (hasSource) {
-        if (!hasSyntax) {
-          issues.push(issue(`${path}.syntax`, "diagram_source_conflict", "inline diagram source requires syntax"));
-        }
-        if (hasRenderComponent) {
-          issues.push(issue(`${path}.renderComponent`, "diagram_source_conflict", "inline diagram cannot declare renderComponent"));
-        }
-      } else {
-        if (!hasRenderComponent) {
-          issues.push(issue(`${path}.renderComponent`, "diagram_source_conflict", "reference diagram sourceRef requires renderComponent"));
-        }
-        if (hasSyntax) {
-          issues.push(issue(`${path}.syntax`, "diagram_source_conflict", "reference diagram cannot declare syntax"));
-        }
-        if (hasScene) {
-          issues.push(issue(`${path}.scene`, "diagram_source_conflict", "reference diagram cannot carry an inline scene"));
-        }
-      }
-      if (issues.length !== start) return void 0;
-      if (hasSource) {
-        return {
-          kind: "diagram",
-          id: node["id"],
-          targetRef: node["targetRef"],
-          syntax: node["syntax"],
-          source: node["source"],
-          alt: node["alt"],
-          ...hasScene ? { scene: node["scene"] } : {}
-        };
-      }
-      return {
-        kind: "diagram",
-        id: node["id"],
-        targetRef: node["targetRef"],
-        sourceRef: node["sourceRef"],
-        renderComponent: node["renderComponent"],
-        alt: node["alt"]
-      };
-    }
-  }
-};
-var checkInteraction = (value, path, issues) => {
-  const start = issues.length;
-  const affordance = checkClosedObject(
-    value,
-    path,
-    ["name", "targetRef", "label", "enabled"],
-    ["name", "targetRef", "label", "enabled"],
-    ["name", "targetRef", "label"],
-    issues
-  );
-  if (affordance === void 0) return void 0;
-  if (affordance["enabled"] !== false) {
-    issues.push(
-      issue(`${path}.enabled`, "enabled_action", "snapshot interactions must stay disabled (enabled:false)")
-    );
-  }
-  if (issues.length !== start) return void 0;
-  return {
-    name: affordance["name"],
-    targetRef: affordance["targetRef"],
-    label: affordance["label"],
-    enabled: false
-  };
-};
-var checkGlossaryEntry = (value, path, issues) => {
-  const start = issues.length;
-  const entry = checkClosedObject(
-    value,
-    path,
-    ["term", "definition"],
-    ["term", "definition"],
-    ["term", "definition"],
-    issues
-  );
-  if (entry === void 0 || issues.length !== start) return void 0;
-  return { term: entry["term"], definition: entry["definition"] };
-};
-var checkReadability = (value, path, issues) => {
-  const start = issues.length;
-  const block = checkClosedObject(
-    value,
-    path,
-    ["ownerRequestQuote", "noOwnerRequest", "stakes", "stakesLevel", "readingBudgetMinutes", "glossary"],
-    [],
-    ["ownerRequestQuote", "stakes"],
-    issues
-  );
-  if (block === void 0) return void 0;
-  if (block["stakesLevel"] !== void 0) {
-    checkEnum(block["stakesLevel"], `${path}.stakesLevel`, ["low", "medium", "high"], issues);
-  }
-  if (block["noOwnerRequest"] !== void 0 && typeof block["noOwnerRequest"] !== "boolean") {
-    issues.push(issue(`${path}.noOwnerRequest`, "invalid_type", "expected a boolean"));
-  }
-  if (block["readingBudgetMinutes"] !== void 0 && (typeof block["readingBudgetMinutes"] !== "number" || !Number.isFinite(block["readingBudgetMinutes"]))) {
-    issues.push(issue(`${path}.readingBudgetMinutes`, "invalid_type", "expected a finite number"));
-  }
-  let glossary;
-  if (block["glossary"] !== void 0) {
-    glossary = [];
-    if (!Array.isArray(block["glossary"])) {
-      issues.push(issue(`${path}.glossary`, "invalid_type", "expected an array"));
-    } else {
-      block["glossary"].forEach((entry, index) => {
-        const checked = checkGlossaryEntry(entry, `${path}.glossary[${index}]`, issues);
-        if (checked !== void 0) glossary.push(checked);
-      });
-    }
-  }
-  if (issues.length !== start) return void 0;
-  return {
-    ...typeof block["ownerRequestQuote"] === "string" ? { ownerRequestQuote: block["ownerRequestQuote"] } : {},
-    ...typeof block["noOwnerRequest"] === "boolean" ? { noOwnerRequest: block["noOwnerRequest"] } : {},
-    ...typeof block["stakes"] === "string" ? { stakes: block["stakes"] } : {},
-    ...block["stakesLevel"] !== void 0 ? { stakesLevel: block["stakesLevel"] } : {},
-    ...typeof block["readingBudgetMinutes"] === "number" ? { readingBudgetMinutes: block["readingBudgetMinutes"] } : {},
-    ...glossary !== void 0 ? { glossary } : {}
-  };
-};
-var validateLegacyStructure = (value) => {
-  const issues = [];
-  const doc = checkClosedObject(value, "$", [...TOP_ALLOWED], [...TOP_REQUIRED], [...TOP_STRINGS], issues);
-  if (doc === void 0) return { ok: false, issues };
-  const sections = [];
-  if (!Array.isArray(doc["sections"])) {
-    issues.push(issue("$.sections", "invalid_type", "expected an array"));
-  } else {
-    doc["sections"].forEach((section, index) => {
-      const checked = checkSectionNode(section, `$.sections[${index}]`, issues);
-      if (checked !== void 0) sections.push(checked);
-    });
-  }
-  const interactions = [];
-  if (!Array.isArray(doc["interactions"])) {
-    issues.push(issue("$.interactions", "invalid_type", "expected an array"));
-  } else {
-    doc["interactions"].forEach((interaction, index) => {
-      const checked = checkInteraction(interaction, `$.interactions[${index}]`, issues);
-      if (checked !== void 0) interactions.push(checked);
-    });
-  }
-  let provenance;
-  const rawProvenance = checkClosedObject(
-    doc["provenance"],
-    "$.provenance",
-    ["source", "readAt", "comprehensionEvidence"],
-    ["source", "readAt"],
-    ["source", "readAt"],
-    issues
-  );
-  if (rawProvenance !== void 0) {
-    let evidence;
-    if (rawProvenance["comprehensionEvidence"] !== void 0) {
-      const evidenceStart = issues.length;
-      const rawEvidence = checkClosedObject(
-        rawProvenance["comprehensionEvidence"],
-        "$.provenance.comprehensionEvidence",
-        ["subject", "dossierHash", "signature"],
-        ["subject", "dossierHash"],
-        ["subject", "dossierHash", "signature"],
-        issues
-      );
-      if (rawEvidence !== void 0 && issues.length === evidenceStart) {
-        evidence = {
-          subject: rawEvidence["subject"],
-          dossierHash: rawEvidence["dossierHash"],
-          ...typeof rawEvidence["signature"] === "string" ? { signature: rawEvidence["signature"] } : {}
-        };
-      }
-    }
-    provenance = {
-      source: rawProvenance["source"],
-      readAt: rawProvenance["readAt"],
-      ...evidence !== void 0 ? { comprehensionEvidence: evidence } : {}
-    };
-  }
-  const amendmentTrace = [];
-  if (!Array.isArray(doc["amendmentTrace"])) {
-    issues.push(issue("$.amendmentTrace", "invalid_type", "expected an array"));
-  } else {
-    doc["amendmentTrace"].forEach((step, index) => {
-      const checked = checkAmendmentStep(step, `$.amendmentTrace[${index}]`, issues);
-      if (checked !== void 0) amendmentTrace.push(checked);
-    });
-  }
-  let readability;
-  if (doc["readability"] !== void 0) {
-    readability = checkReadability(doc["readability"], "$.readability", issues);
-  }
-  if (issues.length > 0 || provenance === void 0 || doc["readability"] !== void 0 && readability === void 0) {
-    return { ok: false, issues };
-  }
-  if (typeof doc["ref"] !== "string" || typeof doc["subject"] !== "string" || typeof doc["title"] !== "string" || typeof doc["hash"] !== "string" || typeof doc["cursor"] !== "string") {
-    return { ok: false, issues };
-  }
-  return {
-    ok: true,
-    value: {
-      ref: doc["ref"],
-      subject: doc["subject"],
-      title: doc["title"],
-      hash: doc["hash"],
-      cursor: doc["cursor"],
-      sections,
-      interactions,
-      provenance,
-      amendmentTrace,
-      ...readability !== void 0 ? { readability } : {}
-    }
-  };
-};
-var validateDecisionDossierStructure = (value) => {
-  if (isRecord(value) && Object.hasOwn(value, "schemaVersion")) {
-    if (value.schemaVersion !== 2) return { ok: false, issues: [issue("$.schemaVersion", "unsupported_version", "Supported explicit version: 2; omit schemaVersion for legacy v1")] };
-    return checkEvidence(value, validateLegacyStructure);
-  }
-  return validateLegacyStructure(value);
-};
-var checkDecisionDossierDiagrams = (sections, issues) => {
-  const firstDiagram = sections.findIndex((section) => section.kind === "diagram");
-  if (firstDiagram === -1) return;
-  if (firstDiagram !== 0 && !(firstDiagram === 1 && sections[0]?.kind === "prose")) {
-    issues.push(issue(
-      `$.sections[${firstDiagram}]`,
-      "diagram_placement",
-      "Place the first diagram before the first question, either as the first section or immediately after a single opening prose section."
-    ));
-  }
-};
-var checkDiagramIntents = (sections, issues) => {
-  sections.forEach((section, index) => {
-    if (section.kind !== "diagram") return;
-    const path = `$.sections[${index}]`;
-    if (section.sourceRef !== void 0) {
-      issues.push(issue(
-        path,
-        "diagram_intent_required",
-        `Reference diagram "${section.id}" cannot declare sentropic:diagram-intent@1 (a reference carries neither scene nor source) and no resolver checks its purpose, so R6 refuses it: inline the diagram (syntax + source, with the intent) instead of a sourceRef.`
-      ));
-      return;
-    }
-    const intent = validateDiagramIntent(section, path, { requireIntent: true });
-    if (!intent.ok) issues.push(...intent.issues);
-  });
-};
-var validateDocumentSemantics = (doc, kind) => {
-  const issues = [];
-  if (kind === "decision") checkDecisionDossierDiagrams(doc.sections, issues);
-  checkDiagramIntents(doc.sections, issues);
-  const seen = /* @__PURE__ */ new Map();
-  const registerId = (id, path) => {
-    const first = seen.get(id);
-    if (first !== void 0) {
-      issues.push(issue(path, "duplicate_id", `node id "${id}" already used at ${first}`));
-    } else {
-      seen.set(id, path);
-    }
-  };
-  doc.sections.forEach((section, index) => {
-    const path = `$.sections[${index}]`;
-    registerId(section.id, `${path}.id`);
-    if (section.kind === "optionSet") {
-      section.options.forEach((option, optionIndex) => {
-        registerId(option.id, `${path}.options[${optionIndex}].id`);
-      });
-    }
-  });
-  const questionIds = new Set(
-    doc.sections.filter((s) => s.kind === "question").map((q) => q.id)
-  );
-  const seenInputsByQuestion = /* @__PURE__ */ new Map();
-  doc.sections.forEach((section, index) => {
-    if (section.kind !== "prose" && section.kind !== "question") return;
-    if (!section.inputs?.length) return;
-    const path = `$.sections[${index}]`;
-    const localSeen = /* @__PURE__ */ new Map();
-    const groupKey = section.kind === "question" ? section.id : section.questionId !== void 0 && questionIds.has(section.questionId) ? section.questionId : void 0;
-    let groupSeen = groupKey !== void 0 ? seenInputsByQuestion.get(groupKey) : void 0;
-    if (groupKey !== void 0 && groupSeen === void 0) {
-      groupSeen = /* @__PURE__ */ new Map();
-      seenInputsByQuestion.set(groupKey, groupSeen);
-    }
-    section.inputs.forEach((inp, inputIndex) => {
-      const inputPath = `${path}.inputs[${inputIndex}].ref`;
-      const prevLocal = localSeen.get(inp.ref);
-      if (prevLocal !== void 0) {
-        issues.push(
-          issue(
-            inputPath,
-            "duplicate_input_ref",
-            `input ref "${inp.ref}" already declared at ${prevLocal}`
-          )
-        );
-        return;
-      }
-      localSeen.set(inp.ref, inputPath);
-      if (groupSeen !== void 0) {
-        const prevGroup = groupSeen.get(inp.ref);
-        if (prevGroup !== void 0) {
-          issues.push(
-            issue(
-              inputPath,
-              "duplicate_input_ref",
-              `input ref "${inp.ref}" already declared on linked section at ${prevGroup}`
-            )
-          );
-          return;
-        }
-        groupSeen.set(inp.ref, inputPath);
-      }
-    });
-  });
-  const resolvable = /* @__PURE__ */ new Set([doc.ref]);
-  for (const section of doc.sections) {
-    resolvable.add(section.id);
-    resolvable.add(section.targetRef);
-    if (section.kind === "optionSet") {
-      for (const option of section.options) {
-        resolvable.add(option.id);
-        resolvable.add(option.targetRef);
-      }
-    }
-  }
-  doc.interactions.forEach((interaction, index) => {
-    if (!resolvable.has(interaction.targetRef)) {
-      issues.push(
-        issue(
-          `$.interactions[${index}].targetRef`,
-          "unresolved_target",
-          `interaction target "${interaction.targetRef}" resolves to no node`
-        )
-      );
-    }
-  });
-  const evidence = doc.provenance.comprehensionEvidence;
-  if (evidence !== void 0 && evidence.dossierHash !== doc.hash) {
-    issues.push(
-      issue(
-        "$.provenance.comprehensionEvidence.dossierHash",
-        "evidence_mismatch",
-        "comprehension evidence does not match the snapshot hash"
-      )
-    );
-  }
-  return issues;
-};
-var validateDecisionDossierSemantics = (doc) => validateDocumentSemantics(doc, "decision");
-var validateDocument = (value, kind) => {
-  const structural = validateDecisionDossierStructure(value);
-  if (!structural.ok) return structural;
-  const semantic = validateDocumentSemantics(structural.value, kind);
-  if (semantic.length > 0) return { ok: false, issues: semantic };
-  return structural;
-};
-var validateDecisionDossierDocument = (value) => validateDocument(value, "decision");
-var assertDecisionDossierDocument = (value) => {
-  const result = validateDecisionDossierDocument(value);
-  if (!result.ok) throw new DecisionDossierValidationError(result.issues);
-  return result.value;
-};
-var validateDecisionDossierForPresentation = (value, options) => {
-  const result = validateDecisionDossierDocument(value);
-  if (!result.ok) return result;
-  const issues = validateDecisionDossierReadability(result.value, options);
-  return issues.length > 0 ? { ok: false, issues } : result;
-};
-var assertDecisionDossierForPresentation = (value, options) => {
-  const result = validateDecisionDossierForPresentation(value, options);
-  if (!result.ok) throw new DecisionDossierValidationError(result.issues);
-  return result.value;
-};
-var REPORT_SCHEMA_ID = "urn:sentropic:focus:ReportDocument:1.0.0";
-var validateFocusDocument = (value) => {
-  if (!isRecord(value) || value.kind !== "report") return validateDecisionDossierDocument(value);
-  if (value.schemaVersion !== 2) return { ok: false, issues: [issue("$.schemaVersion", "unsupported_version", "Reports require the evidence envelope schemaVersion: 2.")] };
-  const { kind: _kind, ...base } = value;
-  const result = validateDocument(base, "report");
-  if (!result.ok) return result;
-  const issues = [];
-  result.value.sections.forEach((section, i) => {
-    if (!["prose", "diagram", "amendmentTrace"].includes(section.kind) || "questionId" in section) {
-      issues.push(issue("$.sections[" + i + "]", "report_decision_content", "Reports cannot contain questions, choices, outcomes or question references."));
-    }
-  });
-  if (result.value.interactions.length) issues.push(issue("$.interactions", "report_interactions", "Reports have no decision interactions."));
-  if (issues.length) return { ok: false, issues };
-  return { ok: true, value: { ...result.value, kind: "report" } };
-};
-var assertFocusDocument = (value) => {
-  const result = validateFocusDocument(value);
-  if (!result.ok) throw new DecisionDossierValidationError(result.issues);
-  return result.value;
-};
-var validateFocusForPresentation = (value, options) => {
-  const result = validateFocusDocument(value);
-  if (!result.ok) return result;
-  const issues = validateDecisionDossierReadability(result.value, options);
-  return issues.length ? { ok: false, issues } : result;
-};
-var assertFocusForPresentation = (value, options) => {
-  const result = validateFocusForPresentation(value, options);
-  if (!result.ok) throw new DecisionDossierValidationError(result.issues);
-  return result.value;
-};
 
 // ../../focus/src/artifact/manifest.ts
 var FOCUS_ARTIFACT_TYPE = "focus-dossier";
