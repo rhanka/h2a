@@ -190,7 +190,13 @@ describe("readable Track projection", () => {
     expect(doc.subject).toBe(dossier.subject);
     expect(doc.readability).toEqual(dossier.readability);
     expect(doc.sections).toContainEqual(expect.objectContaining({ kind: "question", ...dossier.qa[0] }));
-    for (const render of [renderTerminal, renderMd, (value: typeof doc) => renderHtml(value, hooks)]) {
+    // The projection presents a RECORDED decision: `.track` is append-only, so the fixture cannot
+    // gain the figure the authoring gate demands. Render it from the history side of the seal.
+    for (const render of [
+      (value: typeof doc) => renderTerminal(value, { mode: "history" }),
+      (value: typeof doc) => renderMd(value, { mode: "history" }),
+      (value: typeof doc) => renderHtml(value, hooks, { mode: "history" }),
+    ]) {
       expect(render(doc)).toContain("A short walk and a clear terrace view.");
     }
   });
@@ -213,7 +219,8 @@ describe("readable Track projection", () => {
     );
     expect(doc.sections.filter((s) => s.kind === "optionSet").map((s) => [s.questionId, s.options.map((o) => o.id)]))
       .toEqual([["q-spot", ["a", "b"]], ["q-visit", ["visit-now", "visit-later"]]]);
-    const text = renderMd(doc);
+    // Same side of the seal as above: a recorded decision is presented as it was written.
+    const text = renderMd(doc, { mode: "history" });
     expect(text.indexOf("Back of the garden")).toBeLessThan(text.indexOf("When should we visit"));
     expect(text).toContain("préco: Visit this week, so the work can start sooner.");
   });

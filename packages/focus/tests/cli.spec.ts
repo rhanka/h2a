@@ -181,7 +181,9 @@ describe("focus CLI — --format json (U-19)", () => {
     // v1 is selected by the ABSENCE of schemaVersion (decision-dossier-document.v2.schema.json).
     expect("schemaVersion" in doc).toBe(false);
     expect(doc.title).toBe("Choose the garden shed location");
-    expect(validateDecisionDossierForPresentation(doc).ok).toBe(true);
+    // The decision is RECORDED in an append-only journal: the CLI validates it in `history` mode,
+    // so the assertion reads the same side of the seal (ruling diagram-optional-history).
+    expect(validateDecisionDossierForPresentation(doc, { mode: "history" }).ok).toBe(true);
     expect(validateV1Schema(doc), JSON.stringify(validateV1Schema.errors)).toBe(true);
     expect(readFileSync(path, "utf8")).toBe(before);
   });
