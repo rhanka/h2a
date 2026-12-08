@@ -566,6 +566,8 @@ export const MISSING_FIGURE_SECTION_MESSAGE = "A Focus decision dossier needs at
  * block arrays, so an empty `columns` or `rows` array draws no figure at all.
  */
 const renderedTable = (block) => block.kind === "table" && block.columns.length > 0 && block.rows.length > 0;
+/** Only an explicit `history` opts out; every other value stays fail-closed on `authoring`. */
+const isHistoryMode = (options) => options?.mode === "history";
 /**
  * Contract invariant `focus.figure-presence`: a non-report dossier carries at least one figure.
  * The figure is a `diagram` section or, under `schemaVersion: 2` only, an annex block of kind
@@ -574,11 +576,15 @@ const renderedTable = (block) => block.kind === "table" && block.columns.length 
  * so that `buildFocusReleaseBundle`, `checkFocusArtifact` (`h2a focus check`) and the portable
  * `validateFocusForPresentation` cannot disagree on the same dossier.
  */
-const checkDecisionDossierFigures = (doc, issues) => {
+const checkDecisionDossierFigures = (doc, issues, options) => {
     const diagramIndex = doc.sections.findIndex((section) => section.kind === "diagram");
     if (diagramIndex !== -1)
         return;
     if (isEvidenceDossier(doc) && doc.annexes.some((annex) => annex.blocks.some(renderedTable)))
+        return;
+    // A recorded dossier cannot be amended: presentation reads it as written. This suppresses the
+    // absence of a figure and nothing else — an invalid diagram present in history still refuses.
+    if (isHistoryMode(options))
         return;
     issues.push(issue("$.sections", "missing_figure_section", MISSING_FIGURE_SECTION_MESSAGE));
 };
@@ -594,12 +600,12 @@ const checkDiagramIntents = (sections, issues) => {
             issues.push(...intent.issues);
     });
 };
-const validateDocumentSemantics = (doc, kind) => {
+const validateDocumentSemantics = (doc, kind, options) => {
     const issues = [];
     if (kind === "decision")
         checkDecisionDossierDiagrams(doc.sections, issues);
     if (kind === "decision")
-        checkDecisionDossierFigures(doc, issues);
+        checkDecisionDossierFigures(doc, issues, options);
     checkDiagramIntents(doc.sections, issues);
     const seen = new Map();
     const registerId = (id, path) => {
@@ -690,18 +696,18 @@ const validateDocumentSemantics = (doc, kind) => {
     return issues;
 };
 /** Semantic layer on a structurally valid dossier. Empty means valid. */
-export const validateDecisionDossierSemantics = (doc) => validateDocumentSemantics(doc, "decision");
-const validateDocument = (value, kind) => {
+export const validateDecisionDossierSemantics = (doc, options) => validateDocumentSemantics(doc, "decision", options);
+const validateDocument = (value, kind, options) => {
     const structural = validateDecisionDossierStructure(value);
     if (!structural.ok)
         return structural;
-    const semantic = validateDocumentSemantics(structural.value, kind);
+    const semantic = validateDocumentSemantics(structural.value, kind, options);
     if (semantic.length > 0)
         return { ok: false, issues: semantic };
     return structural;
 };
-/** Full validation: structure first, then semantics. */
-export const validateDecisionDossierDocument = (value) => validateDocument(value, "decision");
+/** Full validation: structure first, then semantics. `mode` defaults to `authoring`. */
+export const validateDecisionDossierDocument = (value, options) => validateDocument(value, "decision", options);
 /** Parse or throw {@link DecisionDossierValidationError}. */
 export const assertDecisionDossierDocument = (value) => {
     const result = validateDecisionDossierDocument(value);
@@ -711,7 +717,7 @@ export const assertDecisionDossierDocument = (value) => {
 };
 /** Presentation requires the backward-compatible structure AND the readability gate. */
 export const validateDecisionDossierForPresentation = (value, options) => {
-    const result = validateDecisionDossierDocument(value);
+    const result = validateDecisionDossierDocument(value, options);
     if (!result.ok)
         return result;
     const issues = validateDecisionDossierReadability(result.value, options);
@@ -727,13 +733,13 @@ export const assertDecisionDossierForPresentation = (value, options) => {
 /** A separate schema identity: the four published decision schemas remain frozen. */
 export const REPORT_SCHEMA_ID = 'urn:sentropic:focus:ReportDocument:1.0.0';
 /** Explicit dispatch; legacy decision APIs deliberately remain decision-only (including N3). */
-export const validateFocusDocument = (value) => {
+export const validateFocusDocument = (value, options) => {
     if (!isRecord(value) || value.kind !== 'report')
-        return validateDecisionDossierDocument(value);
+        return validateDecisionDossierDocument(value, options);
     if (value.schemaVersion !== 2)
         return { ok: false, issues: [issue('$.schemaVersion', 'unsupported_version', 'Reports require the evidence envelope schemaVersion: 2.')] };
     const { kind: _kind, ...base } = value;
-    const result = validateDocument(base, "report");
+    const result = validateDocument(base, "report", options);
     if (!result.ok)
         return result;
     const issues = [];
@@ -755,7 +761,7 @@ export const assertFocusDocument = (value) => {
     return result.value;
 };
 export const validateFocusForPresentation = (value, options) => {
-    const result = validateFocusDocument(value);
+    const result = validateFocusDocument(value, options);
     if (!result.ok)
         return result;
     const issues = validateDecisionDossierReadability(result.value, options);

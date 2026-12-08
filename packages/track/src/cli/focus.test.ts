@@ -37,13 +37,12 @@ function io(cwd: string): CliIO {
 const DECISION_TITLE = 'Ship track focus CLI'
 
 /**
- * The unreadable seed carries its own figure (`diagram`, P13) so the document gate passes and the
- * readability gate is the FIRST thing that can refuse it. Without the figure the figure gate would
- * refuse first (the document layer runs before the readability layer) and mask the readability result.
+ * The unreadable seed is a recorded, figureless dossier. `.track` is append-only, so a sealed
+ * decision that carries no figure can never acquire one: presentation reads it in `history` mode,
+ * where the absence of a figure is exempt while the readability gate still refuses it.
  */
 const UNREADABLE_DOSSIER = {
   context: 'We need a render path',
-  diagram: { sourceRef: 'engram:diag-render-path', renderComponent: 'GanttChart', alt: 'Render path milestones' },
   options: [{ id: 'a', title: 'Option A', summary: 'first option' }, { id: 'b', title: 'Option B', summary: 'second option' }],
   qa: [],
   recommendation: { optionId: 'a', rationale: 'Option A is recommended' },
@@ -119,9 +118,6 @@ describe('track focus', () => {
     // v1 is selected by the ABSENCE of schemaVersion (U-19: track's dossier model carries no embedded evidence).
     expect('schemaVersion' in doc).toBe(false)
     expect(doc['title']).toBe(DECISION_TITLE)
-    // A decision dossier needs one figure (P13). The Track read binding projects no `diagram`
-    // section, so this fixture documents a reference diagram the host resolves from engram.
-    expect(doc['sections']).toContainEqual(expect.objectContaining({ kind: 'diagram', sourceRef: 'engram:diag-garden-shed' }))
     expect(validateDecisionDossierForPresentation(doc).ok).toBe(true)
     expect(readFileSync(eventsPath, 'utf8')).toBe(before)
   })
@@ -137,6 +133,55 @@ describe('track focus', () => {
     expect(err.join('')).toContain('$.readability.ownerRequestQuote')
     expect(err.join('')).toContain('owner request')
     expect(readFileSync(eventsPath, 'utf8')).toBe(before)
+  })
+
+  it('renders a recorded figureless decision in every format with rc=0 and no warning (history exemption)', async () => {
+    // A sealed dossier that predates the figure rule cannot gain one: `.track` is append-only. The
+    // presentation path reads in `history` mode, so the absence of a figure is not a refusal — the
+    // document renders as written, across every output format, without a single warning.
+    for (const format of ['terminal', 'md', 'html', 'json']) {
+      const { decisionId } = seed(true)
+      const before = readFileSync(eventsPath, 'utf8')
+      const code = await runCli(
+        ['focus', decisionId, '--workspace', 'ws-1', '--baseline-commit', 'c1', '--format', format], io(root),
+      )
+      expect(code, `${format}: rc`).toBe(0)
+      expect(err, `${format}: warnings`).toEqual([])
+      expect(out.join(''), `${format}: output`).toContain(DECISION_TITLE)
+      expect(readFileSync(eventsPath, 'utf8'), `${format}: read-only`).toBe(before)
+    }
+  })
+
+  it('refuses the same figureless document in authoring mode', async () => {
+    // The exemption belongs to recorded history only. The identical document is refused by the
+    // authoring gate, so a build or a write admission can never ship a figureless dossier.
+    const { decisionId } = seed(true)
+    await runCli(['focus', decisionId, '--workspace', 'ws-1', '--baseline-commit', 'c1', '--format', 'json'], io(root))
+    const doc = JSON.parse(out.join('')) as Record<string, unknown>
+    const authoring = validateDecisionDossierForPresentation(doc)
+    expect(authoring.ok).toBe(false)
+    if (authoring.ok) return
+    expect(authoring.issues.map((issue) => issue.code)).toContain('missing_figure_section')
+    // The same document under `history` is accepted, which is what makes the exemption narrow.
+    expect(validateDecisionDossierForPresentation(doc, { mode: 'history' }).ok).toBe(true)
+  })
+
+  it('still refuses a recorded dossier whose diagram is invalid, in history mode', async () => {
+    // `history` suppresses a MISSING figure, never a malformed one: a diagram actually present is
+    // held to the same conformity gates as in authoring.
+    const { decisionId } = seed(true)
+    await runCli(['focus', decisionId, '--workspace', 'ws-1', '--baseline-commit', 'c1', '--format', 'json'], io(root))
+    const doc = JSON.parse(out.join('')) as { sections: Record<string, unknown>[] }
+    doc.sections.push({
+      kind: 'diagram',
+      id: 'diag-broken',
+      targetRef: 'diag-broken',
+      // No `alt`, no `syntax`, no `source`, no `scene`: structurally invalid.
+      sourceRef: 'engram:diag-broken',
+      renderComponent: 'GanttChart',
+    })
+    const history = validateDecisionDossierForPresentation(doc, { mode: 'history' })
+    expect(history.ok).toBe(false)
   })
 
   it('missing --workspace → rc=2 + usage (workspace is REQUIRED, like the decision-id positional)', async () => {
