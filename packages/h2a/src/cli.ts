@@ -219,6 +219,7 @@ import {
   startRemoteUpRunnerForCli,
   stopRemoteUpRunnerForCli
 } from "./runtime/remote-agent/cli-up-runner.js";
+import { resolveNodeKeyDir } from "./runtime/remote-agent/keyring.js";
 import {
   buildInstanceMirror,
   isPushableHttpUrl,
@@ -3010,7 +3011,11 @@ export async function runRemoteSessionVerb(
     stdout: process.stdout,
     stderr: process.stderr
   },
-  options?: { env?: Readonly<Record<string, string | undefined>> }
+  options?: {
+    env?: Readonly<Record<string, string | undefined>>;
+    /** RULING H2A-RA §1: every remote verb is handed the keyring directory. */
+    configDir?: string;
+  }
 ): Promise<number> {
   const tokens = argv.slice(2);
   let root: string | undefined;
@@ -3052,9 +3057,11 @@ export async function runRemoteSessionVerb(
     return 1;
   }
 
+  const effectiveEnv = options?.env ?? process.env;
   const result = await runRemoteControlVerbAsync(verb, {
     root: root ?? flags["root"] ?? resolveRoot(flags, process.cwd),
-    ...(options?.env !== undefined ? { env: options.env } : {}),
+    configDir: options?.configDir ?? resolveNodeKeyDir({ env: effectiveEnv }),
+    env: effectiveEnv,
     ...(confirm !== undefined ? { confirm } : {}),
     session: target!
   });
@@ -8850,11 +8857,16 @@ export function runCli(
         const effectiveEnv = options?.env ?? process.env;
         const effectiveRoot =
           parsedRoot ?? resolveRoot(flags, streams.cwd ?? (() => process.cwd()));
+        // RULING H2A-RA §1: the same `{ root, configDir, env }` every remote
+        // verb is handed, resolved once so `on` and `off` cannot address a
+        // different share store than the runner they act on.
+        const effectiveConfigDir = resolveNodeKeyDir({ env: effectiveEnv });
 
         // Normative control order: flag -> TTY & confirm for `on` -> validation -> disk.
         if (!isRemoteControlEnabled(effectiveEnv)) {
           const disabled = runRemoteControlVerb(sub, {
             root: effectiveRoot,
+            configDir: effectiveConfigDir,
             ...(options?.env !== undefined ? { env: options.env } : {})
           });
           streams.stderr.write(`${disabled.ok ? "" : disabled.message}\n`);
@@ -8863,6 +8875,7 @@ export function runCli(
         if (sub === "on") {
           const gatedCheck = runRemoteControlVerb("on", {
             root: effectiveRoot,
+            configDir: effectiveConfigDir,
             ...(options?.env !== undefined ? { env: options.env } : {}),
             ...(parsedConfirm !== undefined ? { confirm: parsedConfirm } : {}),
             session: ""
@@ -8897,6 +8910,7 @@ export function runCli(
 
         const result = runRemoteControlVerb(sub, {
           root: effectiveRoot,
+          configDir: effectiveConfigDir,
           ...(options?.env !== undefined ? { env: options.env } : {}),
           ...(parsedConfirm !== undefined ? { confirm: parsedConfirm } : {}),
           session: sessionTarget
@@ -8911,30 +8925,46 @@ export function runCli(
 
       const cliRoot = resolveRoot(flags, streams.cwd ?? (() => process.cwd()));
       const cliEnv = options?.env ?? process.env;
-      const result = runRemoteControlVerb(sub, {
+      // RULING H2A-RA §1: EVERY `remote` verb is handed `{ root, configDir,
+      // env }`, resolved once here. `configDir` is the keyring directory, which
+      // is what `enrol` writes and what `up` reads; letting the runner fall
+      // back to `homedir()/.config` while the CLI was given XDG_CONFIG_HOME
+      // would have the two verbs addressing different keyrings on every machine
+      // where the two disagree.
+      const cliConfigDir = resolveNodeKeyDir({ env: cliEnv });
+      const cliRemoteOptions = {
         root: cliRoot,
+        configDir: cliConfigDir,
         ...(options?.env !== undefined ? { env: options.env } : {}),
-        ...(flags.confirm !== undefined ? { confirm: flags.confirm } : {}),
+        ...(flags.confirm !== undefined ? { confirm: flags.confirm } : {})
+      };
+      // `productionUpWiring` and the runner need a DEFINITE environment: a
+      // runner that fell back to `process.env` here would read the tier and the
+      // keyring from a process the CLI was explicitly told not to consult.
+      const cliRunnerOptions = { root: cliRoot, configDir: cliConfigDir, env: cliEnv };
+      const result = runRemoteControlVerb(sub, {
+        ...cliRemoteOptions,
         // REVUE P0-2: `up`/`down` drive the real runner, which is what builds
         // the native effect gate and the terminal bridge. Without this the verb
         // reported success while the PTY boundary denied every effect.
         //
-        // REVUE DELTA B.1: the runner is handed the pieces this repository
-        // already produces -- the Node 22 WebSocket trunk connector and the
-        // catalogue projector (BRIEF §4, "reuse the existing trunk client").
-        // The static contract provider has no producer yet, so `up` still
-        // refuses `up-wiring-incomplete`, now naming the one part that is
-        // missing instead of the wiring as a whole.
+        // RULING H2A-RA §1: the runner is handed every piece this repository
+        // produces -- the Node 22 WebSocket trunk connector, the STATIC v1
+        // contract provider (trunk-contract.ts) and the catalogue projector.
+        // Built from the same options the verb received, so the wiring cannot
+        // read a store the verb did not name.
         ...(sub === "up"
           ? {
               startRunner: (): RemoteControlRunnerStart =>
                 startRemoteUpRunnerForCli({
-                  root: cliRoot,
-                  env: cliEnv,
-                  ...productionUpWiring({ root: cliRoot, env: cliEnv })
+                  ...cliRunnerOptions,
+                  ...productionUpWiring(cliRunnerOptions)
                 })
             }
           : {}),
+        // `down` stops whatever runner this process started. A runner that
+        // lives in ANOTHER process is reached through the control socket
+        // (runner-control.ts), which is why `down` is also sent over it.
         ...(sub === "down" ? { stopAgent: () => stopRemoteUpRunnerForCli() } : {})
       });
       if (!result.ok) {
