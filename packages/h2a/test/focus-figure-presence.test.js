@@ -77,6 +77,18 @@ test('figure-presence case 3: prose-only refuses with the blocking missing_figur
   assert.equal(error.message, MESSAGE)
 })
 
+test('figure-presence case 3bis: a table with no column and no row never passes as a figure', () => {
+  const doc = tableOnly()
+  doc.annexes[0].blocks[0] = { kind: 'table', columns: [], rows: [] }
+  // The empty table is refused upstream: it can never stand in for a figure.
+  assert.equal(portableValidator.validateFocusForPresentation(doc).ok, false)
+  // And the build gate treats it as no figure at all: no column and no row means no rendered <table>.
+  const error = refusal(doc)
+  assert.ok(error, 'the build is refused: an empty table draws no <table>')
+  assert.match(error.message, /invalid_evidence: A table needs columns/)
+  assert.notEqual(error.code, 'missing_figure_section')
+})
+
 test('figure-presence case 4: a report stays exempt from the figure minimum', () => {
   const doc = JSON.parse(readFileSync(new URL('../../focus/tests/fixtures/benchmark-report.json', import.meta.url), 'utf8'))
   assert.equal(doc.kind, 'report')
@@ -86,16 +98,18 @@ test('figure-presence case 4: a report stays exempt from the figure minimum', ()
 })
 
 test('figure-presence case 5: a table does not shield an invalid diagram', () => {
-  // Any blocking diagram refusal already present on main. `linear_chain_as_architecture_cards`
-  // lands with PR #731; this case names the placeholder the ruling allows until then.
+  // A gate already on main: generic@2 components drawn without the sentropic:diagram-presentation
+  // anatomy fall back to plain generic cards, which gate 1 refuses.
   const doc = tableOnly()
-  const diagram = template().sections.find(section => section.kind === 'diagram')
+  const generic2 = JSON.parse(readFileSync(new URL('../focus-kit/test/fixtures/ds-profiles.sections.json', import.meta.url), 'utf8'))
+    .find(section => section.id === 'generic2-diagram')
+  generic2.scene.extensions = generic2.scene.extensions
+    .filter(extension => extension.namespace !== 'sentropic:diagram-presentation')
   const error = refusal({
     ...doc,
-    sections: [{ ...diagram, source: 'flowchart LR\n  a[Collecte] --> b[Tri]\n  b --> c[Publication]' }, ...doc.sections],
+    sections: [{ ...template().sections.find(section => section.kind === 'diagram'), ...generic2 }, ...doc.sections],
   })
   assert.ok(error, 'the invalid diagram is refused even with a table present')
-  assert.notEqual(error.code, 'missing_figure_section', 'the table satisfies the figure minimum')
-  // Assert the diagram-conformity refusal, not the figure minimum: the table must not shield it.
-  assert.match(`${error.code ?? ''} ${error.message}`, /linear_chain_as_architecture_cards|diagram/i)
+  // Strict equality on the diagram gate: the table must not shield it, and no other code stands in.
+  assert.equal(error.code, 'diagram-generic-card')
 })

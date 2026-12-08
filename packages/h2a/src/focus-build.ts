@@ -209,9 +209,13 @@ export function buildFocusReleaseBundle(
   // The closed schema has no `table` section kind, so the table figure is an annex block of kind
   // `table`, which Evidence.svelte renders as a <table>. Zero diagrams is valid and satisfies the
   // diagram-conformity checks vacuously (rule P13: the figure type follows the content).
-  const annexes: readonly { blocks: readonly { kind: string }[] }[] | undefined =
-    (inputDocument as { annexes?: readonly { blocks: readonly { kind: string }[] }[] }).annexes;
-  const tableFigures = (annexes ?? []).filter(annex => annex.blocks.some(block => block.kind === 'table')).length;
+  // A table counts only when it renders: Evidence.svelte drives <thead> and <tbody> each from the
+  // block arrays, so an empty columns or rows array draws no figure at all.
+  const annexes: readonly { blocks: readonly { kind: string; columns?: readonly unknown[]; rows?: readonly unknown[] }[] }[] | undefined =
+    (inputDocument as { annexes?: readonly { blocks: readonly { kind: string; columns?: readonly unknown[]; rows?: readonly unknown[] }[] }[] }).annexes;
+  const renderedTable = (block: { kind: string; columns?: readonly unknown[]; rows?: readonly unknown[] }): boolean =>
+    block.kind === 'table' && (block.columns?.length ?? 0) > 0 && (block.rows?.length ?? 0) > 0;
+  const tableFigures = (annexes ?? []).filter(annex => annex.blocks.some(renderedTable)).length;
   if (!diagramSections.length && !tableFigures && !('kind' in inputDocument && inputDocument.kind === 'report')) {
     const err = new Error("A Focus decision dossier needs at least one figure; add a 'table' or 'diagram' section (rule P13: figure type follows content).");
     (err as unknown as { code: string }).code = 'missing_figure_section';
