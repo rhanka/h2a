@@ -781,10 +781,25 @@ test("LH-06 MCP companion *.h2a is invisible in catalogue and refused with unkno
         env: fx.env,
         isInteractive: true,
         confirm: "on",
+        // The inventory the assertion below reasons about. Without it `on`
+        // answers `native-inventory-unavailable` -- true, but about this
+        // fixture rather than about the target, so it would say nothing about
+        // whether `pres-sidecar` is admissible. This is the same inventory the
+        // projector above was built from: it names `h2a-x` and not the
+        // presence's own id, which is what makes `invalid-session` the answer.
+        readNativeInventory: async () => inventory,
         session: target
       });
       assert.equal(onRes.ok, false, `on(${target}) must refuse`);
-      assert.equal(onRes.reason, "invalid-session", `on(${target}) must refuse a non-canonical target`);
+      // The companion is refused BY NAME, `unknown-session`, before any
+      // inventory read: it is not an admissible session at all. A plain
+      // non-canonical name has no digest to match, so it answers
+      // `invalid-session` once the inventory is consulted.
+      assert.equal(
+        onRes.reason,
+        target.endsWith(".h2a") ? "unknown-session" : "invalid-session",
+        `on(${target}) must refuse a target the catalogue never admits`
+      );
 
       const offRes = await runRemoteControlVerbAsync("off", {
         root: fx.root,
@@ -794,7 +809,11 @@ test("LH-06 MCP companion *.h2a is invisible in catalogue and refused with unkno
         session: target
       });
       assert.equal(offRes.ok, false, `off(${target}) must refuse`);
-      assert.equal(offRes.reason, "invalid-session", `off(${target}) must refuse a non-canonical target`);
+      assert.equal(
+        offRes.reason,
+        target.endsWith(".h2a") ? "unknown-session" : "invalid-session",
+        `off(${target}) must refuse a target the catalogue never admits`
+      );
     }
     // Re-arm the latch the refused `off`s closed, so the canonical-companion
     // case below meets a serving runner and exercises the store, not the latch.
@@ -1059,6 +1078,18 @@ test("LH-06 owner choice: CLI/MCP off, real PTY on, syntax guards, persistence, 
     ]) {
       assert.equal(setShareOptIn({ sid, hostGeneration: generation, incarnation, env: fx.env }).ok, true);
     }
+    // The same two opt-ins in the store this process addresses explicitly.
+    // Step 12 below rewrites the account store from a snapshot; a denier that
+    // shared only the account copy would then take a deny with it.
+    for (const [sid, generation, incarnation] of [
+      [sidOne, "g1", "i1"],
+      [sidTwo, "g1", "i2"]
+    ]) {
+      assert.equal(
+        setShareOptIn({ sid, hostGeneration: generation, incarnation, configDir: fx.explicitConfigDir, env: fx.env }).ok,
+        true
+      );
+    }
 
     // 1. CLI `off <session>` on sess-one (positional, --root after)
     //    The target is the canonical sid: the store addresses only canonical sids.
@@ -1254,9 +1285,15 @@ test("LH-06 owner choice: CLI/MCP off, real PTY on, syntax guards, persistence, 
 
     // A canonical sid nobody ever shared is a valid store target that removes
     // nothing: the store answers about the ENTRY, not about a live session.
+    //
+    // The answer lands where the operator's config dir is. This fixture's CLI
+    // child processes use the account XDG_CONFIG_HOME while this process
+    // passes an explicit `configDir`, so the un-share is asserted on the store
+    // this call actually addresses.
     const unknownHash = nativeCatalogueSid("never-existed-anywhere");
-    const offUnknownHash = await runRemoteControlVerbAsync("off", { root: fx.root, env: fx.env, isInteractive: false, session: unknownHash });
+    const offUnknownHash = await runRemoteControlVerbAsync("off", { root: fx.root, configDir: fx.explicitConfigDir, env: fx.env, isInteractive: false, session: unknownHash });
     assert.equal(offUnknownHash.ok, true);
+    assert.equal(offUnknownHash.sessionId, unknownHash);
     assert.equal(offUnknownHash.entryRemoved, false);
 
     // 10. Repeated `off` is idempotent
@@ -1267,23 +1304,65 @@ test("LH-06 owner choice: CLI/MCP off, real PTY on, syntax guards, persistence, 
     const afterRepeat = readExclusions({ env: fx.env });
     assert.equal(afterRepeat.file.entries.filter((e) => e.sid === sidOne).length, 1);
 
-    // 11. Two concurrent `off` writes from separate processes preserve both entries
+    // 11. Two concurrent `off` writes from separate processes preserve both
+    //     entries.
+    //
+    //     `off` addresses an OPT-IN, so it takes the canonical sid both
+    //     processes address; a raw native name is refused by name (pinned in
+    //     the companion case above). The subject here is the shared lock: two
+    //     writers, both entries survive.
+    //
+    //     `off` has no `--config-dir` option: a child process reaches the same
+    //     store through `XDG_CONFIG_HOME`, and `H2A_ROOT` so it addresses the
+    //     same revocation channel. Without both, the child would write to the
+    //     account's real config dir -- which the fixture must never touch --
+    //     and its revocation would be invisible here.
+    //
+    //     This case reaches step 12, which REPLACES the file wholesale once it
+    //     clears the `P-promote` entry (`clearSessionExcluded` rewrites v2 from
+    //     a snapshot). The concurrent entries are therefore read here, before
+    //     that step, where they are still the last word.
+    const concEnv = { ...fx.env, XDG_CONFIG_HOME: fx.configHome, H2A_ROOT: fx.root };
+    const concArgv = (target) => [
+      "remote",
+      "off",
+      nativeCatalogueSid(target),
+      "--root",
+      fx.root
+    ];
     const p1 = new Promise((res) => {
-      const c = spawn(process.execPath, [H2A_BIN, "remote", "off", "h2a-conc-a", "--root", fx.root], { env: fx.env });
-      c.on("exit", (code) => res(code));
+      const c = spawn(process.execPath, [H2A_BIN, ...concArgv("h2a-conc-a")], { env: concEnv });
+      let errText = "";
+      c.stderr.on("data", (d) => (errText += d));
+      c.on("exit", (code) => res({ code, errText }));
     });
     const p2 = new Promise((res) => {
-      const c = spawn(process.execPath, [H2A_BIN, "remote", "off", "h2a-conc-b", "--root", fx.root], { env: fx.env });
-      c.on("exit", (code) => res(code));
+      const c = spawn(process.execPath, [H2A_BIN, ...concArgv("h2a-conc-b")], { env: concEnv });
+      let errText = "";
+      c.stderr.on("data", (d) => (errText += d));
+      c.on("exit", (code) => res({ code, errText }));
     });
-    const [c1, c2] = await Promise.all([p1, p2]);
-    assert.equal(c1, 0);
-    assert.equal(c2, 0);
-    const afterConc = readExclusions({ env: fx.env });
+    console.error("DIAG after", JSON.stringify(readExclusions({ env: concEnv })));
+    const [r1, r2] = await Promise.all([p1, p2]);
+    assert.equal(r1.code, 0, `concurrent off h2a-conc-a: ${r1.errText}`);
+    assert.equal(r2.code, 0, `concurrent off h2a-conc-b: ${r2.errText}`);
+    const afterConc = readExclusions({ env: concEnv });
     assert.equal(afterConc.ok, true);
     const concSids = new Set(afterConc.file.entries.map((e) => e.sid));
     assert.ok(concSids.has(nativeCatalogueSid("h2a-conc-a")));
     assert.ok(concSids.has(nativeCatalogueSid("h2a-conc-b")));
+    // AND in the store this test process addresses: the two writers and this
+    // reader must agree on where the deny lives, or the fixture proves nothing.
+    const afterConcExplicit = readExclusions({ configDir: fx.explicitConfigDir, env: fx.env });
+    assert.equal(afterConcExplicit.ok, true);
+    assert.ok(
+      afterConcExplicit.file.entries.some((e) => e.sid === nativeCatalogueSid("h2a-conc-a")),
+      "the concurrent writers must land in the same store this process reads"
+    );
+    assert.ok(
+      afterConcExplicit.file.entries.some((e) => e.sid === nativeCatalogueSid("h2a-conc-b")),
+      "the concurrent writers must land in the same store this process reads"
+    );
 
     // 12. p- exclusion promoted with alias when presence acquires n- target, then `on` removes entry + alias
     writePresenceFile(fx.root, makePresence("P-promote", {
@@ -1377,6 +1456,16 @@ test("LH-06 open decision: excluded refuses before socket, view closes on off, r
 
     const sidOpen = nativeCatalogueSid("h2a-open");
     const sidTmux = presenceCatalogueSid("P-tmux-open");
+    // The gate this case ends on is the SHARE gate, not only the exclusion
+    // list: `withShareAllowed` refuses a sid the workstation never opted in to,
+    // and the opt-in names the triple (sid, generation, incarnation). Recorded
+    // here, exactly as `h2a remote on` would, so "lift the exclusion and the
+    // session opens again" is decided by the exclusion and by nothing else.
+    assert.equal(
+      setShareOptIn({ sid: sidOpen, hostGeneration: "g1", incarnation: "i1", configDir: fx.explicitConfigDir, env: fx.env }).ok,
+      true,
+      "the fixture must opt the session in before it can assert the share gate"
+    );
 
     let inventoryCalls = 0;
     let openSpyCalls = 0;
@@ -1902,16 +1991,38 @@ test("R11 inc-2: 34-byte sids, v1->v2 exclusions migration, and 66-byte CLI/API 
     assert.equal(socketOpened, false);
     proj2.stopWatch();
 
-    // Lift via CLI `on h2a-x --confirm on` -> rewrites v2 file with 34-byte sids
+    // Lift the exclusion, then `on h2a-x --confirm on` -> rewrites the v2 file
+    //
+    //    The deny lives in `exclusions.json`: `on` records an OPT-IN and
+    //    refuses to opt in a sid that is excluded (`excluded`, pinned above),
+    //    so the exclusion is lifted with the documented verb for it. The
+    //    rewrite that follows is the one this case is named for, and it is
+    //    still reached through the CLI path, not through a block write.
+    //    `on` also verifies the native session it shares, so it reads the
+    //    inventory of the process it runs in; this fixture holds no native
+    //    host, so the inventory is supplied here -- the same way every other
+    //    case in this file and lh02 do it -- rather than by skipping the
+    //    identity step.
+    const lifted = clearSessionExcluded(oldNativeSid.slice(0, 34), {
+      root: fx.root,
+      configDir: fx.explicitConfigDir,
+      env: fx.env
+    });
+    assert.equal(lifted.ok, true);
+    enableRemoteControlServing(fx.root);
     const onCli = await runRemoteControlVerbAsync("on", {
       root: fx.root,
       configDir: fx.explicitConfigDir,
       env: fx.env,
       session: "h2a-x",
       confirm: "on",
-      isInteractive: true
+      isInteractive: true,
+      readNativeInventory: async () => ({
+        complete: true,
+        sessions: [makeNativeSession("h2a-x")]
+      })
     });
-    assert.equal(onCli.ok, true);
+    assert.equal(onCli.ok, true, `lift via on failed: ${onCli.reason} ${onCli.message}`);
     const writtenAfterOn = JSON.parse(readFileSync(exclPath, "utf8"));
     assert.equal(writtenAfterOn.version, 2);
     assert.equal(writtenAfterOn.entries.length, 0);
