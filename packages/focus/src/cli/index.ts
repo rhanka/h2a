@@ -256,6 +256,8 @@ export const run = async (
         // No renderer: validate through the SAME presentation gate (readability included) and
         // serialize the validated document verbatim — v1 today, v2 the day a dossier carries
         // embedded evidence (assertDecisionDossierForPresentation is the v1|v2 union validator).
+        // Stays `authoring` on purpose: the ruling names only the Track presentation path for the
+        // `history` exemption, so `h2a focus` keeps refusing a figureless dossier.
         const validated = assertDecisionDossierForPresentation(doc);
         out(`${JSON.stringify(validated, null, 2)}\n`);
         break;
