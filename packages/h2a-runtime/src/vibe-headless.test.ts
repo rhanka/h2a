@@ -340,6 +340,46 @@ describe.runIf(process.platform === "linux")("delegated Vibe headless", () => {
     expect(readFileSync(launch.logs.path, "utf8")).not.toMatch(/should never run/);
   });
 
+  it("reports a bare Vibe exit 75 as a process failure, never as a gate timeout", async () => {
+    // No gate is configured, so nothing arbitrates a lane: 75 here is Vibe's
+    // own failure and must not be dressed up as a gate wait timeout.
+    fakeVibe("console.log('provider failure'); process.exitCode = 75;");
+    const launch = await launchVibeHeadless(fixture(lane, "ungated-75"), authorize);
+    if (launch.state !== "started") throw new Error(launch.error);
+    expect(await receipt(launch.result.path)).toMatchObject({
+      kind: "h2a.run.failure", state: "failed", code: "vibe-process-failed", exitCode: 75,
+    });
+  });
+
+  it("hands the supervisor the absolute gate path when VIBE_GATE is relative", async () => {
+    // A relative VIBE_GATE is resolved against the LAUNCHER cwd, while the
+    // supervisor runs with cwd = lane: only the validated absolute path can be
+    // spawned there without picking up another (or no) binary.
+    const cwd = join(root, "launcher-cwd");
+    const gate = join(cwd, "vibe-gate.sh");
+    const seen = join(root, "relative-gate-argv");
+    mkdirSync(cwd);
+    writeFileSync(gate, `#!/bin/sh
+printf '%s\\n' "$@" > '${seen}'
+exec "$@"
+`, { mode: 0o700 });
+    fakeVibe("console.log('relative gate');");
+    const before = process.cwd();
+    process.chdir(cwd);
+    try {
+      const launch = await launchVibeHeadless({
+        ...fixture(lane, "relative-gate"), delegationEnv: { VIBE_GATE: "./vibe-gate.sh" },
+      }, authorize);
+      if (launch.state !== "started") throw new Error(launch.error);
+      expect(await receipt(launch.result.path)).toMatchObject({ state: "done", exitCode: 0 });
+    } finally {
+      process.chdir(before);
+    }
+    // The lane holds no gate of its own: reaching it proves the launcher
+    // validated absolute path travelled to the supervisor.
+    expect(readFileSync(seen, "utf8").split("\n")[0]).toBe("vibe");
+  });
+
   it("refuses a configured gate that is not an executable file before creating anything", async () => {
     expect(await launchVibeHeadless({
       ...fixture(lane, "gate-missing"), delegationEnv: { VIBE_GATE: join(root, "absent-gate.sh") },

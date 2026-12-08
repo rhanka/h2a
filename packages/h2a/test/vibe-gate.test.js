@@ -83,6 +83,16 @@ test("a ready gate is an executable regular file under a temp dir", (t) => {
   assert.match(readyVibeGate(inert).reason, /not an executable file/);
 });
 
+test("an executable directory is refused as a gate, with the same reason", (t) => {
+  // X_OK alone accepts a traversable directory: the check passed and the spawn
+  // then failed after the run tree existed. Only a regular file is a gate.
+  const root = scratch(t);
+  const directory = join(root, "gate-directory");
+  mkdirSync(directory, { mode: 0o700 });
+  assert.equal(readyVibeGate(directory).reason, readyVibeGate(join(root, "absent-gate.sh")).reason);
+  assert.match(readyVibeGate(directory).reason, /not an executable file/);
+});
+
 test("each Vibe command is handed to the gate unchanged, one lane at a time", (t) => {
   const root = scratch(t);
   const gate = fakeGate(root, "exit 0");

@@ -1,4 +1,4 @@
-import { accessSync, constants, existsSync, readFileSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -25,6 +25,10 @@ export const VIBE_GATE_TIMEOUT_CODE = "vibe-gate-timeout";
 export function readyVibeGate(path: string): { path: string; reason?: string } {
   const absolute = resolve(path);
   try {
+    // X_OK alone accepts a traversable directory: the check would pass and the
+    // spawn would then fail after the run tree existed, instead of refusing
+    // before anything is created.
+    if (!lstatSync(absolute).isFile()) throw new Error("not a regular file");
     accessSync(absolute, constants.X_OK);
     return { path: absolute };
   } catch {
