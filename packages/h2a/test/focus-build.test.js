@@ -937,14 +937,14 @@ test('the DS views closure remains portable and the older focus-views/1 companio
   const svelte = JSON.parse(readFileSync(join(kit, 'package.json'))).dependencies
   const vue = JSON.parse(readFileSync(join(kit, 'vue/package.json'))).dependencies
   // The DS renderer and its companions are pinned exactly; the Vue page draws no diagram.
-  assert.equal(svelte['@sentropic/design-system-elements'], '0.21.0')
+  assert.equal(svelte['@sentropic/design-system-elements'], '0.22.0')
   assert.equal(svelte['@sentropic/diagram-canvas'], '0.30.0')
   assert.equal(svelte['@sentropic/diagram-core'], '0.19.0')
   for (const dep of ['design-system-themes', 'design-system-tokens']) {
     assert.equal(svelte['@sentropic/' + dep], vue['@sentropic/' + dep])
   }
   // The DS drawing engine moved from the page (renderer.html) to the build-time Node closure (diagram-views.mjs).
-  // elements 0.21.0 adds sequence@1 and state@1 layout/SVG renderers alongside diagram-canvas 0.30.0.
+  // elements 0.22.0 draws narrow two-up cards inside zones and nested subgraphs on diagram-canvas 0.31.0.
   for (const [asset, limit] of [['diagram-views.mjs', 256 * 1024], ['renderer.html', 120 * 1024]]) {
     const bytes = gzipSync(readFileSync(join(kit, asset)), { level: 9 }).byteLength
     assert.ok(bytes <= limit, `${asset} gzip size ${bytes} exceeds ${limit} bytes`)
@@ -1049,9 +1049,9 @@ test('the DS workflow family guard refuses a workflow drawn over components', ()
 
 test('the kit records the pinned DS renderer and the page bundles no diagram engine', () => {
   const manifest = JSON.parse(readFileSync(join(kit, 'renderer-manifest.json'), 'utf8'))
-  assert.deepEqual(manifest.diagramRenderer, { name: '@sentropic/design-system-elements', entry: './diagram-svg', version: '0.21.0' })
+  assert.deepEqual(manifest.diagramRenderer, { name: '@sentropic/design-system-elements', entry: './diagram-svg', version: '0.22.0' })
   const lock = JSON.parse(readFileSync(join(kit, 'package-lock.json'), 'utf8')).packages
-  assert.equal(lock['node_modules/@sentropic/design-system-elements'].version, '0.21.0')
+  assert.equal(lock['node_modules/@sentropic/design-system-elements'].version, '0.22.0')
   assert.match(lock['node_modules/@sentropic/design-system-elements'].integrity, /^sha512-/)
   assert.equal(lock['node_modules/@sentropic/diagram-canvas'].version, '0.30.0')
   assert.match(lock['node_modules/@sentropic/diagram-canvas'].integrity, /^sha512-/)

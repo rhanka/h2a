@@ -259,6 +259,29 @@ status: idle`;
     expect(submitConfirmation).not.toHaveBeenCalled();
   });
 
+  it("never sends any key for the Claude account-mismatch menu (I0b)", () => {
+    const submitConfirmation = vi.fn(() => true);
+    const result = wakeRelaunchedSession("continue", {
+      deliverContinuation: () => ({
+        state: "host-modal",
+        code: "cli-account-mismatch",
+        reason: "Claude is showing its account-mismatch prompt on resume",
+        hint: "cursor is on Exit — choose in person; h2a will not send a key",
+        capture: "",
+      }),
+      submitConfirmation,
+      capturePane: () => "",
+      sleep: () => undefined,
+      now: () => 0,
+    });
+
+    expect(result).toMatchObject({
+      state: "failed",
+      reason: "Claude is showing its account-mismatch prompt on resume",
+    });
+    expect(submitConfirmation).not.toHaveBeenCalled();
+  });
+
   it("reports failure when the objective was submitted but no work follows", () => {
     const result = wakeRelaunchedSession("continue", {
       deliverContinuation: () => ({
