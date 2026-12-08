@@ -1,9 +1,19 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildVibeHeadlessArgs, createVibeIdleWatchdog, launchVibeHeadless, vibeTimeLimitSeconds } from "../dist/vibe-headless.js";
+import { buildVibeHeadlessArgs, createVibeIdleWatchdog, injectVibeGatewayLane, launchVibeHeadless, vibeTimeLimitSeconds } from "../dist/vibe-headless.js";
+import { VIBE_GATEWAY_TOKEN_ENV, VIBE_GATEWAY_TOKEN_FILE_ENV } from "../dist/vibe-gateway.js";
+
+// No gateway is ever contacted: the fake daemon mints a FICTIVE token.
+vi.mock("../dist/gateway-host/daemon.js", () => ({
+  acquireLlmMeshSessionEnv: async () => ({
+    ANTHROPIC_BASE_URL: "http://127.0.0.1:9/",
+    ANTHROPIC_AUTH_TOKEN: "fictive-lane-token",
+  }),
+  startGateway: async () => ({ pid: 4242, port: 9, gatewayToken: "fictive-lane-token" }),
+}));
 
 let root: string;
 let checkout: string;
@@ -88,6 +98,43 @@ it("cannot certify that Vibe is idle without a CPU reading", () => {
   expect(stalled(1200, undefined, 0)).toBe(false);
   expect(stalled(1800, 0, 0)).toBe(false);
   expect(stalled(2800, 0, 0)).toBe(true);
+});
+
+it("provisions an interactive lane without leaving its home or token in the caller environment", async () => {
+  const scratch = join(process.cwd(), ".tmp");
+  mkdirSync(scratch, { recursive: true });
+  root = realpathSync(mkdtempSync(join(scratch, "vibe-lane-")));
+  const workspace = join(root, "lane");
+  mkdirSync(workspace);
+  // A long-lived caller (an MCP server) may later start a DIRECT lane, which
+  // asks the shipped predicate: an exported VIBE_HOME or token pointer would
+  // make that direct lane read as gateway routing and reuse this home.
+  const { callerCarriesGatewayRouting } = await import("../dist/tmux.js");
+  const { restoreVibeLaneEnv, snapshotVibeLaneEnv } = await import("../dist/vibe-headless.js");
+  try {
+    vi.stubEnv("VIBE_HOME", "/fictive/owner/home");
+    vi.stubEnv(VIBE_GATEWAY_TOKEN_ENV, undefined);
+    vi.stubEnv(VIBE_GATEWAY_TOKEN_FILE_ENV, undefined);
+    vi.stubEnv("ANTHROPIC_BASE_URL", undefined);
+    vi.stubEnv("ANTHROPIC_AUTH_TOKEN", undefined);
+    expect(callerCarriesGatewayRouting()).toBe(false);
+    const before = snapshotVibeLaneEnv();
+    const lane = await injectVibeGatewayLane({ label: "lane", cwd: workspace, clientSessionId: "fictive-client" });
+    // The launch reads the lane from the live env, then gives the caller back.
+    expect(callerCarriesGatewayRouting()).toBe(true);
+    restoreVibeLaneEnv(before);
+    expect(callerCarriesGatewayRouting()).toBe(false);
+    expect(process.env.VIBE_HOME).toBe("/fictive/owner/home");
+    expect(lane.baseUrl).toBe("http://127.0.0.1:9/");
+    // The token reaches the child through a 0600 file under the lane home only.
+    expect(lane.tokenPath).toBe(join(lane.vibeHome, "gateway-token"));
+    expect((statSync(lane.tokenPath).mode & 0o777).toString(8)).toBe("600");
+    expect(readFileSync(lane.tokenPath, "utf8").trim()).toBe("fictive-lane-token");
+    expect(process.env[VIBE_GATEWAY_TOKEN_ENV]).toBeUndefined();
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 describe.runIf(process.platform === "linux")("delegated Vibe headless", () => {
