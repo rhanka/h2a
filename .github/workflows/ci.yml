@@ -470,8 +470,6 @@ jobs:
           echo "TEMP=$DIR" >> "$GITHUB_ENV"
           echo "H2A_TEST_STAGE_ROOT=$DIR" >> "$GITHUB_ENV"
           echo "H2A_TOOLCHAIN_CACHE_DIR=$HOME/.cache-tmp/h2a-test/toolchain-cache" >> "$GITHUB_ENV"
-      - name: Create the live-key custody fixture root for npm test
-        uses: ./.github/actions/custody-fixture-root
       - run: npm test
         env:
           H2A_TEST_CI_M17_REPORT: ${{ github.workspace }}/tmp/m17-import/proof.json
@@ -602,11 +600,6 @@ jobs:
           echo "TEMP=$DIR" >> "$GITHUB_ENV"
           echo "H2A_TEST_STAGE_ROOT=$DIR" >> "$GITHUB_ENV"
           echo "H2A_TOOLCHAIN_CACHE_DIR=$HOME/.cache-tmp/h2a-test/toolchain-cache" >> "$GITHUB_ENV"
-      # The gate below re-enters the sandbox and runs the same custody suites as
-      # build-and-test, so this job needs the same root: without it the suites
-      # would be skipped here while the gate stayed green.
-      - name: Create the live-key custody fixture root for npm test
-        uses: ./.github/actions/custody-fixture-root
       - name: Verify npm test wiring independently
         run: node scripts/test-sandbox.mjs -- node --import ./packages/h2a/test/helpers/native-isolation.js --test packages/h2a/test/run-test-gates.test.js
       - name: Require both complete M17 qualifications

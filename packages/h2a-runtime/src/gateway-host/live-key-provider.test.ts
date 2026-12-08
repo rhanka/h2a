@@ -31,37 +31,41 @@ afterEach(() => {
  * chmod 0700 explicitly (mkdtemp's mode is umask-scoped and its second argument is a
  * name prefix, not a mode).
  *
- * Fixtures live under the launcher's writable staging directory, or under a directory
- * the CI job created for them (`H2A_CUSTODY_FIXTURE_ROOT`, the sandbox run root: outside
- * every checkout, write margin 0700, creator-owned). Where neither yields a directory the
- * custody boundary admits, the suite is skipped rather than weakened locally, and FAILS
- * under CI: a skipped point-A suite must never read as a green gate. */
+ * Fixtures live under the sandbox's attested root (`H2A_TEST_STATE_ROOT/custody-fixtures`,
+ * created at run time with mode 0700: outside every checkout, creator-owned), or under an
+ * explicit `H2A_CUSTODY_FIXTURE_ROOT`, or under the launcher's writable staging directory.
+ * Where none yields a directory the custody boundary admits, the suite is skipped rather
+ * than weakened locally, and FAILS under CI: a skipped point-A suite must never read as a
+ * green gate. */
 const FIXTURE_ROOT = resolveFixtureRoot();
 function resolveFixtureRoot(): string | null {
   try {
-    const custody = process.env.H2A_CUSTODY_FIXTURE_ROOT;
-    if (custody !== undefined && custody !== "") {
-      if (!isAbsolute(custody)) return null;
-      mkdirSync(custody, { recursive: true, mode: 0o700 });
-      chmodSync(custody, 0o700);
-      const root = realpathSync(custody);
-      const st = lstatSync(root);
-      if (!st.isDirectory() || st.isSymbolicLink() || (st.mode & 0o077) !== 0) return null;
+    // Inside the D16 sandbox the launcher rewrites HOME/TMPDIR/H2A_TEST_STAGE_ROOT
+    // to the attested run root, so with no explicit custody root the fixture root is
+    // created HERE, under the run root: the one directory the guest may write and
+    // that lives outside every checkout. The CI job supplies no root of its own.
+    const stateRoot = process.env.H2A_TEST_STATE_ROOT;
+    const candidates = [
+      process.env.H2A_CUSTODY_FIXTURE_ROOT,
+      stateRoot === undefined || stateRoot === "" ? undefined : join(stateRoot, "custody-fixtures"),
+      process.env.H2A_TEST_STAGE_ROOT === undefined || process.env.H2A_TEST_STAGE_ROOT === ""
+        ? undefined
+        : join(process.env.H2A_TEST_STAGE_ROOT, "live-key-fixtures"),
+    ];
+    for (const candidate of candidates) {
+      if (candidate === undefined || !isAbsolute(candidate)) continue;
+      mkdirSync(candidate, { recursive: true, mode: 0o700 });
+      chmodSync(candidate, 0o700);
+      const base = realpathSync(candidate);
+      const st = lstatSync(base);
+      if (!st.isDirectory() || st.isSymbolicLink() || (st.mode & 0o077) !== 0) continue;
+      const root = join(base, `h2a-live-key-fixtures-${process.pid}`);
+      mkdirSync(root, { recursive: true, mode: 0o700 });
+      chmodSync(root, 0o700);
       assertNotInsideGitRepo(root);
       return root;
     }
-    const stage = process.env.H2A_TEST_STAGE_ROOT;
-    if (stage === undefined || stage === "" || !isAbsolute(stage)) return null;
-    const candidate = join(stage, "live-key-fixtures");
-    mkdirSync(candidate, { recursive: true, mode: 0o700 });
-    const base = realpathSync(candidate);
-    const st = lstatSync(base);
-    if (!st.isDirectory() || st.isSymbolicLink() || (st.mode & 0o077) !== 0) return null;
-    const root = join(base, `h2a-live-key-fixtures-${process.pid}`);
-    mkdirSync(root, { recursive: true, mode: 0o700 });
-    chmodSync(root, 0o700);
-    assertNotInsideGitRepo(root);
-    return root;
+    return null;
   } catch {
     return null;
   }
@@ -70,9 +74,11 @@ function resolveFixtureRoot(): string | null {
 /** Runs the suite only where a custody root can legally exist. Without such a directory
  * the boundary refusing every candidate is the correct behaviour, not a test failure.
  *
- * The point-A cases of this file are the only proof of the security fix, so under CI a
- * missing root must be LOUD. `describe.skip` would report the suite as skipped and let a
- * green gate mean "never executed"; instead the suite runs and its first case throws. */
+ * The point-A cases of this file are the only proof of the security fix, so the suite
+ * never disappears from the report: where it runs, its first case states whether a root
+ * was resolved, and the gate's execution proof only tolerates a skip it explicitly
+ * records. `CI` is still read so a CI box that somehow loses the attested root reports
+ * the failure as a red case instead of as a green one. */
 const IS_CI = process.env.CI === "true";
 const describeWithFixtures = FIXTURE_ROOT === null && !IS_CI ? describe.skip : describe;
 const fixtureRoot = (): string => {
@@ -206,9 +212,8 @@ function providerModuleUrl(): string {
 
 /** Every variable the launcher derives from the sandbox receipt. A spawned Node child
  * re-runs the same confinement preload, so it must see the same receipt tuple: the
- * writable witness in particular is declared by the receipt, and a child spawned
- * without it dies at preload (`H2A_TEST_SANDBOX_WITNESS is unset`) before any test
- * code runs. */
+ * fixture root is derived from `H2A_TEST_STATE_ROOT`, and a child spawned without the
+ * tuple dies at preload before any test code runs. */
 const SANDBOX_RECEIPT_ENV_KEYS = [
   "H2A_TEST_STATE_ROOT",
   "H2A_TEST_STATE_RECEIPT",
@@ -218,7 +223,6 @@ const SANDBOX_RECEIPT_ENV_KEYS = [
   "H2A_TEST_WORKER_ROOT",
   "H2A_TEST_WORKER_PID",
   "H2A_TEST_OWNER_HOME",
-  "H2A_TEST_SANDBOX_WITNESS",
 ] as const;
 
 /** The child env is deliberately minimal (HOME/TMPDIR pinned to the fixture root), so
@@ -254,17 +258,13 @@ function spawnChildScript(root: string, scriptBody: string, extraArgs: string[] 
 }
 
 describeWithFixtures("L4b-H local key provider (fix-676-r2)", () => {
-  if (IS_CI && FIXTURE_ROOT === null) {
-    // Reached only under CI: a local box may legitimately lack a custody root, a CI job
-    // may not — skipping there would report the point-A proof as "not applicable".
-    it("CI requires a legal custody fixture root (point-A cases would be skipped)", () => {
-      throw new Error(
-        "no legal custody fixture root in CI: point A cases would be skipped "
-        + "(set H2A_CUSTODY_FIXTURE_ROOT to a 0700 directory outside every git checkout)",
-      );
-    });
-    return;
-  }
+  it("resolves a fixture root from the sandbox's attested root", () => {
+    // Not a CI fail-fast but a required case: the gate's execution proof tolerates no
+    // unrecorded skip, so a box that cannot host the point-A proofs must say so in the
+    // report instead of vanishing from it. In CI the attested root always exists and
+    // the root is created under it, so this case passes there by construction.
+    expect(FIXTURE_ROOT, "no legal custody fixture root (needs H2A_TEST_STATE_ROOT or a 0700 directory outside every checkout)").not.toBeNull();
+  });
 
   it("defaults to volatile RAM custody (K3) with zero key material written to disk", async () => {
     const root = fixtureDir("h2a-live-ram-"); roots.push(root);

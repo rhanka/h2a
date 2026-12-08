@@ -31,10 +31,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { verifyImage } from "../../src/runtime/handover/image.js";
 import { digest } from "../../src/runtime/handover/wire.js";
-import {
-  H2A_CUSTODY_WITNESS_ENV,
-  resolveAttestedAlias,
-} from "../../../../scripts/test-sandbox-contract.mjs";
+import { resolveAttestedAlias } from "../../../../scripts/test-sandbox-contract.mjs";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../../../..");
 const guardInstalled = Symbol.for("h2a.test.nativeSpawnGuard");
@@ -501,9 +498,6 @@ export function createNativeIsolationApi({ root, preloadUrl, receipt = null }) {
     if (!isNode(command)) return { env, args };
 
     // Carry D16 attestation/root into minimal Node child envs when needed.
-    // The writable witness belongs to the launcher's receipt, so a child that
-    // re-verifies confinement must receive the same `path:token` tuple the
-    // receipt declares: without it the child dies at preload before test code.
     const carried = { ...env };
     for (const key of [
       "H2A_TEST_STATE_ROOT",
@@ -513,7 +507,6 @@ export function createNativeIsolationApi({ root, preloadUrl, receipt = null }) {
       "H2A_TEST_OWNER_HOME",
       "H2A_TEST_WORKER_ROOT",
       "H2A_TEST_WORKER_PID",
-      H2A_CUSTODY_WITNESS_ENV,
     ]) {
       if (carried[key] === undefined && process.env[key] !== undefined) {
         carried[key] = process.env[key];
