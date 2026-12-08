@@ -220,6 +220,7 @@ import {
   stopRemoteUpRunnerForCli
 } from "./runtime/remote-agent/cli-up-runner.js";
 import { stopDetachedRunner } from "./runtime/remote-agent/runner-detached.js";
+import { probeRunnerStatus, revokeSessionOnRunner } from "./runtime/remote-agent/runner-session.js";
 import { resolveNodeKeyDir } from "./runtime/remote-agent/keyring.js";
 import {
   buildInstanceMirror,
@@ -8931,6 +8932,24 @@ export function runCli(
             ...(parsedConfirm !== undefined ? { confirm: parsedConfirm } : {}),
             session: sessionTarget
           });
+          if (sub === "off") {
+            // RULING H2A-RA §2.3: the durable removal above is not enough -- the
+            // LIVE runner must close the session too, and a revoke nobody
+            // acknowledged fails closed (latch shut, runner stopped).
+            const revoked = await revokeSessionOnRunner({
+              root: effectiveRoot,
+              configDir: effectiveConfigDir,
+              env: effectiveEnv,
+              sid: sessionTarget
+            });
+            const merged = { ...result, runnerRevoke: revoked };
+            if (!result.ok) {
+              streams.stderr.write(`${result.message}\n`);
+              return 1;
+            }
+            streams.stdout.write(`${JSON.stringify(merged, null, 2)}\n`);
+            return revoked.latchedClosed ? 1 : 0;
+          }
           if (!result.ok) {
             streams.stderr.write(`${result.message}\n`);
             return 1;
@@ -9007,21 +9026,34 @@ export function runCli(
         // process's module state reaches nothing. The durable steps (kill flag,
         // shares, authority) commit first, then the socket, then a bounded
         // signal against the exact verified pid.
-        if (sub === "down" || sub === "kill") {
-          const outcome = await stopDetachedRunner(
-            {
-              root: cliRoot,
-              configDir: cliConfigDir,
-              env: cliEnv,
-              reason: sub
-            },
-            sub === "kill"
-              ? () => ({ killFlagFile: setRemoteControlKillFlag(cliRoot) })
-              : undefined
-          );
-          streams.stdout.write(
-            `${JSON.stringify({ ...result, runner: { stopped: outcome.stopped, via: outcome.via } }, null, 2)}\n`
-          );
+        if (sub === "down" || sub === "kill" || sub === "status") {
+          // §2.2 step 5 / §2.3: `status` combines what the durable store says with
+          // what the LIVE runner answers; an absent socket reads as "no runner",
+          // never as an error, and the probe never signals anything.
+          const outcome =
+            sub === "status"
+              ? null
+              : await stopDetachedRunner(
+                  {
+                    root: cliRoot,
+                    configDir: cliConfigDir,
+                    env: cliEnv,
+                    reason: sub
+                  },
+                  sub === "kill"
+                    ? () => ({ killFlagFile: setRemoteControlKillFlag(cliRoot) })
+                    : undefined
+                );
+          const runner =
+            sub === "status"
+              ? {
+                  response: await probeRunnerStatus({
+                    configDir: cliConfigDir,
+                    env: cliEnv
+                  })
+                }
+              : { stopped: outcome!.stopped, via: outcome!.via };
+          streams.stdout.write(`${JSON.stringify({ ...result, runner }, null, 2)}\n`);
           return result.ok ? 0 : 1;
         }
         if (runnerSlot.pending !== null) {
