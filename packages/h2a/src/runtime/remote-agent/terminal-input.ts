@@ -1343,6 +1343,16 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     ) {
       // BRIEF r4 §8: stopping a CLI is an effect like any other -- it asks the
       // native authority in the same turn, immediately before the dispatch.
+      // A valid controller lease is one of the things it requires, and the 1 s
+      // tick is a cleaner, not the guarantee: "Timers accelerate cleanup when
+      // scheduled. The synchronous native check guarantees safety when a timer
+      // was delayed by suspend or scheduling."
+      if (leaseExpired(existing)) {
+        sendErr(chState, "lease-expired", false);
+        audit("control-refused", chState.ch, chState.sid, { reason: "lease-expired" });
+        closeLeaseAtDeadline(existing, "lease-expired");
+        return;
+      }
       const stopAuth = askRunnerAuthority(runnerAuthority, {
         sid: chState.sid,
         generation: chState.generation,
