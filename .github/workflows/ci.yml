@@ -471,17 +471,19 @@ jobs:
           echo "H2A_TEST_STAGE_ROOT=$DIR" >> "$GITHUB_ENV"
           echo "H2A_TOOLCHAIN_CACHE_DIR=$HOME/.cache-tmp/h2a-test/toolchain-cache" >> "$GITHUB_ENV"
       - name: Create the live-key custody fixture root for npm test
-        # scripts/test-sandbox.mjs rewrites TMPDIR/HOME to /run/h2a-test/r (a per-run tmpfs,
-        # sanitizeGuestEnv), so H2A_TEST_STAGE_ROOT above is never what the runtime gate
+        # scripts/test-sandbox.mjs rewrites TMPDIR/HOME into the sandbox run root
+        # (sanitizeGuestEnv), so H2A_TEST_STAGE_ROOT above is never what the runtime gate
         # sees: the live-key suites resolved FIXTURE_ROOT to null and their point-A cases
-        # were SKIPPED while the gate stayed green. The sandbox run root is the only
-        # directory admitted read-write from inside it, and it satisfies the custody
-        # boundary: outside every checkout (assertNotInsideGitRepo), 0700 and creator-owned
-        # (openPinnedCustodyRoot's assertExactDirMode), with no hard-coded /tmp.
+        # were SKIPPED while the gate stayed green. The root lives under RUNNER_TEMP: it is
+        # writable by the runner user (unlike /run), unique per run, and outside every
+        # checkout, which is exactly what the custody boundary requires
+        # (assertNotInsideGitRepo, then assertExactDirMode on the 0700 leaf). The sandbox
+        # binds that same host path read-write before it remounts /run read-only
+        # (scripts/test-sandbox.mjs), because the host tree is bound read-only as a whole.
         shell: bash
         run: |
           set -euo pipefail
-          ROOT="${H2A_TEST_STATE_ROOT:-/run/h2a-test/r}/custody-fixtures"
+          ROOT="${RUNNER_TEMP:?RUNNER_TEMP must be set by the runner}/h2a-custody-fixtures"
           mkdir -p -m 0700 "$ROOT"
           chmod 0700 "$ROOT"
           echo "H2A_CUSTODY_FIXTURE_ROOT=$ROOT" >> "$GITHUB_ENV"

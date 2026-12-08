@@ -48,6 +48,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   CI_IMPORT_ENV_VARS,
+  H2A_CUSTODY_WITNESS_ENV,
   QUALIFICATION_INCOMPLETE_EXIT,
   SANDBOX_MOUNT_ROOT,
   SANDBOX_RECEIPT_PATH,
@@ -77,6 +78,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..");
 const MAX_EXCHANGE_FILE_BYTES = 32 * 1024 * 1024;
 const TMPFS_MAGIC = 0x01021994;
+const H2A_CUSTODY_FIXTURE_ROOT_ENV = "H2A_CUSTODY_FIXTURE_ROOT";
 
 const STRIPPED_ENV_KEYS = new Set([
   "GITHUB_ENV",
@@ -137,6 +139,42 @@ function selectHostTempBase(env = process.env) {
     failIncomplete("cannot establish private repo-local test temp directory");
   }
   return base;
+}
+
+/**
+ * Resolve the custody fixture root the caller prepared (H2A_CUSTODY_FIXTURE_ROOT)
+ * into a writable witness, or null when there is nothing to bind.
+ *
+ * The guest sees one read-only host tree, so a directory the caller owns but
+ * that lives outside the run root is only writable once it is bound. The
+ * witness is that bind: the same absolute path, writable, and still outside
+ * every checkout — which is exactly what the custody boundary requires. A
+ * directory inside the checkout, a non-directory, or one this process does not
+ * own is refused here rather than handed to the guest as a red herring.
+ */
+function resolveWritableWitness(rawRoot) {
+  if (rawRoot === undefined || rawRoot === "") return null;
+  if (!isAbsolute(rawRoot)) failContract(`${H2A_CUSTODY_FIXTURE_ROOT_ENV} must be an absolute path: ${rawRoot}`);
+  let stat;
+  try {
+    stat = lstatSync(rawRoot);
+  } catch (error) {
+    if (error?.code === "ENOENT") failContract(`${H2A_CUSTODY_FIXTURE_ROOT_ENV} does not exist: ${rawRoot}`);
+    throw error;
+  }
+  if (!stat.isDirectory() || stat.isSymbolicLink()) {
+    failContract(`${H2A_CUSTODY_FIXTURE_ROOT_ENV} must be a real directory: ${rawRoot}`);
+  }
+  if ((stat.mode & 0o077) !== 0) {
+    failContract(`${H2A_CUSTODY_FIXTURE_ROOT_ENV} must be mode 0700: ${rawRoot}`);
+  }
+  if (typeof process.getuid === "function" && stat.uid !== process.getuid()) {
+    failContract(`${H2A_CUSTODY_FIXTURE_ROOT_ENV} must be owned by this process: ${rawRoot}`);
+  }
+  if (isWithinDirectory(rawRoot, REPO_ROOT)) {
+    failContract(`${H2A_CUSTODY_FIXTURE_ROOT_ENV} must live outside the checkout: ${rawRoot}`);
+  }
+  return realpathSync(rawRoot);
 }
 
 function probeBwrapNamespace({ unshareNet = false, probeDir }) {
@@ -748,7 +786,7 @@ function seedNpmCache(runRoot, env) {
   }
 }
 
-function sanitizeGuestEnv(rawEnv, { runRootVisible, nonce, receiptPath, roleInfo, m17StateRel, ciImports }) {
+function sanitizeGuestEnv(rawEnv, { runRootVisible, nonce, receiptPath, roleInfo, m17StateRel, ciImports, witnessBinding }) {
   const clean = {};
   for (const [k, v] of Object.entries(rawEnv)) {
     if (v === undefined) continue;
@@ -761,6 +799,10 @@ function sanitizeGuestEnv(rawEnv, { runRootVisible, nonce, receiptPath, roleInfo
   delete clean[TEST_STATE_STAGE_ROOT_ENV];
   delete clean.H2A_TEST_M17_HOST_RECEIPT;
   delete clean.H2A_TEST_M17_CONTROL_DIR;
+  // A writable witness is bound at its own visible path, so the guest keeps the
+  // variable the launcher read. Without the bind the path stays on the
+  // read-only host tree, where the custody guard must keep refusing it.
+  if (witnessBinding === null) delete clean[H2A_CUSTODY_FIXTURE_ROOT_ENV];
 
   clean.HOME = join(runRootVisible, "home");
   clean.XDG_STATE_HOME = join(runRootVisible, "state");
@@ -871,6 +913,7 @@ async function main() {
   }
 
   const base = selectHostTempBase(process.env);
+  const writableWitness = resolveWritableWitness(process.env[H2A_CUSTODY_FIXTURE_ROOT_ENV]);
   let controlDir;
   let hostH;
   let ownsH = true;
@@ -948,6 +991,9 @@ async function main() {
     const nonce = randomBytes(24).toString("hex");
     const roWitnessHost = join(controlDir, "ro-witness");
     writeFileSync(roWitnessHost, `h2a-d16-ro-witness:${nonce}\n`, { mode: 0o644 });
+    // Positive probe for the writable witness, run inside the guest with a
+    // random name so it proves write access rather than assuming it.
+    const witnessToken = randomBytes(16).toString("hex");
     const receiptHost = join(controlDir, "receipt.json");
     writeFileSync(receiptHost, "{}\n", { mode: 0o600 });
 
@@ -982,6 +1028,9 @@ async function main() {
         "--ro-bind", "/", "/",
         "--dev", "/dev",
         "--proc", "/proc",
+        // The witness is bound BEFORE /run is remounted read-only and before the
+        // masks, so the caller's custody root stays writable at its own path.
+        ...(writableWitness === null ? [] : ["--bind", writableWitness, writableWitness]),
         "--tmpfs", "/run",
         "--dir", "/run/h2a-test",
         "--bind", hostH, SANDBOX_MOUNT_ROOT,
@@ -1007,7 +1056,9 @@ async function main() {
         roleInfo,
         m17StateRel,
         ciImports,
+        witnessBinding: writableWitness,
       });
+      if (writableWitness !== null) guestEnv[H2A_CUSTODY_WITNESS_ENV] = `${writableWitness}:${witnessToken}`;
 
       const hostMntNs = (() => { try { return readlinkSync("/proc/self/ns/mnt"); } catch { return null; } })();
       const hostNetNs = (() => { try { return readlinkSync("/proc/self/ns/net"); } catch { return null; } })();
@@ -1091,6 +1142,9 @@ async function main() {
             roWitness: SANDBOX_RO_WITNESS_PATH,
             aliases,
             writableMounts,
+            ...(writableWitness === null
+              ? {}
+              : { writableWitness: { path: writableWitness, token: witnessToken } }),
           };
           // Update receipt IN-PLACE on the exact inode bound into the guest!
           const fd = openSync(receiptHost, fsConstants.O_WRONLY | fsConstants.O_TRUNC | fsConstants.O_NOFOLLOW);
@@ -1281,6 +1335,10 @@ async function main() {
         roleInfo,
         m17StateRel: null,
         ciImports,
+        // The sandbox-exec profile grants writes under the run root only, so a
+        // custody root outside it would be exposed as a path the guest cannot
+        // write: drop the variable and let the suites report a missing root.
+        witnessBinding: null,
       });
       const profile = `(version 1)(deny default)(allow process-exec)(allow sysctl-read)(allow mach-lookup)(allow file-read*)(allow file-write* (subpath "${hostH}"))`;
       const res = spawnSync("sandbox-exec", ["-p", profile, ...command], {

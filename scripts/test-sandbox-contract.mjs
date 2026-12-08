@@ -44,6 +44,7 @@ export const TEST_STATE_BARRIER_ENV = "H2A_TEST_STATE_BARRIER";
 export const TEST_SANDBOX_NONCE_ENV = "H2A_TEST_SANDBOX_NONCE";
 export const TEST_STATE_STAGE_ROOT_ENV = "H2A_TEST_STAGE_ROOT";
 export const TEST_WORKER_ROOT_ENV = "H2A_TEST_WORKER_ROOT";
+export const H2A_CUSTODY_WITNESS_ENV = "H2A_TEST_SANDBOX_WITNESS";
 export const TEST_WORKER_PID_ENV = "H2A_TEST_WORKER_PID";
 export const TEST_OWNER_HOME_ENV = "H2A_TEST_OWNER_HOME";
 
@@ -270,6 +271,19 @@ export function readAndValidateSandboxReceipt(env = process.env) {
   if (receipt.writableMounts !== undefined && !Array.isArray(receipt.writableMounts)) {
     throw new UnconfinedTestRunError("malformed writableMounts table in sandbox receipt");
   }
+  if (receipt.writableWitness !== undefined) {
+    const witness = receipt.writableWitness;
+    if (
+      !witness ||
+      typeof witness !== "object" ||
+      typeof witness.path !== "string" ||
+      !isAbsolute(witness.path) ||
+      typeof witness.token !== "string" ||
+      !/^[0-9a-f]{32}$/.test(witness.token)
+    ) {
+      throw new UnconfinedTestRunError("malformed writable witness entry in sandbox receipt");
+    }
+  }
   return receipt;
 }
 
@@ -360,6 +374,36 @@ function runReadOnlyWitnessProbe(witnessPath, requireErofs) {
   throw new UnconfinedTestRunError(
     `read-only witness ${witnessPath} was unexpectedly writable`,
   );
+}
+
+/**
+ * Positive write probe for a writable witness the launcher bound on purpose
+ * (the custody fixture root, declared in the receipt with a per-run token).
+ * Creating the token-named file proves the bind landed where the receipt says;
+ * the guest then removes it so the directory is left as it was found.
+ */
+function runWritableWitnessProbe(witness, expectedToken) {
+  const probeFile = join(witness.path, `.d16-witness-${witness.token}`);
+  let fd;
+  try {
+    fd = openSync(
+      probeFile,
+      fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | fsConstants.O_NOFOLLOW,
+      0o600,
+    );
+  } catch (error) {
+    throw new UnconfinedTestRunError(
+      `writable witness ${witness.path} is not writable: ${error.code ?? error.message}`,
+    );
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch { /* ignore */ }
+    }
+    try { unlinkSync(probeFile); } catch { /* ignore */ }
+  }
+  if (witness.token !== expectedToken) {
+    throw new UnconfinedTestRunError(`writable witness ${witness.path} token mismatch`);
+  }
 }
 
 /**
@@ -497,6 +541,9 @@ export function verifySandboxConfinement(env = process.env, options = {}) {
     }
 
     runReadOnlyWitnessProbe(receipt.roWitness, true);
+    if (receipt.writableWitness !== undefined) {
+      runWritableWitnessProbe(receipt.writableWitness, env[H2A_CUSTODY_WITNESS_ENV]);
+    }
   } else {
     // macOS sandbox-exec
     runReadOnlyWitnessProbe(receipt.roWitness, false);
