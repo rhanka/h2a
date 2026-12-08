@@ -301,6 +301,31 @@ test("webjob-list", async t => {
   });
 });
 
+// r2 §5.1.3: `list` is a pure read. A host without procfs (macOS, a container
+// without /proc) must still be able to read its pane, and a registration there
+// must fail with the identity code, not with an uncaught throw.
+test("webjob-no-procfs-host", async t => {
+  await t.test("answers 0 and a JSON body for list when no boot id is readable", async () => {
+    before();
+    await run(ENQUEUE());
+    const r = await run(["list"], { bootId: undefined });
+    assert.equal(r.code, 0, "a pure read must not depend on procfs");
+    const body = JSON.parse(r.out.join(""));
+    assert.equal(body.ok, true);
+    assert.equal(body.v, 1);
+    assert.equal(body.jobs.length, 1);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("refuses a registration without a boot id with the identity code 65", async () => {
+    before();
+    const r = await run(ENQUEUE(), { bootId: undefined });
+    assert.equal(r.code, 65);
+    assert.equal(existsSync(webjobPaths(root).journal), false, "an unidentifiable job reached the journal");
+    rmSync(root, { recursive: true, force: true });
+  });
+});
+
 test("webjob-argument-surface", async t => {
   await t.test("answers 64 on an unknown sub-verb", async () => {
     before();
@@ -308,6 +333,25 @@ test("webjob-argument-surface", async t => {
     rmSync(root, { recursive: true, force: true });
   });
 
+  // r3 §1.1 / r4 §166: a pid is 1..4194304. Anything else is a malformed
+  // argument (64), not an identity failure (65) discovered downstream.
+  await t.test("answers 64 for a pid outside 1..4194304, without reaching the reader", async () => {
+    before();
+    for (const pid of ["0", "4194305", "99999999999"]) {
+      const probed = [];
+      const r = await run(ENQUEUE({ "--pid": pid }), { procIdentity: p => { probed.push(p); return undefined; } });
+      assert.equal(r.code, 64, `--pid ${pid} must be a 64`);
+      assert.deepEqual(probed, [], `--pid ${pid} must be refused before the reader runs`);
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("admits the pid bounds themselves", async () => {
+    before();
+    assert.equal((await run(ENQUEUE({ "--pid": "1" }))).code, 0);
+    assert.equal((await run(ENQUEUE({ "--key": key(2), "--pid": "4194304" }))).code, 0);
+    rmSync(root, { recursive: true, force: true });
+  });
   await t.test("answers 64 on an unexpected flag, without echoing it", async () => {
     before();
     const r = await run(["end", "--key", key(), "--exit-code", "0", "--prompt", "my-secret-prompt"]);
