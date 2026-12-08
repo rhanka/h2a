@@ -10,7 +10,6 @@
 
 import { describe, expect, it, vi } from "vitest";
 import * as publicValidation from "../src/validation/index.js";
-import { fnv1a64Hex } from "../src/validation/diagram-intent.js";
 import { renderMd, renderTerminal, renderHtml } from "../src/index.js";
 import { readFileSync } from "node:fs";
 
@@ -744,15 +743,13 @@ describe("engram r10 copy keeps only over-length sentences under the owner profi
   // gate reaches the readability layer this test pins instead of refusing on placement.
   const reorderedR10 = (): DecisionDossierDocument => {
     const doc = engramR10();
-    const intent = (purpose: string, justification: string) => {
-      const source = JSON.stringify({ contract: "engram-diagram-intents-1", justification, purpose });
-      return { namespace: "sentropic:diagram-intent", schemaVersion: "1", scope: { kind: "document" }, validation: "validated", contentHash: fnv1a64Hex(source), source };
-    };
+    const intent = (purpose: string, justification: string) => ({ contract: "engram-diagram-intents-1" as const, justification, purpose: purpose as "architecture-components" | "process-flow" });
     const sections = doc.sections.map((section) => {
       if (section.kind !== "diagram") return section;
       const presentation = (section.scene?.extensions ?? []).filter((extension) => (extension as { namespace?: string }).namespace === "sentropic:diagram-presentation");
+      const source = typeof section.source === "string" ? section.source.replace(/^%%\s*sentropic:diagram-intent.*\n/, "") : section.source;
       if (section.scene === undefined) {
-        return { ...section, source: `%% sentropic:diagram-intent ${intent("process-flow", "Enchaînement de lecture et de relecture décrit par la copie de démonstration.").source}\n${section.source}` };
+        return { ...section, source, diagramIntent: intent("process-flow", "Enchaînement de lecture et de relecture décrit par la copie de démonstration.") };
       }
       // The diagram this test hoists first is the architecture one: it declares the architecture
       // purpose its boxes describe, and the scene carries matching archi@2 records.
@@ -763,14 +760,11 @@ describe("engram r10 copy keeps only over-length sentences under the owner profi
         profileRefs: [profile],
         entities: Object.fromEntries(Object.entries(section.scene.entities ?? {}).map(([id, entity]) => [id, { ...entity, profile }])),
         relations: Object.fromEntries(Object.entries(section.scene.relations ?? {}).map(([id, relation]) => [id, { ...relation, profile }])),
-        extensions: [
-          ...presentation,
-          isArchitecture
-            ? intent("architecture-components", "Composants applicatifs du dispositif de collecte décrit par la copie.")
-            : intent("process-flow", "Parcours de collecte, de tri et de dépôt des preuves du dispositif décrit."),
-        ],
+        extensions: [...presentation],
       };
-      return { ...section, scene };
+      return { ...section, source, scene, diagramIntent: isArchitecture
+        ? intent("architecture-components", "Composants applicatifs du dispositif de collecte décrit par la copie.")
+        : intent("process-flow", "Parcours de collecte, de tri et de dépôt des preuves du dispositif décrit.") };
     });
     const index = sections.findIndex((section) => section.kind === "diagram");
     const [architecture] = sections.splice(index, 1) as [Extract<DecisionDossierDocument["sections"][number], { kind: "diagram" }>];

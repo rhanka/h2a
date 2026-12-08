@@ -1,15 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { checkFocusArtifact } from "../src/artifact/index.js";
-import { canonicalJson } from "../src/editing/digest.js";
-import type { InlineDiagramNode } from "../src/model.js";
+import type { DiagramIntentPurpose, InlineDiagramNode } from "../src/model.js";
 import { ARCHI2_REFUSED_ENTITY_TYPES, validateDiagramIntent } from "../src/validation/diagram-intent.js";
-import { fnv1a64Hex } from "../src/validation/diagram-intent.js";
 import { accessibleDossierFixture } from "./readability.fixture.js";
 
-const intentExt = (purpose: string) => {
-  const source = canonicalJson({ contract: "engram-diagram-intents-1", justification: "Flux métier autonome sans composant d'architecture.", purpose });
-  return { namespace: "sentropic:diagram-intent", schemaVersion: "1", scope: { kind: "document" }, validation: "validated", contentHash: fnv1a64Hex(source), source };
-};
+const intentOf = (purpose: string) => ({ contract: "engram-diagram-intents-1" as const, justification: "Flux métier autonome sans composant d'architecture.", purpose: purpose as DiagramIntentPurpose });
 
 type Rec = { profile: string; type: string; name: string };
 const rec = (id: string, profile: string, type: string, name: string) => ({
@@ -44,7 +39,8 @@ const diagram = (id: string, purpose: string, entities: readonly Rec[], relation
   syntax: "mermaid",
   source: 'flowchart LR\n  a["Alpha"]',
   alt: "Diagramme.",
-  scene: { ...scene(entities, relations), extensions: [intentExt(purpose)] },
+  diagramIntent: intentOf(purpose),
+  scene: { ...scene(entities, relations), extensions: [] },
 });
 
 const componentsDossier = (section: InlineDiagramNode) => checkFocusArtifact({ ...accessibleDossierFixture, sections: [section, ...accessibleDossierFixture.sections] });

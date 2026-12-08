@@ -30,9 +30,9 @@ export const decisionDossierFixture: DecisionDossierDocument = {
       id: "diag-flow",
       targetRef: "diag-flow",
       syntax: "mermaid",
-      source:
-        '%% sentropic:diagram-intent {"contract":"engram-diagram-intents-1","justification":"Chaîne de rendu track vers focus puis surface, des étapes sans composant applicatif.","purpose":"process-flow"}\nflowchart LR\n  track --> focus --> render',
+      source: "flowchart LR\n  track --> focus --> render",
       alt: "Read track, build FocusDocument, render to a surface.",
+      diagramIntent: { contract: "engram-diagram-intents-1", justification: "Chaîne de rendu track vers focus puis surface, des étapes sans composant applicatif.", purpose: "process-flow" },
       scene: {
         documentId: "document:diag-flow",
         schemaVersion: { major: 1, minor: 1 },
@@ -77,17 +77,7 @@ export const decisionDossierFixture: DecisionDossierDocument = {
         ports: {},
         typeDefinitions: {},
         resources: {},
-        extensions: [
-          {
-            namespace: "sentropic:diagram-intent",
-            schemaVersion: "1",
-            scope: { kind: "document" },
-            validation: "validated",
-            contentHash: "fnv1a64:d13dc45635c8aebc",
-            source:
-              JSON.stringify({ contract: "engram-diagram-intents-1", justification: "Chaîne de rendu track vers focus puis surface, des étapes sans composant applicatif.", purpose: "process-flow" }),
-          },
-        ],
+        extensions: [],
       },
     },
     {

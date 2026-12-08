@@ -4,14 +4,8 @@ import { checkFocusArtifact } from "../src/artifact/index.js";
 import type { InlineDiagramNode } from "../src/model.js";
 import { accessibleDossierFixture } from "./readability.fixture.js";
 
-/** R6 purpose extension; every diagram section declares what it draws. */
-const intentOf = (purpose: "process-flow" | "architecture-components", justification: string, mermaid = false) => {
-  const source = JSON.stringify({ contract: "engram-diagram-intents-1", justification, purpose });
-  if (mermaid) return `%% sentropic:diagram-intent ${source}\n`;
-  let h = 0xcbf29ce484222325n;
-  for (const b of new TextEncoder().encode(source)) h = ((h ^ BigInt(b)) * 0x100000001b3n) & 0xffffffffffffffffn;
-  return { namespace: "sentropic:diagram-intent", schemaVersion: "1", scope: { kind: "document" }, validation: "validated", contentHash: `fnv1a64:${h.toString(16).padStart(16, "0")}`, source } as const;
-};
+/** R6 purpose in the section field; every diagram section declares what it draws. */
+const intentOf = (purpose: "process-flow" | "architecture-components", justification: string) => ({ contract: "engram-diagram-intents-1" as const, justification, purpose });
 
 const diagram = (id: string, profile: string, type: string, attributes: Record<string, unknown>): InlineDiagramNode => {
   const entityId = `entity:${id}`;
@@ -20,8 +14,11 @@ const diagram = (id: string, profile: string, type: string, attributes: Record<s
     id,
     targetRef: id,
     syntax: "mermaid",
-    source: `${intentOf("process-flow", "Abri de jardin décrit comme un flux d'étapes du scénario.", true)}flowchart LR\n${id}["Garden shed"]`,
+    source: `flowchart LR\n${id}["Garden shed"]`,
     alt: "Garden shed.",
+    diagramIntent: profile === "archi@2"
+      ? intentOf("architecture-components", "Composants applicatifs du scénario de l'abri de jardin.")
+      : intentOf("process-flow", "Abri de jardin décrit comme un flux d'étapes du scénario."),
     scene: {
       documentId: `document:${id}`,
       schemaVersion: { major: 1, minor: 1 },
@@ -32,11 +29,7 @@ const diagram = (id: string, profile: string, type: string, attributes: Record<s
       ports: {},
       typeDefinitions: {},
       resources: {},
-      extensions: [
-        profile === "archi@2"
-          ? intentOf("architecture-components", "Composants applicatifs du scénario de l'abri de jardin.")
-          : intentOf("process-flow", "Abri de jardin décrit comme un flux d'étapes du scénario."),
-      ],
+      extensions: [],
     },
   };
 };
@@ -80,8 +73,9 @@ describe("decision dossier diagram rules", () => {
       id: "semer-arroser",
       targetRef: "semer-arroser",
       syntax: "mermaid" as const,
-      source: `${intentOf("process-flow", "Semer puis arroser : un enchaînement d'étapes du potager.", true)}flowchart LR\n  semer["Semer"]\n  arroser["Arroser"]\n  semer -->|puis| arroser`,
+      source: 'flowchart LR\n  semer["Semer"]\n  arroser["Arroser"]\n  semer -->|puis| arroser',
       alt: "Semer, puis arroser.",
+      diagramIntent: intentOf("process-flow", "Semer puis arroser : un enchaînement d'étapes du potager."),
     };
     const placed = checkFocusArtifact({ ...accessibleDossierFixture, sections: [flow, ...accessibleDossierFixture.sections] });
     expect(placed.ok, JSON.stringify(placed)).toBe(true);
@@ -98,8 +92,9 @@ describe("decision dossier diagram rules", () => {
       id: "semer-arroser",
       targetRef: "semer-arroser",
       syntax: "mermaid" as const,
-      source: `${intentOf("process-flow", "Semer puis arroser : un enchaînement d'étapes du potager.", true)}flowchart LR\n  semer["Semer"]\n  arroser["Arroser"]\n  semer -->|puis| arroser`,
+      source: 'flowchart LR\n  semer["Semer"]\n  arroser["Arroser"]\n  semer -->|puis| arroser',
       alt: "Semer, puis arroser.",
+      diagramIntent: intentOf("process-flow", "Semer puis arroser : un enchaînement d'étapes du potager."),
     };
     const sections = [architecture, flow, ...accessibleDossierFixture.sections];
     const result = checkFocusArtifact({ ...accessibleDossierFixture, sections });

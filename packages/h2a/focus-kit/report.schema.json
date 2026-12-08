@@ -493,6 +493,17 @@
           "type": "object",
           "description": "diagram-core SemanticDocument without views or geometry. The DS validates the profile and its extensions."
         },
+        "diagramIntent": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["contract", "purpose", "justification"],
+          "properties": {
+            "contract": { "const": "engram-diagram-intents-1" },
+            "purpose": { "enum": ["architecture-components", "architecture-mixed-erd", "architecture-deployment", "process-flow", "actor-sequence", "state-lifecycle", "data-model", "data-pipeline"] },
+            "justification": { "type": "string" },
+            "subjectRepos": { "type": "array", "items": { "type": "string" } }
+          }
+        },
         "citationRefs": {
           "type": "array",
           "items": {

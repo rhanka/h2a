@@ -197,409 +197,408 @@
         },
         "revision": 0,
         "profileRefs": [
-          "archi@2",
-          "generic@2"
+          "archimate@2"
         ],
         "typeDefinitions": {},
         "entities": {
           "entity:poste": {
             "id": "entity:poste",
-            "type": "container",
-            "profile": "archi@2",
+            "type": "grouping",
+            "profile": "archimate@2",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Poste opérateur"
               },
-              "icon": {
-                "kind": "text",
-                "value": "workstation"
+              "aspect": {
+                "kind": "enum",
+                "value": "composite"
               }
             }
           },
           "entity:stockage": {
             "id": "entity:stockage",
-            "type": "container",
-            "profile": "archi@2",
+            "type": "grouping",
+            "profile": "archimate@2",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Stockage"
               },
-              "icon": {
-                "kind": "text",
-                "value": "db"
+              "aspect": {
+                "kind": "enum",
+                "value": "composite"
               }
             }
           },
           "entity:engram": {
             "id": "entity:engram",
-            "type": "container",
-            "profile": "archi@2",
+            "type": "grouping",
+            "profile": "archimate@2",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Engram"
               },
-              "icon": {
-                "kind": "text",
-                "value": "cluster"
+              "aspect": {
+                "kind": "enum",
+                "value": "composite"
               }
             }
           },
           "entity:lib-scrap": {
             "id": "entity:lib-scrap",
-            "type": "container",
-            "profile": "archi@2",
+            "type": "grouping",
+            "profile": "archimate@2",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Bibliothèque scrap"
               },
-              "icon": {
-                "kind": "text",
-                "value": "api"
+              "aspect": {
+                "kind": "enum",
+                "value": "composite"
               }
             }
           },
           "entity:lib-noyau": {
             "id": "entity:lib-noyau",
-            "type": "container",
-            "profile": "archi@2",
+            "type": "grouping",
+            "profile": "archimate@2",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Noyau engram"
               },
-              "icon": {
-                "kind": "text",
-                "value": "cluster"
+              "aspect": {
+                "kind": "enum",
+                "value": "composite"
               }
             }
           },
           "entity:lib-memoire": {
             "id": "entity:lib-memoire",
-            "type": "container",
-            "profile": "archi@2",
+            "type": "grouping",
+            "profile": "archimate@2",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Bibliothèque mémoire"
               },
-              "icon": {
-                "kind": "text",
-                "value": "brain"
+              "aspect": {
+                "kind": "enum",
+                "value": "composite"
               }
             }
           },
           "entity:tiers": {
             "id": "entity:tiers",
-            "type": "container",
-            "profile": "archi@2",
+            "type": "grouping",
+            "profile": "archimate@2",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Sites tiers"
               },
-              "icon": {
-                "kind": "text",
-                "value": "network"
+              "aspect": {
+                "kind": "enum",
+                "value": "composite"
               }
             }
           },
           "entity:sentropic": {
             "id": "entity:sentropic",
-            "type": "container",
-            "profile": "archi@2",
+            "type": "grouping",
+            "profile": "archimate@2",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "sentropic (plateforme)"
               },
-              "icon": {
-                "kind": "text",
-                "value": "cluster"
+              "aspect": {
+                "kind": "enum",
+                "value": "composite"
               }
             }
           },
           "entity:modeles": {
             "id": "entity:modeles",
-            "type": "container",
-            "profile": "archi@2",
+            "type": "grouping",
+            "profile": "archimate@2",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Routage des modèles"
               },
-              "icon": {
-                "kind": "text",
-                "value": "llm"
+              "aspect": {
+                "kind": "enum",
+                "value": "composite"
               }
             }
           },
           "entity:atelier": {
             "id": "entity:atelier",
             "type": "node",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Atelier de collecte"
               },
-              "icon": {
-                "kind": "text",
-                "value": "user"
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
               },
-              "description": {
-                "kind": "text",
-                "value": "L’opérateur décrit la lecture"
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:depot": {
             "id": "entity:depot",
             "type": "node",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Dépôt de preuves"
               },
-              "icon": {
-                "kind": "text",
-                "value": "db"
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
               },
-              "description": {
-                "kind": "text",
-                "value": "Copies, reçus et recettes"
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:tri": {
             "id": "entity:tri",
             "type": "node",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Tri des copies vides"
               },
-              "icon": {
-                "kind": "text",
-                "value": "check"
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
               },
-              "description": {
-                "kind": "text",
-                "value": "Proposé : mesure hors ligne"
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:capture": {
             "id": "entity:capture",
             "type": "node",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Capture et extraction"
               },
-              "icon": {
-                "kind": "text",
-                "value": "api"
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
               },
-              "description": {
-                "kind": "text",
-                "value": "Existant : copies et citations"
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:rejeu": {
             "id": "entity:rejeu",
             "type": "node",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Vérification du rejeu"
               },
-              "icon": {
-                "kind": "text",
-                "value": "link"
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
               },
-              "description": {
-                "kind": "text",
-                "value": "Proposé : relit la source"
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:resultat": {
             "id": "entity:resultat",
             "type": "node",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Résultat final normalisé"
               },
-              "icon": {
-                "kind": "text",
-                "value": "document"
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
               },
-              "description": {
-                "kind": "text",
-                "value": "Proposé : sortie structurée"
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:prereq": {
             "id": "entity:prereq",
             "type": "node",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Contrôle des prérequis"
               },
-              "icon": {
-                "kind": "text",
-                "value": "check"
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
               },
-              "description": {
-                "kind": "text",
-                "value": "Proposé : avant toute collecte"
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:recettes": {
             "id": "entity:recettes",
             "type": "node",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Recettes versionnées"
               },
-              "icon": {
-                "kind": "text",
-                "value": "document"
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
               },
-              "description": {
-                "kind": "text",
-                "value": "Proposé : une par site"
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:recus": {
             "id": "entity:recus",
             "type": "node",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Reçus de mission"
               },
-              "icon": {
-                "kind": "text",
-                "value": "document"
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
               },
-              "description": {
-                "kind": "text",
-                "value": "Proposé : trace de chaque collecte"
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:public": {
             "id": "entity:public",
             "type": "node",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Portail public"
               },
-              "icon": {
-                "kind": "text",
-                "value": "web"
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
               },
-              "description": {
-                "kind": "text",
-                "value": "Pages et API lues"
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:siege": {
             "id": "entity:siege",
             "type": "node",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "llm-mesh"
               },
-              "icon": {
-                "kind": "text",
-                "value": "llm"
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
               },
-              "description": {
-                "kind": "text",
-                "value": "Routage déjà utilisé par scrap"
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:navigateur": {
             "id": "entity:navigateur",
             "type": "node",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Poste cluster-mesh"
               },
-              "icon": {
-                "kind": "text",
-                "value": "workstation"
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
               },
-              "description": {
-                "kind": "text",
-                "value": "Navigateur isolé · différé"
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:flux": {
             "id": "entity:flux",
             "type": "node",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Diffusion des étapes"
               },
-              "icon": {
-                "kind": "text",
-                "value": "network"
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
               },
-              "description": {
-                "kind": "text",
-                "value": "Suivi en direct · différé"
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:api-partenaires": {
             "id": "entity:api-partenaires",
             "type": "node",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Outillage d’API"
               },
-              "icon": {
-                "kind": "text",
-                "value": "api"
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
               },
-              "description": {
-                "kind": "text",
-                "value": "Notice et client · à écarter"
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           }
@@ -607,8 +606,8 @@
         "relations": {
           "relation:engram-lib-scrap": {
             "id": "relation:engram-lib-scrap",
-            "type": "contains",
-            "profile": "archi@2",
+            "type": "groupingContainment",
+            "profile": "archimate@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -623,8 +622,8 @@
           },
           "relation:engram-lib-noyau": {
             "id": "relation:engram-lib-noyau",
-            "type": "contains",
-            "profile": "archi@2",
+            "type": "groupingContainment",
+            "profile": "archimate@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -639,8 +638,8 @@
           },
           "relation:engram-lib-memoire": {
             "id": "relation:engram-lib-memoire",
-            "type": "contains",
-            "profile": "archi@2",
+            "type": "groupingContainment",
+            "profile": "archimate@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -655,8 +654,8 @@
           },
           "relation:sentropic-modeles": {
             "id": "relation:sentropic-modeles",
-            "type": "contains",
-            "profile": "archi@2",
+            "type": "groupingContainment",
+            "profile": "archimate@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -671,8 +670,8 @@
           },
           "relation:poste-atelier": {
             "id": "relation:poste-atelier",
-            "type": "contains",
-            "profile": "archi@2",
+            "type": "groupingContainment",
+            "profile": "archimate@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -687,8 +686,8 @@
           },
           "relation:stockage-depot": {
             "id": "relation:stockage-depot",
-            "type": "contains",
-            "profile": "archi@2",
+            "type": "groupingContainment",
+            "profile": "archimate@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -703,8 +702,8 @@
           },
           "relation:lib-scrap-tri": {
             "id": "relation:lib-scrap-tri",
-            "type": "contains",
-            "profile": "archi@2",
+            "type": "groupingContainment",
+            "profile": "archimate@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -719,8 +718,8 @@
           },
           "relation:lib-scrap-capture": {
             "id": "relation:lib-scrap-capture",
-            "type": "contains",
-            "profile": "archi@2",
+            "type": "groupingContainment",
+            "profile": "archimate@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -735,8 +734,8 @@
           },
           "relation:lib-scrap-rejeu": {
             "id": "relation:lib-scrap-rejeu",
-            "type": "contains",
-            "profile": "archi@2",
+            "type": "groupingContainment",
+            "profile": "archimate@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -751,8 +750,8 @@
           },
           "relation:lib-noyau-resultat": {
             "id": "relation:lib-noyau-resultat",
-            "type": "contains",
-            "profile": "archi@2",
+            "type": "groupingContainment",
+            "profile": "archimate@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -767,8 +766,8 @@
           },
           "relation:lib-noyau-prereq": {
             "id": "relation:lib-noyau-prereq",
-            "type": "contains",
-            "profile": "archi@2",
+            "type": "groupingContainment",
+            "profile": "archimate@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -783,8 +782,8 @@
           },
           "relation:lib-memoire-recettes": {
             "id": "relation:lib-memoire-recettes",
-            "type": "contains",
-            "profile": "archi@2",
+            "type": "groupingContainment",
+            "profile": "archimate@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -799,8 +798,8 @@
           },
           "relation:lib-memoire-recus": {
             "id": "relation:lib-memoire-recus",
-            "type": "contains",
-            "profile": "archi@2",
+            "type": "groupingContainment",
+            "profile": "archimate@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -815,8 +814,8 @@
           },
           "relation:tiers-public": {
             "id": "relation:tiers-public",
-            "type": "contains",
-            "profile": "archi@2",
+            "type": "groupingContainment",
+            "profile": "archimate@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -831,8 +830,8 @@
           },
           "relation:modeles-siege": {
             "id": "relation:modeles-siege",
-            "type": "contains",
-            "profile": "archi@2",
+            "type": "groupingContainment",
+            "profile": "archimate@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -847,8 +846,8 @@
           },
           "relation:sentropic-navigateur": {
             "id": "relation:sentropic-navigateur",
-            "type": "contains",
-            "profile": "archi@2",
+            "type": "groupingContainment",
+            "profile": "archimate@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -863,8 +862,8 @@
           },
           "relation:sentropic-flux": {
             "id": "relation:sentropic-flux",
-            "type": "contains",
-            "profile": "archi@2",
+            "type": "groupingContainment",
+            "profile": "archimate@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -879,8 +878,8 @@
           },
           "relation:sentropic-api-partenaires": {
             "id": "relation:sentropic-api-partenaires",
-            "type": "contains",
-            "profile": "archi@2",
+            "type": "groupingContainment",
+            "profile": "archimate@2",
             "endpoints": [
               {
                 "role": "parent",
@@ -895,8 +894,8 @@
           },
           "relation:recus-depot": {
             "id": "relation:recus-depot",
-            "type": "link",
-            "profile": "archi@2",
+            "type": "association",
+            "profile": "archimate@2",
             "endpoints": [
               {
                 "role": "source",
@@ -907,17 +906,12 @@
                 "target": "entity:depot"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "dépose"
-              }
-            }
+            "attributes": {}
           },
           "relation:rejeu-public": {
             "id": "relation:rejeu-public",
-            "type": "link",
-            "profile": "archi@2",
+            "type": "association",
+            "profile": "archimate@2",
             "endpoints": [
               {
                 "role": "source",
@@ -928,17 +922,12 @@
                 "target": "entity:public"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "relit"
-              }
-            }
+            "attributes": {}
           },
           "relation:prereq-capture": {
             "id": "relation:prereq-capture",
-            "type": "link",
-            "profile": "archi@2",
+            "type": "association",
+            "profile": "archimate@2",
             "endpoints": [
               {
                 "role": "source",
@@ -949,17 +938,12 @@
                 "target": "entity:capture"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "autorise"
-              }
-            }
+            "attributes": {}
           },
           "relation:capture-public": {
             "id": "relation:capture-public",
-            "type": "link",
-            "profile": "archi@2",
+            "type": "association",
+            "profile": "archimate@2",
             "endpoints": [
               {
                 "role": "source",
@@ -970,17 +954,12 @@
                 "target": "entity:public"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "lit"
-              }
-            }
+            "attributes": {}
           },
           "relation:atelier-capture": {
             "id": "relation:atelier-capture",
-            "type": "link",
-            "profile": "archi@2",
+            "type": "association",
+            "profile": "archimate@2",
             "endpoints": [
               {
                 "role": "source",
@@ -991,17 +970,12 @@
                 "target": "entity:capture"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "remet · différé"
-              }
-            }
+            "attributes": {}
           },
           "relation:atelier-navigateur": {
             "id": "relation:atelier-navigateur",
-            "type": "link",
-            "profile": "archi@2",
+            "type": "association",
+            "profile": "archimate@2",
             "endpoints": [
               {
                 "role": "source",
@@ -1012,17 +986,12 @@
                 "target": "entity:navigateur"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "utilise · différé"
-              }
-            }
+            "attributes": {}
           },
           "relation:recettes-depot": {
             "id": "relation:recettes-depot",
-            "type": "link",
-            "profile": "archi@2",
+            "type": "association",
+            "profile": "archimate@2",
             "endpoints": [
               {
                 "role": "source",
@@ -1033,17 +1002,12 @@
                 "target": "entity:depot"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "versionne"
-              }
-            }
+            "attributes": {}
           },
           "relation:capture-resultat": {
             "id": "relation:capture-resultat",
-            "type": "link",
-            "profile": "archi@2",
+            "type": "association",
+            "profile": "archimate@2",
             "endpoints": [
               {
                 "role": "source",
@@ -1054,17 +1018,12 @@
                 "target": "entity:resultat"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "transmet"
-              }
-            }
+            "attributes": {}
           },
           "relation:capture-siege": {
             "id": "relation:capture-siege",
-            "type": "link",
-            "profile": "archi@2",
+            "type": "association",
+            "profile": "archimate@2",
             "endpoints": [
               {
                 "role": "source",
@@ -1075,17 +1034,12 @@
                 "target": "entity:siege"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "interroge"
-              }
-            }
+            "attributes": {}
           },
           "relation:capture-flux": {
             "id": "relation:capture-flux",
-            "type": "link",
-            "profile": "archi@2",
+            "type": "association",
+            "profile": "archimate@2",
             "endpoints": [
               {
                 "role": "source",
@@ -1096,17 +1050,12 @@
                 "target": "entity:flux"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "signale · différé"
-              }
-            }
+            "attributes": {}
           },
           "relation:atelier-flux": {
             "id": "relation:atelier-flux",
-            "type": "link",
-            "profile": "archi@2",
+            "type": "association",
+            "profile": "archimate@2",
             "endpoints": [
               {
                 "role": "source",
@@ -1117,17 +1066,12 @@
                 "target": "entity:flux"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "consulte · différé"
-              }
-            }
+            "attributes": {}
           },
           "relation:tri-depot": {
             "id": "relation:tri-depot",
-            "type": "link",
-            "profile": "archi@2",
+            "type": "association",
+            "profile": "archimate@2",
             "endpoints": [
               {
                 "role": "source",
@@ -1138,17 +1082,12 @@
                 "target": "entity:depot"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "consulte"
-              }
-            }
+            "attributes": {}
           },
           "relation:capture-depot": {
             "id": "relation:capture-depot",
-            "type": "link",
-            "profile": "archi@2",
+            "type": "association",
+            "profile": "archimate@2",
             "endpoints": [
               {
                 "role": "source",
@@ -1159,28 +1098,17 @@
                 "target": "entity:depot"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "archive"
-              }
-            }
+            "attributes": {}
           }
         },
         "ports": {},
         "resources": {},
-        "extensions": [
-          {
-            "namespace": "sentropic:diagram-intent",
-            "schemaVersion": "1",
-            "scope": {
-              "kind": "document"
-            },
-            "validation": "validated",
-            "contentHash": "fnv1a64:c05586b620fc7989",
-            "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Schéma d’architecture de la plateforme et de ses liens d’appel.\",\"purpose\":\"architecture-components\"}"
-          }
-        ]
+        "extensions": []
+      },
+      "diagramIntent": {
+        "contract": "engram-diagram-intents-1",
+        "justification": "Schéma d’architecture de la plateforme et de ses liens d’appel.",
+        "purpose": "architecture-components"
       }
     },
     {
@@ -1202,7 +1130,12 @@
       "kind": "diagram",
       "syntax": "mermaid",
       "alt": "Diagramme de workflow, qui présente les étapes dans leur ordre de réalisation. L’opérateur décrit comment lire la source et autorise cette lecture. Scrap relit ensuite la source, conserve la copie et y cherche le passage à citer.",
-      "source": "%% sentropic:diagram-intent {\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Flux métier du relevé des sources dans l’ordre de réalisation.\",\"purpose\":\"process-flow\"}\nflowchart TB\nobserver[\"Repérer la source\"]\ndecrire[\"Décrire la lecture\"]\nrelire[\"Autoriser la lecture\"]\nrejouer[\"Relire la source\"]\ncontroler[\"Vérifier et citer\"]\nobserver -->|source| decrire\ndecrire -->|recette| relire\nrelire -->|accord| rejouer\nrejouer -->|copie| controler"
+      "source": "flowchart TB\nobserver[\"Repérer la source\"]\ndecrire[\"Décrire la lecture\"]\nrelire[\"Autoriser la lecture\"]\nrejouer[\"Relire la source\"]\ncontroler[\"Vérifier et citer\"]\nobserver -->|source| decrire\ndecrire -->|recette| relire\nrelire -->|accord| rejouer\nrejouer -->|copie| controler",
+      "diagramIntent": {
+        "contract": "engram-diagram-intents-1",
+        "justification": "Flux métier du relevé des sources dans l’ordre de réalisation.",
+        "purpose": "process-flow"
+      }
     },
     {
       "id": "voies",

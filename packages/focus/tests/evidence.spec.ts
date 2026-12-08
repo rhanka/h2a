@@ -65,9 +65,8 @@ describe('versioned evidence contract', () => {
       citationRefs: [citeId],
     };
     doc.sections.push(reference);
-    // A reference carries neither scene nor source, so it cannot declare a diagram intent and no
-    // resolver checks its purpose: R6 refuses it instead of publishing an unstated figure.
-    expect(validate(doc)).toMatchObject({ ok: false, issues: [{ code: 'diagram_intent_required' }] });
+    // The single carrier is the section field: a reference without it is refused instead of publishing an unstated figure.
+    expect(validate(doc)).toMatchObject({ ok: false, issues: [{ code: 'archi_intent_invalid' }] });
     doc.sections.pop();
     // Without the reference the rest of the round-trip keeps its guarantees.
     const result = validate(doc);

@@ -22,29 +22,26 @@ const extension = (namespace, source) => ({
 });
 
 /**
- * The archi@2 profile the DS draws with r7 component cards.
+ * The archimate@2 profile the DS draws with r7 component cards.
  *
- * The corpus used to declare `archimate@2`, which the R6 architecture intent forbids
- * (`architecture-components` allows archi@2 and generic@2 only) and which the DS itself
- * no longer registers: the committed fixtures, regenerated from this file, could never
- * come back out of a generator that still spoke archimate.
+ * Interim ruling: the architecture intents admit archimate@2 or archi@2, archi@2
+ * only validates (validateArchiScene) and archimate@2 draws, so the corpus draws
+ * with archimate@2: the DS never sees archi@2 until it binds archi@2 itself.
  */
-const ARCHI_PROFILE = 'archi@2';
+const ARCHI_PROFILE = 'archimate@2';
 
 /**
  * The mandatory R6 declaration of the parity component diagram.
  *
- * Every Focus diagram section carries `sentropic:diagram-intent@1`, so the corpus
- * routes its garden architecture as component boxes rather than leaving the figure
- * untyped (which is how a process used to escape every diagram-type check).
+ * Every Focus diagram section carries its intent once in the section field
+ * `diagramIntent`, so the corpus routes its garden architecture as component
+ * boxes. The Mermaid header `%% sentropic:diagram-intent` and the scene
+ * extension `sentropic:diagram-intent@1` are refused: single carrier, and the
+ * two extension slots of an architecture scene stay for presentation and layout.
  */
-const intentSource = JSON.stringify({ contract: 'engram-diagram-intents-1',
+const diagramIntent = { contract: 'engram-diagram-intents-1',
   justification: "Composants et zones du jardin qui illustrent l'écosystème présenté par le dossier.",
-  purpose: 'architecture-components' });
-const intentExtension = () => ({
-  namespace: 'sentropic:diagram-intent', schemaVersion: '1', scope: { kind: 'document' }, validation: 'validated',
-  contentHash: fnv1a64(intentSource), source: intentSource,
-});
+  purpose: 'architecture-components' };
 
 /**
  * The architecture scene of the parity corpus, embedded in each prepared dossier.
@@ -77,7 +74,7 @@ export const parityArchitectureScene = () => {
   return {
     documentId: 'document:garden', schemaVersion: { major: 1, minor: 1 }, revision: 0,
     profileRefs: [ARCHI_PROFILE], typeDefinitions: {}, entities, relations, ports: {}, resources: {},
-    extensions: [extension('sentropic:diagram-presentation', presentation), extension('sentropic:ds-layout-hints', hints), intentExtension()],
+    extensions: [extension('sentropic:diagram-presentation', presentation), extension('sentropic:ds-layout-hints', hints)],
   };
 };
 
@@ -86,6 +83,7 @@ const withParityArchitecture = (document) => {
   const diagram = document.sections.find(section => section.kind === 'diagram');
   Object.assign(diagram, {
     scene: parityArchitectureScene(),
+    diagramIntent,
     source: 'The embedded scene is authoritative.',
     alt: 'Les quatre zones du jardin se répondent en colonnes.',
   });

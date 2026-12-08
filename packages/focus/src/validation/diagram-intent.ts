@@ -1,9 +1,10 @@
-import { canonicalJson } from "../editing/digest.js";
-import type { DiagramNode } from "../model.js";
+import type { DiagramNode, DiagramIntentPayload } from "../model.js";
 import type { ValidationIssue } from "./index.js";
 
 export const DIAGRAM_INTENT_NAMESPACE = "sentropic:diagram-intent";
 export const DIAGRAM_INTENT_CONTRACT = "engram-diagram-intents-1";
+/** The one carrier of a figure intent, and the only place an author may declare it. */
+export const DIAGRAM_INTENT_FIELD = "diagramIntent";
 const REPO_KEY_RE = /^[a-z0-9._-]+(?:\/[a-z0-9._-]+)?$/;
 const PAYLOAD_KEYS = new Set(["contract", "purpose", "justification", "subjectRepos"]);
 
@@ -55,7 +56,7 @@ export const DIAGRAM_INTENTS = {
 } as const;
 
 export type DiagramPurpose = keyof typeof DIAGRAM_INTENTS;
-export type DiagramIntentPayload = { contract: typeof DIAGRAM_INTENT_CONTRACT; purpose: DiagramPurpose; justification: string; subjectRepos?: readonly string[] };
+export type { DiagramIntentPayload } from "../model.js";
 export type DiagramIntentResult =
   | { readonly ok: true; readonly intent: DiagramIntentPayload | null; readonly viewKind: "component" | "deployment" | null; readonly isArchitecture: boolean }
   | { readonly ok: false; readonly issues: readonly ValidationIssue[] };
@@ -64,12 +65,12 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object
 const fail = (path: string, message: string): DiagramIntentResult => ({ ok: false, issues: [{ path, code: "archi_intent_invalid", message }] });
 
 export const DIAGRAM_INTENT_HELP =
-  "Every diagram section must declare sentropic:diagram-intent@1 (contract \"engram-diagram-intents-1\") with a purpose that states what the figure is: " +
+  "Every diagram section must declare diagramIntent { contract \"engram-diagram-intents-1\", purpose, justification, optional subjectRepos } with a purpose that states what the figure is: " +
   "\"process-flow\" for a business process or workflow, \"architecture-components\" for application components (\"architecture-deployment\" for deployment, \"architecture-mixed-erd\" for components plus data), " +
-  "\"actor-sequence\", \"state-lifecycle\", \"data-model\" or \"data-pipeline\" for the other families, plus a 10..200 character \"justification\".";
+  "\"actor-sequence\", \"state-lifecycle\", \"data-model\" or \"data-pipeline\" for the other families, plus a 10..200 character \"justification\". The Mermaid header and the sentropic:diagram-intent scene extension are refused: the section field is the single carrier.";
 
 const missingIntentMessage = (where: string): string =>
-  `Missing sentropic:diagram-intent@1 ${where}: declare the figure purpose before anything else. ${DIAGRAM_INTENT_HELP}`;
+  `Missing diagramIntent ${where}: declare the figure purpose in section.diagramIntent before anything else. ${DIAGRAM_INTENT_HELP}`;
 const passEmpty: DiagramIntentResult = { ok: true, intent: null, viewKind: null, isArchitecture: false };
 
 export const fnv1a64Hex = (input: string): string => {
@@ -141,26 +142,13 @@ const stepBoxIssuesIn = (scene: Record<string, unknown>, path: string): readonly
 
 export const validateDiagramIntent = (section: DiagramNode, path: string, options: { requireIntent?: boolean } = {}): DiagramIntentResult => {
   const req = options.requireIntent ?? true;
-  let raw: string | null = null;
-  let intentPath = `${path}.scene.extensions`;
-  if (section.scene !== undefined) {
-    const matches = (Array.isArray(section.scene.extensions) ? section.scene.extensions : []).filter((e) => isObj(e) && e.namespace === DIAGRAM_INTENT_NAMESPACE);
-    if (matches.length > 1) return fail(intentPath, "Duplicate sentropic:diagram-intent extension.");
-    if (matches.length === 0) return req ? fail(intentPath, missingIntentMessage("in scene.extensions")) : passEmpty;
-    const ext = matches[0] as Record<string, unknown>;
-    if (ext.schemaVersion !== "1" || !isObj(ext.scope) || Object.keys(ext.scope).length !== 1 || ext.scope.kind !== "document" || typeof ext.source !== "string" || typeof ext.contentHash !== "string") return fail(intentPath, "Invalid sentropic:diagram-intent@1 envelope.");
-    if (fnv1a64Hex(ext.source) !== ext.contentHash) return fail(intentPath, "sentropic:diagram-intent@1 contentHash mismatch.");
-    raw = ext.source;
-  } else if (section.syntax === "mermaid" && typeof section.source === "string") {
-    intentPath = `${path}.source`;
-    const m = (section.source.split(/\r?\n/, 1)[0] ?? "").match(/^%%\s*sentropic:diagram-intent\s+(.+)$/);
-    if (!m) return req ? fail(intentPath, missingIntentMessage("on line 1 of the Mermaid source")) : passEmpty;
-    raw = m[1]!.trim();
-  } else return req ? fail(path, missingIntentMessage("in the section")) : passEmpty;
-
-  let parsed: unknown;
-  try { parsed = JSON.parse(raw); if (canonicalJson(parsed) !== raw) return fail(intentPath, "sentropic:diagram-intent@1 source is not RFC 8785 JCS canonical."); } catch { return fail(intentPath, "sentropic:diagram-intent@1 source is not valid JCS JSON."); }
-  if (!isObj(parsed) || Object.keys(parsed).some((k) => !PAYLOAD_KEYS.has(k))) return fail(intentPath, "Invalid sentropic:diagram-intent@1 payload keys.");
+  const intentPath = `${path}.diagramIntent`;
+  const stray = (where: string): string => `Refused ${where}: the figure intent has exactly one carrier, the section field section.${DIAGRAM_INTENT_FIELD}. Remove it and declare "${DIAGRAM_INTENT_FIELD}" on the section.`;
+  if (isObj(section.scene) && Array.isArray(section.scene.extensions) && section.scene.extensions.some((e) => isObj(e) && e.namespace === DIAGRAM_INTENT_NAMESPACE)) return fail(`${path}.scene.extensions`, stray("scene extension sentropic:diagram-intent@1"));
+  if (section.syntax === "mermaid" && typeof section.source === "string" && /^%%\s*sentropic:diagram-intent\s+/.test((section.source.split(/\r?\n/, 1)[0] ?? ""))) return fail(`${path}.source`, stray("Mermaid header"));
+  const parsed: unknown = section.diagramIntent;
+  if (parsed === undefined) return req ? fail(intentPath, missingIntentMessage("in the section")) : passEmpty;
+  if (!isObj(parsed) || Object.keys(parsed).some((k) => !PAYLOAD_KEYS.has(k))) return fail(intentPath, "Invalid diagramIntent payload keys.");
   const { contract, purpose, justification, subjectRepos } = parsed;
   if (contract !== DIAGRAM_INTENT_CONTRACT || typeof purpose !== "string" || !Object.hasOwn(DIAGRAM_INTENTS, purpose)) return fail(intentPath, "Unknown diagram intent contract or purpose.");
   if (typeof justification !== "string" || justification.normalize("NFC") !== justification || justification.trim().length < 10 || justification.trim().length > 200) return fail(intentPath, "Diagram intent justification must be 10..200 NFC chars.");
@@ -180,5 +168,5 @@ export const validateDiagramIntent = (section: DiagramNode, path: string, option
       return fail(`${path}.scene`, `Non-architecture intent "${purpose}" forbids disallowed profiles and archi@2 records.`);
     }
   }
-  return { ok: true, intent: parsed as DiagramIntentPayload, viewKind: spec.viewKind, isArchitecture: spec.kind === "architecture" };
+  return { ok: true, intent: parsed as unknown as DiagramIntentPayload, viewKind: spec.viewKind, isArchitecture: spec.kind === "architecture" };
 };

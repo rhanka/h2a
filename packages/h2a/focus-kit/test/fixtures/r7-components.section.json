@@ -13,14 +13,13 @@
     },
     "revision": 0,
     "profileRefs": [
-      "archi@2",
-      "generic@2"
+      "archimate@2"
     ],
     "typeDefinitions": {},
     "entities": {
       "entity:poste": {
         "id": "entity:poste",
-        "profile": "archi@2",
+        "profile": "archimate@2",
         "type": "grouping",
         "attributes": {
           "name": {
@@ -35,7 +34,7 @@
       },
       "entity:nav": {
         "id": "entity:nav",
-        "profile": "archi@2",
+        "profile": "archimate@2",
         "type": "application-interface",
         "attributes": {
           "name": {
@@ -54,7 +53,7 @@
       },
       "entity:plateforme": {
         "id": "entity:plateforme",
-        "profile": "archi@2",
+        "profile": "archimate@2",
         "type": "grouping",
         "attributes": {
           "name": {
@@ -69,7 +68,7 @@
       },
       "entity:api": {
         "id": "entity:api",
-        "profile": "archi@2",
+        "profile": "archimate@2",
         "type": "application-component",
         "attributes": {
           "name": {
@@ -88,8 +87,8 @@
       },
       "entity:auth": {
         "id": "entity:auth",
-        "profile": "archi@2",
-        "type": "application-service",
+        "profile": "archimate@2",
+        "type": "application-component",
         "attributes": {
           "name": {
             "kind": "text",
@@ -101,13 +100,13 @@
           },
           "aspect": {
             "kind": "enum",
-            "value": "behaviour"
+            "value": "active"
           }
         }
       },
       "entity:identite": {
         "id": "entity:identite",
-        "profile": "archi@2",
+        "profile": "archimate@2",
         "type": "grouping",
         "attributes": {
           "name": {
@@ -122,7 +121,7 @@
       },
       "entity:donnees": {
         "id": "entity:donnees",
-        "profile": "archi@2",
+        "profile": "archimate@2",
         "type": "grouping",
         "attributes": {
           "name": {
@@ -137,7 +136,7 @@
       },
       "entity:store": {
         "id": "entity:store",
-        "profile": "archi@2",
+        "profile": "archimate@2",
         "type": "data-object",
         "attributes": {
           "name": {
@@ -158,7 +157,7 @@
     "relations": {
       "relation:g1": {
         "id": "relation:g1",
-        "profile": "archi@2",
+        "profile": "archimate@2",
         "type": "groupingContainment",
         "endpoints": [
           {
@@ -174,7 +173,7 @@
       },
       "relation:g2": {
         "id": "relation:g2",
-        "profile": "archi@2",
+        "profile": "archimate@2",
         "type": "groupingContainment",
         "endpoints": [
           {
@@ -190,7 +189,7 @@
       },
       "relation:g3": {
         "id": "relation:g3",
-        "profile": "archi@2",
+        "profile": "archimate@2",
         "type": "groupingContainment",
         "endpoints": [
           {
@@ -206,7 +205,7 @@
       },
       "relation:g4": {
         "id": "relation:g4",
-        "profile": "archi@2",
+        "profile": "archimate@2",
         "type": "groupingContainment",
         "endpoints": [
           {
@@ -222,7 +221,7 @@
       },
       "relation:s1": {
         "id": "relation:s1",
-        "profile": "archi@2",
+        "profile": "archimate@2",
         "type": "serving",
         "endpoints": [
           {
@@ -238,7 +237,7 @@
       },
       "relation:a1": {
         "id": "relation:a1",
-        "profile": "archi@2",
+        "profile": "archimate@2",
         "type": "access",
         "endpoints": [
           {
@@ -254,7 +253,7 @@
       },
       "relation:s3": {
         "id": "relation:s3",
-        "profile": "archi@2",
+        "profile": "archimate@2",
         "type": "serving",
         "endpoints": [
           {
@@ -291,17 +290,12 @@
         "validation": "validated",
         "contentHash": "fnv1a64:37899f589cd2818e",
         "source": "{\"vocabulary\":\"ds-layout-hints@2\",\"mode\":\"stage-columns\",\"grids\":{\"root\":{\"stage_columns\":[\"poste\",\"plateforme\",\"identite\",\"donnees\"],\"transverse_bands\":[{\"id\":\"tier\",\"items\":[\"entity:poste\",\"entity:plateforme\",\"entity:identite\",\"entity:donnees\"]}],\"cells\":{\"entity:poste\":{\"column\":\"poste\"},\"entity:plateforme\":{\"column\":\"plateforme\"},\"entity:identite\":{\"column\":\"identite\"},\"entity:donnees\":{\"column\":\"donnees\"}}}}}"
-      },
-      {
-        "namespace": "sentropic:diagram-intent",
-        "schemaVersion": "1",
-        "scope": {
-          "kind": "document"
-        },
-        "validation": "validated",
-        "contentHash": "fnv1a64:8a84c2d12e3f8846",
-        "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Composants applicatifs du navigateur aux données.\",\"purpose\":\"architecture-components\"}"
       }
     ]
+  },
+  "diagramIntent": {
+    "contract": "engram-diagram-intents-1",
+    "justification": "Composants applicatifs du navigateur aux données.",
+    "purpose": "architecture-components"
   }
 }

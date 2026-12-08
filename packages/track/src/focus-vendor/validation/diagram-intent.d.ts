@@ -1,4 +1,4 @@
-import type { DiagramNode } from "../model.js";
+import type { DiagramNode, DiagramIntentPayload } from "../model.js";
 import type { ValidationIssue } from "./index.js";
 export declare const DIAGRAM_INTENT_NAMESPACE = "sentropic:diagram-intent";
 export declare const DIAGRAM_INTENT_CONTRACT = "engram-diagram-intents-1";
@@ -59,12 +59,7 @@ export declare const DIAGRAM_INTENTS: {
     };
 };
 export type DiagramPurpose = keyof typeof DIAGRAM_INTENTS;
-export type DiagramIntentPayload = {
-    contract: typeof DIAGRAM_INTENT_CONTRACT;
-    purpose: DiagramPurpose;
-    justification: string;
-    subjectRepos?: readonly string[];
-};
+export type { DiagramIntentPayload } from "../model.js";
 export type DiagramIntentResult = {
     readonly ok: true;
     readonly intent: DiagramIntentPayload | null;

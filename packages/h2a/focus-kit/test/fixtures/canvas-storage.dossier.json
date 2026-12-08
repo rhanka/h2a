@@ -266,7 +266,7 @@
           "entity:Lane_acteurs": {
             "id": "entity:Lane_acteurs",
             "profile": "process@1",
-            "type": "container",
+            "type": "lane",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -277,7 +277,7 @@
           "entity:Lane_ds": {
             "id": "entity:Lane_ds",
             "profile": "process@1",
-            "type": "container",
+            "type": "lane",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -288,7 +288,7 @@
           "entity:Lane_hote_nav": {
             "id": "entity:Lane_hote_nav",
             "profile": "process@1",
-            "type": "container",
+            "type": "lane",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -299,7 +299,7 @@
           "entity:Lane_hote_srv": {
             "id": "entity:Lane_hote_srv",
             "profile": "process@1",
-            "type": "container",
+            "type": "lane",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -310,7 +310,7 @@
           "entity:Lane_agents": {
             "id": "entity:Lane_agents",
             "profile": "process@1",
-            "type": "container",
+            "type": "lane",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -321,7 +321,7 @@
           "entity:Lane_mesh": {
             "id": "entity:Lane_mesh",
             "profile": "process@1",
-            "type": "container",
+            "type": "lane",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -332,7 +332,7 @@
           "entity:Lane_engram": {
             "id": "entity:Lane_engram",
             "profile": "process@1",
-            "type": "container",
+            "type": "lane",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -343,7 +343,7 @@
           "entity:Event_personne": {
             "id": "entity:Event_personne",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -354,7 +354,7 @@
           "entity:Event_agent": {
             "id": "entity:Event_agent",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -365,7 +365,7 @@
           "entity:Event_fin": {
             "id": "entity:Event_fin",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -376,7 +376,7 @@
           "entity:Gateway_regime": {
             "id": "entity:Gateway_regime",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -387,7 +387,7 @@
           "entity:Task_intention": {
             "id": "entity:Task_intention",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -398,7 +398,7 @@
           "entity:Task_optimiste": {
             "id": "entity:Task_optimiste",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -409,7 +409,7 @@
           "entity:Task_reconcilier": {
             "id": "entity:Task_reconcilier",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -420,7 +420,7 @@
           "entity:Task_texte": {
             "id": "entity:Task_texte",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -431,7 +431,7 @@
           "entity:Task_envoyer": {
             "id": "entity:Task_envoyer",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -442,7 +442,7 @@
           "entity:Task_relire": {
             "id": "entity:Task_relire",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -453,7 +453,7 @@
           "entity:Task_ecrire": {
             "id": "entity:Task_ecrire",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -464,7 +464,7 @@
           "entity:Task_avis": {
             "id": "entity:Task_avis",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -475,7 +475,7 @@
           "entity:Task_jalon": {
             "id": "entity:Task_jalon",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -486,7 +486,7 @@
           "entity:Task_heberger_texte": {
             "id": "entity:Task_heberger_texte",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -497,7 +497,7 @@
           "entity:Task_outil": {
             "id": "entity:Task_outil",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -508,7 +508,7 @@
           "entity:Task_dossier": {
             "id": "entity:Task_dossier",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -519,7 +519,7 @@
           "entity:Task_relayer": {
             "id": "entity:Task_relayer",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -530,7 +530,7 @@
           "entity:Task_affirmer": {
             "id": "entity:Task_affirmer",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -541,7 +541,7 @@
           "entity:DSR_brouillon": {
             "id": "entity:DSR_brouillon",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -552,7 +552,7 @@
           "entity:DSR_collections": {
             "id": "entity:DSR_collections",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -563,7 +563,7 @@
           "entity:DSR_session": {
             "id": "entity:DSR_session",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -574,7 +574,7 @@
           "entity:DSR_postgres": {
             "id": "entity:DSR_postgres",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -585,7 +585,7 @@
           "entity:DSR_acces": {
             "id": "entity:DSR_acces",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -596,7 +596,7 @@
           "entity:DSR_jalons": {
             "id": "entity:DSR_jalons",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -607,7 +607,7 @@
           "entity:DSR_texte": {
             "id": "entity:DSR_texte",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -618,7 +618,7 @@
           "entity:DSR_dossiers": {
             "id": "entity:DSR_dossiers",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -629,7 +629,7 @@
           "entity:DSR_neutre": {
             "id": "entity:DSR_neutre",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -640,7 +640,7 @@
           "entity:DSR_memoire": {
             "id": "entity:DSR_memoire",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -651,7 +651,7 @@
           "entity:DSR_profils": {
             "id": "entity:DSR_profils",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -664,14 +664,14 @@
           "relation:r0": {
             "id": "relation:r0",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:Lane_acteurs"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:Event_personne"
               }
             ],
@@ -680,14 +680,14 @@
           "relation:r1": {
             "id": "relation:r1",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:Lane_acteurs"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:Event_agent"
               }
             ],
@@ -696,14 +696,14 @@
           "relation:r2": {
             "id": "relation:r2",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:Lane_acteurs"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:Event_fin"
               }
             ],
@@ -712,14 +712,14 @@
           "relation:r3": {
             "id": "relation:r3",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:Lane_ds"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:Gateway_regime"
               }
             ],
@@ -728,14 +728,14 @@
           "relation:r4": {
             "id": "relation:r4",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:Lane_ds"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:Task_intention"
               }
             ],
@@ -744,14 +744,14 @@
           "relation:r5": {
             "id": "relation:r5",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:Lane_ds"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:Task_optimiste"
               }
             ],
@@ -760,14 +760,14 @@
           "relation:r6": {
             "id": "relation:r6",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:Lane_ds"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:Task_reconcilier"
               }
             ],
@@ -776,14 +776,14 @@
           "relation:r7": {
             "id": "relation:r7",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:Lane_ds"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:Task_texte"
               }
             ],
@@ -792,14 +792,14 @@
           "relation:r8": {
             "id": "relation:r8",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:Lane_hote_nav"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:Task_envoyer"
               }
             ],
@@ -808,14 +808,14 @@
           "relation:r9": {
             "id": "relation:r9",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:Lane_hote_nav"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:Task_relire"
               }
             ],
@@ -824,14 +824,14 @@
           "relation:r10": {
             "id": "relation:r10",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:Lane_hote_srv"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:Task_ecrire"
               }
             ],
@@ -840,14 +840,14 @@
           "relation:r11": {
             "id": "relation:r11",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:Lane_hote_srv"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:Task_avis"
               }
             ],
@@ -856,14 +856,14 @@
           "relation:r12": {
             "id": "relation:r12",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:Lane_hote_srv"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:Task_jalon"
               }
             ],
@@ -872,14 +872,14 @@
           "relation:r13": {
             "id": "relation:r13",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:Lane_hote_srv"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:Task_heberger_texte"
               }
             ],
@@ -888,14 +888,14 @@
           "relation:r14": {
             "id": "relation:r14",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:Lane_agents"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:Task_outil"
               }
             ],
@@ -904,14 +904,14 @@
           "relation:r15": {
             "id": "relation:r15",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:Lane_agents"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:Task_dossier"
               }
             ],
@@ -920,14 +920,14 @@
           "relation:r16": {
             "id": "relation:r16",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:Lane_mesh"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:Task_relayer"
               }
             ],
@@ -936,14 +936,14 @@
           "relation:r17": {
             "id": "relation:r17",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:Lane_engram"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:Task_affirmer"
               }
             ],
@@ -952,14 +952,14 @@
           "relation:r18": {
             "id": "relation:r18",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:Lane_ds"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:DSR_brouillon"
               }
             ],
@@ -968,14 +968,14 @@
           "relation:r19": {
             "id": "relation:r19",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:Lane_ds"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:DSR_collections"
               }
             ],
@@ -984,14 +984,14 @@
           "relation:r20": {
             "id": "relation:r20",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:Lane_hote_nav"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:DSR_session"
               }
             ],
@@ -1000,14 +1000,14 @@
           "relation:r21": {
             "id": "relation:r21",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:Lane_hote_srv"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:DSR_postgres"
               }
             ],
@@ -1016,14 +1016,14 @@
           "relation:r22": {
             "id": "relation:r22",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:Lane_hote_srv"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:DSR_acces"
               }
             ],
@@ -1032,14 +1032,14 @@
           "relation:r23": {
             "id": "relation:r23",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:Lane_hote_srv"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:DSR_jalons"
               }
             ],
@@ -1048,14 +1048,14 @@
           "relation:r24": {
             "id": "relation:r24",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:Lane_hote_srv"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:DSR_texte"
               }
             ],
@@ -1064,14 +1064,14 @@
           "relation:r25": {
             "id": "relation:r25",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:Lane_agents"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:DSR_dossiers"
               }
             ],
@@ -1080,14 +1080,14 @@
           "relation:r26": {
             "id": "relation:r26",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:Lane_mesh"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:DSR_neutre"
               }
             ],
@@ -1096,14 +1096,14 @@
           "relation:r27": {
             "id": "relation:r27",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:Lane_engram"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:DSR_memoire"
               }
             ],
@@ -1112,14 +1112,14 @@
           "relation:r28": {
             "id": "relation:r28",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:Lane_engram"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:DSR_profils"
               }
             ],
@@ -1128,7 +1128,7 @@
           "relation:r29": {
             "id": "relation:r29",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1149,7 +1149,7 @@
           "relation:r30": {
             "id": "relation:r30",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1170,7 +1170,7 @@
           "relation:r31": {
             "id": "relation:r31",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1191,7 +1191,7 @@
           "relation:r32": {
             "id": "relation:r32",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1212,7 +1212,7 @@
           "relation:r33": {
             "id": "relation:r33",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1233,7 +1233,7 @@
           "relation:r34": {
             "id": "relation:r34",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1254,7 +1254,7 @@
           "relation:r35": {
             "id": "relation:r35",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1275,7 +1275,7 @@
           "relation:r36": {
             "id": "relation:r36",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1296,7 +1296,7 @@
           "relation:r37": {
             "id": "relation:r37",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1317,7 +1317,7 @@
           "relation:r38": {
             "id": "relation:r38",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1338,7 +1338,7 @@
           "relation:r39": {
             "id": "relation:r39",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1359,7 +1359,7 @@
           "relation:r40": {
             "id": "relation:r40",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1380,7 +1380,7 @@
           "relation:r41": {
             "id": "relation:r41",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1401,7 +1401,7 @@
           "relation:r42": {
             "id": "relation:r42",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1422,7 +1422,7 @@
           "relation:r43": {
             "id": "relation:r43",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1443,7 +1443,7 @@
           "relation:r44": {
             "id": "relation:r44",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1464,7 +1464,7 @@
           "relation:r45": {
             "id": "relation:r45",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1485,7 +1485,7 @@
           "relation:r46": {
             "id": "relation:r46",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1506,7 +1506,7 @@
           "relation:r47": {
             "id": "relation:r47",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1527,7 +1527,7 @@
           "relation:r48": {
             "id": "relation:r48",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1548,7 +1548,7 @@
           "relation:r49": {
             "id": "relation:r49",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1569,7 +1569,7 @@
           "relation:r50": {
             "id": "relation:r50",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1590,7 +1590,7 @@
           "relation:r51": {
             "id": "relation:r51",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1611,7 +1611,7 @@
           "relation:r52": {
             "id": "relation:r52",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1632,7 +1632,7 @@
           "relation:r53": {
             "id": "relation:r53",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1653,7 +1653,7 @@
           "relation:r54": {
             "id": "relation:r54",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1674,7 +1674,7 @@
           "relation:r55": {
             "id": "relation:r55",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1695,7 +1695,7 @@
           "relation:r56": {
             "id": "relation:r56",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1716,7 +1716,7 @@
           "relation:r57": {
             "id": "relation:r57",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1737,7 +1737,7 @@
           "relation:r58": {
             "id": "relation:r58",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1758,7 +1758,7 @@
           "relation:r59": {
             "id": "relation:r59",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1779,7 +1779,7 @@
           "relation:r60": {
             "id": "relation:r60",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1800,7 +1800,7 @@
           "relation:r61": {
             "id": "relation:r61",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1821,7 +1821,7 @@
           "relation:r62": {
             "id": "relation:r62",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1842,7 +1842,7 @@
           "relation:r63": {
             "id": "relation:r63",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1863,7 +1863,7 @@
           "relation:r64": {
             "id": "relation:r64",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1884,7 +1884,7 @@
           "relation:r65": {
             "id": "relation:r65",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1905,7 +1905,7 @@
           "relation:r66": {
             "id": "relation:r66",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1926,7 +1926,7 @@
           "relation:r67": {
             "id": "relation:r67",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -1947,18 +1947,12 @@
         },
         "ports": {},
         "resources": {},
-        "extensions": [
-          {
-            "namespace": "sentropic:diagram-intent",
-            "schemaVersion": "1",
-            "scope": {
-              "kind": "document"
-            },
-            "validation": "validated",
-            "contentHash": "fnv1a64:862ded7ca4c37d61",
-            "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Parcours d’écriture du canvas par couloirs d’exécution.\",\"purpose\":\"process-flow\"}"
-          }
-        ]
+        "extensions": []
+      },
+      "diagramIntent": {
+        "contract": "engram-diagram-intents-1",
+        "justification": "Parcours d’écriture du canvas par couloirs d’exécution.",
+        "purpose": "process-flow"
       }
     },
     {
@@ -2109,272 +2103,443 @@
         },
         "revision": 0,
         "profileRefs": [
-          "archi@2",
-          "generic@2"
+          "archimate@2"
         ],
         "typeDefinitions": {},
         "entities": {
           "entity:repo-ds": {
             "id": "entity:repo-ds",
-            "profile": "archi@2",
-            "type": "container",
+            "profile": "archimate@2",
+            "type": "grouping",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Design system"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "composite"
               }
             }
           },
           "entity:repo-h2a": {
             "id": "entity:repo-h2a",
-            "profile": "archi@2",
-            "type": "container",
+            "profile": "archimate@2",
+            "type": "grouping",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "h2a"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "composite"
               }
             }
           },
           "entity:repo-sentropic": {
             "id": "entity:repo-sentropic",
-            "profile": "archi@2",
-            "type": "container",
+            "profile": "archimate@2",
+            "type": "grouping",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "sentropic"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "composite"
               }
             }
           },
           "entity:repo-engram": {
             "id": "entity:repo-engram",
-            "profile": "archi@2",
-            "type": "container",
+            "profile": "archimate@2",
+            "type": "grouping",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "engram"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "composite"
               }
             }
           },
           "entity:repo-immo": {
             "id": "entity:repo-immo",
-            "profile": "archi@2",
-            "type": "container",
+            "profile": "archimate@2",
+            "type": "grouping",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "immo"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "composite"
               }
             }
           },
           "entity:diagram-core": {
             "id": "entity:diagram-core",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "type": "node",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "diagram-core"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:diagram-canvas": {
             "id": "entity:diagram-canvas",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "type": "node",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "diagram-canvas"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:ds-svelte": {
             "id": "entity:ds-svelte",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "type": "node",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "design-system-svelte"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:rich-text": {
             "id": "entity:rich-text",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "type": "node",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "design-system-rich-text"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:elements": {
             "id": "entity:elements",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "type": "node",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "design-system-elements"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:graph": {
             "id": "entity:graph",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "type": "node",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "graph"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:store": {
             "id": "entity:store",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "type": "node",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Magasin client du canvas · à créer"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:binding": {
             "id": "entity:binding",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "type": "node",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Liaison par cadre · à créer"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:focus": {
             "id": "entity:focus",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "type": "node",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "focus"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:h2a-cli": {
             "id": "entity:h2a-cli",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "type": "node",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "h2a"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:s-ui": {
             "id": "entity:s-ui",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "type": "node",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "sentropic-ui"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:chat-ui": {
             "id": "entity:chat-ui",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "type": "node",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "chat-ui"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:chat-core": {
             "id": "entity:chat-core",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "type": "node",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "chat-core"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:s-api": {
             "id": "entity:s-api",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "type": "node",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "sentropic-api"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:mesh": {
             "id": "entity:mesh",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "type": "node",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "cluster-mesh"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:engram": {
             "id": "entity:engram",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "type": "node",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "engram"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:i-ui": {
             "id": "entity:i-ui",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "type": "node",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "immo ui"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:i-api": {
             "id": "entity:i-api",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "type": "node",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "immo api"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:i-mcp": {
             "id": "entity:i-mcp",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "type": "node",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "immo-mcp"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           }
@@ -2382,8 +2547,8 @@
         "relations": {
           "relation:r0": {
             "id": "relation:r0",
-            "profile": "archi@2",
-            "type": "contains",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
             "endpoints": [
               {
                 "role": "parent",
@@ -2398,8 +2563,8 @@
           },
           "relation:r1": {
             "id": "relation:r1",
-            "profile": "archi@2",
-            "type": "contains",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
             "endpoints": [
               {
                 "role": "parent",
@@ -2414,8 +2579,8 @@
           },
           "relation:r2": {
             "id": "relation:r2",
-            "profile": "archi@2",
-            "type": "contains",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
             "endpoints": [
               {
                 "role": "parent",
@@ -2430,8 +2595,8 @@
           },
           "relation:r3": {
             "id": "relation:r3",
-            "profile": "archi@2",
-            "type": "contains",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
             "endpoints": [
               {
                 "role": "parent",
@@ -2446,8 +2611,8 @@
           },
           "relation:r4": {
             "id": "relation:r4",
-            "profile": "archi@2",
-            "type": "contains",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
             "endpoints": [
               {
                 "role": "parent",
@@ -2462,8 +2627,8 @@
           },
           "relation:r5": {
             "id": "relation:r5",
-            "profile": "archi@2",
-            "type": "contains",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
             "endpoints": [
               {
                 "role": "parent",
@@ -2478,8 +2643,8 @@
           },
           "relation:r6": {
             "id": "relation:r6",
-            "profile": "archi@2",
-            "type": "contains",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
             "endpoints": [
               {
                 "role": "parent",
@@ -2494,8 +2659,8 @@
           },
           "relation:r7": {
             "id": "relation:r7",
-            "profile": "archi@2",
-            "type": "contains",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
             "endpoints": [
               {
                 "role": "parent",
@@ -2510,8 +2675,8 @@
           },
           "relation:r8": {
             "id": "relation:r8",
-            "profile": "archi@2",
-            "type": "contains",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
             "endpoints": [
               {
                 "role": "parent",
@@ -2526,8 +2691,8 @@
           },
           "relation:r9": {
             "id": "relation:r9",
-            "profile": "archi@2",
-            "type": "contains",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
             "endpoints": [
               {
                 "role": "parent",
@@ -2542,8 +2707,8 @@
           },
           "relation:r10": {
             "id": "relation:r10",
-            "profile": "archi@2",
-            "type": "contains",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
             "endpoints": [
               {
                 "role": "parent",
@@ -2558,8 +2723,8 @@
           },
           "relation:r11": {
             "id": "relation:r11",
-            "profile": "archi@2",
-            "type": "contains",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
             "endpoints": [
               {
                 "role": "parent",
@@ -2574,8 +2739,8 @@
           },
           "relation:r12": {
             "id": "relation:r12",
-            "profile": "archi@2",
-            "type": "contains",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
             "endpoints": [
               {
                 "role": "parent",
@@ -2590,8 +2755,8 @@
           },
           "relation:r13": {
             "id": "relation:r13",
-            "profile": "archi@2",
-            "type": "contains",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
             "endpoints": [
               {
                 "role": "parent",
@@ -2606,8 +2771,8 @@
           },
           "relation:r14": {
             "id": "relation:r14",
-            "profile": "archi@2",
-            "type": "contains",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
             "endpoints": [
               {
                 "role": "parent",
@@ -2622,8 +2787,8 @@
           },
           "relation:r15": {
             "id": "relation:r15",
-            "profile": "archi@2",
-            "type": "contains",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
             "endpoints": [
               {
                 "role": "parent",
@@ -2638,8 +2803,8 @@
           },
           "relation:r16": {
             "id": "relation:r16",
-            "profile": "archi@2",
-            "type": "contains",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
             "endpoints": [
               {
                 "role": "parent",
@@ -2654,8 +2819,8 @@
           },
           "relation:r17": {
             "id": "relation:r17",
-            "profile": "archi@2",
-            "type": "contains",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
             "endpoints": [
               {
                 "role": "parent",
@@ -2670,8 +2835,8 @@
           },
           "relation:r18": {
             "id": "relation:r18",
-            "profile": "archi@2",
-            "type": "contains",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
             "endpoints": [
               {
                 "role": "parent",
@@ -2686,8 +2851,8 @@
           },
           "relation:r19": {
             "id": "relation:r19",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -2698,17 +2863,12 @@
                 "target": "entity:diagram-core"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "dépend de"
-              }
-            }
+            "attributes": {}
           },
           "relation:r20": {
             "id": "relation:r20",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -2719,17 +2879,12 @@
                 "target": "entity:diagram-canvas"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "dépend de"
-              }
-            }
+            "attributes": {}
           },
           "relation:r21": {
             "id": "relation:r21",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -2740,17 +2895,12 @@
                 "target": "entity:rich-text"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "dépend de"
-              }
-            }
+            "attributes": {}
           },
           "relation:r22": {
             "id": "relation:r22",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -2761,17 +2911,12 @@
                 "target": "entity:graph"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "dépend de"
-              }
-            }
+            "attributes": {}
           },
           "relation:r23": {
             "id": "relation:r23",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -2782,17 +2927,12 @@
                 "target": "entity:focus"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "dépend de"
-              }
-            }
+            "attributes": {}
           },
           "relation:r24": {
             "id": "relation:r24",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -2803,17 +2943,12 @@
                 "target": "entity:focus"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "dépend de"
-              }
-            }
+            "attributes": {}
           },
           "relation:r25": {
             "id": "relation:r25",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -2824,17 +2959,12 @@
                 "target": "entity:elements"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "copie embarquée"
-              }
-            }
+            "attributes": {}
           },
           "relation:r26": {
             "id": "relation:r26",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -2845,17 +2975,12 @@
                 "target": "entity:ds-svelte"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "kit de rendu"
-              }
-            }
+            "attributes": {}
           },
           "relation:r27": {
             "id": "relation:r27",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -2866,17 +2991,12 @@
                 "target": "entity:mesh"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "dépend de"
-              }
-            }
+            "attributes": {}
           },
           "relation:r28": {
             "id": "relation:r28",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -2887,17 +3007,12 @@
                 "target": "entity:engram"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "dépend de"
-              }
-            }
+            "attributes": {}
           },
           "relation:r29": {
             "id": "relation:r29",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -2908,17 +3023,12 @@
                 "target": "entity:chat-core"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "dépend de"
-              }
-            }
+            "attributes": {}
           },
           "relation:r30": {
             "id": "relation:r30",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -2929,17 +3039,12 @@
                 "target": "entity:ds-svelte"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "dépend de"
-              }
-            }
+            "attributes": {}
           },
           "relation:r31": {
             "id": "relation:r31",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -2950,17 +3055,12 @@
                 "target": "entity:chat-ui"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "dépend de"
-              }
-            }
+            "attributes": {}
           },
           "relation:r32": {
             "id": "relation:r32",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -2971,17 +3071,12 @@
                 "target": "entity:mesh"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "dépend de"
-              }
-            }
+            "attributes": {}
           },
           "relation:r33": {
             "id": "relation:r33",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -2992,17 +3087,12 @@
                 "target": "entity:ds-svelte"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "dépend de"
-              }
-            }
+            "attributes": {}
           },
           "relation:r34": {
             "id": "relation:r34",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -3013,17 +3103,12 @@
                 "target": "entity:mesh"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "dépend de"
-              }
-            }
+            "attributes": {}
           },
           "relation:r35": {
             "id": "relation:r35",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -3034,17 +3119,12 @@
                 "target": "entity:engram"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "pair facultatif"
-              }
-            }
+            "attributes": {}
           },
           "relation:r36": {
             "id": "relation:r36",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -3055,17 +3135,12 @@
                 "target": "entity:graph"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "dépend de"
-              }
-            }
+            "attributes": {}
           },
           "relation:r37": {
             "id": "relation:r37",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -3076,17 +3151,12 @@
                 "target": "entity:ds-svelte"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "dépend de"
-              }
-            }
+            "attributes": {}
           },
           "relation:r38": {
             "id": "relation:r38",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -3097,17 +3167,12 @@
                 "target": "entity:chat-ui"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "dépend de"
-              }
-            }
+            "attributes": {}
           },
           "relation:r39": {
             "id": "relation:r39",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -3118,17 +3183,12 @@
                 "target": "entity:h2a-cli"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "dépend de"
-              }
-            }
+            "attributes": {}
           },
           "relation:r40": {
             "id": "relation:r40",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -3139,17 +3199,12 @@
                 "target": "entity:mesh"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "dépend de"
-              }
-            }
+            "attributes": {}
           },
           "relation:r41": {
             "id": "relation:r41",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -3160,17 +3215,12 @@
                 "target": "entity:store"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "proposé"
-              }
-            }
+            "attributes": {}
           },
           "relation:r42": {
             "id": "relation:r42",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -3181,17 +3231,12 @@
                 "target": "entity:binding"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "proposé"
-              }
-            }
+            "attributes": {}
           },
           "relation:r43": {
             "id": "relation:r43",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -3202,17 +3247,12 @@
                 "target": "entity:binding"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "proposé"
-              }
-            }
+            "attributes": {}
           },
           "relation:r44": {
             "id": "relation:r44",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -3223,28 +3263,17 @@
                 "target": "entity:diagram-canvas"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "dépend de"
-              }
-            }
+            "attributes": {}
           }
         },
         "ports": {},
         "resources": {},
-        "extensions": [
-          {
-            "namespace": "sentropic:diagram-intent",
-            "schemaVersion": "1",
-            "scope": {
-              "kind": "document"
-            },
-            "validation": "validated",
-            "contentHash": "fnv1a64:4224d77040eb42d0",
-            "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Composants et dépendances des dépôts du catalogue.\",\"purpose\":\"architecture-components\"}"
-          }
-        ]
+        "extensions": []
+      },
+      "diagramIntent": {
+        "contract": "engram-diagram-intents-1",
+        "justification": "Composants et dépendances des dépôts du catalogue.",
+        "purpose": "architecture-components"
       }
     },
     {
@@ -3474,129 +3503,200 @@
         },
         "revision": 0,
         "profileRefs": [
-          "archi@2",
-          "generic@2"
+          "archimate@2"
         ],
         "typeDefinitions": {},
         "entities": {
           "entity:interface": {
             "id": "entity:interface",
-            "profile": "archi@2",
-            "type": "container",
+            "profile": "archimate@2",
+            "type": "grouping",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Noyau proposé au design system"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "composite"
               }
             }
           },
           "entity:app": {
             "id": "entity:app",
-            "profile": "archi@2",
-            "type": "container",
+            "profile": "archimate@2",
+            "type": "grouping",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Application hôte"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "composite"
               }
             }
           },
           "entity:sens": {
             "id": "entity:sens",
-            "profile": "archi@2",
-            "type": "container",
+            "profile": "archimate@2",
+            "type": "grouping",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "engram"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "composite"
               }
             }
           },
           "entity:socle": {
             "id": "entity:socle",
-            "profile": "archi@2",
-            "type": "container",
+            "profile": "archimate@2",
+            "type": "grouping",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "cluster-mesh"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "composite"
               }
             }
           },
           "entity:magasin": {
             "id": "entity:magasin",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "type": "node",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Magasin à créer"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:serveur": {
             "id": "entity:serveur",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "type": "node",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Serveur Hono"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:base": {
             "id": "entity:base",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "type": "node",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Postgres"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:contrat": {
             "id": "entity:contrat",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "type": "node",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Noyau de stockage"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:profil": {
             "id": "entity:profil",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "type": "node",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Profil à définir"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:histoire": {
             "id": "entity:histoire",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "type": "node",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Mémoire"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:relais": {
             "id": "entity:relais",
-            "profile": "archi@2",
+            "profile": "archimate@2",
             "type": "node",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "Relais mémoire"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "technology"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           }
@@ -3604,8 +3704,8 @@
         "relations": {
           "relation:interface-magasin": {
             "id": "relation:interface-magasin",
-            "profile": "archi@2",
-            "type": "contains",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
             "endpoints": [
               {
                 "role": "parent",
@@ -3620,8 +3720,8 @@
           },
           "relation:app-serveur": {
             "id": "relation:app-serveur",
-            "profile": "archi@2",
-            "type": "contains",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
             "endpoints": [
               {
                 "role": "parent",
@@ -3636,8 +3736,8 @@
           },
           "relation:app-base": {
             "id": "relation:app-base",
-            "profile": "archi@2",
-            "type": "contains",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
             "endpoints": [
               {
                 "role": "parent",
@@ -3652,8 +3752,8 @@
           },
           "relation:socle-contrat": {
             "id": "relation:socle-contrat",
-            "profile": "archi@2",
-            "type": "contains",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
             "endpoints": [
               {
                 "role": "parent",
@@ -3668,8 +3768,8 @@
           },
           "relation:sens-profil": {
             "id": "relation:sens-profil",
-            "profile": "archi@2",
-            "type": "contains",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
             "endpoints": [
               {
                 "role": "parent",
@@ -3684,8 +3784,8 @@
           },
           "relation:sens-histoire": {
             "id": "relation:sens-histoire",
-            "profile": "archi@2",
-            "type": "contains",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
             "endpoints": [
               {
                 "role": "parent",
@@ -3700,8 +3800,8 @@
           },
           "relation:socle-relais": {
             "id": "relation:socle-relais",
-            "profile": "archi@2",
-            "type": "contains",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
             "endpoints": [
               {
                 "role": "parent",
@@ -3716,8 +3816,8 @@
           },
           "relation:echange-1": {
             "id": "relation:echange-1",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -3728,17 +3828,12 @@
                 "target": "entity:serveur"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "via l’adaptateur"
-              }
-            }
+            "attributes": {}
           },
           "relation:echange-2": {
             "id": "relation:echange-2",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -3749,17 +3844,12 @@
                 "target": "entity:base"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "écrit la ligne"
-              }
-            }
+            "attributes": {}
           },
           "relation:echange-3": {
             "id": "relation:echange-3",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -3770,17 +3860,12 @@
                 "target": "entity:contrat"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "injecte le pilote"
-              }
-            }
+            "attributes": {}
           },
           "relation:echange-4": {
             "id": "relation:echange-4",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -3791,17 +3876,12 @@
                 "target": "entity:base"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "tables du noyau"
-              }
-            }
+            "attributes": {}
           },
           "relation:echange-5": {
             "id": "relation:echange-5",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -3812,17 +3892,12 @@
                 "target": "entity:magasin"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "nom métier"
-              }
-            }
+            "attributes": {}
           },
           "relation:echange-6": {
             "id": "relation:echange-6",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -3833,17 +3908,12 @@
                 "target": "entity:relais"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "jalon proposé"
-              }
-            }
+            "attributes": {}
           },
           "relation:echange-7": {
             "id": "relation:echange-7",
-            "profile": "archi@2",
-            "type": "link",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -3854,28 +3924,17 @@
                 "target": "entity:histoire"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "référence"
-              }
-            }
+            "attributes": {}
           }
         },
         "ports": {},
         "resources": {},
-        "extensions": [
-          {
-            "namespace": "sentropic:diagram-intent",
-            "schemaVersion": "1",
-            "scope": {
-              "kind": "document"
-            },
-            "validation": "validated",
-            "contentHash": "fnv1a64:1458c224e7507773",
-            "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Composants de stockage et bus d’événements visés.\",\"purpose\":\"architecture-components\"}"
-          }
-        ]
+        "extensions": []
+      },
+      "diagramIntent": {
+        "contract": "engram-diagram-intents-1",
+        "justification": "Composants de stockage et bus d’événements visés.",
+        "purpose": "architecture-components"
       }
     },
     {
@@ -3963,7 +4022,7 @@
           "entity:ds": {
             "id": "entity:ds",
             "profile": "process@1",
-            "type": "container",
+            "type": "lane",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -3974,7 +4033,7 @@
           "entity:im": {
             "id": "entity:im",
             "profile": "process@1",
-            "type": "container",
+            "type": "lane",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -3985,7 +4044,7 @@
           "entity:ecran": {
             "id": "entity:ecran",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -3996,7 +4055,7 @@
           "entity:cache": {
             "id": "entity:cache",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -4007,7 +4066,7 @@
           "entity:client": {
             "id": "entity:client",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -4018,7 +4077,7 @@
           "entity:serveur": {
             "id": "entity:serveur",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -4031,14 +4090,14 @@
           "relation:ds-ecran": {
             "id": "relation:ds-ecran",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:ds"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:ecran"
               }
             ],
@@ -4047,14 +4106,14 @@
           "relation:ds-cache": {
             "id": "relation:ds-cache",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:ds"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:cache"
               }
             ],
@@ -4063,14 +4122,14 @@
           "relation:im-client": {
             "id": "relation:im-client",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:im"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:client"
               }
             ],
@@ -4079,14 +4138,14 @@
           "relation:im-serveur": {
             "id": "relation:im-serveur",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:im"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:serveur"
               }
             ],
@@ -4095,7 +4154,7 @@
           "relation:echange-1": {
             "id": "relation:echange-1",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -4116,7 +4175,7 @@
           "relation:echange-2": {
             "id": "relation:echange-2",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -4137,7 +4196,7 @@
           "relation:echange-3": {
             "id": "relation:echange-3",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -4158,7 +4217,7 @@
           "relation:echange-4": {
             "id": "relation:echange-4",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -4179,7 +4238,7 @@
           "relation:echange-5": {
             "id": "relation:echange-5",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -4200,18 +4259,12 @@
         },
         "ports": {},
         "resources": {},
-        "extensions": [
-          {
-            "namespace": "sentropic:diagram-intent",
-            "schemaVersion": "1",
-            "scope": {
-              "kind": "document"
-            },
-            "validation": "validated",
-            "contentHash": "fnv1a64:b745be7bd58232ae",
-            "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Séries numérotées du champ au serveur puis retour.\",\"purpose\":\"process-flow\"}"
-          }
-        ]
+        "extensions": []
+      },
+      "diagramIntent": {
+        "contract": "engram-diagram-intents-1",
+        "justification": "Séries numérotées du champ au serveur puis retour.",
+        "purpose": "process-flow"
       }
     },
     {
@@ -4277,7 +4330,7 @@
           "entity:preparer": {
             "id": "entity:preparer",
             "profile": "process@1",
-            "type": "container",
+            "type": "lane",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -4288,7 +4341,7 @@
           "entity:verifier": {
             "id": "entity:verifier",
             "profile": "process@1",
-            "type": "container",
+            "type": "lane",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -4299,7 +4352,7 @@
           "entity:relever": {
             "id": "entity:relever",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -4310,7 +4363,7 @@
           "entity:carte": {
             "id": "entity:carte",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -4321,7 +4374,7 @@
           "entity:classer": {
             "id": "entity:classer",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -4332,7 +4385,7 @@
           "entity:cles": {
             "id": "entity:cles",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -4343,7 +4396,7 @@
           "entity:relire": {
             "id": "entity:relire",
             "profile": "process@1",
-            "type": "node",
+            "type": "step",
             "attributes": {
               "name": {
                 "kind": "text",
@@ -4356,14 +4409,14 @@
           "relation:r0": {
             "id": "relation:r0",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:preparer"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:relever"
               }
             ],
@@ -4372,14 +4425,14 @@
           "relation:r1": {
             "id": "relation:r1",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:preparer"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:carte"
               }
             ],
@@ -4388,14 +4441,14 @@
           "relation:r2": {
             "id": "relation:r2",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:preparer"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:classer"
               }
             ],
@@ -4404,14 +4457,14 @@
           "relation:r3": {
             "id": "relation:r3",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:verifier"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:cles"
               }
             ],
@@ -4420,14 +4473,14 @@
           "relation:r4": {
             "id": "relation:r4",
             "profile": "process@1",
-            "type": "contains",
+            "type": "inLane",
             "endpoints": [
               {
-                "role": "parent",
+                "role": "lane",
                 "target": "entity:verifier"
               },
               {
-                "role": "child",
+                "role": "step",
                 "target": "entity:relire"
               }
             ],
@@ -4436,7 +4489,7 @@
           "relation:r5": {
             "id": "relation:r5",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -4457,7 +4510,7 @@
           "relation:r6": {
             "id": "relation:r6",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -4478,7 +4531,7 @@
           "relation:r7": {
             "id": "relation:r7",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -4499,7 +4552,7 @@
           "relation:r8": {
             "id": "relation:r8",
             "profile": "process@1",
-            "type": "link",
+            "type": "transition",
             "endpoints": [
               {
                 "role": "source",
@@ -4520,18 +4573,12 @@
         },
         "ports": {},
         "resources": {},
-        "extensions": [
-          {
-            "namespace": "sentropic:diagram-intent",
-            "schemaVersion": "1",
-            "scope": {
-              "kind": "document"
-            },
-            "validation": "validated",
-            "contentHash": "fnv1a64:c0c6e2a4f95d67e6",
-            "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Étapes séquentielles de relevé et de contrôle des accès.\",\"purpose\":\"process-flow\"}"
-          }
-        ]
+        "extensions": []
+      },
+      "diagramIntent": {
+        "contract": "engram-diagram-intents-1",
+        "justification": "Étapes séquentielles de relevé et de contrôle des accès.",
+        "purpose": "process-flow"
       }
     },
     {

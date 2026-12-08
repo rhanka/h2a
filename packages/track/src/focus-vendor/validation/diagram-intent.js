@@ -1,4 +1,3 @@
-import { canonicalJson } from "../editing/digest.js";
 export const DIAGRAM_INTENT_NAMESPACE = "sentropic:diagram-intent";
 export const DIAGRAM_INTENT_CONTRACT = "engram-diagram-intents-1";
 const REPO_KEY_RE = /^[a-z0-9._-]+(?:\/[a-z0-9._-]+)?$/;
@@ -48,10 +47,10 @@ export const DIAGRAM_INTENTS = {
 };
 const isObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 const fail = (path, message) => ({ ok: false, issues: [{ path, code: "archi_intent_invalid", message }] });
-export const DIAGRAM_INTENT_HELP = "Every diagram section must declare sentropic:diagram-intent@1 (contract \"engram-diagram-intents-1\") with a purpose that states what the figure is: " +
+export const DIAGRAM_INTENT_HELP = "Every diagram section must declare diagramIntent { contract \"engram-diagram-intents-1\", purpose, justification, optional subjectRepos } with a purpose that states what the figure is: " +
     "\"process-flow\" for a business process or workflow, \"architecture-components\" for application components (\"architecture-deployment\" for deployment, \"architecture-mixed-erd\" for components plus data), " +
-    "\"actor-sequence\", \"state-lifecycle\", \"data-model\" or \"data-pipeline\" for the other families, plus a 10..200 character \"justification\".";
-const missingIntentMessage = (where) => `Missing sentropic:diagram-intent@1 ${where}: declare the figure purpose before anything else. ${DIAGRAM_INTENT_HELP}`;
+    "\"actor-sequence\", \"state-lifecycle\", \"data-model\" or \"data-pipeline\" for the other families, plus a 10..200 character \"justification\". The Mermaid header and the sentropic:diagram-intent scene extension are refused: the section field is the single carrier.";
+const missingIntentMessage = (where) => `Missing diagramIntent ${where}: declare the figure purpose in section.diagramIntent before anything else. ${DIAGRAM_INTENT_HELP}`;
 const passEmpty = { ok: true, intent: null, viewKind: null, isArchitecture: false };
 export const fnv1a64Hex = (input) => {
     let h = 0xcbf29ce484222325n;
@@ -118,41 +117,17 @@ const stepBoxIssuesIn = (scene, path) => {
 };
 export const validateDiagramIntent = (section, path, options = {}) => {
     const req = options.requireIntent ?? true;
-    let raw = null;
-    let intentPath = `${path}.scene.extensions`;
-    if (section.scene !== undefined) {
-        const matches = (Array.isArray(section.scene.extensions) ? section.scene.extensions : []).filter((e) => isObj(e) && e.namespace === DIAGRAM_INTENT_NAMESPACE);
-        if (matches.length > 1)
-            return fail(intentPath, "Duplicate sentropic:diagram-intent extension.");
-        if (matches.length === 0)
-            return req ? fail(intentPath, missingIntentMessage("in scene.extensions")) : passEmpty;
-        const ext = matches[0];
-        if (ext.schemaVersion !== "1" || !isObj(ext.scope) || Object.keys(ext.scope).length !== 1 || ext.scope.kind !== "document" || typeof ext.source !== "string" || typeof ext.contentHash !== "string")
-            return fail(intentPath, "Invalid sentropic:diagram-intent@1 envelope.");
-        if (fnv1a64Hex(ext.source) !== ext.contentHash)
-            return fail(intentPath, "sentropic:diagram-intent@1 contentHash mismatch.");
-        raw = ext.source;
-    }
-    else if (section.syntax === "mermaid" && typeof section.source === "string") {
-        intentPath = `${path}.source`;
-        const m = (section.source.split(/\r?\n/, 1)[0] ?? "").match(/^%%\s*sentropic:diagram-intent\s+(.+)$/);
-        if (!m)
-            return req ? fail(intentPath, missingIntentMessage("on line 1 of the Mermaid source")) : passEmpty;
-        raw = m[1].trim();
-    }
-    else
-        return req ? fail(path, missingIntentMessage("in the section")) : passEmpty;
-    let parsed;
-    try {
-        parsed = JSON.parse(raw);
-        if (canonicalJson(parsed) !== raw)
-            return fail(intentPath, "sentropic:diagram-intent@1 source is not RFC 8785 JCS canonical.");
-    }
-    catch {
-        return fail(intentPath, "sentropic:diagram-intent@1 source is not valid JCS JSON.");
-    }
+    const intentPath = `${path}.diagramIntent`;
+    const stray = (where) => `Refused ${where}: the figure intent has exactly one carrier, the section field section.diagramIntent. Remove it and declare "diagramIntent" on the section.`;
+    if (isObj(section.scene) && Array.isArray(section.scene.extensions) && section.scene.extensions.some((e) => isObj(e) && e.namespace === DIAGRAM_INTENT_NAMESPACE))
+        return fail(`${path}.scene.extensions`, stray("scene extension sentropic:diagram-intent@1"));
+    if (section.syntax === "mermaid" && typeof section.source === "string" && /^%%\s*sentropic:diagram-intent\s+/.test((section.source.split(/\r?\n/, 1)[0] ?? "")))
+        return fail(`${path}.source`, stray("Mermaid header"));
+    const parsed = section.diagramIntent;
+    if (parsed === undefined)
+        return req ? fail(intentPath, missingIntentMessage("in the section")) : passEmpty;
     if (!isObj(parsed) || Object.keys(parsed).some((k) => !PAYLOAD_KEYS.has(k)))
-        return fail(intentPath, "Invalid sentropic:diagram-intent@1 payload keys.");
+        return fail(intentPath, "Invalid diagramIntent payload keys.");
     const { contract, purpose, justification, subjectRepos } = parsed;
     if (contract !== DIAGRAM_INTENT_CONTRACT || typeof purpose !== "string" || !Object.hasOwn(DIAGRAM_INTENTS, purpose))
         return fail(intentPath, "Unknown diagram intent contract or purpose.");

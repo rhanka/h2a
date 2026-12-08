@@ -79,7 +79,7 @@ describe('evidence schema version boundary', () => {
     expect(createHash('sha256').update(readFileSync(new URL('../schemas/decision-dossier-document.v2.0.schema.json', import.meta.url))).digest('hex'))
       .toBe('1a8059e5264785cd15c74b7fcfc04cbe42c575203b4232af43819e094846f5a9');
     expect(createHash('sha256').update(readFileSync(new URL('../schemas/decision-dossier-document.v1.schema.json', import.meta.url))).digest('hex'))
-      .toBe('ce666588e36f1387818f1be6a2dd0f9b1285d6c1f7a18b695228eea8e2df2a16');
+      .toBe('89ae3950d02fd1b77585ba428c5fc500eb1663f802eef61bca7621d76c07c598');
   });
   it('should reject new evidence through the frozen old validator rather than dropping it', async () => {
     const old = await import('./fixtures/validator.v1.mjs');
@@ -131,8 +131,9 @@ const allFamiliesFixture = (): DecisionDossierDocument => ({
       id: "s-diagram",
       targetRef: "s-diagram",
       syntax: "mermaid",
-      source: '%% sentropic:diagram-intent {"contract":"engram-diagram-intents-1","justification":"Envoi de A vers B décrit par le diagramme de parité des familles.","purpose":"process-flow"}\nflowchart LR\n  a --> b',
+      source: 'flowchart LR\n  a --> b',
       alt: "A to B.",
+      diagramIntent: { contract: "engram-diagram-intents-1", justification: "Envoi de A vers B décrit par le diagramme de parité des familles.", purpose: "process-flow" },
       scene: {
         documentId: "document:s-diagram",
         schemaVersion: { major: 1, minor: 1 },
@@ -146,16 +147,7 @@ const allFamiliesFixture = (): DecisionDossierDocument => ({
         ports: {},
         typeDefinitions: {},
         resources: {},
-        extensions: [
-          {
-            namespace: "sentropic:diagram-intent",
-            schemaVersion: "1",
-            scope: { kind: "document" },
-            validation: "validated",
-            contentHash: "fnv1a64:fdc56ced809628a7",
-            source: '{"contract":"engram-diagram-intents-1","justification":"Envoi de A vers B décrit par le diagramme de parité des familles.","purpose":"process-flow"}',
-          },
-        ],
+        extensions: [],
       },
     },
     {
@@ -528,7 +520,7 @@ describe("published JSON Schema parity with the TS validator (rev352-F3)", () =>
     });
     checkClosedObjectDef(doc, "outcomeNode", ["kind", "id", "targetRef", "modality", "statement"], ["kind", "id", "targetRef", "modality", "statement", "questionId"]);
     checkClosedObjectDef(doc, "amendmentTraceNode", ["kind", "id", "targetRef", "steps"], ["kind", "id", "targetRef", "steps"]);
-    checkClosedObjectDef(doc, "diagramNode", ["kind", "id", "targetRef", "alt"], ["kind", "id", "targetRef", "syntax", "source", "alt", "scene", "sourceRef", "renderComponent"]);
+    checkClosedObjectDef(doc, "diagramNode", ["kind", "id", "targetRef", "alt"], ["kind", "id", "targetRef", "syntax", "source", "alt", "scene", "sourceRef", "renderComponent", "diagramIntent"]);
     checkClosedObjectDef(doc, "interaction", ["name", "targetRef", "label", "enabled"], ["name", "targetRef", "label", "enabled"]);
     expect(propsOf(doc, "interaction")["enabled"]).toEqual({ const: false });
     checkClosedObjectDef(doc, "comprehensionEvidence", ["subject", "dossierHash"], ["subject", "dossierHash", "signature"]);
@@ -767,9 +759,8 @@ describe("1.1.0 / 2.1.0 diagram reference mode, inputs[] and completionCriterion
         renderComponent: "GanttChart",
       };
       expect(ajvV1(doc), JSON.stringify(ajvV1.errors)).toBe(true);
-      // A reference carries neither scene nor source, so it cannot declare a diagram intent and no
-      // resolver checks its purpose: R6 refuses it rather than publishing an unstated figure.
-      expect(validateDecisionDossierDocument(doc)).toMatchObject({ ok: false, issues: [{ code: "diagram_intent_required" }] });
+      // The single carrier is the section field: a reference without it is refused rather than publishing an unstated figure.
+      expect(validateDecisionDossierDocument(doc)).toMatchObject({ ok: false, issues: [{ code: "archi_intent_invalid" }] });
     }
   });
 
@@ -784,7 +775,7 @@ describe("1.1.0 / 2.1.0 diagram reference mode, inputs[] and completionCriterion
       renderComponent: "GanttChart",
     });
     expect(ajvV2(doc), JSON.stringify(ajvV2.errors)).toBe(true);
-    expect(validateDecisionDossierDocument(doc)).toMatchObject({ ok: false, issues: [{ code: "diagram_intent_required" }] });
+    expect(validateDecisionDossierDocument(doc)).toMatchObject({ ok: false, issues: [{ code: "archi_intent_invalid" }] });
   });
 
   it("A6 & A7: prose and question accept inputs[] and completionCriterion on v1.1 and v2.1", () => {

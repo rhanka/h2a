@@ -14,22 +14,11 @@ export { FocusDiagramGateError, checkDiagramDrawing, checkDiagramGeometry, check
 /** The DS package that draws every dossier diagram (pinned in the kit lockfile). */
 export const DIAGRAM_RENDERER = { name: '@sentropic/design-system-elements', entry: './diagram-svg', version: __DS_ELEMENTS_VERSION__ };
 
-const INTENT_NS = 'sentropic:diagram-intent';
-function stripIntentExt(scene) {
-  if (!scene || !Array.isArray(scene.extensions) || !scene.extensions.some(e => e?.namespace === INTENT_NS)) {
-    return { dsScene: scene, intentExts: [] };
-  }
-  const intentExts = scene.extensions.filter(e => e?.namespace === INTENT_NS);
-  return { dsScene: { ...scene, extensions: scene.extensions.filter(e => e?.namespace !== INTENT_NS) }, intentExts };
-}
-
 /** Resolve and validate the section scene (Mermaid, ecosystem macro or embedded scene), without layout. */
 export function resolveDiagramScene(section) {
   try {
-    const { dsScene, intentExts } = stripIntentExt(section.scene);
-    const dsSection = intentExts.length > 0 ? { ...section, scene: dsScene } : section;
-    const raw = resolveDossierScene(dsSection);
-    const resolved = JSON.parse(canonicalJson(intentExts.length > 0 ? { ...raw, extensions: [...(raw.extensions ?? []), ...intentExts] } : raw));
+    const raw = resolveDossierScene(section);
+    const resolved = JSON.parse(canonicalJson(raw));
     checkProcessActorFlow(section.id, resolved);
     return resolved;
   } catch (error) {
@@ -41,7 +30,7 @@ const isGeneric1 = scene => Array.isArray(scene?.profileRefs) && scene.profileRe
 
 /** The renderDossierDiagramSvg result shape, plus the DS views of the wide layout. */
 function layoutDiagram(section) {
-  const { dsScene } = stripIntentExt(section.scene);
+  const dsScene = section.scene;
   const wide = prepareDossierDiagram(section.id, section.alt, dsScene);
   // generic@1 refuses extensions, so it never carries the ds-layout-hints stage columns that enable
   // the DS phone restack: its DS narrow layout is the wide layout at another zoom. Reuse the wide

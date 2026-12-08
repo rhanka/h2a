@@ -103,14 +103,17 @@ questions. It is not a reason to produce a longer dossier.
   `completionCriterion` states a short verifiable exit condition (1 sentence within the active limit, ≤ 160 characters).
 - Put the first diagram before the first question. Place it first in `sections`
   or immediately after a single opening prose section.
-- Declare `sentropic:diagram-intent@1` (`contract: "engram-diagram-intents-1"`,
-  `purpose`, `justification`, optional `subjectRepos`) on diagram sections (strictly
-  validated whenever declared, required immediately on `archi@2`, and mandatory
-  on all sections once `0.22.x` ships). On `0.21.0`, show components,
-  architecture or deployment with a typed `archimate@2` view (`diagram-presentation@2`
-  with non-empty `kicker`+`subtitle`/`body` and `ds-layout-hints@2`); `generic@2`
-  boxes are refused in architecture intents, `generic@2` `legend`/`legend-key`
-  furniture excepted. Target
+- Declare the figure intent once in the section field `diagramIntent`
+  (`contract: "engram-diagram-intents-1"`, `purpose`, `justification`, optional
+  `subjectRepos`) on every diagram section, including reference sections.
+  The Mermaid header `%% sentropic:diagram-intent` and the scene extension
+  `sentropic:diagram-intent@1` are refused: the section field is the single
+  carrier. On `0.21.0`, show components, architecture or deployment with a typed
+  `archimate@2` view (`diagram-presentation@2` with non-empty
+  `kicker`+`subtitle`/`body` and `ds-layout-hints@2`); `archi@2` validates only
+  and the DS never sees it until a binding row exists; `generic@2` boxes are
+  refused in architecture intents, `generic@2` `legend`/`legend-key` furniture
+  excepted. Target
   architecture profile `engram:archi@2` (`profileRefs: ["archi@2", "generic@2"]`,
   pending `>= 0.22.x`) restricts boxes to repo-managed components only (zero
   steps, states, decisions, documents or actor actions; component reuse gets
