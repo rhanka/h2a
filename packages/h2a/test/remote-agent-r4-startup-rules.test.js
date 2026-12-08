@@ -18,7 +18,8 @@ import {
   resolveShareMode,
   setRemoteControlKillFlag,
   setShareOptIn,
-  validateRemoteUpEndpoints
+  validateRemoteUpEndpoints,
+  withShareGateDecision
 } from "../dist/runtime/remote-agent/index.js";
 
 // H2A-RA r4 (BRIEF §3 "Startup rules"): `up` refuses a configuration it cannot
@@ -238,4 +239,32 @@ test("the owner-access warning names production variables and prints no value", 
   for (const value of ["sk_live_do_not_print", "ghp_do_not_print", "postgres://user:secret@db.internal/prod"]) {
     assert.equal(names.includes(value), false, "a value is never reported");
   }
+});
+
+test("the share gate reads the mode itself instead of trusting its caller", () => {
+  // BRIEF §3: `H2A_REMOTE_SHARE_MODE=opt-in` behavior is required. The resolver
+  // is total, so the gate's own read is what makes the requirement checkable:
+  // it asks the resolver, and a resolver answer other than `opt-in` is a
+  // refusal BEFORE any allowance is consulted.
+  const asked = [];
+  const gate = withShareGateDecision(
+    {
+      configDir: join(process.env.TMPDIR ?? "/nonexistent", "r4-gate-mode"),
+      env: { H2A_REMOTE_SHARE_MODE: "all" },
+      sid: nativeCatalogueSid("h2a-ra-gate-mode"),
+      hostGeneration: "gen-1",
+      incarnation: "inc-1"
+    },
+    () => {
+      throw new Error("the effect must not run under a mode this build does not implement");
+    },
+    {
+      resolveMode: (env) => {
+        asked.push(env ?? {});
+        return "all";
+      }
+    }
+  );
+  assert.deepEqual(gate, { allowed: false, reason: "share-mode-not-opt-in" });
+  assert.equal(asked.length, 1, "the gate consults the resolver exactly once");
 });
