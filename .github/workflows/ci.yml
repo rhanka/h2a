@@ -470,6 +470,21 @@ jobs:
           echo "TEMP=$DIR" >> "$GITHUB_ENV"
           echo "H2A_TEST_STAGE_ROOT=$DIR" >> "$GITHUB_ENV"
           echo "H2A_TOOLCHAIN_CACHE_DIR=$HOME/.cache-tmp/h2a-test/toolchain-cache" >> "$GITHUB_ENV"
+      - name: Create the live-key custody fixture root for npm test
+        # scripts/test-sandbox.mjs rewrites TMPDIR/HOME to /run/h2a-test/r (a per-run tmpfs,
+        # sanitizeGuestEnv), so H2A_TEST_STAGE_ROOT above is never what the runtime gate
+        # sees: the live-key suites resolved FIXTURE_ROOT to null and their point-A cases
+        # were SKIPPED while the gate stayed green. The sandbox run root is the only
+        # directory admitted read-write from inside it, and it satisfies the custody
+        # boundary: outside every checkout (assertNotInsideGitRepo), 0700 and creator-owned
+        # (openPinnedCustodyRoot's assertExactDirMode), with no hard-coded /tmp.
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="${H2A_TEST_STATE_ROOT:-/run/h2a-test/r}/custody-fixtures"
+          mkdir -p -m 0700 "$ROOT"
+          chmod 0700 "$ROOT"
+          echo "H2A_CUSTODY_FIXTURE_ROOT=$ROOT" >> "$GITHUB_ENV"
       - run: npm test
         env:
           H2A_TEST_CI_M17_REPORT: ${{ github.workspace }}/tmp/m17-import/proof.json
