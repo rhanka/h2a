@@ -54,14 +54,26 @@ export type NativeEffectGateRefusal =
   | ShareGateFailureReason;
 
 /**
- * Build the gate for a runner from its own store locations, taking the
- * authenticated identity from the durable record the runner itself published.
+ * Build the gate for a runner from its own store locations.
  *
- * This is what the native host wires into the terminal bridge: the identity is
- * read once from the record `ready` published, so the boundary never holds a
- * copy that a later generation could leave stale — the record is re-read on
- * every check, and a generation change invalidates the identity here too.
- * Call it after `ready`; before that there is no identity and the gate denies.
+ * REVUE DELTA PR #691 A: this is the module `up` must call. It binds a gate to
+ * an identity instead of leaving the check to read the record and ask it about
+ * itself — a comparison that can only answer "a record exists".
+ *
+ * Two identities exist, and they are both used:
+ *
+ * 1. the one the LIVE link was authenticated as, supplied by the caller on
+ *    every check (`up` hands its trunk client, which passes what its own
+ *    `ready` named). When these differ from the published record the gate
+ *    refuses, which is the case the review's scenario describes: a record a
+ *    concurrent `up` rewrote under a foreign broker generation, advertising a
+ *    link this process does not hold.
+ * 2. the one the published record names, read here once as the gate's floor.
+ *    Before any `ready` this is the only identity that exists, and it is what
+ *    lets a boundary built ahead of the handshake answer at all.
+ *
+ * A gate with neither refuses `identity-absent`: a check that can never produce
+ * a mismatch has no business authorizing a production effect.
  */
 export function createRunnerEffectGate(
   options: RunnerAuthorityStoreOptions & { readonly root: string }
@@ -83,30 +95,22 @@ export function createRunnerEffectGate(
  * synchronous turn as the PTY dispatch.
  */
 export function createNativeEffectGate(options: NativeEffectGateOptions): RunnerAuthorityCheck {
-  return (request: RunnerAuthorityRequest): RunnerAuthorityDecision => {
-    // 1. The runner authority. An unwired identity is not "trust the store":
-    // the store's own tuple is what the caller must match, so a gate built
-    // without one checks only existence and deadline.
-    if (options.identity !== undefined) {
-      const authority = isRunnerAuthorityCurrent(options.identity, options);
-      if (!authority.valid) return { allowed: false, reason: authority.reason };
-    } else {
-      // No identity wired: the record itself still has to exist, parse, be
-      // unexpired and belong to a runner that still owns the lock. Asking the
-      // checker about the record's OWN tuple validates exactly that, so the
-      // refusal it produces is already the right one — never rewrite it.
-      const record = readRunnerAuthority(options);
-      if (record.state !== "valid") return { allowed: false, reason: record.reason };
-      const authority = isRunnerAuthorityCurrent(
-        {
-          brokerGeneration: record.record.brokerGeneration,
-          bootId: record.record.bootId,
-          trunkId: record.record.trunkId
-        },
-        options
-      );
-      if (!authority.valid) return { allowed: false, reason: authority.reason };
-    }
+  return (request: RunnerAuthorityRequest, bound?: RemoteRunnerAuthorityIds): RunnerAuthorityDecision => {
+    // 1. The runner authority. The record is read FIRST, so an absent,
+    //    unreadable, expired or runner-less authority keeps reporting its own
+    //    reason instead of being masked by the identity question below.
+    const record = readRunnerAuthority(options);
+    if (record.state !== "valid") return { allowed: false, reason: record.reason };
+
+    // 2. The identity the record is matched against. In order: the one the LIVE
+    //    link was authenticated as, then the one this gate was built with.
+    //    Neither is "ask the record about itself": that comparison can only ever
+    //    answer "a record exists", and it can never produce the generation,
+    //    boot or trunk mismatches §8 requires.
+    const identity = bound ?? options.identity;
+    if (identity === undefined) return { allowed: false, reason: "identity-absent" };
+    const authority = isRunnerAuthorityCurrent(identity, options);
+    if (!authority.valid) return { allowed: false, reason: authority.reason };
 
     // 2. The runner-wide serving latch (§6.3). Checked before anything per
     // session: a latched runner serves nothing at all.

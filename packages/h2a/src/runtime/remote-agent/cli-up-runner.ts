@@ -16,6 +16,7 @@
 
 import type { RunnerAuthorityCheck } from "./runner-authority.js";
 import type { RemoteControlRunnerStart } from "./service.js";
+import { createCatalogueProjector } from "./catalogue-watch.js";
 import { enableRemoteControlServing } from "./serving-state.js";
 import type {
   TrunkCatalogueSource,
@@ -23,6 +24,7 @@ import type {
   TrunkContractProvider,
   TrunkTerminalConsumer
 } from "./trunk-client.js";
+import { createWebSocketTrunkConnector } from "./trunk-websocket.js";
 import { createRemoteUpNativeEffects, type RemoteUpCatalogue } from "./up-native-effects.js";
 import { createRemoteUpRunner, type RemoteUpRunner } from "./up-runner.js";
 import type { TerminalBridgeOptions } from "./terminal-bridge.js";
@@ -51,6 +53,45 @@ let active: {
 /** The runner `up` started, for `status` and for the tests that drive it. */
 export function activeRemoteUpRunner(): RemoteUpRunner | null {
   return active?.runner ?? null;
+}
+
+/**
+ * The pieces `up` needs that this repository ALREADY produces, gathered from
+ * the modules the brief names (BRIEF §2 and §4, "reuse the existing Node 22
+ * WebSocket trunk client").
+ *
+ * What is wired here, with the producer it reuses:
+ *
+ * - `connector`  <- `createWebSocketTrunkConnector()` (trunk-websocket.ts:60)
+ * - `catalogue`  <- `createCatalogueProjector()` (catalogue-watch.ts:220), which
+ *                   also satisfies `TrunkCatalogueSource`, so it serves as both
+ *                   the trunk's catalogue and the PTY boundary's allowlist.
+ *
+ * What is NOT wired, and why it is not invented here: `contract`. A
+ * `TrunkContractProvider` (trunk-client.ts:206) has no producer anywhere under
+ * the package sources -- only its interface and the compiled declarations. Its
+ * methods (`encodeFrame`, `decodeFrame`, `canonicalAuthBytes`,
+ * `planCatalogueSnapshot`, ...) implement the wire's canonical JCS encoding and
+ * the frozen authentication payload; writing one here would mean choosing a
+ * wire format the brief does not specify. `startRemoteUpRunnerForCli` refuses
+ * `up-wiring-incomplete` until a caller supplies it, which is the honest state:
+ * interface only, not wired.
+ */
+export function productionUpWiring(options: {
+  readonly root: string;
+  readonly configDir?: string;
+  readonly env: Readonly<Record<string, string | undefined>>;
+}): Pick<CliUpRunnerOptions, "connector" | "catalogue" | "catalogueSource"> {
+  const catalogue = createCatalogueProjector({
+    root: options.root,
+    ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
+    env: options.env
+  });
+  return {
+    connector: createWebSocketTrunkConnector(),
+    catalogue,
+    catalogueSource: catalogue
+  };
 }
 
 /**
@@ -102,16 +143,22 @@ export function startRemoteUpRunnerForCli(options: CliUpRunnerOptions): RemoteCo
     terminalConsumer: effects.terminalConsumer as TrunkTerminalConsumer,
     runnerAuthority: effects.runnerAuthority
   });
-  const started = runner.start();
-  if (!started.ok) {
-    effects.dispose();
-    return { ok: false, ...(started.reason !== undefined ? { reason: started.reason } : {}) };
-  }
-  enableRemoteControlServing(options.root);
+  // REVUE DELTA PR #691 B.4: the slot is published BEFORE the link opens. A
+  // runner whose client is still null reads its gate through
+  // `runner.effectGate`, which falls back to the gate `up` built — so the
+  // boundary asks that gate for the whole handshake instead of answering
+  // `no-runner-authority` until the WSS connection is established.
   active = {
     runner,
     dispose: () => effects.dispose()
   };
+  const started = runner.start();
+  if (!started.ok) {
+    active = null;
+    effects.dispose();
+    return { ok: false, ...(started.reason !== undefined ? { reason: started.reason } : {}) };
+  }
+  enableRemoteControlServing(options.root);
   return { ok: true, pid: process.pid, servingRestored: true };
 }
 
