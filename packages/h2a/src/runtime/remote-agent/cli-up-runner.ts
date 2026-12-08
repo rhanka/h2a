@@ -106,20 +106,25 @@ export function startRemoteUpRunnerForCli(options: CliUpRunnerOptions): RemoteCo
   if (active !== null) {
     return { ok: true, reason: "already-running" };
   }
+  const missing: string[] = [];
+  if (options.connector === undefined) missing.push("trunk transport");
+  if (options.contract === undefined) missing.push("static contract provider");
+  if (options.catalogueSource === undefined) missing.push("catalogue source");
+  if (options.catalogue === undefined) missing.push("catalogue projector");
   if (
     options.connector === undefined ||
     options.contract === undefined ||
-    options.catalogue === undefined ||
-    options.catalogueSource === undefined
+    options.catalogueSource === undefined ||
+    options.catalogue === undefined
   ) {
-    // Honest refusal: without a transport, a static contract, a catalogue
-    // source and a boundary catalogue there is no link, and reporting `ok`
-    // would be the exact defect under review. The reason names what is missing.
+    // Honest refusal: without these there is no link, and reporting `ok` would
+    // be the exact defect under review. The message names ONLY what is missing,
+    // so an operator (and a test) can tell a wiring that is absent from one that
+    // is absent but for a single piece.
     return {
       ok: false,
       reason: "up-wiring-incomplete",
-      message:
-        "h2a remote up: the runner needs a trunk transport, a static contract provider, a catalogue source and a catalogue projector"
+      message: `h2a remote up: the runner needs ${missing.join(", ")}`
     };
   }
   const effects = createRemoteUpNativeEffects({
