@@ -34,6 +34,7 @@ import {
   publishRunnerAuthority,
   type RunnerAuthorityStoreOptions
 } from "./runner-authority-store.js";
+import type { RunnerAuthorityCheck } from "./runner-authority.js";
 import { publishQualifiedClockAnchor } from "./qualified-clock-anchor.js";
 import { readQualifiedNativeClock, type QualifiedNativeClockOptions } from "./qualified-native-clock.js";
 import { loadNodeKey, type NodeKeyOptions } from "./node-key.js";
@@ -287,6 +288,12 @@ export interface TrunkClientOptions {
   readonly catalogue: TrunkCatalogueSource;
   readonly terminalConsumer?: TrunkTerminalConsumer;
   /**
+   * BRIEF §8: the native host's authorization for every PTY effect, carried so
+   * the consumer and the boundary share one object. Absent leaves the
+   * terminal bridge on its fail-closed default.
+   */
+  readonly runnerAuthority?: RunnerAuthorityCheck;
+  /**
    * BRIEF §7: where the qualified clock sample is read at `ready`. Injectable so
    * a test can pin a sample; production reads `CLOCK_BOOTTIME` and the time
    * daemon's published uncertainty.
@@ -524,6 +531,14 @@ export class TrunkClient {
 
   getLinkGeneration(): number | undefined {
     return this.#linkGeneration;
+  }
+
+  /**
+   * BRIEF §8: the check the terminal bridge must ask before each PTY effect.
+   * `undefined` when `up` supplied none, which the bridge treats as deny-all.
+   */
+  getRunnerAuthority(): RunnerAuthorityCheck | undefined {
+    return this.#opts.runnerAuthority;
   }
 
   getAuthority(): TrunkAuthorityState | null {
