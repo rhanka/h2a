@@ -362,3 +362,36 @@ test("handleH2aRun: an async lock refusal keeps code and retrySafe", async () =>
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// P1 last resort: when persisting the post-spawn reply throws, the caller must
+// still get the lane, never the `unknown` that invites a second writer onto a
+// live child.
+test("launch: a failure while persisting the post-spawn reply still returns the lane", async () => {
+  const dir = freshDir();
+  try {
+    const { journal, workspace } = makeJournal(dir, {});
+    const request = { name: "lane-9", profile: "muse", workspace, prompt: "brief", background: true, gateway: "off", headless: true, h2aSidecar: false };
+    // The reservation succeeds; the memo write then fails on the finish
+    // attempt and again on the one inside `fail`: only the last resort answers.
+    const reserve = journal.registry.withLock.bind(journal.registry);
+    let locks = 0;
+    journal.registry.withLock = fn => {
+      locks += 1;
+      if (locks === 1) return reserve(fn);
+      throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+    };
+    const rejection = Promise.reject(Object.assign(new Error("prompt pane vanished"), { code: "prompt_delivery_failed" }));
+    const out = await journal.launch(request, req => {
+      req.launchAuthority.onSpawn({ ...IDENTITY, pid: 424247 });
+      return rejection;
+    });
+    assert.equal(out.state, "started");
+    assert.equal(out.error, undefined);
+    assert.equal(out.bookkeepingIncomplete, true);
+    // The last resort cannot claim a persisted terminal, so the warning names
+    // the cause it actually saw: the failed write, not the spawn outcome.
+    assert.equal(out.bookkeepingWarning?.code, "ENOSPC");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
