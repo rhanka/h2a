@@ -58,6 +58,20 @@ export type TerminalChannelCloseReason =
   | "link";
 
 const STRICT_BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+/**
+ * REVUE PR #691 P1-2: the revision a gate call must present.
+ *
+ * A frame that names its own revision is a peer that has learned one; the
+ * channel's copy is the revision it was OPENED under. Both matter: the frame
+ * catches a peer replaying an old buffer, the channel catches the common case
+ * where the peer sends nothing and only the opt-in moved. When the frame names
+ * none, the channel's revision is authoritative -- never `undefined`, or a
+ * superseded channel would slip through the comparison for lack of an input.
+ */
+function frameRevision(fromFrame?: string, fromChannel?: string): string | undefined {
+  return fromFrame ?? fromChannel;
+}
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
 export interface TerminalControlLease {
@@ -145,6 +159,8 @@ export interface TerminalInputChannelAttachment {
   readonly generation: string;
   readonly incarnation: string;
   readonly ctx: TrunkChannelContext;
+  /** P1-2: the revision named by the `term.open` that created this channel. */
+  readonly shareRevision?: string;
 }
 
 export interface TerminalInputModule {
@@ -172,6 +188,12 @@ interface AttachedChannelState {
   readonly incarnation: string;
   readonly ctx: TrunkChannelContext;
   readonly replyFilter: TerminalReplyFilter;
+  /**
+   * REVUE PR #691 P1-2: the share revision this channel was opened under. Kept
+   * with the channel so every effect asks the gate with it and an `off`/`on`
+   * mints a revision that no longer matches.
+   */
+  readonly shareRevision?: string;
   closed: boolean;
 }
 
@@ -182,6 +204,8 @@ interface ActiveLeaseState {
   readonly sid: string;
   readonly generation: string;
   readonly incarnation: string;
+  /** P1-2: the revision the channel opened under, carried into every lease check. */
+  readonly shareRevision?: string;
   boundCh: number | null;
   ctx: TrunkChannelContext | null;
   queue: Promise<void>;
@@ -508,9 +532,13 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     continuityTimer = null;
   }
 
-  function checkLocalControlGuard(sid: string): string | null {
+  function checkLocalControlGuard(sid: string, shareRevision?: string): string | null {
     if (isKilled()) return "killed";
-    const shareRes = withShareAllowed(sid, () => {});
+    const shareRes = withShareAllowed(
+      sid,
+      () => {},
+      shareRevision !== undefined ? { shareRevision } : {}
+    );
     if (!shareRes.allowed) {
       return shareRes.reason === "excluded" ? "excluded" : shareRes.reason;
     }
@@ -618,7 +646,11 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       releaseAll("killed");
       return;
     }
-    const shareRes = withShareAllowed(lease.sid, () => {});
+    const shareRes = withShareAllowed(
+      lease.sid,
+      () => {},
+      lease.shareRevision !== undefined ? { shareRevision: lease.shareRevision } : {}
+    );
     if (!shareRes.allowed) {
       try {
         void lease.port.release(lease.lease).catch(() => {});
@@ -755,7 +787,11 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       sendErr(chState, "killed", false);
       return;
     }
-    const shareRes = withShareAllowed(chState.sid, () => {});
+    const shareRes = withShareAllowed(
+      chState.sid,
+      () => {},
+      chState.shareRevision !== undefined ? { shareRevision: chState.shareRevision } : {}
+    );
     if (!shareRes.allowed) {
       sendErr(chState, shareRes.reason === "excluded" ? "excluded" : shareRes.reason, false);
       return;
@@ -772,7 +808,10 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       generation: chState.generation,
       incarnation: chState.incarnation,
       operation: "acquire",
-      ...(rec.leaseExpiresAtMs !== undefined ? { leaseExpiresAtMs: rec.leaseExpiresAtMs } : {})
+      ...(rec.leaseExpiresAtMs !== undefined ? { leaseExpiresAtMs: rec.leaseExpiresAtMs } : {}),
+      ...(frameRevision(rec.shareRevision, chState.shareRevision) !== undefined
+        ? { shareRevision: frameRevision(rec.shareRevision, chState.shareRevision) }
+        : {})
     });
     if (!acquireAuth.allowed) {
       sendErr(chState, acquireAuth.reason, false);
@@ -838,7 +877,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         port.close();
         return;
       }
-      const postConnectGuard = checkLocalControlGuard(chState.sid);
+      const postConnectGuard = checkLocalControlGuard(chState.sid, chState.shareRevision);
       if (postConnectGuard !== null) {
         port.close();
         sendErr(chState, postConnectGuard, false);
@@ -870,7 +909,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
           port.close();
           return;
         }
-        const postAcquireGuard = checkLocalControlGuard(chState.sid);
+        const postAcquireGuard = checkLocalControlGuard(chState.sid, chState.shareRevision);
         if (postAcquireGuard !== null) {
           try {
             await port.release(res.lease);
@@ -890,6 +929,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
           sid: chState.sid,
           generation: chState.generation,
           incarnation: chState.incarnation,
+          ...(chState.shareRevision !== undefined ? { shareRevision: chState.shareRevision } : {}),
           boundCh: chState.ch,
           ctx: chState.ctx,
           queue: Promise.resolve(),
@@ -1061,7 +1101,11 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       sendTermInAck(chState, rec.inSeq, "refused", "killed");
       return;
     }
-    const shareRes = withShareAllowed(chState.sid, () => {});
+    const shareRes = withShareAllowed(
+      chState.sid,
+      () => {},
+      chState.shareRevision !== undefined ? { shareRevision: chState.shareRevision } : {}
+    );
     if (!shareRes.allowed) {
       const reason = shareRes.reason === "excluded" ? "excluded" : shareRes.reason;
       log.recordRefusal(rec.epoch, rec.inSeq, reason);
@@ -1108,7 +1152,9 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       incarnation: chState.incarnation,
       operation: "term.in",
       epoch: String(lease.lease.epoch),
-      ...(rec.shareRevision !== undefined ? { shareRevision: rec.shareRevision } : {})
+      ...(frameRevision(rec.shareRevision, chState.shareRevision) !== undefined
+        ? { shareRevision: frameRevision(rec.shareRevision, chState.shareRevision) }
+        : {})
     });
     if (!inputAuth.allowed) {
       log.recordRefusal(rec.epoch, rec.inSeq, inputAuth.reason);
@@ -1237,7 +1283,10 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         generation: chState.generation,
         incarnation: chState.incarnation,
         operation: "term.in",
-        epoch: String(rec.epoch)
+        epoch: String(rec.epoch),
+        ...(frameRevision(rec.shareRevision, chState.shareRevision) !== undefined
+          ? { shareRevision: frameRevision(rec.shareRevision, chState.shareRevision) }
+          : {})
       });
       if (!syncAuth.allowed) {
         audit("terminal-input", chState.ch, chState.sid, {
@@ -1325,7 +1374,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
   }
 
   function handleTermResize(chState: AttachedChannelState, rec: TermResize): void {
-    const entryGuard = checkLocalControlGuard(chState.sid);
+    const entryGuard = checkLocalControlGuard(chState.sid, chState.shareRevision);
     if (entryGuard !== null) {
       sendErr(chState, entryGuard, false);
       return;
@@ -1360,7 +1409,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       if (chState.closed || disposed) {
         return;
       }
-      const queuedGuard = checkLocalControlGuard(chState.sid);
+      const queuedGuard = checkLocalControlGuard(chState.sid, chState.shareRevision);
       if (queuedGuard !== null) {
         sendErr(chState, queuedGuard, false);
         return;
@@ -1394,7 +1443,10 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         generation: chState.generation,
         incarnation: chState.incarnation,
         operation: "term.resize",
-        epoch: String(existing.lease.epoch)
+        epoch: String(existing.lease.epoch),
+        ...(frameRevision(undefined, chState.shareRevision) !== undefined
+          ? { shareRevision: frameRevision(undefined, chState.shareRevision) }
+          : {})
       });
       if (!resizeAuth.allowed) {
         sendErr(chState, resizeAuth.reason, false);
@@ -1423,7 +1475,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       sendErr(chState, "control-unavailable", false);
       return;
     }
-    const entryGuard = checkLocalControlGuard(chState.sid);
+    const entryGuard = checkLocalControlGuard(chState.sid, chState.shareRevision);
     if (entryGuard !== null) {
       sendErr(chState, entryGuard, false);
       return;
@@ -1458,7 +1510,10 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         generation: chState.generation,
         incarnation: chState.incarnation,
         operation: "term.stop",
-        epoch: String(existing.lease.epoch)
+        epoch: String(existing.lease.epoch),
+        ...(frameRevision(undefined, chState.shareRevision) !== undefined
+          ? { shareRevision: frameRevision(undefined, chState.shareRevision) }
+          : {})
       });
       if (!stopAuth.allowed) {
         sendErr(chState, stopAuth.reason, false);
@@ -1481,7 +1536,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     try {
       port = await connectControlPort(chState.socketPath);
       if (chState.closed || disposed) return;
-      const postConnectGuard = checkLocalControlGuard(chState.sid);
+      const postConnectGuard = checkLocalControlGuard(chState.sid, chState.shareRevision);
       if (postConnectGuard !== null) {
         sendErr(chState, postConnectGuard, false);
         return;
@@ -1495,7 +1550,10 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         sid: chState.sid,
         generation: chState.generation,
         incarnation: chState.incarnation,
-        operation: "term.stop"
+        operation: "term.stop",
+        ...(frameRevision(undefined, chState.shareRevision) !== undefined
+          ? { shareRevision: frameRevision(undefined, chState.shareRevision) }
+          : {})
       });
       if (!lateStopAuth.allowed) {
         sendErr(chState, lateStopAuth.reason, false);
@@ -1566,6 +1624,9 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         socketPath: attachment.socketPath,
         generation: attachment.generation,
         incarnation: attachment.incarnation,
+        ...(attachment.shareRevision !== undefined
+          ? { shareRevision: attachment.shareRevision }
+          : {}),
         ctx: attachment.ctx,
         replyFilter: createTerminalReplyFilter(clock),
         closed: false
