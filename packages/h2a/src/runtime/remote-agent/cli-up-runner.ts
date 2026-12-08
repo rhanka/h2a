@@ -17,6 +17,7 @@
 import type { RunnerAuthorityCheck } from "./runner-authority.js";
 import type { RemoteControlRunnerStart } from "./service.js";
 import { createCatalogueProjector } from "./catalogue-watch.js";
+import { resolveNodeKeyDir } from "./keyring.js";
 import { enableRemoteControlServing } from "./serving-state.js";
 import { createStaticTrunkContractProvider } from "./trunk-contract.js";
 import type {
@@ -26,6 +27,7 @@ import type {
   TrunkTerminalConsumer
 } from "./trunk-client.js";
 import { createWebSocketTrunkConnector } from "./trunk-websocket.js";
+import { spawnRemoteRunnerWorker } from "./runner-control.js";
 import { createRemoteUpNativeEffects, type RemoteUpCatalogue } from "./up-native-effects.js";
 import { createRemoteUpRunner, type RemoteUpRunner } from "./up-runner.js";
 import type { TerminalBridgeOptions } from "./terminal-bridge.js";
@@ -102,25 +104,35 @@ export function startRemoteUpRunnerForCli(options: CliUpRunnerOptions): RemoteCo
   if (active !== null) {
     return { ok: true, reason: "already-running" };
   }
-  const missing: string[] = [];
-  if (options.connector === undefined) missing.push("trunk transport");
-  if (options.contract === undefined) missing.push("static contract provider");
-  if (options.catalogueSource === undefined) missing.push("catalogue source");
-  if (options.catalogue === undefined) missing.push("catalogue projector");
-  if (
-    options.connector === undefined ||
-    options.contract === undefined ||
-    options.catalogueSource === undefined ||
-    options.catalogue === undefined
-  ) {
-    // Honest refusal: without these there is no link, and reporting `ok` would
-    // be the exact defect under review. The message names ONLY what is missing,
-    // so an operator (and a test) can tell a wiring that is absent from one that
-    // is absent but for a single piece.
+  // RULING H2A-RA §2.1: "Retain in-process execution in
+  // `startRemoteUpRunnerForCli` only when unit tests inject in-memory mock
+  // `connector`/`contract` objects."
+  //
+  // So the presence of a caller-supplied transport is what selects the
+  // in-process path. Every production caller reaches `up` through
+  // `startRemoteUpInProcess` -> the detached worker instead, because an
+  // in-process runner dies with the CLI and `down` in the next terminal could
+  // not reach it.
+  if (options.connector === undefined || options.contract === undefined) {
     return {
       ok: false,
       reason: "up-wiring-incomplete",
-      message: `h2a remote up: the runner needs ${missing.join(", ")}`
+      message: `h2a remote up: the runner needs ${[
+        ...(options.connector === undefined ? ["trunk transport"] : []),
+        ...(options.contract === undefined ? ["static contract provider"] : []),
+        ...(options.catalogueSource === undefined ? ["catalogue source"] : []),
+        ...(options.catalogue === undefined ? ["catalogue projector"] : [])
+      ].join(", ")}`
+    };
+  }
+  if (options.catalogueSource === undefined || options.catalogue === undefined) {
+    return {
+      ok: false,
+      reason: "up-wiring-incomplete",
+      message: `h2a remote up: the runner needs ${[
+        ...(options.catalogueSource === undefined ? ["catalogue source"] : []),
+        ...(options.catalogue === undefined ? ["catalogue projector"] : [])
+      ].join(", ")}`
     };
   }
   const effects = createRemoteUpNativeEffects({
@@ -166,6 +178,55 @@ export function startRemoteUpRunnerForCli(options: CliUpRunnerOptions): RemoteCo
 /** The gate the live link published, or `undefined` once the runner is gone. */
 function activeRunnerGate(): RunnerAuthorityCheck | undefined {
   return active?.runner.effectGate;
+}
+
+/**
+ * Start the runner for a real `h2a remote up` (RULING H2A-RA §2.1).
+ *
+ * The runner must outlive the CLI that started it: `down`, `kill`, `off` and
+ * `status` are typed in another terminal, often minutes later, and a runner
+ * hosted by the PTY's own process would be unreachable the moment the operator
+ * closed it. So production never builds the runner here; it spawns the detached
+ * `remote __runner-worker`, and reports the worker's own startup report:
+ *
+ * - `ok: false` with the worker's reason when it refused before serving;
+ * - `ok: true` with the worker's pid when it reached `client.start()`.
+ *
+ * Nothing about the transport is built on this side: the worker calls
+ * `productionUpWiring` itself, from the `{root, configDir, env}` forwarded on
+ * its argv, so the two processes cannot disagree about the keyring or the
+ * catalogue root.
+ */
+export async function startRemoteUpInProcess(
+  options: CliUpRunnerOptions
+): Promise<RemoteControlRunnerStart> {
+  if (options.connector !== undefined && options.contract !== undefined) {
+    return startRemoteUpRunnerForCli(options);
+  }
+  const configDir = resolveNodeKeyDir({
+    ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
+    env: options.env
+  });
+  const spawned = await spawnRemoteRunnerWorker({
+    root: options.root,
+    configDir,
+    env: options.env
+  });
+  if (!spawned.ok) {
+    const reason = spawned.reason ?? "worker-refused";
+    return {
+      ok: false,
+      reason,
+      // The worker's message when it has one, and the reason code otherwise.
+      // Printing the template unconditionally is what produced the literal
+      // `h2a remote up: undefined` for a refusal that carried only a reason.
+      message:
+        spawned.message !== undefined
+          ? `h2a remote up: ${spawned.message}`
+          : `h2a remote up: ${reason}`
+    };
+  }
+  return { ok: true, pid: spawned.pid, servingRestored: false };
 }
 
 /** Stop the runner `up` started. Idempotent: a second `down` is not an error. */

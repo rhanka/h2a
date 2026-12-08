@@ -210,6 +210,20 @@ if (argv[0] === "__operator-break") {
     "track-mcp",
     runTrackMcpServe(parseFlagsFrom(1), { stderr: process.stderr, signal: ac.signal })
   );
+} else if (argv[0] === "remote" && argv[1] === "__runner-worker") {
+  // RULING H2A-RA §2.1: the detached half of `remote up`. Not a public verb --
+  // it is spawned by `spawnRemoteRunnerWorker` and reached by the other verbs
+  // through the control socket. Routed before the generic `remote` dispatch so
+  // the `__`-prefixed name never falls through to the unknown-subcommand text.
+  const { runRemoteRunnerWorkerCli } = await import("./runtime/remote-agent/runner-worker.js");
+  runAsync(
+    "remote __runner-worker",
+    runRemoteRunnerWorkerCli({
+      root: parseFlagsFrom(2)["root"]!,
+      configDir: parseFlagsFrom(2)["config-dir"]!,
+      env: process.env
+    })
+  );
 } else if (argv[0] === "remote" && (argv[1] === "off" || argv[1] === "on")) {
   // `off`/`on` read the native inventory and wait for the local cleanup
   // acknowledgement, so they run on this async branch instead of the

@@ -504,6 +504,27 @@ export {
   type AcquireRunnerLockOptions
 } from "./runner-lock.js";
 export {
+  REMOTE_RUNNER_RECORD_FILENAME,
+  REMOTE_RUNNER_SOCKET_DIRNAME,
+  REMOTE_RUNNER_SOCKET_FILENAME,
+  REMOTE_RUNNER_SOCKET_MAX_PATH_BYTES,
+  REMOTE_RUNNER_STARTUP_TIMEOUT_MS,
+  remoteRunnerSocketPath,
+  remoteRunnerRecordPath,
+  readRemoteRunnerRecord,
+  writeRemoteRunnerRecord,
+  clearRemoteRunnerRecord,
+  prepareRemoteRunnerSocketDir,
+  sendRemoteRunnerControl,
+  spawnRemoteRunnerWorker,
+  reportRemoteRunnerStartup,
+  detachRemoteRunnerWorker,
+  remoteRunnerHost,
+  type RemoteRunnerRecord,
+  type RemoteRunnerWorkerSpawnOptions,
+  type RemoteRunnerWorkerStartup
+} from "./runner-control.js";
+export {
   RUNNER_AUTHORITY_FILENAME,
   resolveRunnerAuthorityPath,
   publishRunnerAuthority,
