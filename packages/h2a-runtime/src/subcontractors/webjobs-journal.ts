@@ -23,23 +23,31 @@ export const webjobPaths = (root: string) => {
 /** A directory entry only becomes durable once its parent entry is synced too (r4 §3.1). */
 const syncDir = (path: string): 0 | 1 => {
   let fd: number | undefined;
-  try { fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY); fsyncSync(fd); return 0; }
-  catch { return 1; }
-  finally { if (fd !== undefined) closeSync(fd); }
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY); }
+  catch (error) {
+    /* An absent directory holds nothing to make durable; anything else is a fault. */
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? 0 : 1;
+  }
+  try { fsyncSync(fd); return 0; } catch { return 1; } finally { closeSync(fd); }
 };
 /**
  * r4 §3.1(2) barrier, in the normative order and never silent: the root entry
- * first, then the journal's own data, then the `subcontractors/` entry. An
- * unreadable directory or a failed `fsync` returns `1`, so a mutation is never
- * acknowledged on the strength of a barrier that did not run.
+ * first, then the journal's own data, then the `subcontractors/` entry. A
+ * missing entry is not a failure (there is nothing to make durable yet); a
+ * failed `fsync`/`fdatasync` returns `1`, so a mutation is never acknowledged
+ * on the strength of a barrier that did not run.
  */
 export const syncAll = (root: string): 0 | 1 => {
-  if (syncDir(root) !== 0 || syncDir(webjobPaths(root).dir) !== 0) return 1;
-  try {
-    const fd = openSync(webjobPaths(root).journal, constants.O_RDONLY | constants.O_NOFOLLOW);
-    try { fsyncSync(fd); } finally { closeSync(fd); }
-    return 0;
-  } catch { return 1; }
+  if (syncDir(root) !== 0) return 1;
+  let fd: number | undefined;
+  try { fd = openSync(webjobPaths(root).journal, constants.O_RDONLY | constants.O_NOFOLLOW); }
+  catch (error) {
+    /* No journal yet: only the directory entries carry durability so far. */
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return syncDir(webjobPaths(root).dir);
+    return 1;
+  }
+  try { fdatasyncSync(fd); } catch { return 1; } finally { closeSync(fd); }
+  return syncDir(webjobPaths(root).dir);
 };
 
 export const parseJournal = (text: string): unknown[] =>
