@@ -59,6 +59,176 @@ function textAttr(attributes) {
   return '';
 }
 
+/** A `{...}` rhombus of the Mermaid source: the author declared a decision, not a step. */
+const MERMAID_RHOMBUS = /^\s*([A-Za-z][A-Za-z0-9_-]*)\s*\{\s*"[^"\n]+"\s*\}\s*$/u;
+/** Zones of an architecture scene: the groupings that hold components. */
+const ZONE_TYPES = new Set(['grouping', 'container']);
+/** Above this many exits a workflow node paints a branch that only a decision shape may carry. */
+const WORKFLOW_BRANCH_EXITS = 3;
+const directSource = section => typeof section?.source === 'string' ? section.source : '';
+
+/** The child entities of each zone, from the scene's containment relations. */
+function zoneChildren(scene) {
+  const entities = scene?.entities ?? {};
+  const children = new Map(Object.keys(entities)
+    .filter(id => ZONE_TYPES.has(entities[id]?.type))
+    .map(id => [id, []]));
+  for (const relation of Object.values(scene?.relations ?? {})) {
+    const parent = relation?.endpoints?.find(endpoint => endpoint.role === 'parent')?.target;
+    const child = relation?.endpoints?.find(endpoint => endpoint.role === 'child')?.target;
+    if (parent === undefined || child === undefined || !children.has(parent) || !entities[child]) continue;
+    children.get(parent).push(child);
+  }
+  return children;
+}
+
+/**
+ * The nodes declared inside each Mermaid `subgraph`, keyed by subgraph key and label: they are
+ * painted in that zone even without a containment relation.
+ */
+function sourceZoneMembers(source) {
+  const members = new Map();
+  const stack = [];
+  for (const line of source.split(/\r?\n/u)) {
+    const trimmed = line.trim();
+    const head = /^subgraph\s+([^\s[]+)(?:\s*\["([^"\n]+)"\])?$/u.exec(trimmed);
+    if (head !== null) stack.push([head[1], head[2]]);
+    else if (trimmed === 'end') stack.pop();
+    else {
+      const node = /^([A-Za-z][A-Za-z0-9_-]*)(?:\s*(?:\["[^"\n]*"\]|\{"[^"\n]*"\}))?$/u.exec(trimmed);
+      if (node === null || stack.length === 0) continue;
+      for (const zone of stack.at(-1).filter(Boolean)) {
+        if (!members.has(zone)) members.set(zone, []);
+        members.get(zone).push(node[1]);
+      }
+    }
+  }
+  return members;
+}
+
+/** Relations only a real architecture declares: they carry no step-to-step sequence. */
+const ARCHITECTURE_RELATIONS = new Set(['access', 'flow', 'influence']);
+/** Profile of an untyped Mermaid flowchart: its plain nodes are workflow steps. */
+const FLOWCHART_PROFILE = 'generic@1';
+/** A member named like a step rather than like a component. */
+const STEP_LABEL = /^(?:etape|step|phase|stage|tache|task)\b/u;
+const ORDINAL_LABEL = /^(?:\d{1,3}|premiere?|deuxieme|seconde?|troisieme|quatrieme|cinquieme|first|second|third|fourth|fifth)$/u;
+
+/** The bare label of an entity, without the id prefix `nameOf` adds for messages. */
+const labelOf = (scene, entityId) => normalizeTokens(
+  typeof scene?.entities?.[entityId]?.attributes?.name?.value === 'string'
+    ? scene.entities[entityId].attributes.name.value : '').join(' ');
+
+/** Whether a zone member is a step: an untyped flowchart node, the zone title, or a step word. */
+function childIsStep(scene, zone, child) {
+  const label = labelOf(scene, `entity:${child}`);
+  return scene?.entities?.[`entity:${child}`]?.profile === FLOWCHART_PROFILE
+    || label !== '' && (label === labelOf(scene, zone) || STEP_LABEL.test(label) || ORDINAL_LABEL.test(label));
+}
+
+/** The bare id that separates a Mermaid node key from a scene entity id. */
+const bareId = id => id.replace(/^entity:/u, '');
+
+/** The zones of the scene in chain order (two at least), or undefined when they form no chain. */
+function zoneChain(scene, children) {
+  const zoneOf = new Map([...children].flatMap(([zone, list]) => list.map(child => [child, zone])));
+  const successors = new Map([...children.keys()].map(zone => [zone, new Set()]));
+  const incoming = new Map([...children.keys()].map(zone => [zone, 0]));
+  for (const relation of Object.values(scene?.relations ?? {})) {
+    const source = relation?.endpoints?.find(endpoint => endpoint.role === 'source')?.target;
+    const target = relation?.endpoints?.find(endpoint => endpoint.role === 'target')?.target;
+    const from = zoneOf.get(source), to = zoneOf.get(target);
+    // Containment carries parent/child roles, so only the direct links chain zones together.
+    if (from !== undefined && to !== undefined && from !== to) successors.get(from).add(to);
+  }
+  if ([...successors.values()].some(list => list.size > 1)) return undefined;
+  for (const [zone, targets] of successors) for (const target of targets) incoming.set(target, incoming.get(target) + 1);
+  const ordered = [];
+  const pending = new Map(incoming);
+  for (const queue = [...incoming].filter(([, count]) => count === 0).map(([zone]) => zone); queue.length > 0;) {
+    const zone = queue.shift();
+    ordered.push(zone);
+    for (const target of successors.get(zone)) {
+      pending.set(target, pending.get(target) - 1);
+      if (pending.get(target) === 0) queue.push(target);
+    }
+  }
+  // A cycle or a second tail leaves zones out of the order, so only a pure chain is returned.
+  return ordered.length === successors.size && ordered.length >= 2 ? ordered : undefined;
+}
+
+/**
+ * Blocking: architecture cards that are really a workflow. Topology alone cannot decide (a layered
+ * architecture with one component per zone is a chain by construction), so the intent must come from
+ * the scene: chained zones each painted with one member and nothing outside them, every member a
+ * step, no access/flow/influence link, and a workflow family (process@1, or a declared flowchart).
+ */
+export function checkArchitectureChain(section) {
+  const sectionId = section?.id ?? '';
+  const scene = section?.scene;
+  const profiles = Array.isArray(scene?.profileRefs) ? scene.profileRefs : [];
+  const children = zoneChildren(scene);
+  const source = directSource(section);
+  const members = sourceZoneMembers(source);
+  const ordered = zoneChain(scene, children);
+  if (ordered === undefined) return;
+  // Painted members of each zone: its contained children plus the nodes its subgraph declares.
+  const painted = ordered.map(zone => [...new Set([...children.get(zone) ?? [],
+    ...members.get(bareId(zone)) ?? [], ...members.get(labelOf(scene, zone)) ?? []].map(bareId))]);
+  const chained = new Set(painted.flat());
+  const held = new Set([...children.keys(), ...[...children.values()].flat()]);
+  const entities = scene?.entities ?? {};
+  if (Object.keys(entities).some(id => !ZONE_TYPES.has(entities[id]?.type) && !held.has(id) && !chained.has(bareId(id)))) return;
+  const workflowFamily = profiles.length === 1 && profiles[0] === 'process@1'
+    || profiles.every(profile => profile === FLOWCHART_PROFILE || R7_CARD_PROFILES.has(profile))
+      && members.size > 0 && /^\s*flowchart /u.test(source);
+  if (!workflowFamily) return;
+  if (!painted.every((list, index) => list.every(child => childIsStep(scene, ordered[index], child)))) return;
+  if (Object.values(scene.relations ?? {}).some(relation => ARCHITECTURE_RELATIONS.has(relation?.type))) return;
+  const labels = ordered.map(zone => nameOf(scene, zone));
+  throw new FocusDiagramGateError(sectionId, 'linear_chain_as_architecture_cards',
+    `Diagram "${sectionId}": ${labels.length} chained zones holding one step each (${labels.join(' -> ')}) are drawn as ` +
+    'architecture cards, one card per step (« ÉTAPE » kicker for a Mermaid flowchart, « Composant » for a scene). ' +
+    'This is a workflow drawn with the architecture renderer: author it as a workflow diagram, or give each zone a ' +
+    'named component.',
+    [{ code: 'linear_chain_as_architecture_cards', message: `${labels.length} single-child zones in a chain: ${labels.join(' -> ')}` }]);
+}
+
+/**
+ * Non-blocking: a workflow node (`process@1`) with three or more exits that is not declared as a
+ * decision shape. The DS already paints a `kind: decision` step as a rhombus; the author only has to
+ * declare it (`{...}` in Mermaid, `kind: decision` in an embedded scene).
+ */
+export function checkWorkflowBranches(section) {
+  const sectionId = section?.id ?? '';
+  const scene = section?.scene;
+  const profiles = Array.isArray(scene?.profileRefs) ? scene.profileRefs : [];
+  if (profiles.length !== 1 || profiles[0] !== 'process@1') return [];
+  const rhombus = new Set();
+  for (const line of directSource(section).split(/\r?\n/u)) {
+    const match = MERMAID_RHOMBUS.exec(line);
+    if (match !== null) rhombus.add(`entity:${match[1]}`);
+  }
+  const exits = new Map();
+  for (const relation of Object.values(scene.relations ?? {})) {
+    const source = relation?.endpoints?.find(endpoint => endpoint.role === 'source')?.target;
+    const target = relation?.endpoints?.find(endpoint => endpoint.role === 'target')?.target;
+    if (!source || !target) continue;
+    if (!exits.has(source)) exits.set(source, new Set());
+    exits.get(source).add(target);
+  }
+  const warnings = [];
+  for (const [entityId, targets] of exits) {
+    const entity = scene.entities?.[entityId];
+    if (entity === undefined || entity.type === 'lane' || targets.size < WORKFLOW_BRANCH_EXITS) continue;
+    const kind = entity.attributes?.kind?.kind === 'enum' ? entity.attributes.kind.value : undefined;
+    if (kind === 'decision' || rhombus.has(entityId)) continue;
+    warnings.push(`workflow_branch_not_decision: Diagram "${sectionId}": workflow node ${nameOf(scene, entityId)} has ${targets.size} outgoing edges ` +
+      'but is not declared as a decision shape; declare it as a rhombus ({...} in Mermaid, kind: decision in the scene) or use a task for a single exit.');
+  }
+  return warnings;
+}
+
 /**
  * Refuse a `process@1` workflow whose steps/edges represent actor-to-actor
  * exchanges rather than a sequence of steps (must use `sequence@1`).

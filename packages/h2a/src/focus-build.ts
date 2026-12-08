@@ -43,11 +43,12 @@ export interface FocusDiagramDrawing {
 }
 
 // Every diagram is drawn at build time by the DS renderDossierDiagramSvg pinned in the kit; the
-// gates refuse a generic-card fallback, a missing narrow view and DS refusals (label overflow,
-// workflow family guard), naming the section. No other diagram engine is used.
+// gates refuse a generic-card fallback, a missing narrow view, a linear chain of single-child zones
+// painted as architecture cards, and DS refusals (label overflow, workflow family guard), naming the
+// section. No other diagram engine is used.
 const { resolveDiagramScene, drawDiagram, DIAGRAM_RENDERER } = await import(new URL('../focus-kit/diagram-views.mjs', import.meta.url).href) as {
   resolveDiagramScene: (section: DiagramNode) => Readonly<Record<string, unknown>>;
-  drawDiagram: (section: DiagramNode) => { readonly drawing: FocusDiagramDrawing; readonly entry: FocusDiagramDerivedEntry };
+  drawDiagram: (section: DiagramNode) => { readonly drawing: FocusDiagramDrawing; readonly entry: FocusDiagramDerivedEntry; readonly warnings: readonly string[] };
   DIAGRAM_RENDERER: { readonly name: string; readonly entry: string; readonly version: string };
 };
 export const FOCUS_DIAGRAM_RENDERER = DIAGRAM_RENDERER;
@@ -219,10 +220,12 @@ export function buildFocusReleaseBundle(
     ...inputDocument,
     sections: inputDocument.sections.map(section => (section.kind === 'diagram' && section.source !== undefined ? sections.get(section.id) : undefined) ?? section),
   }, { proseLimits: options.proseLimits });
-  // Blocking: a refused or degraded drawing stops the build before any output is written.
+  // Blocking: a refused or degraded drawing stops the build before any output is written. A
+  // non-blocking workflow warning is reported by the CLI and the MCP outcome, and still builds.
   for (const section of diagramSections) {
-    const { drawing, entry } = drawDiagram(sections.get(section.id) as DiagramNode);
+    const { drawing, entry, warnings: sectionWarnings } = drawDiagram(sections.get(section.id) as DiagramNode);
     diagrams[section.id] = drawing;
+    warnings.push(...sectionWarnings);
     if (includeArtifact) viewDiagrams[section.id] = entry;
   }
 
