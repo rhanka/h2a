@@ -6,7 +6,7 @@
  *
  * Every fixture here is fictitious: this repository is public.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { generateKeyPairSync } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -780,5 +780,48 @@ describe("increment 4: a snapshot never bypasses validation", () => {
     const corrupt = { ...MAX_FIXTURES.snapshot, record: { ...MAX_RECORD, state: "deleted" } };
     appendLine(root, line(corrupt));
     expect(foldWebjobs(root, { nowMs: T0, ...alive }).records.size).toBe(before);
+  });
+});
+
+describe("increment 2: registration replay and source bijection", () => {
+  /*
+   * P2 from the review: `identical` was computed for `enqueue` only, so an
+   * `init-start` replayed on its own running job fell through the `start` branch,
+   * compared `proc` instead of `regHash`, and appended a second line. r4 §2.2(2)
+   * makes a Mode B replay a `0` with no new line.
+   */
+  const mesh = (overrides: Partial<WebjobMutation> = {}): WebjobMutation => ({
+    kind: "init-start", key: key(), reporterUuid: REPORTER, reporterKeyId: KEY_ID, authScope: "webjob.report",
+    conductorUuid: STRANGER, source: "llm-mesh", model: "gemini-carbon", label: "carbon-review",
+    order: "11.87", proc: PROC, ...overrides,
+  });
+
+  it("should replay an identical init-start as deduped without appending a line", () => {
+    expect(commit(mesh(), T0).code).toBe(0);
+    const lines = journalText().split("\n").filter(Boolean).length;
+    expect(commit(mesh(), T0 + 1)).toMatchObject({ code: 0, deduped: true });
+    expect(journalText().split("\n").filter(Boolean).length).toBe(lines);
+  });
+
+  it("should refuse an init-start that calls itself the other source", () => {
+    expect(commit(mesh(), T0).code).toBe(0);
+    /* The same job, reached through the `enqueue` shape: not a replay, not a transition. */
+    expect(commit(enqueue(), T0 + 1).code).toBe(65);
+    expect(commit(enqueue(), T0 + 2).code).toBe(65);
+  });
+});
+
+describe("increment 2: an unsafe journal is never folded as empty", () => {
+  /*
+   * P2 from the review: the projection ignored `readJournal().unsafe`, so a pane
+   * reading a journal widened past 0600 showed "no job" — a silent lie, not a
+   * fault. The flag must reach whoever renders the pane.
+   */
+  it("should report an unsafe journal instead of an empty projection", () => {
+    expect(commit(enqueue(), T0).code).toBe(0);
+    chmodSync(webjobPaths(root).journal, 0o644);
+    const view = foldWebjobs(root, { nowMs: T0, ...alive });
+    expect(view.unsafe).toBe(true);
+    expect(view.records.size).toBe(0);
   });
 });

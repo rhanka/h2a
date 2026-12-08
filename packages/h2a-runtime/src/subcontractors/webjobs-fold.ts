@@ -54,6 +54,8 @@ export type TombstoneRecord = TombstoneEvent;
 export interface ProjectionSnapshot {
   records: ReadonlyMap<string, ExternalJobRecord>; rows: readonly ExternalJobRecord[];
   tombstones: ReadonlyMap<string, TombstoneRecord>; lines: number; bytes: number; watermarkMs: number;
+  /* True when the journal is unreadable or wider than 0600: an empty view would be a lie. */
+  unsafe: boolean;
 }
 
 const WINDOW_MS = 24 * 3_600_000, SKEW_MS = 5 * 60_000;
@@ -68,7 +70,7 @@ const elapsed = (anchor: string, end: string) => Math.max(0, Date.parse(end) - D
 /** Fold journal events into current records. Pure: never mutates disk. */
 export function foldWebjobs(root: string, options: FoldOptions): ProjectionSnapshot {
   const records = new Map<string, ExternalJobRecord>(), tombstones = new Map<string, TombstoneRecord>();
-  const text = readJournal(root).text, events = parseJournal(text);
+  const { text, unsafe } = readJournal(root), events = parseJournal(text);
   const watermarkMs = events.reduce<number>((max, raw) => {
     const stamp = (raw as { watermarkMs?: unknown }).watermarkMs;
     return typeof stamp === "number" && stamp > max ? stamp : max;
@@ -115,7 +117,7 @@ export function foldWebjobs(root: string, options: FoldOptions): ProjectionSnaps
     if (reason) Object.assign(record, { state: "stale", staleReason: reason, effectiveEndAt: new Date(endMs).toISOString() });
     record.durationMs = elapsed(anchor, new Date(endMs).toISOString());
   }
-  return { records, rows: [], tombstones, lines: events.length, bytes: Buffer.byteLength(text, "utf8"), watermarkMs };
+  return { records, rows: [], tombstones, lines: events.length, bytes: Buffer.byteLength(text, "utf8"), watermarkMs, unsafe };
 }
 
 /** Folded records with the pane retention window and row cap applied (r2 §5.3). */

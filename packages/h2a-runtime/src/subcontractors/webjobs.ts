@@ -33,8 +33,10 @@ function transition(record: ExternalJobRecord, mutation: WebjobMutation): 0 | 1 
   }
   /* A registration that already landed is a replay only when its metadata is identical (r1 §35). */
   if (mutation.kind === "enqueue" || mutation.kind === "init-start") {
+    /* r4 §2.2(2) is bijective: `enqueue` is web-queue, `init-start` is llm-mesh. */
+    if (record.source !== (mutation.kind === "enqueue" ? "web-queue" : "llm-mesh")) return 65;
     if (record.state !== "queued" && record.state !== "running") return 65;
-    const identical = mutation.kind === "enqueue" && record.regHash === registerHash([mutation.reporterUuid, mutation.conductorUuid,
+    const identical = record.regHash === registerHash([mutation.reporterUuid, mutation.conductorUuid,
       mutation.source ?? "web-queue", mutation.queue ?? null, mutation.model, mutation.label, mutation.order ?? null,
       mutation.proc, mutation.authScope]);
     return identical ? 0 : 65;
