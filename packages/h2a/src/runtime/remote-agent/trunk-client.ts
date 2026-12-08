@@ -34,6 +34,8 @@ import {
   publishRunnerAuthority,
   type RunnerAuthorityStoreOptions
 } from "./runner-authority-store.js";
+import { publishQualifiedClockAnchor } from "./qualified-clock-anchor.js";
+import { readQualifiedNativeClock, type QualifiedNativeClockOptions } from "./qualified-native-clock.js";
 import { loadNodeKey, type NodeKeyOptions } from "./node-key.js";
 import {
   readRemoteControlKillFlag,
@@ -284,6 +286,12 @@ export interface TrunkClientOptions {
   readonly random?: () => number;
   readonly catalogue: TrunkCatalogueSource;
   readonly terminalConsumer?: TrunkTerminalConsumer;
+  /**
+   * BRIEF §7: where the qualified clock sample is read at `ready`. Injectable so
+   * a test can pin a sample; production reads `CLOCK_BOOTTIME` and the time
+   * daemon's published uncertainty.
+   */
+  readonly qualifiedClockSources?: QualifiedNativeClockOptions;
   readonly onEnrolmentRevoked?: (enrolment: TrunkEnrolment) => void;
   readonly onAudit?: (event: TrunkAuditEvent) => void;
   readonly onLinkEvent?: (event: {
@@ -1083,6 +1091,29 @@ export class TrunkClient {
     if (published.state !== "valid") {
       this.#closeProtocolError(conn, published.reason);
       return;
+    }
+    // BRIEF §7: every absolute deadline learned from this `ready` is matched to
+    // the qualified sample taken NOW, and stored once. A host that cannot state
+    // its own uncertainty has no qualified anchor, which the boundary reads as
+    // "no qualified clock" and refuses on -- never as an accurate one.
+    // A host that cannot qualify its clock still opens the link: the brief
+    // bounds EFFECTS on the qualified clock, and the native boundary already
+    // refuses an unanchored one. Tearing the link down here would instead make
+    // the workstation unserviceable without ever reporting why.
+    const anchor = readQualifiedNativeClock(this.#opts.qualifiedClockSources ?? {});
+    if (anchor.ok) {
+      // `ready` is this link's own handshake, so installing its anchor replaces
+      // whatever a previous authority left: it is the SAME authority being
+      // established, not a second one moving a live bound.
+      const stored = publishQualifiedClockAnchor({
+        root: this.#opts.root,
+        sample: anchor.sample,
+        replace: true
+      });
+      if (!stored.ok) {
+        this.#closeProtocolError(conn, "clock-anchor-unavailable");
+        return;
+      }
     }
     // The link may not outlive the authority it was bound to: the deadline the
     // broker stamped is a bound on serving, not a hint.

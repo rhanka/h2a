@@ -429,6 +429,17 @@ export {
   type AuthorityRenewalResult
 } from "./lease-deadline.js";
 export {
+  REMOTE_QUALIFIED_CLOCK_FILENAME,
+  resolveQualifiedClockPath,
+  publishQualifiedClockAnchor,
+  readPublishedQualifiedClock,
+  clearQualifiedClockAnchor,
+  type QualifiedClockAnchorOptions,
+  type PublishQualifiedClockAnchorOptions,
+  type PublishQualifiedClockAnchorResult,
+  type PublishedQualifiedClockRead
+} from "./qualified-clock-anchor.js";
+export {
   CHRONY_TRACKING_FILENAMES,
   readSystemClockErrorBoundMs,
   qualifiedNativeClockSources,

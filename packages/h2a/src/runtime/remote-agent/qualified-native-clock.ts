@@ -41,6 +41,12 @@ export interface QualifiedNativeClockOptions {
   readonly bootTimeMs?: () => number;
   /** The wall clock reading taken at the same instant. */
   readonly utcMs?: () => number;
+  /**
+   * The uncertainty the UTC source claims about itself. Production leaves this
+   * unset so it is read from the time daemon; supplying it here is a test seam,
+   * and the value still has to pass the qualification limit to be used.
+   */
+  readonly utcErrorBoundMs?: () => number;
 }
 
 function readBounded(path: string): string | null {
@@ -104,11 +110,13 @@ export function qualifiedNativeClockSources(options: QualifiedNativeClockOptions
     utcMs: options.utcMs ?? (() => Date.now()),
     // Deliberately a source, not a value: `readQualifiedClockSample` refuses
     // the sample when it is absent, so an unqualified host fails closed.
-    utcErrorBoundMs: () => {
-      const bound = readSystemClockErrorBoundMs(clockDir);
-      if (bound === null) throw new Error("clock-error-bound-unavailable");
-      return bound;
-    }
+    utcErrorBoundMs:
+      options.utcErrorBoundMs ??
+      (() => {
+        const bound = readSystemClockErrorBoundMs(clockDir);
+        if (bound === null) throw new Error("clock-error-bound-unavailable");
+        return bound;
+      })
   };
 }
 
