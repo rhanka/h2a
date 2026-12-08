@@ -40,6 +40,7 @@ import {
   disableRemoteControlServing,
   readRemoteControlServingState
 } from "./serving-state.js";
+import { readRemoteControlStatus, remoteControlStatusLine, type RemoteControlStatus } from "./status.js";
 import {
   defaultListNativeInventoryForRemote,
   type RemoteNativeInventory,
@@ -277,6 +278,8 @@ export type RemoteControlResult =
       readonly generation?: string;
       readonly incarnation?: string;
       readonly enforcement?: RemoteShareEnforcement;
+      readonly status?: RemoteControlStatus;
+      readonly line?: string;
     }
   | { readonly ok: false; readonly verb: string; readonly reason: string; readonly message: string };
 
@@ -535,6 +538,13 @@ export function runRemoteControlVerb(
     const killByEnv = isRemoteControlKilledByEnv(env);
     const killByFile = flag.kill;
     const link = readLinkStatusFile(options.root);
+    // One report, read from the durable records, so `status` cannot disagree
+    // with what the workstation acts on (BRIEF §3).
+    const report = readRemoteControlStatus({
+      root: options.root,
+      ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
+      env
+    });
     return {
       ok: true,
       verb,
@@ -544,7 +554,9 @@ export function runRemoteControlVerb(
       killByFile,
       ...(flag.at !== undefined ? { at: flag.at } : {}),
       ...(link !== undefined ? { link } : {}),
-      ...(link?.lastRefusal !== undefined ? { lastRefusal: link.lastRefusal } : {})
+      ...(link?.lastRefusal !== undefined ? { lastRefusal: link.lastRefusal } : {}),
+      status: report,
+      line: remoteControlStatusLine(report)
     };
   }
   return { ok: true, verb, state: "stubbed" };

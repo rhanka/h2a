@@ -484,3 +484,11 @@ export {
   type DeadlineFloor,
   type RenewalCheck
 } from "./generation-authority.js";
+export {
+  readRemoteControlStatus,
+  remoteControlStatusLine,
+  type RemoteControlStatus,
+  type RemoteControlStatusOptions,
+  type RemoteStatusRunner,
+  type RemoteStatusShare
+} from "./status.js";
