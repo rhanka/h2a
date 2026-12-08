@@ -32,7 +32,8 @@ test("launch and review skills keep the vibe surface documented at runtime parit
     assert.match(skill, new RegExp(`\\*\\*Profile\\*\\*.*\\b${profile}\\b`));
   }
   assert.match(skill, /Vibe \(Mistral Vibe CLI\) talks to the Mistral provider directly/);
-  assert.match(skill, /AGY, Muse and Vibe use `"off"`, `"required"` is rejected for them/);
+  assert.match(skill, /`gateway: "required"` selects the dedicated gateway lane/);
+  assert.match(skill, /AGY and Muse use `"off"`, `"required"` is rejected for them; Vibe uses `"off"` for direct or `"required"` for its gateway lane/);
   assert.match(skill, /defaults to `true` for Vibe builds/);
   assert.match(skill, /Muse maps `true` to `exec --prompt-file/);
   assert.match(skill, /exact configured model alias via `--model`/);
@@ -40,7 +41,8 @@ test("launch and review skills keep the vibe surface documented at runtime parit
   const review = source("../skills/harness/review/SKILL.md");
   assert.match(review, /`profile: "claude"\|"codex"\|"vibe"`/);
   assert.match(review, /reviewer-host: claude\|codex\|vibe/);
-  assert.match(review, /A vibe leg is always direct/);
+  assert.match(review, /A vibe leg is direct by default/);
+  assert.match(review, /`gateway: "required"` routes it through its dedicated gateway lane instead/);
   assert.match(review, /Pass `headless: false` for an interactive review leg/);
   // The tracked integration status names vibe with its real wiring.
   const matrix = source("../../../docs/host-integration-matrix.md");

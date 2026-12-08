@@ -405,17 +405,48 @@ test("h2a_run rejects unknown fields, unsafe workspaces and invalid combinations
         ),
       /required.*unsupported for muse/i
     );
+    // Vibe "required" selects the dedicated gateway lane; "auto"/"off" stay direct.
+    for (const gateway of ["auto", "off"]) {
+      const direct = validateH2aRunRequest(
+        request(workspace, { profile: "vibe", headless: false, gateway }),
+        workspaceRoot
+      );
+      assert.equal(direct.gateway, gateway);
+      const directInvocation = buildH2aRunInvocation(direct, "/opt/h2a/bin.js");
+      assert.equal(directInvocation.args.includes("--gw"), false);
+      assert.equal(directInvocation.args.includes("--no-gw"), gateway === "off");
+    }
+    const lane = validateH2aRunRequest(
+      request(workspace, { profile: "vibe", headless: false, gateway: "required" }),
+      workspaceRoot
+    );
+    assert.equal(lane.gateway, "required");
+    const laneInvocation = buildH2aRunInvocation(lane, "/opt/h2a/bin.js");
+    assert.ok(laneInvocation.args.includes("--gw"));
+    // The runtime contract holds the lane to its gateway posture.
+    const laneResult = (gateway) => runtimeResult({ ...lane, headless: false }, {
+      session: {
+        id: lane.name,
+        tmuxSession: `h2a-${lane.name}`,
+        pane: "%7",
+        profile: "vibe",
+        workspace: lane.workspace,
+        mode: "interactive",
+        background: true,
+        gateway,
+        h2aSidecar: lane.h2aSidecar,
+        pid: 4242
+      }
+    });
+    const accepted = executeH2aRunWithSpawn(lane, () => ({
+      status: 0, stdout: JSON.stringify(laneResult("gateway")), stderr: ""
+    }));
+    assert.equal(accepted.session.gateway, "gateway");
     assert.throws(
-      () =>
-        validateH2aRunRequest(
-          request(workspace, {
-            profile: "vibe",
-            headless: false,
-            gateway: "required"
-          }),
-          workspaceRoot
-        ),
-      /required.*unsupported for vibe/i
+      () => executeH2aRunWithSpawn(lane, () => ({
+        status: 0, stdout: JSON.stringify(laneResult("direct")), stderr: ""
+      })),
+      /incompatible h2a runtime/i
     );
     assert.throws(
       () =>
