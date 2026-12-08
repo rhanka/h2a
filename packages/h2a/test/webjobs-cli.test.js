@@ -10,7 +10,7 @@
 // Every fixture is fictitious: keys are generated at run time, nothing is committed.
 
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { generateKeyPairSync } from "node:crypto";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -46,6 +46,9 @@ function streams() {
   const err = [];
   return { out, err, stdout: { write: t => out.push(t) }, stderr: { write: t => err.push(t) } };
 }
+
+/** The permission bits the door reads, for the fixture's own assertions. */
+const runMode = path => statSync(path).mode & 0o777;
 
 let root;
 const deps = overrides => ({
@@ -139,6 +142,63 @@ test("webjob-enrolled-key-door", async t => {
   await t.test("refuses when no session signer can be resolved, with 77", async () => {
     before();
     assert.equal((await run(ENQUEUE(), { resolveSigner: () => undefined })).code, 77);
+    rmSync(root, { recursive: true, force: true });
+  });
+});
+
+// QA-3 §3 "same-UID security gate": the enrollment file is the PROOF that the
+// instance is this UID's own. A registry any other local process could have
+// appended to is not proof, so the door refuses before it looks a key up.
+test("webjob-enrollment-ownership-door", async t => {
+  const instances = () => join(root, "registry", "instances.jsonl");
+  const keys = () => join(root, "registry", "keys.jsonl");
+
+  await t.test("refuses a key smuggled into a world-readable instances.jsonl, with 77", async () => {
+    before();
+    assert.equal(runMode(instances()), 0o600, "the fixture must start from the store's own mode");
+    /* A stranger's key, appended by "another process" of the same host. */
+    appendFileSync(instances(), `${JSON.stringify({ id: INSTANCE, instance: INSTANCE, roles: ["AGENTS"],
+      scopes: [root], capabilities: [], endpoints: [{ kind: "local-files", uri: root }],
+      publicKeys: [STRANGER.publicKey], acceptedPolicies: [], createdAt: new Date(T0).toISOString(),
+      agentUuid: deriveWebjobSigner(STRANGER.publicKey).agentUuid })}\n`);
+    chmodSync(instances(), 0o644);
+    const r = await run(ENQUEUE());
+    assert.equal(r.code, 77, "an enrollment file any process could extend is not an enrollment");
+    assert.equal(existsSync(webjobPaths(root).journal), false, "a smuggled enrollment reached the journal");
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("refuses a key smuggled into a world-readable keys.jsonl, with 77", async () => {
+    before();
+    assert.equal(runMode(keys()), 0o600, "the fixture must start from the store's own mode");
+    appendFileSync(keys(), `${JSON.stringify({ instance: INSTANCE, publicKey: STRANGER.publicKey,
+      type: "added", at: new Date(T0).toISOString() })}\n`);
+    chmodSync(keys(), 0o644);
+    assert.equal((await run(ENQUEUE())).code, 77);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("refuses a registry directory the group or the world can write, with 77", async () => {
+    before();
+    assert.equal(runMode(join(root, "registry")), 0o700, "the fixture must start from the store's own mode");
+    chmodSync(join(root, "registry"), 0o770);
+    assert.equal((await run(ENQUEUE())).code, 77);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("refuses an enrollment owned by another uid, with 77", async () => {
+    before();
+    const seen = [];
+    /* Ownership cannot be exercised without privileges, so the seam drives it. */
+    const r = await run(ENQUEUE(), { ownerUid: () => { seen.push(1); return process.getuid() + 1; } });
+    assert.deepEqual(seen, [1], "the door must ask for the registry's owner");
+    assert.equal(r.code, 77);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("admits the owner-only registries the store writes itself", async () => {
+    before();
+    assert.equal((await run(ENQUEUE())).code, 0);
     rmSync(root, { recursive: true, force: true });
   });
 });
