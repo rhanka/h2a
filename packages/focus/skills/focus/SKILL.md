@@ -107,8 +107,10 @@ questions. It is not a reason to produce a longer dossier.
   `purpose`, `justification`, optional `subjectRepos`) on diagram sections (strictly
   validated whenever declared, required immediately on `archi@2`, and mandatory
   on all sections once `0.22.x` ships). On `0.21.0`, show components,
-  architecture or deployment with `generic@2` or `archimate@2` (`diagram-presentation@2`
-  with non-empty `kicker`+`subtitle`/`body` and `ds-layout-hints@2`). Target
+  architecture or deployment with a typed `archimate@2` view (`diagram-presentation@2`
+  with non-empty `kicker`+`subtitle`/`body` and `ds-layout-hints@2`); `generic@2`
+  boxes are refused in architecture intents, `generic@2` `legend`/`legend-key`
+  furniture excepted. Target
   architecture profile `engram:archi@2` (`profileRefs: ["archi@2", "generic@2"]`,
   pending `>= 0.22.x`) restricts boxes to repo-managed components only (zero
   steps, states, decisions, documents or actor actions; component reuse gets
@@ -133,8 +135,10 @@ questions. It is not a reason to produce a longer dossier.
   carries its matching `id`, `profile`, `type` and typed `attributes`. For
   example, use `{ "kind": "text", "value": "Reader" }` for the `name` attribute.
   A relation adds `endpoints` whose `role` and `target` follow its profile.
-- On `0.21.0`, use `generic@2` or `archimate@2` for architecture (combinable,
-  supporting `diagram-presentation@2` and `ds-layout-hints@2`). Once `>= 0.22.x`
+- On `0.21.0`, use `archimate@2` for architecture intents (typed boxes;
+  `generic@2` boxes are refused there, `legend`/`legend-key` furniture excepted;
+  supporting `diagram-presentation@2` and `ds-layout-hints@2`). Use `generic@2` for
+  zones/cards without an architecture intent. Once `>= 0.22.x`
   and `engram:archi@2` ship, every architecture card declares `ownershipScope`
   (`this-repo | other-repo | third-party`), `managingRepo` or `vendorRef`,
   `lifecycle` (`current | new | changed`), and explicit `qualifiedPath`
