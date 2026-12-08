@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 
 import {
+  acquireRunnerLock,
   createRemoteUpNativeEffects,
   disableRemoteControlServing,
   nativeCatalogueSid,
@@ -59,10 +60,19 @@ function fixture() {
 }
 
 function makeAuthoritative(fx) {
+  // REVUE DELTA PR #691 F: the incarnation must be the token of the runner
+  // lock THIS process holds. `publishRunnerAuthority` accepts any string, but
+  // the gate re-reads the lock owner on every check (BRIEF §3: a runner crash
+  // invalidates its authority), so a made-up token describes a runner that is
+  // already gone and every refusal in this file would be `authority-runner-gone`
+  // instead of the layer under test.
+  const claim = acquireRunnerLock({ ...fx.options, waitMs: 0 });
+  assert.equal(claim.ok, true, JSON.stringify(claim));
+  fx.lock = claim.handle;
   const published = publishRunnerAuthority({
     ...IDS,
     ...fx.options,
-    runnerIncarnation: "runner-inc-1",
+    runnerIncarnation: claim.handle.owner.token,
     authorityExpiresAtMs: NOW + 600_000,
     serverNowMs: NOW
   });
@@ -275,6 +285,7 @@ test("P0-2: `up` builds the runner wiring, and a term.in with no authority never
     assert.deepEqual(host.calls.write, [], "not one byte reached the PTY");
     built.effects.dispose();
   } finally {
+    fx.lock?.release();
     rmSync(fx.base, { recursive: true, force: true });
   }
 });
@@ -304,6 +315,7 @@ test("P0-2: the latch denies the same path, and `up` is the only way back", asyn
     assert.deepEqual(host.calls.write, [], "a latched runner writes nothing");
     built.effects.dispose();
   } finally {
+    fx.lock?.release();
     rmSync(fx.base, { recursive: true, force: true });
   }
 });
