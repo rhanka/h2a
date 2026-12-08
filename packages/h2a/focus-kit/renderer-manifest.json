@@ -17,9 +17,9 @@
   "sources": {
     "package.json": "1b19099b96e3611b46d8e4f3c19e116b476e20a5f21dd3db7cbf17db733d3abf",
     "package-lock.json": "95e16604c444c97ddb097c535e96a0fb368055dc57b8091ffb616f0938759df0",
-    "dossier.template.json": "e27af735cc6e04c3f268105070288949e2f8464ac5da90e19765db9f835f979a",
+    "dossier.template.json": "9e2f07dc4449d032ccfbb309e1b6e2607a317ebb3835601e3ebad97efae63dd0",
     "ecosystem.json": "f28ebf603131cbb0388dfb04f09db4991110af5e40c18873056aad9bd974f2df",
-    "dossier.evidence.template.json": "c7598f47cddf9d0e89c4856d20370190e8fd81cac2f86fa3074924049e038a91",
+    "dossier.evidence.template.json": "26282a38e45bd1908250dcd043b873c7a9b7ff950abbff3581168f95503a6d58",
     "../../focus/schemas/decision-dossier-document.v2.schema.json": "9895e96d476740b84a16baebc5e80410506e01431f488cdfef01acf05cad54d5",
     "../../focus/src/validation/evidence-bytes.ts": "eb3ce3007c91f5b5f0e9d1b9c9dae9d3d3fc68a3b5ec9f1b95448cd76a441f3b",
     "../../focus/src/validation/evidence-shape.ts": "31bef44120c835e595bc9c15229f94bf157c71081fdf992b0659a33a775e7cc4",
@@ -30,7 +30,7 @@
     "../../../scripts/build-focus-dossier.mjs": "89ba381a86e3d17946b7418be6f72d6ce1b6d693834e1c009a8c7add725605c9",
     "../../focus/schemas/decision-dossier-document.v1.schema.json": "89ae3950d02fd1b77585ba428c5fc500eb1663f802eef61bca7621d76c07c598",
     "../../focus/src/validation/index.ts": "5b04e3b3f0d0eea9f5636b4f5cc6877fc305d4b7ee1160bae0512270983d56bc",
-    "../../focus/src/validation/diagram-intent.ts": "4eff16ff54be23ad71032ff860936fcd0377eaedf47fa220f6056e9b52715ae0",
+    "../../focus/src/validation/diagram-intent.ts": "7853dcbac5fe5a43cb4eaa3d4b266bda427b45b6af9ebcb7f614fd6db6ab63c6",
     "../../focus/src/validation/readability.ts": "59e2ce44af621f4ba7b56e97251bba2d00eed8f3f748f23b7abf7e63b6a603ed",
     "../../focus/src/model.ts": "76d00291c0c459a1f24d3754f096871e15498651a2a4ec557d5a172701b98576",
     "../../focus/src/artifact/check.ts": "95e669e6180e5fed9692b3dbbf6422c70aef3dd460e84aa7f47e50c4e9bf7514",
@@ -58,8 +58,8 @@
     "src/themes.js": "d11b2016ea27678bfa2a35986389c189147cc86a1bb99de41d3f454e79d50caf",
     "src/validator.js": "3b6f8fcffa0e72d0e530a09438cccb54325837e9bc9dbad8a66edd7c75c3f185"
   },
-  "html": "e6bad3b009e231e50f96817d1b52a4e99419575d8a7c5daf76b36c7ad344e71a",
-  "validator": "51aecac06fc3f7119a0e8e01e9bafe5985fa13d3739b54df13dee8a93b1b7f65",
+  "html": "6900e740bb6ae51ed631bef02b2c9c0ce42361f3f6295670af7220653689ec50",
+  "validator": "3dc438517811052de0ce76391969db8798bfc75418019f54d516588683d4af65",
   "diagramViews": "d6f815408f22876239db6ebcf0c34f82f652478d36482b1e4631d9c1ceabde8d",
   "diagramRenderer": {
     "name": "@sentropic/design-system-elements",

@@ -196,8 +196,15 @@ test('the browser shows the build-time DS drawing of an embedded scene and never
   let browser;
   try {
     const doc = JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url), 'utf8'));
-    const semantic = JSON.parse(readFileSync(new URL('../../../focus/tests/diagram-core-generic.fixture.json', import.meta.url), 'utf8'));
-    doc.sections.find(s => s.kind === 'diagram').scene = semantic;
+    // A process@1 scene: the intent travels with the scene it describes, and a
+    // process scene is a legitimate "no views" drawing to render at build time.
+    const canvas = JSON.parse(readFileSync(new URL('./fixtures/canvas-storage.dossier.json', import.meta.url), 'utf8'));
+    const semantic = canvas.sections.find(s => s.id === 'd-pilote').scene;
+    const diagram = doc.sections.find(s => s.kind === 'diagram');
+    diagram.scene = semantic;
+    diagram.diagramIntent = { contract: 'engram-diagram-intents-1', purpose: 'process-flow',
+      justification: 'Diagramme de processus dont le but est de vérifier le rendu des dessins construits.' };
+    diagram.source = 'The embedded scene is authoritative.';
     const input = join(root, 'dossier.json'), output = join(root, 'decision.html');
     writeFileSync(input, JSON.stringify(doc));
     const result = spawnSync(process.execPath, [fileURLToPath(new URL('../../dist/bin.js', import.meta.url)), 'focus', 'build', input, '-o', output], {
