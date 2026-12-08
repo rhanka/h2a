@@ -219,7 +219,7 @@ export function createCentralProtocolServer(
           : (fn: () => Promise<CallToolResult>) => participant.call(fn);
         return await invoke(async () => {
           markActivity();
-          return centralToolResult(mcp, name, args ?? {}, connection);
+          return centralToolResult(mcp, name, args ?? {}, { ...connection, signal: extra.signal });
         });
       } catch (error) {
         if (isLockUnavailableError(error) || error instanceof LockTimeoutError) {

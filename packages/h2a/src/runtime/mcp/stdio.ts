@@ -419,6 +419,8 @@ interface StdioConnectionState {
   uiCapability?: UiExtensionCapability;
   /** The `--host` profile; gates tools/list (host-tools.ts). */
   readonly host?: string;
+  /** Client-gone signal: fencing the lock FIFO waiters of this connection. */
+  signal?: AbortSignal;
 }
 
 /** A malformed JSON-RPC params payload for a method that requires arguments. */
@@ -1271,7 +1273,16 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
   }
 
   // L3: per-connection SEP-1865 negotiation state (written by initialize).
-  const connection: StdioConnectionState = options.host !== undefined ? { host: options.host } : {};
+  // A gone client (transport close, or the shutdown signal from bin.ts) aborts
+  // the connection signal so queued mutation waiters are released at once.
+  const connectionAbort = new AbortController();
+  if (options.signal) {
+    if (options.signal.aborted) connectionAbort.abort();
+    else options.signal.addEventListener("abort", () => connectionAbort.abort(), { once: true });
+  }
+  const connection: StdioConnectionState = options.host !== undefined
+    ? { host: options.host, signal: connectionAbort.signal }
+    : { signal: connectionAbort.signal };
 
   options.onServer?.(server);
   if (options.autoOpen && options.centralAttachment) {
@@ -1467,6 +1478,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     });
 
     rl.on("close", () => {
+      connectionAbort.abort();
       if (identityController?.status().state === "identity_pending") identityController.cancel("transport_closed");
       void Promise.allSettled(inFlight).then(() => {
         void shutdownAsync().finally(() => {

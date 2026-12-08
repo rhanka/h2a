@@ -209,6 +209,8 @@ export interface McpCallContext {
   readonly budget?: FrameBudget;
   /** L3: the SEP-1865 ui capability negotiated for THIS connection. */
   readonly uiCapability?: UiExtensionCapability;
+  /** Per-request abort signal (HTTP); the server shutdown signal (stdio). */
+  readonly signal?: AbortSignal;
 }
 
 export interface McpServer {
@@ -546,7 +548,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     : executor, 49_000, (request, result) =>
     options.participant
       ? (typeof options.participant.completeLaunchAsync === "function"
-          ? options.participant.completeLaunchAsync(request, result, (eventId: string) => recordMcpRunDelegationAsync(store.paths.root, result, request.delegation, eventId))
+          ? options.participant.completeLaunchAsync(request, result, (eventId: string) => recordMcpRunDelegationAsync(store.paths.root, result, request.delegation, eventId, undefined, request.signal))
           : options.participant.completeLaunch(request, result, (eventId: string) => recordMcpRunDelegation(store.paths.root, result, request.delegation, eventId)))
       : recordMcpRunDelegation(store.paths.root, result, request.delegation),
     options.onCompletionError);
@@ -589,7 +591,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
   function callToolUnfenced(
     name: string,
     args: Record<string, unknown> | undefined,
-    _context?: McpCallContext
+    context?: McpCallContext
   ): ReturnType<McpServer["callTool"]> {
     // Status/discovery are often the only calls an unbound client makes.
     // They must drive the same bounded recovery as signed calls. The
@@ -614,7 +616,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     if (guard) return guard;
     // L3: the ui:// render tools compose behind the same dispatch; the
     // module returns undefined for names it does not own.
-    const uiToolResult = options.uiRender?.tools.callTool(name, args, _context);
+    const uiToolResult = options.uiRender?.tools.callTool(name, args, context);
     if (uiToolResult !== undefined) return uiToolResult;
     if (TRACK_READ_TOOL_NAMES.has(name)) {
       try {
@@ -759,7 +761,10 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
         return inspectTempUsage(options.workspaceRoot ?? process.cwd());
       case "h2a_workspace_lanes": return import("@sentropic/h2a-runtime").then(runtime => runtime.queryLanes(workspaceRoot));
       case "h2a_run":
-        return handleH2aRun(args, workspaceRoot, async request => {
+        return handleH2aRun(args, workspaceRoot, async baseRequest => {
+          // The client that asked may be gone: its signal fences the bookkeeping
+          // locks of this launch (never an MCP argument, always the transport).
+          const request = context?.signal ? { ...baseRequest, signal: context.signal } : baseRequest;
           // Authorization answers BEFORE any name bookkeeping: a refusing
           // delegation must never surface as a launch-name collision. The
           // executor is async-capable (handleH2aRun maps a rejection to the
@@ -770,7 +775,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
           return import("../subcontractors/service.js").then(({ runSubcontractorOperation }) =>
             runSubcontractorOperation(subcontractorOptions,
               { ...request, action: "launch", reason: "h2a_run", workspace: args?.workspace }, request));
-        }, options.delegationContext?.());
+        }, options.delegationContext?.(), context?.signal);
       case "h2a_focus_build":
         return handleH2aFocusBuild(args, options.workspaceRoot ?? process.cwd(), focusBuildManager);
       case "h2a_focus_submit_build":
@@ -843,7 +848,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
             name,
             args,
             () => invokeLaunch() as McpToolResult | McpErrorResult | McpTransportResult,
-            signerInstance ? { signerInstance } : undefined
+            { ...(signerInstance ? { signerInstance } : {}), signal: context?.signal }
           );
         }
         return invokeLaunch();
@@ -854,7 +859,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
           name,
           args,
           () => callToolUnfenced(name, args, context) as McpToolResult | McpErrorResult | McpTransportResult,
-          signerInstance ? { signerInstance } : undefined
+          { ...(signerInstance ? { signerInstance } : {}), signal: context?.signal }
         );
       }
       return callToolUnfenced(name, args, context);
