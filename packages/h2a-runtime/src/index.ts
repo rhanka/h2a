@@ -19,7 +19,6 @@ import { pathToFileURL } from "node:url";
 
 import { Command, Help } from "commander";
 import { launchVibeHeadless, type VibeDelegationCheck } from "./vibe-headless.js";
-import { readyVibeGate, resolveVibeGate, vibeGateCommand } from "./vibe-gate.js";
 import { journalLaneIntent, queryLanes, recordLane } from "./lane-journal.js";
 import { attachLaneStore, probeLaneStore } from "./lane-store.js";
 import { resolveSeatEnrollmentProvider } from "./cli-seat-codecs.js";
@@ -2366,33 +2365,6 @@ const LOCAL_CLI: Readonly<Record<string, string>> = {
 
 function localCliCommand(profile: string): string {
   return LOCAL_CLI[profile] ?? profile;
-}
-
-/**
- * The configured Vibe fleet gate, or undefined when none is set: absent, a
- * Vibe launch spawns Vibe directly exactly as before.
- */
-function vibeGateFor(profile: string): string | undefined {
-  if (profile !== "vibe" && profile !== "mistral-vibe") return undefined;
-  return resolveVibeGate(process.env, resolveConfigPath());
-}
-
-/**
- * Hand the exact Vibe argv to the gate when one is configured. The prompt file
- * path travels as argv; its content stays in the file, and the gate path never
- * becomes part of the agent command itself.
- */
-function gatedVibeLaunch(
-  profile: string,
-  command: string,
-  args: ReadonlyArray<string>,
-): { command: string; args: string[] } {
-  const gate = vibeGateFor(profile);
-  if (gate === undefined) return { command, args: [...args] };
-  const readiness = readyVibeGate(gate);
-  if (readiness.status === "refused") throw new Error(readiness.reason);
-  const wrapped = vibeGateCommand(readiness.path, command, args);
-  return { command: wrapped.command, args: [...wrapped.args] };
 }
 
 /** CLI args to resume a specific conversation, per profile. */
@@ -6680,18 +6652,6 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         });
         let resumeCwd = entry.cwd;
         let resumeArgs = args;
-        // The fleet gate wraps the exact resume argv too: a `h2a resume` of a
-        // Vibe session occupies a lane like any other Vibe launch.
-        let resumeCommand = command;
-        try {
-          const gated = gatedVibeLaunch(profile, command, resumeArgs);
-          resumeCommand = gated.command;
-          resumeArgs = gated.args;
-        } catch (error) {
-          process.stderr.write(`[h2a] ${(error as Error).message}\n`);
-          process.exitCode = 1;
-          return;
-        }
         if (profile === "agy") {
           const verWarn = checkAgyQualifiedVersionWarning(command, undefined, {
             ...process.env, ...scopedLaunchEnv(process.env, resumeCwd, "agy-probe"),
@@ -6735,7 +6695,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                 return nativeStart;
               })(startNativeSession(
                 profile,
-                resumeCommand,
+                command,
                 resumeCwd,
                 resumeArgs,
                 resumeSlug,
@@ -6746,7 +6706,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               ))
             : startLocalSession(
                 profile,
-                resumeCommand,
+                command,
                 resumeCwd,
                 resumeArgs,
                 resumeSlug,
@@ -7546,18 +7506,6 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               return;
             }
           }
-          // The fleet gate wraps the exact Vibe argv for both hosts. A refused
-          // gate path stops here, before any session is created.
-          let launchCommand = command;
-          try {
-            const gated = gatedVibeLaunch(profile, command, args);
-            launchCommand = gated.command;
-            args = gated.args;
-          } catch (error) {
-            process.stderr.write(`[h2a] ${(error as Error).message}\n`);
-            process.exitCode = 1;
-            return;
-          }
           let name: string;
           let slug: string;
           // R3 P1: pid/identity returned by the single-shot launch; the
@@ -7624,7 +7572,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             if (sessionHost === "native") {
               ({ name, slug, promptFile } = startNativeHeadlessSession(
                 profile,
-                launchCommand,
+                command,
                 cwd,
                 args,
                 resultJson,
@@ -7645,7 +7593,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             } else {
               ({ name, slug, agentPane, promptFile } = startHeadlessSession(
                 profile,
-                launchCommand,
+                command,
                 cwd,
                 args,
                 resultJson,
@@ -7665,7 +7613,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             // returns pid/identity so the re-probes below are skipped.
             ({ name, slug, pid: launchedPid, workerPid: launchedWorkerPid } = await startNativeSessionSingleShot(
               profile,
-              launchCommand,
+              command,
               cwd,
               args,
               label,
@@ -7687,7 +7635,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           } else {
             ({ name, slug, agentPane } = startLocalSession(
               profile,
-              launchCommand,
+              command,
               cwd,
               args,
               label,
@@ -12911,9 +12859,9 @@ if (isEntryPoint()) {
 export { main as dispatchH2a, launchVibeHeadless, queryLanes };
 export { dedicatedRunWorktree } from "./vibe-headless.js";
 export { getH2aConfig, resolveConfigPath } from "./config.js";
-/** Vibe fleet gate: configurable path, exact-argv wrapping, exit-75 refusal. */
+/** Vibe fleet gate: configurable path, exact-argv wrapping, typed timeout. */
 export {
-  readVibeGateTimeout, readyVibeGate, resolveVibeGate, vibeGateCommand, vibeGateRefusal,
+  readyVibeGate, resolveVibeGate, vibeGateCommand,
   VIBE_GATE_ENV, VIBE_GATE_TIMEOUT_CODE, VIBE_GATE_TIMEOUT_EXIT,
 } from "./vibe-gate.js";
 /** @deprecated Compatibility for older h2a cores; new cores require dispatchH2a. */

@@ -435,17 +435,13 @@ export type H2aConfig = {
   command?: string;
   /** Render the reserved bottom status bar in native PTY attach (default true). */
   statusBar?: boolean;
+  /** Vibe fleet gate wrapping each Vibe launch; `VIBE_GATE` wins (default none). */
+  vibeGate?: string;
   /**
    * Opt-in one-per-user central MCP service for sessions launched by `h2a run`
    * and `h2a restore`. The endpoint is persisted once so host MCP config never
    * needs to contain the rotating central bearer token.
    */
-  /**
-   * Vibe fleet gate script wrapping every Vibe launch (default: none, Vibe is
-   * spawned directly). The `VIBE_GATE` environment variable wins over it. The
-   * gate queues the lane (FIFO) and exits 75 when its wait times out.
-   */
-  vibeGate?: string;
   central?: {
     /** Start/reuse the central service for a local launch (default false). */
     enabled?: boolean;
