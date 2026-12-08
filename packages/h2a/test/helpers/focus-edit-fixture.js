@@ -4,9 +4,16 @@ import { join } from 'node:path';
 import * as E from '@sentropic/focus/editing';
 const consumer = await import('../../dist/focus-feedback.js');
 const production = { producerId: 'producer:test', generationId: 'generation:test', requestId: 'request:test' };
-const doc = () => ({ ref: 'decision:manual', subject: 'Synthetic', title: 'Synthetic manual return', hash: 'opaque', cursor: '1', sections: [
+// A decision dossier carries at least one figure (P13), and this fixture is an authored baseline
+// admitted by `retainFocusBaseline` → `assertDecisionDossierDocument`, so it carries its figure.
+// The carrier is the v2 annex table: v1 has no `annexes` envelope.
+const doc = () => ({ schemaVersion: 2, ref: 'decision:manual', subject: 'Synthetic', title: 'Synthetic manual return', hash: 'opaque', cursor: '1', sections: [
   { kind: 'prose', id: 'p', targetRef: 'p', markdown: 'A\n\nX' },
-], interactions: [], provenance: { source: '/never/open/this', readAt: '2026-10-18T12:00:00Z' }, amendmentTrace: [] });
+], interactions: [], provenance: { source: '/never/open/this', readAt: '2026-10-18T12:00:00Z' }, amendmentTrace: [],
+  sources: [], citations: [], evidenceGroups: [], annexes: [{
+    id: 't-synthetic', title: 'Synthetic figure', summary: 'One table figure for the synthetic baseline.',
+    backRefs: [], blocks: [{ kind: 'table', columns: ['Field', 'Value'], rows: [['Section', 'A'], ['Section', 'X']] }],
+  }] });
 export function fixture(fn) {
   const root = mkdtempSync(join(tmpdir(), 'focus-feedback-'));
   try {
