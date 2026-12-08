@@ -59,6 +59,128 @@ function textAttr(attributes) {
   return '';
 }
 
+/** A `{...}` rhombus of the Mermaid source: the author declared a decision, not a step. */
+const MERMAID_RHOMBUS = /^\s*([A-Za-z][A-Za-z0-9_-]*)\s*\{\s*"[^"\n]+"\s*\}\s*$/u;
+/** Zones of an architecture scene: the groupings that hold components. */
+const ZONE_TYPES = new Set(['grouping', 'container']);
+/** Above this many exits a workflow node paints a branch that only a decision shape may carry. */
+const WORKFLOW_BRANCH_EXITS = 3;
+
+const directSource = section => typeof section?.source === 'string' ? section.source : '';
+
+/** The child entities of each zone, from the scene's containment relations. */
+function zoneChildren(scene) {
+  const entities = scene?.entities ?? {};
+  const children = new Map(Object.keys(entities)
+    .filter(id => ZONE_TYPES.has(entities[id]?.type))
+    .map(id => [id, []]));
+  for (const relation of Object.values(scene?.relations ?? {})) {
+    const parent = relation?.endpoints?.find(endpoint => endpoint.role === 'parent')?.target;
+    const child = relation?.endpoints?.find(endpoint => endpoint.role === 'child')?.target;
+    if (parent === undefined || child === undefined || !children.has(parent) || !entities[child]) continue;
+    children.get(parent).push(child);
+  }
+  return children;
+}
+
+/**
+ * Whether the authored Mermaid source is a plain chain: subgraphs holding only node declarations,
+ * plus single-target links. A branch, a rhombus, a cycle or a stray statement disqualifies it.
+ */
+function sourceIsLinearChain(source) {
+  if (!/subgraph/u.test(source)) return false;
+  for (const line of source.split(/\r?\n/u)) {
+    const trimmed = line.trim();
+    if (trimmed === '' || trimmed.startsWith('%%') || trimmed.startsWith('flowchart') ||
+      trimmed.startsWith('subgraph') || trimmed === 'end') continue;
+    if (!/^(?:[A-Za-z][A-Za-z0-9_-]*\["[^"\n]+"\]|[A-Za-z][A-Za-z0-9_-]*\s*-->(?:\|[^|\n]+\|)?\s*[A-Za-z][A-Za-z0-9_-]*)$/u.test(trimmed)) return false;
+  }
+  return true;
+}
+
+/**
+ * Blocking: a Mermaid diagram routed to the architecture renderer whose zones (subgraphs) form a
+ * linear chain of single-child zones. Such a diagram is a workflow painted as « ÉTAPE n » component
+ * cards; it is refused so the author switches renderer or authors a real architecture.
+ */
+export function checkArchitectureChain(section) {
+  const sectionId = section?.id ?? '';
+  const scene = section?.scene;
+  const profiles = Array.isArray(scene?.profileRefs) ? scene.profileRefs : [];
+  if (!profiles.every(profile => R7_CARD_PROFILES.has(profile))) return;
+  const children = zoneChildren(scene);
+  if (children.size < 2 || [...children.values()].some(list => list.length !== 1)) return;
+  const childOf = new Map([...children].map(([zone, [child]]) => [child, zone]));
+  const successors = new Map([...children.keys()].map(zone => [zone, new Set()]));
+  const incoming = new Map([...children.keys()].map(zone => [zone, 0]));
+  for (const relation of Object.values(scene.relations ?? {})) {
+    const source = relation?.endpoints?.find(endpoint => endpoint.role === 'source')?.target;
+    const target = relation?.endpoints?.find(endpoint => endpoint.role === 'target')?.target;
+    if (!source || !target) continue;
+    const from = childOf.get(source), to = childOf.get(target);
+    // Containment carries parent/child roles, so only the serving links chain zones together.
+    if (from !== undefined && to !== undefined && from !== to) successors.get(from).add(to);
+  }
+  if ([...successors.values()].some(list => list.size > 1)) return;
+  for (const [zone, targets] of successors) {
+    for (const target of targets) incoming.set(target, incoming.get(target) + 1);
+  }
+  const heads = [...incoming].filter(([, count]) => count === 0).map(([zone]) => zone);
+  const ordered = [];
+  const pending = new Map(incoming);
+  for (const queue = [...heads]; queue.length > 0;) {
+    const zone = queue.shift();
+    ordered.push(zone);
+    for (const target of successors.get(zone)) {
+      pending.set(target, pending.get(target) - 1);
+      if (pending.get(target) === 0) queue.push(target);
+    }
+  }
+  // A pure chain visits every zone: a cycle or a second tail leaves zones out of the order.
+  if (ordered.length !== successors.size) return;
+  if (!sourceIsLinearChain(directSource(section))) return;
+  const labels = ordered.map(zone => nameOf(scene, zone));
+  throw new FocusDiagramGateError(sectionId, 'linear_chain_as_architecture_cards',
+    `Diagram "${sectionId}": ${ordered.length} single-child zones in a chain (${labels.join(' -> ')}) are drawn as « ÉTAPE n » architecture cards. ` +
+    'This is a workflow: draw it as a workflow/process diagram (or a sequence/state diagram), or author a real architecture with zones holding several components.',
+    [{ code: 'linear_chain_as_architecture_cards', message: `${ordered.length} single-child zones in a chain: ${labels.join(' -> ')}` }]);
+}
+
+/**
+ * Non-blocking: a workflow node (`process@1`) with three or more exits that is not declared as a
+ * decision shape. The DS already paints a `kind: decision` step as a rhombus; the author only has to
+ * declare it (`{...}` in Mermaid, `kind: decision` in an embedded scene).
+ */
+export function checkWorkflowBranches(section) {
+  const sectionId = section?.id ?? '';
+  const scene = section?.scene;
+  const profiles = Array.isArray(scene?.profileRefs) ? scene.profileRefs : [];
+  if (profiles.length !== 1 || profiles[0] !== 'process@1') return [];
+  const rhombus = new Set();
+  for (const line of directSource(section).split(/\r?\n/u)) {
+    const match = MERMAID_RHOMBUS.exec(line);
+    if (match !== null) rhombus.add(`entity:${match[1]}`);
+  }
+  const exits = new Map();
+  for (const relation of Object.values(scene.relations ?? {})) {
+    const source = relation?.endpoints?.find(endpoint => endpoint.role === 'source')?.target;
+    const target = relation?.endpoints?.find(endpoint => endpoint.role === 'target')?.target;
+    if (!source || !target) continue;
+    if (!exits.has(source)) exits.set(source, new Set());
+    exits.get(source).add(target);
+  }
+  const warnings = [];
+  for (const [entityId, targets] of exits) {
+    const entity = scene.entities?.[entityId];
+    if (entity === undefined || entity.type === 'lane' || targets.size < WORKFLOW_BRANCH_EXITS) continue;
+    const kind = entity.attributes?.kind?.kind === 'enum' ? entity.attributes.kind.value : undefined;
+    if (kind === 'decision' || rhombus.has(entityId)) continue;
+    warnings.push(`workflow_branch_not_decision: Diagram "${sectionId}": workflow node ${nameOf(scene, entityId)} has ${targets.size} outgoing edges ` +
+      'but is not declared as a decision shape; declare it as a rhombus ({...} in Mermaid, kind: decision in the scene) or use a task for a single exit.');
+  }
+  return warnings;
+}
+
 /**
  * Refuse a `process@1` workflow whose steps/edges represent actor-to-actor
  * exchanges rather than a sequence of steps (must use `sequence@1`).

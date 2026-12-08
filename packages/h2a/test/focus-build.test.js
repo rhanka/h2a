@@ -1240,3 +1240,155 @@ test('R7 strict rule: container without kicker and subtitle is refused and shipp
     /R7 container occurrence:e\.poste requires non-empty kicker and subtitle text/,
   )
 })
+
+// FOCUS-DIAGRAM-UAT: a Mermaid diagram routed to the architecture renderer whose zones (subgraphs)
+// form a pure chain of single-child subgraphs was painted as « ÉTAPE n » component cards, with no
+// warning at all. The build gate now refuses it and points the author at a workflow diagram or a
+// real architecture whose zones hold several components.
+const fnv1a64Hash = (content) => {
+  let hash = 0xcbf29ce484222325n
+  for (const byte of new TextEncoder().encode(content)) hash = ((hash ^ BigInt(byte)) * 0x100000001b3n) & 0xffffffffffffffffn
+  return `fnv1a64:${hash.toString(16).padStart(16, '0')}`
+}
+const zoneExtension = (namespace, payload) => {
+  const source = JSON.stringify(payload)
+  return { namespace, schemaVersion: '2', scope: { kind: 'document' }, validation: 'validated', contentHash: fnv1a64Hash(source), source }
+}
+// `zones: [{ key, title, children: [{ key, label, icon }] }]`, `links: [[sourceKey, targetKey]]` over child keys.
+const zoneArchitectureSection = (zones, links) => {
+  const section = r7Section()
+  const presentation = { anatomy: 'v2', entities: {} }
+  const hints = { vocabulary: 'ds-layout-hints@2', mode: 'stage-columns',
+    grids: { root: { stage_columns: [], transverse_bands: [{ id: 'tier', items: [] }], cells: {} } } }
+  section.id = 'zone-architecture'
+  section.scene.entities = {}
+  section.scene.relations = {}
+  const childId = key => `entity:node-${key}`
+  for (const { key, title, children } of zones) {
+    const zone = `entity:zone-${key}`
+    section.scene.entities[zone] = { id: zone, profile: 'archimate@2', type: 'grouping',
+      attributes: { name: { kind: 'text', value: title }, aspect: { kind: 'enum', value: 'composite' } } }
+    presentation.entities[zone] = { text: { kicker: 'Zone', title, subtitle: `${title} du dossier` } }
+    hints.grids.root.stage_columns.push(key)
+    hints.grids.root.transverse_bands[0].items.push(zone)
+    hints.grids.root.cells[zone] = { column: key }
+    for (const child of children) {
+      const id = childId(child.key)
+      section.scene.entities[id] = { id, profile: 'archimate@2', type: 'application-component',
+        attributes: { name: { kind: 'text', value: child.label }, layer: { kind: 'enum', value: 'application' },
+          aspect: { kind: 'enum', value: 'active' } } }
+      section.scene.relations[`relation:contains-${child.key}`] = { id: `relation:contains-${child.key}`,
+        profile: 'archimate@2', type: 'groupingContainment',
+        endpoints: [{ role: 'parent', target: zone }, { role: 'child', target: id }], attributes: {} }
+      presentation.entities[id] = { anatomy: 'v2', icon: child.icon, text: { kicker: 'Composant', body: child.label } }
+    }
+  }
+  links.forEach(([from, to], index) => {
+    section.scene.relations[`relation:serving-${index}`] = { id: `relation:serving-${index}`,
+      profile: 'archimate@2', type: 'serving',
+      endpoints: [{ role: 'source', target: childId(from) }, { role: 'target', target: childId(to) }], attributes: {} }
+  })
+  section.source = ['flowchart LR',
+    ...zones.flatMap(({ key, title, children }) => [`subgraph ${key}["${title}"]`,
+      ...children.map(child => ` node-${child.key}["${child.label}"]`), 'end']),
+    ...links.map(([from, to]) => `node-${from} -->|sert| node-${to}`)].join('\n')
+  section.scene.extensions = [zoneExtension('sentropic:diagram-presentation', presentation),
+    zoneExtension('sentropic:ds-layout-hints', hints)]
+  return section
+}
+const withDiagram = (section) => {
+  const doc = fixture()
+  doc.sections = doc.sections.map(s => s.kind === 'diagram' ? section : s)
+  return doc
+}
+const chainZones = () => zoneArchitectureSection([
+  { key: 'un', title: 'Recoit', children: [{ key: 'un-0', label: 'Recoit', icon: 'api' }] },
+  { key: 'deux', title: 'Instruit', children: [{ key: 'deux-0', label: 'Instruit', icon: 'identity' }] },
+  { key: 'trois', title: 'Notifie', children: [{ key: 'trois-0', label: 'Notifie', icon: 'web' }] },
+], [['un-0', 'deux-0'], ['deux-0', 'trois-0']])
+const splitZones = () => zoneArchitectureSection([
+  { key: 'poste', title: 'Poste', children: [
+    { key: 'nav', label: 'Navigateur', icon: 'web' }, { key: 'api', label: 'Passerelle', icon: 'api' }] },
+  { key: 'donnees', title: 'Donnees', children: [
+    { key: 'auth', label: 'Session', icon: 'identity' }, { key: 'store', label: 'Dossiers', icon: 'db' }] },
+], [['api', 'nav'], ['auth', 'api'], ['api', 'store']])
+
+test('a linear chain of single-child subgraphs is refused as architecture cards', async () => {
+  const { buildFocusDossier } = await import('../dist/focus-build.js')
+  assert.throws(() => buildFocusDossier(withDiagram(chainZones())), error =>
+    error.code === 'linear_chain_as_architecture_cards'
+      && /Diagram "zone-architecture"/.test(error.message)
+      && /3 single-child zones in a chain/.test(error.message)
+      && /workflow\/process diagram/.test(error.message)
+      && /zones holding several components/.test(error.message)
+      && Array.isArray(error.diagnostics) && error.diagnostics[0]?.code === 'linear_chain_as_architecture_cards')
+})
+
+test('a real architecture whose two zones hold two components each still passes', async () => {
+  const { buildFocusDossier } = await import('../dist/focus-build.js')
+  const { diagramCards } = await import('../focus-kit/diagram-views.mjs')
+  const payload = embeddedPayload(buildFocusDossier(withDiagram(splitZones())))
+  assert.equal(payload.diagrams['zone-architecture'].narrow.width > 0, true)
+  const cards = diagramCards(payload.diagrams['zone-architecture'].wide.expandedSvg)
+  assert.deepEqual(new Set(cards.keys()), new Set(['entity:node-nav', 'entity:node-api', 'entity:node-auth', 'entity:node-store']))
+})
+
+test('the chain refusal stops the CLI build and preserves the previous dossier', () => isolated(root => {
+  const stderr = refusedBuild(root, withDiagram(chainZones()))
+  assert.match(stderr, /linear_chain_as_architecture_cards|single-child zones in a chain/)
+}))
+
+// A workflow node with three or more exits must be declared as a decision shape ({...} rhombus).
+const workflowScene = (declaredAsRhombus) => {
+  const step = (id, name, kind) => ({ id: `entity:${id}`, profile: 'process@1', type: 'step',
+    attributes: { name: { kind: 'text', value: name }, kind: { kind: 'enum', value: kind } } })
+  const transition = (index, from, to) => ({ id: `relation:${index}`, profile: 'process@1', type: 'transition',
+    endpoints: [{ role: 'source', target: `entity:${from}` }, { role: 'target', target: `entity:${to}` }], attributes: {} })
+  return {
+    documentId: 'document:workflow-branch', schemaVersion: { major: 1, minor: 1 }, revision: 0, profileRefs: ['process@1'],
+    typeDefinitions: {}, ports: {}, resources: {}, extensions: [],
+    entities: {
+      'entity:triage': step('triage', 'Trie la demande', declaredAsRhombus ? 'decision' : 'task'),
+      'entity:valide': step('valide', 'Valide la demande', 'task'),
+      'entity:refuse': step('refuse', 'Refuse la demande', 'task'),
+      'entity:differe': step('differe', 'Differe la demande', 'task'),
+    },
+    relations: {
+      'relation:0': transition(0, 'triage', 'valide'),
+      'relation:1': transition(1, 'triage', 'refuse'),
+      'relation:2': transition(2, 'triage', 'differe'),
+    },
+  }
+}
+const workflowSection = (declaredAsRhombus) => ({
+  kind: 'diagram', id: 'workflow-branch', targetRef: 'workflow-branch', syntax: 'mermaid',
+  alt: 'Le tri oriente la demande vers trois suites.',
+  source: declaredAsRhombus
+    ? 'flowchart LR\ntriage{"Trie la demande"}\ntriage --> valide\ntriage --> refuse\ntriage --> differe'
+    : 'flowchart LR\ntriage["Trie la demande"]\ntriage --> valide\ntriage --> refuse\ntriage --> differe',
+  scene: workflowScene(declaredAsRhombus),
+})
+
+test('a workflow node with three exits that is not a decision shape warns without blocking', async () => {
+  const { buildFocusDossierWithDiagnostics } = await import('../dist/focus-build.js')
+  const { drawDiagram, resolveDiagramScene } = await import('../focus-kit/diagram-views.mjs')
+  const outcome = buildFocusDossierWithDiagnostics(withDiagram(workflowSection(false)))
+  assert.ok(outcome.html.includes('data-focus-document'), 'the dossier is still produced')
+  assert.equal(outcome.warnings.length, 1)
+  assert.match(outcome.warnings[0], /^workflow_branch_not_decision: /)
+  assert.match(outcome.warnings[0], /entity:triage « Trie la demande »/)
+  assert.match(outcome.warnings[0], /3 outgoing edges/)
+  // The same node painted with the declared decision shape carries no warning and keeps the rhombus.
+  const declared = workflowSection(true)
+  const resolved = { ...declared, scene: resolveDiagramScene(declared) }
+  assert.deepEqual(drawDiagram(resolved).warnings, [])
+  assert.match(drawDiagram(resolved).drawing.wide.expandedSvg, /data-process-variant="decision"/)
+})
+
+test('the h2a focus build CLI prints the workflow branch warning on stderr and still builds', () => isolated(root => {
+  const input = join(root, 'dossier.json'), output = join(root, 'decision.html')
+  writeFileSync(input, JSON.stringify(withDiagram(workflowSection(false))))
+  const built = run(root, 'build', input, '-o', output)
+  assert.equal(built.status, 0, built.stderr)
+  assert.match(built.stderr, /warning: workflow_branch_not_decision: .*entity:triage/)
+}))

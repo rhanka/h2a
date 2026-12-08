@@ -12,7 +12,7 @@
     "evidence-download",
     "evidence-annexes"
   ],
-  "rendererVersion": "0.98.12-rc.17",
+  "rendererVersion": "0.98.12-rc.20",
   "validatorVersion": "0.6.1",
   "sources": {
     "package.json": "1b19099b96e3611b46d8e4f3c19e116b476e20a5f21dd3db7cbf17db733d3abf",
@@ -49,8 +49,8 @@
     "src/ReportProse.svelte": "3b9d0296c88966475b371c6553d7de6f0be661d8d654d829ade0aa9867c87802",
     "src/SourceViewer.svelte": "5fe70fb84056aa5782c04fcab7b0c11cb0e44e75bec80f2df85157e14287e229",
     "src/diagram-dossier.js": "e95b78612b36a2d625466edd42ee4b6fae19d54153bd769822a4859ffb07a985",
-    "src/diagram-gates.js": "4fb5e98092c0c1bc584b24a010d473a407a93df4a36bdcb231d808e33c4954f8",
-    "src/diagram-views.js": "9fe163b91adeecf02c69ccc12b0824a5c22d132cb5288dcf372ea420c2a94f2f",
+    "src/diagram-gates.js": "b6af0c7eb5db59416ddeb66e649960d6f1231411030fc8f00c80c3710d164d20",
+    "src/diagram-views.js": "8b7f019498c1130d695d3c2ae8d2847c1b34401c82623dc49f23e0803d14e620",
     "src/evidence-search.js": "ba531b0680e85c2fcac108de34ccce8d1638bf3a89650804fd716cda9e31f2ff",
     "src/main.js": "063a974c2976843388d221e6a539f229a16426f34dc298ab1f2a9e6f2cb2542a",
     "src/style.css": "cd01c9ca543e9a9562411a3b884e270870adb5cabb4f88dfe5322ecd23328f21",
@@ -60,7 +60,7 @@
   },
   "html": "a5571ba448dff2506077711cc4c1aacd8e82de486caed86eea64f2514156f99e",
   "validator": "da732ee8699b9b79810b0ecfbbb12d935a10c2c6df7135a00732a600df971aa2",
-  "diagramViews": "4095763bb615221d134869c9089395d65967dac7848bd41a927efe8a183f02ea",
+  "diagramViews": "c8c5a5305620a98b976d01a6dbd58d8ab3b29beb804bc6bf242f8563e082c59c",
   "diagramRenderer": {
     "name": "@sentropic/design-system-elements",
     "entry": "./diagram-svg",
