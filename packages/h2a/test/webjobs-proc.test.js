@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 
 import { commitWebjob, webjobPaths } from "../../h2a-runtime/dist/subcontractors/webjobs.js";
 import { readProcessIdentity, sweepExpiredWebjobs } from "../../h2a-runtime/dist/subcontractors/webjobs-proc.js";
+import { withJournalLock } from "../../h2a-runtime/dist/subcontractors/webjobs-journal.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRATCH = join(HERE, "..", "src", ".test-scratch", "webjobs-proc");
@@ -196,6 +197,48 @@ test("expiry-sweep", async t => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
+  // P1-7: the sweep promises "never throws". A record whose clock cannot be
+  // parsed makes `new Date(NaN).toISOString()` raise RangeError INSIDE the
+  // journal-lock callback, and the caller sees an unspecified exit code. The
+  // reachable path is `reboot`, which end-stamps the job at `lastSeenAt`.
+  await t.test("answers 1 instead of throwing when a record clock is unparseable", () => {
+    root = scratch();
+    try {
+      register(`${T0}-0f3c1a2b-4d5e-4f60-8a7b-9c0d1e2f3a4b`, T0);
+      /* Rewrite the ENQUEUE line with a well-formed `at` that is not a date. */
+      const journal = webjobPaths(root).journal;
+      const lines = readFileSync(journal, "utf8").split("\n").filter(Boolean)
+        .map(line => (line.includes('"event":"enqueue"')
+          ? line.replace(/"at":"[^"]*"/u, '"at":"2027-09-31T25:61:61.999Z"') : line));
+      writeFileSync(journal, `${lines.join("\n")}\n`);
+      /* A different boot: every job of the previous boot is ended at its last sighting. */
+      const swept = sweepExpiredWebjobs(root, { nowMs: T0 + 1_000, bootId: OTHER_BOOT });
+      assert.equal(swept.code, 1, "an unparseable clock is an I/O fault, never a throw");
+      assert.equal(swept.stale, 0);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  // P2-1: `withJournalLock` exists to REFUSE a writer that does not hold
+  // `grants.lock`. The sweep used to pass a bare `true` and neutralise it; it must
+  // now declare the one state that is true, and a bogus declaration must be refused.
+  await t.test("declares the sweep state, never a bare grants-lock claim", () => {
+    root = scratch();
+    try {
+      register(`${T0}-0f3c1a2b-4d5e-4f60-8a7b-9c0d1e2f3a4b`, T0);
+      const claims = [];
+      sweepExpiredWebjobs(root, { nowMs: T0 + QUEUE_MS + 1_000, bootId: BOOT, isAlive: () => true,
+        withLock: (_root, held, critical) => { claims.push(held); return critical(); } });
+      assert.equal(claims[0], "sweep", "the sweep must not claim to hold grants.lock");
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  await t.test("refuses a bare grants-lock declaration with lock_order_violation", () => {
+    root = scratch();
+    try {
+      assert.throws(() => withJournalLock(root, true, () => 0), /lock_order_violation/u,
+        "a writer that only says `true` must be refused, not believed");
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
   await t.test("reports 75 when the journal lock is contended, and writes nothing", () => {
     root = scratch();
     try {
