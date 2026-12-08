@@ -5,11 +5,11 @@ import { canonicalJson } from '@sentropic/focus/editing';
 // drawing for the narrow view, see below).
 import { FOCUS_NARROW_TARGET_WIDTH, diagramGeometryDiagnostics, prepareDossierDiagram } from '../node_modules/@sentropic/design-system-elements/dist/focus-diagrams/diagram-layout.js';
 import { resolveDossierScene } from '../node_modules/@sentropic/design-system-elements/dist/focus-diagrams/diagram-source.js';
-import { checkDiagramDrawing, checkDiagramGeometry, checkProcessActorFlow, explainDiagramError, scopeSvgIds, svgViewBox } from './diagram-gates.js';
+import { checkArchitectureChain, checkDiagramDrawing, checkDiagramGeometry, checkProcessActorFlow, checkWorkflowBranches, explainDiagramError, scopeSvgIds, svgViewBox } from './diagram-gates.js';
 
 export { renderDossierDiagramSvg } from '@sentropic/design-system-elements/diagram-svg';
 export { FOCUS_NARROW_TARGET_WIDTH, diagramGeometryDiagnostics };
-export { FocusDiagramGateError, checkDiagramDrawing, checkDiagramGeometry, checkProcessActorFlow, diagramCards, svgViewBox, PHONE_MAX_WIDTH, NARROW_MAX_WIDTH, OWNER_NARROW_CHECK_WIDTH } from './diagram-gates.js';
+export { FocusDiagramGateError, checkArchitectureChain, checkDiagramDrawing, checkDiagramGeometry, checkProcessActorFlow, checkWorkflowBranches, diagramCards, svgViewBox, PHONE_MAX_WIDTH, NARROW_MAX_WIDTH, OWNER_NARROW_CHECK_WIDTH } from './diagram-gates.js';
 
 /** The DS package that draws every dossier diagram (pinned in the kit lockfile). */
 export const DIAGRAM_RENDERER = { name: '@sentropic/design-system-elements', entry: './diagram-svg', version: __DS_ELEMENTS_VERSION__ };
@@ -65,10 +65,12 @@ function layoutDiagram(section) {
  * Draw one resolved section with the DS renderer (narrow and wide, expanded and
  * folded) and run the blocking gates. Throws a FocusDiagramGateError naming the
  * section; nothing falls back to another engine. Returns the page drawing and
- * the views.json entry.
+ * the views.json entry, plus the non-blocking workflow warnings of the section.
  */
 export function drawDiagram(section) {
   checkProcessActorFlow(section.id, section.scene);
+  checkArchitectureChain(section);
+  const warnings = checkWorkflowBranches(section);
   let laid;
   try {
     laid = layoutDiagram(section);
@@ -97,6 +99,7 @@ export function drawDiagram(section) {
   return {
     drawing: { narrow: variant('narrow'), wide: variant('wide') },
     entry: { scene: section.scene, views: laid.views },
+    warnings,
   };
 }
 
