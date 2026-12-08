@@ -104,8 +104,12 @@ test("RA-R4-03: a current authority and a current share revision are allowed", (
     assert.equal(publishAuthority(fx.options, { runnerIncarnation: claimRunner(fx.options) }).state, "valid");
     const opted = optIn(fx.options);
     assert.equal(opted.ok, true);
+    // Asked the way the boundary asks it: with the identity the link was
+    // authenticated as. A gate naming no identity at all refuses
+    // `identity-absent` before it looks at any share.
     const gate = createNativeEffectGate(fx.options);
-    const decision = gate({
+    const ask = (frame) => gate(frame, IDS);
+    const decision = ask({
       sid: SID,
       generation: "gen-1",
       incarnation: "inc-1",
@@ -128,8 +132,12 @@ test("RA-R4-03: a frame naming a superseded share revision is refused", () => {
     // names a share that no longer exists.
     const second = optIn(fx.options);
     assert.notEqual(first.entry.shareRevision, second.entry.shareRevision);
+    // Asked the way the boundary asks it: with the identity the link was
+    // authenticated as. A gate naming no identity at all refuses
+    // `identity-absent` before it looks at any share.
     const gate = createNativeEffectGate(fx.options);
-    const stale = gate({
+    const ask = (frame) => gate(frame, IDS);
+    const stale = ask({
       sid: SID,
       generation: "gen-1",
       incarnation: "inc-1",
@@ -138,7 +146,7 @@ test("RA-R4-03: a frame naming a superseded share revision is refused", () => {
     });
     assert.equal(stale.allowed, false);
     assert.equal(stale.reason, "stale-share-revision");
-    const current = gate({
+    const current = ask({
       sid: SID,
       generation: "gen-1",
       incarnation: "inc-1",
@@ -160,7 +168,11 @@ test("RA-R4-04: no share entry refuses every operation immediately", () => {
     // the native host is asked to do may proceed.
     const revoked = revokeAllShareOptIns(fx.options);
     assert.equal(revoked.ok, true);
+    // Asked the way the boundary asks it: with the identity the link was
+    // authenticated as. A gate naming no identity at all refuses
+    // `identity-absent` before it looks at any share.
     const gate = createNativeEffectGate(fx.options);
+    const ask = (frame) => gate(frame, IDS);
     for (const operation of ["term.in", "term.resize", "term.stop", "acquire", "observe"]) {
       const decision = gate({
         sid: SID,
@@ -182,8 +194,12 @@ test("RA-R4-05: a latched runner serves nothing, whatever the share says", () =>
     publishAuthority(fx.options, { runnerIncarnation: claimRunner(fx.options) });
     const opted = optIn(fx.options);
     disableRemoteControlServing(fx.root, NOW);
+    // Asked the way the boundary asks it: with the identity the link was
+    // authenticated as. A gate naming no identity at all refuses
+    // `identity-absent` before it looks at any share.
     const gate = createNativeEffectGate(fx.options);
-    const decision = gate({
+    const ask = (frame) => gate(frame, IDS);
+    const decision = ask({
       sid: SID,
       generation: "gen-1",
       incarnation: "inc-1",
@@ -202,8 +218,12 @@ test("RA-R4-10: no durable runner authority refuses, even with a live share", ()
   const fx = fixture();
   try {
     const opted = optIn(fx.options);
+    // Asked the way the boundary asks it: with the identity the link was
+    // authenticated as. A gate naming no identity at all refuses
+    // `identity-absent` before it looks at any share.
     const gate = createNativeEffectGate(fx.options);
-    const decision = gate({
+    const ask = (frame) => gate(frame, IDS);
+    const decision = ask({
       sid: SID,
       generation: "gen-1",
       incarnation: "inc-1",

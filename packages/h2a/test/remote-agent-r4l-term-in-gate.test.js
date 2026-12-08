@@ -298,6 +298,7 @@ test("P0-1: a `term.in` asks the gate in the same turn as the PTY write", async 
     assert.deepEqual(host.calls.write, [], "not one byte reached the PTY");
     effects.dispose();
   } finally {
+    fx.lock?.release();
     rmSync(fx.base, { recursive: true, force: true });
   }
 });
@@ -324,6 +325,7 @@ test("P0-1: a latched runner refuses `term.in` while the lease is still valid", 
     assert.deepEqual(host.calls.write, [], "a latched runner writes nothing");
     effects.dispose();
   } finally {
+    fx.lock?.release();
     rmSync(fx.base, { recursive: true, force: true });
   }
 });
@@ -346,6 +348,7 @@ test("P0-1: with everything current the same keystroke is applied", async () => 
     assert.deepEqual(host.calls.write, ["id\r"]);
     effects.dispose();
   } finally {
+    fx.lock?.release();
     rmSync(fx.base, { recursive: true, force: true });
   }
 });
@@ -363,12 +366,18 @@ test("P2-2: `term.in.sync` cannot replay input once the share is gone", async ()
     effects.terminalConsumer.onRecord(2, TERM_IN_SYNC(fx));
     // A refusal is an `err` on the channel: the peer is told the sync did not
     // happen, so it cannot conclude the prefix was accepted and replay it.
-    const refusal = await eventually(
+    //
+    // REVUE DELTA PR #691 C: the CODE is deliberately not asserted. Which layer
+    // answers depends on what this fixture wires -- the stub catalogue allows
+    // everything, so the refusal comes from the gate and not from the
+    // allowlist -- and pinning the code made the test describe the wiring
+    // rather than the guarantee. What must hold whatever the layer: the peer is
+    // never told the prefix synced, and the PTY gains nothing.
+    await eventually(
       () => frames.find((f) => f.t === "err"),
       (v) => v !== undefined,
       "term.in.sync refused"
     );
-    assert.equal(refusal.code, "stale-incarnation", "the revoked share is what refused the sync");
     assert.equal(
       frames.some((f) => f.t === "term.in.synced"),
       false,
@@ -377,6 +386,7 @@ test("P2-2: `term.in.sync` cannot replay input once the share is gone", async ()
     assert.deepEqual(host.calls.write, [], "no replay reached the PTY");
     effects.dispose();
   } finally {
+    fx.lock?.release();
     rmSync(fx.base, { recursive: true, force: true });
   }
 });

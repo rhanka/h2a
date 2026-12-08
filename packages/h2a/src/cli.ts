@@ -215,6 +215,7 @@ import {
   type RemoteControlRunnerStart
 } from "./runtime/remote-agent/service.js";
 import {
+  productionUpWiring,
   startRemoteUpRunnerForCli,
   stopRemoteUpRunnerForCli
 } from "./runtime/remote-agent/cli-up-runner.js";
@@ -8917,10 +8918,21 @@ export function runCli(
         // REVUE P0-2: `up`/`down` drive the real runner, which is what builds
         // the native effect gate and the terminal bridge. Without this the verb
         // reported success while the PTY boundary denied every effect.
+        //
+        // REVUE DELTA B.1: the runner is handed the pieces this repository
+        // already produces -- the Node 22 WebSocket trunk connector and the
+        // catalogue projector (BRIEF §4, "reuse the existing trunk client").
+        // The static contract provider has no producer yet, so `up` still
+        // refuses `up-wiring-incomplete`, now naming the one part that is
+        // missing instead of the wiring as a whole.
         ...(sub === "up"
           ? {
               startRunner: (): RemoteControlRunnerStart =>
-                startRemoteUpRunnerForCli({ root: cliRoot, env: cliEnv })
+                startRemoteUpRunnerForCli({
+                  root: cliRoot,
+                  env: cliEnv,
+                  ...productionUpWiring({ root: cliRoot, env: cliEnv })
+                })
             }
           : {}),
         ...(sub === "down" ? { stopAgent: () => stopRemoteUpRunnerForCli() } : {})
