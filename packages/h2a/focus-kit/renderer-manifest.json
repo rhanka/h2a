@@ -15,8 +15,8 @@
   "rendererVersion": "0.98.12-rc.20",
   "validatorVersion": "0.6.1",
   "sources": {
-    "package.json": "1b19099b96e3611b46d8e4f3c19e116b476e20a5f21dd3db7cbf17db733d3abf",
-    "package-lock.json": "95e16604c444c97ddb097c535e96a0fb368055dc57b8091ffb616f0938759df0",
+    "package.json": "b53eaf6fb0f87cfeb2bcf7f59c0895aab14c5b158ad28f257fcf40a34f096896",
+    "package-lock.json": "c2d4844318574f4246c5d1add671bc1f0955eaf88fba31d9bcb2b3aa3bd7dbd9",
     "dossier.template.json": "7ad4bbb6fe0bb7c6a0cb040d920f9b0ea8116422f5557da1ce6f64412a1fc477",
     "ecosystem.json": "f28ebf603131cbb0388dfb04f09db4991110af5e40c18873056aad9bd974f2df",
     "dossier.evidence.template.json": "3cf812a5241151e7ee531b96ae360b62132ce34287c0a6200845f9d6db6aafe4",
@@ -49,7 +49,7 @@
     "src/ReportProse.svelte": "3b9d0296c88966475b371c6553d7de6f0be661d8d654d829ade0aa9867c87802",
     "src/SourceViewer.svelte": "5fe70fb84056aa5782c04fcab7b0c11cb0e44e75bec80f2df85157e14287e229",
     "src/diagram-dossier.js": "e95b78612b36a2d625466edd42ee4b6fae19d54153bd769822a4859ffb07a985",
-    "src/diagram-gates.js": "b6af0c7eb5db59416ddeb66e649960d6f1231411030fc8f00c80c3710d164d20",
+    "src/diagram-gates.js": "2086f91ad7b3021d59fb5581d4fd5654321b634edced470f37d11850d00073e1",
     "src/diagram-views.js": "8b7f019498c1130d695d3c2ae8d2847c1b34401c82623dc49f23e0803d14e620",
     "src/evidence-search.js": "ba531b0680e85c2fcac108de34ccce8d1638bf3a89650804fd716cda9e31f2ff",
     "src/main.js": "063a974c2976843388d221e6a539f229a16426f34dc298ab1f2a9e6f2cb2542a",
@@ -60,10 +60,10 @@
   },
   "html": "a5571ba448dff2506077711cc4c1aacd8e82de486caed86eea64f2514156f99e",
   "validator": "da732ee8699b9b79810b0ecfbbb12d935a10c2c6df7135a00732a600df971aa2",
-  "diagramViews": "c8c5a5305620a98b976d01a6dbd58d8ab3b29beb804bc6bf242f8563e082c59c",
+  "diagramViews": "a32d57cc1834760fdbe9a9f2f91f8eaf0f152f732244d00addefd54b6497ba78",
   "diagramRenderer": {
     "name": "@sentropic/design-system-elements",
     "entry": "./diagram-svg",
-    "version": "0.21.0"
+    "version": "0.22.0"
   }
 }

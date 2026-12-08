@@ -13,7 +13,7 @@
     "evidence-download",
     "evidence-annexes"
   ],
-  "rendererVersion": "0.98.12-rc.17",
+  "rendererVersion": "0.98.12-rc.20",
   "validatorVersion": "0.6.1",
   "sources": {
     "vue/package.json": "a652e88e0c9b1dc5a772342789a25d64475ebc8f26c73120a29f921480894794",
@@ -28,7 +28,7 @@
     "vue/citation-callers.js": "34fc1f9f39bf1279a47616e46a2512ecdfce9f4481f37260e20baf0755dedbd6",
     "vue/main.js": "2ba1655be848a029bda8f7533be7f8cf37428cd56b7f9606a372214dd0341193",
     "vue/themes.js": "d11b2016ea27678bfa2a35986389c189147cc86a1bb99de41d3f454e79d50caf",
-    "package-lock.json": "95e16604c444c97ddb097c535e96a0fb368055dc57b8091ffb616f0938759df0",
+    "package-lock.json": "c2d4844318574f4246c5d1add671bc1f0955eaf88fba31d9bcb2b3aa3bd7dbd9",
     "src/style.css": "cd01c9ca543e9a9562411a3b884e270870adb5cabb4f88dfe5322ecd23328f21",
     "src/evidence-search.js": "ba531b0680e85c2fcac108de34ccce8d1638bf3a89650804fd716cda9e31f2ff",
     "src/takeaway.js": "e50d6ebcbede6f7112d047e6d2978a5096a3675669be26fc8f5c294beb4801bb",
