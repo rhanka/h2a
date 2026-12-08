@@ -164,6 +164,24 @@ export function productionEnvironmentVariableNames(
     .sort();
 }
 
+/**
+ * The full informational block a fresh `up` prints: the owner-access warning,
+ * then the production-looking variable NAMES this environment holds. Names
+ * only, so the operator can see which credentials a remote driver would reach
+ * without the warning itself becoming the leak.
+ */
+export function ownerAccessWarningLines(
+  env: Readonly<Record<string, string | undefined>> = process.env
+): readonly string[] {
+  const names = productionEnvironmentVariableNames(env);
+  return names.length === 0
+    ? [OWNER_ACCESS_WARNING]
+    : [
+        OWNER_ACCESS_WARNING,
+        `note: this environment holds production-looking variables: ${names.join(", ")}`
+      ];
+}
+
 export interface RemoteUpPathsOptions extends ExclusionsLocationOptions {
   readonly env?: Readonly<Record<string, string | undefined>>;
   /**

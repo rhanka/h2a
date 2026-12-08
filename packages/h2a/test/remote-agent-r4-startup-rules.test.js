@@ -9,6 +9,7 @@ import {
   createRemoteUpRunner,
   generateNodeKey,
   nativeCatalogueSid,
+  ownerAccessWarningLines,
   productionEnvironmentVariableNames,
   readRemoteControlKillFlag,
   readRunnerAuthority,
@@ -353,6 +354,44 @@ test("only an interactive reactivation lifts a kill, and nothing else does", () 
       confirm: "reactivate"
     });
     assert.equal(again.ok === true && again.killCleared, false);
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("a fresh up prints the owner-access warning with production NAMES only", () => {
+  const fx = makeFixture();
+  try {
+    const env = {
+      ...fx.env,
+      PROD_DATABASE_URL: "postgres://owner:do-not-print@db.internal/prod",
+      AWS_SECRET_ACCESS_KEY: "do-not-print-either"
+    };
+    const lines = ownerAccessWarningLines(env);
+    assert.equal(lines[0], OWNER_ACCESS_WARNING, "the warning leads");
+    assert.equal(lines.length, 2);
+    assert.equal(lines[1].includes("AWS_SECRET_ACCESS_KEY"), true);
+    assert.equal(lines[1].includes("PROD_DATABASE_URL"), true);
+    for (const value of ["do-not-print", "postgres://owner", "db.internal"]) {
+      assert.equal(lines.join("\n").includes(value), false, "a value is never printed");
+    }
+
+    // An environment with nothing production-looking prints the warning alone.
+    assert.deepEqual(ownerAccessWarningLines({ PATH: "/usr/bin" }), [OWNER_ACCESS_WARNING]);
+
+    // `up` carries those lines on its result; `down` does not, because nothing
+    // is being shared.
+    const up = runRemoteControlVerb("up", {
+      root: fx.root,
+      configDir: fx.configDir,
+      env,
+      isInteractive: true,
+      confirm: "up"
+    });
+    assert.equal(up.ok, true);
+    assert.deepEqual(up.ok === true && up.warning, lines);
+    const down = runRemoteControlVerb("down", { root: fx.root, configDir: fx.configDir, env });
+    assert.equal(down.ok === true && down.warning, undefined);
   } finally {
     rmSync(fx.base, { recursive: true, force: true });
   }
