@@ -761,6 +761,25 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       return;
     }
 
+    // REVUE PR #691 P1-1: `acquire` is on the §8 list, and it is the operation
+    // that TAKES the shell. Refusing it only at `term.in` lets a controller hold
+    // a lease it can never use: the peers are blocked out of the session and the
+    // broker believes it is driven. The refusal therefore comes before
+    // `connectControlPort`, so the native host is never contacted for a lease
+    // nobody is allowed to hold.
+    const acquireAuth = askRunnerAuthority(runnerAuthority, {
+      sid: chState.sid,
+      generation: chState.generation,
+      incarnation: chState.incarnation,
+      operation: "acquire",
+      ...(rec.leaseExpiresAtMs !== undefined ? { leaseExpiresAtMs: rec.leaseExpiresAtMs } : {})
+    });
+    if (!acquireAuth.allowed) {
+      sendErr(chState, acquireAuth.reason, false);
+      audit("control-refused", chState.ch, chState.sid, { reason: acquireAuth.reason });
+      return;
+    }
+
     // RA-3b (BRIEF §7.3): the deadline is required and must leave room for
     // at least one input round-trip. Both refusals happen before the native
     // host is contacted, so a refused acquire takes no lease at all.

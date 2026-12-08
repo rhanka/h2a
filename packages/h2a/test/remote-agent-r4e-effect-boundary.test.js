@@ -266,10 +266,16 @@ test("RA-R4-07: term.resize past the lease deadline dispatches nothing", async (
 test("RA-R4-15: a runner-authority denial stops the dispatch, not the lease", async () => {
   const fx = makeFixture();
   try {
+    // `acquire` is itself a gated effect (P1-1), so the authority must allow the
+    // lease to exist before it withdraws: the question this test asks is what a
+    // denial does to an operation, not to the lease that was already granted.
+    let deny = false;
     const { agent } = makeSetup(fx, {
-      runnerAuthority: () => ({ allowed: false, reason: "runner-authority-denied" })
+      runnerAuthority: () =>
+        deny ? { allowed: false, reason: "runner-authority-denied" } : { allowed: true }
     });
     await grant(agent, fx, READY + 600_000);
+    deny = true;
     agent.input.onRecord(2, stopRecord(fx.sid));
     const err = await eventually(
       () => agent.frames.find((f) => f.t === "err"),
