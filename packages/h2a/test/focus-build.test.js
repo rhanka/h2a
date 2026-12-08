@@ -13,6 +13,17 @@ const kit = fileURLToPath(new URL('../focus-kit/', import.meta.url))
 const bin = fileURLToPath(new URL('../dist/bin.js', import.meta.url))
 const withoutScripts = html => html.replace(/(<script\b[^>]*>)[\s\S]*?<\/script>/gi, '$1</script>')
 const fixture = () => JSON.parse(readFileSync(join(kit, 'dossier.template.json'), 'utf8'))
+// The shipped template carries its own embedded scene, and an embedded scene always wins over the
+// `source` macro: a test that exercises macro resolution drops the scene and declares the matching
+// non-architecture intent, so the intent still travels with the drawing it describes.
+const macroFixture = source => {
+  const doc = fixture(), diagram = doc.sections.find(s => s.kind === 'diagram')
+  delete diagram.scene
+  diagram.source = source
+  diagram.diagramIntent = { contract: 'engram-diagram-intents-1', purpose: 'process-flow',
+    justification: 'Résolution de la macro de source dont le but est de vérifier la lecture du document.' }
+  return doc
+}
 const isolated = (fn) => {
   const root = mkdtempSync(join(tmpdir(), 'focus-build-'))
   try { return fn(root) } finally { rmSync(root, { recursive: true, force: true }) }
@@ -123,7 +134,10 @@ test('builds the shipped template into one portable validated HTML file', () => 
   assert.match(html, /data-focus-document/)
   const embedded = JSON.parse(html.match(/<script type="application\/json" data-focus-document>([\s\S]*?)<\/script>/)[1])
   assert.equal(validateDecisionDossierForPresentation(embedded.document).ok, true)
-  assert.equal(embedded.document.sections.find(s => s.kind === 'diagram').scene.profileRefs[0], 'generic@1')
+  // The shipped template declares an archimate@2 architecture scene with its intent in the section.
+  const shipped = embedded.document.sections.find(s => s.kind === 'diagram')
+  assert.deepEqual(shipped.scene.profileRefs, ['archimate@2'])
+  assert.equal(shipped.diagramIntent.purpose, 'architecture-components')
   writeFileSync(input, JSON.stringify(embedded.document))
   assert.equal(run(root, 'build', input, '-o', output).status, 0, 'the embedded canonical document can be rebuilt')
   const drawing = embedded.diagrams.ecosystem
@@ -187,7 +201,7 @@ test('resolves ecosystem references and refuses unknown scenes and unsupported d
   const all = JSON.stringify(catalog)
   for (const name of ['h2a', 'cluster-mesh', 'llm-gateway', 'llm-mesh', 'track', 'engram', 'design-system', 'codex', 'claude', 'sentropic']) assert.ok(all.includes(name), name)
   for (const source of ['ecosystem:unknown', 'sequenceDiagram\nA->>B: hello']) {
-    const doc = fixture(); doc.sections.find(s => s.kind === 'diagram').source = source
+    const doc = macroFixture(source)
     const input = join(root, 'bad.json'), output = join(root, 'decision.html')
     writeFileSync(input, JSON.stringify(doc))
     const result = run(root, 'build', input, '-o', output)
@@ -200,7 +214,7 @@ test('validates every catalog scene and a custom flowchart through the canonical
   const catalog = JSON.parse(readFileSync(join(kit, 'ecosystem.json'), 'utf8'))
   const profile = 'flowchart LR\nhub["h2a"]\nwork["track"]\nhub -->|travail| work'
   for (const source of [...Object.keys(catalog.scenes).map(n => `ecosystem:${n}`), profile]) {
-    const doc = fixture(); doc.sections.find(s => s.kind === 'diagram').source = source
+    const doc = macroFixture(source)
     if (source === profile) doc.sections.push(r7Section())
     const input = join(root, 'dossier.json'), output = join(root, 'decision.html')
     writeFileSync(input, JSON.stringify(doc))
@@ -213,7 +227,7 @@ test('validates every catalog scene and a custom flowchart through the canonical
 }))
 
 test('accepts schema-valid diagram IDs that match object prototype keys', () => isolated((root) => {
-  const doc = fixture(); doc.sections.find(s => s.kind === 'diagram').id = '__proto__'
+  const doc = macroFixture('ecosystem:overview'); doc.sections.find(s => s.kind === 'diagram').id = '__proto__'
   const input = join(root, 'dossier.json'), output = join(root, 'decision.html')
   writeFileSync(input, JSON.stringify(doc))
   const result = run(root, 'build', input, '-o', output)
@@ -225,7 +239,7 @@ test('accepts schema-valid diagram IDs that match object prototype keys', () => 
 test('emits diagram-core generic@1 documents for every ecosystem diagram and preserves them on rebuild', () => isolated((root) => {
   const catalog = JSON.parse(readFileSync(join(kit, 'ecosystem.json'), 'utf8'))
   for (const name of Object.keys(catalog.scenes)) {
-    const doc = fixture(); doc.sections.find(s => s.kind === 'diagram').source = `ecosystem:${name}`
+    const doc = macroFixture(`ecosystem:${name}`)
     const input = join(root, 'dossier.json'), output = join(root, 'decision.html')
     writeFileSync(input, JSON.stringify(doc))
     const result = run(root, 'build', input, '-o', output)

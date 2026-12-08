@@ -870,6 +870,7 @@ function checkEvidence(value, legacy) {
 // ../../focus/src/validation/diagram-intent.ts
 var DIAGRAM_INTENT_NAMESPACE = "sentropic:diagram-intent";
 var DIAGRAM_INTENT_CONTRACT = "engram-diagram-intents-1";
+var DIAGRAM_INTENT_FIELD = "diagramIntent";
 var REPO_KEY_RE = /^[a-z0-9._-]+(?:\/[a-z0-9._-]+)?$/;
 var PAYLOAD_KEYS = /* @__PURE__ */ new Set(["contract", "purpose", "justification", "subjectRepos"]);
 var ARCHI2_REFUSED_ENTITY_TYPES = [
@@ -960,7 +961,7 @@ var stepBoxIssuesIn = (scene, path) => {
 var validateDiagramIntent = (section, path, options = {}) => {
   const req = options.requireIntent ?? true;
   const intentPath = `${path}.diagramIntent`;
-  const stray = (where) => `Refused ${where}: the figure intent has exactly one carrier, the section field section.diagramIntent. Remove it and declare "diagramIntent" on the section.`;
+  const stray = (where) => `Refused ${where}: the figure intent has exactly one carrier, the section field section.${DIAGRAM_INTENT_FIELD}. Remove it and declare "${DIAGRAM_INTENT_FIELD}" on the section.`;
   if (isObj(section.scene) && Array.isArray(section.scene.extensions) && section.scene.extensions.some((e) => isObj(e) && e.namespace === DIAGRAM_INTENT_NAMESPACE)) return fail2(`${path}.scene.extensions`, stray("scene extension sentropic:diagram-intent@1"));
   if (section.syntax === "mermaid" && typeof section.source === "string" && /^%%\s*sentropic:diagram-intent\s+/.test(section.source.split(/\r?\n/, 1)[0] ?? "")) return fail2(`${path}.source`, stray("Mermaid header"));
   const parsed = section.diagramIntent;

@@ -30,6 +30,11 @@
       "syntax": "mermaid",
       "source": "ecosystem:overview",
       "alt": "Les applications composent coordination, modèles, mémoire et composants visuels.",
+      "diagramIntent": {
+        "contract": "engram-diagram-intents-1",
+        "justification": "Composants de l’écosystème et liens de livraison.",
+        "purpose": "architecture-components"
+      },
       "scene": {
         "documentId": "document:ecosystem-overview",
         "schemaVersion": {
@@ -38,212 +43,511 @@
         },
         "revision": 0,
         "profileRefs": [
-          "archi@2",
-          "generic@2"
+          "archimate@2"
         ],
         "typeDefinitions": {},
         "entities": {
+          "entity:coop": {
+            "id": "entity:coop",
+            "profile": "archimate@2",
+            "type": "grouping",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "Coop"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "composite"
+              }
+            }
+          },
           "entity:h2a": {
             "id": "entity:h2a",
-            "profile": "archi@2",
-            "type": "node",
+            "profile": "archimate@2",
+            "type": "application-component",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "h2a"
-              }
-            }
-          },
-          "entity:cluster-mesh": {
-            "id": "entity:cluster-mesh",
-            "profile": "archi@2",
-            "type": "node",
-            "attributes": {
-              "name": {
-                "kind": "text",
-                "value": "cluster-mesh"
-              }
-            }
-          },
-          "entity:llm-gateway": {
-            "id": "entity:llm-gateway",
-            "profile": "archi@2",
-            "type": "node",
-            "attributes": {
-              "name": {
-                "kind": "text",
-                "value": "llm-gateway"
-              }
-            }
-          },
-          "entity:llm-mesh": {
-            "id": "entity:llm-mesh",
-            "profile": "archi@2",
-            "type": "node",
-            "attributes": {
-              "name": {
-                "kind": "text",
-                "value": "llm-mesh"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "application"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:track": {
             "id": "entity:track",
-            "profile": "archi@2",
-            "type": "node",
+            "profile": "archimate@2",
+            "type": "application-component",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "track"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "application"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
+              }
+            }
+          },
+          "entity:modeles": {
+            "id": "entity:modeles",
+            "profile": "archimate@2",
+            "type": "grouping",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "Modèles"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "composite"
+              }
+            }
+          },
+          "entity:llm-gateway": {
+            "id": "entity:llm-gateway",
+            "profile": "archimate@2",
+            "type": "application-component",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "llm-gateway"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "application"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
+              }
+            }
+          },
+          "entity:llm-mesh": {
+            "id": "entity:llm-mesh",
+            "profile": "archimate@2",
+            "type": "application-component",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "llm-mesh"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "application"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
+              }
+            }
+          },
+          "entity:memoire": {
+            "id": "entity:memoire",
+            "profile": "archimate@2",
+            "type": "grouping",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "Mémoire"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "composite"
               }
             }
           },
           "entity:engram": {
             "id": "entity:engram",
-            "profile": "archi@2",
-            "type": "node",
+            "profile": "archimate@2",
+            "type": "application-component",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "engram"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "application"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
+              }
+            }
+          },
+          "entity:visuel": {
+            "id": "entity:visuel",
+            "profile": "archimate@2",
+            "type": "grouping",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "Visuel"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "composite"
               }
             }
           },
           "entity:design-system": {
             "id": "entity:design-system",
-            "profile": "archi@2",
-            "type": "node",
+            "profile": "archimate@2",
+            "type": "application-component",
             "attributes": {
               "name": {
                 "kind": "text",
                 "value": "design-system"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "application"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:sentropic-apps": {
             "id": "entity:sentropic-apps",
-            "profile": "archi@2",
-            "type": "node",
+            "profile": "archimate@2",
+            "type": "application-component",
             "attributes": {
               "name": {
                 "kind": "text",
-                "value": "Applications Sentropic"
-              }
-            }
-          },
-          "entity:codex": {
-            "id": "entity:codex",
-            "profile": "archi@2",
-            "type": "node",
-            "attributes": {
-              "name": {
-                "kind": "text",
-                "value": "Codex"
-              }
-            }
-          },
-          "entity:claude": {
-            "id": "entity:claude",
-            "profile": "archi@2",
-            "type": "node",
-            "attributes": {
-              "name": {
-                "kind": "text",
-                "value": "Claude Code"
-              }
-            }
-          },
-          "entity:vibe": {
-            "id": "entity:vibe",
-            "profile": "archi@2",
-            "type": "node",
-            "attributes": {
-              "name": {
-                "kind": "text",
-                "value": "Vibe"
+                "value": "Sentropic apps"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "application"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           },
           "entity:sentropic-cli": {
             "id": "entity:sentropic-cli",
-            "profile": "archi@2",
-            "type": "node",
+            "profile": "archimate@2",
+            "type": "application-component",
             "attributes": {
               "name": {
                 "kind": "text",
-                "value": "Commandes Sentropic"
+                "value": "Sentropic cli"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "application"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
+              }
+            }
+          },
+          "entity:runtimes": {
+            "id": "entity:runtimes",
+            "profile": "archimate@2",
+            "type": "grouping",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "Runtimes"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "composite"
+              }
+            }
+          },
+          "entity:codex": {
+            "id": "entity:codex",
+            "profile": "archimate@2",
+            "type": "application-component",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "Codex"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "application"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
+              }
+            }
+          },
+          "entity:claude": {
+            "id": "entity:claude",
+            "profile": "archimate@2",
+            "type": "application-component",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "Claude Code"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "application"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
+              }
+            }
+          },
+          "entity:vibe": {
+            "id": "entity:vibe",
+            "profile": "archimate@2",
+            "type": "application-component",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "Vibe"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "application"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
+              }
+            }
+          },
+          "entity:cluster-mesh": {
+            "id": "entity:cluster-mesh",
+            "profile": "archimate@2",
+            "type": "application-component",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "cluster-mesh"
+              },
+              "layer": {
+                "kind": "enum",
+                "value": "application"
+              },
+              "aspect": {
+                "kind": "enum",
+                "value": "active"
               }
             }
           }
         },
         "relations": {
-          "relation:overview-0": {
-            "id": "relation:overview-0",
-            "profile": "archi@2",
-            "type": "link",
+          "relation:coop-h2a": {
+            "id": "relation:coop-h2a",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
             "endpoints": [
               {
-                "role": "source",
-                "target": "entity:h2a"
+                "role": "parent",
+                "target": "entity:coop"
               },
               {
-                "role": "target",
-                "target": "entity:cluster-mesh"
+                "role": "child",
+                "target": "entity:h2a"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "coordination distribuée"
-              }
-            }
+            "attributes": {}
           },
-          "relation:overview-1": {
-            "id": "relation:overview-1",
-            "profile": "archi@2",
-            "type": "link",
+          "relation:coop-track": {
+            "id": "relation:coop-track",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
             "endpoints": [
               {
-                "role": "source",
-                "target": "entity:h2a"
+                "role": "parent",
+                "target": "entity:coop"
               },
               {
-                "role": "target",
+                "role": "child",
+                "target": "entity:track"
+              }
+            ],
+            "attributes": {}
+          },
+          "relation:modeles-llm-gateway": {
+            "id": "relation:modeles-llm-gateway",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
+            "endpoints": [
+              {
+                "role": "parent",
+                "target": "entity:modeles"
+              },
+              {
+                "role": "child",
                 "target": "entity:llm-gateway"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "exécution via le runtime"
-              }
-            }
+            "attributes": {}
           },
-          "relation:overview-2": {
-            "id": "relation:overview-2",
-            "profile": "archi@2",
-            "type": "link",
+          "relation:modeles-llm-mesh": {
+            "id": "relation:modeles-llm-mesh",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
             "endpoints": [
               {
-                "role": "source",
-                "target": "entity:llm-gateway"
+                "role": "parent",
+                "target": "entity:modeles"
               },
               {
-                "role": "target",
+                "role": "child",
                 "target": "entity:llm-mesh"
               }
             ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "routage des modèles"
-              }
-            }
+            "attributes": {}
           },
-          "relation:overview-3": {
-            "id": "relation:overview-3",
-            "profile": "archi@2",
-            "type": "link",
+          "relation:memoire-engram": {
+            "id": "relation:memoire-engram",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
+            "endpoints": [
+              {
+                "role": "parent",
+                "target": "entity:memoire"
+              },
+              {
+                "role": "child",
+                "target": "entity:engram"
+              }
+            ],
+            "attributes": {}
+          },
+          "relation:visuel-design-system": {
+            "id": "relation:visuel-design-system",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
+            "endpoints": [
+              {
+                "role": "parent",
+                "target": "entity:visuel"
+              },
+              {
+                "role": "child",
+                "target": "entity:design-system"
+              }
+            ],
+            "attributes": {}
+          },
+          "relation:visuel-sentropic-apps": {
+            "id": "relation:visuel-sentropic-apps",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
+            "endpoints": [
+              {
+                "role": "parent",
+                "target": "entity:visuel"
+              },
+              {
+                "role": "child",
+                "target": "entity:sentropic-apps"
+              }
+            ],
+            "attributes": {}
+          },
+          "relation:visuel-sentropic-cli": {
+            "id": "relation:visuel-sentropic-cli",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
+            "endpoints": [
+              {
+                "role": "parent",
+                "target": "entity:visuel"
+              },
+              {
+                "role": "child",
+                "target": "entity:sentropic-cli"
+              }
+            ],
+            "attributes": {}
+          },
+          "relation:runtimes-codex": {
+            "id": "relation:runtimes-codex",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
+            "endpoints": [
+              {
+                "role": "parent",
+                "target": "entity:runtimes"
+              },
+              {
+                "role": "child",
+                "target": "entity:codex"
+              }
+            ],
+            "attributes": {}
+          },
+          "relation:runtimes-claude": {
+            "id": "relation:runtimes-claude",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
+            "endpoints": [
+              {
+                "role": "parent",
+                "target": "entity:runtimes"
+              },
+              {
+                "role": "child",
+                "target": "entity:claude"
+              }
+            ],
+            "attributes": {}
+          },
+          "relation:runtimes-vibe": {
+            "id": "relation:runtimes-vibe",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
+            "endpoints": [
+              {
+                "role": "parent",
+                "target": "entity:runtimes"
+              },
+              {
+                "role": "child",
+                "target": "entity:vibe"
+              }
+            ],
+            "attributes": {}
+          },
+          "relation:runtimes-cluster-mesh": {
+            "id": "relation:runtimes-cluster-mesh",
+            "profile": "archimate@2",
+            "type": "groupingContainment",
+            "endpoints": [
+              {
+                "role": "parent",
+                "target": "entity:runtimes"
+              },
+              {
+                "role": "child",
+                "target": "entity:cluster-mesh"
+              }
+            ],
+            "attributes": {}
+          },
+          "relation:h2a-track": {
+            "id": "relation:h2a-track",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -255,16 +559,37 @@
               }
             ],
             "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "travail et décisions"
+              "directed": {
+                "kind": "boolean",
+                "value": true
               }
             }
           },
-          "relation:overview-4": {
-            "id": "relation:overview-4",
-            "profile": "archi@2",
-            "type": "link",
+          "relation:h2a-llm-gateway": {
+            "id": "relation:h2a-llm-gateway",
+            "profile": "archimate@2",
+            "type": "association",
+            "endpoints": [
+              {
+                "role": "source",
+                "target": "entity:h2a"
+              },
+              {
+                "role": "target",
+                "target": "entity:llm-gateway"
+              }
+            ],
+            "attributes": {
+              "directed": {
+                "kind": "boolean",
+                "value": true
+              }
+            }
+          },
+          "relation:h2a-engram": {
+            "id": "relation:h2a-engram",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -276,16 +601,58 @@
               }
             ],
             "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "mémoire via le runtime"
+              "directed": {
+                "kind": "boolean",
+                "value": true
               }
             }
           },
-          "relation:overview-5": {
-            "id": "relation:overview-5",
-            "profile": "archi@2",
-            "type": "link",
+          "relation:h2a-cluster-mesh": {
+            "id": "relation:h2a-cluster-mesh",
+            "profile": "archimate@2",
+            "type": "association",
+            "endpoints": [
+              {
+                "role": "source",
+                "target": "entity:h2a"
+              },
+              {
+                "role": "target",
+                "target": "entity:cluster-mesh"
+              }
+            ],
+            "attributes": {
+              "directed": {
+                "kind": "boolean",
+                "value": true
+              }
+            }
+          },
+          "relation:llm-gateway-llm-mesh": {
+            "id": "relation:llm-gateway-llm-mesh",
+            "profile": "archimate@2",
+            "type": "association",
+            "endpoints": [
+              {
+                "role": "source",
+                "target": "entity:llm-gateway"
+              },
+              {
+                "role": "target",
+                "target": "entity:llm-mesh"
+              }
+            ],
+            "attributes": {
+              "directed": {
+                "kind": "boolean",
+                "value": true
+              }
+            }
+          },
+          "relation:design-system-sentropic-apps": {
+            "id": "relation:design-system-sentropic-apps",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -297,16 +664,16 @@
               }
             ],
             "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "composants visuels"
+              "directed": {
+                "kind": "boolean",
+                "value": true
               }
             }
           },
-          "relation:overview-6": {
-            "id": "relation:overview-6",
-            "profile": "archi@2",
-            "type": "link",
+          "relation:sentropic-apps-cluster-mesh": {
+            "id": "relation:sentropic-apps-cluster-mesh",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -318,79 +685,16 @@
               }
             ],
             "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "socle de services"
+              "directed": {
+                "kind": "boolean",
+                "value": true
               }
             }
           },
-          "relation:overview-7": {
-            "id": "relation:overview-7",
-            "profile": "archi@2",
-            "type": "link",
-            "endpoints": [
-              {
-                "role": "source",
-                "target": "entity:llm-mesh"
-              },
-              {
-                "role": "target",
-                "target": "entity:codex"
-              }
-            ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "comptes et exécution"
-              }
-            }
-          },
-          "relation:overview-8": {
-            "id": "relation:overview-8",
-            "profile": "archi@2",
-            "type": "link",
-            "endpoints": [
-              {
-                "role": "source",
-                "target": "entity:llm-mesh"
-              },
-              {
-                "role": "target",
-                "target": "entity:claude"
-              }
-            ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "comptes et exécution"
-              }
-            }
-          },
-          "relation:overview-9": {
-            "id": "relation:overview-9",
-            "profile": "archi@2",
-            "type": "link",
-            "endpoints": [
-              {
-                "role": "source",
-                "target": "entity:llm-mesh"
-              },
-              {
-                "role": "target",
-                "target": "entity:vibe"
-              }
-            ],
-            "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "comptes et exécution"
-              }
-            }
-          },
-          "relation:overview-10": {
-            "id": "relation:overview-10",
-            "profile": "archi@2",
-            "type": "link",
+          "relation:sentropic-cli-h2a": {
+            "id": "relation:sentropic-cli-h2a",
+            "profile": "archimate@2",
+            "type": "association",
             "endpoints": [
               {
                 "role": "source",
@@ -402,9 +706,9 @@
               }
             ],
             "attributes": {
-              "label": {
-                "kind": "text",
-                "value": "commandes de coordination"
+              "directed": {
+                "kind": "boolean",
+                "value": true
               }
             }
           }
@@ -413,14 +717,24 @@
         "resources": {},
         "extensions": [
           {
-            "namespace": "sentropic:diagram-intent",
-            "schemaVersion": "1",
+            "namespace": "sentropic:diagram-presentation",
+            "schemaVersion": "2",
             "scope": {
               "kind": "document"
             },
             "validation": "validated",
-            "contentHash": "fnv1a64:03be6ca561bc79a8",
-            "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Composants de l’écosystème et liens de livraison.\",\"purpose\":\"architecture-components\"}"
+            "contentHash": "fnv1a64:6ca5efd0058f4f91",
+            "source": "{\"anatomy\":\"v2\",\"entities\":{\"entity:coop\":{\"text\":{\"kicker\":\"Zone\",\"title\":\"Coop\",\"subtitle\":\"Travail\"}},\"entity:h2a\":{\"anatomy\":\"v2\",\"icon\":\"network\",\"text\":{\"kicker\":\"Commandes\",\"body\":\"Coordonne\"}},\"entity:track\":{\"anatomy\":\"v2\",\"icon\":\"document\",\"text\":{\"kicker\":\"Journal\",\"body\":\"Trace\"}},\"entity:modeles\":{\"text\":{\"kicker\":\"Zone\",\"title\":\"Modèles\",\"subtitle\":\"Routage\"}},\"entity:llm-gateway\":{\"anatomy\":\"v2\",\"icon\":\"llm\",\"text\":{\"kicker\":\"Passerelle\",\"body\":\"Exécute\"}},\"entity:llm-mesh\":{\"anatomy\":\"v2\",\"icon\":\"api\",\"text\":{\"kicker\":\"Maillage\",\"body\":\"Route\"}},\"entity:memoire\":{\"text\":{\"kicker\":\"Zone\",\"title\":\"Mémoire\",\"subtitle\":\"Savoir\"}},\"entity:engram\":{\"anatomy\":\"v2\",\"icon\":\"db\",\"text\":{\"kicker\":\"Mémoire\",\"body\":\"Retient\"}},\"entity:visuel\":{\"text\":{\"kicker\":\"Zone\",\"title\":\"Visuel\",\"subtitle\":\"Visuels\"}},\"entity:design-system\":{\"anatomy\":\"v2\",\"icon\":\"web\",\"text\":{\"kicker\":\"Bibliothèque\",\"body\":\"Présente\"}},\"entity:sentropic-apps\":{\"anatomy\":\"v2\",\"icon\":\"workstation\",\"text\":{\"kicker\":\"Applications\",\"body\":\"Socle\"}},\"entity:sentropic-cli\":{\"anatomy\":\"v2\",\"icon\":\"robot\",\"text\":{\"kicker\":\"Commandes\",\"body\":\"Pilote\"}},\"entity:runtimes\":{\"text\":{\"kicker\":\"Zone\",\"title\":\"Runtimes\",\"subtitle\":\"Agents\"}},\"entity:codex\":{\"anatomy\":\"v2\",\"icon\":\"identity\",\"text\":{\"kicker\":\"Agent\",\"body\":\"Exécute\"}},\"entity:claude\":{\"anatomy\":\"v2\",\"icon\":\"identity\",\"text\":{\"kicker\":\"Agent\",\"body\":\"Exécute\"}},\"entity:vibe\":{\"anatomy\":\"v2\",\"icon\":\"identity\",\"text\":{\"kicker\":\"Agent\",\"body\":\"Exécute\"}},\"entity:cluster-mesh\":{\"anatomy\":\"v2\",\"icon\":\"cluster\",\"text\":{\"kicker\":\"Socle\",\"body\":\"Coordonne\"}}}}"
+          },
+          {
+            "namespace": "sentropic:ds-layout-hints",
+            "schemaVersion": "2",
+            "scope": {
+              "kind": "document"
+            },
+            "validation": "validated",
+            "contentHash": "fnv1a64:77b30ad23b92b9a0",
+            "source": "{\"vocabulary\":\"ds-layout-hints@2\",\"mode\":\"stage-columns\",\"grids\":{\"root\":{\"stage_columns\":[\"coop\",\"modeles\",\"memoire\",\"visuel\",\"runtimes\"],\"transverse_bands\":[{\"id\":\"ecosystem\",\"items\":[\"entity:coop\",\"entity:modeles\",\"entity:memoire\",\"entity:visuel\",\"entity:runtimes\"]}],\"cells\":{\"entity:coop\":{\"column\":\"coop\"},\"entity:modeles\":{\"column\":\"modeles\"},\"entity:memoire\":{\"column\":\"memoire\"},\"entity:visuel\":{\"column\":\"visuel\"},\"entity:runtimes\":{\"column\":\"runtimes\"}}}}}"
           }
         ]
       }
