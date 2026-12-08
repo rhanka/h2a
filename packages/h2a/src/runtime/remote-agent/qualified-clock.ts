@@ -136,7 +136,14 @@ export type QualifiedClockCheck =
 export function checkQualifiedClock(
   sample: QualifiedClockSample | null,
   deadlineUtcMs: unknown,
-  bootDeadlineMs?: number
+  bootDeadlineMs?: number,
+  /**
+   * The boot reading to judge, when it is NOT the anchor's own. A bound
+   * projected from the anchor sample must be compared against the reading the
+   * workstation holds at the moment of the effect: the anchor's own boot
+   * reading is in the past by however long the authority has been alive.
+   */
+  bootNowMs?: number
 ): QualifiedClockCheck {
   if (sample === null) return { state: "refused", reason: "clock-invalid" };
   if (!isDeadlineMs(deadlineUtcMs)) return { state: "refused", reason: "clock-invalid" };
@@ -159,6 +166,10 @@ export function checkQualifiedClock(
   if (bootDeadline === null || !Number.isFinite(bootDeadline)) {
     return { state: "refused", reason: "clock-invalid" };
   }
-  if (!(sample.bootTimeMs < bootDeadline)) return { state: "expired", deadlineUtcMs };
+  const bootNow = bootNowMs ?? sample.bootTimeMs;
+  if (!Number.isFinite(bootNow) || bootNow < 0) {
+    return { state: "refused", reason: "clock-invalid" };
+  }
+  if (!(bootNow < bootDeadline)) return { state: "expired", deadlineUtcMs };
   return { state: "valid" };
 }
