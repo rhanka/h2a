@@ -60,6 +60,7 @@ import { dirname, join } from "node:path";
 import { syncDirectory } from "../identity/durable.js";
 import type { ExclusionsLocationOptions } from "./exclusions.js";
 import type { NodeKeyOptions } from "./keyring.js";
+import { readRunnerLockOwner, resolveRunnerLockPath } from "./runner-lock.js";
 import { socketRuntimePath } from "../scoped-temp.mjs";
 
 export const REMOTE_RUNNER_RECORD_FILENAME = "remote-runner.json" as const;
@@ -145,7 +146,12 @@ function resolveConfigDir(options: RemoteRunnerRecordOptions): string {
 }
 
 export function remoteRunnerRecordPath(options: RemoteRunnerRecordOptions = {}): string {
-  return join(resolveConfigDir(options), REMOTE_RUNNER_RECORD_FILENAME);
+  return join(addressConfigDir(options), REMOTE_RUNNER_RECORD_FILENAME);
+}
+
+/** The config dir, resolved once for the record, the socket and the slot. */
+function addressConfigDir(options: RemoteRunnerRecordOptions): string {
+  return resolveConfigDir(options);
 }
 
 /**
@@ -246,6 +252,66 @@ export function prepareRemoteRunnerSocketDir(socketPath: string): { readonly ok:
   if (currentUid !== undefined && info.uid !== currentUid) {
     return { ok: false, reason: "socket-dir-not-owned" };
   }
+  return { ok: true };
+}
+
+/**
+ * THE SLOT IS `runner-lock.ts`, AND IT STAYS THE ONLY ONE (addendum Q1).
+ *
+ * The ruling first asked for a `flock` on `{configDir}/remote-runner.lock`. The
+ * architect rejected it: `runner-lock.ts` already publishes `{configDir}/.runner.lock`
+ * and `isRunnerAuthorityCurrent()` reads THAT record to decide
+ * `authority-runner-gone`, so a second lock could disagree with it and refuse
+ * the native authority of the worker that is actually serving.
+ *
+ * What a verb typed in another terminal needs is therefore not a lock but the
+ * answer to one question: does a LIVE process hold the slot? A record whose
+ * pid is gone is what a `SIGKILL`ed runner leaves behind, and no process can
+ * release a lock on a dead process's behalf, so it must read as free -- which
+ * is also what `RA-R4-14` requires of `down` and `status` after a crash.
+ */
+export function isRemoteRunnerSlotLive(options: RemoteRunnerRecordOptions = {}): boolean {
+  const owner = readRunnerLockOwner({
+    ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
+    ...(options.env !== undefined ? { env: options.env } : {})
+  });
+  if (owner === null) return false;
+  if (owner.pid === process.pid) return true;
+  try {
+    process.kill(owner.pid, 0);
+    return true;
+  } catch (err) {
+    // `EPERM` means the pid exists but belongs to another user; it is still
+    // alive, and a verb must not treat it as free.
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/**
+ * Run `act` only when no live runner owns the slot; otherwise refuse
+ * `runner-lock-held` WITHOUT touching anything, which is the addendum's
+ * wording and the reason `up` (a refused claim must not strip the shares of
+ * the runner that is serving) needs it too.
+ */
+export function cooperateRemoteRunnerSlot(
+  options: RemoteRunnerRecordOptions,
+  act: () => void
+): { readonly ok: true } | { readonly ok: false; readonly reason: "runner-lock-held"; readonly message: string } {
+  if (isRemoteRunnerSlotLive(options)) {
+    const owner = readRunnerLockOwner({
+      ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
+      ...(options.env !== undefined ? { env: options.env } : {})
+    });
+    return {
+      ok: false,
+      reason: "runner-lock-held",
+      message:
+        `runner-lock-held: a local runner already owns ${resolveRunnerLockPath({ configDir: addressConfigDir(options), env: options.env ?? process.env })}` +
+        (owner !== null ? ` (pid ${owner.pid} on ${owner.hostname})` : "") +
+        "; run `h2a remote down` first"
+    };
+  }
+  act();
   return { ok: true };
 }
 
