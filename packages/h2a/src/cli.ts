@@ -558,6 +558,7 @@ export function renderCliHelp(
           "  h2a remote off <session> [--root <path>]   (remote control: stop sharing a session from the site; exclusive legacy alias: --session <id>; needs H2A_REMOTE_CONTROL=1)",
           "  h2a remote on <session> --confirm on [--root <path>]   (remote control: share a session with the site; exclusive legacy alias: --session <id>; interactive terminal + typed confirmation required — site-side approval is the human boundary; needs H2A_REMOTE_CONTROL=1)",
           "  h2a remote kill [--root <path>]   (remote control: release remote leases, close the link, stop the agent and set the local kill flag; needs H2A_REMOTE_CONTROL=1)",
+          "  h2a remote reactivate [--root <path>] [--confirm reactivate]   (remote control: clear the local kill flag and resume serving; reports whether a kill was actually lifted; interactive terminal + typed confirmation required — site-side approval is the human boundary; needs H2A_REMOTE_CONTROL=1)",
           "  h2a remote revoke [--root <path>] [--confirm revoke]   (remote control: revoke the node key on the site then delete it locally; interactive terminal + typed confirmation required — site-side approval is the human boundary; needs H2A_REMOTE_CONTROL=1)"
         ]
       : []),
@@ -8925,7 +8926,12 @@ export function runCli(
             return 1;
           }
 
-          const result = runRemoteControlVerb(sub, {
+          // `off`/`on` await state the synchronous dispatcher cannot reach: the
+          // native inventory that names the exact identity, and the local
+          // cleanup acknowledgement. The binary already routes them through
+          // `runRemoteSessionVerb`; the in-process dispatcher must do the same,
+          // or it reports `async-required` instead of acting.
+          const result = await runRemoteControlVerbAsync(sub, {
             root: effectiveRoot,
             configDir: effectiveConfigDir,
             ...(options?.env !== undefined ? { env: options.env } : {}),
