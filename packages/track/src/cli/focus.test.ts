@@ -118,7 +118,9 @@ describe('track focus', () => {
     // v1 is selected by the ABSENCE of schemaVersion (U-19: track's dossier model carries no embedded evidence).
     expect('schemaVersion' in doc).toBe(false)
     expect(doc['title']).toBe(DECISION_TITLE)
-    expect(validateDecisionDossierForPresentation(doc).ok).toBe(true)
+    // The fixture predates the figure rule and is now figureless: it is a RECORDED decision, so it
+    // validates on the same side of the seal the CLI presented it from.
+    expect(validateDecisionDossierForPresentation(doc, { mode: 'history' }).ok).toBe(true)
     expect(readFileSync(eventsPath, 'utf8')).toBe(before)
   })
 
@@ -166,26 +168,36 @@ describe('track focus', () => {
     expect(validateDecisionDossierForPresentation(doc, { mode: 'history' }).ok).toBe(true)
   })
 
-  it('still refuses a recorded dossier whose diagram is invalid, in history mode', async () => {
-    // `history` suppresses a MISSING figure, never a malformed one: a diagram actually present is
-    // held to the same conformity gates as in authoring.
+  it('still refuses a recorded dossier whose diagram violates a semantic gate, in history mode', async () => {
+    // `history` suppresses a MISSING figure, never a bad one. This diagram is STRUCTURALLY valid
+    // (reference form: `sourceRef` + `renderComponent`, plus `alt`), so it passes the structural
+    // layer and reaches the semantic layer where `checkDecisionDossierDiagrams` applies: a first
+    // diagram placed after the question violates `diagram_placement`. The refusal therefore proves
+    // the conformity gate is still blocking in `history`, not merely that malformed structure is.
     const { decisionId } = seed(true)
     await runCli(['focus', decisionId, '--workspace', 'ws-1', '--baseline-commit', 'c1', '--format', 'json'], io(root))
     const doc = JSON.parse(out.join('')) as { sections: Record<string, unknown>[] }
     doc.sections.push({
       kind: 'diagram',
-      id: 'diag-broken',
-      targetRef: 'diag-broken',
-      // No `alt`, no `syntax`, no `source`, no `scene`: structurally invalid.
-      sourceRef: 'engram:diag-broken',
+      id: 'diag-late',
+      targetRef: 'diag-late',
+      sourceRef: 'engram:diag-late',
       renderComponent: 'GanttChart',
+      alt: 'A timeline of the two candidate dates.',
     })
     const history = validateDecisionDossierForPresentation(doc, { mode: 'history' })
     expect(history.ok).toBe(false)
+    if (history.ok) return
+    const codes = history.issues.map((issue) => issue.code)
+    // The structural layer accepted it: the only refusal is the semantic placement gate.
+    expect(codes).toContain('diagram_placement')
+    expect(codes).not.toContain('missing_figure_section')
   })
 
   it('missing --workspace → rc=2 + usage (workspace is REQUIRED, like the decision-id positional)', async () => {
-    const { decisionId } = seed()
+    // `seed(true)`: the store must be readable, otherwise the readability gate would refuse the
+    // dossier and mask the usage error this test pins (rc=1 instead of rc=2).
+    const { decisionId } = seed(true)
     const code = await runCli(['focus', decisionId, '--baseline-commit', 'c1'], io(root))
     expect(code).toBe(2)
     expect(err.join('')).toMatch(/focus/)
@@ -193,7 +205,8 @@ describe('track focus', () => {
   })
 
   it('missing decision-id → rc=2 + usage', async () => {
-    seed()
+    // `seed(true)` for the same reason: a readable store keeps the usage error the only failure.
+    seed(true)
     const code = await runCli(['focus', '--workspace', 'ws-1', '--baseline-commit', 'c1'], io(root))
     expect(code).toBe(2)
     expect(err.join('')).toMatch(/focus/)
@@ -211,7 +224,8 @@ describe('track focus', () => {
   })
 
   it('an unknown decision → rc=3 (DecisionNotFoundError, focus exit-code parity)', async () => {
-    seed()
+    // `seed(true)` so the store is readable: the not-found path is then the ONLY possible refusal.
+    seed(true)
     const code = await runCli(
       ['focus', 'no-such-decision', '--workspace', 'ws-1', '--baseline-commit', 'c1'],
       io(root),
