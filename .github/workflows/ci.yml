@@ -471,22 +471,7 @@ jobs:
           echo "H2A_TEST_STAGE_ROOT=$DIR" >> "$GITHUB_ENV"
           echo "H2A_TOOLCHAIN_CACHE_DIR=$HOME/.cache-tmp/h2a-test/toolchain-cache" >> "$GITHUB_ENV"
       - name: Create the live-key custody fixture root for npm test
-        # scripts/test-sandbox.mjs rewrites TMPDIR/HOME into the sandbox run root
-        # (sanitizeGuestEnv), so H2A_TEST_STAGE_ROOT above is never what the runtime gate
-        # sees: the live-key suites resolved FIXTURE_ROOT to null and their point-A cases
-        # were SKIPPED while the gate stayed green. The root lives under RUNNER_TEMP: it is
-        # writable by the runner user (unlike /run), unique per run, and outside every
-        # checkout, which is exactly what the custody boundary requires
-        # (assertNotInsideGitRepo, then assertExactDirMode on the 0700 leaf). The sandbox
-        # binds that same host path read-write before it remounts /run read-only
-        # (scripts/test-sandbox.mjs), because the host tree is bound read-only as a whole.
-        shell: bash
-        run: |
-          set -euo pipefail
-          ROOT="${RUNNER_TEMP:?RUNNER_TEMP must be set by the runner}/h2a-custody-fixtures"
-          mkdir -p -m 0700 "$ROOT"
-          chmod 0700 "$ROOT"
-          echo "H2A_CUSTODY_FIXTURE_ROOT=$ROOT" >> "$GITHUB_ENV"
+        uses: ./.github/actions/custody-fixture-root
       - run: npm test
         env:
           H2A_TEST_CI_M17_REPORT: ${{ github.workspace }}/tmp/m17-import/proof.json
@@ -617,6 +602,11 @@ jobs:
           echo "TEMP=$DIR" >> "$GITHUB_ENV"
           echo "H2A_TEST_STAGE_ROOT=$DIR" >> "$GITHUB_ENV"
           echo "H2A_TOOLCHAIN_CACHE_DIR=$HOME/.cache-tmp/h2a-test/toolchain-cache" >> "$GITHUB_ENV"
+      # The gate below re-enters the sandbox and runs the same custody suites as
+      # build-and-test, so this job needs the same root: without it the suites
+      # would be skipped here while the gate stayed green.
+      - name: Create the live-key custody fixture root for npm test
+        uses: ./.github/actions/custody-fixture-root
       - name: Verify npm test wiring independently
         run: node scripts/test-sandbox.mjs -- node --import ./packages/h2a/test/helpers/native-isolation.js --test packages/h2a/test/run-test-gates.test.js
       - name: Require both complete M17 qualifications
