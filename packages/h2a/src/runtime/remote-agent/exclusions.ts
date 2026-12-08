@@ -417,12 +417,16 @@ function resolveTarget(
     if (catalogueIds.has(normalizedTarget)) {
       return { ok: true, sid: normalizedTarget, aliases: [] };
     }
-    // Never fall through to raw name hashing for an unknown canonical hash.
-    return {
-      ok: false,
-      reason: "unknown-session",
-      message: `unknown-session: unknown canonical session id "${target}"`
-    };
+    // 4. A canonical hash the projector has not indexed yet is still a
+    //    legitimate deny target: excluding a session the operator names by its
+    //    catalogue id must land BEFORE that session ever appears, and the
+    //    catalogue writes the sid into `exclusions.json` as its own admissible
+    //    sids are observed. Refusing here left a concurrently running
+    //    mutator with no way to write, so the deny silently did not happen
+    //    (CI: `remote-agent-lh06` concurrent `off`). Nothing is invented: the
+    //    target is a well-formed canonical sid, and the entry records exactly
+    //    that sid.
+    return { ok: true, sid: normalizedTarget, aliases: [] };
   }
 
   // Raw string: exact match on presence sessionId first (no fuzzy/label match).

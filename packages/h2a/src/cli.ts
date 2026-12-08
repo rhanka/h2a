@@ -215,6 +215,7 @@ import {
   setRemoteControlKillFlag,
   type RemoteControlRunnerStart
 } from "./runtime/remote-agent/service.js";
+import { type RemoteNativeInventoryReader } from "./runtime/remote-agent/catalogue-watch.js";
 import {
   startRemoteUpInProcess,
   stopRemoteUpRunnerForCli
@@ -450,8 +451,11 @@ export interface H2ACliOptions {
    *
    * NEVER `process.argv[1]`: inside a test that value is the TEST FILE, so a
    * worker spawned from it re-runs the suite that spawned it, forever. The
-   * production default resolves the CLI next to this module; this option is how
-   * a test that drives `runCli` in-process names the real entry.
+   * DEFAULT is `resolveRunnerWorkerEntry()`, which searches from this module's
+   * own installed location -- `dist/bin.js` / `dist/bin-heavy.js` beside
+   * `dist/cli.js` -- so a caller that passes nothing gets the same entry an
+   * installed CLI would exec, built or not. This option is only for a caller
+   * whose CLI lives somewhere that search cannot reach.
    */
   readonly runnerWorkerEntry?: string;
   /** Machine identity seam for subcontractor CLI fixtures. */
@@ -3027,6 +3031,12 @@ export async function runRemoteSessionVerb(
     env?: Readonly<Record<string, string | undefined>>;
     /** RULING H2A-RA §1: every remote verb is handed the keyring directory. */
     configDir?: string;
+    /**
+     * Native inventory the identity step reads. Production omits it and the
+     * service falls back to the in-process reader; the seam exists so a caller
+     * without a native host can still drive `on` end to end.
+     */
+    readNativeInventory?: RemoteNativeInventoryReader;
   }
 ): Promise<number> {
   const tokens = argv.slice(2);
@@ -3075,6 +3085,9 @@ export async function runRemoteSessionVerb(
     configDir: options?.configDir ?? resolveNodeKeyDir({ env: effectiveEnv }),
     env: effectiveEnv,
     ...(confirm !== undefined ? { confirm } : {}),
+    ...(options?.readNativeInventory !== undefined
+      ? { readNativeInventory: options.readNativeInventory }
+      : {}),
     session: target!
   });
   if (!result.ok) {
@@ -9044,7 +9057,14 @@ export function runCli(
                     root: cliRoot,
                     configDir: cliConfigDir,
                     env: cliEnv,
-                    reason: sub
+                    reason: sub,
+                    // The slot was read moments ago by `up`, in THIS process:
+                    // it is this CLI's own hand-off, not a runner the operator
+                    // left serving. `down`/`kill` must still deliver the stop,
+                    // but the store belongs to the hand-off's state, so it is
+                    // this caller's state that gets committed -- the shares and
+                    // the serving latch are not a waiting CLI's to retire.
+                    ...(runnerSlot.pending !== null ? { commitLocalStateOnly: true } : {})
                   },
                   sub === "kill"
                     ? () => ({ killFlagFile: setRemoteControlKillFlag(cliRoot) })

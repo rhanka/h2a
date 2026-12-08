@@ -43,6 +43,20 @@ export interface StopDetachedRunnerOptions extends RemoteRunnerRecordOptions {
   readonly timeoutMs?: number;
   /** The signal the bounded fallback sends. */
   readonly fallbackSignal?: NodeJS.Signals;
+  /**
+   * Commit ONLY this caller's own durable state, then ask the runner to stop.
+   *
+   * `down` and `kill` typed in another terminal own the store and must retire it
+   * here: they purge the shares AND close the serving latch. The in-process path
+   * is not that caller. The CLI spawns its worker and waits for its verdict, so
+   * the child owns the store while the parent is merely waiting: purging the
+   * opt-ins from the parent strips the session the worker is about to serve,
+   * and closing the latch in the parent makes the worker see a store nobody
+   * opened. Measured on this branch: a worker spawned that way opened its socket
+   * and refused every `term.opened`. The stop is still delivered over the
+   * socket; the durable retirement stays where the operator actually typed it.
+   */
+  readonly commitLocalStateOnly?: boolean;
 }
 
 export interface StopDetachedRunnerResult {
@@ -100,6 +114,11 @@ export async function stopDetachedRunner(
   // unacknowledged revoke. Without it, a socket bound somewhere this client
   // does not look made `down` answer `stopped: false` while the runner kept
   // serving -- the one hole a verb named `down` may not have.
+  //
+  // A caller that asked for its OWN state only is not the store's owner: it
+  // never retired the authority in STEP 2 either, so it must not close a latch
+  // the real `down` did not close (see `commitLocalStateOnly`).
+  if (options.commitLocalStateOnly === true) return outcome;
   try {
     disableRemoteControlServing(options.root);
   } catch {
@@ -119,14 +138,23 @@ async function stopDetachedRunnerOrReport(
   // STEP 2 -- shares and authority. Fail-closed either way: both functions
   // return their failures rather than throwing, and the authority removal is the
   // native invalidation the host re-reads per effect.
-  const purged = revokeAllShareOptIns({
-    ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
-    ...(options.env !== undefined ? { env: options.env } : {})
-  });
-  invalidateRunnerAuthority({
-    ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
-    ...(options.env !== undefined ? { env: options.env } : {})
-  });
+  //
+  // A caller that owns only its own state skips this entirely, for the reason
+  // written on `commitLocalStateOnly`: it did not own the store, and retiring
+  // it from a parent that is waiting on its own child is how the session the
+  // child serves disappears between the spawn and the socket.
+  const purged = options.commitLocalStateOnly === true
+    ? { ok: true as const, revoked: 0 }
+    : revokeAllShareOptIns({
+        ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
+        ...(options.env !== undefined ? { env: options.env } : {})
+      });
+  if (options.commitLocalStateOnly !== true) {
+    invalidateRunnerAuthority({
+      ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
+      ...(options.env !== undefined ? { env: options.env } : {})
+    });
+  }
 
   const base = {
     ...(committed.killFlagFile !== undefined ? { killFlagFile: committed.killFlagFile } : {}),

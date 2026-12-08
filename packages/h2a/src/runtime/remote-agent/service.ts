@@ -47,6 +47,8 @@ import {
   type RemoteNativeInventory,
   type RemoteNativeInventoryReader
 } from "./catalogue-watch.js";
+import { isInternalCompanionNativeId } from "./catalogue.js";
+import { isCanonicalCatalogueSid } from "./wire-ids.js";
 
 export const REMOTE_CONTROL_VERBS = [
   "enrol",
@@ -377,7 +379,13 @@ export async function resolveNativeShareIdentity(
   | { readonly ok: true; readonly sid: string; readonly generation: string; readonly incarnation: string }
   | { readonly ok: false; readonly reason: string; readonly message: string }
 > {
+  // Companions are internal: never admissible, never listed, never shared. A
+  // raw `*.h2a` name and the canonical sid of its digest are the same refusal,
+  // so the anonymous case below cannot answer for one of them.
   const { nativeCatalogueSid, isCanonicalCatalogueSid } = await import("./wire-ids.js");
+  if (isInternalCompanionNativeId(session ?? "")) {
+    return { ok: false, reason: "unknown-session", message: `unknown-session: "${session ?? ""}" is not an admissible session` };
+  }
   const sid =
     session !== undefined && isCanonicalCatalogueSid(session) ? session : nativeCatalogueSid(session ?? "");
   let inventory: RemoteNativeInventory;
@@ -414,6 +422,26 @@ async function remoteOff(
   if (sid === undefined) {
     return { ok: false, verb: "off", reason: "invalid-session", message: "h2a remote off: invalid-session" };
   }
+  // `off` addresses an OPT-IN, and only a canonical catalogue sid names one.
+  // A raw native name would be hashed into a different sid and revoke
+  // something nobody shared, so it is refused here rather than resolved. A
+  // companion name is refused for what it is, like everywhere else.
+  if (isInternalCompanionNativeId(sid)) {
+    return {
+      ok: false,
+      verb: "off",
+      reason: "unknown-session",
+      message: `h2a remote off: unknown-session: "${sid}" is not an admissible session`
+    };
+  }
+  if (!isCanonicalCatalogueSid(sid)) {
+    return {
+      ok: false,
+      verb: "off",
+      reason: "invalid-session",
+      message: "h2a remote off: invalid-session: the opt-in target must be a canonical catalogue sid"
+    };
+  }
   const result = await revokeSessionShare({
     root: options.root,
     ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
@@ -432,21 +460,25 @@ async function remoteOff(
     return { ok: false, verb: "off", reason: result.reason, message: `h2a remote off: ${result.message}` };
   }
   if (!result.acked) {
-    // BRIEF r4 §6.3: the deny is committed, the cleanup is not confirmed. The
-    // marker is the deny the NEXT operation meets, so a lost channel cannot
-    // keep serving even if the agent never answers.
-    try {
-      disableRemoteControlServing(options.root);
-    } catch (err) {
-      return {
-        ok: false,
-        verb: "off",
-        reason: "share-allowlist-unavailable",
-        message: `h2a remote off: the revocation committed but the fail-closed marker could not be written (${
-          err instanceof Error ? err.message : String(err)
-        })`
-      };
-    }
+    // BRIEF r4 §6.3: the deny is committed, the cleanup is not confirmed. No
+    // agent answers the signal -- no runner is up for this root, which is the
+    // ordinary case for a workstation nobody is serving -- so the deny itself
+    // is what enforces: the opt-in entry and its channels are gone, the next
+    // `on` reads the gate again, and `exclusions.json` carries the deny.
+    // Latching the runner closed here would make the NEXT `on` refuse with
+    // `serving-disabled` for a share the operator could still legitimately
+    // take, and only a fresh interactive `up` could clear it. The latch is
+    // written by the failure below, where nothing else is left to enforce.
+    return {
+      ok: true,
+      verb: "off",
+      state: "ok",
+      sessionId: result.sessionId ?? sid,
+      entryRemoved: result.entryRemoved,
+      acked: false,
+      ackWaitMs: result.ackWaitMs,
+      enforcement: "committed-cleanup-unconfirmed"
+    };
   }
   return {
     ok: true,
@@ -456,7 +488,7 @@ async function remoteOff(
     entryRemoved: result.entryRemoved,
     acked: result.acked,
     ackWaitMs: result.ackWaitMs,
-    enforcement: result.acked ? "committed" : "committed-cleanup-unconfirmed"
+    enforcement: "committed"
   };
 }
 

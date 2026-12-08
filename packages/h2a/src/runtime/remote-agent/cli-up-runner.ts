@@ -159,7 +159,13 @@ export function startRemoteUpRunnerForCli(options: CliUpRunnerOptions): RemoteCo
     contract: options.contract,
     catalogue: options.catalogueSource,
     terminalConsumer: effects.terminalConsumer as TrunkTerminalConsumer,
-    runnerAuthority: effects.runnerAuthority
+    runnerAuthority: effects.runnerAuthority,
+    // `off` typed in another terminal revokes the opt-in and then waits for
+    // THIS runner to confirm the local closure. The bridge is what knows the
+    // channels, so the runner answers through it -- without it the verb ends
+    // `committed-cleanup-unconfirmed` and latches the workstation closed for a
+    // cleanup that in fact happened.
+    ...(effects.bridge !== undefined ? { terminalBridge: effects.bridge } : {})
   });
   // REVUE DELTA PR #691 B.4: the slot is published BEFORE the link opens. A
   // runner whose client is still null reads its gate through

@@ -18,6 +18,7 @@ import {
   TerminalOutputAssembler
 } from "./terminal-output.js";
 import type { TerminalChannelCloseReason, TerminalInputModule } from "./terminal-input.js";
+import type { ShareRevocationController } from "./share-revocation.js";
 import type {
   TrunkChannelContext,
   TrunkLinkTerminationCause,
@@ -106,11 +107,36 @@ export interface TerminalBridgeOptions {
   readonly coalesceMs?: number;
   readonly onAudit?: (event: TerminalBridgeAuditEvent) => void;
   readonly input?: TerminalInputModule;
+  /**
+   * The agent's own closure, asked before a channel opens and told about every
+   * one that does.
+   *
+   * The opt-in store is the authorization, but an `off` typed in another
+   * terminal removes that entry and then waits for THIS agent to acknowledge the
+   * local cleanup. Until `createShareRevocationController` ran inside the
+   * running agent, no production path ever answered, so every `off` against a
+   * live worker ended `committed-cleanup-unconfirmed` and latched the
+   * workstation closed -- the refusal the lh* suites read as "the session is
+   * gone". The bridge is the one place that knows both the `sid` of a channel
+   * and whether it is open, so it is where the closure lands.
+   */
+  readonly shareRevocation?: Pick<ShareRevocationController, "gateTerm" | "revokeLocal">;
 }
 
 export interface TerminalBridge extends TrunkTerminalConsumer {
   readonly rangeIndex: CoalescedRangeIndex;
   activeChannelCount(): number;
+  /**
+   * Apply this agent's own closure for `sid`: abort its channels the way an
+   * exclusion does (`err(excluded)` plus `term.close` when one was opened) and
+   * answer the channels it closed. `createShareRevocationController` is the
+   * caller; nothing else may close channels behind the bridge's back.
+   */
+  revokeLocal(sid: string): readonly number[];
+  /** The channels currently open for `sid`, for the closure record. */
+  openChannels(sid: string): readonly number[];
+  /** The `sid`s this agent serves: those with at least one open channel. */
+  servedSids(): readonly string[];
   dispose(): void;
 }
 
@@ -239,6 +265,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
   const coalesceMs = options.coalesceMs ?? TERMINAL_OUTPUT_COALESCE_MS;
   const onAudit = options.onAudit;
   const input = options.input;
+  const shareRevocation = options.shareRevocation;
 
   const channels = new Map<number, ChannelState>();
   let disposed = false;
@@ -825,12 +852,51 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       return channels.size;
     },
 
+    /**
+     * The agent's own closure (`h2a remote off` from another terminal): release
+     * nothing native here -- the store is already revoked -- but stop the
+     * channels so output ends where the acknowledgement says it does.
+     */
+    revokeLocal(sid: string): readonly number[] {
+      const closed: number[] = [];
+      for (const chState of [...channels.values()]) {
+        if (chState.closed || chState.sid !== sid) continue;
+        abortChannelWithErr(chState, "excluded", false, chState.openedSent);
+        closed.push(chState.ch);
+      }
+      return closed;
+    },
+
+    openChannels(sid: string): readonly number[] {
+      const open: number[] = [];
+      for (const chState of channels.values()) {
+        if (chState.closed || chState.sid !== sid) continue;
+        open.push(chState.ch);
+      }
+      return open;
+    },
+
+    servedSids(): readonly string[] {
+      const served = new Set<string>();
+      for (const chState of channels.values()) {
+        if (!chState.closed) served.add(chState.sid);
+      }
+      return [...served];
+    },
+
     onOpen(open: TermOpen, ctx: TrunkChannelContext) {
       if (disposed) {
         return { ok: false, code: "host-unavailable", retryable: false };
       }
       if (open.mode !== "observe" && open.mode !== "control") {
         return { ok: false, code: "invalid-open", retryable: false };
+      }
+      // A share this agent already closed refuses every later channel, even one
+      // the peer opens after the `off`: the store removal alone would let a
+      // frame in flight reopen what the operator just stopped sharing.
+      const gate = shareRevocation?.gateTerm(open.sid, "term.open");
+      if (gate !== undefined && !gate.allowed) {
+        return { ok: false, code: gate.reason, retryable: false };
       }
       if (open.afterSeq !== null && !isSafeNonNegInt(open.afterSeq)) {
         return { ok: false, code: "invalid-open", retryable: false };
