@@ -549,9 +549,10 @@ test('T2.5a: SessionRegistry.touchAsync succeeds in < 50 ms while .mutation.lock
   assert.equal(typeof sessions.openAsync, 'function', 'SessionRegistry.openAsync must exist');
   assert.equal(typeof sessions.touchAsync, 'function', 'SessionRegistry.touchAsync must exist');
 
-  // PR-05: synchronous reservation of sessionId before first await rejects concurrent duplicate.
+  // PR-05: synchronous reservation of sessionId before first await rejects a concurrent
+  // duplicate from ANOTHER instance (a same-instance retry now re-writes its own row).
   const open1 = sessions.openAsync({ instance: 'claude:t25a', sessionId: 'sess:dup-check' });
-  await assert.rejects(() => sessions.openAsync({ instance: 'claude:t25a', sessionId: 'sess:dup-check' }), /already open/);
+  await assert.rejects(() => sessions.openAsync({ instance: 'codex:other', sessionId: 'sess:dup-check' }), /already open/);
   await open1;
 
   // Measure an uncontended control touchAsync on the same runner before locking .mutation.lock.

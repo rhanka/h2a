@@ -147,6 +147,19 @@ export function openCentralAttachment(
     sharedStore: store,
     ...(participant ? { participant } : {}),
     centralAttachment: true,
+    // The agent's own process identity (pid + start-time, conv-guard epoch),
+    // captured in the shim: this serve loop runs in the CENTRAL process, so a
+    // presence opened here must name the shim pid, never the central's.
+    ...(context.shimProcessIdentity !== undefined &&
+    Number.isSafeInteger(context.shimProcessIdentity.pid) &&
+    (context.shimProcessIdentity.pid as number) > 0
+      ? {
+          agentPid: context.shimProcessIdentity.pid as number,
+          ...(Number.isSafeInteger(context.shimProcessIdentity.startTime)
+            ? { agentStartTime: context.shimProcessIdentity.startTime as number }
+            : {})
+        }
+      : {}),
     // Enforce reclaim-only once an identity was actually established on a prior
     // generation. If the previous central died before identity_ready landed,
     // participants.attach() still rebaselines ownership via context.resume while

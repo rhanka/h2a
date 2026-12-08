@@ -1147,6 +1147,8 @@ export {
   appendConductorClaim,
   listConductorClaims,
   activeConductorClaims,
+  reassertHeldConductorClaim,
+  CLAIM_CONFLICT_CODE,
   recommendConductorLaunch,
   conductorLaunchCheck,
   recordSpawnRequest,

@@ -132,6 +132,9 @@ const BAIT_MIRRORED_AT = "2099-01-01T00:00:00.000Z"; // forged freshness claim
 // qualifies is the SENDER's), so the mirror plan withholds it instead of carrying
 // a foreign epoch into the reader's liveness decision.
 const BAIT_BOOT_ID = "11111111-2222-3333-4444-555555555555";
+// A sender's process start-time (conv-guard epoch) for BAIT_PID: sender-local
+// provenance like the pid itself, withheld for the same reason.
+const BAIT_START_TIME = 987654321;
 // NESTED bait. `isInterests` (`session.ts`) is a two-field spot-check that does
 // NOT reject extra keys, so this whole object is a well-formed `interests` as far
 // as `isH2ASession` and therefore `writePresence` are concerned. While
@@ -190,6 +193,7 @@ function baitedSession(overrides = {}) {
     instance: INSTANCE,
     host: "claude",
     pid: BAIT_PID,
+    startTime: BAIT_START_TIME,
     startedAt: new Date(NOW - 3_600_000).toISOString(),
     heartbeatAt: new Date(NOW - 2_000).toISOString(),
     state: "live",

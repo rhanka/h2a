@@ -9,6 +9,7 @@ import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { listPresence, runMcpStdio, writePresence, deletePresence } from '../dist/index.js';
 import { listRecipientHints, rememberRecipient } from '../dist/runtime/local-files/recipient-hints.js';
+import { resolveLocalWorkspace } from '../dist/runtime/identity/workspace-id.js';
 import { SessionRegistry } from '../dist/runtime/mcp/sessions.js';
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -116,7 +117,15 @@ for (const [operation, code, once] of [['readHistory', 'EIO', true], ['renameSyn
       assert.ok((await rpc('initialize', {})).result);
       restore(t);
       await delay(60);
-      assert.deepEqual(listRecipientHints(root), [{ instance, name: 'hint-peer' }], 'later heartbeat recovers diagnostic history');
+      // Heartbeat-written hints carry the session's workspace binding (attribution
+      // feature), so the recovered history holds the enriched record alongside
+      // the seeded legacy one — still exactly these records, nothing more.
+      const enriched = { instance, name: 'hint-peer', workspace: { id: resolveLocalWorkspace(root).id } };
+      const expectedHints = operation === 'readHistory'
+        ? [{ instance, name: 'hint-peer' }, enriched]
+        : [enriched];
+      const byBytes = list => list.map(hint => JSON.stringify(hint)).sort();
+      assert.deepEqual(byBytes(listRecipientHints(root)), byBytes(expectedHints), 'later heartbeat recovers diagnostic history');
       // EOF cleanup must work under the same history fault as well.
       fault(t, root, operation, code);
       stdin.end();
