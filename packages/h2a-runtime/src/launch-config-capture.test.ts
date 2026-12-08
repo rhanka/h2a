@@ -49,7 +49,7 @@ function enrollManaged(extra: Partial<Parameters<typeof captureLaunchConfig>[0]>
   captureLaunchConfig(
     {
       id: "session-a",
-      argv: ["--resume", "3f2a3c9e-0000-4000-8000-000000000001", "--remote-control", "bridge-a"],
+      remoteControlName: "bridge-a",
       env: { [MEMORY_MAX_ENV]: "4294967296" },
       path: regPath,
       ...extra,
@@ -59,7 +59,7 @@ function enrollManaged(extra: Partial<Parameters<typeof captureLaunchConfig>[0]>
 
 function entryAt(id = "session-a"): RegistryEntry {
   const read = loadRegistry(regPath);
-  if (read.state !== "known") throw new Error(`registry ${read.state}`);
+  if (read.state !== "ok") throw new Error(`registry ${read.state}`);
   const found = read.entries.find((e) => e.id === id);
   if (!found) throw new Error(`no entry ${id}`);
   return found;
@@ -91,7 +91,7 @@ describe("AUTO6 — capture and replay of the remote-control name and the explic
       },
       regPath,
     );
-    captureLaunchConfig({ id: "session-a", argv: [], env: {}, path: regPath });
+    captureLaunchConfig({ id: "session-a", env: {}, path: regPath });
     const entry = entryAt();
     expect(entry.remoteControlName).toBeNull();
     expect(entry.memoryMaxBytes).toBeNull();
@@ -147,7 +147,7 @@ describe("AUTO6 — capture and replay of the remote-control name and the explic
       },
       regPath,
     );
-    captureLaunchConfig({ id: "session-a", argv: [], env: {}, path: regPath });
+    captureLaunchConfig({ id: "session-a", env: {}, path: regPath });
     expect(replayLaunchConfig(readLaunchConfig(entryAt()))).toEqual({
       state: "verified-absent",
       remoteControlName: null,
@@ -189,7 +189,7 @@ describe("AUTO6 — capture and replay of the remote-control name and the explic
     expect(readLaunchConfig(entryAt()).state).toBe("unknown-legacy");
     captureLaunchConfig({
       id: "session-a",
-      argv: ["--remote-control", "bridge-b"],
+      remoteControlName: "bridge-b",
       env: { [MEMORY_MAX_ENV]: "2048" },
       path: regPath,
     });
@@ -214,7 +214,6 @@ describe("AUTO6 — capture and replay of the remote-control name and the explic
     );
     captureLaunchConfig({
       id: "session-a",
-      argv: ["--resume", "3f2a3c9e-0000-4000-8000-000000000001"],
       env: {},
       optedOut: true,
       path: regPath,
@@ -250,6 +249,7 @@ describe("AUTO6 — capture and replay of the remote-control name and the explic
             sessionClass: "human",
             enrolledAt: new Date().toISOString(),
             lastSeenAt: new Date().toISOString(),
+            launchConfigCapturedAt: new Date().toISOString(),
             remoteControlName: 42,
           },
         ],
@@ -257,7 +257,7 @@ describe("AUTO6 — capture and replay of the remote-control name and the explic
       "utf8",
     );
     expect(() =>
-      captureLaunchConfig({ id: "session-a", argv: [], env: {}, path: regPath }),
+      captureLaunchConfig({ id: "session-a", env: {}, path: regPath }),
     ).toThrow(/remoteControlName/);
   });
 });

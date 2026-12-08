@@ -328,6 +328,27 @@ export type RegistryEntry = {
    * paths); absent on legacy rows, where the older rules keep their force.
    */
   bootId?: string;
+  /**
+   * TRI-STATE launch-configuration capture (`launch-config-capture.ts`), and
+   * the reason every field below is `| null` as well as optional:
+   * `launchConfigCapturedAt === undefined` means no capture record exists
+   * (`unknown-legacy` — a session predating capture), `null` means a managed
+   * launch recorded its argv/env and the value was NOT there
+   * (`verified-absent`), and a value means `verified-present`. An absent field
+   * is NEVER read as verified absence: the whole point is that a legacy row
+   * must not silently lose the name or the cap it was really launched with.
+   */
+
+  /** Pinned Claude `--remote-control <name>` captured at launch. */
+  remoteControlName?: string | null;
+  /**
+   * Explicit `H2A_NATIVE_SESSION_MEMORY_MAX` byte override, captured from the
+   * launch env byte-for-byte. Policy-derived caps need no record here — the
+   * host record already carries the policy (`native-terminal/host.ts`).
+   */
+  memoryMaxBytes?: number | null;
+  /** ISO timestamp of the capture; its presence is what distinguishes the tri-state. */
+  launchConfigCapturedAt?: string;
 };
 
 export type RegistryRestorePolicy = "auto" | "manual";
@@ -1237,7 +1258,16 @@ function isRegistryEntry(raw: unknown): raw is RegistryEntry {
       (typeof e.restorePolicyRevision === "number" &&
         Number.isInteger(e.restorePolicyRevision) &&
         e.restorePolicyRevision >= 0)) &&
-    (e.stopIntent === undefined || isOwnerStopIntent(e.stopIntent))
+    (e.stopIntent === undefined || isOwnerStopIntent(e.stopIntent)) &&
+    (e.remoteControlName === undefined ||
+      e.remoteControlName === null ||
+      typeof e.remoteControlName === "string") &&
+    (e.memoryMaxBytes === undefined ||
+      e.memoryMaxBytes === null ||
+      (typeof e.memoryMaxBytes === "number" &&
+        Number.isSafeInteger(e.memoryMaxBytes) &&
+        e.memoryMaxBytes > 0)) &&
+    (e.launchConfigCapturedAt === undefined || typeof e.launchConfigCapturedAt === "string")
   );
 }
 
@@ -1482,6 +1512,35 @@ export function enroll(
   return withRegistryLock(path, (entries) => {
     const entry = applyEnroll(entries, input);
     return { entries, result: entry };
+  });
+}
+
+/**
+ * Rewrite ONE row through a pure mapper, under the registry lock.
+ *
+ * The mapper's result is re-validated by `isRegistryEntry` BEFORE anything is
+ * written: a row that cannot be read coherently (a field carrying a value the
+ * shape forbids) must make the mutation FAIL, never be "repaired" by
+ * overwriting the fields the caller could not interpret. Returns false when no
+ * row with that id exists, so a caller never mistakes a missing row for a
+ * successful capture.
+ */
+export function updateRegistryEntry(
+  id: string,
+  path: string,
+  map: (entry: RegistryEntry) => RegistryEntry,
+): boolean {
+  return withRegistryLock(path, (entries) => {
+    const index = entries.findIndex((entry) => entry.id === id);
+    if (index < 0) return { entries, result: false, save: false };
+    const next = map(entries[index]!);
+    if (!isRegistryEntry(next)) {
+      throw new Error(
+        `registry row ${id} cannot be updated: the result does not validate as a RegistryEntry`,
+      );
+    }
+    entries[index] = next;
+    return { entries, result: true };
   });
 }
 

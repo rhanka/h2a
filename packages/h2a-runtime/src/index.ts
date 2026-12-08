@@ -327,6 +327,12 @@ import {
   type ThrottleInfo,
 } from "./registry.js";
 import {
+  captureLaunchConfig,
+  MEMORY_MAX_ENV as CAPTURED_MEMORY_MAX_ENV,
+  readLaunchConfig,
+  replayLaunchConfig,
+} from "./launch-config-capture.js";
+import {
   auditSessionLeaseFleet,
   countLiveSessionLeases,
   SessionLeaseStore,
@@ -2631,13 +2637,31 @@ export async function prepareNativeRestart(
       session.name,
     );
     const useBare = resolveClaudeBare(session.profile, session.bare);
+    // J1 — replay what the launch actually carried. A `verified-present` pin
+    // wins over the session name; `verified-absent` (an explicit
+    // `--no-remote-control`) emits no flag; `unknown-legacy` keeps the I0
+    // default (label ?? id). The cap is re-emitted only from a
+    // `verified-present` byte value.
+    const replay = replayLaunchConfig({
+      state: session.launchConfigState ?? "unknown-legacy",
+      remoteControlName: session.remoteControlName,
+      memoryMaxBytes: session.memoryMaxBytes,
+    });
+    if (replay.state === "verified-present" && replay.remoteControlName !== null) {
+      Object.assign(process.env, replay.env);
+    }
+    const remoteControlName =
+      replay.state === "verified-absent"
+        ? undefined
+        : (replay.state === "verified-present"
+            ? (replay.remoteControlName ?? session.label ?? session.id)
+            : (session.label ?? session.id));
     return {
       command: localCliCommand(session.profile),
       args: session.convId
         ? localResumeArgs(session.profile, session.convId, {
             bare: useBare,
-            // RC1: label ?? id — never the host session name.
-            remoteControlName: session.label ?? session.id,
+            ...(remoteControlName !== undefined ? { remoteControlName } : {}),
           })
         : localStartArgs(session.profile, { bare: useBare }),
       gatewayEnvironment: captureAnthropicGatewayEnvironment(),
@@ -6805,6 +6829,22 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           // ARCH.md §1 L3.1: ONLY a successful explicit human named Resume rearms `auto`.
           rearmRestorePolicy: sessionClass === "human",
         });
+        // J1 — capture the name and the explicit cap this launch really used.
+        // A manual relaunch is also the upgrade path of an `unknown-legacy`
+        // row: the capture reads the argv/env just spawned, so the session
+        // becomes verified for the next time (§2.3). Best-effort by design: a
+        // capture failure must never fail a launch that already started.
+        try {
+          captureLaunchConfig({
+            id: resumeSlug,
+            ...(remoteControlName !== undefined ? { remoteControlName } : {}),
+            env: process.env,
+            optedOut: remoteControlChoice?.on === false,
+            path: resolveRegistryPath(),
+          });
+        } catch {
+          // No capture recorded; the row keeps its previous tri-state.
+        }
         process.stderr.write(
           `[h2a] resumed local session ${resumeSlug} (${profile} resume${entry.convId ? ` ${entry.convId}` : ""} in ${entry.cwd})\n`,
         );
@@ -9949,6 +9989,20 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               ? { gatewayProvenance: entry.gatewayProvenance }
               : {}),
             ...(entry.bare !== undefined ? { bare: entry.bare } : {}),
+            // J1 — the tri-state travels as DATA: a legacy row carries no
+            // state and keeps the I0 default in `prepareNativeRestart`.
+            ...(() => {
+              const captured = readLaunchConfig(entry);
+              return {
+                launchConfigState: captured.state,
+                ...(captured.remoteControlName !== undefined
+                  ? { remoteControlName: captured.remoteControlName }
+                  : {}),
+                ...(captured.memoryMaxBytes !== undefined
+                  ? { memoryMaxBytes: captured.memoryMaxBytes }
+                  : {}),
+              };
+            })(),
           }),
         );
         const currentSession =
@@ -12961,6 +13015,9 @@ export function projectAgentsForH2a(): ReturnType<typeof projectRemoteAgents> {
 
 export { projectStatusForH2a };
 export { loadRegistry as readTempAuditRegistry } from "./registry.js";
+
+/** J1 — tri-state launch-configuration capture (name + explicit cap). */
+export * from "./launch-config-capture.js";
 
 export { NativeTerminalClient } from "./native-terminal/client.js";
 export {
