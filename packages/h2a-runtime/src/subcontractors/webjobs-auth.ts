@@ -18,20 +18,42 @@ export interface WebjobSignedRequestV1 { payload: WebjobEnvelopeV1; signatureBas
 
 const sha256 = (input: string) => createHash("sha256").update(input, "utf8").digest();
 const hex = (input: string) => sha256(input).toString("hex");
+/** `operatorKeyId`: `sha256` over the raw SPKI DER bytes, exactly as grants.ts computes it. */
+const keyIdOf = (spki: string) => createHash("sha256").update(Buffer.from(spki, "hex")).digest("hex");
 
-/** Canonical SPKI DER as hex. A private key is reduced to its public half, so an
- * enrolled `publicKeyPem` and the signer's `privateKeyPem` agree byte for byte. */
+/**
+ * Canonical SPKI DER as hex. A private key is reduced to its public half, so an
+ * enrolled `publicKeyPem` and the signer's `privateKeyPem` agree byte for byte.
+ * `export` returns a `Uint8Array`, whose own `toString` ignores an encoding, so
+ * the bytes are wrapped in a `Buffer` before hex encoding.
+ */
 export function spkiDerHex(pem: string): string {
-  return createPublicKey(pem).export({ type: "spki", format: "der" }).toString("hex");
+  return Buffer.from(createPublicKey(pem).export({ type: "spki", format: "der" })).toString("hex");
 }
 
-/** QA-3: `agentUuid` is RFC 4122 v4-shaped over the SPKI, `keyId` a 32-hex digest. */
+/**
+ * QA-3: `agentUuid` is RFC 4122 v4-shaped over the SPKI. `keyId` is the grants'
+ * own identifier (`operatorKeyId`, i.e. the full `sha256(SPKI DER)`), not a
+ * web-job-local digest: the increment-6 door and the increment-5 lock must name
+ * the same key, or a forged `reporterKeyId` could satisfy another instance's grant.
+ */
 export function deriveWebjobSigner(pem: string): WebjobSigner {
   const spki = spkiDerHex(pem);
   const digest = hex(`h2a:webjob-agent:v1:${spki}`);
   const variant = ((Number.parseInt(digest[16]!, 16) & 0x3) | 0x8).toString(16);
   const agentUuid = `${digest.slice(0, 8)}-${digest.slice(8, 12)}-4${digest.slice(13, 16)}-${variant}${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
-  return { agentUuid, keyId: hex(`h2a:webjob-key:v1:${spki}`).slice(0, 32), privateKeyPem: pem };
+  return { agentUuid, keyId: keyIdOf(spki), privateKeyPem: pem };
+}
+
+/** The `(agentUuid, keyId)` pair enrolment derives for one instance, keyId alone. */
+export function enrolledKeyIds(enrollments: readonly Enrollment[]): ReadonlyMap<string, string> {
+  const map = new Map<string, string>();
+  for (const enrollment of enrollments)
+    for (const pem of enrollment.publicKeys) {
+      const signer = deriveWebjobSigner(pem);
+      map.set(signer.agentUuid, signer.keyId);
+    }
+  return map;
 }
 
 /** Read-time `agentUuid` -> `instance` map; the journal never stores an instance name. */

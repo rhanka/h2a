@@ -15,7 +15,9 @@ export const STALE_RUN_MS = 30 * 60_000, STALE_QUEUE_MS = 2 * 3_600_000;
 export const PANE_RETENTION_MS = 30 * 60_000, PANE_TERMINAL_ROWS = 8;
 
 /** `isAlive` undefined means the reader cannot probe, so it claims no stale verdict. */
-export interface FoldOptions { nowMs: number; bootId: string; isAlive?: (proc: ProcessIdentity) => boolean; clockMs?: number }
+export interface FoldOptions { nowMs: number; bootId: string; isAlive?: (proc: ProcessIdentity) => boolean; clockMs?: number
+  /* The enrolled key of an `agentUuid`; the write path refuses an unenrolled reporter pair. */
+  keyOwner?: (agentUuid: string) => string | undefined }
 export interface TombstoneRecord { v: 1; event: "tombstone"; jobId: string; scopedKey: string; regHash: string;
   source: ExternalJobSource; reporterUuid: string; authScope: WebjobGrantScope; lastSeq: number;
   state: ExternalJobState; outcome?: ExternalJobOutcome; exitCode?: number; expiresAt: string }

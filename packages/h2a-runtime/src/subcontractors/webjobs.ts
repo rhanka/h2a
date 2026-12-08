@@ -3,18 +3,20 @@
  * capacity gate in front of the append (DELTA r2 §3.3, r3 §2.2/§5.2, r4 §2.2).
  * The read side lives in `webjobs-fold.ts`.
  */
-import { appendLine, createJournal, mutationEvent, readJournal, recoverTail, registerHash, scopedKeyFor } from "./webjobs-journal.js";
+import { appendLine, createJournal, mutationEvent, readJournal, recoverTail, registerHash, scopedKeyFor, syncAll,
+  withJournalLock } from "./webjobs-journal.js";
 import { admitWrite, compactJournal, lineBytes, replayTombstone } from "./webjobs-compact.js";
 import type { CompactDeps } from "./webjobs-compact.js";
 import { foldWebjobs, isActive, keyInWindow } from "./webjobs-fold.js";
 import type { FoldOptions, ProjectionSnapshot } from "./webjobs-fold.js";
-import { jobIdFor, mapExitCode, serializeStale, serializeWebjobEvent } from "./webjobs-schema.js";
+import { assertReporterKey, jobIdFor, mapExitCode, serializeStale, serializeWebjobEvent } from "./webjobs-schema.js";
 import type { ExternalJobRecord, ExternalJobState, WebjobCode, WebjobMutation } from "./webjobs-schema.js";
 
 export * from "./webjobs-schema.js";
 export * from "./webjobs-compact.js";
 export * from "./webjobs-fold.js";
-export { appendLine, createJournal, mutationEvent, parseJournal, readJournal, recoverTail, registerHash, scopedKeyFor, webjobPaths } from "./webjobs-journal.js";
+export { appendLine, createJournal, mutationEvent, parseJournal, readJournal, recoverTail, registerHash, scopedKeyFor,
+  syncAll, webjobPaths, withJournalLock } from "./webjobs-journal.js";
 
 export interface WebjobResult { code: WebjobCode; jobId?: string; state?: ExternalJobState; deduped?: boolean }
 
@@ -49,24 +51,42 @@ function transition(record: ExternalJobRecord, mutation: WebjobMutation): 0 | 1 
 
 /** Append one validated line through the creation, tail-recovery and sync barrier. */
 function write(root: string, nowMs: number, line: string): 0 | 1 {
-  createJournal(root, nowMs);
-  recoverTail(root);
+  if (createJournal(root, nowMs).code !== 0) return 1;
+  if (recoverTail(root).code !== 0) return 1;
   return appendLine(root, line);
 }
 
-/** Replay matrix (r3 §2.2, r4 §2.2(1)) for one already-authorized mutation. */
+/**
+ * The whole write transaction under `webjobs.jsonl.lock` (r3 §1.2). Every step
+ * below re-reads or rewrites the journal, so none of it may run unlocked: two
+ * concurrent `enqueue`s could otherwise both see `size === 0`, both write a
+ * watermark, and lose an acknowledged line to a concurrent `ftruncate`.
+ * `deps.keyOwner` names the key of the instance a reporter claims to be.
+ */
 export function commitWebjob(root: string, mutation: WebjobMutation, deps: FoldOptions): WebjobResult {
+  /* The lock is taken first, outside the barrier: a lock we cannot take is a `75`. */
+  if (createJournal(root, deps.nowMs).code !== 0) return { code: 1 };
+  return withJournalLock(root, true, () => commitLocked(root, mutation, deps)) ?? { code: 75 };
+}
+
+/** Replay matrix (r3 §2.2, r4 §2.2(1)) for one already-authorized mutation. */
+function commitLocked(root: string, mutation: WebjobMutation, deps: FoldOptions): WebjobResult {
   const scopedKey = scopedKeyFor(mutation.reporterUuid, mutation.key), jobId = jobIdFor(scopedKey);
   /* r3 §5.2(2): `effectiveNowMs` never rewinds, so a wall-clock rollback cannot rewind `at`. */
   const wallMs = deps.clockMs ?? deps.nowMs;
   const nowMs = Math.max(wallMs, foldWebjobs(root, { ...deps, nowMs: wallMs }).watermarkMs), at = new Date(nowMs).toISOString();
-  const serialized = serializeWebjobEvent(mutationEvent(mutation, { scopedKey, jobId, at }));
+  const candidate = mutationEvent(mutation, { scopedKey, jobId, at });
+  /* P0: a registration may only report as the instance its own key belongs to. */
+  if (!assertReporterKey(candidate, agentUuid => deps.keyOwner?.(agentUuid))) return { code: 64 };
+  const serialized = serializeWebjobEvent(candidate);
   if (!serialized.ok) return { code: serialized.code };
   /* An unsafe journal is an I/O fault, not an empty one: never fold it as "no records". */
   if (readJournal(root).unsafe) return { code: 1 };
   const folded = foldWebjobs(root, { ...deps, nowMs });
   /* r3 §5.2(1): inline compaction first, then `75` if non-reserved capacity is still gone. */
   const capacity = admitWrite(root, folded, mutation.kind, lineBytes(serialized.line), { nowMs, bootId: deps.bootId }, foldWebjobs);
+  /* r4 §3.1(2): the compaction `rename` is only durable once the barrier has run. */
+  if (capacity === 75) return { code: syncAll(root) === 0 ? 75 : 1 };
   if (capacity !== 0) return { code: capacity };
   const target = folded.records.get(jobId);
   /* r4 §16 Step 1: reporter affinity is judged before state, so resolve the raw key first. */

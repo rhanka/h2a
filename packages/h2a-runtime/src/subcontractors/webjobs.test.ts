@@ -6,7 +6,7 @@
  *
  * Every fixture here is fictitious: this repository is public.
  */
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { generateKeyPairSync } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,7 +37,9 @@ import {
   type ProcessIdentity,
   type WebjobMutation,
 } from "./webjobs.js";
-import { canonicalJson, deriveWebjobSigner, enrollmentMap, grantAllows, signWebjobRequest, verifyWebjobRequest, webjobGrantScope } from "./webjobs-auth.js";
+import { canonicalJson, deriveWebjobSigner, enrolledKeyIds, enrollmentMap, grantAllows, signWebjobRequest,
+  verifyWebjobRequest, webjobGrantScope } from "./webjobs-auth.js";
+import { operatorKeyId } from "../../../h2a/src/runtime/identity/operator-grant.js";
 
 /* Scratch dir inside the package (never /tmp, never an overlay). */
 const SCRATCH_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", ".test-scratch", "webjobs");
@@ -45,9 +47,7 @@ const SCRATCH_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", ".test-
 const BOOT = "11111111-2222-4333-8444-555555555555";
 const OTHER_BOOT = "99999999-8888-4777-8666-555555555555";
 const CONDUCTOR = "aaaaaaaa-1111-4111-8111-111111111111";
-const REPORTER = "bbbbbbbb-2222-4222-8222-222222222222";
 const STRANGER = "cccccccc-3333-4333-8333-333333333333";
-const KEY_ID = "operator:fixture01";
 const T0 = Date.parse("2027-03-01T00:00:00.000Z");
 const PROC: ProcessIdentity = { bootId: BOOT, pid: 48_000, pidStartTime: "91000" };
 
@@ -63,6 +63,10 @@ const pemPair = () => {
 const PRIMARY = pemPair(), SECONDARY = pemPair();
 const PRIVATE_PEM = PRIMARY.privateKey, PUBLIC_PEM = PRIMARY.publicKey;
 const OTHER_PRIVATE_PEM = SECONDARY.privateKey, OTHER_PUBLIC_PEM = SECONDARY.publicKey;
+/* The enrolled reporter key: the grants keyId of the fixture primary key, and
+ * the SPKI-derived identity that key may report as (P0: they are one pair). */
+const KEY_ID = operatorKeyId(PUBLIC_PEM);
+const REPORTER = deriveWebjobSigner(PUBLIC_PEM).agentUuid;
 /* A fresh CSPRNG-shaped key per fixture: `EPOCH_MS-UUID_V4`, first 13 digits are the epoch. */
 const key = (offset = 0) => `${T0 + offset}-0f3c1a2b-4d5e-4f60-8a7b-9c0d1e2f3a4b`;
 const scoped = (uuid: string, value: string) => scopedKeyFor(uuid, value);
@@ -85,9 +89,14 @@ function enqueue(overrides: Partial<WebjobMutation> = {}): WebjobMutation {
   };
 }
 
-/* The commit stamps the logical fixture instant, never the runner's wall clock. */
+/*
+ * The commit stamps the logical fixture instant, never the runner's wall clock.
+ * `keyOwner` is the enrolment table: the reporter pair a caller may claim.
+ */
+const ENROLLED = [{ instance: "carbon", publicKeys: [PUBLIC_PEM] }];
+const keyOwner = (agentUuid: string) => enrolledKeyIds(ENROLLED).get(agentUuid);
 const commit = (mutation: WebjobMutation, nowMs: number) =>
-  commitWebjob(root, mutation, { nowMs, clockMs: nowMs, bootId: BOOT });
+  commitWebjob(root, mutation, { nowMs, clockMs: nowMs, bootId: BOOT, keyOwner });
 
 /*
  * QA-2 max-bound fixture: §2.1 maximum for every field, every optional field
@@ -101,13 +110,13 @@ const MAX_PROC: ProcessIdentity = { bootId: MAX_BOOT, pid: 4_194_304, pidStartTi
 const MAX_SCOPED = scoped(REPORTER, key()), MAX_JOB = jobIdFor(MAX_SCOPED), MAX_AT = at(T0);
 const MAX_REG = {
   v: 1 as const, scopedKey: MAX_SCOPED, jobId: MAX_JOB, regHash: "f".repeat(64), at: MAX_AT, monoMs: T0,
-  conductorUuid: CONDUCTOR, reporterUuid: REPORTER, reporterKeyId: "k".repeat(64),
+  conductorUuid: CONDUCTOR, reporterUuid: REPORTER, reporterKeyId: KEY_ID,
   authScope: `webjob.report:${REPORTER}` as const, model: "chatgpt-6.2-xhigh" as const,
   label: "chatgpt-review" as const, order: "999999.9999", proc: MAX_PROC,
 };
 /* The max-bound record a `snapshot` wraps: every field present, every optional one set. */
 const MAX_RECORD = { jobId: MAX_JOB, scopedKey: MAX_SCOPED, regHash: "f".repeat(64), source: "web-queue" as const,
-  conductorUuid: CONDUCTOR, reporterUuid: REPORTER, reporterKeyId: "k".repeat(64), authScope: `webjob.report:${REPORTER}` as const,
+  conductorUuid: CONDUCTOR, reporterUuid: REPORTER, reporterKeyId: KEY_ID, authScope: `webjob.report:${REPORTER}` as const,
   queue: "chatgpt-6.2-xhigh" as const, model: "chatgpt-6.2-xhigh" as const, label: "chatgpt-review" as const, order: "999999.9999",
   state: "no-browser" as const, staleReason: "silence-timeout" as const, outcome: "no-browser" as const, exitCode: 255,
   proc: MAX_PROC, lastSeq: 1_000_000, enqueuedAt: MAX_AT, startedAt: MAX_AT, lastSeenAt: MAX_AT, endedAt: MAX_AT,
@@ -612,10 +621,11 @@ describe("increment 5: canonical envelope (QA-3 §1.2)", () => {
 });
 
 describe("increment 5: SPKI identity and enrollment (QA-3)", () => {
-  it("should derive a v4-shaped agentUuid and a 32-hex keyId from one SPKI", () => {
+  it("should derive a v4-shaped agentUuid and the grants keyId from one SPKI", () => {
     const first = deriveWebjobSigner(PRIVATE_PEM);
     expect(first.agentUuid).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-    expect(first.keyId).toMatch(/^[0-9a-f]{32}$/);
+    /* `keyId` must be the grants' own identifier, or the door and the lock name two keys. */
+    expect(first.keyId).toBe(operatorKeyId(PUBLIC_PEM));
     /* Deterministic for one key, and a different key yields a different identity. */
     expect(deriveWebjobSigner(PRIVATE_PEM)).toEqual(first);
     const other = deriveWebjobSigner(OTHER_PRIVATE_PEM);
@@ -634,6 +644,42 @@ describe("increment 5: SPKI identity and enrollment (QA-3)", () => {
     expect(map.get(deriveWebjobSigner(PUBLIC_PEM).agentUuid)).toBe("carbon");
     expect(map.get(deriveWebjobSigner(OTHER_PUBLIC_PEM).agentUuid)).toBe("carbon");
     expect(map.get(STRANGER)).toBeUndefined();
+  });
+});
+
+describe("increment 5: reporter attribution cannot be forged", () => {
+  /*
+   * P0 from the review: `reporterKeyId` was a free-form string compared to
+   * nothing, so an instance enrolled under one key could journal the exact
+   * `keyId` shape of another instance's grant and forge its report. The journal
+   * now refuses any pair that is not the one enrolment derives.
+   */
+  const CAROL_KEY_ID = operatorKeyId(OTHER_PUBLIC_PEM);
+
+  it("should refuse a reporterKeyId that does not belong to the reporter", () => {
+    /* Mallory reports as herself but stamps Carol's grant keyId onto the record. */
+    const forged = commit(enqueue({ reporterUuid: REPORTER, reporterKeyId: CAROL_KEY_ID }), T0);
+    expect(forged).toEqual({ code: 64 });
+    /* And nothing is journaled for it: the watermarked journal holds no event line. */
+    const lines = journalText().split("\n").filter(Boolean);
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0]!)).toMatchObject({ event: "watermark" });
+  });
+
+  it("should refuse an event whose reporter pair is coherent but not enrolled", () => {
+    /* Coherent by construction with another instance's keyId, yet not enrolled here. */
+    const enrolled = { instance: "carbon", publicKeys: [PUBLIC_PEM] };
+    expect(enrolledKeyIds([enrolled]).has(REPORTER)).toBe(true);
+    const stray = operatorKeyId(SECONDARY.publicKey);
+    expect(commit(enqueue({ reporterKeyId: stray }), T0).code).toBe(64);
+    expect(commit(enqueue({ reporterKeyId: operatorKeyId(PUBLIC_PEM) }), T0).code).toBe(0);
+  });
+
+  it("should record the pair enrolment derives, field for field", () => {
+    expect(commit(enqueue({ reporterKeyId: operatorKeyId(PUBLIC_PEM) }), T0).code).toBe(0);
+    const record = foldWebjobs(root, { nowMs: T0, ...alive }).records.get(jobIdFor(scoped(REPORTER, key())))!;
+    expect(record.reporterUuid).toBe(REPORTER);
+    expect(record.reporterKeyId).toBe(operatorKeyId(PUBLIC_PEM));
   });
 });
 
