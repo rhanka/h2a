@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { listModelProfilesByProvider } from "@sentropic/llm-mesh";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   VIBE_GATEWAY_CATALOGUE,
@@ -20,21 +21,31 @@ afterEach(() => {
 const scratch = () => root;
 
 describe("vibe gateway lane (red-first)", () => {
-  it("maps vibe aliases onto the gateway catalogue", () => {
-    expect(resolveVibeGatewayModel("glm-5.3")).toBe("zai-glm-5-3");
-    expect(resolveVibeGatewayModel("mistral-large-4")).toBe("mistral-large-4");
-    expect(resolveVibeGatewayModel("mistral-medium-3.5")).toBe("mistral-medium-3.5");
-    expect(resolveVibeGatewayModel(undefined)).toBeUndefined();
-    expect(VIBE_GATEWAY_CATALOGUE).toContain("zai-glm-5-3");
+  it("derives its catalogue from the installed llm-mesh mistral provider", () => {
+    const installed = listModelProfilesByProvider("mistral").map((profile) => profile.modelId);
+    expect([...VIBE_GATEWAY_CATALOGUE]).toEqual(installed);
+    expect(VIBE_GATEWAY_CATALOGUE).toContain("deepseek-v4-1-flash-1017");
+    expect(VIBE_GATEWAY_CATALOGUE).toContain("zai-glm-5-3-flash");
   });
 
-  it("refuses a model the gateway catalogue lacks with a typed error", () => {
-    try {
-      resolveVibeGatewayModel("deepseek-4.1-flash");
-      expect.unreachable("deepseek must be refused on the gateway lane");
-    } catch (error) {
-      expect((error as { code?: string }).code).toBe("vibe-gateway-model-unsupported");
-      expect(String((error as Error).message)).toMatch(/gateway catalogue/i);
+  it("maps vibe aliases onto the gateway catalogue", () => {
+    expect(resolveVibeGatewayModel("glm-5.3")).toBe("zai-glm-5-3");
+    expect(resolveVibeGatewayModel("glm-5.3-flash")).toBe("zai-glm-5-3-flash");
+    expect(resolveVibeGatewayModel("deepseek-4.1-flash")).toBe("deepseek-v4-1-flash-1017");
+    expect(resolveVibeGatewayModel("deepseek-v4-1-flash-1017")).toBe("deepseek-v4-1-flash-1017");
+    expect(resolveVibeGatewayModel("mistral-large-4")).toBe("mistral-large-4");
+    expect(resolveVibeGatewayModel(undefined)).toBeUndefined();
+  });
+
+  it("refuses a model the installed catalogue lacks with a typed error", () => {
+    for (const absent of ["gpt-5.6-sol", "claude-opus-5", "mistral-tiny-1999"]) {
+      try {
+        resolveVibeGatewayModel(absent);
+        expect.unreachable(`${absent} must be refused on the gateway lane`);
+      } catch (error) {
+        expect((error as { code?: string }).code).toBe("vibe-gateway-model-unsupported");
+        expect(String((error as Error).message)).toMatch(/catalogue/i);
+      }
     }
   });
 
@@ -56,6 +67,7 @@ describe("vibe gateway lane (red-first)", () => {
     expect(body).not.toMatch(/api\.mistral\.ai/);
     expect(body).not.toMatch(/sk-/);
     expect((body.match(/\[\[providers\]\]/g) ?? []).length).toBe(1);
+    expect((body.match(/\[\[models\]\]/g) ?? []).length).toBe(VIBE_GATEWAY_CATALOGUE.length);
     expect(home.tokenEnvName).toBe(VIBE_GATEWAY_TOKEN_ENV);
   });
 });
