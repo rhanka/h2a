@@ -752,3 +752,33 @@ describe("increment 5: root-bound signature and grants", () => {
     expect(grantAllows([], undefined)).toBe(false);
   });
 });
+
+describe("increment 4: a snapshot never bypasses validation", () => {
+  /*
+   * P1 from the review: `snapshot` was accepted on shape alone (`record` had to be
+   * "an object"), and the fold trusted it, so one appended line could install a
+   * record whose `state` was not in the union and make a job vanish. A snapshot is
+   * now held to the same closed key set and the same typed rules as every event.
+   */
+  const line = (snapshot: unknown) => JSON.stringify(snapshot);
+
+  it("should reject a snapshot with an unknown key inside the record", () => {
+    const smuggled = { ...MAX_FIXTURES.snapshot, record: { ...MAX_RECORD, injected: "x" } };
+    expect(parseWebjobEvent(smuggled)).toEqual({ ok: false, code: 64 });
+  });
+
+  it("should reject a snapshot whose state is outside the union", () => {
+    for (const state of ["deleted", "RUNNING", "", 42, null]) {
+      const corrupt = { ...MAX_FIXTURES.snapshot, record: { ...MAX_RECORD, state } };
+      expect(parseWebjobEvent(corrupt), String(state)).toEqual({ ok: false, code: 64 });
+    }
+  });
+
+  it("should fold no record from a snapshot it refuses", () => {
+    expect(commit(enqueue(), T0).code).toBe(0);
+    const before = foldWebjobs(root, { nowMs: T0, ...alive }).records.size;
+    const corrupt = { ...MAX_FIXTURES.snapshot, record: { ...MAX_RECORD, state: "deleted" } };
+    appendLine(root, line(corrupt));
+    expect(foldWebjobs(root, { nowMs: T0, ...alive }).records.size).toBe(before);
+  });
+});
