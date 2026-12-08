@@ -9,6 +9,10 @@
  * echo a rejected value (r2 §2.3 zero-echo rule). The flag surface lives in
  * `webjobs-cli-verbs.ts` so the door stays readable on its own.
  */
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
+import type { Stats } from "node:fs";
+
 import { deriveWebjobSigner, enrolledKeyIds, signWebjobRequest, verifyWebjobRequest } from
   "@sentropic/h2a-runtime/subcontractors/webjobs-auth";
 import type { WebjobSignedRequestV1 } from "@sentropic/h2a-runtime/subcontractors/webjobs-auth";
@@ -17,6 +21,7 @@ import { commitWebjob, foldWebjobs } from "@sentropic/h2a-runtime/subcontractors
 import type { ExternalJobRecord, ProcessIdentity } from "@sentropic/h2a-runtime/subcontractors/webjobs";
 
 import { createLocalStore } from "../local-files/store.js";
+import { localStorePaths } from "../local-files/paths.js";
 import { readGrants, subcontractorPaths } from "./grants.js";
 import { Refusal, mutationFor, parseVerb, primitiveArgs } from "./webjobs-cli-verbs.js";
 
@@ -32,6 +37,8 @@ export interface WebjobCliDeps {
   isAlive?: (proc: ProcessIdentity) => boolean;
   /** Resolve the top-level pid to its immutable identity (increment 7 supersedes the default). */
   procIdentity?: (pid: number) => ProcessIdentity | undefined;
+  /** The UID the enrollment files must belong to; the process's own unless a test says otherwise. */
+  ownerUid?: () => number;
 }
 
 interface Streams {
@@ -56,6 +63,25 @@ export function procIdentityOf(bootId: string, pid: number): ProcessIdentity | u
  */
 function requireEofStdin(stdin: WebjobCliDeps["stdin"]): void {
   if (stdin !== undefined && stdin.read() !== null) throw new Refusal(64, "stdin is not at EOF");
+}
+
+/**
+ * QA-3 §3 same-UID gate: enrolment is only proof of ownership if nobody else
+ * could have written it. The registry the door reads must belong to this uid and
+ * be closed to group and world, because the store creates it `0775`/`0664` and
+ * any other account could then append a key that reads as "enrolled" for an
+ * instance that is not the caller's.
+ */
+function requireOwnedRegistry(root: string, ownerUid: () => number): void {
+  const uid = ownerUid();
+  const registry = localStorePaths(root).registry;
+  for (const path of [registry, join(registry, "instances.jsonl"), join(registry, "keys.jsonl")]) {
+    let info: Stats | undefined;
+    try { info = lstatSync(path, { throwIfNoEntry: false }); } catch { throw new Refusal(65, "the enrollment registry is unreadable"); }
+    /* An absent file carries no enrollment, so it can smuggle none. */
+    if (info === undefined) continue;
+    if (info.uid !== uid || (info.mode & 0o077) !== 0) throw new Refusal(77, "the enrollment registry is not this uid's own");
+  }
 }
 
 /**
@@ -106,6 +132,8 @@ function dispatch(root: string, argv: readonly string[], streams: Streams, deps:
   const { verb, values } = parseVerb(argv);
   const session = deps.resolveSigner();
   if (session === undefined) throw new Refusal(77, "no live session signs this call");
+  /* The enrollment is only evidence if this uid owns it (QA-3 §3). */
+  requireOwnedRegistry(root, deps.ownerUid ?? (() => process.getuid?.() ?? -1));
   const store = createLocalStore({ root, initialize: false });
   const enrolled = store.listInstanceKeys(session.instance);
   if (enrolled.length === 0) throw new Refusal(77, "this instance has no enrolled key");
