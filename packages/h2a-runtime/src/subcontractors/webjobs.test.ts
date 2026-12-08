@@ -22,6 +22,7 @@ import {
   STALE_QUEUE_MS,
   STALE_RUN_MS,
   admit,
+  appendLine,
   commitWebjob,
   compactWebjobs,
   foldWebjobs,
@@ -190,14 +191,54 @@ describe("increment 1: the 1536-byte line ceiling", () => {
    * variant, each serialized with its trailing newline. The ceiling under test
    * is MAX_EVENT_BYTES, never a transcribed byte count.
    */
-  it("should serialize every one of the 9 variants under the ceiling", () => {
+  /*
+   * Three properties, asserted separately so none can mask another: the closed
+   * validator accepts each variant, the writer's own serialized line is under the
+   * ceiling, and the ceiling itself refuses a line pushed past it. Measuring
+   * `JSON.stringify(event)` for the bound (as this test used to) proved only that
+   * JSON round-trips; the bound must be read off `serializeWebjobEvent`'s line.
+   */
+  it("should accept every one of the 9 variants through the closed validator", () => {
     for (const [variant, event] of Object.entries(MAX_FIXTURES)) {
-      const serialized = serializeWebjobEvent(event);
-      expect(serialized.ok).toBe(true);
-      expect(Buffer.byteLength(`${JSON.stringify(event)}\n`, "utf8")).toBeLessThanOrEqual(MAX_EVENT_BYTES);
-      expect(variant).toBe(event.event);
+      expect(parseWebjobEvent(event), variant).toEqual({ ok: true, event });
     }
     expect(Object.keys(MAX_FIXTURES)).toHaveLength(9);
+  });
+
+  it("should keep every serialized write line under the ceiling", () => {
+    for (const [variant, event] of Object.entries(MAX_FIXTURES)) {
+      const serialized = serializeWebjobEvent(event);
+      expect(serialized.ok, variant).toBe(true);
+      /* The bound is measured on the line the writer would persist, newline included. */
+      const line = (serialized as { ok: true; line: string }).line;
+      expect(Buffer.byteLength(`${line}\n`, "utf8"), variant).toBeLessThanOrEqual(MAX_EVENT_BYTES);
+    }
+  });
+
+  it("should refuse a long line at the write seam, whatever its provenance", () => {
+    /*
+     * Every bounded field of a legal event tops out at 1105 bytes here, so the
+     * ceiling is not reachable through a valid event — it is the guard on the write
+     * path. `appendLine` is that seam: a line over MAX_EVENT_BYTES must not land,
+     * while one at the ceiling does. The old test padded with an unknown key and
+     * measured the allowlist instead.
+     */
+    expect(commit(enqueue(), T0).code).toBe(0);
+    const before = journalText();
+    expect(appendLine(root, `{"pad":"${"x".repeat(MAX_EVENT_BYTES)}"}`)).toBe(1);
+    expect(journalText()).toBe(before);
+    /* A line that fits is written: the refusal above is about size, not about JSON. */
+    expect(appendLine(root, JSON.stringify(MAX_FIXTURES.watermark))).toBe(0);
+    expect(journalText()).not.toBe(before);
+    expect(Buffer.byteLength(`${JSON.stringify(MAX_FIXTURES.snapshot)}\n`, "utf8")).toBeLessThanOrEqual(MAX_EVENT_BYTES);
+  });
+
+  it("should refuse an oversized derivation before it reaches the journal", () => {
+    expect(commit(enqueue(), T0).code).toBe(0);
+    const before = journalText();
+    const oversized = { ...enqueue({ key: key() }), pad: "x".repeat(MAX_EVENT_BYTES) };
+    expect(serializeWebjobEvent(oversized)).toEqual({ ok: false, code: 64 });
+    expect(journalText()).toBe(before);
   });
 
   it("should fit `end` and `stale` inside the 512-byte terminal reserve", () => {

@@ -11,7 +11,7 @@ import { closeSync, constants, fchmodSync, fdatasyncSync, fstatSync, fsyncSync, 
   readSync, statSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { watermarkEvent } from "./webjobs-schema.js";
+import { MAX_EVENT_BYTES, watermarkEvent } from "./webjobs-schema.js";
 
 /** `code: 1` means a sync failed, so the caller must not acknowledge the mutation. */
 export interface SyncOutcome { code: 0 | 1 }
@@ -141,6 +141,8 @@ export function recoverTail(root: string): SyncOutcome & { recovered: boolean } 
 
 /** Append one pre-validated line, then run the durability barrier. */
 export function appendLine(root: string, line: string): 0 | 1 {
+  /* The ceiling is re-checked at the seam: no caller path may exceed one line. */
+  if (Buffer.byteLength(`${line}\n`, "utf8") > MAX_EVENT_BYTES) return 1;
   try {
     const fd = openSync(webjobPaths(root).journal, constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW, 0o600);
     try { writeSync(fd, `${line}\n`); fdatasyncSync(fd); } finally { closeSync(fd); }
