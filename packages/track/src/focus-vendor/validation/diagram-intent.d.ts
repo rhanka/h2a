@@ -60,6 +60,7 @@ export type DiagramIntentResult = {
     readonly ok: false;
     readonly issues: readonly ValidationIssue[];
 };
+export declare const DIAGRAM_INTENT_HELP: string;
 export declare const fnv1a64Hex: (input: string) => string;
 export declare const hasArchi2Records: (section: DiagramNode) => boolean;
 export declare const validateDiagramIntent: (section: DiagramNode, path: string, options?: {

@@ -30,45 +30,46 @@ export const decisionDossierFixture: DecisionDossierDocument = {
       id: "diag-flow",
       targetRef: "diag-flow",
       syntax: "mermaid",
-      source: "flowchart LR\n  track --> focus --> render",
+      source:
+        '%% sentropic:diagram-intent {"contract":"engram-diagram-intents-1","justification":"Chaîne de rendu track vers focus puis surface, des étapes sans composant applicatif.","purpose":"process-flow"}\nflowchart LR\n  track --> focus --> render',
       alt: "Read track, build FocusDocument, render to a surface.",
       scene: {
         documentId: "document:diag-flow",
         schemaVersion: { major: 1, minor: 1 },
         revision: 0,
-        profileRefs: ["generic@2"],
+        profileRefs: ["process@1"],
         entities: {
           "entity:track": {
             id: "entity:track",
-            profile: "generic@2",
-            type: "component",
+            profile: "process@1",
+            type: "step",
             attributes: { name: { kind: "text", value: "Read track" } },
           },
           "entity:focus": {
             id: "entity:focus",
-            profile: "generic@2",
-            type: "component",
+            profile: "process@1",
+            type: "step",
             attributes: { name: { kind: "text", value: "Build FocusDocument" } },
           },
           "entity:render": {
             id: "entity:render",
-            profile: "generic@2",
-            type: "component",
+            profile: "process@1",
+            type: "step",
             attributes: { name: { kind: "text", value: "Render to a surface" } },
           },
         },
         relations: {
           "relation:track.focus": {
             id: "relation:track.focus",
-            profile: "generic@2",
-            type: "association",
+            profile: "process@1",
+            type: "sequence",
             endpoints: [{ role: "from", target: "entity:track" }, { role: "to", target: "entity:focus" }],
             attributes: { label: { kind: "text", value: "track" } },
           },
           "relation:focus.render": {
             id: "relation:focus.render",
-            profile: "generic@2",
-            type: "association",
+            profile: "process@1",
+            type: "sequence",
             endpoints: [{ role: "from", target: "entity:focus" }, { role: "to", target: "entity:render" }],
             attributes: { label: { kind: "text", value: "focus" } },
           },
@@ -76,7 +77,17 @@ export const decisionDossierFixture: DecisionDossierDocument = {
         ports: {},
         typeDefinitions: {},
         resources: {},
-        extensions: [],
+        extensions: [
+          {
+            namespace: "sentropic:diagram-intent",
+            schemaVersion: "1",
+            scope: { kind: "document" },
+            validation: "validated",
+            contentHash: "fnv1a64:d13dc45635c8aebc",
+            source:
+              JSON.stringify({ contract: "engram-diagram-intents-1", justification: "Chaîne de rendu track vers focus puis surface, des étapes sans composant applicatif.", purpose: "process-flow" }),
+          },
+        ],
       },
     },
     {

@@ -19,7 +19,7 @@
  */
 import { validateDecisionDossierReadability } from "./readability.js";
 import { checkEvidence } from './evidence.js';
-import { hasArchi2Records, validateDiagramIntent } from "./diagram-intent.js";
+import { validateDiagramIntent } from "./diagram-intent.js";
 export { PROSE_LIMITS, READABILITY_LIMITS, READABILITY_BUDGETS, validateDecisionDossierReadability } from "./readability.js";
 export { DIAGRAM_INTENTS, DIAGRAM_INTENT_CONTRACT, DIAGRAM_INTENT_NAMESPACE, fnv1a64Hex, hasArchi2Records, validateDiagramIntent } from "./diagram-intent.js";
 /** Stable schema ID of the published DecisionDossierDocument asset. */
@@ -550,13 +550,15 @@ const checkDecisionDossierDiagrams = (sections, issues) => {
     }
 };
 const checkDiagramIntents = (sections, issues) => {
-    // Pre-L4 boundary (no advisory build flag): require intent immediately on any archi@2 scene
-    // and strictly validate any declared intent on all scenes; flipping non-archi@2 sections to
-    // requireIntent: true waits for L3–L4 (ds >= 0.22.x + template and parity-fixture migration).
+    // R6: every diagram section of a decision dossier or a report must route itself by declaring
+    // its purpose. Without it a process drawn as an architecture diagram escapes every diagram-type
+    // check, so the intent is required from the first diagram, archi@2 or not. A reference diagram
+    // (sourceRef + renderComponent) carries no source in the dossier: it is drawn by its host from an
+    // external document, so there is nowhere to declare the purpose and R6 leaves it to the host.
     sections.forEach((section, index) => {
-        if (section.kind !== "diagram")
+        if (section.kind !== "diagram" || section.sourceRef !== undefined)
             return;
-        const intent = validateDiagramIntent(section, `$.sections[${index}]`, { requireIntent: hasArchi2Records(section) });
+        const intent = validateDiagramIntent(section, `$.sections[${index}]`, { requireIntent: true });
         if (!intent.ok)
             issues.push(...intent.issues);
     });

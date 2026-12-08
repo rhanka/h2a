@@ -41,11 +41,12 @@ describe("R6 diagram-intent router and JCS/fnv1a64 verification", () => {
       sceneSection("process@1", "step", []),
       sceneSection("generic@2", "node", []),
     ]) expect(validateDiagramIntent(bad, "$.sections[0]")).toMatchObject({ ok: false, issues: [{ code: "archi_intent_invalid" }] });
-    // Through checkFocusArtifact: archi@2 without intent is always refused; pre-L4 non-archi@2 without intent stays accepted until L4 template/ds migration; read-only structure validation preserves published dossiers.
-    const archiNoIntent = sceneSection("archi@2", "component", []);
-    expect(checkFocusArtifact({ ...accessibleDossierFixture, sections: [archiNoIntent, ...accessibleDossierFixture.sections] })).toMatchObject({ ok: false, issues: [{ code: "archi_intent_invalid" }] });
-    expect(validateDecisionDossierStructure({ ...accessibleDossierFixture, sections: [archiNoIntent, ...accessibleDossierFixture.sections] }).ok).toBe(true);
-    expect(checkFocusArtifact({ ...accessibleDossierFixture, sections: [sceneSection("process@1", "step", []), ...accessibleDossierFixture.sections] }).ok).toBe(true);
+    // Through checkFocusArtifact: the intent is required on every diagram section, archi@2 or not;
+    // read-only structure validation preserves already published dossiers.
+    for (const noIntent of [sceneSection("archi@2", "component", []), sceneSection("process@1", "step", []), sceneSection("generic@2", "node", [])]) {
+      expect(checkFocusArtifact({ ...accessibleDossierFixture, sections: [noIntent, ...accessibleDossierFixture.sections] })).toMatchObject({ ok: false, issues: [{ code: "archi_intent_invalid" }] });
+      expect(validateDecisionDossierStructure({ ...accessibleDossierFixture, sections: [noIntent, ...accessibleDossierFixture.sections] }).ok).toBe(true);
+    }
   });
   it("refuses archi@2 records inside a non-architecture diagram", () => {
     const ext = makeExt({ contract: "engram-diagram-intents-1", purpose: "process-flow", justification: "Flux métier sans aucune boîte de composant." });
@@ -97,6 +98,48 @@ describe("R6 diagram-intent router and JCS/fnv1a64 verification", () => {
       const badReport = { ...baseReport, sections: [...baseReport.sections, badSection] };
       expect(validateFocusDocument(badReport)).toMatchObject({ ok: false, issues: [{ code: "archi_intent_invalid" }] });
       expect(checkFocusArtifact(badReport)).toMatchObject({ ok: false, issues: [{ code: "archi_intent_invalid" }] });
+    }
+  });
+});
+
+describe("R6 diagram-intent is mandatory on every diagram section", () => {
+  const procExt = makeExt({ contract: "engram-diagram-intents-1", purpose: "process-flow", justification: "Flux métier du semis sans composant applicatif." });
+  const flow = { kind: "diagram" as const, id: "semer-arroser", targetRef: "semer-arroser", syntax: "mermaid" as const, source: 'flowchart LR\n  semer["Semer"]\n  arroser["Arroser"]\n  semer -->|puis| arroser', alt: "Semer, puis arroser." };
+  const intendedFlow = { ...flow, id: "semer-arroser-intent", targetRef: "semer-arroser-intent", source: `%% sentropic:diagram-intent ${canonicalJson({ contract: "engram-diagram-intents-1", justification: "Flux métier du semis sans composant applicatif.", purpose: "process-flow" })}\n${flow.source}` };
+
+  it("refuses a scene-less process diagram with no intent, in a decision dossier and in a report", () => {
+    for (const doc of [
+      { ...accessibleDossierFixture, sections: [flow, ...accessibleDossierFixture.sections] },
+      (() => { const report = JSON.parse(readFileSync(new URL("./fixtures/benchmark-report.json", import.meta.url), "utf8")); return { ...report, sections: [...report.sections, flow] }; })(),
+    ]) {
+      expect(validateFocusDocument(doc)).toMatchObject({ ok: false, issues: [{ code: "archi_intent_invalid" }] });
+      expect(checkFocusArtifact(doc)).toMatchObject({ ok: false, issues: [{ code: "archi_intent_invalid" }] });
+    }
+  });
+
+  it("names the expected declaration and the purpose family in the refusal message", () => {
+    const result = validateFocusDocument({ ...accessibleDossierFixture, sections: [flow, ...accessibleDossierFixture.sections] });
+    const [first] = (result as { issues: readonly { message: string }[] }).issues;
+    expect(first!.message).toMatch(/sentropic:diagram-intent/);
+    expect(first!.message).toMatch(/process-flow/);
+    expect(first!.message).toMatch(/architecture-components/);
+  });
+
+  it("accepts the same process diagram once it declares process-flow", () => {
+    const decision = { ...accessibleDossierFixture, sections: [intendedFlow, ...accessibleDossierFixture.sections] };
+    expect(validateFocusDocument(decision).ok).toBe(true);
+    expect(checkFocusArtifact(decision).ok).toBe(true);
+    const report = JSON.parse(readFileSync(new URL("./fixtures/benchmark-report.json", import.meta.url), "utf8"));
+    expect(checkFocusArtifact({ ...report, sections: [...report.sections, intendedFlow] }).ok).toBe(true);
+  });
+
+  it("refuses an architecture scene whose intent is absent while the process intent stays valid", () => {
+    const archiNoIntent = sceneSection("archi@2", "component", []);
+    const withProcess = sceneSection("process@1", "step", [procExt]);
+    for (const bad of [archiNoIntent, withProcess]) {
+      const ext = (bad.scene as Record<string, unknown>).extensions;
+      (bad.scene as Record<string, unknown>).extensions = Array.isArray(ext) ? ext.filter((e) => (e as Record<string, unknown>).namespace !== "sentropic:diagram-intent") : [];
+      expect(validateFocusDocument({ ...accessibleDossierFixture, sections: [bad, ...accessibleDossierFixture.sections] })).toMatchObject({ ok: false, issues: [{ code: "archi_intent_invalid" }] });
     }
   });
 });

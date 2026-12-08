@@ -10,6 +10,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import * as publicValidation from "../src/validation/index.js";
+import { fnv1a64Hex } from "../src/validation/diagram-intent.js";
 import { renderMd, renderTerminal, renderHtml } from "../src/index.js";
 import { readFileSync } from "node:fs";
 
@@ -743,12 +744,37 @@ describe("engram r10 copy keeps only over-length sentences under the owner profi
   // gate reaches the readability layer this test pins instead of refusing on placement.
   const reorderedR10 = (): DecisionDossierDocument => {
     const doc = engramR10();
-    const index = doc.sections.findIndex((section) => section.kind === "diagram");
-    const [architecture] = doc.sections.splice(index, 1) as [Extract<DecisionDossierDocument["sections"][number], { kind: "diagram" }>];
-    const scene = { ...architecture.scene, profileRefs: ["generic@2"], entities: Object.fromEntries(
-      Object.entries(architecture.scene?.entities ?? {}).map(([id, entity]) => [id, { ...entity, profile: "generic@2" }]),
-    ) };
-    return { ...doc, sections: [{ ...architecture, scene }, ...doc.sections] };
+    const intent = (purpose: string, justification: string) => {
+      const source = JSON.stringify({ contract: "engram-diagram-intents-1", justification, purpose });
+      return { namespace: "sentropic:diagram-intent", schemaVersion: "1", scope: { kind: "document" }, validation: "validated", contentHash: fnv1a64Hex(source), source };
+    };
+    const sections = doc.sections.map((section) => {
+      if (section.kind !== "diagram") return section;
+      const presentation = (section.scene?.extensions ?? []).filter((extension) => (extension as { namespace?: string }).namespace === "sentropic:diagram-presentation");
+      if (section.scene === undefined) {
+        return { ...section, source: `%% sentropic:diagram-intent ${intent("process-flow", "Enchaînement de lecture et de relecture décrit par la copie de démonstration.").source}\n${section.source}` };
+      }
+      // The diagram this test hoists first is the architecture one: it declares the architecture
+      // purpose its boxes describe, and the scene carries matching archi@2 records.
+      const isArchitecture = section.id === "architecture";
+      const profile = isArchitecture ? "archi@2" : "generic@2";
+      const scene = {
+        ...section.scene,
+        profileRefs: [profile],
+        entities: Object.fromEntries(Object.entries(section.scene.entities ?? {}).map(([id, entity]) => [id, { ...entity, profile }])),
+        relations: Object.fromEntries(Object.entries(section.scene.relations ?? {}).map(([id, relation]) => [id, { ...relation, profile }])),
+        extensions: [
+          ...presentation,
+          isArchitecture
+            ? intent("architecture-components", "Composants applicatifs du dispositif de collecte décrit par la copie.")
+            : intent("process-flow", "Parcours de collecte, de tri et de dépôt des preuves du dispositif décrit."),
+        ],
+      };
+      return { ...section, scene };
+    });
+    const index = sections.findIndex((section) => section.kind === "diagram");
+    const [architecture] = sections.splice(index, 1) as [Extract<DecisionDossierDocument["sections"][number], { kind: "diagram" }>];
+    return { ...doc, sections: [architecture, ...sections] };
   };
   it("the r10 copy is structurally valid", () => {
     expect(validateDecisionDossierStructure(engramR10()).ok).toBe(true);

@@ -307,6 +307,16 @@
           "validation": "validated",
           "contentHash": "fnv1a64:37899f589cd2818e",
           "source": "{\"vocabulary\":\"ds-layout-hints@2\",\"mode\":\"stage-columns\",\"grids\":{\"root\":{\"stage_columns\":[\"poste\",\"plateforme\",\"identite\",\"donnees\"],\"transverse_bands\":[{\"id\":\"tier\",\"items\":[\"entity:poste\",\"entity:plateforme\",\"entity:identite\",\"entity:donnees\"]}],\"cells\":{\"entity:poste\":{\"column\":\"poste\"},\"entity:plateforme\":{\"column\":\"plateforme\"},\"entity:identite\":{\"column\":\"identite\"},\"entity:donnees\":{\"column\":\"donnees\"}}}}}"
+        },
+        {
+          "namespace": "sentropic:diagram-intent",
+          "schemaVersion": "1",
+          "scope": {
+            "kind": "document"
+          },
+          "validation": "validated",
+          "contentHash": "fnv1a64:4c85824f7f44a284",
+          "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Le schéma montre les composants applicatifs du poste aux données, couche par couche.\",\"purpose\":\"architecture-components\"}"
         }
       ]
     }
@@ -570,6 +580,16 @@
           "validation": "validated",
           "contentHash": "fnv1a64:37899f589cd2818e",
           "source": "{\"vocabulary\":\"ds-layout-hints@2\",\"mode\":\"stage-columns\",\"grids\":{\"root\":{\"stage_columns\":[\"poste\",\"plateforme\",\"identite\",\"donnees\"],\"transverse_bands\":[{\"id\":\"tier\",\"items\":[\"entity:poste\",\"entity:plateforme\",\"entity:identite\",\"entity:donnees\"]}],\"cells\":{\"entity:poste\":{\"column\":\"poste\"},\"entity:plateforme\":{\"column\":\"plateforme\"},\"entity:identite\":{\"column\":\"identite\"},\"entity:donnees\":{\"column\":\"donnees\"}}}}}"
+        },
+        {
+          "namespace": "sentropic:diagram-intent",
+          "schemaVersion": "1",
+          "scope": {
+            "kind": "document"
+          },
+          "validation": "validated",
+          "contentHash": "fnv1a64:7f1bfeb61faf3024",
+          "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Le schéma montre les composants génériques repliables, du poste aux données.\",\"purpose\":\"architecture-components\"}"
         }
       ]
     }
