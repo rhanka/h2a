@@ -21,6 +21,7 @@
 import { validateDecisionDossierReadability } from "./readability.js";
 import type { ReadabilityOptions } from "./readability.js";
 import { checkEvidence } from './evidence.js';
+import { isEvidenceDossier } from "../model.js";
 import { hasArchi2Records, validateDiagramIntent } from "./diagram-intent.js";
 export { PROSE_LIMITS, READABILITY_LIMITS, READABILITY_BUDGETS, validateDecisionDossierReadability } from "./readability.js";
 export type { ProseLimits, ProseLengthOptions, ReadabilityOptions, ReadabilityProfile } from "./readability.js";
@@ -30,6 +31,7 @@ export type { DiagramIntentPayload, DiagramIntentResult, DiagramPurpose } from "
 import type {
   Affordance,
   AmendmentStep,
+  AnnexBlock,
   ComprehensionEvidence,
   DecisionDossierDocument,
   DecisionDossierDocumentV1,
@@ -300,8 +302,11 @@ const checkSectionNode = (
     // A `table` section is the one unknown kind with a canonical carrier: an annex block of kind
     // `table` under `annexes[].blocks[]` (schemaVersion 2). The hint keeps a self-correcting author
     // to one pass instead of a schema excavation. Every other unknown kind keeps the bare message.
+    // The hint normalizes case and surrounding blanks for the diagnostic only: an author who copies
+    // the rule by hand (`"Table"`, `"table "`) still gets the redirect, while the refusal itself
+    // stays strict on the literal value.
     const redirect =
-      kind === "table"
+      typeof kind === "string" && kind.trim().toLowerCase() === "table"
         ? "; a table is an annex block, not a section: use annexes[].blocks[] with kind \"table\" (schemaVersion: 2)"
         : "";
     issues.push(
@@ -742,6 +747,32 @@ const checkDecisionDossierDiagrams = (sections: readonly FocusNode[], issues: Va
   }
 };
 
+/** The contract invariant's single message, shared by every surface (builder, gate, portable). */
+export const MISSING_FIGURE_SECTION_MESSAGE =
+  "A Focus decision dossier needs at least one figure; add a 'diagram' section or, in schemaVersion 2, an annex 'table' block under annexes[].blocks[] (rule P13).";
+
+/**
+ * A table counts only when it renders: the annex table draws its <thead> and <tbody> each from the
+ * block arrays, so an empty `columns` or `rows` array draws no figure at all.
+ */
+const renderedTable = (block: AnnexBlock): boolean =>
+  block.kind === "table" && block.columns.length > 0 && block.rows.length > 0;
+
+/**
+ * Contract invariant `focus.figure-presence`: a non-report dossier carries at least one figure.
+ * The figure is a `diagram` section or, under `schemaVersion: 2` only, an annex block of kind
+ * `table` under `annexes[].blocks[]`. v1 has no annex envelope and is not backported, so there the
+ * rule reduces structurally to "at least one diagram". The rule lives here rather than in the build
+ * so that `buildFocusReleaseBundle`, `checkFocusArtifact` (`h2a focus check`) and the portable
+ * `validateFocusForPresentation` cannot disagree on the same dossier.
+ */
+const checkDecisionDossierFigures = (doc: DecisionDossierDocument, issues: ValidationIssue[]): void => {
+  const diagramIndex = doc.sections.findIndex((section) => section.kind === "diagram");
+  if (diagramIndex !== -1) return;
+  if (isEvidenceDossier(doc) && doc.annexes.some((annex) => annex.blocks.some(renderedTable))) return;
+  issues.push(issue("$.sections", "missing_figure_section", MISSING_FIGURE_SECTION_MESSAGE));
+};
+
 const checkDiagramIntents = (sections: readonly FocusNode[], issues: ValidationIssue[]): void => {
   // Pre-L4 boundary (no advisory build flag): require intent immediately on any archi@2 scene
   // and strictly validate any declared intent on all scenes; flipping non-archi@2 sections to
@@ -759,6 +790,7 @@ const validateDocumentSemantics = (
 ): ValidationIssue[] => {
   const issues: ValidationIssue[] = [];
   if (kind === "decision") checkDecisionDossierDiagrams(doc.sections, issues);
+  if (kind === "decision") checkDecisionDossierFigures(doc, issues);
   checkDiagramIntents(doc.sections, issues);
   const seen = new Map<string, string>();
   const registerId = (id: string, path: string): void => {

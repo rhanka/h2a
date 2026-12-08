@@ -90,6 +90,10 @@ test('figure-presence case 3: prose-only refuses with the blocking missing_figur
   assert.ok(error, 'the build is refused')
   assert.equal(error.code, 'missing_figure_section')
   assert.equal(error.message, MESSAGE)
+  // The portable validator carries the same rule, so both surfaces refuse for the same reason.
+  const portable = portableValidator.validateFocusForPresentation(proseOnly())
+  assert.equal(portable.ok, false, 'the portable validator refuses too')
+  assert.equal(portable.issues[0].code, 'missing_figure_section')
 })
 
 test('figure-presence case 3bis: a table with no column and no row never passes as a figure', () => {
@@ -154,7 +158,12 @@ test('figure-presence case 7: a v1 prose-only dossier refuses on missing_figure_
   // No annexes envelope in v1 means the only figure carrier is a `diagram` section, so
   // focus.figure-presence reduces structurally to "at least one diagram" and never to a table.
   const doc = proseOnlyV1()
-  assert.equal(portableValidator.validateFocusForPresentation(doc).ok, true, 'the fixture is v1-schema-valid')
+  // The rule lives in the shared validator, so the portable gate refuses exactly as the build does:
+  // one invariant, one verdict, whoever asks.
+  const portable = portableValidator.validateFocusForPresentation(doc)
+  assert.equal(portable.ok, false, 'the portable validator refuses the same dossier')
+  assert.equal(portable.issues[0].code, 'missing_figure_section', 'with the same blocking code')
+  assert.equal(portable.issues[0].message, MESSAGE, 'and the same message')
   const error = refusal(doc)
   assert.ok(error, 'the build is refused')
   assert.equal(error.code, 'missing_figure_section')

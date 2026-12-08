@@ -1464,7 +1464,7 @@ var checkSectionNode = (value, path, issues) => {
   }
   const kind = value["kind"];
   if (kind !== "prose" && kind !== "question" && kind !== "optionSet" && kind !== "outcome" && kind !== "amendmentTrace" && kind !== "diagram") {
-    const redirect = kind === "table" ? '; a table is an annex block, not a section: use annexes[].blocks[] with kind "table" (schemaVersion: 2)' : "";
+    const redirect = typeof kind === "string" && kind.trim().toLowerCase() === "table" ? '; a table is an annex block, not a section: use annexes[].blocks[] with kind "table" (schemaVersion: 2)' : "";
     issues.push(
       issue(
         `${path}.kind`,
@@ -1884,6 +1884,14 @@ var checkDecisionDossierDiagrams = (sections, issues) => {
     ));
   }
 };
+var MISSING_FIGURE_SECTION_MESSAGE = "A Focus decision dossier needs at least one figure; add a 'diagram' section or, in schemaVersion 2, an annex 'table' block under annexes[].blocks[] (rule P13).";
+var renderedTable = (block) => block.kind === "table" && block.columns.length > 0 && block.rows.length > 0;
+var checkDecisionDossierFigures = (doc, issues) => {
+  const diagramIndex = doc.sections.findIndex((section) => section.kind === "diagram");
+  if (diagramIndex !== -1) return;
+  if (isEvidenceDossier(doc) && doc.annexes.some((annex) => annex.blocks.some(renderedTable))) return;
+  issues.push(issue("$.sections", "missing_figure_section", MISSING_FIGURE_SECTION_MESSAGE));
+};
 var checkDiagramIntents = (sections, issues) => {
   sections.forEach((section, index) => {
     if (section.kind !== "diagram") return;
@@ -1894,6 +1902,7 @@ var checkDiagramIntents = (sections, issues) => {
 var validateDocumentSemantics = (doc, kind) => {
   const issues = [];
   if (kind === "decision") checkDecisionDossierDiagrams(doc.sections, issues);
+  if (kind === "decision") checkDecisionDossierFigures(doc, issues);
   checkDiagramIntents(doc.sections, issues);
   const seen = /* @__PURE__ */ new Map();
   const registerId = (id, path) => {
@@ -2492,6 +2501,7 @@ export {
   DOSSIER_V2_2_SCHEMA_ID,
   DOSSIER_V2_SCHEMA_ID,
   DecisionDossierValidationError,
+  MISSING_FIGURE_SECTION_MESSAGE,
   PROSE_LIMITS,
   READABILITY_BUDGETS,
   READABILITY_LIMITS,
