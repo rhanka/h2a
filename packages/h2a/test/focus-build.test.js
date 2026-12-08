@@ -937,14 +937,14 @@ test('the DS views closure remains portable and the older focus-views/1 companio
   const svelte = JSON.parse(readFileSync(join(kit, 'package.json'))).dependencies
   const vue = JSON.parse(readFileSync(join(kit, 'vue/package.json'))).dependencies
   // The DS renderer and its companions are pinned exactly; the Vue page draws no diagram.
-  assert.equal(svelte['@sentropic/design-system-elements'], '0.21.0')
+  assert.equal(svelte['@sentropic/design-system-elements'], '0.22.0')
   assert.equal(svelte['@sentropic/diagram-canvas'], '0.30.0')
   assert.equal(svelte['@sentropic/diagram-core'], '0.19.0')
   for (const dep of ['design-system-themes', 'design-system-tokens']) {
     assert.equal(svelte['@sentropic/' + dep], vue['@sentropic/' + dep])
   }
   // The DS drawing engine moved from the page (renderer.html) to the build-time Node closure (diagram-views.mjs).
-  // elements 0.21.0 adds sequence@1 and state@1 layout/SVG renderers alongside diagram-canvas 0.30.0.
+  // elements 0.22.0 draws narrow two-up cards inside zones and nested subgraphs on diagram-canvas 0.31.0.
   for (const [asset, limit] of [['diagram-views.mjs', 256 * 1024], ['renderer.html', 120 * 1024]]) {
     const bytes = gzipSync(readFileSync(join(kit, asset)), { level: 9 }).byteLength
     assert.ok(bytes <= limit, `${asset} gzip size ${bytes} exceeds ${limit} bytes`)
@@ -1049,9 +1049,9 @@ test('the DS workflow family guard refuses a workflow drawn over components', ()
 
 test('the kit records the pinned DS renderer and the page bundles no diagram engine', () => {
   const manifest = JSON.parse(readFileSync(join(kit, 'renderer-manifest.json'), 'utf8'))
-  assert.deepEqual(manifest.diagramRenderer, { name: '@sentropic/design-system-elements', entry: './diagram-svg', version: '0.21.0' })
+  assert.deepEqual(manifest.diagramRenderer, { name: '@sentropic/design-system-elements', entry: './diagram-svg', version: '0.22.0' })
   const lock = JSON.parse(readFileSync(join(kit, 'package-lock.json'), 'utf8')).packages
-  assert.equal(lock['node_modules/@sentropic/design-system-elements'].version, '0.21.0')
+  assert.equal(lock['node_modules/@sentropic/design-system-elements'].version, '0.22.0')
   assert.match(lock['node_modules/@sentropic/design-system-elements'].integrity, /^sha512-/)
   assert.equal(lock['node_modules/@sentropic/diagram-canvas'].version, '0.30.0')
   assert.match(lock['node_modules/@sentropic/diagram-canvas'].integrity, /^sha512-/)
@@ -1318,9 +1318,9 @@ test('a linear chain of single-child subgraphs is refused as architecture cards'
   assert.throws(() => buildFocusDossier(withDiagram(chainZones())), error =>
     error.code === 'linear_chain_as_architecture_cards'
       && /Diagram "zone-architecture"/.test(error.message)
-      && /3 single-child zones in a chain/.test(error.message)
-      && /workflow\/process diagram/.test(error.message)
-      && /zones holding several components/.test(error.message)
+      && /3 chained zones holding one step each/.test(error.message)
+      && /author it as a workflow diagram/.test(error.message)
+      && /named component/.test(error.message)
       && Array.isArray(error.diagnostics) && error.diagnostics[0]?.code === 'linear_chain_as_architecture_cards')
 })
 
@@ -1335,7 +1335,7 @@ test('a real architecture whose two zones hold two components each still passes'
 
 test('the chain refusal stops the CLI build and preserves the previous dossier', () => isolated(root => {
   const stderr = refusedBuild(root, withDiagram(chainZones()))
-  assert.match(stderr, /linear_chain_as_architecture_cards|single-child zones in a chain/)
+  assert.match(stderr, /linear_chain_as_architecture_cards|chained zones holding one step/)
 }))
 
 // A workflow node with three or more exits must be declared as a decision shape ({...} rhombus).
@@ -1392,3 +1392,66 @@ test('the h2a focus build CLI prints the workflow branch warning on stderr and s
   assert.equal(built.status, 0, built.stderr)
   assert.match(built.stderr, /warning: workflow_branch_not_decision: .*entity:triage/)
 }))
+
+// Review r2, P0-1. The incident source is a plain Mermaid chain whose subgraphs hold one node each.
+// The DS lowers such a diagram to `generic@1` (an untyped flowchart), so its zone members are
+// workflow steps and are painted as « ÉTAPE » cards: the gate must refuse it on that evidence.
+const mermaidZoneChain = () => ({
+  kind: 'diagram', id: 'zone-architecture', targetRef: 'zone-architecture', syntax: 'mermaid',
+  alt: 'Le parcours va de la reception a la notification.',
+  source: ['flowchart LR', 'subgraph un["Recoit"]', ' a["Etape 1"]', 'end',
+    'subgraph deux["Instruit"]', ' b["Etape 2"]', 'end', 'subgraph trois["Notifie"]', ' c["Etape 3"]', 'end',
+    'a -->|sert| b', 'b -->|sert| c'].join('\n'),
+})
+
+test('P0-1: a Mermaid chain of single-node subgraphs is refused as a workflow', async () => {
+  const { buildFocusDossier } = await import('../dist/focus-build.js')
+  const { drawDiagram, resolveDiagramScene } = await import('../focus-kit/diagram-views.mjs')
+  const section = mermaidZoneChain()
+  const resolved = resolveDiagramScene(section)
+  assert.deepEqual(resolved.profileRefs, ['generic@1'])
+  assert.throws(() => drawDiagram({ ...section, scene: resolved }), error =>
+    error.code === 'linear_chain_as_architecture_cards'
+      && /Recoit » -> .*Instruit » -> .*Notifie »/.test(error.message)
+      && /architecture cards, one card per step/.test(error.message))
+  assert.throws(() => buildFocusDossier(withDiagram(mermaidZoneChain())), error =>
+    error.code === 'linear_chain_as_architecture_cards')
+})
+
+// P0-2: a real three-layer architecture with one component per zone. The topology is a chain by
+// construction, so the topology alone must not refuse it: the members are named as components.
+test('P0-2: a real three-layer architecture with one component per zone passes', async () => {
+  const { buildFocusDossier } = await import('../dist/focus-build.js')
+  const { diagramCards } = await import('../focus-kit/diagram-views.mjs')
+  const layered = zoneArchitectureSection([
+    { key: 'bord', title: 'Bordure', children: [{ key: 'bord-0', label: 'Portail', icon: 'web' }] },
+    { key: 'coeur', title: 'Coeur', children: [{ key: 'coeur-0', label: 'Moteur', icon: 'api' }] },
+    { key: 'donnees', title: 'Donnees', children: [{ key: 'donnees-0', label: 'Entrepot', icon: 'db' }] },
+  ], [['bord-0', 'coeur-0'], ['coeur-0', 'donnees-0']])
+  const payload = embeddedPayload(buildFocusDossier(withDiagram(layered)))
+  const cards = diagramCards(payload.diagrams['zone-architecture'].wide.expandedSvg)
+  assert.deepEqual(new Set(cards.keys()),
+    new Set(['entity:node-bord-0', 'entity:node-coeur-0', 'entity:node-donnees-0']))
+})
+
+// P0-3: the members are counted from the source subgraphs, not only from containment relations, so
+// a second node declared in a zone whitens nothing.
+test('P0-3: a subgraph member without containment does not whiten the chain', async () => {
+  const { buildFocusDossier } = await import('../dist/focus-build.js')
+  const membered = mermaidZoneChain()
+  membered.source = membered.source.replace(' a["Etape 1"]', ' a["Etape 1"]\n palette["Palette"]')
+  assert.throws(() => buildFocusDossier(withDiagram(membered)), error =>
+    error.code === 'linear_chain_as_architecture_cards')
+})
+
+// P1-4: the refusal names the rendering this gate really refuses (« ÉTAPE » cards for an untyped
+// Mermaid flowchart), not one the path never paints.
+test('P1-4: the refusal names the real rendering of the refused scene', async () => {
+  const { buildFocusDossier } = await import('../dist/focus-build.js')
+  const { layoutDiagramSvg, resolveDiagramScene } = await import('../focus-kit/diagram-views.mjs')
+  const section = mermaidZoneChain()
+  const painted = layoutDiagramSvg({ ...section, scene: resolveDiagramScene(section) }).wide.expandedSvg
+  assert.match(painted, /ÉTAPE/u, 'the refused scene really paints ÉTAPE cards')
+  assert.throws(() => buildFocusDossier(withDiagram(mermaidZoneChain())), error =>
+    /« ÉTAPE » kicker/.test(error.message))
+})

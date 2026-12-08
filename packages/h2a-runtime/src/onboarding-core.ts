@@ -87,7 +87,8 @@ export type HostModalCode =
   | "cli-first-run-wizard"
   | "cli-hooks-review-required"
   | "cli-permission-prompt-required"
-  | "cli-update-modal-blocking";
+  | "cli-update-modal-blocking"
+  | "cli-account-mismatch";
 
 export type HostModal = {
   readonly code?: HostModalCode;
@@ -259,6 +260,15 @@ export const NAMED_HOST_MODALS: ReadonlyArray<{
   readonly exclude?: RegExp;
   readonly modal: HostModal;
 }> = [
+  {
+    profiles: ["claude"],
+    match: /This session belongs to another account[\s\S]{0,480}(?:Change login|Copy to)/i,
+    modal: {
+      code: "cli-account-mismatch",
+      reason: "Claude is showing its account-mismatch prompt on resume",
+      hint: "cursor is on Exit — choose in person; h2a will not send a key",
+    },
+  },
   {
     profiles: ["claude"],
     match: CLAUDE_LONG_CONTEXT_CONFIRM,
