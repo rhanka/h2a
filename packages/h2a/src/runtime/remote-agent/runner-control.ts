@@ -40,7 +40,7 @@
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   closeSync,
   existsSync,
@@ -49,6 +49,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -56,12 +57,12 @@ import {
 } from "node:fs";
 import { createServer, connect, type Server, type Socket } from "node:net";
 import { hostname } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { syncDirectory } from "../identity/durable.js";
 import type { ExclusionsLocationOptions } from "./exclusions.js";
-import type { NodeKeyOptions } from "./keyring.js";
+import { resolveNodeKeyDir, type NodeKeyOptions } from "./keyring.js";
 import { readRunnerLockOwner, resolveRunnerLockPath } from "./runner-lock.js";
 import { socketRuntimePath } from "../scoped-temp.mjs";
 
@@ -92,15 +93,23 @@ function uid(): number | undefined {
  * process computes the SAME path without reading the record, and short enough
  * for `sun_path` regardless of how deep the config dir is.
  *
- * The directory name is derived from a hash of the config dir rather than the
+ * The directory name is derived from a digest of the config dir rather than the
  * config dir itself: a config dir under a deep home directory would otherwise
  * overflow the 107-byte budget, and libuv truncates silently instead of
  * failing, which puts the socket at a name nobody computes.
+ *
+ * THE DIGEST IS TAKEN FROM THE CANONICAL PATH AND IS ENV-INDEPENDENT (revue
+ * delta D1). It was a 32-bit FNV-1a of the resolved config dir, computed from
+ * `options.env ?? process.env`: the address therefore moved with the caller's
+ * environment, and two lanes under one runtime root could be answered with a
+ * path no worker had bound. `sha256(canonical).slice(0, 16)` is deterministic
+ * across processes and cannot be collided by hand, which is what a `down` typed
+ * in another terminal needs.
  */
 export function remoteRunnerSocketPath(options: RemoteRunnerRecordOptions = {}): string {
   const env = options.env ?? process.env;
   const configDir = resolveConfigDir(options);
-  const digest = createHash(configDir);
+  const digest = canonicalDigest(configDir);
   const base = socketRuntimePath(env);
   const dir = base !== undefined ? join(base, REMOTE_RUNNER_SOCKET_DIRNAME, digest) : undefined;
   const candidate =
@@ -112,15 +121,23 @@ export function remoteRunnerSocketPath(options: RemoteRunnerRecordOptions = {}):
   return assertWithinSunPath(candidate);
 }
 
-function createHash(value: string): string {
-  // A stable, path-safe digest: 16 hex chars keeps the path short while two
-  // distinct config dirs cannot collide in practice.
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < value.length; i += 1) {
-    hash ^= value.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
+/**
+ * `sha256(realpath(configDir))`, 16 hex chars.
+ *
+ * The REAL path, so the same directory reached through `..` or a symlink is the
+ * same socket; and a crypto digest rather than a folded 32-bit one, so two
+ * config dirs of one machine cannot be made to share an address.
+ */
+function canonicalDigest(configDir: string): string {
+  let canonical = configDir;
+  try {
+    canonical = realpathSync(configDir);
+  } catch {
+    // A config dir that does not exist yet still gets a stable name: every
+    // caller resolving the same string must land on the same socket.
+    canonical = resolve(configDir);
   }
-  return hash.toString(16).padStart(8, "0");
+  return createHash("sha256").update(canonical).digest("hex").slice(0, 16);
 }
 
 function assertWithinSunPath(path: string): string {
@@ -135,16 +152,15 @@ function assertWithinSunPath(path: string): string {
 }
 
 /**
- * The config dir the socket and the record are addressed with. Imported late
- * because `keyring.ts` pulls the whole identity stack; the two modules are
- * siblings, and `runner-lock.ts` already takes the same shape of options.
+ * The config dir the socket and the record are addressed with. `keyring.ts`
+ * owns the ONE resolution (`resolveNodeKeyDir`): a private copy here is how the
+ * socket and the keyring came to disagree about which env answered.
  */
 function resolveConfigDir(options: RemoteRunnerRecordOptions): string {
-  const env = options.env ?? process.env;
-  if (options.configDir !== undefined && options.configDir !== "") return options.configDir;
-  const xdg = env["XDG_CONFIG_HOME"]?.trim();
-  const base = xdg !== undefined && xdg !== "" ? xdg : join(env["HOME"] ?? "/", ".config");
-  return join(base, "sentropic", "h2a");
+  return resolveNodeKeyDir({
+    ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
+    ...(options.env !== undefined ? { env: options.env } : {})
+  });
 }
 
 export function remoteRunnerRecordPath(options: RemoteRunnerRecordOptions = {}): string {
@@ -160,11 +176,20 @@ function addressConfigDir(options: RemoteRunnerRecordOptions): string {
  * Read the record, or `null`. A record that cannot be parsed is `null` rather
  * than a throw: the caller's fallbacks must be able to run, and a corrupt
  * record is the absence of a control channel, not a reason to crash a verb.
+ *
+ * An address the caller cannot even compute (an `env` without the `configDir`
+ * resolved from it, see `resolveNodeKeyDir`) is the SAME absence, and reads the
+ * same way: there is no control channel this caller may address.
  */
 export function readRemoteRunnerRecord(
   options: RemoteRunnerRecordOptions = {}
 ): RemoteRunnerRecord | null {
-  const path = remoteRunnerRecordPath(options);
+  let path: string;
+  try {
+    path = remoteRunnerRecordPath(options);
+  } catch {
+    return null;
+  }
   if (!existsSync(path)) return null;
   let parsed: unknown;
   try {
