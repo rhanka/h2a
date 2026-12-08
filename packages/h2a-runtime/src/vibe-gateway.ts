@@ -1,6 +1,6 @@
 import { chmodSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { listModelProfilesByProvider } from "@sentropic/llm-mesh";
+import { listModelProfilesByProvider } from "@sentropic/cluster-mesh/llm-mesh";
 
 /**
  * Vibe seat lane on the local llm-mesh gateway (mistral-vibe provider).
@@ -24,10 +24,10 @@ export const VIBE_GATEWAY_PROVIDER = "h2a-llm-gateway";
 
 /**
  * Exact gateway catalogue ids the mistral-vibe provider serves, DERIVED from
- * the installed llm-mesh catalogue (`listModelProfilesByProvider("mistral")`,
- * see node_modules/@sentropic/llm-mesh/dist/catalog.js:838, over the profile
- * table at dist/catalog.js:628-731). A model the installed package does not
- * carry is not served by the enrolled seat, so the lane refuses it instead of
+ * the installed llm-mesh catalogue through the sanctioned cluster-mesh
+ * re-export (`listModelProfilesByProvider("mistral")`, which reads the
+ * package's own profile table). A model the installed package does not carry
+ * is not served by the enrolled seat, so the lane refuses it instead of
  * hand-maintaining a second list that drifts.
  */
 export const VIBE_GATEWAY_CATALOGUE: readonly string[] = listModelProfilesByProvider(
