@@ -453,7 +453,7 @@ test("RA-3b suspend (M5): a 4 s suspend under the 5 s threshold still cannot esc
   }
 });
 
-test("RA-3b clock jump: more than 5 s of divergence releases every lease", async () => {
+test("RA-3b clock jump: a suspend shown by boottime releases every lease", async () => {
   const fx = makeFixture();
   try {
     const clocks = makeClocks(READY_SERVER_TIME_MS);
@@ -486,11 +486,15 @@ test("RA-3b clock jump: more than 5 s of divergence releases every lease", async
     agent.input.checkClockContinuity();
     assert.deepEqual(agent.calls.release, [], "a steady clock releases nothing");
 
-    // A suspend of 6 s: the boot clock advances, the monotonic clock does not.
-    // BRIEF r4 §7 refuses a wall/monotonic divergence threshold, so the boot
-    // clock is what the tick reads.
+    // A wall-clock step is NOT evidence of anything: no deadline is computed on
+    // the wall clock, so a one-hour step must not release a lease.
+    clocks.state.wall += 3_600_000;
+    agent.input.checkClockContinuity();
+    assert.deepEqual(agent.calls.release, [], "a wall step alone releases nothing");
+
+    // A suspend is boottime advancing while the monotonic clock does not. No
+    // threshold enters this: any difference is the suspend, however small.
     clocks.state.boot += 6_000;
-    clocks.state.wall += 6_000;
     agent.input.checkClockContinuity();
     assert.ok(agent.calls.release.length >= 1, "every lease is released on a clock jump");
     assert.ok(

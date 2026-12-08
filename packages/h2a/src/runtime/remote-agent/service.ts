@@ -35,11 +35,13 @@ import {
 import { validateSessionTarget, type ExclusionsLocationOptions } from "./exclusions.js";
 import { readLinkStatusFile, writeLinkStatusFile, type TrunkLinkRefusal, type TrunkLinkStatus } from "./trunk-client.js";
 import { readShareAllowlist, revokeAllShareOptIns, setShareOptIn } from "./share-allowlist.js";
+import { ownerAccessWarningLines } from "./up-runner.js";
 import { revokeSessionShare } from "./share-revocation.js";
 import {
   disableRemoteControlServing,
   readRemoteControlServingState
 } from "./serving-state.js";
+import { readRemoteControlStatus, remoteControlStatusLine, type RemoteControlStatus } from "./status.js";
 import {
   defaultListNativeInventoryForRemote,
   type RemoteNativeInventory,
@@ -54,6 +56,7 @@ export const REMOTE_CONTROL_VERBS = [
   "off",
   "on",
   "kill",
+  "reactivate",
   "revoke"
 ] as const;
 
@@ -63,6 +66,7 @@ export const REMOTE_CONTROL_GATED_VERBS: readonly RemoteControlVerb[] = [
   "enrol",
   "up",
   "on",
+  "reactivate",
   "revoke"
 ] as const;
 
@@ -131,6 +135,23 @@ export function setRemoteControlKillFlag(root: string): string {
 /** A kill flag that could not be made durable: the caller must stay closed. */
 export class RemoteControlKillNotDurable extends Error {
   readonly code = "durable-flag-unconfirmed" as const;
+}
+
+/**
+ * BRIEF §3 "Startup rules": a previous kill flag is cleared only by explicit
+ * interactive reactivation, never automatically on startup or reconnect.
+ *
+ * There is therefore no `start`-visible way to remove it: `up`, a reconnect, a
+ * runner restart and a fresh authority all leave the flag in place. The one
+ * caller is the `reactivate` verb, which the terminal gate has already required
+ * a TTY and a typed confirmation for.
+ */
+export function clearRemoteControlKillFlag(root: string): { readonly cleared: boolean } {
+  const file = remoteControlKillFlagFile(root);
+  if (!existsSync(file)) return { cleared: false };
+  rmSync(file, { force: true });
+  syncDirectory(join(root, "remote-control"));
+  return { cleared: true };
 }
 
 export function readRemoteControlKillFlag(root: string): { readonly kill: boolean; readonly at?: string } {
@@ -259,6 +280,8 @@ export type RemoteControlResult =
       readonly verb: RemoteControlVerb;
       readonly state: "stubbed" | "ok" | "deferred";
       readonly killFlagFile?: string;
+      /** `reactivate`: was a kill flag actually lifted? */
+      readonly killCleared?: boolean;
       readonly kill?: boolean;
       readonly killByEnv?: boolean;
       readonly killByFile?: boolean;
@@ -268,6 +291,8 @@ export type RemoteControlResult =
       readonly link?: TrunkLinkStatus;
       readonly lastRefusal?: TrunkLinkRefusal;
       readonly agentRunning?: boolean;
+      /** `up`: the owner-access warning lines to print, names only. */
+      readonly warning?: readonly string[];
       readonly alreadyRunning?: boolean;
       readonly revokedOptIns?: number;
       readonly optedIn?: boolean;
@@ -277,6 +302,8 @@ export type RemoteControlResult =
       readonly generation?: string;
       readonly incarnation?: string;
       readonly enforcement?: RemoteShareEnforcement;
+      readonly status?: RemoteControlStatus;
+      readonly line?: string;
     }
   | { readonly ok: false; readonly verb: string; readonly reason: string; readonly message: string };
 
@@ -505,6 +532,13 @@ export function runRemoteControlVerb(
     const killFlagFile = setRemoteControlKillFlag(options.root);
     return { ok: true, verb, state: "ok", killFlagFile };
   }
+  if (verb === "reactivate") {
+    // The terminal gate above already required a TTY and `--confirm reactivate`.
+    // Reading the flag before clearing it is what makes the verb honest: it
+    // reports whether a kill was actually lifted, not that it ran.
+    const cleared = clearRemoteControlKillFlag(options.root);
+    return { ok: true, verb, state: "ok", killCleared: cleared.cleared };
+  }
   if (verb === "up" || verb === "down") {
     const reason = verb === "down" ? "down" : "up";
     if (verb === "up" && (options.isAgentRunning?.() ?? false)) {
@@ -528,13 +562,29 @@ export function runRemoteControlVerb(
       });
     }
     writeLinkStatusFile(options.root, { state: "stopped", reason, updatedAt: Date.now() });
-    return { ok: true, verb, state: "ok", agentRunning: started !== undefined };
+    return {
+      ok: true,
+      verb,
+      state: "ok",
+      agentRunning: started !== undefined,
+      // BRIEF §3: a fresh `up` tells the operator that sharing hands over their
+      // access, and which production-looking variables this environment holds.
+      // Names only; the values never reach this line.
+      ...(verb === "up" ? { warning: ownerAccessWarningLines(env) } : {})
+    };
   }
   if (verb === "status") {
     const flag = readRemoteControlKillFlag(options.root);
     const killByEnv = isRemoteControlKilledByEnv(env);
     const killByFile = flag.kill;
     const link = readLinkStatusFile(options.root);
+    // One report, read from the durable records, so `status` cannot disagree
+    // with what the workstation acts on (BRIEF §3).
+    const report = readRemoteControlStatus({
+      root: options.root,
+      ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
+      env
+    });
     return {
       ok: true,
       verb,
@@ -544,7 +594,9 @@ export function runRemoteControlVerb(
       killByFile,
       ...(flag.at !== undefined ? { at: flag.at } : {}),
       ...(link !== undefined ? { link } : {}),
-      ...(link?.lastRefusal !== undefined ? { lastRefusal: link.lastRefusal } : {})
+      ...(link?.lastRefusal !== undefined ? { lastRefusal: link.lastRefusal } : {}),
+      status: report,
+      line: remoteControlStatusLine(report)
     };
   }
   return { ok: true, verb, state: "stubbed" };

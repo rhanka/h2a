@@ -9,16 +9,19 @@ import {
   createRemoteUpRunner,
   generateNodeKey,
   nativeCatalogueSid,
+  ownerAccessWarningLines,
   productionEnvironmentVariableNames,
   readRemoteControlKillFlag,
   readRunnerAuthority,
   readShareAllowlist,
+  runRemoteControlVerb,
   resolveRemoteUpPaths,
   resolveRunnerLockPath,
   resolveShareMode,
   setRemoteControlKillFlag,
   setShareOptIn,
-  validateRemoteUpEndpoints
+  validateRemoteUpEndpoints,
+  withShareGateDecision
 } from "../dist/runtime/remote-agent/index.js";
 
 // H2A-RA r4 (BRIEF §3 "Startup rules"): `up` refuses a configuration it cannot
@@ -237,5 +240,159 @@ test("the owner-access warning names production variables and prints no value", 
   assert.deepEqual(names, ["GITHUB_TOKEN", "PROD_DATABASE_URL", "STRIPE_SECRET_KEY"]);
   for (const value of ["sk_live_do_not_print", "ghp_do_not_print", "postgres://user:secret@db.internal/prod"]) {
     assert.equal(names.includes(value), false, "a value is never reported");
+  }
+});
+
+test("the share gate reads the mode itself instead of trusting its caller", () => {
+  // BRIEF §3: `H2A_REMOTE_SHARE_MODE=opt-in` behavior is required. The resolver
+  // is total, so the gate's own read is what makes the requirement checkable:
+  // it asks the resolver, and a resolver answer other than `opt-in` is a
+  // refusal BEFORE any allowance is consulted.
+  const asked = [];
+  const gate = withShareGateDecision(
+    {
+      configDir: join(process.env.TMPDIR ?? "/nonexistent", "r4-gate-mode"),
+      env: { H2A_REMOTE_SHARE_MODE: "all" },
+      sid: nativeCatalogueSid("h2a-ra-gate-mode"),
+      hostGeneration: "gen-1",
+      incarnation: "inc-1"
+    },
+    () => {
+      throw new Error("the effect must not run under a mode this build does not implement");
+    },
+    {
+      resolveMode: (env) => {
+        asked.push(env ?? {});
+        return "all";
+      }
+    }
+  );
+  assert.deepEqual(gate, { allowed: false, reason: "share-mode-not-opt-in" });
+  assert.equal(asked.length, 1, "the gate consults the resolver exactly once");
+});
+
+test("up compares the configured tier with the pinned enrolment before the keyring", () => {
+  const fx = makeFixture();
+  try {
+    const enrolled = { meshId: MESH, tenantId: TENANT, endpoint: ENDPOINT };
+    const drifted = resolveRemoteUpPaths({
+      configDir: fx.configDir,
+      env: { ...fx.env, H2A_REMOTE_ENDPOINT: "wss://remote-preprod-other.example.invalid/trunk" },
+      enrolled
+    });
+    assert.equal(drifted.ok, false);
+    assert.equal(
+      drifted.ok === false && drifted.reason,
+      "endpoint-not-trusted",
+      "a well-formed endpoint on another host is not the enrolled gate"
+    );
+    // The refusal names the configured value and the enrolled one, and still
+    // happens before the keyring exists: the operator fixes config, not identity.
+    assert.equal(drifted.ok === false && drifted.message.includes(ENDPOINT), true);
+    assert.equal(drifted.ok === false && drifted.message.includes("H2A_REMOTE_ENDPOINT"), true);
+
+    const key = generateNodeKey({ configDir: fx.configDir, env: fx.env });
+    assert.equal(key.state, "present");
+    assert.deepEqual(
+      resolveRemoteUpPaths({ configDir: fx.configDir, env: fx.env, enrolled }).ok,
+      true,
+      "the configured tier is the enrolled one"
+    );
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("only an interactive reactivation lifts a kill, and nothing else does", () => {
+  const fx = makeFixture();
+  try {
+    setRemoteControlKillFlag(fx.root);
+    assert.equal(readRemoteControlKillFlag(fx.root).kill, true);
+
+    // Starting again, reconnecting or a fresh authority never clears it.
+    const runner = createRemoteUpRunner({ ...fx.options, connector: { connect: () => ({ close: () => undefined }) } });
+    assert.deepEqual(runner.start(), { ok: false, reason: "killed" });
+    assert.equal(readRemoteControlKillFlag(fx.root).kill, true);
+
+    // Reactivation is a gated verb: no TTY, or no typed confirmation, refuses
+    // BEFORE the flag is touched.
+    for (const attempt of [
+      { isInteractive: false, confirm: "reactivate" },
+      { isInteractive: true },
+      { isInteractive: true, confirm: "kill" }
+    ]) {
+      const refused = runRemoteControlVerb("reactivate", {
+        root: fx.root,
+        configDir: fx.configDir,
+        env: { ...fx.env },
+        ...attempt
+      });
+      assert.equal(refused.ok, false, `${JSON.stringify(attempt)} is not an interactive reactivation`);
+      assert.equal(refused.ok === false && refused.reason, "terminal-gate");
+      assert.equal(readRemoteControlKillFlag(fx.root).kill, true, "the flag survives a refused reactivation");
+    }
+
+    // The confirmed interactive reactivation is the one path that lifts it, and
+    // it reports that it did.
+    const lifted = runRemoteControlVerb("reactivate", {
+      root: fx.root,
+      configDir: fx.configDir,
+      env: { ...fx.env },
+      isInteractive: true,
+      confirm: "reactivate"
+    });
+    assert.equal(lifted.ok, true);
+    assert.equal(lifted.ok === true && lifted.killCleared, true);
+    assert.equal(readRemoteControlKillFlag(fx.root).kill, false);
+
+    // A second reactivation is honest about there being nothing to lift.
+    const again = runRemoteControlVerb("reactivate", {
+      root: fx.root,
+      configDir: fx.configDir,
+      env: { ...fx.env },
+      isInteractive: true,
+      confirm: "reactivate"
+    });
+    assert.equal(again.ok === true && again.killCleared, false);
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("a fresh up prints the owner-access warning with production NAMES only", () => {
+  const fx = makeFixture();
+  try {
+    const env = {
+      ...fx.env,
+      PROD_DATABASE_URL: "postgres://owner:do-not-print@db.internal/prod",
+      AWS_SECRET_ACCESS_KEY: "do-not-print-either"
+    };
+    const lines = ownerAccessWarningLines(env);
+    assert.equal(lines[0], OWNER_ACCESS_WARNING, "the warning leads");
+    assert.equal(lines.length, 2);
+    assert.equal(lines[1].includes("AWS_SECRET_ACCESS_KEY"), true);
+    assert.equal(lines[1].includes("PROD_DATABASE_URL"), true);
+    for (const value of ["do-not-print", "postgres://owner", "db.internal"]) {
+      assert.equal(lines.join("\n").includes(value), false, "a value is never printed");
+    }
+
+    // An environment with nothing production-looking prints the warning alone.
+    assert.deepEqual(ownerAccessWarningLines({ PATH: "/usr/bin" }), [OWNER_ACCESS_WARNING]);
+
+    // `up` carries those lines on its result; `down` does not, because nothing
+    // is being shared.
+    const up = runRemoteControlVerb("up", {
+      root: fx.root,
+      configDir: fx.configDir,
+      env,
+      isInteractive: true,
+      confirm: "up"
+    });
+    assert.equal(up.ok, true);
+    assert.deepEqual(up.ok === true && up.warning, lines);
+    const down = runRemoteControlVerb("down", { root: fx.root, configDir: fx.configDir, env });
+    assert.equal(down.ok === true && down.warning, undefined);
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
   }
 });
