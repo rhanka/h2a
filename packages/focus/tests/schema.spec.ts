@@ -279,14 +279,12 @@ describe("schema accepts the actual model (R4-AC03)", () => {
     const diagram = doc.sections.find(s => s.kind === "diagram")!;
     const scene = require("./diagram-core-generic.fixture.json");
     // R6: a generic@1 landscape cannot claim the process purpose declared by this fixture, so the
-    // gate refuses it as an architecture figure drawn under a non-architecture intent.
+    // gate refuses it as an architecture figure drawn under a non-architecture intent. The same
+    // scene under the architecture purpose is refused too (no archi@2 record), so there is no
+    // positive round-trip to assert here: the accepted opaque scene is covered by the two
+    // fixtures of "every fixture validates and round-trips unchanged".
     Object.assign(diagram, { scene });
     expect(validateDecisionDossierDocument(doc)).toMatchObject({ ok: false, issues: [{ code: "archi_intent_invalid" }] });
-    // The same opaque scene under the architecture purpose it describes round-trips untouched.
-    const intentSource = '{"contract":"engram-diagram-intents-1","justification":"Paysage applicatif générique déclaré comme figure d architecture.","purpose":"architecture-components"}';
-    const withIntent = clone(doc) as { sections: Array<Record<string, unknown>> };
-    Object.assign(withIntent.sections[1]!, { scene: { ...scene, extensions: [{ namespace: "sentropic:diagram-intent", schemaVersion: "1", scope: { kind: "document" }, validation: "validated", contentHash: "fnv1a64:0000000000000000", source: intentSource }] } });
-    Object.assign(diagram, { scene });
     for (const invalid of [null, [], "document", 42]) {
       Object.assign(diagram, { scene: invalid });
       expect(validateDecisionDossierDocument(doc).ok).toBe(false);
@@ -756,7 +754,7 @@ describe("1.1.0 / 2.1.0 diagram reference mode, inputs[] and completionCriterion
     expect(validateDecisionDossierDocument(v2Doc).ok).toBe(true);
   });
 
-  it("A2: reference diagram (sourceRef + renderComponent, without syntax/source/scene) validates on v1.1", () => {
+  it("A2: reference diagram (sourceRef + renderComponent, without syntax/source/scene) fits the v1.1 schema but R6 refuses it", () => {
     for (const sourceRef of ["engram:roadmap-layout-engine-gantt", "ENGRAM:x", "Engram:x"]) {
       const doc = clone(allFamiliesFixture()) as { sections: Array<Record<string, unknown>> };
       const idx = doc.sections.findIndex((s) => s.kind === "diagram");
@@ -769,13 +767,13 @@ describe("1.1.0 / 2.1.0 diagram reference mode, inputs[] and completionCriterion
         renderComponent: "GanttChart",
       };
       expect(ajvV1(doc), JSON.stringify(ajvV1.errors)).toBe(true);
-      const res = validateDecisionDossierDocument(doc);
-      expect(res.ok).toBe(true);
-      if (res.ok) expect(res.value).toEqual(doc);
+      // A reference carries neither scene nor source, so it cannot declare a diagram intent and no
+      // resolver checks its purpose: R6 refuses it rather than publishing an unstated figure.
+      expect(validateDecisionDossierDocument(doc)).toMatchObject({ ok: false, issues: [{ code: "diagram_intent_required" }] });
     }
   });
 
-  it("A3: reference diagram (sourceRef + renderComponent) validates on v2.1", () => {
+  it("A3: reference diagram (sourceRef + renderComponent) fits the v2.1 schema but R6 refuses it", () => {
     const doc = evidenceFixture();
     doc.sections.push({
       kind: "diagram",
@@ -786,9 +784,7 @@ describe("1.1.0 / 2.1.0 diagram reference mode, inputs[] and completionCriterion
       renderComponent: "GanttChart",
     });
     expect(ajvV2(doc), JSON.stringify(ajvV2.errors)).toBe(true);
-    const res = validateDecisionDossierDocument(doc);
-    expect(res.ok).toBe(true);
-    if (res.ok) expect(res.value).toEqual(doc);
+    expect(validateDecisionDossierDocument(doc)).toMatchObject({ ok: false, issues: [{ code: "diagram_intent_required" }] });
   });
 
   it("A6 & A7: prose and question accept inputs[] and completionCriterion on v1.1 and v2.1", () => {

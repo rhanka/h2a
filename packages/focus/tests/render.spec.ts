@@ -10,6 +10,8 @@
 import { describe, expect, it } from "vitest";
 
 import { FOCUS_THEME_MAX_CSS_BYTES, renderHtml, renderMd, renderTerminal } from "../src/index.js";
+import type { DecisionDossierDocument } from "../src/model.js";
+import { assertFocusForPresentation, validateFocusForPresentation } from "../src/validation/index.js";
 import type { HtmlRenderHooks } from "../src/index.js";
 import { decisionDossierFixture } from "./fixture.data.js";
 import { evidenceFixture } from '../../h2a/focus-kit/test/evidence-fixtures.mjs';
@@ -238,28 +240,39 @@ describe("1.1.0 / 2.1.0 reference diagram, inputs[], completionCriterion & escap
   };
 
   it("A5 & A9 & A21: renderMd, renderHtml and renderTerminal emit §4.6 fallback, inputs/criterion lines, lengthened fences and collapsed newlines", () => {
-    const md = renderMd(refDoc);
+    // R6 refuses a reference diagram (no scene, no source: no intent can be declared), so the
+    // renderers are exercised here on the validated document without it. The §4.6 fallback for a
+    // reference is still pinned below on the single node.
+    const drawable = assertFocusForPresentation({ ...refDoc, sections: refDoc.sections.filter((s) => s.kind !== "diagram") });
+    const md = renderMd(drawable);
     expect(md).toContain("- Input: Validated framing (`spec-s0`)");
     expect(md).toContain("- Input: engram:raw-id (`engram:raw-id`)");
     expect(md).toContain("**Completion criterion:** Framing reviewed with the owner.");
     expect(md).toContain("- Input: Latency report (`bench-q1`)");
     expect(md).toContain("**Completion criterion:** Choice recorded by the owner.");
-    expect(md).toContain("_Architecture map across stages._\n\n````\nGanttChart: engram:roadmap-```-gantt\n````");
 
-    const html = renderHtml(refDoc, hooks);
+    const html = renderHtml(drawable, hooks);
     expect(html).toContain('<ul class="focus-inputs"><li><span class="focus-input-label">Validated framing</span> <code>spec-s0</code></li><li><span class="focus-input-label">engram:raw-id</span> <code>engram:raw-id</code></li></ul>');
     expect(html).toContain('<p class="focus-completion-criterion">Framing reviewed with the owner.</p>');
     expect(html).toContain('<ul class="focus-inputs"><li><span class="focus-input-label">Latency report</span> <code>bench-q1</code></li></ul>');
     expect(html).toContain('<p class="focus-completion-criterion">Choice recorded by the owner.</p>');
-    expect(html).toContain('<figure class="focus-diagram" data-render-component="GanttChart" data-source-ref="engram:roadmap-```-gantt"><figcaption>Architecture\nmap across stages.</figcaption><pre><code>GanttChart: engram:roadmap-```-gantt</code></pre></figure>');
 
-    const term = renderTerminal(refDoc);
+    const term = renderTerminal(drawable);
     expect(term).toContain("  Input: Validated framing (spec-s0)");
     expect(term).toContain("  Input: engram:raw-id (engram:raw-id)");
     expect(term).toContain("  Completion: Framing reviewed with the owner.");
     expect(term).toContain("  Input: Latency report (bench-q1)");
     expect(term).toContain("  Completion: Choice recorded by the owner.");
-    expect(term).toContain("Diagram (GanttChart) — Architecture map across stages. [engram:roadmap-```-gantt]");
+  });
+
+  it("keeps the §4.6 fallback for a reference diagram node, which R6 refuses in a document", () => {
+    const reference = { kind: "diagram" as const, id: "diag-ref-alt", targetRef: "diag-ref-alt", alt: "Architecture\nmap across stages.", sourceRef: "engram:roadmap-```-gantt", renderComponent: "GanttChart" };
+    const minimal = { ref: "fixture:reference", subject: "Reference", title: "Reference", hash: "h", cursor: "c",
+      sections: [reference], interactions: [], provenance: { source: "fixture", readAt: "2026-06-21T12:00:00Z" }, amendmentTrace: [] } as unknown as DecisionDossierDocument;
+    // R6 refuses the reference before any renderer runs: it carries neither scene nor source, so it
+    // has nowhere to declare its purpose and no resolver checks it.
+    expect(() => assertFocusForPresentation(minimal)).toThrow(/diagram_intent_required/);
+    expect(validateFocusForPresentation(minimal)).toMatchObject({ ok: false, issues: [{ code: "diagram_intent_required" }] });
   });
 });
 

@@ -739,11 +739,21 @@ const checkDiagramIntents = (sections: readonly FocusNode[], issues: ValidationI
   // R6: every diagram section of a decision dossier or a report must route itself by declaring
   // its purpose. Without it a process drawn as an architecture diagram escapes every diagram-type
   // check, so the intent is required from the first diagram, archi@2 or not. A reference diagram
-  // (sourceRef + renderComponent) carries no source in the dossier: it is drawn by its host from an
-  // external document, so there is nowhere to declare the purpose and R6 leaves it to the host.
+  // (sourceRef + renderComponent) has no scene and no source in the dossier: no host-side resolver
+  // checks it here and the renderers publish it as-is, so requiring an intent it cannot carry would
+  // be telling the author to do the impossible. It is refused instead of being left uncontrolled.
   sections.forEach((section, index) => {
-    if (section.kind !== "diagram" || section.sourceRef !== undefined) return;
-    const intent = validateDiagramIntent(section, `$.sections[${index}]`, { requireIntent: true });
+    if (section.kind !== "diagram") return;
+    const path = `$.sections[${index}]`;
+    if (section.sourceRef !== undefined) {
+      issues.push(issue(
+        path,
+        "diagram_intent_required",
+        `Reference diagram "${section.id}" cannot declare sentropic:diagram-intent@1 (a reference carries neither scene nor source) and no resolver checks its purpose, so R6 refuses it: inline the diagram (syntax + source, with the intent) instead of a sourceRef.`,
+      ));
+      return;
+    }
+    const intent = validateDiagramIntent(section, path, { requireIntent: true });
     if (!intent.ok) issues.push(...intent.issues);
   });
 };
