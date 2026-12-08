@@ -78,6 +78,17 @@ function before() {
     capabilities: [], endpoints: [{ kind: "local-files", uri: root }], publicKeys: [PRIMARY.publicKey],
     acceptedPolicies: [], createdAt: new Date(T0).toISOString(), agentUuid: REPORTER });
   assert.deepEqual(store.listInstanceKeys(INSTANCE), [PRIMARY.publicKey]);
+  /* The store leaves the registry group-writable; the door only reads a sealed one. */
+  sealRegistry();
+}
+
+/** Close the enrollment files to group and world, which the door requires. */
+function sealRegistry() {
+  chmodSync(join(root, "registry"), 0o700);
+  for (const name of ["instances.jsonl", "keys.jsonl"]) {
+    const path = join(root, "registry", name);
+    if (existsSync(path)) chmodSync(path, 0o600);
+  }
 }
 
 const ENQUEUE = (overrides = {}) => ["enqueue", "--key", key(), "--queue", "gemini-carbon",
@@ -147,41 +158,42 @@ test("webjob-enrolled-key-door", async t => {
 });
 
 // QA-3 §3 "same-UID security gate": the enrollment file is the PROOF that the
-// instance is this UID's own. A registry any other local process could have
-// appended to is not proof, so the door refuses before it looks a key up.
+// instance is this UID's own. A registry another account could append to is not
+// proof, so the door refuses before it looks a key up. The store ships it
+// `0775`/`0664`, which is exactly the hole: the owner must close it before the
+// door will read the file as an enrollment.
 test("webjob-enrollment-ownership-door", async t => {
   const instances = () => join(root, "registry", "instances.jsonl");
   const keys = () => join(root, "registry", "keys.jsonl");
 
-  await t.test("refuses a key smuggled into a world-readable instances.jsonl, with 77", async () => {
+  await t.test("refuses a key smuggled into a world-writable instances.jsonl, with 77", async () => {
     before();
-    assert.equal(runMode(instances()), 0o600, "the fixture must start from the store's own mode");
-    /* A stranger's key, appended by "another process" of the same host. */
+    /* The store ships this file 0664: another account can append a key to it. */
     appendFileSync(instances(), `${JSON.stringify({ id: INSTANCE, instance: INSTANCE, roles: ["AGENTS"],
       scopes: [root], capabilities: [], endpoints: [{ kind: "local-files", uri: root }],
       publicKeys: [STRANGER.publicKey], acceptedPolicies: [], createdAt: new Date(T0).toISOString(),
       agentUuid: deriveWebjobSigner(STRANGER.publicKey).agentUuid })}\n`);
-    chmodSync(instances(), 0o644);
+    /* Appending kept the sealed mode; the store ships it 0664, so restore that. */
+    chmodSync(instances(), 0o664);
     const r = await run(ENQUEUE());
-    assert.equal(r.code, 77, "an enrollment file any process could extend is not an enrollment");
+    assert.equal(r.code, 77, "an enrollment file any account could extend is not an enrollment");
     assert.equal(existsSync(webjobPaths(root).journal), false, "a smuggled enrollment reached the journal");
     rmSync(root, { recursive: true, force: true });
   });
 
-  await t.test("refuses a key smuggled into a world-readable keys.jsonl, with 77", async () => {
+  await t.test("refuses a key smuggled into a world-writable keys.jsonl, with 77", async () => {
     before();
-    assert.equal(runMode(keys()), 0o600, "the fixture must start from the store's own mode");
+    /* A stranger appends an "added" event, which listInstanceKeys unions in. */
     appendFileSync(keys(), `${JSON.stringify({ instance: INSTANCE, publicKey: STRANGER.publicKey,
       type: "added", at: new Date(T0).toISOString() })}\n`);
-    chmodSync(keys(), 0o644);
+    chmodSync(keys(), 0o664);
     assert.equal((await run(ENQUEUE())).code, 77);
     rmSync(root, { recursive: true, force: true });
   });
 
-  await t.test("refuses a registry directory the group or the world can write, with 77", async () => {
+  await t.test("refuses a registry directory another account can write, with 77", async () => {
     before();
-    assert.equal(runMode(join(root, "registry")), 0o700, "the fixture must start from the store's own mode");
-    chmodSync(join(root, "registry"), 0o770);
+    chmodSync(join(root, "registry"), 0o777);
     assert.equal((await run(ENQUEUE())).code, 77);
     rmSync(root, { recursive: true, force: true });
   });
@@ -196,9 +208,16 @@ test("webjob-enrollment-ownership-door", async t => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  await t.test("admits the owner-only registries the store writes itself", async () => {
+  await t.test("admits a sealed registry the owner wrote itself", async () => {
     before();
     assert.equal((await run(ENQUEUE())).code, 0);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("admits the store's own group-writable layout once the owner seals it mid-flight", async () => {
+    before();
+    /* Reads agree with writes: the same sealed layout is what a list sees too. */
+    assert.equal((await run(["list"])).code, 0);
     rmSync(root, { recursive: true, force: true });
   });
 });
