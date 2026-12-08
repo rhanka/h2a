@@ -508,13 +508,24 @@ export class FakeBinaryTrunkPeer {
     // arrive already expired. A test that drives time supplies its own absolute
     // deadlines instead.
     const nowMs = this.#clock.now();
+    // The authority window is measured on the SAME virtual clock the suite
+    // advances. `authorityExpiresAtMs` therefore outlasts any advance a fixture
+    // drives for a reason other than the deadline itself: LH-09b fast-forwards
+    // 15 minutes of idle time in one call, and a 900 s default expired the
+    // authority in the middle of a test about the input log -- the link closed
+    // as `authority-expired` and the case failed on a closed channel instead of
+    // its own subject. Renewal is the SITE's move (this peer never sends
+    // `authority.renew`), so a peer that cannot renew must not hand out a
+    // window shorter than the fixture's own simulated time. `hardExpiresAt`
+    // stays the outer ceiling, and a test that wants the deadline to bite
+    // passes its own absolute values through `setReadyGeneration`.
     const defaults = {
       brokerGeneration: "18446744073709551617",
       bootId: "1",
       stateGeneration: "1",
       trunkId: "1",
-      authorityExpiresAtMs: nowMs + 900_000,
-      hardExpiresAt: nowMs + 7_200_000
+      authorityExpiresAtMs: nowMs + 86_400_000,
+      hardExpiresAt: nowMs + 172_800_000
     };
     return { ...defaults, ...(this.#readyGeneration ?? {}) };
   }

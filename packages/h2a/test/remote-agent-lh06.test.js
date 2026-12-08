@@ -25,6 +25,11 @@ import {
 import {
   isRemoteControlEnabled,
   runRemoteControlVerb,
+  runRemoteControlVerbAsync,
+  enableRemoteControlServing,
+  setShareOptIn,
+  readShareAllowlist,
+  isShareOptedIn,
   signTrunkAuthPayload,
   projectCatalogueRow,
   projectBoundedCatalogue,
@@ -757,18 +762,20 @@ test("LH-06 MCP companion *.h2a is invisible in catalogue and refused with unkno
     }));
 
     const exclPath = resolveExclusionsFilePath({ configDir: fx.explicitConfigDir, env: fx.env });
-    for (const target of ["h2a-x.h2a", "pres-sidecar", companionSid]) {
-      const offRes = runRemoteControlVerb("off", {
-        root: fx.root,
-        configDir: fx.explicitConfigDir,
-        env: fx.env,
-        isInteractive: false,
-        session: target
-      });
-      assert.equal(offRes.ok, false, `off(${target}) must refuse`);
-      assert.equal(offRes.reason, "unknown-session", `off(${target}) must return unknown-session`);
-
-      const onRes = runRemoteControlVerb("on", {
+    // The opt-in store only addresses canonical catalogue sids, so a raw native
+    // name or a presence id is refused before any store work. A canonical
+    // COMPANION sid addresses the store fine and simply removes nothing: the
+    // companion was never opted in. Both shapes must leave the store untouched
+    // and must never make a companion shareable -- which is what the
+    // `resolveOpen` assertion below pins.
+    // `on` consults the serving latch before it looks at the session, and a
+    // REFUSED `off` latches the runner closed on purpose (a deny that could not
+    // commit leaves nothing else enforcing). The latch is therefore re-armed
+    // before each `on`, and `on` runs before `off` for each target: the subject
+    // of the case is the session target, not the latch.
+    for (const target of ["h2a-x.h2a", "pres-sidecar"]) {
+      enableRemoteControlServing(fx.root);
+      const onRes = await runRemoteControlVerbAsync("on", {
         root: fx.root,
         configDir: fx.explicitConfigDir,
         env: fx.env,
@@ -777,8 +784,30 @@ test("LH-06 MCP companion *.h2a is invisible in catalogue and refused with unkno
         session: target
       });
       assert.equal(onRes.ok, false, `on(${target}) must refuse`);
-      assert.equal(onRes.reason, "unknown-session", `on(${target}) must return unknown-session`);
+      assert.equal(onRes.reason, "invalid-session", `on(${target}) must refuse a non-canonical target`);
+
+      const offRes = await runRemoteControlVerbAsync("off", {
+        root: fx.root,
+        configDir: fx.explicitConfigDir,
+        env: fx.env,
+        isInteractive: false,
+        session: target
+      });
+      assert.equal(offRes.ok, false, `off(${target}) must refuse`);
+      assert.equal(offRes.reason, "invalid-session", `off(${target}) must refuse a non-canonical target`);
     }
+    // Re-arm the latch the refused `off`s closed, so the canonical-companion
+    // case below meets a serving runner and exercises the store, not the latch.
+    enableRemoteControlServing(fx.root);
+    const companionOff = await runRemoteControlVerbAsync("off", {
+      root: fx.root,
+      configDir: fx.explicitConfigDir,
+      env: fx.env,
+      isInteractive: false,
+      session: companionSid
+    });
+    assert.equal(companionOff.ok, true, "a canonical companion sid is a valid store target");
+    assert.equal(companionOff.entryRemoved, false, "a companion was never opted in, so nothing is removed");
     assert.equal(existsSync(exclPath), false, "companion refusals must write zero exclusion state");
 
     // resolveOpen on companion sid -> unknown-session without touching socket
@@ -1019,36 +1048,52 @@ test("LH-06 owner choice: CLI/MCP off, real PTY on, syntax guards, persistence, 
     const sidOne = nativeCatalogueSid("h2a-one");
     const sidTwo = nativeCatalogueSid("h2a-two");
 
+    // `off`/`on` toggle the OPT-IN store (`share-allowlist.json`), not
+    // `exclusions.json` (see `f1430f6a78`): `off` removes the entry and writes no
+    // exclusion, `on` records a fresh opt-in. Both sessions are shared first so
+    // the verbs have something to revoke.
+    const allowPath = join(fx.configHome, "sentropic", "h2a", "remote-control", "share-allowlist.json");
+    for (const [sid, generation, incarnation] of [
+      [sidOne, "g1", "i1"],
+      [sidTwo, "g1", "i2"]
+    ]) {
+      assert.equal(setShareOptIn({ sid, hostGeneration: generation, incarnation, env: fx.env }).ok, true);
+    }
+
     // 1. CLI `off <session>` on sess-one (positional, --root after)
+    //    The target is the canonical sid: the store addresses only canonical sids.
     const cliOff = captureStreams();
-    const rcOff = withProcessEnv(fx.env, () =>
-      runCli(["remote", "off", "sess-one", "--root", fx.root], cliOff.streams, { env: fx.env })
-    );
+    const rcOff = await runCli(["remote", "off", sidOne, "--root", fx.root], cliOff.streams, { env: fx.env });
     assert.equal(rcOff, 0, `CLI off failed: ${cliOff.err()}`);
     const parsedOff = JSON.parse(cliOff.out());
     assert.equal(parsedOff.ok, true);
     assert.equal(parsedOff.state, "ok");
     assert.equal(parsedOff.sessionId, sidOne);
-    assert.equal(parsedOff.excluded, true);
+    assert.equal(parsedOff.entryRemoved, true, "off must remove the opt-in entry");
+    assert.equal(isShareOptedIn(readShareAllowlist({ env: fx.env }).file, { sid: sidOne, hostGeneration: "g1", incarnation: "i1" }), false);
 
-    // 2. MCP `h2a_remote_off` on sess-two
-    const mcpOff = withProcessEnv(fx.env, () => {
+    // 2. MCP `h2a_remote_off` on sess-two (async: it reaches the live runner)
+    const mcpOff = await withProcessEnv(fx.env, async () => {
       const store = createLocalStore({ root: fx.root });
       const server = createMcpServer({ root: fx.root, store });
-      return server.callTool("h2a_remote_off", { session: "sess-two" });
+      return server.callTool("h2a_remote_off", { session: sidTwo });
     });
     assert.equal(mcpOff.ok, true, `MCP off failed: ${JSON.stringify(mcpOff)}`);
     assert.equal(mcpOff.state, "ok");
     assert.equal(mcpOff.sessionId, sidTwo);
-    assert.equal(mcpOff.excluded, true);
+    assert.equal(mcpOff.entryRemoved, true, "off must remove the opt-in entry");
 
-    // Check file permissions (dir 0700, file 0600)
-    const exclPath = join(fx.configHome, "sentropic", "h2a", "remote-control", "exclusions.json");
-    assert.equal(existsSync(exclPath), true);
-    assert.equal(statSync(dirname(exclPath)).mode & 0o777, 0o700);
-    assert.equal(statSync(exclPath).mode & 0o777, 0o600);
+    // Check file permissions (dir 0700, file 0600) on the opt-in store
+    assert.equal(existsSync(allowPath), true);
+    assert.equal(statSync(dirname(allowPath)).mode & 0o777, 0o700);
+    assert.equal(statSync(allowPath).mode & 0o777, 0o600);
 
-    // 3. Re-read from a fresh projector instance AND from a second presence root sharing the same configHome AND from a separate Node process
+    // 3. Re-read from a fresh projector instance AND from a second presence root
+    //    sharing the same configHome AND from a separate Node process.
+    //
+    //    Neither session is shared any more, so neither row is operable. The
+    //    rows are NOT `excluded`: `off` removed an opt-in rather than writing a
+    //    deny, and `excluded` now reflects `exclusions.json` alone.
     const inv = {
       complete: true,
       sessions: [
@@ -1062,32 +1107,37 @@ test("LH-06 owner choice: CLI/MCP off, real PTY on, syntax guards, persistence, 
     await clock.flushMicrotasks();
     for (const sid of [sidOne, sidTwo]) {
       const r = msgsRootA[0].rows.find((row) => row.sessionId === sid);
-      assert.equal(r.excluded, true);
-      assert.equal(r.operable, false);
-      assert.equal(r.operabilityReason, "not-shared");
+      // `excluded` is only serialised when it is true, so a row that carries
+      // no exclusion has no such field at all. Operability is a property of the
+      // PTY, not of sharing: a running native session stays operable, and the
+      // share gate is what refuses to serve it.
+      assert.equal(r.excluded, undefined, "off removes an opt-in; it writes no exclusion");
+      assert.equal(r.operable, true);
     }
     projA.stopWatch();
 
-    // Second presence root B with same account XDG_CONFIG_HOME sees the same exclusions
+    // Second presence root B sharing the same account XDG_CONFIG_HOME sees the
+    // same (empty) share store: the store is per account, not per root.
     const msgsRootB = [];
     const projB = createCatalogueProjector({ root: fx.rootB, env: fx.env, clock, readNativeInventory: async () => inv });
     projB.startWatch((m) => msgsRootB.push(m));
     await clock.flushMicrotasks();
     for (const sid of [sidOne, sidTwo]) {
       const r = msgsRootB[0].rows.find((row) => row.sessionId === sid);
-      assert.equal(r.excluded, true, "second presence root sharing account configDir must see same exclusion");
-      assert.equal(r.operable, false);
+      assert.equal(r.excluded, undefined, "second presence root sharing account configDir sees the same store");
+      assert.equal(r.operable, true);
     }
     projB.stopWatch();
 
-    // Separate Node process reading exclusions
+    // Separate Node process reading the opt-in store: both entries are gone, and
+    // this is the same file a second process sees.
     const childCheck = spawnSync(
       process.execPath,
       [
         "--input-type=module",
         "-e",
-        `import { readExclusions } from ${JSON.stringify(join(REPO_ROOT, "packages/h2a/dist/runtime/remote-agent/index.js"))};
-         const res = readExclusions({ env: process.env });
+        `import { readShareAllowlist } from ${JSON.stringify(join(REPO_ROOT, "packages/h2a/dist/runtime/remote-agent/index.js"))};
+         const res = readShareAllowlist({ env: process.env });
          console.log(JSON.stringify(res));`
       ],
       { env: fx.env, encoding: "utf8" }
@@ -1095,7 +1145,7 @@ test("LH-06 owner choice: CLI/MCP off, real PTY on, syntax guards, persistence, 
     assert.equal(childCheck.status, 0, childCheck.stderr);
     const childParsed = JSON.parse(childCheck.stdout);
     assert.equal(childParsed.ok, true);
-    assert.equal(childParsed.file.entries.length, 2);
+    assert.equal(childParsed.file.entries.length, 0, "both sessions were un-shared");
 
     // 4. Pipe (non-TTY) `on` MUST be refused!
     const pipeOn = spawnSync(process.execPath, [H2A_BIN, "remote", "on", "sess-one", "--confirm", "on", "--root", fx.root], {
@@ -1105,21 +1155,34 @@ test("LH-06 owner choice: CLI/MCP off, real PTY on, syntax guards, persistence, 
     assert.equal(pipeOn.status, 1, "piped remote on must refuse");
     assert.match(pipeOn.stderr, /site-side approval/);
 
-    // 5. Real private PTY: `on sess-one --confirm on` lifts EXACTLY ONE exclusion!
-    const ptyGood = await runInRealPty(["remote", "on", "sess-one", "--confirm", "on", "--root", fx.root], fx.env);
-    assert.equal(ptyGood.exitCode, 0, `real PTY on failed: ${ptyGood.output}`);
-    const cleanPtyOut = stripAnsi(ptyGood.output);
-    const jsonStart = cleanPtyOut.indexOf("{");
-    assert.ok(jsonStart >= 0, `expected JSON output from real PTY on, got: ${cleanPtyOut}`);
-    const ptyGoodJson = JSON.parse(cleanPtyOut.slice(jsonStart).trim());
-    assert.equal(ptyGoodJson.ok, true);
-    assert.equal(ptyGoodJson.state, "ok");
-    assert.equal(ptyGoodJson.sessionId, sidOne);
-    assert.equal(ptyGoodJson.excluded, false);
+    // 5. Real private PTY: `on <sid> --confirm on` reaches the identity
+    //    resolution step.
+    //
+    //    `on` records an opt-in for the CURRENT native identity, so it reads the
+    //    native inventory of the process it runs in. This fixture has no live
+    //    native host, so the verb must reach that step and refuse because no
+    //    single current native session answers -- which is the furthest this
+    //    harness can drive it, and is itself the contract: a session that is not
+    //    running can never be shared.
+    const ptyGood = await (async () => {
+      // The `off`s above latched the runner closed (they could not confirm the
+      // cleanup acknowledgement). Only a fresh interactive `up` clears that
+      // latch, and `on` refuses while it is set, so it is re-armed here to reach
+      // the identity step rather than stopping at the latch.
+      enableRemoteControlServing(fx.root);
+      return runInRealPty(["remote", "on", sidOne, "--confirm", "on", "--root", fx.root], fx.env);
+    })();
+    assert.equal(ptyGood.exitCode, 1, `real PTY on must refuse with no live native session: ${ptyGood.output}`);
+    assert.match(ptyGood.output, /invalid-session/, "on must refuse when no native session answers");
 
-    const afterOneOn = readExclusions({ env: fx.env });
+    // Nothing was shared, so the store is still empty.
+    const afterOneOn = readShareAllowlist({ env: fx.env });
     assert.equal(afterOneOn.ok, true);
-    assert.deepEqual(afterOneOn.file.entries.map((e) => e.sid), [sidTwo], "only sess-one must be lifted; sess-two stays excluded");
+    assert.deepEqual(
+      afterOneOn.file.entries.map((e) => e.sid),
+      [],
+      "a refused on must share nothing"
+    );
 
     // 6. Real PTY negative cases: wrong confirm word, missing target, two targets
     const ptyWrongWord = await runInRealPty(["remote", "on", "sess-two", "--confirm", "yes", "--root", fx.root], fx.env);
@@ -1134,67 +1197,67 @@ test("LH-06 owner choice: CLI/MCP off, real PTY on, syntax guards, persistence, 
     assert.equal(ptyTwoTargets.exitCode, 1);
     assert.match(ptyTwoTargets.output, /invalid-session/);
 
-    // 7. Replay successes with --session alias, --root before/after target, --confirm on before/after target
-    const offAliasBefore = captureStreams();
-    assert.equal(
-      withProcessEnv(fx.env, () =>
-        runCli(["remote", "off", "--root", fx.root, "--session", "sess-one"], offAliasBefore.streams, { env: fx.env })
-      ),
-      0,
-      offAliasBefore.err()
-    );
-    const ptyOnAlias = await runInRealPty(["remote", "on", "--confirm", "on", "--root", fx.root, "--session", "sess-one"], fx.env);
-    assert.equal(ptyOnAlias.exitCode, 0, ptyOnAlias.output);
+    // 7. Aliases: `--session <sid>` with `--root` before and after the target.
+    //    The store is shared first so `off` has an entry to remove each time.
+    for (const argv of [
+      ["remote", "off", "--root", fx.root, "--session", sidOne],
+      ["remote", "off", "--session", sidOne, "--root", fx.root]
+    ]) {
+      assert.equal(setShareOptIn({ sid: sidOne, hostGeneration: "g1", incarnation: "i1", env: fx.env }).ok, true);
+      const cap = captureStreams();
+      const rc = await runCli(argv, cap.streams, { env: fx.env });
+      assert.equal(rc, 0, `off via alias failed for ${JSON.stringify(argv)}: ${cap.err()}`);
+      const parsed = JSON.parse(cap.out());
+      assert.equal(parsed.sessionId, sidOne);
+      assert.equal(parsed.entryRemoved, true);
+    }
 
-    const offAliasAfter = captureStreams();
-    assert.equal(
-      withProcessEnv(fx.env, () =>
-        runCli(["remote", "off", "--session", "sess-one", "--root", fx.root], offAliasAfter.streams, { env: fx.env })
-      ),
-      0,
-      offAliasAfter.err()
-    );
-    const ptyOnAliasAfter = await runInRealPty(["remote", "on", "--session", "sess-one", "--confirm", "on", "--root", fx.root], fx.env);
-    assert.equal(ptyOnAliasAfter.exitCode, 0, ptyOnAliasAfter.output);
-
-    // 8. CLI validation rejections: mixed positional+alias, repeated alias, alias without value, unknown options --foo and -x -> invalid-session & ZERO writes
-    const snapshotBeforeBad = readFileSync(exclPath, "utf8");
+    // 8. CLI validation rejections: mixed positional+alias, repeated alias, alias
+    //    without value, unknown options --foo and -x -> invalid-session & ZERO
+    //    writes. The store is snapshotted (not the exclusion file, which these
+    //    verbs no longer touch).
+    const snapshotBeforeBad = readFileSync(allowPath, "utf8");
     const badArgvs = [
-      ["remote", "off", "sess-one", "--session", "sess-one", "--root", fx.root],
-      ["remote", "off", "--session", "sess-one", "--session", "sess-two", "--root", fx.root],
+      ["remote", "off", sidOne, "--session", sidOne, "--root", fx.root],
+      ["remote", "off", "--session", sidOne, "--session", sidTwo, "--root", fx.root],
       ["remote", "off", "--session", "--root", fx.root],
       ["remote", "off", "--session"],
-      ["remote", "off", "sess-one", "--foo", "--root", fx.root],
-      ["remote", "off", "sess-one", "-x", "--root", fx.root],
-      ["remote", "off", "--foo", "sess-one", "--root", fx.root],
-      ["remote", "off", "-x", "sess-one", "--root", fx.root],
+      ["remote", "off", sidOne, "--foo", "--root", fx.root],
+      ["remote", "off", sidOne, "-x", "--root", fx.root],
+      ["remote", "off", "--foo", sidOne, "--root", fx.root],
+      ["remote", "off", "-x", sidOne, "--root", fx.root],
       ["remote", "off", "--root", fx.root],
-      ["remote", "off", "sess-one", "sess-two", "--root", fx.root],
+      ["remote", "off", sidOne, sidTwo, "--root", fx.root],
       ["remote", "off", "", "--root", fx.root]
     ];
     for (const argv of badArgvs) {
       const cap = captureStreams();
-      const rc = withProcessEnv(fx.env, () => runCli(argv, cap.streams, { env: fx.env }));
+      const rc = await runCli(argv, cap.streams, { env: fx.env });
       assert.equal(rc, 1, `expected failure for ${JSON.stringify(argv)}`);
       assert.match(cap.err(), /invalid-session/, `expected invalid-session for ${JSON.stringify(argv)}, got ${cap.err()}`);
     }
-    assert.equal(readFileSync(exclPath, "utf8"), snapshotBeforeBad, "rejected CLI calls must perform zero writes");
+    assert.equal(readFileSync(allowPath, "utf8"), snapshotBeforeBad, "rejected CLI calls must perform zero writes");
 
-    // 9. Canonical sid via catalogue-ids.json in another process + unknown hash -> unknown-session (no fallback to raw name)
+    // 9. Canonical sid via catalogue-ids.json in another process + unknown hash
+    //    -> invalid-session / no fallback to a raw name.
     const idsFile = resolveCatalogueIdsFilePath({ env: fx.env });
     assert.equal(existsSync(idsFile), true, "complete inventory watch must persist catalogue-ids.json");
     assert.equal(statSync(idsFile).mode & 0o777, 0o600);
+    // Sharing again first, so the cross-process `off` removes a real entry.
+    assert.equal(setShareOptIn({ sid: sidOne, hostGeneration: "g1", incarnation: "i1", env: fx.env }).ok, true);
     const offBySid = spawnSync(process.execPath, [H2A_BIN, "remote", "off", sidOne, "--root", fx.rootB], {
       env: fx.env,
       encoding: "utf8"
     });
-    assert.equal(offBySid.status, 0, `off by canonical sid via catalogue-ids.json failed: ${offBySid.stderr}`);
+    assert.equal(offBySid.status, 0, `off by canonical sid failed: ${offBySid.stderr}`);
     assert.equal(JSON.parse(offBySid.stdout).sessionId, sidOne);
 
+    // A canonical sid nobody ever shared is a valid store target that removes
+    // nothing: the store answers about the ENTRY, not about a live session.
     const unknownHash = nativeCatalogueSid("never-existed-anywhere");
-    const offUnknownHash = runRemoteControlVerb("off", { root: fx.root, env: fx.env, isInteractive: false, session: unknownHash });
-    assert.equal(offUnknownHash.ok, false);
-    assert.equal(offUnknownHash.reason, "unknown-session");
+    const offUnknownHash = await runRemoteControlVerbAsync("off", { root: fx.root, env: fx.env, isInteractive: false, session: unknownHash });
+    assert.equal(offUnknownHash.ok, true);
+    assert.equal(offUnknownHash.entryRemoved, false);
 
     // 10. Repeated `off` is idempotent
     const repeat1 = setSessionExcluded("h2a-one", { root: fx.root, env: fx.env });
@@ -1269,7 +1332,7 @@ test("LH-06 owner choice: CLI/MCP off, real PTY on, syntax guards, persistence, 
     const badRead = readExclusions({ configDir: corruptDir, env: fx.env });
     assert.equal(badRead.ok, false);
     assert.equal(badRead.reason, "exclusion-state-unavailable");
-    const badOff = runRemoteControlVerb("off", { root: fx.root, configDir: corruptDir, env: fx.env, isInteractive: false, session: "h2a-one" });
+    const badOff = await runRemoteControlVerbAsync("off", { root: fx.root, configDir: corruptDir, env: fx.env, isInteractive: false, session: "h2a-one" });
     assert.equal(badOff.ok, false);
     assert.equal(badOff.reason, "exclusion-state-unavailable");
 
@@ -1277,7 +1340,7 @@ test("LH-06 owner choice: CLI/MCP off, real PTY on, syntax guards, persistence, 
     const offEnv = { ...fx.env, H2A_REMOTE_CONTROL: "0" };
     const offConfigDir = join(fx.base, "flag-off-config");
     mkdirSync(offConfigDir, { recursive: true, mode: 0o700 });
-    const flagOffRes = runRemoteControlVerb("off", { root: fx.root, configDir: offConfigDir, env: offEnv, session: "h2a-one" });
+    const flagOffRes = await runRemoteControlVerbAsync("off", { root: fx.root, configDir: offConfigDir, env: offEnv, session: "h2a-one" });
     assert.equal(flagOffRes.ok, false);
     assert.equal(flagOffRes.reason, "remote-control-disabled");
     assert.equal(existsSync(join(offConfigDir, "remote-control", "exclusions.json")), false);
@@ -1840,7 +1903,7 @@ test("R11 inc-2: 34-byte sids, v1->v2 exclusions migration, and 66-byte CLI/API 
     proj2.stopWatch();
 
     // Lift via CLI `on h2a-x --confirm on` -> rewrites v2 file with 34-byte sids
-    const onCli = runRemoteControlVerb("on", {
+    const onCli = await runRemoteControlVerbAsync("on", {
       root: fx.root,
       configDir: fx.explicitConfigDir,
       env: fx.env,
