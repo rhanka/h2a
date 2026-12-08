@@ -2,6 +2,18 @@ import type { DiagramNode } from "../model.js";
 import type { ValidationIssue } from "./index.js";
 export declare const DIAGRAM_INTENT_NAMESPACE = "sentropic:diagram-intent";
 export declare const DIAGRAM_INTENT_CONTRACT = "engram-diagram-intents-1";
+/**
+ * R1 interim gate: an architecture view boxes components only.
+ *
+ * Closed list of `(profile, type)` pairs refused inside an architecture view,
+ * copied from the profile declarations published in `@sentropic/engram`
+ * (`dist/archi.js:1416` `ARCHIMATE_CATALOGUE`, materialised at `:1679-1698`,
+ * governed at `:1798`): every `archimate@2` type whose `aspect` is
+ * `"behaviour"`. `generic@2` publishes no step/decision entity type
+ * (`dist/archi.js:1554-1600`), so its side of the list is empty. Nothing is
+ * inferred from a category at runtime and no label is ever read.
+ */
+export declare const ARCHI2_REFUSED_ENTITY_TYPES: readonly ["application-event", "application-function", "application-interaction", "application-process", "application-service", "business-event", "business-function", "business-interaction", "business-process", "business-service", "capability", "course-of-action", "implementation-event", "technology-event", "technology-function", "technology-interaction", "technology-process", "technology-service", "value-stream", "work-package"];
 export declare const DIAGRAM_INTENTS: {
     readonly "architecture-components": {
         readonly kind: "architecture";
