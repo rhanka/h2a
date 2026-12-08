@@ -16,6 +16,8 @@
 import { loadNodeKey } from "./node-key.js";
 import { acquireRunnerLock, type RunnerLockHandle } from "./runner-lock.js";
 import { invalidateRunnerAuthority } from "./runner-authority-store.js";
+import { clearQualifiedClockAnchor } from "./qualified-clock-anchor.js";
+import type { QualifiedNativeClockOptions } from "./qualified-native-clock.js";
 import { readRemoteControlKillFlag } from "./service.js";
 import { revokeAllShareOptIns, type ShareRevokeAllResult } from "./share-allowlist.js";
 import {
@@ -286,6 +288,11 @@ export interface RemoteUpRunnerOptions extends ExclusionsLocationOptions {
   /** Wall clock for authority stamps; injected by tests. */
   readonly now?: () => number;
   readonly catalogueClock?: CatalogueClock;
+  /**
+   * Where the qualified clock sample is read at `ready` (BRIEF §7). Omitted
+   * means the production sources; a test injects its own readings.
+   */
+  readonly qualifiedClockSources?: QualifiedNativeClockOptions;
 }
 
 export interface RemoteUpRunnerStatus {
@@ -408,6 +415,12 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
       // `ready` republishes this same record with the broker's real identity
       // and deadline, so both writers must address one store.
       authorityStore: { ...options },
+      // BRIEF §7: the qualified sample is taken at the native host when this
+      // handshake becomes an authority, and the boundary judges every later
+      // deadline against that stored anchor.
+      ...(options.qualifiedClockSources !== undefined
+        ? { qualifiedClockSources: options.qualifiedClockSources }
+        : {}),
       runnerIncarnation
     });
     const res = client.start();
@@ -432,8 +445,11 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
     }
     stopped = { reason };
     // Fence first, revoke second: an authority that is already gone cannot
-    // authorize an effect that races the revocation write.
+    // authorize an effect that races the revocation write. The clock anchor
+    // goes with it: a deadline matched to a sample of a dead authority must not
+    // be reusable by the next one.
     invalidateRunnerAuthority({ ...options });
+    clearQualifiedClockAnchor({ root: options.root });
     revokeAllShareOptIns(options);
     lock?.release();
     lock = null;
