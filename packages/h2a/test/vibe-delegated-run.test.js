@@ -94,7 +94,10 @@ process.exitCode = await runCentralShim({ host: "claude", "auto-open": "true" },
     if (useCentral) {
       const daemon = readCentralMcpMarker({ runtimeBase: server.centralRuntimeBase });
       assert.ok(daemon, server.stderr);
-      assert.equal(presence.pid, daemon.pid, "the daemon serves the attachment");
+      // The presence names the agent-side shim pid, never the central daemon's
+      // (bridge-agent-pid contract): the daemon serves the attachment, but the
+      // row belongs to the attachment's owner.
+      assert.equal(presence.pid, server.pid, "the presence names the conductor's shim");
       assert.notEqual(daemon.pid, server.pid, "the daemon is distinct from the conductor's shim");
     }
 

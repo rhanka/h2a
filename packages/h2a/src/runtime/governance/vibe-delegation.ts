@@ -7,6 +7,12 @@ import { localSessionOwner } from "../local-files/presence.js";
 import { createLocalStore } from "../local-files/store.js";
 import type { H2ASession } from "../../session.js";
 import { conductorFor } from "./conductor.js";
+// Golden rule: the core CLI (help, focus build/serve help, tarball install)
+// must load with the runtime peer absent, so `@sentropic/h2a-runtime` is
+// loaded by dynamic `import()` at the single call site below, never
+// statically here — and never by `createRequire`, which cannot resolve the
+// peer's ESM-only export map ("No exports main defined") while `import`
+// can (same lazy pattern as `h2a_workspace_lanes` in `mcp/server.ts`).
 
 const REFUSAL = "Vibe headless requires a live conductor or swarm (CONTROL) authorized in the target workspace";
 
@@ -120,4 +126,30 @@ export function authorizeMcpVibeDelegation(root: string, lane: string, main: str
 export function authorizeCliVibeDelegation(lane: string, main: string): void {
   const root = process.env.H2A_ROOT || join(homedir(), "h2a-workspace", ".h2a");
   checkDelegation(root, lane, main, localSessionOwner(process.env));
+}
+
+/**
+ * Answer the delegation verdict for `h2a_run` BEFORE any launch bookkeeping.
+ *
+ * The launcher used to answer a name conflict first, so a refusing delegation
+ * surfaced behind a `launch_arguments_conflict` naming neither the conductor nor
+ * the real blocker. This preflight performs the same computation the launch
+ * does — the same workspace-lane derivation and the same check — and creates
+ * nothing, so a refusal leaves no run directory, no reservation and no memo.
+ *
+ * Only headless Vibe runs are authorized; every other profile passes through
+ * unchanged (the launch owns that decision).
+ */
+export async function preflightMcpRunAuthorization(root: string, request: {
+  readonly profile?: string;
+  readonly headless?: boolean;
+  readonly workspace: string;
+  readonly delegation?: { delegatorInstance: string; delegatorTmuxSession: string } | undefined;
+}): Promise<void> {
+  if (request.profile !== "vibe" || !request.headless) return;
+  const { dedicatedRunWorktree: dedicatedWorktreeForRun } = await import(
+    "@sentropic/h2a-runtime"
+  );
+  const { lane, main } = dedicatedWorktreeForRun(request.workspace);
+  authorizeMcpVibeDelegation(root, lane, main, request.delegation);
 }
