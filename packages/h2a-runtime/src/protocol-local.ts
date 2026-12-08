@@ -20,6 +20,16 @@ export function profileUsesLlmMeshGateway(profile: string): boolean {
 }
 
 /**
+ * Profiles allowed to opt into the local llm-mesh gateway lane. Claude
+ * profiles consume the Anthropic-compatible env; Vibe consumes the same
+ * gateway through its own OpenAI-compatible lane-local provider (a private
+ * VIBE_HOME under the lane's run-state), never the Anthropic env.
+ */
+export function profileSupportsGatewayLane(profile: string): boolean {
+  return profileUsesLlmMeshGateway(profile) || profile === "vibe";
+}
+
+/**
  * Resolve the EFFECTIVE llm-mesh gateway posture for a launch.
  *
  * Owner decision (2026-09): a launch is DIRECT unless the gateway is asked for
@@ -28,8 +38,8 @@ export function profileUsesLlmMeshGateway(profile: string): boolean {
  * launched from a session whose environment already carries
  * ANTHROPIC_BASE_URL/ANTHROPIC_AUTH_TOKEN no longer inherits the gateway — the
  * subsequent `injectLlmMeshGatewayEnv("direct")` scrubs those vars. Only an
- * explicit "gateway" engages it; "direct" stays direct. A profile that does not
- * consume the Anthropic-compatible gateway is always direct regardless.
+ * explicit "gateway" engages it; "direct" stays direct. A profile with no
+ * gateway lane (anything but Claude or Vibe) is always direct regardless.
  *
  * The effective value excludes "auto": callers can persist the actual launch
  * posture alongside the bare choice so resume reproduces it.
@@ -38,7 +48,7 @@ export function gatewayModeForProfile(
   profile: string,
   requested: "auto" | "gateway" | "direct",
 ): "gateway" | "direct" {
-  if (!profileUsesLlmMeshGateway(profile)) return "direct";
+  if (!profileSupportsGatewayLane(profile)) return "direct";
   return requested === "auto" ? "direct" : requested;
 }
 

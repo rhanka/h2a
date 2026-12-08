@@ -64,6 +64,7 @@ import {
   type LaunchContext,
 } from "./launch-context.js";
 import { SESSION_CLASS_ENV, type SessionClass } from "./session-class.js";
+import { VIBE_GATEWAY_TOKEN_ENV } from "./vibe-gateway.js";
 import { recordInjectionBestEffort } from "./injection-ledger.js";
 import {
   classifyCliCommand,
@@ -152,7 +153,7 @@ export const DIRECT_ROUTING_SCRUB_ENV = "H2A_DIRECT_ROUTING_SCRUB";
  * runs. A user-owned ANTHROPIC_API_KEY is preserved (native auth survives).
  */
 export const DIRECT_ROUTING_SCRUB_PRELUDE =
-  `if [ "\${${DIRECT_ROUTING_SCRUB_ENV}:-}" = "1" ]; then unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; fi`;
+  `if [ "\${${DIRECT_ROUTING_SCRUB_ENV}:-}" = "1" ]; then unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN ${VIBE_GATEWAY_TOKEN_ENV}; fi`;
 
 const SCOPED_LAUNCH_PRELUDE = `if [ -n "$H2A_LAUNCH_TMPDIR" ]; then
   export TMPDIR="$H2A_LAUNCH_TMPDIR" TMP="$H2A_LAUNCH_TMPDIR" TEMP="$H2A_LAUNCH_TMPDIR"
@@ -489,10 +490,14 @@ const ANTHROPIC_ENV_KEYS = [
   "ANTHROPIC_API_KEY",
 ] as const;
 
+/** Lane-local Vibe gateway token var (from vibe-gateway.js): stamped like the Anthropic bearer, never argv. */
+
 /** True when the caller carries h2a gateway routing (i.e. this is a gateway launch). */
 export function callerCarriesGatewayRouting(): boolean {
   return (
-    process.env.ANTHROPIC_BASE_URL ?? process.env.ANTHROPIC_AUTH_TOKEN
+    process.env.ANTHROPIC_BASE_URL ??
+    process.env.ANTHROPIC_AUTH_TOKEN ??
+    process.env[VIBE_GATEWAY_TOKEN_ENV]
   ) !== undefined;
 }
 
@@ -507,7 +512,8 @@ export function stampDirectRoutingScrub(
 ): void {
   env[DIRECT_ROUTING_SCRUB_ENV] = (
     env.ANTHROPIC_BASE_URL === undefined &&
-    env.ANTHROPIC_AUTH_TOKEN === undefined
+    env.ANTHROPIC_AUTH_TOKEN === undefined &&
+    env[VIBE_GATEWAY_TOKEN_ENV] === undefined
   ) ? "1" : "0";
 }
 
@@ -521,6 +527,13 @@ export function tmuxEnvironmentArgs(sessionClass?: SessionClass): string[] {
   for (const key of ANTHROPIC_ENV_KEYS) {
     const value = process.env[key];
     if (value) args.push("-e", `${key}=${value}`);
+  }
+  // Vibe gateway lane: stamp the lane-local home and its token var only while
+  // the lane is active. Direct launches never stamp VIBE_HOME, so an owner's
+  // own VIBE_HOME keeps flowing exactly as before.
+  if (process.env[VIBE_GATEWAY_TOKEN_ENV]) {
+    args.push("-e", `${VIBE_GATEWAY_TOKEN_ENV}=${process.env[VIBE_GATEWAY_TOKEN_ENV]}`);
+    if (process.env.VIBE_HOME) args.push("-e", `VIBE_HOME=${process.env.VIBE_HOME}`);
   }
   args.push("-e", `${DIRECT_ROUTING_SCRUB_ENV}=${callerCarriesGatewayRouting() ? "0" : "1"}`);
   // Session class stays last: existing consumers assert the tail of this
@@ -539,7 +552,7 @@ function anthopicEnvUnsetCommandPrefix(): string[] {
   // launch, gateway or direct: a tmux server started from an agent session
   // keeps that session's markers in its global environment.
   const gateway = callerCarriesGatewayRouting();
-  const stale: string[] = gateway ? [] : ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"];
+  const stale: string[] = gateway ? [] : ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", VIBE_GATEWAY_TOKEN_ENV];
   if (!gateway && !process.env.ANTHROPIC_API_KEY) stale.push("ANTHROPIC_API_KEY");
   return ["env", ...stale.flatMap((key) => ["-u", key]), ...callerSessionEnvUnsetArgs()];
 }

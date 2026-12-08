@@ -51,8 +51,8 @@ The packaged Claude Code hook also refuses direct `h2a` CLI calls from Bash.
 The MCP call requires `profile: "claude"|"codex"|"vibe"`, a unique `name`, `prompt`, `background: true`, and an
 absolute existing directory `workspace` that realpaths inside the MCP startup root and outside the OS temp
 directory. It optionally accepts `model`, `effort: low|medium|high|xhigh`, `gateway: auto|required|off`,
-`headless`, and `h2aSidecar`; `required` is Claude-only, so Codex and Vibe use `auto|off`.
-A vibe leg is always direct (its own plan-billed Mistral credential). Pass `headless: false` for an interactive review leg. Its model and effort are Vibe configuration concerns (`VIBE_ACTIVE_MODEL` and `/thinking`), so a vibe candidate records the model id resolved through the live mesh catalog and never attests an enforced effort.
+`headless`, and `h2aSidecar`; `required` selects the Claude lane or the Vibe lane, so Codex uses `auto|off` and Vibe uses `auto|off` for direct.
+A vibe leg is direct by default (its own plan-billed Mistral credential); `gateway: "required"` routes it through its dedicated gateway lane instead. Pass `headless: false` for an interactive review leg. Its model and effort are Vibe configuration concerns (`VIBE_ACTIVE_MODEL` and `/thinking`), so a vibe candidate records the model id resolved through the live mesh catalog and never attests an enforced effort.
 Use no other profile or field. Never embed an endpoint or credential: h2a and the llm-mesh own accounts,
 reachability, routing, and fallback.
 
