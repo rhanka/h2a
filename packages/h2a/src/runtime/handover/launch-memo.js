@@ -16,12 +16,14 @@ function isTerminalResult(result) {
 // Bookkeeping after the spawn must never become a refusal: the lane exists.
 // The warning carries the real cause: the lock code only for a genuine lock
 // refusal, otherwise the error's own code (or a distinct bookkeeping code).
+// `bookkeepingIncomplete` is the settlement fact callers and reconciliation
+// read; the warning stays diagnostic only and is never a predicate.
 function warned(terminal, spawned, error) {
   if (!spawned) return null;
   const locked = error instanceof MutationLockUnavailableError || error?.code === 'mutation_lock_unavailable';
   const code = locked ? 'mutation_lock_unavailable'
     : typeof error?.code === 'string' && error.code ? error.code : 'launch_bookkeeping_failed';
-  return { ...terminal, childProcessIdentity: spawned, bookkeepingWarning: { code } };
+  return { ...terminal, childProcessIdentity: spawned, bookkeepingIncomplete: true, bookkeepingWarning: { code } };
 }
 
 // The launcher child is the delegated executor of both launch admissions.
@@ -127,7 +129,11 @@ export class LaunchJournal {
     catch (error) { return finish(fail(error)); }
     // A failure AFTER the final memo is persisted must never replace its
     // proven result with UNKNOWN. Reconciliation closes the remaining ledger.
-    return result?.then ? result.then(finish, fail) : finish(result);
+    // The failure outcome is itself persisted, so a reconcile of this launch
+    // reads the same terminal the caller got instead of an open `launching`.
+    return result?.then
+      ? result.then(finish, error => finish(fail(error)))
+      : finish(result);
   }
   async launchAsync(request, execute) {
     const reserved = await this.registry.withLockAsync(() => {
@@ -225,8 +231,25 @@ export class LaunchJournal {
     });
   }
   reconcileMemo(old) {
-    const memo = old.value;
+    // Project the settlement fact onto the memo the guard reads: it lives in
+    // the persisted terminalResult, which is the durable record of a failed
+    // post-spawn bookkeeping. Older memos simply lack it. The projection stays
+    // in memory: the memo schema is closed and only carries the flag nested.
+    const memo = old.value.terminalResult?.bookkeepingIncomplete === true
+      ? { ...old.value, bookkeepingIncomplete: true }
+      : old.value;
     if (memo.state === 'completed') {
+      // A settled `started` lane still ends: the child's own receipt outranks
+      // the launch reply, so a later `stopped` receipt promotes the terminal.
+      if (memo.terminalResult?.state === 'started' && this.launchReceipt(memo)?.state === 'stopped') {
+        const stopped = { state: 'stopped', launchId: memo.launchId, retrySafe: false };
+        const completed = { ...old.value, state: 'completed', terminalResult: stopped };
+        replaceState(this.path(memo.launchName), completed, 'launchMemo', old);
+        this.registry.recordLaunchMemo(this.path(memo.launchName), completed);
+        this.registry.bump();
+        this.settleAdmissions(completed);
+        return completed;
+      }
       this.settleAdmissions(memo);
       return memo;
     }
@@ -264,7 +287,11 @@ export class LaunchJournal {
   settleAdmissions(memo) {
     this.publishDelegation(memo, memo.terminalResult);
     if (this.closeOrphanedAdmissions(memo)) return;
-    const unknown = memo.state !== 'completed';
+    // An incomplete bookkeeping leaves the admissions unproven even though the
+    // child is proven started. Only a dead launcher may close them (above);
+    // while it lives the drain keeps blocking, exactly like a failed launch.
+    const incomplete = memo.terminalResult?.bookkeepingIncomplete === true;
+    const unknown = incomplete || memo.state !== 'completed';
     this.finishAdmission(memo, 'child', memo.terminalResult, unknown);
     this.finishAdmission(memo, 'brief', memo.briefReceipt ?? memo.terminalResult, unknown);
   }
@@ -275,7 +302,16 @@ export class LaunchJournal {
   // unknown reply, so a later stopped receipt can still promote it. A launch
   // still executing here (reserved, launching) is never closed this way.
   closeOrphanedAdmissions(memo) {
-    if (memo.state !== 'unknown') return false;
+    // A spawned child settles the spawn question but not the admissions: when
+    // its post-spawn bookkeeping failed the dead launcher can no longer settle
+    // them either, so `started` + incomplete bookkeeping closes like `unknown`.
+    // Clean bookkeeping, a live owner and `launching` never close here.
+    const state = memo.state === 'completed' ? memo.terminalResult?.state : memo.state;
+    const incomplete = memo.bookkeepingIncomplete === true ||
+      memo.terminalResult?.bookkeepingIncomplete === true;
+    const canCloseOrphaned = state === 'unknown' ||
+      (state === 'started' && incomplete);
+    if (!canCloseOrphaned) return false;
     // Journal callers hold the mutation lock across the read and the finish.
     const open = ['child', 'brief'].map(kind => this.operation(memo, kind))
       .filter(operation => operation && operation.state !== 'completed');

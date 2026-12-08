@@ -173,15 +173,20 @@ test('should close the child and brief admissions of a failed launch once its la
       enriched.launchAuthority.onSpawn(launcher);
       throw new Error('fixture launcher exited 1: the initial prompt did not reach the fixture agent');
     });
-    assert.equal(failed.state, 'unknown');
+    // A proven spawn outranks the bookkeeping failure: the lane is started and
+    // the failed settlement is flagged, never rewritten as an unknown launch.
+    assert.equal(failed.state, 'started');
+    assert.equal(failed.bookkeepingIncomplete, true);
     assert.equal(failed.retrySafe, false);
     assert.deepEqual(counts(f.ledger.drain()), DRAINED, method);
 
     const { memo, child, brief } = launchOperations(f, request.name);
     // The reply stays unproven and replayable; only the admissions are closed.
-    assert.equal(memo.state, 'unknown');
+    assert.equal(memo.terminalResult.state, 'started');
+    assert.equal(memo.terminalResult.bookkeepingIncomplete, true);
     assert.deepEqual(memo.childProcessIdentity, launcher);
-    assert.match(memo.terminalResult.error, /initial prompt did not reach/);
+    // The failure stays visible, as a diagnostic beside the proven lane.
+    assert.equal(memo.terminalResult.bookkeepingWarning.code, 'launch_bookkeeping_failed');
     for (const operation of [child, brief]) {
       assert.equal(operation.state, 'completed');
       assert.deepEqual(operation.result, { state: 'unknown', reason: 'execution_owner_dead', launchId: memo.launchId });
@@ -214,7 +219,11 @@ test('should keep a failed launch blocking while its launcher is alive, then clo
   LaunchJournal.reconcileAll(f.registry, f.ledger);
   assert.deepEqual(counts(f.ledger.drain()), DRAINED);
   const { memo, child, brief } = launchOperations(f, request.name);
-  assert.equal(memo.state, 'unknown');
+  // Spawned and settled as started; reconciliation propagated the incomplete
+  // bookkeeping and closed the admissions its dead launcher left open.
+  assert.equal(memo.state, 'completed');
+  assert.equal(memo.terminalResult.state, 'started');
+  assert.equal(memo.terminalResult.bookkeepingIncomplete, true);
   for (const operation of [child, brief]) {
     assert.equal(operation.state, 'completed');
     assert.equal(operation.result.reason, 'execution_owner_dead');
@@ -238,7 +247,7 @@ test('should never close a launch still executing in a live central, even with a
   assert.equal(launchOperations(f, request.name).child.state, 'pending');
 
   fail(new Error('fixture launcher exited 2'));
-  assert.equal((await launched).state, 'unknown');
+  assert.equal((await launched).state, 'started');
   assert.deepEqual(counts(f.ledger.drain()), DRAINED);
 });
 
@@ -254,7 +263,8 @@ test('should let the central drain complete after a failed h2a_run launch', asyn
     await enriched.launchAuthority.onSpawn(launcher);
     throw new Error('fixture launcher exited 2: headless start refused');
   });
-  assert.equal(result.state, 'unknown');
+  assert.equal(result.state, 'started');
+  assert.equal(result.bookkeepingIncomplete, true);
   assert.deepEqual(counts(participants.drain()), DRAINED);
   assert.deepEqual(counts(await participants.drainAsync({ nonBlocking: true })), DRAINED);
   assert.equal(participants.ledger.hasPendingForAttachment('fixture-attachment'), false);

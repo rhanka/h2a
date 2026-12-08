@@ -179,7 +179,13 @@ export function createCentralProtocolServer(
   const negotiated = (): UiExtensionCapability =>
     negotiateUiExtension({ capabilities: server.getClientCapabilities() });
   // Stable identity for this transport; capability stays current after initialize.
-  const connection: McpCallContext = { get uiCapability() { return negotiated(); } };
+  // The handled request's abort signal is stored here (never spread into a new
+  // object) because the UI render state is keyed on this very object.
+  const connection: McpCallContext = {
+    get uiCapability() { return negotiated(); },
+    get signal() { return requestSignal; }
+  };
+  let requestSignal: AbortSignal | undefined;
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: mcp.listTools() }));
   server.setRequestHandler(ListResourcesRequestSchema, async (): Promise<ListResourcesResult> => ({
     resources: mcp.listResources(connection).resources
@@ -219,7 +225,13 @@ export function createCentralProtocolServer(
           : (fn: () => Promise<CallToolResult>) => participant.call(fn);
         return await invoke(async () => {
           markActivity();
-          return centralToolResult(mcp, name, args ?? {}, { ...connection, signal: extra.signal });
+          // `connection` is the per-connection identity the UI render state is
+          // keyed on (a WeakMap), so it must be that same object on every call:
+          // a spread here would hand each request a fresh key and lose the last
+          // rendered component. The request signal is published on it instead.
+          requestSignal = extra.signal;
+          try { return await centralToolResult(mcp, name, args ?? {}, connection); }
+          finally { requestSignal = undefined; }
         });
       } catch (error) {
         if (isLockUnavailableError(error) || error instanceof LockTimeoutError) {
