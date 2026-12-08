@@ -93,24 +93,73 @@ function code(run: () => unknown): string {
   return "accepted";
 }
 
-function runChildScript(root: string, codeBody: string, args: string[] = []): Promise<{ stdout: string; stderr: string; exitCode: number | null }> {
+/** Every variable the launcher derives from the sandbox receipt. A spawned Node child
+ * re-runs the same confinement preload, so it must see the same receipt tuple: the
+ * writable witness in particular is declared by the receipt, and a child spawned
+ * without it dies at preload (`H2A_TEST_SANDBOX_WITNESS is unset`) before any test
+ * code runs. */
+const SANDBOX_RECEIPT_ENV_KEYS = [
+  "H2A_TEST_STATE_ROOT",
+  "H2A_TEST_STATE_RECEIPT",
+  "H2A_TEST_STATE_BARRIER",
+  "H2A_TEST_SANDBOX_NONCE",
+  "H2A_TEST_STAGE_ROOT",
+  "H2A_TEST_WORKER_ROOT",
+  "H2A_TEST_WORKER_PID",
+  "H2A_TEST_OWNER_HOME",
+  "H2A_TEST_SANDBOX_WITNESS",
+] as const;
+
+/** The child env is deliberately minimal (HOME/TMPDIR pinned to the fixture root), so
+ * the receipt variables are copied one by one rather than inherited wholesale. */
+function sandboxReceiptEnv(): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const key of SANDBOX_RECEIPT_ENV_KEYS) {
+    const value = process.env[key];
+    if (value !== undefined) env[key] = value;
+  }
+  return env;
+}
+
+/** Waits for a child to publish its flag, and fails as soon as the child is gone.
+ * Without the exit check the wait is blind: a child that dies at preload never writes
+ * the flag, so the case would burn its whole 30 s timeout and report a timeout
+ * instead of the child's actual startup error. */
+async function waitForFlag(
+  flagPath: string,
+  child: { readonly exitCode: number | null; readonly signalCode: string | null },
+  stderrRef: () => string,
+  timeoutMs = 15_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!existsSync(flagPath)) {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error(`child exited (${child.signalCode ?? child.exitCode}) before creating ${flagPath}: ${stderrRef()}`);
+    }
+    if (Date.now() >= deadline) throw new Error(`timed out waiting for ${flagPath}: ${stderrRef()}`);
+    await new Promise((r) => setTimeout(r, 15));
+  }
+}
+
+function runChildScript(root: string, codeBody: string, args: string[] = []) {
   const isTs = import.meta.url.endsWith(".ts");
   const scriptPath = join(root, `child-${randomBytes(6).toString("hex")}.mjs`);
   writeFileSync(scriptPath, codeBody, { mode: 0o600 });
   const nodeArgs = isTs
     ? ["--import", fileURLToPath(new URL("../../../../node_modules/tsx/dist/loader.mjs", import.meta.url)), scriptPath, ...args]
     : [scriptPath, ...args];
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, nodeArgs, {
-      env: { PATH: process.env.PATH, TMPDIR: root, HOME: root },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = ""; let stderr = "";
-    child.stdout.on("data", (chunk) => { stdout += String(chunk); });
-    child.stderr.on("data", (chunk) => { stderr += String(chunk); });
+  const child = spawn(process.execPath, nodeArgs, {
+    env: { PATH: process.env.PATH, TMPDIR: root, HOME: root, ...sandboxReceiptEnv() },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stdout = ""; let stderr = "";
+  child.stdout.on("data", (chunk) => { stdout += String(chunk); });
+  child.stderr.on("data", (chunk) => { stderr += String(chunk); });
+  const done = new Promise<{ stdout: string; stderr: string; exitCode: number | null }>((resolve, reject) => {
     child.on("error", reject);
     child.on("close", (exitCode) => resolve({ stdout, stderr, exitCode }));
   });
+  return { child, done, getStderr: () => stderr };
 }
 
 describeWithFixtures("live-key-fence Linux safety, monotonic fencing, and cross-process loan draining", () => {
@@ -250,11 +299,15 @@ describeWithFixtures("live-key-fence Linux safety, monotonic fencing, and cross-
     const nodeArgs = isTs
       ? ["--import", fileURLToPath(new URL("../../../../node_modules/tsx/dist/loader.mjs", import.meta.url)), childScript]
       : [childScript];
+    // stdio is piped so a child that dies at preload reports WHY instead of
+    // letting the flag wait below run into its timeout.
+    let holderStderr = "";
     const holder = spawn(process.execPath, nodeArgs, {
-      env: { PATH: process.env.PATH, TMPDIR: base, HOME: base },
-      stdio: "ignore",
+      env: { PATH: process.env.PATH, TMPDIR: base, HOME: base, ...sandboxReceiptEnv() },
+      stdio: ["ignore", "pipe", "pipe"],
     });
-    while (!existsSync(readyFile)) await new Promise((r) => setTimeout(r, 15));
+    holder.stderr.on("data", (chunk) => { holderStderr += String(chunk); });
+    await waitForFlag(readyFile, holder, () => holderStderr);
 
     // While child is ALIVE (even paused via SIGSTOP!), lock is NOT stolen.
     holder.kill("SIGSTOP");
@@ -291,7 +344,7 @@ describeWithFixtures("live-key-fence Linux safety, monotonic fencing, and cross-
       keyRef: "lk1.0123456789abcdef0123456789abcdef.0123456789abcdef.0000000001",
     };
 
-    const childPromise = runChildScript(base, `
+    const child = runChildScript(base, `
       import { existsSync, writeFileSync } from "node:fs";
       import { openPinnedCustodyRoot, createFileFenceCoordinator, assertLinuxPlatform } from ${JSON.stringify(moduleUrl)};
       const pinned = openPinnedCustodyRoot(${JSON.stringify(keys)}, assertLinuxPlatform());
@@ -305,7 +358,7 @@ describeWithFixtures("live-key-fence Linux safety, monotonic fencing, and cross-
       process.stdout.write("released\\n");
     `);
 
-    while (!existsSync(loanReady)) await new Promise((r) => setTimeout(r, 15));
+    await waitForFlag(loanReady, child.child, child.getStderr);
 
     let drainFinished = false;
     const draining = coord.drainLoans(
@@ -319,7 +372,7 @@ describeWithFixtures("live-key-fence Linux safety, monotonic fencing, and cross-
 
     // Signal child to release loan -> drain now completes with drainedCount >= 1.
     writeFileSync(releaseLoanFile, "go", { mode: 0o600 });
-    const childResult = await childPromise;
+    const childResult = await child.done;
     expect(childResult.stdout.trim()).toBe("released");
     const drained = await draining;
     expect(drained.timedOut).toBe(false);

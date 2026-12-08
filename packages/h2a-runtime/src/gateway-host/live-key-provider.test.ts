@@ -204,6 +204,34 @@ function providerModuleUrl(): string {
   return new URL(isTs ? "./live-key-provider.ts" : "./live-key-provider.js", import.meta.url).href;
 }
 
+/** Every variable the launcher derives from the sandbox receipt. A spawned Node child
+ * re-runs the same confinement preload, so it must see the same receipt tuple: the
+ * writable witness in particular is declared by the receipt, and a child spawned
+ * without it dies at preload (`H2A_TEST_SANDBOX_WITNESS is unset`) before any test
+ * code runs. */
+const SANDBOX_RECEIPT_ENV_KEYS = [
+  "H2A_TEST_STATE_ROOT",
+  "H2A_TEST_STATE_RECEIPT",
+  "H2A_TEST_STATE_BARRIER",
+  "H2A_TEST_SANDBOX_NONCE",
+  "H2A_TEST_STAGE_ROOT",
+  "H2A_TEST_WORKER_ROOT",
+  "H2A_TEST_WORKER_PID",
+  "H2A_TEST_OWNER_HOME",
+  "H2A_TEST_SANDBOX_WITNESS",
+] as const;
+
+/** The child env is deliberately minimal (HOME/TMPDIR pinned to the fixture root), so
+ * the receipt variables are copied one by one rather than inherited wholesale. */
+function sandboxReceiptEnv(): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const key of SANDBOX_RECEIPT_ENV_KEYS) {
+    const value = process.env[key];
+    if (value !== undefined) env[key] = value;
+  }
+  return env;
+}
+
 function spawnChildScript(root: string, scriptBody: string, extraArgs: string[] = []) {
   const isTs = import.meta.url.endsWith(".ts");
   const scriptPath = join(root, `child-${randomBytes(6).toString("hex")}.mjs`);
@@ -212,7 +240,7 @@ function spawnChildScript(root: string, scriptBody: string, extraArgs: string[] 
     ? ["--import", fileURLToPath(new URL("../../../../node_modules/tsx/dist/loader.mjs", import.meta.url)), scriptPath, ...extraArgs]
     : [scriptPath, ...extraArgs];
   const child = spawn(process.execPath, args, {
-    env: { PATH: process.env.PATH, TMPDIR: root, HOME: root },
+    env: { PATH: process.env.PATH, TMPDIR: root, HOME: root, ...sandboxReceiptEnv() },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let stdout = ""; let stderr = "";
