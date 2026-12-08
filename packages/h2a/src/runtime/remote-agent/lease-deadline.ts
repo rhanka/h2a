@@ -19,10 +19,12 @@
  * reports `certain() === false` and `expired()` answers `true`: no PTY write is
  * authorized on a clock the workstation cannot vouch for.
  *
- * A divergence between wall-clock time and the monotonic clock above
- * `CLOCK_JUMP_THRESHOLD_MS` is a suspend or a clock step. The workstation then
- * releases every remote lease and re-handshakes, because no deadline computed
- * across the discontinuity can be trusted.
+ * A suspend is read off `CLOCK_BOOTTIME` itself: boottime keeps counting while
+ * the machine sleeps and the monotonic clock does not, so a boot advance the
+ * monotonic clock did not also see IS the discontinuity. No threshold is
+ * guessed at, and a wall-clock step is not evidence of anything, because no
+ * deadline is computed on the wall clock. The workstation then releases every
+ * remote lease and re-handshakes.
  */
 
 import { readFileSync } from "node:fs";
@@ -34,8 +36,6 @@ import {
   type TrunkReadyAuthority
 } from "./authority-ids.js";
 
-/** The brief's threshold for a suspend or a clock step. */
-export const CLOCK_JUMP_THRESHOLD_MS = 5_000 as const;
 /** How often the continuity of the clocks is checked. */
 export const CLOCK_CONTINUITY_TICK_MS = 1_000 as const;
 
@@ -91,8 +91,6 @@ export interface LeaseDeadlineClockOptions {
   readonly bootWhenAuthWasSentMs: number;
   /** The monotonic reading captured when `auth` was sent. */
   readonly monoWhenAuthWasSentMs: number;
-  /** Injected for tests; defaults to the module threshold. */
-  readonly jumpThresholdMs?: number;
   /**
    * BRIEF r4 §7.5/§7.10: the absolute authority deadlines learned from `ready`.
    * Absent means no absolute bound was received, which is not a bound the
@@ -166,7 +164,6 @@ function readSafely(source: ClockSource): number | null {
  * so it can be used synchronously in the same turn as a PTY write.
  */
 export function createLeaseDeadlineClock(options: LeaseDeadlineClockOptions): LeaseDeadlineClock {
-  const jumpThresholdMs = options.jumpThresholdMs ?? CLOCK_JUMP_THRESHOLD_MS;
   let lastValidEstimate = options.readyServerTimeMs;
   let lastBoot = Number.NEGATIVE_INFINITY;
   let baseline: { wall: number; mono: number; boot: number } | null = null;
@@ -321,13 +318,20 @@ export function createLeaseDeadlineClock(options: LeaseDeadlineClockOptions): Le
       if (wallDelta < 0 || monoDelta < 0 || bootDelta < 0) {
         return { ok: false, reason: "clock-jump", wallDeltaMs: wallDelta, monoDeltaMs: monoDelta };
       }
-      // A suspend shows up as boottime advancing while the monotonic clock does
-      // not; a clock step shows up as the wall clock diverging from monotonic.
-      // Either one above the threshold invalidates every computed deadline.
-      if (
-        Math.abs(wallDelta - monoDelta) > jumpThresholdMs ||
-        Math.abs(bootDelta - monoDelta) > jumpThresholdMs
-      ) {
+      // BRIEF §7.8: suspension is detected on `CLOCK_BOOTTIME`, not on a
+      // wall-versus-monotonic difference. Boottime keeps counting while the
+      // machine sleeps and the monotonic clock stops, so any boot advance the
+      // monotonic clock did not also see IS the suspend — with no threshold to
+      // guess at, and no false positive from a wall clock stepping by an hour.
+      //
+      // The wall clock is not evidence: a step moves it in either direction at
+      // no cost to any deadline computed on boottime, so it is reported and
+      // otherwise ignored. A boottime that advanced LESS than the monotonic
+      // clock is a broken source, which is an uncertainty, not a jump.
+      if (bootDelta < monoDelta) {
+        return { ok: false, reason: "clock-uncertain", wallDeltaMs: wallDelta, monoDeltaMs: monoDelta };
+      }
+      if (bootDelta > monoDelta) {
         return { ok: false, reason: "clock-jump", wallDeltaMs: wallDelta, monoDeltaMs: monoDelta };
       }
       return { ok: true, wallDeltaMs: wallDelta, monoDeltaMs: monoDelta };

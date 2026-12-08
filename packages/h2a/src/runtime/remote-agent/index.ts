@@ -416,7 +416,6 @@ export {
   type WebSocketTrunkConnectorOptions
 } from "./trunk-websocket.js";
 export {
-  CLOCK_JUMP_THRESHOLD_MS,
   CLOCK_CONTINUITY_TICK_MS,
   readProcUptime,
   defaultMonoNow,
