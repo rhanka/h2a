@@ -172,6 +172,7 @@ export {
   remoteControlKillFlagFile,
   setRemoteControlKillFlag,
   readRemoteControlKillFlag,
+  clearRemoteControlKillFlag,
   remoteControlDurableKill,
   RemoteControlKillNotDurable,
   runRemoteControlVerb,
@@ -396,6 +397,7 @@ export {
   validateRemoteUpEndpoints,
   productionEnvironmentVariableNames,
   OWNER_ACCESS_WARNING,
+  ownerAccessWarningLines,
   createEmptyCatalogueSource,
   createRemoteUpRunner,
   type RemoteUpEnrolment,
@@ -496,3 +498,11 @@ export {
   type DeadlineFloor,
   type RenewalCheck
 } from "./generation-authority.js";
+export {
+  readRemoteControlStatus,
+  remoteControlStatusLine,
+  type RemoteControlStatus,
+  type RemoteControlStatusOptions,
+  type RemoteStatusRunner,
+  type RemoteStatusShare
+} from "./status.js";

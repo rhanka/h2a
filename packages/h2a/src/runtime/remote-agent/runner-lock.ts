@@ -19,11 +19,11 @@
 
 import { closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 
-import type { ExclusionsLocationOptions } from "./exclusions.js";
-import { resolveExclusionsDir } from "./exclusions.js";
+import type { NodeKeyOptions } from "./keyring.js";
+import { resolveNodeKeyDir } from "./keyring.js";
 
 export const RUNNER_LOCK_FILENAME = ".runner.lock";
 /** How long a competing `up` waits for an owner that is releasing right now. */
@@ -57,8 +57,14 @@ export type RunnerLockResult =
       readonly message: string;
     };
 
-export function resolveRunnerLockPath(options: ExclusionsLocationOptions = {}): string {
-  return join(resolveExclusionsDir(options), RUNNER_LOCK_FILENAME);
+/**
+ * BRIEF §3: "exactly one runner owns the active keyring/runner lock". The lock
+ * therefore sits in the KEYRING directory, next to the Ed25519 identity it
+ * guards, not in the runtime `remote-control/` store: a lock in a second place
+ * would let one runner hold the keyring while another held the store.
+ */
+export function resolveRunnerLockPath(options: NodeKeyOptions = {}): string {
+  return join(resolveNodeKeyDir(options), RUNNER_LOCK_FILENAME);
 }
 
 function parseOwner(raw: string): RunnerLockOwner | null {
@@ -89,7 +95,7 @@ function parseOwner(raw: string): RunnerLockOwner | null {
 
 /** Report the current holder without claiming anything. */
 export function readRunnerLockOwner(
-  options: ExclusionsLocationOptions = {}
+  options: NodeKeyOptions = {}
 ): RunnerLockOwner | null {
   try {
     return parseOwner(readFileSync(resolveRunnerLockPath(options), "utf8"));
@@ -104,11 +110,18 @@ export function readRunnerLockOwner(
  * matters: an absent record is claimable, an unreadable one belongs to someone
  * whose release we cannot see, so it is never waited out.
  */
-function recordExists(options: ExclusionsLocationOptions): boolean {
+function recordExists(options: NodeKeyOptions): boolean {
   return existsSync(resolveRunnerLockPath(options));
 }
 
 function publish(path: string, owner: RunnerLockOwner): "published" | "exists" {
+  // The lock lives in the keyring directory, which a fresh node has not created
+  // yet: publishing must not depend on the caller having made it first.
+  try {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  } catch {
+    // a parent that cannot be created is reported by the write below
+  }
   const raw = Buffer.from(`${JSON.stringify(owner)}\n`, "utf8");
   const staging = `${path}.tmp-${owner.token}`;
   const fd = openSync(staging, "wx", 0o600);
@@ -152,7 +165,7 @@ function publish(path: string, owner: RunnerLockOwner): "published" | "exists" {
   }
 }
 
-export interface AcquireRunnerLockOptions extends ExclusionsLocationOptions {
+export interface AcquireRunnerLockOptions extends NodeKeyOptions {
   readonly waitMs?: number;
   readonly pollMs?: number;
   readonly now?: () => number;
@@ -191,12 +204,6 @@ const defaultSleep = (ms: number): void => {
  */
 export function acquireRunnerLock(options: AcquireRunnerLockOptions = {}): RunnerLockResult {
   const path = resolveRunnerLockPath(options);
-  const dir = resolveExclusionsDir(options);
-  try {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-  } catch {
-    // keep going: the record write below reports the real failure
-  }
   const waitMs = options.waitMs ?? RUNNER_LOCK_WAIT_MS;
   const pollMs = options.pollMs ?? RUNNER_LOCK_POLL_MS;
   const sleep = options.sleep ?? defaultSleep;

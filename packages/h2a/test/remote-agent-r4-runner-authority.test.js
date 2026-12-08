@@ -11,7 +11,8 @@ import {
   isRunnerAuthorityCurrent,
   publishRunnerAuthority,
   readRunnerAuthority,
-  resolveRunnerAuthorityPath
+  resolveRunnerAuthorityPath,
+  resolveNodeKeyDir
 } from "../dist/runtime/remote-agent/index.js";
 import {
   FakeBinaryTrunkPeer,
@@ -60,6 +61,27 @@ const LIVE_IDS = {
   trunkId: "42"
 };
 
+/**
+ * The runner that published an authority must still own the runner slot: the
+ * lock record is what makes "this incarnation is the live one" durable. A test
+ * that expects a valid answer therefore writes the lock the incarnation holds.
+ */
+function ownRunnerSlot(fx, token) {
+  const dir = resolveNodeKeyDir({ configDir: fx.configHome, env: fx.env });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeFileSync(
+    join(dir, ".runner.lock"),
+    `${JSON.stringify({
+      pid: 4242,
+      hostname: "workstation",
+      startedAt: "2026-12-08T00:00:00.000Z",
+      token
+    })}\n`,
+    { mode: 0o600 }
+  );
+  return token;
+}
+
 function publish(options, overrides = {}) {
   return publishRunnerAuthority({
     // Every `ready` anchors the deadline to a server reading; here the server
@@ -75,7 +97,7 @@ function publish(options, overrides = {}) {
 test("a published authority is current until its deadline", () => {
   const fx = makeFixture();
   try {
-    const published = publish(fx.options);
+    const published = publish(fx.options, { runnerIncarnation: ownRunnerSlot(fx, "runner-live") });
     assert.equal(published.state, "valid");
     const ok = isRunnerAuthorityCurrent(LIVE_IDS, fx.options);
     assert.equal(ok.valid, true);
@@ -160,7 +182,7 @@ test("an absent, unreadable or malformed record refuses instead of granting", ()
 test("identity mismatches refuse exactly, without coercing a generation", () => {
   const fx = makeFixture();
   try {
-    assert.equal(publish(fx.options).state, "valid");
+    assert.equal(publish(fx.options, { runnerIncarnation: ownRunnerSlot(fx, "runner-live") }).state, "valid");
     assert.equal(isRunnerAuthorityCurrent(LIVE_IDS, fx.options).valid, true);
     const wrongGeneration = isRunnerAuthorityCurrent(
       { ...LIVE_IDS, brokerGeneration: "18446744073709551618" },
@@ -392,6 +414,7 @@ test("the authority deadline is judged in server time, not against the local wal
       trunkId: "42",
       authorityExpiresAtMs: serverNow + 60_000,
       serverNowMs: serverNow,
+      runnerIncarnation: ownRunnerSlot(fx, "runner-live"),
       readBootMs: () => 1_000_000
     });
     assert.equal(published.state, "valid");
@@ -467,6 +490,47 @@ test("an authority whose calibration cannot be read fails closed", () => {
       ),
       { valid: false, reason: "authority-unavailable" }
     );
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("a runner that is gone no longer authorizes, even before its deadline", () => {
+  const fx = makeFixture();
+  try {
+    // A live runner publishes under the slot it owns.
+    const token = ownRunnerSlot(fx, "runner-alive");
+    assert.equal(publish(fx.options, { runnerIncarnation: token }).state, "valid");
+    assert.equal(isRunnerAuthorityCurrent(LIVE_IDS, fx.options).valid, true);
+
+    // The record keeps a deadline an hour away, so only the runner's absence can
+    // be what refuses here: a crash costs a refusal NOW, not at the deadline.
+    const stillGranted = publishRunnerAuthority({
+      ...fx.options,
+      ...LIVE_IDS,
+      runnerIncarnation: token,
+      authorityExpiresAtMs: NOW + 3_600_000,
+      serverNowMs: NOW
+    });
+    assert.equal(stillGranted.state, "valid");
+
+    // Crash: the process is gone but its lock record is still on disk, which is
+    // exactly the state a kill -9 leaves behind.
+    rmSync(join(resolveNodeKeyDir({ configDir: fx.configHome, env: fx.env }), ".runner.lock"), {
+      force: true
+    });
+    assert.deepEqual(isRunnerAuthorityCurrent(LIVE_IDS, fx.options), {
+      valid: false,
+      reason: "authority-runner-gone"
+    });
+
+    // Replacement: a new runner owns the slot, so the previous incarnation's
+    // authority is dead even though the record on disk is unchanged.
+    ownRunnerSlot(fx, "runner-replacement");
+    assert.deepEqual(isRunnerAuthorityCurrent(LIVE_IDS, fx.options), {
+      valid: false,
+      reason: "authority-runner-gone"
+    });
   } finally {
     rmSync(fx.base, { recursive: true, force: true });
   }

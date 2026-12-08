@@ -19,12 +19,12 @@
  * reports `certain() === false` and `expired()` answers `true`: no PTY write is
  * authorized on a clock the workstation cannot vouch for.
  *
- * Continuity is judged on the boot clock, not on a wall/monotonic divergence
- * (BRIEF §7: "Detect suspend using boot time itself. Do not use a five-second
- * wall/monotonic divergence threshold"). A boot reading that outruns the
- * monotonic one beyond the read guard and the rate allowance is a suspend; the
- * workstation then releases every remote lease and re-handshakes, because no
- * deadline computed across the discontinuity can be trusted.
+ * A suspend is read off `CLOCK_BOOTTIME` itself: boottime keeps counting while
+ * the machine sleeps and the monotonic clock does not, so a boot advance the
+ * monotonic clock did not also see IS the discontinuity. No threshold is
+ * guessed at, and a wall-clock step is not evidence of anything, because no
+ * deadline is computed on the wall clock. The workstation then releases every
+ * remote lease and re-handshakes.
  */
 
 import { readFileSync } from "node:fs";
@@ -330,14 +330,22 @@ export function createLeaseDeadlineClock(options: LeaseDeadlineClockOptions): Le
       if (monoDelta < 0 || bootDelta < 0) {
         return { ok: false, reason: "clock-jump", monoDeltaMs: monoDelta, bootDeltaMs: bootDelta };
       }
-      // The boot clock may legitimately outrun the monotonic clock by a little:
-      // they are sampled in sequence, not at the same instant, and the boot
-      // clock keeps counting through a suspend. Beyond the read guard and the
-      // rate allowance, the difference is a suspend, and every deadline
-      // computed across it is spent.
-      const allowance = CLOCK_READ_GUARD_MS + Math.ceil(bootDelta * CLOCK_RATE_GUARD);
-      if (bootDelta - monoDelta > allowance) {
-        return { ok: false, reason: "clock-jump", monoDeltaMs: monoDelta, bootDeltaMs: bootDelta };
+      // BRIEF §7.8: suspension is detected on `CLOCK_BOOTTIME`, not on a
+      // wall-versus-monotonic difference. Boottime keeps counting while the
+      // machine sleeps and the monotonic clock stops, so any boot advance the
+      // monotonic clock did not also see IS the suspend — with no threshold to
+      // guess at, and no false positive from a wall clock stepping by an hour.
+      //
+      // The wall clock is not evidence: a step moves it in either direction at
+      // no cost to any deadline computed on boottime, so it is reported and
+      // otherwise ignored. A boottime that advanced LESS than the monotonic
+      // clock is a broken source, which is an uncertainty, not a jump.
+      const wallDelta = (readSafely(options.wallNow) ?? previous.wall) - previous.wall;
+      if (bootDelta < monoDelta) {
+        return { ok: false, reason: "clock-uncertain", wallDeltaMs: wallDelta, monoDeltaMs: monoDelta };
+      }
+      if (bootDelta > monoDelta) {
+        return { ok: false, reason: "clock-jump", wallDeltaMs: wallDelta, monoDeltaMs: monoDelta };
       }
       return { ok: true, monoDeltaMs: monoDelta, bootDeltaMs: bootDelta };
     },
