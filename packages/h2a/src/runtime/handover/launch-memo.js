@@ -12,6 +12,14 @@ function isTerminalResult(result) {
       Number.isInteger(result.exitCode) && result.exitCode >= 0);
 }
 
+// Bookkeeping after the spawn must never become a refusal: the lane exists.
+// A mutation-lock failure there returns the proven lane with a warning.
+function warned(terminal, spawned) {
+  if (!spawned) return null;
+  return { ...terminal, childProcessIdentity: spawned,
+    bookkeepingWarning: { code: 'mutation_lock_unavailable' } };
+}
+
 // The launcher child is the delegated executor of both launch admissions.
 // Only a proven death counts: an unrecorded, alive or unknown launcher never does.
 function launcherProvablyDead(memo) {
@@ -69,28 +77,40 @@ export class LaunchJournal {
     });
     if (reserved.existing) return this.result(reserved.existing);
     let spawned = null;
-    const onSpawn = childProcessIdentity => this.registry.withLock(() => {
+    // Mirror the async variant: record the spawn BEFORE taking the lock, so a
+    // lock failure here cannot hide a child that already runs.
+    const onSpawn = childProcessIdentity => {
       spawned = childProcessIdentity;
-      const old = readState(reserved.path, 'launchMemo');
-      const updated = { ...old.value, childProcessIdentity };
-      replaceState(reserved.path, updated, 'launchMemo', old);
-      this.registry.recordLaunchMemo(reserved.path, updated);
-      this.registry.bump();
-    });
-    const finish = result => this.registry.withLock(() => {
-      const old = readState(reserved.path, 'launchMemo');
+      return this.registry.withLock(() => {
+        const old = readState(reserved.path, 'launchMemo');
+        const updated = { ...old.value, childProcessIdentity };
+        replaceState(reserved.path, updated, 'launchMemo', old);
+        this.registry.recordLaunchMemo(reserved.path, updated);
+        this.registry.bump();
+      });
+    };
+    const finish = result => {
       const terminal = result && typeof result === 'object' ? result : { state: 'unknown', retrySafe: false };
-      const memo = { ...old.value, state: isTerminalResult(terminal) ? 'completed' : 'unknown',
-        childProcessIdentity: old.value.childProcessIdentity ?? spawned,
-        terminalResult: terminal, briefReceipt: terminal.prompt?.delivered === true ? { delivered: true, launchId: old.value.launchId } : null,
-        retrySafe: terminal.state === 'not-started' && terminal.retrySafe === true };
-      // Persist the final reply before the HTTP/MCP response can be lost.
-      replaceState(reserved.path, memo, 'launchMemo', old);
-      this.registry.recordLaunchMemo(reserved.path, memo);
-      this.registry.bump();
-      this.settleAdmissions(memo);
-      return terminal;
-    });
+      try {
+        return this.registry.withLock(() => {
+          const old = readState(reserved.path, 'launchMemo');
+          const memo = { ...old.value, state: isTerminalResult(terminal) ? 'completed' : 'unknown',
+            childProcessIdentity: old.value.childProcessIdentity ?? spawned,
+            terminalResult: terminal, briefReceipt: terminal.prompt?.delivered === true ? { delivered: true, launchId: old.value.launchId } : null,
+            retrySafe: terminal.state === 'not-started' && terminal.retrySafe === true };
+          // Persist the final reply before the HTTP/MCP response can be lost.
+          replaceState(reserved.path, memo, 'launchMemo', old);
+          this.registry.recordLaunchMemo(reserved.path, memo);
+          this.registry.bump();
+          this.settleAdmissions(memo);
+          return terminal;
+        });
+      } catch (error) {
+        const warnedTerminal = warned(terminal, spawned);
+        if (warnedTerminal) return warnedTerminal;
+        throw error;
+      }
+    };
     const fail = error => finish({ state: 'unknown', launchId: reserved.memo.launchId, retrySafe: false, error: String(error) });
     let result;
     try { result = execute({ ...request, launchAuthority: { token: reserved.secret, launchId: reserved.memo.launchId, onSpawn } }); }
@@ -173,6 +193,8 @@ export class LaunchJournal {
         });
       } catch (error) {
         if (persistedTerminal) return terminal;
+        const warnedTerminal = warned(terminal, spawned);
+        if (warnedTerminal) return warnedTerminal;
         throw error;
       }
     };
