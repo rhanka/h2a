@@ -19,10 +19,12 @@
  * reports `certain() === false` and `expired()` answers `true`: no PTY write is
  * authorized on a clock the workstation cannot vouch for.
  *
- * A divergence between wall-clock time and the monotonic clock above
- * `CLOCK_JUMP_THRESHOLD_MS` is a suspend or a clock step. The workstation then
- * releases every remote lease and re-handshakes, because no deadline computed
- * across the discontinuity can be trusted.
+ * Continuity is judged on the boot clock, not on a wall/monotonic divergence
+ * (BRIEF §7: "Detect suspend using boot time itself. Do not use a five-second
+ * wall/monotonic divergence threshold"). A boot reading that outruns the
+ * monotonic one beyond the read guard and the rate allowance is a suspend; the
+ * workstation then releases every remote lease and re-handshakes, because no
+ * deadline computed across the discontinuity can be trusted.
  */
 
 import { readFileSync } from "node:fs";
@@ -33,9 +35,8 @@ import {
   type AuthorityDeadlines,
   type TrunkReadyAuthority
 } from "./authority-ids.js";
+import { CLOCK_RATE_GUARD, CLOCK_READ_GUARD_MS } from "./qualified-clock.js";
 
-/** The brief's threshold for a suspend or a clock step. */
-export const CLOCK_JUMP_THRESHOLD_MS = 5_000 as const;
 /** How often the continuity of the clocks is checked. */
 export const CLOCK_CONTINUITY_TICK_MS = 1_000 as const;
 
@@ -91,8 +92,6 @@ export interface LeaseDeadlineClockOptions {
   readonly bootWhenAuthWasSentMs: number;
   /** The monotonic reading captured when `auth` was sent. */
   readonly monoWhenAuthWasSentMs: number;
-  /** Injected for tests; defaults to the module threshold. */
-  readonly jumpThresholdMs?: number;
   /**
    * BRIEF r4 §7.5/§7.10: the absolute authority deadlines learned from `ready`.
    * Absent means no absolute bound was received, which is not a bound the
@@ -147,8 +146,8 @@ export interface LeaseDeadlineClock {
 export interface ClockContinuityResult {
   readonly ok: boolean;
   readonly reason?: "clock-jump" | "clock-uncertain";
-  readonly wallDeltaMs?: number;
   readonly monoDeltaMs?: number;
+  readonly bootDeltaMs?: number;
 }
 
 function readSafely(source: ClockSource): number | null {
@@ -166,7 +165,6 @@ function readSafely(source: ClockSource): number | null {
  * so it can be used synchronously in the same turn as a PTY write.
  */
 export function createLeaseDeadlineClock(options: LeaseDeadlineClockOptions): LeaseDeadlineClock {
-  const jumpThresholdMs = options.jumpThresholdMs ?? CLOCK_JUMP_THRESHOLD_MS;
   let lastValidEstimate = options.readyServerTimeMs;
   let lastBoot = Number.NEGATIVE_INFINITY;
   let baseline: { wall: number; mono: number; boot: number } | null = null;
@@ -303,34 +301,45 @@ export function createLeaseDeadlineClock(options: LeaseDeadlineClockOptions): Le
       return { ok: true, authority };
     },
     suspendAware,
+    /**
+     * BRIEF §7: "Detect suspend using boot time itself. Do not use a
+     * five-second wall/monotonic divergence threshold."
+     *
+     * The boot clock is the reference. A suspend shows up as boot advancing
+     * while the monotonic clock does not, and a boot reading that moves further
+     * than the monotonic one by more than the read guard plus the rate allowance
+     * is a discontinuity of the authority itself. The wall clock is deliberately
+     * not compared: it steps for reasons that have nothing to do with how much
+     * real time the machine has spent, and a step there cannot buy a lease.
+     */
     observeContinuity(): ClockContinuityResult {
-      const wall = readSafely(options.wallNow);
-      const mono = readSafely(options.monoNow);
       const boot = readSafely(options.bootNow);
-      if (wall === null || mono === null || boot === null) {
-        return { ok: false, reason: "clock-uncertain" };
-      }
+      const mono = readSafely(options.monoNow);
+      if (boot === null) return { ok: false, reason: "clock-uncertain" };
+      if (mono === null) return { ok: false, reason: "clock-uncertain" };
       if (baseline === null) {
-        baseline = { wall, mono, boot };
+        baseline = { wall: readSafely(options.wallNow) ?? 0, mono, boot };
         return { ok: true };
       }
-      const wallDelta = wall - baseline.wall;
       const monoDelta = mono - baseline.mono;
       const bootDelta = boot - baseline.boot;
-      baseline = { wall, mono, boot };
-      if (wallDelta < 0 || monoDelta < 0 || bootDelta < 0) {
-        return { ok: false, reason: "clock-jump", wallDeltaMs: wallDelta, monoDeltaMs: monoDelta };
+      const previous = baseline;
+      baseline = { wall: readSafely(options.wallNow) ?? previous.wall, mono, boot };
+      // The boot clock never goes backwards: a decrease is a wrap, a reboot or a
+      // source that is not the boot clock at all.
+      if (monoDelta < 0 || bootDelta < 0) {
+        return { ok: false, reason: "clock-jump", monoDeltaMs: monoDelta, bootDeltaMs: bootDelta };
       }
-      // A suspend shows up as boottime advancing while the monotonic clock does
-      // not; a clock step shows up as the wall clock diverging from monotonic.
-      // Either one above the threshold invalidates every computed deadline.
-      if (
-        Math.abs(wallDelta - monoDelta) > jumpThresholdMs ||
-        Math.abs(bootDelta - monoDelta) > jumpThresholdMs
-      ) {
-        return { ok: false, reason: "clock-jump", wallDeltaMs: wallDelta, monoDeltaMs: monoDelta };
+      // The boot clock may legitimately outrun the monotonic clock by a little:
+      // they are sampled in sequence, not at the same instant, and the boot
+      // clock keeps counting through a suspend. Beyond the read guard and the
+      // rate allowance, the difference is a suspend, and every deadline
+      // computed across it is spent.
+      const allowance = CLOCK_READ_GUARD_MS + Math.ceil(bootDelta * CLOCK_RATE_GUARD);
+      if (bootDelta - monoDelta > allowance) {
+        return { ok: false, reason: "clock-jump", monoDeltaMs: monoDelta, bootDeltaMs: bootDelta };
       }
-      return { ok: true, wallDeltaMs: wallDelta, monoDeltaMs: monoDelta };
+      return { ok: true, monoDeltaMs: monoDelta, bootDeltaMs: bootDelta };
     },
     invalidate(reason: string): void {
       if (invalidReason === null) {

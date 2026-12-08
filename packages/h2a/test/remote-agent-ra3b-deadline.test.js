@@ -23,7 +23,6 @@ import {
 const READY_SERVER_TIME_MS = 1_700_000_000_000;
 const HANDSHAKE_RTT_MS = 1_500;
 const MIN_LEASE_MS = 5_000;
-const CLOCK_JUMP_THRESHOLD_MS = 5_000;
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -487,7 +486,10 @@ test("RA-3b clock jump: more than 5 s of divergence releases every lease", async
     agent.input.checkClockContinuity();
     assert.deepEqual(agent.calls.release, [], "a steady clock releases nothing");
 
-    // A wall-clock step of 6 s with no matching monotonic advance.
+    // A suspend of 6 s: the boot clock advances, the monotonic clock does not.
+    // BRIEF r4 §7 refuses a wall/monotonic divergence threshold, so the boot
+    // clock is what the tick reads.
+    clocks.state.boot += 6_000;
     clocks.state.wall += 6_000;
     agent.input.checkClockContinuity();
     assert.ok(agent.calls.release.length >= 1, "every lease is released on a clock jump");
