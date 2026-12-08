@@ -217,7 +217,7 @@ export function buildFocusReleaseBundle(
     block.kind === 'table' && (block.columns?.length ?? 0) > 0 && (block.rows?.length ?? 0) > 0;
   const tableFigures = (annexes ?? []).filter(annex => annex.blocks.some(renderedTable)).length;
   if (!diagramSections.length && !tableFigures && !('kind' in inputDocument && inputDocument.kind === 'report')) {
-    const err = new Error("A Focus decision dossier needs at least one figure; add a 'table' or 'diagram' section (rule P13: figure type follows content).");
+    const err = new Error("A Focus decision dossier needs at least one figure; add a 'diagram' section or, in schemaVersion 2, an annex 'table' block under annexes[].blocks[] (rule P13).");
     (err as unknown as { code: string }).code = 'missing_figure_section';
     throw err;
   }

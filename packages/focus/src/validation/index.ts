@@ -297,11 +297,18 @@ const checkSectionNode = (
   }
   const kind = value["kind"];
   if (kind !== "prose" && kind !== "question" && kind !== "optionSet" && kind !== "outcome" && kind !== "amendmentTrace" && kind !== "diagram") {
+    // A `table` section is the one unknown kind with a canonical carrier: an annex block of kind
+    // `table` under `annexes[].blocks[]` (schemaVersion 2). The hint keeps a self-correcting author
+    // to one pass instead of a schema excavation. Every other unknown kind keeps the bare message.
+    const redirect =
+      kind === "table"
+        ? "; a table is an annex block, not a section: use annexes[].blocks[] with kind \"table\" (schemaVersion: 2)"
+        : "";
     issues.push(
       issue(
         `${path}.kind`,
         typeof kind === "undefined" ? "missing_field" : "unknown_node_kind",
-        `unknown section kind ${typeof kind === "string" ? `"${kind}"` : " discriminant"}`,
+        `unknown section kind ${typeof kind === "string" ? `"${kind}"` : " discriminant"}${redirect}`,
       ),
     );
     return undefined;
