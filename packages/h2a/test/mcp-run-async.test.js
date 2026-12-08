@@ -33,7 +33,9 @@ test("should propagate a proven pre-create failure through the asynchronous laun
     });
   });
   assert.deepEqual(await launch(request), capabilityFailure);
-  assert.throws(() => launch({ ...request, prompt: "a different brief must never launch" }), /launch_arguments_conflict/);
+  const conflict = await launch({ ...request, prompt: "a different brief must never launch" });
+  assert.equal(conflict.code, "launch_arguments_conflict");
+  assert.match(conflict.error, /launch worker/);
   assert.deepEqual(await launch(request), capabilityFailure);
   assert.equal(launches, 1);
 });
@@ -147,7 +149,9 @@ test("should return launching within the response budget and deliver once after 
   }, 20);
   const firstCaller = launch(request);
   // The original operation survives disconnect; changed parameters conflict.
-  assert.throws(() => launch({ ...request, prompt: "must never be delivered" }), /launch_arguments_conflict/);
+  const conflict = await launch({ ...request, prompt: "must never be delivered" });
+  assert.equal(conflict.state, "not-started");
+  assert.match(conflict.error, /launch_arguments_conflict/);
   const current = await launch(request);
   assert.deepEqual(current, { state: "launching", launchId: "worker", retrySafe: false });
   assert.deepEqual(await firstCaller, current);

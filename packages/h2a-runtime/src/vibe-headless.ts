@@ -143,7 +143,12 @@ function vibeMaxDuration(value: number = DEFAULT_BUILD_DURATION_MS): number {
   return value;
 }
 
-function dedicatedWorktree(workspace: string): { lane: string; main: string } {
+/**
+ * The lane/main pair a headless Vibe run is confined to. Exported so a caller
+ * can compute the delegation verdict (which is per lane) BEFORE reserving
+ * anything: the launcher and the supervisor both re-derive it, never trust it.
+ */
+export function dedicatedRunWorktree(workspace: string): { lane: string; main: string } {
   const refusal = "Vibe headless requires the root of a dedicated linked Git worktree outside the home directory itself and system temporary directories";
   try {
     const lane = realpathSync(workspace);
@@ -313,7 +318,7 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
     assertAgentLaunchPrompt(run.prompt);
     const idleMs = vibeIdleTimeout(run.idleTimeoutMs);
     const maxDurationMs = vibeMaxDuration(run.maxDurationMs);
-    const { lane, main } = dedicatedWorktree(run.workspace);
+    const { lane, main } = dedicatedRunWorktree(run.workspace);
     authorize(lane, main);
     // An occupied worktree and a re-enabled MCP layer are both refused before
     // anything is created, so a refusal leaves no partial run tree behind.
@@ -412,7 +417,7 @@ function proveReservation(directory: string, serialized: string): { lane: string
   const lane = realpathSync(process.cwd());
   if (reservation.lane !== lane || !/^[0-9a-f]{32}$/.test(reservation.token ?? "") ||
       !Number.isSafeInteger(reservation.holder) || reservation.holder <= 1) throw new Error(refusal);
-  const { lane: provenLane, main } = dedicatedWorktree(lane);
+  const { lane: provenLane, main } = dedicatedRunWorktree(lane);
   if (provenLane !== lane || main !== reservation.main) throw new Error(refusal);
   const active = join(lane, ".tmp", "vibe-active");
   let claim: VibeReservation & { claimedAt?: number };
