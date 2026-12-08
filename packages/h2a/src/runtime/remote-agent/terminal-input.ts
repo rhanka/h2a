@@ -398,6 +398,18 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
   }
 
   /**
+   * BRIEF §7.5/§7.10: the authority bounds — the broker generation's deadline
+   * and the absolute hard expiry — are checked with the qualified clock, in
+   * the same synchronous turn as the effect. The earliest bound wins, and a
+   * clock the workstation cannot vouch for counts as expired.
+   */
+  function authorityExpired(): boolean {
+    const deadlineClock = options.deadlineClock;
+    if (deadlineClock === undefined) return false;
+    return deadlineClock.earliestExpired() !== null;
+  }
+
+  /**
    * `lease-deadline-missing` when the broker forwarded no deadline (the
    * workstation must never invent one) and `lease-too-short` when less than
    * `MIN_LEASE_MS` would remain. The deadline is in SERVER time, so the
@@ -1038,7 +1050,17 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       return;
     }
 
-    // 7. RA-3b (BRIEF §7.3): the deadline is checked here, in the same
+    // 7. BRIEF §7.5/§7.10: the authority bounds are checked first, then the
+    //    per-lease deadline. Both in the same synchronous turn as the write,
+    //    AFTER the queue hop that may have outlived either.
+    if (authorityExpired()) {
+      log.recordRefusal(rec.epoch, rec.inSeq, "clock-uncertain");
+      sendTermInAck(chState, rec.inSeq, "refused", "clock-uncertain");
+      audit("terminal-input", chState.ch, chState.sid, { result: "refused", reason: "authority-expired" });
+      return;
+    }
+
+    // 8. RA-3b (BRIEF §7.3): the deadline is checked here, in the same
     //    synchronous turn as the write, AFTER the queue hop that may have
     //    outlived it. Zero bytes on the PTY once the lease has expired.
     if (leaseExpired(lease)) {
@@ -1052,7 +1074,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       return;
     }
 
-    // 8. Reserve uncertain on disk (fsynced), call host write, settle and ack.
+    // 9. Reserve uncertain on disk (fsynced), call host write, settle and ack.
     log.reserve(rec.epoch, rec.inSeq);
     lease.writeInFlight = true;
     try {
@@ -1277,6 +1299,13 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         sendErr(chState, queuedGuard, false);
         return;
       }
+      // BRIEF §7.5: the authority bounds bound a resize like every other
+      // effect, in this same turn rather than at the queue hop.
+      if (authorityExpired()) {
+        sendErr(chState, "clock-uncertain", false);
+        audit("control-refused", chState.ch, chState.sid, { reason: "authority-expired" });
+        return;
+      }
       // RA-3b: a resize is a PTY mutation like any other.
       if (leaseExpired(existing)) {
         sendErr(chState, "lease-expired", false);
@@ -1347,6 +1376,11 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       // tick is a cleaner, not the guarantee: "Timers accelerate cleanup when
       // scheduled. The synchronous native check guarantees safety when a timer
       // was delayed by suspend or scheduling."
+      if (authorityExpired()) {
+        sendErr(chState, "clock-uncertain", false);
+        audit("control-refused", chState.ch, chState.sid, { reason: "authority-expired" });
+        return;
+      }
       if (leaseExpired(existing)) {
         sendErr(chState, "lease-expired", false);
         audit("control-refused", chState.ch, chState.sid, { reason: "lease-expired" });
@@ -1384,6 +1418,11 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       const postConnectGuard = checkLocalControlGuard(chState.sid);
       if (postConnectGuard !== null) {
         sendErr(chState, postConnectGuard, false);
+        return;
+      }
+      if (authorityExpired()) {
+        sendErr(chState, "clock-uncertain", false);
+        audit("control-refused", chState.ch, chState.sid, { reason: "authority-expired" });
         return;
       }
       const lateStopAuth = askRunnerAuthority(runnerAuthority, {

@@ -429,6 +429,13 @@ export {
   type AuthorityRenewalResult
 } from "./lease-deadline.js";
 export {
+  CHRONY_TRACKING_FILENAMES,
+  readSystemClockErrorBoundMs,
+  qualifiedNativeClockSources,
+  readQualifiedNativeClock,
+  type QualifiedNativeClockOptions
+} from "./qualified-native-clock.js";
+export {
   MAX_UTC_ERROR_MS,
   CLOCK_RATE_GUARD,
   CLOCK_READ_GUARD_MS,

@@ -35,7 +35,14 @@ import {
   type AuthorityDeadlines,
   type TrunkReadyAuthority
 } from "./authority-ids.js";
-import { CLOCK_RATE_GUARD, CLOCK_READ_GUARD_MS } from "./qualified-clock.js";
+import {
+  CLOCK_RATE_GUARD,
+  CLOCK_READ_GUARD_MS,
+  checkQualifiedClock,
+  localBootDeadline,
+  type QualifiedClockCheck,
+  type QualifiedClockSample
+} from "./qualified-clock.js";
 
 /** How often the continuity of the clocks is checked. */
 export const CLOCK_CONTINUITY_TICK_MS = 1_000 as const;
@@ -103,6 +110,13 @@ export interface LeaseDeadlineClockOptions {
    * so an identity the workstation never received is never renewed.
    */
   readonly initialAuthority?: TrunkReadyAuthority;
+  /**
+   * BRIEF r4 §7: the qualified sample the server deadlines were matched to.
+   * Both the UTC upper bound and the projected boot bound are derived from it
+   * ONCE, at the handshake, so a later sample can never move either bound
+   * later — that would be the extension §7 forbids.
+   */
+  readonly qualifiedClock?: QualifiedClockSample;
 }
 
 /** Why an authority renewal was refused (BRIEF §4, §10). */
@@ -125,6 +139,15 @@ export interface LeaseDeadlineClock {
   expired(leaseExpiresAtMs: number): boolean;
   /** The earliest configured authority deadline already past, if any. */
   earliestExpired(): number | null;
+  /**
+   * BRIEF §7.5/§7.10, one absolute server deadline: is it still provably in
+   * the future? Both the qualified UTC upper bound and the boot projection
+   * must hold, and a clock the workstation cannot vouch for answers `true`
+   * (expired), because uncertainty is never an extension.
+   */
+  deadlineExpired(deadlineUtcMs: number): boolean;
+  /** The most specific refusal for an expired authority, for reporting. */
+  checkDeadline(deadlineUtcMs: number): QualifiedClockCheck;
   /** Apply an authority renewal, or refuse and latch for good (BRIEF §10). */
   renewAuthority(authority: TrunkReadyAuthority, nowMs?: number): AuthorityRenewalResult;
   /** Can the workstation vouch for the clock readings right now? */
@@ -148,6 +171,8 @@ export interface ClockContinuityResult {
   readonly reason?: "clock-jump" | "clock-uncertain";
   readonly monoDeltaMs?: number;
   readonly bootDeltaMs?: number;
+  /** Reported for the audit trail only: a wall step never releases anything. */
+  readonly wallDeltaMs?: number;
 }
 
 function readSafely(source: ClockSource): number | null {
@@ -178,6 +203,22 @@ export function createLeaseDeadlineClock(options: LeaseDeadlineClockOptions): Le
   // the armable identity fields cannot be arming, so a bare deadline pair
   // leaves the identity unset and every renewal refuses on identity.
   let initial: TrunkReadyAuthority = (options.initialAuthority ?? ({} as TrunkReadyAuthority));
+  // BRIEF §7: the boot projection of each absolute deadline is derived ONCE,
+  // from the anchor sample (`qualifiedClock`). Recomputing it from a later
+  // sample would re-derive a later bound out of the same stale UTC stamp,
+  // which is exactly the extension this must refuse. `null` in the map means
+  // the anchor could not project that deadline, and the UTC comparison is the
+  // only bound left.
+  const bootDeadlines = new Map<number, number | null>();
+  function bootDeadlineFor(deadlineUtcMs: number): number | null {
+    const cached = bootDeadlines.get(deadlineUtcMs);
+    if (cached !== undefined) return cached;
+    const anchor = options.qualifiedClock;
+    const projected =
+      anchor === undefined ? null : localBootDeadline(anchor, deadlineUtcMs);
+    bootDeadlines.set(deadlineUtcMs, projected);
+    return projected;
+  }
 
   function readBoot(): number | null {
     const boot = readSafely(options.bootNow);
@@ -215,6 +256,27 @@ export function createLeaseDeadlineClock(options: LeaseDeadlineClockOptions): Le
     return lastValidEstimate;
   }
 
+  /**
+   * BRIEF §7: the same question, asked of ONE absolute server deadline, with
+   * the qualified sample as evidence. Two conditions must hold and neither can
+   * be traded for the other:
+   *
+   * 1. the sample's UTC upper bound is before the deadline, and
+   * 2. the boot reading is before the boot projection of that deadline.
+   *
+   * A host that published no qualified sample cannot answer either, so it
+   * refuses. This is called in the same synchronous turn as the PTY dispatch.
+   */
+  function checkDeadline(deadlineUtcMs: number): QualifiedClockCheck {
+    const anchor = options.qualifiedClock;
+    if (anchor === undefined) return { state: "refused", reason: "clock-unqualified" };
+    // The bound was projected from the anchor; the reading judged is the one
+    // held NOW. A source that cannot be read is uncertainty, which refuses.
+    const bootNow = readSafely(options.bootNow);
+    if (bootNow === null) return { state: "refused", reason: "clock-invalid" };
+    return checkQualifiedClock(anchor, deadlineUtcMs, bootDeadlineFor(deadlineUtcMs) ?? undefined, bootNow);
+  }
+
   return {
     estServerNow,
     expired(leaseExpiresAtMs: number): boolean {
@@ -239,9 +301,22 @@ export function createLeaseDeadlineClock(options: LeaseDeadlineClockOptions): Le
       if (deadlines === null) return null;
       const bounds = [deadlines.stateExpiresAtMs, deadlines.authorityExpiresAtMs].sort((a, b) => a - b);
       for (const bound of bounds) {
-        if (this.expired(bound)) return bound;
+        if (this.deadlineExpired(bound)) return bound;
       }
       return null;
+    },
+    checkDeadline,
+    /**
+     * With a qualified anchor, both bounds are judged on the sample. Without
+     * one, the estimate the clock already holds is the only bound it can
+     * honestly apply — the same answer `expired` gives, so a caller that has
+     * not wired a qualified clock does not accidentally treat every deadline
+     * as spent.
+     */
+    deadlineExpired(deadlineUtcMs: number): boolean {
+      if (options.qualifiedClock === undefined) return this.expired(deadlineUtcMs);
+      const check = checkDeadline(deadlineUtcMs);
+      return check.state !== "valid";
     },
     /**
      * BRIEF §4 "authority renewal", §10 "any invalidated authority remains

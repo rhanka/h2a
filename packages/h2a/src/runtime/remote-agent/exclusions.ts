@@ -86,7 +86,9 @@ export type ShareAllowedResult =
         | "exclusion-state-unavailable"
         | "stale-incarnation"
         | "stale-share-revision"
-        | "share-allowlist-unavailable";
+        | "share-allowlist-unavailable"
+        /** BRIEF r4 §3.9: the gate itself refused a share mode it does not have. */
+        | "share-mode-not-opt-in";
     };
 
 export function resolveExclusionsDir(options: ExclusionsLocationOptions = {}): string {
