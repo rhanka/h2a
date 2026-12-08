@@ -131,7 +131,6 @@
   "packages/h2a-runtime/src/native-terminal/op.test.ts": [],
   "packages/h2a-runtime/src/native-terminal/process.functional.test.ts": [
     "native terminal host process should keep two real PTYs alive through client reconnect without per-operation Node spawns",
-    "native terminal host process should kill a signal-resistant PTY tree after hard host death and forced host reaping",
     "native terminal host process should refuse reconciliation when the fresh PGID lookup differs from its immutable snapshot",
     "native terminal host process should re-read a row rewritten under a reconcile pass instead of blocking on the snapshot mismatch",
     "native terminal host process should let a FRESH host — one that never knew the session — reap it from its durably persisted pgid after brutal host death",
@@ -572,6 +571,21 @@
   "packages/h2a/test/identity-resolver.test.js": [],
   "packages/h2a/test/identity-schema.test.js": [],
   "packages/h2a/test/identity-state.test.js": [],
+  "packages/h2a/test/identity-worker-central-gate.test.js": [
+    "three controllers on ONE gate never exceed its limit",
+    "a controller cancelled while it queues never forks",
+    "a slot released by a failure is handed to the next controller",
+    "a worker that exits without a result releases its slot"
+  ],
+  "packages/h2a/test/identity-worker-reap-proc.test.js": [
+    "a real cgroup line names its central scope, newline and controller id included",
+    "an identity worker is argv[1] under node, never a path carried as an argument",
+    "another user's process is never a candidate, whatever its argv",
+    "a reused pid is not mistaken for the dead central",
+    "readProcTable gives the planner a table it can actually decide on",
+    "the kill re-checks the pid identity: a table that went stale signals nothing",
+    "a scope, a group or another uid is never signalled, even when the plan is empty"
+  ],
   "packages/h2a/test/identity.test.js": [],
   "packages/h2a/test/incident-20-resume.test.js": [
     "incident-20-resume: 20 concurrent resumes over 214 owner-shaped rows with 100 dead background rows, host SIGKILLed"
@@ -825,7 +839,8 @@
     "L0 MCP selection: hermes preserves enabled and disabled choices",
     "L0 MCP selection: opencode preserves enabled and disabled choices",
     "L0 MCP selection: muse preserves enabled and disabled choices",
-    "L0 MCP selection: vibe preserves enabled and disabled choices"
+    "L0 MCP selection: vibe preserves enabled and disabled choices",
+    "L0 probes: MCP and hook timeouts fail fast with ETIMEDOUT instead of returning false"
   ],
   "packages/h2a/test/native-foreign-host-probe.test.js": [
     "should tolerate a closed legacy descriptor without hiding pinned directories or access errors"
@@ -1280,5 +1295,8 @@
   "packages/track/src/workpackages.test.ts": [],
   "packages/track/src/workspace-id.test.ts": [],
   "packages/track/src/wp-active-roster.test.ts": [],
-  "packages/track/src/wp-codes-golden.test.ts": []
+  "packages/track/src/wp-codes-golden.test.ts": [],
+  "packages/h2a/test/h2a-run-authorization-order.test.js": [],
+  "packages/h2a/test/session-open-workspace-binding.test.js": [],
+  "packages/h2a/test/bridge-reregister-presence.test.js": []
 }

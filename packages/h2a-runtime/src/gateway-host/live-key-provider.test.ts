@@ -9,10 +9,10 @@ import {
   openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { assertNotInsideGitRepo } from "./live-key-fence.js";
 import {
   LiveKeyCustodyError, createLiveKeyCustody,
   type LiveDatabaseContinuityWitness, type LiveKeyBinding, type LiveKeyCustody,
@@ -20,7 +20,56 @@ import {
 } from "./live-key-provider.js";
 
 const roots: string[] = [];
-afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  // A killed holder leaves its record behind: never let a previous case poison the
+  // host-wide lock a fixture that did not set `rootLockPath` would take.
+  rmSync("/run/h2a/custody-root.lock", { force: true });
+});
+
+/** C10: no fixture may live under the host OS temp dir, and every fixture directory is
+ * chmod 0700 explicitly (mkdtemp's mode is umask-scoped and its second argument is a
+ * name prefix, not a mode).
+ *
+ * Fixtures live under the launcher's writable staging directory. Where that directory
+ * is itself inside a repository the custody boundary refuses it, and the suite is
+ * skipped rather than weakened: no fixture may legally exist there. */
+const FIXTURE_ROOT = resolveFixtureRoot();
+function resolveFixtureRoot(): string | null {
+  try {
+    const stage = process.env.H2A_TEST_STAGE_ROOT;
+    if (stage === undefined || stage === "" || !isAbsolute(stage)) return null;
+    const candidate = join(stage, "live-key-fixtures");
+    mkdirSync(candidate, { recursive: true, mode: 0o700 });
+    const base = realpathSync(candidate);
+    const st = lstatSync(base);
+    if (!st.isDirectory() || st.isSymbolicLink() || (st.mode & 0o077) !== 0) return null;
+    const root = join(base, `h2a-live-key-fixtures-${process.pid}`);
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+    chmodSync(root, 0o700);
+    assertNotInsideGitRepo(root);
+    return root;
+  } catch {
+    return null;
+  }
+}
+
+/** Runs the suite only where a custody root can legally exist. Without such a directory
+ * the boundary refusing every candidate is the correct behaviour, not a test failure. */
+const describeWithFixtures = FIXTURE_ROOT === null ? describe.skip : describe;
+const fixtureRoot = (): string => {
+  if (FIXTURE_ROOT === null) throw new Error("no legal custody fixture root");
+  return FIXTURE_ROOT;
+};
+function fixtureDir(prefix: string): string {
+  // mkdir with an explicit mode is umask-scoped; the chmod below is the guarantee.
+  const fixtureRootPath = fixtureRoot();
+  mkdirSync(fixtureRootPath, { recursive: true, mode: 0o700 });
+  chmodSync(fixtureRootPath, 0o700);
+  const dir = realpathSync(mkdtempSync(join(fixtureRootPath, prefix)));
+  chmodSync(dir, 0o700);
+  return dir;
+}
 
 const STRICT_KEY_REF = /^[a-z0-9][a-z0-9._:-]{0,127}$/;
 const PLAINTEXT = "FIXTURE-UNCOMMITTED-LINE synthetic local content, not a secret";
@@ -32,7 +81,7 @@ const otherWorktree: LiveKeyBinding = { ...stagedStore, worktree: "wt:job-1" };
 const otherClone: LiveKeyBinding = { ...stagedStore, clone: "clone:other" };
 
 function fixture(overrides: Partial<LiveKeyCustodyOptions> = {}) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "h2a-live-keys-"))); roots.push(root);
+  const root = fixtureDir("h2a-live-keys-"); roots.push(root);
   const database = join(root, "db"); const worktree = join(root, "worktree"); const keys = join(root, "keys");
   mkdirSync(join(database, "backup"), { recursive: true }); mkdirSync(worktree);
   const options: LiveKeyCustodyOptions = {
@@ -41,6 +90,17 @@ function fixture(overrides: Partial<LiveKeyCustodyOptions> = {}) {
     lockTimeoutMs: 10_000, drainTimeoutMs: 10_000, ...overrides,
   };
   return { root, database, worktree, keys, options, custody: createLiveKeyCustody(options) };
+}
+
+/** RAM custody fixture. A.2 gives one custody root ONE open holder host-wide, so every
+ * concurrent or sequential instance here needs its own exclusion lock: `lockPath`. */
+function ramFixture(overrides: Partial<LiveKeyCustodyOptions> = {}) {
+  const root = fixtureDir("h2a-live-ram-"); roots.push(root);
+  const database = join(root, "db"); const worktree = join(root, "worktree");
+  mkdirSync(join(database, "backup"), { recursive: true }); mkdirSync(worktree);
+  const lockPath = join(root, "custody-root.lock");
+  const options: LiveKeyCustodyOptions = { databaseRoots: [database], observedRoots: [worktree], rootLockPath: lockPath, ...overrides };
+  return { root, database, worktree, lockPath, options, custody: createLiveKeyCustody(options) };
 }
 
 interface Envelope { readonly keyRef: string; readonly nonce: string; readonly ciphertext: string; readonly tag: string }
@@ -147,14 +207,14 @@ function spawnChildScript(root: string, scriptBody: string, extraArgs: string[] 
   return { child, done, getStderr: () => stderr };
 }
 
-describe("L4b-H local key provider (fix-676-r2)", () => {
+describeWithFixtures("L4b-H local key provider (fix-676-r2)", () => {
   it("defaults to volatile RAM custody (K3) with zero key material written to disk", async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "h2a-live-ram-"))); roots.push(root);
+    const root = fixtureDir("h2a-live-ram-"); roots.push(root);
     const database = join(root, "db"); const worktree = join(root, "worktree");
     mkdirSync(database, { recursive: true }); mkdirSync(worktree);
 
     // Default mode (custodyMode omitted, root omitted) MUST be RAM custody!
-    const ram = createLiveKeyCustody({ databaseRoots: [database], observedRoots: [worktree] });
+    const ram = createLiveKeyCustody({ databaseRoots: [database], observedRoots: [worktree], rootLockPath: join(root, "custody-root.lock") });
     expect(ram.custodyMode).toBe("ram");
     expect(ram.custodyManifest()).toEqual({
       custodyMode: "ram",
@@ -170,13 +230,16 @@ describe("L4b-H local key provider (fix-676-r2)", () => {
     // Nothing written to disk anywhere under root.
     expect(holds(root, sealed.key)).toBe(false);
 
-    // A fresh default RAM custody (process restart) has lost volatile keys -> key-missing.
-    const restartedRam = createLiveKeyCustody({ databaseRoots: [database], observedRoots: [worktree] });
-    expect(await open(restartedRam, stagedStore, sealed.envelope)).toEqual({ result: { state: "denied", reason: "key-missing" }, calls: 0 });
-    expect(await restartedRam.provider(stagedStore).currentKeyRef()).toEqual({ state: "unavailable", reason: "key-not-provisioned" });
-
     // Revocation receipt in RAM mode reports volatile-buffer-zeroed, never physical erasure.
     const receipt = await ram.revoke(stagedStore, minted.keyRef, { expectedGeneration: 1 });
+    ram.close();
+
+    // A fresh default RAM custody (process restart) has lost volatile keys -> key-missing.
+    const restartedRam = createLiveKeyCustody({ databaseRoots: [database], observedRoots: [worktree], rootLockPath: join(root, "custody-root.lock") });
+    expect(await open(restartedRam, stagedStore, sealed.envelope)).toEqual({ result: { state: "denied", reason: "key-missing" }, calls: 0 });
+    expect(await restartedRam.provider(stagedStore).currentKeyRef()).toEqual({ state: "unavailable", reason: "key-not-provisioned" });
+    restartedRam.close();
+
     expect(receipt).toMatchObject({
       custodyMode: "ram",
       outcome: "revoked",
@@ -191,8 +254,9 @@ describe("L4b-H local key provider (fix-676-r2)", () => {
       reason: "superseded",
       revoked: [minted.keyRef],
     });
-    expect(await open(ram, stagedStore, sealed.envelope)).toEqual({ result: { state: "denied", reason: "key-revoked" }, calls: 0 });
-    ram.close();
+    // A restarted custody never saw that revocation: its own memory holds no key at
+    // all, so the denial it can justify is key-missing, not key-revoked.
+    expect(await open(restartedRam, stagedStore, sealed.envelope)).toEqual({ result: { state: "denied", reason: "key-missing" }, calls: 0 });
   });
 
   it("isolates store and send surfaces (K2) with distinct keys and independent revocation", async () => {
@@ -358,6 +422,65 @@ describe("L4b-H local key provider (fix-676-r2)", () => {
     await doomed.done;
     const reapedReceipt = await f.custody.revoke(stagedStore, reentrantKey.keyRef, { expectedGeneration: reentrantKey.generation });
     expect(reapedReceipt).toMatchObject({ outcome: "revoked", logicalRevocation: true, loansDrained: true, drainedLoans: 1 });
+  }, 30_000);
+
+  it("refuses a stale RAM-mode writer instead of letting it replace another instance's committed state (F2)", async () => {
+    // A.2 gives one root to one open holder, so the only way two RAM writers overlap is
+    // a holder that keeps writing after it released the root. That writer is stale by
+    // construction: its state lives in its own memory and cannot see the new holder's
+    // commits, so it must be refused rather than allowed to publish over them.
+    let park!: () => void;
+    let release!: () => void;
+    const parked = new Promise<void>((resolve) => { park = resolve; });
+    const resumed = new Promise<void>((resolve) => { release = resolve; });
+    let armPark = false;
+    const f = ramFixture({
+      onLockTurnObserved: async () => {
+        if (armPark) { armPark = false; park(); await resumed; }
+      },
+    });
+    const a = f.custody;
+    let staleWrite: Promise<{ value?: unknown; error?: Error }> | null = null;
+    try {
+      const seedKey = await a.provision(stagedStore, { operationId: "op-seed-ram-writer" });
+      expect(seedKey.generation).toBe(1);
+
+      // A's writer takes the state snapshot it believes current, then parks.
+      armPark = true;
+      staleWrite = a.provision(stagedSend, { operationId: "op-stale-ram-writer" })
+        .then((value) => ({ value }), (error: Error) => ({ error }));
+      await parked;
+
+      // A releases the root while that writer is still in flight; B takes it and commits.
+      a.close();
+      const b = createLiveKeyCustody(f.options);
+      try {
+        const bKey = await b.provision(stagedStore, { operationId: "op-fresh-ram-writer" });
+        expect(bKey.generation).toBe(1);
+        const revoked = await b.revokeSurface(stagedStore, "store");
+        expect(revoked).toMatchObject({ outcome: "revoked", reason: "surface-revoked" });
+        expect(await b.provider(stagedStore).currentKeyRef()).toEqual({ state: "unavailable", reason: "scope-revoked" });
+      } finally {
+        b.close();
+      }
+
+      // A resumes holding a snapshot the new holder already replaced: refused, and it
+      // never publishes over B's committed state.
+      release();
+      expect(await staleWrite).toMatchObject({ error: { code: "stale_fence_token" } });
+
+      // B's committed revocation is what a fresh holder sees, not A's stale availability.
+      const c = createLiveKeyCustody(f.options);
+      try {
+        expect(await c.provider(stagedStore).currentKeyRef()).toEqual({ state: "unavailable", reason: "key-not-provisioned" });
+      } finally {
+        c.close();
+      }
+    } finally {
+      release();
+      if (staleWrite !== null) await staleWrite;
+      a.close();
+    }
   }, 30_000);
 
   it("enforces monotonic fencing tokens, persistent scope fences, and mandatory conditional retirement (2, F2)", async () => {
@@ -742,4 +865,141 @@ describe("L4b-H local key provider (fix-676-r2)", () => {
     expect(err.message).toBe("invalid_binding");
     expect(err.message).not.toContain(f.keys);
   });
+
+  it("claims no overwrite erasure for a revocation that overwrote nothing (B, F8)", async () => {
+    const f = fixture(); const { custody } = f;
+
+    // A key whose bytes are already gone: the retirement removes the slot and records
+    // revocation evidence, but no file exists to overwrite. The receipt must not claim
+    // the filesystem overwrite guarantee it never performed, and it must not claim a
+    // logical revocation that the missing bytes leave unverifiable.
+    const minted = await custody.provision(stagedStore);
+    const mintedFile = files(f.keys).find((file) => file.includes(minted.keyRef.split(".")[1]!))!;
+    rmSync(mintedFile);
+    const byteGone = await custody.revoke(stagedStore, minted.keyRef, { expectedGeneration: 1 });
+    expect(byteGone).toMatchObject({
+      outcome: "unverified-absent",
+      logicalRevocation: false,
+      erasure: { guarantee: "none", physicalErasureProven: false },
+    });
+
+    // A second binding retires normally: its managed copy is overwritten, so the very
+    // same operation may claim the overwrite it performed. Replaying it destroys
+    // nothing, and the receipt drops back to "none".
+    const other = await custody.provision(unstagedStore);
+    const otherFile = files(f.keys).find((file) => file.includes(other.keyRef.split(".")[1]!))!;
+    const firstRetirement = await custody.revoke(unstagedStore, other.keyRef, { expectedGeneration: 1 });
+    expect(firstRetirement.erasure).toMatchObject({ guarantee: "filesystem-best-effort-overwrite", physicalErasureProven: false });
+    expect(existsSync(otherFile)).toBe(true);
+    const replay = await custody.revoke(unstagedStore, other.keyRef, { expectedGeneration: 1 });
+    expect(replay).toMatchObject({
+      outcome: "already-revoked",
+      erasure: { guarantee: "none", managedKeyCopiesRemoved: true },
+    });
+
+    // RAM mode reports the volatile zeroing it actually performs, and "none" for nothing.
+    const ram = createLiveKeyCustody({ databaseRoots: [f.database], observedRoots: [f.worktree], rootLockPath: join(f.root, "ram-root.lock") });
+    try {
+      const ramKey = await ram.provision(stagedStore);
+      const deleted = await ram.revoke(stagedStore, ramKey.keyRef, { expectedGeneration: 1 });
+      expect(deleted.erasure).toMatchObject({ guarantee: "volatile-buffer-zeroed", managedKeyCopiesRemoved: true });
+      const nothing = await ram.revoke(stagedStore, ramKey.keyRef, { expectedGeneration: 1 });
+      expect(nothing.erasure).toMatchObject({ guarantee: "none", managedKeyCopiesRemoved: true });
+    } finally {
+      ram.close();
+    }
+  }, 30_000);
+
+  it("gives a custody root one holder across instances in one process, freeing it on close (A.2, F2)", async () => {
+    const f = ramFixture();
+
+    // Second instance in this very process, same root: refused with a typed code.
+    expect(code(() => createLiveKeyCustody(f.options))).toBe("custody_root_busy");
+
+    // The holder still works, and its lock record carries no key material.
+    const minted = await f.custody.provision(stagedStore);
+    expect(await f.custody.provider(stagedStore).currentKeyRef()).toMatchObject({ state: "available", keyRef: minted.keyRef });
+    const lockRecord = JSON.parse(readFileSync(f.lockPath, "utf8")) as Record<string, unknown>;
+    expect(Object.keys(lockRecord).sort()).toEqual(["bootId", "pid", "startTimeTicks", "v"]);
+    expect(lockRecord).toMatchObject({ v: 1, pid: process.pid });
+    expect(JSON.stringify(lockRecord)).not.toContain(minted.keyRef.split(".")[1]!);
+
+    // Close releases: the next open on that root is accepted, a third one is not.
+    f.custody.close();
+    const reopened = createLiveKeyCustody(f.options);
+    try {
+      expect(reopened.custodyMode).toBe("ram");
+      expect(code(() => createLiveKeyCustody(f.options))).toBe("custody_root_busy");
+    } finally {
+      reopened.close();
+    }
+    // Close is idempotent and the root stays free afterwards.
+    f.custody.close();
+    createLiveKeyCustody(f.options).close();
+  }, 30_000);
+
+  it("refuses a second OS process on the same root and frees it once the holder dies (A.2, F2)", async () => {
+    const f = ramFixture();
+    const modUrl = providerModuleUrl();
+    const acquired = join(f.root, "holder-acquired.flag");
+
+    // The first open in this process holds the root; a child process is refused.
+    const refused = spawnChildScript(f.root, `
+      import { createLiveKeyCustody } from ${JSON.stringify(modUrl)};
+      try {
+        createLiveKeyCustody(JSON.parse(process.argv[2]));
+        process.stdout.write("accepted");
+      } catch (error) {
+        process.stdout.write(String(error.code ?? error.message));
+      }
+    `, [JSON.stringify(f.options)]);
+    const refusedRun = await refused.done;
+    expect(refusedRun.stderr).toBe("");
+    expect(refusedRun.stdout).toBe("custody_root_busy");
+
+    // Only one holder at a time: the root is free again once we close.
+    f.custody.close();
+    const holder = spawnChildScript(f.root, `
+      import { writeFileSync } from "node:fs";
+      import { createLiveKeyCustody } from ${JSON.stringify(modUrl)};
+      const custody = createLiveKeyCustody(JSON.parse(process.argv[2]));
+      writeFileSync(${JSON.stringify(acquired)}, "held", { mode: 0o600 });
+      process.stdout.write("ready");
+      await new Promise((r) => setTimeout(r, 30000));
+    `, [JSON.stringify(f.options)]);
+    await waitForFlag(acquired, holder.child, holder.getStderr);
+    expect(code(() => createLiveKeyCustody(f.options))).toBe("custody_root_busy");
+
+    // SIGKILL, no clean shutdown: the record names a dead process, so the next open
+    // reclaims the lock immediately, with no timer-based staleness heuristic.
+    holder.child.kill("SIGKILL");
+    await holder.done;
+    const afterDeath = createLiveKeyCustody(f.options);
+    try {
+      expect(afterDeath.custodyMode).toBe("ram");
+    } finally {
+      afterDeath.close();
+    }
+  }, 30_000);
+
+  it("accepts a custody-root marker inside the root only when explicitly opted in (A.2)", () => {
+    const f = ramFixture();
+    const noHostLock = { ...f.options, rootLockPath: join(f.root, "absent-dir", "custody-root.lock") };
+
+    // No host-wide lock file can exist and the in-root marker was not opted into: refuse.
+    expect(code(() => createLiveKeyCustody(noHostLock))).toBe("custody_root_busy");
+
+    // Opted in: the marker lives under the root, exclusive like the host-wide lock.
+    const inRoot = { ...noHostLock, rootLockMarkerInRoot: true, root: join(f.root, "keys") };
+    const marker = join(f.root, "keys", "custody.root.lock");
+    const holder = createLiveKeyCustody(inRoot);
+    try {
+      expect(existsSync(marker)).toBe(true);
+      expect(code(() => createLiveKeyCustody(inRoot))).toBe("custody_root_busy");
+    } finally {
+      holder.close();
+    }
+    expect(existsSync(marker)).toBe(false);
+    createLiveKeyCustody(inRoot).close();
+  }, 30_000);
 });

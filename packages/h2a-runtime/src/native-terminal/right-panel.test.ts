@@ -1506,4 +1506,44 @@ describe("L2 — collapsed sub-agents under conductors", () => {
       },
     ]);
   });
+
+  it("keeps closed children behind one counter row that lists and hides them", () => {
+    const out = new FakeOut();
+    out.columns = 180;
+    const child = (id: string, label: string, extra: object = {}) =>
+      ({ id, label, tool: "claude", state: "done", origin: "claude-subagent", ...extra }) as const;
+    const snap = buildRightPanelSnapshot({
+      currentSessionId: "h2a-swarm",
+      groups: [{
+        title: "portfolio 1",
+        sessions: [{
+          id: "h2a-swarm", label: "swarm", role: "conductor", status: "running",
+          delegatedChildren: [
+            child("sub-live", "sub · Map the orchard · Explore"),
+            child("fold", "▸ 2 closed · latest 12 d", { fold: true }),
+            child("sub-old-a", "sub · Prune the hedge · Plan", { folded: true }),
+            child("sub-old-b", "sub · Count the apples · Explore", { folded: true }),
+          ],
+        }],
+      }],
+      decisions: [],
+      degraded: false,
+    });
+    const panel = new RightPanelController({
+      stdout: out, snapshot: snap, width: 48, side: "right", clickActivates: true, isStatusBarActive: () => false,
+    });
+    panel.setOpen(true, { focus: true });
+    panel.paint();
+    const screen = (): string[] => {
+      panel.paint();
+      return [...paintedRows(out).values()];
+    };
+    panel.handleInput(click(panel.geometry().panelStartCol + 1 + 2, rowOf(out, "▸ swarm (1)")), INPUT);
+    expect(screen().some((line) => line.includes("Prune the hedge"))).toBe(false);
+    const opened = panel.handleInput(click(150, rowOf(out, "▸ 2 closed · latest 12 d")), INPUT);
+    expect(opened.actions).toEqual([]);
+    expect(screen().filter((line) => /▾ 2 closed|Prune the hedge|Count the apples/.test(line))).toHaveLength(3);
+    panel.handleInput(click(150, rowOf(out, "▾ 2 closed · latest 12 d")), INPUT);
+    expect(screen().some((line) => line.includes("Prune the hedge"))).toBe(false);
+  });
 });

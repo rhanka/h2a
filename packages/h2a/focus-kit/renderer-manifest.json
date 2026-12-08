@@ -12,11 +12,11 @@
     "evidence-download",
     "evidence-annexes"
   ],
-  "rendererVersion": "0.98.12-rc.10",
+  "rendererVersion": "0.98.12-rc.17",
   "validatorVersion": "0.6.1",
   "sources": {
-    "package.json": "7aaf03d16df67de90e05aaafa8ad758178be1e0e2289d4fafc6e1ebd91b40b7b",
-    "package-lock.json": "f0375dcf47c919dc0c1e72ed8b28e4168b28671c851ab9024062482cd4d34cb1",
+    "package.json": "1b19099b96e3611b46d8e4f3c19e116b476e20a5f21dd3db7cbf17db733d3abf",
+    "package-lock.json": "95e16604c444c97ddb097c535e96a0fb368055dc57b8091ffb616f0938759df0",
     "dossier.template.json": "7ad4bbb6fe0bb7c6a0cb040d920f9b0ea8116422f5557da1ce6f64412a1fc477",
     "ecosystem.json": "f28ebf603131cbb0388dfb04f09db4991110af5e40c18873056aad9bd974f2df",
     "dossier.evidence.template.json": "3cf812a5241151e7ee531b96ae360b62132ce34287c0a6200845f9d6db6aafe4",
@@ -27,9 +27,10 @@
     "../../focus/src/validation/evidence.ts": "4ed0466516ff36fa237fefcd93a3d3612b34da512ecd8d0761571991646c69ab",
     "../../focus/src/render/evidence.ts": "a1dc9dab018773645cd3cbe5adc1622fcb670b4931352b1878f92e7b1411bfe0",
     "../../focus/schemas/report-document.v1.schema.json": "1ce80be5833313d9169d7eff4f11c004e07328b713daec79392d85911ec5af68",
-    "../../../scripts/build-focus-dossier.mjs": "0f33097d609f7565b2479cd089e1f1af9cc5b25285824fe4c18650376b545e74",
+    "../../../scripts/build-focus-dossier.mjs": "89ba381a86e3d17946b7418be6f72d6ce1b6d693834e1c009a8c7add725605c9",
     "../../focus/schemas/decision-dossier-document.v1.schema.json": "ce666588e36f1387818f1be6a2dd0f9b1285d6c1f7a18b695228eea8e2df2a16",
-    "../../focus/src/validation/index.ts": "d2cd33e2b70e4abbe64a92a1c5ac9defdf022989fd0fdb7f16b49db16a5fa952",
+    "../../focus/src/validation/index.ts": "d087c4a0e2721bbcd239a706e2a6df48a14a657ebc4b352239ebe42dba9ac393",
+    "../../focus/src/validation/diagram-intent.ts": "1c387a0fc6608e71b5800d8bff92203cee2bf98452a48f9cb8a4e02d8b3cdd63",
     "../../focus/src/validation/readability.ts": "59e2ce44af621f4ba7b56e97251bba2d00eed8f3f748f23b7abf7e63b6a603ed",
     "../../focus/src/model.ts": "8d4309dbec42af5b5d2a0281d524bc0a1c81e489cb25101fdf8413552fbc5896",
     "../../focus/src/artifact/check.ts": "95e669e6180e5fed9692b3dbbf6422c70aef3dd460e84aa7f47e50c4e9bf7514",
@@ -38,9 +39,9 @@
     "../../focus/src/render/presentation.ts": "6ad68086de1ed48ab30fae1f8b5a096f3e98358ed4c7224ea0b821a4587f93f4",
     "../../focus/src/render/markdown-table.ts": "e3b9f4a297b3218279710ce2f85ec347b39bf8be40a13e6fa6f90e19d06e8286",
     "../../focus/src/render/prose.ts": "541afabb4e5911104f058cf214d22b464466fe3903a19ea23ac43becec4c6421",
-    "../../focus-interactive/src/response-line.ts": "755cc740610905d260d34ccfcd03650bbc914fad410b2da2b1eb96a69ece7e9b",
+    "../../focus-interactive/src/response-line.ts": "b52ea8a73680096346bab723b13f404cc40dcc733bfcf55420bb62169a97c20d",
     "../../focus/LICENSE": "cbed2af93b9617fadad7651b98326b96a789a6059126966459230d89742f6c0d",
-    "src/App.svelte": "8fce50197541eb9c48c9703b1fa11c493551c9fa967562535c321d42529a4f29",
+    "src/App.svelte": "d16fb7b449c5052e1d1cecd8215459854f878164ada9f1c9ee2137cfde84dcf0",
     "src/Canvas.svelte": "3b3e13ee496243ed989daa8aaf27be8d90dbf1e6acc4c0d4055ea77d7272ead4",
     "src/Citation.svelte": "862668c7f22766aadb144f2613ac4f71b180cf174eae85ada97300562848c1f1",
     "src/Evidence.svelte": "1c8bba03991a789cc6f8fada14b5c1917474ef4e751ba4a88ceaea789af523c8",
@@ -48,8 +49,8 @@
     "src/ReportProse.svelte": "3b9d0296c88966475b371c6553d7de6f0be661d8d654d829ade0aa9867c87802",
     "src/SourceViewer.svelte": "5fe70fb84056aa5782c04fcab7b0c11cb0e44e75bec80f2df85157e14287e229",
     "src/diagram-dossier.js": "e95b78612b36a2d625466edd42ee4b6fae19d54153bd769822a4859ffb07a985",
-    "src/diagram-gates.js": "adc333822ec473f315669343f8050749dc5bfd4a95da4a6866e2ee6c5b9b4e01",
-    "src/diagram-views.js": "234148f0a4e57bd9fbb9742c8df4dfde401398934f4671f01922670131aa171e",
+    "src/diagram-gates.js": "4fb5e98092c0c1bc584b24a010d473a407a93df4a36bdcb231d808e33c4954f8",
+    "src/diagram-views.js": "9fe163b91adeecf02c69ccc12b0824a5c22d132cb5288dcf372ea420c2a94f2f",
     "src/evidence-search.js": "ba531b0680e85c2fcac108de34ccce8d1638bf3a89650804fd716cda9e31f2ff",
     "src/main.js": "063a974c2976843388d221e6a539f229a16426f34dc298ab1f2a9e6f2cb2542a",
     "src/style.css": "cd01c9ca543e9a9562411a3b884e270870adb5cabb4f88dfe5322ecd23328f21",
@@ -57,12 +58,12 @@
     "src/themes.js": "d11b2016ea27678bfa2a35986389c189147cc86a1bb99de41d3f454e79d50caf",
     "src/validator.js": "3b6f8fcffa0e72d0e530a09438cccb54325837e9bc9dbad8a66edd7c75c3f185"
   },
-  "html": "c03905d8636d159d1bf891ed21924570f39d78e90f58ff75f0e841b863b80a51",
-  "validator": "aaeb673b09a4e7df6111f1620c138c8fc4d5298ee2742efb12f933e66538c1f2",
-  "diagramViews": "578e443e25a9d4bdcedc919f955ff53b28bbf42a79b2418c4cd419bed9d2822c",
+  "html": "a5571ba448dff2506077711cc4c1aacd8e82de486caed86eea64f2514156f99e",
+  "validator": "da732ee8699b9b79810b0ecfbbb12d935a10c2c6df7135a00732a600df971aa2",
+  "diagramViews": "4095763bb615221d134869c9089395d65967dac7848bd41a927efe8a183f02ea",
   "diagramRenderer": {
     "name": "@sentropic/design-system-elements",
     "entry": "./diagram-svg",
-    "version": "0.12.0"
+    "version": "0.21.0"
   }
 }

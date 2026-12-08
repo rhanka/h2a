@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { centralMcpMarkerPath, readCentralClientMarker, readCentralMcpMarker, type CentralMcpMarker, type CentralMcpPathsOptions } from "./mcp-central-discovery.js";
 import { centralPausePath } from "./mcp-central-operator.js";
 import { canonicalCentralRoot, centralRoutingEnabled, centralSettings } from "./mcp-central-policy.js";
+import type { CentralEvictionOptions, CentralProbeOptions } from "./mcp-central.js";
 
 export function centralDaemonEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const filtered: NodeJS.ProcessEnv = {};
@@ -17,7 +18,7 @@ export function centralDaemonEnvironment(env: NodeJS.ProcessEnv = process.env): 
     "XDG_STATE_HOME", "XDG_CACHE_HOME", "REMOTE_CLI_CONFIG_HOME", "TMPDIR",
     "LANG", "LC_ALL", "H2A_MCP_AUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
     "H2A_MCP_CENTRAL_SYSTEMD_SCOPE", "H2A_MCP_CENTRAL_SYSTEMD_UNIT",
-    "H2A_MCP_CENTRAL_QUIET_SCOPE_FALLBACK"
+    "H2A_MCP_CENTRAL_QUIET_SCOPE_FALLBACK", "H2A_CENTRAL_MAX_OLD_SPACE_MB"
   ]) if (env[key] !== undefined) filtered[key] = env[key];
   return filtered;
 }
@@ -25,7 +26,8 @@ export async function ensureCentralForRoot(root: string, paths: CentralMcpPathsO
   onSpawn?: (child: ChildProcess) => void;
   logPath?: () => string;
   env?: NodeJS.ProcessEnv;
-  probeOptions?: { now: () => number };
+  probeOptions?: CentralProbeOptions;
+  evictionOptions?: CentralEvictionOptions;
   scopeOptions?: { runBusctl: (args: string[], env: NodeJS.ProcessEnv) => Promise<unknown> };
 } = {}): Promise<CentralMcpMarker> {
   const { launchCentral } = await import("./handover/launch.js");
@@ -44,7 +46,8 @@ export async function ensureCentralForRoot(root: string, paths: CentralMcpPathsO
   const result = await launchCentral({ directory: markerDirectory(paths), root, installation,
     physicalPrefix: physicalPrefixForEntry(entry) ?? fileURLToPath(new URL("../../", import.meta.url)), fallbackEntry: entry,
     environment: { ...centralDaemonEnvironment(env), ...temporary, H2A_MCP_CENTRAL: "1", ...(endpoint ? { H2A_MCP_CENTRAL_ENDPOINT: endpoint } : {}) },
-    onSpawn: paths.onSpawn, logPath: paths.logPath, probeOptions: paths.probeOptions, scopeOptions: paths.scopeOptions });
+    onSpawn: paths.onSpawn, logPath: paths.logPath, probeOptions: paths.probeOptions,
+    evictionOptions: paths.evictionOptions, scopeOptions: paths.scopeOptions });
   return result.marker;
 }
 export async function ensureCentralForShim(defaultEnabled = false, paths: CentralMcpPathsOptions = {}): Promise<CentralMcpMarker> {

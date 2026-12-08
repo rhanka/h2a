@@ -42,12 +42,15 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { lstatSync, readdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import {
+  CUSTODY_ROOT_LOCK_NAME,
+  DEFAULT_CUSTODY_ROOT_LOCK_PATH,
   FENCE_NAME,
   KEY_FILE_SUFFIX,
   LIVE_KEY_SURFACES,
   LiveKeyCustodyError,
+  acquireCustodyRootExclusion,
   assertLinuxPlatform,
   assertNotInsideGitRepo,
   assertSafeAbsolutePath,
@@ -61,6 +64,7 @@ import {
   writeExternalAnchor,
   type CustodyIntentKind,
   type CustodyIntentRecord,
+  type CustodyRootExclusion,
   type DatabaseContinuityRecord,
   type DurableFenceRecord,
   type DurableFenceState,
@@ -273,10 +277,23 @@ export interface LiveKeyCustodyOptions {
   readonly observedRoots: readonly string[];
   /** Optional external non-rollbackable restore anchor path outside databaseRoots, observedRoots, root, and git repos. */
   readonly externalAnchorPath?: string;
-  /** Optional callback providing current database continuity witness for automatic rollback checks before reads. */
-  readonly continuityWitness?: () => LiveDatabaseContinuityWitness | null;
+  /** Optional callback providing current database continuity witness for automatic rollback checks before reads.
+   * May be async: callers use it to await a host-side witness (e.g. a database probe). */
+  readonly continuityWitness?: () => LiveDatabaseContinuityWitness | null | Promise<LiveDatabaseContinuityWitness | null>;
+  /** Observation seam for concurrency tests: called once a writer has taken its
+   * snapshot of the state it believes current and before it mutates it, so a test can
+   * park that writer and let another custody instance commit in between. Awaited
+   * inside the lock turn; production callers never set it. */
+  readonly onLockTurnObserved?: () => void | Promise<void>;
   /** How long a writer waits for the OS custody lock before `custody_busy`. */
   readonly lockTimeoutMs?: number;
+  /** A.2: file whose kernel-held lock grants the right to open this custody root.
+   * One holder host-wide, across processes and across instances. Defaults to
+   * `DEFAULT_CUSTODY_ROOT_LOCK_PATH`; set it to keep independent roots concurrent. */
+  readonly rootLockPath?: string;
+  /** A.2: opt-in marker file inside the custody root, used only when no host-wide
+   * lock can be held (no writable process-life directory). */
+  readonly rootLockMarkerInRoot?: boolean;
   /** How long a revocation waits for in-flight loans across processes to drain before `revocation_drain_timeout`. */
   readonly drainTimeoutMs?: number;
 }
@@ -303,6 +320,7 @@ export interface LiveKeyCustody {
   invalidateForRestore(options?: { readonly fenceToken?: number }): Promise<LiveKeyRevocationReceipt>;
   reconciliationReport(): readonly LiveReconciliationEntry[];
   assertSeparate(path: string): void;
+  /** Releases the root exclusion too: a closed custody can be replaced by an open one. */
   close(): void;
   custodyManifest(): {
     readonly custodyMode: LiveKeyCustodyMode;
@@ -325,6 +343,9 @@ interface RevokedGenerationEvidence {
   readonly generation: number;
   readonly revokedAtFence: number;
   readonly reason: LiveKeyRevocationReason;
+  /** Whether removing this generation's bytes actually overwrote them. Absent when
+   * the generation was retired without any managed byte copy left to overwrite. */
+  readonly overwritten?: boolean;
 }
 
 interface KeyState {
@@ -481,7 +502,13 @@ function decodeKeyState(bytes: Buffer, id: string): LoadedKeyState {
       ) {
         return { kind: "corrupt" };
       }
-      revokedGenerations.push({ generation: r.generation, revokedAtFence: r.revokedAtFence, reason: r.reason });
+      if (r.overwritten !== undefined && typeof r.overwritten !== "boolean") return { kind: "corrupt" };
+      revokedGenerations.push({
+        generation: r.generation,
+        revokedAtFence: r.revokedAtFence,
+        reason: r.reason,
+        ...(r.overwritten === true ? { overwritten: true as const } : {}),
+      });
     }
 
     const keys = slots.map((_, index) =>
@@ -562,6 +589,8 @@ interface StorageBackend {
   withLock<T>(options: { readonly expectedFenceToken?: number }, body: (ctx: LockContext) => T | Promise<T>): Promise<T>;
   listBindingIds(): readonly string[];
   loadKeyState(id: string): LoadedKeyState;
+  /** Whether a managed byte copy is currently held for this binding. */
+  hasKeyBytes(id: string): boolean;
   publishKeyState(id: string, state: KeyState, keys: readonly Buffer[], ctx: LockContext): void;
   registerLoan(loan: Omit<LoanDescriptor, "loanId" | "pid" | "startTimeTicks" | "bootId">): RegisteredLoan;
   listLiveCrossProcessLoans(matches: (loan: LoanDescriptor) => boolean): { readonly active: readonly LoanDescriptor[]; readonly reapedDead: number };
@@ -573,8 +602,20 @@ interface StorageBackend {
   close(): void;
 }
 
-function createRamBackend(rootKey: string, initialState: DurableFenceState): StorageBackend {
+function createRamBackend(
+  rootKey: string,
+  initialState: DurableFenceState,
+  onTurnObserved?: () => void | Promise<void>,
+): StorageBackend {
   let state = initialState;
+  // Committed-revision counter: every committed state write advances it, so a turn can
+  // tell its own earlier writes from a competing writer's.
+  let revision = 0;
+  // A closed custody holds no authority over its root: A.2 gave that root to the next
+  // holder, whose state this instance cannot see. A writer resuming after `close()`
+  // is therefore a stale writer by construction and must be refused, never allowed to
+  // publish its private snapshot over the new holder's committed state.
+  let closed = false;
   const entries = new Map<string, { state: KeyState; keys: Buffer[] }>();
   let queue: Promise<unknown> = Promise.resolve();
   const inMemLoans = getInMemoryLoans(rootKey);
@@ -583,22 +624,35 @@ function createRamBackend(rootKey: string, initialState: DurableFenceState): Sto
     options: { readonly expectedFenceToken?: number },
     body: (ctx: LockContext) => T | Promise<T>,
   ): Promise<T> => {
+    if (closed) throw new LiveKeyCustodyError("stale_fence_token");
     if (options.expectedFenceToken !== undefined) {
       if (!Number.isSafeInteger(options.expectedFenceToken) || options.expectedFenceToken !== state.fenceToken) {
         throw new LiveKeyCustodyError("stale_fence_token");
       }
     }
+    // RAM state lives in this instance's memory, so two custody instances over one root
+    // hold DISTINCT DurableFenceState snapshots: the monotonic counter alone is blind to
+    // the other instance's commits and a stale writer would silently replace them.
+    // `anchor` tracks the committed revision this turn last left behind. A competing
+    // commit moves it, and the stale writer is then refused instead of overwriting
+    // newer state; the turn's own writes re-anchor it, so a legal turn stays writable.
+    let anchor = revision;
     const nextFenceToken = state.fenceToken + 1;
     state = { ...state, fenceToken: nextFenceToken };
+    // The writer now holds the state snapshot it believes current. Tests park it here
+    // to resume it after another instance committed.
+    if (onTurnObserved !== undefined) await onTurnObserved();
     const ctx: LockContext = {
       fenceToken: nextFenceToken,
       get state() { return state; },
       updateState(next: DurableFenceState): void {
-        if (next.fenceToken < state.fenceToken) throw new LiveKeyCustodyError("stale_fence_token");
+        if (closed || revision !== anchor || next.fenceToken < state.fenceToken) throw new LiveKeyCustodyError("stale_fence_token");
         state = next;
+        revision += 1;
+        anchor = revision;
       },
       assertFenceStillCurrent(): void {
-        if (state.fenceToken < nextFenceToken) throw new LiveKeyCustodyError("stale_fence_token");
+        if (closed || revision !== anchor || state.fenceToken < nextFenceToken) throw new LiveKeyCustodyError("stale_fence_token");
       },
     };
     return body(ctx);
@@ -628,6 +682,7 @@ function createRamBackend(rootKey: string, initialState: DurableFenceState): Sto
         keys: entry.keys.map((buf) => Buffer.from(buf)),
       };
     },
+    hasKeyBytes: (id: string): boolean => (entries.get(id)?.keys.length ?? 0) > 0,
     publishKeyState(id: string, nextState: KeyState, keys: readonly Buffer[], ctx: LockContext): void {
       ctx.assertFenceStillCurrent();
       const existing = entries.get(id);
@@ -667,6 +722,7 @@ function createRamBackend(rootKey: string, initialState: DurableFenceState): Sto
       }
     },
     close(): void {
+      closed = true;
       for (const entry of entries.values()) wipe(entry.keys);
       entries.clear();
     },
@@ -733,6 +789,11 @@ function createFilesystemBackend(
         read.bytes.fill(0);
       }
     },
+    hasKeyBytes(id: string): boolean {
+      const current = this.loadKeyState(id);
+      if (current.kind !== "state") return false;
+      try { return current.keys.some((buf) => buf.length > 0); } finally { wipe(current.keys); }
+    },
     publishKeyState(id: string, nextState: KeyState, keys: readonly Buffer[], ctx: LockContext): void {
       ctx.assertFenceStillCurrent();
       const current = this.loadKeyState(id);
@@ -767,6 +828,27 @@ function createFilesystemBackend(
     },
     close(): void { /* no persistent RAM key cache held in filesystem mode */ },
   };
+}
+
+/** A.2: claims the one-slot root exclusion, host-wide first, then in the root itself.
+ * A holder that died never blocks the next open: the lock records its identity, and
+ * a provably dead owner is reclaimed. */
+function claimRootExclusion(
+  canonicalRoot: string | null,
+  hostLockPath: string,
+  markerInRoot: boolean,
+  uid: number,
+): CustodyRootExclusion {
+  const hostWide = acquireCustodyRootExclusion(hostLockPath);
+  if (hostWide !== null) return hostWide;
+  if (!markerInRoot) {
+    throw new LiveKeyCustodyError("custody_root_busy");
+  }
+  if (canonicalRoot === null) throw new LiveKeyCustodyError("invalid_root");
+  openPinnedCustodyRoot(canonicalRoot, uid, { createLeafDir: true });
+  const inRoot = acquireCustodyRootExclusion(join(canonicalRoot, CUSTODY_ROOT_LOCK_NAME), { inRootMarker: true });
+  if (inRoot === null) throw new LiveKeyCustodyError("custody_root_busy");
+  return inRoot;
 }
 
 function readDbFileIdentity(dbFilePath: string): { readonly dev: number; readonly ino: number } | null {
@@ -841,6 +923,7 @@ export function createLiveKeyCustody(options: LiveKeyCustodyOptions): LiveKeyCus
   let backend: StorageBackend;
   let pinnedRoot: PinnedCustodyRoot | null = null;
   let coordinator: FileFenceCoordinator | null = null;
+  let rootExclusion: CustodyRootExclusion | null = null;
 
   if (custodyMode === "filesystem") {
     pinnedRoot = openPinnedCustodyRoot(options.root!, uid, { createLeafDir: true });
@@ -897,6 +980,16 @@ export function createLiveKeyCustody(options: LiveKeyCustodyOptions): LiveKeyCus
       reconcileFilesystemAtOpen(backend, activePinnedRoot, activeCoordinator, externalAnchorPath, uid, bootId, reconciliationEntries);
     });
   } else {
+    // A.2: RAM custody holds its keys in process memory only, so the root exclusion
+    // must be taken before any state exists: two open custodies would each hold a
+    // private copy of the key set and silently diverge. Filesystem custody above is
+    // already serialized per operation by the in-directory OS lock.
+    rootExclusion = claimRootExclusion(
+      canonicalRoot,
+      options.rootLockPath ?? DEFAULT_CUSTODY_ROOT_LOCK_PATH,
+      options.rootLockMarkerInRoot === true,
+      uid,
+    );
     let anchorToken: string | null = null;
     let anchorSeq = 0;
     if (externalAnchorPath !== null) {
@@ -921,7 +1014,7 @@ export function createLiveKeyCustody(options: LiveKeyCustodyOptions): LiveKeyCus
       fences: [],
       intents: [],
     };
-    backend = createRamBackend(`ram:${randomUUID()}`, initialState);
+    backend = createRamBackend(`ram:${randomUUID()}`, initialState, options.onLockTurnObserved);
   }
 
   const inMemLoans = getInMemoryLoans(backend.rootKey);
@@ -948,16 +1041,43 @@ export function createLiveKeyCustody(options: LiveKeyCustodyOptions): LiveKeyCus
     }
   }
 
-  function erasureGuaranteeFor(removedAny: boolean): LiveKeyErasureGuarantee {
-    if (!removedAny) return "none";
+  /** The guarantee may only describe the erasure actually performed: `overwritten`
+   * comes from the copy that was really replaced, never from the custody mode alone. */
+  function erasureGuaranteeFor(overwritten: boolean): LiveKeyErasureGuarantee {
+    if (!overwritten) return "none";
     return custodyMode === "ram" ? "volatile-buffer-zeroed" : "filesystem-best-effort-overwrite";
+  }
+
+  /** Evidence for retiring `generations`: records that this removal really replaced the
+   * bytes of the generation (`overwritten`), which is what a receipt may claim. */
+  function retirementEvidence(
+    state: KeyState,
+    generations: readonly number[],
+    fenceToken: number,
+    reason: LiveKeyRevocationReason,
+    overwritten: boolean,
+  ): RevokedGenerationEvidence[] {
+    return [
+      ...state.revokedGenerations,
+      ...generations.map((generation) => ({
+        generation,
+        revokedAtFence: fenceToken,
+        reason,
+        ...(overwritten ? { overwritten: true as const } : {}),
+      })),
+    ];
+  }
+
+  /** Whether any of these generations still holds a managed byte copy to overwrite. */
+  function holdsKeyBytes(id: string, generations: readonly number[]): boolean {
+    return generations.length > 0 && backend.hasKeyBytes(id);
   }
 
   async function invalidateAllKeysLocked(
     ctx: LockContext,
     reason: LiveKeyRevocationReason,
     advanceAnchor: boolean,
-  ): Promise<{ readonly revoked: readonly string[]; readonly fenceToken: number }> {
+  ): Promise<{ readonly revoked: readonly string[]; readonly fenceToken: number; readonly overwritten: boolean }> {
     const ids = backend.listBindingIds();
     const matched: Array<{ readonly id: string; readonly state: KeyState }> = [];
     for (const id of ids) {
@@ -970,27 +1090,26 @@ export function createLiveKeyCustody(options: LiveKeyCustodyOptions): LiveKeyCus
     }
 
     const revoked: string[] = [];
+    let anyOverwritten = false;
     for (const item of matched) {
       if (item.state.slots.length === 0) continue;
-      const newEvidence: RevokedGenerationEvidence[] = [
-        ...item.state.revokedGenerations,
-        ...item.state.slots.map((slot) => ({
-          generation: slot.generation,
-          revokedAtFence: ctx.fenceToken,
-          reason,
-        })),
-      ];
+      // Dropping the slots is what replaces the bytes held before this call. Whether a
+      // copy was actually there to overwrite is what the evidence records, so a receipt
+      // can never claim an overwrite that did not happen.
+      const retired = item.state.slots.map((slot) => slot.generation);
+      const overwritten = holdsKeyBytes(item.id, retired);
       backend.publishKeyState(
         item.id,
         {
           ...item.state,
           lastFenceToken: ctx.fenceToken,
           slots: [],
-          revokedGenerations: newEvidence,
+          revokedGenerations: retirementEvidence(item.state, retired, ctx.fenceToken, reason, overwritten),
         },
         [],
         ctx,
       );
+      anyOverwritten ||= overwritten;
       revoked.push(...item.state.slots.map((slot) => keyRefOf(item.id, item.state, slot.generation)));
     }
 
@@ -1015,7 +1134,7 @@ export function createLiveKeyCustody(options: LiveKeyCustodyOptions): LiveKeyCus
       anchorSeq: nextAnchorSeq,
       continuity: null,
     });
-    return { revoked: revoked.sort(), fenceToken: ctx.fenceToken };
+    return { revoked: revoked.sort(), fenceToken: ctx.fenceToken, overwritten: anyOverwritten };
   }
 
   async function verifyDatabaseContinuity(witness: LiveDatabaseContinuityWitness | null): Promise<LiveContinuityCheckResult> {
@@ -1095,7 +1214,7 @@ export function createLiveKeyCustody(options: LiveKeyCustodyOptions): LiveKeyCus
 
   async function ensureContinuityBeforeRead(): Promise<boolean> {
     if (options.continuityWitness === undefined && externalAnchorPath === null) return true;
-    const witness = options.continuityWitness ? options.continuityWitness() : null;
+    const witness = options.continuityWitness ? await options.continuityWitness() : null;
     const check = await verifyDatabaseContinuity(witness);
     return check.state === "continuous";
   }
@@ -1234,6 +1353,7 @@ export function createLiveKeyCustody(options: LiveKeyCustodyOptions): LiveKeyCus
 
       const revoked: string[] = [];
       let verifiedPresent = phase1.hadAnyBinding;
+      let anyOverwritten = false;
       for (const id of backend.listBindingIds()) {
         const loaded = backend.loadKeyState(id);
         if (loaded.kind === "insecure") throw new LiveKeyCustodyError("insecure_root");
@@ -1243,21 +1363,16 @@ export function createLiveKeyCustody(options: LiveKeyCustodyOptions): LiveKeyCus
           if (!matchesBinding(loaded.state.binding)) continue;
           verifiedPresent = true;
           if (loaded.state.slots.length === 0) continue;
-          const newEvidence: RevokedGenerationEvidence[] = [
-            ...loaded.state.revokedGenerations,
-            ...loaded.state.slots.map((slot) => ({
-              generation: slot.generation,
-              revokedAtFence: ctx.fenceToken,
-              reason,
-            })),
-          ];
+          const retired = loaded.state.slots.map((slot) => slot.generation);
+          const overwritten = holdsKeyBytes(id, retired);
+          anyOverwritten ||= overwritten;
           backend.publishKeyState(
             id,
             {
               ...loaded.state,
               lastFenceToken: ctx.fenceToken,
               slots: [],
-              revokedGenerations: newEvidence,
+              revokedGenerations: retirementEvidence(loaded.state, retired, ctx.fenceToken, reason, overwritten),
             },
             [],
             ctx,
@@ -1303,7 +1418,7 @@ export function createLiveKeyCustody(options: LiveKeyCustodyOptions): LiveKeyCus
         loansDrained: true,
         drainedLoans: drained.drainedCount,
         erasure: {
-          guarantee: erasureGuaranteeFor(removedAny),
+          guarantee: erasureGuaranteeFor(anyOverwritten),
           managedKeyCopiesRemoved: true,
           physicalErasureProven: false as const,
         },
@@ -1894,20 +2009,20 @@ export function createLiveKeyCustody(options: LiveKeyCustodyOptions): LiveKeyCus
         try {
           const idx = loaded.state.slots.findIndex((s) => s.generation === parsed.generation);
           let removedNow = false;
+          let overwrittenNow = false;
           if (idx >= 0) {
             const nextSlots = loaded.state.slots.filter((_, at) => at !== idx);
             const nextKeys = loaded.keys.filter((_, at) => at !== idx);
-            const nextEvidence: RevokedGenerationEvidence[] = [
-              ...loaded.state.revokedGenerations,
-              { generation: parsed.generation, revokedAtFence: ctx.fenceToken, reason: "superseded" },
-            ];
+            overwrittenNow = holdsKeyBytes(parsed.id, [parsed.generation]);
             backend.publishKeyState(
               parsed.id,
               {
                 ...loaded.state,
                 lastFenceToken: ctx.fenceToken,
                 slots: nextSlots,
-                revokedGenerations: nextEvidence,
+                revokedGenerations: retirementEvidence(
+                  loaded.state, [parsed.generation], ctx.fenceToken, "superseded", overwrittenNow,
+                ),
               },
               nextKeys,
               ctx,
@@ -1932,7 +2047,7 @@ export function createLiveKeyCustody(options: LiveKeyCustodyOptions): LiveKeyCus
             loansDrained: true,
             drainedLoans: drained.drainedCount,
             erasure: {
-              guarantee: erasureGuaranteeFor(removedNow),
+              guarantee: erasureGuaranteeFor(overwrittenNow),
               managedKeyCopiesRemoved: true,
               physicalErasureProven: false as const,
             },
@@ -2172,7 +2287,7 @@ export function createLiveKeyCustody(options: LiveKeyCustodyOptions): LiveKeyCus
         loansDrained: true,
         drainedLoans: drained.drainedCount,
         erasure: {
-          guarantee: erasureGuaranteeFor(removedAny),
+          guarantee: erasureGuaranteeFor(result.overwritten),
           managedKeyCopiesRemoved: removedAny,
           physicalErasureProven: false,
         },
@@ -2184,7 +2299,11 @@ export function createLiveKeyCustody(options: LiveKeyCustodyOptions): LiveKeyCus
 
     reconciliationReport: () => Object.freeze([...reconciliationEntries]),
     assertSeparate,
-    close: () => backend.close(),
+    close: () => {
+      backend.close();
+      rootExclusion?.release();
+      rootExclusion = null;
+    },
     custodyManifest: () => ({
       custodyMode,
       keyLifetime: custodyMode === "ram" ? ("process-memory" as const) : ("host-filesystem" as const),

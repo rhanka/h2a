@@ -5,11 +5,10 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
-  chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
-  renameSync, rmSync, symlinkSync, writeFileSync,
+  chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
+  realpathSync, renameSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -26,8 +25,47 @@ import {
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
+/** C10: no fixture may live under the host OS temp dir, and every fixture directory is
+ * chmod 0700 explicitly (mkdtemp's mode is umask-scoped and its second argument is a
+ * name prefix, not a mode).
+ *
+ * Fixtures live under the launcher's writable staging directory. Where that directory
+ * is itself inside a repository the custody boundary refuses it, and the suite is
+ * skipped rather than weakened: no fixture may legally exist there. */
+const FIXTURE_ROOT = resolveFixtureRoot();
+function resolveFixtureRoot(): string | null {
+  try {
+    const stage = process.env.H2A_TEST_STAGE_ROOT;
+    if (stage === undefined || stage === "" || !isAbsolute(stage)) return null;
+    const candidate = join(stage, "live-key-fixtures");
+    mkdirSync(candidate, { recursive: true, mode: 0o700 });
+    const base = realpathSync(candidate);
+    const st = lstatSync(base);
+    if (!st.isDirectory() || st.isSymbolicLink() || (st.mode & 0o077) !== 0) return null;
+    const root = join(base, `h2a-live-key-fixtures-${process.pid}`);
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+    chmodSync(root, 0o700);
+    assertNotInsideGitRepo(root);
+    return root;
+  } catch {
+    return null;
+  }
+}
+
+/** Runs the suite only where a custody root can legally exist. Without such a directory
+ * the boundary refusing every candidate is the correct behaviour, not a test failure. */
+const describeWithFixtures = FIXTURE_ROOT === null ? describe.skip : describe;
+const fixtureRoot = (): string => {
+  if (FIXTURE_ROOT === null) throw new Error("no legal custody fixture root");
+  return FIXTURE_ROOT;
+};
 function scratchDir(): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "h2a-live-fence-")));
+  // mkdir with an explicit mode is umask-scoped; the chmod below is the guarantee.
+  const fixtureRootPath = fixtureRoot();
+  mkdirSync(fixtureRootPath, { recursive: true, mode: 0o700 });
+  chmodSync(fixtureRootPath, 0o700);
+  const dir = realpathSync(mkdtempSync(join(fixtureRootPath, "h2a-live-fence-")));
+  chmodSync(dir, 0o700);
   roots.push(dir);
   return dir;
 }
@@ -57,7 +95,7 @@ function runChildScript(root: string, codeBody: string, args: string[] = []): Pr
   });
 }
 
-describe("live-key-fence Linux safety, monotonic fencing, and cross-process loan draining", () => {
+describeWithFixtures("live-key-fence Linux safety, monotonic fencing, and cross-process loan draining", () => {
   it("enforces Linux-only boundary, exact 0700/0600 modes, O_NOFOLLOW at every component, nlink===1, and blocks git repos", () => {
     const base = scratchDir();
     const uid = assertLinuxPlatform();

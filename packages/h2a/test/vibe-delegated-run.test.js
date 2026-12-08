@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { delimiter, join, parse } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { appendConductorClaim } from "../dist/runtime/governance/claims.js";
-import { authorizeMcpVibeDelegation } from "../dist/runtime/governance/vibe-delegation.js";
+import { authorizeCliVibeDelegation, authorizeMcpVibeDelegation } from "../dist/runtime/governance/vibe-delegation.js";
 import { createLocalStore } from "../dist/runtime/local-files/store.js";
 import { listPresence, writePresence } from "../dist/runtime/local-files/presence.js";
 import { readCentralMcpMarker } from "../dist/runtime/mcp-central-discovery.js";
@@ -94,7 +94,10 @@ process.exitCode = await runCentralShim({ host: "claude", "auto-open": "true" },
     if (useCentral) {
       const daemon = readCentralMcpMarker({ runtimeBase: server.centralRuntimeBase });
       assert.ok(daemon, server.stderr);
-      assert.equal(presence.pid, daemon.pid, "the daemon serves the attachment");
+      // The presence names the agent-side shim pid, never the central daemon's
+      // (bridge-agent-pid contract): the daemon serves the attachment, but the
+      // row belongs to the attachment's owner.
+      assert.equal(presence.pid, server.pid, "the presence names the conductor's shim");
       assert.notEqual(daemon.pid, server.pid, "the daemon is distinct from the conductor's shim");
     }
 
@@ -211,6 +214,181 @@ for (const role of ["claim", "CONTROL"]) {
       { ...delegation, delegatorTmuxSession: "h2a-other-fixture" }), /authorized/);
   });
 }
+
+function withEnv(overrides, fn) {
+  const saved = new Map();
+  for (const [k, v] of Object.entries(overrides)) {
+    saved.set(k, process.env[k]);
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  try { return fn(); }
+  finally {
+    for (const [k, v] of saved) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+}
+
+function writeFixturePresence(bus, { sessionId, instance, workspaceId: wsId, path, tmuxSession, cliPid }) {
+  const at = new Date().toISOString();
+  writePresence(bus, {
+    sessionId, instance, startedAt: at, heartbeatAt: at, state: "live",
+    workspace: { id: wsId, path, host: "claude", label: "fixture" },
+    launchContext: {
+      cwd: path, command: "fixture",
+      nativePty: { session: tmuxSession, ...(cliPid !== undefined ? { cliPid } : {}) },
+    },
+    interests: { scopes: ["scope:default"], negotiations: [] }, subscribedTopics: [],
+  });
+  return at;
+}
+
+for (const role of ["claim", "CONTROL"]) {
+  test(`a ${role} on a plain parent directory delegates Vibe into nested git repos (MCP and CLI)`, t => {
+    const { root, bus } = fixture(t);
+    const fakeHome = join(root, "fake-home");
+    const parent = join(fakeHome, "src", "umbrella");
+    const nestedMain = join(parent, "nested-repo");
+    const nestedLane = join(nestedMain, ".worktrees", "lane-1");
+    for (const dir of [nestedLane, bus]) mkdirSync(dir, { recursive: true });
+    const store = createLocalStore({ root: bus });
+    const parentWsId = "ws:11111111-1111-5111-8111-111111111111";
+    const instance = delegation.delegatorInstance;
+    const at = writeFixturePresence(bus, {
+      sessionId: "sess:parent", instance, workspaceId: parentWsId, path: parent,
+      tmuxSession: delegation.delegatorTmuxSession, cliPid: process.ppid,
+    });
+    withEnv({ HOME: fakeHome, USERPROFILE: fakeHome, H2A_ROOT: bus }, () => {
+      assert.throws(() => authorizeMcpVibeDelegation(bus, nestedLane, nestedMain, delegation), /authorized/);
+      if (role === "claim") appendConductorClaim(bus, { type: "claim", workspaceId: parentWsId, instance, at });
+      else store.registerInstance({ id: instance, instance, roles: [role], scopes: ["scope:default"], capabilities: [],
+        endpoints: [], publicKeys: [], acceptedPolicies: [], createdAt: at });
+      assert.doesNotThrow(() => authorizeMcpVibeDelegation(bus, nestedLane, nestedMain, delegation));
+      if (process.platform === "linux") {
+        assert.doesNotThrow(() => authorizeCliVibeDelegation(nestedLane, nestedMain));
+      }
+    });
+  });
+}
+
+test("ancestor delegation refuses $HOME, ancestors of $HOME, and /", t => {
+  const { root, bus } = fixture(t);
+  const fakeHome = join(root, "fake-home");
+  const nestedMain = join(fakeHome, "src", "nested-repo");
+  const nestedLane = join(nestedMain, ".worktrees", "lane-1");
+  mkdirSync(nestedLane, { recursive: true });
+  createLocalStore({ root: bus });
+  const instance = delegation.delegatorInstance;
+
+  for (const [label, forbiddenPath, wsId] of [
+    ["home", fakeHome, "ws:22222222-2222-5222-8222-222222222222"],
+    ["home-ancestor", root, "ws:33333333-3333-5333-8333-333333333333"],
+    ["fs-root", parse(root).root, "ws:44444444-4444-5444-8444-444444444444"],
+  ]) {
+    const subBus = join(bus, label);
+    mkdirSync(subBus, { recursive: true });
+    createLocalStore({ root: subBus });
+    const at = writeFixturePresence(subBus, {
+      sessionId: `sess:${label}`, instance, workspaceId: wsId, path: forbiddenPath,
+      tmuxSession: delegation.delegatorTmuxSession,
+    });
+    appendConductorClaim(subBus, { type: "claim", workspaceId: wsId, instance, at });
+    withEnv({ HOME: fakeHome, USERPROFILE: fakeHome }, () => {
+      assert.throws(() => authorizeMcpVibeDelegation(subBus, nestedLane, nestedMain, delegation), /authorized/);
+    });
+  }
+});
+
+test("nearest conductor wins: a closer elected conductor on main or an intermediate dir blocks the ancestor", t => {
+  const { root, bus } = fixture(t);
+  const fakeHome = join(root, "fake-home");
+  const parent = join(fakeHome, "src", "umbrella");
+  const mid = join(parent, "group");
+  const nestedMain = join(mid, "nested-repo");
+  const nestedLane = join(nestedMain, ".worktrees", "lane-1");
+  const sibling = join(parent, "unrelated-sibling");
+  for (const dir of [nestedLane, sibling, bus]) mkdirSync(dir, { recursive: true });
+  createLocalStore({ root: bus });
+  const parentWsId = "ws:55555555-5555-5555-8555-555555555555";
+  const mainWsId = "ws:66666666-6666-5666-8666-666666666666";
+  const siblingWsId = "ws:77777777-7777-5777-8777-777777777777";
+  const midWsId = "ws:88888888-8888-5888-8888-888888888888";
+  const parentInstance = delegation.delegatorInstance;
+  const closerInstance = "claude:closer:bbbbbbbbbbbb";
+  const siblingInstance = "claude:sibling:cccccccccccc";
+
+  const at = writeFixturePresence(bus, {
+    sessionId: "sess:parent", instance: parentInstance, workspaceId: parentWsId, path: parent,
+    tmuxSession: delegation.delegatorTmuxSession,
+  });
+  appendConductorClaim(bus, { type: "claim", workspaceId: parentWsId, instance: parentInstance, at });
+
+  // A non-conductor presence on main and an elected conductor on a sibling do not block the ancestor.
+  writeFixturePresence(bus, {
+    sessionId: "sess:main-worker", instance: closerInstance, workspaceId: mainWsId, path: nestedMain,
+    tmuxSession: "h2a-closer",
+  });
+  writeFixturePresence(bus, {
+    sessionId: "sess:sibling", instance: siblingInstance, workspaceId: siblingWsId, path: sibling,
+    tmuxSession: "h2a-sibling",
+  });
+  appendConductorClaim(bus, { type: "claim", workspaceId: siblingWsId, instance: siblingInstance, at });
+
+  withEnv({ HOME: fakeHome }, () => {
+    assert.doesNotThrow(() => authorizeMcpVibeDelegation(bus, nestedLane, nestedMain, delegation));
+    // Once the closer instance is elected conductor on main, the ancestor is refused.
+    appendConductorClaim(bus, { type: "claim", workspaceId: mainWsId, instance: closerInstance, at });
+    assert.throws(() => authorizeMcpVibeDelegation(bus, nestedLane, nestedMain, delegation), /authorized/);
+  });
+
+  // Same nearest-wins rule for an intermediate directory strictly between parent and main.
+  const midBus = join(root, "bus-mid");
+  mkdirSync(midBus, { recursive: true });
+  createLocalStore({ root: midBus });
+  const atMid = writeFixturePresence(midBus, {
+    sessionId: "sess:parent", instance: parentInstance, workspaceId: parentWsId, path: parent,
+    tmuxSession: delegation.delegatorTmuxSession,
+  });
+  appendConductorClaim(midBus, { type: "claim", workspaceId: parentWsId, instance: parentInstance, at: atMid });
+  writeFixturePresence(midBus, {
+    sessionId: "sess:mid", instance: closerInstance, workspaceId: midWsId, path: mid,
+    tmuxSession: "h2a-mid",
+  });
+  appendConductorClaim(midBus, { type: "claim", workspaceId: midWsId, instance: closerInstance, at: atMid });
+  withEnv({ HOME: fakeHome }, () => {
+    assert.throws(() => authorizeMcpVibeDelegation(midBus, nestedLane, nestedMain, delegation), /authorized/);
+  });
+});
+
+test("ancestor delegation refuses an unrelated sibling directory and prefix-similar names", t => {
+  const { root, bus } = fixture(t);
+  const fakeHome = join(root, "fake-home");
+  const sibling = join(fakeHome, "src", "other");
+  const prefixTrap = join(fakeHome, "src", "umbrella");
+  const nestedMain = join(fakeHome, "src", "umbrella-repo");
+  const nestedLane = join(nestedMain, ".worktrees", "lane-1");
+  for (const dir of [sibling, prefixTrap, nestedLane, bus]) mkdirSync(dir, { recursive: true });
+  const instance = delegation.delegatorInstance;
+
+  for (const [label, wsPath, wsId] of [
+    ["sibling", sibling, "ws:99999999-9999-5999-8999-999999999999"],
+    ["prefix-trap", prefixTrap, "ws:abababab-abab-5aba-8aba-abababababab"],
+  ]) {
+    const subBus = join(bus, label);
+    mkdirSync(subBus, { recursive: true });
+    createLocalStore({ root: subBus });
+    const at = writeFixturePresence(subBus, {
+      sessionId: `sess:${label}`, instance, workspaceId: wsId, path: wsPath,
+      tmuxSession: delegation.delegatorTmuxSession,
+    });
+    appendConductorClaim(subBus, { type: "claim", workspaceId: wsId, instance, at });
+    withEnv({ HOME: fakeHome, USERPROFILE: fakeHome }, () => {
+      assert.throws(() => authorizeMcpVibeDelegation(subBus, nestedLane, nestedMain, delegation), /authorized/);
+    });
+  }
+});
 
 test("the same MCP request returns the Vibe stalled receipt with output paths", t => {
   const { root, workspace } = fixture(t);

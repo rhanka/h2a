@@ -6,7 +6,7 @@ import {
   withWriterMutationAsync
 } from '../handover/mutation.js';
 import { execFileSync } from "node:child_process";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import {
   closeSync,
   mkdirSync,
@@ -44,8 +44,67 @@ export interface PresenceWriteResult {
   readonly path: string;
 }
 
+/**
+ * Reports which writer lock a presence update took or was refused, as it
+ * happens. `nonBlocking` answers a refusal with "nothing to do", which a
+ * heartbeat cannot tell apart from a fresh row; this is how it can.
+ */
+export type PresenceLockAttempt = (
+  lock: "presence" | "mutation",
+  outcome: "taken" | "refused"
+) => void;
+
 function ensurePresenceDir(paths: LocalStorePaths): void {
   mkdirSync(paths.presence, { recursive: true });
+}
+
+/**
+ * The kernel boot id (`/proc/sys/kernel/random/boot_id`), i.e. the epoch this
+ * process's pid belongs to. Undefined off-Linux or on any read failure: an
+ * absent stamp must stay distinguishable from a value, so readers keep their
+ * heartbeat rule rather than treating the record as dead.
+ */
+function readKernelBootId(): string | undefined {
+  if (process.platform !== "linux") return undefined;
+  try {
+    const raw = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    return raw.length > 0 ? raw : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The kernel writes boot ids (and every writer here copies them verbatim) as
+ * 8-4-4-4-12 lowercase hex digits; anything else proves nothing. */
+const WELL_FORMED_BOOT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+function isWellFormedBootId(value: unknown): value is string {
+  return typeof value === "string" && WELL_FORMED_BOOT_ID_RE.test(value);
+}
+
+/**
+ * True when a record names a boot that is not `current`. Both sides must be
+ * known and well-formed: an unknown reader epoch or a malformed stamp proves
+ * nothing, so the caller keeps its older rule instead of guessing death.
+ */
+function recordedUnderAnotherBoot(
+  recorded: string | undefined,
+  current: string | undefined,
+): boolean {
+  if (!isWellFormedBootId(recorded) || !isWellFormedBootId(current)) return false;
+  return recorded !== current;
+}
+
+/** System boot time in ms epoch (now minus `/proc/uptime`); undefined when the
+ * reader cannot prove it, which keeps the timestamp fallback out of force. */
+function readBootTimeMs(): number | undefined {
+  if (process.platform !== "linux") return undefined;
+  try {
+    const seconds = Number(readFileSync("/proc/uptime", "utf8").trim().split(/\s+/)[0]);
+    return Number.isFinite(seconds) && seconds > 0 ? Date.now() - seconds * 1000 : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -61,16 +120,28 @@ function ensurePresenceDir(paths: LocalStorePaths): void {
   if (!isH2ASession(session)) {
     throw new TypeError("writePresence: argument is not a valid H2ASession");
   }
-  const persistedSession: H2ASession = session.launchContext === undefined
-    ? session
-    : {
-        ...session,
-        launchContext: {
-          ...session.launchContext,
-          resumeCommand:
-            session.launchContext.resumeCommand ?? session.launchContext.command
-        }
-      };
+  const persistedSession: H2ASession = {
+    ...session,
+    // Stamped HERE, at every write, so the record always names the boot its
+    // `pid` belongs to: a later reader treats a foreign boot id as proof the
+    // process ended (a reboot, an OOM kill), never as liveness by recycled pid.
+    // Mirrored records keep the origin's value: their pid is remote.
+    ...(session.mirroredAt === undefined
+      ? (() => {
+          const bootId = readKernelBootId();
+          return bootId === undefined ? {} : { bootId };
+        })()
+      : {}),
+    ...(session.launchContext === undefined
+      ? {}
+      : {
+          launchContext: {
+            ...session.launchContext,
+            resumeCommand:
+              session.launchContext.resumeCommand ?? session.launchContext.command
+          }
+        })
+  };
   const paths = localStorePaths(root);
   ensurePresenceDir(paths);
   const finalPath = presenceFile(paths, session.sessionId);
@@ -167,11 +238,62 @@ export interface ListPresenceOptions {
   readonly includeExpired?: boolean;
   /** Collect orphan temporary files (default true). Never deletes published presence. */
   readonly sweep?: boolean;
+  /**
+   * Kernel boot id the READER runs under (`readBootId`). undefined → read here,
+   * once per pass. A record written under another boot describes a process that
+   * cannot be running now (a reboot, an OOM kill before it), so it is dropped
+   * even when its pid was recycled by an unrelated process. Explicit `null`
+   * disables the proof (tests of the pre-boot rules, non-Linux hosts).
+   */
+  readonly bootId?: string | null | undefined;
+  /** System boot time in ms epoch (`readBootTimeMs`); same semantics as `bootId`. */
+  readonly bootTimeMs?: number | null | undefined;
 }
 
 export interface ListPresenceResult {
   readonly sessions: H2ASession[];
   readonly warnings: string[];
+}
+
+/** The epoch ONE presence pass judges records against (resolved once). */
+interface PresenceEpoch {
+  readonly bootId: string | undefined;
+  readonly bootTimeMs: number | undefined;
+}
+
+function resolvePresenceEpoch(options: ListPresenceOptions): PresenceEpoch {
+  const bootId = options.bootId === undefined ? readKernelBootId() : options.bootId ?? undefined;
+  const bootTimeMs =
+    options.bootTimeMs === undefined ? readBootTimeMs() : options.bootTimeMs ?? undefined;
+  return { bootId, bootTimeMs };
+}
+
+/**
+ * True when a presence record was written by a process that ended before this
+ * boot. Two proofs, strongest first:
+ *  - the record's `bootId` (stamped by `writePresence` at every write) differs
+ *    from the reader's — a recycled pid cannot revive it;
+ *  - the record carries no `bootId` (written before this field shipped): its
+ *    last liveness evidence (`heartbeatAt`, else `startedAt`) predates the
+ *    machine boot, so the process it names ended at the reboot.
+ *
+ * A MIRRORED record (`mirroredAt`) is exempt: its `pid` and its stamps are the
+ * ORIGIN's, judged by the origin's clock and boot, and its freshness is its
+ * heartbeat, exactly as before.
+ */
+export function presenceFromAnotherBoot(
+  session: H2ASession,
+  epoch: PresenceEpoch = resolvePresenceEpoch({}),
+): boolean {
+  if (session.mirroredAt !== undefined) return false;
+  if (session.bootId !== undefined) {
+    return isWellFormedBootId(session.bootId) && recordedUnderAnotherBoot(session.bootId, epoch.bootId);
+  }
+  const bootTimeMs = epoch.bootTimeMs;
+  if (bootTimeMs === undefined || bootTimeMs <= 0) return false;
+  const observed = Date.parse(session.heartbeatAt ?? "") || Date.parse(session.startedAt ?? "");
+  if (Number.isNaN(observed) || observed === 0) return false;
+  return observed < bootTimeMs;
 }
 
 /**
@@ -200,6 +322,12 @@ export function listPresenceWithDiagnostics(
   const now = options.now ?? Date.now();
   if (options.sweep !== false) sweepOrphanFiles(paths.presence, "presence", now);
   const expiryMs = options.expiryMs ?? H2A_SESSION_DEFAULT_EXPIRY_MS;
+  const rawEpoch = resolvePresenceEpoch(options);
+  const epoch: PresenceEpoch =
+    options.bootTimeMs === undefined && options.now !== undefined &&
+    rawEpoch.bootTimeMs !== undefined && options.now < rawEpoch.bootTimeMs
+      ? { bootId: rawEpoch.bootId, bootTimeMs: undefined }
+      : rawEpoch;
   const all: H2ASession[] = [];
   for (const entry of entries) {
     if (!entry.endsWith(".json")) continue;
@@ -209,6 +337,9 @@ export function listPresenceWithDiagnostics(
       warnings.push(`presence ${entry} is malformed or unreadable`);
       continue;
     }
+    // A record of a previous boot describes a process that ended at (or
+    // before) the reboot. It is CLOSED: it stays out of every live listing.
+    if (presenceFromAnotherBoot(session, epoch)) continue;
     all.push(session);
   }
   if (options.includeExpired) return { sessions: all, warnings };
@@ -253,12 +384,23 @@ export function listRecipientEvidence(root: string) {
   return [...listRecipientHints(root), ...listPresence(root, { includeExpired: true, sweep: false })];
 }
 
-/** Fresh mirrored records carry remote PIDs. Probe only local owners. */
-export function hasLivePresenceOwner(session: H2ASession): boolean {
+/**
+ * Fresh mirrored records carry remote PIDs. Probe only local owners.
+ *
+ * A record of a PREVIOUS boot has no live owner whatever `kill(pid, 0)` says:
+ * the pid it names belongs to an epoch that ended, and a recycled pid would
+ * otherwise make a dead session read as live. Mirrored records keep their
+ * historical answer (their pid is the origin's).
+ */
+export function hasLivePresenceOwner(
+  session: H2ASession,
+  options: Pick<ListPresenceOptions, "bootId" | "bootTimeMs"> = {},
+): boolean {
   const cliPid = session.launchContext?.nativePty?.cliPid;
-  return session.mirroredAt !== undefined ||
-    (session.pid !== undefined && Number.isSafeInteger(session.pid) && defaultPidAlive(session.pid) &&
-      (cliPid === undefined || defaultPidAlive(cliPid)));
+  if (session.mirroredAt !== undefined) return true;
+  if (presenceFromAnotherBoot(session, resolvePresenceEpoch(options))) return false;
+  return session.pid !== undefined && Number.isSafeInteger(session.pid) && defaultPidAlive(session.pid) &&
+    (cliPid === undefined || defaultPidAlive(cliPid));
 }
 
 /**
@@ -352,7 +494,8 @@ export function reapDeadInstancePresence(
   root: string,
   instance: string,
   keepSessionId: string,
-  isAlive: (pid: number) => boolean = defaultPidAlive
+  isAlive: (pid: number) => boolean = defaultPidAlive,
+  dryRun = false
 ): string[] {
   let all: H2ASession[];
   try {
@@ -368,7 +511,7 @@ export function reapDeadInstancePresence(
     if (typeof pid !== "number") continue;
     if (isAlive(pid)) continue;
     try {
-      if (deletePresenceIfCurrent(root, session)) reaped.push(session.sessionId);
+      if (dryRun || deletePresenceIfCurrent(root, session)) reaped.push(session.sessionId);
     } catch {
       // best-effort: a delete race is harmless (another booter reaped it)
     }
@@ -388,7 +531,8 @@ export function reapDeadInstancePresence(
  */
 export function reapAllDeadPresence(
   root: string,
-  isAlive: (pid: number) => boolean = defaultPidAlive
+  isAlive: (pid: number) => boolean = defaultPidAlive,
+  dryRun = false
 ): Array<{ sessionId: string; instance: string; pid: number }> {
   let all: H2ASession[];
   try {
@@ -402,12 +546,118 @@ export function reapAllDeadPresence(
     if (typeof pid !== "number") continue;
     if (isAlive(pid)) continue;
     try {
-      if (deletePresenceIfCurrent(root, session)) reaped.push({ sessionId: session.sessionId, instance: session.instance, pid });
+      if (dryRun || deletePresenceIfCurrent(root, session)) reaped.push({ sessionId: session.sessionId, instance: session.instance, pid });
     } catch {
       // best-effort
     }
   }
   return reaped;
+}
+
+type ReapedPresence = { sessionId: string; instance: string; pid: number };
+export type PresenceJanitorOptions = {
+  limit?: number;
+  budgetMs?: number;
+  periodMs?: number;
+  now?: () => number;
+  isAlive?: (pid: number) => boolean;
+  /** Reader epoch (see ListPresenceOptions); `null` disables the previous-boot proof. */
+  bootId?: string | null | undefined;
+  bootTimeMs?: number | null | undefined;
+};
+
+/**
+ * One bounded janitor slice: examines at most `limit` (default 50) presence
+ * files after the `after` cursor and deletes the dead-pid ones under ONE lock
+ * (the reapers above spawn two flocks per file), for at most `budgetMs` (default
+ * 25: a delete rescans the recipient hints). `next` is set while files remain. */
+export async function reapDeadPresenceBatch(
+  root: string,
+  options: PresenceJanitorOptions & { readonly after?: string | undefined } = {}
+): Promise<{ reaped: ReapedPresence[]; next?: string }> {
+  const { limit = 50, budgetMs = 25, after, isAlive = defaultPidAlive } = options;
+  const reaped: ReapedPresence[] = [];
+  let ids: string[];
+  let cut: string | undefined; // last file handled when the time budget ends the slice early
+  try {
+    ids = readdirSync(localStorePaths(root).presence).filter((e) => e.endsWith(".json")).map((e) => e.slice(0, -5)).sort();
+  } catch {
+    return { reaped };
+  }
+  const start = after === undefined ? 0 : ids.findIndex((id) => id > after);
+  const slice = start < 0 ? [] : ids.slice(start, start + limit);
+  const epoch = resolvePresenceEpoch({
+    ...(options.bootId !== undefined ? { bootId: options.bootId } : {}),
+    ...(options.bootTimeMs !== undefined ? { bootTimeMs: options.bootTimeMs } : {}),
+  });
+  const dead = slice.flatMap((id) => {
+    const session = readPresence(root, id);
+    const pid = (session as { pid?: number } | undefined)?.pid;
+    if (!session) return [];
+    // A mirrored presence carries a REMOTE pid: never probe it locally.
+    if (session.mirroredAt !== undefined) return [];
+    // A record of a previous boot is dead even when its pid was recycled by a
+    // live process: `isAlive` would otherwise keep it forever.
+    if (presenceFromAnotherBoot(session, epoch)) {
+      return typeof pid === "number" ? [{ id, session, pid }] : [];
+    }
+    return typeof pid === "number" && !isAlive(pid) ? [{ id, session, pid }] : [];
+  });
+  try {
+    if (dead.length > 0) await withWriterMutationAsync(root, 'presence-janitor', () => {
+      const deadline = performance.now() + budgetMs;
+      for (const [index, { session, pid }] of dead.entries()) {
+        if (index > 0 && performance.now() > deadline) return void (cut = dead[index - 1]!.id);
+        // Re-read under exclusion: the snapshot is never delete authority.
+        if (JSON.stringify(readPresence(root, session.sessionId)) !== JSON.stringify(session)) continue;
+        deletePresenceUnfenced(root, session.sessionId);
+        reaped.push({ sessionId: session.sessionId, instance: session.instance, pid });
+      }
+    }, { timeoutMs: 2000, bothLocks: true });
+  } catch { /* best-effort: lock busy or admission closed; the next pass retries */ }
+  const next = cut ?? (start + limit < ids.length ? slice[slice.length - 1] : undefined);
+  return { reaped, ...(next !== undefined ? { next } : {}) };
+}
+
+/**
+ * One full pass in bounded slices, yielding to the event loop between them.
+ * Single runner per host: an atomic claim file per period slot (a dotfile no
+ * lister reads). Returns undefined when another runner holds the slot.
+ */
+export async function runPresenceJanitorPass(root: string, options: PresenceJanitorOptions = {}): Promise<number | undefined> {
+  const dir = localStorePaths(root).presence;
+  const claim = `.janitor-${Math.floor((options.now?.() ?? Date.now()) / (options.periodMs ?? 600_000))}`;
+  try {
+    writeFileSync(join(dir, claim), `${process.pid}\n`, { flag: "wx" });
+    for (const name of readdirSync(dir)) {
+      if (name.startsWith(".janitor-") && name !== claim) unlinkSync(join(dir, name));
+    }
+  } catch {
+    return undefined; // slot already claimed, or no presence directory
+  }
+  let total = 0;
+  for (let after: string | undefined, first = true; first || after !== undefined; first = false) {
+    if (!first) await new Promise((resume) => setImmediate(resume));
+    const batch = await reapDeadPresenceBatch(root, { ...options, after });
+    total += batch.reaped.length;
+    after = batch.next;
+  }
+  return total;
+}
+
+const presenceJanitors = new Set<string>();
+/** Automatic janitor, once per root and process: first pass 30 s after boot, then every 10 min. */
+export function startPresenceJanitor(root: string, options: PresenceJanitorOptions = {}): () => void {
+  const key = resolve(root);
+  if (presenceJanitors.has(key)) return () => {};
+  presenceJanitors.add(key);
+  const pass = () => void runPresenceJanitorPass(root, options).catch(() => undefined);
+  const timers = [setTimeout(pass, 30_000), setInterval(pass, options.periodMs ?? 600_000)];
+  for (const timer of timers) timer.unref();
+  return () => {
+    for (const timer of timers) clearTimeout(timer);
+    presenceJanitors.delete(key);
+  };
 }
 
 export async function reapDeadInstancePresenceAsync(
@@ -445,7 +695,7 @@ export function writePresence(...args: Parameters<typeof writePresenceUnfenced>)
 export async function writePresenceAsync(
   root: string,
   session: H2ASession,
-  options?: { timeoutMs?: number; nonBlocking?: boolean }
+  options?: { timeoutMs?: number; nonBlocking?: boolean; waitMs?: number; onLockAttempt?: PresenceLockAttempt }
 ): Promise<PresenceWriteResult> {
   return withPresenceMutationAsync(root, session.sessionId, session.instance, () => writePresenceUnfenced(root, session), options);
 }
@@ -483,8 +733,14 @@ export function updatePresence(...args: Parameters<typeof updatePresenceUnfenced
 export async function updatePresenceAsync(
   root: string,
   sessionId: string,
-  patch: Parameters<typeof updatePresenceUnfenced>[2],
-  options?: { timeoutMs?: number; nonBlocking?: boolean }
+  patch: Parameters<typeof updatePresenceUnfenced>[2] | (() => Parameters<typeof updatePresenceUnfenced>[2]),
+  options?: { timeoutMs?: number; nonBlocking?: boolean; waitMs?: number; onLockAttempt?: PresenceLockAttempt }
 ): Promise<H2ASession | undefined> {
-  return withPresenceMutationAsync(root, sessionId, () => readPresence(root, sessionId)?.instance, () => updatePresenceUnfenced(root, sessionId, patch), options);
+  return withPresenceMutationAsync(
+    root,
+    sessionId,
+    () => readPresence(root, sessionId)?.instance,
+    () => updatePresenceUnfenced(root, sessionId, typeof patch === "function" ? patch() : patch),
+    options
+  );
 }
