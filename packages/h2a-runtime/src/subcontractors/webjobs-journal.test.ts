@@ -105,11 +105,11 @@ describe("increment 2: the §3.1 durability barrier", () => {
 describe("increment 3: the webjobs.jsonl write lock", () => {
   /* r3 §1.2: the outer grants lock is taken first, never inverted. */
   it("should refuse to take the journal lock without the grants lock", () => {
-    expect(() => withJournalLock(root, false, () => 0)).toThrow(/lock_order_violation/);
+    expect(() => withJournalLock(root, "nobody", () => 0)).toThrow(/lock_order_violation/);
   });
 
   it("should run the critical section under an exclusive flock on a private lock file", () => {
-    const ran = withJournalLock(root, true, () => {
+    const ran = withJournalLock(root, "held", () => {
       /* The kernel refuses a second exclusive holder, so this is the lock itself. */
       expect(() => execFileSync("/usr/bin/flock", ["--exclusive", "--nonblock", webjobPaths(root).lock], { stdio: "ignore" }))
         .toThrow();

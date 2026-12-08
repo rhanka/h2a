@@ -75,11 +75,15 @@ const flockTry = (tool: string, fd: number): boolean =>
  * order and released in reverse. The lock is a private `0600` regular file opened
  * `O_NOFOLLOW`; contention returns `undefined` (the caller answers `75`) rather
  * than spinning, so a stuck writer can never wedge a pane.
- * `grantsLockHeld` is the writer's declaration that it already holds the outer
- * lock; acquiring the inner one without it would invert the order.
+ * `grantsLockHeld` is the writer's claim on the OUTER lock. It is `"held"` only
+ * when the caller really took it, and `"sweep"` for the one writer whose
+ * `grants.lock` would be a lie (the expiry sweep, which reads no grants). A bare
+ * `true` is no longer accepted: it was the constant that silenced this guard.
  */
-export function withJournalLock<T>(root: string, grantsLockHeld: boolean, critical: () => T): T | undefined {
-  if (!grantsLockHeld) throw new Error("lock_order_violation: grants.lock must be held before webjobs.jsonl.lock");
+export function withJournalLock<T>(root: string, grantsLockHeld: "held" | "sweep", critical: () => T): T | undefined {
+  if (grantsLockHeld !== "held" && grantsLockHeld !== "sweep") {
+    throw new Error("lock_order_violation: grants.lock must be held before webjobs.jsonl.lock");
+  }
   const tool = flockTool();
   if (tool === undefined) throw new Error("webjob_lock_unqualified: no qualified util-linux flock in /usr/bin or /bin");
   mkdirSync(webjobPaths(root).dir, { recursive: true, mode: 0o700 });

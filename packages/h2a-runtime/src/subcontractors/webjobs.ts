@@ -7,7 +7,7 @@ import { appendLine, createJournal, readJournal, recoverTail, syncAll, withJourn
 import { admitWrite, compactJournal, lineBytes, replayTombstone } from "./webjobs-compact.js";
 import type { CompactDeps } from "./webjobs-compact.js";
 import { foldWebjobs, keyInWindow, mutationEvent, registerHash, scopedKeyFor } from "./webjobs-fold.js";
-import type { FoldOptions, ProjectionSnapshot } from "./webjobs-fold.js";
+import type { ProjectionSnapshot, WriteOptions } from "./webjobs-fold.js";
 import { assertReporterKey, isActive, isOutcome, jobIdFor, mapExitCode, serializeWebjobEvent } from "./webjobs-schema.js";
 import type { ExternalJobRecord, ExternalJobSource, ExternalJobState, StaleReason, WebjobCode,
   WebjobMutation } from "./webjobs-schema.js";
@@ -65,14 +65,14 @@ function write(root: string, nowMs: number, line: string): 0 | 1 {
  * watermark, and lose an acknowledged line to a concurrent `ftruncate`.
  * `deps.keyOwner` names the key of the instance a reporter claims to be.
  */
-export function commitWebjob(root: string, mutation: WebjobMutation, deps: FoldOptions): WebjobResult {
+export function commitWebjob(root: string, mutation: WebjobMutation, deps: WriteOptions): WebjobResult {
   /* The lock is taken first, outside the barrier: a lock we cannot take is a `75`. */
   if (createJournal(root, deps.nowMs).code !== 0) return { code: 1 };
-  return withJournalLock(root, true, () => commitLocked(root, mutation, deps)) ?? { code: 75 };
+  return withJournalLock(root, "held", () => commitLocked(root, mutation, deps)) ?? { code: 75 };
 }
 
 /** Replay matrix (r3 §2.2, r4 §2.2(1)) for one already-authorized mutation. */
-function commitLocked(root: string, mutation: WebjobMutation, deps: FoldOptions): WebjobResult {
+function commitLocked(root: string, mutation: WebjobMutation, deps: WriteOptions): WebjobResult {
   const scopedKey = scopedKeyFor(mutation.reporterUuid, mutation.key), jobId = jobIdFor(scopedKey);
   /* r3 §5.2(2): `effectiveNowMs` never rewinds, so a wall-clock rollback cannot rewind `at`. */
   const wallMs = deps.clockMs ?? deps.nowMs;

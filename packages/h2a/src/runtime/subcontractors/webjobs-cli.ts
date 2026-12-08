@@ -26,7 +26,9 @@ import { readGrants, subcontractorPaths } from "./grants.js";
 import { Refusal, mutationFor, parseVerb, primitiveArgs } from "./webjobs-cli-verbs.js";
 
 export interface WebjobCliDeps {
-  env: NodeJS.ProcessEnv; nowMs: number; bootId: string;
+  env: NodeJS.ProcessEnv; nowMs: number;
+  /** The kernel boot id, or `undefined` on a host without procfs (r2 §5.1.3). */
+  bootId: string | undefined;
   /** The live session key pair, or `undefined` when no session signs this call (`77`). */
   resolveSigner: () => { instance: string; privateKeyPem: string } | undefined;
   /** Test seam: inject the envelope a caller would have produced. */
@@ -48,10 +50,12 @@ interface Streams {
 
 /**
  * The immutable 3-tuple `(bootId, pid, pidStartTime)` a registration captures
- * (r2 §0.3), read through the increment 7 `/proc` reader. An unreadable pid, or
- * one running under a different boot than the caller's, has no identity here.
+ * (r2 §0.3), read through the increment 7 `/proc` reader. An unreadable pid, a
+ * host that cannot name its boot, or one running under a different boot than the
+ * caller's has no identity here.
  */
-export function procIdentityOf(bootId: string, pid: number): ProcessIdentity | undefined {
+export function procIdentityOf(bootId: string | undefined, pid: number): ProcessIdentity | undefined {
+  if (bootId === undefined) return undefined;
   const live = readProcessIdentity(pid);
   return live === undefined || live.bootId !== bootId ? undefined : { bootId, pid, pidStartTime: live.pidStartTime };
 }
@@ -141,14 +145,25 @@ function dispatch(root: string, argv: readonly string[], streams: Streams, deps:
     signer: deriveWebjobSigner(session.privateKeyPem), args: primitiveArgs(values) });
   const identity = authorize(root, request, enrolled);
   if (verb === "list") { streams.stdout.write(`${JSON.stringify(listBody(root, deps, values))}\n`); return 0; }
+  /* r3 §3.3 sweep, only behind the door and only for a mutation: an unauthenticated
+     caller must never be able to grave another instance's jobs stale, and a pure
+     read must never write (r2 §5.1.3). */
+  sweepExpiredWebjobs(root, { nowMs: deps.nowMs, bootId: deps.bootId,
+    ...(deps.isAlive === undefined ? {} : { isAlive: deps.isAlive }) });
+  /* A registration must name the boot it lives in; a host that cannot say is `65`. */
+  if (deps.bootId === undefined) throw new Refusal(65, "no readable boot id");
+  const bootId = deps.bootId;
   const pid = values.pid === undefined ? undefined : Number(values.pid);
-  if (pid === undefined || !Number.isSafeInteger(pid)) throw new Refusal(64, "--pid is required");
-  const proc = deps.procIdentity?.(pid) ?? procIdentityOf(deps.bootId, pid);
+  /* r3 §1.1 / r4: a pid is 1..4194304, so an out-of-range one is a `64`, not a `65`. */
+  if (pid === undefined || !Number.isSafeInteger(pid) || pid < 1 || pid > 4_194_304) {
+    throw new Refusal(64, "--pid is out of range");
+  }
+  const proc = deps.procIdentity?.(pid) ?? procIdentityOf(bootId, pid);
   if (proc === undefined) throw new Refusal(65, "the pid has no readable process identity");
   /* r3 §1.2 lock order: the grants lock is the outer one, so read it before the journal lock. */
   readGrants(subcontractorPaths(store));
   const result = commitWebjob(root, mutationFor(verb, values, identity, proc), { nowMs: deps.nowMs,
-    bootId: deps.bootId, ...(deps.isAlive === undefined ? {} : { isAlive: deps.isAlive }),
+    bootId, ...(deps.isAlive === undefined ? {} : { isAlive: deps.isAlive }),
     keyOwner: agentUuid => enrolledKeyIds([{ instance: session.instance, publicKeys: enrolled }]).get(agentUuid) });
   if (result.code !== 0) throw new Refusal(result.code, "the writer refused the mutation");
   streams.stdout.write(`${JSON.stringify({ ok: true, v: 1, jobId: result.jobId, state: result.state,
