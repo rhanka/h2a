@@ -143,6 +143,10 @@ function makeAgent(options) {
     connectControlPort: async () => port,
     env: options.env,
     withShareAllowed: () => ({ allowed: true }),
+    // This suite is about the DEADLINE, not the native authority: `term.in`
+    // now asks the runner gate (P0-1), so the fixture authorizes explicitly and
+    // leaves the deadline as the only thing that can refuse a write.
+    runnerAuthority: () => ({ allowed: true }),
     deadlineClock: options.deadlineClock
   });
   const ctx = {

@@ -1074,7 +1074,34 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       return;
     }
 
-    // 9. Reserve uncertain on disk (fsynced), call host write, settle and ack.
+    // 9. REVUE PR #691 P0-1: the native authority is asked HERE, in the same
+    //    synchronous turn as the write and after every queue hop that may have
+    //    outlived it. This is the most frequent effect of all -- bytes into a
+    //    shell -- and it used to be the one that never asked: a revoked share,
+    //    an expired runner authority, a latched runner or a superseded revision
+    //    all left a still-valid local lease able to type. `withShareAllowed`
+    //    above reads the agent's own allowlist, not the gate's four layers, and
+    //    `authorityExpired` answers "no" when no deadline is wired, so neither
+    //    could stand in for this call.
+    const inputAuth = askRunnerAuthority(runnerAuthority, {
+      sid: chState.sid,
+      generation: chState.generation,
+      incarnation: chState.incarnation,
+      operation: "term.in",
+      epoch: String(lease.lease.epoch),
+      ...(rec.shareRevision !== undefined ? { shareRevision: rec.shareRevision } : {})
+    });
+    if (!inputAuth.allowed) {
+      log.recordRefusal(rec.epoch, rec.inSeq, inputAuth.reason);
+      sendTermInAck(chState, rec.inSeq, "refused", inputAuth.reason);
+      audit("terminal-input", chState.ch, chState.sid, {
+        result: "refused",
+        reason: inputAuth.reason
+      });
+      return;
+    }
+
+    // 10. Reserve uncertain on disk (fsynced), call host write, settle and ack.
     log.reserve(rec.epoch, rec.inSeq);
     lease.writeInFlight = true;
     try {
@@ -1180,6 +1207,26 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         clearGraceTimer(liveLease);
         liveLease.boundCh = chState.ch;
         liveLease.ctx = chState.ctx;
+      }
+      // REVUE PR #691 P2-2: a sync does not write to the PTY, but it decides
+      // what the peer REPLAYS, and a replay is a batch of `term.in`. Authorizing
+      // a replay after the share was revoked would launder the very refusal
+      // `term.in` now enforces, one frame later. So the gate is asked here too,
+      // before the log answers, and a refusal leaves the prefix unacknowledged.
+      const syncAuth = askRunnerAuthority(runnerAuthority, {
+        sid: chState.sid,
+        generation: chState.generation,
+        incarnation: chState.incarnation,
+        operation: "term.in",
+        epoch: String(rec.epoch)
+      });
+      if (!syncAuth.allowed) {
+        audit("terminal-input", chState.ch, chState.sid, {
+          result: "refused",
+          reason: syncAuth.reason
+        });
+        sendErr(chState, syncAuth.reason, false);
+        return;
       }
       const replay = log.replayAfter(rec.epoch, rec.lastAckedInSeq);
       for (const entry of replay.entries) {

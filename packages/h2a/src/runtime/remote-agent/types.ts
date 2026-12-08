@@ -377,6 +377,14 @@ export interface TermIn {
   readonly ackThrough: number;
   readonly origin: "user" | "terminal-reply";
   readonly dataB64: string;
+  /**
+   * BRIEF r4 §5.6: the share revision this frame was issued under. A new
+   * revision invalidates every channel, lease and frame bound to the previous
+   * one, so the boundary compares it before any PTY write. Absent on a frame
+   * from a peer that has not learned a revision yet; the gate then falls back
+   * to the channel's own revision.
+   */
+  readonly shareRevision?: string;
 }
 
 export interface TermInAck {
