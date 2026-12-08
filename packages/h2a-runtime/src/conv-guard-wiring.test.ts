@@ -1030,7 +1030,7 @@ describe("h2a resume <slug>", () => {
       "claude",
       "claude",
       cwd,
-      ["--resume"],
+      ["--resume", "--remote-control", expectedSlug],
       expectedSlug,
       undefined,
       { attachedTerminal: true, sessionClass: "background" },
@@ -1086,7 +1086,7 @@ describe("h2a resume <slug>", () => {
       "claude",
       "claude",
       cwd,
-      ["--resume", "claude-last"],
+      ["--resume", "claude-last", "--remote-control", expectedSlug],
       expectedSlug,
       undefined,
       { attachedTerminal: true, sessionClass: "background" },
@@ -1157,6 +1157,8 @@ describe("h2a resume <slug>", () => {
     expect(runLocalCliForeground).toHaveBeenCalledWith("claude", [
       "--resume",
       "claude-last",
+      "--remote-control",
+      "remote-cli",
     ], process.cwd());
     expect(stderrText()).toContain("already inside remote-cli");
   });
@@ -1267,7 +1269,7 @@ describe("h2a resume <slug>", () => {
       "claude",
       "claude",
       cwd,
-      ["--resume", "claude-existing"],
+      ["--resume", "claude-existing", "--remote-control", expectedSlug],
       expectedSlug,
       undefined,
       { attachedTerminal: true, sessionClass: "background" },
@@ -1293,7 +1295,7 @@ describe("h2a resume <slug>", () => {
       "claude",
       "claude",
       cwd,
-      ["--resume", "claude-existing"],
+      ["--resume", "claude-existing", "--remote-control", "geo"],
       "geo",
       undefined,
       { attachedTerminal: true, sessionClass: "background" },
@@ -1310,7 +1312,7 @@ describe("h2a resume <slug>", () => {
       "claude",
       "claude",
       "/home/u/src/projA",
-      ["--resume", "conv-dup"],
+      ["--resume", "conv-dup", "--remote-control", "projA"],
       "projA",
       undefined,
       { attachedTerminal: true, sessionClass: "background" },
@@ -1333,7 +1335,7 @@ describe("h2a resume <slug>", () => {
       "claude",
       "claude",
       "/home/u/src/projA",
-      ["--resume", "conv-dup"],
+      ["--resume", "conv-dup", "--remote-control", "projA"],
       "projA",
       undefined,
       { attachedTerminal: true, sessionClass: "background" },
@@ -1355,7 +1357,7 @@ describe("h2a resume <slug>", () => {
     writeRegistry([{ ...registrySession(), gatewayMode: "gateway", gatewayProvenance: "explicit", bare }]);
     expect(await main(["node", "remote", "resume", "projA"])).toBe(0);
     expect(startLocalSession.mock.calls[0]?.[3]).toEqual([
-      ...(bare ? ["--bare"] : []), "--resume", "conv-dup",
+      ...(bare ? ["--bare"] : []), "--resume", "conv-dup", "--remote-control", "projA",
     ]);
   });
 
@@ -1367,7 +1369,7 @@ describe("h2a resume <slug>", () => {
     writeRegistry([{ ...registrySession(), bare: flag !== "--bare" }]);
     expect(await main(["node", "remote", "resume", "projA", "--gw", flag])).toBe(0);
     expect(startLocalSession.mock.calls[0]?.[3]).toEqual([
-      ...(flag === "--bare" ? ["--bare"] : []), "--resume", "conv-dup",
+      ...(flag === "--bare" ? ["--bare"] : []), "--resume", "conv-dup", "--remote-control", "projA",
     ]);
   });
 
@@ -1388,7 +1390,7 @@ describe("h2a resume <slug>", () => {
       "claude",
       "claude",
       "/home/u/src/projA",
-      ["--resume", "conv-dup"],
+      ["--resume", "conv-dup", "--remote-control", "projA"],
       "projA",
       undefined,
       { attachedTerminal: true, sessionClass: "background" },
@@ -1453,7 +1455,7 @@ describe("h2a resume <slug>", () => {
       "claude",
       "claude",
       "/home/u/src/projA",
-      ["--resume", "conv-dup"],
+      ["--resume", "conv-dup", "--remote-control", "projA"],
       "projA",
       undefined,
       { attachedTerminal: true, sessionClass: "background" },
@@ -1481,7 +1483,7 @@ describe("h2a resume <slug>", () => {
       "claude",
       "claude",
       "/home/u/src/projA",
-      ["--resume", "conv-dup"],
+      ["--resume", "conv-dup", "--remote-control", "projA"],
       "projA",
       undefined,
       { attachedTerminal: true, sessionClass: "background" },
@@ -1514,7 +1516,7 @@ describe("h2a resume <slug>", () => {
       "claude",
       "claude",
       "/home/u/src/projA",
-      ["--resume", "conv-dup"],
+      ["--resume", "conv-dup", "--remote-control", "projA"],
       "projA",
       undefined,
       { attachedTerminal: true, sessionClass: "background" },
@@ -1555,7 +1557,7 @@ describe("h2a resume <slug>", () => {
       "claude",
       "claude",
       "/home/u/src/projA",
-      ["--resume", "conv-dup"],
+      ["--resume", "conv-dup", "--remote-control", "projA"],
       "projA",
       undefined,
       { attachedTerminal: true, sessionClass: "background" },
@@ -1610,7 +1612,7 @@ describe("h2a resume <slug>", () => {
       "claude",
       "claude",
       "/home/u/src/projA",
-      ["--resume", "conv-dup"],
+      ["--resume", "conv-dup", "--remote-control", "projA"],
       "projA",
       undefined,
       { attachedTerminal: true, sessionClass: "background" },
@@ -1687,7 +1689,7 @@ describe("h2a resume <slug>", () => {
       "claude",
       "claude",
       "/home/u/src/projA",
-      ["--resume", "conv-dup"],
+      ["--resume", "conv-dup", "--remote-control", "projA"],
       "projA",
       undefined,
       { attachedTerminal: true, sessionClass: "background" },
