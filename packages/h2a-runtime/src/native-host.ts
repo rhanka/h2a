@@ -45,6 +45,7 @@ import {
   paneHasBlockingActivity,
   paneIsReady,
   sleepSync,
+  type HostModal,
   type PromptDeliveryDeps,
 } from "./prompt-delivery.js";
 import { SESSION_CLASS_ENV, type SessionClass } from "./session-class.js";
@@ -1234,7 +1235,10 @@ export async function waitForNativeRestartHealth(options: Readonly<{
   socketPath?: string;
   timeoutMs?: number;
   pollIntervalMs?: number;
-}>): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string }> {
+}>): Promise<
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: string; readonly modalCode?: NonNullable<HostModal["code"]> }
+> {
   const timeoutMs = options.timeoutMs ?? 20_000;
   const pollIntervalMs = options.pollIntervalMs ?? 250;
   const deadline = Date.now() + timeoutMs;
@@ -1276,7 +1280,11 @@ export async function waitForNativeRestartHealth(options: Readonly<{
     }
     const modal = detectHostModal(probe.text);
     if (modal !== undefined) {
-      return { ok: false, reason: modal.reason };
+      return {
+        ok: false,
+        reason: modal.reason,
+        ...(modal.code ? { modalCode: modal.code } : {}),
+      };
     }
     if (
       probe.status === "running" &&
