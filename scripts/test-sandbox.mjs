@@ -149,10 +149,15 @@ function selectHostTempBase(env = process.env) {
  * that lives outside the run root is only writable once it is bound. The
  * witness is that bind: the same absolute path, writable, and still outside
  * every checkout — which is exactly what the custody boundary requires. A
- * directory inside the checkout, a non-directory, or one this process does not
- * own is refused here rather than handed to the guest as a red herring.
+ * directory inside the checkout, non-directory, or one this process does not
+ * own is refused here rather than handed to the guest as a red herring, and so
+ * is an ANCESTOR of the checkout: binding it read-write would make the whole
+ * host temp tree writable, which is a wider grant than the custody boundary.
+ *
+ * Returns null only when the caller asked for no witness. A CI invocation that
+ * needs one and has none is reported on stderr by the caller, never here.
  */
-function resolveWritableWitness(rawRoot) {
+export function resolveWritableWitness(rawRoot, repoRoot = REPO_ROOT) {
   if (rawRoot === undefined || rawRoot === "") return null;
   if (!isAbsolute(rawRoot)) failContract(`${H2A_CUSTODY_FIXTURE_ROOT_ENV} must be an absolute path: ${rawRoot}`);
   let stat;
@@ -171,10 +176,14 @@ function resolveWritableWitness(rawRoot) {
   if (typeof process.getuid === "function" && stat.uid !== process.getuid()) {
     failContract(`${H2A_CUSTODY_FIXTURE_ROOT_ENV} must be owned by this process: ${rawRoot}`);
   }
-  if (isWithinDirectory(rawRoot, REPO_ROOT)) {
+  if (isWithinDirectory(rawRoot, repoRoot)) {
     failContract(`${H2A_CUSTODY_FIXTURE_ROOT_ENV} must live outside the checkout: ${rawRoot}`);
   }
-  return realpathSync(rawRoot);
+  const resolved = realpathSync(rawRoot);
+  if (isWithinDirectory(resolve(repoRoot), resolved)) {
+    failContract(`${H2A_CUSTODY_FIXTURE_ROOT_ENV} must not be an ancestor of the checkout: ${rawRoot}`);
+  }
+  return resolved;
 }
 
 function probeBwrapNamespace({ unshareNet = false, probeDir }) {
@@ -910,6 +919,21 @@ async function main() {
   // Prefetch historical Git refs before entering read-only checkout barrier.
   if (shouldPrefetchHistoricalRefs(command)) {
     prefetchHistoricalRefsBeforeBarrier(REPO_ROOT, process.env);
+  }
+
+  // P1-2: the custody root is a PREREQUISITE of the aggregator suites, so a CI
+  // invocation that runs them without one must not fail quietly into a skip:
+  // that is the original incident's shape (suite skipped, gate green). No
+  // witness, no aggregator run — the caller's step prepared the root, or the
+  // configuration is broken and says so.
+  if (process.env[H2A_CUSTODY_FIXTURE_ROOT_ENV] === undefined && process.env.GITHUB_ACTIONS === "true") {
+    const need = detectSandboxRole(command, process.env, REPO_ROOT);
+    if (need.role === "aggregator") {
+      failContract(
+        `${H2A_CUSTODY_FIXTURE_ROOT_ENV} is unset on a CI aggregator run: the custody ` +
+          "fixture root step must prepare it, or the custody suites would be skipped",
+      );
+    }
   }
 
   const base = selectHostTempBase(process.env);

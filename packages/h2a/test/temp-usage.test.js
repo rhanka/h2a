@@ -11,7 +11,19 @@ import { createMcpServer } from "../dist/index.js";
 import { createLocalStore } from "../dist/runtime/local-files/store.js";
 import { auditTempUsage } from "../dist/runtime/temp-audit.js";
 import { inspectTempUsage } from "../dist/runtime/temp-usage.js";
-import { assertPrivateSystemTempMount, parseMountInfo } from "../../../scripts/test-sandbox-contract.mjs";
+import {
+  H2A_CUSTODY_WITNESS_ENV,
+  SANDBOX_MOUNT_ROOT,
+  TEST_SANDBOX_NONCE_ENV,
+  TEST_STATE_BARRIER_ENV,
+  TEST_STATE_ROOT_ENV,
+  assertPrivateSystemTempMount,
+  assertWritableWitnessAgreesWithEnv,
+  assertWritableWitnessMount,
+  parseMountInfo,
+  readAndValidateSandboxReceipt,
+  runWritableWitnessProbe,
+} from "../../../scripts/test-sandbox-contract.mjs";
 
 const fixtureWorkspace = fileURLToPath(new URL("..", import.meta.url));
 
@@ -276,4 +288,122 @@ test("Claude's opt-in Bash hook blocks literal host paths and accepts the scoped
   }
   assert.equal(run('mktemp -p "$TMPDIR"').status, 0);
   assert.equal(run(`touch '${workspace}/tmp/.h2a-tmp/fictional/file'`).status, 0);
+});
+
+/** Synthetic receipt for the writable-witness contract. No sandbox runs: these cases
+ * pin the trust-root claim the launcher publishes, so a regression that drops the
+ * witness, or ships it malformed, turns red here instead of silently weakening the
+ * confinement check that reads it. */
+const RECEIPT_NONCE = "c".repeat(32);
+const RECEIPT_ENV = {
+  [TEST_STATE_ROOT_ENV]: SANDBOX_MOUNT_ROOT,
+  [TEST_STATE_BARRIER_ENV]: "1",
+  [TEST_SANDBOX_NONCE_ENV]: RECEIPT_NONCE,
+};
+const receiptBase = {
+  version: 1,
+  backend: "bwrap",
+  root: SANDBOX_MOUNT_ROOT,
+  nonce: RECEIPT_NONCE,
+  uid: process.getuid(),
+  rootDev: "1",
+  rootIno: "2",
+  roWitness: "/run/h2a-test/ro-witness",
+  checkout: "/repo",
+  aliases: [],
+};
+
+function writeReceipt(t, extra) {
+  const dir = scopedMkdtemp("h2a-receipt-fixture-", fixtureWorkspace, "temp-usage-tests", "");
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "receipt.json");
+  fs.writeFileSync(path, JSON.stringify({ ...receiptBase, ...extra }));
+  return path;
+}
+
+test("a malformed writable witness entry is refused, never read as a valid grant", async t => {
+  for (const writableWitness of [
+    { path: "rel/path", token: RECEIPT_NONCE },
+    { path: "/abs/root", token: "not-hex" },
+    { path: "/abs/root", token: RECEIPT_NONCE.slice(1) },
+    { path: "/abs/root" },
+    { token: RECEIPT_NONCE },
+    "abs/root",
+  ]) {
+    const receiptPath = writeReceipt(t, { writableWitness });
+    assert.throws(
+      () => readAndValidateSandboxReceipt(RECEIPT_ENV, receiptPath),
+      /malformed writable witness entry in sandbox receipt/,
+      `accepted malformed witness: ${JSON.stringify(writableWitness)}`,
+    );
+  }
+  const valid = writeReceipt(t, { writableWitness: { path: "/abs/root", token: RECEIPT_NONCE } });
+  assert.equal(readAndValidateSandboxReceipt(RECEIPT_ENV, valid).writableWitness.token, RECEIPT_NONCE);
+});
+
+test("a receipt witness and its env tuple must agree before any probe writes", () => {
+  const witness = { path: "/abs/root", token: RECEIPT_NONCE };
+  const tuple = `${witness.path}:${witness.token}`;
+  assert.doesNotThrow(() => assertWritableWitnessAgreesWithEnv(witness, tuple));
+  assert.doesNotThrow(() => assertWritableWitnessAgreesWithEnv(undefined, undefined));
+  // No witness in the receipt but an env tuple: a stale witness would be honoured.
+  assert.throws(
+    () => assertWritableWitnessAgreesWithEnv(undefined, tuple),
+    /names a writable witness the receipt does not declare/,
+  );
+  // A witness in the receipt but no env tuple: the probe would compare against nothing.
+  assert.throws(
+    () => assertWritableWitnessAgreesWithEnv(witness, undefined),
+    /receipt declares a writable witness but H2A_TEST_SANDBOX_WITNESS is unset/,
+  );
+  assert.throws(
+    () => assertWritableWitnessAgreesWithEnv(witness, `${witness.path}:${"d".repeat(32)}`),
+    /writable witness path\/token mismatch/,
+  );
+  assert.equal(H2A_CUSTODY_WITNESS_ENV, "H2A_TEST_SANDBOX_WITNESS");
+});
+
+test("the witness must be its own read-write mount point, not a parent bind and not absent", () => {
+  const witnessPath = "/runner/_temp/h2a-custody-fixtures";
+  const at = (mountPoint, options) =>
+    parseMountInfo(`20 1 0:21 / ${mountPoint} ${options} - tmpfs tmpfs ${options}`);
+  assert.doesNotThrow(() => assertWritableWitnessMount(at(witnessPath, "rw"), witnessPath));
+  // Scenario A: an ancestor is bound read-write, the witness itself is not a mount.
+  assert.throws(
+    () => assertWritableWitnessMount(at("/runner/_temp", "rw"), witnessPath),
+    /is not a read-write mount point in mountinfo/,
+  );
+  // Scenario B: no bind at all is the same failure — an open() alone proves nothing.
+  assert.throws(
+    () => assertWritableWitnessMount([], witnessPath),
+    /is not a read-write mount point in mountinfo/,
+  );
+  assert.throws(
+    () => assertWritableWitnessMount(at(witnessPath, "ro"), witnessPath),
+    /is not a read-write mount point in mountinfo/,
+  );
+});
+
+test("the write probe creates its file inside the verified directory and refuses a symlink", async t => {
+  const base = scopedMkdtemp("h2a-witness-probe-", fixtureWorkspace, "temp-usage-tests", "");
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const root = join(base, "root");
+  const elsewhere = join(base, "elsewhere");
+  fs.mkdirSync(root, { mode: 0o700 });
+  fs.mkdirSync(elsewhere, { mode: 0o700 });
+  const token = "e".repeat(32);
+
+  runWritableWitnessProbe({ path: root, token });
+  // The probe cleans up after itself in the directory it actually wrote into.
+  assert.deepEqual(fs.readdirSync(root), []);
+  assert.deepEqual(fs.readdirSync(elsewhere), []);
+
+  // A witness path that is itself a symlink is refused, not followed.
+  const link = join(base, "link");
+  fs.symlinkSync(elsewhere, link);
+  assert.throws(
+    () => runWritableWitnessProbe({ path: link, token }),
+    /is not writable: ENOTDIR/,
+  );
+  assert.deepEqual(fs.readdirSync(elsewhere), []);
 });

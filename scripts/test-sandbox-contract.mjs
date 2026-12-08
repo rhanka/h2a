@@ -137,8 +137,11 @@ function isMountReadWrite(mount) {
 /**
  * Validate structural consistency of the D16 env tuple and read the
  * read-only receipt. Fails closed on partial or contradictory tuples.
+ *
+ * `receiptPathOverride` exists only so a unit test can validate a synthetic
+ * receipt without a real sandbox; production callers never pass it.
  */
-export function readAndValidateSandboxReceipt(env = process.env) {
+export function readAndValidateSandboxReceipt(env = process.env, receiptPathOverride = null) {
   const stateRoot = env[TEST_STATE_ROOT_ENV];
   const barrier = env[TEST_STATE_BARRIER_ENV];
   const nonce = env[TEST_SANDBOX_NONCE_ENV];
@@ -184,14 +187,15 @@ export function readAndValidateSandboxReceipt(env = process.env) {
       `no qualified D16 barrier on platform ${process.platform}`,
     );
   }
+  const readableReceiptPath = receiptPathOverride ?? receiptPath;
 
   let raw;
   try {
-    const lst = lstatSync(receiptPath);
+    const lst = lstatSync(readableReceiptPath);
     if (!lst.isFile() || lst.isSymbolicLink()) {
       throw new UnconfinedTestRunError("sandbox receipt must be a regular file");
     }
-    raw = readFileSync(receiptPath, "utf8");
+    raw = readFileSync(readableReceiptPath, "utf8");
   } catch (error) {
     if (error instanceof UnconfinedTestRunError) throw error;
     throw new UnconfinedTestRunError(
@@ -377,17 +381,71 @@ function runReadOnlyWitnessProbe(witnessPath, requireErofs) {
 }
 
 /**
+ * The writable witness is a bind the launcher declares for one run, so the
+ * receipt must be contradicted by an env that does not name the same
+ * `path:token` tuple BEFORE the probe writes anything, and an env tuple with no
+ * receipt entry is refused the same way `envReceipt` is above: one of the two
+ * is stale, and the witness would then prove nothing.
+ */
+export function assertWritableWitnessAgreesWithEnv(witness, envWitness) {
+  if (witness === undefined) {
+    if (envWitness !== undefined) {
+      throw new UnconfinedTestRunError(
+        `${H2A_CUSTODY_WITNESS_ENV} names a writable witness the receipt does not declare`,
+      );
+    }
+    return;
+  }
+  if (envWitness === undefined) {
+    throw new UnconfinedTestRunError(
+      `receipt declares a writable witness but ${H2A_CUSTODY_WITNESS_ENV} is unset`,
+    );
+  }
+  if (envWitness !== `${witness.path}:${witness.token}`) {
+    throw new UnconfinedTestRunError(
+      `writable witness path/token mismatch with ${H2A_CUSTODY_WITNESS_ENV}`,
+    );
+  }
+}
+
+/**
+ * A positive open proves the path is writable, never WHERE it is writable: a
+ * bind of an ancestor of the witness, or no bind at all, would still let the
+ * token file be created under a read-write mount. The mount table is the only
+ * witness to the bind itself, so it must name exactly the witness path,
+ * read-write, before any probe runs.
+ */
+export function assertWritableWitnessMount(mounts, witnessPath) {
+  const mount = findCoveringMount(mounts, witnessPath);
+  if (!mount || resolve(mount.mountPoint) !== resolve(witnessPath) || !isMountReadWrite(mount)) {
+    throw new UnconfinedTestRunError(
+      `writable witness ${witnessPath} is not a read-write mount point in mountinfo`,
+    );
+  }
+}
+
+/**
  * Positive write probe for a writable witness the launcher bound on purpose
  * (the custody fixture root, declared in the receipt with a per-run token).
  * Creating the token-named file proves the bind landed where the receipt says;
  * the guest then removes it so the directory is left as it was found.
+ *
+ * The final component is pinned with O_NOFOLLOW on the directory fd: a
+ * directory opened by path, then a file created RELATIVE to that fd, is the
+ * only way in Node to write into the directory that was verified and not into
+ * a symlink a previous test left in the same 0700 root pointing elsewhere.
  */
-function runWritableWitnessProbe(witness, expectedToken) {
-  const probeFile = join(witness.path, `.d16-witness-${witness.token}`);
+export function runWritableWitnessProbe(witness) {
+  const probeName = `.d16-witness-${witness.token}`;
   let fd;
+  let probeFd;
   try {
     fd = openSync(
-      probeFile,
+      witness.path,
+      fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW,
+    );
+    probeFd = openSync(
+      `/proc/self/fd/${fd}/${probeName}`,
       fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | fsConstants.O_NOFOLLOW,
       0o600,
     );
@@ -396,13 +454,13 @@ function runWritableWitnessProbe(witness, expectedToken) {
       `writable witness ${witness.path} is not writable: ${error.code ?? error.message}`,
     );
   } finally {
+    if (probeFd !== undefined) {
+      try { closeSync(probeFd); } catch { /* ignore */ }
+    }
     if (fd !== undefined) {
+      try { unlinkSync(`/proc/self/fd/${fd}/${probeName}`); } catch { /* ignore */ }
       try { closeSync(fd); } catch { /* ignore */ }
     }
-    try { unlinkSync(probeFile); } catch { /* ignore */ }
-  }
-  if (witness.token !== expectedToken) {
-    throw new UnconfinedTestRunError(`writable witness ${witness.path} token mismatch`);
   }
 }
 
@@ -541,8 +599,13 @@ export function verifySandboxConfinement(env = process.env, options = {}) {
     }
 
     runReadOnlyWitnessProbe(receipt.roWitness, true);
+    // The receipt/env pair must agree before anything is written; the mount
+    // table must name the witness itself, read-write, before the positive
+    // probe: "the launcher managed to write" is not evidence of WHERE.
+    assertWritableWitnessAgreesWithEnv(receipt.writableWitness, env[H2A_CUSTODY_WITNESS_ENV]);
     if (receipt.writableWitness !== undefined) {
-      runWritableWitnessProbe(receipt.writableWitness, env[H2A_CUSTODY_WITNESS_ENV]);
+      assertWritableWitnessMount(mounts, receipt.writableWitness.path);
+      runWritableWitnessProbe(receipt.writableWitness);
     }
   } else {
     // macOS sandbox-exec
