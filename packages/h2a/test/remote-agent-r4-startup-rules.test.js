@@ -268,3 +268,35 @@ test("the share gate reads the mode itself instead of trusting its caller", () =
   assert.deepEqual(gate, { allowed: false, reason: "share-mode-not-opt-in" });
   assert.equal(asked.length, 1, "the gate consults the resolver exactly once");
 });
+
+test("up compares the configured tier with the pinned enrolment before the keyring", () => {
+  const fx = makeFixture();
+  try {
+    const enrolled = { meshId: MESH, tenantId: TENANT, endpoint: ENDPOINT };
+    const drifted = resolveRemoteUpPaths({
+      configDir: fx.configDir,
+      env: { ...fx.env, H2A_REMOTE_ENDPOINT: "wss://remote-preprod-other.example.invalid/trunk" },
+      enrolled
+    });
+    assert.equal(drifted.ok, false);
+    assert.equal(
+      drifted.ok === false && drifted.reason,
+      "endpoint-not-trusted",
+      "a well-formed endpoint on another host is not the enrolled gate"
+    );
+    // The refusal names the configured value and the enrolled one, and still
+    // happens before the keyring exists: the operator fixes config, not identity.
+    assert.equal(drifted.ok === false && drifted.message.includes(ENDPOINT), true);
+    assert.equal(drifted.ok === false && drifted.message.includes("H2A_REMOTE_ENDPOINT"), true);
+
+    const key = generateNodeKey({ configDir: fx.configDir, env: fx.env });
+    assert.equal(key.state, "present");
+    assert.deepEqual(
+      resolveRemoteUpPaths({ configDir: fx.configDir, env: fx.env, enrolled }).ok,
+      true,
+      "the configured tier is the enrolled one"
+    );
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
