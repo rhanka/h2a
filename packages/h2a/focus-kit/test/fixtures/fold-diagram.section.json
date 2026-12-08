@@ -18,7 +18,18 @@
     "typeDefinitions": {},
     "ports": {},
     "resources": {},
-    "extensions": [],
+    "extensions": [
+      {
+        "namespace": "sentropic:diagram-intent",
+        "schemaVersion": "1",
+        "scope": {
+          "kind": "document"
+        },
+        "validation": "validated",
+        "contentHash": "fnv1a64:96744e2899dc183b",
+        "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Le schéma montre les composants de l’écosystème et leurs liens de livraison.\",\"purpose\":\"architecture-components\"}"
+      }
+    ],
     "entities": {
       "entity:group": {
         "id": "entity:group",

@@ -130,9 +130,33 @@ const allFamiliesFixture = (): DecisionDossierDocument => ({
       kind: "diagram",
       id: "s-diagram",
       targetRef: "s-diagram",
-      syntax: "plantuml",
-      source: "@startuml\nA -> B\n@enduml",
+      syntax: "mermaid",
+      source: '%% sentropic:diagram-intent {"contract":"engram-diagram-intents-1","justification":"Envoi de A vers B décrit par le diagramme de parité des familles.","purpose":"process-flow"}\nflowchart LR\n  a --> b',
       alt: "A to B.",
+      scene: {
+        documentId: "document:s-diagram",
+        schemaVersion: { major: 1, minor: 1 },
+        revision: 0,
+        profileRefs: ["process@1"],
+        entities: {
+          "entity:a": { id: "entity:a", profile: "process@1", type: "step", attributes: { name: { kind: "text", value: "A" } } },
+          "entity:b": { id: "entity:b", profile: "process@1", type: "step", attributes: { name: { kind: "text", value: "B" } } },
+        },
+        relations: {},
+        ports: {},
+        typeDefinitions: {},
+        resources: {},
+        extensions: [
+          {
+            namespace: "sentropic:diagram-intent",
+            schemaVersion: "1",
+            scope: { kind: "document" },
+            validation: "validated",
+            contentHash: "fnv1a64:fdc56ced809628a7",
+            source: '{"contract":"engram-diagram-intents-1","justification":"Envoi de A vers B décrit par le diagramme de parité des familles.","purpose":"process-flow"}',
+          },
+        ],
+      },
     },
     {
       kind: "question",
@@ -254,10 +278,15 @@ describe("schema accepts the actual model (R4-AC03)", () => {
     const doc = clone(allFamiliesFixture());
     const diagram = doc.sections.find(s => s.kind === "diagram")!;
     const scene = require("./diagram-core-generic.fixture.json");
+    // R6: a generic@1 landscape cannot claim the process purpose declared by this fixture, so the
+    // gate refuses it as an architecture figure drawn under a non-architecture intent.
     Object.assign(diagram, { scene });
-    const result = validateDecisionDossierDocument(doc);
-    expect(result.ok).toBe(true);
-    if (result.ok) expect(result.value).toEqual(doc);
+    expect(validateDecisionDossierDocument(doc)).toMatchObject({ ok: false, issues: [{ code: "archi_intent_invalid" }] });
+    // The same opaque scene under the architecture purpose it describes round-trips untouched.
+    const intentSource = '{"contract":"engram-diagram-intents-1","justification":"Paysage applicatif générique déclaré comme figure d architecture.","purpose":"architecture-components"}';
+    const withIntent = clone(doc) as { sections: Array<Record<string, unknown>> };
+    Object.assign(withIntent.sections[1]!, { scene: { ...scene, extensions: [{ namespace: "sentropic:diagram-intent", schemaVersion: "1", scope: { kind: "document" }, validation: "validated", contentHash: "fnv1a64:0000000000000000", source: intentSource }] } });
+    Object.assign(diagram, { scene });
     for (const invalid of [null, [], "document", 42]) {
       Object.assign(diagram, { scene: invalid });
       expect(validateDecisionDossierDocument(doc).ok).toBe(false);

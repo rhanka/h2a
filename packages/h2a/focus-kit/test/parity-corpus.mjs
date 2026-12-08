@@ -22,6 +22,21 @@ const extension = (namespace, source) => ({
 });
 
 /**
+ * The mandatory R6 declaration of the parity component diagram.
+ *
+ * Every Focus diagram section carries `sentropic:diagram-intent@1`, so the corpus
+ * routes its garden architecture as component boxes rather than leaving the figure
+ * untyped (which is how a process used to escape every diagram-type check).
+ */
+const intentSource = JSON.stringify({ contract: 'engram-diagram-intents-1',
+  justification: "Composants et zones du jardin qui illustrent l'écosystème présenté par le dossier.",
+  purpose: 'architecture-components' });
+const intentExtension = () => ({
+  namespace: 'sentropic:diagram-intent', schemaVersion: '1', scope: { kind: 'document' }, validation: 'validated',
+  contentHash: fnv1a64(intentSource), source: intentSource,
+});
+
+/**
  * The architecture scene of the parity corpus, embedded in each prepared dossier.
  *
  * The corpus used to draw the real `ecosystem:overview` catalog, which describes
@@ -52,7 +67,7 @@ export const parityArchitectureScene = () => {
   return {
     documentId: 'document:garden', schemaVersion: { major: 1, minor: 1 }, revision: 0,
     profileRefs: ['archimate@2'], typeDefinitions: {}, entities, relations, ports: {}, resources: {},
-    extensions: [extension('sentropic:diagram-presentation', presentation), extension('sentropic:ds-layout-hints', hints)],
+    extensions: [extension('sentropic:diagram-presentation', presentation), extension('sentropic:ds-layout-hints', hints), intentExtension()],
   };
 };
 

@@ -15,6 +15,10 @@ export const DIAGRAM_INTENTS = {
 };
 const isObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 const fail = (path, message) => ({ ok: false, issues: [{ path, code: "archi_intent_invalid", message }] });
+export const DIAGRAM_INTENT_HELP = "Every diagram section must declare sentropic:diagram-intent@1 (contract \"engram-diagram-intents-1\") with a purpose that states what the figure is: " +
+    "\"process-flow\" for a business process or workflow, \"architecture-components\" for application components (\"architecture-deployment\" for deployment, \"architecture-mixed-erd\" for components plus data), " +
+    "\"actor-sequence\", \"state-lifecycle\", \"data-model\" or \"data-pipeline\" for the other families, plus a 10..200 character \"justification\".";
+const missingIntentMessage = (where) => `Missing sentropic:diagram-intent@1 ${where}: declare the figure purpose before anything else. ${DIAGRAM_INTENT_HELP}`;
 const passEmpty = { ok: true, intent: null, viewKind: null, isArchitecture: false };
 export const fnv1a64Hex = (input) => {
     let h = 0xcbf29ce484222325n;
@@ -41,7 +45,7 @@ export const validateDiagramIntent = (section, path, options = {}) => {
         if (matches.length > 1)
             return fail(intentPath, "Duplicate sentropic:diagram-intent extension.");
         if (matches.length === 0)
-            return req ? fail(intentPath, "Missing sentropic:diagram-intent@1 extension.") : passEmpty;
+            return req ? fail(intentPath, missingIntentMessage("in scene.extensions")) : passEmpty;
         const ext = matches[0];
         if (ext.schemaVersion !== "1" || !isObj(ext.scope) || Object.keys(ext.scope).length !== 1 || ext.scope.kind !== "document" || typeof ext.source !== "string" || typeof ext.contentHash !== "string")
             return fail(intentPath, "Invalid sentropic:diagram-intent@1 envelope.");
@@ -53,11 +57,11 @@ export const validateDiagramIntent = (section, path, options = {}) => {
         intentPath = `${path}.source`;
         const m = (section.source.split(/\r?\n/, 1)[0] ?? "").match(/^%%\s*sentropic:diagram-intent\s+(.+)$/);
         if (!m)
-            return req ? fail(intentPath, "Missing sentropic:diagram-intent header comment on line 1.") : passEmpty;
+            return req ? fail(intentPath, missingIntentMessage("on line 1 of the Mermaid source")) : passEmpty;
         raw = m[1].trim();
     }
     else
-        return req ? fail(path, "Missing sentropic:diagram-intent@1 declaration.") : passEmpty;
+        return req ? fail(path, missingIntentMessage("in the section")) : passEmpty;
     let parsed;
     try {
         parsed = JSON.parse(raw);

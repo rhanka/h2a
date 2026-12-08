@@ -270,6 +270,16 @@
             "validation": "validated",
             "contentHash": "fnv1a64:63ae5ffee1e55ae0",
             "source": "{\"vocabulary\":\"ds-layout-hints@2\",\"mode\":\"stage-columns\",\"grids\":{\"root\":{\"stage_columns\":[\"semis\",\"arrosage\",\"recolte\",\"journal\"],\"transverse_bands\":[{\"id\":\"cycle\",\"items\":[\"entity:semis\",\"entity:arrosage\",\"entity:recolte\",\"entity:journal\"]}],\"cells\":{\"entity:semis\":{\"column\":\"semis\"},\"entity:arrosage\":{\"column\":\"arrosage\"},\"entity:recolte\":{\"column\":\"recolte\"},\"entity:journal\":{\"column\":\"journal\"}}}}}"
+          },
+          {
+            "namespace": "sentropic:diagram-intent",
+            "schemaVersion": "1",
+            "scope": {
+              "kind": "document"
+            },
+            "validation": "validated",
+            "contentHash": "fnv1a64:dd9b1eb8c79b108c",
+            "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Composants et zones du jardin qui illustrent l'écosystème présenté par le dossier.\",\"purpose\":\"architecture-components\"}"
           }
         ]
       }
