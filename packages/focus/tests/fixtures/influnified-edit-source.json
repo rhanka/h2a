@@ -53,15 +53,23 @@
         "id": "s-reco",
         "targetRef": "section:recommandation",
         "markdown": "## Recommandation\n\n**B allégée, envoyée par Farid, Fabien en copie.** Les deux avis indépendants (Codex, Opus) convergent : ils rejettent A, C et D seuls.\n\nRetouches au brouillon de sol, communes aux deux avis :\n\n- Remplacer « les 16 h d'audit que je réaliserai » par une proposition à confirmer après échange.\n- Retirer la liste jointe et le bloc « À voir en séance » ; l'annexe reste le guide de séance de Fabien.\n- Reporter l'invitation Cloudflare « Administrator Read Only » après l'accord, avec MFA, durée fixée et révocation à la clôture. La portée réelle du rôle sur les données D1/R2 n'est pas vérifiée.\n- GitHub : une phrase de confidentialité (lecture pour cadrage, révocation ensuite, IA utilisées nommées, aucune donnée de production).\n- Prompts Claude Code : sans validation automatique, sortie relue avant envoi, sinon inventaire fait ensemble en séance. Une consigne « ne lis pas les valeurs » n'est pas un contrôle."
+      },
+      {
+        "kind": "diagram",
+        "id": "diag-reco",
+        "targetRef": "diag-reco",
+        "sourceRef": "engram:diag-influnified-reco",
+        "renderComponent": "GanttChart",
+        "alt": "Repère de la recommandation de l'audit Influnified."
       }
     ],
     "interactions": []
   },
   "manifest": {
     "schemaVersion": 1,
-    "manifestId": "manifest:5c23d13c37caea3aae3af2309debb02adea1eaa859d3accdbe9962ebde9b01aa",
+    "manifestId": "manifest:2414f3e6a001a8928d5d7084825726a06ce403e99e4a3713462f5dd31a43b9ba",
     "documentRef": "decision:influnified-audit-reponse-gael",
-    "baseHash": "sha256:5c23d13c37caea3aae3af2309debb02adea1eaa859d3accdbe9962ebde9b01aa",
+    "baseHash": "sha256:2414f3e6a001a8928d5d7084825726a06ce403e99e4a3713462f5dd31a43b9ba",
     "fields": [
       {
         "nodeId": "s-reco",
@@ -76,7 +84,7 @@
         "nodeId": "s-reco",
         "targetRef": "section:recommandation",
         "field": "markdown",
-        "paragraphId": "paragraph:f7075f61ac4738c8dca3e4b275ac5ee58aa3d62b379166757777a9b6e18d291c",
+        "paragraphId": "paragraph:32205f507a7035fbcc8d9379b1c4d29e91beb25cdf1193962b5ccb297e5fdc47",
         "blockKind": "paragraph",
         "parentId": null,
         "order": 0,
@@ -90,7 +98,7 @@
         "nodeId": "s-reco",
         "targetRef": "section:recommandation",
         "field": "markdown",
-        "paragraphId": "paragraph:2c6f4a09dc2c58df3270d0462c1297ef8a07f9bd1427b73048af986968439db4",
+        "paragraphId": "paragraph:5216fde559e5a34f9ad8820cc8fae6bb4062ac55cf8ec9df8f255e57c95262a4",
         "blockKind": "paragraph",
         "parentId": null,
         "order": 1,
@@ -102,6 +110,6 @@
       }
     ],
     "retiredParagraphIds": [],
-    "manifestBaseHash": "sha256:1c3694eef4c561b36b6a6bbd6e637c53e82012d9957cdba6ef9d864ef3242b3a"
+    "manifestBaseHash": "sha256:1d58dfab6a6b0469e145e1a7dff022d005460ba140859d51bf96f0b6d04cc282"
   }
 }

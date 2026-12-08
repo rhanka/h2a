@@ -12,7 +12,9 @@ import { authenticatedHttpRequest } from "../dist/runtime/handover/authenticated
 // envelope (unsigned direct posts are refused with 401). Shapes below are
 // the inner MCP bytes (unframed).
 async function withCentral(env, run) {
-  const directory = mkdtempSync(join(tmpdir(), "h2a-ui-sessions-"));
+  // The central server scopes its runtime base through assertWorkPath, which refuses the host's
+  // /tmp. The lab goes in the caller's restricted TMPDIR, as in central-single-launcher.
+  const directory = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "h2a-ui-sessions-"));
   const runtimeBase = join(directory, "run", String(process.getuid()));
   mkdirSync(runtimeBase, { recursive: true, mode: 0o700 });
   const listener = createServer();

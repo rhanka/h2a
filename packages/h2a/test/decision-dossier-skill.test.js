@@ -295,6 +295,16 @@ test("frozen 20-prompt evaluation corpus covers decision/report/evidence/diagram
       readingBudgetMinutes: 2
     },
     sections: [
+      // A decision dossier carries at least one figure (P13); this one is here so the gate's refusal
+      // is the anchor collision under test, not the absence of a figure.
+      {
+        kind: "diagram",
+        id: "diag-gate",
+        targetRef: "diag-gate",
+        sourceRef: "engram:diag-gate-collision",
+        renderComponent: "GanttChart",
+        alt: "Gate refusal sample figure: one documented anchor collision."
+      },
       { kind: "prose", id: "collision-id", targetRef: "collision-id", markdown: "En bref : Collision sur doc.ref." }
     ],
     interactions: [],
