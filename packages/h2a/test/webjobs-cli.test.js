@@ -17,6 +17,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { deriveWebjobSigner, signWebjobRequest } from "../../h2a-runtime/dist/subcontractors/webjobs-auth.js";
+import { readProcessIdentity } from "../../h2a-runtime/dist/subcontractors/webjobs-proc.js";
 import { webjobPaths } from "../../h2a-runtime/dist/subcontractors/webjobs.js";
 import { runWebjobCli } from "../dist/runtime/subcontractors/webjobs-cli.js";
 import { createLocalStore } from "../dist/runtime/local-files/store.js";
@@ -24,7 +25,13 @@ import { createLocalStore } from "../dist/runtime/local-files/store.js";
 /* Scratch dir inside the package (never /tmp, never an overlay). */
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRATCH = join(HERE, "..", "src", ".test-scratch", "webjobs-cli");
-const BOOT = "11111111-2222-4333-8444-555555555555";
+/* This suite's own live process, and the boot it lives in: the production
+   `/proc` reader is the single source for both, so the sweep's liveness probe
+   confirms a fixture job exactly as it would confirm a real caller's. */
+const PID = String(process.pid);
+const SELF = readProcessIdentity(process.pid);
+if (SELF === undefined) throw new Error("this suite needs a readable /proc to test the sweep");
+const BOOT = SELF.bootId;
 const T0 = Date.parse("2027-03-01T00:00:00.000Z");
 const INSTANCE = "carbon";
 
@@ -50,14 +57,16 @@ function streams() {
 /** The permission bits the door reads, for the fixture's own assertions. */
 const runMode = path => statSync(path).mode & 0o777;
 
+/* Every fixture job registers THIS suite's own live process, so the sweep
+   behind the door can confirm it with the production `isProcessAlive` probe
+   instead of an injected `isAlive` the production defaults never see. */
 let root;
 const deps = overrides => ({
   env: { H2A_INSTANCE: INSTANCE },
   nowMs: T0,
-  bootId: BOOT,
+  bootId: SELF.bootId,
   resolveSigner: () => ({ instance: INSTANCE, privateKeyPem: PRIMARY.privateKey }),
-  // Deterministic process identity for the fixture pid (increment 7 owns the real reader).
-  procIdentity: pid => ({ bootId: BOOT, pid, pidStartTime: "91000" }),
+  procIdentity: pid => ({ bootId: SELF.bootId, pid, pidStartTime: SELF.pidStartTime }),
   ...overrides
 });
 
@@ -92,7 +101,7 @@ function sealRegistry() {
 }
 
 const ENQUEUE = (overrides = {}) => ["enqueue", "--key", key(), "--queue", "gemini-carbon",
-  "--model", "gemini-carbon", "--label", "carbon-review", "--order", "11.87", "--pid", "48000",
+  "--model", "gemini-carbon", "--label", "carbon-review", "--order", "11.87", "--pid", PID,
   ...Object.entries(overrides).flat()];
 
 test("webjob-enqueue", async t => {
@@ -124,9 +133,9 @@ test("webjob-enqueue", async t => {
     before();
     const jobKey = key();
     assert.equal((await run(["enqueue", "--key", jobKey, "--queue", "gemini-carbon", "--model", "gemini-carbon",
-      "--label", "carbon-review", "--order", "11.87", "--pid", "48000"])).code, 0);
+      "--label", "carbon-review", "--order", "11.87", "--pid", PID])).code, 0);
     assert.equal((await run(["enqueue", "--key", jobKey, "--queue", "gemini-carbon", "--model", "gemini-carbon",
-      "--label", "carbon-review", "--order", "11.88", "--pid", "48000"])).code, 65);
+      "--label", "carbon-review", "--order", "11.88", "--pid", PID])).code, 65);
     rmSync(root, { recursive: true, force: true });
   });
 });
@@ -244,10 +253,10 @@ test("webjob-lifecycle", async t => {
     before();
     const jobKey = key();
     assert.equal((await run(["enqueue", "--key", jobKey, "--queue", "gemini-carbon", "--model", "gemini-carbon",
-      "--label", "carbon-review", "--order", "11.87", "--pid", "48000"])).code, 0);
-    assert.equal((await run(["start", "--key", jobKey, "--pid", "48000"])).code, 0);
-    assert.equal((await run(["heartbeat", "--key", jobKey, "--pid", "48000", "--seq", "1"])).code, 0);
-    const ended = await run(["end", "--key", jobKey, "--pid", "48000", "--exit-code", "0"]);
+      "--label", "carbon-review", "--order", "11.87", "--pid", PID])).code, 0);
+    assert.equal((await run(["start", "--key", jobKey, "--pid", PID])).code, 0);
+    assert.equal((await run(["heartbeat", "--key", jobKey, "--pid", PID, "--seq", "1"])).code, 0);
+    const ended = await run(["end", "--key", jobKey, "--pid", PID, "--exit-code", "0"]);
     assert.equal(ended.code, 0);
     assert.equal(JSON.parse(ended.out.join("")).state, "done");
     rmSync(root, { recursive: true, force: true });
@@ -257,23 +266,23 @@ test("webjob-lifecycle", async t => {
     before();
     const jobKey = key();
     await run(["enqueue", "--key", jobKey, "--queue", "gemini-carbon", "--model", "gemini-carbon",
-      "--label", "carbon-review", "--order", "11.87", "--pid", "48000"]);
-    assert.equal((await run(["end", "--key", jobKey, "--pid", "48000"])).code, 64);
+      "--label", "carbon-review", "--order", "11.87", "--pid", PID]);
+    assert.equal((await run(["end", "--key", jobKey, "--pid", PID])).code, 64);
     rmSync(root, { recursive: true, force: true });
   });
 
   await t.test("admits an atomic init-start and forbids --queue on it", async () => {
     before();
     assert.equal((await run(["start", "--key", key(), "--source", "llm-mesh", "--model", "gemini-carbon",
-      "--label", "mesh-call", "--pid", "48000"])).code, 0);
+      "--label", "mesh-call", "--pid", PID])).code, 0);
     assert.equal((await run(["start", "--key", key(), "--source", "llm-mesh", "--model", "gemini-carbon",
-      "--label", "mesh-call", "--pid", "48000", "--queue", "gemini-carbon"])).code, 64);
+      "--label", "mesh-call", "--pid", PID, "--queue", "gemini-carbon"])).code, 64);
     rmSync(root, { recursive: true, force: true });
   });
 
   await t.test("answers 65 for a heartbeat on an unknown key", async () => {
     before();
-    assert.equal((await run(["heartbeat", "--key", key(), "--pid", "48000", "--seq", "1"])).code, 65);
+    assert.equal((await run(["heartbeat", "--key", key(), "--pid", PID, "--seq", "1"])).code, 65);
     rmSync(root, { recursive: true, force: true });
   });
 });
@@ -335,7 +344,7 @@ test("webjob-list-is-pure", async t => {
     await run(ENQUEUE());
     const snapshot = journalText();
     const r = await run(["enqueue", "--key", key(), "--queue", "gemini-carbon", "--model", "gemini-carbon",
-      "--label", "carbon-review", "--order", "11.87", "--pid", "48000"],
+      "--label", "carbon-review", "--order", "11.87", "--pid", PID],
       { nowMs: T0 + 3 * 3_600_000, isAlive: () => false, resolveSigner: () => undefined });
     assert.equal(r.code, 77);
     assert.equal(journalText(), snapshot, "an unauthorized caller must not sweep");
