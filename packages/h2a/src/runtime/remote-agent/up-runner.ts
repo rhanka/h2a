@@ -18,6 +18,7 @@ import { acquireRunnerLock, type RunnerLockHandle } from "./runner-lock.js";
 import { invalidateRunnerAuthority } from "./runner-authority-store.js";
 import { clearQualifiedClockAnchor } from "./qualified-clock-anchor.js";
 import type { QualifiedNativeClockOptions } from "./qualified-native-clock.js";
+import type { RunnerAuthorityCheck } from "./runner-authority.js";
 import { readRemoteControlKillFlag } from "./service.js";
 import { revokeAllShareOptIns, type ShareRevokeAllResult } from "./share-allowlist.js";
 import {
@@ -284,6 +285,12 @@ export interface RemoteUpRunnerOptions extends ExclusionsLocationOptions {
   readonly contract?: TrunkContractProvider;
   readonly catalogue?: TrunkCatalogueSource;
   readonly terminalConsumer?: TrunkTerminalConsumer;
+  /**
+   * BRIEF §8: the check the native host asks before every PTY effect. Absent
+   * means the terminal bridge's own deny-all stays in place, so an `up` that
+   * forgets it serves nothing rather than serving everything.
+   */
+  readonly runnerAuthority?: RunnerAuthorityCheck;
   readonly clock?: TrunkClock;
   /** Wall clock for authority stamps; injected by tests. */
   readonly now?: () => number;
@@ -411,6 +418,12 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
       catalogue,
       ...(options.terminalConsumer !== undefined
         ? { terminalConsumer: options.terminalConsumer }
+        : {}),
+      // BRIEF §8: one object the consumer hands to the terminal bridge, so the
+      // effect boundary and `up` cannot disagree about who authorizes an
+      // effect. Absent keeps the bridge's deny-all.
+      ...(options.runnerAuthority !== undefined
+        ? { runnerAuthority: options.runnerAuthority }
         : {}),
       // `ready` republishes this same record with the broker's real identity
       // and deadline, so both writers must address one store.

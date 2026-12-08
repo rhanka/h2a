@@ -316,3 +316,46 @@ test("RA-R4-04: the runner-built gate denies before the runner has published an 
     rmSync(fx.base, { recursive: true, force: true });
   }
 });
+
+test("RA-R4-04: the client carries the runner gate to the terminal bridge", async () => {
+  const fx = fixture();
+  try {
+    assert.equal(
+      publishAuthority(fx.options, { runnerIncarnation: claimRunner(fx.options) }).state,
+      "valid"
+    );
+    const opted = optIn(fx.options);
+    const { TrunkClient } = await import("../dist/runtime/remote-agent/index.js");
+    // A connector that is never opened: this test is about the object the
+    // consumer receives, not about a live link.
+    const connector = {
+      open() {
+        throw new Error("not opened in this test");
+      }
+    };
+    const client = new TrunkClient({
+      root: fx.root,
+      env: fx.env,
+      enrolment: { meshId: "m", endpoint: "wss://x", tenantId: "t", enrolmentRef: "e", nodeId: "n" },
+      connector,
+      clock: { now: () => NOW, stopWatch() {} },
+      catalogue: { current: () => ({ rows: [] }) },
+      runnerAuthority: createRunnerEffectGate(fx.options)
+    });
+    const authority = client.getRunnerAuthority();
+    assert.equal(typeof authority, "function", "the bridge must receive a check, not undefined");
+    const frame = {
+      sid: SID,
+      generation: "gen-1",
+      incarnation: "inc-1",
+      operation: "term.in",
+      epoch: "1",
+      shareRevision: opted.entry.shareRevision
+    };
+    assert.deepEqual(authority(frame), { allowed: true });
+    assert.equal(revokeAllShareOptIns(fx.options).ok, true);
+    assert.equal(authority(frame).allowed, false);
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
