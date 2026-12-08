@@ -4,18 +4,16 @@
  */
 import { createHash } from "node:crypto";
 
-export const MAX_EVENT_BYTES = 1_536, PER_JOB_TERMINAL_RESERVE_BYTES = 512, MAX_JOURNAL_BYTES = 12 * 1_048_576;
+export const MAX_EVENT_BYTES = 1_536;
 export type WatermarkEvent = { v: 1; event: "watermark"; watermarkMs: number };
 export const watermarkEvent = (nowMs: number): WatermarkEvent => ({ v: 1, event: "watermark", watermarkMs: nowMs });
-const WINDOW_MS = 24 * 3_600_000, SKEW_MS = 5 * 60_000;
 export const QUEUES = ["gemini-carbon", "chatgpt-6.2-xhigh"] as const;
 export const LABELS = ["carbon-review", "chatgpt-review", "mesh-call"] as const;
 export const OUTCOMES = ["done", "quota", "no-browser", "signin", "incomplete", "failed"] as const;
 const BY_EXIT: Readonly<Record<number, (typeof OUTCOMES)[number]>> = { 0: "done", 75: "quota", 69: "no-browser", 77: "signin" };
-const AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/, ORDER = /^[0-9]{1,6}(\.[0-9]{1,4})?$/;
-const BOOT_ID = /^[!-~]{1,64}$/;
+const AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/, ORDER = /^[0-9]{1,6}(\.[0-9]{1,4})?$/, BOOT_ID = /^[!-~]{1,64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const KEY = /^[0-9]{13}-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+export const KEY = /^[0-9]{13}-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const SCOPED = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}:[0-9]{13}-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const KEY_ID = /^[A-Za-z0-9._:-]{1,64}$/;
 
@@ -38,7 +36,11 @@ export type StartEvent = Envelope & { v: 1; event: "start"; at: string; monoMs: 
 export type HeartbeatEvent = Envelope & { v: 1; event: "heartbeat"; seq: number; at: string; monoMs: number; proc: ProcessIdentity };
 export type EndEvent = Envelope & { v: 1; event: "end"; at: string; outcome: ExternalJobOutcome; exitCode?: number };
 export type StaleEvent = Envelope & { v: 1; event: "stale"; at: string; effectiveEndAt: string; reason: StaleReason };
-export type ExternalJobEventV1 = EnqueueEvent | InitStartEvent | StartEvent | HeartbeatEvent | EndEvent | StaleEvent | WatermarkEvent;
+/** Compaction output (inc 4): one snapshot per live record, one tombstone per retired job. */
+export type SnapshotEvent = { v: 1; event: "snapshot"; record: ExternalJobRecord };
+export type TombstoneEvent = { v: 1; event: "tombstone"; scopedKey: string; jobId: string; source: ExternalJobSource; reporterUuid: string;
+  authScope: WebjobGrantScope; regHash: string; lastSeq: number; state: ExternalJobOutcome | "stale"; outcome?: ExternalJobOutcome; exitCode?: number; expiresAt: string };
+export type ExternalJobEventV1 = EnqueueEvent | InitStartEvent | StartEvent | HeartbeatEvent | EndEvent | StaleEvent | SnapshotEvent | TombstoneEvent | WatermarkEvent;
 export interface ExternalJobRecord {
   jobId: string; scopedKey: string; regHash: string; source: ExternalJobSource; conductorUuid: string;
   reporterUuid: string; reporterKeyId: string; authScope: WebjobGrantScope; queue?: ApprovedQueueId;
@@ -51,8 +53,7 @@ export interface WebjobMutation {
   kind: "enqueue" | "init-start" | "start" | "heartbeat" | "end"; key: string; reporterUuid: string;
   reporterKeyId?: string; authScope?: WebjobGrantScope; conductorUuid?: string; source?: ExternalJobSource;
   queue?: ApprovedQueueId; model?: ApprovedModelId; label?: AllowedOpLabel; order?: string;
-  proc?: ProcessIdentity; seq?: number; exitCode?: number;
-}
+  proc?: ProcessIdentity; seq?: number; exitCode?: number; }
 
 const JOB = ["v", "event", "scopedKey", "jobId"], REG = [...JOB, "regHash", "source", "at", "monoMs", "conductorUuid", "reporterUuid"];
 const SHAPES: Readonly<Record<string, readonly string[]>> = {
@@ -62,18 +63,19 @@ const SHAPES: Readonly<Record<string, readonly string[]>> = {
   heartbeat: [...JOB, "seq", "at", "monoMs", "reporterUuid", "proc"],
   end: [...JOB, "at", "reporterUuid", "outcome", "exitCode"],
   stale: [...JOB, "at", "effectiveEndAt", "reason"],
-  watermark: ["v", "event", "watermarkMs"],
+  watermark: ["v", "event", "watermarkMs"], snapshot: ["v", "event", "record"],
+  tombstone: [...JOB, "source", "reporterUuid", "authScope", "regHash", "lastSeq", "state", "outcome", "exitCode", "expiresAt"],
 };
 /** `init-start` may omit `order` (r2 §135, r3 §134): its absence is not a conflict. */
-const OPTIONAL: Readonly<Record<string, readonly string[]>> = { "init-start": ["order"], watermark: [] };
+const OPTIONAL: Readonly<Record<string, readonly string[]>> = { "init-start": ["order"], watermark: [], snapshot: [], tombstone: ["outcome", "exitCode"] };
 const int = (value: unknown, low: number, high: number) =>
   Number.isSafeInteger(value) && (value as number) >= low && (value as number) <= high;
 const pick = <T extends string>(values: readonly T[]) => (value: unknown) => values.some(entry => entry === value);
 const str = (pattern: RegExp) => (value: unknown) => typeof value === "string" && pattern.test(value);
+const record = (value: unknown) => typeof value === "object" && value !== null && !Array.isArray(value);
 const RULES: Readonly<Record<string, (value: unknown) => boolean>> = {
-  scopedKey: str(SCOPED),
-  jobId: str(/^extjob:[0-9a-f]{24}$/), reporterUuid: str(UUID), conductorUuid: str(UUID),
-  reporterKeyId: str(KEY_ID), regHash: str(/^[0-9a-f]{64}$/), at: str(AT),
+  scopedKey: str(SCOPED), jobId: str(/^extjob:[0-9a-f]{24}$/), reporterUuid: str(UUID), conductorUuid: str(UUID),
+  reporterKeyId: str(KEY_ID), regHash: str(/^[0-9a-f]{64}$/), at: str(AT), expiresAt: str(AT),
   monoMs: value => int(value, 0, Number.MAX_SAFE_INTEGER),
   watermarkMs: value => int(value, 0, Number.MAX_SAFE_INTEGER),
   source: pick(["web-queue", "llm-mesh"]), model: pick(QUEUES), label: pick(LABELS), queue: pick(QUEUES),
@@ -82,9 +84,10 @@ const RULES: Readonly<Record<string, (value: unknown) => boolean>> = {
   effectiveEndAt: str(AT),
   order: value => value === undefined || (typeof value === "string" && value.length <= 11 && str(ORDER)(value)),
   authScope: value => value === "webjob.report" || (typeof value === "string" && value.startsWith("webjob.report:")),
-  proc: value => typeof value === "object" && value !== null && Object.keys(value).length === 3 &&
-    typeof (value as ProcessIdentity).bootId === "string" && BOOT_ID.test((value as ProcessIdentity).bootId) &&
-    int((value as ProcessIdentity).pid, 1, 4_194_304) && /^[0-9]{1,20}$/.test(String((value as ProcessIdentity).pidStartTime ?? "")),
+  state: pick([...OUTCOMES, "stale"]), lastSeq: value => int(value, 0, 1_000_000), record,
+  proc: value => record(value) && Object.keys(value as object).length === 3 &&
+    str(BOOT_ID)((value as ProcessIdentity).bootId) && int((value as ProcessIdentity).pid, 1, 4_194_304) &&
+    /^[0-9]{1,20}$/.test(String((value as ProcessIdentity).pidStartTime ?? "")),
 };
 
 /** Closed validation of one serialized event. Never echoes the payload. */
@@ -98,6 +101,8 @@ export function parseWebjobEvent(raw: unknown): { ok: true; event: ExternalJobEv
   if (!keys.every(key => (key === "v" ? event.v === 1 : key === "event" || RULES[key]!(event[key])))) return { ok: false, code: 64 };
   /* Line 1 is a bare watermark: no job identity, so the envelope checks below do not apply. */
   if (event.event === "watermark") return { ok: true, event: event as unknown as ExternalJobEventV1 };
+  /* A snapshot wraps a whole record, so its identity is validated on replay, not here. */
+  if (event.event === "snapshot") return { ok: true, event: event as unknown as ExternalJobEventV1 };
   const scoped = String(event.scopedKey), scope = String(event.authScope ?? "webjob.report");
   if (event.jobId !== jobIdFor(scoped)) return { ok: false, code: 64 };
   if (scope !== "webjob.report" && scope.slice(14) !== scoped.slice(0, 36)) return { ok: false, code: 64 };
@@ -111,11 +116,6 @@ export const jobIdFor = (scopedKey: string) =>
   `extjob:${createHash("sha256").update(scopedKey).digest("hex").slice(0, 24)}`;
 export const mapExitCode = (exitCode: number): ExternalJobOutcome | undefined =>
   int(exitCode, 0, 255) ? BY_EXIT[exitCode] ?? "incomplete" : undefined;
-export const keyInWindow = (key: string, nowMs: number): boolean => {
-  if (!KEY.test(key)) return false;
-  const epoch = Number(key.slice(0, 13));
-  return nowMs - WINDOW_MS <= epoch && epoch <= nowMs + SKEW_MS;
-};
 /** Source-specific `end` rules (r4 §2.2(3)), for live records and tombstones alike. */
 export function validateEndFlags(input: { source: ExternalJobSource; exitCode?: number; outcome?: unknown }): 0 | 64 {
   const mapped = input.exitCode === undefined ? undefined : mapExitCode(input.exitCode);
