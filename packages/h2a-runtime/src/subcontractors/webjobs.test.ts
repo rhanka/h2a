@@ -307,7 +307,8 @@ describe("increment 1: journal commit and durability", () => {
     expect(journalText().split("\n").filter(Boolean).length).toBe(accepted);
   });
 
-  it("should recover a torn tail before the next append", () => {    const ticket = key();
+  it("should recover a torn tail before the next append", () => {
+    const ticket = key();
     expect(commit(enqueue({ key: ticket }), T0).code).toBe(0);
     const intact = journalText();
     writeFileSync(webjobPaths(root).journal, `${intact}{"v":1,"event":"enq`, { mode: 0o600 });
