@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { TrustCliDeps } from "@sentropic/h2a-runtime/conductor-trust";
 import { identityKeyPaths } from "../identity/live.js";
@@ -10,6 +11,10 @@ import { createLocalStore } from "../local-files/store.js";
 import { listPresence, localSessionOwner } from "../local-files/presence.js";
 import { findGrant, isGrantableCapability, readGrants, roleFor, subcontractorPaths, writeHarnessGrant } from "./grants.js";
 import { runSubcontractorOperation, validateReserve, type HarnessAudit } from "./service.js";
+import { runWebjobCli } from "./webjobs-cli.js";
+
+/** The kernel boot id: a web-job's process identity is meaningless without it. */
+const readBootId = (): string => readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
 
 export const SUBCONTRACTOR_USAGE = `Usage: h2a subcontractor <action> [options]
   trust --profile <cli> --workspace <path>
@@ -17,6 +22,7 @@ export const SUBCONTRACTOR_USAGE = `Usage: h2a subcontractor <action> [options]
   seat.read|request|release|apply [--profile <cli> --name <name> --units <n>] [--lease <id>]
   launch --lease <id> --workspace <path> --prompt-file <file>
   audit|audit.workstation [--limit <n>] [--before <cursor>]
+  webjob enqueue|start|heartbeat|end|list [--key <key> --queue <id> --model <id> --label <l> --order <t> --pid <n>]
   For session acts use --reason <text> [--as <own instance>] [--root <path>].
   Owner terminal only:
     grant --as <instance> --capability <id> --expires <iso-time> --owner-key <pem>
@@ -34,6 +40,21 @@ export async function runSubcontractorCli(argv: readonly string[], root: string,
   try {
     if (!argv.length || argv[0] === "--help" || argv[0] === "-h") { streams.stdout.write(SUBCONTRACTOR_USAGE); return 0; }
     const action = argv[0]!;
+    /* The web-job logger is its own seam: it answers with reporting exit codes, not JSON envelopes. */
+    if (action === "webjob") {
+      const env = deps.env ?? process.env;
+      const ownsSession = localSessionOwner(env);
+      return await runWebjobCli({ argv: argv.slice(1), root, streams, deps: { env, nowMs: Date.now(),
+        bootId: readBootId(), resolveSigner: () => {
+          try {
+            const own = listPresence(root, { sweep: false }).filter(ownsSession);
+            const session = own.length === 1 ? own[0] : undefined;
+            if (!session || (env.H2A_INSTANCE?.trim() && session.instance !== env.H2A_INSTANCE.trim())) return undefined;
+            return { instance: session.instance,
+              privateKeyPem: readFileSync(identityKeyPaths(root, session.instance).privateKeyPath, "utf8") };
+          } catch { return undefined; }
+        } } });
+    }
     const { values } = parseArgs({ args: argv.slice(1), options: {
       as: { type: "string" }, root: { type: "string" }, reason: { type: "string" }, profile: { type: "string" },
       workspace: { type: "string" }, key: { type: "string" }, digest: { type: "string" }, name: { type: "string" },

@@ -10,7 +10,7 @@
 // Every fixture is fictitious: keys are generated at run time, nothing is committed.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { generateKeyPairSync } from "node:crypto";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -53,6 +53,8 @@ const deps = overrides => ({
   nowMs: T0,
   bootId: BOOT,
   resolveSigner: () => ({ instance: INSTANCE, privateKeyPem: PRIMARY.privateKey }),
+  // Deterministic process identity for the fixture pid (increment 7 owns the real reader).
+  procIdentity: pid => ({ bootId: BOOT, pid, pidStartTime: "91000" }),
   ...overrides
 });
 
@@ -121,7 +123,7 @@ test("webjob-enrolled-key-door", async t => {
     const forged = signed("enqueue", { kind: "enqueue" }, STRANGER.privateKey);
     assert.equal((await run(ENQUEUE(), { resolveSigned: () => forged })).code, 77);
     assert.notEqual(forged.payload.keyId, deriveWebjobSigner(PRIMARY.publicKey).keyId);
-    assert.equal(readFileSync(webjobPaths(root).journal, "utf8"), "", "a forged request wrote to the journal");
+    assert.equal(existsSync(webjobPaths(root).journal), false, "a forged request reached the journal");
     rmSync(root, { recursive: true, force: true });
   });
 
@@ -146,7 +148,7 @@ test("webjob-stdin-eof-guard", async t => {
     before();
     const r = await run(ENQUEUE(), { stdin: { read: () => Buffer.from("some piped text\n") } });
     assert.equal(r.code, 64);
-    assert.equal(readFileSync(webjobPaths(root).journal, "utf8"), "");
+    assert.equal(existsSync(webjobPaths(root).journal), false, "a piped stdin reached the journal");
     rmSync(root, { recursive: true, force: true });
   });
 
