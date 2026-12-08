@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
   MAX_EVENT_BYTES,
+  PER_JOB_TERMINAL_RESERVE_BYTES,
   STALE_QUEUE_MS,
   STALE_RUN_MS,
   commitWebjob,
@@ -25,6 +26,7 @@ import {
   serializeWebjobEvent,
   validateEndFlags,
   webjobPaths,
+  type ExternalJobEventV1,
   type ProcessIdentity,
   type WebjobMutation,
 } from "./webjobs.js";
@@ -69,6 +71,32 @@ function enqueue(overrides: Partial<WebjobMutation> = {}): WebjobMutation {
 /* The commit stamps the logical fixture instant, never the runner's wall clock. */
 const commit = (mutation: WebjobMutation, nowMs: number) =>
   commitWebjob(root, mutation, { nowMs, clockMs: nowMs, bootId: BOOT });
+
+/*
+ * QA-2 max-bound fixture: §2.1 maximum for every field, every optional field
+ * populated, and a 64-byte `bootId` (the bound's upper end). Serializing these
+ * is how the suite proves the structural ceiling without transcribing it.
+ * A scoped `authScope` must name the scopedKey's own reporter (§2.2), so the
+ * maximum-length scope here is `webjob.report:` + REPORTER, not + CONDUCTOR.
+ */
+const MAX_BOOT = "!".repeat(64);
+const MAX_PROC: ProcessIdentity = { bootId: MAX_BOOT, pid: 4_194_304, pidStartTime: "9".repeat(20) };
+const MAX_SCOPED = scoped(REPORTER, key()), MAX_JOB = jobIdFor(MAX_SCOPED), MAX_AT = at(T0);
+const MAX_REG = {
+  v: 1 as const, scopedKey: MAX_SCOPED, jobId: MAX_JOB, regHash: "f".repeat(64), at: MAX_AT, monoMs: T0,
+  conductorUuid: CONDUCTOR, reporterUuid: REPORTER, reporterKeyId: "k".repeat(64),
+  authScope: `webjob.report:${REPORTER}` as const, model: "chatgpt-6.2-xhigh" as const,
+  label: "chatgpt-review" as const, order: "999999.9999", proc: MAX_PROC,
+};
+const MAX_FIXTURES: Readonly<Record<ExternalJobEventV1["event"], ExternalJobEventV1>> = {
+  watermark: { v: 1, event: "watermark", watermarkMs: Number.MAX_SAFE_INTEGER },
+  enqueue: { ...MAX_REG, event: "enqueue", source: "web-queue", queue: "chatgpt-6.2-xhigh" },
+  "init-start": { ...MAX_REG, event: "init-start", source: "llm-mesh" },
+  start: { v: 1, event: "start", scopedKey: MAX_SCOPED, jobId: MAX_JOB, at: MAX_AT, monoMs: T0, reporterUuid: REPORTER, proc: MAX_PROC },
+  heartbeat: { v: 1, event: "heartbeat", scopedKey: MAX_SCOPED, jobId: MAX_JOB, seq: 1_000_000, at: MAX_AT, monoMs: T0, reporterUuid: REPORTER, proc: MAX_PROC },
+  end: { v: 1, event: "end", scopedKey: MAX_SCOPED, jobId: MAX_JOB, at: MAX_AT, reporterUuid: REPORTER, outcome: "no-browser", exitCode: 255 },
+  stale: { v: 1, event: "stale", scopedKey: MAX_SCOPED, jobId: MAX_JOB, at: MAX_AT, effectiveEndAt: MAX_AT, reason: "silence-timeout" },
+};
 
 /* The fixture process never exists here, so read-side sweeps pin their own oracle. */
 const alive = { bootId: BOOT, isAlive: () => true };
@@ -120,19 +148,56 @@ describe("increment 1: closed schema and zero-echo rejection", () => {
 
 describe("increment 1: the 1536-byte line ceiling", () => {
   /*
-   * r4 §2.4.2 also fixes nine per-variant literal ceilings. Only `watermark` (59 B)
-   * reproduces from the r3 §2.1 bounds; the others do not, so pinning them here
-   * would assert a false claim. The suite pins the hard ceiling instead and
-   * leaves the table to the architect (QUESTION ARCHITECTE QA-2).
+   * QA-2 replaces the nine hand-summed prose literals of r4 §2.4.2 with a
+   * programmatic bound: one max-bound §2.1 fixture per ExternalJobEventV1
+   * variant, each serialized with its trailing newline. The ceiling under test
+   * is MAX_EVENT_BYTES, never a transcribed byte count.
    */
+  it("should serialize every declared variant under the ceiling", () => {
+    for (const [variant, event] of Object.entries(MAX_FIXTURES)) {
+      const serialized = serializeWebjobEvent(event);
+      expect(serialized.ok).toBe(true);
+      expect(Buffer.byteLength(`${JSON.stringify(event)}\n`, "utf8")).toBeLessThanOrEqual(MAX_EVENT_BYTES);
+      expect(variant).toBe(event.event);
+    }
+    /*
+     * Increment 1 declares 7 of the 9 ExternalJobEventV1 variants; `snapshot` and
+     * `tombstone` arrive with compaction (increment 4) and extend this record.
+     */
+    expect(Object.keys(MAX_FIXTURES)).toHaveLength(7);
+  });
+
+  it("should fit `end` and `stale` inside the 512-byte terminal reserve", () => {
+    for (const variant of ["end", "stale"] as const) {
+      const bytes = Buffer.byteLength(`${JSON.stringify(MAX_FIXTURES[variant])}\n`, "utf8");
+      expect(bytes).toBeLessThanOrEqual(PER_JOB_TERMINAL_RESERVE_BYTES);
+      expect(PER_JOB_TERMINAL_RESERVE_BYTES).toBe(512);
+    }
+  });
+
   it("should reject any line above 1536 UTF-8 bytes before any write", () => {
     expect(MAX_EVENT_BYTES).toBe(1_536);
     expect(serializeWebjobEvent({ v: 1, event: "watermark", watermarkMs: T0 }).ok).toBe(true);
     expect(commit(enqueue(), T0).code).toBe(0);
     const before = journalText();
     const oversized = { ...enqueue({ key: key() }), pad: "x".repeat(MAX_EVENT_BYTES) };
-    expect(serializeWebjobEvent(oversized).ok).toBe(false);
+    expect(serializeWebjobEvent(oversized)).toEqual({ ok: false, code: 64 });
     expect(journalText()).toBe(before);
+  });
+});
+
+describe("increment 1: the bootId bound (QA-2 §2.1)", () => {
+  it("should accept 1..64 visible ASCII bytes and reject the rest", () => {
+    const scopedKey = scoped(REPORTER, key()), jobId = jobIdFor(scopedKey);
+    expect(scopedKey).toBe(MAX_SCOPED);
+    for (const bootId of ["1", BOOT, "b".repeat(64), "!~", "x".repeat(63)]) {
+      const event = { v: 1, event: "start", scopedKey, jobId, at: at(T0), monoMs: T0, reporterUuid: REPORTER,
+        proc: { bootId, pid: 4_194_304, pidStartTime: "1" } };
+      expect(serializeWebjobEvent(event).ok).toBe(true);
+    }
+    for (const bootId of ["", "x".repeat(65), "boot\tid", "boot\nid", "bøøt", "boot id"]) {
+      expect(commit(enqueue({ proc: { ...PROC, bootId } }), T0).code).toBe(64);
+    }
   });
 });
 

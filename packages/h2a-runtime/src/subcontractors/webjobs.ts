@@ -4,12 +4,12 @@
  * r4 §2.2). Folding is pure: a stale state is DERIVED on every read and never
  * written back, so a pane refresh mutates nothing.
  */
-import { appendLine, createJournal, parseJournal, readJournal, recoverTail, webjobPaths } from "./webjobs-journal.js";
-import { jobIdFor, keyInWindow, mapExitCode, mutationEvent, parseWebjobEvent, registerHash, scopedKeyFor, serializeStale, serializeWebjobEvent } from "./webjobs-schema.js";
+import { appendLine, createJournal, mutationEvent, parseJournal, readJournal, recoverTail, registerHash, scopedKeyFor, webjobPaths } from "./webjobs-journal.js";
+import { jobIdFor, keyInWindow, mapExitCode, parseWebjobEvent, serializeStale, serializeWebjobEvent } from "./webjobs-schema.js";
 import type { ExternalJobRecord, ExternalJobState, ProcessIdentity, StaleReason, WebjobCode, WebjobMutation } from "./webjobs-schema.js";
 
 export * from "./webjobs-schema.js";
-export { appendLine, createJournal, parseJournal, readJournal, recoverTail, webjobPaths } from "./webjobs-journal.js";
+export { appendLine, createJournal, mutationEvent, parseJournal, readJournal, recoverTail, registerHash, scopedKeyFor, webjobPaths } from "./webjobs-journal.js";
 export const STALE_RUN_MS = 30 * 60_000, STALE_QUEUE_MS = 2 * 3_600_000;
 export const PANE_RETENTION_MS = 30 * 60_000, PANE_TERMINAL_ROWS = 8;
 
