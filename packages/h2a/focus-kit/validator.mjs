@@ -1237,10 +1237,37 @@ var DIAGRAM_INTENT_NAMESPACE = "sentropic:diagram-intent";
 var DIAGRAM_INTENT_CONTRACT = "engram-diagram-intents-1";
 var REPO_KEY_RE = /^[a-z0-9._-]+(?:\/[a-z0-9._-]+)?$/;
 var PAYLOAD_KEYS = /* @__PURE__ */ new Set(["contract", "purpose", "justification", "subjectRepos"]);
+var ARCHI2_REFUSED_ENTITY_TYPES = [
+  "application-event",
+  "application-function",
+  "application-interaction",
+  "application-process",
+  "application-service",
+  "business-event",
+  "business-function",
+  "business-interaction",
+  "business-process",
+  "business-service",
+  "capability",
+  "course-of-action",
+  "implementation-event",
+  "technology-event",
+  "technology-function",
+  "technology-interaction",
+  "technology-process",
+  "technology-service",
+  "value-stream",
+  "work-package"
+];
+var REFUSED_ENTITY_TYPES = { "archimate@2": ARCHI2_REFUSED_ENTITY_TYPES, "generic@2": [] };
+var REFUSED_RELATION_TYPES = /* @__PURE__ */ new Set(["triggering", "stepflow", "invokes", "triggers", "flow-sequence"]);
+var ARCHI_VIEW_EXTRA_ENTITY_TYPES = /* @__PURE__ */ new Set(["generic@2:legend", "generic@2:legend-key"]);
+var ARCHI_VIEW_PROFILES = ["archimate@2", "archi@2"];
+var pointerSegment = (segment) => `["${segment.replace(/~/g, "~0").replace(/\//g, "~1").replace(/"/g, '\\"')}"]`;
 var DIAGRAM_INTENTS = {
-  "architecture-components": { kind: "architecture", viewKind: "component", allowedProfiles: ["archi@2", "generic@2"] },
-  "architecture-mixed-erd": { kind: "architecture", viewKind: "component", allowedProfiles: ["archi@2", "erd@1", "archi2-erd-bridge@1", "generic@2"] },
-  "architecture-deployment": { kind: "architecture", viewKind: "deployment", allowedProfiles: ["archi@2", "generic@2"] },
+  "architecture-components": { kind: "architecture", viewKind: "component", allowedProfiles: ["archi@2", "archimate@2"] },
+  "architecture-mixed-erd": { kind: "architecture", viewKind: "component", allowedProfiles: ["archi@2", "archimate@2", "erd@1", "archi2-erd-bridge@1"] },
+  "architecture-deployment": { kind: "architecture", viewKind: "deployment", allowedProfiles: ["archi@2", "archimate@2"] },
   "process-flow": { kind: "non-architecture", viewKind: null, allowedProfiles: ["process@1", "bpmn@2"] },
   "actor-sequence": { kind: "non-architecture", viewKind: null, allowedProfiles: ["sequence@1"] },
   "state-lifecycle": { kind: "non-architecture", viewKind: null, allowedProfiles: ["state@1"] },
@@ -1261,7 +1288,38 @@ var hasDisallowedSceneProfile = (scene, allowed) => {
   if (refs.length === 0 || refs.some((p) => typeof p !== "string" || !allowed.includes(p))) return true;
   return recordBags(scene).some((bag) => isObj(bag) && Object.values(bag).some((r) => !isObj(r) || typeof r.profile !== "string" || !allowed.includes(r.profile)));
 };
+var hasTypedArchiSceneProfile = (scene) => {
+  const refs = Array.isArray(scene.profileRefs) ? scene.profileRefs : [];
+  if (!ARCHI_VIEW_PROFILES.some((p) => refs.includes(p))) return false;
+  const refused = (r) => !isObj(r) || typeof r.profile !== "string" || typeof r.type !== "string" || !ARCHI_VIEW_PROFILES.includes(r.profile) && !ARCHI_VIEW_EXTRA_ENTITY_TYPES.has(`${r.profile}:${r.type}`);
+  return !recordBags(scene).some((bag) => isObj(bag) && Object.values(bag).some(refused));
+};
 var hasArchi2Records = (section) => isObj(section.scene) && (Array.isArray(section.scene.profileRefs) && section.scene.profileRefs.includes("archi@2") || recordBags(section.scene).some((bag) => isObj(bag) && Object.values(bag).some((r) => isObj(r) && r.profile === "archi@2")));
+var SERVICE_TYPE_RE = /^(application|technology|business)-service$/;
+var stepBoxMessage = (label, type) => `"${label}" is a step/behaviour element ("${type}"), not a component. An architecture diagram shows components only: put the step on an arrow, or move it to a process diagram (intent purpose "process-flow").` + (SERVICE_TYPE_RE.test(type) ? ` A service is behaviour: use ${type.replace(/-service$/, "-component")} or ${type.replace(/-service$/, "-interface")} for the component that offers it.` : "");
+var stepBoxIssuesIn = (scene, path) => {
+  const out = [];
+  const bags = [["entities", scene.entities], ["relations", scene.relations]];
+  for (const [bagName, bag] of bags) {
+    if (!isObj(bag)) continue;
+    const refused = bagName === "entities" ? REFUSED_ENTITY_TYPES : null;
+    for (const [id, record2] of Object.entries(bag)) {
+      if (!isObj(record2) || typeof record2.profile !== "string" || typeof record2.type !== "string") continue;
+      const isStepBox = refused !== null && (refused[record2.profile] ?? []).includes(record2.type);
+      const isStepEdge = refused === null && REFUSED_RELATION_TYPES.has(record2.type.toLowerCase());
+      if (!isStepBox && !isStepEdge) continue;
+      const attributes = isObj(record2.attributes) ? record2.attributes : {};
+      const nameAttr = isObj(attributes.name) ? attributes.name.value : void 0;
+      out.push({
+        path: `${path}.scene.${bagName}${pointerSegment(id)}`,
+        code: isStepBox ? "archi2-foreign-record-disallowed" : "archi2-edge-class-disallowed",
+        message: stepBoxMessage(typeof nameAttr === "string" ? nameAttr : id, record2.type),
+        subjectRef: id
+      });
+    }
+  }
+  return out.sort((a, b) => a.path === b.path ? a.code.localeCompare(b.code) : a.path.localeCompare(b.path));
+};
 var validateDiagramIntent = (section, path, options = {}) => {
   const req = options.requireIntent ?? true;
   let raw = null;
@@ -1294,11 +1352,11 @@ var validateDiagramIntent = (section, path, options = {}) => {
   if (subjectRepos !== void 0 && (!Array.isArray(subjectRepos) || subjectRepos.some((r) => typeof r !== "string" || r.normalize("NFC") !== r || r.length > 80 || !REPO_KEY_RE.test(r)))) return fail2(intentPath, "Invalid subjectRepos in diagram intent.");
   const spec = DIAGRAM_INTENTS[purpose];
   if (spec.kind === "architecture") {
-    if (!isObj(section.scene)) return fail2(path, `Architecture intent "${purpose}" requires an embedded archi@2 scene.`);
-    const refs = Array.isArray(section.scene.profileRefs) ? section.scene.profileRefs : [];
-    const hasArchiEntity = isObj(section.scene.entities) && Object.values(section.scene.entities).some((r) => isObj(r) && r.profile === "archi@2");
-    if (!refs.includes("archi@2") || !hasArchiEntity || hasDisallowedSceneProfile(section.scene, spec.allowedProfiles)) {
-      return fail2(`${path}.scene`, `Architecture intent "${purpose}" requires archi@2 and forbids disallowed profiles.`);
+    if (!isObj(section.scene)) return fail2(path, `Architecture intent "${purpose}" requires an embedded scene.`);
+    const stepBoxIssues = stepBoxIssuesIn(section.scene, path);
+    if (stepBoxIssues.length > 0) return { ok: false, issues: stepBoxIssues };
+    if (!hasTypedArchiSceneProfile(section.scene)) {
+      return fail2(`${path}.scene`, `Architecture intent "${purpose}" requires a typed architecture profile (archimate@2 or archi@2) and forbids disallowed profiles.`);
     }
   } else if (isObj(section.scene)) {
     if (hasDisallowedSceneProfile(section.scene, spec.allowedProfiles) || hasArchi2Records(section)) {
