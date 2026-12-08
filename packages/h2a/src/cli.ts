@@ -442,6 +442,15 @@ export interface H2ACliOptions {
   readonly env?: NodeJS.ProcessEnv;
   /** Terminal facts for owner-only verbs (default: process.stdin/stdout isTTY). */
   readonly ttys?: { readonly stdin: boolean; readonly stdout: boolean };
+  /**
+   * The CLI entry the detached `remote __runner-worker` re-executes.
+   *
+   * NEVER `process.argv[1]`: inside a test that value is the TEST FILE, so a
+   * worker spawned from it re-runs the suite that spawned it, forever. The
+   * production default resolves the CLI next to this module; this option is how
+   * a test that drives `runCli` in-process names the real entry.
+   */
+  readonly runnerWorkerEntry?: string;
   /** Machine identity seam for subcontractor CLI fixtures. */
   readonly subcontractorMachineId?: string;
 }
@@ -8946,7 +8955,14 @@ export function runCli(
         // `productionUpWiring` and the runner need a DEFINITE environment: a
         // runner that fell back to `process.env` here would read the tier and the
         // keyring from a process the CLI was explicitly told not to consult.
-        const cliRunnerOptions = { root: cliRoot, configDir: cliConfigDir, env: cliEnv };
+        const cliRunnerOptions = {
+          root: cliRoot,
+          configDir: cliConfigDir,
+          env: cliEnv,
+          ...(options?.runnerWorkerEntry !== undefined
+            ? { runnerWorkerEntry: options.runnerWorkerEntry }
+            : {})
+        };
         // The `startRunner` seam runs inside `runRemoteControlVerb` and stores
         // the worker's promise here, so the slot must exist first. It is a boxed
         // slot rather than a bare `let`: a `let` whose only assignment happens
