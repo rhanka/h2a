@@ -172,6 +172,7 @@ export {
   remoteControlKillFlagFile,
   setRemoteControlKillFlag,
   readRemoteControlKillFlag,
+  clearRemoteControlKillFlag,
   remoteControlDurableKill,
   RemoteControlKillNotDurable,
   runRemoteControlVerb,

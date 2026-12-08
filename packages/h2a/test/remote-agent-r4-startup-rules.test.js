@@ -13,6 +13,7 @@ import {
   readRemoteControlKillFlag,
   readRunnerAuthority,
   readShareAllowlist,
+  runRemoteControlVerb,
   resolveRemoteUpPaths,
   resolveRunnerLockPath,
   resolveShareMode,
@@ -296,6 +297,62 @@ test("up compares the configured tier with the pinned enrolment before the keyri
       true,
       "the configured tier is the enrolled one"
     );
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("only an interactive reactivation lifts a kill, and nothing else does", () => {
+  const fx = makeFixture();
+  try {
+    setRemoteControlKillFlag(fx.root);
+    assert.equal(readRemoteControlKillFlag(fx.root).kill, true);
+
+    // Starting again, reconnecting or a fresh authority never clears it.
+    const runner = createRemoteUpRunner({ ...fx.options, connector: { connect: () => ({ close: () => undefined }) } });
+    assert.deepEqual(runner.start(), { ok: false, reason: "killed" });
+    assert.equal(readRemoteControlKillFlag(fx.root).kill, true);
+
+    // Reactivation is a gated verb: no TTY, or no typed confirmation, refuses
+    // BEFORE the flag is touched.
+    for (const attempt of [
+      { isInteractive: false, confirm: "reactivate" },
+      { isInteractive: true },
+      { isInteractive: true, confirm: "kill" }
+    ]) {
+      const refused = runRemoteControlVerb("reactivate", {
+        root: fx.root,
+        configDir: fx.configDir,
+        env: { ...fx.env },
+        ...attempt
+      });
+      assert.equal(refused.ok, false, `${JSON.stringify(attempt)} is not an interactive reactivation`);
+      assert.equal(refused.ok === false && refused.reason, "terminal-gate");
+      assert.equal(readRemoteControlKillFlag(fx.root).kill, true, "the flag survives a refused reactivation");
+    }
+
+    // The confirmed interactive reactivation is the one path that lifts it, and
+    // it reports that it did.
+    const lifted = runRemoteControlVerb("reactivate", {
+      root: fx.root,
+      configDir: fx.configDir,
+      env: { ...fx.env },
+      isInteractive: true,
+      confirm: "reactivate"
+    });
+    assert.equal(lifted.ok, true);
+    assert.equal(lifted.ok === true && lifted.killCleared, true);
+    assert.equal(readRemoteControlKillFlag(fx.root).kill, false);
+
+    // A second reactivation is honest about there being nothing to lift.
+    const again = runRemoteControlVerb("reactivate", {
+      root: fx.root,
+      configDir: fx.configDir,
+      env: { ...fx.env },
+      isInteractive: true,
+      confirm: "reactivate"
+    });
+    assert.equal(again.ok === true && again.killCleared, false);
   } finally {
     rmSync(fx.base, { recursive: true, force: true });
   }
