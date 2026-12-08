@@ -33,6 +33,11 @@
       "syntax": "mermaid",
       "source": "The embedded scene is authoritative.",
       "alt": "Les quatre zones du jardin se répondent en colonnes.",
+      "diagramIntent": {
+        "contract": "engram-diagram-intents-1",
+        "justification": "Composants et zones du jardin qui illustrent l'écosystème présenté par le dossier.",
+        "purpose": "architecture-components"
+      },
       "scene": {
         "documentId": "document:garden",
         "schemaVersion": {

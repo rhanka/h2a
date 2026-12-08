@@ -5,7 +5,12 @@
     "targetRef": "focus-test",
     "alt": "Three step process flow",
     "syntax": "mermaid",
-    "source": "flowchart LR\na[\"Intake\"]\nb[\"Review\"]\nc[\"Publish\"]\na -->|Open| b\nb -->|Ship| c"
+    "source": "flowchart LR\na[\"Intake\"]\nb[\"Review\"]\nc[\"Publish\"]\na -->|Open| b\nb -->|Ship| c",
+    "diagramIntent": {
+      "contract": "engram-diagram-intents-1",
+      "justification": "Trois étapes séquentielles du flux métier.",
+      "purpose": "process-flow"
+    }
   },
   {
     "id": "erd-diagram",
@@ -13,7 +18,12 @@
     "targetRef": "focus-test",
     "alt": "Multi-entity customer order ERD",
     "syntax": "mermaid",
-    "source": "erDiagram\ncustomer {\n  uuid id PK\n  string email\n}\norder {\n  uuid id PK\n  uuid customer_id FK\n  string status\n}\nitem {\n  uuid id PK\n  uuid order_id FK\n  int qty\n}\ncustomer ||--o{ order : \"places\"\norder ||--|{ item : \"contains\""
+    "source": "erDiagram\ncustomer {\n  uuid id PK\n  string email\n}\norder {\n  uuid id PK\n  uuid customer_id FK\n  string status\n}\nitem {\n  uuid id PK\n  uuid order_id FK\n  int qty\n}\ncustomer ||--o{ order : \"places\"\norder ||--|{ item : \"contains\"",
+    "diagramIntent": {
+      "contract": "engram-diagram-intents-1",
+      "justification": "Modèle de données des commandes et des items.",
+      "purpose": "data-model"
+    }
   },
   {
     "id": "arch-diagram",
@@ -105,7 +115,7 @@
         "entity:auth": {
           "id": "entity:auth",
           "profile": "archimate@2",
-          "type": "application-service",
+          "type": "application-component",
           "attributes": {
             "name": {
               "kind": "text",
@@ -117,7 +127,7 @@
             },
             "aspect": {
               "kind": "enum",
-              "value": "behaviour"
+              "value": "active"
             }
           }
         },
@@ -309,6 +319,11 @@
           "source": "{\"vocabulary\":\"ds-layout-hints@2\",\"mode\":\"stage-columns\",\"grids\":{\"root\":{\"stage_columns\":[\"poste\",\"plateforme\",\"identite\",\"donnees\"],\"transverse_bands\":[{\"id\":\"tier\",\"items\":[\"entity:poste\",\"entity:plateforme\",\"entity:identite\",\"entity:donnees\"]}],\"cells\":{\"entity:poste\":{\"column\":\"poste\"},\"entity:plateforme\":{\"column\":\"plateforme\"},\"entity:identite\":{\"column\":\"identite\"},\"entity:donnees\":{\"column\":\"donnees\"}}}}}"
         }
       ]
+    },
+    "diagramIntent": {
+      "contract": "engram-diagram-intents-1",
+      "justification": "Composants applicatifs en couches du poste aux données.",
+      "purpose": "architecture-components"
     }
   },
   {
@@ -326,95 +341,143 @@
       },
       "revision": 0,
       "profileRefs": [
-        "generic@2"
+        "archimate@2"
       ],
       "typeDefinitions": {},
       "entities": {
         "entity:poste": {
           "id": "entity:poste",
-          "profile": "generic@2",
-          "type": "container",
+          "profile": "archimate@2",
+          "type": "grouping",
           "attributes": {
             "name": {
               "kind": "text",
               "value": "Poste"
+            },
+            "aspect": {
+              "kind": "enum",
+              "value": "composite"
             }
           }
         },
         "entity:nav": {
           "id": "entity:nav",
-          "profile": "generic@2",
+          "profile": "archimate@2",
           "type": "node",
           "attributes": {
             "name": {
               "kind": "text",
               "value": "Navigateur"
+            },
+            "layer": {
+              "kind": "enum",
+              "value": "technology"
+            },
+            "aspect": {
+              "kind": "enum",
+              "value": "active"
             }
           }
         },
         "entity:plateforme": {
           "id": "entity:plateforme",
-          "profile": "generic@2",
-          "type": "container",
+          "profile": "archimate@2",
+          "type": "grouping",
           "attributes": {
             "name": {
               "kind": "text",
               "value": "Plateforme"
+            },
+            "aspect": {
+              "kind": "enum",
+              "value": "composite"
             }
           }
         },
         "entity:api": {
           "id": "entity:api",
-          "profile": "generic@2",
+          "profile": "archimate@2",
           "type": "node",
           "attributes": {
             "name": {
               "kind": "text",
               "value": "Passerelle"
+            },
+            "layer": {
+              "kind": "enum",
+              "value": "technology"
+            },
+            "aspect": {
+              "kind": "enum",
+              "value": "active"
             }
           }
         },
         "entity:auth": {
           "id": "entity:auth",
-          "profile": "generic@2",
+          "profile": "archimate@2",
           "type": "node",
           "attributes": {
             "name": {
               "kind": "text",
               "value": "Session"
+            },
+            "layer": {
+              "kind": "enum",
+              "value": "technology"
+            },
+            "aspect": {
+              "kind": "enum",
+              "value": "active"
             }
           }
         },
         "entity:identite": {
           "id": "entity:identite",
-          "profile": "generic@2",
-          "type": "container",
+          "profile": "archimate@2",
+          "type": "grouping",
           "attributes": {
             "name": {
               "kind": "text",
               "value": "Identité"
+            },
+            "aspect": {
+              "kind": "enum",
+              "value": "composite"
             }
           }
         },
         "entity:donnees": {
           "id": "entity:donnees",
-          "profile": "generic@2",
-          "type": "container",
+          "profile": "archimate@2",
+          "type": "grouping",
           "attributes": {
             "name": {
               "kind": "text",
               "value": "Données"
+            },
+            "aspect": {
+              "kind": "enum",
+              "value": "composite"
             }
           }
         },
         "entity:store": {
           "id": "entity:store",
-          "profile": "generic@2",
+          "profile": "archimate@2",
           "type": "node",
           "attributes": {
             "name": {
               "kind": "text",
               "value": "Dossiers"
+            },
+            "layer": {
+              "kind": "enum",
+              "value": "technology"
+            },
+            "aspect": {
+              "kind": "enum",
+              "value": "active"
             }
           }
         }
@@ -422,8 +485,8 @@
       "relations": {
         "relation:g1": {
           "id": "relation:g1",
-          "profile": "generic@2",
-          "type": "contains",
+          "profile": "archimate@2",
+          "type": "groupingContainment",
           "endpoints": [
             {
               "role": "parent",
@@ -438,8 +501,8 @@
         },
         "relation:g2": {
           "id": "relation:g2",
-          "profile": "generic@2",
-          "type": "contains",
+          "profile": "archimate@2",
+          "type": "groupingContainment",
           "endpoints": [
             {
               "role": "parent",
@@ -454,8 +517,8 @@
         },
         "relation:g3": {
           "id": "relation:g3",
-          "profile": "generic@2",
-          "type": "contains",
+          "profile": "archimate@2",
+          "type": "groupingContainment",
           "endpoints": [
             {
               "role": "parent",
@@ -470,8 +533,8 @@
         },
         "relation:g4": {
           "id": "relation:g4",
-          "profile": "generic@2",
-          "type": "contains",
+          "profile": "archimate@2",
+          "type": "groupingContainment",
           "endpoints": [
             {
               "role": "parent",
@@ -486,8 +549,8 @@
         },
         "relation:s1": {
           "id": "relation:s1",
-          "profile": "generic@2",
-          "type": "link",
+          "profile": "archimate@2",
+          "type": "association",
           "endpoints": [
             {
               "role": "source",
@@ -498,17 +561,12 @@
               "target": "entity:nav"
             }
           ],
-          "attributes": {
-            "label": {
-              "kind": "text",
-              "value": "sert"
-            }
-          }
+          "attributes": {}
         },
         "relation:a1": {
           "id": "relation:a1",
-          "profile": "generic@2",
-          "type": "link",
+          "profile": "archimate@2",
+          "type": "association",
           "endpoints": [
             {
               "role": "source",
@@ -519,17 +577,12 @@
               "target": "entity:store"
             }
           ],
-          "attributes": {
-            "label": {
-              "kind": "text",
-              "value": "lit"
-            }
-          }
+          "attributes": {}
         },
         "relation:s3": {
           "id": "relation:s3",
-          "profile": "generic@2",
-          "type": "link",
+          "profile": "archimate@2",
+          "type": "association",
           "endpoints": [
             {
               "role": "source",
@@ -540,12 +593,7 @@
               "target": "entity:api"
             }
           ],
-          "attributes": {
-            "label": {
-              "kind": "text",
-              "value": "valide"
-            }
-          }
+          "attributes": {}
         }
       },
       "ports": {},
@@ -572,6 +620,11 @@
           "source": "{\"vocabulary\":\"ds-layout-hints@2\",\"mode\":\"stage-columns\",\"grids\":{\"root\":{\"stage_columns\":[\"poste\",\"plateforme\",\"identite\",\"donnees\"],\"transverse_bands\":[{\"id\":\"tier\",\"items\":[\"entity:poste\",\"entity:plateforme\",\"entity:identite\",\"entity:donnees\"]}],\"cells\":{\"entity:poste\":{\"column\":\"poste\"},\"entity:plateforme\":{\"column\":\"plateforme\"},\"entity:identite\":{\"column\":\"identite\"},\"entity:donnees\":{\"column\":\"donnees\"}}}}}"
         }
       ]
+    },
+    "diagramIntent": {
+      "contract": "engram-diagram-intents-1",
+      "justification": "Composants génériques repliables du poste aux données.",
+      "purpose": "architecture-components"
     }
   }
 ]

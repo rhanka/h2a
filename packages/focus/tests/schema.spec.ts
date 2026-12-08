@@ -79,7 +79,7 @@ describe('evidence schema version boundary', () => {
     expect(createHash('sha256').update(readFileSync(new URL('../schemas/decision-dossier-document.v2.0.schema.json', import.meta.url))).digest('hex'))
       .toBe('1a8059e5264785cd15c74b7fcfc04cbe42c575203b4232af43819e094846f5a9');
     expect(createHash('sha256').update(readFileSync(new URL('../schemas/decision-dossier-document.v1.schema.json', import.meta.url))).digest('hex'))
-      .toBe('ce666588e36f1387818f1be6a2dd0f9b1285d6c1f7a18b695228eea8e2df2a16');
+      .toBe('89ae3950d02fd1b77585ba428c5fc500eb1663f802eef61bca7621d76c07c598');
   });
   it('should reject new evidence through the frozen old validator rather than dropping it', async () => {
     const old = await import('./fixtures/validator.v1.mjs');
@@ -130,9 +130,25 @@ const allFamiliesFixture = (): DecisionDossierDocument => ({
       kind: "diagram",
       id: "s-diagram",
       targetRef: "s-diagram",
-      syntax: "plantuml",
-      source: "@startuml\nA -> B\n@enduml",
+      syntax: "mermaid",
+      source: 'flowchart LR\n  a --> b',
       alt: "A to B.",
+      diagramIntent: { contract: "engram-diagram-intents-1", justification: "Envoi de A vers B décrit par le diagramme de parité des familles.", purpose: "process-flow" },
+      scene: {
+        documentId: "document:s-diagram",
+        schemaVersion: { major: 1, minor: 1 },
+        revision: 0,
+        profileRefs: ["process@1"],
+        entities: {
+          "entity:a": { id: "entity:a", profile: "process@1", type: "step", attributes: { name: { kind: "text", value: "A" } } },
+          "entity:b": { id: "entity:b", profile: "process@1", type: "step", attributes: { name: { kind: "text", value: "B" } } },
+        },
+        relations: {},
+        ports: {},
+        typeDefinitions: {},
+        resources: {},
+        extensions: [],
+      },
     },
     {
       kind: "question",
@@ -254,10 +270,13 @@ describe("schema accepts the actual model (R4-AC03)", () => {
     const doc = clone(allFamiliesFixture());
     const diagram = doc.sections.find(s => s.kind === "diagram")!;
     const scene = require("./diagram-core-generic.fixture.json");
+    // R6: a generic@1 landscape cannot claim the process purpose declared by this fixture, so the
+    // gate refuses it as an architecture figure drawn under a non-architecture intent. The same
+    // scene under the architecture purpose is refused too (no archi@2 record), so there is no
+    // positive round-trip to assert here: the accepted opaque scene is covered by the two
+    // fixtures of "every fixture validates and round-trips unchanged".
     Object.assign(diagram, { scene });
-    const result = validateDecisionDossierDocument(doc);
-    expect(result.ok).toBe(true);
-    if (result.ok) expect(result.value).toEqual(doc);
+    expect(validateDecisionDossierDocument(doc)).toMatchObject({ ok: false, issues: [{ code: "archi_intent_invalid" }] });
     for (const invalid of [null, [], "document", 42]) {
       Object.assign(diagram, { scene: invalid });
       expect(validateDecisionDossierDocument(doc).ok).toBe(false);
@@ -501,7 +520,7 @@ describe("published JSON Schema parity with the TS validator (rev352-F3)", () =>
     });
     checkClosedObjectDef(doc, "outcomeNode", ["kind", "id", "targetRef", "modality", "statement"], ["kind", "id", "targetRef", "modality", "statement", "questionId"]);
     checkClosedObjectDef(doc, "amendmentTraceNode", ["kind", "id", "targetRef", "steps"], ["kind", "id", "targetRef", "steps"]);
-    checkClosedObjectDef(doc, "diagramNode", ["kind", "id", "targetRef", "alt"], ["kind", "id", "targetRef", "syntax", "source", "alt", "scene", "sourceRef", "renderComponent"]);
+    checkClosedObjectDef(doc, "diagramNode", ["kind", "id", "targetRef", "alt"], ["kind", "id", "targetRef", "syntax", "source", "alt", "scene", "sourceRef", "renderComponent", "diagramIntent"]);
     checkClosedObjectDef(doc, "interaction", ["name", "targetRef", "label", "enabled"], ["name", "targetRef", "label", "enabled"]);
     expect(propsOf(doc, "interaction")["enabled"]).toEqual({ const: false });
     checkClosedObjectDef(doc, "comprehensionEvidence", ["subject", "dossierHash"], ["subject", "dossierHash", "signature"]);
@@ -727,7 +746,7 @@ describe("1.1.0 / 2.1.0 diagram reference mode, inputs[] and completionCriterion
     expect(validateDecisionDossierDocument(v2Doc).ok).toBe(true);
   });
 
-  it("A2: reference diagram (sourceRef + renderComponent, without syntax/source/scene) validates on v1.1", () => {
+  it("A2: reference diagram (sourceRef + renderComponent, without syntax/source/scene) fits the v1.1 schema but R6 refuses it", () => {
     for (const sourceRef of ["engram:roadmap-layout-engine-gantt", "ENGRAM:x", "Engram:x"]) {
       const doc = clone(allFamiliesFixture()) as { sections: Array<Record<string, unknown>> };
       const idx = doc.sections.findIndex((s) => s.kind === "diagram");
@@ -740,13 +759,12 @@ describe("1.1.0 / 2.1.0 diagram reference mode, inputs[] and completionCriterion
         renderComponent: "GanttChart",
       };
       expect(ajvV1(doc), JSON.stringify(ajvV1.errors)).toBe(true);
-      const res = validateDecisionDossierDocument(doc);
-      expect(res.ok).toBe(true);
-      if (res.ok) expect(res.value).toEqual(doc);
+      // The single carrier is the section field: a reference without it is refused rather than publishing an unstated figure.
+      expect(validateDecisionDossierDocument(doc)).toMatchObject({ ok: false, issues: [{ code: "archi_intent_invalid" }] });
     }
   });
 
-  it("A3: reference diagram (sourceRef + renderComponent) validates on v2.1", () => {
+  it("A3: reference diagram (sourceRef + renderComponent) fits the v2.1 schema but R6 refuses it", () => {
     const doc = evidenceFixture();
     doc.sections.push({
       kind: "diagram",
@@ -757,9 +775,7 @@ describe("1.1.0 / 2.1.0 diagram reference mode, inputs[] and completionCriterion
       renderComponent: "GanttChart",
     });
     expect(ajvV2(doc), JSON.stringify(ajvV2.errors)).toBe(true);
-    const res = validateDecisionDossierDocument(doc);
-    expect(res.ok).toBe(true);
-    if (res.ok) expect(res.value).toEqual(doc);
+    expect(validateDecisionDossierDocument(doc)).toMatchObject({ ok: false, issues: [{ code: "archi_intent_invalid" }] });
   });
 
   it("A6 & A7: prose and question accept inputs[] and completionCriterion on v1.1 and v2.1", () => {

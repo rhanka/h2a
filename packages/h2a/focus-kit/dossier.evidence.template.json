@@ -31,7 +31,7 @@
       "id": "ecosystem",
       "targetRef": "ecosystem",
       "syntax": "mermaid",
-      "source": "ecosystem:overview",
+      "source": "%% sentropic:diagram-intent {\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Le modèle montre le parcours de lecture des dossiers, sans composant applicatif.\",\"purpose\":\"process-flow\"}\nflowchart LR\n  read --> review\n  review --> decide",
       "alt": "Les applications composent coordination, modèles, mémoire et composants visuels."
     },
     {

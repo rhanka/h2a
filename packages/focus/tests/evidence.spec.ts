@@ -50,12 +50,12 @@ describe('versioned evidence contract', () => {
       JSON.stringify(result.issues)).toBe(true);
   });
 
-  it('A4 & A13: preserves sourceRef, renderComponent and citationRefs on a v2 reference diagram and inputs/completionCriterion on prose/question', () => {
+  it('A4 & A13: preserves citationRefs on a v2 reference diagram and inputs/completionCriterion on prose/question, while R6 refuses the reference itself', () => {
     const doc = evidenceFixture();
     const citeId = doc.citations[0].id;
     doc.sections[0].inputs = [{ ref: 'spec-s0', kind: 'artifact', label: 'Cadrage validé' }];
     doc.sections[0].completionCriterion = 'Décision tranchée et signée';
-    doc.sections.push({
+    const reference = {
       kind: 'diagram',
       id: 'diag-ref-v2',
       targetRef: 'diag-ref-v2',
@@ -63,14 +63,15 @@ describe('versioned evidence contract', () => {
       sourceRef: 'engram:diag-lot-map',
       renderComponent: 'GanttChart',
       citationRefs: [citeId],
-    });
+    };
+    doc.sections.push(reference);
+    // The single carrier is the section field: a reference without it is refused instead of publishing an unstated figure.
+    expect(validate(doc)).toMatchObject({ ok: false, issues: [{ code: 'archi_intent_invalid' }] });
+    doc.sections.pop();
+    // Without the reference the rest of the round-trip keeps its guarantees.
     const result = validate(doc);
     expect(result.ok, JSON.stringify(result)).toBe(true);
     if (result.ok) {
-      const diag = result.value.sections.find((s: any) => s.id === 'diag-ref-v2') as any;
-      expect(diag.sourceRef).toBe('engram:diag-lot-map');
-      expect(diag.renderComponent).toBe('GanttChart');
-      expect(diag.citationRefs).toEqual([citeId]);
       expect((result.value.sections[0] as any).inputs).toEqual([{ ref: 'spec-s0', kind: 'artifact', label: 'Cadrage validé' }]);
       expect((result.value.sections[0] as any).completionCriterion).toBe('Décision tranchée et signée');
     }

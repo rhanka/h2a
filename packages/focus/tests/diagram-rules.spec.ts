@@ -4,6 +4,9 @@ import { checkFocusArtifact } from "../src/artifact/index.js";
 import type { InlineDiagramNode } from "../src/model.js";
 import { accessibleDossierFixture } from "./readability.fixture.js";
 
+/** R6 purpose in the section field; every diagram section declares what it draws. */
+const intentOf = (purpose: "process-flow" | "architecture-components", justification: string) => ({ contract: "engram-diagram-intents-1" as const, justification, purpose });
+
 const diagram = (id: string, profile: string, type: string, attributes: Record<string, unknown>): InlineDiagramNode => {
   const entityId = `entity:${id}`;
   return {
@@ -13,6 +16,9 @@ const diagram = (id: string, profile: string, type: string, attributes: Record<s
     syntax: "mermaid",
     source: `flowchart LR\n${id}["Garden shed"]`,
     alt: "Garden shed.",
+    diagramIntent: profile === "archi@2"
+      ? intentOf("architecture-components", "Composants applicatifs du scénario de l'abri de jardin.")
+      : intentOf("process-flow", "Abri de jardin décrit comme un flux d'étapes du scénario."),
     scene: {
       documentId: `document:${id}`,
       schemaVersion: { major: 1, minor: 1 },
@@ -29,7 +35,7 @@ const diagram = (id: string, profile: string, type: string, attributes: Record<s
 };
 
 const name = { kind: "text", value: "Garden shed" };
-const architecture = diagram("layout", "archimate@2", "node", {
+const architecture = diagram("layout", "archi@2", "component", {
   name,
   layer: { kind: "enum", value: "technology" },
 });
@@ -69,6 +75,7 @@ describe("decision dossier diagram rules", () => {
       syntax: "mermaid" as const,
       source: 'flowchart LR\n  semer["Semer"]\n  arroser["Arroser"]\n  semer -->|puis| arroser',
       alt: "Semer, puis arroser.",
+      diagramIntent: intentOf("process-flow", "Semer puis arroser : un enchaînement d'étapes du potager."),
     };
     const placed = checkFocusArtifact({ ...accessibleDossierFixture, sections: [flow, ...accessibleDossierFixture.sections] });
     expect(placed.ok, JSON.stringify(placed)).toBe(true);
@@ -87,6 +94,7 @@ describe("decision dossier diagram rules", () => {
       syntax: "mermaid" as const,
       source: 'flowchart LR\n  semer["Semer"]\n  arroser["Arroser"]\n  semer -->|puis| arroser',
       alt: "Semer, puis arroser.",
+      diagramIntent: intentOf("process-flow", "Semer puis arroser : un enchaînement d'étapes du potager."),
     };
     const sections = [architecture, flow, ...accessibleDossierFixture.sections];
     const result = checkFocusArtifact({ ...accessibleDossierFixture, sections });

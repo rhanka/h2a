@@ -13,7 +13,7 @@
     },
     "revision": 0,
     "profileRefs": [
-      "generic@1"
+      "process@1"
     ],
     "typeDefinitions": {},
     "ports": {},
@@ -22,8 +22,8 @@
     "entities": {
       "entity:group": {
         "id": "entity:group",
-        "profile": "generic@1",
-        "type": "container",
+        "profile": "process@1",
+        "type": "lane",
         "attributes": {
           "name": {
             "kind": "text",
@@ -33,8 +33,8 @@
       },
       "entity:child": {
         "id": "entity:child",
-        "profile": "generic@1",
-        "type": "node",
+        "profile": "process@1",
+        "type": "step",
         "attributes": {
           "name": {
             "kind": "text",
@@ -44,8 +44,8 @@
       },
       "entity:outside": {
         "id": "entity:outside",
-        "profile": "generic@1",
-        "type": "node",
+        "profile": "process@1",
+        "type": "step",
         "attributes": {
           "name": {
             "kind": "text",
@@ -57,30 +57,25 @@
     "relations": {
       "relation:membership": {
         "id": "relation:membership",
-        "profile": "generic@1",
-        "type": "contains",
+        "profile": "process@1",
+        "type": "inLane",
         "attributes": {},
         "endpoints": [
           {
-            "role": "parent",
+            "role": "lane",
             "target": "entity:group"
           },
           {
-            "role": "child",
+            "role": "step",
             "target": "entity:child"
           }
         ]
       },
       "relation:delivery": {
         "id": "relation:delivery",
-        "profile": "generic@1",
-        "type": "link",
-        "attributes": {
-          "label": {
-            "kind": "text",
-            "value": "shares draft"
-          }
-        },
+        "profile": "process@1",
+        "type": "transition",
+        "attributes": {},
         "endpoints": [
           {
             "role": "source",
@@ -93,5 +88,10 @@
         ]
       }
     }
+  },
+  "diagramIntent": {
+    "contract": "engram-diagram-intents-1",
+    "purpose": "process-flow",
+    "justification": "Composants et liens de livraison de la revue."
   }
 }

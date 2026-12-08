@@ -9,31 +9,472 @@
     "stakes": "Le propriétaire doit comprendre les choix et leurs effets sans dépendre d'un service en ligne.",
     "stakesLevel": "medium",
     "readingBudgetMinutes": 4,
-    "glossary": [{ "term": "JUDGMENT", "definition": "Appréciation du présentateur, distincte d'un fait vérifié." }]
+    "glossary": [
+      {
+        "term": "JUDGMENT",
+        "definition": "Appréciation du présentateur, distincte d'un fait vérifié."
+      }
+    ]
   },
   "sections": [
     {
-      "kind": "prose", "id": "context", "targetRef": "context",
+      "kind": "prose",
+      "id": "context",
+      "targetRef": "context",
       "markdown": "Exemple à remplacer avant présentation. Cette demande illustrative provient de ce modèle. Les dossiers doivent rester lisibles sur téléphone et transmissibles en un fichier."
     },
-    { "kind": "diagram", "id": "ecosystem", "targetRef": "ecosystem", "syntax": "mermaid", "source": "ecosystem:overview", "alt": "Les applications composent coordination, modèles, mémoire et composants visuels." },
     {
-      "kind": "question", "id": "format", "targetRef": "format",
+      "kind": "diagram",
+      "id": "ecosystem",
+      "targetRef": "ecosystem",
+      "syntax": "mermaid",
+      "source": "ecosystem:overview",
+      "alt": "Les applications composent coordination, modèles, mémoire et composants visuels.",
+      "scene": {
+        "documentId": "document:ecosystem-overview",
+        "schemaVersion": {
+          "major": 1,
+          "minor": 1
+        },
+        "revision": 0,
+        "profileRefs": [
+          "archi@2",
+          "generic@2"
+        ],
+        "typeDefinitions": {},
+        "entities": {
+          "entity:h2a": {
+            "id": "entity:h2a",
+            "profile": "archi@2",
+            "type": "node",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "h2a"
+              }
+            }
+          },
+          "entity:cluster-mesh": {
+            "id": "entity:cluster-mesh",
+            "profile": "archi@2",
+            "type": "node",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "cluster-mesh"
+              }
+            }
+          },
+          "entity:llm-gateway": {
+            "id": "entity:llm-gateway",
+            "profile": "archi@2",
+            "type": "node",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "llm-gateway"
+              }
+            }
+          },
+          "entity:llm-mesh": {
+            "id": "entity:llm-mesh",
+            "profile": "archi@2",
+            "type": "node",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "llm-mesh"
+              }
+            }
+          },
+          "entity:track": {
+            "id": "entity:track",
+            "profile": "archi@2",
+            "type": "node",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "track"
+              }
+            }
+          },
+          "entity:engram": {
+            "id": "entity:engram",
+            "profile": "archi@2",
+            "type": "node",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "engram"
+              }
+            }
+          },
+          "entity:design-system": {
+            "id": "entity:design-system",
+            "profile": "archi@2",
+            "type": "node",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "design-system"
+              }
+            }
+          },
+          "entity:sentropic-apps": {
+            "id": "entity:sentropic-apps",
+            "profile": "archi@2",
+            "type": "node",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "Applications Sentropic"
+              }
+            }
+          },
+          "entity:codex": {
+            "id": "entity:codex",
+            "profile": "archi@2",
+            "type": "node",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "Codex"
+              }
+            }
+          },
+          "entity:claude": {
+            "id": "entity:claude",
+            "profile": "archi@2",
+            "type": "node",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "Claude Code"
+              }
+            }
+          },
+          "entity:vibe": {
+            "id": "entity:vibe",
+            "profile": "archi@2",
+            "type": "node",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "Vibe"
+              }
+            }
+          },
+          "entity:sentropic-cli": {
+            "id": "entity:sentropic-cli",
+            "profile": "archi@2",
+            "type": "node",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "Commandes Sentropic"
+              }
+            }
+          }
+        },
+        "relations": {
+          "relation:overview-0": {
+            "id": "relation:overview-0",
+            "profile": "archi@2",
+            "type": "link",
+            "endpoints": [
+              {
+                "role": "source",
+                "target": "entity:h2a"
+              },
+              {
+                "role": "target",
+                "target": "entity:cluster-mesh"
+              }
+            ],
+            "attributes": {
+              "label": {
+                "kind": "text",
+                "value": "coordination distribuée"
+              }
+            }
+          },
+          "relation:overview-1": {
+            "id": "relation:overview-1",
+            "profile": "archi@2",
+            "type": "link",
+            "endpoints": [
+              {
+                "role": "source",
+                "target": "entity:h2a"
+              },
+              {
+                "role": "target",
+                "target": "entity:llm-gateway"
+              }
+            ],
+            "attributes": {
+              "label": {
+                "kind": "text",
+                "value": "exécution via le runtime"
+              }
+            }
+          },
+          "relation:overview-2": {
+            "id": "relation:overview-2",
+            "profile": "archi@2",
+            "type": "link",
+            "endpoints": [
+              {
+                "role": "source",
+                "target": "entity:llm-gateway"
+              },
+              {
+                "role": "target",
+                "target": "entity:llm-mesh"
+              }
+            ],
+            "attributes": {
+              "label": {
+                "kind": "text",
+                "value": "routage des modèles"
+              }
+            }
+          },
+          "relation:overview-3": {
+            "id": "relation:overview-3",
+            "profile": "archi@2",
+            "type": "link",
+            "endpoints": [
+              {
+                "role": "source",
+                "target": "entity:h2a"
+              },
+              {
+                "role": "target",
+                "target": "entity:track"
+              }
+            ],
+            "attributes": {
+              "label": {
+                "kind": "text",
+                "value": "travail et décisions"
+              }
+            }
+          },
+          "relation:overview-4": {
+            "id": "relation:overview-4",
+            "profile": "archi@2",
+            "type": "link",
+            "endpoints": [
+              {
+                "role": "source",
+                "target": "entity:h2a"
+              },
+              {
+                "role": "target",
+                "target": "entity:engram"
+              }
+            ],
+            "attributes": {
+              "label": {
+                "kind": "text",
+                "value": "mémoire via le runtime"
+              }
+            }
+          },
+          "relation:overview-5": {
+            "id": "relation:overview-5",
+            "profile": "archi@2",
+            "type": "link",
+            "endpoints": [
+              {
+                "role": "source",
+                "target": "entity:design-system"
+              },
+              {
+                "role": "target",
+                "target": "entity:sentropic-apps"
+              }
+            ],
+            "attributes": {
+              "label": {
+                "kind": "text",
+                "value": "composants visuels"
+              }
+            }
+          },
+          "relation:overview-6": {
+            "id": "relation:overview-6",
+            "profile": "archi@2",
+            "type": "link",
+            "endpoints": [
+              {
+                "role": "source",
+                "target": "entity:sentropic-apps"
+              },
+              {
+                "role": "target",
+                "target": "entity:cluster-mesh"
+              }
+            ],
+            "attributes": {
+              "label": {
+                "kind": "text",
+                "value": "socle de services"
+              }
+            }
+          },
+          "relation:overview-7": {
+            "id": "relation:overview-7",
+            "profile": "archi@2",
+            "type": "link",
+            "endpoints": [
+              {
+                "role": "source",
+                "target": "entity:llm-mesh"
+              },
+              {
+                "role": "target",
+                "target": "entity:codex"
+              }
+            ],
+            "attributes": {
+              "label": {
+                "kind": "text",
+                "value": "comptes et exécution"
+              }
+            }
+          },
+          "relation:overview-8": {
+            "id": "relation:overview-8",
+            "profile": "archi@2",
+            "type": "link",
+            "endpoints": [
+              {
+                "role": "source",
+                "target": "entity:llm-mesh"
+              },
+              {
+                "role": "target",
+                "target": "entity:claude"
+              }
+            ],
+            "attributes": {
+              "label": {
+                "kind": "text",
+                "value": "comptes et exécution"
+              }
+            }
+          },
+          "relation:overview-9": {
+            "id": "relation:overview-9",
+            "profile": "archi@2",
+            "type": "link",
+            "endpoints": [
+              {
+                "role": "source",
+                "target": "entity:llm-mesh"
+              },
+              {
+                "role": "target",
+                "target": "entity:vibe"
+              }
+            ],
+            "attributes": {
+              "label": {
+                "kind": "text",
+                "value": "comptes et exécution"
+              }
+            }
+          },
+          "relation:overview-10": {
+            "id": "relation:overview-10",
+            "profile": "archi@2",
+            "type": "link",
+            "endpoints": [
+              {
+                "role": "source",
+                "target": "entity:sentropic-cli"
+              },
+              {
+                "role": "target",
+                "target": "entity:h2a"
+              }
+            ],
+            "attributes": {
+              "label": {
+                "kind": "text",
+                "value": "commandes de coordination"
+              }
+            }
+          }
+        },
+        "ports": {},
+        "resources": {},
+        "extensions": [
+          {
+            "namespace": "sentropic:diagram-intent",
+            "schemaVersion": "1",
+            "scope": {
+              "kind": "document"
+            },
+            "validation": "validated",
+            "contentHash": "fnv1a64:03be6ca561bc79a8",
+            "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Composants de l’écosystème et liens de livraison.\",\"purpose\":\"architecture-components\"}"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "question",
+      "id": "format",
+      "targetRef": "format",
       "question": "Quel format adopter pour les prochains dossiers ?",
       "context": "Un fichier portable garde les schémas et les options disponibles hors connexion. Une page hébergée simplifie les mises à jour mais demande une connexion.",
       "recommendedAnswer": "Le fichier portable répond à la demande de partage et de lecture hors connexion.",
-      "recommendedOptionId": "portable", "readingTimeMinutes": 1, "state": "open"
+      "recommendedOptionId": "portable",
+      "readingTimeMinutes": 1,
+      "state": "open"
     },
     {
-      "kind": "optionSet", "id": "formats", "targetRef": "formats", "questionId": "format", "title": "Formats possibles",
+      "kind": "optionSet",
+      "id": "formats",
+      "targetRef": "formats",
+      "questionId": "format",
+      "title": "Formats possibles",
       "options": [
-        { "kind": "option", "id": "portable", "targetRef": "portable", "label": "Fichier portable", "body": "Coût d'une compilation par version. Retour : régénérer le fichier précédent.", "consequence": "Lecture hors connexion, mais chaque révision demande un nouveau fichier.", "annotation": "none" },
-        { "kind": "option", "id": "hosted", "targetRef": "hosted", "label": "Page hébergée", "body": "Coût du maintien d'un hébergement. Retour : exporter une copie locale.", "consequence": "Une adresse toujours à jour, mais la lecture dépend du service et du réseau.", "annotation": "none" }
+        {
+          "kind": "option",
+          "id": "portable",
+          "targetRef": "portable",
+          "label": "Fichier portable",
+          "body": "Coût d'une compilation par version. Retour : régénérer le fichier précédent.",
+          "consequence": "Lecture hors connexion, mais chaque révision demande un nouveau fichier.",
+          "annotation": "none"
+        },
+        {
+          "kind": "option",
+          "id": "hosted",
+          "targetRef": "hosted",
+          "label": "Page hébergée",
+          "body": "Coût du maintien d'un hébergement. Retour : exporter une copie locale.",
+          "consequence": "Une adresse toujours à jour, mais la lecture dépend du service et du réseau.",
+          "annotation": "none"
+        }
       ]
     },
-    { "kind": "prose", "id": "rationale", "targetRef": "rationale", "questionId": "format", "markdown": "## Partage hors connexion\n\n**Lecture sur téléphone.** Le fichier portable répond à la demande. Le lecteur peut vérifier le dossier en mode avion.\n\n**Coût des révisions.** La compilation reste simple, mais des copies obsolètes peuvent circuler. Une mise à jour instantanée favorise la page hébergée." }
+    {
+      "kind": "prose",
+      "id": "rationale",
+      "targetRef": "rationale",
+      "questionId": "format",
+      "markdown": "## Partage hors connexion\n\n**Lecture sur téléphone.** Le fichier portable répond à la demande. Le lecteur peut vérifier le dossier en mode avion.\n\n**Coût des révisions.** La compilation reste simple, mais des copies obsolètes peuvent circuler. Une mise à jour instantanée favorise la page hébergée."
+    }
   ],
   "interactions": [],
-  "provenance": { "source": "example:replace-with-dated-owner-request", "readAt": "2026-10-17T00:00:00Z" },
+  "provenance": {
+    "source": "example:replace-with-dated-owner-request",
+    "readAt": "2026-10-17T00:00:00Z"
+  },
   "amendmentTrace": []
 }

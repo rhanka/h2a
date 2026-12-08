@@ -19,7 +19,7 @@
  */
 import { validateDecisionDossierReadability } from "./readability.js";
 import { checkEvidence } from './evidence.js';
-import { hasArchi2Records, validateDiagramIntent } from "./diagram-intent.js";
+import { validateDiagramIntent } from "./diagram-intent.js";
 export { PROSE_LIMITS, READABILITY_LIMITS, READABILITY_BUDGETS, validateDecisionDossierReadability } from "./readability.js";
 export { DIAGRAM_INTENTS, DIAGRAM_INTENT_CONTRACT, DIAGRAM_INTENT_NAMESPACE, fnv1a64Hex, hasArchi2Records, validateDiagramIntent } from "./diagram-intent.js";
 /** Stable schema ID of the published DecisionDossierDocument asset. */
@@ -299,7 +299,7 @@ const checkSectionNode = (value, path, issues) => {
                 issues.push(issue(`${path}.diagramType`, "unknown_field", "diagramType was removed; remove the field and declare the diagram-core profile in scene.profileRefs"));
                 return undefined;
             }
-            const node = checkClosedObject(value, path, ["kind", "id", "targetRef", "syntax", "source", "sourceRef", "renderComponent", "alt", "scene"], ["kind", "id", "targetRef", "alt"], ["id", "targetRef", "source", "sourceRef", "renderComponent", "alt"], issues);
+            const node = checkClosedObject(value, path, ["kind", "id", "targetRef", "syntax", "source", "sourceRef", "renderComponent", "alt", "scene", "diagramIntent"], ["kind", "id", "targetRef", "alt"], ["id", "targetRef", "source", "sourceRef", "renderComponent", "alt"], issues);
             if (node === undefined)
                 return undefined;
             checkNonBlank(node["alt"], `${path}.alt`, issues);
@@ -323,6 +323,9 @@ const checkSectionNode = (value, path, issues) => {
             // The pinned DS renderer validates the diagram-core scene.
             if (hasScene && !isRecord(node["scene"])) {
                 issues.push(issue(`${path}.scene`, "invalid_type", "expected a diagram-core SemanticDocument object"));
+            }
+            if (node["diagramIntent"] !== undefined && !isRecord(node["diagramIntent"])) {
+                issues.push(issue(`${path}.diagramIntent`, "invalid_type", "expected a diagramIntent object"));
             }
             if (!hasSource && !hasSourceRef) {
                 issues.push(issue(path, "diagram_source_missing", "diagram requires either inline (syntax + source) or reference (sourceRef + renderComponent)"));
@@ -363,6 +366,7 @@ const checkSectionNode = (value, path, issues) => {
                     source: node["source"],
                     alt: node["alt"],
                     ...(hasScene ? { scene: node["scene"] } : {}),
+                    ...(node["diagramIntent"] !== undefined ? { diagramIntent: node["diagramIntent"] } : {}),
                 };
             }
             return {
@@ -372,6 +376,7 @@ const checkSectionNode = (value, path, issues) => {
                 sourceRef: node["sourceRef"],
                 renderComponent: node["renderComponent"],
                 alt: node["alt"],
+                ...(node["diagramIntent"] !== undefined ? { diagramIntent: node["diagramIntent"] } : {}),
             };
         }
     }
@@ -550,13 +555,13 @@ const checkDecisionDossierDiagrams = (sections, issues) => {
     }
 };
 const checkDiagramIntents = (sections, issues) => {
-    // Pre-L4 boundary (no advisory build flag): require intent immediately on any archi@2 scene
-    // and strictly validate any declared intent on all scenes; flipping non-archi@2 sections to
-    // requireIntent: true waits for L3–L4 (ds >= 0.22.x + template and parity-fixture migration).
+    // R6: every diagram section (inline or by reference) must route itself by declaring its purpose
+    // in the single carrier section.diagramIntent. Without it a process drawn as an architecture
+    // diagram escapes every diagram-type check, so the intent is required on every diagram section.
     sections.forEach((section, index) => {
         if (section.kind !== "diagram")
             return;
-        const intent = validateDiagramIntent(section, `$.sections[${index}]`, { requireIntent: hasArchi2Records(section) });
+        const intent = validateDiagramIntent(section, `$.sections[${index}]`, { requireIntent: true });
         if (!intent.ok)
             issues.push(...intent.issues);
     });

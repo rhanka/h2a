@@ -22,6 +22,28 @@ const extension = (namespace, source) => ({
 });
 
 /**
+ * The archimate@2 profile the DS draws with r7 component cards.
+ *
+ * Interim ruling: the architecture intents admit archimate@2 or archi@2, archi@2
+ * only validates (validateArchiScene) and archimate@2 draws, so the corpus draws
+ * with archimate@2: the DS never sees archi@2 until it binds archi@2 itself.
+ */
+const ARCHI_PROFILE = 'archimate@2';
+
+/**
+ * The mandatory R6 declaration of the parity component diagram.
+ *
+ * Every Focus diagram section carries its intent once in the section field
+ * `diagramIntent`, so the corpus routes its garden architecture as component
+ * boxes. The Mermaid header `%% sentropic:diagram-intent` and the scene
+ * extension `sentropic:diagram-intent@1` are refused: single carrier, and the
+ * two extension slots of an architecture scene stay for presentation and layout.
+ */
+const diagramIntent = { contract: 'engram-diagram-intents-1',
+  justification: "Composants et zones du jardin qui illustrent l'écosystème présenté par le dossier.",
+  purpose: 'architecture-components' };
+
+/**
  * The architecture scene of the parity corpus, embedded in each prepared dossier.
  *
  * The corpus used to draw the real `ecosystem:overview` catalog, which describes
@@ -33,12 +55,12 @@ export const parityArchitectureScene = () => {
   const entities = {}, relations = {};
   for (const zone of zones) {
     const [group, component] = [`entity:${zone.id}`, `entity:${zone.id}-service`];
-    entities[group] = { id: group, profile: 'archimate@2', type: 'grouping',
+    entities[group] = { id: group, profile: ARCHI_PROFILE, type: 'grouping',
       attributes: { name: { kind: 'text', value: zone.name }, aspect: { kind: 'enum', value: 'composite' } } };
-    entities[component] = { id: component, profile: 'archimate@2', type: 'application-component',
+    entities[component] = { id: component, profile: ARCHI_PROFILE, type: 'application-component',
       attributes: { name: { kind: 'text', value: zone.name }, layer: { kind: 'enum', value: 'application' },
         aspect: { kind: 'enum', value: 'active' } } };
-    relations[`relation:${zone.id}`] = { id: `relation:${zone.id}`, profile: 'archimate@2', type: 'groupingContainment',
+    relations[`relation:${zone.id}`] = { id: `relation:${zone.id}`, profile: ARCHI_PROFILE, type: 'groupingContainment',
       endpoints: [{ role: 'parent', target: group }, { role: 'child', target: component }], attributes: {} };
   }
   const presentation = JSON.stringify({ anatomy: 'v2', entities: Object.fromEntries(zones.flatMap(zone => [
@@ -51,7 +73,7 @@ export const parityArchitectureScene = () => {
     cells: Object.fromEntries(zones.map(zone => [`entity:${zone.id}`, { column: zone.id }])) } } });
   return {
     documentId: 'document:garden', schemaVersion: { major: 1, minor: 1 }, revision: 0,
-    profileRefs: ['archimate@2'], typeDefinitions: {}, entities, relations, ports: {}, resources: {},
+    profileRefs: [ARCHI_PROFILE], typeDefinitions: {}, entities, relations, ports: {}, resources: {},
     extensions: [extension('sentropic:diagram-presentation', presentation), extension('sentropic:ds-layout-hints', hints)],
   };
 };
@@ -61,6 +83,7 @@ const withParityArchitecture = (document) => {
   const diagram = document.sections.find(section => section.kind === 'diagram');
   Object.assign(diagram, {
     scene: parityArchitectureScene(),
+    diagramIntent,
     source: 'The embedded scene is authoritative.',
     alt: 'Les quatre zones du jardin se répondent en colonnes.',
   });

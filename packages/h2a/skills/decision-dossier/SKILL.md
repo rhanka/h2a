@@ -100,12 +100,17 @@ The owner penalised the 05/12 deliveries and added strict rules on 05/12 and 06/
   `completionCriterion` states a short verifiable exit condition (1 sentence within the active limit, ≤ 160 characters).
 - Put the first diagram before the first question. Place it first in `sections`
   or immediately after a single opening prose section.
-- Declare `sentropic:diagram-intent@1` (`contract: "engram-diagram-intents-1"`,
-  `purpose`, `justification`, optional `subjectRepos`) on diagram sections (strictly
-  validated whenever declared, required immediately on `archi@2`, and mandatory
-  on all sections once `0.22.x` ships). On `0.21.0`, show components,
-  architecture or deployment with `generic@2` or `archimate@2` (`diagram-presentation@2`
-  with non-empty `kicker`+`subtitle`/`body` and `ds-layout-hints@2`). Target
+- Declare the figure intent once in the section field `diagramIntent`
+  (`contract: "engram-diagram-intents-1"`, `purpose`, `justification`, optional
+  `subjectRepos`) on every diagram section, including reference sections.
+  The Mermaid header `%% sentropic:diagram-intent` and the scene extension
+  `sentropic:diagram-intent@1` are refused: the section field is the single
+  carrier. On `0.21.0`, show components, architecture or deployment with a typed
+  `archimate@2` view (`diagram-presentation@2` with non-empty
+  `kicker`+`subtitle`/`body` and `ds-layout-hints@2`); `archi@2` validates only
+  and the DS never sees it until a binding row exists; `generic@2` boxes are
+  refused in architecture intents, `generic@2` `legend`/`legend-key` furniture
+  excepted. Target
   architecture profile `engram:archi@2` (`profileRefs: ["archi@2", "generic@2"]`,
   pending `>= 0.22.x`) restricts boxes to repo-managed components only (zero
   steps, states, decisions, documents or actor actions; component reuse gets
@@ -130,8 +135,10 @@ The owner penalised the 05/12 deliveries and added strict rules on 05/12 and 06/
   carries its matching `id`, `profile`, `type` and typed `attributes`. For
   example, use `{ "kind": "text", "value": "Reader" }` for the `name` attribute.
   A relation adds `endpoints` whose `role` and `target` follow its profile.
-- On `0.21.0`, use `generic@2` or `archimate@2` for architecture (combinable,
-  supporting `diagram-presentation@2` and `ds-layout-hints@2`). Once `>= 0.22.x`
+- On `0.21.0`, use `archimate@2` for architecture intents (typed boxes;
+  `generic@2` boxes are refused there, `legend`/`legend-key` furniture excepted;
+  supporting `diagram-presentation@2` and `ds-layout-hints@2`). Use `generic@2` for
+  zones/cards without an architecture intent. Once `>= 0.22.x`
   and `engram:archi@2` ship, every architecture card declares `ownershipScope`
   (`this-repo | other-repo | third-party`), `managingRepo` or `vendorRef`,
   `lifecycle` (`current | new | changed`), and explicit `qualifiedPath`
@@ -191,16 +198,16 @@ Use **MCP tools only** for every Focus, artifact, review, and coordination step.
 
 | Profile (`scene.profileRefs`) | R6 `purpose` | Status | Use for | Rules |
 | --- | --- | --- | --- | --- |
-| `generic@2` / `archimate@2` | *(0.21.0 active)* | **AVAILABLE** | Architecture, components, zones, deployment (`0.21.0`) | R6 card `origin {repo, path}` (repo & package on every card); R7 non-empty `kicker` + `subtitle` on every zone and `kicker` + `body` on every card. |
-| `archi@2` (+ `generic@2` legend) | `architecture-components`, `architecture-mixed-erd`, `architecture-deployment` | **PENDING L3 (`engram:archi@2` + `ds >= 0.22.x`)** | Target architecture, components, zones, deployment | Refused by `0.21.0`; activates at L3. R1–R5: boxes = repo-managed components only (`0` steps/actions/docs); reuse = `>= 2` data-flow arrows on `1` entity; `ownershipScope` + `managingRepo`/`vendorRef` + `lifecycle` + legend; `qualifiedPath` below `repo` rank; `dataPayload` on arrows (R8 default); 2 equal-width cards/row in 9:16. |
+| `generic@2` legend only / `archimate@2` | `architecture-components`, `architecture-mixed-erd`, `architecture-deployment` | **AVAILABLE** | Architecture via `archimate@2` (typed boxes) on `0.21.0`; `generic@2` zones/cards without an architecture intent | Architecture intents admit `archimate@2` or `archi@2`; `archimate@2` draws, `archi@2` validates only (the DS never sees it before it binds `archi@2`); `generic@2` boxes are **REFUSED** in architecture intents (`legend`/`legend-key` furniture excepted); R6 card `origin {repo, path}` (repo & package on every card); R7 non-empty `kicker` + `subtitle` on every zone and `kicker` + `body` on every card. |
+| `archi@2` (+ `generic@2` legend) | `architecture-components`, `architecture-mixed-erd`, `architecture-deployment` | **PENDING L3 (`engram:archi@2` + `ds >= 0.22.x`)** | Target architecture, components, zones, deployment | Not drawn by `0.21.0`; activates at L3 once a DS release binds `archi@2`. R1–R5: boxes = repo-managed components only (`0` steps/actions/docs); reuse = `>= 2` data-flow arrows on `1` entity; `ownershipScope` + `managingRepo`/`vendorRef` + `lifecycle` + legend; `qualifiedPath` below `repo` rank; `dataPayload` on arrows (R8 default); 2 equal-width cards/row in 9:16. |
 | `sequence@1` | `actor-sequence` | **AVAILABLE** | Actor-to-actor exchanges, lifelines, sync/async/return messages | Required for every actor-to-actor exchange; standalone without architecture; `0` `archi@2` boxes. |
 | `state@1` | `state-lifecycle` | **AVAILABLE** | Lifecycle / finite-state machines | Standalone without architecture; `0` `archi@2` boxes. |
 | `erd@1` | `data-model` | **AVAILABLE** | Entity-relationship / data models | Accepts `erd@1` scenes or Mermaid `erDiagram`; standalone; `0` `archi@2` boxes. |
-| `process@1` | `process-flow` | **AVAILABLE (step workflows only)** | Sequential workflow steps | **FORBIDDEN** for components (use `generic@2`/`archimate@2` on `0.21.0`, `archi@2` at L3) and **FORBIDDEN** for actor-to-actor exchanges (use `sequence@1`). Standalone without architecture; `0` `archi@2` boxes. |
+| `process@1` | `process-flow` | **AVAILABLE (step workflows only)** | Sequential workflow steps | **FORBIDDEN** for components (use `archimate@2` on `0.21.0`, `archi@2` at L3; `generic@2` legend only) and **FORBIDDEN** for actor-to-actor exchanges (use `sequence@1`). Standalone without architecture; `0` `archi@2` boxes. |
 | `dataflow@1` | `data-pipeline` | **AVAILABLE** | Data-flow pipelines | Standalone without architecture; `0` `archi@2` boxes. |
 | `generic@1` | *(legacy)* | **AVAILABLE (legacy)** | Ecosystem macros (`ecosystem:overview`) | Legacy macro compatibility only. |
 
-- **R6 editorial review (human/peer):** mechanical gates enforce `sentropic:diagram-intent@1` JCS/`fnv1a64` integrity and zero component boxes in non-architecture diagrams; peer review MUST also audit `justification` to confirm the chosen diagram family fits the decision subject.
+- **R6 editorial review (human/peer):** mechanical gates enforce the `diagramIntent` section field and zero component boxes in non-architecture diagrams; peer review MUST also audit `justification` to confirm the chosen diagram family fits the decision subject.
 
 #### Active `0.21.0` R7 `generic@2` scene example (compiling baseline until L3)
 
@@ -231,7 +238,9 @@ Use **MCP tools only** for every Focus, artifact, review, and coordination step.
 }
 ```
 
-#### Target `engram:archi@2` + `sentropic:diagram-intent@1` positive witness (pending L3, `ds >= 0.22.x`)
+#### Target `engram:archi@2` + section `diagramIntent` positive witness (pending L3, `ds >= 0.22.x`)
+
+The witness scene carries no intent extension, no Mermaid header: its section carries the intent once, `diagramIntent: { contract: "engram-diagram-intents-1", purpose: "architecture-components", justification: "Composants gérés par h2a, sentropic et un stockage objet tiers impliqués dans la vérification et la publication Focus.", subjectRepos: ["h2a"] }`. The scene is the validating `archi@2` target; until L3 the interim template draws the same figure with `archimate@2`.
 
 ```json
 {
@@ -252,16 +261,13 @@ Use **MCP tools only** for every Focus, artifact, review, and coordination step.
   "relations": {
     "relation:p1": { "id": "relation:p1", "profile": "archi@2", "type": "partOf", "endpoints": [{ "role": "source", "target": "entity:mod-digest" }, { "role": "target", "target": "entity:pkg-focus" }], "attributes": { "lifecycle": { "kind": "enum", "value": "current" }, "evidence": { "kind": "collection", "items": [{ "kind": "text", "value": "packages/focus/src/editing/digest.ts" }] } } },
     "relation:p2": { "id": "relation:p2", "profile": "archi@2", "type": "partOf", "endpoints": [{ "role": "source", "target": "entity:fn-gate" }, { "role": "target", "target": "entity:pkg-focus" }], "attributes": { "lifecycle": { "kind": "enum", "value": "new" }, "evidence": { "kind": "collection", "items": [{ "kind": "text", "value": "packages/h2a/focus-kit/src/archi-gate.js" }] } } },
-    "relation:lk1": { "id": "relation:lk1", "profile": "generic@2", "type": "contains", "endpoints": [{ "role": "parent", "target": "entity:leg" }, { "role": "child", "target": "entity:k-ex" }], "attributes": {} },
-    "relation:lk2": { "id": "relation:lk2", "profile": "generic@2", "type": "contains", "endpoints": [{ "role": "parent", "target": "entity:leg" }, { "role": "child", "target": "entity:k-new" }], "attributes": {} },
-    "relation:lk3": { "id": "relation:lk3", "profile": "generic@2", "type": "contains", "endpoints": [{ "role": "parent", "target": "entity:leg" }, { "role": "child", "target": "entity:k-3p" }], "attributes": {} },
     "relation:df1": { "id": "relation:df1", "profile": "archi@2", "type": "calls", "endpoints": [{ "role": "source", "target": "entity:mod-digest" }, { "role": "target", "target": "entity:svc-keyring" }], "attributes": { "lifecycle": { "kind": "enum", "value": "current" }, "protocol": { "kind": "enum", "value": "ipc-unix" }, "dataPayload": { "kind": "text", "value": "clé publique Ed25519" }, "label": { "kind": "text", "value": "appelle [ipc-unix] · clé publique Ed25519" }, "evidence": { "kind": "collection", "items": [{ "kind": "text", "value": "packages/h2a/src/index.ts" }] } } },
     "relation:df2": { "id": "relation:df2", "profile": "archi@2", "type": "calls", "endpoints": [{ "role": "source", "target": "entity:fn-gate" }, { "role": "target", "target": "entity:svc-keyring" }], "attributes": { "lifecycle": { "kind": "enum", "value": "new" }, "protocol": { "kind": "enum", "value": "ipc-unix" }, "dataPayload": { "kind": "text", "value": "empreinte JCS SHA-256" }, "label": { "kind": "text", "value": "appelle [ipc-unix] · empreinte JCS SHA-256" }, "evidence": { "kind": "collection", "items": [{ "kind": "text", "value": "packages/h2a/focus-kit/src/archi-gate.js" }] } } },
     "relation:df3": { "id": "relation:df3", "profile": "archi@2", "type": "calls", "endpoints": [{ "role": "source", "target": "entity:fn-gate" }, { "role": "target", "target": "entity:svc-artifacts" }], "attributes": { "lifecycle": { "kind": "enum", "value": "new" }, "protocol": { "kind": "enum", "value": "http-rest" }, "dataPayload": { "kind": "text", "value": "bundle focus-dossier/1" }, "label": { "kind": "text", "value": "appelle [http-rest] · bundle focus-dossier/1" }, "evidence": { "kind": "collection", "items": [{ "kind": "text", "value": "packages/h2a/focus-kit/src/archi-gate.js" }] } } },
     "relation:df4": { "id": "relation:df4", "profile": "archi@2", "type": "accesses", "endpoints": [{ "role": "source", "target": "entity:svc-artifacts" }, { "role": "target", "target": "entity:store-s3" }], "attributes": { "lifecycle": { "kind": "enum", "value": "current" }, "mode": { "kind": "enum", "value": "write" }, "protocol": { "kind": "enum", "value": "s3" }, "dataPayload": { "kind": "text", "value": "archive immuable tar.zst" }, "label": { "kind": "text", "value": "écrit [s3] · archive immuable tar.zst" }, "evidence": { "kind": "collection", "items": [{ "kind": "text", "value": "packages/h2a/package.json" }] } } }
   },
   "ports": {}, "resources": {},
-  "extensions": [{ "namespace": "sentropic:diagram-intent", "schemaVersion": "1", "scope": { "kind": "document" }, "validation": "validated", "contentHash": "fnv1a64:f9b7fde50468cf0c", "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Composants gérés par h2a, sentropic et un stockage objet tiers impliqués dans la vérification et la publication Focus.\",\"purpose\":\"architecture-components\",\"subjectRepos\":[\"h2a\"]}" }]
+  "extensions": []
 }
 ```
 

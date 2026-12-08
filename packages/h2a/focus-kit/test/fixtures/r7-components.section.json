@@ -88,7 +88,7 @@
       "entity:auth": {
         "id": "entity:auth",
         "profile": "archimate@2",
-        "type": "application-service",
+        "type": "application-component",
         "attributes": {
           "name": {
             "kind": "text",
@@ -100,7 +100,7 @@
           },
           "aspect": {
             "kind": "enum",
-            "value": "behaviour"
+            "value": "active"
           }
         }
       },
@@ -292,5 +292,10 @@
         "source": "{\"vocabulary\":\"ds-layout-hints@2\",\"mode\":\"stage-columns\",\"grids\":{\"root\":{\"stage_columns\":[\"poste\",\"plateforme\",\"identite\",\"donnees\"],\"transverse_bands\":[{\"id\":\"tier\",\"items\":[\"entity:poste\",\"entity:plateforme\",\"entity:identite\",\"entity:donnees\"]}],\"cells\":{\"entity:poste\":{\"column\":\"poste\"},\"entity:plateforme\":{\"column\":\"plateforme\"},\"entity:identite\":{\"column\":\"identite\"},\"entity:donnees\":{\"column\":\"donnees\"}}}}}"
       }
     ]
+  },
+  "diagramIntent": {
+    "contract": "engram-diagram-intents-1",
+    "justification": "Composants applicatifs du navigateur aux données.",
+    "purpose": "architecture-components"
   }
 }
