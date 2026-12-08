@@ -10,6 +10,10 @@ import { canDelegateAtDepth, childDepthEnvValue, DEPTH_ENV, inheritedDepthBudget
 import { readProcessTreeCpuMs } from "./proc-cpu.js";
 import { procReaderDeps } from "./tmux.js";
 import { recordLane } from "./lane-journal.js";
+import {
+  readVibeGateTimeout, readyVibeGate, resolveVibeGate, vibeGateCommand, vibeGateRefusal,
+  VIBE_GATE_ENV, VIBE_GATE_TIMEOUT_CODE,
+} from "./vibe-gate.js";
 
 const DEFAULT_IDLE_MS = 120_000;
 /**
@@ -62,6 +66,8 @@ type VibeRun = {
   delegationEnv?: Readonly<NodeJS.ProcessEnv>;
   /** Live-session probe used by the exclusive reservation; defaults to no occupant. */
   liveSessions?: (lane: string) => readonly string[];
+  /** h2a config file carrying `h2a.vibeGate`; absent means environment-only. */
+  gateConfigPath?: string;
 };
 
 function vibeIdleTimeout(value: number = DEFAULT_IDLE_MS): number {
@@ -270,6 +276,11 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
     // Auto-approval is only safe when no Vibe layer above our environment can
     // re-attach an MCP server.
     assertNoEffectiveMcpConfig(lane, run.delegationEnv ?? process.env);
+    // A configured fleet gate is checked BEFORE anything is created: a bad
+    // path refuses here, not inside a supervisor nobody is watching.
+    const gate = resolveVibeGate(run.delegationEnv ?? process.env, run.gateConfigPath);
+    const gateReady = gate === undefined ? undefined : readyVibeGate(gate);
+    if (gate !== undefined && gateReady?.status === "refused") throw new Error(gateReady.reason);
     const temp = localDirectory(lane, ".tmp");
     const runs = localDirectory(localDirectory(lane, ".h2a"), "runs");
     const directory = join(runs, run.name);
@@ -284,7 +295,8 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
     const child = spawn(process.execPath, [fileURLToPath(import.meta.url), directory, String(idleMs),
       String(maxDurationMs), JSON.stringify(reservation), ...args], {
       cwd: lane, detached: true, stdio: "ignore",
-      env: { ...buildEnvironment(lane, temp, depth), H2A_LANE_CONDUCTOR: run.delegation?.delegatorInstance ?? process.env.H2A_LANE_CONDUCTOR },
+      env: { ...buildEnvironment(lane, temp, depth), H2A_LANE_CONDUCTOR: run.delegation?.delegatorInstance ?? process.env.H2A_LANE_CONDUCTOR,
+        ...(gate === undefined ? {} : { [VIBE_GATE_ENV]: gate, ...(run.gateConfigPath === undefined ? {} : { H2A_VIBE_GATE_CONFIG: run.gateConfigPath }) }) },
     });
     const pid = await new Promise<number>((resolvePid, reject) => {
       child.once("error", reject);
@@ -367,6 +379,7 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
   let exitCode: number | null = null;
   let signal: NodeJS.Signals | null = null;
   let error: string | undefined;
+  let gateRefusal: ReturnType<typeof vibeGateRefusal> | undefined;
   let stdoutFd: number | undefined;
   let stderrFd: number | undefined;
   let active: string | undefined;
@@ -380,10 +393,14 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
       throw new Error("Vibe headless requires worktree-local temporary storage and MCP disabled");
     }
     assertNoEffectiveMcpConfig(proven.lane, process.env);
+    // The fleet gate, when configured, wraps the exact Vibe argv (prompt path,
+    // never prompt content). Absent, the child is Vibe itself.
+    const gate = resolveVibeGate(process.env, process.env.H2A_VIBE_GATE_CONFIG);
+    const wrapped = vibeGateCommand(gate, "vibe", args);
     // The supervisor is the only writer of this run's private files.
     stdoutFd = openSync(stdout, "wx", 0o600);
     stderrFd = openSync(stderr, "wx", 0o600);
-    const child = spawn("vibe", args, { detached: true, stdio: ["ignore", stdoutFd, stderrFd] });
+    const child = spawn(wrapped.command, [...wrapped.args], { detached: true, stdio: ["ignore", stdoutFd, stderrFd] });
     const killGroup = (sig: NodeJS.Signals) => {
       if (!child.pid) return;
       try { process.kill(-child.pid, sig); }
@@ -433,7 +450,13 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
       state = "stalled";
       error = `Vibe stalled for ${idleMs} ms with no CPU or output progress`;
     } else if (stopReason) error = `Vibe stopped: ${stopReason}`;
-    else if (exitCode !== 0) error = `Vibe exited with ${signal ?? `code ${exitCode}`}`;
+    // Exit 75 is the gate's own wait timeout: the Vibe command never started,
+    // so the run is refused with a typed code and is never retried.
+    else if (readVibeGateTimeout(exitCode)) {
+      state = "failed";
+      gateRefusal = vibeGateRefusal("vibe-run", gate);
+      error = gateRefusal.error;
+    } else if (exitCode !== 0) error = `Vibe exited with ${signal ?? `code ${exitCode}`}`;
     else if (fstatSync(stdoutFd).size === 0) error = "Vibe exited successfully without output";
     else state = "done";
   } catch (cause) {
@@ -447,7 +470,9 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
   const temporary = `${final}.pending`;
   writeFileSync(temporary, `${JSON.stringify({ kind: state === "done" ? "h2a.run.completion" : "h2a.run.failure",
     version: 1, state, exitCode, signal, maxDurationMs, idleTimeoutMs: idleMs,
-    ...(error ? { error, code: state === "stalled" ? "vibe-stalled" : "vibe-process-failed", retrySafe: false } : {}) })}\n`,
+    ...(error ? { error, code: gateRefusal ? VIBE_GATE_TIMEOUT_CODE : state === "stalled" ? "vibe-stalled" : "vibe-process-failed",
+      retrySafe: false } : {}),
+    ...(gateRefusal ? { hint: gateRefusal.hint } : {}) })}\n`,
   { mode: 0o600, flag: "wx" });
   renameSync(temporary, final);
   if (active) recordLane({ id: basename(directory), cwd: process.cwd(), close_reason: state });

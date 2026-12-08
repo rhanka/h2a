@@ -299,4 +299,51 @@ describe.runIf(process.platform === "linux")("delegated Vibe headless", () => {
     if (launch.state !== "started") throw new Error(launch.error);
     expect(await receipt(launch.result.path)).toMatchObject({ state: "done", exitCode: 0 });
   });
+
+  it("runs Vibe itself when no fleet gate is configured", async () => {
+    fakeVibe("console.log('ungated'); process.exitCode = 0;");
+    const launch = await launchVibeHeadless({ ...fixture(lane, "ungated"), gateConfigPath: join(root, "absent.json") }, authorize);
+    if (launch.state !== "started") throw new Error(launch.error);
+    expect(await receipt(launch.result.path)).toMatchObject({ state: "done", exitCode: 0 });
+    expect(readFileSync(launch.logs.path, "utf8")).toMatch(/ungated/);
+  });
+
+  it("hands the exact Vibe argv to the configured fleet gate", async () => {
+    const gate = join(root, "vibe-gate.sh");
+    const seen = join(root, "gate-argv");
+    // A fake FIFO gate: records the wrapped command, then runs it untouched.
+    writeFileSync(gate, `#!/bin/sh\nprintf '%s\\n' "$@" > '${seen}'\nexec "$@"\n`, { mode: 0o700 });
+    fakeVibe(`import { readFileSync } from 'node:fs';
+      const argv = process.argv.slice(2);
+      process.stdout.write(JSON.stringify({ argv, prompt: readFileSync(argv[1], 'utf8') }));`);
+    const launch = await launchVibeHeadless({ ...fixture(lane, "gated"), delegationEnv: { VIBE_GATE: gate } }, authorize);
+    if (launch.state !== "started") throw new Error(launch.error);
+    expect(await receipt(launch.result.path)).toMatchObject({ state: "done", exitCode: 0 });
+    const received = readFileSync(seen, "utf8").split("\n").filter(Boolean);
+    const result = JSON.parse(readFileSync(launch.logs.path, "utf8"));
+    // The gate receives the exact Vibe argv; the prompt stays in its file.
+    expect(received).toEqual(["vibe", ...result.argv]);
+    expect(result.prompt).toBe("Fictitious brief");
+    expect(received.join(" ")).not.toContain("Fictitious brief");
+  });
+
+  it("reports the gate's exit 75 as a typed refusal and never runs Vibe", async () => {
+    const gate = join(root, "vibe-gate.sh");
+    const marker = join(root, "vibe-ran");
+    writeFileSync(gate, `#!/bin/sh\ntouch '${marker}'\nexit 75\n`, { mode: 0o700 });
+    fakeVibe("console.log('should never run');");
+    const launch = await launchVibeHeadless({ ...fixture(lane, "gate-timeout"), delegationEnv: { VIBE_GATE: gate } }, authorize);
+    if (launch.state !== "started") throw new Error(launch.error);
+    expect(await receipt(launch.result.path)).toMatchObject({
+      kind: "h2a.run.failure", state: "failed", code: "vibe-gate-timeout", exitCode: 75, retrySafe: false,
+    });
+    expect(readFileSync(launch.logs.path, "utf8")).not.toMatch(/should never run/);
+  });
+
+  it("refuses a configured gate that is not an executable file before creating anything", async () => {
+    expect(await launchVibeHeadless({
+      ...fixture(lane, "gate-missing"), delegationEnv: { VIBE_GATE: join(root, "absent-gate.sh") },
+    }, authorize)).toMatchObject({ state: "not-started", error: expect.stringMatching(/Vibe gate/) });
+    expect(existsSync(join(lane, ".h2a"))).toBe(false);
+  });
 });

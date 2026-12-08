@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import { isOsTemporaryPath } from "../path-safety.js";
 import { assertAgyClaudeBuildAllowed, isAgyClaudeModel, normalizeAgyEffort, resolveAgyModel, resolveLaunchModelAlias } from "../agy-claude.js";
 import { MCP_AGY_LAUNCH_BUDGET_MS } from "../onboarding-core.js";
+import { VIBE_GATE_TIMEOUT_CODE } from "../vibe-gate.js";
 
 const PRECREATE_ONBOARDING_CODES = new Set([
   "cli-workspace-not-trusted",
@@ -702,6 +703,12 @@ export function executeH2aRunWithSpawn(
       if (failure.kind === "h2a.run.failure" && request.profile === "muse" &&
           failure.retrySafe === false && typeof failure.code === "string" &&
           ["muse-process-failed", "muse-prompt-missing", "muse-model-mismatch", "muse-sandbox-violation", "muse-outer-isolation-failed"].includes(failure.code)) return failure;
+      // The Vibe fleet gate refused this lane (wait timeout): surface the typed
+      // refusal to the caller, which must not retry the launch.
+      if (failure.kind === "h2a.run.failure" && request.profile === "vibe" &&
+          failure.version === 1 && failure.code === VIBE_GATE_TIMEOUT_CODE &&
+          failure.launchId === request.name && failure.state === "not-started" &&
+          failure.retrySafe === false) return failure;
       const prompt = failure.prompt as Record<string, unknown> | undefined;
       if (failure.kind === "h2a.run.failure" && failure.version === 1 &&
           failure.state === "provider-blocked" && failure.launchId === request.name &&
