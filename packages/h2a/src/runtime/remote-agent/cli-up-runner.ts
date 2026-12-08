@@ -18,6 +18,7 @@ import type { RunnerAuthorityCheck } from "./runner-authority.js";
 import type { RemoteControlRunnerStart } from "./service.js";
 import { createCatalogueProjector } from "./catalogue-watch.js";
 import { enableRemoteControlServing } from "./serving-state.js";
+import { createStaticTrunkContractProvider } from "./trunk-contract.js";
 import type {
   TrunkCatalogueSource,
   TrunkConnector,
@@ -56,32 +57,26 @@ export function activeRemoteUpRunner(): RemoteUpRunner | null {
 }
 
 /**
- * The pieces `up` needs that this repository ALREADY produces, gathered from
- * the modules the brief names (BRIEF §2 and §4, "reuse the existing Node 22
- * WebSocket trunk client").
+ * The pieces `up` needs, gathered from the modules the brief names (BRIEF §2
+ * and §4, "reuse the existing Node 22 WebSocket trunk client").
  *
- * What is wired here, with the producer it reuses:
+ * RULING H2A-RA §1: every producer here exists in this repository, and each one
+ * is built from the same `{ root, configDir, env }` the CLI was given -- never
+ * from `process.env` or `homedir()` behind the caller's back. A runner that
+ * read `HOME/.config` while the CLI had been handed `XDG_CONFIG_HOME` would
+ * serve under one keyring and check another.
  *
- * - `connector`  <- `createWebSocketTrunkConnector()` (trunk-websocket.ts:60)
- * - `catalogue`  <- `createCatalogueProjector()` (catalogue-watch.ts:220), which
+ * - `connector`  <- `createWebSocketTrunkConnector()` (trunk-websocket.ts)
+ * - `contract`   <- `createStaticTrunkContractProvider()` (trunk-contract.ts)
+ * - `catalogue`  <- `createCatalogueProjector()` (catalogue-watch.ts), which
  *                   also satisfies `TrunkCatalogueSource`, so it serves as both
  *                   the trunk's catalogue and the PTY boundary's allowlist.
- *
- * What is NOT wired, and why it is not invented here: `contract`. A
- * `TrunkContractProvider` (trunk-client.ts:206) has no producer anywhere under
- * the package sources -- only its interface and the compiled declarations. Its
- * methods (`encodeFrame`, `decodeFrame`, `canonicalAuthBytes`,
- * `planCatalogueSnapshot`, ...) implement the wire's canonical JCS encoding and
- * the frozen authentication payload; writing one here would mean choosing a
- * wire format the brief does not specify. `startRemoteUpRunnerForCli` refuses
- * `up-wiring-incomplete` until a caller supplies it, which is the honest state:
- * interface only, not wired.
  */
 export function productionUpWiring(options: {
   readonly root: string;
   readonly configDir?: string;
   readonly env: Readonly<Record<string, string | undefined>>;
-}): Pick<CliUpRunnerOptions, "connector" | "catalogue" | "catalogueSource"> {
+}): Pick<CliUpRunnerOptions, "connector" | "contract" | "catalogue" | "catalogueSource"> {
   const catalogue = createCatalogueProjector({
     root: options.root,
     ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
@@ -89,6 +84,7 @@ export function productionUpWiring(options: {
   });
   return {
     connector: createWebSocketTrunkConnector(),
+    contract: createStaticTrunkContractProvider(),
     catalogue,
     catalogueSource: catalogue
   };

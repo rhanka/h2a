@@ -219,7 +219,7 @@ if (argv[0] === "__operator-break") {
     runRemoteSessionVerb(argv[1] as "off" | "on", argv, parseFlagsFrom(2), {
       stdout: process.stdout,
       stderr: process.stderr
-    })
+    }, { env: process.env })
   );
 } else if (argv[0] === "remote" && argv[1] === "serve") {
   runAsync("remote serve", runRemoteServe(parseFlagsFrom(2)));
