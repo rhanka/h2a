@@ -704,11 +704,9 @@ export function executeH2aRunWithSpawn(
           failure.retrySafe === false && typeof failure.code === "string" &&
           ["muse-process-failed", "muse-prompt-missing", "muse-model-mismatch", "muse-sandbox-violation", "muse-outer-isolation-failed"].includes(failure.code)) return failure;
       // The Vibe fleet gate refused this lane (wait timeout): surface the typed
-      // refusal to the caller, which must not retry the launch.
+      // refusal, which must not be retried.
       if (failure.kind === "h2a.run.failure" && request.profile === "vibe" &&
-          failure.version === 1 && failure.code === VIBE_GATE_TIMEOUT_CODE &&
-          failure.launchId === request.name && failure.state === "not-started" &&
-          failure.retrySafe === false) return failure;
+          failure.retrySafe === false && failure.code === VIBE_GATE_TIMEOUT_CODE) return failure;
       const prompt = failure.prompt as Record<string, unknown> | undefined;
       if (failure.kind === "h2a.run.failure" && failure.version === 1 &&
           failure.state === "provider-blocked" && failure.launchId === request.name &&
