@@ -9,11 +9,10 @@
  * echo a rejected value (r2 §2.3 zero-echo rule). The flag surface lives in
  * `webjobs-cli-verbs.ts` so the door stays readable on its own.
  */
-import { readFileSync } from "node:fs";
-
 import { deriveWebjobSigner, enrolledKeyIds, signWebjobRequest, verifyWebjobRequest } from
   "@sentropic/h2a-runtime/subcontractors/webjobs-auth";
 import type { WebjobSignedRequestV1 } from "@sentropic/h2a-runtime/subcontractors/webjobs-auth";
+import { readProcessIdentity } from "@sentropic/h2a-runtime/subcontractors/webjobs-proc";
 import { commitWebjob, foldWebjobs } from "@sentropic/h2a-runtime/subcontractors/webjobs";
 import type { ExternalJobRecord, ProcessIdentity } from "@sentropic/h2a-runtime/subcontractors/webjobs";
 
@@ -42,17 +41,12 @@ interface Streams {
 
 /**
  * The immutable 3-tuple `(bootId, pid, pidStartTime)` a registration captures
- * (r2 §0.3). `/proc/<pid>/stat` field 22 is the start time; the comm field may
- * contain spaces and parentheses, so the split starts after the last `)`.
- * Increment 7 moves this reader into `webjobs-proc.ts` behind the same shape.
+ * (r2 §0.3), read through the increment 7 `/proc` reader. An unreadable pid, or
+ * one running under a different boot than the caller's, has no identity here.
  */
 export function procIdentityOf(bootId: string, pid: number): ProcessIdentity | undefined {
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    const startTime = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
-    return startTime === undefined || !/^[0-9]{1,20}$/u.test(startTime)
-      ? undefined : { bootId, pid, pidStartTime: startTime };
-  } catch { return undefined; }
+  const live = readProcessIdentity(pid);
+  return live === undefined || live.bootId !== bootId ? undefined : { bootId, pid, pidStartTime: live.pidStartTime };
 }
 
 /**

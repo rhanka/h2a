@@ -11,7 +11,8 @@ import { createLocalStore } from "../local-files/store.js";
 import { listPresence, localSessionOwner } from "../local-files/presence.js";
 import { findGrant, isGrantableCapability, readGrants, roleFor, subcontractorPaths, writeHarnessGrant } from "./grants.js";
 import { runSubcontractorOperation, validateReserve, type HarnessAudit } from "./service.js";
-import { runWebjobCli } from "./webjobs-cli.js";
+import { procIdentityOf, runWebjobCli } from "./webjobs-cli.js";
+import { isProcessAlive, sweepExpiredWebjobs } from "@sentropic/h2a-runtime/subcontractors/webjobs-proc";
 
 /** The kernel boot id: a web-job's process identity is meaningless without it. */
 const readBootId = (): string => readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
@@ -44,8 +45,13 @@ export async function runSubcontractorCli(argv: readonly string[], root: string,
     if (action === "webjob") {
       const env = deps.env ?? process.env;
       const ownsSession = localSessionOwner(env);
+      const bootId = readBootId();
+      /* r3 §3.3: the startup sweep precedes the stream's own reconnect timer; it writes only if a job expired. */
+      if (argv[1] === "list" || argv[1] === "enqueue" || argv[1] === "start") {
+        sweepExpiredWebjobs(root, { nowMs: Date.now(), bootId, isAlive: isProcessAlive });
+      }
       return await runWebjobCli({ argv: argv.slice(1), root, streams, deps: { env, nowMs: Date.now(),
-        bootId: readBootId(), resolveSigner: () => {
+        bootId, isAlive: isProcessAlive, procIdentity: pid => procIdentityOf(bootId, pid), resolveSigner: () => {
           try {
             const own = listPresence(root, { sweep: false }).filter(ownsSession);
             const session = own.length === 1 ? own[0] : undefined;
