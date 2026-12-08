@@ -23,9 +23,11 @@ import { invalidateRunnerAuthority } from "./runner-authority-store.js";
 import {
   killRunnerWorkerProcessGroup,
   readRemoteRunnerRecord,
+  refuseSelfSignal,
   sendRemoteRunnerControl,
   type RemoteRunnerControlResponse,
-  type RemoteRunnerRecordOptions
+  type RemoteRunnerRecordOptions,
+  type RunnerSelfSignalRefusal
 } from "./runner-control.js";
 import { readRunnerLockOwner } from "./runner-lock.js";
 import { revokeAllShareOptIns } from "./share-allowlist.js";
@@ -52,6 +54,11 @@ export interface StopDetachedRunnerResult {
   /** Durable steps committed before any of the above. */
   readonly killFlagFile?: string;
   readonly revokedShares?: number;
+  /**
+   * Why the fallback signal was withheld. `own-pid` / `own-process-group` mean
+   * the record named THIS process, so nothing was signalled and nothing died.
+   */
+  readonly refusal?: RunnerSelfSignalRefusal;
 }
 
 /**
@@ -117,6 +124,14 @@ export async function stopDetachedRunner(
   // the worker is `detached`, so it leads a group of its own.
   const pid = resolveDetachedRunnerPid(options);
   if (pid === undefined) return { stopped: false, via: "none", response, ...base };
+  // A record can name THIS process: a caller that hosts a runner itself, or an
+  // `up` whose hand-off never spawned a separate worker, publishes its own pid.
+  // Signalling it is the caller killing itself, so the refusal is NAMED here
+  // rather than swallowed by a `kill` that returns `false`.
+  const selfRefusal = refuseSelfSignal(pid);
+  if (selfRefusal !== null) {
+    return { stopped: false, via: "none", response, ...base, refusal: selfRefusal };
+  }
   if (options.fallbackSignal === undefined) {
     killRunnerWorkerProcessGroup(pid);
     return { stopped: true, via: "signal", response, ...base };
