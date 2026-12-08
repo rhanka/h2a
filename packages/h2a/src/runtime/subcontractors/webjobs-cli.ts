@@ -16,7 +16,7 @@ import type { Stats } from "node:fs";
 import { deriveWebjobSigner, enrolledKeyIds, signWebjobRequest, verifyWebjobRequest } from
   "@sentropic/h2a-runtime/subcontractors/webjobs-auth";
 import type { WebjobSignedRequestV1 } from "@sentropic/h2a-runtime/subcontractors/webjobs-auth";
-import { readProcessIdentity } from "@sentropic/h2a-runtime/subcontractors/webjobs-proc";
+import { readProcessIdentity, sweepExpiredWebjobs } from "@sentropic/h2a-runtime/subcontractors/webjobs-proc";
 import { commitWebjob, foldWebjobs } from "@sentropic/h2a-runtime/subcontractors/webjobs";
 import type { ExternalJobRecord, ProcessIdentity } from "@sentropic/h2a-runtime/subcontractors/webjobs";
 
