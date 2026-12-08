@@ -212,12 +212,14 @@ import {
   remoteControlUnknownMessage,
   runRemoteControlVerb,
   runRemoteControlVerbAsync,
+  setRemoteControlKillFlag,
   type RemoteControlRunnerStart
 } from "./runtime/remote-agent/service.js";
 import {
   startRemoteUpInProcess,
   stopRemoteUpRunnerForCli
 } from "./runtime/remote-agent/cli-up-runner.js";
+import { stopDetachedRunner } from "./runtime/remote-agent/runner-detached.js";
 import { resolveNodeKeyDir } from "./runtime/remote-agent/keyring.js";
 import {
   buildInstanceMirror,
@@ -9000,6 +9002,28 @@ export function runCli(
           ...(sub === "down" ? { stopAgent: () => stopRemoteUpRunnerForCli() } : {})
         };
         const result = runRemoteControlVerb(sub, remoteVerbOptions);
+        // RULING H2A-RA §2.3: `down` and `kill` are typed in ANOTHER terminal, so
+        // the runner they must stop is the DETACHED one -- clearing this
+        // process's module state reaches nothing. The durable steps (kill flag,
+        // shares, authority) commit first, then the socket, then a bounded
+        // signal against the exact verified pid.
+        if (sub === "down" || sub === "kill") {
+          const outcome = await stopDetachedRunner(
+            {
+              root: cliRoot,
+              configDir: cliConfigDir,
+              env: cliEnv,
+              reason: sub
+            },
+            sub === "kill"
+              ? () => ({ killFlagFile: setRemoteControlKillFlag(cliRoot) })
+              : undefined
+          );
+          streams.stdout.write(
+            `${JSON.stringify({ ...result, runner: { stopped: outcome.stopped, via: outcome.via } }, null, 2)}\n`
+          );
+          return result.ok ? 0 : 1;
+        }
         if (runnerSlot.pending !== null) {
           const started = await runnerSlot.pending;
           if (!started.ok) {
