@@ -104,6 +104,12 @@ export type DiscoveredSession = {
    */
   managedName?: string;
   /**
+   * J1 — the row's captured `--remote-control` tri-state, passed through to
+   * the tab so a restore re-emits a verified opt-out (`null`) or a verified
+   * name; `undefined` leaves the legacy default resolution untouched.
+   */
+  remoteControlName?: string | null;
+  /**
    * §4.1 attach-live plan: the row is LIVE on its persisted host and its
    * conversation id is unresolved — restore re-enters it by exact managed
    * name only. No resume id exists; a run/replace must never be emitted.
@@ -135,6 +141,13 @@ export type LayoutTab = {
   hostKind?: "local-tmux" | "local-native";
   /** Exact managed session name (registry-backed tabs). */
   managedName?: string;
+  /**
+   * J1 — captured Claude `--remote-control` name for this tab's row.
+   * `undefined` = never captured (legacy: `run` falls back to its own default
+   * resolution), `null` = verified `--no-remote-control` opt-out, a value =
+   * verified present. Only the opt-out has to be re-emitted explicitly.
+   */
+  remoteControlName?: string | null;
   /** Attach-only tab for a live managed row without a resolved conversation. */
   attachLive?: boolean;
 };
@@ -848,6 +861,12 @@ export function registrySessionsPure(
     if (e.gatewayProvenance !== undefined)
       session.gatewayProvenance = e.gatewayProvenance;
     if (e.bare !== undefined) session.bare = e.bare;
+    // J1 — carry the captured opt-out/name so a restore re-emits it. The
+    // tri-state is read from the capture stamp, exactly as the restart path
+    // reads it; a legacy row carries nothing and keeps today's behavior.
+    if (e.launchConfigCapturedAt !== undefined) {
+      session.remoteControlName = e.remoteControlName ?? null;
+    }
 
     if (isManagedLocalKind(e.kind)) {
       const hostRes = resolveManagedHost(
@@ -1093,6 +1112,8 @@ export function groupSessionsWithClassification(
       if (s.bare !== undefined) tab.bare = s.bare;
       if (s.hostKind !== undefined) tab.hostKind = s.hostKind;
       if (s.managedName !== undefined) tab.managedName = s.managedName;
+      if (s.remoteControlName !== undefined)
+        tab.remoteControlName = s.remoteControlName;
       if (s.attachLive !== undefined) tab.attachLive = s.attachLive;
       return { session: s, tab };
     });
@@ -1710,6 +1731,12 @@ export function tabRunInvocation(
   else if (posture === "direct") flags.push("--no-gw");
   if (tab.bare === true) flags.push("--bare");
   else if (tab.bare === false) flags.push("--no-bare");
+  // J1 — a verified opt-out must stay an opt-out across a restore: without it
+  // `run` would re-enable the bridge the row was launched without.
+  if (tab.remoteControlName === null) flags.push("--no-remote-control");
+  else if (tab.remoteControlName !== undefined) {
+    flags.push("--remote-control", tab.remoteControlName);
+  }
   if (tab.hostKind === "local-tmux") flags.push("--tmux");
   const env: string[] = [];
   if (tab.hostKind === "local-native") env.push("H2A_SESSION_HOST=native");

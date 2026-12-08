@@ -34,6 +34,18 @@ export type NativeRestartCandidate = Readonly<{
   gatewayProvenance?: "explicit";
   /** Pinned Claude `--bare` choice, carried from the registry row so a restart reproduces it. */
   bare?: boolean;
+  /**
+   * J1 — the row's captured launch configuration (`launch-config-capture.ts`).
+   * `undefined` = `unknown-legacy` (no capture record: a session predating
+   * capture, whose name must keep the I0 default and whose cap is unrecorded),
+   * `null` = verified absent, a value = verified present. `null` and
+   * `undefined` are NOT interchangeable here: only the legacy state falls back
+   * to re-deriving the name.
+   */
+  remoteControlName?: string | null;
+  memoryMaxBytes?: number | null;
+  /** The row's tri-state as `readLaunchConfig` resolved it. */
+  launchConfigState?: "verified-present" | "verified-absent" | "unknown-legacy";
 }>;
 
 export type NativeRestartSnapshot =
