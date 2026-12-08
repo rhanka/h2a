@@ -6,7 +6,8 @@
  *
  * Every fixture here is fictitious: this repository is public.
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { generateKeyPairSync } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -36,6 +37,7 @@ import {
   type ProcessIdentity,
   type WebjobMutation,
 } from "./webjobs.js";
+import { canonicalJson, deriveWebjobSigner, enrollmentMap, grantAllows, signWebjobRequest, verifyWebjobRequest, webjobGrantScope } from "./webjobs-auth.js";
 
 /* Scratch dir inside the package (never /tmp, never an overlay). */
 const SCRATCH_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", ".test-scratch", "webjobs");
@@ -52,6 +54,15 @@ const PROC: ProcessIdentity = { bootId: BOOT, pid: 48_000, pidStartTime: "91000"
 let root: string;
 
 const at = (ms: number) => new Date(ms).toISOString();
+/* Fictitious Ed25519 fixtures generated at run time: no key material is committed. */
+const pemPair = () => {
+  const pair = generateKeyPairSync("ed25519", { publicKeyEncoding: { type: "spki", format: "pem" },
+    privateKeyEncoding: { type: "pkcs8", format: "pem" } });
+  return { privateKey: pair.privateKey as unknown as string, publicKey: pair.publicKey as unknown as string };
+};
+const PRIMARY = pemPair(), SECONDARY = pemPair();
+const PRIVATE_PEM = PRIMARY.privateKey, PUBLIC_PEM = PRIMARY.publicKey;
+const OTHER_PRIVATE_PEM = SECONDARY.privateKey, OTHER_PUBLIC_PEM = SECONDARY.publicKey;
 /* A fresh CSPRNG-shaped key per fixture: `EPOCH_MS-UUID_V4`, first 13 digits are the epoch. */
 const key = (offset = 0) => `${T0 + offset}-0f3c1a2b-4d5e-4f60-8a7b-9c0d1e2f3a4b`;
 const scoped = (uuid: string, value: string) => scopedKeyFor(uuid, value);
@@ -578,5 +589,79 @@ describe("increment 4: compaction and tombstone retention", () => {
     const record = [...foldWebjobs(root, { nowMs: T0, ...alive }).records.values()]
       .find(candidate => candidate.enqueuedAt === at(T0))!;
     expect(record).toBeDefined();
+  });
+});
+
+/*
+ * Increment 5 (QA-3, r3 §1.2): SPKI identity, RFC 8785 canonical envelopes,
+ * Ed25519 sign/verify, grant scopes and the read-time enrollment map.
+ */
+describe("increment 5: canonical envelope (QA-3 §1.2)", () => {
+  it("should sort keys recursively and drop undefined, per RFC 8785", () => {
+    expect(canonicalJson({ b: 1, a: 2 })).toBe('{"a":2,"b":1}');
+    expect(canonicalJson({ a: { d: 1, c: [3, { f: 4, e: 5 }] } })).toBe('{"a":{"c":[3,{"e":5,"f":4}],"d":1}}');
+    expect(canonicalJson({ a: undefined, b: 1 })).toBe('{"b":1}');
+    expect(canonicalJson({ s: "x\u0001y", u: "é" })).toBe('{"s":"x\\u0001y","u":"é"}');
+    expect(canonicalJson([1, "2", true, null])).toBe('[1,"2",true,null]');
+  });
+
+  it("should reject non-finite numbers rather than emit invalid JSON", () => {
+    expect(() => canonicalJson({ n: Number.POSITIVE_INFINITY })).toThrow();
+    expect(() => canonicalJson({ n: Number.NaN })).toThrow();
+  });
+});
+
+describe("increment 5: SPKI identity and enrollment (QA-3)", () => {
+  it("should derive a v4-shaped agentUuid and a 32-hex keyId from one SPKI", () => {
+    const first = deriveWebjobSigner(PRIVATE_PEM);
+    expect(first.agentUuid).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(first.keyId).toMatch(/^[0-9a-f]{32}$/);
+    /* Deterministic for one key, and a different key yields a different identity. */
+    expect(deriveWebjobSigner(PRIVATE_PEM)).toEqual(first);
+    const other = deriveWebjobSigner(OTHER_PRIVATE_PEM);
+    expect(other.agentUuid).not.toBe(first.agentUuid);
+    expect(other.keyId).not.toBe(first.keyId);
+  });
+
+  it("should derive the same identity from the private key and its public SPKI", () => {
+    const fromPrivate = deriveWebjobSigner(PRIVATE_PEM), fromPublic = deriveWebjobSigner(PUBLIC_PEM);
+    expect(fromPublic.agentUuid).toBe(fromPrivate.agentUuid);
+    expect(fromPublic.keyId).toBe(fromPrivate.keyId);
+  });
+
+  it("should map an enrolled agentUuid back to its instance name", () => {
+    const map = enrollmentMap([{ instance: "carbon", publicKeys: [PUBLIC_PEM, OTHER_PUBLIC_PEM] }]);
+    expect(map.get(deriveWebjobSigner(PUBLIC_PEM).agentUuid)).toBe("carbon");
+    expect(map.get(deriveWebjobSigner(OTHER_PUBLIC_PEM).agentUuid)).toBe("carbon");
+    expect(map.get(STRANGER)).toBeUndefined();
+  });
+});
+
+describe("increment 5: root-bound signature and grants", () => {
+  it("should sign and verify a canonical web-job request", () => {
+    const signer = deriveWebjobSigner(PRIVATE_PEM);
+    const request = signWebjobRequest({ root, subverb: "enqueue", instance: "carbon", signer,
+      args: { key: key(), queue: "gemini-carbon", model: "gemini-carbon", label: "carbon-review", order: "11.87", pid: 48_000 } });
+    expect(request.payload.root).toBe(realpathSync(root));
+    expect(request.payload.agentUuid).toBe(signer.agentUuid);
+    expect(verifyWebjobRequest(request, PUBLIC_PEM)).toBe(true);
+    /* A different root, subverb or arg must not verify: the signature binds all three. */
+    expect(verifyWebjobRequest({ ...request, payload: { ...request.payload, root: "/" } }, PUBLIC_PEM)).toBe(false);
+    expect(verifyWebjobRequest({ ...request, payload: { ...request.payload, subverb: "end" } }, PUBLIC_PEM)).toBe(false);
+    expect(verifyWebjobRequest({ ...request, payload: { ...request.payload, args: { ...request.payload.args, pid: 48_001 } } }, PUBLIC_PEM)).toBe(false);
+    expect(verifyWebjobRequest(request, OTHER_PUBLIC_PEM)).toBe(false);
+  });
+
+  it("should require the self or proxy grant scope for a registration", () => {
+    expect(webjobGrantScope(REPORTER, REPORTER)).toBe("webjob.report");
+    expect(webjobGrantScope(REPORTER, CONDUCTOR)).toBe(`webjob.report:${CONDUCTOR}`);
+    /* Self-report needs the plain scope; a proxy runner needs the conductor-scoped one. */
+    expect(grantAllows(["webjob.report"], "webjob.report")).toBe(true);
+    expect(grantAllows([`webjob.report:${CONDUCTOR}`], "webjob.report")).toBe(false);
+    expect(grantAllows([`webjob.report:${CONDUCTOR}`], `webjob.report:${CONDUCTOR}`)).toBe(true);
+    expect(grantAllows([`webjob.report:${STRANGER}`], `webjob.report:${CONDUCTOR}`)).toBe(false);
+    /* Any scoped grant admits a non-registration call on an existing job. */
+    expect(grantAllows([`webjob.report:${STRANGER}`], undefined)).toBe(true);
+    expect(grantAllows([], undefined)).toBe(false);
   });
 });
