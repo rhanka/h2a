@@ -12,7 +12,7 @@
     "evidence-download",
     "evidence-annexes"
   ],
-  "rendererVersion": "0.98.12-rc.17",
+  "rendererVersion": "0.98.12-rc.19",
   "validatorVersion": "0.6.1",
   "sources": {
     "package.json": "1b19099b96e3611b46d8e4f3c19e116b476e20a5f21dd3db7cbf17db733d3abf",
@@ -30,7 +30,7 @@
     "../../../scripts/build-focus-dossier.mjs": "89ba381a86e3d17946b7418be6f72d6ce1b6d693834e1c009a8c7add725605c9",
     "../../focus/schemas/decision-dossier-document.v1.schema.json": "ce666588e36f1387818f1be6a2dd0f9b1285d6c1f7a18b695228eea8e2df2a16",
     "../../focus/src/validation/index.ts": "d087c4a0e2721bbcd239a706e2a6df48a14a657ebc4b352239ebe42dba9ac393",
-    "../../focus/src/validation/diagram-intent.ts": "1c387a0fc6608e71b5800d8bff92203cee2bf98452a48f9cb8a4e02d8b3cdd63",
+    "../../focus/src/validation/diagram-intent.ts": "6108d146fe3e3911aff60c249c9e0774b8cb0e7e65b732206f0a335e7b567277",
     "../../focus/src/validation/readability.ts": "59e2ce44af621f4ba7b56e97251bba2d00eed8f3f748f23b7abf7e63b6a603ed",
     "../../focus/src/model.ts": "8d4309dbec42af5b5d2a0281d524bc0a1c81e489cb25101fdf8413552fbc5896",
     "../../focus/src/artifact/check.ts": "95e669e6180e5fed9692b3dbbf6422c70aef3dd460e84aa7f47e50c4e9bf7514",
@@ -58,8 +58,8 @@
     "src/themes.js": "d11b2016ea27678bfa2a35986389c189147cc86a1bb99de41d3f454e79d50caf",
     "src/validator.js": "3b6f8fcffa0e72d0e530a09438cccb54325837e9bc9dbad8a66edd7c75c3f185"
   },
-  "html": "a5571ba448dff2506077711cc4c1aacd8e82de486caed86eea64f2514156f99e",
-  "validator": "da732ee8699b9b79810b0ecfbbb12d935a10c2c6df7135a00732a600df971aa2",
+  "html": "bb287a3b6b361c74f46c135d299e319c0b04039a58bcd38f2e53561ebb67a864",
+  "validator": "cd5ba1db69e793aeb5ac160216f33b900a254dd0f3b8c7723b0f8a2c6bee56c4",
   "diagramViews": "4095763bb615221d134869c9089395d65967dac7848bd41a927efe8a183f02ea",
   "diagramRenderer": {
     "name": "@sentropic/design-system-elements",
