@@ -231,9 +231,17 @@ test('the backoff resets on the first success', { timeout: 60_000 }, async t => 
     while (unslowed().length < 3 && !unslowed().some(attempt => attempt.at > rhythmDeadline)) {
       await delay(TICK_MS / 4);
     }
-    const followingOk = unslowed();
-    assert.ok(followingOk.length >= 3,
-      `round ${round}: expected 3 successful ticks within 6 ticks after recovery (one backoff window, not a capped one), saw ${followingOk.length} in ${Math.round((followingOk.at(-1)?.at ?? touches[recoveredAt].at) - touches[recoveredAt].at)}ms`);
+    // Judge the WINDOW, not the total. `unslowed()` keeps growing for as long as
+    // the loop waits, so `length >= 3` on the whole slice is satisfied by three
+    // late ticks as well: on a slow round the test would pass on exactly the
+    // regression it exists to catch, and round 1 is the round where a carried
+    // `lockFailures` shows up first. Three successful ticks at tick rhythm must
+    // sit inside the 6-tick window, counted from the product's own recovery
+    // timestamp.
+    const inWindow = unslowed().filter(attempt => attempt.at <= rhythmDeadline);
+    assert.ok(inWindow.length >= 3,
+      `round ${round}: expected 3 successful ticks within 6 ticks after recovery (one backoff window, not a capped one), saw ${inWindow.length}` +
+      ` in the window and ${unslowed().length} overall in ${Math.round((unslowed().at(-1)?.at ?? touches[recoveredAt].at) - touches[recoveredAt].at)}ms`);
   }
 });
 

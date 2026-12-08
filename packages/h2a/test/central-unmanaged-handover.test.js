@@ -724,17 +724,21 @@ test("a lost catalogue fetch on a new generation is re-established, never a pers
   } finally { await g0?.stop(); await cleanupWorld(world); }
 });
 
-// Regression guard (CI node-shard flake, rc.21): the legacy drain window is
-// wide under CPU starvation, so a tools/call issued there can lose its
-// transport before the POST is ever dispatched. `authenticated-http` proves
-// that case in-process (`applicationDispatched === false`), and the contract
-// this suite guards is R3/R4 on that path: the refusal is retry-safe rather
-// than an `outcome_unknown` the client cannot replay. The fault is injected
-// deterministically here (every challenge of that one call dies before its
-// POST is bound) instead of waiting for a starved runner; the same call is a
-// `central_unavailable`/`retrySafe:true` on the fix and it is what the drain
-// window must keep answering.
-test("a call whose transport dies before dispatch is refused retry-safe, never outcome_unknown", { timeout: 300_000 }, async () => {
+// Guard on the in-process proof `authenticated-http` produces when a call dies
+// before its POST is bound (`applicationDispatched === false`). The transport
+// death is injected, so this is the one path whose answer is deterministic: it
+// dies before the body, the shim cannot mistake it for a request the central
+// might have run, and R3/R4 requires a retry-safe refusal rather than an
+// `outcome_unknown` the client cannot replay. A central that stands in for a
+// live one serves the fixture, and every challenge of that one call is
+// destroyed, so neither the transport's own handshake retry nor the shim's
+// bounded redispatch can quietly succeed.
+//
+// This is NOT the legacy drain window, and it does not guard it: it runs no
+// legacy source and no drain, and the drain-window call asserted in the Day-1
+// legacy test is what covers that window. What this test pins is the answer a
+// provably undispatched request gets.
+test("a request proven never dispatched is refused retry-safe, never outcome_unknown", { timeout: 300_000 }, async () => {
   const world = createWorld("pre-dispatch");
   let face;
   const sockets = new Set();
