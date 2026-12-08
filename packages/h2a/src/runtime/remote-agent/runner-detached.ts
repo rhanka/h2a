@@ -30,6 +30,7 @@ import {
   type RunnerSelfSignalRefusal
 } from "./runner-control.js";
 import { readRunnerLockOwner } from "./runner-lock.js";
+import { disableRemoteControlServing } from "./serving-state.js";
 import { revokeAllShareOptIns } from "./share-allowlist.js";
 
 /** §2.3: how long the socket gets to answer a `stop` before the fallback. */
@@ -88,6 +89,27 @@ export function resolveDetachedRunnerPid(
  * irreversible happens.
  */
 export async function stopDetachedRunner(
+  options: StopDetachedRunnerOptions,
+  durable?: () => { readonly killFlagFile?: string }
+): Promise<StopDetachedRunnerResult> {
+  const outcome = await stopDetachedRunnerOrReport(options, durable);
+  if (outcome.stopped) return outcome;
+  // A stop nobody confirmed still must not leave the workstation serving. The
+  // authority is already retired durably (STEP 2), so the effect gate is
+  // closed; this closes the LATCH as well, exactly as `off` does on an
+  // unacknowledged revoke. Without it, a socket bound somewhere this client
+  // does not look made `down` answer `stopped: false` while the runner kept
+  // serving -- the one hole a verb named `down` may not have.
+  try {
+    disableRemoteControlServing(options.root);
+  } catch {
+    // The latch itself failed: `stopped: false` is still the answer, and the
+    // authority is already gone.
+  }
+  return outcome;
+}
+
+async function stopDetachedRunnerOrReport(
   options: StopDetachedRunnerOptions,
   durable?: () => { readonly killFlagFile?: string }
 ): Promise<StopDetachedRunnerResult> {

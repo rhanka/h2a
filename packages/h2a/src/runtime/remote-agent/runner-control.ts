@@ -642,21 +642,6 @@ export interface RemoteRunnerWorkerStartup {
 /**
  * Spawn the detached worker and wait for its startup verdict.
  *
- * SYNCHRONOUS ON PURPOSE. The verdict arrives on an IPC message the child
- * sends BEFORE it detaches, so it is already queued by the time a blocking wait
- * can read it: a blocking wait cannot lose a message that was sent first. `up`
- * is a foreground verb whose whole job is to report one thing, and returning a
- * Promise would make the CLI's synchronous `remote` dispatch async for this one
- * verb and no other. The bound is REMOTE_RUNNER_STARTUP_TIMEOUT_MS; a child
- * that never reports is a named refusal, not a hang.
- *
- * The worker is `detached`, and the CLI's IPC channel is the only thing it
- * holds; `reportRemoteRunnerStartup` + `detachRemoteRunnerWorker` release it on
- * the worker's side, so a CLI that exits leaves the runner running.
- */
-/**
- * Spawn the detached worker and wait for its startup verdict.
- *
  * ASYNCHRONOUS BY NECESSITY. Node delivers IPC messages only while the event
  * loop turns, so no synchronous read can see the child's verdict: a blocking
  * wait reaches the deadline with the message already sitting in the pipe. This
@@ -664,9 +649,11 @@ export interface RemoteRunnerWorkerStartup {
  * observes a message a plain `child.on("message")` receives immediately.
  *
  * The worker is `detached`, with its stdout/stderr ignored, so the CLI's IPC
- * channel is the only thing that ties the two processes together;
- * `reportRemoteRunnerStartup` + `detachRemoteRunnerWorker` release it on the
- * worker's side, and the CLI exits while the runner keeps serving.
+ * channel is the only thing that ties the two processes together. That channel
+ * is KEPT: `reportRemoteRunnerStartup` sends one verdict and the pipe stays
+ * open, because it is the worker's liveness link to `up` (see
+ * `installRunnerWorkerParentDeathHandler`). The CLI exits while the runner keeps
+ * serving; a worker whose `up` died still goes with it.
  *
  * Every way this can end is a named result rather than a hang or a throw: the
  * spawn itself failed, the child exited before reporting, or the bound
@@ -872,7 +859,7 @@ export function killRunnerWorkerProcessGroup(pid: number | undefined): boolean {
   }
 }
 
-/** The worker's half of the startup pipe: one verdict, then detach. */
+/** The worker's half of the startup pipe: one verdict, then stop talking. */
 export function reportRemoteRunnerStartup(message: Record<string, unknown>): void {
   if (typeof process.send !== "function") return;
   try {
@@ -882,14 +869,21 @@ export function reportRemoteRunnerStartup(message: Record<string, unknown>): voi
   }
 }
 
-/** Release the IPC pipe so the worker does not hold the CLI's channel open. */
-export function detachRemoteRunnerWorker(): void {
-  try {
-    process.disconnect?.();
-  } catch {
-    // already disconnected
-  }
-}
+/**
+ * THE IPC PIPE *IS* THE LIVENESS SIGNAL. Do not disconnect it.
+ *
+ * A `detachRemoteRunnerWorker()` used to live here and had no caller in `src`.
+ * Calling it -- which the next lane would naturally do, since the name says
+ * "detach" and the worker is spawned `detached` -- severs the worker's only link
+ * to its parent: the `disconnect` handler in
+ * `installRunnerWorkerParentDeathHandler` can then never fire, so the worker goes
+ * DEAF to its parent's death while the parent-death poll keeps watching a pipe
+ * nobody holds. Leaking a worker per run is the failure this branch opened on.
+ *
+ * `detached: true` gives the child its own process group so a `SIGTERM` to the
+ * CLI does not take the runner down; the pipe is what still lets a worker whose
+ * `up` ended die with it. Both are needed, and they are not in tension.
+ */
 
 /**
  * The worker dies with its parent, before AND after readiness.

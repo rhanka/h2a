@@ -27,7 +27,6 @@ import {
 import type { RemoteRunnerControlResponse, RemoteRunnerRecordOptions } from "./runner-control.js";
 import { probeRunnerStatus, revokeSessionOnRunner, type RevokeSessionOnRunnerResult } from "./runner-session.js";
 import { setRemoteControlKillFlag } from "./service.js";
-import { disableRemoteControlServing } from "./serving-state.js";
 
 /** The address every verb of this module acts on. All three are explicit. */
 export interface ReachDetachedRunnerOptions extends RemoteRunnerRecordOptions {
@@ -72,22 +71,15 @@ export async function reachDetachedRunnerStop(
     verb === "kill" ? () => ({ killFlagFile: setRemoteControlKillFlag(options.root) }) : undefined
   );
   // §2.3: a stop that nobody confirmed still must not leave the workstation
-  // serving. `stopDetachedRunner` retires the authority durably, so the effect
-  // gate is already closed; this closes the LATCH as well, exactly as `off` does
-  // on an unacknowledged revoke.
-  if (!outcome.stopped) {
-    try {
-      disableRemoteControlServing(options.root);
-    } catch {
-      // the latch itself failed; `stopped: false` is still the honest answer
-    }
-  }
-  const reached: ReachedRunnerStop = {
+  // serving. That is `stopDetachedRunner`'s own job now -- it closes the latch
+  // before answering `stopped: false`, so BOTH surfaces that call it inherit
+  // the rule and neither of them can forget it.
+
+  return {
     stopped: outcome.stopped,
     via: outcome.via,
     ...(outcome.response !== undefined ? { response: outcome.response } : {})
   };
-  return reached;
 }
 
 /**
