@@ -6,6 +6,7 @@ import test from "node:test";
 import {
   acquireRunnerLock,
   createNativeEffectGate,
+  createRunnerEffectGate,
   disableRemoteControlServing,
   publishQualifiedClockAnchor,
   publishRunnerAuthority,
@@ -254,6 +255,63 @@ test("RA-R4-03: the gate never throws, whatever the store holds", () => {
       epoch: "1"
     });
     assert.equal(decision.allowed, false);
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("RA-R4-04: the runner-built gate authorizes a live share and denies it once revoked", () => {
+  const fx = fixture();
+  try {
+    // This is the wiring `up` uses: the identity comes from the record the
+    // runner itself published, so no caller supplies it by hand.
+    assert.equal(
+      publishAuthority(fx.options, { runnerIncarnation: claimRunner(fx.options) }).state,
+      "valid"
+    );
+    const opted = optIn(fx.options);
+    assert.equal(opted.ok, true);
+    const gate = createRunnerEffectGate(fx.options);
+    const frame = {
+      sid: SID,
+      generation: "gen-1",
+      incarnation: "inc-1",
+      operation: "term.in",
+      epoch: "1",
+      shareRevision: opted.entry.shareRevision
+    };
+    assert.deepEqual(gate(frame), { allowed: true });
+    // §3.4: the local deny takes effect at the boundary with no agent round
+    // trip, so the very next effect is refused. A global revoke removes the
+    // entry outright, which is why the boundary reports the vanished
+    // incarnation rather than a per-sid exclusion: an entry that is not there
+    // cannot be matched, and nothing about the frame can bring it back.
+    assert.equal(revokeAllShareOptIns(fx.options).ok, true);
+    const denied = gate(frame);
+    assert.equal(denied.allowed, false);
+    assert.equal(denied.reason, "stale-incarnation");
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("RA-R4-04: the runner-built gate denies before the runner has published an identity", () => {
+  const fx = fixture();
+  try {
+    // No record yet: the gate holds no identity and must deny, never fall back
+    // to trusting whatever the store happens to contain later.
+    const gate = createRunnerEffectGate(fx.options);
+    const opted = optIn(fx.options);
+    const decision = gate({
+      sid: SID,
+      generation: "gen-1",
+      incarnation: "inc-1",
+      operation: "term.in",
+      epoch: "1",
+      shareRevision: opted.entry.shareRevision
+    });
+    assert.equal(decision.allowed, false);
+    assert.equal(decision.reason, "authority-absent");
   } finally {
     rmSync(fx.base, { recursive: true, force: true });
   }
