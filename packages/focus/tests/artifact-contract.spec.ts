@@ -460,7 +460,13 @@ describe("FA-H1 artifact contract: gate R2-R6, bounds, canonicalization and mani
   });
 
   it("produces identical canonical bytes and sha256: digest across Node, browser bundle, and file bytes without section enrichment", () => {
-    const doc = v1Fixture();
+    const source = v1Fixture();
+    // R6 makes the template's diagram an inline scene: the canonical bytes DO carry `scene`, so
+    // the digest is taken over a section that the artifact itself enriched.
+    const doc = { ...source, sections: source.sections.map((section) => {
+      const { scene, ...rest } = section as typeof section & { scene?: unknown };
+      return scene === undefined ? section : rest;
+    }) } as DecisionDossierDocumentV1;
     // Source-only diagram has no `scene` in canonical bytes.
     expect(doc.sections.find((s) => s.kind === "diagram")?.scene).toBeUndefined();
 

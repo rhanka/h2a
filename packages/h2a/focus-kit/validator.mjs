@@ -1887,8 +1887,17 @@ var checkDecisionDossierDiagrams = (sections, issues) => {
 };
 var checkDiagramIntents = (sections, issues) => {
   sections.forEach((section, index) => {
-    if (section.kind !== "diagram" || section.sourceRef !== void 0) return;
-    const intent = validateDiagramIntent(section, `$.sections[${index}]`, { requireIntent: true });
+    if (section.kind !== "diagram") return;
+    const path = `$.sections[${index}]`;
+    if (section.sourceRef !== void 0) {
+      issues.push(issue(
+        path,
+        "diagram_intent_required",
+        `Reference diagram "${section.id}" cannot declare sentropic:diagram-intent@1 (a reference carries neither scene nor source) and no resolver checks its purpose, so R6 refuses it: inline the diagram (syntax + source, with the intent) instead of a sourceRef.`
+      ));
+      return;
+    }
+    const intent = validateDiagramIntent(section, path, { requireIntent: true });
     if (!intent.ok) issues.push(...intent.issues);
   });
 };

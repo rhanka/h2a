@@ -133,6 +133,20 @@ describe("R6 diagram-intent is mandatory on every diagram section", () => {
     expect(checkFocusArtifact({ ...report, sections: [...report.sections, intendedFlow] }).ok).toBe(true);
   });
 
+  it("refuses a reference diagram (sourceRef + renderComponent) that declares no intent", () => {
+    // R6 has no host-side escape: the reference carries no source at all, so there is nowhere to
+    // declare the purpose and the figure would otherwise publish with no stated finality.
+    const reference = { kind: "diagram" as const, id: "fin", targetRef: "fin", sourceRef: "ext:fin-2026", renderComponent: "Figure", alt: "Échéancier financier." };
+    const coded = { code: "diagram_intent_required", message: expect.stringMatching(/sentropic:diagram-intent/) };
+    for (const doc of [
+      { ...accessibleDossierFixture, sections: [reference, ...accessibleDossierFixture.sections] },
+      (() => { const report = JSON.parse(readFileSync(new URL("./fixtures/benchmark-report.json", import.meta.url), "utf8")); return { ...report, sections: [...report.sections, reference] }; })(),
+    ]) {
+      expect(validateFocusDocument(doc)).toMatchObject({ ok: false, issues: [coded] });
+      expect(checkFocusArtifact(doc)).toMatchObject({ ok: false, issues: [coded] });
+    }
+  });
+
   it("refuses an architecture scene whose intent is absent while the process intent stays valid", () => {
     const archiNoIntent = sceneSection("archi@2", "component", []);
     const withProcess = sceneSection("process@1", "step", [procExt]);
