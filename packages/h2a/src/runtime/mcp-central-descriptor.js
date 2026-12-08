@@ -618,6 +618,37 @@ export const embeddedTools = [
         "sessionId": {
           "type": "string",
           "description": "Optional explicit session id (UUID-like). Generated if absent."
+        },
+        "workspace": {
+          "type": "object",
+          "description": "Workspace this presence belongs to. Defaults to the identity's workspace root; a path outside it is refused. Reopening the owner's sessionId repairs a presence that was swept, so a conductor stays attributable.",
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "Workspace id in ws:<uuid> form."
+            },
+            "path": {
+              "type": "string",
+              "description": "Filesystem path of the workspace."
+            },
+            "host": {
+              "type": "string",
+              "description": "Host CLI that owns the path ('codex', 'claude', ...)."
+            },
+            "label": {
+              "type": "string",
+              "description": "Human label for the workspace."
+            },
+            "repo": {
+              "type": "string",
+              "description": "Optional repository the workspace belongs to."
+            }
+          },
+          "required": [
+            "id",
+            "host",
+            "label"
+          ]
         }
       },
       "required": [
@@ -2666,4 +2697,4 @@ export const embeddedTools = [
     }
   }
 ];
-export const embeddedPackageVersion = "0.98.12-rc.19";
+export const embeddedPackageVersion = "0.98.12-rc.20";

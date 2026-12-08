@@ -89,8 +89,19 @@ export function activeConductorClaims(
   workspaceId: string,
   legacyIds: readonly string[] = []
 ): Array<{ instance: string; at: string }> {
-  const events = listConductorClaims(root);
+  return foldActiveClaims(listConductorClaims(root), workspaceId, legacyIds);
+}
 
+/**
+ * The same fold over an ALREADY READ log. Split out so a caller that owns the
+ * store (the bridge) re-asserts against exactly the bytes it just read, without
+ * a second read that a concurrent append could make disagree.
+ */
+export function foldActiveClaims(
+  events: readonly ConductorClaimEvent[],
+  workspaceId: string,
+  legacyIds: readonly string[] = []
+): Array<{ instance: string; at: string }> {
   // Compare workspace ids CANONICALLY so a claim stored raw still matches a
   // canonicalized lookup (conductorFor passes canonicalAddress(workspaceId)).
   const workspaceIds = new Set([workspaceId, ...legacyIds].map(canonicalAddress));
@@ -116,4 +127,101 @@ export function activeConductorClaims(
   // Sort ascending by `at` so the earliest claimant is first.
   active.sort((a, b) => a.at.localeCompare(b.at));
   return active;
+}
+
+// ---------------------------------------------------------------------------
+// Re-assertion (a claim is a standing claim only while its holder can be seen)
+// ---------------------------------------------------------------------------
+
+export const CLAIM_CONFLICT_CODE = "conductor_claim_held";
+
+export interface ClaimReassertResult {
+  /**
+   * This instance's claim stands once more: appended again after a sweep, or
+   * found already electing because the holder is live.
+   */
+  readonly reasserted: boolean;
+  /** Present when another LIVE session holds this workspace: never stolen. */
+  readonly conflict?: { readonly code: typeof CLAIM_CONFLICT_CODE; readonly instance: string };
+}
+
+/**
+ * Re-assert a claim this instance still holds, under two rules:
+ *
+ *  - a claim the log does not hold for this instance and workspace is not
+ *    invented here (the caller decided to claim; this only repairs visibility);
+ *  - a claim another LIVE session holds is never stolen: the caller gets a
+ *    typed conflict and the log is left untouched.
+ *
+ * A claim is a STANDING claim: it survives the sweep of its holder's presence
+ * row. The election folds claims over LIVE candidates only, so a swept holder
+ * loses the role until it is visible again — no rival ever held it in between.
+ * Re-appending the claim in that case would change nothing, so the repair
+ * reports the standing claim instead of writing a duplicate event.
+ *
+ * `isLive` decides visibility (canonical instance → whether a live presence
+ * exists in that workspace). The caller supplies it so the sweep detection and
+ * the liveness rule stay in one place.
+ */
+export function reassertHeldConductorClaim(input: {
+  readonly root: string;
+  readonly workspaceId: string;
+  readonly instance: string;
+  readonly now?: () => string;
+  readonly isLive: (canonicalInstance: string) => boolean;
+  readonly append?: (event: ConductorClaimEvent) => void;
+  /** Read the log from the caller's store instead of `root` (bridge-side). */
+  readonly read?: () => readonly ConductorClaimEvent[];
+}): ClaimReassertResult {
+  const instance = canonicalAddress(input.instance);
+  const events = input.read?.() ?? listConductorClaims(input.root);
+  // A release is the only thing that takes a claim away: the fold keeps each
+  // instance's LATEST event, so still holding one is "my latest event is a
+  // claim", live or not.
+  const latest = latestClaimEvent(events, input.workspaceId, instance);
+  if (latest === undefined || latest.type !== "claim") return { reasserted: false };
+  // The fold keeps only each instance's LATEST event, so it says who still holds
+  // a claim — not who else a live session holds one for. Another live session
+  // that claimed earlier and was folded out by our own claim still owns the
+  // workspace until it releases, so the conflict is read from every claim that
+  // ever landed, not from the survivor.
+  const claimants = new Set(
+    events
+      .filter((event) =>
+        event.type === "claim" &&
+        canonicalAddress(event.workspaceId) === canonicalAddress(input.workspaceId))
+      .map((event) => canonicalAddress(event.instance))
+  );
+  const other = [...claimants].find((claimant) => claimant !== instance && input.isLive(claimant));
+  if (other !== undefined) {
+    return { reasserted: false, conflict: { code: CLAIM_CONFLICT_CODE, instance: other } };
+  }
+  // Visible again: the standing claim elects by itself, nothing to write.
+  if (input.isLive(instance)) return { reasserted: true };
+  const event: ConductorClaimEvent = {
+    type: "claim",
+    workspaceId: input.workspaceId,
+    instance: input.instance,
+    at: (input.now ?? (() => new Date().toISOString()))()
+  };
+  if (input.append) input.append(event);
+  else appendConductorClaim(input.root, event);
+  return { reasserted: true };
+}
+
+/** This instance's LATEST event for the workspace, if any. */
+function latestClaimEvent(
+  events: readonly ConductorClaimEvent[],
+  workspaceId: string,
+  instance: string
+): ConductorClaimEvent | undefined {
+  const targetWorkspace = canonicalAddress(workspaceId);
+  const target = canonicalAddress(instance);
+  let latest: ConductorClaimEvent | undefined;
+  for (const event of events) {
+    if (canonicalAddress(event.workspaceId) !== targetWorkspace) continue;
+    if (canonicalAddress(event.instance) !== target) continue;
+    if (latest === undefined || event.at >= latest.at) latest = event;
+  }
+  return latest;
 }
