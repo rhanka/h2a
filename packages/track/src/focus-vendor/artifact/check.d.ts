@@ -1,5 +1,5 @@
 import type { FocusDocument } from "../model.js";
-import type { ReadabilityOptions, ValidationIssue } from "../validation/index.js";
+import type { ReadabilityOptions, ValidationIssue, ValidationModeOptions } from "../validation/index.js";
 import type { FocusAnchorEntry } from "./manifest.js";
 export interface FocusArtifactCheckOptions {
     /** Optional previous focus.manifest.json: activates revision rules R3 and R4. */
@@ -12,6 +12,11 @@ export interface FocusArtifactCheckOptions {
     readonly skipReadability?: boolean;
     /** Optional readability profile forwarded to validateDecisionDossierReadability. */
     readonly readabilityOptions?: ReadabilityOptions;
+    /**
+     * Which side of the seal the document is read from; defaults to `authoring`. The build and the
+     * write admission leave it at the default so `focus.figure-presence` stays a hard gate there.
+     */
+    readonly mode?: ValidationModeOptions["mode"];
 }
 export interface FocusArtifactCheckOk {
     readonly ok: true;

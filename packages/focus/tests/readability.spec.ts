@@ -155,6 +155,14 @@ const OPTIONS = 3;
 const OUTCOME = 4;
 const refusalCodes = (doc: DecisionDossierDocument): string[] =>
   validateDecisionDossierReadability(doc).map((issue) => issue.code);
+// The technocratic fixture predates the figure rule and carries no figure, so the authoring gate
+// stops on `missing_figure_section` before any readability diagnostic is reached. These cases pin
+// the READABILITY codes, so they read the fixture in `history` mode: the recorded-dossier mode in
+// which the figure absence is exempt and readability is again the first refuser.
+const refusalCodesHistory = (doc: DecisionDossierDocument): string[] => {
+  const result = validateDecisionDossierForPresentation(doc, { mode: "history" });
+  return result.ok ? [] : result.issues.map((issue) => issue.code);
+};
 
 describe("semantic diagram reading budget", () => {
   const withDiagram = () => mutate((d) => {
@@ -197,8 +205,10 @@ describe("presentation cannot bypass the public readability gate", () => {
   it.each(surfaces)("$name blocks an unrequested dossier", ({ render }) => {
     const doc = mutate((d) => { d.readability.noOwnerRequest = true; delete d.readability.ownerRequestQuote; });
     expect(() => render(doc)).toThrow(/literal request/);
-    // The technocratic fixture carries no figure either; only the readability diagnostic is pinned.
+    // The technocratic fixture carries no figure, so on the authoring surface it is refused for the
+    // absence of a figure; the readability diagnostic it was written for is pinned in history mode.
     expect(() => render(technocraticDossierFixture)).toThrow();
+    expect(refusalCodesHistory(clone(technocraticDossierFixture))).toContain("missing_owner_request");
   });
   it.each(surfaces)("$name shows the information needed to decide", ({ render }) => {
     const text = render(accessibleDossierFixture);

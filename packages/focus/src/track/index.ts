@@ -154,20 +154,6 @@ const buildSections = (
   const dossier = view.dossier;
   const sections: FocusNode[] = [];
 
-  // A decision dossier carries at least one figure (P13). The Track dossier model has no diagram
-  // slot, so the read binding surfaces the reference diagram the write path recorded. Absent on
-  // dossiers that predate the invariant: history is rendered as it was written, never invented.
-  if (dossier.diagram !== undefined) {
-    sections.push({
-      kind: "diagram",
-      id: `${view.id}:diagram`,
-      targetRef: `${view.id}:diagram`,
-      sourceRef: dossier.diagram.sourceRef,
-      renderComponent: dossier.diagram.renderComponent,
-      alt: dossier.diagram.alt,
-    });
-  }
-
   sections.push({
     kind: "prose",
     id: `${view.id}:context`,
