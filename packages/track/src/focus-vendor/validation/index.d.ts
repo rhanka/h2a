@@ -62,6 +62,8 @@ export declare class DecisionDossierValidationError extends Error {
 }
 /** Absence means historical v1; unknown explicit versions always refuse. */
 export declare const validateDecisionDossierStructure: (value: unknown) => ValidationResult<DecisionDossierDocument>;
+/** The contract invariant's single message, shared by every surface (builder, gate, portable). */
+export declare const MISSING_FIGURE_SECTION_MESSAGE = "A Focus decision dossier needs at least one figure; add a 'diagram' section or, in schemaVersion 2, an annex 'table' block under annexes[].blocks[] (rule P13).";
 /** Semantic layer on a structurally valid dossier. Empty means valid. */
 export declare const validateDecisionDossierSemantics: (doc: DecisionDossierDocument) => ValidationIssue[];
 /** Full validation: structure first, then semantics. */
