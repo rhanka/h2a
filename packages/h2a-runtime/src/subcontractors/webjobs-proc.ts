@@ -53,9 +53,12 @@ export const isProcessAlive = (proc: ProcessIdentity): boolean => {
 };
 
 export interface SweepOptions {
-  nowMs: number; bootId: string; isAlive?: (proc: ProcessIdentity) => boolean;
+  nowMs: number;
+  /** Absent means this host cannot tell boots apart, so it never claims `reboot`. */
+  bootId: string | undefined;
+  isAlive?: (proc: ProcessIdentity) => boolean;
   /** Test seam: the lock primitive, so a contended lock is observable as `75`. */
-  withLock?: <T>(root: string, grantsLockHeld: boolean, critical: () => T) => T | undefined;
+  withLock?: <T>(root: string, grantsLockHeld: "held" | "sweep", critical: () => T) => T | undefined;
 }
 export interface SweepResult { code: WebjobCode; stale: number }
 
@@ -71,8 +74,7 @@ function expiryReason(record: ExternalJobRecord, options: SweepOptions, alive: (
 /**
  * Persist one absorbing `stale` per expired job, under `webjobs.jsonl.lock`
  * (r3 §3.3: at startup and every 5 s). Never throws: a lock it cannot take is `75`.
- */
-export function sweepExpiredWebjobs(root: string, options: SweepOptions): SweepResult {
+ */export function sweepExpiredWebjobs(root: string, options: SweepOptions): SweepResult {
   const folded = foldWebjobs(root, { nowMs: options.nowMs, bootId: options.bootId,
     ...(options.isAlive === undefined ? {} : { isAlive: options.isAlive }) });
   /* An absorbing `stale` already on disk is final: re-appending it would double the line. */
@@ -83,13 +85,16 @@ export function sweepExpiredWebjobs(root: string, options: SweepOptions): SweepR
     .map(([jobId, record]) => ({ jobId, record, reason: expiryReason(record, options, options.isAlive ?? isProcessAlive) }))
     .filter((entry): entry is { jobId: string; record: ExternalJobRecord; reason: StaleReason } => entry.reason !== undefined);
   if (expired.length === 0) return { code: 0, stale: 0 };
-  const written = (options.withLock ?? withJournalLock)(root, true, (): SweepResult => {
+  const written = (options.withLock ?? withJournalLock)(root, "sweep", (): SweepResult => {
     if (createJournal(root, options.nowMs).code !== 0 || recoverTail(root).code !== 0) return { code: 1, stale: 0 };
     let count = 0;
     for (const { record, reason } of expired) {
       /* A reboot ended the job when it was last seen; otherwise the cap bounds the effective end. */
       const endMs = reason === "reboot" ? Date.parse(record.lastSeenAt)
         : Math.min(options.nowMs, Date.parse(record.enqueuedAt) + MAX_JOB_LIFETIME_MS);
+      /* `toISOString` raises on a non-finite time, and this callback runs under the
+         lock: a record it cannot stamp is an I/O fault (`1`), never a throw. */
+      if (!Number.isFinite(endMs)) return { code: 1, stale: 0 };
       const line = serializeWebjobEvent({ v: 1, event: "stale", scopedKey: record.scopedKey, jobId: record.jobId,
         at: new Date(options.nowMs).toISOString(), effectiveEndAt: new Date(endMs).toISOString(), reason });
       if (!line.ok) return { code: line.code, stale: 0 };

@@ -304,6 +304,45 @@ test("webjob-list", async t => {
 // r2 §5.1.3: `list` is a pure read. A host without procfs (macOS, a container
 // without /proc) must still be able to read its pane, and a registration there
 // must fail with the identity code, not with an uncaught throw.
+// P1-6: the sweep must sit BEHIND the enrolled door and must never run for a pure
+// read. `list` is how a pane refreshes; it used to write, so any local process
+// could grave another instance's jobs stale without a signature.
+test("webjob-list-is-pure", async t => {
+  const journalText = () => readFileSync(webjobPaths(root).journal, "utf8");
+
+  await t.test("leaves the journal byte-identical for a list over an expired job", async () => {
+    before();
+    await run(ENQUEUE());
+    /* Well past the 2 h queue ceiling and, with this probe, plainly dead. */
+    const snapshot = journalText();
+    const r = await run(["list"], { nowMs: T0 + 3 * 3_600_000, isAlive: () => false });
+    assert.equal(r.code, 0);
+    assert.equal(journalText(), snapshot, "a pane refresh must not mutate the journal");
+    /* The fold still REPORTS it stale: deriving on read is the point. */
+    assert.equal(JSON.parse(r.out.join("")).jobs[0].state, "stale");
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("creates no journal at all for a list on an empty root", async () => {
+    before();
+    assert.equal((await run(["list"])).code, 0);
+    assert.equal(existsSync(webjobPaths(root).journal), false, "a read created a journal");
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("sweeps behind the door, so a refused caller writes nothing", async () => {
+    before();
+    await run(ENQUEUE());
+    const snapshot = journalText();
+    const r = await run(["enqueue", "--key", key(), "--queue", "gemini-carbon", "--model", "gemini-carbon",
+      "--label", "carbon-review", "--order", "11.87", "--pid", "48000"],
+      { nowMs: T0 + 3 * 3_600_000, isAlive: () => false, resolveSigner: () => undefined });
+    assert.equal(r.code, 77);
+    assert.equal(journalText(), snapshot, "an unauthorized caller must not sweep");
+    rmSync(root, { recursive: true, force: true });
+  });
+});
+
 test("webjob-no-procfs-host", async t => {
   await t.test("answers 0 and a JSON body for list when no boot id is readable", async () => {
     before();

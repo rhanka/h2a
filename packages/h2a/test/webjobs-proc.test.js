@@ -175,6 +175,23 @@ test("expiry-sweep", async t => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
+  // P1-2: the 4 h cap only ever bites a job that is genuinely alive. The case above
+  // injects `isAlive`, so it never exercises the probe production wires in. Here the
+  // job IS this very process, so only the cap can expire it — and it must not
+  // expire it one second in, whatever pid the fixture used to carry.
+  await t.test("never marks a genuinely live job stale before the 4 h cap", () => {
+    root = scratch();
+    try {
+      /* This very process is alive, in this boot, with the start time /proc reports. */
+      const self = readProcessIdentity(process.pid);
+      assert.equal(self?.alive, true, "the suite itself must be a live process");
+      register(`${T0}-0f3c1a2b-4d5e-4f60-8a7b-9c0d1e2f3a4b`, T0,
+        { proc: { bootId: self.bootId, pid: self.pid, pidStartTime: self.pidStartTime } });
+      /* No isAlive override: the production probe judges. */
+      const swept = sweepExpiredWebjobs(root, { nowMs: T0 + 1_000, bootId: self.bootId });
+      assert.equal(swept.stale, 0, "a live job was marked stale");
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
   await t.test("persists pid-dead when the probe reports the process gone", () => {
     root = scratch();
     try {

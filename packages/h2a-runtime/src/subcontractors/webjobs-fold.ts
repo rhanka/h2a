@@ -45,10 +45,16 @@ export function mutationEvent(mutation: WebjobMutation, ids: { scopedKey: string
 export const STALE_RUN_MS = 30 * 60_000, STALE_QUEUE_MS = 2 * 3_600_000;
 export const PANE_RETENTION_MS = 30 * 60_000, PANE_TERMINAL_ROWS = 8;
 
-/** `isAlive` undefined means the reader cannot probe, so it claims no stale verdict. */
-export interface FoldOptions { nowMs: number; bootId: string; isAlive?: (proc: ProcessIdentity) => boolean; clockMs?: number
+/**
+ * `isAlive` undefined means the reader cannot probe, so it claims no stale verdict.
+ * `bootId` undefined means the reader cannot tell boots apart, so it claims no
+ * `reboot`: a host without procfs still gets a truthful pane instead of a wrong one.
+ */
+export interface FoldOptions { nowMs: number; bootId: string | undefined; isAlive?: (proc: ProcessIdentity) => boolean; clockMs?: number
   /* The enrolled key of an `agentUuid`; the write path refuses an unenrolled reporter pair. */
   keyOwner?: (agentUuid: string) => string | undefined }
+/** A write always names its boot, so the mutation path narrows what the read side allows. */
+export interface WriteOptions extends Omit<FoldOptions, "bootId"> { bootId: string }
 /** The schema owns the only tombstone shape, and it already carries `jobId`. */
 export type TombstoneRecord = TombstoneEvent;
 export interface ProjectionSnapshot {
@@ -110,10 +116,14 @@ export function foldWebjobs(root: string, options: FoldOptions): ProjectionSnaps
     const anchor = record.startedAt ?? record.enqueuedAt, seenMs = Date.parse(record.lastSeenAt);
     if (!isActive(record.state)) { record.durationMs = elapsed(anchor, record.effectiveEndAt ?? record.lastSeenAt); continue; }
     const ceiling = record.state === "running" ? STALE_RUN_MS : STALE_QUEUE_MS;
-    const reason: StaleReason | undefined = record.proc.bootId !== options.bootId ? "reboot"
+    /* An absent `bootId` means this host cannot tell boots apart, so it claims no `reboot`. */
+    const reason: StaleReason | undefined = options.bootId !== undefined && record.proc.bootId !== options.bootId ? "reboot"
       : options.isAlive?.(record.proc) === false ? "pid-dead"
       : options.nowMs - seenMs > ceiling ? "silence-timeout" : undefined;
     const endMs = reason === "reboot" ? seenMs : reason === undefined ? options.nowMs : seenMs + ceiling;
+    /* A record whose clock cannot be parsed has no derivable end: report it without
+       one instead of raising from a pure read (`toISOString` throws on NaN). */
+    if (!Number.isFinite(endMs)) continue;
     if (reason) Object.assign(record, { state: "stale", staleReason: reason, effectiveEndAt: new Date(endMs).toISOString() });
     record.durationMs = elapsed(anchor, new Date(endMs).toISOString());
   }
