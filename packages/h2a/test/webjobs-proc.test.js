@@ -36,36 +36,46 @@ const scratch = () => {
 };
 
 /**
- * A fake `/proc`: `stat` bodies written by pid. `/proc/<pid>/stat` field 22 is
- * the start time, and the fields are 1-indexed from the pid, so the 20th entry
- * after the `)` is the 22nd field overall.
+ * A fake `/proc`: `stat` bodies written by pid. The fields after the closing
+ * `)` are 3.. onward, so the start time is field 22 = the 20th entry of that
+ * split. The layout below is written out rather than padded blind, so a miscount
+ * shows up here instead of in a misleading green test.
  */
+function statLine(pid, state, startTime) {
+  /* Fields 3..21 (19 fields), then field 22 = the start time, at index 19. */
+  const after3 = [state, "1", "2", "3", "0", "-1", "0", "0", "0", "0", "0", "0", "0", "0", "20", "0", "1", "0", "0",
+    startTime, "0"];
+  assert.equal(after3[19], startTime, "field 22 must hold the start time");
+  // The comm field may itself contain spaces and parentheses.
+  return `${pid} (some (odd) name) ${after3.join(" ")}\n`;
+}
+
 function fakeProc(entries) {
   const dir = mkdtempSync(join(SCRATCH, "proctree-"));
-  mkdirSync(join(dir, "proc"), { recursive: true });
-  writeFileSync(join(dir, "proc", "boot_id"), `${BOOT}\n`);
+  const proc = join(dir, "proc");
+  /* The kernel keeps the boot id at sys/kernel/random/boot_id; the fixture plants the same path. */
+  mkdirSync(join(proc, "sys", "kernel", "random"), { recursive: true });
+  writeFileSync(join(proc, "sys", "kernel", "random", "boot_id"), `${BOOT}\n`);
   for (const [pid, spec] of Object.entries(entries)) {
-    mkdirSync(join(dir, "proc", pid), { recursive: true });
-    // pid (comm) state ppid ... : the comm may contain spaces and parentheses.
-    writeFileSync(join(dir, "proc", pid, "stat"),
-      `${pid} (some (odd) name) ${spec.state} 1 ${"0 ".repeat(16)}${spec.startTime} 0 0\n`);
+    mkdirSync(join(proc, pid), { recursive: true });
+    writeFileSync(join(proc, pid, "stat"), statLine(pid, spec.state, spec.startTime));
   }
-  return dir;
+  return proc;
 }
 
 test("proc-identity-reader", async t => {
   await t.test("reads the bootId, pid and field-22 start time", () => {
     const dir = fakeProc({ 4242: { state: "S", startTime: "918273" } });
     try {
-      assert.deepEqual(readProcessIdentity(4242, { procRoot: join(dir, "proc") }),
-        { bootId: BOOT, pid: 4242, pidStartTime: "918273" });
+      assert.deepEqual(readProcessIdentity(4242, { procRoot: dir }),
+        { bootId: BOOT, pid: 4242, pidStartTime: "918273", alive: true });
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   await t.test("reports a zombie as not alive", () => {
     const dir = fakeProc({ 7: { state: "Z", startTime: "55" } });
     try {
-      const identity = readProcessIdentity(7, { procRoot: join(dir, "proc") });
+      const identity = readProcessIdentity(7, { procRoot: dir });
       assert.equal(identity?.pid, 7, "a zombie still yields its identity for the stale record");
       assert.equal(identity.alive, false, "a zombie must not read as alive");
     } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -74,14 +84,14 @@ test("proc-identity-reader", async t => {
   await t.test("reports a running process as alive", () => {
     const dir = fakeProc({ 7: { state: "R", startTime: "55" } });
     try {
-      assert.equal(readProcessIdentity(7, { procRoot: join(dir, "proc") }).alive, true);
+      assert.equal(readProcessIdentity(7, { procRoot: dir }).alive, true);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   await t.test("returns undefined for a pid /proc no longer lists", () => {
     const dir = fakeProc({});
     try {
-      assert.equal(readProcessIdentity(999_999, { procRoot: join(dir, "proc") }), undefined);
+      assert.equal(readProcessIdentity(999_999, { procRoot: dir }), undefined);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -95,14 +105,17 @@ test("proc-identity-reader", async t => {
 });
 
 /** Register one queued job whose only anchor is the fixture clock. */
+const REPORTER = "aaaaaaaa-1111-4111-8111-111111111111";
+const KEY_ID = "k".repeat(64);
 function register(jobKey, nowMs, overrides = {}) {
   const result = commitWebjob(root, {
-    kind: "enqueue", key: jobKey, reporterUuid: "aaaaaaaa-1111-4111-8111-111111111111",
-    reporterKeyId: "k".repeat(64), authScope: "webjob.report",
-    conductorUuid: "aaaaaaaa-1111-4111-8111-111111111111", source: "web-queue", queue: "gemini-carbon",
+    kind: "enqueue", key: jobKey, reporterUuid: REPORTER, reporterKeyId: KEY_ID, authScope: "webjob.report",
+    conductorUuid: REPORTER, source: "web-queue", queue: "gemini-carbon",
     model: "gemini-carbon", label: "carbon-review", order: "11.87",
     proc: { bootId: BOOT, pid: 4242, pidStartTime: "91000" }, ...overrides
-  }, { nowMs, clockMs: nowMs, bootId: BOOT });
+  }, { nowMs, clockMs: nowMs, bootId: BOOT,
+    /* The P0 gate: a registration may only report as the instance its own key belongs to. */
+    keyOwner: agentUuid => (agentUuid === REPORTER ? KEY_ID : undefined) });
   assert.equal(result.code, 0, `registration refused (${result.code})`);
   return result;
 }
@@ -116,7 +129,7 @@ test("expiry-sweep", async t => {
       register(`${T0}-0f3c1a2b-4d5e-4f60-8a7b-9c0d1e2f3a4b`, T0);
       const before = journalLines().length;
       /* A queued job expires at 2 h; sweep at 2 h + 1 s. */
-      const swept = sweepExpiredWebjobs(root, { nowMs: T0 + QUEUE_MS + 1_000, bootId: BOOT });
+      const swept = sweepExpiredWebjobs(root, { nowMs: T0 + QUEUE_MS + 1_000, bootId: BOOT, isAlive: () => true });
       assert.equal(swept.code, 0);
       assert.equal(swept.stale, 1, "the expired job must be persisted stale");
       const lines = journalLines();
@@ -131,7 +144,7 @@ test("expiry-sweep", async t => {
     try {
       register(`${T0}-0f3c1a2b-4d5e-4f60-8a7b-9c0d1e2f3a4b`, T0);
       const before = readFileSync(webjobPaths(root).journal, "utf8");
-      const swept = sweepExpiredWebjobs(root, { nowMs: T0 + 1_000, bootId: BOOT });
+      const swept = sweepExpiredWebjobs(root, { nowMs: T0 + 1_000, bootId: BOOT, isAlive: () => true });
       assert.equal(swept.stale, 0);
       assert.equal(readFileSync(webjobPaths(root).journal, "utf8"), before, "a clean sweep must not touch disk");
     } finally { rmSync(root, { recursive: true, force: true }); }
@@ -175,9 +188,9 @@ test("expiry-sweep", async t => {
     try {
       register(`${T0}-0f3c1a2b-4d5e-4f60-8a7b-9c0d1e2f3a4b`, T0);
       const at = T0 + QUEUE_MS + 1_000;
-      assert.equal(sweepExpiredWebjobs(root, { nowMs: at, bootId: BOOT }).stale, 1);
+      assert.equal(sweepExpiredWebjobs(root, { nowMs: at, bootId: BOOT, isAlive: () => true }).stale, 1);
       const after = readFileSync(webjobPaths(root).journal, "utf8");
-      assert.equal(sweepExpiredWebjobs(root, { nowMs: at + 5_000, bootId: BOOT }).stale, 0);
+      assert.equal(sweepExpiredWebjobs(root, { nowMs: at + 5_000, bootId: BOOT, isAlive: () => true }).stale, 0);
       assert.equal(readFileSync(webjobPaths(root).journal, "utf8"), after, "a second sweep must be a no-op");
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
@@ -187,7 +200,7 @@ test("expiry-sweep", async t => {
     try {
       register(`${T0}-0f3c1a2b-4d5e-4f60-8a7b-9c0d1e2f3a4b`, T0);
       const before = readFileSync(webjobPaths(root).journal, "utf8");
-      const swept = sweepExpiredWebjobs(root, { nowMs: T0 + QUEUE_MS + 1_000, bootId: BOOT,
+      const swept = sweepExpiredWebjobs(root, { nowMs: T0 + QUEUE_MS + 1_000, bootId: BOOT, isAlive: () => true,
         withLock: () => undefined });
       assert.equal(swept.code, 75, "a lock the sweep cannot take is a 75, never a silent success");
       assert.equal(readFileSync(webjobPaths(root).journal, "utf8"), before);
