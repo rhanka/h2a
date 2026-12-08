@@ -5,16 +5,18 @@ import test from "node:test";
 
 import { runCli } from "../dist/cli.js";
 
-// REVUE DELTA PR #691, B.1: `cli.ts` passed no connector, no contract and no
-// catalogue to the runner, so `h2a remote up` on the production path could only
-// ever answer `up-wiring-incomplete` -- one refusal naming nothing.
+// REVUE DELTA PR #691, B.1, kept as a regression guard and UPDATED by RULING
+// H2A-RA §1. `cli.ts` used to pass no connector, no contract and no catalogue to
+// the runner, so `h2a remote up` on the production path could only answer
+// `up-wiring-incomplete`.
 //
-// The trunk client and the catalogue projector the brief says to reuse both
-// exist in this repository (`createWebSocketTrunkConnector`,
-// trunk-websocket.ts:60; `createCatalogueProjector`, catalogue-watch.ts:220), so
-// the production path now reaches for them. What still has no producer is the
-// static contract provider, and the refusal must name that one part instead of
-// the wiring as a whole.
+// The ruling closes that: the trunk client (`createWebSocketTrunkConnector`),
+// the catalogue projector (`createCatalogueProjector`) and the STATIC contract
+// provider (`createStaticTrunkContractProvider`, trunk-contract.ts) all exist,
+// and `productionUpWiring` builds all three from the CLI's own
+// `{ root, configDir, env }`. What this test now pins is that the wiring is
+// COMPLETE: the refusal that reaches the operator is about the workstation's
+// state (no enrolment, no key), never about a piece of the runner.
 //
 // The gate is satisfied the way this repository already satisfies it in a test
 // process: `defaultIsInteractive()` (service.ts:85) reads `process.stdin.isTTY`
@@ -80,7 +82,7 @@ function fixture() {
   };
 }
 
-test("B.1 the production `h2a remote up` supplies the trunk client and the catalogue, and names only the contract as missing", async () => {
+test("B.1 the production `h2a remote up` supplies every piece, so no refusal names the wiring", async () => {
   const fx = fixture();
   try {
     const code = await asTerminal(() =>
@@ -94,18 +96,24 @@ test("B.1 the production `h2a remote up` supplies the trunk client and the catal
       !message.includes("typed confirmation"),
       `the CLI must reach the runner, not the gate; got: ${message}`
     );
-    // The wiring as a whole is no longer what is missing: the transport and the
-    // catalogue come from the modules that already produce them, so the refusal
-    // names the static contract provider alone.
+    // RULING H2A-RA §1: none of the four pieces is missing any more.
+    for (const piece of [
+      "trunk transport",
+      "static contract provider",
+      "catalogue source",
+      "catalogue projector"
+    ]) {
+      assert.ok(
+        !message.includes(piece),
+        `the production path must supply the ${piece}; got: ${message}`
+      );
+    }
     assert.ok(
-      !message.includes("trunk transport"),
-      `the production path must supply the transport; got: ${message}`
+      !message.includes("up-wiring-incomplete"),
+      "the wiring is complete, so up-wiring-incomplete must be unreachable; got: " + message
     );
-    assert.ok(
-      !message.includes("catalogue source") && !message.includes("catalogue projector"),
-      `the production path must supply the catalogue; got: ${message}`
-    );
-    assert.match(message, /static contract provider/, `got: ${message}`);
+    // What is left is the workstation's own state, named exactly.
+    assert.match(message, /requires-enrolment|requires-node-key/, `got: ${message}`);
     assert.equal(code, 1, `a refusal exits 1; got ${code} for: ${message}`);
   } finally {
     fx.dispose();
