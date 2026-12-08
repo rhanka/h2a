@@ -254,12 +254,16 @@ test("P0-2: `up` builds the runner wiring, and a term.in with no authority never
     );
     await eventually(() => host.calls.attach.length, (n) => n === 1, "the channel attached to the host");
 
+    // `acquire` is gated too (P1-1), so with no authority the lease is refused
+    // before the native host is contacted. Typing is then refused for the same
+    // missing authority: both effects stop at the one gate `up` installed.
     built.effects.terminalConsumer.onRecord(2, ACQUIRE(fx));
-    const acquired = await eventually(
-      () => frames.find((f) => f.t === "term.ctl.state"),
+    const refused = await eventually(
+      () => frames.find((f) => f.t === "err"),
       (v) => v !== undefined,
-      "acquire answered"
+      "acquire refused"
     );
+    assert.equal(refused.code, "authority-absent", "the gate refused the lease itself");
 
     built.effects.terminalConsumer.onRecord(2, TERM_IN(fx));
     const ack = await eventually(
@@ -270,9 +274,6 @@ test("P0-2: `up` builds the runner wiring, and a term.in with no authority never
     assert.equal(ack.result, "refused", "no published authority: the effect is refused");
     assert.deepEqual(host.calls.write, [], "not one byte reached the PTY");
     built.effects.dispose();
-    // The lease is a separate finding (P1-1): record what this test saw so the
-    // next one can assert the stricter behaviour without re-deriving it.
-    return { acquired: acquired.state };
   } finally {
     rmSync(fx.base, { recursive: true, force: true });
   }
