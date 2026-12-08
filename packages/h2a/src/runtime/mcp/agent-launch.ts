@@ -1098,6 +1098,15 @@ function recordMcpRunDelegationUnfenced(
   }
 }
 
+function mutationDiagnostic(error: unknown): Record<string, unknown> {
+  const lock = error as { holder?: unknown; holderAgeMs?: unknown; source?: unknown } | undefined;
+  return {
+    ...(lock?.holder != null ? { holder: lock.holder } : {}),
+    ...(lock?.holderAgeMs != null ? { holderAgeMs: lock.holderAgeMs } : {}),
+    ...(lock?.source != null ? { source: lock.source } : {}),
+  };
+}
+
 export function handleH2aRun(
   args: Record<string, unknown> | undefined,
   workspaceRoot: string,
@@ -1116,14 +1125,15 @@ export function handleH2aRun(
       : base);
     const result = execute(request);
     if (result instanceof Promise) return result.then(value => value as Record<string, unknown>, error =>
-      ({ error: error instanceof Error ? error.message : String(error) }));
+      ({ error: error instanceof Error ? error.message : String(error), ...mutationDiagnostic(error) }));
     if (!result || typeof result !== "object") {
       return { error: "h2a_run: launcher returned no structured result" };
     }
     return result as Record<string, unknown>;
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error),
-      ...((error as { code?: string })?.code ? { code: (error as { code: string }).code, retrySafe: false } : {}) };
+      ...((error as { code?: string })?.code ? { code: (error as { code: string }).code, retrySafe: false } : {}),
+      ...mutationDiagnostic(error) };
   }
 }
 
@@ -1150,7 +1160,7 @@ export async function recordMcpRunDelegationAsync(
         [regLock],
         async () => {
           try {
-            await withWriterMutationAsync(root, "registry", () => recordMcpRunDelegationUnfenced(root, result, delegation, eventId), { nonBlocking: true });
+            await withWriterMutationAsync(root, "registry", () => recordMcpRunDelegationUnfenced(root, result, delegation, eventId), { nonBlocking: true, label: "h2a_run" });
             return { ok: true as const };
           } catch (error) {
             if (error instanceof MutationLockUnavailableError || (error as { code?: string })?.code === "mutation_lock_unavailable") {
