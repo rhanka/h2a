@@ -337,7 +337,13 @@ export interface RemoteControlRunOptions {
   /** `up`: is the per-account agent already running? */
   readonly isAgentRunning?: () => boolean;
   /** `up`: start the agent; the returned pid is reported by `h2a remote status`. */
-  readonly startAgent?: () => { readonly ok: boolean; readonly pid?: number; readonly reason?: string };
+  readonly startAgent?: () => {
+    readonly ok: boolean;
+    readonly pid?: number;
+    readonly reason?: string;
+    /** What the start actually needed, when it failed. Reported verbatim. */
+    readonly message?: string;
+  };
   /**
    * REVUE PR #691 P0-2: `up` builds the native effect boundary here, so the
    * runner, the effect gate and the terminal bridge are one wiring instead of
@@ -580,11 +586,15 @@ export function runRemoteControlVerb(
         ? (options.startRunner?.() ?? options.startAgent?.())
         : undefined;
     if (started !== undefined && !started.ok) {
+      const failure = started.reason ?? "agent-start-failed";
       return {
         ok: false,
         verb,
-        reason: started.reason ?? "agent-start-failed",
-        message: `h2a remote up: agent start failed (${started.reason ?? "agent-start-failed"})`
+        reason: failure,
+        // The runner's own message says WHAT is missing; replacing it with the
+        // reason code alone leaves the operator with `up-wiring-incomplete` and
+        // no way to learn which part of the wiring is absent.
+        message: started.message ?? `h2a remote up: agent start failed (${failure})`
       };
     }
     if (verb === "down") {
