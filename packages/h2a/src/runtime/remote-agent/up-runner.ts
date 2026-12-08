@@ -166,6 +166,12 @@ export function productionEnvironmentVariableNames(
 
 export interface RemoteUpPathsOptions extends ExclusionsLocationOptions {
   readonly env?: Readonly<Record<string, string | undefined>>;
+  /**
+   * The tier the enrolment pinned, when a caller has it. Configured values must
+   * then equal it exactly: a well-formed `wss://` endpoint on another host is
+   * still not the trusted gate the workstation was enrolled against.
+   */
+  readonly enrolled?: RemoteUpTier;
 }
 
 /**
@@ -198,7 +204,12 @@ export function resolveRemoteUpPaths(options: RemoteUpPathsOptions = {}): Remote
   }
   // The tier is validated before the keyring: a configuration error is what the
   // operator must fix, and it must not be hidden behind a missing identity.
-  const tier = validateRemoteUpEndpoints({ meshId: meshId!, tenantId: tenantId!, endpoint: endpoint! });
+  const tier = validateRemoteUpEndpoints({
+    meshId: meshId!,
+    tenantId: tenantId!,
+    endpoint: endpoint!,
+    ...(options.enrolled !== undefined ? { enrolled: options.enrolled } : {})
+  });
   if (!tier.ok) {
     return { ok: false, reason: tier.reason, message: tier.message };
   }
