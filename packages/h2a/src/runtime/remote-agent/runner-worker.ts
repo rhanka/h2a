@@ -91,6 +91,9 @@ export async function startRemoteRunnerWorker(
     // be followed by a serving worker.
     const purged = revokeAllShareOptIns(options);
     if (!purged.ok) {
+      // Nothing has been opened yet, so there is nothing to clean: a refused
+      // worker must NOT reach its caller's cleanup, or a test that keeps the
+      // error handler installed would be left holding a live IPC channel.
       return {
         ok: false,
         reason: purged.reason,
@@ -161,6 +164,9 @@ export async function startRemoteRunnerWorker(
     }
     return { ok: true, pid: process.pid, runnerId, socketPath };
   } catch (err) {
+    // The catch is the last step of the hand-off, so it is the one place that
+    // may reach `cleanup`. Leaving the error handler installed here is what let
+    // an in-process refusal hold its caller's IPC channel open.
     cleanup();
     return { ok: false, reason: "worker-failed", message: (err as Error).message };
   }
@@ -193,6 +199,39 @@ function handleWorkerControl(
     return { ok: false, op: request.op, reason: "no-runner" };
   }
   return { ok: true, op: request.op, running: true, runnerId, ack: true };
+}
+
+/** The worker's half of a refusal: nothing left to run, nothing left to hold. */
+export interface RefusedRunnerWorkerExit {
+  /** Release the control channel and the record the worker published. */
+  readonly cleanup: () => void;
+}
+
+/**
+ * Leave a REFUSED worker's process, and leave it NOW.
+ *
+ * `process.exitCode = 1; return 1;` only sets the code the process will use when
+ * it exits, and nothing made it exit: `installRunnerWorkerLifetimeDeadline` is
+ * deliberately not unref'd, so it alone held the loop open for the full two-hour
+ * ceiling. A refused worker then sat there with the serving latch raised, no
+ * socket and no record -- unreachable by `down`, `kill` and `status`, which is
+ * exactly the leak this branch exists to close.
+ *
+ * The verdict has already been reported when this runs, so the caller learns
+ * everything it is going to learn; a refusal has no further observable effect to
+ * keep alive.
+ *
+ * Returns the code rather than exiting, so a test can drive this function
+ * directly and see BOTH halves: that the process is asked to leave, and that it
+ * leaves with 1.
+ */
+export function exitRefusedRunnerWorker(options: RefusedRunnerWorkerExit): number {
+  try {
+    options.cleanup();
+  } finally {
+    process.exit(1);
+  }
+  return 1;
 }
 
 /**
@@ -238,8 +277,9 @@ export async function runRemoteRunnerWorkerCli(
       : { ok: false, reason: result.reason, ...(result.message !== undefined ? { message: result.message } : {}) }
   );
   if (!result.ok) {
-    process.exitCode = 1;
-    return 1;
+    // The verdict is out, so the hand-off is over: leave immediately rather than
+    // leave an exit code for a process that was never going to reach an exit.
+    return exitRefusedRunnerWorker({ cleanup: () => clearRemoteRunnerRecord(options) });
   }
 
   // Keep the process alive: the control server and the trunk timer do not by
