@@ -5,7 +5,7 @@
     "targetRef": "focus-test",
     "alt": "Three step process flow",
     "syntax": "mermaid",
-    "source": "flowchart LR\na[\"Intake\"]\nb[\"Review\"]\nc[\"Publish\"]\na -->|Open| b\nb -->|Ship| c"
+    "source": "%% sentropic:diagram-intent {\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Trois étapes séquentielles du flux métier.\",\"purpose\":\"process-flow\"}\nflowchart LR\na[\"Intake\"]\nb[\"Review\"]\nc[\"Publish\"]\na -->|Open| b\nb -->|Ship| c"
   },
   {
     "id": "erd-diagram",
@@ -13,7 +13,7 @@
     "targetRef": "focus-test",
     "alt": "Multi-entity customer order ERD",
     "syntax": "mermaid",
-    "source": "erDiagram\ncustomer {\n  uuid id PK\n  string email\n}\norder {\n  uuid id PK\n  uuid customer_id FK\n  string status\n}\nitem {\n  uuid id PK\n  uuid order_id FK\n  int qty\n}\ncustomer ||--o{ order : \"places\"\norder ||--|{ item : \"contains\""
+    "source": "%% sentropic:diagram-intent {\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Modèle de données des commandes et des items.\",\"purpose\":\"data-model\"}\nerDiagram\ncustomer {\n  uuid id PK\n  string email\n}\norder {\n  uuid id PK\n  uuid customer_id FK\n  string status\n}\nitem {\n  uuid id PK\n  uuid order_id FK\n  int qty\n}\ncustomer ||--o{ order : \"places\"\norder ||--|{ item : \"contains\""
   },
   {
     "id": "arch-diagram",
@@ -30,13 +30,14 @@
       },
       "revision": 0,
       "profileRefs": [
-        "archimate@2"
+        "archi@2",
+        "generic@2"
       ],
       "typeDefinitions": {},
       "entities": {
         "entity:poste": {
           "id": "entity:poste",
-          "profile": "archimate@2",
+          "profile": "archi@2",
           "type": "grouping",
           "attributes": {
             "name": {
@@ -51,7 +52,7 @@
         },
         "entity:nav": {
           "id": "entity:nav",
-          "profile": "archimate@2",
+          "profile": "archi@2",
           "type": "application-interface",
           "attributes": {
             "name": {
@@ -70,7 +71,7 @@
         },
         "entity:plateforme": {
           "id": "entity:plateforme",
-          "profile": "archimate@2",
+          "profile": "archi@2",
           "type": "grouping",
           "attributes": {
             "name": {
@@ -85,7 +86,7 @@
         },
         "entity:api": {
           "id": "entity:api",
-          "profile": "archimate@2",
+          "profile": "archi@2",
           "type": "application-component",
           "attributes": {
             "name": {
@@ -104,7 +105,7 @@
         },
         "entity:auth": {
           "id": "entity:auth",
-          "profile": "archimate@2",
+          "profile": "archi@2",
           "type": "application-service",
           "attributes": {
             "name": {
@@ -123,7 +124,7 @@
         },
         "entity:identite": {
           "id": "entity:identite",
-          "profile": "archimate@2",
+          "profile": "archi@2",
           "type": "grouping",
           "attributes": {
             "name": {
@@ -138,7 +139,7 @@
         },
         "entity:donnees": {
           "id": "entity:donnees",
-          "profile": "archimate@2",
+          "profile": "archi@2",
           "type": "grouping",
           "attributes": {
             "name": {
@@ -153,7 +154,7 @@
         },
         "entity:store": {
           "id": "entity:store",
-          "profile": "archimate@2",
+          "profile": "archi@2",
           "type": "data-object",
           "attributes": {
             "name": {
@@ -174,7 +175,7 @@
       "relations": {
         "relation:g1": {
           "id": "relation:g1",
-          "profile": "archimate@2",
+          "profile": "archi@2",
           "type": "groupingContainment",
           "endpoints": [
             {
@@ -190,7 +191,7 @@
         },
         "relation:g2": {
           "id": "relation:g2",
-          "profile": "archimate@2",
+          "profile": "archi@2",
           "type": "groupingContainment",
           "endpoints": [
             {
@@ -206,7 +207,7 @@
         },
         "relation:g3": {
           "id": "relation:g3",
-          "profile": "archimate@2",
+          "profile": "archi@2",
           "type": "groupingContainment",
           "endpoints": [
             {
@@ -222,7 +223,7 @@
         },
         "relation:g4": {
           "id": "relation:g4",
-          "profile": "archimate@2",
+          "profile": "archi@2",
           "type": "groupingContainment",
           "endpoints": [
             {
@@ -238,7 +239,7 @@
         },
         "relation:s1": {
           "id": "relation:s1",
-          "profile": "archimate@2",
+          "profile": "archi@2",
           "type": "serving",
           "endpoints": [
             {
@@ -254,7 +255,7 @@
         },
         "relation:a1": {
           "id": "relation:a1",
-          "profile": "archimate@2",
+          "profile": "archi@2",
           "type": "access",
           "endpoints": [
             {
@@ -270,7 +271,7 @@
         },
         "relation:s3": {
           "id": "relation:s3",
-          "profile": "archimate@2",
+          "profile": "archi@2",
           "type": "serving",
           "endpoints": [
             {
@@ -315,8 +316,8 @@
             "kind": "document"
           },
           "validation": "validated",
-          "contentHash": "fnv1a64:4c85824f7f44a284",
-          "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Le schéma montre les composants applicatifs du poste aux données, couche par couche.\",\"purpose\":\"architecture-components\"}"
+          "contentHash": "fnv1a64:f1540fbaae81d5a2",
+          "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Composants applicatifs en couches du poste aux données.\",\"purpose\":\"architecture-components\"}"
         }
       ]
     }
@@ -336,13 +337,14 @@
       },
       "revision": 0,
       "profileRefs": [
+        "archi@2",
         "generic@2"
       ],
       "typeDefinitions": {},
       "entities": {
         "entity:poste": {
           "id": "entity:poste",
-          "profile": "generic@2",
+          "profile": "archi@2",
           "type": "container",
           "attributes": {
             "name": {
@@ -588,8 +590,8 @@
             "kind": "document"
           },
           "validation": "validated",
-          "contentHash": "fnv1a64:7f1bfeb61faf3024",
-          "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Le schéma montre les composants génériques repliables, du poste aux données.\",\"purpose\":\"architecture-components\"}"
+          "contentHash": "fnv1a64:81fcbe4a2b0ccfd2",
+          "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Composants génériques repliables du poste aux données.\",\"purpose\":\"architecture-components\"}"
         }
       ]
     }

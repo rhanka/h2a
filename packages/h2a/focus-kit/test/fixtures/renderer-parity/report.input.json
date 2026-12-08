@@ -38,13 +38,14 @@
         },
         "revision": 0,
         "profileRefs": [
-          "archimate@2"
+          "archi@2",
+          "generic@2"
         ],
         "typeDefinitions": {},
         "entities": {
           "entity:semis": {
             "id": "entity:semis",
-            "profile": "archimate@2",
+            "profile": "archi@2",
             "type": "grouping",
             "attributes": {
               "name": {
@@ -59,7 +60,7 @@
           },
           "entity:semis-service": {
             "id": "entity:semis-service",
-            "profile": "archimate@2",
+            "profile": "archi@2",
             "type": "application-component",
             "attributes": {
               "name": {
@@ -78,7 +79,7 @@
           },
           "entity:arrosage": {
             "id": "entity:arrosage",
-            "profile": "archimate@2",
+            "profile": "archi@2",
             "type": "grouping",
             "attributes": {
               "name": {
@@ -93,7 +94,7 @@
           },
           "entity:arrosage-service": {
             "id": "entity:arrosage-service",
-            "profile": "archimate@2",
+            "profile": "archi@2",
             "type": "application-component",
             "attributes": {
               "name": {
@@ -112,7 +113,7 @@
           },
           "entity:recolte": {
             "id": "entity:recolte",
-            "profile": "archimate@2",
+            "profile": "archi@2",
             "type": "grouping",
             "attributes": {
               "name": {
@@ -127,7 +128,7 @@
           },
           "entity:recolte-service": {
             "id": "entity:recolte-service",
-            "profile": "archimate@2",
+            "profile": "archi@2",
             "type": "application-component",
             "attributes": {
               "name": {
@@ -146,7 +147,7 @@
           },
           "entity:journal": {
             "id": "entity:journal",
-            "profile": "archimate@2",
+            "profile": "archi@2",
             "type": "grouping",
             "attributes": {
               "name": {
@@ -161,7 +162,7 @@
           },
           "entity:journal-service": {
             "id": "entity:journal-service",
-            "profile": "archimate@2",
+            "profile": "archi@2",
             "type": "application-component",
             "attributes": {
               "name": {
@@ -182,7 +183,7 @@
         "relations": {
           "relation:semis": {
             "id": "relation:semis",
-            "profile": "archimate@2",
+            "profile": "archi@2",
             "type": "groupingContainment",
             "endpoints": [
               {
@@ -198,7 +199,7 @@
           },
           "relation:arrosage": {
             "id": "relation:arrosage",
-            "profile": "archimate@2",
+            "profile": "archi@2",
             "type": "groupingContainment",
             "endpoints": [
               {
@@ -214,7 +215,7 @@
           },
           "relation:recolte": {
             "id": "relation:recolte",
-            "profile": "archimate@2",
+            "profile": "archi@2",
             "type": "groupingContainment",
             "endpoints": [
               {
@@ -230,7 +231,7 @@
           },
           "relation:journal": {
             "id": "relation:journal",
-            "profile": "archimate@2",
+            "profile": "archi@2",
             "type": "groupingContainment",
             "endpoints": [
               {
@@ -275,8 +276,8 @@
               "kind": "document"
             },
             "validation": "validated",
-            "contentHash": "fnv1a64:dd9b1eb8c79b108c",
-            "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Composants et zones du jardin qui illustrent l'écosystème présenté par le dossier.\",\"purpose\":\"architecture-components\"}"
+            "contentHash": "fnv1a64:03be6ca561bc79a8",
+            "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Composants de l’écosystème et liens de livraison.\",\"purpose\":\"architecture-components\"}"
           }
         ]
       }

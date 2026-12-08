@@ -1249,6 +1249,8 @@ var DIAGRAM_INTENTS = {
 };
 var isObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 var fail2 = (path, message) => ({ ok: false, issues: [{ path, code: "archi_intent_invalid", message }] });
+var DIAGRAM_INTENT_HELP = 'Every diagram section must declare sentropic:diagram-intent@1 (contract "engram-diagram-intents-1") with a purpose that states what the figure is: "process-flow" for a business process or workflow, "architecture-components" for application components ("architecture-deployment" for deployment, "architecture-mixed-erd" for components plus data), "actor-sequence", "state-lifecycle", "data-model" or "data-pipeline" for the other families, plus a 10..200 character "justification".';
+var missingIntentMessage = (where) => `Missing sentropic:diagram-intent@1 ${where}: declare the figure purpose before anything else. ${DIAGRAM_INTENT_HELP}`;
 var passEmpty = { ok: true, intent: null, viewKind: null, isArchitecture: false };
 var fnv1a64Hex = (input) => {
   let h = 0xcbf29ce484222325n;
@@ -1269,7 +1271,7 @@ var validateDiagramIntent = (section, path, options = {}) => {
   if (section.scene !== void 0) {
     const matches = (Array.isArray(section.scene.extensions) ? section.scene.extensions : []).filter((e) => isObj(e) && e.namespace === DIAGRAM_INTENT_NAMESPACE);
     if (matches.length > 1) return fail2(intentPath, "Duplicate sentropic:diagram-intent extension.");
-    if (matches.length === 0) return req ? fail2(intentPath, "Missing sentropic:diagram-intent@1 extension.") : passEmpty;
+    if (matches.length === 0) return req ? fail2(intentPath, missingIntentMessage("in scene.extensions")) : passEmpty;
     const ext = matches[0];
     if (ext.schemaVersion !== "1" || !isObj(ext.scope) || Object.keys(ext.scope).length !== 1 || ext.scope.kind !== "document" || typeof ext.source !== "string" || typeof ext.contentHash !== "string") return fail2(intentPath, "Invalid sentropic:diagram-intent@1 envelope.");
     if (fnv1a64Hex(ext.source) !== ext.contentHash) return fail2(intentPath, "sentropic:diagram-intent@1 contentHash mismatch.");
@@ -1277,9 +1279,9 @@ var validateDiagramIntent = (section, path, options = {}) => {
   } else if (section.syntax === "mermaid" && typeof section.source === "string") {
     intentPath = `${path}.source`;
     const m = (section.source.split(/\r?\n/, 1)[0] ?? "").match(/^%%\s*sentropic:diagram-intent\s+(.+)$/);
-    if (!m) return req ? fail2(intentPath, "Missing sentropic:diagram-intent header comment on line 1.") : passEmpty;
+    if (!m) return req ? fail2(intentPath, missingIntentMessage("on line 1 of the Mermaid source")) : passEmpty;
     raw = m[1].trim();
-  } else return req ? fail2(path, "Missing sentropic:diagram-intent@1 declaration.") : passEmpty;
+  } else return req ? fail2(path, missingIntentMessage("in the section")) : passEmpty;
   let parsed;
   try {
     parsed = JSON.parse(raw);
@@ -1885,8 +1887,8 @@ var checkDecisionDossierDiagrams = (sections, issues) => {
 };
 var checkDiagramIntents = (sections, issues) => {
   sections.forEach((section, index) => {
-    if (section.kind !== "diagram") return;
-    const intent = validateDiagramIntent(section, `$.sections[${index}]`, { requireIntent: hasArchi2Records(section) });
+    if (section.kind !== "diagram" || section.sourceRef !== void 0) return;
+    const intent = validateDiagramIntent(section, `$.sections[${index}]`, { requireIntent: true });
     if (!intent.ok) issues.push(...intent.issues);
   });
 };

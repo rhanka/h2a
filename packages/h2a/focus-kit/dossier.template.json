@@ -38,13 +38,14 @@
         },
         "revision": 0,
         "profileRefs": [
-          "generic@1"
+          "archi@2",
+          "generic@2"
         ],
         "typeDefinitions": {},
         "entities": {
           "entity:h2a": {
             "id": "entity:h2a",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -55,7 +56,7 @@
           },
           "entity:cluster-mesh": {
             "id": "entity:cluster-mesh",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -66,7 +67,7 @@
           },
           "entity:llm-gateway": {
             "id": "entity:llm-gateway",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -77,7 +78,7 @@
           },
           "entity:llm-mesh": {
             "id": "entity:llm-mesh",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -88,7 +89,7 @@
           },
           "entity:track": {
             "id": "entity:track",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -99,7 +100,7 @@
           },
           "entity:engram": {
             "id": "entity:engram",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -110,7 +111,7 @@
           },
           "entity:design-system": {
             "id": "entity:design-system",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -121,7 +122,7 @@
           },
           "entity:sentropic-apps": {
             "id": "entity:sentropic-apps",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -132,7 +133,7 @@
           },
           "entity:codex": {
             "id": "entity:codex",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -143,7 +144,7 @@
           },
           "entity:claude": {
             "id": "entity:claude",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -154,7 +155,7 @@
           },
           "entity:vibe": {
             "id": "entity:vibe",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -165,7 +166,7 @@
           },
           "entity:sentropic-cli": {
             "id": "entity:sentropic-cli",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "node",
             "attributes": {
               "name": {
@@ -178,7 +179,7 @@
         "relations": {
           "relation:overview-0": {
             "id": "relation:overview-0",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -199,7 +200,7 @@
           },
           "relation:overview-1": {
             "id": "relation:overview-1",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -220,7 +221,7 @@
           },
           "relation:overview-2": {
             "id": "relation:overview-2",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -241,7 +242,7 @@
           },
           "relation:overview-3": {
             "id": "relation:overview-3",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -262,7 +263,7 @@
           },
           "relation:overview-4": {
             "id": "relation:overview-4",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -283,7 +284,7 @@
           },
           "relation:overview-5": {
             "id": "relation:overview-5",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -304,7 +305,7 @@
           },
           "relation:overview-6": {
             "id": "relation:overview-6",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -325,7 +326,7 @@
           },
           "relation:overview-7": {
             "id": "relation:overview-7",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -346,7 +347,7 @@
           },
           "relation:overview-8": {
             "id": "relation:overview-8",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -367,7 +368,7 @@
           },
           "relation:overview-9": {
             "id": "relation:overview-9",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -388,7 +389,7 @@
           },
           "relation:overview-10": {
             "id": "relation:overview-10",
-            "profile": "generic@1",
+            "profile": "archi@2",
             "type": "link",
             "endpoints": [
               {
@@ -418,8 +419,8 @@
               "kind": "document"
             },
             "validation": "validated",
-            "contentHash": "fnv1a64:96744e2899dc183b",
-            "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Le schéma montre les composants de l’écosystème et leurs liens de livraison.\",\"purpose\":\"architecture-components\"}"
+            "contentHash": "fnv1a64:03be6ca561bc79a8",
+            "source": "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Composants de l’écosystème et liens de livraison.\",\"purpose\":\"architecture-components\"}"
           }
         ]
       }
