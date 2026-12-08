@@ -1464,11 +1464,12 @@ var checkSectionNode = (value, path, issues) => {
   }
   const kind = value["kind"];
   if (kind !== "prose" && kind !== "question" && kind !== "optionSet" && kind !== "outcome" && kind !== "amendmentTrace" && kind !== "diagram") {
+    const redirect = kind === "table" ? '; a table is an annex block, not a section: use annexes[].blocks[] with kind "table" (schemaVersion: 2)' : "";
     issues.push(
       issue(
         `${path}.kind`,
         typeof kind === "undefined" ? "missing_field" : "unknown_node_kind",
-        `unknown section kind ${typeof kind === "string" ? `"${kind}"` : " discriminant"}`
+        `unknown section kind ${typeof kind === "string" ? `"${kind}"` : " discriminant"}${redirect}`
       )
     );
     return void 0;
