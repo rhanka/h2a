@@ -93,19 +93,45 @@ const record = (value: unknown) => typeof value === "object" && value !== null &
 const RULES: Readonly<Record<string, (value: unknown) => boolean>> = {
   scopedKey: str(SCOPED), jobId: str(/^extjob:[0-9a-f]{24}$/), reporterUuid: str(UUID), conductorUuid: str(UUID),
   reporterKeyId: str(KEY_ID), regHash: str(/^[0-9a-f]{64}$/), at: str(AT), expiresAt: str(AT),
+  enqueuedAt: str(AT), startedAt: str(AT), lastSeenAt: str(AT), endedAt: str(AT),
   monoMs: value => int(value, 0, Number.MAX_SAFE_INTEGER),
   watermarkMs: value => int(value, 0, Number.MAX_SAFE_INTEGER),
   source: pick(["web-queue", "llm-mesh"]), model: pick(QUEUES), label: pick(LABELS), queue: pick(QUEUES),
   outcome: pick(OUTCOMES), seq: value => int(value, 1, 1_000_000), exitCode: value => value === undefined || int(value, 0, 255),
+  durationMs: value => int(value, 0, Number.MAX_SAFE_INTEGER),
   reason: pick(["pid-dead", "silence-timeout", "max-lifetime", "reboot"]),
+  staleReason: pick(["pid-dead", "silence-timeout", "max-lifetime", "reboot"]),
   effectiveEndAt: str(AT),
   order: value => value === undefined || (typeof value === "string" && value.length <= 11 && str(ORDER)(value)),
   authScope: value => value === "webjob.report" || (typeof value === "string" && value.startsWith("webjob.report:")),
-  state: pick([...OUTCOMES, "stale"]), lastSeq: value => int(value, 0, 1_000_000), record,
+  state: pick(["queued", "running", ...OUTCOMES, "stale"]), lastSeq: value => int(value, 0, 1_000_000),
   proc: value => record(value) && Object.keys(value as object).length === 3 &&
     str(BOOT_ID)((value as ProcessIdentity).bootId) && int((value as ProcessIdentity).pid, 1, 4_194_304) &&
     /^[0-9]{1,20}$/.test(String((value as ProcessIdentity).pidStartTime ?? "")),
+  record: value => recordRule(value),
 };
+const required = (rule: (value: unknown) => boolean) => (value: unknown) => value !== undefined && rule(value);
+
+/** The closed key set of a journaled record, and which of its keys may be absent. */
+const RECORD_KEYS = ["jobId", "scopedKey", "regHash", "source", "conductorUuid", "reporterUuid", "reporterKeyId",
+  "authScope", "queue", "model", "label", "order", "state", "staleReason", "outcome", "exitCode", "proc", "lastSeq",
+  "enqueuedAt", "startedAt", "lastSeenAt", "endedAt", "effectiveEndAt", "durationMs"] as const;
+const RECORD_OPTIONAL = ["queue", "order", "staleReason", "outcome", "exitCode", "startedAt", "endedAt", "effectiveEndAt"];
+const ruleOf = (key: string) => RULES[key === "staleReason" ? "reason" : key]!;
+/* `exitCode` is optional on a record: absent or explicitly undefined, never a stray shape. */
+const olr = (key: string) => key === "exitCode"
+  ? (value: unknown) => value === undefined || ruleOf(key)(value) : required(ruleOf(key));
+/**
+ * A `snapshot` restores a live record, so its payload is held to the same closed key
+ * set and the same typed rules as every event field (P1): a record with an unknown
+ * key or a `state` outside the union never enters the fold.
+ */
+function recordRule(value: unknown): boolean {
+  if (!record(value)) return false;
+  const fields = value as Record<string, unknown>, keys = Object.keys(fields);
+  return !keys.some(key => !RECORD_KEYS.includes(key as never)) &&
+    keys.every(key => olr(key)(fields[key]));
+}
 
 /** Closed validation of one serialized event. Never echoes the payload. */
 export function parseWebjobEvent(raw: unknown): { ok: true; event: ExternalJobEventV1 } | { ok: false; code: 64 } {
@@ -118,8 +144,9 @@ export function parseWebjobEvent(raw: unknown): { ok: true; event: ExternalJobEv
   if (!keys.every(key => (key === "v" ? event.v === 1 : key === "event" || RULES[key]!(event[key])))) return { ok: false, code: 64 };
   /* Line 1 is a bare watermark: no job identity, so the envelope checks below do not apply. */
   if (event.event === "watermark") return { ok: true, event: event as unknown as ExternalJobEventV1 };
-  /* A snapshot wraps a whole record, so its identity is validated on replay, not here. */
-  if (event.event === "snapshot") return { ok: true, event: event as unknown as ExternalJobEventV1 };
+  /* A snapshot wraps a whole record: closed keys and typed rules, exactly like a line. */
+  if (event.event === "snapshot") return recordRule(event.record)
+    ? { ok: true, event: event as unknown as ExternalJobEventV1 } : { ok: false, code: 64 };
   const scoped = String(event.scopedKey), scope = String(event.authScope ?? "webjob.report");
   if (event.jobId !== jobIdFor(scoped)) return { ok: false, code: 64 };
   if (scope !== "webjob.report" && scope.slice(14) !== scoped.slice(0, 36)) return { ok: false, code: 64 };
