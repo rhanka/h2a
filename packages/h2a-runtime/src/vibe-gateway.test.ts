@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { listModelProfilesByProvider } from "@sentropic/llm-mesh";
+import { listModelProfilesByProvider } from "@sentropic/cluster-mesh/llm-mesh";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   VIBE_GATEWAY_CATALOGUE,
