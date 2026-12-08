@@ -1672,6 +1672,7 @@ test('L0 trust root: every baseline contract and oracle is required by the produ
       "L0 MCP selection: opencode preserves enabled and disabled choices",
       "L0 MCP selection: muse preserves enabled and disabled choices",
       "L0 MCP selection: vibe preserves enabled and disabled choices",
+      "L0 probes: MCP and hook timeouts fail fast with ETIMEDOUT instead of returning false",
     ],
   }
   const inventory = readInventory(REPO_ROOT), discovered = discoverTestFiles()
@@ -1681,7 +1682,7 @@ test('L0 trust root: every baseline contract and oracle is required by the produ
   }
   const files = Object.keys(required).map(file => resolve(REPO_ROOT, file))
   const report = {
-    success: true, numTotalTests: 75, numPassedTests: 75, numFailedTests: 0, numPendingTests: 0, numTodoTests: 0,
+    success: true, numTotalTests: 76, numPassedTests: 76, numFailedTests: 0, numPendingTests: 0, numTodoTests: 0,
     testResults: Object.entries(required).map(([file, names]) => ({ name: resolve(REPO_ROOT, file), status: 'passed',
       assertionResults: names.map(fullName => ({ fullName, status: 'passed' })) })),
   }

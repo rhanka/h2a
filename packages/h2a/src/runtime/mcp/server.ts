@@ -1,6 +1,6 @@
 import { inspectTempUsage } from "../temp-usage.js";
 import { currentIdentity, observeProcess } from "../handover/admission.js";
-import { authorizeMcpVibeDelegation, liveWorkspaceSessions } from "../governance/vibe-delegation.js";
+import { authorizeMcpVibeDelegation, liveWorkspaceSessions, preflightMcpRunAuthorization } from "../governance/vibe-delegation.js";
 import { handleDriveConsent, CONSENT_TOOLS } from "../drive/consent-tools.js";
 import { resolve } from 'node:path';
 import { createLocalStore, type LocalStore } from "../local-files/store.js";
@@ -129,6 +129,13 @@ export interface CreateMcpServerOptions {
   workspaceRoot?: string;
   /** Test seam for the canonical h2a run subprocess bridge. */
   runExecutor?: H2aRunExecutor;
+  /**
+   * Diagnostic sink for a launch whose server-side completion failed (for
+   * example after the operation was fenced). The stdio transport routes it to
+   * stderr; it only ever receives the launch id, a bounded cause and the
+   * fenced flag, never a prompt or a credential.
+   */
+  onCompletionError?: (info: { launchId: string; cause: string; fenced: boolean }) => void;
   /** Trusted context of this MCP sidecar, read only when a launch occurs. */
   delegationContext?: () => H2aRunDelegation | undefined;
   /** Hermetic trust and hook adapters for the subcontractor harness. */
@@ -432,6 +439,25 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
   }
 
   /**
+   * The identity `h2a_session_open` must bind a presence to: the workspace root
+   * this server was started for, plus the instance the attachment resolved.
+   * Read live from the identity controller so a session repaired after the
+   * deferred identity lands still binds to it.
+   *
+   * A server started with NO workspace boundary (tool-only mode) publishes an
+   * unattributed presence, exactly as before: the binding is an identity, and
+   * without one there is nothing to bind to.
+   */
+  function sessionOpenBinding(): { workspaceRoot?: string; instance?: string } {
+    const status = identityStatus();
+    const instance = status.state === "identity_ready" ? status.instance : undefined;
+    return {
+      ...(options.workspaceRoot !== undefined ? { workspaceRoot: resolve(options.workspaceRoot) } : {}),
+      ...(instance !== undefined ? { instance } : {})
+    };
+  }
+
+  /**
    * L2 guard: while identity is pending/failed, refuse a KNOWN tool that is not
    * identity-independent (and refuse `h2a_inbox` unless it is a read) with a
    * bounded typed error. Returns undefined to let the call proceed. An UNKNOWN
@@ -507,6 +533,12 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
   }
 
   const executor = options.runExecutor ?? createMcpRunExecutor(store.paths.root, options.focusEnv);
+  const authorizeRun = (request: H2aRunRequest): Promise<void> => {
+    // A pure presence verdict; the launch re-proves it before spawning. Async:
+    // the lane derivation lives in the lazily-loaded runtime peer (dynamic
+    // import, never a static edge from the core CLI).
+    return preflightMcpRunAuthorization(options.root, request);
+  };
   const launch = createH2aRunLauncher(options.participant
     ? request => (typeof options.participant!.executeLaunchAsync === "function"
         ? options.participant!.executeLaunchAsync(request, executor)
@@ -516,7 +548,8 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       ? (typeof options.participant.completeLaunchAsync === "function"
           ? options.participant.completeLaunchAsync(request, result, (eventId: string) => recordMcpRunDelegationAsync(store.paths.root, result, request.delegation, eventId))
           : options.participant.completeLaunch(request, result, (eventId: string) => recordMcpRunDelegation(store.paths.root, result, request.delegation, eventId)))
-      : recordMcpRunDelegation(store.paths.root, result, request.delegation));
+      : recordMcpRunDelegation(store.paths.root, result, request.delegation),
+    options.onCompletionError);
 
   const workspaceRoot = options.workspaceRoot ?? process.cwd();
   const subcontractorOptions: SubcontractorOptions = {
@@ -646,7 +679,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       case "h2a_escalate":
         return handleEscalate(store, args as never);
       case "h2a_session_open":
-        return { ...handleSessionOpen(sessions, args as never), ...((options.operatorNotices?.().length ?? 0) ? { operator_notices: options.operatorNotices!() } : {}) };
+        return { ...handleSessionOpen(sessions, args as never, sessionOpenBinding()), ...((options.operatorNotices?.().length ?? 0) ? { operator_notices: options.operatorNotices!() } : {}) };
       case "h2a_session_close":
         return handleSessionClose(sessions, args as never);
       case "h2a_discover_sessions":
@@ -726,7 +759,13 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
         return inspectTempUsage(options.workspaceRoot ?? process.cwd());
       case "h2a_workspace_lanes": return import("@sentropic/h2a-runtime").then(runtime => runtime.queryLanes(workspaceRoot));
       case "h2a_run":
-        return handleH2aRun(args, workspaceRoot, request => {
+        return handleH2aRun(args, workspaceRoot, async request => {
+          // Authorization answers BEFORE any name bookkeeping: a refusing
+          // delegation must never surface as a launch-name collision. The
+          // executor is async-capable (handleH2aRun maps a rejection to the
+          // refusal error, same shape as a synchronous throw), so awaiting the
+          // verdict here keeps the refusal first without changing the outcome.
+          await authorizeRun(request);
           if (request.profile !== "codex" || !hasSubcontractorJournal(store)) return launch(request);
           return import("../subcontractors/service.js").then(({ runSubcontractorOperation }) =>
             runSubcontractorOperation(subcontractorOptions,
@@ -779,7 +818,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       if (guard) return guard;
       if (name === "h2a_session_open") {
         return withoutLockOwnership(async () => {
-          const opened = await handleSessionOpenAsync(sessions, args as never);
+          const opened = await handleSessionOpenAsync(sessions, args as never, sessionOpenBinding());
           return {
             ...opened,
             ...((options.operatorNotices?.().length ?? 0) ? { operator_notices: options.operatorNotices!() } : {})

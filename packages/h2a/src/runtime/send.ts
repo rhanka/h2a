@@ -96,7 +96,7 @@ function prepareMessage(input: SendLocalMessageInput): SendLocalMessageResult {
   let evidence: ReturnType<typeof listRecipientEvidence> | undefined;
   const knownRecipients = () => evidence ??= listRecipientEvidence(input.store.paths.root);
   // Resolve live owners first so dead attachments cannot make a live name ambiguous.
-  const live = input.requireLive ? fresh.filter(hasLivePresenceOwner) : fresh;
+  const live = input.requireLive ? fresh.filter((session) => hasLivePresenceOwner(session)) : fresh;
   const { target, registeredName, resolution, recipient } = resolveSendRecipient(
     requestedRecipient, registrations, live, input.requireLive === true, knownRecipients
   );

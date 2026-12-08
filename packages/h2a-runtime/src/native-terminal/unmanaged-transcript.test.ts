@@ -132,10 +132,18 @@ describe("unmanaged transcript sources", () => {
     child("zz-live", 60_000, { agentType: "Explore", description: "Map the\u001borchard", toolUseId: "toolu_fixture" });
     symlinkSync(join(dir, "agent-zz-live.jsonl"), join(dir, "agent-linked.jsonl"));
     const rows = localClaudeChildren("claude", cwd, "parent-a", undefined, { home }, started);
-    expect(rows).toHaveLength(64);
     expect(rows[0]).toMatchObject({ label: "sub · Map the orchard · Explore", state: "registered", transcriptTarget: { conversationId: "zz-live" } });
-    expect(rows[1]).toMatchObject({ label: "sub · closed0", state: "done" });
+    // Every closed child sits behind the counter, even one closed an hour ago; the cap of 64 holds.
+    expect(rows[1]).toMatchObject({ id: "claude-subagent-fold:parent-a", label: "▸ 70 closed · latest 1 h", fold: true });
+    expect(rows.slice(2)).toHaveLength(63);
+    expect(rows[2]).toMatchObject({ label: "sub · closed0", state: "done", folded: true });
+    expect(rows.slice(2).every((row) => row.folded === true)).toBe(true);
     expect(rows.some((row) => row.label.includes("linked"))).toBe(false);
+    // 30 hours later the last live child is closed too: the counter alone leads, its age in days.
+    const later = localClaudeChildren("claude", cwd, "parent-a", undefined, { home }, started + 30 * 3_600_000);
+    expect(later[0]).toMatchObject({ id: "claude-subagent-fold:parent-a", label: "▸ 71 closed · latest 1 d", fold: true });
+    expect(later.slice(1)).toHaveLength(64);
+    expect(later[1]).toMatchObject({ label: "sub · Map the orchard · Explore", state: "done", folded: true });
   });
 
   it("stops showing a legacy Antigravity log when another conversation begins in the same file", () => {

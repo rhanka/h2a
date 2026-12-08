@@ -1,12 +1,12 @@
 /** L4b-H (fix-676-r2): Linux-only safe-path boundary, descriptor-relative file
- * operations, process-death-released OS locking, monotonic fencing tokens,
+ * operations, custody-root exclusivity and process-death-released OS locking, monotonic fencing tokens,
  * cross-process loan draining, durable intent journal, and external restore
  * anchor verification for local key custody.
  */
 import { randomBytes, randomUUID } from "node:crypto";
 import {
   closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync,
-  openSync, readFileSync, readdirSync, readlinkSync, renameSync, unlinkSync, writeSync,
+  openSync, readFileSync, readdirSync, readlinkSync, renameSync, unlinkSync, writeFileSync, writeSync,
   type Stats,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -39,6 +39,7 @@ export type LiveKeyCustodyErrorCode =
   | "operation_conflict"
   | "restore_rollback_detected"
   | "custody_busy"
+  | "custody_root_busy"
   | "custody_corrupt"
   | "custody_io"
   | "key_generation_exhausted";
@@ -67,6 +68,8 @@ export const RECLAIM_LOCK_NAME = "custody.lock.reclaim";
 export const FENCE_NAME = "custody.fence";
 export const LOAN_PREFIX = "loan.";
 export const LOAN_SUFFIX = ".lease";
+export const CUSTODY_ROOT_LOCK_NAME = "custody.root.lock";
+export const DEFAULT_CUSTODY_ROOT_LOCK_PATH = "/run/h2a/custody-root.lock";
 export const TMP_FILE_SUFFIX = ".tmp";
 export const RETIRING_FILE_SUFFIX = ".retiring";
 export const KEY_FILE_SUFFIX = ".key";
@@ -76,6 +79,11 @@ const TRAVERSAL_SEGMENT = /(?:^|\/)\.\.(?:\/|$)/;
 const MAX_SYMLINK_DEPTH = 40;
 const LOCK_POLL_MS = 10;
 const EMPTY_LOCK_GRACE_MS = 500;
+/** bounded wait for the bootstrapping helper, which never blocks once granted */
+const CUSTODY_ROOT_LOCK_POLL_MS = 20;
+/** bounded wait for the custody-root lock: a live holder is never reclaimed */
+const CUSTODY_ROOT_LOCK_TIMEOUT_MS = 2_000;
+/** bounded wait for the custody-root lock, so an unreleasable slot never hangs a caller */
 const STRICT_ID = /^[a-z0-9][a-z0-9._:-]{0,127}$/;
 const KEY_REF_RE = /^lk1\.([0-9a-f]{32})\.([0-9a-f]{16})\.([0-9]{10})$/;
 
@@ -100,7 +108,9 @@ export interface PinnedCustodyRoot {
   openRegularFile(dirFd: number, at: (name: string) => string, name: string, flags: number, options?: { readonly allowNlink2?: boolean }): number;
   readVerifiedFile(name: string): { readonly kind: "ok"; readonly bytes: Buffer } | { readonly kind: "absent" } | { readonly kind: "insecure" } | { readonly kind: "corrupt" };
   atomicWriteFile(name: string, data: Buffer, options?: { readonly keepRetiring?: boolean }): void;
-  scrubAndUnlinkFile(dirFd: number, at: (name: string) => string, name: string, options?: { readonly allowNlink2?: boolean }): void;
+  /** Overwrites the file's bytes then unlinks it. Returns whether any byte was
+   * actually overwritten: an already-absent or already-empty file overwrote nothing. */
+  scrubAndUnlinkFile(dirFd: number, at: (name: string) => string, name: string, options?: { readonly allowNlink2?: boolean }): boolean;
   recoverOrphansLocked(): void;
 }
 
@@ -272,6 +282,138 @@ export function pathWithin(parent: string, child: string): boolean {
 
 export function pathsOverlap(left: string, right: string): boolean {
   return pathWithin(left, right) || pathWithin(right, left);
+}
+
+/**
+ * A.2 exclusivity ticket: one holder per custody root, across processes AND across
+ * instances inside one process.
+ */
+export interface CustodyRootExclusion {
+  /** Absolute path of the lock file that names this holder. */
+  readonly lockPath: string;
+  /** Whether this ticket is the opted-in in-root marker rather than a host lock. */
+  readonly inRootMarker: boolean;
+  /** Removes the lock file. Idempotent; never throws. */
+  release(): void;
+}
+
+/**
+ * A.2: the custody root gets exactly one open holder.
+ *
+ * The lock file holds no key and nothing derived from a key: owner pid, process
+ * start time, boot id — the three fields the liveness check reads. Creation is
+ * `O_CREAT|O_EXCL`, so the kernel makes exactly one opener the creator.
+ *
+ * Node has no `flock`/`fnctl` binding and adding one would add a dependency, so the
+ * lock is not kernel-released: a holder that dies leaves the file behind. Liveness
+ * is therefore decided from the record alone — a lock naming a dead process (or a
+ * recycled pid, caught by the start time) is reclaimed, by unlinking it and retrying
+ * the exclusive create, which is what makes a SIGKILLed holder's root reopenable.
+ * No grace period, mtime or age heuristic is used anywhere here: a live holder is
+ * never reclaimed, and an unreadable holdrecord fails closed as `custody_root_busy`.
+ *
+ * Returns null only when the lock file cannot exist (`ENOENT` on its directory, no
+ * permission): a host without a writable process-life directory.
+ */
+export function acquireCustodyRootExclusion(lockPath: string, options?: { readonly inRootMarker?: boolean }): CustodyRootExclusion | null {
+  const uid = assertLinuxPlatform();
+  const resolved = resolve(assertSafeAbsolutePath(lockPath, false));
+  const identity = currentProcessIdentity();
+  const record = Buffer.from(`${JSON.stringify({
+    v: 1,
+    pid: identity.pid,
+    startTimeTicks: identity.startTimeTicks,
+    bootId: identity.bootId,
+  })}\n`, "utf8");
+  const deadline = Date.now() + CUSTODY_ROOT_LOCK_TIMEOUT_MS;
+  for (let reclaimed = 0; ; ) {
+    let fd: number;
+    try {
+      fd = openSync(resolved, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+    } catch (error) {
+      const errno = (error as NodeJS.ErrnoException).code;
+      if (errno === "ENOENT" || errno === "EACCES" || errno === "EROFS" || errno === "EPERM") return null;
+      if (errno === "ELOOP" || errno === "EISDIR") throw new LiveKeyCustodyError("insecure_root");
+      if (errno !== "EEXIST") throw closedError(error);
+      if (reclaimed === 0 && reclaimDeadCustodyRootHolder(resolved)) {
+        reclaimed = 1;
+        continue;
+      }
+      if (Date.now() >= deadline) throw new LiveKeyCustodyError("custody_root_busy");
+      sleepSync(CUSTODY_ROOT_LOCK_POLL_MS);
+      continue;
+    }
+    try {
+      assertExactFileMode(fstatSync(fd), uid);
+      writeAllSync(fd, record);
+      fsyncSync(fd);
+    } catch (error) {
+      closeSync(fd);
+      try { unlinkSync(resolved); } catch { /* best-effort */ }
+      throw error;
+    }
+    closeSync(fd);
+    return Object.freeze({
+      lockPath: resolved,
+      inRootMarker: options?.inRootMarker === true,
+      release: (): void => {
+        try {
+          const st = lstatSync(resolved);
+          if (st.isFile() && st.uid === uid && (st.mode & 0o7777) === 0o600) unlinkSync(resolved);
+        } catch {
+          /* best-effort: the file is gone or foreign either way */
+        }
+      },
+    });
+  }
+}
+
+/** Reclaims a custody-root lock naming a provably dead holder. An unreadable,
+ * foreign or live-owner record is left alone: the caller fails closed as busy. */
+function reclaimDeadCustodyRootHolder(lockPath: string): boolean {
+  let bytes: Buffer;
+  let before: Stats;
+  try {
+    const fd = openSync(lockPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      before = fstatSync(fd);
+      bytes = readFileSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+  let owner: unknown;
+  try {
+    owner = JSON.parse(bytes.toString("utf8"));
+  } catch {
+    return false;
+  }
+  if (typeof owner !== "object" || owner === null) return false;
+  const record = owner as Record<string, unknown>;
+  if (record.v !== 1) return false;
+  if (typeof record.pid !== "number" || !Number.isSafeInteger(record.pid) || record.pid <= 0) return false;
+  if (typeof record.startTimeTicks !== "string" || record.startTimeTicks.length === 0) return false;
+  if (typeof record.bootId !== "string" || record.bootId.length < 8) return false;
+  if (isProcessIdentityAlive({
+    pid: record.pid,
+    startTimeTicks: record.startTimeTicks,
+    bootId: record.bootId,
+  })) return false;
+  // The owner is gone; only unlink the very file we judged, never a replacement.
+  try {
+    const current = lstatSync(lockPath);
+    if (!current.isFile() || current.dev !== before.dev || current.ino !== before.ino) return false;
+    unlinkSync(lockPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 function lstatOrNull(path: string): Stats | null {
@@ -495,19 +637,21 @@ export function openPinnedCustodyRoot(
     at: (name: string) => string,
     name: string,
     scrubOptions?: { readonly allowNlink2?: boolean },
-  ): void => {
+  ): boolean => {
     let fd: number;
     try {
       fd = openRegularFile(dirFd, at, name, constants.O_RDWR, scrubOptions);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
       throw error;
     }
+    let overwrote = false;
     try {
       const size = fstatSync(fd).size;
       if (size > 0) {
         writeAllSync(fd, Buffer.alloc(size), 0);
         fsyncSync(fd);
+        overwrote = true;
       }
     } finally {
       closeSync(fd);
@@ -518,6 +662,7 @@ export function openPinnedCustodyRoot(
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
     fsyncSync(dirFd);
+    return overwrote;
   };
 
   const verifyEntries = (verifyOptions?: { readonly allowRetiringHardlink?: boolean }): void => {

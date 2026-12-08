@@ -429,6 +429,7 @@ import { operatorBreak as operatorBreakToCore } from "./identity-operator-break.
 // load-time edge of this barrel — isolated installs of this package have
 // no core beside them.
 import { guardConvWriters } from "./conv-guard.js";
+import { nativeAgentPresence, NativeSessionEmptyPtyError } from "./native-agent-presence.js";
 import {
   handleClaudeHook,
   installClaudeHooks,
@@ -2366,20 +2367,29 @@ function localCliCommand(profile: string): string {
   return LOCAL_CLI[profile] ?? profile;
 }
 
+// Remote-control bridge name: MODEL_RE shape (agent-launch-args.ts).
+const REMOTE_CONTROL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
+
 /** CLI args to resume a specific conversation, per profile. */
 function localResumeArgs(
   profile: string,
   convId?: string,
-  opts: { bare?: boolean; last?: boolean } = {},
+  opts: { bare?: boolean; last?: boolean; remoteControlName?: string } = {},
 ): string[] {
   switch (profile) {
     case "claude":
-    case "claude-code":
+    case "claude-code": {
+      const rcName = opts.remoteControlName;
+      if (rcName !== undefined && !REMOTE_CONTROL_NAME_RE.test(rcName)) {
+        throw new Error(`unusable --remote-control name "${rcName}" (use 1-128 letters, digits, '.', '_', ':', '/', '-', without a leading '-')`);
+      }
       return [
         ...(opts.bare ? ["--bare"] : []),
         "--resume",
         ...(convId ? [convId] : []),
+        ...(rcName !== undefined ? ["--remote-control", rcName] : []),
       ];
+    }
     case "codex":
     case "muse":
     case "muse-code":
@@ -2487,6 +2497,28 @@ export function bareChoiceFromOptions(opts: {
   return undefined;
 }
 
+/** Explicit `--remote-control [name]` / `--no-remote-control` choice, mirroring `bareChoiceFromOptions` (commander's --no-X negation sets remoteControl=false): value = that name; absent or bare flag = the session name; off = the flag is never emitted. */
+export type RemoteControlChoice = { on: true; name?: string } | { on: false };
+
+export function remoteControlChoiceFromOptions(opts: {
+  remoteControl?: string | boolean;
+  noRemoteControl?: boolean;
+}): RemoteControlChoice | undefined {
+  const wantsOn =
+    opts.remoteControl !== undefined && opts.remoteControl !== false;
+  const wantsOff = opts.remoteControl === false || opts.noRemoteControl === true;
+  if (wantsOn && wantsOff) {
+    throw new Error(
+      "pass either --remote-control or --no-remote-control, not both",
+    );
+  }
+  if (wantsOff) return { on: false };
+  if (!wantsOn) return undefined;
+  const name =
+    typeof opts.remoteControl === "string" ? opts.remoteControl.trim() : "";
+  return name ? { on: true, name } : { on: true };
+}
+
 export async function injectLlmMeshGatewayEnv(
   mode: "auto" | "gateway" | "direct" = "auto",
   allowDirectFallback = true,
@@ -2582,7 +2614,7 @@ function captureAnthropicGatewayEnvironment(): PreparedNativeRestart["gatewayEnv
   };
 }
 
-async function prepareNativeRestart(
+export async function prepareNativeRestart(
   session: NativeRestartCandidate,
   mode: NativeRestartGatewayMode,
 ): Promise<PreparedNativeRestart> {
@@ -2602,7 +2634,11 @@ async function prepareNativeRestart(
     return {
       command: localCliCommand(session.profile),
       args: session.convId
-        ? localResumeArgs(session.profile, session.convId, { bare: useBare })
+        ? localResumeArgs(session.profile, session.convId, {
+            bare: useBare,
+            // RC1: label ?? id — never the host session name.
+            remoteControlName: session.label ?? session.id,
+          })
         : localStartArgs(session.profile, { bare: useBare }),
       gatewayEnvironment: captureAnthropicGatewayEnvironment(),
     };
@@ -6088,6 +6124,14 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
       "--no-bare",
       "keep Claude's native tools under --gw (default; overrides a pinned --bare on resume/restore)",
     )
+    .option(
+      "--remote-control [name]",
+      "restore the Claude remote-control bridge on resume (default); optional [name] overrides the session name",
+    )
+    .option(
+      "--no-remote-control",
+      "resume without the Claude remote-control bridge (claude profiles only)",
+    )
     .action(
       async (
         slug: string | undefined,
@@ -6104,6 +6148,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           noGw?: boolean;
           bare?: boolean;
           noBare?: boolean;
+          remoteControl?: string | boolean;
+          noRemoteControl?: boolean;
         },
       ) => {
         // NOTE: tmux availability is checked AFTER host resolution below — a
@@ -6151,8 +6197,10 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         }
         emitResumeScheduleNotices();
         let gatewayMode: "auto" | "gateway" | "direct";
+        let remoteControlChoice: RemoteControlChoice | undefined;
         try {
           gatewayMode = gatewayModeFromOptions(opts);
+          remoteControlChoice = remoteControlChoiceFromOptions(opts);
         } catch (error) {
           process.stderr.write(`[h2a] ${(error as Error).message}.\n`);
           process.exitCode = 1;
@@ -6289,6 +6337,25 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         const liveActTarget = hostIsExisting && actLiveness === "live"
           ? { kind: hostResolution.kind, name: hostResolution.name }
           : undefined;
+        // A live NATIVE session can be an EMPTY PTY: the pty host outlives its
+        // agent and keeps a bare login shell alive, so "running" is not "an
+        // agent is running". Adoption is only correct when the host proves an
+        // agent owns the foreground; otherwise resume must refuse with a typed
+        // cause instead of printing an attach hint for a shell (B1).
+        if (liveActTarget?.kind === "local-native" && !opts.replace) {
+          const presence = (() => {
+            const detail = nativeSessionState(liveActTarget.name);
+            return detail.state === "found"
+              ? nativeAgentPresence(detail.session)
+              : nativeAgentPresence(undefined);
+          })();
+          if (presence.state === "empty") {
+            const refusal = new NativeSessionEmptyPtyError(liveActTarget.name, presence.facet);
+            process.stderr.write(`${refusal.toMessage()}\n`);
+            process.exitCode = 1;
+            return;
+          }
+        }
         // Idle is a TMUX pane concept; a live native session is conservatively
         // NOT idle (never auto-replaced without an explicit --replace).
         const actIdle =
@@ -6355,6 +6422,21 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           process.exitCode = 2;
           return;
         }
+        if (
+          remoteControlChoice !== undefined &&
+          localCliCommand(profile) !== "claude"
+        ) {
+          process.stderr.write(
+            `[h2a] --remote-control is unsupported for ${profile}; the remote-control bridge is Claude-only.\n`,
+          );
+          process.exitCode = 2;
+          return;
+        }
+        // Claude remote control is ON by default (owner rule): absent choice = the session name; --no-remote-control omits the flag.
+        const remoteControlName =
+          remoteControlChoice?.on === false
+            ? undefined
+            : (remoteControlChoice?.name ?? resumeSlug);
         const effectiveGatewayMode = resolveResumedGatewayMode(
           profile, gatewayMode, entry.gatewayMode, entry.gatewayProvenance,
         );
@@ -6367,10 +6449,18 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           effectiveGatewayMode === "gateway",
         );
         const command = localCliCommand(profile);
-        const args = localResumeArgs(profile, entry.convId, {
-          bare: useBare,
-          last: Boolean(opts.last),
-        });
+        let args: string[];
+        try {
+          args = localResumeArgs(profile, entry.convId, {
+            bare: useBare,
+            last: Boolean(opts.last),
+            ...(remoteControlName !== undefined ? { remoteControlName } : {}),
+          });
+        } catch (error) {
+          process.stderr.write(`[h2a] ${(error as Error).message}.\n`);
+          process.exitCode = 1;
+          return;
+        }
         if (args.length === 0) {
           process.stderr.write(
             `[h2a] cannot resume ${displaySlug}: profile "${profile}" has no verified local resume argv.\n`,
@@ -6664,9 +6754,16 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             throw error;
           }
         }
+        // The native start REPORTS the pty leader, which is the launch wrapper —
+        // never the agent (`nativeAgentPid`). The tmux twin has no pid at all
+        // (enrollFromRun stamps it from its own pane).
+        let resumedAgentPid: number | undefined;
         const { name } =
           resumeHost === "native"
-            ? startNativeSession(
+            ? ((nativeStart) => {
+                resumedAgentPid = nativeStart.agentPid;
+                return nativeStart;
+              })(startNativeSession(
                 profile,
                 command,
                 resumeCwd,
@@ -6676,7 +6773,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                   sessionClass,
                   ...(entry.convId ? { resumeId: entry.convId } : {}),
                 },
-              )
+              ))
             : startLocalSession(
                 profile,
                 command,
@@ -6694,6 +6791,10 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           hostKind: resumeHost === "native" ? "local-native" : "local-tmux",
           cwd: entry.cwd,
           sessionClass,
+          // A native row's pid IS the agent running in the pty (the host's own
+          // pid says nothing about a writer); enroll stamps its start-time and
+          // boot id beside it.
+          ...(resumedAgentPid !== undefined ? { pid: resumedAgentPid } : {}),
           ...(entry.convId ? { convId: entry.convId } : {}),
           // Only an explicit CLI choice becomes a new proven pin; otherwise
           // the previous pin (if any) is preserved untouched by the merge.
@@ -9937,7 +10038,9 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                   slug: candidate.id,
                   tmuxSession: respawned.name,
                   hostKind: "local-native",
-                  pid: respawned.pid,
+                  // The leader is the launch wrapper; only a proven agent pid is
+                  // ever recorded (see nativeAgentPid).
+                  ...(respawned.agentPid !== undefined ? { pid: respawned.agentPid } : {}),
                   cwd: candidate.cwd,
                   sessionClass: candidate.sessionClass ?? "human",
                   ...(candidate.convId !== undefined
@@ -9988,7 +10091,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                   slug: candidate.id,
                   tmuxSession: relaunched.name,
                   hostKind: "local-native",
-                  pid: relaunched.pid,
+                  ...(relaunched.agentPid !== undefined ? { pid: relaunched.agentPid } : {}),
                   cwd: candidate.cwd,
                   sessionClass: candidate.sessionClass ?? "human",
                   ...(candidate.convId !== undefined
@@ -10211,7 +10314,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             slug,
             tmuxSession: relaunched.name,
             hostKind: "local-native",
-            ...(relaunched.pid !== undefined ? { pid: relaunched.pid } : {}),
+            // Only a proven AGENT pid is recorded; the leader is the wrapper.
+            ...(relaunched.agentPid !== undefined ? { pid: relaunched.agentPid } : {}),
             cwd: nativeEntry.cwd,
             sessionClass: nativeEntry.sessionClass ?? "human",
             // No new CLI choice here: preserve the recorded pin verbatim so a
@@ -11342,7 +11446,11 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         label?: string;
       }) => {
         if (opts.installHooks) {
-          const result = installClaudeHooks(opts.settings);
+          // A hook whose entry cannot be resolved is a hook that will not run:
+          // the reason must reach the operator, not just a missing hook.
+          const result = installClaudeHooks(opts.settings, {
+            warn: (line: string) => process.stderr.write(`${line}\n`),
+          });
           if (!result.changed) {
             process.stderr.write(
               `[h2a] enroll hooks already installed in ${result.settingsPath}\n`,
@@ -12819,6 +12927,13 @@ if (isEntryPoint()) {
 }
 
 export { main as dispatchH2a, launchVibeHeadless, queryLanes };
+export { dedicatedRunWorktree } from "./vibe-headless.js";
+export { getH2aConfig, resolveConfigPath } from "./config.js";
+/** Vibe fleet gate: configurable path, exact-argv wrapping, typed timeout. */
+export {
+  readyVibeGate, resolveVibeGate, vibeGateCommand,
+  VIBE_GATE_ENV, VIBE_GATE_TIMEOUT_CODE, VIBE_GATE_TIMEOUT_EXIT,
+} from "./vibe-gate.js";
 /** @deprecated Compatibility for older h2a cores; new cores require dispatchH2a. */
 export { main as dispatch };
 export { ensureCentralMcp } from "./central-mcp.js";

@@ -11,7 +11,8 @@ import {
   readMarkerObservation,
   probeOwnerHealth,
   evictUnresponsiveOwnerLocked,
-  centralMcpPing
+  centralMcpPing,
+  resolvePingPolicy
 } from './admission.js';
 import { acquirePreclaim } from './authority.js';
 import { classifyDurableProcFrame } from './proc-identity.js';
@@ -20,15 +21,107 @@ import { readState, publishState, replaceState, StateIncarnationChangedError } f
 import { reserveSuccessorAttempt, recordSuccessor, failSuccessor, markSuccessorFailed } from './successor.js';
 import { isolateCentralSystemdScope } from './central-scope.js';
 
+export const CENTRAL_MAX_OLD_SPACE_ENV = 'H2A_CENTRAL_MAX_OLD_SPACE_MB';
+export const CENTRAL_MAX_OLD_SPACE_DEFAULT_MB = 1024;
+const CENTRAL_MAX_OLD_SPACE_MIN_MB = 256, CENTRAL_MAX_OLD_SPACE_MAX_MB = 4096;
+
+/**
+ * V8 old-space cap of the central, in MB. The override is a plain decimal
+ * integer within [256, 4096]. A rejected override never blocks a start: the
+ * default applies and the rejection is reported in the startup log.
+ * @param {Record<string, string | undefined>} [environment]
+ */
+export function centralMaxOldSpaceMb(environment = process.env) {
+  const raw = environment?.[CENTRAL_MAX_OLD_SPACE_ENV];
+  if (raw === undefined || raw === '') return { mb: CENTRAL_MAX_OLD_SPACE_DEFAULT_MB, source: 'default' };
+  const mb = /^[0-9]{1,5}$/.test(raw) ? Number(raw) : NaN;
+  if (!(mb >= CENTRAL_MAX_OLD_SPACE_MIN_MB && mb <= CENTRAL_MAX_OLD_SPACE_MAX_MB)) {
+    return { mb: CENTRAL_MAX_OLD_SPACE_DEFAULT_MB, source: 'default', rejected: String(raw).slice(0, 32) };
+  }
+  return { mb, source: 'env' };
+}
+
 /** @param {*} options */
-export async function launchCentral({ directory, root, installation, physicalPrefix, fallbackEntry, environment, kind = 'shim', onSpawn, logPath, probeOptions, evictionOptions, scopeOptions, stderr, handoverFrom, startupBudgetMs }) {
+export async function launchCentral({ directory, root, installation, physicalPrefix, fallbackEntry, environment, kind = 'shim', onSpawn, logPath, probeOptions, evictionOptions, scopeOptions, stderr, handoverFrom, startupBudgetMs, acquirePreclaim: acquirePreclaimFn = acquirePreclaim }) {
   const identity = currentIdentity();
   const authority = await prepareAuthority({ directory, root, physicalPrefix: installation?.canonicalPrefix ?? physicalPrefix, frame: identity });
   let plan, child, ticket, startupLog, candidate;
-  const lock = await acquirePreclaim(authority.domain, identity, authority.lockKey, classifyDurableProcFrame);
   const stateDirectory = authority.stateDirectory;
   const slotPath = join(stateDirectory, 'startup-reservation.json');
-  try {
+  const pingFn = probeOptions?.ping ?? centralMcpPing;
+  // Reuse ping and unresponsive verdict share one load-aware budget.
+  const pingPolicy = resolvePingPolicy(probeOptions);
+  const observeMarkerUnlocked = () => {
+    try { return readMarkerObservation(authority.domain.canonicalMarkerLocation); }
+    catch (error) {
+      if (error.code === 'ENOENT' || error.message === 'marker_compare_failed') return undefined;
+      throw error;
+    }
+  };
+  const tryReuseLiveMarker = async () => {
+    const observed = observeMarkerUnlocked();
+    if (!observed) return undefined;
+    if (observed.value.prefixId && observed.value.prefixId !== authority.domain.prefixId) {
+      throw new Error('foreign_installation_authority');
+    }
+    if (ownerLiveness(observed.value, identity) !== 'alive') return undefined;
+    const ping = await pingFn(observed.value.endpoint, pingPolicy.pingTimeoutMs).catch(() => ({ kind: 'ambiguous' }));
+    return ping.kind === 'generation' && ping.generation === observed.value.generation
+      ? { reused: true, marker: observed.value } : undefined;
+  };
+  if (!handoverFrom) {
+    const live = await tryReuseLiveMarker();
+    if (live) return live;
+  }
+  let waitDeadline = Date.now() + (startupBudgetMs ?? 10_000);
+  const hasLiveReservation = () => {
+    try {
+      const slot = readState(slotPath, 'startupReservation');
+      if (slot && ['RESERVED', 'STARTING'].includes(slot.value.state)) {
+        const holder = slot.value.candidateIdentity ?? slot.value.starterIdentity;
+        if (ownerLiveness({ processIdentity: holder }, identity) === 'alive') return true;
+      }
+    } catch (error) {
+      if (error instanceof StateIncarnationChangedError) return true;
+      throw error;
+    }
+    const marker = observeMarkerUnlocked();
+    return Boolean(marker && ownerLiveness(marker.value, identity) === 'alive');
+  };
+  const waitForReservation = async () => {
+    while (Date.now() < waitDeadline) {
+      const live = await tryReuseLiveMarker();
+      if (live) return live;
+      try {
+        const slot = readState(slotPath, 'startupReservation');
+        if (slot && ['RESERVED', 'STARTING'].includes(slot.value.state)) {
+          const holder = slot.value.candidateIdentity ?? slot.value.starterIdentity;
+          if (ownerLiveness({ processIdentity: holder }, identity) === 'dead') return undefined;
+        } else if (!slot || slot.value.state === 'FAILED') return undefined;
+      } catch (error) {
+        if (!(error instanceof StateIncarnationChangedError)) throw error;
+      }
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    return undefined;
+  };
+  let deferReason;
+  for (;;) {
+  if (deferReason && Date.now() >= waitDeadline) throw new Error(deferReason);
+  let lock;
+  try { lock = await acquirePreclaimFn(authority.domain, identity, authority.lockKey, classifyDurableProcFrame); }
+  catch (error) {
+    const isEaddr = error.cause?.code === 'EADDRINUSE';
+    const isLiveReserved = error.message === 'startup_reserved' && hasLiveReservation();
+    if (handoverFrom || (!isEaddr && !isLiveReserved) || Date.now() >= waitDeadline) throw error;
+    if (isLiveReserved) deferReason = 'startup_reserved';
+    const live = await tryReuseLiveMarker();
+    if (live) return live;
+    await new Promise(resolve => setTimeout(resolve, 25));
+    continue;
+  }
+  let nextDeferReason;
+  locked: try {
     plan = starterPlan({ installation, directory: stateDirectory, kind, fallbackEntry });
     const marker = readMarkerObservation(authority.domain.canonicalMarkerLocation);
     // An unmanaged successor replaces a live source that declared STANDBY; the
@@ -38,12 +131,23 @@ export async function launchCentral({ directory, root, installation, physicalPre
       if (marker.value.prefixId && marker.value.prefixId !== authority.domain.prefixId) {
         throw new Error('foreign_installation_authority');
       }
+      const probeStartedAt = Date.now();
       const probe = await probeOwnerHealth(authority.domain.canonicalMarkerLocation, marker, authority, probeOptions);
       if (probe.status === 'healthy') return { reused: true, marker: probe.marker };
-      if (probe.status === 'starting') throw new Error('startup_reserved');
+      if (probe.status === 'starting') { nextDeferReason = 'startup_reserved'; break locked; }
       if (probe.status === 'unknown') throw new Error('owner_liveness_unknown');
       if (probe.status === 'unresponsive') {
-        const evicted = await evictUnresponsiveOwnerLocked(authority, marker, { ...evictionOptions, alreadyProbed: true });
+        // A caller-pinned ping budget carries into the final confirmation ping;
+        // the load-scaled probe timeout never does, so the eviction stays
+        // bounded. Explicit eviction options still win.
+        // The eviction happens before `startupLog` is resolved, so name the file
+        // explicitly: a relauncher's stderr is not a durable record.
+        const evicted = await evictUnresponsiveOwnerLocked(authority, marker, {
+          probePolicy: probe.effective,
+          ...(probe.effective?.scaled === false ? { finalPingTimeoutMs: probe.effective.pingTimeoutMs } : {}),
+          ...evictionOptions,
+          logPath: evictionOptions?.logPath ?? ((typeof logPath === 'function' ? logPath() : logPath) || join(directory, 'mcp-central.log'))
+        });
         if (!evicted.evicted && evicted.reason === 'healthy' && evicted.marker) {
           return { reused: true, marker: evicted.marker };
         }
@@ -52,9 +156,14 @@ export async function launchCentral({ directory, root, installation, physicalPre
           if (fresh) {
             const recheck = await probeOwnerHealth(authority.domain.canonicalMarkerLocation, fresh, authority, probeOptions);
             if (recheck.status === 'healthy') return { reused: true, marker: recheck.marker };
+            if (recheck.status === 'starting') { nextDeferReason = 'startup_reserved'; break locked; }
           }
         }
       }
+      // Probe and eviction time is not reservation-wait time: exclude it from
+      // waitDeadline so load-aware probe defaults (> 10 s) still allow the
+      // post-eviction spawn, while preserving explicit startupBudgetMs: 0.
+      waitDeadline += Math.max(0, Date.now() - probeStartedAt);
     }
     const owner = readState(join(stateDirectory, 'component-control.json'), 'componentControl');
     if (owner?.value.ownerState === 'ACTIVE') {
@@ -62,6 +171,19 @@ export async function launchCentral({ directory, root, installation, physicalPre
       const liveness = ownerLiveness({ processIdentity: owner.value.ownerIdentity }, identity);
       if (liveness !== 'dead') throw new Error(liveness === 'alive' ? 'owner_alive' : 'owner_liveness_unknown');
     }
+    const old = readState(slotPath, 'startupReservation');
+    if (old && ['RESERVED', 'STARTING'].includes(old.value.state)) {
+      const holder = old.value.candidateIdentity ?? old.value.starterIdentity;
+      const liveness = ownerLiveness({ processIdentity: holder }, identity);
+      if (liveness === 'alive') {
+        if (handoverFrom) throw new Error('startup_reserved');
+        nextDeferReason = 'startup_reserved';
+        break locked;
+      }
+      if (liveness !== 'dead') throw new Error('candidate_liveness_unknown');
+      if (!old.value.candidateIdentity) throw new Error('spawn_outcome_unknown');
+    }
+    if (!handoverFrom && Date.now() >= waitDeadline) throw new Error(deferReason ?? 'startup_budget_exhausted');
     if (plan.reservation && !['READY', 'ABORTED'].includes(plan.reservation.state)) {
       const tx = plan.reservation;
       if (tx.source.processIdentity.bootId !== identity.bootId) throw new Error("transaction_boot_changed");
@@ -71,20 +193,18 @@ export async function launchCentral({ directory, root, installation, physicalPre
       ticket = reserveSuccessorAttempt(plan.transactionPath, { sourceLiveness, candidateLiveness,
         selectionEpoch: plan.selection.selectionEpoch, targetManifestDigest: plan.selection.manifestDigest, paused: false });
     }
-    const old = readState(slotPath, 'startupReservation');
-    if (old && ['RESERVED', 'STARTING'].includes(old.value.state)) {
-      const owner = old.value.candidateIdentity ?? old.value.starterIdentity;
-      const liveness = ownerLiveness({ processIdentity: owner }, identity);
-      if (liveness !== 'dead') throw new Error(liveness === 'alive' ? 'startup_reserved' : 'candidate_liveness_unknown');
-      if (!old.value.candidateIdentity) throw new Error('spawn_outcome_unknown');
-    }
     const slot = { schemaVersion: 1, revision: (old?.value.revision ?? 0) + 1, starterIdentity: identity,
       candidateIdentity: null, entrypoint: plan.entrypoint, createdAt: Date.now(), state: 'RESERVED' };
     const reserved = old ? replaceState(slotPath, slot, 'startupReservation', old) : publishState(slotPath, slot, 'startupReservation');
-    startupLog = logPath?.() ?? join(directory, 'mcp-central.log');
+    startupLog = (typeof logPath === 'function' ? logPath() : logPath) || join(directory, 'mcp-central.log');
     const log = fs.openSync(startupLog, 'a', 0o600);
+    const heap = centralMaxOldSpaceMb(environment);
     try {
-      child = spawn(process.execPath, ['--max-old-space-size=384', plan.entrypoint, 'mcp-central-serve', '--root', root,
+      try {
+        fs.writeSync(log, `h2a mcp-central: V8 old-space cap ${heap.mb} MB (${heap.source}${heap.rejected === undefined ? '' :
+          `; ignored ${CENTRAL_MAX_OLD_SPACE_ENV}=${JSON.stringify(heap.rejected)}, expected an integer within ${CENTRAL_MAX_OLD_SPACE_MIN_MB}..${CENTRAL_MAX_OLD_SPACE_MAX_MB}`})\n`);
+      } catch { /* best-effort log diagnostic */ }
+      child = spawn(process.execPath, [`--max-old-space-size=${heap.mb}`, plan.entrypoint, 'mcp-central-serve', '--root', root,
         '--runtime-base', dirname(directory), '--auto-start', ...(ticket ? ['--handover-id', ticket.handoverId,
           '--transaction-epoch', String(ticket.transactionEpoch), '--successor-attempt', String(ticket.attempt)] : []),
           ...(handoverFrom ? ['--handover-from', handoverFrom.sourceGeneration, '--unmanaged-handover-id', handoverFrom.handoverId] : [])],
@@ -102,6 +222,12 @@ export async function launchCentral({ directory, root, installation, physicalPre
     if (ticket) recordSuccessor(plan.transactionPath, ticket, candidate);
     child.unref();
   } finally { await lock.release(); }
+  deferReason = nextDeferReason;
+  if (!deferReason) break;
+  const waited = await waitForReservation();
+  if (waited) return waited;
+  if (Date.now() >= waitDeadline) throw new Error(deferReason);
+  }
   // Scope placement is best-effort. It can wait on the user bus, while the
   // recorded candidate needs the preclaim to publish its ready marker.
   if (ownerLiveness({ processIdentity: candidate }, identity) === 'alive') {
@@ -118,7 +244,7 @@ export async function launchCentral({ directory, root, installation, physicalPre
     onSpawn?.(child, scopeResult);
     const budget = startupBudgetMs ?? plan.manifest?.startupWaitBudgetMs ?? 10_000, deadline = Date.now() + budget;
     while (Date.now() < deadline) {
-      const marker = readMarkerObservation(authority.domain.canonicalMarkerLocation);
+      const marker = observeMarkerUnlocked();
       try {
         const slot = readState(slotPath, 'startupReservation');
         const transactionReady = !ticket || readState(plan.transactionPath, 'componentTransaction')?.value.state === 'READY';

@@ -26,11 +26,11 @@
  * revalidate the generation; releases also verify their own generation.
  */
 
-import { constants, closeSync, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, readlinkSync, statfsSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
+import { constants, closeSync, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, statfsSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import { hostname } from "node:os";
-import { basename, dirname } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { classifyLiveness, makeLockRec, me, parseLockRec, type LockRec } from "./succession-lock.js";
 import { syncDirectory } from "../identity/durable.js";
 
@@ -47,6 +47,12 @@ export interface LockObservation {
   readonly waitMs?: number;
   readonly holdMs?: number;
   readonly attempts?: number;
+  /**
+   * Identity fence only: how many times the wait loop read the holder record.
+   * One per round — the load-bearing cost of a waiter, so a fixed-rate poll
+   * shows up here as ~400 reads for a 20 s budget.
+   */
+  readonly holderReads?: number;
 }
 
 const lockObserver = new AsyncLocalStorage<(event: LockObservation) => void>();
@@ -136,6 +142,8 @@ export interface WithLockOptions {
    * reason to silently continue.
    */
   readonly reclaimStale?: boolean;
+  /** Maximum retained `.quarantine-*` files per lock path (default 20, min 1). */
+  readonly maxQuarantineFiles?: number;
   /**
    * Passive instrumentation hook (L0). Called on `wait` (once, when the first
    * acquire attempt actually fails by contention — never before an uncontended
@@ -183,6 +191,44 @@ export class LockTimeoutError extends Error {
 
 const DEFAULT_TIMEOUT_MS = 5000;
 const DEFAULT_POLL_MS = 50;
+export const DEFAULT_QUARANTINE_RETENTION = 20;
+
+function resolveQuarantineRetention(explicit?: number): number {
+  const raw = explicit ?? Number.parseInt(process.env.H2A_LOCK_QUARANTINE_RETENTION ?? "", 10);
+  return Number.isSafeInteger(raw) && raw >= 1 ? raw : DEFAULT_QUARANTINE_RETENTION;
+}
+
+/** Safely retain the newest `maxRetained` regular quarantine backups for `lockPath`. */
+export function pruneLockQuarantines(
+  lockPath: string,
+  maxRetained = resolveQuarantineRetention(),
+  protectedPath?: string
+): number {
+  const keep = Number.isSafeInteger(maxRetained) && maxRetained >= 1 ? maxRetained : DEFAULT_QUARANTINE_RETENTION;
+  const dir = dirname(lockPath);
+  const prefix = `${basename(lockPath)}.quarantine-`;
+  const candidates: Array<{ path: string; name: string; mtimeMs: number; ctimeMs: number }> = [];
+  for (const name of readdirSync(dir)) {
+    if (!name.startsWith(prefix)) continue;
+    const full = join(dir, name);
+    let st: Stats;
+    try { st = lstatSync(full); } catch { continue; }
+    if (!st.isFile() || st.isSymbolicLink()) continue;
+    candidates.push({ path: full, name, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs });
+  }
+  if (candidates.length <= keep) return 0;
+  candidates.sort((a, b) =>
+    (a.path === protectedPath ? -1 : b.path === protectedPath ? 1 : 0) ||
+    b.mtimeMs - a.mtimeMs || b.ctimeMs - a.ctimeMs || b.name.localeCompare(a.name)
+  );
+  let removed = 0;
+  for (const entry of candidates.slice(keep)) {
+    if (entry.path === protectedPath) continue;
+    try { unlinkSync(entry.path); removed++; } catch { /* ignore concurrent unlink */ }
+  }
+  if (removed > 0) syncDirectory(dir);
+  return removed;
+}
 
 /**
  * `link(2)` failure codes that authorize the exclusive-create fallback: the
@@ -298,7 +344,7 @@ function release(lockPath: string, owned: LockCapture): void {
 function acquire(
   lockPath: string,
   selfHostname: string,
-  options: Pick<WithLockOptions, "ownerMetadata" | "reclaimStale">,
+  options: Pick<WithLockOptions, "ownerMetadata" | "reclaimStale" | "maxQuarantineFiles">,
   depth = 0
 ): { ok: true; owned: LockCapture } | { ok: false; lastSeen?: LockOwner } {
   const ownerPayload: LockOwner = {
@@ -394,6 +440,8 @@ function acquire(
       if (!unchanged(lockPath, seen)) return { ok: false };
       unlinkSync(lockPath);
       syncDirectory(dirname(lockPath));
+      try { pruneLockQuarantines(lockPath, resolveQuarantineRetention(options.maxQuarantineFiles), backup); }
+      catch { /* best-effort retention never blocks lock recovery */ }
     } finally { release(guardPath, guard.owned); }
     return { ok: false };
   }

@@ -12,7 +12,7 @@ const inputs = ['package.json', 'package-lock.json', 'dossier.template.json', 'e
   ...readdirSync(join(kit, '../../focus/src/validation')).filter(n => n.startsWith('evidence')).sort().map(n => `../../focus/src/validation/${n}`),
   '../../focus/src/render/evidence.ts', '../../focus/schemas/report-document.v1.schema.json',
   '../../../scripts/build-focus-dossier.mjs', '../../focus/schemas/decision-dossier-document.v1.schema.json',
-  '../../focus/src/validation/index.ts', '../../focus/src/validation/readability.ts', '../../focus/src/model.ts',
+  '../../focus/src/validation/index.ts', '../../focus/src/validation/diagram-intent.ts', '../../focus/src/validation/readability.ts', '../../focus/src/model.ts',
   '../../focus/src/artifact/check.ts', '../../focus/src/artifact/manifest.ts', '../../focus/src/editing/digest.ts',
   '../../focus/src/render/presentation.ts',
   '../../focus/src/render/markdown-table.ts', '../../focus/src/render/prose.ts',

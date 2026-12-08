@@ -52,7 +52,17 @@ import {
 } from "./tmux.js";
 import type { SessionClass } from "./session-class.js";
 import { nativeSessionLiveness } from "./native-host.js";
-import { readBootTimeMs, type DurableProcFrame, readBootId, readMachineId, readPidNamespaceId } from "./proc-identity.js";
+import {
+  isWellFormedBootId,
+  readBootId,
+  readBootTimeMs,
+  readMachineId,
+  readPidNamespaceId,
+  readProcessStartTime,
+  recordedUnderAnotherBoot,
+  rowRecordedUnderAnotherBoot,
+  type DurableProcFrame,
+} from "./proc-identity.js";
 
 export type RegistryTool = "claude" | "codex" | "agy" | "muse" | "vibe";
 export type RegistryKind = "local-tmux" | "local-native" | "local" | "remote";
@@ -113,8 +123,19 @@ export type RegistryEntry = {
   remoteId?: string;
   /** Full tmux session name (kind "local-tmux"), e.g. `h2a-surch`. */
   tmuxSession?: string;
-  /** Local process id (kind "local"); liveness = process.kill(pid, 0). */
+  /** Local process id (kind "local"); liveness = process.kill(pid, 0). On a
+   * kind "local-native" row this is the AGENT's pid — the pty host's pid says
+   * nothing about whether anything is still writing the conversation (a host
+   * that survived its agent keeps an empty shell alive). */
   pid?: number;
+  /**
+   * The recorded `pid`'s OWN start-time (`/proc/<pid>/stat` field 22) and the
+   * kernel boot id it was read under — the pid-recycling proof for an agent
+   * pid, written next to it by whoever records it. Absent on rows that carry
+   * no pid and on legacy rows; such a row's pid alone is never trusted.
+   */
+  pidStartTime?: number;
+  pidBootId?: string;
   /**
    * Process-group id of a native-terminal PTY session (see
    * native-terminal/host.ts's `persistNativeTerminalPgid`). Persisted at
@@ -298,6 +319,15 @@ export type RegistryEntry = {
   restorePolicyRevision?: number;
   /** Durable versioned stop intent and external effect state (`ARCH.md §1 L3.1`). */
   stopIntent?: OwnerStopIntent;
+  /**
+   * Boot id (`/proc/sys/kernel/random/boot_id`) of the writer of this row's
+   * last observation — the epoch its `pid` and `lastSeenAt` belong to. A row
+   * naming another boot describes a process that ended at the reboot, whatever
+   * its pid now resolves to; see `isLive` and `isEntryStoppedByOwner`. Stamped
+   * by the writers that observe a live process (`enrollFromRun`, touch/refresh
+   * paths); absent on legacy rows, where the older rules keep their force.
+   */
+  bootId?: string;
 };
 
 export type RegistryRestorePolicy = "auto" | "manual";
@@ -384,13 +414,47 @@ export type LivenessOpts = {
    * is dead — its process died in the reboot, so its PID must not be trusted
    * (PID reuse would falsely resurrect it). Injectable for tests. */
   bootTimeMs?: number;
+  /**
+   * Kernel boot id the READER runs under. A row recording another boot id was
+   * written by a process that cannot be running now: it is dead, whatever its
+   * pid or its native session name resolves to (both may have been recycled or
+   * re-used after the reboot). Undefined leaves the older proofs in force.
+   */
+  bootId?: string;
   /** cmdline of a pid (to detect PID reuse after a crash). Injectable for tests. */
   processCmdline?: (pid: number) => string | undefined;
+  /** Linux start-time (clock ticks since boot) of a pid — the pid-recycling
+   * discriminant re-read before trusting a recorded agent pid. */
+  processStartTime?: (pid: number) => number | undefined;
 };
 
 /** System boot time in ms epoch (now minus uptime). */
 function defaultBootTimeMs(): number | undefined {
   return readBootTimeMs();
+}
+
+/**
+ * True when the entry records a boot id that is not the reader's: the row was
+ * written by a process that cannot be running now. Both sides must be known —
+ * an unknown reader boot id or an entry without one (legacy rows) leaves the
+ * older proofs in force rather than guessing death.
+ *
+ * Which stamp decides, in order (`rowRecordedUnderAnotherBoot`):
+ *  - the row's OWN `bootId`, written by every refresh that observed a live
+ *    process. A row stamped with THIS boot is alive now, whatever its PTY
+ *    frame says: `touchEntry`/`enrollFromRun` refresh the row without
+ *    rewriting `pgidBootId`, which `persistNativeTerminalPgid` writes once at
+ *    PTY creation. `OR`ing the two would declare such a row dead.
+ *  - `pgidBootId` when the row has no stamp of its own (legacy rows, and the
+ *    synthetic `native-terminal-pty:*` rows that only carry the frame).
+ *  - a MIRRORED row (`mirroredAt`) is never judged: its stamps are the
+ *    origin's epoch and its pid is remote.
+ */
+function writtenByAnotherBoot(
+  e: Pick<RegistryEntry, "pgidBootId" | "bootId">,
+  currentBootId: string | undefined,
+): boolean {
+  return rowRecordedUnderAnotherBoot(e, currentBootId);
 }
 
 type RegistryOpts = LivenessOpts & { path?: string };
@@ -1060,14 +1124,66 @@ export function isExactConversationId(
 /**
  * True while an entry carries a durable owner-stop posture (`restorePolicy: "manual"`,
  * or an in-flight `pending` / unresolved `effect.unknown` stop intent).
+ *
+ * `restorePolicy: "manual"` is ALSO the posture the restore plan stamps on any
+ * session it scans in a worktree that one convId-less stop already covered, and
+ * that stamp outlives the boot that wrote it. So when the entry names a boot
+ * other than the reader's, only an EXPLICIT stop intent — recorded by an actual
+ * stop action — still reads as an owner stop; a bare `manual` posture written in
+ * a previous boot is a restore-plan artifact, not a human decision, and the row
+ * must read as interrupted (`authenticated: false`) instead of "arrêt manuel".
  */
 export function isEntryStoppedByOwner(
-  entry: Pick<RegistryEntry, "restorePolicy" | "stopIntent"> | undefined,
+  entry: Pick<RegistryEntry, "restorePolicy" | "stopIntent" | "pgidBootId" | "bootId"> | undefined,
+  opts: { readonly currentBootId?: string | undefined } = {},
+): boolean {
+  return bootAwareStoppedByOwner(entry, opts.currentBootId ?? readBootId());
+}
+
+/**
+ * `isEntryStoppedByOwner` with the reader's boot id already resolved. Internal
+ * so that ONE reader (a snapshot, a restore plan) resolves the epoch once and
+ * every row of that pass is judged against the same one.
+ */
+function bootAwareStoppedByOwner(
+  entry: Pick<RegistryEntry, "restorePolicy" | "stopIntent" | "pgidBootId" | "bootId"> | undefined,
+  currentBootId: string | undefined,
 ): boolean {
   if (!entry) return false;
-  if (entry.restorePolicy === "manual") return true;
+  if (stopPostureFromAnotherBoot(entry, currentBootId)) return false;
   const st = entry.stopIntent?.state;
-  return st === "pending" || st === "effect.unknown";
+  if (st === "pending" || st === "effect.unknown") return true;
+  if (entry.restorePolicy !== "manual") return false;
+  // On a boot-stamped row (written by a version where every explicit `h2a stop`
+  // records a `stopIntent`), a bare `restorePolicy: "manual"` without an active
+  // `stopIntent` is not an owner stop: an OOM/kill in the same boot must read
+  // as interrupted, not "arrêt manuel". Unstamped legacy rows keep the old rule.
+  const hasBootStamp = isWellFormedBootId(entry.bootId) || isWellFormedBootId(entry.pgidBootId);
+  if (hasBootStamp) {
+    return st !== undefined && st !== "effect.reconciled";
+  }
+  return true;
+}
+
+/**
+ * True when the row's stop posture was written during a PREVIOUS boot, i.e. it
+ * cannot be an owner decision taken in this epoch.
+ *
+ * The decisive stamp is the row's OWN `bootId`, written by every writer of a
+ * stop posture: `recordOwnerStopIntent`, `finalizeOwnerStopIntent` and
+ * `markStoppedByOwner` stamp it, so an explicit `h2a stop` taken in THIS boot
+ * names this boot and keeps its force whatever its PTY frame says. A row
+ * without a stamp of its own (written before this field shipped) falls back to
+ * its PTY-group frame (`pgidBootId`, written by `persistNativeTerminalPgid`),
+ * because a PTY group cannot outlive the boot that created it and nothing but
+ * a row observation rewrote that frame. A malformed stamp never proves
+ * anything: it does not erase an owner stop.
+ */
+function stopPostureFromAnotherBoot(
+  entry: Pick<RegistryEntry, "pgidBootId" | "bootId" | "stopIntent">,
+  currentBootId: string | undefined,
+): boolean {
+  return rowRecordedUnderAnotherBoot(entry, currentBootId);
 }
 
 function isRegistryEntry(raw: unknown): raw is RegistryEntry {
@@ -1101,6 +1217,7 @@ function isRegistryEntry(raw: unknown): raw is RegistryEntry {
         Number.isInteger(e.pgidLeaderStartTime) &&
         e.pgidLeaderStartTime >= 0)) &&
     (e.pgidGroupToken === undefined || typeof e.pgidGroupToken === "string") &&
+    (e.bootId === undefined || (typeof e.bootId === "string" && e.bootId.length > 0)) &&
     (e.ownerHostPid === undefined ||
       (typeof e.ownerHostPid === "number" && Number.isInteger(e.ownerHostPid) && e.ownerHostPid > 0)) &&
     (e.ownerHostStartTime === undefined ||
@@ -1587,6 +1704,7 @@ function exactStopTargets(
   entries: readonly RegistryEntry[],
   target: Pick<OwnerStopTarget, "id" | "managedName" | "convId" | "kind">,
   mode: "write" | "read" = "read",
+  currentBootId: string | undefined = readBootId(),
 ): {
   readonly matched: Set<RegistryEntry>;
   readonly convIds: Set<string>;
@@ -1649,7 +1767,7 @@ function exactStopTargets(
     const canonicalConvLessStopMatch =
       mode === "read" &&
       rowConv === undefined &&
-      isEntryStoppedByOwner(e) &&
+      bootAwareStoppedByOwner(e, currentBootId) &&
       entryMatchesCanonicalSlugs(e, targetSlugs);
     if (exactManaged || exactId || exactShortId || canonicalConvLessStopMatch) {
       matched.add(e);
@@ -1693,11 +1811,12 @@ function nextPolicyRevision(entries: readonly RegistryEntry[]): number {
  */
 export function recordOwnerStopIntent(
   target: OwnerStopTarget,
-  opts: RegistryOpts & { now?: () => number; opId?: string } = {},
+  opts: RegistryOpts & { now?: () => number; opId?: string; currentBootId?: string | undefined } = {},
 ): RecordOwnerStopIntentResult {
   const path = opts.path ?? resolveRegistryPath();
   const nowIso = new Date((opts.now ?? Date.now)()).toISOString();
   const opId = opts.opId ?? `stop-${randomBytes(8).toString("hex")}`;
+  const stopBootId = opts.currentBootId ?? readBootId();
   return withStrictRegistryLock(path, (entries) => {
     const { matched, convIds } = exactStopTargets(entries, target, "write");
     const revision = nextPolicyRevision(entries);
@@ -1742,6 +1861,10 @@ export function recordOwnerStopIntent(
         restorePolicyUpdatedAt: nowIso,
         restorePolicyRevision: revision,
         stopIntent: intent,
+        // The boot the ACTION ran under: `stopPostureFromAnotherBoot` reads it
+        // to tell this explicit stop from a restore-plan stamp left by an
+        // earlier epoch.
+        ...(stopBootId !== undefined ? { bootId: stopBootId } : {}),
       };
       entries.push(synthetic);
       matchedIds.push(synthetic.id);
@@ -1751,6 +1874,7 @@ export function recordOwnerStopIntent(
         e.restorePolicy = "manual";
         e.restorePolicyUpdatedAt = nowIso;
         e.restorePolicyRevision = revision;
+        if (stopBootId !== undefined) e.bootId = stopBootId;
         if (primaryConvId !== undefined && !isExactConversationId(e.convId, e.label)) {
           e.convId = primaryConvId;
         }
@@ -1792,10 +1916,11 @@ export function finalizeOwnerStopIntent(
     detail?: string;
     rearmAuto?: boolean;
   },
-  opts: RegistryOpts & { now?: () => number } = {},
+  opts: RegistryOpts & { now?: () => number; currentBootId?: string | undefined } = {},
 ): number {
   const path = opts.path ?? resolveRegistryPath();
   const nowIso = new Date((opts.now ?? Date.now)()).toISOString();
+  const stopBootId = opts.currentBootId ?? readBootId();
   return withStrictRegistryLock(path, (entries) => {
     const { matched } = exactStopTargets(entries, target, "write");
     for (const e of entries) {
@@ -1815,6 +1940,9 @@ export function finalizeOwnerStopIntent(
       e.restorePolicy = nextPolicy;
       e.restorePolicyUpdatedAt = nowIso;
       e.restorePolicyRevision = revision;
+      // The outcome is observed in THIS boot: stamp it so the posture stays
+      // authenticated in the epoch that produced it.
+      if (stopBootId !== undefined) e.bootId = stopBootId;
       e.stopIntent = {
         opId: prevIntent?.opId ?? outcome.opId,
         revision,
@@ -1843,8 +1971,10 @@ export function finalizeOwnerStopIntent(
 export function isConversationStoppedByOwner(
   entries: readonly RegistryEntry[],
   target: { convId?: string; id?: string; managedName?: string },
+  opts: { readonly currentBootId?: string | undefined } = {},
 ): { stoppedByOwner: boolean; revision: number; stopIntentState?: OwnerStopEffectState } {
-  const { matched } = exactStopTargets(entries, target);
+  const currentBootId = opts.currentBootId ?? readBootId();
+  const { matched } = exactStopTargets(entries, target, "read", currentBootId);
   let stoppedByOwner = false;
   let revision = 0;
   let stopIntentState: OwnerStopEffectState | undefined;
@@ -1855,7 +1985,7 @@ export function isConversationStoppedByOwner(
     if (typeof e.stopIntent?.revision === "number" && e.stopIntent.revision > revision) {
       revision = e.stopIntent.revision;
     }
-    if (isEntryStoppedByOwner(e)) {
+    if (bootAwareStoppedByOwner(e, currentBootId)) {
       stoppedByOwner = true;
       if (e.stopIntent?.state !== undefined) {
         if (stopIntentState !== "effect.unknown") {
@@ -1902,7 +2032,8 @@ export function checkOwnerStopUnderLock(
       return { state: "unknown", reason: raw.reason };
     }
     const entries = raw.rows.filter(isRegistryEntry);
-    const { matched } = exactStopTargets(entries, target);
+    const currentBootId = opts.bootId ?? readBootId();
+    const { matched } = exactStopTargets(entries, target, "read", currentBootId);
     let stoppedByOwner = false;
     let revision = 0;
     let stopIntentState: OwnerStopEffectState | undefined;
@@ -1915,7 +2046,7 @@ export function checkOwnerStopUnderLock(
       if (typeof e.stopIntent?.revision === "number" && e.stopIntent.revision > revision) {
         revision = e.stopIntent.revision;
       }
-      if (isEntryStoppedByOwner(e)) {
+      if (bootAwareStoppedByOwner(e, currentBootId)) {
         stoppedByOwner = true;
         if (e.stopIntent?.state !== undefined && stopIntentState !== "effect.unknown") {
           stopIntentState = e.stopIntent.state;
@@ -1947,11 +2078,12 @@ export function checkOwnerStopUnderLock(
  */
 export function markStoppedByOwner(
   target: OwnerStopTarget,
-  opts: RegistryOpts & { now?: () => number; policy?: RegistryRestorePolicy } = {},
+  opts: RegistryOpts & { now?: () => number; policy?: RegistryRestorePolicy; currentBootId?: string | undefined } = {},
 ): number {
   const path = opts.path ?? resolveRegistryPath();
   const policy: RegistryRestorePolicy = opts.policy ?? "manual";
   const nowIso = new Date((opts.now ?? Date.now)()).toISOString();
+  const stopBootId = opts.currentBootId ?? readBootId();
   return withStrictRegistryLock(path, (entries) => {
     const { matched, convIds } = exactStopTargets(
       entries,
@@ -1992,6 +2124,7 @@ export function markStoppedByOwner(
         restorePolicy: "manual",
         restorePolicyUpdatedAt: nowIso,
         restorePolicyRevision: revision,
+        ...(stopBootId !== undefined ? { bootId: stopBootId } : {}),
         stopIntent: {
           opId,
           revision,
@@ -2017,6 +2150,7 @@ export function markStoppedByOwner(
       e.restorePolicy = policy;
       e.restorePolicyUpdatedAt = nowIso;
       e.restorePolicyRevision = revision;
+      if (stopBootId !== undefined) e.bootId = stopBootId;
       if (policy === "manual") {
         e.stopIntent = {
           opId: e.stopIntent?.opId ?? opId,
@@ -2078,6 +2212,11 @@ function applyEnroll(
     enrolledAt: prev?.enrolledAt ?? now,
     lastSeenAt: now,
   };
+  // The row was just observed by THIS process, i.e. in THIS boot: stamp the
+  // epoch its `pid` belongs to, so a later reader after a reboot reads it as
+  // ended instead of trusting a recycled pid. A remote row's pid is not ours.
+  const writerBootId = input.kind === "remote" ? undefined : readBootId();
+  if (writerBootId !== undefined) entry.bootId = writerBootId;
   const label = input.label ?? prev?.label;
   if (label !== undefined) entry.label = label;
   const convId = input.convId ?? (input.freshConversation ? undefined : prev?.convId);
@@ -2087,7 +2226,30 @@ function applyEnroll(
   const tmuxSession = input.tmuxSession ?? prev?.tmuxSession;
   if (tmuxSession !== undefined) entry.tmuxSession = tmuxSession;
   const pid = input.pid ?? prev?.pid;
-  if (pid !== undefined) entry.pid = pid;
+  if (pid !== undefined) {
+    entry.pid = pid;
+    // Stamp the pid's identity on the same write: a bare pid cannot be told
+    // apart from a recycled one, and the single-writer guard then has nothing
+    // to prove a live AGENT with.
+    //
+    // ONLY for a pid the caller SUPPLIES. A re-enroll that names no pid (a hook
+    // event, a rename) inherits `prev.pid` and must inherit its anchors too: the
+    // process behind that pid may be gone, and reading /proc for it NOW would
+    // drop the stored start-time (unreadable) while stamping the CURRENT boot —
+    // turning "written under another boot, or by a process that is no longer
+    // there" into an unprovable row, or into a proof of a recycled pid.
+    if (input.pid !== undefined) {
+      const startTime = readProcessStartTime(input.pid);
+      const bootId = readBootId();
+      if (startTime !== undefined) entry.pidStartTime = startTime;
+      if (bootId !== undefined) entry.pidBootId = bootId;
+    } else {
+      const prevStartTime = prev?.pidStartTime;
+      const prevBootId = prev?.pidBootId;
+      if (prevStartTime !== undefined) entry.pidStartTime = prevStartTime;
+      if (prevBootId !== undefined) entry.pidBootId = prevBootId;
+    }
+  }
   entry.sessionClass = input.sessionClass;
   const delegationOrigin = input.delegationOrigin ?? prev?.delegationOrigin;
   if (delegationOrigin !== undefined) entry.delegationOrigin = delegationOrigin;
@@ -2382,6 +2544,10 @@ export function touchEntry(
     const entry = entries.find((e) => e.id === id);
     if (!entry) return { entries, result: false, save: false };
     entry.lastSeenAt = new Date().toISOString();
+    // A touch is an observation from THIS process — unless the row describes a
+    // remote process, whose pid and epoch are not ours to vouch for.
+    const writerBootId = entry.kind === "remote" ? undefined : readBootId();
+    if (writerBootId !== undefined) entry.bootId = writerBootId;
     return { entries, result: true };
   });
 }
@@ -2474,17 +2640,82 @@ function processIsTool(
 }
 
 /**
+ * Liveness of the AGENT a kind:"local-native" row names (`entry.pid`), as a
+ * three-state verdict; "unrecorded" means the row carries no agent pid and the
+ * caller must fall back to the pty-HOST probe (see `probeManagedRowLiveness`).
+ *
+ * The host probe alone is the wrong question: a host that outlived its agent
+ * keeps an EMPTY SHELL alive, so "host alive" says nothing about whether a
+ * conversation still has a writer — it made a dead native row refuse every
+ * `run --resume` while the pid it named did not exist.
+ *
+ * A recorded pid is DEAD only on positive proof: it no longer exists, or its
+ * current start-time differs from the one recorded beside it (a recycled pid is
+ * a different process), or the row was written under another boot (nothing
+ * survives a reboot). A start-time that cannot be re-read right now proves
+ * nothing and yields "unknown" — the caller then keeps the host probe, so a
+ * reader without /proc (macOS, tests) never loses a writer it used to see.
+ */
+export function recordedAgentLiveness(
+  e: RegistryEntry,
+  opts: LivenessOpts,
+): true | false | "unknown" | "unrecorded" {
+  if (e.pid === undefined) return "unrecorded";
+  // Positive proof of death FIRST: neither of these reads /proc, so a reader
+  // that cannot read /proc still refuses nothing it used to refuse.
+  // The reader's OWN boot id is the default: no production caller injects one,
+  // so requiring `opts.bootId` left this check dead outside tests and a pid
+  // inherited from a previous boot was never discarded.
+  const currentBootId = opts.bootId ?? readBootId();
+  if (e.pidBootId !== undefined && currentBootId !== undefined && e.pidBootId !== currentBootId) {
+    return false;
+  }
+  // Ligne sans ancrage conv-guard (ni pidStartTime ni pidBootId, avant #698) :
+  // la mort du seul pid n'est pas une preuve positive — ce pid peut être un
+  // numéro périmé jamais prouvé dans cette époque (ligne rafraîchie vers le
+  // boot courant par touchEntry, qui timbre bootId sans ré-prouver le pid).
+  // La sonde hôte tranche (« unknown », la garde conv-guard reste suspect).
+  if (e.pidStartTime === undefined && e.pidBootId === undefined) {
+    return "unknown";
+  }
+  if (!(opts.pidAlive ?? defaultPidAlive)(e.pid)) return false;
+  if (e.pidStartTime === undefined) return "unknown";
+  const current = (opts.processStartTime ?? readProcessStartTime)(e.pid);
+  if (current === undefined) return "unknown";
+  return current === e.pidStartTime;
+}
+
+/**
  * Liveness:
  *  - local-tmux -> the tmux session exists,
  *  - local      -> pid alive (when recorded) AND not endedAt; without a pid
  *                  (hook-enrolled: the hook's parent pid is a throwaway shell)
  *                  we trust SessionEnd + prune,
+ *  - local-native -> the recorded AGENT pid when the row has one (the pty host
+ *                  surviving its agent, i.e. an empty shell, proves nothing),
+ *                  else the host probe,
  *  - remote     -> always "live" here; the CALLER reconciles against
  *                  listRemoteSessions (the registry cannot probe the cluster).
  */
 export function isLive(e: RegistryEntry, opts: LivenessOpts = {}): boolean {
   if (e.endedAt) return false;
+  // A row written during ANOTHER boot describes a process that ended at the
+  // reboot (or before it). Checked first: every later proof (pid, native
+  // session name, tmux pane) is satisfiable by a recycled name or pid. The
+  // reader's own boot id is read HERE unless a caller injects one — a default
+  // of `undefined` would have made the proof below dead code in production.
+  if (writtenByAnotherBoot(e, opts.bootId ?? readBootId())) return false;
+  // Pre-rc.16 rows carry neither `bootId` nor `pgidBootId`: a local process
+  // cannot survive a reboot, so lastSeenAt predating system boot proves death
+  // for `local-native` and `local-tmux` too (not only `local`).
+  if (e.kind !== "remote" && !isWellFormedBootId(e.bootId) && !isWellFormedBootId(e.pgidBootId)) {
+    const bootMs = opts.bootTimeMs ?? defaultBootTimeMs();
+    if (bootMs !== undefined && bootMs > 0 && Date.parse(e.lastSeenAt) < bootMs) return false;
+  }
   if (e.kind === "local-native") {
+    const agent = recordedAgentLiveness(e, opts);
+    if (agent === true) return true;
+    if (agent === false) return false;
     const liveness = opts.nativeSessionLiveness ?? defaultNativeSessionLiveness;
     // "unknown" deliberately counts as possibly-live here (`!== false`):
     // isLive feeds views AND prune — erasing the host pin of an unprovable
@@ -2978,16 +3209,27 @@ export function probeTmuxSession(name: string): ManagedHostProbeResult {
  * must never be pruned (fail closed). A positively-ENDED row (endedAt) is
  * provably dead without a probe. Probes are injectable so tests stay
  * deterministic (no tmux/native host needed).
+ *
+ * A kind:"local-native" row that PROVES something about its recorded agent pid
+ * is answered by that pid (see `recordedAgentLiveness`) and never by the pty
+ * HOST probe: the host outliving its agent (an empty shell) is not a writer.
+ * Rows with no agent pid — legacy, or a synthetic stop-intent row — and rows
+ * whose pid cannot be re-read keep the host probe.
  */
 export function probeManagedRowLiveness(
   entry: RegistryEntry,
   probes: {
     readonly native?: (name: string) => ManagedHostProbeResult;
     readonly tmux?: (name: string) => ManagedHostProbeResult;
-  } = {},
+  } & Pick<LivenessOpts, "pidAlive" | "processStartTime" | "bootId"> = {},
 ): ManagedHostProbeResult {
   if (!isManagedLocalKind(entry.kind)) return "unknown";
   if (entry.endedAt !== undefined) return "dead";
+  if (entry.kind === "local-native") {
+    const agent = recordedAgentLiveness(entry, probes);
+    if (agent === true) return "live";
+    if (agent === false) return "dead";
+  }
   const names = entry.tmuxSession !== undefined
     ? [entry.tmuxSession]
     : managedSessionCandidates(entry.id);

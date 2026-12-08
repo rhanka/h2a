@@ -202,7 +202,12 @@ import {
   type ResolvedIdentityMessage,
   type RunMcpStdioOptions
 } from "./runtime/mcp/index.js";
-import { bridgeCentralMcpStdio, startCentralMcpServer } from "./runtime/mcp-central.js";
+import {
+  bridgeCentralMcpStdio,
+  startCentralMcpServer,
+  type CentralEvictionOptions,
+  type CentralProbeOptions
+} from "./runtime/mcp-central.js";
 import { renderK8sSidecar } from "./runtime/deploy/k8s-sidecar.js";
 import { renderK8sTenant } from "./runtime/deploy/k8s-tenant.js";
 import { remoteServerForStore, sendRemoteEnvelope } from "./runtime/remote/index.js";
@@ -2376,6 +2381,7 @@ export function cmdUpgradeH4(argvAfterUpgrade: readonly string[], streams: H2ACl
  * call from a SessionStart hook. Default reaps EVERY dead-pid presence
  * (host-wide; assumes a single-machine bus); `--instance <id>` scopes it to one
  * instance (cross-machine-safe). Prints the reaped set as JSON for audit.
+ * `--dry-run` prints the would-be reaped set and deletes nothing.
  */
 export function cmdPresenceReap(
   flags: Record<string, string>,
@@ -2384,15 +2390,16 @@ export function cmdPresenceReap(
   const cwd = streams.cwd ?? (() => process.cwd());
   const root = resolveRoot(flags, cwd);
   const instance = flags.instance;
+  const dryRun = flags["dry-run"] !== undefined && flags["dry-run"] !== "false";
   const reaped = instance
-    ? reapDeadInstancePresence(root, instance, "").map((sessionId) => ({
+    ? reapDeadInstancePresence(root, instance, "", undefined, dryRun).map((sessionId) => ({
         sessionId,
         instance
       }))
-    : reapAllDeadPresence(root);
+    : reapAllDeadPresence(root, undefined, dryRun);
   streams.stdout.write(
     `${JSON.stringify(
-      { ok: true, root, scope: instance ?? "all-dead-pid", count: reaped.length, reaped },
+      { ok: true, ...(dryRun ? { dryRun } : {}), root, scope: instance ?? "all-dead-pid", count: reaped.length, reaped },
       null,
       2
     )}\n`
@@ -2424,8 +2431,18 @@ export async function runMcpServe(
     reclaimOnly?: boolean;
     expectedInstance?: string;
     centralAttachment?: boolean;
+    /** The agent's own pid, resolved by the central attachment (shim identity). */
+    agentPid?: number;
+    /** Agent process start-time (conv-guard epoch) matching `agentPid`, when known. */
+    agentStartTime?: number;
     runExecutor?: H2aRunExecutor;
     focusBuildManager?: import("./runtime/mcp/focus-jobs.js").FocusBuildManager;
+    /**
+     * The central's shared identity-worker gate. Every attachment of one central
+     * must join the SAME gate, or the concurrency bound applies per attachment
+     * (one worker each) instead of over the central's whole fan-out.
+     */
+    identityWorkerGate?: import("./runtime/mcp/identity-state.js").IdentityWorkerGate;
   } = {
     stdin: process.stdin,
     stdout: process.stdout,
@@ -2647,11 +2664,14 @@ export async function runMcpServe(
       ...(io.sharedStore ? { store: io.sharedStore } : {}),
       ...(io.participant ? { participant: io.participant } : {}),
       ...(io.centralAttachment ? { centralAttachment: true } : {}),
+      ...(io.agentPid !== undefined ? { agentPid: io.agentPid } : {}),
+      ...(io.agentStartTime !== undefined ? { agentStartTime: io.agentStartTime } : {}),
       ...(io.onServer ? { onServer: io.onServer } : {}),
       ...(io.runExecutor ? { runExecutor: io.runExecutor } : io.centralAttachment ? {
         runExecutor: request => executeH2aRunWithAsyncSpawn(request, spawn, undefined, readinessEnv)
       } : {}),
       ...(io.focusBuildManager ? { focusBuildManager: io.focusBuildManager } : {}),
+      ...(io.identityWorkerGate ? { identityWorkerGate: io.identityWorkerGate } : {}),
       stdin: io.stdin as never,
       stdout: io.stdout as never,
       stderr: io.stderr as never,
@@ -2777,8 +2797,8 @@ export async function runCentralMcpServe(
     watchdogIntervalMs?: number;
     watchdogTimeoutMs?: number;
     watchdogMaxFailures?: number;
-    probeOptions?: Record<string, unknown>;
-    evictionOptions?: Record<string, unknown>;
+    probeOptions?: CentralProbeOptions;
+    evictionOptions?: CentralEvictionOptions;
     onStateChange?: (state: "ACQUIRING" | "STANDBY" | "SERVING" | "STOPPING") => void;
     /** Test seam for the supervised re-exec after a committed unmanaged handover. */
     reexec?: () => boolean;
@@ -5065,7 +5085,7 @@ function cmdVibeSetupWrite(flags: Record<string, string>, streams: H2ACliStreams
   }
   let edited;
   try {
-    edited = editVibeMcpServers(original, wanted);
+    edited = editVibeMcpServers(original, wanted, { preserveDisabled: false });
   } catch (error) {
     streams.stderr.write(
       `h2a host setup: ${targetPath} refused (${(error as Error).message}); invalid or incompatible TOML is never overwritten, even with --force.\n`
