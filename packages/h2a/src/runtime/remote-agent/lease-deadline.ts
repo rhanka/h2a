@@ -407,7 +407,7 @@ export function createLeaseDeadlineClock(options: LeaseDeadlineClockOptions): Le
       }
       // BRIEF §7.8: suspension is detected on `CLOCK_BOOTTIME`, not on a
       // wall-versus-monotonic difference. Boottime keeps counting while the
-      // machine sleeps and the monotonic clock stops, so any boot advance the
+      // machine sleeps and the monotonic clock stops, so a boot advance the
       // monotonic clock did not also see IS the suspend — with no threshold to
       // guess at, and no false positive from a wall clock stepping by an hour.
       //
@@ -417,10 +417,25 @@ export function createLeaseDeadlineClock(options: LeaseDeadlineClockOptions): Le
       // clock is a broken source, which is an uncertainty, not a jump.
       const wallDelta = (readSafely(options.wallNow) ?? previous.wall) - previous.wall;
       if (bootDelta < monoDelta) {
-        return { ok: false, reason: "clock-uncertain", wallDeltaMs: wallDelta, monoDeltaMs: monoDelta };
+        return {
+          ok: false,
+          reason: "clock-uncertain",
+          wallDeltaMs: wallDelta,
+          monoDeltaMs: monoDelta,
+          bootDeltaMs: bootDelta
+        };
       }
-      if (bootDelta > monoDelta) {
-        return { ok: false, reason: "clock-jump", wallDeltaMs: wallDelta, monoDeltaMs: monoDelta };
+      // The two clocks are sampled in sequence, not at the same instant, so a
+      // boot reading may lead the monotonic one by the read guard. Past that
+      // slack the excess is real slept time the lease never accounted for.
+      if (bootDelta - monoDelta > CLOCK_READ_GUARD_MS) {
+        return {
+          ok: false,
+          reason: "clock-jump",
+          wallDeltaMs: wallDelta,
+          monoDeltaMs: monoDelta,
+          bootDeltaMs: bootDelta
+        };
       }
       return { ok: true, monoDeltaMs: monoDelta, bootDeltaMs: bootDelta };
     },

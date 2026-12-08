@@ -103,6 +103,11 @@ test("RA-R4-07: monotonic and boot advancing together is not a suspend", () => {
   state.mono += 4_000;
   state.wall += 4_000;
   assert.equal(clock.observeContinuity().ok, true);
+  // Sampling the two clocks in sequence lets the boot reading lead by the read
+  // guard; that slack is the guard's whole purpose, so it stays a pass.
+  state.boot += CLOCK_READ_GUARD_MS;
+  state.mono += CLOCK_READ_GUARD_MS - 1;
+  assert.equal(clock.observeContinuity().ok, true, "the read guard absorbs sampling skew");
 });
 
 test("RA-R4-07: a boot reading beyond the read guard spends the lease", () => {
