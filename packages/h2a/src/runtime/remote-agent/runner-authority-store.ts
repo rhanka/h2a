@@ -33,6 +33,8 @@ import {
 import type { ExclusionsLocationOptions } from "./exclusions.js";
 import { resolveExclusionsDir } from "./exclusions.js";
 import { readProcUptime } from "./lease-deadline.js";
+import { readRunnerLockOwner } from "./runner-lock.js";
+import type { NodeKeyOptions } from "./keyring.js";
 
 export const RUNNER_AUTHORITY_FILENAME = "runner-authority.json";
 
@@ -44,7 +46,8 @@ export type RunnerAuthorityRefusal =
   | "authority-expired"
   | "authority-generation-mismatch"
   | "authority-boot-mismatch"
-  | "authority-trunk-mismatch";
+  | "authority-trunk-mismatch"
+  | "authority-runner-gone";
 
 /** The durable record: the identity the whole workstation serves under. */
 export interface RunnerAuthorityRecord extends RemoteRunnerAuthorityIds {
@@ -104,6 +107,19 @@ function readBootMs(options: RunnerAuthorityStoreOptions): number | null {
 
 export function resolveRunnerAuthorityPath(options: ExclusionsLocationOptions = {}): string {
   return join(resolveExclusionsDir(options), RUNNER_AUTHORITY_FILENAME);
+}
+
+/**
+ * The keyring options the runner lock is addressed with. The authority store is
+ * keyed by the store `configDir`; the lock lives beside the keyring, and both
+ * resolve from the same `configDir`/`env` pair, so one option object addresses
+ * the two records of one workstation.
+ */
+function keyOptions(options: RunnerAuthorityStoreOptions): NodeKeyOptions {
+  return {
+    ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
+    ...(options.env !== undefined ? { env: options.env } : {})
+  };
 }
 
 function isNonEmpty(value: unknown): value is string {
@@ -304,6 +320,15 @@ export function isRunnerAuthorityCurrent(
   const serverNowMs = record.serverNowMs + (bootMs - record.serverBootMs);
   if (!Number.isFinite(serverNowMs) || serverNowMs >= record.authorityExpiresAtMs) {
     return { valid: false, reason: "authority-expired" };
+  }
+  // BRIEF §3: "a runner crash invalidates its native-host authority". A crash
+  // leaves the record readable until its deadline, so the tuple alone would
+  // keep granting effects to a runner that is gone. The lock record is the
+  // durable evidence of which incarnation holds the slot: an authority whose
+  // runner no longer owns it — or whose slot another runner has taken — is
+  // invalid NOW, not at the deadline.
+  if (readRunnerLockOwner(keyOptions(options))?.token !== record.runnerIncarnation) {
+    return { valid: false, reason: "authority-runner-gone" };
   }
   return { valid: true, record };
 }
