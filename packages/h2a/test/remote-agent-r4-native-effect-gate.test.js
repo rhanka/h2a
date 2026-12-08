@@ -1,0 +1,260 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { join, resolve } from "node:path";
+import test from "node:test";
+
+import {
+  acquireRunnerLock,
+  createNativeEffectGate,
+  disableRemoteControlServing,
+  publishQualifiedClockAnchor,
+  publishRunnerAuthority,
+  revokeAllShareOptIns,
+  setShareOptIn
+} from "../dist/runtime/remote-agent/index.js";
+
+// H2A-RA r4 (BRIEF §8 "The native host independently requires: … current share
+// revision … no local deny or kill state", §5.6 "A new share revision
+// invalidates every channel, lease and frame bound to the previous one"),
+// tests RA-R4-03 and RA-R4-04 for the native gate.
+//
+// This is the ONE function the effect boundary calls. It composes the two
+// authorities that must both hold — the durable runner authority (§8) and the
+// share the session currently lives under (§5) — and answers a plain refusal,
+// never a throw. Every missing piece is a denial: an unwired store, an absent
+// entry, a superseded revision, a latched runner.
+
+const NOW = 1_700_000_000_000;
+
+function fixture() {
+  assert.ok(process.env.TMPDIR && resolve(process.env.TMPDIR) !== "/tmp", "Supply a disposable TMPDIR");
+  const base = mkdtempSync(join(process.env.TMPDIR, "r4gate-"));
+  const root = join(base, "store");
+  const configHome = join(base, "config");
+  for (const dir of [root, configHome, join(base, "home")]) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+  const env = {
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    HOME: join(base, "home"),
+    TMPDIR: process.env.TMPDIR,
+    XDG_CONFIG_HOME: configHome,
+    H2A_ROOT: root,
+    H2A_REMOTE_CONTROL: "1",
+    H2A_REMOTE_SHARE_MODE: "opt-in"
+  };
+  const options = { root, configDir: configHome, env, now: () => NOW, readBootMs: () => 1_000_000 };
+  return { base, root, configHome, env, options };
+}
+
+const IDS = { brokerGeneration: "11", bootId: "12", trunkId: "13" };
+const SID = "n-0123456789abcdef0123456789abcdef";
+
+/**
+ * Take the runner lock and return the incarnation that owns it. The gate
+ * re-reads the lock owner on every check (§3: "a runner crash invalidates its
+ * native-host authority"), so a fixture that publishes an authority without
+ * holding the slot describes a runner that is already gone.
+ */
+function claimRunner(options) {
+  const claim = acquireRunnerLock({ waitMs: 0, ...options });
+  assert.equal(claim.ok, true, "the fixture must own the runner lock");
+  return claim.handle.owner.token;
+}
+
+function publishAuthority(options, overrides = {}) {
+  publishAnchor(options);
+  return publishRunnerAuthority({
+    ...options,
+    ...IDS,
+    runnerIncarnation: "runner-inc-1",
+    authorityExpiresAtMs: NOW + 60_000,
+    serverNowMs: NOW,
+    ...overrides
+  });
+}
+
+function optIn(options, extra = {}) {
+  return setShareOptIn({
+    ...options,
+    sid: SID,
+    hostGeneration: "gen-1",
+    incarnation: "inc-1",
+    ...extra
+  });
+}
+
+/**
+ * Publish the qualified clock anchor the gate requires. Without it no deadline
+ * can be judged on this host, so the gate refuses everything (§8 "qualified
+ * clock").
+ */
+function publishAnchor(options) {
+  const published = publishQualifiedClockAnchor({
+    root: options.root,
+    sample: { bootTimeMs: 1_000_000, utcMs: NOW, utcErrorBoundMs: 50 }
+  });
+  assert.equal(published.ok, true, "the fixture must publish a qualified clock anchor");
+}
+
+test("RA-R4-03: a current authority and a current share revision are allowed", () => {
+  const fx = fixture();
+  try {
+    assert.equal(publishAuthority(fx.options, { runnerIncarnation: claimRunner(fx.options) }).state, "valid");
+    const opted = optIn(fx.options);
+    assert.equal(opted.ok, true);
+    const gate = createNativeEffectGate(fx.options);
+    const decision = gate({
+      sid: SID,
+      generation: "gen-1",
+      incarnation: "inc-1",
+      operation: "term.in",
+      epoch: "1",
+      shareRevision: opted.entry.shareRevision
+    });
+    assert.deepEqual(decision, { allowed: true });
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("RA-R4-03: a frame naming a superseded share revision is refused", () => {
+  const fx = fixture();
+  try {
+    publishAuthority(fx.options, { runnerIncarnation: claimRunner(fx.options) });
+    const first = optIn(fx.options);
+    // Off/on of the SAME incarnation mints a new revision: the frame in hand
+    // names a share that no longer exists.
+    const second = optIn(fx.options);
+    assert.notEqual(first.entry.shareRevision, second.entry.shareRevision);
+    const gate = createNativeEffectGate(fx.options);
+    const stale = gate({
+      sid: SID,
+      generation: "gen-1",
+      incarnation: "inc-1",
+      operation: "term.resize",
+      shareRevision: first.entry.shareRevision
+    });
+    assert.equal(stale.allowed, false);
+    assert.equal(stale.reason, "stale-share-revision");
+    const current = gate({
+      sid: SID,
+      generation: "gen-1",
+      incarnation: "inc-1",
+      operation: "term.resize",
+      shareRevision: second.entry.shareRevision
+    });
+    assert.deepEqual(current, { allowed: true });
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("RA-R4-04: no share entry refuses every operation immediately", () => {
+  const fx = fixture();
+  try {
+    publishAuthority(fx.options, { runnerIncarnation: claimRunner(fx.options) });
+    optIn(fx.options);
+    // The local deny commits before any agent notification. After it, nothing
+    // the native host is asked to do may proceed.
+    const revoked = revokeAllShareOptIns(fx.options);
+    assert.equal(revoked.ok, true);
+    const gate = createNativeEffectGate(fx.options);
+    for (const operation of ["term.in", "term.resize", "term.stop", "acquire", "observe"]) {
+      const decision = gate({
+        sid: SID,
+        generation: "gen-1",
+        incarnation: "inc-1",
+        operation,
+        ...(operation === "acquire" || operation === "term.in" ? { epoch: "1" } : {})
+      });
+      assert.equal(decision.allowed, false, `${operation} must be refused after the deny`);
+    }
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("RA-R4-05: a latched runner serves nothing, whatever the share says", () => {
+  const fx = fixture();
+  try {
+    publishAuthority(fx.options, { runnerIncarnation: claimRunner(fx.options) });
+    const opted = optIn(fx.options);
+    disableRemoteControlServing(fx.root, NOW);
+    const gate = createNativeEffectGate(fx.options);
+    const decision = gate({
+      sid: SID,
+      generation: "gen-1",
+      incarnation: "inc-1",
+      operation: "term.in",
+      epoch: "1",
+      shareRevision: opted.entry.shareRevision
+    });
+    assert.equal(decision.allowed, false);
+    assert.equal(decision.reason, "serving-disabled");
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("RA-R4-10: no durable runner authority refuses, even with a live share", () => {
+  const fx = fixture();
+  try {
+    const opted = optIn(fx.options);
+    const gate = createNativeEffectGate(fx.options);
+    const decision = gate({
+      sid: SID,
+      generation: "gen-1",
+      incarnation: "inc-1",
+      operation: "term.in",
+      epoch: "1",
+      shareRevision: opted.entry.shareRevision
+    });
+    assert.equal(decision.allowed, false);
+    assert.equal(decision.reason, "authority-absent");
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("RA-R4-10: a mismatched identity refuses before the share is even consulted", () => {
+  const fx = fixture();
+  try {
+    publishAuthority(fx.options, { bootId: "99", runnerIncarnation: claimRunner(fx.options) });
+    const opted = optIn(fx.options);
+    const gate = createNativeEffectGate({ ...fx.options, identity: IDS });
+    const decision = gate({
+      sid: SID,
+      generation: "gen-1",
+      incarnation: "inc-1",
+      operation: "term.stop",
+      shareRevision: opted.entry.shareRevision
+    });
+    assert.equal(decision.allowed, false);
+    assert.equal(decision.reason, "authority-boot-mismatch");
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("RA-R4-03: the gate never throws, whatever the store holds", () => {
+  const fx = fixture();
+  try {
+    const gate = createNativeEffectGate({
+      ...fx.options,
+      // A store that cannot even be listed is uncertainty, not a grant.
+      configDir: join(fx.base, "missing-config"),
+      readBootMs: () => null
+    });
+    const decision = gate({
+      sid: SID,
+      generation: "gen-1",
+      incarnation: "inc-1",
+      operation: "term.in",
+      epoch: "1"
+    });
+    assert.equal(decision.allowed, false);
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});

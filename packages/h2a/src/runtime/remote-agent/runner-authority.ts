@@ -17,11 +17,31 @@
  * two lanes cannot drift into two competing authority models.
  */
 
-/** Why the native effect was refused. `undefined` on an allow. */
+import type { RunnerAuthorityRefusal as StoredRunnerAuthorityRefusal } from "./runner-authority-store.js";
+
+/**
+ * Why the native effect was refused. `undefined` on an allow.
+ *
+ * The boundary refuses for reasons that live in several stores, so this
+ * vocabulary is the union of all of them: the fail-closed defaults below, the
+ * durable runner-authority store's own reasons (imported, never re-listed, so
+ * the two cannot drift), and the gate's composition reasons (serving latch,
+ * clock anchor, share opt-in).
+ */
 export type RunnerAuthorityRefusal =
   | "no-runner-authority"
   | "runner-authority-denied"
-  | "runner-authority-unavailable";
+  | "runner-authority-unavailable"
+  | StoredRunnerAuthorityRefusal
+  /** From the gate's own layers: serving latch, clock anchor, share opt-in. */
+  | "serving-disabled"
+  | "clock-anchor-absent"
+  | "clock-anchor-invalid"
+  | "excluded"
+  | "stale-incarnation"
+  | "stale-share-revision"
+  | "share-mode-not-opt-in"
+  | "share-allowlist-unavailable";
 
 export type RunnerAuthorityDecision =
   | { readonly allowed: true }

@@ -505,6 +505,11 @@ export {
   type RunnerAuthorityStoreOptions
 } from "./runner-authority-store.js";
 export {
+  createNativeEffectGate,
+  type NativeEffectGateOptions,
+  type NativeEffectGateRefusal
+} from "./native-effect-gate.js";
+export {
   parseReadyGenerationAuthority,
   createDeadlineFloor,
   checkAuthorityRenewal,
