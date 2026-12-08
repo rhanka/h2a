@@ -14,7 +14,24 @@ for (const renderer of ['portable', 'generic']) {
     let browser;
     try {
       const doc = JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url), 'utf8'));
+      // A decision dossier carries at least one figure (P13). The template diagram is removed so the
+      // glossary is the only folded block the test navigates, and the figure becomes a v2 annex table.
       doc.sections = doc.sections.filter(s => s.kind !== 'diagram');
+      doc.schemaVersion = 2;
+      doc.sources = [];
+      doc.citations = [];
+      doc.evidenceGroups = [];
+      doc.annexes = [{
+        id: 't-reperes',
+        title: 'Repères de lecture',
+        summary: 'Deux repères de lecture pour ce glossaire étendu.',
+        backRefs: [],
+        blocks: [{
+          kind: 'table',
+          columns: ['Repère', 'Lecture'],
+          rows: [['aa', 'Une explication pour la lecture.'], ['ab', 'Une explication pour la lecture.']],
+        }],
+      }];
       doc.readability.glossary.push(...Array.from({ length: 46 }, (_, i) => ({
         term: `Repère ${String.fromCharCode(97 + Math.floor(i / 26))}${String.fromCharCode(97 + i % 26)}`,
         definition: 'Une explication pour la lecture.',

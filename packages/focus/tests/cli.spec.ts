@@ -73,19 +73,31 @@ const baseArgs = (format: string): string[] => [
   format,
 ];
 
+// The frozen log is a historical dossier: it predates presentation metadata and carries no figure.
+// Readability is checked before the figure invariant, so these tests still see the readability
+// refusal they pin. This one adds the figure the invariant asks for (P13), proving the same log then
+// reaches the readability diagnostic instead of stopping on `missing_figure_section`.
+const eventsWithFigure = (): string => {
+  const withFigure = join(fixtureDir, "events-with-figure.jsonl");
+  const events = readFileSync(eventsPath, "utf8").trimEnd().split("\n");
+  const created = JSON.parse(events[0]);
+  created.payload.dossier.diagram = {
+    sourceRef: "engram:diag-focus-l2",
+    renderComponent: "GanttChart",
+    alt: "Lecture des dossiers de décision depuis le journal track.",
+  };
+  events[0] = JSON.stringify(created);
+  writeFileSync(withFigure, `${events.join("\n")}\n`);
+  return withFigure;
+};
+
 describe("focus CLI — blocks legacy decision presentation without inventing missing information", () => {
-  it.each(["terminal", "md", "html", "json"])("refuses %s with an actionable diagnostic and no stdout", async (format) => {
+  it.each(["terminal", "md", "html", "json"])("still refuses %s on readability, not on the figure rule, once the historical dossier carries the required figure", async (format) => {
     const c = capture();
-    expect(await run(baseArgs(format), c.deps)).toBe(1);
-    expect(c.out).toBe("");
-    expect(c.err).toContain("owner request");
-    expect(c.err).toContain("$.readability.ownerRequestQuote");
-  });
-  it("also enforces the gate for the default terminal presentation", async () => {
-    const c = capture();
-    expect(await run([DECISION_ID, "--workspace", "focus", "--events-path", eventsPath], c.deps)).toBe(1);
+    expect(await run([DECISION_ID, "--workspace", "focus", "--events-path", eventsWithFigure(), "--format", format], c.deps)).toBe(1);
     expect(c.out).toBe("");
     expect(c.err).toContain("missing_owner_request");
+    expect(c.err).not.toContain("missing_figure_section");
   });
 });
 

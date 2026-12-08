@@ -275,18 +275,32 @@ describe("schema accepts the actual model (R4-AC03)", () => {
   });
 
   it("accepted empty and optional-field behavior matches the model", () => {
+    // `sections: []` stays structurally accepted; the figure invariant is semantic (P13), so the
+    // minimal dossier carries the one diagram the contract now requires and nothing else.
     const minimal: DecisionDossierDocument = {
       ref: "decision:minimal",
       subject: "minimal",
       title: "Minimal",
       hash: "h",
       cursor: "c",
-      sections: [],
+      sections: [{
+        kind: "diagram",
+        id: "minimal-figure",
+        targetRef: "minimal-figure",
+        alt: "Minimal figure.",
+        sourceRef: "engram:diag-minimal",
+        renderComponent: "GanttChart",
+      }],
       interactions: [],
       provenance: { source: "fixture", readAt: "2026-01-01T00:00:00Z" },
       amendmentTrace: [],
     };
     expect(validateDecisionDossierDocument(clone(minimal)).ok).toBe(true);
+    const figureless: DecisionDossierDocument = { ...minimal, sections: [] };
+    const refused = validateDecisionDossierDocument(clone(figureless));
+    expect(refused.ok).toBe(false);
+    if (refused.ok) return;
+    expect(refused.issues.map((issue) => issue.code)).toEqual(["missing_figure_section"]);
   });
 });
 
