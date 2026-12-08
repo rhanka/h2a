@@ -12928,6 +12928,12 @@ if (isEntryPoint()) {
 
 export { main as dispatchH2a, launchVibeHeadless, queryLanes };
 export { dedicatedRunWorktree } from "./vibe-headless.js";
+export { getH2aConfig, resolveConfigPath } from "./config.js";
+/** Vibe fleet gate: configurable path, exact-argv wrapping, typed timeout. */
+export {
+  readyVibeGate, resolveVibeGate, vibeGateCommand,
+  VIBE_GATE_ENV, VIBE_GATE_TIMEOUT_CODE, VIBE_GATE_TIMEOUT_EXIT,
+} from "./vibe-gate.js";
 /** @deprecated Compatibility for older h2a cores; new cores require dispatchH2a. */
 export { main as dispatch };
 export { ensureCentralMcp } from "./central-mcp.js";
