@@ -64,7 +64,7 @@ import {
   type LaunchContext,
 } from "./launch-context.js";
 import { SESSION_CLASS_ENV, type SessionClass } from "./session-class.js";
-import { VIBE_GATEWAY_TOKEN_ENV } from "./vibe-gateway.js";
+import { VIBE_GATEWAY_TOKEN_ENV, VIBE_GATEWAY_TOKEN_FILE_ENV } from "./vibe-gateway.js";
 import { recordInjectionBestEffort } from "./injection-ledger.js";
 import {
   classifyCliCommand,
@@ -151,9 +151,16 @@ export const DIRECT_ROUTING_SCRUB_ENV = "H2A_DIRECT_ROUTING_SCRUB";
  * Shell prologue for the CLI wrappers: drop h2a routing vars re-exported by
  * login/init scripts on direct launches, immediately before the provider CLI
  * runs. A user-owned ANTHROPIC_API_KEY is preserved (native auth survives).
+ *
+ * It also materializes the Vibe gateway token from the 0600 file the launcher
+ * spooled under the lane-local home: the token never travels in tmux argv, so
+ * this is where the child gets it. The pointer is kept for a nested relaunch.
  */
 export const DIRECT_ROUTING_SCRUB_PRELUDE =
-  `if [ "\${${DIRECT_ROUTING_SCRUB_ENV}:-}" = "1" ]; then unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN ${VIBE_GATEWAY_TOKEN_ENV}; fi`;
+  `if [ "\${${DIRECT_ROUTING_SCRUB_ENV}:-}" = "1" ]; then unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN ${VIBE_GATEWAY_TOKEN_ENV} ${VIBE_GATEWAY_TOKEN_FILE_ENV}; fi\n` +
+  `if [ -n "\${${VIBE_GATEWAY_TOKEN_FILE_ENV}:-}" ] && [ -r "\${${VIBE_GATEWAY_TOKEN_FILE_ENV}}" ]; then\n` +
+  `  IFS= read -r ${VIBE_GATEWAY_TOKEN_ENV} < "\${${VIBE_GATEWAY_TOKEN_FILE_ENV}}" || true\n` +
+  `  export ${VIBE_GATEWAY_TOKEN_ENV}\nfi`;
 
 const SCOPED_LAUNCH_PRELUDE = `if [ -n "$H2A_LAUNCH_TMPDIR" ]; then
   export TMPDIR="$H2A_LAUNCH_TMPDIR" TMP="$H2A_LAUNCH_TMPDIR" TEMP="$H2A_LAUNCH_TMPDIR"
@@ -497,7 +504,8 @@ export function callerCarriesGatewayRouting(): boolean {
   return (
     process.env.ANTHROPIC_BASE_URL ??
     process.env.ANTHROPIC_AUTH_TOKEN ??
-    process.env[VIBE_GATEWAY_TOKEN_ENV]
+    process.env[VIBE_GATEWAY_TOKEN_ENV] ??
+    process.env[VIBE_GATEWAY_TOKEN_FILE_ENV]
   ) !== undefined;
 }
 
@@ -513,7 +521,8 @@ export function stampDirectRoutingScrub(
   env[DIRECT_ROUTING_SCRUB_ENV] = (
     env.ANTHROPIC_BASE_URL === undefined &&
     env.ANTHROPIC_AUTH_TOKEN === undefined &&
-    env[VIBE_GATEWAY_TOKEN_ENV] === undefined
+    env[VIBE_GATEWAY_TOKEN_ENV] === undefined &&
+    env[VIBE_GATEWAY_TOKEN_FILE_ENV] === undefined
   ) ? "1" : "0";
 }
 
@@ -528,11 +537,13 @@ export function tmuxEnvironmentArgs(sessionClass?: SessionClass): string[] {
     const value = process.env[key];
     if (value) args.push("-e", `${key}=${value}`);
   }
-  // Vibe gateway lane: stamp the lane-local home and its token var only while
-  // the lane is active. Direct launches never stamp VIBE_HOME, so an owner's
-  // own VIBE_HOME keeps flowing exactly as before.
-  if (process.env[VIBE_GATEWAY_TOKEN_ENV]) {
-    args.push("-e", `${VIBE_GATEWAY_TOKEN_ENV}=${process.env[VIBE_GATEWAY_TOKEN_ENV]}`);
+  // Vibe gateway lane: stamp the lane-local home and the POINTER to its 0600
+  // token file. The token value itself never travels here: a tmux client's argv
+  // is world-readable (`ps aux`, /proc/<pid>/cmdline) while `new-session` runs,
+  // so the wrapper reads the file back inside the pane instead. Direct launches
+  // never stamp VIBE_HOME, so an owner's own VIBE_HOME keeps flowing as before.
+  if (process.env[VIBE_GATEWAY_TOKEN_FILE_ENV]) {
+    args.push("-e", `${VIBE_GATEWAY_TOKEN_FILE_ENV}=${process.env[VIBE_GATEWAY_TOKEN_FILE_ENV]}`);
     if (process.env.VIBE_HOME) args.push("-e", `VIBE_HOME=${process.env.VIBE_HOME}`);
   }
   args.push("-e", `${DIRECT_ROUTING_SCRUB_ENV}=${callerCarriesGatewayRouting() ? "0" : "1"}`);

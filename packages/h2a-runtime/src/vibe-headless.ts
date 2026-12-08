@@ -14,9 +14,11 @@ import { readLlmMeshConfig } from "./gateway-host/config-file.js";
 import { acquireLlmMeshSessionEnv, startGateway } from "./gateway-host/daemon.js";
 import {
   VIBE_GATEWAY_TOKEN_ENV,
+  VIBE_GATEWAY_TOKEN_FILE_ENV,
   VibeGatewayUnavailableError,
   resolveVibeGatewayModel,
   writeVibeGatewayHome,
+  writeVibeGatewayToken,
 } from "./vibe-gateway.js";
 
 const DEFAULT_IDLE_MS = 120_000;
@@ -97,26 +99,56 @@ export async function acquireVibeGatewayLane(
 }
 
 /**
- * Provision an interactive Vibe gateway lane in the calling process: mint the
+ * Provision an interactive Vibe gateway lane for the calling process: mint the
  * client token, write the lane-local VIBE_HOME under the workspace run-state
- * and export both into process.env so tmux/native children inherit them.
- * Typed refusal, never a silent direct fallback.
+ * and make both the home and the pointer to the token FILE visible to
+ * tmux/native children. Typed refusal, never a silent direct fallback.
+ *
+ * The token itself is never exported and never enters tmux argv: it is spooled
+ * into a 0600 file inside the lane-local home and the wrapper reads it back in
+ * the pane. `process.env` keeps the lane for ONE launch only — `launchLane()`
+ * restores the previous values when the child exists — so a later DIRECT lane
+ * in the same long-lived caller cannot inherit this gateway routing.
  */
 export async function injectVibeGatewayLane(options: {
   label: string;
   cwd: string;
   model?: string;
   clientSessionId: string;
-}): Promise<string> {
-  const canonical = resolveVibeGatewayModel(options.model);
+}): Promise<{ baseUrl: string; vibeHome: string; tokenPath: string }> {
+  const canonical = await resolveVibeGatewayModel(options.model);
   const { baseUrl, gatewayToken } = await acquireVibeGatewayLane(options.clientSessionId);
   const segment = options.label.replace(/[^A-Za-z0-9_-]/g, "-").slice(0, 64) || "lane";
   const parentDir = join(options.cwd, ".h2a", "vibe-gateway", segment);
   mkdirSync(parentDir, { recursive: true, mode: 0o700 });
-  const home = writeVibeGatewayHome({ parentDir, sessionName: "lane", baseUrl, model: canonical });
+  const home = await writeVibeGatewayHome({ parentDir, sessionName: "lane", baseUrl, model: canonical });
+  const tokenPath = writeVibeGatewayToken(home, gatewayToken);
   process.env.VIBE_HOME = home.vibeHome;
-  process.env[VIBE_GATEWAY_TOKEN_ENV] = gatewayToken;
-  return baseUrl;
+  process.env[VIBE_GATEWAY_TOKEN_FILE_ENV] = tokenPath;
+  delete process.env[VIBE_GATEWAY_TOKEN_ENV];
+  return { baseUrl, vibeHome: home.vibeHome, tokenPath };
+}
+
+/**
+ * Values a lane provisioning overwrote in `process.env`, captured BEFORE it
+ * ran. `restoreLaneEnv` puts them back, so an interactive lane lives exactly
+ * as long as the launch that needs it.
+ */
+export type VibeLaneEnvSnapshot = Readonly<Record<string, string | undefined>>;
+
+const VIBE_LANE_ENV_KEYS = ["VIBE_HOME", VIBE_GATEWAY_TOKEN_ENV, VIBE_GATEWAY_TOKEN_FILE_ENV] as const;
+
+/** Snapshot the routing variables a Vibe lane may overwrite. */
+export function snapshotVibeLaneEnv(): VibeLaneEnvSnapshot {
+  return Object.fromEntries(VIBE_LANE_ENV_KEYS.map((key) => [key, process.env[key]]));
+}
+
+/** Put a snapshot back: an absent value was absent before, not empty. */
+export function restoreVibeLaneEnv(snapshot: VibeLaneEnvSnapshot): void {
+  for (const [key, value] of Object.entries(snapshot)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
 }
 
 function vibeIdleTimeout(value: number = DEFAULT_IDLE_MS): number {
@@ -180,6 +212,12 @@ function localDirectory(parent: string, name: string): string {
 function buildEnvironment(lane: string, temp: string, depth: number, extra?: Record<string, string>): NodeJS.ProcessEnv {
   const env = { ...process.env };
   scrubCallerSessionEnv(env, "vibe");
+  // A lane is either gateway or direct, never a blend: a DIRECT lane must not
+  // inherit a previously provisioned gateway home or its token pointer, and the
+  // gateway lane supplies both through `extra`.
+  if (extra?.VIBE_HOME === undefined) delete env.VIBE_HOME;
+  delete env[VIBE_GATEWAY_TOKEN_ENV];
+  delete env[VIBE_GATEWAY_TOKEN_FILE_ENV];
   // Vibe's environment layer is case-insensitive. Replace inherited variants.
   for (const key of Object.keys(env)) {
     if (/^VIBE_(?:ENABLE_MCP|MCP_SERVERS)(?:$|__)/i.test(key)) delete env[key];
@@ -330,7 +368,7 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
     // unknown model refuses without a partial run tree. Direct lanes keep the
     // exact-alias passthrough validated downstream.
     const gatewayLane = run.gateway === "gateway";
-    const gatewayModel = gatewayLane ? resolveVibeGatewayModel(run.model) : undefined;
+    const gatewayModel = gatewayLane ? await resolveVibeGatewayModel(run.model) : undefined;
     const effectiveModel = gatewayLane ? gatewayModel : run.model;
     const temp = localDirectory(lane, ".tmp");
     const runs = localDirectory(localDirectory(lane, ".h2a"), "runs");
@@ -349,7 +387,7 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
     let gatewayEnv: Record<string, string> | undefined;
     if (gatewayLane) {
       const acquired = await acquireVibeGatewayLane(run.clientSessionId ?? run.name);
-      const home = writeVibeGatewayHome({ parentDir: directory, sessionName: run.name, baseUrl: acquired.baseUrl, model: gatewayModel });
+      const home = await writeVibeGatewayHome({ parentDir: directory, sessionName: run.name, baseUrl: acquired.baseUrl, model: gatewayModel });
       gatewayEnv = { VIBE_HOME: home.vibeHome, [VIBE_GATEWAY_TOKEN_ENV]: acquired.gatewayToken };
     }
     writeFileSync(promptFile, run.prompt, { mode: 0o600, flag: "wx" });
@@ -455,6 +493,17 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
     if (realpathSync(temp) !== temp || [process.env.TMPDIR, process.env.TMP, process.env.TEMP].some(path => path !== temp) ||
         process.env.VIBE_ENABLE_MCP !== "false" || process.env.VIBE_MCP_SERVERS !== "[]") {
       throw new Error("Vibe headless requires worktree-local temporary storage and MCP disabled");
+    }
+    // A lane is one routing, never a blend: a gateway VIBE_HOME always comes
+    // with its token pointer, and a direct lane provably points elsewhere.
+    const gatewayHome = process.env.VIBE_HOME;
+    const gatewayTokenFile = process.env[VIBE_GATEWAY_TOKEN_FILE_ENV];
+    const inLaneHome = gatewayHome !== undefined &&
+      (gatewayHome === join(proven.lane, ".h2a", "runs") || gatewayHome.startsWith(join(proven.lane, ".h2a", "runs") + "/"));
+    if (process.env[VIBE_GATEWAY_TOKEN_ENV] !== undefined ||
+        (inLaneHome && gatewayTokenFile === undefined) ||
+        (gatewayTokenFile !== undefined && (gatewayHome === undefined || !inLaneHome))) {
+      throw new Error("Vibe headless requires a single coherent Vibe gateway lane");
     }
     assertNoEffectiveMcpConfig(proven.lane, process.env);
     // The supervisor is the only writer of this run's private files.

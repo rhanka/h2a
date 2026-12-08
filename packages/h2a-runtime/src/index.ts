@@ -19,7 +19,7 @@ import { pathToFileURL } from "node:url";
 
 import { Command, Help } from "commander";
 import { injectVibeGatewayLane, launchVibeHeadless, type VibeDelegationCheck } from "./vibe-headless.js";
-import { resolveVibeGatewayModel } from "./vibe-gateway.js";
+import { resolveVibeGatewayModel, VIBE_GATEWAY_TOKEN_FILE_ENV } from "./vibe-gateway.js";
 import { journalLaneIntent, queryLanes, recordLane } from "./lane-journal.js";
 import { attachLaneStore, probeLaneStore } from "./lane-store.js";
 import { resolveSeatEnrollmentProvider } from "./cli-seat-codecs.js";
@@ -7222,6 +7222,12 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             })}\n`);
           }
         };
+        let activeGateway: string | undefined;
+        // Values the interactive Vibe gateway lane overwrote in process.env. The
+        // tmux/native child must inherit them, the long-lived caller must not: a
+        // later DIRECT lane would see the gateway home and the sentinel would
+        // read as gateway routing. Restored once, when this attempt ends.
+        let vibeLane: Record<string, string | undefined> | undefined;
         try {
         // A caller's tmux may live in host temporary storage. Select the
         // managed server before inventory, and carry the same selection into
@@ -7485,13 +7491,18 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           try {
             if (profile === "vibe" && launchGatewayMode === "gateway") {
               // Dedicated Vibe gateway lane: lane-local VIBE_HOME + a minted
-              // client token. Typed refusal, never a silent direct fallback.
-              activeGateway = await injectVibeGatewayLane({
+              // client token spooled to a 0600 file (never argv, never an
+              // exported token). Typed refusal, never a silent direct fallback.
+              vibeLane = {
+                VIBE_HOME: process.env.VIBE_HOME,
+                [VIBE_GATEWAY_TOKEN_FILE_ENV]: process.env[VIBE_GATEWAY_TOKEN_FILE_ENV],
+              };
+              activeGateway = (await injectVibeGatewayLane({
                 label: label ?? slugify(cwd),
                 cwd,
                 ...(opts.model !== undefined ? { model: opts.model } : {}),
                 clientSessionId,
-              });
+              })).baseUrl;
             } else if (structuredLaunch) {
               activeGateway = await prepareStructuredGateway(
                 launchGatewayMode,
@@ -7530,7 +7541,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           try {
             runModel =
               profile === "vibe" && launchGatewayMode === "gateway"
-                ? resolveVibeGatewayModel(opts.model)
+                ? await resolveVibeGatewayModel(opts.model)
                 : opts.model !== undefined
                   ? (resolveGatewayModelAlias(opts.model) ?? opts.model)
                   : undefined;
@@ -8123,6 +8134,12 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           process.exitCode = 1;
         } finally {
           resumeClaim?.release();
+          // The lane's env was needed only while the child was created. Leaving
+          // it behind would make a later direct lane inherit the gateway home.
+          for (const [name, value] of Object.entries(vibeLane ?? {})) {
+            if (value === undefined) delete process.env[name];
+            else process.env[name] = value;
+          }
         }
       },
     );

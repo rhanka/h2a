@@ -13,9 +13,8 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { scopedLaunchEnv } from "./scoped-temp.mjs";
-
 import {
   DIRECT_ROUTING_SCRUB_ENV,
   HEADLESS_WRAPPER,
@@ -24,6 +23,7 @@ import {
   stampDirectRoutingScrub,
   tmuxEnvironmentArgs,
 } from "./tmux.js";
+import { VIBE_GATEWAY_TOKEN_ENV, VIBE_GATEWAY_TOKEN_FILE_ENV } from "./vibe-gateway.js";
 
 const SCRATCH = mkdtempSync(join(tmpdir(), "h2a-wrapper-scrub-"));
 
@@ -194,5 +194,41 @@ describe("direct-scrub sentinel stamping", () => {
     };
     stampDirectRoutingScrub(gateway);
     expect(gateway[DIRECT_ROUTING_SCRUB_ENV]).toBe("0");
+  });
+});
+
+describe("interactive Vibe gateway lane never carries its token in tmux client argv", () => {
+  it("moves the lane token out of argv even when the caller already exported it", () => {
+    // The interactive path provisions the lane in the calling process; whatever
+    // is exported then would reach `tmux new-session` as `-e NAME=value`, i.e.
+    // the secret would show up in `ps aux` / /proc/<pid>/cmdline while the
+    // client runs. The headless path is already clean: token in env only.
+    const scratch = mkdtempSync(join(SCRATCH, "spool-"));
+    const laneFile = join(scratch, "token");
+    writeFileSync(laneFile, "lane-token-fixture\n", { mode: 0o600 });
+    vi.stubEnv(VIBE_GATEWAY_TOKEN_ENV, "lane-token-fixture");
+    vi.stubEnv(VIBE_GATEWAY_TOKEN_FILE_ENV, laneFile);
+    try {
+      const args = tmuxEnvironmentArgs("human");
+      expect(args.some(entry => entry.includes("lane-token-fixture"))).toBe(false);
+      expect(args).toContain(`${VIBE_GATEWAY_TOKEN_FILE_ENV}=${laneFile}`);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("reads the spooled token back through the wrapper prologue before the CLI exec", () => {
+    const scratch = mkdtempSync(join(SCRATCH, "spool-wrapper-"));
+    const laneFile = join(scratch, "token");
+    writeFileSync(laneFile, "lane-token-fixture\n", { mode: 0o600 });
+    const out = runBash(["-lc", LOCAL_WRAPPER, "relaunch-hint", "printenv"], {
+      HOME: cleanHome(),
+      [DIRECT_ROUTING_SCRUB_ENV]: "0",
+      [VIBE_GATEWAY_TOKEN_FILE_ENV]: laneFile,
+    });
+    expect(out.status).toBe(0);
+    expect(out.stdout).toMatch(new RegExp(`^${VIBE_GATEWAY_TOKEN_ENV}=lane-token-fixture$`, "m"));
+    // The wrapper keeps the pointer too: a nested relaunch must still find it.
+    expect(out.stdout).toMatch(new RegExp(`^${VIBE_GATEWAY_TOKEN_FILE_ENV}=${laneFile}$`, "m"));
   });
 });

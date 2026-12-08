@@ -1,6 +1,5 @@
 import { chmodSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { listModelProfilesByProvider } from "@sentropic/cluster-mesh/llm-mesh";
 
 /**
  * Vibe seat lane on the local llm-mesh gateway (mistral-vibe provider).
@@ -19,20 +18,40 @@ import { listModelProfilesByProvider } from "@sentropic/cluster-mesh/llm-mesh";
 /** Env var named by the lane-local provider config; holds the minted token. */
 export const VIBE_GATEWAY_TOKEN_ENV = "H2A_VIBE_GATEWAY_TOKEN";
 
+/**
+ * Env var naming the 0600 file the interactive lane spools its token into
+ * before starting tmux. The headless lane hands the token to the supervisor
+ * through its environment, but the tmux client would carry an exported token
+ * in its own argv (`-e NAME=value`); the wrapper reads the file back inside
+ * the pane instead. Value is the token WITHOUT its trailing newline.
+ */
+export const VIBE_GATEWAY_TOKEN_FILE_ENV = "H2A_VIBE_GATEWAY_TOKEN_FILE";
+
 /** Provider entry name inside the lane-local config.toml. */
 export const VIBE_GATEWAY_PROVIDER = "h2a-llm-gateway";
 
 /**
  * Exact gateway catalogue ids the mistral-vibe provider serves, DERIVED from
  * the installed llm-mesh catalogue through the sanctioned cluster-mesh
- * re-export (`listModelProfilesByProvider("mistral")`, which reads the
- * package's own profile table). A model the installed package does not carry
- * is not served by the enrolled seat, so the lane refuses it instead of
- * hand-maintaining a second list that drifts.
+ * re-export (which reads the package's own profile table). A model the
+ * installed package does not carry is not served by the enrolled seat, so the
+ * lane refuses it instead of hand-maintaining a second list that drifts.
+ *
+ * It is resolved LAZILY, and the lookup itself lives in
+ * `vibe-gateway-catalogue.ts`: this module is imported by `vibe-headless.ts`,
+ * which the DIRECT path loads too, so it must not even carry a static import
+ * edge to llm-mesh — only `vibeGatewayCatalogue()` pulls that module in.
  */
-export const VIBE_GATEWAY_CATALOGUE: readonly string[] = listModelProfilesByProvider(
-  "mistral",
-).map((profile) => profile.modelId);
+let catalog: readonly string[] | undefined;
+
+/** The installed catalogue, read on first use (never at import time). */
+export async function vibeGatewayCatalogue(): Promise<readonly string[]> {
+  if (catalog === undefined) {
+    const { installedMistralCatalogue } = await import("./vibe-gateway-catalogue.js");
+    catalog = installedMistralCatalogue();
+  }
+  return catalog;
+}
 
 /** An exact catalogue id (validated by `resolveVibeGatewayModel`). */
 export type VibeGatewayModelId = string;
@@ -62,10 +81,10 @@ const VIBE_GATEWAY_ALIASES: Readonly<Record<string, string>> = {
 
 export class VibeGatewayModelError extends Error {
   readonly code = "vibe-gateway-model-unsupported";
-  constructor(model: string) {
+  constructor(model: string, available: readonly string[] = []) {
     super(
       `vibe gateway lane refuses model '${model}': not in the installed llm-mesh catalogue ` +
-        `for the mistral-vibe provider (${VIBE_GATEWAY_CATALOGUE.join(", ")})`,
+        `for the mistral-vibe provider (${available.join(", ")})`,
     );
     this.name = "VibeGatewayModelError";
   }
@@ -88,22 +107,25 @@ export class VibeGatewayUnavailableError extends Error {
  * the installed catalogue is the only authority: a model it lacks is refused
  * with a typed error — never mapped, never sent upstream.
  */
-export function resolveVibeGatewayModel(
+export async function resolveVibeGatewayModel(
   model: string | undefined,
-): VibeGatewayModelId | undefined {
+): Promise<VibeGatewayModelId | undefined> {
   if (model === undefined) return undefined;
   const key = model.trim().toLowerCase();
   const requested = Object.hasOwn(VIBE_GATEWAY_ALIASES, key)
     ? (VIBE_GATEWAY_ALIASES[key] as string)
     : key;
-  if (VIBE_GATEWAY_CATALOGUE.includes(requested)) return requested;
-  throw new VibeGatewayModelError(model);
+  const catalog = await vibeGatewayCatalogue();
+  if (catalog.includes(requested)) return requested;
+  throw new VibeGatewayModelError(model, catalog);
 }
 
 export type VibeGatewayHome = {
   readonly vibeHome: string;
   readonly configPath: string;
   readonly tokenEnvName: typeof VIBE_GATEWAY_TOKEN_ENV;
+  /** 0600 file the interactive path spools the token into (argc-free). */
+  readonly tokenPath: string;
 };
 
 function tomlString(value: string): string {
@@ -116,12 +138,12 @@ function tomlString(value: string): string {
  * token env var — the file carries no secret bytes and the owner's `~/.vibe`
  * is never touched. Returns the home to export as VIBE_HOME.
  */
-export function writeVibeGatewayHome(options: {
+export async function writeVibeGatewayHome(options: {
   parentDir: string;
   sessionName: string;
   baseUrl: string;
   model?: VibeGatewayModelId | undefined;
-}): VibeGatewayHome {
+}): Promise<VibeGatewayHome> {
   const safeName = options.sessionName.replace(/[^A-Za-z0-9_-]/g, "-").slice(0, 64) || "vibe-gateway";
   const normalizedBase = options.baseUrl.replace(/\/+$/, "");
   const vibeHome = join(options.parentDir, `${safeName}-vibe-home`);
@@ -130,11 +152,12 @@ export function writeVibeGatewayHome(options: {
   if (!statSync(vibeHome).isDirectory()) {
     throw new Error("vibe gateway lane requires a local VIBE_HOME directory");
   }
+  const catalog = await vibeGatewayCatalogue();
   const activeModel =
     options.model ??
-    (VIBE_GATEWAY_CATALOGUE.includes(VIBE_GATEWAY_DEFAULT_MODEL)
+    (catalog.includes(VIBE_GATEWAY_DEFAULT_MODEL)
       ? VIBE_GATEWAY_DEFAULT_MODEL
-      : (VIBE_GATEWAY_CATALOGUE[0] as VibeGatewayModelId));
+      : (catalog[0] as VibeGatewayModelId));
   const lines = [
     `active_model = ${tomlString(activeModel)}`,
     "",
@@ -146,7 +169,7 @@ export function writeVibeGatewayHome(options: {
     `api_style = "openai"`,
     "",
   ];
-  for (const id of VIBE_GATEWAY_CATALOGUE) {
+  for (const id of catalog) {
     lines.push(
       "[[models]]",
       `name = ${tomlString(id)}`,
@@ -158,5 +181,22 @@ export function writeVibeGatewayHome(options: {
   const configPath = join(vibeHome, "config.toml");
   writeFileSync(configPath, lines.join("\n"), { mode: 0o600, flag: "w" });
   chmodSync(configPath, 0o600);
-  return { vibeHome, configPath, tokenEnvName: VIBE_GATEWAY_TOKEN_ENV };
+  return {
+    vibeHome,
+    configPath,
+    tokenEnvName: VIBE_GATEWAY_TOKEN_ENV,
+    tokenPath: join(vibeHome, "gateway-token"),
+  };
+}
+
+/**
+ * Spool the lane token into the lane-local home (0600) so a tmux client can
+ * name the FILE instead of the value. The wrapper reads it back inside the
+ * pane, right before the CLI exec: the secret never reaches argv, and it lives
+ * only under the lane's own 0700 home.
+ */
+export function writeVibeGatewayToken(home: VibeGatewayHome, token: string): string {
+  writeFileSync(home.tokenPath, `${token}\n`, { mode: 0o600, flag: "w" });
+  chmodSync(home.tokenPath, 0o600);
+  return home.tokenPath;
 }
