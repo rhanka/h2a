@@ -1,0 +1,130 @@
+/**
+ * RULING H2A-RA §2.3 + addendum Q2: reaching a DETACHED runner from a verb typed
+ * in another terminal.
+ *
+ * The runner lives in a process that is not this one, so `down` and `kill`
+ * cannot stop it by clearing module state. §2.3 fixes the ORDER, and the order
+ * is the whole point:
+ *
+ * 1. Commit durable local state FIRST (the kill flag for `kill`), so a crash
+ *    between the steps leaves the workstation switched OFF rather than serving.
+ * 2. Purge the shares and invalidate the runner authority durably. The native
+ *    host re-reads `runner-authority.json` fail-closed per effect, so this IS
+ *    the native invalidation (addendum Q2: no new IPC fence).
+ * 3. THEN ask the runner to stop over its control socket.
+ * 4. If it does not answer within the §2.3 bound, signal the EXACT verified pid,
+ *    never a pattern: a pattern kill is what turns one runner into a stray
+ *    `pkill` of somebody else's process.
+ *
+ * Every path returns a named result; none of them throws.
+ */
+
+import { invalidateRunnerAuthority } from "./runner-authority-store.js";
+import {
+  killRunnerWorkerProcessGroup,
+  readRemoteRunnerRecord,
+  sendRemoteRunnerControl,
+  type RemoteRunnerControlResponse,
+  type RemoteRunnerRecordOptions
+} from "./runner-control.js";
+import { readRunnerLockOwner } from "./runner-lock.js";
+import { revokeAllShareOptIns } from "./share-allowlist.js";
+
+/** §2.3: how long the socket gets to answer a `stop` before the fallback. */
+export const REMOTE_RUNNER_STOP_TIMEOUT_MS = 2_000 as const;
+
+export interface StopDetachedRunnerOptions extends RemoteRunnerRecordOptions {
+  readonly root: string;
+  readonly reason: string;
+  /** `SIGTERM` first; the caller escalates nothing -- the worker owns its exit. */
+  readonly timeoutMs?: number;
+  /** The signal the bounded fallback sends. */
+  readonly fallbackSignal?: NodeJS.Signals;
+}
+
+export interface StopDetachedRunnerResult {
+  /** Did anything answer? `false` when no runner was reachable at all. */
+  readonly stopped: boolean;
+  /** Which path did it: the socket, the signal, or nothing to do. */
+  readonly via: "socket" | "signal" | "none";
+  /** The socket's own answer, when there was one. */
+  readonly response?: RemoteRunnerControlResponse;
+  /** Durable steps committed before any of the above. */
+  readonly killFlagFile?: string;
+  readonly revokedShares?: number;
+}
+
+/**
+ * The pid to signal, and only if the SLOT confirms it.
+ *
+ * `remote-runner.json` is the address book and `.runner.lock` is the identity:
+ * the record alone is not enough to justify a kill, because a pid can be
+ * recycled by an unrelated process. An absent owner therefore means "not
+ * confirmed" and yields no target -- the stale record stays on disk for the
+ * operator to read, and `killRunnerWorkerProcessGroup` is never called on a
+ * guess.
+ */
+export function resolveDetachedRunnerPid(
+  options: RemoteRunnerRecordOptions
+): number | undefined {
+  const record = readRemoteRunnerRecord(options);
+  if (record === null) return undefined;
+  const owner = readRunnerLockOwner(options);
+  if (owner === null) return undefined;
+  if (owner.pid !== record.pid) return undefined;
+  return record.pid;
+}
+
+/**
+ * Stop the detached runner, in the §2.3 order. `durable` is invoked FIRST and is
+ * the caller's chance to commit its own state (the kill flag) before anything
+ * irreversible happens.
+ */
+export async function stopDetachedRunner(
+  options: StopDetachedRunnerOptions,
+  durable?: () => { readonly killFlagFile?: string }
+): Promise<StopDetachedRunnerResult> {
+  // STEP 1 -- durable state, before any side effect on the runner.
+  const committed = durable?.() ?? {};
+
+  // STEP 2 -- shares and authority. Fail-closed either way: both functions
+  // return their failures rather than throwing, and the authority removal is the
+  // native invalidation the host re-reads per effect.
+  const purged = revokeAllShareOptIns({
+    ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
+    ...(options.env !== undefined ? { env: options.env } : {})
+  });
+  invalidateRunnerAuthority({
+    ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
+    ...(options.env !== undefined ? { env: options.env } : {})
+  });
+
+  const base = {
+    ...(committed.killFlagFile !== undefined ? { killFlagFile: committed.killFlagFile } : {}),
+    ...(purged.ok ? { revokedShares: purged.revoked } : {})
+  };
+
+  // STEP 3 -- the socket.
+  const record = readRemoteRunnerRecord(options);
+  if (record === null) return { stopped: false, via: "none", ...base };
+  const response = await sendRemoteRunnerControl(
+    { ...options, timeoutMs: options.timeoutMs ?? REMOTE_RUNNER_STOP_TIMEOUT_MS },
+    { op: "stop", reason: options.reason }
+  );
+  if (response.ok) return { stopped: true, via: "socket", response, ...base };
+
+  // STEP 4 -- bounded fallback against the EXACT verified pid, and its group:
+  // the worker is `detached`, so it leads a group of its own.
+  const pid = resolveDetachedRunnerPid(options);
+  if (pid === undefined) return { stopped: false, via: "none", response, ...base };
+  if (options.fallbackSignal === undefined) {
+    killRunnerWorkerProcessGroup(pid);
+    return { stopped: true, via: "signal", response, ...base };
+  }
+  try {
+    process.kill(pid, options.fallbackSignal);
+    return { stopped: true, via: "signal", response, ...base };
+  } catch {
+    return { stopped: false, via: "none", response, ...base };
+  }
+}
