@@ -218,6 +218,17 @@ interface ChannelState {
   lastShareCheckAtMs: number;
 }
 
+/**
+ * REVUE PR #691 P1-2: the frame the channel was opened under, as the
+ * `withShareAllowed` gate wants it. The channel's own revision is what makes
+ * an `off`/`on` invalidate it: a revision minted after the open no longer
+ * matches, and `withShareGateDecision` answers `stale-share-revision` without
+ * waiting for the poll tick.
+ */
+function shareFrame(open: TermOpen): { readonly shareRevision?: string } {
+  return open.shareRevision !== undefined ? { shareRevision: open.shareRevision } : {};
+}
+
 export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBridge {
   const catalogue = options.catalogue;
   const clock = options.clock ?? DEFAULT_CLOCK;
@@ -312,6 +323,9 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       socketPath: chState.socketPath,
       generation: chState.generation,
       incarnation: chState.incarnation,
+      ...(chState.open.shareRevision !== undefined
+        ? { shareRevision: chState.open.shareRevision }
+        : {}),
       ctx: chState.ctx
     });
   }
@@ -352,11 +366,15 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       ...(exit && typeof exit.exitCode === "number" ? { exitCode: exit.exitCode } : {}),
       ...(exit && typeof exit.signal === "number" ? { signal: exit.signal } : {})
     };
-    const shareRes = catalogue.withShareAllowed(sid, () => {
-      if (!chState.closed) {
-        chState.ctx.sendControl(exitRecord);
-      }
-    });
+    const shareRes = catalogue.withShareAllowed(
+      sid,
+      () => {
+        if (!chState.closed) {
+          chState.ctx.sendControl(exitRecord);
+        }
+      },
+      shareFrame(chState.open)
+    );
     if (!shareRes.allowed) {
       abortChannelWithErr(chState, shareRes.reason, false, chState.openedSent);
       return;
@@ -466,7 +484,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
           proposal.record as unknown as Record<string, unknown>,
           proposal.rawBytes
         );
-      });
+      }, shareFrame(chState.open));
 
       if (!shareRes.allowed) {
         abortChannelWithErr(chState, shareRes.reason, false, chState.openedSent);
@@ -530,7 +548,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     const nowMs = clock.now();
     if (chState.openedSent && nowMs - chState.lastShareCheckAtMs >= TERMINAL_BRIDGE_SHARE_CHECK_INTERVAL_MS) {
       chState.lastShareCheckAtMs = nowMs;
-      const shareRes = catalogue.withShareAllowed(chState.sid, () => {});
+      const shareRes = catalogue.withShareAllowed(chState.sid, () => {}, shareFrame(chState.open));
       if (!shareRes.allowed) {
         abortChannelWithErr(chState, shareRes.reason, false, chState.openedSent);
         return;
@@ -619,7 +637,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
           t: "term.opened",
           ...buildTermOpened(chState, validState, replay.gap, replay.terminalModePrefix)
         });
-      });
+      }, shareFrame(chState.open));
       if (!shareRes.allowed) {
         abortChannelWithErr(chState, shareRes.reason, false, false);
         return;
@@ -643,7 +661,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
           t: "term.opened",
           ...buildTermOpened(chState, validState, replay.gap, replay.terminalModePrefix)
         });
-      });
+      }, shareFrame(chState.open));
       if (!shareRes.allowed) {
         abortChannelWithErr(chState, shareRes.reason, false, true);
         return;
@@ -780,7 +798,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
           t: "term.opened",
           ...buildTermOpened(chState, validState, null)
         });
-      });
+      }, shareFrame(chState.open));
       if (!shareRes.allowed) {
         abortChannelWithErr(chState, shareRes.reason, false, false);
         return;

@@ -321,6 +321,15 @@ export interface TermOpen {
   readonly receivedSegBytes: number;
   readonly cols?: number;
   readonly rows?: number;
+  /**
+   * BRIEF r4 §5.6: the share revision the peer opened this channel under. The
+   * channel REMEMBERS it, and every later effect on that channel is judged
+   * against it, so a revision minted by an `off`/`on` invalidates a channel
+   * whose `(sid, generation, incarnation)` never changed. Absent when the peer
+   * has learned no revision yet; the channel's own copy is then absent too and
+   * the boundary falls back to the triple alone.
+   */
+  readonly shareRevision?: string;
 }
 
 export interface TermOpened {
@@ -407,6 +416,8 @@ export interface TermInSync {
   readonly incarnation: string;
   readonly epoch: number;
   readonly lastAckedInSeq: number;
+  /** P1-2: the revision the peer expects this sync to be judged under. */
+  readonly shareRevision?: string;
 }
 
 export interface TermInSynced {
@@ -437,6 +448,8 @@ export interface TermCtl {
    * (`lease-too-short`).
    */
   readonly leaseExpiresAtMs?: number;
+  /** P1-2: the share revision this `acquire` is judged under. */
+  readonly shareRevision?: string;
 }
 
 export interface TermCtlState {
@@ -819,7 +832,8 @@ export function isTrunkRecord(value: unknown): value is TrunkRecord {
         (rec["afterSeq"] === null || isSafeNonNegInt(rec["afterSeq"])) &&
         isSafeNonNegInt(rec["receivedSegBytes"]) &&
         (rec["cols"] === undefined || isSafePosInt(rec["cols"])) &&
-        (rec["rows"] === undefined || isSafePosInt(rec["rows"]))
+        (rec["rows"] === undefined || isSafePosInt(rec["rows"])) &&
+        (rec["shareRevision"] === undefined || isNonEmptyString(rec["shareRevision"]))
       );
     case "term.opened":
       return (
@@ -869,7 +883,8 @@ export function isTrunkRecord(value: unknown): value is TrunkRecord {
         isNonEmptyString(rec["generation"]) &&
         isNonEmptyString(rec["incarnation"]) &&
         isSafePosInt(rec["epoch"]) &&
-        isSafeNonNegInt(rec["lastAckedInSeq"])
+        isSafeNonNegInt(rec["lastAckedInSeq"]) &&
+        (rec["shareRevision"] === undefined || isNonEmptyString(rec["shareRevision"]))
       );
     case "term.in.synced":
       return (
@@ -888,7 +903,8 @@ export function isTrunkRecord(value: unknown): value is TrunkRecord {
         (rec["action"] === "acquire" || rec["action"] === "release") &&
         (rec["action"] === "release"
           ? isSafePosInt(rec["epoch"])
-          : rec["epoch"] === undefined || isSafePosInt(rec["epoch"]))
+          : rec["epoch"] === undefined || isSafePosInt(rec["epoch"])) &&
+        (rec["shareRevision"] === undefined || isNonEmptyString(rec["shareRevision"]))
       );
     case "term.ctl.state":
       return (
