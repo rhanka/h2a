@@ -215,8 +215,7 @@ import {
   type RemoteControlRunnerStart
 } from "./runtime/remote-agent/service.js";
 import {
-  productionUpWiring,
-  startRemoteUpRunnerForCli,
+  startRemoteUpInProcess,
   stopRemoteUpRunnerForCli
 } from "./runtime/remote-agent/cli-up-runner.js";
 import { resolveNodeKeyDir } from "./runtime/remote-agent/keyring.js";
@@ -8804,117 +8803,200 @@ export function runCli(
     return cmdDrive(flags, streams);
   }
   if (command === "remote") {
-    // `remote serve`/`remote send` are async and dispatched from bin.ts; if we
-    // reach here it is a misuse (e.g. via the sync runCli) or an old verb
-    // routed through the sync API.
-    const sub = argv[1];
-    // LH-02 / LH-06 remote-control verbs: shared service behind the LH-00 flag.
-    // The four envelope verbs below keep byte-identical text.
-    if (sub !== undefined && isRemoteControlVerb(sub)) {
-      if (sub === "off" || sub === "on") {
-        const tokens = argv.slice(2);
-        let parsedRoot: string | undefined;
-        let parsedConfirm: string | undefined;
-        let aliasSession: string | undefined;
-        let aliasCount = 0;
-        const positionals: string[] = [];
-        let parseError: string | undefined;
+    // RULING H2A-RA §2.1: `up` must wait for the detached worker's startup
+    // verdict, which travels over an IPC pipe. Node drains that pipe only on
+    // the event loop, so this one branch returns a promise. `runCli` already
+    // declares `number | Promise<number>`, `bin.ts` awaits it, and every other
+    // verb inside resolves immediately -- same values, same exit codes.
+    return (async (): Promise<number> => {
+      // `remote serve`/`remote send` are async and dispatched from bin.ts; if we
+      // reach here it is a misuse (e.g. via the sync runCli) or an old verb
+      // routed through the sync API.
+      const sub = argv[1];
+      // LH-02 / LH-06 remote-control verbs: shared service behind the LH-00 flag.
+      // The four envelope verbs below keep byte-identical text.
+      if (sub !== undefined && isRemoteControlVerb(sub)) {
+        if (sub === "off" || sub === "on") {
+          const tokens = argv.slice(2);
+          let parsedRoot: string | undefined;
+          let parsedConfirm: string | undefined;
+          let aliasSession: string | undefined;
+          let aliasCount = 0;
+          const positionals: string[] = [];
+          let parseError: string | undefined;
 
-        for (let i = 0; i < tokens.length; i++) {
-          const tok = tokens[i];
-          if (tok === "--root") {
-            const val = tokens[i + 1];
-            if (val === undefined || val.startsWith("-")) {
-              parseError ??= "invalid-session: missing value for --root";
+          for (let i = 0; i < tokens.length; i++) {
+            const tok = tokens[i];
+            if (tok === "--root") {
+              const val = tokens[i + 1];
+              if (val === undefined || val.startsWith("-")) {
+                parseError ??= "invalid-session: missing value for --root";
+              } else {
+                parsedRoot = val;
+                i++;
+              }
+            } else if (sub === "on" && tok === "--confirm") {
+              const val = tokens[i + 1];
+              if (val === undefined || val.startsWith("-")) {
+                parseError ??= "invalid-session: missing value for --confirm";
+              } else {
+                parsedConfirm = val;
+                i++;
+              }
+            } else if (tok === "--session") {
+              aliasCount += 1;
+              const val = tokens[i + 1];
+              if (val === undefined || val.startsWith("-")) {
+                parseError ??= "invalid-session: missing value for --session";
+              } else {
+                aliasSession = val;
+                i++;
+              }
+            } else if (tok.startsWith("-")) {
+              parseError ??= `invalid-session: unknown option "${tok}"`;
             } else {
-              parsedRoot = val;
-              i++;
+              positionals.push(tok);
             }
-          } else if (sub === "on" && tok === "--confirm") {
-            const val = tokens[i + 1];
-            if (val === undefined || val.startsWith("-")) {
-              parseError ??= "invalid-session: missing value for --confirm";
-            } else {
-              parsedConfirm = val;
-              i++;
-            }
-          } else if (tok === "--session") {
-            aliasCount += 1;
-            const val = tokens[i + 1];
-            if (val === undefined || val.startsWith("-")) {
-              parseError ??= "invalid-session: missing value for --session";
-            } else {
-              aliasSession = val;
-              i++;
-            }
-          } else if (tok.startsWith("-")) {
-            parseError ??= `invalid-session: unknown option "${tok}"`;
-          } else {
-            positionals.push(tok);
           }
-        }
 
-        const effectiveEnv = options?.env ?? process.env;
-        const effectiveRoot =
-          parsedRoot ?? resolveRoot(flags, streams.cwd ?? (() => process.cwd()));
-        // RULING H2A-RA §1: the same `{ root, configDir, env }` every remote
-        // verb is handed, resolved once so `on` and `off` cannot address a
-        // different share store than the runner they act on.
-        const effectiveConfigDir = resolveNodeKeyDir({ env: effectiveEnv });
+          const effectiveEnv = options?.env ?? process.env;
+          const effectiveRoot =
+            parsedRoot ?? resolveRoot(flags, streams.cwd ?? (() => process.cwd()));
+          // RULING H2A-RA §1: the same `{ root, configDir, env }` every remote
+          // verb is handed, resolved once so `on` and `off` cannot address a
+          // different share store than the runner they act on.
+          const effectiveConfigDir = resolveNodeKeyDir({ env: effectiveEnv });
 
-        // Normative control order: flag -> TTY & confirm for `on` -> validation -> disk.
-        if (!isRemoteControlEnabled(effectiveEnv)) {
-          const disabled = runRemoteControlVerb(sub, {
-            root: effectiveRoot,
-            configDir: effectiveConfigDir,
-            ...(options?.env !== undefined ? { env: options.env } : {})
-          });
-          streams.stderr.write(`${disabled.ok ? "" : disabled.message}\n`);
-          return 1;
-        }
-        if (sub === "on") {
-          const gatedCheck = runRemoteControlVerb("on", {
+          // Normative control order: flag -> TTY & confirm for `on` -> validation -> disk.
+          if (!isRemoteControlEnabled(effectiveEnv)) {
+            const disabled = runRemoteControlVerb(sub, {
+              root: effectiveRoot,
+              configDir: effectiveConfigDir,
+              ...(options?.env !== undefined ? { env: options.env } : {})
+            });
+            streams.stderr.write(`${disabled.ok ? "" : disabled.message}\n`);
+            return 1;
+          }
+          if (sub === "on") {
+            const gatedCheck = runRemoteControlVerb("on", {
+              root: effectiveRoot,
+              configDir: effectiveConfigDir,
+              ...(options?.env !== undefined ? { env: options.env } : {}),
+              ...(parsedConfirm !== undefined ? { confirm: parsedConfirm } : {}),
+              session: ""
+            });
+            if (!gatedCheck.ok && gatedCheck.reason === "terminal-gate") {
+              streams.stderr.write(`${gatedCheck.message}\n`);
+              return 1;
+            }
+          }
+
+          if (parseError !== undefined) {
+            streams.stderr.write(`h2a remote ${sub}: ${parseError}\n`);
+            return 1;
+          }
+          if (aliasCount > 1) {
+            streams.stderr.write(`h2a remote ${sub}: invalid-session: --session may only be supplied once\n`);
+            return 1;
+          }
+          if (aliasCount > 0 && positionals.length > 0) {
+            streams.stderr.write(`h2a remote ${sub}: invalid-session: positional <session> and --session are mutually exclusive\n`);
+            return 1;
+          }
+          if (positionals.length > 1) {
+            streams.stderr.write(`h2a remote ${sub}: invalid-session: exactly one session target is required\n`);
+            return 1;
+          }
+          const sessionTarget = aliasCount === 1 ? aliasSession : positionals[0];
+          if (sessionTarget === undefined || sessionTarget.trim().length === 0) {
+            streams.stderr.write(`h2a remote ${sub}: invalid-session: exactly one non-empty session target is required\n`);
+            return 1;
+          }
+
+          const result = runRemoteControlVerb(sub, {
             root: effectiveRoot,
             configDir: effectiveConfigDir,
             ...(options?.env !== undefined ? { env: options.env } : {}),
             ...(parsedConfirm !== undefined ? { confirm: parsedConfirm } : {}),
-            session: ""
+            session: sessionTarget
           });
-          if (!gatedCheck.ok && gatedCheck.reason === "terminal-gate") {
-            streams.stderr.write(`${gatedCheck.message}\n`);
+          if (!result.ok) {
+            streams.stderr.write(`${result.message}\n`);
             return 1;
           }
+          streams.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+          return 0;
         }
 
-        if (parseError !== undefined) {
-          streams.stderr.write(`h2a remote ${sub}: ${parseError}\n`);
-          return 1;
-        }
-        if (aliasCount > 1) {
-          streams.stderr.write(`h2a remote ${sub}: invalid-session: --session may only be supplied once\n`);
-          return 1;
-        }
-        if (aliasCount > 0 && positionals.length > 0) {
-          streams.stderr.write(`h2a remote ${sub}: invalid-session: positional <session> and --session are mutually exclusive\n`);
-          return 1;
-        }
-        if (positionals.length > 1) {
-          streams.stderr.write(`h2a remote ${sub}: invalid-session: exactly one session target is required\n`);
-          return 1;
-        }
-        const sessionTarget = aliasCount === 1 ? aliasSession : positionals[0];
-        if (sessionTarget === undefined || sessionTarget.trim().length === 0) {
-          streams.stderr.write(`h2a remote ${sub}: invalid-session: exactly one non-empty session target is required\n`);
-          return 1;
-        }
-
-        const result = runRemoteControlVerb(sub, {
-          root: effectiveRoot,
-          configDir: effectiveConfigDir,
+        const cliRoot = resolveRoot(flags, streams.cwd ?? (() => process.cwd()));
+        const cliEnv = options?.env ?? process.env;
+        // RULING H2A-RA §1: EVERY `remote` verb is handed `{ root, configDir,
+        // env }`, resolved once here. `configDir` is the keyring directory, which
+        // is what `enrol` writes and what `up` reads; letting the runner fall
+        // back to `homedir()/.config` while the CLI was given XDG_CONFIG_HOME
+        // would have the two verbs addressing different keyrings on every machine
+        // where the two disagree.
+        const cliConfigDir = resolveNodeKeyDir({ env: cliEnv });
+        const cliRemoteOptions = {
+          root: cliRoot,
+          configDir: cliConfigDir,
           ...(options?.env !== undefined ? { env: options.env } : {}),
-          ...(parsedConfirm !== undefined ? { confirm: parsedConfirm } : {}),
-          session: sessionTarget
-        });
+          ...(flags.confirm !== undefined ? { confirm: flags.confirm } : {})
+        };
+        // `productionUpWiring` and the runner need a DEFINITE environment: a
+        // runner that fell back to `process.env` here would read the tier and the
+        // keyring from a process the CLI was explicitly told not to consult.
+        const cliRunnerOptions = { root: cliRoot, configDir: cliConfigDir, env: cliEnv };
+        // The `startRunner` seam runs inside `runRemoteControlVerb` and stores
+        // the worker's promise here, so the slot must exist first. It is a boxed
+        // slot rather than a bare `let`: a `let` whose only assignment happens
+        // in a callback the compiler cannot follow is narrowed to its
+        // initialiser, which would make the branch below statically dead.
+        const runnerSlot: { pending: Promise<RemoteControlRunnerStart> | null } = { pending: null };
+        const remoteVerbOptions = {
+          ...cliRemoteOptions,
+          // REVUE P0-2: `up`/`down` drive the real runner, which is what builds
+          // the native effect gate and the terminal bridge. Without this the verb
+          // reported success while the PTY boundary denied every effect.
+          //
+          // RULING H2A-RA §2.1: production `up` starts the DETACHED worker
+          // (`remote __runner-worker`), not a runner hosted by this process. The
+          // worker builds its own wiring from the `{root, configDir, env}` it is
+          // handed, so `up` here only forwards them and reports the worker's
+          // verdict: `down`, `kill`, `off` and `status` are typed in another
+          // terminal, minutes later, and a runner that lived in this process
+          // would be unreachable the moment the operator closed it.
+          ...(sub === "up"
+            ? {
+                startRunner: (): RemoteControlRunnerStart => {
+                  // The worker's verdict arrives over an IPC pipe, which Node
+                  // only drains while the event loop turns. `runRemoteControlVerb`
+                  // is synchronous, so `up` reports what the `startRunner` seam
+                  // returned and the ASYNC path below waits for the real answer.
+                  runnerSlot.pending = startRemoteUpInProcess(cliRunnerOptions);
+                  return { ok: true };
+                }
+              }
+            : {}),
+          // `down` stops whatever runner this process started. A runner that
+          // lives in ANOTHER process is reached through the control socket
+          // (runner-control.ts), which is why `down` is also sent over it.
+          ...(sub === "down" ? { stopAgent: () => stopRemoteUpRunnerForCli() } : {})
+        };
+        const result = runRemoteControlVerb(sub, remoteVerbOptions);
+        if (runnerSlot.pending !== null) {
+          const started = await runnerSlot.pending;
+          if (!started.ok) {
+            const reason = started.reason ?? "agent-start-failed";
+            streams.stderr.write(
+              `${started.message ?? `h2a remote up: agent start failed (${reason})`}\n`
+            );
+            return 1;
+          }
+          const reported = { ...result, pid: started.pid ?? null, agentRunning: true };
+          streams.stdout.write(`${JSON.stringify(reported, null, 2)}\n`);
+          return 0;
+        }
         if (!result.ok) {
           streams.stderr.write(`${result.message}\n`);
           return 1;
@@ -8922,77 +9004,26 @@ export function runCli(
         streams.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
         return 0;
       }
-
-      const cliRoot = resolveRoot(flags, streams.cwd ?? (() => process.cwd()));
-      const cliEnv = options?.env ?? process.env;
-      // RULING H2A-RA §1: EVERY `remote` verb is handed `{ root, configDir,
-      // env }`, resolved once here. `configDir` is the keyring directory, which
-      // is what `enrol` writes and what `up` reads; letting the runner fall
-      // back to `homedir()/.config` while the CLI was given XDG_CONFIG_HOME
-      // would have the two verbs addressing different keyrings on every machine
-      // where the two disagree.
-      const cliConfigDir = resolveNodeKeyDir({ env: cliEnv });
-      const cliRemoteOptions = {
-        root: cliRoot,
-        configDir: cliConfigDir,
-        ...(options?.env !== undefined ? { env: options.env } : {}),
-        ...(flags.confirm !== undefined ? { confirm: flags.confirm } : {})
-      };
-      // `productionUpWiring` and the runner need a DEFINITE environment: a
-      // runner that fell back to `process.env` here would read the tier and the
-      // keyring from a process the CLI was explicitly told not to consult.
-      const cliRunnerOptions = { root: cliRoot, configDir: cliConfigDir, env: cliEnv };
-      const result = runRemoteControlVerb(sub, {
-        ...cliRemoteOptions,
-        // REVUE P0-2: `up`/`down` drive the real runner, which is what builds
-        // the native effect gate and the terminal bridge. Without this the verb
-        // reported success while the PTY boundary denied every effect.
-        //
-        // RULING H2A-RA §1: the runner is handed every piece this repository
-        // produces -- the Node 22 WebSocket trunk connector, the STATIC v1
-        // contract provider (trunk-contract.ts) and the catalogue projector.
-        // Built from the same options the verb received, so the wiring cannot
-        // read a store the verb did not name.
-        ...(sub === "up"
-          ? {
-              startRunner: (): RemoteControlRunnerStart =>
-                startRemoteUpRunnerForCli({
-                  ...cliRunnerOptions,
-                  ...productionUpWiring(cliRunnerOptions)
-                })
-            }
-          : {}),
-        // `down` stops whatever runner this process started. A runner that
-        // lives in ANOTHER process is reached through the control socket
-        // (runner-control.ts), which is why `down` is also sent over it.
-        ...(sub === "down" ? { stopAgent: () => stopRemoteUpRunnerForCli() } : {})
-      });
-      if (!result.ok) {
-        streams.stderr.write(`${result.message}\n`);
+      if (sub === "serve" || sub === "send") {
+        streams.stderr.write(
+          `h2a remote ${sub}: async verb — run via the h2a binary, not the synchronous API.\n`
+        );
         return 1;
       }
-      streams.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-      return 0;
-    }
-    if (sub === "serve" || sub === "send") {
-      streams.stderr.write(
-        `h2a remote ${sub}: async verb — run via the h2a binary, not the synchronous API.\n`
-      );
+      if (
+        sub === "mirror-serve" ||
+        sub === "mirror" ||
+        sub === undefined ||
+        sub.startsWith("-")
+      ) {
+        streams.stderr.write(
+          `h2a remote: subcommand required (serve, send).\n`
+        );
+        return 1;
+      }
+      streams.stderr.write(`${remoteControlUnknownMessage(sub)}\n`);
       return 1;
-    }
-    if (
-      sub === "mirror-serve" ||
-      sub === "mirror" ||
-      sub === undefined ||
-      sub.startsWith("-")
-    ) {
-      streams.stderr.write(
-        `h2a remote: subcommand required (serve, send).\n`
-      );
-      return 1;
-    }
-    streams.stderr.write(`${remoteControlUnknownMessage(sub)}\n`);
-    return 1;
+    })();
   }
   if (command === "keys") {
     // A gateway's base64url nonce can begin with "--". Consume that one

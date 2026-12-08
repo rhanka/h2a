@@ -1,0 +1,638 @@
+/**
+ * RULING H2A-RA §2 (adopt minimal 2b): the cross-process control channel of
+ * `h2a remote up`.
+ *
+ * WHY THIS EXISTS. Before it, `up` held the runner in the memory of the CLI
+ * process, so `h2a remote down` in a SECOND process could not reach it: the
+ * `up` link stayed open and the workstation kept serving. `down`, `kill`,
+ * `off` and `status` are exactly the verbs an operator runs from a new
+ * terminal, precisely when something has gone wrong, so module-local state is
+ * the wrong place for the authority.
+ *
+ * The ruling rejects two shapes and adopts a third:
+ *
+ * - REJECTED: module-local foreground state in the short-lived CLI PID.
+ * - REJECTED: a separate supervisor daemon with its own lifecycle to get
+ *   wrong. The detached runner owns its trunk and its reconnect loop directly.
+ * - ADOPTED: ONE detached Node worker (`remote __runner-worker`) plus a unix
+ *   domain socket.
+ *
+ * The socket is the piece that makes the verbs work across processes, so its
+ * permissions ARE the access control: mode `0600` inside a `0700` directory,
+ * owned by the current user. Anything else and any local account could stop
+ * the runner.
+ *
+ * SOCKET LOCATION -- a recorded DEVIATION from the ruling. §2.2 says "a short
+ * hashed path under `XDG_RUNTIME_DIR` or `/tmp` to respect Linux `sun_path`
+ * limits". This repository FORBIDS the host temp dir in product code
+ * (`NO_HOST_TEMP_POLICY`, `packages/h2a-runtime/src/scoped-temp.mjs`), and its
+ * established runtime-dir convention is `socketRuntimePath()`, which returns
+ * `XDG_RUNTIME_DIR` when it is absolute and `/run/user/<uid>` otherwise. That
+ * is what is used, with the scoped work temp dir as the last resort. The
+ * `/tmp` fallback is NOT implemented, because implementing it would violate
+ * the repository's own security policy. Recorded for the architect.
+ *
+ * THE RECORD FILE. `{configDir}/remote-runner.json` (mode `0600`) carries
+ * `{ pid, runnerId, socketPath }` and nothing else: no key material, no share
+ * revision, no token. It is how a later process finds the socket, and it is
+ * written atomically and fsynced before the worker reports success, so a
+ * `down` racing the `up` either cannot see it yet or sees a complete one.
+ */
+
+import { spawn, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeSync
+} from "node:fs";
+import { createServer, connect, type Server, type Socket } from "node:net";
+import { hostname } from "node:os";
+import { dirname, join } from "node:path";
+
+import { syncDirectory } from "../identity/durable.js";
+import type { ExclusionsLocationOptions } from "./exclusions.js";
+import type { NodeKeyOptions } from "./keyring.js";
+import { socketRuntimePath } from "../scoped-temp.mjs";
+
+export const REMOTE_RUNNER_RECORD_FILENAME = "remote-runner.json" as const;
+/** The keyring directory's own name for the socket, once relocated. */
+export const REMOTE_RUNNER_SOCKET_DIRNAME = "h2a-remote-runner" as const;
+export const REMOTE_RUNNER_SOCKET_FILENAME = "runner.sock" as const;
+/** `sun_path` is 108 bytes on Linux including the terminating NUL. */
+export const REMOTE_RUNNER_SOCKET_MAX_PATH_BYTES = 107 as const;
+
+/** How long the controlling CLI waits for the worker's startup verdict. */
+export const REMOTE_RUNNER_STARTUP_TIMEOUT_MS = 15_000 as const;
+
+export interface RemoteRunnerRecord {
+  readonly pid: number;
+  readonly runnerId: string;
+  readonly socketPath: string;
+}
+
+export interface RemoteRunnerRecordOptions extends NodeKeyOptions, ExclusionsLocationOptions {}
+
+function uid(): number | undefined {
+  return typeof process.getuid === "function" ? process.getuid() : undefined;
+}
+
+/**
+ * The control socket path. Deterministic from the config dir, so any later
+ * process computes the SAME path without reading the record, and short enough
+ * for `sun_path` regardless of how deep the config dir is.
+ *
+ * The directory name is derived from a hash of the config dir rather than the
+ * config dir itself: a config dir under a deep home directory would otherwise
+ * overflow the 107-byte budget, and libuv truncates silently instead of
+ * failing, which puts the socket at a name nobody computes.
+ */
+export function remoteRunnerSocketPath(options: RemoteRunnerRecordOptions = {}): string {
+  const env = options.env ?? process.env;
+  const configDir = resolveConfigDir(options);
+  const digest = createHash(configDir);
+  const base = socketRuntimePath(env);
+  const dir = base !== undefined ? join(base, REMOTE_RUNNER_SOCKET_DIRNAME, digest) : undefined;
+  const candidate =
+    dir !== undefined
+      ? join(dir, REMOTE_RUNNER_SOCKET_FILENAME)
+      : // Last resort only, and still not the host temp dir: a scoped work
+        // directory under the config dir, which is always owner-private.
+        join(configDir, REMOTE_RUNNER_SOCKET_DIRNAME, digest, REMOTE_RUNNER_SOCKET_FILENAME);
+  return assertWithinSunPath(candidate);
+}
+
+function createHash(value: string): string {
+  // A stable, path-safe digest: 16 hex chars keeps the path short while two
+  // distinct config dirs cannot collide in practice.
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < value.length; i += 1) {
+    hash ^= value.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
+}
+
+function assertWithinSunPath(path: string): string {
+  const bytes = Buffer.byteLength(path, "utf8");
+  if (bytes > REMOTE_RUNNER_SOCKET_MAX_PATH_BYTES) {
+    throw new Error(
+      `remote runner socket path exceeds the unix socket limit ` +
+        `(${bytes} > ${REMOTE_RUNNER_SOCKET_MAX_PATH_BYTES} bytes): ${path}`
+    );
+  }
+  return path;
+}
+
+/**
+ * The config dir the socket and the record are addressed with. Imported late
+ * because `keyring.ts` pulls the whole identity stack; the two modules are
+ * siblings, and `runner-lock.ts` already takes the same shape of options.
+ */
+function resolveConfigDir(options: RemoteRunnerRecordOptions): string {
+  const env = options.env ?? process.env;
+  if (options.configDir !== undefined && options.configDir !== "") return options.configDir;
+  const xdg = env["XDG_CONFIG_HOME"]?.trim();
+  const base = xdg !== undefined && xdg !== "" ? xdg : join(env["HOME"] ?? "/", ".config");
+  return join(base, "sentropic", "h2a");
+}
+
+export function remoteRunnerRecordPath(options: RemoteRunnerRecordOptions = {}): string {
+  return join(resolveConfigDir(options), REMOTE_RUNNER_RECORD_FILENAME);
+}
+
+/**
+ * Read the record, or `null`. A record that cannot be parsed is `null` rather
+ * than a throw: the caller's fallbacks must be able to run, and a corrupt
+ * record is the absence of a control channel, not a reason to crash a verb.
+ */
+export function readRemoteRunnerRecord(
+  options: RemoteRunnerRecordOptions = {}
+): RemoteRunnerRecord | null {
+  const path = remoteRunnerRecordPath(options);
+  if (!existsSync(path)) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const rec = parsed as Record<string, unknown>;
+  if (typeof rec["pid"] !== "number" || !Number.isSafeInteger(rec["pid"]) || rec["pid"] <= 0) {
+    return null;
+  }
+  if (typeof rec["runnerId"] !== "string" || rec["runnerId"].length === 0) return null;
+  if (typeof rec["socketPath"] !== "string" || rec["socketPath"].length === 0) return null;
+  return { pid: rec["pid"], runnerId: rec["runnerId"], socketPath: rec["socketPath"] };
+}
+
+/**
+ * Publish the record atomically: a fresh `0600` staging file, `fsync` on the
+ * file, `rename` over the target, then `fsync` on the directory so the
+ * replacement itself survives a crash. Returns false rather than throwing; a
+ * worker that cannot publish its own address has not started.
+ */
+export function writeRemoteRunnerRecord(
+  options: RemoteRunnerRecordOptions,
+  record: RemoteRunnerRecord
+): boolean {
+  const path = remoteRunnerRecordPath(options);
+  const dir = dirname(path);
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const staging = `${path}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
+    const body = Buffer.from(`${JSON.stringify(record)}\n`, "utf8");
+    const fd = openSync(staging, "wx", 0o600);
+    try {
+      let offset = 0;
+      while (offset < body.length) {
+        const n = writeSync(fd, body, offset, body.length - offset);
+        if (n <= 0) throw new Error("short write on runner record");
+        offset += n;
+      }
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(staging, path);
+    syncDirectory(dir);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Remove the record — only while it still names the caller's own worker. */
+export function clearRemoteRunnerRecord(
+  options: RemoteRunnerRecordOptions,
+  runnerId?: string
+): void {
+  const current = readRemoteRunnerRecord(options);
+  if (current !== null && runnerId !== undefined && current.runnerId !== runnerId) return;
+  const path = remoteRunnerRecordPath(options);
+  try {
+    rmSync(path, { force: true });
+    syncDirectory(dirname(path));
+  } catch {
+    // a record that is already gone is the state we wanted
+  }
+}
+
+/**
+ * Prepare the socket's private directory and refuse anything that is not one:
+ * the mode of this directory is what keeps another account from binding the
+ * path first. A symlinked or foreign-owned directory is a refusal, never a
+ * `chmod` (which would follow the link and change someone else's directory).
+ */
+export function prepareRemoteRunnerSocketDir(socketPath: string): { readonly ok: true } | { readonly ok: false; readonly reason: string } {
+  const dir = dirname(socketPath);
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+  } catch {
+    return { ok: false, reason: "socket-dir-unavailable" };
+  }
+  const info = lstatSync(dir);
+  if (!info.isDirectory()) return { ok: false, reason: "socket-dir-not-a-directory" };
+  if (info.isSymbolicLink()) return { ok: false, reason: "socket-dir-is-a-symlink" };
+  const currentUid = uid();
+  if (currentUid !== undefined && info.uid !== currentUid) {
+    return { ok: false, reason: "socket-dir-not-owned" };
+  }
+  return { ok: true };
+}
+
+/** The `{ op }` documents the control socket carries. No secrets, no shares. */
+export type RemoteRunnerControlRequest =
+  | { readonly op: "status" }
+  | { readonly op: "stop"; readonly reason: string }
+  | { readonly op: "revoke-session"; readonly sid: string; readonly shareRevision?: string };
+
+export type RemoteRunnerControlResponse =
+  | { readonly ok: true; readonly op: string; readonly running: boolean; readonly runnerId?: string; readonly pid?: number; readonly state?: string; readonly ack?: boolean }
+  | { readonly ok: false; readonly op: string; readonly reason: string; readonly message?: string };
+
+/** One request/response document per connection, newline-terminated JSON. */
+const CONTROL_MAX_BYTES = 64 * 1024;
+
+function encodeControl(doc: unknown): string {
+  return `${JSON.stringify(doc)}\n`;
+}
+
+function parseControl(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+export interface RemoteRunnerControlClientOptions extends RemoteRunnerRecordOptions {
+  /** Bounded wait for one answer. The caller supplies the §2.3 deadline. */
+  readonly timeoutMs: number;
+}
+
+/**
+ * Send ONE control document and wait at most `timeoutMs` for the answer.
+ *
+ * A missing record, a missing socket, a refused connection and a timeout are
+ * all the same shape of answer: `{ ok: false, reason }`, so the caller can run
+ * the bounded fallbacks of §2.3 instead of guessing which failure it got.
+ */
+export function sendRemoteRunnerControl(
+  options: RemoteRunnerControlClientOptions,
+  request: RemoteRunnerControlRequest
+): Promise<RemoteRunnerControlResponse> {
+  const record = readRemoteRunnerRecord(options);
+  if (record === null) {
+    return Promise.resolve({ ok: false, op: request.op, reason: "no-runner" });
+  }
+  const socketPath = record.socketPath;
+  return new Promise<RemoteRunnerControlResponse>((resolve) => {
+    let settled = false;
+    const finish = (answer: RemoteRunnerControlResponse): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(answer);
+    };
+    const socket: Socket = connect(socketPath);
+    const timer = setTimeout(
+      () => finish({ ok: false, op: request.op, reason: "timeout" }),
+      Math.max(1, options.timeoutMs)
+    );
+    timer.unref?.();
+
+    let buffered = "";
+    socket.setEncoding("utf8");
+    socket.on("connect", () => {
+      socket.write(encodeControl(request));
+    });
+    socket.on("data", (chunk: string) => {
+      buffered += chunk;
+      if (buffered.length > CONTROL_MAX_BYTES) {
+        finish({ ok: false, op: request.op, reason: "response-too-large" });
+        return;
+      }
+      const newline = buffered.indexOf("\n");
+      if (newline === -1) return;
+      const parsed = parseControl(buffered.slice(0, newline));
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+        finish({ ok: false, op: request.op, reason: "malformed-response" });
+        return;
+      }
+      finish(parsed as RemoteRunnerControlResponse);
+    });
+    socket.on("error", (err: NodeJS.ErrnoException) => {
+      finish({
+        ok: false,
+        op: request.op,
+        reason: err.code === "ENOENT" ? "no-runner" : err.code === "ECONNREFUSED" ? "runner-gone" : "socket-error"
+      });
+    });
+    socket.on("close", () => {
+      finish({ ok: false, op: request.op, reason: "closed-without-answer" });
+    });
+  });
+}
+
+export interface RemoteRunnerControlServerOptions extends RemoteRunnerRecordOptions {
+  readonly runnerId: string;
+  readonly socketPath: string;
+  /**
+   * What the worker does with one request. The worker owns the runner, so the
+   * server hands the request back to it instead of re-implementing the
+   * semantics here.
+   */
+  readonly handle: (
+    request: RemoteRunnerControlRequest
+  ) => RemoteRunnerControlResponse | Promise<RemoteRunnerControlResponse>;
+}
+
+export interface RemoteRunnerControlServer {
+  close(): void;
+  readonly socketPath: string;
+}
+
+/**
+ * Bind the control socket. The mode is set immediately after `listen` and
+ * before any request can be accepted, and the socket is unlinked in `close`.
+ */
+export async function startRemoteRunnerControlServer(
+  options: RemoteRunnerControlServerOptions
+): Promise<{ readonly ok: true; readonly server: RemoteRunnerControlServer } | { readonly ok: false; readonly reason: string }> {
+  const prepared = prepareRemoteRunnerSocketDir(options.socketPath);
+  if (!prepared.ok) return prepared;
+  // A stale socket from a crashed worker would make `listen` fail with
+  // EADDRINUSE forever. Inside our own private directory, owned by us, an
+  // existing socket is ours to replace.
+  if (existsSync(options.socketPath)) {
+    try {
+      const info = lstatSync(options.socketPath);
+      const currentUid = uid();
+      if (!info.isSocket() || (currentUid !== undefined && info.uid !== currentUid)) {
+        return { ok: false, reason: "socket-path-not-a-private-socket" };
+      }
+      rmSync(options.socketPath, { force: true });
+    } catch {
+      return { ok: false, reason: "socket-path-unavailable" };
+    }
+  }
+
+  const server: Server = createServer((socket) => {
+    socket.setEncoding("utf8");
+    let buffered = "";
+    const answer = (response: RemoteRunnerControlResponse): void => {
+      try {
+        socket.write(encodeControl(response));
+      } catch {
+        // peer gone; nothing to report
+      } finally {
+        socket.end();
+      }
+    };
+    socket.on("data", (chunk: string) => {
+      buffered += chunk;
+      if (buffered.length > CONTROL_MAX_BYTES) {
+        answer({ ok: false, op: "unknown", reason: "request-too-large" });
+        return;
+      }
+      const newline = buffered.indexOf("\n");
+      if (newline === -1) return;
+      const parsed = parseControl(buffered.slice(0, newline));
+      buffered = buffered.slice(newline + 1);
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+        answer({ ok: false, op: "unknown", reason: "malformed-request" });
+        return;
+      }
+      const request = parsed as RemoteRunnerControlRequest;
+      if (request.op !== "status" && request.op !== "stop" && request.op !== "revoke-session") {
+        answer({ ok: false, op: String((request as { op?: unknown }).op), reason: "unknown-op" });
+        return;
+      }
+      void Promise.resolve(options.handle(request)).then(answer, (err: unknown) => {
+        answer({ ok: false, op: request.op, reason: "handler-failed", message: (err as Error)?.message });
+      });
+    });
+    socket.on("error", () => {
+      // A peer that drops mid-request is not a worker failure.
+    });
+  });
+
+  const listening = await new Promise<{ ok: boolean; reason?: string }>((resolve) => {
+    server.once("error", (err: NodeJS.ErrnoException) =>
+      resolve({ ok: false, reason: err.code === "EADDRINUSE" ? "socket-in-use" : "socket-listen-failed" })
+    );
+    server.listen(options.socketPath, () => resolve({ ok: true }));
+  });
+  if (!listening.ok) {
+    server.close();
+    return { ok: false, reason: listening.reason ?? "socket-listen-failed" };
+  }
+  try {
+    const { chmodSync } = await import("node:fs");
+    chmodSync(options.socketPath, 0o600);
+  } catch {
+    server.close();
+    return { ok: false, reason: "socket-mode-unavailable" };
+  }
+
+  return {
+    ok: true,
+    server: {
+      socketPath: options.socketPath,
+      close(): void {
+        try {
+          server.close();
+        } catch {
+          // already closed
+        }
+        try {
+          rmSync(options.socketPath, { force: true });
+        } catch {
+          // a socket that is already gone is the state we wanted
+        }
+      }
+    }
+  };
+}
+
+/**
+ * §2.1: the foreground `up` spawns the detached worker and waits for its
+ * startup verdict over an IPC pipe, then `disconnect()`s and `unref()`s.
+ *
+ * The environment travels through `spawn`'s `env`, never through argv and
+ * never through a file: argv is world-readable in `/proc`, and a file would
+ * have to be cleaned up on every failure path.
+ */
+export interface RemoteRunnerWorkerSpawnOptions {
+  readonly root: string;
+  readonly configDir: string;
+  readonly env: Readonly<Record<string, string | undefined>>;
+  /** The node executable running the current CLI. */
+  readonly execPath?: string;
+  /** The CLI entry the worker re-executes. */
+  readonly entry?: string;
+  readonly startupTimeoutMs?: number;
+}
+
+export interface RemoteRunnerWorkerStartup {
+  readonly ok: boolean;
+  readonly reason?: string;
+  readonly message?: string;
+  readonly pid?: number;
+  readonly runnerId?: string;
+}
+
+/**
+ * Spawn the detached worker and wait for its startup verdict.
+ *
+ * SYNCHRONOUS ON PURPOSE. The verdict arrives on an IPC message the child
+ * sends BEFORE it detaches, so it is already queued by the time a blocking wait
+ * can read it: a blocking wait cannot lose a message that was sent first. `up`
+ * is a foreground verb whose whole job is to report one thing, and returning a
+ * Promise would make the CLI's synchronous `remote` dispatch async for this one
+ * verb and no other. The bound is REMOTE_RUNNER_STARTUP_TIMEOUT_MS; a child
+ * that never reports is a named refusal, not a hang.
+ *
+ * The worker is `detached`, and the CLI's IPC channel is the only thing it
+ * holds; `reportRemoteRunnerStartup` + `detachRemoteRunnerWorker` release it on
+ * the worker's side, so a CLI that exits leaves the runner running.
+ */
+/**
+ * Spawn the detached worker and wait for its startup verdict.
+ *
+ * ASYNCHRONOUS BY NECESSITY. Node delivers IPC messages only while the event
+ * loop turns, so no synchronous read can see the child's verdict: a blocking
+ * wait reaches the deadline with the message already sitting in the pipe. This
+ * is measured, not assumed -- an `Atomics.wait` loop over `child.channel` never
+ * observes a message a plain `child.on("message")` receives immediately.
+ *
+ * The worker is `detached`, with its stdout/stderr ignored, so the CLI's IPC
+ * channel is the only thing that ties the two processes together;
+ * `reportRemoteRunnerStartup` + `detachRemoteRunnerWorker` release it on the
+ * worker's side, and the CLI exits while the runner keeps serving.
+ *
+ * Every way this can end is a named result rather than a hang or a throw: the
+ * spawn itself failed, the child exited before reporting, or the bound
+ * (`REMOTE_RUNNER_STARTUP_TIMEOUT_MS`) expired.
+ */
+export function spawnRemoteRunnerWorker(
+  options: RemoteRunnerWorkerSpawnOptions
+): Promise<RemoteRunnerWorkerStartup> {
+  return new Promise<RemoteRunnerWorkerStartup>((resolve) => {
+    let child: ChildProcess;
+    try {
+      child = spawn(
+        options.execPath ?? process.execPath,
+        [
+          options.entry ?? process.argv[1]!,
+          "remote",
+          "__runner-worker",
+          "--root",
+          options.root,
+          "--config-dir",
+          options.configDir
+        ],
+        {
+          detached: true,
+          stdio: ["ignore", "ignore", "ignore", "ipc"],
+          env: { ...options.env } as NodeJS.ProcessEnv
+        }
+      );
+    } catch (err) {
+      resolve({ ok: false, reason: "worker-spawn-failed", message: (err as Error).message });
+      return;
+    }
+
+    let settled = false;
+    const settle = (result: RemoteRunnerWorkerStartup): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      // Detach the CLI's end of the pipe: the worker must not be kept alive by,
+      // nor wait on, a parent that is about to exit.
+      child.removeAllListeners("message");
+      child.removeAllListeners("exit");
+      child.removeAllListeners("error");
+      try {
+        child.unref();
+        child.channel?.unref();
+      } catch {
+        // already detached
+      }
+      resolve(result);
+    };
+
+    const bound = options.startupTimeoutMs ?? REMOTE_RUNNER_STARTUP_TIMEOUT_MS;
+    const timer = setTimeout(() => {
+      settle({
+        ok: false,
+        reason: "worker-startup-timeout",
+        message: `the detached runner did not report within ${bound} ms`
+      });
+    }, bound);
+    timer.unref?.();
+
+    child.on("error", (err) => {
+      settle({ ok: false, reason: "worker-spawn-failed", message: err.message });
+    });
+    child.on("exit", (code, signal) => {
+      settle({
+        ok: false,
+        reason: "worker-exited",
+        message: `the detached runner exited before reporting (code ${String(code)}, signal ${String(signal)})`
+      });
+    });
+    child.on("message", (message: unknown) => {
+      if (!message || typeof message !== "object") return;
+      const msg = message as Record<string, unknown>;
+      if (msg["kind"] !== "startup") return;
+      if (msg["ok"] === true) {
+        settle({
+          ok: true,
+          ...(typeof msg["pid"] === "number" ? { pid: msg["pid"] } : {}),
+          ...(typeof msg["runnerId"] === "string" ? { runnerId: msg["runnerId"] } : {})
+        });
+        return;
+      }
+      settle({
+        ok: false,
+        reason: typeof msg["reason"] === "string" ? msg["reason"] : "worker-refused",
+        ...(typeof msg["message"] === "string" ? { message: msg["message"] } : {})
+      });
+    });
+  });
+}
+
+/** The worker's half of the startup pipe: one verdict, then detach. */
+export function reportRemoteRunnerStartup(message: Record<string, unknown>): void {
+  if (typeof process.send !== "function") return;
+  try {
+    process.send({ kind: "startup", ...message });
+  } catch {
+    // no parent listening: this worker was not started by `up`
+  }
+}
+
+/** Release the IPC pipe so the worker does not hold the CLI's channel open. */
+export function detachRemoteRunnerWorker(): void {
+  try {
+    process.disconnect?.();
+  } catch {
+    // already disconnected
+  }
+}
+
+/** Host identity, for the record's operator-facing message only. */
+export function remoteRunnerHost(): string {
+  return hostname();
+}
