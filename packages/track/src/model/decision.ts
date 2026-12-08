@@ -74,6 +74,16 @@ export interface Dossier {
   /** Explicit presentation metadata; absent on historical dossiers. Never inferred. */
   subject?: string
   questionId?: string // question addressed by the shared context and overall outcome
+  /**
+   * Reference diagram of the decision (rule P13). Focus requires one figure per decision dossier and
+   * resolves it by `sourceRef` in the host; the read binding projects it as the dossier's `diagram`
+   * section. Absent on historical dossiers, which are rendered as written.
+   */
+  diagram?: {
+    sourceRef: string
+    renderComponent: string
+    alt: string
+  }
   readability?: {
     ownerRequestQuote?: string
     noOwnerRequest?: boolean
@@ -188,6 +198,16 @@ export function assertStructuredDossier(
       throw new DomainError(`decision dossier qa[${index}] requires non-empty id and question`)
     }
   })
+  if (dossier.diagram !== undefined) {
+    if (
+      typeof dossier.diagram !== 'object' || dossier.diagram === null ||
+      !nonEmptyString(dossier.diagram.sourceRef) ||
+      !nonEmptyString(dossier.diagram.renderComponent) ||
+      !nonEmptyString(dossier.diagram.alt)
+    ) {
+      throw new DomainError('decision dossier diagram requires non-empty sourceRef, renderComponent, and alt')
+    }
+  }
   if (
     typeof dossier.recommendation !== 'object' || dossier.recommendation === null ||
     !nonEmptyString(dossier.recommendation.optionId) ||

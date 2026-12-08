@@ -36,6 +36,19 @@ function io(cwd: string): CliIO {
 
 const DECISION_TITLE = 'Ship track focus CLI'
 
+/**
+ * The unreadable seed carries its own figure (`diagram`, P13) so the document gate passes and the
+ * readability gate is the FIRST thing that can refuse it. Without the figure the figure gate would
+ * refuse first (the document layer runs before the readability layer) and mask the readability result.
+ */
+const UNREADABLE_DOSSIER = {
+  context: 'We need a render path',
+  diagram: { sourceRef: 'engram:diag-render-path', renderComponent: 'GanttChart', alt: 'Render path milestones' },
+  options: [{ id: 'a', title: 'Option A', summary: 'first option' }, { id: 'b', title: 'Option B', summary: 'second option' }],
+  qa: [],
+  recommendation: { optionId: 'a', rationale: 'Option A is recommended' },
+}
+
 /** Seed a `.track` log with ONE decision (kind=commitment, outcome=go) over a fixture target item. */
 function seed(readable = false): { decisionId: string } {
   const track = new Track(new EventStore(eventsPath), { by: 'human:t@t' })
@@ -45,7 +58,7 @@ function seed(readable = false): { decisionId: string } {
     title: DECISION_TITLE,
     workspace: 'ws-1',
     targets: [targetId],
-    dossier: readable ? JSON.parse(readFileSync(new URL('../../../focus/tests/readable-track.fixture.json', import.meta.url), 'utf8')) : { context: 'We need a render path', options: [{ id: 'a', title: 'Option A', summary: 'first option' }, { id: 'b', title: 'Option B', summary: 'second option' }], qa: [], recommendation: { optionId: 'a', rationale: 'Option A is recommended' } },
+    dossier: readable ? JSON.parse(readFileSync(new URL('../../../focus/tests/readable-track.fixture.json', import.meta.url), 'utf8')) : UNREADABLE_DOSSIER,
   })
   track.selectDecisionOption(decisionId, 'a')
   return { decisionId }
@@ -106,6 +119,9 @@ describe('track focus', () => {
     // v1 is selected by the ABSENCE of schemaVersion (U-19: track's dossier model carries no embedded evidence).
     expect('schemaVersion' in doc).toBe(false)
     expect(doc['title']).toBe(DECISION_TITLE)
+    // A decision dossier needs one figure (P13). The Track read binding projects no `diagram`
+    // section, so this fixture documents a reference diagram the host resolves from engram.
+    expect(doc['sections']).toContainEqual(expect.objectContaining({ kind: 'diagram', sourceRef: 'engram:diag-garden-shed' }))
     expect(validateDecisionDossierForPresentation(doc).ok).toBe(true)
     expect(readFileSync(eventsPath, 'utf8')).toBe(before)
   })

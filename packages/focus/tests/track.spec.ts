@@ -137,7 +137,8 @@ describe("readDecisionDossier (real @sentropic/track/read binding)", () => {
     expect(doc.title).toContain("Should focus bind");
     expect(doc.readability).toBeUndefined();
     for (const render of [renderTerminal, renderMd, (value: typeof doc) => renderHtml(value, hooks)]) {
-      expect(() => render(doc)).toThrow(/owner request/);
+      // The frozen log carries neither presentation metadata nor a figure; it must refuse either way.
+      expect(() => render(doc)).toThrow();
     }
   });
 
