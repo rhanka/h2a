@@ -1304,13 +1304,15 @@ test("LH-06 owner choice: CLI/MCP off, real PTY on, syntax guards, persistence, 
     const afterRepeat = readExclusions({ env: fx.env });
     assert.equal(afterRepeat.file.entries.filter((e) => e.sid === sidOne).length, 1);
 
-    // 11. Two concurrent `off` writes from separate processes preserve both
-    //     entries.
+    // 11. Two concurrent `off` writes from separate processes BOTH take
+    //     effect.
     //
     //     `off` addresses an OPT-IN, so it takes the canonical sid both
     //     processes address; a raw native name is refused by name (pinned in
-    //     the companion case above). The subject here is the shared lock: two
-    //     writers, both entries survive.
+    //     the companion case above). The subject here is the shared lock over
+    //     the store: the two writers run concurrently, so the property that
+    //     matters is that neither loses the other's work -- both opt-ins are
+    //     gone when both exit 0.
     //
     //     `off` has no `--config-dir` option: a child process reaches the same
     //     store through `XDG_CONFIG_HOME`, and `H2A_ROOT` so it addresses the
@@ -1318,10 +1320,15 @@ test("LH-06 owner choice: CLI/MCP off, real PTY on, syntax guards, persistence, 
     //     account's real config dir -- which the fixture must never touch --
     //     and its revocation would be invisible here.
     //
-    //     This case reaches step 12, which REPLACES the file wholesale once it
-    //     clears the `P-promote` entry (`clearSessionExcluded` rewrites v2 from
-    //     a snapshot). The concurrent entries are therefore read here, before
-    //     that step, where they are still the last word.
+    //     The opt-ins are SEEDED first: `off` on a sid nobody shared removes
+    //     nothing (that is the ordinary case, pinned in the companion case),
+    //     and two no-op removals would prove nothing about the lock.
+    //
+    //     This case reaches step 12, which REPLACES the exclusions file
+    //     wholesale once it clears the `P-promote` entry
+    //     (`clearSessionExcluded` rewrites v2 from a snapshot). The concurrent
+    //     outcome is therefore read here, before that step, where it is still
+    //     the last word.
     const concEnv = { ...fx.env, XDG_CONFIG_HOME: fx.configHome, H2A_ROOT: fx.root };
     const concArgv = (target) => [
       "remote",
@@ -1330,6 +1337,15 @@ test("LH-06 owner choice: CLI/MCP off, real PTY on, syntax guards, persistence, 
       "--root",
       fx.root
     ];
+    for (const target of ["h2a-conc-a", "h2a-conc-b"]) {
+      const seeded = setShareOptIn({
+        sid: nativeCatalogueSid(target),
+        hostGeneration: "gen-1",
+        incarnation: "inc-1",
+        env: concEnv
+      });
+      assert.equal(seeded.ok, true, `seed ${target}: ${JSON.stringify(seeded)}`);
+    }
     const p1 = new Promise((res) => {
       const c = spawn(process.execPath, [H2A_BIN, ...concArgv("h2a-conc-a")], { env: concEnv });
       let errText = "";
@@ -1342,25 +1358,29 @@ test("LH-06 owner choice: CLI/MCP off, real PTY on, syntax guards, persistence, 
       c.stderr.on("data", (d) => (errText += d));
       c.on("exit", (code) => res({ code, errText }));
     });
-    console.error("DIAG after", JSON.stringify(readExclusions({ env: concEnv })));
     const [r1, r2] = await Promise.all([p1, p2]);
     assert.equal(r1.code, 0, `concurrent off h2a-conc-a: ${r1.errText}`);
     assert.equal(r2.code, 0, `concurrent off h2a-conc-b: ${r2.errText}`);
-    const afterConc = readExclusions({ env: concEnv });
+    // Both writers exited 0, so BOTH opt-ins must be gone: a lost update would
+    // leave one of them shared while its `off` reported success, which is the
+    // one outcome the shared lock exists to make impossible.
+    const afterConc = readShareAllowlist({ env: concEnv });
     assert.equal(afterConc.ok, true);
     const concSids = new Set(afterConc.file.entries.map((e) => e.sid));
-    assert.ok(concSids.has(nativeCatalogueSid("h2a-conc-a")));
-    assert.ok(concSids.has(nativeCatalogueSid("h2a-conc-b")));
+    assert.equal(concSids.has(nativeCatalogueSid("h2a-conc-a")), false, "the first concurrent off must take effect");
+    assert.equal(concSids.has(nativeCatalogueSid("h2a-conc-b")), false, "the second concurrent off must take effect");
     // AND in the store this test process addresses: the two writers and this
-    // reader must agree on where the deny lives, or the fixture proves nothing.
-    const afterConcExplicit = readExclusions({ configDir: fx.explicitConfigDir, env: fx.env });
+    // reader must agree on where the opt-in lives, or the fixture proves nothing.
+    const afterConcExplicit = readShareAllowlist({ configDir: fx.explicitConfigDir, env: fx.env });
     assert.equal(afterConcExplicit.ok, true);
-    assert.ok(
+    assert.equal(
       afterConcExplicit.file.entries.some((e) => e.sid === nativeCatalogueSid("h2a-conc-a")),
+      false,
       "the concurrent writers must land in the same store this process reads"
     );
-    assert.ok(
+    assert.equal(
       afterConcExplicit.file.entries.some((e) => e.sid === nativeCatalogueSid("h2a-conc-b")),
+      false,
       "the concurrent writers must land in the same store this process reads"
     );
 
@@ -1411,9 +1431,31 @@ test("LH-06 owner choice: CLI/MCP off, real PTY on, syntax guards, persistence, 
     const badRead = readExclusions({ configDir: corruptDir, env: fx.env });
     assert.equal(badRead.ok, false);
     assert.equal(badRead.reason, "exclusion-state-unavailable");
-    const badOff = await runRemoteControlVerbAsync("off", { root: fx.root, configDir: corruptDir, env: fx.env, isInteractive: false, session: "h2a-one" });
-    assert.equal(badOff.ok, false);
-    assert.equal(badOff.reason, "exclusion-state-unavailable");
+    // `on` records an OPT-IN, and that store refuses while the exclusions it
+    // must consult are unreadable: the opt-in is only admissible for a session
+    // that is not excluded, so a corrupt exclusion state is fail-closed here.
+    // `off` is the other direction and never reads exclusions (it removes an
+    // allowlist entry), which is pinned right below rather than assumed.
+    const onSid = nativeCatalogueSid("h2a-one");
+    const badOn = await runRemoteControlVerbAsync("on", {
+      root: fx.root,
+      configDir: corruptDir,
+      env: fx.env,
+      isInteractive: true,
+      confirm: "on",
+      readNativeInventory: async () => ({
+        complete: true,
+        sessions: [makeNativeSession("h2a-one", { socketPath: join(fx.runtimeDir, "s1.sock") })]
+      }),
+      session: onSid
+    });
+    assert.equal(badOn.ok, false);
+    assert.equal(badOn.reason, "exclusion-state-unavailable");
+    // AND `off` still answers: it addresses the allowlist, so a corrupt
+    // exclusions file is not its concern and must not turn an unknown entry
+    // into a failure.
+    const offOnCorrupt = await runRemoteControlVerbAsync("off", { root: fx.root, configDir: corruptDir, env: fx.env, isInteractive: false, session: onSid });
+    assert.equal(offOnCorrupt.ok, true, "off addresses the allowlist, not exclusions");
 
     // 14. Flag off: zero exclusion writes, zero catalogue reads, help shows new syntax when enabled
     const offEnv = { ...fx.env, H2A_REMOTE_CONTROL: "0" };
