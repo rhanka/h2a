@@ -31,6 +31,7 @@ import {
 } from "../../session.js";
 
 import {
+  canonicalAddress,
   localStorePaths,
   presenceFile,
   type LocalStorePaths
@@ -692,12 +693,66 @@ export function writePresence(...args: Parameters<typeof writePresenceUnfenced>)
   return withPresenceMutation(args[0], args[1].sessionId, args[1].instance, () => writePresenceUnfenced(...args));
 }
 
+/** True when two rows name the same agent in the same workspace (canonical). */
+export function sameInstanceWorkspace(left: H2ASession, right: H2ASession): boolean {
+  const [leftId, rightId] = [left.workspace?.id, right.workspace?.id];
+  return canonicalAddress(left.instance) === canonicalAddress(right.instance) &&
+    (leftId === undefined || rightId === undefined ? leftId === rightId : canonicalAddress(leftId) === canonicalAddress(rightId));
+}
+
+export interface SupersedingWriteResult extends PresenceWriteResult {
+  readonly superseded: readonly string[];
+}
+
+/**
+ * Publish `session` and extinguish every older row for the same instance +
+ * workspace, under ONE presence lock (mutation lock only when ownership is
+ * pending, same order as `mutationLockAsync({ bothLocks: true })`).
+ * `ifCurrent` refuses instead of superseding: a guard read outside the lock
+ * cannot decide it, and recreating the row there resurrects a superseded one.
+ */
+function publishLocked(root: string, session: H2ASession, ifCurrent: boolean): SupersedingWriteResult {
+  const superseded = listPresence(root, { includeExpired: true, sweep: false })
+    .filter((row) => row.sessionId !== session.sessionId && sameInstanceWorkspace(row, session))
+    .map((row) => row.sessionId);
+  if (ifCurrent && superseded.length > 0) {
+    return { path: presenceFile(localStorePaths(root), session.sessionId), superseded };
+  }
+  const written = writePresenceUnfenced(root, session);
+  for (const sessionId of superseded) deletePresenceUnfenced(root, sessionId);
+  return { ...written, superseded };
+}
+
+export function writePresenceSuperseding(root: string, session: H2ASession): SupersedingWriteResult {
+  return withPresenceMutation(root, session.sessionId, session.instance, () => publishLocked(root, session, false));
+}
+
+export function writePresenceIfCurrent(root: string, session: H2ASession): SupersedingWriteResult {
+  return withPresenceMutation(root, session.sessionId, session.instance, () => publishLocked(root, session, true));
+}
+
 export async function writePresenceAsync(
   root: string,
   session: H2ASession,
   options?: { timeoutMs?: number; nonBlocking?: boolean; waitMs?: number; onLockAttempt?: PresenceLockAttempt }
 ): Promise<PresenceWriteResult> {
   return withPresenceMutationAsync(root, session.sessionId, session.instance, () => writePresenceUnfenced(root, session), options);
+}
+
+export async function writePresenceSupersedingAsync(
+  root: string,
+  session: H2ASession,
+  options?: { timeoutMs?: number; nonBlocking?: boolean; waitMs?: number; onLockAttempt?: PresenceLockAttempt }
+): Promise<SupersedingWriteResult> {
+  return withPresenceMutationAsync(root, session.sessionId, session.instance, () => publishLocked(root, session, false), options);
+}
+
+export async function writePresenceIfCurrentAsync(
+  root: string,
+  session: H2ASession,
+  options?: { timeoutMs?: number; nonBlocking?: boolean; waitMs?: number; onLockAttempt?: PresenceLockAttempt }
+): Promise<SupersedingWriteResult> {
+  return withPresenceMutationAsync(root, session.sessionId, session.instance, () => publishLocked(root, session, true), options);
 }
 
 export function deletePresence(...args: Parameters<typeof deletePresenceUnfenced>): ReturnType<typeof deletePresenceUnfenced> {
