@@ -10,7 +10,7 @@ import { constants, closeSync, fdatasyncSync, fsyncSync, openSync, renameSync, r
 import { join } from "node:path";
 
 import { webjobPaths } from "./webjobs-journal.js";
-import { mapExitCode, watermarkEvent } from "./webjobs-schema.js";
+import { keyEpochMs, mapExitCode, watermarkEvent } from "./webjobs-schema.js";
 import type { ExternalJobRecord, ExternalJobSource } from "./webjobs-schema.js";
 
 export const MAX_JOURNAL_RECORDS = 8_192, SOFT_JOURNAL_RECORDS = 6_144, MAX_ACTIVE_JOBS = 256;
@@ -104,7 +104,7 @@ export function compactJournal(root: string, deps: CompactDeps, fold: FoldFn): 0
   for (const record of view.records.values()) {
     /* A live job is carried by its snapshot; only a finished one retires to a tombstone. */
     if (isActive(record)) continue;
-    const keyMs = Date.parse(record.scopedKey.slice(0, 13)), endMs = Date.parse(record.effectiveEndAt ?? record.lastSeenAt);
+    const keyMs = keyEpochMs(record.scopedKey.slice(37)), endMs = Date.parse(record.effectiveEndAt ?? record.lastSeenAt);
     lines.push(tombstoneOf(record, new Date(Math.max(keyMs, endMs) + TOMBSTONE_MS).toISOString()));
   }
   /* An unexpired tombstone from an earlier pass survives this one (replay stays lossless). */

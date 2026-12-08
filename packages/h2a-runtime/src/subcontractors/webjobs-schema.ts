@@ -14,6 +14,8 @@ const BY_EXIT: Readonly<Record<number, (typeof OUTCOMES)[number]>> = { 0: "done"
 const AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/, ORDER = /^[0-9]{1,6}(\.[0-9]{1,4})?$/, BOOT_ID = /^[!-~]{1,64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 export const KEY = /^[0-9]{13}-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+/** The epoch a ticket carries; `scopedKey` is `agentUuid:key`, so its prefix is a UUID, not a time. */
+export const keyEpochMs = (key: string) => Number(key.slice(0, 13));
 const SCOPED = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}:[0-9]{13}-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const KEY_ID = /^[A-Za-z0-9._:-]{1,64}$/;
 
@@ -112,8 +114,20 @@ export function parseWebjobEvent(raw: unknown): { ok: true; event: ExternalJobEv
 }
 
 /** Every event envelope carries the job id derived from its `scopedKey`. */
-export const jobIdFor = (scopedKey: string) =>
-  `extjob:${createHash("sha256").update(scopedKey).digest("hex").slice(0, 24)}`;
+export const jobIdFor = (scopedKey: string) => `extjob:${digestHex(scopedKey).slice(0, 24)}`;
+const digestHex = (value: string) => createHash("sha256").update(value).digest("hex");
+/**
+ * A registration is the only event carrying attribution to an instance, so it is
+ * the only one that can forge it: `reporterKeyId` must be the key of
+ * `reporterUuid`, never another instance's (P0). Every registration collects its
+ * owner here, exactly as `caller()` collects the pair before signing.
+ */
+export function assertReporterKey(event: unknown, ownerOf: (agentUuid: string) => string | undefined): event is ExternalJobEventV1 {
+  if (!record(event)) return false;
+  const { event: kind, reporterUuid, reporterKeyId } = event as Record<string, unknown>;
+  if (kind !== "enqueue" && kind !== "init-start") return true;
+  return typeof reporterUuid === "string" && reporterKeyId === ownerOf(reporterUuid);
+}
 export const mapExitCode = (exitCode: number): ExternalJobOutcome | undefined =>
   int(exitCode, 0, 255) ? BY_EXIT[exitCode] ?? "incomplete" : undefined;
 /** Source-specific `end` rules (r4 §2.2(3)), for live records and tombstones alike. */
