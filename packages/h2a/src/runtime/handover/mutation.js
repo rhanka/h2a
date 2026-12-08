@@ -153,7 +153,9 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
 
   let releaseTurn;
   const turn = new Promise(resolveTurn => { releaseTurn = resolveTurn; });
-  const queueTail = (prev ?? Promise.resolve()).then(() => turn);
+  // The ticket is the predecessor's ARRIVAL, not its departure: a waiter must
+  // see its own deadline even when the holder is already running its section.
+  const queueTail = prev ? prev.then(() => turn) : Promise.resolve(turn).then(() => turn);
   // TTL hook: a future turn TTL sweeps `startedAt` here; never release a turn
   // whose critical section is still running (that would break exclusion).
   const entry = { tail: queueTail, label: entryLabel, startedAt: performance.now() };
@@ -168,6 +170,10 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
   const cleanupQueue = () => {
     if (turnReleased) return;
     turnReleased = true;
+    // Departing: drop the slot BEFORE signalling, so a caller that arrives on
+    // the same tick as the release never reads a departing turn as an active
+    // predecessor (it would wait out its whole budget behind a dead holder).
+    if (localQueues.get(path) === entry) localQueues.delete(path);
     releaseTurn();
   };
   let fd;
@@ -178,16 +184,18 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
       const waitMs = Math.max(0, deadline - performance.now());
       let timer;
       let onAbort;
+      // Bound BEFORE the handoff is awaited: a predecessor that outlives `waitMs`
+      // must refuse this caller rather than hand it the turn.
+      const waitFor = new Promise(resolveWait => {
+        timer = setTimeout(() => resolveWait(true), waitMs);
+      });
       const timedOut = await Promise.race([
         prev.then(() => false),
         ...(signal ? [new Promise(resolveWait => {
           onAbort = () => resolveWait('aborted');
           signal.addEventListener('abort', onAbort, { once: true });
         })] : []),
-        new Promise(resolveWait => {
-          timer = setTimeout(() => resolveWait(true), waitMs);
-          timer.unref?.();
-        })
+        waitFor
       ]);
       clearTimeout(timer);
       if (onAbort) signal.removeEventListener?.('abort', onAbort);
@@ -202,7 +210,14 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
       onLockAttempt?.(lockKind, 'refused');
       throw unavailable();
     }
-    const remainingSec = Math.max(bounded ? 0.001 : 0.05, remainingMs / 1000).toFixed(3);
+    // The wait above only ends on a handoff or on the local deadline. The flock
+    // child below must therefore only get what is LEFT of the deadline, or a
+    // bounded caller would wait its whole window twice.
+    // The wait phase already spent its share of the deadline: the flock child
+    // only gets what is left, so `waitMs` bounds the whole acquisition.
+    const waitBudgetMs = (nonBlocking && !bounded) || !Number.isFinite(remainingMs) ? 5000 : Math.max(1, remainingMs);
+    const remainingSec = Math.max(bounded ? 0.001 : 0.05,
+      (Number.isFinite(remainingMs) ? remainingMs : 5000) / 1000).toFixed(3);
     fd = openPrivateLockFd(path);
     const tool = resolveMutationFlock();
     const args = bounded
@@ -213,13 +228,17 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
     const result = await new Promise(resolveFlock => {
       const child = spawn(tool, args, { stdio: ['ignore', 'ignore', 'ignore', fd], env: {} });
       let settled = false;
+      // A caller that is already gone keeps no kernel wait: the catch below
+      // closes the fd and releases the turn.
+      const onAbort = () => child.kill('SIGKILL');
       const finish = res => {
         if (settled) return;
         settled = true;
         clearTimeout(killTimer);
+        signal?.removeEventListener?.('abort', onAbort);
         resolveFlock(res);
       };
-      const killBudget = nonBlocking && !bounded ? 5000 : Math.ceil(Math.max(bounded ? 1 : 50, remainingMs)) + 250;
+      const killBudget = Math.ceil(waitBudgetMs) + 250;
       const killTimer = setTimeout(() => {
         try { child.kill('SIGKILL'); } catch { /* ignore */ }
         finish({ status: null, signal: 'SIGKILL', error: new Error('flock_watchdog_timeout') });
@@ -227,6 +246,9 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
       killTimer.unref?.();
       child.once('error', error => finish({ status: null, signal: null, error }));
       child.once('exit', (status, signal) => finish({ status, signal, error: undefined }));
+      // Registered late: the wait phase returned, so the caller is still here.
+      if (signal?.aborted) onAbort();
+      else signal?.addEventListener?.('abort', onAbort, { once: true });
     });
     // An abort during the flock wait must not enter the section: the catch
     // closes the fd and releases the turn.
@@ -235,7 +257,8 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
       // A refused or timed-out flock leaves the file untouched: report it, so a
       // caller that asked for `nonBlocking` can tell contention from "no work".
       onLockAttempt?.(lockKind, 'refused');
-      throw new MutationLockUnavailableError({ ...result, source: 'kernel-flock' });
+      throw new MutationLockUnavailableError({ ...result, source: 'kernel-flock',
+        holder: entryLabel, holderAgeMs: Math.max(0, Math.round(performance.now() - entry.startedAt)) });
     }
     onLockAttempt?.(lockKind, 'taken');
     const acquiredFd = fd;
@@ -440,13 +463,14 @@ export async function withPresenceMutationAsync(root, sessionId, instance, fn, o
   const observed = forward
     ? { onLockAttempt: (lock, outcome) => forward(lock, outcome) }
     : {};
+  const forwarded = { timeoutMs: options.timeoutMs, nonBlocking: options.nonBlocking, waitMs: options.waitMs, label: options.label, signal: options.signal };
   const lockOpts = dual
-    ? { ...observed, timeoutMs: options.timeoutMs, nonBlocking: options.nonBlocking, waitMs: options.waitMs, bothLocks: true }
-    : { ...observed, timeoutMs: options.timeoutMs, nonBlocking: options.nonBlocking, waitMs: options.waitMs, lockFile: '.presence.lock' };
+    ? { ...observed, ...forwarded, bothLocks: true }
+    : { ...observed, ...forwarded, lockFile: '.presence.lock' };
   const result = await mutationLockAsync(directory, () => runPresenceCritical(root, directory, sessionId, instance, fn, dual), lockOpts);
   if (result === NEED_DUAL_RETRY) {
     return mutationLockAsync(directory, () => runPresenceCritical(root, directory, sessionId, instance, fn, true), {
-      ...observed, timeoutMs: options.timeoutMs, nonBlocking: options.nonBlocking, waitMs: options.waitMs, bothLocks: true
+      ...observed, ...forwarded, bothLocks: true
     });
   }
   return result;

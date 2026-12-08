@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { digest } from './wire.js';
 import { readState, publishState, replaceState } from './state.js';
 import { ownerLiveness, currentIdentity } from './admission.js';
+import { MutationLockUnavailableError } from './mutation.js';
 
 function isTerminalResult(result) {
   return ['started', 'stopped', 'not-started'].includes(result?.state) ||
@@ -13,11 +14,14 @@ function isTerminalResult(result) {
 }
 
 // Bookkeeping after the spawn must never become a refusal: the lane exists.
-// A mutation-lock failure there returns the proven lane with a warning.
-function warned(terminal, spawned) {
+// The warning carries the real cause: the lock code only for a genuine lock
+// refusal, otherwise the error's own code (or a distinct bookkeeping code).
+function warned(terminal, spawned, error) {
   if (!spawned) return null;
-  return { ...terminal, childProcessIdentity: spawned,
-    bookkeepingWarning: { code: 'mutation_lock_unavailable' } };
+  const locked = error instanceof MutationLockUnavailableError || error?.code === 'mutation_lock_unavailable';
+  const code = locked ? 'mutation_lock_unavailable'
+    : typeof error?.code === 'string' && error.code ? error.code : 'launch_bookkeeping_failed';
+  return { ...terminal, childProcessIdentity: spawned, bookkeepingWarning: { code } };
 }
 
 // The launcher child is the delegated executor of both launch admissions.
@@ -81,13 +85,15 @@ export class LaunchJournal {
     // lock failure here cannot hide a child that already runs.
     const onSpawn = childProcessIdentity => {
       spawned = childProcessIdentity;
-      return this.registry.withLock(() => {
-        const old = readState(reserved.path, 'launchMemo');
-        const updated = { ...old.value, childProcessIdentity };
-        replaceState(reserved.path, updated, 'launchMemo', old);
-        this.registry.recordLaunchMemo(reserved.path, updated);
-        this.registry.bump();
-      });
+      try {
+        return this.registry.withLock(() => {
+          const old = readState(reserved.path, 'launchMemo');
+          const updated = { ...old.value, childProcessIdentity };
+          replaceState(reserved.path, updated, 'launchMemo', old);
+          this.registry.recordLaunchMemo(reserved.path, updated);
+          this.registry.bump();
+        });
+      } catch { return undefined; } // Best effort: finish records the in-memory identity.
     };
     const finish = result => {
       const terminal = result && typeof result === 'object' ? result : { state: 'unknown', retrySafe: false };
@@ -106,15 +112,19 @@ export class LaunchJournal {
           return terminal;
         });
       } catch (error) {
-        const warnedTerminal = warned(terminal, spawned);
+        const warnedTerminal = warned(terminal, spawned, error);
         if (warnedTerminal) return warnedTerminal;
         throw error;
       }
     };
-    const fail = error => finish({ state: 'unknown', launchId: reserved.memo.launchId, retrySafe: false, error: String(error) });
+    // The launch already spawned: whatever fails later, the caller must see
+    // the lane and never an `unknown` that invites a second writer.
+    const fail = error => spawned
+      ? warned({ state: 'started', launchId: reserved.memo.launchId, retrySafe: false }, spawned, error)
+      : { state: 'unknown', launchId: reserved.memo.launchId, retrySafe: false, error: String(error) };
     let result;
     try { result = execute({ ...request, launchAuthority: { token: reserved.secret, launchId: reserved.memo.launchId, onSpawn } }); }
-    catch (error) { return fail(error); }
+    catch (error) { return finish(fail(error)); }
     // A failure AFTER the final memo is persisted must never replace its
     // proven result with UNKNOWN. Reconciliation closes the remaining ledger.
     return result?.then ? result.then(finish, fail) : finish(result);
@@ -193,15 +203,18 @@ export class LaunchJournal {
         });
       } catch (error) {
         if (persistedTerminal) return terminal;
-        const warnedTerminal = warned(terminal, spawned);
+        const warnedTerminal = warned(terminal, spawned, error);
         if (warnedTerminal) return warnedTerminal;
         throw error;
       }
     };
-    const fail = error => finish({ state: 'unknown', launchId: reserved.memo.launchId, retrySafe: false, error: String(error) });
+    // Same rule as the sync variant: a proven spawn outranks any later failure.
+    const fail = error => spawned
+      ? warned({ state: 'started', launchId: reserved.memo.launchId, retrySafe: false }, spawned, error)
+      : { state: 'unknown', launchId: reserved.memo.launchId, retrySafe: false, error: String(error) };
     let result;
     try { result = await execute({ ...request, launchAuthority: { token: reserved.secret, launchId: reserved.memo.launchId, onSpawn } }); }
-    catch (error) { return fail(error); }
+    catch (error) { return finish(fail(error)); }
     return finish(result);
   }
   reconcile(request) {
