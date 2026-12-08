@@ -46,6 +46,11 @@ export interface CliUpRunnerOptions {
   readonly scope?: string;
   /** Injected by tests: the native host the bridge talks to. */
   readonly bridge?: Omit<TerminalBridgeOptions, "catalogue" | "input">;
+  /**
+   * The CLI entry the detached worker re-executes. Resolved from this module
+   * when absent; never `process.argv[1]` (in a test that is the test file).
+   */
+  readonly runnerWorkerEntry?: string;
 }
 
 let active: {
@@ -210,7 +215,10 @@ export async function startRemoteUpInProcess(
   const spawned = await spawnRemoteRunnerWorker({
     root: options.root,
     configDir,
-    env: options.env
+    env: options.env,
+    ...(options.runnerWorkerEntry !== undefined
+      ? { entry: options.runnerWorkerEntry }
+      : {})
   });
   if (!spawned.ok) {
     const reason = spawned.reason ?? "worker-refused";

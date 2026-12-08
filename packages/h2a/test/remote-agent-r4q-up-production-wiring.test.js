@@ -2,8 +2,37 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { runCli } from "../dist/cli.js";
+import {
+  killRunnerWorkerProcessGroup,
+  readRemoteRunnerRecord
+} from "../dist/runtime/remote-agent/runner-control.js";
+
+// The CLI this suite spawns, named EXPLICITLY. `spawnRemoteRunnerWorker` used to
+// re-execute `process.argv[1]`, which here is THIS FILE: every worker re-ran the
+// suite, which spawned another worker, and the lane filled with detached
+// processes nobody reaped.
+const RUNNER_WORKER_ENTRY = fileURLToPath(new URL("../dist/bin-heavy.js", import.meta.url));
+
+/**
+ * Reap the worker this `up` started, INCLUDING its group.
+ *
+ * `detached: true` gives the worker its own process group, so neither a
+ * `SIGTERM` to this process nor `kill(pid)` of a child we no longer track
+ * reaches it. The published record is the only handle, and `kill(-pid)` is the
+ * only kill that reaches the group.
+ */
+function reapRunnerWorker(fx) {
+  const record = readRemoteRunnerRecord({
+    root: fx.root,
+    configDir: fx.configDir,
+    env: fx.env
+  });
+  if (record === null) return;
+  killRunnerWorkerProcessGroup(record.pid);
+}
 
 // REVUE DELTA PR #691, B.1, kept as a regression guard and UPDATED by RULING
 // H2A-RA §1. `cli.ts` used to pass no connector, no contract and no catalogue to
@@ -54,16 +83,42 @@ function fixture() {
   for (const dir of [root, configHome, join(base, "home")]) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
+  // A SHORT runtime root, the way production has one: `sun_path` is 108 bytes
+  // including the NUL, and the control socket spends most of that budget on the
+  // base before the product adds its own directory. `$XDG_RUNTIME_DIR` when it
+  // is short enough, `/dev/shm` otherwise -- never `/tmp`, which this repository
+  // forbids in product code (`NO_HOST_TEMP_POLICY`).
+  let runtimeDir;
+  for (const candidate of [process.env.XDG_RUNTIME_DIR, "/dev/shm"]) {
+    if (typeof candidate !== "string" || !candidate.startsWith("/")) continue;
+    if (candidate.length > 30) continue;
+    const dir = join(candidate, `h2a-r4q-${process.pid}-${Date.now().toString(36)}`);
+    try {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      runtimeDir = dir;
+      break;
+    } catch {
+      // not writable here: try the next candidate
+    }
+  }
+  assert.ok(runtimeDir !== undefined, "Supply a writable short XDG_RUNTIME_DIR");
   const out = [];
   const err = [];
   return {
     base,
     root,
+    runtimeDir,
+    configDir: join(configHome, "sentropic", "h2a"),
     env: {
       PATH: process.env.PATH ?? "/usr/bin:/bin",
       HOME: join(base, "home"),
       TMPDIR: process.env.TMPDIR,
       XDG_CONFIG_HOME: configHome,
+      // The worker binds its control socket under `socketRuntimePath(env)`,
+      // which reads XDG_RUNTIME_DIR from THIS env -- not from the process env it
+      // was started with. Without it the socket lands in `/run/user/<uid>`,
+      // which the sandbox mounts read-only, and `up` refuses before serving.
+      XDG_RUNTIME_DIR: runtimeDir,
       H2A_ROOT: root,
       H2A_REMOTE_CONTROL: "1",
       H2A_REMOTE_SHARE_MODE: "opt-in",
@@ -87,7 +142,11 @@ test("B.1 the production `h2a remote up` supplies every piece, so no refusal nam
   try {
     const code = await asTerminal(() =>
       runCli(["remote", "up", "--root", fx.root, "--confirm", "up"], fx.streams, {
-        env: fx.env
+        env: fx.env,
+        // The worker re-executes THIS entry. Left to itself it would re-execute
+        // `process.argv[1]`, which in this process is the test file: one worker
+        // per generation, each one re-running this suite.
+        runnerWorkerEntry: RUNNER_WORKER_ENTRY
       })
     );
     const message = fx.read();
@@ -116,6 +175,7 @@ test("B.1 the production `h2a remote up` supplies every piece, so no refusal nam
     assert.match(message, /requires-enrolment|requires-node-key/, `got: ${message}`);
     assert.equal(code, 1, `a refusal exits 1; got ${code} for: ${message}`);
   } finally {
+    reapRunnerWorker(fx);
     fx.dispose();
   }
 });

@@ -2,9 +2,29 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { runCli, runRemoteSessionVerb } from "../dist/cli.js";
 import { generateNodeKey } from "../dist/runtime/remote-agent/index.js";
+import {
+  killRunnerWorkerProcessGroup,
+  readRemoteRunnerRecord
+} from "../dist/runtime/remote-agent/runner-control.js";
+
+// The CLI this suite spawns, named EXPLICITLY: `process.argv[1]` in this process
+// is the test file, so an inherited entry would make every worker re-run it.
+const RUNNER_WORKER_ENTRY = fileURLToPath(new URL("../dist/bin-heavy.js", import.meta.url));
+
+/** Reap the worker an `up` started, group first: `detached` means its own group. */
+function reapRunnerWorker(fx) {
+  const record = readRemoteRunnerRecord({
+    root: fx.root,
+    configDir: fx.configDir,
+    env: fx.env
+  });
+  if (record === null) return;
+  killRunnerWorkerProcessGroup(record.pid);
+}
 
 // RULING H2A-RA §1: "`cli.ts` must pass `{ root, configDir, env }` to every
 // `remote` verb. When `CliUpRunnerOptions` omits test doubles,
@@ -52,6 +72,25 @@ function fixture() {
   for (const dir of [root, configHome, home]) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
+  // A SHORT runtime root for the worker's control socket: `sun_path` is 108
+  // bytes including the NUL, and the socket is bound under
+  // `socketRuntimePath(env)`, which reads XDG_RUNTIME_DIR from THIS env. Without
+  // it the base is `/run/user/<uid>`, read-only under the test sandbox, and `up`
+  // refuses `socket-dir-unavailable` before serving. Never `/tmp`.
+  let runtimeDir;
+  for (const candidate of [process.env.XDG_RUNTIME_DIR, "/dev/shm"]) {
+    if (typeof candidate !== "string" || !candidate.startsWith("/")) continue;
+    if (candidate.length > 30) continue;
+    const dir = join(candidate, `h2a-r4s-${process.pid}-${Date.now().toString(36)}`);
+    try {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      runtimeDir = dir;
+      break;
+    } catch {
+      // not writable here: try the next candidate
+    }
+  }
+  assert.ok(runtimeDir !== undefined, "Supply a writable short XDG_RUNTIME_DIR");
   const out = [];
   const err = [];
   return {
@@ -59,12 +98,14 @@ function fixture() {
     root,
     configHome,
     home,
+    runtimeDir,
     configDir: join(configHome, "sentropic", "h2a"),
     env: {
       PATH: process.env.PATH ?? "/usr/bin:/bin",
       HOME: home,
       TMPDIR: process.env.TMPDIR,
       XDG_CONFIG_HOME: configHome,
+      XDG_RUNTIME_DIR: runtimeDir,
       H2A_ROOT: root,
       H2A_REMOTE_CONTROL: "1",
       H2A_REMOTE_SHARE_MODE: "opt-in",
@@ -87,7 +128,12 @@ test("r4s: `up` no longer refuses for a piece the tree now ships", async () => {
   const fx = fixture();
   try {
     const code = await asTerminal(() =>
-      runCli(["remote", "up", "--root", fx.root, "--confirm", "up"], fx.streams, { env: fx.env })
+      runCli(["remote", "up", "--root", fx.root, "--confirm", "up"], fx.streams, {
+        env: fx.env,
+        // The worker re-executes THIS entry. `process.argv[1]` here is the test
+        // file, so an inherited entry re-runs this suite from inside each worker.
+        runnerWorkerEntry: RUNNER_WORKER_ENTRY
+      })
     );
     const message = fx.read();
     assert.ok(
@@ -103,6 +149,7 @@ test("r4s: `up` no longer refuses for a piece the tree now ships", async () => {
     assert.match(message, /requires-enrolment|requires-node-key/, `got: ${message}`);
     assert.equal(code, 1, `a refusal exits 1; got ${code}`);
   } finally {
+    reapRunnerWorker(fx);
     fx.dispose();
   }
 });
@@ -117,7 +164,12 @@ test("r4s: `up` reads the keyring from the config dir the CLI was given, not fro
     assert.ok(existsSync(join(fx.configDir, "remote")), "the fixture keyring must exist");
 
     const code = await asTerminal(() =>
-      runCli(["remote", "up", "--root", fx.root, "--confirm", "up"], fx.streams, { env: fx.env })
+      runCli(["remote", "up", "--root", fx.root, "--confirm", "up"], fx.streams, {
+        env: fx.env,
+        // The worker re-executes THIS entry. `process.argv[1]` here is the test
+        // file, so an inherited entry re-runs this suite from inside each worker.
+        runnerWorkerEntry: RUNNER_WORKER_ENTRY
+      })
     );
     const message = fx.read();
     // The node key IS present in the CLI's config dir, so `up` must get past
@@ -133,6 +185,7 @@ test("r4s: `up` reads the keyring from the config dir the CLI was given, not fro
     );
     assert.ok(code === 0 || code === 1, `up returned ${code}: ${message}`);
   } finally {
+    reapRunnerWorker(fx);
     fx.dispose();
   }
 });
