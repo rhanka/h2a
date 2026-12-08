@@ -3,20 +3,20 @@
  * capacity gate in front of the append (DELTA r2 §3.3, r3 §2.2/§5.2, r4 §2.2).
  * The read side lives in `webjobs-fold.ts`.
  */
-import { appendLine, createJournal, mutationEvent, readJournal, recoverTail, registerHash, scopedKeyFor, syncAll,
-  withJournalLock } from "./webjobs-journal.js";
+import { appendLine, createJournal, readJournal, recoverTail, syncAll, withJournalLock } from "./webjobs-journal.js";
 import { admitWrite, compactJournal, lineBytes, replayTombstone } from "./webjobs-compact.js";
 import type { CompactDeps } from "./webjobs-compact.js";
-import { foldWebjobs, isActive, keyInWindow } from "./webjobs-fold.js";
+import { foldWebjobs, keyInWindow, mutationEvent, registerHash, scopedKeyFor } from "./webjobs-fold.js";
 import type { FoldOptions, ProjectionSnapshot } from "./webjobs-fold.js";
-import { assertReporterKey, jobIdFor, mapExitCode, serializeStale, serializeWebjobEvent } from "./webjobs-schema.js";
-import type { ExternalJobRecord, ExternalJobState, WebjobCode, WebjobMutation } from "./webjobs-schema.js";
+import { assertReporterKey, isActive, isOutcome, jobIdFor, mapExitCode, serializeWebjobEvent } from "./webjobs-schema.js";
+import type { ExternalJobRecord, ExternalJobSource, ExternalJobState, StaleReason, WebjobCode,
+  WebjobMutation } from "./webjobs-schema.js";
 
 export * from "./webjobs-schema.js";
 export * from "./webjobs-compact.js";
 export * from "./webjobs-fold.js";
-export { appendLine, createJournal, mutationEvent, parseJournal, readJournal, recoverTail, registerHash, scopedKeyFor,
-  syncAll, webjobPaths, withJournalLock } from "./webjobs-journal.js";
+export { appendLine, createJournal, parseJournal, readJournal, recoverTail, syncAll, webjobPaths,
+  withJournalLock } from "./webjobs-journal.js";
 
 export interface WebjobResult { code: WebjobCode; jobId?: string; state?: ExternalJobState; deduped?: boolean }
 
@@ -115,3 +115,18 @@ function commitLocked(root: string, mutation: WebjobMutation, deps: FoldOptions)
 }
 
 export type { ProjectionSnapshot };
+
+export function validateEndFlags(input: { source: ExternalJobSource; exitCode?: number; outcome?: unknown }): 0 | 64 {
+  const mapped = input.exitCode === undefined ? undefined : mapExitCode(input.exitCode);
+  if (input.exitCode !== undefined && mapped === undefined) return 64;
+  if (input.outcome !== undefined && !isOutcome(input.outcome)) return 64;
+  if (mapped !== undefined && input.outcome !== undefined && mapped !== input.outcome) return 64;
+  if (input.source === "web-queue") return mapped === undefined ? 64 : 0;
+  return mapped === undefined && input.outcome === undefined ? 64 : 0;
+}
+
+/** Serialize the absorbing `stale` line the writer persists before returning `65` (r3 §2.2 Step 2). */
+export function serializeStale(record: { scopedKey: string; jobId: string }, reason: StaleReason, at: string, effectiveEndAt: string): string | undefined {
+  const serialized = serializeWebjobEvent({ v: 1, event: "stale", scopedKey: record.scopedKey, jobId: record.jobId, at, effectiveEndAt, reason });
+  return serialized.ok ? serialized.line : undefined;
+}

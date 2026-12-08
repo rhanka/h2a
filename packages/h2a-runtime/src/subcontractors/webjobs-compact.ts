@@ -10,20 +10,16 @@ import { constants, closeSync, fdatasyncSync, fsyncSync, openSync, renameSync, r
 import { join } from "node:path";
 
 import { webjobPaths } from "./webjobs-journal.js";
-import { keyEpochMs, mapExitCode, watermarkEvent } from "./webjobs-schema.js";
-import type { ExternalJobRecord, ExternalJobSource } from "./webjobs-schema.js";
+import { isActive, keyEpochMs, mapExitCode, watermarkEvent } from "./webjobs-schema.js";
+import type { ExternalJobRecord, TombstoneEvent } from "./webjobs-schema.js";
 
 export const MAX_JOURNAL_RECORDS = 8_192, SOFT_JOURNAL_RECORDS = 6_144, MAX_ACTIVE_JOBS = 256;
 export const MAX_JOURNAL_BYTES = 12 * 1_048_576, PER_JOB_TERMINAL_RESERVE_BYTES = 512;
 export const TOMBSTONE_MS = 24 * 3_600_000 + 5 * 60_000;
 const SOFT_BYTES = 9 * 1_048_576;
 
-export interface Tombstone {
-  v: 1; event: "tombstone"; scopedKey: string; jobId: string; source: ExternalJobSource;
-  reporterUuid: string; authScope: string; regHash: string; lastSeq: number;
-  state: ExternalJobRecord["state"]; outcome?: string; exitCode?: number; expiresAt: string;
-}
-const isActive = (record: ExternalJobRecord) => record.state === "queued" || record.state === "running";
+/** One shape for a tombstone, taken from the schema's own event union (no second copy). */
+export type Tombstone = TombstoneEvent;
 export const lineBytes = (value: unknown) => Buffer.byteLength(`${JSON.stringify(value)}\n`, "utf8");
 
 /** Compacted projection of one record; timestamps are already resolved by the fold. */
@@ -32,7 +28,8 @@ export const snapshotOf = (record: ExternalJobRecord) => ({ v: 1, event: "snapsh
 export const tombstoneOf = (record: ExternalJobRecord, expiresAt: string): Tombstone => ({
   v: 1, event: "tombstone", scopedKey: record.scopedKey, jobId: record.jobId, source: record.source,
   reporterUuid: record.reporterUuid, authScope: record.authScope, regHash: record.regHash, lastSeq: record.lastSeq,
-  state: record.state, ...(record.outcome === undefined ? {} : { outcome: record.outcome }),
+  /* Only a terminal record retires: compaction skips every live one first. */
+  state: record.state as Tombstone["state"], ...(record.outcome === undefined ? {} : { outcome: record.outcome }),
   ...(record.exitCode === undefined ? {} : { exitCode: record.exitCode }), expiresAt,
 });
 
