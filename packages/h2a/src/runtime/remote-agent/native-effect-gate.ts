@@ -54,6 +54,31 @@ export type NativeEffectGateRefusal =
   | ShareGateFailureReason;
 
 /**
+ * Build the gate for a runner from its own store locations, taking the
+ * authenticated identity from the durable record the runner itself published.
+ *
+ * This is what the native host wires into the terminal bridge: the identity is
+ * read once from the record `ready` published, so the boundary never holds a
+ * copy that a later generation could leave stale — the record is re-read on
+ * every check, and a generation change invalidates the identity here too.
+ * Call it after `ready`; before that there is no identity and the gate denies.
+ */
+export function createRunnerEffectGate(
+  options: RunnerAuthorityStoreOptions & { readonly root: string }
+): RunnerAuthorityCheck {
+  const read = readRunnerAuthority(options);
+  const identity =
+    read.state === "valid"
+      ? {
+          brokerGeneration: read.record.brokerGeneration,
+          bootId: read.record.bootId,
+          trunkId: read.record.trunkId
+        }
+      : undefined;
+  return createNativeEffectGate({ ...options, ...(identity !== undefined ? { identity } : {}) });
+}
+
+/**
  * Build the `RunnerAuthorityCheck` the terminal input asks in the same
  * synchronous turn as the PTY dispatch.
  */

@@ -506,6 +506,7 @@ export {
 } from "./runner-authority-store.js";
 export {
   createNativeEffectGate,
+  createRunnerEffectGate,
   type NativeEffectGateOptions,
   type NativeEffectGateRefusal
 } from "./native-effect-gate.js";
