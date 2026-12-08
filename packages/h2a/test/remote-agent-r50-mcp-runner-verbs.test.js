@@ -289,17 +289,19 @@ test("r50 D2: h2a_remote_off revokes the session on the runner", async () => {
     // this change there was no `runnerRevoke` field at all -- the tool removed
     // the durable entry and let the worker keep publishing the session.
     //
-    // The worker's answer is `acked: true`, which is the socket's word, not the
-    // durable ack: `revokeSessionShare` waits for an acknowledgement file from a
-    // `createShareRevocationController`, and NO production runner starts one
-    // (measured: the signal is written, `revoke-agents/default.json` never
-    // appears). So the durable half reports `committed-cleanup-unconfirmed`
-    // for every live worker, and asserting otherwise here would be asserting a
-    // property this branch does not have and did not change.
+    // The worker's answer is `acked: true`, and it is now the DURABLE ack as
+    // well: the runner starts a `createShareRevocationController` over its
+    // bridge (`up-runner.ts`, `terminalBridge`), so the signal is answered
+    // instead of merely written. Measured before that wiring: the signal
+    // appeared and `revoke-agents/default.json` never did, so every `off`
+    // against a live worker said `committed-cleanup-unconfirmed` and the latch
+    // protected it. With the controller running the cleanup IS confirmed, and
+    // asserting the unconfirmed outcome here would now be asserting a
+    // regression.
     assert.ok(result.runnerRevoke !== undefined, "off must tell the runner, and report its answer");
     assert.equal(result.runnerRevoke.acked, true, JSON.stringify(result.runnerRevoke));
     assert.equal(result.runnerRevoke.stoppedRunner, false, "an ack is not a stop");
-    assert.equal(result.enforcement, "committed-cleanup-unconfirmed", JSON.stringify(result));
+    assert.equal(result.enforcement, "committed", JSON.stringify(result));
   } finally {
     reapWorker(fx, started);
     fx.dispose();

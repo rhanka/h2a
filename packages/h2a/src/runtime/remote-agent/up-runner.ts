@@ -21,6 +21,8 @@ import type { QualifiedNativeClockOptions } from "./qualified-native-clock.js";
 import type { RunnerAuthorityCheck } from "./runner-authority.js";
 import { readRemoteControlKillFlag } from "./service.js";
 import { revokeAllShareOptIns, type ShareRevokeAllResult } from "./share-allowlist.js";
+import { createShareRevocationController, type ShareRevocationController } from "./share-revocation.js";
+import type { TerminalBridge } from "./terminal-bridge.js";
 import {
   TrunkClient,
   readLinkStatusFile,
@@ -300,6 +302,18 @@ export interface RemoteUpRunnerOptions extends ExclusionsLocationOptions {
    * means the production sources; a test injects its own readings.
    */
   readonly qualifiedClockSources?: QualifiedNativeClockOptions;
+  /**
+   * The terminal bridge serving this runner, when the caller wired one.
+   *
+   * `h2a remote off` typed in another terminal removes the opt-in and then
+   * WAITS for this agent to acknowledge the local closure; nothing answered,
+   * because nothing here listened. With the bridge handed over, this runner
+   * starts the acknowledgement controller over the same store: the removal is
+   * announced, the channels of that `sid` are closed, and the caller sees
+   * `committed` instead of a workstation latched closed for a cleanup nobody
+   * confirmed.
+   */
+  readonly terminalBridge?: Pick<TerminalBridge, "revokeLocal" | "openChannels" | "servedSids">;
 }
 
 export interface RemoteUpRunnerStatus {
@@ -343,6 +357,37 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
   let lock: RunnerLockHandle | null = null;
   let revokedOnStart = 0;
   let runnerIncarnation: string | null = null;
+  let ackController: ShareRevocationController | null = null;
+  /**
+   * Who the acknowledgement controller must close and report: the bridge owns
+   * the channels, so it is asked for the `sid`'s open channels BEFORE the
+   * closure record is written and told about each one afterwards.
+   */
+  function startAckController(): void {
+    const bridge = options.terminalBridge;
+    if (bridge === undefined || ackController !== null) return;
+    ackController = createShareRevocationController({
+      root: options.root,
+      ...(options.now !== undefined ? { now: options.now } : {}),
+      // A host-side lease release is not observable through the bridge; the
+      // native host re-reads the runner authority per effect, which is the
+      // revocation that actually fences a PTY effect.
+      onLeaseRelease: () => undefined,
+      onTermChannelClose: () => undefined,
+      onCatalogueRemove: () => undefined,
+      onTermClosed: () => undefined,
+      getTermChannels: (sid: string) => bridge.openChannels(sid),
+      // What this agent serves is what it has open. A signal that names no sid
+      // closes every channel the bridge still holds.
+      getServedSids: () => bridge.servedSids()
+    });
+    ackController.start();
+  }
+
+  function stopAckController(): void {
+    ackController?.stop();
+    ackController = null;
+  }
 
   function status(): RemoteUpRunnerStatus {
     const file: TrunkLinkStatus | undefined =
@@ -455,10 +500,16 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
       runnerIncarnation = null;
       return { ok: false, ...(res.reason !== undefined ? { reason: res.reason } : {}) };
     }
+    // The link is up, so the acknowledgment controller can now watch for the
+    // `off` another terminal types: without it nothing here ever answers the
+    // cleanup acknowledgement, and every `off` against a live worker latches
+    // the workstation closed.
+    startAckController();
     return { ok: true };
   }
 
   function stop(reason = "stopped"): RemoteUpRunnerStatus {
+    stopAckController();
     if (client !== null) {
       client.stop(reason);
     }

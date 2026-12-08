@@ -68,6 +68,11 @@ export interface RemoteUpNativeEffectsOptions extends RunnerAuthorityStoreOption
 export interface RemoteUpNativeEffects {
   /** The consumer `up` hands to the trunk client. */
   readonly terminalConsumer: TrunkTerminalConsumer;
+  /**
+   * The same bridge, as a bridge: the runner asks it which channels a `sid`
+   * has open so the acknowledgment record of an `off` names them.
+   */
+  readonly bridge: TerminalBridge;
   /** The check `up` hands to the runner, so both sides share one object. */
   readonly runnerAuthority: RunnerAuthorityCheck;
   /**
@@ -171,6 +176,7 @@ export function createRemoteUpNativeEffects(
 
   return {
     terminalConsumer: bridge,
+    bridge,
     runnerAuthority: gate,
     deadlineClock,
     dispose() {
