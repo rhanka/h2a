@@ -50,16 +50,20 @@ test('should reconcile token-bound existing launch.json without a second spawn o
  const f=fixture();
  try {
   const request={name:'worker',workspace:f.directory,prompt:'brief'};let token,spawns=0;
-  const result=await f.journal.launch(request,async enriched=>{spawns++;token=enriched.launchAuthority.token;throw new Error('spawn ACK lost');});
-  assert.equal(result.state,'unknown');assert.equal(f.ledger.drain().complete,false);
+  const result=await f.journal.launch(request,async enriched=>{spawns++;token=enriched.launchAuthority.token;enriched.launchAuthority.onSpawn(identity);throw new Error('spawn ACK lost');});
+  // The child spawned before the ACK was lost: the lane is started, and only
+  // the post-spawn bookkeeping is flagged as incomplete.
+  assert.equal(result.state,'started');assert.equal(result.bookkeepingIncomplete,true);
+  assert.equal(f.ledger.drain().complete,false);
   const receipt=join(f.directory,'.h2a','runs','worker','launch.json');fs.mkdirSync(join(receipt,'..'),{recursive:true});
   fs.writeFileSync(receipt,JSON.stringify({token:'foreign',state:'started',ownership:{}}));
-  assert.equal(f.journal.reconcile(request).state,'unknown');
+  assert.equal(f.journal.reconcile(request).state,'started');
   fs.writeFileSync(receipt,JSON.stringify({token,state:'started',ownership:{host:'native',sessions:[]}}));
   const recovered=f.journal.reconcile(request);
-  assert.equal(recovered.state,'unknown'); // started alone is not a brief-delivery receipt.
+  assert.equal(recovered.state,'started'); // started alone is not a brief-delivery receipt.
+  assert.equal(recovered.bookkeepingIncomplete,true);
   assert.equal(f.journal.memos()[0].briefReceipt,null);
-  assert.equal((await f.journal.launch(request,()=>{spawns++;})).state,'unknown');assert.equal(spawns,1);
+  assert.equal((await f.journal.launch(request,()=>{spawns++;})).state,'started');assert.equal(spawns,1);
   fs.writeFileSync(receipt,JSON.stringify({token,state:'stopped',ownership:{host:'native',sessions:[]}}));
   assert.equal(f.journal.reconcile(request).state,'stopped');
   assert.equal(f.ledger.drain().complete,true);
