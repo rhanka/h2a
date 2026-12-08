@@ -51,6 +51,7 @@ function statLine(pid, state, startTime) {
 }
 
 function fakeProc(entries) {
+  mkdirSync(SCRATCH, { recursive: true });
   const dir = mkdtempSync(join(SCRATCH, "proctree-"));
   const proc = join(dir, "proc");
   /* The kernel keeps the boot id at sys/kernel/random/boot_id; the fixture plants the same path. */
