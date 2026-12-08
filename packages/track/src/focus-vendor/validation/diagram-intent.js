@@ -3,10 +3,43 @@ export const DIAGRAM_INTENT_NAMESPACE = "sentropic:diagram-intent";
 export const DIAGRAM_INTENT_CONTRACT = "engram-diagram-intents-1";
 const REPO_KEY_RE = /^[a-z0-9._-]+(?:\/[a-z0-9._-]+)?$/;
 const PAYLOAD_KEYS = new Set(["contract", "purpose", "justification", "subjectRepos"]);
+/**
+ * R1 interim gate: an architecture view boxes components only.
+ *
+ * Closed list of `(profile, type)` pairs refused inside an architecture view,
+ * copied from the profile declarations published in `@sentropic/engram`
+ * (`dist/archi.js:1416` `ARCHIMATE_CATALOGUE`, materialised at `:1679-1698`,
+ * governed at `:1798`): every `archimate@2` type whose `aspect` is
+ * `"behaviour"`. `generic@2` publishes no step/decision entity type
+ * (`dist/archi.js:1554-1600`), so its side of the list is empty; a `generic@2`
+ * box is refused in such a view by the typed-profile gate instead
+ * (`archi_intent_invalid`), legend and legend-key records excepted. Nothing is
+ * inferred from a category at runtime and no label is ever read.
+ */
+export const ARCHI2_REFUSED_ENTITY_TYPES = [
+    "application-event", "application-function", "application-interaction", "application-process", "application-service",
+    "business-event", "business-function", "business-interaction", "business-process", "business-service",
+    "capability", "course-of-action", "implementation-event",
+    "technology-event", "technology-function", "technology-interaction", "technology-process", "technology-service",
+    "value-stream", "work-package",
+];
+const REFUSED_ENTITY_TYPES = { "archimate@2": ARCHI2_REFUSED_ENTITY_TYPES, "generic@2": [] };
+/**
+ * Step/process relation classes: a process step is an arrow, never a box either.
+ * `archimate@2` `flow` is deliberately absent: it is the data/information transfer
+ * arrow, the one arrow an architecture diagram is expected to draw.
+ */
+const REFUSED_RELATION_TYPES = new Set(["triggering", "stepflow", "invokes", "triggers", "flow-sequence"]);
+/** `generic@2` entity types that stay admitted in an architecture view: legend furniture, not components. */
+const ARCHI_VIEW_EXTRA_ENTITY_TYPES = new Set(["generic@2:legend", "generic@2:legend-key"]);
+/** Typed profiles admitted in an architecture view; `generic@2` is refused there (one entity per box must be typed). */
+const ARCHI_VIEW_PROFILES = ["archimate@2", "archi@2"];
+/** RFC 6901 JSON Pointer segment escaping, rendered inside a JSON-path bracket. */
+const pointerSegment = (segment) => `["${segment.replace(/~/g, "~0").replace(/\//g, "~1").replace(/"/g, '\\"')}"]`;
 export const DIAGRAM_INTENTS = {
-    "architecture-components": { kind: "architecture", viewKind: "component", allowedProfiles: ["archi@2", "generic@2"] },
-    "architecture-mixed-erd": { kind: "architecture", viewKind: "component", allowedProfiles: ["archi@2", "erd@1", "archi2-erd-bridge@1", "generic@2"] },
-    "architecture-deployment": { kind: "architecture", viewKind: "deployment", allowedProfiles: ["archi@2", "generic@2"] },
+    "architecture-components": { kind: "architecture", viewKind: "component", allowedProfiles: ["archi@2", "archimate@2"] },
+    "architecture-mixed-erd": { kind: "architecture", viewKind: "component", allowedProfiles: ["archi@2", "archimate@2", "erd@1", "archi2-erd-bridge@1"] },
+    "architecture-deployment": { kind: "architecture", viewKind: "deployment", allowedProfiles: ["archi@2", "archimate@2"] },
     "process-flow": { kind: "non-architecture", viewKind: null, allowedProfiles: ["process@1", "bpmn@2"] },
     "actor-sequence": { kind: "non-architecture", viewKind: null, allowedProfiles: ["sequence@1"] },
     "state-lifecycle": { kind: "non-architecture", viewKind: null, allowedProfiles: ["state@1"] },
@@ -29,9 +62,56 @@ const hasDisallowedSceneProfile = (scene, allowed) => {
         return true;
     return recordBags(scene).some((bag) => isObj(bag) && Object.values(bag).some((r) => !isObj(r) || typeof r.profile !== "string" || !allowed.includes(r.profile)));
 };
+/**
+ * Architecture view profile gate: the scene must declare, and every box and arrow
+ * must carry, a typed architecture profile (`archimate@2` or `archi@2`).
+ * `generic@2` is refused there, except its legend and legend-key furniture.
+ */
+const hasTypedArchiSceneProfile = (scene) => {
+    const refs = Array.isArray(scene.profileRefs) ? scene.profileRefs : [];
+    if (!ARCHI_VIEW_PROFILES.some((p) => refs.includes(p)))
+        return false;
+    const refused = (r) => !isObj(r) ||
+        typeof r.profile !== "string" ||
+        typeof r.type !== "string" ||
+        !ARCHI_VIEW_PROFILES.includes(r.profile) && !ARCHI_VIEW_EXTRA_ENTITY_TYPES.has(`${r.profile}:${r.type}`);
+    return !recordBags(scene).some((bag) => isObj(bag) && Object.values(bag).some(refused));
+};
 export const hasArchi2Records = (section) => isObj(section.scene) &&
     ((Array.isArray(section.scene.profileRefs) && section.scene.profileRefs.includes("archi@2")) ||
         recordBags(section.scene).some((bag) => isObj(bag) && Object.values(bag).some((r) => isObj(r) && r.profile === "archi@2")));
+const SERVICE_TYPE_RE = /^(application|technology|business)-service$/;
+const stepBoxMessage = (label, type) => `"${label}" is a step/behaviour element ("${type}"), not a component. An architecture diagram shows components only: put the step on an arrow, or move it to a process diagram (intent purpose "process-flow").` +
+    (SERVICE_TYPE_RE.test(type)
+        ? ` A service is behaviour: use ${type.replace(/-service$/, "-component")} or ${type.replace(/-service$/, "-interface")} for the component that offers it.`
+        : "");
+/** Scans a scene for step/behaviour boxes and step-class arrows; declared profile+type only, labels never read. */
+const stepBoxIssuesIn = (scene, path) => {
+    const out = [];
+    const bags = [["entities", scene.entities], ["relations", scene.relations]];
+    for (const [bagName, bag] of bags) {
+        if (!isObj(bag))
+            continue;
+        const refused = bagName === "entities" ? REFUSED_ENTITY_TYPES : null;
+        for (const [id, record] of Object.entries(bag)) {
+            if (!isObj(record) || typeof record.profile !== "string" || typeof record.type !== "string")
+                continue;
+            const isStepBox = refused !== null && (refused[record.profile] ?? []).includes(record.type);
+            const isStepEdge = refused === null && REFUSED_RELATION_TYPES.has(record.type.toLowerCase());
+            if (!isStepBox && !isStepEdge)
+                continue;
+            const attributes = isObj(record.attributes) ? record.attributes : {};
+            const nameAttr = isObj(attributes.name) ? attributes.name.value : undefined;
+            out.push({
+                path: `${path}.scene.${bagName}${pointerSegment(id)}`,
+                code: isStepBox ? "archi2-foreign-record-disallowed" : "archi2-edge-class-disallowed",
+                message: stepBoxMessage(typeof nameAttr === "string" ? nameAttr : id, record.type),
+                subjectRef: id,
+            });
+        }
+    }
+    return out.sort((a, b) => (a.path === b.path ? a.code.localeCompare(b.code) : a.path.localeCompare(b.path)));
+};
 export const validateDiagramIntent = (section, path, options = {}) => {
     const req = options.requireIntent ?? true;
     let raw = null;
@@ -79,11 +159,14 @@ export const validateDiagramIntent = (section, path, options = {}) => {
     const spec = DIAGRAM_INTENTS[purpose];
     if (spec.kind === "architecture") {
         if (!isObj(section.scene))
-            return fail(path, `Architecture intent "${purpose}" requires an embedded archi@2 scene.`);
-        const refs = Array.isArray(section.scene.profileRefs) ? section.scene.profileRefs : [];
-        const hasArchiEntity = isObj(section.scene.entities) && Object.values(section.scene.entities).some((r) => isObj(r) && r.profile === "archi@2");
-        if (!refs.includes("archi@2") || !hasArchiEntity || hasDisallowedSceneProfile(section.scene, spec.allowedProfiles)) {
-            return fail(`${path}.scene`, `Architecture intent "${purpose}" requires archi@2 and forbids disallowed profiles.`);
+            return fail(path, `Architecture intent "${purpose}" requires an embedded scene.`);
+        // R1 interim gate, evaluated BEFORE the profile gate so the author always gets
+        // the actionable step-box refusal rather than a profile error.
+        const stepBoxIssues = stepBoxIssuesIn(section.scene, path);
+        if (stepBoxIssues.length > 0)
+            return { ok: false, issues: stepBoxIssues };
+        if (!hasTypedArchiSceneProfile(section.scene)) {
+            return fail(`${path}.scene`, `Architecture intent "${purpose}" requires a typed architecture profile (archimate@2 or archi@2) and forbids disallowed profiles.`);
         }
     }
     else if (isObj(section.scene)) {
