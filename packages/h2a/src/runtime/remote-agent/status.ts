@@ -24,6 +24,15 @@ import { isRemoteControlKilledByEnv } from "./flag.js";
 import { productionEnvironmentVariableNames } from "./up-runner.js";
 import type { ExclusionsLocationOptions } from "./exclusions.js";
 
+/**
+ * REVUE PR #691 P2-1: the ONE command that clears `serving.json`. `up` is the
+ * only returning path the latch allows, and only once its interactive gate has
+ * passed -- `--confirm up` is part of the command because the verb refuses
+ * without it. `status` prints this so a latched workstation is recoverable
+ * without anyone deleting a file by hand.
+ */
+export const SERVING_LATCH_RETURN_PATH = "h2a remote up --confirm up" as const;
+
 export interface RemoteStatusRunner {
   /** Is the exclusive runner lock held by anyone right now? */
   readonly owned: boolean;
@@ -56,6 +65,18 @@ export interface RemoteControlStatus {
   readonly kill: { readonly killed: boolean; readonly byEnv: boolean; readonly byFile: boolean; readonly at?: string };
   /** Committed, or committed with a cleanup the workstation could not confirm. */
   readonly enforcement: RemoteShareEnforcement;
+  /**
+   * REVUE PR #691 P2-1: the runner-wide serving latch (§6.3) and, when it is
+   * up, HOW to lift it. The latch is fail-closed and deliberately not cleared
+   * by a reconnect or by `on`; a `status` that only says "latched" leaves the
+   * operator deleting a file by hand. `returnPath` is the exact command the
+   * reviewer asked for, and `null` when nothing needs lifting.
+   */
+  readonly serving: {
+    readonly serving: boolean;
+    readonly reason: string | null;
+    readonly returnPath: string | null;
+  };
   /** NAMES only, sorted: a value is never read out of the environment here. */
   readonly productionEnvironmentNames: readonly string[];
   /** Whether the informational owner-access warning applies to this state. */
@@ -120,6 +141,11 @@ export function readRemoteControlStatus(options: RemoteControlStatusOptions): Re
       ...(flag.at !== undefined ? { at: flag.at } : {})
     },
     enforcement: serving.serving ? "committed" : "committed-cleanup-unconfirmed",
+    serving: {
+      serving: serving.serving,
+      reason: serving.reason ?? null,
+      returnPath: serving.serving ? null : SERVING_LATCH_RETURN_PATH
+    },
     productionEnvironmentNames: productionEnvironmentVariableNames(env),
     // A share keeps the owner's access; say so whenever one is live.
     ownerAccessWarning: shares.length > 0 ? "a shared session keeps the owner's access" : null
@@ -137,5 +163,11 @@ export function remoteControlStatusLine(status: RemoteControlStatus): string {
   const shares = `shares=${status.shares.length}`;
   const kill = status.kill.killed ? "kill=set" : "kill=clear";
   const enforcement = status.enforcement === "committed" ? "enforcement=committed" : "enforcement=cleanup-unconfirmed";
-  return `${runner} ${link} ${shares} ${kill} ${enforcement}`;
+  // P2-1: a latched runner is the one state where the line must carry the way
+  // out, not just the state -- otherwise the operator is told "cleanup
+  // unconfirmed" and left to guess what clears it.
+  const serving = status.serving.serving
+    ? "serving=serving"
+    : `serving=latched:${SERVING_LATCH_RETURN_PATH}`;
+  return `${runner} ${link} ${shares} ${kill} ${enforcement} ${serving}`;
 }
