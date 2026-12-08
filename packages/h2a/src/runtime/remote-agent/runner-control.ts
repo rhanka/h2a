@@ -795,15 +795,69 @@ export function spawnRemoteRunnerWorker(
 }
 
 /**
+ * Why a pid must not be signalled from THIS process. `null` means it may.
+ *
+ * The record and the lock are files, and a file can name the process that is
+ * reading it: a caller that hosts a runner in its own process (`up` in-process,
+ * a library embedding the store, an MCP server that started the runner itself)
+ * publishes `process.pid`, and `down`/`kill` then resolve "the runner" to the
+ * caller. A `SIGKILL` to that pid, or to its process GROUP, is the caller
+ * killing itself -- measured, not assumed: with the record and the lock naming
+ * the caller's own pid and a socket that does not answer, the fallback signal
+ * terminated the caller before it could report anything.
+ *
+ * `-pid` is the sharper hazard of the two, because `detached: true` is only
+ * true for a spawned worker: for an in-process runner the negative pid is the
+ * caller's OWN group, which takes down whatever else shares it.
+ *
+ * The group of a process is named by the pid of its LEADER, so `-pid` reaches
+ * the caller's group exactly when the caller leads its group -- which is how a
+ * lane here is started. `groupIdOf` reads the answer from the kernel rather than
+ * inferring it from the pid, so a caller that does NOT lead its group is
+ * refused on the real group number and not on a coincidence.
+ */
+export type RunnerSelfSignalRefusal = "own-pid" | "own-process-group";
+
+/** The refusal for `pid`, or `null` when signalling it is not self-harm. */
+export function refuseSelfSignal(pid: number): RunnerSelfSignalRefusal | null {
+  if (pid === process.pid) return "own-pid";
+  // The parent is not the runner either: the record is written by whichever
+  // process ran the hand-off, and a child that reports `ppid` as "the runner"
+  // is describing its own launcher.
+  if (pid === process.ppid) return "own-pid";
+  if (pid === groupIdOf(process.pid)) return "own-process-group";
+  return null;
+}
+
+/** The process group of `pid`, read from `/proc`; the pid itself if unknown. */
+function groupIdOf(pid: number): number {
+  try {
+    const raw = readFileSync(`/proc/${pid}/stat`, "utf8");
+    // `pid (comm) state ppid pgrp ...`: `comm` may contain spaces and parens,
+    // so the fields after it are read from the LAST `)`.
+    const fields = raw.slice(raw.lastIndexOf(")") + 2).split(" ");
+    const pgrp = Number.parseInt(fields[2] ?? "", 10);
+    return Number.isSafeInteger(pgrp) && pgrp > 0 ? pgrp : pid;
+  } catch {
+    return pid;
+  }
+}
+
+/**
  * Kill a detached worker AND its process group.
  *
  * `detached: true` gives the child its own group, so `kill(child.pid)` alone
  * leaves the `flock(1)` holder and anything the worker started behind, and a
  * plain `SIGTERM` to this process reaches none of them. The negative pid is the
  * group; the positive one is the fallback for a child that already left it.
+ *
+ * A pid that names this process, its group, or its parent is REFUSED rather
+ * than signalled: no runner reached through a record may cost the caller its
+ * own life (`refuseSelfSignal`).
  */
 export function killRunnerWorkerProcessGroup(pid: number | undefined): boolean {
   if (pid === undefined || !Number.isInteger(pid) || pid <= 0) return false;
+  if (refuseSelfSignal(pid) !== null) return false;
   try {
     process.kill(-pid, "SIGKILL");
     return true;
