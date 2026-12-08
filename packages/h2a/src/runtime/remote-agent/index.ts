@@ -520,6 +520,8 @@ export {
   reportRemoteRunnerStartup,
   detachRemoteRunnerWorker,
   remoteRunnerHost,
+  isRemoteRunnerSlotLive,
+  cooperateRemoteRunnerSlot,
   type RemoteRunnerRecord,
   type RemoteRunnerWorkerSpawnOptions,
   type RemoteRunnerWorkerStartup
