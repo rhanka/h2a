@@ -205,8 +205,17 @@ export function buildFocusReleaseBundle(
   }
 
   const diagramSections = inputDocument.sections.filter(section => section.kind === 'diagram');
-  if (!diagramSections.length && !('kind' in inputDocument && inputDocument.kind === 'report')) {
-    throw new Error('A Focus dossier needs a diagram; add a diagram section with a diagram-core scene');
+  // Contract invariant `focus.figure-presence`: a non-report dossier carries at least one figure.
+  // The closed schema has no `table` section kind, so the table figure is an annex block of kind
+  // `table`, which Evidence.svelte renders as a <table>. Zero diagrams is valid and satisfies the
+  // diagram-conformity checks vacuously (rule P13: the figure type follows the content).
+  const annexes: readonly { blocks: readonly { kind: string }[] }[] | undefined =
+    (inputDocument as { annexes?: readonly { blocks: readonly { kind: string }[] }[] }).annexes;
+  const tableFigures = (annexes ?? []).filter(annex => annex.blocks.some(block => block.kind === 'table')).length;
+  if (!diagramSections.length && !tableFigures && !('kind' in inputDocument && inputDocument.kind === 'report')) {
+    const err = new Error("A Focus decision dossier needs at least one figure; add a 'table' or 'diagram' section (rule P13: figure type follows content).");
+    (err as unknown as { code: string }).code = 'missing_figure_section';
+    throw err;
   }
   const warnings: string[] = [];
   const diagrams: Record<string, FocusDiagramDrawing> = Object.create(null);
