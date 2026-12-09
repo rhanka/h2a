@@ -784,6 +784,50 @@ describe("gateway-host live registration L6a realignment", () => {
     expect(deriveDeclarationIdentity).toBe(integration.deriveDeclarationIdentity);
 
     // No runtime module reaches a vendored copy of the neutral contract.
+    // L7a-V1-fix exception: exactly the quoted vendored contracts specifier
+    // used by the core contract surface test in this file is permitted,
+    // because the core module re-exports that same vendored instance and
+    // that test compares it by identity. L7a-V2 removes this exception when
+    // the core contract surface switches to the installed package. Every
+    // other vendored import, in any file including this one, stays refused.
+    const allowedVendoredImport =
+      '"../../../h2a/src/vendor/engram-live/contracts.js"';
+    const isVendoredOffender = (name: string, source: string): boolean => {
+      const scanned =
+        name === "live-registration.test.ts"
+          ? source.split(allowedVendoredImport).join("")
+          : source;
+      return (
+        /["'][^"']*vendor\/engram-live/.test(scanned) ||
+        /from\s+["'][^"']*engram\/engram-live/.test(scanned)
+      );
+    };
+    // Samples are assembled at runtime so their text does not trip the scan
+    // of this file itself; they prove other vendored imports stay refused.
+    const vendoredPath = "vendor/" + "engram-live";
+    const crossCheckoutPath = "engram/" + "engram-live";
+    expect(
+      isVendoredOffender("live-registration.test.ts", allowedVendoredImport),
+    ).toBe(false);
+    expect(
+      isVendoredOffender(
+        "live-registration.test.ts",
+        `import { x } from "../${vendoredPath}/retention.js";`,
+      ),
+    ).toBe(true);
+    expect(
+      isVendoredOffender(
+        "live-registration.test.ts",
+        `import { x } from "../${vendoredPath}/contracts.js";`,
+      ),
+    ).toBe(true);
+    expect(isVendoredOffender("other.ts", allowedVendoredImport)).toBe(true);
+    expect(
+      isVendoredOffender(
+        "live-registration.test.ts",
+        `import { x } from "../${crossCheckoutPath}/contracts.js";`,
+      ),
+    ).toBe(true);
     const offenders: string[] = [];
     const walk = (dir: URL): void => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -791,10 +835,7 @@ describe("gateway-host live registration L6a realignment", () => {
         if (entry.isDirectory()) walk(child);
         else if (/\.(ts|js)$/.test(entry.name)) {
           const source = readFileSync(child, "utf8");
-          if (
-            /["'][^"']*vendor\/engram-live/.test(source) ||
-            /from\s+["'][^"']*engram\/engram-live/.test(source)
-          ) {
+          if (isVendoredOffender(entry.name, source)) {
             offenders.push(entry.name);
           }
         }
