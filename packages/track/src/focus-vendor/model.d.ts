@@ -148,8 +148,24 @@ export interface ReferenceDiagramNode extends FocusNodeBase {
 }
 /** A diagram: inline (syntax + source) or by reference (sourceRef + renderComponent). */
 export type DiagramNode = InlineDiagramNode | ReferenceDiagramNode;
+/**
+ * Inline illustration: an image section referencing one embedded source by id. The bytes live in
+ * `sources[]` (`schemaVersion: 2` only); the section carries the reading contract — alt text,
+ * caption, optional title — and never the payload itself.
+ */
+export interface ImageSectionNode {
+    readonly kind: "image";
+    readonly id: string;
+    readonly targetRef: TargetRef;
+    readonly sourceId: string;
+    readonly alt: string;
+    readonly caption: string;
+    readonly title?: string;
+    /** v2 only; the legacy closed validator refuses this field. */
+    readonly citationRefs?: readonly string[];
+}
 /** The node families needed to render a decision-dossier. */
-export type FocusNode = ProseNode | QuestionNode | OptionSetNode | OutcomeNode | AmendmentTraceNode | DiagramNode;
+export type FocusNode = ProseNode | QuestionNode | OptionSetNode | OutcomeNode | AmendmentTraceNode | DiagramNode | ImageSectionNode;
 /**
  * An affordance = a potential interaction surfaced on the snapshot. At L1 these are DISABLED
  * metadata only (read-only FocusSnapshot): no live command is submitted. L3+ FocusLiveSession
