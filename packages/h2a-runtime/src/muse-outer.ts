@@ -157,6 +157,55 @@ export function ownInstallRoots(moduleFile: string = fileURLToPath(import.meta.u
 }
 
 /**
+ * Absolute Git directories to bind read-write inside the outer isolation:
+ * the workspace `--git-dir` and `--git-common-dir` (a linked worktree keeps
+ * both in the main checkout, outside the workspace read-write bind, under
+ * the read-only root). Relative answers resolve from the workspace. A bind
+ * over `/` or over HOME itself would reopen the whole filesystem or the
+ * home directory writable, so it is refused.
+ */
+export function resolveGitBindDirs(
+  workspace: string, home: string, gitDir: string | undefined, gitCommonDir: string | undefined,
+): string[] {
+  const absolute = (raw: string) => {
+    const candidate = resolve(workspace, raw.trim());
+    try {
+      return realpathSync(candidate);
+    } catch {
+      return candidate;
+    }
+  };
+  let homeDir: string;
+  try {
+    homeDir = realpathSync(home);
+  } catch {
+    homeDir = resolve(home);
+  }
+  const dirs: string[] = [];
+  for (const raw of [gitDir, gitCommonDir]) {
+    if (raw === undefined || !raw.trim()) continue;
+    const dir = absolute(raw);
+    if (dir === resolve("/") || dir === homeDir) {
+      throw new Error("Muse outer isolation refuses a Git bind over / or the home directory");
+    }
+    if (!dirs.includes(dir)) dirs.push(dir);
+  }
+  return dirs;
+}
+
+/** Real host Playwright cache (`~/.cache/ms-playwright`), when it exists. */
+export function playwrightBrowsersDir(home: string): string | undefined {
+  const candidate = join(home, ".cache", "ms-playwright");
+  const stat = lstatSync(candidate, { throwIfNoEntry: false });
+  if (!stat?.isDirectory() && !stat?.isSymbolicLink()) return undefined;
+  try {
+    return realpathSync(candidate);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Mount plan of the outer isolation. bwrap applies mounts in argv order, so an
  * install root covered by a mask is bound read-only on top of the freshly
  * created tmpfs and BEFORE that tmpfs is remounted read-only: everything else
@@ -165,8 +214,14 @@ export function ownInstallRoots(moduleFile: string = fileURLToPath(import.meta.u
 export function museOuterMounts(options: {
   workspace: string; runDir: string; privateState: string; masks: readonly string[];
   installRoots: readonly string[]; dockerSocket: boolean; scopedHome?: string;
-}): { isolationBinds: Bind[]; mounts: string[] } {
+  gitDirs?: readonly string[]; playwrightBrowsers?: string; env?: NodeJS.ProcessEnv;
+}): { isolationBinds: Bind[]; mounts: string[]; setEnv: Record<string, string> } {
   const { workspace, runDir, privateState, masks, scopedHome } = options;
+  const playwrightBrowsers = options.playwrightBrowsers;
+  const gitDirs = [...new Set(options.gitDirs ?? [])];
+  if (gitDirs.includes(resolve("/"))) {
+    throw new Error("Muse outer isolation refuses a Git bind over / or the home directory");
+  }
   const exposed = (mask: string) => options.installRoots.filter(root => root !== mask && contains(mask, root));
   const isolationBinds: Bind[] = [
     { source: "/", target: "/", mode: "ro" },
@@ -182,7 +237,12 @@ export function museOuterMounts(options: {
       ...exposed(target).map(root => ({ source: root, target: root, mode: "ro" as const })),
     ]),
   ];
-  if (options.dockerSocket) isolationBinds.push({ source: "/dev/null", target: "/run/docker.sock", mode: "ro" });
+  // Parity binds, after the masks: the Git dirs and the Playwright cache stay
+  // visible and writable/read-only as resolved above, and the Docker socket
+  // stays reachable (never masked with /dev/null).
+  for (const dir of gitDirs) isolationBinds.push({ source: dir, target: dir, mode: "rw" });
+  if (playwrightBrowsers) isolationBinds.push({ source: playwrightBrowsers, target: playwrightBrowsers, mode: "ro" });
+  if (options.dockerSocket) isolationBinds.push({ source: "/run/docker.sock", target: "/run/docker.sock", mode: "ro" });
   const mounts = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--remount-ro", "/tmp",
     "--bind", workspace, workspace, "--ro-bind", runDir, runDir,
     "--bind", privateState, privateState,
@@ -192,9 +252,13 @@ export function museOuterMounts(options: {
       ...exposed(path).flatMap(root => ["--ro-bind", root, root]),
       "--remount-ro", path,
     ]),
-    ...isolationBinds.filter(bind => bind.source === "/dev/null")
-      .flatMap(bind => ["--ro-bind", bind.source!, bind.target])];
-  return { isolationBinds, mounts };
+    ...gitDirs.flatMap(dir => ["--bind", dir, dir]),
+    ...(playwrightBrowsers ? ["--ro-bind", playwrightBrowsers, playwrightBrowsers] : []),
+    ...(options.dockerSocket ? ["--ro-bind", "/run/docker.sock", "/run/docker.sock"] : [])];
+  const setEnv: Record<string, string> = playwrightBrowsers && !options.env?.PLAYWRIGHT_BROWSERS_PATH
+    ? { PLAYWRIGHT_BROWSERS_PATH: playwrightBrowsers }
+    : {};
+  return { isolationBinds, mounts, setEnv };
 }
 
 export function prepareMuseOuter(
@@ -210,6 +274,15 @@ export function prepareMuseOuter(
       ["/tmp", "/proc", "/dev", "/sys", "/run", "/etc", "/usr"].some(path => overlaps(path, workspace))) {
     throw new Error("Muse outer isolation requires a dedicated Git worktree");
   }
+  const gitRevParse = (flag: string) => {
+    const result = spawnSync("git", ["rev-parse", flag], {
+      cwd: workspace, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+      timeout: 5_000, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+    });
+    return result.status === 0 ? result.stdout : undefined;
+  };
+  const gitDirs = resolveGitBindDirs(workspace, home, gitRevParse("--git-dir"), gitRevParse("--git-common-dir"));
+  const playwrightBrowsers = playwrightBrowsersDir(isAbsolute(process.env.HOME ?? "") ? process.env.HOME! : home);
   const env = { ...process.env, ...launch, MUSE_NO_AUTO_UPDATE: "1" };
   const masks = maskedDirectories(home, env);
   const self = realpathSync(fileURLToPath(import.meta.url));
@@ -230,10 +303,12 @@ export function prepareMuseOuter(
     const runtime = join(privateState, "runtime");
     const temp = join(privateState, "tmp");
     for (const path of [cache, data, state, runtime, temp]) mkdirSync(path, { mode: 0o700 });
-    const { isolationBinds, mounts } = museOuterMounts({
+    const { isolationBinds, mounts, setEnv } = museOuterMounts({
       workspace, runDir, privateState, masks, installRoots, ...(scopedHome ? { scopedHome } : {}),
+      gitDirs, env, ...(playwrightBrowsers ? { playwrightBrowsers } : {}),
       dockerSocket: lstatSync("/run/docker.sock", { throwIfNoEntry: false })?.isSocket() ?? false,
     });
+    Object.assign(env, setEnv);
     const bwrapArgs = [
       "--unshare-pid", "--new-session", "--die-with-parent", ...mounts,
       "--chdir", workspace,
@@ -242,6 +317,7 @@ export function prepareMuseOuter(
       "--setenv", "XDG_DATA_HOME", data, "--setenv", "XDG_STATE_HOME", state,
       "--setenv", "XDG_CACHE_HOME", cache, "--setenv", "XDG_RUNTIME_DIR", runtime,
       "--setenv", "npm_config_cache", join(cache, "npm"),
+      ...Object.entries(setEnv).flatMap(([key, value]) => ["--setenv", key, value]),
       "--unsetenv", "NODE_COMPILE_CACHE", "--unsetenv", "NODE_OPTIONS",
       "--unsetenv", "SSH_AUTH_SOCK", "--unsetenv", "DBUS_SESSION_BUS_ADDRESS",
       "--", process.execPath, self, parentPidNamespace,

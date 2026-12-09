@@ -6,7 +6,10 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
-import { maskedDirectories, MUSE_OUTER_CONTROL, museOuterMounts, ownInstallRoots } from "./muse-outer.js";
+import {
+  maskedDirectories, MUSE_OUTER_CONTROL, museOuterMounts, ownInstallRoots,
+  playwrightBrowsersDir, resolveGitBindDirs,
+} from "./muse-outer.js";
 
 const BWRAP = "/usr/bin/bwrap";
 const SOURCE = fileURLToPath(new URL("./muse-outer.ts", import.meta.url));
@@ -148,6 +151,86 @@ console.log("PROBE " + JSON.stringify({
         ssh: "ENOENT", scopeSibling: "ENOENT", outerPackage: "ENOENT", guard: "visible",
         installWrite: "EROFS", homeWrite: "EROFS", workspaceWrite: "written",
       });
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Muse outer isolation parity with the other hosts (owner 09/12)", () => {
+  const workspace = "/w/ws";
+  const runDir = "/w/ws/.h2a/runs/r";
+  const privateState = "/w/state";
+  const at = (mounts: string[], ...tokens: string[]) => mounts.findIndex((_, index) =>
+    tokens.every((token, offset) => mounts[index + offset] === token));
+
+  it("keeps /run/docker.sock reachable instead of masking it with /dev/null", () => {
+    const { mounts, isolationBinds } = museOuterMounts({
+      workspace, runDir, privateState, masks: [], installRoots: [], dockerSocket: true,
+    });
+    expect(isolationBinds).toContainEqual({
+      source: "/run/docker.sock", target: "/run/docker.sock", mode: "ro",
+    });
+    expect(isolationBinds.some(bind => bind.source === "/dev/null")).toBe(false);
+    expect(mounts).not.toContain("/dev/null");
+    expect(at(mounts, "--ro-bind", "/run/docker.sock", "/run/docker.sock")).toBeGreaterThanOrEqual(0);
+    const without = museOuterMounts({
+      workspace, runDir, privateState, masks: [], installRoots: [], dockerSocket: false,
+    });
+    expect(without.isolationBinds.some(bind => bind.target === "/run/docker.sock")).toBe(false);
+  });
+
+  it("binds the Git dir and common dir read-write, after the masks", () => {
+    const gitDir = "/main/.git/worktrees/ws";
+    const commonDir = "/main/.git";
+    const mask = "/w/mask";
+    const { mounts, isolationBinds } = museOuterMounts({
+      workspace, runDir, privateState, masks: [mask], installRoots: [], dockerSocket: false,
+      gitDirs: [gitDir, commonDir],
+    });
+    expect(isolationBinds).toEqual(expect.arrayContaining([
+      { source: gitDir, target: gitDir, mode: "rw" },
+      { source: commonDir, target: commonDir, mode: "rw" },
+    ]));
+    const maskAt = at(mounts, "--tmpfs", mask);
+    expect(at(mounts, "--bind", gitDir, gitDir)).toBeGreaterThan(maskAt);
+    expect(at(mounts, "--bind", commonDir, commonDir)).toBeGreaterThan(maskAt);
+  });
+
+  it("resolves Git dirs from the workspace, dedupes them, and refuses / and HOME", () => {
+    const home = "/w/home";
+    expect(resolveGitBindDirs("/w/ws", home, ".git", ".git")).toEqual(["/w/ws/.git"]);
+    expect(resolveGitBindDirs("/w/ws", home, "/main/.git/worktrees/ws\n", "/main/.git")).toEqual([
+      "/main/.git/worktrees/ws", "/main/.git",
+    ]);
+    expect(resolveGitBindDirs("/w/ws", home, undefined, undefined)).toEqual([]);
+    expect(() => resolveGitBindDirs("/w/ws", home, "/main/.git", "/")).toThrow(/Git bind/);
+    expect(() => resolveGitBindDirs("/w/ws", home, "/main/.git", home)).toThrow(/Git bind/);
+    expect(() => resolveGitBindDirs("/w/home/ws", home, ".git", "..")).toThrow(/Git bind/);
+  });
+
+  it("binds the real Playwright cache read-only and sets its env only when unset by the caller", () => {
+    const base = scratch(".tmp-muse-playwright");
+    try {
+      const home = join(base, "home");
+      const browsers = join(home, ".cache", "ms-playwright");
+      mkdirSync(browsers, { recursive: true });
+      expect(playwrightBrowsersDir(home)).toEqual(realpathSync(browsers));
+      expect(playwrightBrowsersDir(join(base, "no-such-home"))).toBeUndefined();
+      const mask = "/w/mask";
+      const plan = museOuterMounts({
+        workspace, runDir, privateState, masks: [mask], installRoots: [], dockerSocket: false,
+        playwrightBrowsers: browsers, env: {},
+      });
+      expect(plan.isolationBinds).toContainEqual({ source: browsers, target: browsers, mode: "ro" });
+      expect(at(plan.mounts, "--ro-bind", browsers, browsers)).toBeGreaterThan(at(plan.mounts, "--tmpfs", mask));
+      expect(plan.setEnv).toEqual({ PLAYWRIGHT_BROWSERS_PATH: browsers });
+      const preset = museOuterMounts({
+        workspace, runDir, privateState, masks: [], installRoots: [], dockerSocket: false,
+        playwrightBrowsers: browsers, env: { PLAYWRIGHT_BROWSERS_PATH: "/preset/browsers" },
+      });
+      expect(preset.setEnv).toEqual({});
+      expect(preset.isolationBinds).toContainEqual({ source: browsers, target: browsers, mode: "ro" });
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
