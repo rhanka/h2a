@@ -852,6 +852,30 @@ export function hasIllustration(doc: FocusDocument): boolean {
     || (section.kind === "image" && isValidImageSource(sources.get(section.sourceId))));
 }
 
+/** The semantic refusals of an inline `image` section (`schemaVersion: 2`): one code per broken link. */
+const checkImageSections = (doc: FocusDocument, issues: ValidationIssue[]): void => {
+  if (!isEvidenceDossier(doc)) return;
+  const sources = new Map(doc.sources.map((source) => [source.id, source]));
+  for (const [index, section] of doc.sections.entries()) {
+    if (section.kind !== "image") continue;
+    const path = `$.sections[${index}].sourceId`;
+    const source = sources.get(section.sourceId);
+    if (source === undefined) {
+      issues.push(issue(path, "unresolved_image_source", `image section sourceId "${section.sourceId}" resolves to no entry in sources[]`));
+      continue;
+    }
+    if (!IMAGE_TYPES.has(source.mediaType)) {
+      issues.push(issue(path, "unsupported_image_media_type", `source "${source.id}" has mediaType "${source.mediaType}"; an illustration admits only ${[...IMAGE_TYPES].join(", ")}`));
+    }
+    if (!hasProvenance(source)) {
+      issues.push(issue(path, "missing_image_provenance", `source "${source.id}" carries no origin provenance (uri, or repo + revision + path)`));
+    }
+    if (!hasEmbeddedImageData(source)) {
+      issues.push(issue(path, "missing_or_remote_image_data", `source "${source.id}" carries no embedded base64 image bytes; a remote http(s):// or file:// URI is not accepted`));
+    }
+  }
+};
+
 const checkDiagramIntents = (sections: readonly FocusNode[], issues: ValidationIssue[]): void => {
   // Pre-L4 boundary (no advisory build flag): require intent immediately on any archi@2 scene
   // and strictly validate any declared intent on all scenes; flipping non-archi@2 sections to
@@ -870,6 +894,7 @@ const validateDocumentSemantics = (
 ): ValidationIssue[] => {
   const issues: ValidationIssue[] = [];
   if (kind === "decision") checkDecisionDossierDiagrams(doc.sections, issues);
+  checkImageSections(doc, issues);
   if (kind === "decision") checkDecisionDossierIllustrations(doc, issues, options);
   checkDiagramIntents(doc.sections, issues);
   const seen = new Map<string, string>();
