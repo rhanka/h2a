@@ -240,6 +240,19 @@ describe("AUTO6b — capture onto the row, replay into the rebuilt launch", () =
     ).toThrow(/remoteControlName/);
   });
 
+  it("records no name for a launch whose name could never be replayed", () => {
+    // The capture is the gate: a name that cannot reach argv must not be stored
+    // as a verified pin, or every later restart and restore would replay it.
+    enrollSession();
+    captureLaunchConfig({
+      id: "session-a",
+      remoteControlName: "-leading-dash",
+      env: {},
+      path: regPath,
+    });
+    expect(entryAt().remoteControlName).toBeNull();
+  });
+
   it("replays the captured name and cap into the rebuilt restart argv and env", async () => {
     enrollSession();
     captureLaunchConfig({
