@@ -565,7 +565,12 @@ const KNOWN_PROFILE_HELP = `${CLI_PROFILES.join(", ")} (aliases: claude-code, an
 export const packageName = "@sentropic/h2a-runtime";
 export const H2A_RUNTIME_CLI_API_VERSION = 1;
 
-export { DISPOSABLE_ALLOWLIST, MIN_CLOSED_AGE_MS, PROTECTED_IGNORED } from "./wt-reap-types.js";
+export {
+  DISPOSABLE_ALLOWLIST,
+  MIN_CLOSED_AGE_MS,
+  PROTECTED_IGNORED,
+  REAP_DISABLED_SENTINEL,
+} from "./wt-reap-types.js";
 export type { LaneFactsV1, ReapGate, ReapGateInput, ReapLaneV1, ReapVerdict, ReapVerdictName } from "./wt-reap-types.js";
 export { classifyLane, reapEnabled } from "./wt-reap-core.js";
 export { reapCandidateReport } from "./wt-reap.js";
