@@ -127,8 +127,13 @@ export type CaptureLaunchConfigInput = Readonly<{
  * instead of being repaired.
  */
 export function captureLaunchConfig(input: CaptureLaunchConfigInput): void {
+  // The capture is a gate, not a copy: a name that could never reach argv
+  // (unusable, or starting with '-') is recorded as an absence, never as a
+  // verified pin every later restart and restore would replay.
   const remoteControlName =
-    input.optedOut === true ? null : (input.remoteControlName ?? null);
+    input.optedOut === true || !isRemoteControlName(input.remoteControlName)
+      ? null
+      : input.remoteControlName;
   const rawMax = input.env[MEMORY_MAX_ENV];
   const parsedMax = rawMax === undefined ? null : Number(rawMax);
   const memoryMaxBytes =
