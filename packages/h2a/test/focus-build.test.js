@@ -1173,9 +1173,9 @@ test('sequence@1 and state@1 diagrams are accepted by h2a focus check and h2a fo
         resources: {},
         extensions: [],
         entities: {
-          'entity:draft': { id: 'entity:draft', profile: 'state@1', type: 'state', attributes: { name: { kind: 'text', value: 'Brouillon' }, kind: { kind: 'enum', value: 'initial' } } },
+          'entity:draft': { id: 'entity:draft', profile: 'state@1', type: 'state', attributes: { name: { kind: 'text', value: '   ' }, kind: { kind: 'enum', value: 'initial' } } },
           'entity:open': { id: 'entity:open', profile: 'state@1', type: 'state', attributes: { name: { kind: 'text', value: 'Ouvert' }, kind: { kind: 'enum', value: 'normal' } } },
-          'entity:closed': { id: 'entity:closed', profile: 'state@1', type: 'state', attributes: { name: { kind: 'text', value: 'Clôturé' }, kind: { kind: 'enum', value: 'final' } } },
+          'entity:closed': { id: 'entity:closed', profile: 'state@1', type: 'state', attributes: { name: { kind: 'text', value: '' }, kind: { kind: 'enum', value: 'final' } } },
         },
         relations: {
           'relation:draft.open': { id: 'relation:draft.open', profile: 'state@1', type: 'transition', endpoints: [{ role: 'source', target: 'entity:draft' }, { role: 'target', target: 'entity:open' }], attributes: { event: { kind: 'text', value: 'publier' }, kind: { kind: 'enum', value: 'normal' } } },
@@ -1195,6 +1195,40 @@ test('sequence@1 and state@1 diagrams are accepted by h2a focus check and h2a fo
   assert.match(payload.diagrams['seq-exchange'].narrow.expandedSvg, /^<svg\b/)
   assert.match(payload.diagrams['state-lifecycle'].wide.expandedSvg, /^<svg\b/)
   assert.match(payload.diagrams['state-lifecycle'].narrow.expandedSvg, /^<svg\b/)
+}))
+
+test('a named state@1 initial or final pseudo-state fails the focus build closed', () => isolated(root => {
+  // Ruling named-pseudo-state: initial/final are drawn as unlabeled dots, so a business name
+  // there silently erases an authored domain state. h2a focus build refuses before any dossier.
+  const doc = withR7()
+  doc.sections.push({
+    kind: 'diagram',
+    id: 'state-lifecycle',
+    targetRef: 'state-lifecycle',
+    syntax: 'mermaid',
+    source: 'The embedded scene is authoritative.',
+    alt: 'Cycle de vie du dossier de la mise à l\'épinglage à la livraison.',
+    scene: {
+      documentId: 'document:state-lifecycle',
+      schemaVersion: { major: 1, minor: 1 },
+      revision: 0,
+      profileRefs: ['state@1'],
+      typeDefinitions: {},
+      ports: {},
+      resources: {},
+      extensions: [],
+      entities: {
+        'entity:pinned': { id: 'entity:pinned', profile: 'state@1', type: 'state', attributes: { name: { kind: 'text', value: 'Épinglée' }, kind: { kind: 'enum', value: 'initial' } } },
+        'entity:open': { id: 'entity:open', profile: 'state@1', type: 'state', attributes: { name: { kind: 'text', value: 'Ouvert' }, kind: { kind: 'enum', value: 'normal' } } },
+        'entity:delivered': { id: 'entity:delivered', profile: 'state@1', type: 'state', attributes: { label: { kind: 'text', value: 'Livrable' }, kind: { kind: 'enum', value: 'final' } } },
+      },
+      relations: {},
+    },
+  })
+  const stderr = refusedBuild(root, doc)
+  assert.match(stderr, /FOCUS_STATE1_NAMED_PSEUDO_STATE/)
+  assert.match(stderr, /state@1 entity "entity:pinned" of kind "initial" cannot carry name\/label "Épinglée"/)
+  assert.match(stderr, /state@1 entity "entity:delivered" of kind "final" cannot carry name\/label "Livrable"/)
 }))
 
 test('process@1 actor-to-actor exchange flow is refused and directs the author to sequence@1', () => isolated(root => {
