@@ -35,7 +35,7 @@
     "../../focus/src/render/prose.ts": "541afabb4e5911104f058cf214d22b464466fe3903a19ea23ac43becec4c6421",
     "../../focus/src/render/markdown-table.ts": "e3b9f4a297b3218279710ce2f85ec347b39bf8be40a13e6fa6f90e19d06e8286",
     "../../focus/src/validation/readability.ts": "59e2ce44af621f4ba7b56e97251bba2d00eed8f3f748f23b7abf7e63b6a603ed",
-    "../../focus/src/validation/index.ts": "4dbdafbdfe8c8d3af3d04af614da6ca2226142e07d64e74c64332674fd5de97e",
+    "../../focus/src/validation/index.ts": "0eb9e350d9abad597439311c6aae33b60bf57900e717565ed2e2a1054910f4de",
     "../../focus/src/validation/diagram-intent.ts": "1c387a0fc6608e71b5800d8bff92203cee2bf98452a48f9cb8a4e02d8b3cdd63",
     "../../focus/src/render/presentation.ts": "05e9aefd8c912de7f485472da9ee99d44a961ff240a98efacb345b5ee792afa1",
     "../../focus-interactive/src/response-line.ts": "b52ea8a73680096346bab723b13f404cc40dcc733bfcf55420bb62169a97c20d",
