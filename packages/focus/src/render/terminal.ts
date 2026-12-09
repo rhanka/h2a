@@ -117,6 +117,8 @@ const renderNode = (node: FocusNode): string => {
       return renderAmendmentTrace(node.steps);
     case "diagram":
       return renderDiagram(node);
+    case "image":
+      return `${node.title ?? node.alt} — ${node.caption} [${node.sourceId}]`;
   }
 };
 

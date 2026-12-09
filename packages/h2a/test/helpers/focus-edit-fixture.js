@@ -27,7 +27,7 @@ export function assertAdmitted(value) {
   const emptied = { ...value, annexes: value.annexes.map(annex => ({ ...annex, blocks: [] })) };
   const refused = validateDecisionDossierDocument(emptied);
   assert.equal(refused.ok, false);
-  assert.deepEqual(refused.issues.map(issue => issue.code), ['missing_figure_section']);
+  assert.deepEqual(refused.issues.map(issue => issue.code), ['missing_illustration']);
   return value;
 }
 export function fixture(fn) {

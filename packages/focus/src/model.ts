@@ -164,6 +164,19 @@ export interface ReferenceDiagramNode extends FocusNodeBase {
   readonly scene?: undefined;
 }
 
+/**
+ * Inline illustration: an image section that references one embedded image source by id. The bytes
+ * live in `sources[]` (evidence envelope, `schemaVersion: 2` only); the section carries the reading
+ * contract — alt text, caption and an optional title — and never the payload itself.
+ */
+export interface ImageSectionNode extends FocusNodeBase {
+  readonly kind: "image";
+  readonly sourceId: string;
+  readonly alt: string;
+  readonly caption: string;
+  readonly title?: string;
+}
+
 /** A diagram: inline (syntax + source) or by reference (sourceRef + renderComponent). */
 export type DiagramNode = InlineDiagramNode | ReferenceDiagramNode;
 
@@ -174,7 +187,8 @@ export type FocusNode =
   | OptionSetNode
   | OutcomeNode
   | AmendmentTraceNode
-  | DiagramNode;
+  | DiagramNode
+  | ImageSectionNode;
 
 /**
  * An affordance = a potential interaction surfaced on the snapshot. At L1 these are DISABLED

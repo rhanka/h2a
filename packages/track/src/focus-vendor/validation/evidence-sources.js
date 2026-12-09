@@ -18,7 +18,7 @@ export function checkSources(value, register) {
         if (s.encoding !== 'base64')
             fail(`${path}.encoding`, 'source_encoding', 'Only original base64 bytes are accepted');
         const media = s.mediaType;
-        if (!isTextSource(media) && !['image/png', 'image/jpeg'].includes(media))
+        if (!isTextSource(media) && !['image/png', 'image/jpeg', 'image/svg+xml'].includes(media))
             fail(`${path}.mediaType`, 'unsupported_media', `Unsupported media for source ${s.id}`);
         let bytes;
         try {
