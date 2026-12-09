@@ -1,4 +1,6 @@
 import type { MouseEncoding, MouseTrackingMode } from "./terminal-modes.js";
+import { PANE_WEBJOB_SWEEP_INTERVAL_MS, PaneWebjobSweeper } from "./right-panel-webjobs.js";
+import type { PaneWebjobRefresher, PaneWebjobSweep } from "./right-panel-webjobs.js";
 import {
   DEFAULT_PANEL_SIDE,
   formatPortfolioDisplayTitle,
@@ -20,6 +22,9 @@ import {
   type PanelGeometry,
   type PanelGeometryInput,
 } from "./panel-geometry.js";
+
+export { PANE_WEBJOB_SWEEP_INTERVAL_MS };
+export type { PaneWebjobRefresher, PaneWebjobSweep } from "./right-panel-webjobs.js";
 
 export {
   PANEL_MIN_CHILD_COLS,
@@ -44,15 +49,6 @@ export {
  * Everything in `h2a attach` is behind a default-OFF flag; with the flag off
  * nothing is constructed and attach behaviour is byte-identical to before.
  */
-
-// Type-only import: does not affect the module hash at runtime (QA-5 inc 8)
-import type { PaneWebjobRefresher, PaneWebjobSweep, PaneWebjobSweeper } from "./right-panel-webjobs.js";
-
-// Lazy cache for the webjobs module to avoid affecting module hash when unused (QA-5 inc 8)
-let webjobSweeperModule: Promise<typeof import("./right-panel-webjobs.js")> | undefined;
-
-// Re-export types only (no runtime dependency)
-export type { PaneWebjobRefresher, PaneWebjobSweep };
 
 import {
   PanelInputParser,
@@ -2614,17 +2610,12 @@ export class RightPanelController {
       },
     };
     this.#initDefaultNodeSelection();
-    // Lazy-start the sweeper to avoid affecting module hash (QA-5 inc 8)
-    void this.start();
+    this.start();
   }
 
-  /** Run the pane: the sweep ticks until `stop`/`close`/`dispose`. */
-  async start(): Promise<void> {
+  /** Run the pane; the sweep ticks until `stop`/`close`/`dispose`. */
+  start(): void {
     if (this.#webjobSweeper !== undefined || this.#webjobSweep.root === "") return;
-    if (!webjobSweeperModule) {
-      webjobSweeperModule = import("./right-panel-webjobs.js");
-    }
-    const { PaneWebjobSweeper } = await webjobSweeperModule;
     this.#webjobSweeper = new PaneWebjobSweeper({ root: this.#webjobSweep.root, ...this.#webjobSweep.options });
   }
 
@@ -3880,7 +3871,7 @@ export class RightPanelController {
       this.#focus = true;
       this.#barSelectionActive = true;
       this.#onOpen?.();
-      void this.start(); /* `close()` released the sweep: one toggle must not kill it. */
+      this.start(); /* `close()` released the sweep: one toggle must not kill it. */
     } else {
       this.close();
     }
