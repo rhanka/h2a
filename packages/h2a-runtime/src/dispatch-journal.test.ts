@@ -1,5 +1,6 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -8,22 +9,29 @@ import {
   openDispatch,
   readDispatches,
 } from "./dispatch-journal.js";
+import { TEST_STATE_ROOT_ENV } from "./test-state-guard.js";
 
 /**
  * Lot 4 (H-LANE-TRACK-BIND) — the independent, append-only dispatch inventory.
  *
- * The spec (`PLAN-local-validation.md:60`) fixes the field list and requires
- * coverage of 100% of `worktree` and `read-live` lanes; every assertion below
- * reads that list rather than restating it, so a silent field rename fails here
- * instead of in production.
+ * The spec (`PLAN-local-validation.md:60`, h-cond spec, outside this repository)
+ * fixes the field list and requires coverage of 100% of `worktree` and `read-live`
+ * lanes; every assertion below reads that list rather than restating it, so a
+ * silent field rename fails here instead of in production.
  *
  * All fixture values are fictitious: this repository is public.
  */
 
+// Scratch dir inside the package — the workspace convention (`.test-scratch` is a
+// mounted, writable view under the test sandbox), never /tmp and never
+// `H2A_TEST_STATE_ROOT` itself: the guard test narrows the marker to the scratch
+// TREE, so the journal is nominal under the marker this file controls.
+const SCRATCH_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", ".test-scratch", "dispatch-journal");
+
 const scratchRoots: string[] = [];
 
 function scratch(): string {
-  const root = mkdtempSync(join(process.env.H2A_TEST_STATE_ROOT!, "dispatch-journal-"));
+  const root = mkdtempSync(join(SCRATCH_ROOT, "dispatch-journal-"));
   scratchRoots.push(root);
   return root;
 }
@@ -85,23 +93,27 @@ describe("dispatch journal — field inventory", () => {
 
 describe("dispatch journal — fail-closed validation", () => {
   it("refuses an isolation mode outside worktree|read-live", () => {
-    expect(() => openDispatch(open({ isolationMode: "shared" }), scratch())).toThrow(/isolationMode/);
+    const root = scratch();
+    expect(() => openDispatch(open({ isolationMode: "shared" }), root)).toThrow(/isolationMode/);
   });
 
   it("refuses a record with no baselineOid, blank or absent", () => {
-    expect(() => openDispatch(open({ baselineOid: "" }), scratch())).toThrow(/baselineOid/);
+    const root = scratch();
+    expect(() => openDispatch(open({ baselineOid: "" }), root)).toThrow(/baselineOid/);
     const missing: Record<string, unknown> = open();
     delete missing.baselineOid;
-    expect(() => openDispatch(missing, scratch())).toThrow(/baselineOid/);
+    expect(() => openDispatch(missing, root)).toThrow(/baselineOid/);
   });
 
   it("refuses a record whose fields are missing or blank", () => {
-    expect(() => openDispatch(open({ jobId: "  " }), scratch())).toThrow(/jobId/);
-    expect(() => openDispatch(open({ worktreePath: "" }), scratch())).toThrow(/worktreePath/);
+    const root = scratch();
+    expect(() => openDispatch(open({ jobId: "  " }), root)).toThrow(/jobId/);
+    expect(() => openDispatch(open({ worktreePath: "" }), root)).toThrow(/worktreePath/);
   });
 
   it("refuses to close a job that was never opened", () => {
-    expect(() => closeDispatch({ jobId: "fixture-unknown", endedAt: "2026-12-08T11:00:00.000Z" }, scratch()))
+    const root = scratch();
+    expect(() => closeDispatch({ jobId: "fixture-unknown", endedAt: "2026-12-08T11:00:00.000Z" }, root))
       .toThrow(/unknown jobId/);
   });
 
@@ -125,19 +137,62 @@ describe("dispatch journal — read-back", () => {
     ]);
   });
 
+  it("keeps an open record when a later line is cut mid-append", () => {
+    // An interrupted append leaves the cut record first and the next complete one
+    // right after it on the SAME line. Skipping that line wholesale would lose the
+    // open of a live job and make its close fail as "unknown jobId".
+    const root = scratch();
+    openDispatch(open(), root);
+    appendFileSync(join(root, "jobs-dispatch.jsonl"), '{"jobId":"fixture-job-2","laneId":');
+    expect(readDispatches(root)).toMatchObject([{ jobId: "fixture-job-1", endedAt: null }]);
+    expect(() => closeDispatch({ jobId: "fixture-job-1", endedAt: "2026-12-08T11:00:00.000Z" }, root))
+      .not.toThrow();
+  });
+
+  it("re-parses the record appended after a cut, on the cut's own line", () => {
+    const root = scratch();
+    openDispatch(open(), root);
+    appendFileSync(join(root, "jobs-dispatch.jsonl"), '{"jobId":"fixture-job-2","laneId":');
+    openDispatch(open({ jobId: "fixture-job-2", laneId: "fixture-lane-2" }), root);
+    expect(readDispatches(root).map((row) => row.jobId).sort()).toEqual(["fixture-job-1", "fixture-job-2"]);
+  });
+
   it("reports an empty inventory when nothing was dispatched", () => {
     expect(readDispatches(scratch())).toEqual([]);
+  });
+
+  it("accepts read-live as a mode of the inventory, and writes it back unchanged", () => {
+    // The mode has no producer in this branch (its producer is the L2 isolation
+    // change), so the axis is asserted HERE, by a test constant: without this, the
+    // "100% of worktree and read-live lanes" coverage would be purely declarative.
+    const root = scratch();
+    openDispatch(open({ isolationMode: "read-live" }), root);
+    expect(readDispatches(root)).toMatchObject([{ isolationMode: "read-live" }]);
   });
 });
 
 describe("dispatch journal — test-state guard", () => {
-  it("refuses a destination outside the attested test-state root before writing", () => {
-    // `H2A_TEST_STATE_ROOT` is the marked root for THIS process; `guardTestStateWrite`
-    // must refuse a destination that no attested alias maps back into it, BEFORE the
-    // append, so no journal file can appear at the target. The scratch tree lives
-    // INSIDE that root, so `join(root, "..")` is not outside it — the escape has to be
-    // a path the root does not cover at all.
-    const outside = join(process.env.H2A_TEST_STATE_ROOT!, "..", "dispatch-journal-escape");
-    expect(() => openDispatch(open(), outside)).toThrow(/REFUSING test-state write/);
+  it("admits the nominal scratch destination and refuses one the root does not cover", () => {
+    // `H2A_TEST_STATE_ROOT` is the marked root for THIS process. The nominal journal
+    // must be ADMITTED (asserted by effect: the file exists under the root), and the
+    // refusal must come from a destination the root does not cover at all — not from
+    // its parent directory, which only proves the guard ran on a path production
+    // never produces. Narrowing the marked root to the scratch tree is how
+    // `test-state-isolation.test.ts` proves the same predicate, so the escape is
+    // relative to a root this test controls rather than to a hard-coded path.
+    const root = scratch();
+    const previous = process.env[TEST_STATE_ROOT_ENV];
+    process.env[TEST_STATE_ROOT_ENV] = root;
+    try {
+      openDispatch(open(), root);
+      expect(existsSync(join(root, "jobs-dispatch.jsonl"))).toBe(true);
+      expect(() => openDispatch(open(), join(root, "..", "dispatch-journal-escape")))
+        .toThrow(/REFUSING test-state write/);
+    } finally {
+      if (previous === undefined) delete process.env[TEST_STATE_ROOT_ENV];
+      else process.env[TEST_STATE_ROOT_ENV] = previous;
+    }
+    // The refusal must land BEFORE the append: nothing may exist at the destination.
+    expect(existsSync(join(SCRATCH_ROOT, "dispatch-journal-escape"))).toBe(false);
   });
 });
