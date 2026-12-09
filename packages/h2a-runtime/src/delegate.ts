@@ -33,6 +33,7 @@ import { occupiesSlot } from "./registry.js";
 import { humanAge } from "./migrate-candidates.js";
 import { AGY_DEFAULT_MODEL } from "./profiles.js";
 import { isAgentLaunchEffort } from "./agent-launch-args.js";
+import type { IsolationMode } from "./dispatch-journal.js";
 
 export type DelegateType = RegistryTool; // claude | codex | agy | muse | vibe
 
@@ -831,6 +832,14 @@ export type ResolvedCwd = {
   runCwd: string;
   /** True when a dedicated git worktree was created for file-tree isolation. */
   isolated: boolean;
+  /**
+   * The isolation AXIS, journalled per dispatch (Lot 4). `isolated` alone cannot
+   * carry it: a lane census must distinguish a write lane (own checkout) from a
+   * read lane. Both current branches provision a file tree, so both are
+   * `"worktree"`; `"read-live"` is declared by the isolation mode its producer
+   * (Lot 2) will pass in, and is never inferred here.
+   */
+  isolationMode: IsolationMode;
 };
 
 /**
@@ -852,16 +861,16 @@ export function resolveJobCwd(
 ): ResolvedCwd {
   if (opts.explicitCwd !== undefined) {
     assertWorkPath(opts.explicitCwd);
-    return { runCwd: opts.explicitCwd, isolated: false };
+    return { runCwd: opts.explicitCwd, isolated: false, isolationMode: "worktree" };
   }
   assertWorkPath(originCwd);
   const isRepo = (opts.isGitRepo ?? defaultIsGitRepo)(originCwd);
-  if (!isRepo) return { runCwd: originCwd, isolated: false };
+  if (!isRepo) return { runCwd: originCwd, isolated: false, isolationMode: "worktree" };
   const dir = jobDir(originCwd, jobId, opts.scratchpad);
   const wt = assertWorkPath(join(dir, "wt"));
   (opts.mkdir ?? ((p) => mkdirSync(p, { recursive: true })))(dir);
   // A replayed intent adopts its checkout: a retry never allocates a second lane.
-  if (opts.intent?.(jobId, wt)) return { runCwd: wt, isolated: true };
+  if (opts.intent?.(jobId, wt)) return { runCwd: wt, isolated: true, isolationMode: "worktree" };
   const run = opts.runGit ?? defaultRunGit;
   // Detached worktree on current HEAD — a fresh, independent file tree.
   const r = run("git", ["worktree", "add", "--detach", wt, "HEAD"], originCwd);
@@ -871,7 +880,7 @@ export function resolveJobCwd(
         `pass --cwd to run in an explicit directory instead`,
     );
   }
-  return { runCwd: wt, isolated: true };
+  return { runCwd: wt, isolated: true, isolationMode: "worktree" };
 }
 
 // ---------------------------------------------------------------------------

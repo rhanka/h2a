@@ -211,7 +211,7 @@ describe("resolveJobCwd (file-tree isolation, git mocked)", () => {
       explicitCwd: "/elsewhere",
       runGit,
     });
-    expect(r).toEqual({ runCwd: "/elsewhere", isolated: false });
+    expect(r).toEqual({ runCwd: "/elsewhere", isolated: false, isolationMode: "worktree" });
     expect(runGit).not.toHaveBeenCalled();
   });
 
@@ -221,7 +221,7 @@ describe("resolveJobCwd (file-tree isolation, git mocked)", () => {
       isGitRepo: () => false,
       runGit,
     });
-    expect(r).toEqual({ runCwd: "/plain", isolated: false });
+    expect(r).toEqual({ runCwd: "/plain", isolated: false, isolationMode: "worktree" });
     expect(runGit).not.toHaveBeenCalled();
   });
 
@@ -235,7 +235,7 @@ describe("resolveJobCwd (file-tree isolation, git mocked)", () => {
     });
     const wt = jobDir("/repo", "job1") + "/wt";
     expect(wt).toBe("/repo/tmp/.h2a-tmp/job1/wt");
-    expect(r).toEqual({ runCwd: wt, isolated: true });
+    expect(r).toEqual({ runCwd: wt, isolated: true, isolationMode: "worktree" });
     expect(mkdir).toHaveBeenCalledWith(jobDir("/repo", "job1"));
     expect(runGit).toHaveBeenCalledWith(
       "git",
@@ -267,7 +267,7 @@ describe("resolveJobCwd (file-tree isolation, git mocked)", () => {
     recordLane({ id: "fixture-crash", cwd: first.runCwd, close_reason: "precheck-failed" }, root);
     expect(start()).toEqual(first);
     expect(lanes()).toMatchObject([{ ...recoverable, state: "closed-uncollected" }]);
-    expect(resolveJobCwd(repo, "fixture-caller", { explicitCwd: repo, intent: () => { throw new Error("caller-owned cwd"); } })).toEqual({ runCwd: repo, isolated: false });
+    expect(resolveJobCwd(repo, "fixture-caller", { explicitCwd: repo, intent: () => { throw new Error("caller-owned cwd"); } })).toEqual({ runCwd: repo, isolated: false, isolationMode: "worktree" });
   });
 
   it("refuses to create automatic worktrees under system /tmp", () => {
