@@ -33,6 +33,7 @@ import { occupiesSlot } from "./registry.js";
 import { humanAge } from "./migrate-candidates.js";
 import { AGY_DEFAULT_MODEL } from "./profiles.js";
 import { isAgentLaunchEffort } from "./agent-launch-args.js";
+import type { IsolationMode } from "./dispatch-journal.js";
 
 export type DelegateType = RegistryTool; // claude | codex | agy | muse | vibe
 
@@ -818,6 +819,13 @@ export async function retainBeforeJobRemoval(
 export type ResolveCwdOpts = {
   /** Explicit cwd override (`--cwd`): used as-is, no worktree. */
   explicitCwd?: string;
+  /**
+   * The isolation axis DECLARED by the producer, defaulting to `"worktree"`. It is
+   * never inferred from where the job runs: an explicit `--cwd` is a caller-owned
+   * WRITE directory, so it stays `"worktree"`. A read lane declares `"read-live"`
+   * and never provisions a file tree (Lot 2, `H-WT-REAP`).
+   */
+  isolation?: IsolationMode;
   scratchpad?: string;
   /** Journals the create intent before the checkout. True adopts the checkout a prior attempt journaled. */
   intent?: (jobId: string, worktree: string) => boolean;
@@ -831,6 +839,14 @@ export type ResolvedCwd = {
   runCwd: string;
   /** True when a dedicated git worktree was created for file-tree isolation. */
   isolated: boolean;
+  /**
+   * The isolation AXIS, journalled per dispatch (Lot 4). `isolated` alone cannot
+   * carry it: a lane census must distinguish a write lane (own checkout) from a
+   * read lane. It is the producer's declared `isolation`, defaulting to
+   * `"worktree"`. A `"read-live"` lane provisions no checkout, so that mode
+   * forces `isolated: false` and the lane stays caller-owned.
+   */
+  isolationMode: IsolationMode;
 };
 
 /**
@@ -850,18 +866,21 @@ export function resolveJobCwd(
   jobId: string,
   opts: ResolveCwdOpts = {},
 ): ResolvedCwd {
+  const mode = opts.isolation ?? "worktree";
   if (opts.explicitCwd !== undefined) {
     assertWorkPath(opts.explicitCwd);
-    return { runCwd: opts.explicitCwd, isolated: false };
+    return { runCwd: opts.explicitCwd, isolated: false, isolationMode: mode };
   }
   assertWorkPath(originCwd);
+  // A read lane reads the checkout that is live: there is nothing to provision.
+  if (mode === "read-live") return { runCwd: originCwd, isolated: false, isolationMode: mode };
   const isRepo = (opts.isGitRepo ?? defaultIsGitRepo)(originCwd);
-  if (!isRepo) return { runCwd: originCwd, isolated: false };
+  if (!isRepo) return { runCwd: originCwd, isolated: false, isolationMode: mode };
   const dir = jobDir(originCwd, jobId, opts.scratchpad);
   const wt = assertWorkPath(join(dir, "wt"));
   (opts.mkdir ?? ((p) => mkdirSync(p, { recursive: true })))(dir);
   // A replayed intent adopts its checkout: a retry never allocates a second lane.
-  if (opts.intent?.(jobId, wt)) return { runCwd: wt, isolated: true };
+  if (opts.intent?.(jobId, wt)) return { runCwd: wt, isolated: true, isolationMode: mode };
   const run = opts.runGit ?? defaultRunGit;
   // Detached worktree on current HEAD — a fresh, independent file tree.
   const r = run("git", ["worktree", "add", "--detach", wt, "HEAD"], originCwd);
@@ -871,7 +890,7 @@ export function resolveJobCwd(
         `pass --cwd to run in an explicit directory instead`,
     );
   }
-  return { runCwd: wt, isolated: true };
+  return { runCwd: wt, isolated: true, isolationMode: mode };
 }
 
 // ---------------------------------------------------------------------------

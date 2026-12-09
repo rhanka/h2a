@@ -192,13 +192,50 @@ describe("assertSafeName / isDelegateType (name + type guards)", () => {
 });
 
 describe("resolveJobCwd (file-tree isolation, git mocked)", () => {
+  // Lot 4 (`H-LANE-TRACK-BIND`) — the dispatch journal needs the ISOLATION AXIS, and
+  // `isolated: boolean` cannot express it: a census of every lane must tell a write lane
+  // (never sourced without its own checkout) from a read lane. Each dispatch therefore
+  // carries an explicit `isolationMode`.
+  it("classifies a dedicated worktree as isolationMode worktree", () => {
+    const r = resolveJobCwd("/repo", "job1", {
+      isGitRepo: () => true,
+      runGit: () => ({ status: 0 }),
+      mkdir: () => {},
+    });
+    expect(r.isolationMode).toBe("worktree");
+  });
+
+  // Q-2 (a): the mode is DECLARED by the producer, never inferred from `--cwd`. An explicit
+  // `--cwd` is a caller-owned WRITE directory, so it stays `worktree`; Lot 2 declares
+  // `read-live` through `isolation` when it means a read lane.
+  it("--cwd without isolation stays worktree, caller-owned", () => {
+    const r = resolveJobCwd("/repo", "job1", { explicitCwd: "/elsewhere", runGit: vi.fn() });
+    expect({ isolationMode: r.isolationMode, ownership: r.isolated ? "managed" : "caller" })
+      .toEqual({ isolationMode: "worktree", ownership: "caller" });
+  });
+
+  it("isolation: read-live is declared, and forces isolated: false", () => {
+    const r = resolveJobCwd("/repo", "job1", { isolation: "read-live", runGit: vi.fn() });
+    expect({ isolationMode: r.isolationMode, ownership: r.isolated ? "managed" : "caller" })
+      .toEqual({ isolationMode: "read-live", ownership: "caller" });
+  });
+
+  it("isolation: read-live provisions no checkout, even in a git repo", () => {
+    const runGit = vi.fn();
+    const mkdir = vi.fn();
+    const r = resolveJobCwd("/repo", "job1", { isolation: "read-live", isGitRepo: () => true, runGit, mkdir });
+    expect(r).toEqual({ runCwd: "/repo", isolated: false, isolationMode: "read-live" });
+    expect(runGit).not.toHaveBeenCalled();
+    expect(mkdir).not.toHaveBeenCalled();
+  });
+
   it("--cwd is used as-is, no worktree, no git calls", () => {
     const runGit = vi.fn();
     const r = resolveJobCwd("/repo", "job1", {
       explicitCwd: "/elsewhere",
       runGit,
     });
-    expect(r).toEqual({ runCwd: "/elsewhere", isolated: false });
+    expect(r).toEqual({ runCwd: "/elsewhere", isolated: false, isolationMode: "worktree" });
     expect(runGit).not.toHaveBeenCalled();
   });
 
@@ -208,7 +245,7 @@ describe("resolveJobCwd (file-tree isolation, git mocked)", () => {
       isGitRepo: () => false,
       runGit,
     });
-    expect(r).toEqual({ runCwd: "/plain", isolated: false });
+    expect(r).toEqual({ runCwd: "/plain", isolated: false, isolationMode: "worktree" });
     expect(runGit).not.toHaveBeenCalled();
   });
 
@@ -222,7 +259,7 @@ describe("resolveJobCwd (file-tree isolation, git mocked)", () => {
     });
     const wt = jobDir("/repo", "job1") + "/wt";
     expect(wt).toBe("/repo/tmp/.h2a-tmp/job1/wt");
-    expect(r).toEqual({ runCwd: wt, isolated: true });
+    expect(r).toEqual({ runCwd: wt, isolated: true, isolationMode: "worktree" });
     expect(mkdir).toHaveBeenCalledWith(jobDir("/repo", "job1"));
     expect(runGit).toHaveBeenCalledWith(
       "git",
@@ -254,7 +291,7 @@ describe("resolveJobCwd (file-tree isolation, git mocked)", () => {
     recordLane({ id: "fixture-crash", cwd: first.runCwd, close_reason: "precheck-failed" }, root);
     expect(start()).toEqual(first);
     expect(lanes()).toMatchObject([{ ...recoverable, state: "closed-uncollected" }]);
-    expect(resolveJobCwd(repo, "fixture-caller", { explicitCwd: repo, intent: () => { throw new Error("caller-owned cwd"); } })).toEqual({ runCwd: repo, isolated: false });
+    expect(resolveJobCwd(repo, "fixture-caller", { explicitCwd: repo, intent: () => { throw new Error("caller-owned cwd"); } })).toEqual({ runCwd: repo, isolated: false, isolationMode: "worktree" });
   });
 
   it("refuses to create automatic worktrees under system /tmp", () => {
