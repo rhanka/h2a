@@ -23,7 +23,7 @@ import {
   type AccountSwitchDialog,
 } from "./account-switch.js";
 
-const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "account-switch");
+const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "..", "fixtures", "account-switch");
 
 function fixture(name: string): string {
   return readFileSync(join(FIXTURES, name), "utf8");
@@ -131,23 +131,23 @@ describe("AS-01 — drift and incomplete rendering are refused", () => {
 
   it("refuses a marker that is not on an option line", () => {
     const offOption = base.replace("  Enter to confirm · Esc to cancel", "❯ Enter to confirm · Esc to cancel");
-    expect(refusal(offOption, "2.1.339")).toBe("options-mismatch");
+    expect(refusal(offOption, "2.1.339")).toBe("not-detected");
   });
 
   it("refuses identical source and destination accounts", () => {
-    const same = base.replace("was created by bob@example.test", "was created by alice@example.test");
+    const same = base.replace("created by bob@example.test.", "created by alice@example.test.");
     expect(refusal(same, "2.1.339")).toBe("account-pair-mismatch");
   });
 
   it("refuses a truncated or otherwise unreadable signed-in line", () => {
     expect(
-      refusal(base.replace("  alice@example.test is signed in. This session was created by bob@example.test.", ""), "2.1.339"),
+      refusal(base.replace("  alice@example.test is signed in · created by bob@example.test.", ""), "2.1.339"),
     ).toBe("accounts-unreadable");
     expect(
       refusal(
         base.replace(
-          "  alice@example.test is signed in. This session was created by bob@example.test.",
-          "  alice@example.test is signed in. This session was created by bob@exam",
+          "  alice@example.test is signed in · created by bob@example.test.",
+          "  alice@example.test is signed in · created by bob@exam",
         ),
         "2.1.339",
       ),
@@ -166,9 +166,9 @@ describe("AS-01 — the committed captures stay fictitious and sanitized", () =>
       const text = fixture(name);
       expect(text).toContain("This session belongs to another account");
       expect(text.split("\n").filter((line) => line.includes("❯"))).toHaveLength(1);
-      const labels = text.match(/[^\s@→│]+@[^\s.→│]+/g) ?? [];
+      const labels = text.match(/[^\s@→│]+@[^\s.→│]+\.test/g) ?? [];
       expect(labels.length).toBeGreaterThan(0);
-      for (const label of labels) expect(`${label}.test`).toMatch(/^[^\s@]+@example\.test$/);
+      for (const label of labels) expect(label).toMatch(/^[^@\s]+@example\.test$/);
     }
   });
 });

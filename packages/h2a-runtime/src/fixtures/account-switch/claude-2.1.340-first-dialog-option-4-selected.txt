@@ -3,12 +3,12 @@ Resuming this session…
 This session belongs to another account
 
 ╭──────────────────────────────────────────────────────────────────────────────╮
-│ carol@example.test is signed in. This session was created by dave@example.test│
+│ carol@example.test is signed in · created by dave@example.test.              │
 │                                                                              │
 │   1. Exit Claude Code                                                        │
 │   2. Change login                                                            │
 │   3. Copy this session to carol@example.test and continue                    │
 │ ❯ 4. Continue, and don't ask again for dave@example.test → carol@example.test│
 │                                                                              │
-│   Enter to confirm · Esc to cancel                                           │
+│ ── Enter to confirm · Esc to cancel ─────────────────────────────────────────│
 ╰──────────────────────────────────────────────────────────────────────────────╯
