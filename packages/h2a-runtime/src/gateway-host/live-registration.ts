@@ -10,8 +10,8 @@
  *    ./live-declarations.ts); it is never the product workspace router and
  *    never projection-owned.
  *  - Identities are minted ONLY through the three canonical public
- *    derivations from the vendored neutral integration entry
- *    (../vendor/engram-live, see the core live/contracts.ts header), so
+ *    derivations of the installed neutral package
+ *    (@sentropic/engram-live, exact pin), so
  *    H ids are byte-identical to the engram (E) side for identical inputs:
  *    equal fingerprints under different realpaths derive distinct clones,
  *    while linked worktrees sharing one common-dir derive the same clone.
@@ -51,7 +51,7 @@ import {
   isNonActivatingLifecycleKind,
   validateDeclarationRevocation,
   validateWorkspaceDeclaration,
-} from "../vendor/engram-live/contracts.js";
+} from "@sentropic/engram-live/contracts";
 import type {
   CloneIdentityDto,
   DeclarationRevocationDto,
@@ -61,12 +61,12 @@ import type {
   RevocationReason,
   WorkspaceDeclarationDto,
   WorktreeIdentityDto,
-} from "../vendor/engram-live/contracts.js";
+} from "@sentropic/engram-live/contracts";
 import {
   deriveCloneIdentity,
   deriveDeclarationIdentity,
   deriveWorktreeIdentity,
-} from "../vendor/engram-live/integration.js";
+} from "@sentropic/engram-live/integration";
 
 import {
   LIVE_DECLARATION_KIND,
