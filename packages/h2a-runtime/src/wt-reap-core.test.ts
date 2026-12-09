@@ -70,6 +70,17 @@ describe("reapEnabled (OFF by default, Q5 safeguard 1)", () => {
     );
   });
 
+  it("without a config dir no disk probe happens, so a real sentinel cannot decide the gate", () => {
+    // The suite probes `<root>/cfg/<sentinel>`. Were the default config dir ever
+    // consulted, a real `REAP-DISABLED` on the machine would flip this to false.
+    for (const env of [{}, { H2A_REAP_DISABLE: "0" }]) {
+      expect(reapEnabled({ env, files: {}, gate: true })).toEqual({
+        enabled: true,
+        reason: "gate_open",
+      });
+    }
+  });
+
   it("REAP-DISABLED present on disk wins over an open gate", () => {
     const root = mkdtempSync(join(process.env.H2A_TEST_STATE_ROOT!, "wt-reap-core-sentinel-"));
     try {
