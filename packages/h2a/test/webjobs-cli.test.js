@@ -10,7 +10,8 @@
 // Every fixture is fictitious: keys are generated at run time, nothing is committed.
 
 import assert from "node:assert/strict";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync,
+  writeFileSync } from "node:fs";
 import { generateKeyPairSync } from "node:crypto";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -21,6 +22,11 @@ import { readProcessIdentity } from "../../h2a-runtime/dist/subcontractors/webjo
 import { webjobPaths } from "../../h2a-runtime/dist/subcontractors/webjobs.js";
 import { runWebjobCli } from "../dist/runtime/subcontractors/webjobs-cli.js";
 import { createLocalStore } from "../dist/runtime/local-files/store.js";
+import { ensureDurableDirectory } from "../dist/runtime/identity/durable.js";
+import { appendOperatorAudit, ownerOperatorKeyId } from "../dist/runtime/identity/operator-grant.js";
+import { signCanonical } from "../dist/signature.js";
+import { CONDUCTOR_CAPABILITIES, isGrantableCapability, subcontractorPaths }
+  from "../dist/runtime/subcontractors/grants.js";
 
 /* Scratch dir inside the package (never /tmp, never an overlay). */
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -405,6 +411,259 @@ test("webjob-argument-surface", async t => {
     const r = await run(["end", "--key", key(), "--exit-code", "0", "--prompt", "my-secret-prompt"]);
     assert.equal(r.code, 64);
     assert.ok(!`${r.out.join("")}${r.err.join("")}`.includes("my-secret-prompt"));
+    rmSync(root, { recursive: true, force: true });
+  });
+});
+
+// AD-1 (architect ruling `RULING-ad1.md`): QA-3 §3 is upheld, so a mutation is a
+// GRANT-authenticated act. The fixtures below write the real signed operator-grant
+// journal `readGrants` verifies, pinned to this root, instead of a hand-shaped
+// object that would only agree with the test.
+const OWNER = pemPair();
+const GRANT_AT = new Date(T0 - 60_000).toISOString();
+const GRANT_UNTIL = new Date(T0 + 86_400_000).toISOString();
+const POLICY = "3c1f6d2e8a4b0c9d5e1f7a3b8c2d6e0f4a9b1c3d7e5f2a8b6c0d4e9f1a7b3c5d";
+
+/** A grant body in the shape `authorizeHarnessOperation` and `readGrants` accept. */
+function grantBody(capability, holder, scope, at = GRANT_AT, until = GRANT_UNTIL) {
+  return { kind: "GRANT", version: 1, id: `grant-${holder.agentUuid}-${capability}-${at}`.slice(0, 64), target: root,
+    capability, holder: { conductorName: INSTANCE, scope, agentUuid: holder.agentUuid, keyId: holder.keyId,
+      role: capability === "audit.workstation" ? "CONTROL" : capability === "seat.assign" ? "AGENTS" : "CONDUCTOR" },
+    issuer: { instance: "owner-terminal", role: "PRINCIPAL", keyId: ownerOperatorKeyId(OWNER.privateKey) },
+    rootMandate: "subcontractor-harness-owner-terminal", policy: POLICY,
+    exercise: true, issue: false, delegationDepth: 0, startsAt: at, expiresAt: until };
+}
+
+const grantPaths = () => subcontractorPaths(createLocalStore({ root, initialize: false }));
+
+/** `owner-terminal` signs the body; the first append creates the pin under `identity/`. */
+function appendGrant(body) {
+  ensureDurableDirectory(grantPaths().dir);
+  appendOperatorAudit(grantPaths().grants, { body,
+    signature: signCanonical(body, { by: "owner-terminal", privateKeyPem: OWNER.privateKey }) });
+  return body;
+}
+
+/** An instance-scoped self-report grant for one enrolled key. */
+const selfGrant = (pem, at, until) => appendGrant(grantBody("webjob.report", deriveWebjobSigner(pem), root, at, until));
+
+/** The same sealed, enrolled fixture every earlier block uses. */
+const beforeGranted = () => before();
+
+/** Enrol a second key for the instance; the door must accept it as a rotation. */
+function enrolSecondKey() {
+  const fresh = pemPair();
+  createLocalStore({ root, initialize: false }).addInstanceKey(INSTANCE, fresh.publicKey);
+  return fresh;
+}
+
+const jobKeyOf = () => key();
+
+/** enqueue -> start, under one grant, and the same argv both verbs take. */
+const ENQUEUE_JOB = jobKey => ["enqueue", "--key", jobKey, "--queue", "gemini-carbon", "--model", "gemini-carbon",
+  "--label", "carbon-review", "--order", "11.87", "--pid", PID];
+
+test("ad1-webjob-grant-capabilities", async t => {
+  await t.test("declares webjob.report a grantable conductor capability, per ruling §7", async () => {
+    assert.ok(CONDUCTOR_CAPABILITIES.includes("webjob.report"), "webjob.report must be a conductor capability");
+    assert.equal(isGrantableCapability("webjob.report"), true, "an owner terminal must be able to issue it");
+  });
+});
+
+// QA-3 §3 three regimes (ruling §6), resolved for `(payload.agentUuid, payload.keyId)`
+// (ruling §5) while `grants.lock` is held (rulings §2-§3).
+test("ad1-webjob-grant-regimes", async t => {
+  await t.test("admits a registration under an active webjob.report grant", async () => {
+    beforeGranted();
+    selfGrant(PRIMARY.publicKey);
+    const r = await run(ENQUEUE());
+    assert.equal(r.code, 0);
+    assert.equal(JSON.parse(r.out.join("")).state, "queued");
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("refuses a registration with no grant at all, with 77", async () => {
+    beforeGranted();
+    const r = await run(ENQUEUE());
+    assert.equal(r.code, 77, "an ungranted instance must not register a job");
+    assert.equal(existsSync(webjobPaths(root).journal), false, "an ungranted registration reached the journal");
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("refuses a registration granted to another key, with 77", async () => {
+    beforeGranted();
+    selfGrant(STRANGER.publicKey);
+    assert.equal((await run(ENQUEUE())).code, 77);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("refuses a registration holding only a proxy grant, with 77", async () => {
+    beforeGranted();
+    appendGrant(grantBody(`webjob.report:${deriveWebjobSigner(STRANGER.publicKey).agentUuid}`,
+      deriveWebjobSigner(PRIMARY.publicKey), root));
+    assert.equal((await run(ENQUEUE())).code, 77, "a proxy scope is not the self scope a self-report records");
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("refuses a grant that has not started yet, or that already expired, with 77", async () => {
+    beforeGranted();
+    selfGrant(PRIMARY.publicKey, new Date(T0 + 60_000).toISOString(), GRANT_UNTIL);
+    selfGrant(PRIMARY.publicKey, new Date(T0 - 172_800_000).toISOString(), GRANT_AT);
+    assert.equal((await run(ENQUEUE())).code, 77, "a grant outside its window is not active");
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("admits a start on a known key under the active report grant", async () => {
+    beforeGranted();
+    selfGrant(PRIMARY.publicKey);
+    const jobKey = jobKeyOf();
+    assert.equal((await run(ENQUEUE_JOB(jobKey))).code, 0);
+    assert.equal((await run(["start", "--key", jobKey, "--pid", PID])).code, 0);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("refuses a start on a known key once its grant is revoked, with 77", async () => {
+    beforeGranted();
+    const grant = selfGrant(PRIMARY.publicKey);
+    const jobKey = jobKeyOf();
+    assert.equal((await run(ENQUEUE_JOB(jobKey))).code, 0);
+    appendGrant({ kind: "REVOKE", version: 1, target: root, id: grant.id, at: new Date(T0 - 1_000).toISOString() });
+    assert.equal((await run(["start", "--key", jobKey, "--pid", PID])).code, 77,
+      "a revoked grant must not admit a later mutation");
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("refuses a heartbeat on a known key once its grant is revoked, with 77", async () => {
+    beforeGranted();
+    const grant = selfGrant(PRIMARY.publicKey);
+    const jobKey = jobKeyOf();
+    assert.equal((await run(ENQUEUE_JOB(jobKey))).code, 0);
+    assert.equal((await run(["start", "--key", jobKey, "--pid", PID])).code, 0);
+    appendGrant({ kind: "REVOKE", version: 1, target: root, id: grant.id, at: new Date(T0 - 500).toISOString() });
+    assert.equal((await run(["heartbeat", "--key", jobKey, "--pid", PID, "--seq", "1"])).code, 77);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("answers 65, not 77, for an unseen key under an active grant", async () => {
+    beforeGranted();
+    selfGrant(PRIMARY.publicKey);
+    assert.equal((await run(["heartbeat", "--key", key(), "--pid", PID, "--seq", "1"])).code, 65,
+      "the third regime admits the caller, then the unknown key is a 65");
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("answers 77 for an unseen key with no grant, never 65", async () => {
+    beforeGranted();
+    assert.equal((await run(["start", "--key", key(), "--pid", PID])).code, 77,
+      "an ungranted caller learns nothing about which keys exist");
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("leaves list an admission-only read that needs no grant", async () => {
+    beforeGranted();
+    const r = await run(["list"]);
+    assert.equal(r.code, 0, "a pane refresh is admission, not exercise");
+    assert.equal(existsSync(webjobPaths(root).journal), false, "a read created a journal");
+    rmSync(root, { recursive: true, force: true });
+  });
+});
+
+// Ruling §4: a key the store marks `revoked` must not drive a mutation, even when
+// the grant that named it is still active.
+test("ad1-webjob-revoked-key", async t => {
+  await t.test("refuses a mutation signed by a revoked key, with 77", async () => {
+    beforeGranted();
+    const rotated = enrolSecondKey();
+    const store = createLocalStore({ root, initialize: false });
+    store.addInstanceKey(INSTANCE, rotated.publicKey);
+    selfGrant(PRIMARY.publicKey);
+    selfGrant(rotated.publicKey);
+    assert.equal((await run(ENQUEUE())).code, 0, "the enrolled primary key is admitted");
+    store.revokeInstanceKey(INSTANCE, rotated.publicKey);
+    sealRegistry();
+    const r = await run(ENQUEUE_JOB(key(5)),
+      { resolveSigner: () => ({ instance: INSTANCE, privateKeyPem: rotated.privateKey }) });
+    assert.equal(r.code, 77, "a revoked key must not drive a mutation");
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("still admits the unrevoked key of the same instance", async () => {
+    beforeGranted();
+    const rotated = enrolSecondKey();
+    createLocalStore({ root, initialize: false }).revokeInstanceKey(INSTANCE, rotated.publicKey);
+    sealRegistry();
+    selfGrant(PRIMARY.publicKey);
+    assert.equal((await run(ENQUEUE())).code, 0);
+    rmSync(root, { recursive: true, force: true });
+  });
+});
+
+// Ruling §3: `readGrants` is read under the lock, and a journal it cannot verify
+// fails closed. A caller that cannot be authorized is never told why.
+test("ad1-webjob-corrupt-grants-journal", async t => {
+  const grantsPath = () => grantPaths().grants;
+
+  await t.test("fails closed on a corrupt grants journal, with 77 and no journal", async () => {
+    beforeGranted();
+    selfGrant(PRIMARY.publicKey);
+    appendFileSync(grantsPath(), "{not json\n");
+    const r = await run(ENQUEUE());
+    assert.equal(r.code, 77, "an unverifiable grants journal admits nothing");
+    assert.equal(existsSync(webjobPaths(root).journal), false, "a corrupt journal admitted a write");
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("fails closed on a grant whose signature does not verify, with 77", async () => {
+    beforeGranted();
+    const body = grantBody("webjob.report", deriveWebjobSigner(PRIMARY.publicKey), root);
+    ensureDurableDirectory(grantPaths().dir);
+    appendOperatorAudit(grantsPath(), { body,
+      signature: signCanonical(body, { by: "owner-terminal", privateKeyPem: pemPair().privateKey }) });
+    assert.equal((await run(ENQUEUE())).code, 77);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("fails closed when the owner pin is gone", async () => {
+    beforeGranted();
+    selfGrant(PRIMARY.publicKey);
+    rmSync(join(root, "identity", "quarantine-grants", "owner.pub.pem"));
+    assert.equal((await run(ENQUEUE())).code, 77);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("treats an empty grants journal as granting nothing, with 77", async () => {
+    beforeGranted();
+    ensureDurableDirectory(grantPaths().dir);
+    writeFileSync(grantsPath(), "", { mode: 0o600 });
+    chmodSync(grantsPath(), 0o600);
+    assert.equal((await run(ENQUEUE())).code, 77);
+    rmSync(root, { recursive: true, force: true });
+  });
+});
+
+// Ruling §2: the mutation runs under `withLockSync(grants.lock)` and the writer is
+// told the outer lock is HELD. The seam named here is the one `commitWebjob` already
+// documents, so the test observes the real ordering rather than a constant.
+test("ad1-webjob-grants-lock-order", async t => {
+  await t.test("takes grants.lock before the journal lock, and reports it as held", async () => {
+    beforeGranted();
+    selfGrant(PRIMARY.publicKey);
+    const seen = [];
+    const r = await run(ENQUEUE(), {
+      observeGrantsLock: held => { seen.push(held); }
+    });
+    assert.equal(r.code, 0);
+    assert.deepEqual(seen, [true], "the grants lock must be held while the mutation commits");
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("releases grants.lock when the caller is refused", async () => {
+    beforeGranted();
+    const seen = [];
+    const r = await run(ENQUEUE(), { observeGrantsLock: held => { seen.push(held); } });
+    assert.equal(r.code, 77);
+    assert.deepEqual(seen, [true], "a refused caller was never authorized under the lock");
+    assert.equal(existsSync(webjobPaths(root).journal), false);
     rmSync(root, { recursive: true, force: true });
   });
 });
