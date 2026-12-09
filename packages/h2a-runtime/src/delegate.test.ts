@@ -205,6 +205,11 @@ describe("resolveJobCwd (file-tree isolation, git mocked)", () => {
     expect(r.isolationMode).toBe("worktree");
   });
 
+  it("classifies an explicit --cwd as isolationMode worktree", () => {
+    const r = resolveJobCwd("/repo", "job1", { explicitCwd: "/elsewhere", runGit: vi.fn() });
+    expect(r.isolationMode).toBe("worktree");
+  });
+
   it("--cwd is used as-is, no worktree, no git calls", () => {
     const runGit = vi.fn();
     const r = resolveJobCwd("/repo", "job1", {

@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { guardTestStateWrite } from "./test-state-guard.js";
 
@@ -12,23 +12,21 @@ import { guardTestStateWrite } from "./test-state-guard.js";
  * inventory is a separate, append-only file — one line per dispatched job — that
  * nothing in the lane journal can rewrite.
  *
- * The field list is the spec's exactly (`PLAN-local-validation.md:60`); it is
- * exported as `DISPATCH_FIELDS` so tests and readers bind to the inventory rather
- * than restate it. Coverage of 100% of `worktree` and `read-live` lanes is a
- * property of the CALL SITE: every dispatch funnels through `openDispatch`, and
- * an isolation mode outside the two is refused here rather than silently dropped.
- *
- * FAIL-CLOSED. A record missing any identity field, or carrying no baseline
- * commit, is refused before the append — an anonymous dispatch is not a dispatch
- * this lot can account for. Closing an unknown or already-closed job is refused
- * for the same reason: the inventory must never invent a lifecycle.
+ * The field list is the spec's exactly (`PLAN-local-validation.md:60`, h-cond spec,
+ * outside this repository); it is exported as `DISPATCH_FIELDS` so tests and readers
+ * bind to the inventory rather than restate it. Coverage of 100% of `worktree` and
+ * `read-live` lanes is a property of the CALL SITE: every dispatch funnels through
+ * `openDispatch`. A record missing any identity field, or carrying no baseline
+ * commit, is refused there before the append — an anonymous dispatch is not a
+ * dispatch this lot can account for. Closing an unknown or already-closed job is
+ * refused for the same reason: the inventory must never invent a lifecycle.
  */
 
 /** The two isolation modes a lane can be dispatched under. */
 export const ISOLATION_MODES = ["worktree", "read-live"] as const;
 export type IsolationMode = (typeof ISOLATION_MODES)[number];
 
-/** The spec's ten fields, in spec order (`PLAN-local-validation.md:60`). */
+/** The spec's ten fields, in spec order (same source: h-cond spec line 60). */
 export const DISPATCH_FIELDS = [
   "jobId",
   "laneId",
@@ -43,16 +41,8 @@ export const DISPATCH_FIELDS = [
 ] as const;
 
 export type DispatchRecord = {
-  jobId: string;
-  laneId: string;
-  actorId: string;
-  mandateId: string;
-  isolationMode: IsolationMode;
-  repoRoot: string;
-  worktreePath: string;
-  baselineOid: string;
-  startedAt: string;
-  endedAt: string | null;
+  jobId: string; laneId: string; actorId: string; mandateId: string; isolationMode: IsolationMode;
+  repoRoot: string; worktreePath: string; baselineOid: string; startedAt: string; endedAt: string | null;
 };
 
 const JOURNAL = "jobs-dispatch.jsonl";
@@ -78,15 +68,15 @@ function assertIsolationMode(value: unknown): IsolationMode {
 }
 
 /**
- * Read the inventory, folding each close onto its open. A cut or foreign line is
- * skipped wholesale, never partially merged — the same discipline as the lane
- * journal, and the reason a truncated append cannot resurrect a closed job.
+ * Read the inventory, folding each close onto its open. An interrupted append leaves
+ * the cut record first and the next complete one after it on the same line: that line
+ * is re-parsed from its last `{"jobId":`, as the lane journal does. Dropping the whole
+ * line instead would lose the open of a live job and make it unaddressable.
  */
 export function readDispatches(root: string): DispatchRecord[] {
-  const path = journalPath(root);
   let contents: string;
   try {
-    contents = readFileSync(path, "utf8");
+    contents = readFileSync(journalPath(root), "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     return [];
@@ -94,19 +84,25 @@ export function readDispatches(root: string): DispatchRecord[] {
   const byJob = new Map<string, DispatchRecord>();
   for (const line of contents.split("\n")) {
     if (!line) continue;
-    let row: DispatchRecord;
+    let row: DispatchRecord | undefined;
     try {
       row = JSON.parse(line) as DispatchRecord;
     } catch {
-      continue;
+      // Cut mid-append: the next record was written right after it. Re-parse the tail.
+      const next = line.lastIndexOf('{"jobId":');
+      if (next <= 0) continue;
+      try {
+        row = JSON.parse(line.slice(next)) as DispatchRecord;
+      } catch {
+        continue;
+      }
     }
     if (typeof row?.jobId !== "string") continue;
-    const prior = byJob.get(row.jobId);
-    byJob.set(row.jobId, prior && row.endedAt === null ? { ...prior, endedAt: prior.endedAt } : row);
+    const open = byJob.get(row.jobId)?.endedAt === null && row.endedAt === null;
+    byJob.set(row.jobId, open ? byJob.get(row.jobId)! : row);
   }
   return [...byJob.values()];
 }
-
 /** Append the open record of a dispatched job. Never rewrites an existing line. */
 export function openDispatch(
   record: Omit<DispatchRecord, "endedAt">,
@@ -128,7 +124,12 @@ export function openDispatch(
   return row;
 }
 
-/** Append the closing record of an open job. Refuses an unknown or already-closed job. */
+/**
+ * Append the closing record of an open job. Refuses an unknown or already-closed
+ * job. Finding the open re-parses the whole inventory (O(n) per close, O(n²) over
+ * the file's life): acceptable at one line per job, and an index is the adopt
+ * step's concern (increment 4), not this reader's.
+ */
 export function closeDispatch(
   record: Pick<DispatchRecord, "jobId" | "endedAt"> & { endedAt: string },
   root: string,
@@ -146,6 +147,3 @@ function append(row: DispatchRecord, root: string): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   appendFileSync(path, `${JSON.stringify(row)}\n`, { mode: 0o600 });
 }
-
-/** Exported for the call site that needs to know whether a root already holds an inventory. */
-export const hasDispatchJournal = (root: string): boolean => existsSync(journalPath(root));
