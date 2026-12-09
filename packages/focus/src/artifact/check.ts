@@ -5,7 +5,7 @@ import {
   validateDecisionDossierReadability,
   validateFocusDocument,
 } from "../validation/index.js";
-import type { ReadabilityOptions, ValidationIssue } from "../validation/index.js";
+import type { ReadabilityOptions, ValidationIssue, ValidationModeOptions } from "../validation/index.js";
 
 import {
   FOCUS_DEFAULT_MAX_BINDING_NAME_LENGTH,
@@ -35,6 +35,11 @@ export interface FocusArtifactCheckOptions {
   readonly skipReadability?: boolean;
   /** Optional readability profile forwarded to validateDecisionDossierReadability. */
   readonly readabilityOptions?: ReadabilityOptions;
+  /**
+   * Which side of the seal the document is read from; defaults to `authoring`. The build and the
+   * write admission leave it at the default so `focus.figure-presence` stays a hard gate there.
+   */
+  readonly mode?: ValidationModeOptions["mode"];
 }
 
 export interface FocusArtifactCheckOk {
@@ -89,7 +94,7 @@ export function checkFocusArtifact(
   input: unknown,
   options: FocusArtifactCheckOptions = {},
 ): FocusArtifactCheckResult {
-  const structural = validateFocusDocument(input);
+  const structural = validateFocusDocument(input, { mode: options.mode });
   if (!structural.ok) return { ok: false, issues: structural.issues };
 
   const doc = structural.value;

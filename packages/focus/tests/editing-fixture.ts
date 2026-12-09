@@ -5,6 +5,10 @@ export const document = (): DecisionDossierDocument => ({
   ref: 'decision:é/"~', subject: 'synthetic', title: 'Synthetic editing witness', hash: 'draft-opaque', cursor: 'rev-1',
   sections: [
     { kind: 'prose', id: 'p/~', targetRef: 'section:é/"~', markdown: 'Identique 😀  \r\nligne\r\n\r\nIdentique 😀  \r\nligne\r\n\r\n| A | B |\r\n| - | - |\r\n| x | y |\r\n\r\n- préservé\r\n  - imbriqué\r\n\r\n```js\r\nx()\r\n```\r\n\r\n' },
+    // A decision dossier carries one figure (P13). It follows the opening prose and precedes the
+    // first question, and it adds no editable paragraph, so the codec's byte witness on
+    // sections[0] and its paragraph index stay exactly where they were.
+    { kind: 'diagram', id: 'diag-witness', targetRef: 'diag-witness', sourceRef: 'engram:diag-editing-witness', renderComponent: 'GanttChart', alt: 'Synthetic editing witness figure.' },
     { kind: 'question', id: 'q', targetRef: 'question:q', question: 'Pourquoi ?', recommendedAnswer: 'Raison exacte', recommendedOptionId: 'o', state: 'open' },
     { kind: 'optionSet', id: 'os', targetRef: 'options:os', questionId: 'q', options: [{ kind: 'option', id: 'o', targetRef: 'option:o', label: 'Choix', body: 'Corps', annotation: 'none' }] },
   ], interactions: [{ name: 'amend', targetRef: 'section:é/"~', label: 'Amender', enabled: false }],

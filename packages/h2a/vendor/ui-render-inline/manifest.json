@@ -1,12 +1,12 @@
 {
   "sourceCommit": "cc29be886b543ffa29592afbc6b4482c104b1fb4",
-  "sourceManifestSha256": "67abca02ccbf00d2a3aac7ce6fea0fdcb629895fe0b969a36fa7579964fd5458",
+  "sourceManifestSha256": "6ba7ef0f5b475e65ce5c74bccedd9eaa00e81b912d8364e8f8c2730b46deecee",
   "bundler": "esbuild@0.27.7",
   "modulePreload": false,
   "files": {
     "render.js": {
-      "sha256": "8db6f4d55c6b14e3e97d0a28dc1520b740bf23acfcfe034687cf34c8ce4177c8",
-      "rawBytes": 1276251,
+      "sha256": "6f86cf98f7c7c17a9fc8e6bf8899c14a1c995b2c2e0af077671b9249ad135233",
+      "rawBytes": 1276304,
       "inputs": [
         "dist/browser/chunks/BpmnRenderUtil-WMCgqGDs.js",
         "dist/browser/chunks/BpmnUpdater-C-UNbzXl.js",
@@ -30,8 +30,8 @@
       ]
     },
     "BarChart.js": {
-      "sha256": "ff52499ca161aaa8ed3070593ba3937ee92bccf3e752d5262f17a67e676b34f7",
-      "rawBytes": 474586,
+      "sha256": "d7c384ae5b59993c5165bf72e4a2f2f2504abb8f5fd2c445c5e3e12d9f669295",
+      "rawBytes": 474639,
       "inputs": [
         "dist/browser/chunks/entropic-CM5BHERN.js",
         "dist/browser/chunks/forge-B8hrW4lA.js",
@@ -39,8 +39,8 @@
       ]
     },
     "BpmnCanvas.js": {
-      "sha256": "c3c5519e966032466a2fce65b1c7fffb753e60e8c851f2f3f410c4158e5133d8",
-      "rawBytes": 1222509,
+      "sha256": "d1b1fdffba619742a0d0b80030b9ee18832c784d30e36c8978fdf2b0aa1c30ec",
+      "rawBytes": 1222562,
       "inputs": [
         "dist/browser/chunks/BpmnRenderUtil-WMCgqGDs.js",
         "dist/browser/chunks/BpmnUpdater-C-UNbzXl.js",
@@ -63,8 +63,8 @@
       ]
     },
     "DecisionDossier.js": {
-      "sha256": "32ebf08a416538f5d4dd91a571fd57e6c7b0af9985cff250b216ec085a9f8388",
-      "rawBytes": 528075,
+      "sha256": "aa07bd51958b76b56978acacd9adc85c8b2b4ee63beeff3551ab7fe49b109c38",
+      "rawBytes": 528128,
       "inputs": [
         "dist/browser/chunks/entropic-CM5BHERN.js",
         "dist/browser/chunks/focus-renderer-C4z8aS9F.js",
@@ -74,7 +74,7 @@
     }
   },
   "serverPort": {
-    "sha256": "e618dfc9acd1703fe3092005b1879d219a270f5356354dcea6ca94ea6c35297b",
-    "rawBytes": 73964
+    "sha256": "b577247042e72aadde7e80862f3d9ca7877ed7668d456f6036155b754940d63f",
+    "rawBytes": 74017
   }
 }
