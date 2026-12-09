@@ -1,11 +1,14 @@
 /**
- * Lot 2a — H-WT-REAP, increment 1a: the SENTINELS and the CLOSED FILE CLASSIFICATION.
+ * Lot 2a — H-WT-REAP, increment 1a-ii: the SENTINELS and the CLOSED FILE CLASSIFICATION.
  *
  * This module is the lower half of the reaper's decision. It owns the stop
  * sentinels (the reap is OFF by default) and the fail-closed verdict for one
  * worktree lane, but never builds a batch report and never acts: the decision
  * engine of increment 1b consumes `classifyLane` and is the only caller that
  * renders rows.
+ *
+ * The verdict vocabulary and the two closed pattern lists live in 1a-i
+ * (`wt-reap-types.ts`), imported here so this half declares no shared type.
  *
  * Two rules carried from the binding plan (`PLAN-local-validation.md`,
  * Table 4 row 2 and §(b).3):
@@ -18,18 +21,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
-  DISPOSABLE_ALLOWLIST,
-  MIN_CLOSED_AGE_MS,
-  PROTECTED_IGNORED,
-  type LaneFactsV1,
-  type ReapGate,
-  type ReapGateInput,
-  type ReapLaneV1,
-  type ReapVerdict,
-  type ReapVerdictName,
-} from "./wt-reap-types.js";
-
-export {
   DISPOSABLE_ALLOWLIST,
   MIN_CLOSED_AGE_MS,
   PROTECTED_IGNORED,

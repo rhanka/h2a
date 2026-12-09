@@ -12,7 +12,8 @@
  * (quarantine, archive, restore, ledger) consumes these rows and refuses to act
  * on anything that is not `eligible`.
  */
-import { classifyLane, reapEnabled, type LaneFactsV1, type ReapGate, type ReapGateInput, type ReapLaneV1, type ReapVerdictName } from "./wt-reap-core.js";
+import { classifyLane, reapEnabled } from "./wt-reap-core.js";
+import type { LaneFactsV1, ReapGate, ReapGateInput, ReapLaneV1, ReapVerdictName } from "./wt-reap-types.js";
 
 export type ReapReportRow = Readonly<{
   laneId: string;

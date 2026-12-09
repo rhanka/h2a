@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { reapCandidateReport } from "./wt-reap.js";
-import type { LaneFactsV1, ReapLaneV1 } from "./wt-reap-core.js";
+import type { LaneFactsV1, ReapLaneV1 } from "./wt-reap-types.js";
 
 const NOW = 1_800_000_000_000;
 const CLOSED = new Date(NOW - 7_200_000).toISOString();

@@ -5,11 +5,10 @@ import {
   DISPOSABLE_ALLOWLIST,
   MIN_CLOSED_AGE_MS,
   PROTECTED_IGNORED,
-  classifyLane,
-  reapEnabled,
   type LaneFactsV1,
   type ReapLaneV1,
-} from "./wt-reap-core.js";
+} from "./wt-reap-types.js";
+import { classifyLane, reapEnabled } from "./wt-reap-core.js";
 
 const NOW = 1_800_000_000_000;
 const CLOSED = new Date(NOW - 7_200_000).toISOString();
