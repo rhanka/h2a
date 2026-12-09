@@ -6478,6 +6478,11 @@ class Station {
       showPortfolios: true,
       consultationMode: this.#consultationMode,
       env,
+      /* QA-5 inc 8: the pane sweeps the root its own snapshots read. */
+      webjobsRoot: resolvePanelH2aRoot(
+        options?.snapshotOptions?.home ?? homedir(),
+        options?.snapshotOptions?.h2aRoot ?? env.H2A_ROOT,
+      ),
       labels: {
         hints: [
           this.#t("station.hint.session"),

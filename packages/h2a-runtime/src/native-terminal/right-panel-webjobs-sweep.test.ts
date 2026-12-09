@@ -84,11 +84,13 @@ function panel(opts: {
   sweep?: (root: string, options: { nowMs: number; bootId: string | undefined }) => unknown;
   refresher?: { maybeRefresh(force?: boolean): Promise<RightPanelSnapshot> | undefined };
   webjobs?: boolean;
+  /** A live boot id, so a test can prove the sweeper re-reads it per tick. */
+  bootId?: () => string | undefined;
 } = {}): RightPanelController {
   return new RightPanelController({
     stdout: new FakeOut(),
     snapshot: emptySnapshot(),
-    bootId: BOOT,
+    bootId: opts.bootId === undefined ? BOOT : opts.bootId(),
     ...(opts.webjobs === false ? {} : { webjobsRoot: root }),
     ...(opts.onSweep === undefined ? {} : { onWebjobSweep: opts.onSweep }),
     ...(opts.sweep === undefined ? {} : { sweepWebjobs: opts.sweep as never }),
@@ -117,13 +119,13 @@ describe("the pane hosts the 5,000 ms expiry sweep", () => {
     const swept: number[] = [];
     const controller = panel({ onSweep: () => swept.push(Date.now()) });
     await Promise.resolve();
-    expect(swept).toHaveLength(1);
+    expect(swept).toHaveLength(0);
 
     await vi.advanceTimersByTimeAsync(PANE_WEBJOB_SWEEP_INTERVAL_MS - 1);
-    expect(swept).toHaveLength(1);
+    expect(swept).toHaveLength(0);
 
     await vi.advanceTimersByTimeAsync(1);
-    expect(swept).toHaveLength(2);
+    expect(swept).toHaveLength(1);
     controller.dispose();
   });
 
@@ -132,8 +134,7 @@ describe("the pane hosts the 5,000 ms expiry sweep", () => {
     expect(staleEvents()).toHaveLength(0);
 
     const controller = panel();
-    await Promise.resolve();
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(PANE_WEBJOB_SWEEP_INTERVAL_MS);
 
     /* pid 48,000 does not exist on the fixture host and this boot is the
        journal's boot, so the sweep must have written exactly one `stale`. */
@@ -155,7 +156,7 @@ describe("the pane hosts the 5,000 ms expiry sweep", () => {
     const after = statSync(journal);
     expect(after.size).toBe(before.size);
     expect(after.mtimeMs).toBe(before.mtimeMs);
-    expect(chunks).toHaveLength(4);
+    expect(chunks).toHaveLength(3);
     controller.dispose();
   });
 
@@ -165,13 +166,14 @@ describe("the pane hosts the 5,000 ms expiry sweep", () => {
     plantQueued();
 
     const controller = panel({ refresher });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(refreshes).toEqual([undefined]);
+    /* The first tick appends the `stale` and forces exactly one refresh. */
+    await vi.advanceTimersByTimeAsync(PANE_WEBJOB_SWEEP_INTERVAL_MS);
+    expect(refreshes).toEqual([true]);
 
     /* The `stale` is now on disk, so the next tick has nothing new to append
        and must not force another refresh. */
     await vi.advanceTimersByTimeAsync(PANE_WEBJOB_SWEEP_INTERVAL_MS);
-    expect(refreshes).toEqual([undefined]);
+    expect(refreshes).toEqual([true]);
     controller.dispose();
   });
 
@@ -206,7 +208,7 @@ describe("the pane hosts the 5,000 ms expiry sweep", () => {
       sweep: async () => { started += 1; },
     });
     await vi.advanceTimersByTimeAsync(PANE_WEBJOB_SWEEP_INTERVAL_MS * 3);
-    expect(started).toBe(4);
+    expect(started).toBe(3);
     controller.dispose();
   });
 
@@ -216,23 +218,32 @@ describe("the pane hosts the 5,000 ms expiry sweep", () => {
       sweep: () => { started += 1; throw new Error("fictitious lock fault"); },
     });
     await vi.advanceTimersByTimeAsync(PANE_WEBJOB_SWEEP_INTERVAL_MS * 2);
-    expect(started).toBe(3);
+    expect(started).toBe(2);
     controller.dispose();
   });
 
-  it("should unref its timer so an idle pane never holds the host open", async () => {
+  it("should unref its timer so an idle pane never holds the host open", () => {
+    /* Real timers here on purpose: a fake timer has no `unref` to observe, so
+       the assertion would only measure whatever this test injected itself. */
+    vi.useRealTimers();
+    const intervals: number[] = [];
     const realSetInterval = globalThis.setInterval;
-    const unrefs: number[] = [];
+    const timers: ReturnType<typeof setInterval>[] = [];
     const spy = vi.spyOn(globalThis, "setInterval").mockImplementation(((fn: () => void, ms?: number) => {
+      intervals.push(ms ?? 0);
       const timer = realSetInterval(fn, ms);
-      const unref = timer.unref.bind(timer);
-      timer.unref = () => { unrefs.push(ms ?? 0); return unref(); };
+      timers.push(timer);
       return timer;
     }) as never);
-    const controller = panel();
-    expect(unrefs).toEqual([PANE_WEBJOB_SWEEP_INTERVAL_MS]);
-    spy.mockRestore();
-    controller.dispose();
+    try {
+      const controller = panel();
+      expect(intervals).toEqual([PANE_WEBJOB_SWEEP_INTERVAL_MS]);
+      const timer = timers[0] as unknown as { hasRef(): boolean };
+      expect(timer.hasRef(), "a live pane timer would hold the host process open").toBe(false);
+      controller.dispose();
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("should clear the interval on dispose, stop and close", async () => {
@@ -243,7 +254,7 @@ describe("the pane hosts the 5,000 ms expiry sweep", () => {
     controller.stop();
     expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(PANE_WEBJOB_SWEEP_INTERVAL_MS * 2);
-    expect(swept).toHaveLength(1);
+    expect(swept).toHaveLength(0);
 
     controller.start();
     expect(vi.getTimerCount()).toBeGreaterThan(0);
@@ -254,7 +265,65 @@ describe("the pane hosts the 5,000 ms expiry sweep", () => {
     controller.dispose();
     expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(PANE_WEBJOB_SWEEP_INTERVAL_MS * 2);
-    expect(swept).toHaveLength(2);
+    expect(swept).toHaveLength(1);
+  });
+
+  it("should reopen the sweep when the pane is toggled back open", async () => {
+    const swept: number[] = [];
+    const controller = panel({ onSweep: () => swept.push(Date.now()) });
+    expect(controller.isOpen(), "the fixture pane starts collapsed").toBe(false);
+
+    /* Open, then collapse: the sweep stops with the pane. */
+    controller.toggle();
+    expect(controller.isOpen()).toBe(true);
+    controller.toggle();
+    expect(controller.isOpen()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+
+    /* Reopen: it must come back, or a Ctrl toggle would kill it for good. */
+    controller.toggle();
+    expect(controller.isOpen()).toBe(true);
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(PANE_WEBJOB_SWEEP_INTERVAL_MS);
+    expect(swept).toHaveLength(1);
+    controller.dispose();
+  });
+
+  it("should never refresh a pane after it was disposed, even with a sweep in flight", async () => {
+    const refreshes: unknown[] = [];
+    const refresher = { maybeRefresh: (force?: boolean) => { refreshes.push(force); return undefined; } };
+    let settle: (value: { code: number; stale: number }) => void = () => undefined;
+    const controller = panel({
+      refresher,
+      sweep: () => new Promise<{ code: number; stale: number }>(resolve => { settle = resolve; }),
+    });
+
+    /* One tick starts a sweep that is still in flight when the pane goes. */
+    await vi.advanceTimersByTimeAsync(PANE_WEBJOB_SWEEP_INTERVAL_MS);
+    controller.dispose();
+    /* The sweep settles AFTER the stop: it appended a `stale`, and the pane it
+       belonged to is gone. A phantom refresh here repaints a dead pane. */
+    settle({ code: 0, stale: 1 });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(refreshes, "a disposed pane must never refresh").toEqual([]);
+  });
+
+  it("should read the boot id on every tick, not once at construction", async () => {
+    const seen: (string | undefined)[] = [];
+    let boot = BOOT as string | undefined;
+    const controller = panel({
+      bootId: () => boot,
+      sweep: (_root, options) => { seen.push(options.bootId); return { code: 0, stale: 0 }; },
+    });
+    await vi.advanceTimersByTimeAsync(PANE_WEBJOB_SWEEP_INTERVAL_MS * 2);
+    /* A pane outlives a boot id revision: the next tick must see the new one,
+       or every job is judged against a stale boot and misclassified. */
+    boot = "99999999-8888-4777-8666-555555555555";
+    await vi.advanceTimersByTimeAsync(PANE_WEBJOB_SWEEP_INTERVAL_MS);
+    expect(seen).toEqual([BOOT, BOOT, "99999999-8888-4777-8666-555555555555"]);
+    controller.dispose();
   });
 
   it("should not sweep at all when the panel has no webjobs root", async () => {

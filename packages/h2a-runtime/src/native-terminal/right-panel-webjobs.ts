@@ -21,18 +21,21 @@ function staleCount(swept: unknown): number {
 }
 
 /**
- * One timer for the pane's life. The tick is a no-op while a sweep is still in
- * flight (single flight), and an appended `stale` is the only thing that
- * forces a projection refresh: a quiet journal costs one read.
+ * One timer for the pane's life: a tick is a no-op while a sweep is in flight,
+ * and an appended `stale` is the only thing that forces a refresh. Nothing runs
+ * before the first interval (the pane is built on the attach path), and the boot
+ * id is re-read per tick: a pane outlives the value it was built with.
  */
 export class PaneWebjobSweeper {
   readonly #timer: ReturnType<typeof setInterval>;
   #inFlight = false;
+  #disposed = false;
 
   constructor(opts: {
     root: string;
     nowMs: () => number;
-    bootId?: string | undefined;
+    /** The boot id reader; absent means read the host's own. */
+    bootId?: (() => string | undefined) | undefined;
     sweep?: PaneWebjobSweep | undefined;
     refresh?: PaneWebjobRefresher | undefined;
     onSweep?: ((root: string) => void) | undefined;
@@ -42,12 +45,11 @@ export class PaneWebjobSweeper {
       if (this.#inFlight) return;
       this.#inFlight = true;
       opts.onSweep?.(opts.root);
-      /* Best effort by contract: a refused lock or an I/O fault is swallowed,
-         never rethrown into the attach loop that hosts the pane. */
+      /* Best effort: a refused lock or an I/O fault never reaches the attach loop. */
       void Promise.resolve()
-        .then(() => sweep(opts.root, { nowMs: opts.nowMs(), bootId: opts.bootId ?? readBootId() }))
+        .then(() => sweep(opts.root, { nowMs: opts.nowMs(), bootId: opts.bootId?.() ?? readBootId() }))
         .then(async (swept) => {
-          if (staleCount(swept) === 0) return;
+          if (this.#disposed || staleCount(swept) === 0) return;
           await refresh?.maybeRefresh(true);
         })
         .catch(() => undefined)
@@ -56,11 +58,11 @@ export class PaneWebjobSweeper {
     this.#timer = setInterval(tick, PANE_WEBJOB_SWEEP_INTERVAL_MS);
     /* An idle pane is never a reason for the host process to stay alive. */
     this.#timer.unref?.();
-    tick();
   }
 
+  /** Stop the timer. `#inFlight` settles in its own `.finally`. */
   dispose(): void {
     clearInterval(this.#timer);
-    this.#inFlight = false;
+    this.#disposed = true;
   }
 }
