@@ -14,7 +14,8 @@ import { describe, expect, it } from "vitest";
 
 import { checkFocusArtifact } from "../src/artifact/index.js";
 import type { DecisionDossierDocument, InlineDiagramNode } from "../src/model.js";
-import { validateDecisionDossierStructure } from "../src/validation/index.js";
+import { validateDecisionDossierDocument } from "../src/validation/index.js";
+import { accessibleDossierFixture } from "./readability.fixture.js";
 
 const NAME = "Épinglée";
 const LABEL = "Livrable";
@@ -22,7 +23,7 @@ const LABEL = "Livrable";
 const MESSAGE = (id: string, kind: string, label: string): string =>
   `state@1 entity "${id}" of kind "${kind}" cannot carry name/label "${label}": initial and final pseudo-states render as unlabeled dots. Model "${label}" as a regular state connected to an unlabeled "${kind}" pseudo-state.`;
 
-const text = (value: string) => ({ kind: "text", value });
+const text = (value: string): { kind: "text"; value: string } => ({ kind: "text", value });
 
 interface EntityAttributes {
   readonly name?: { kind: "text"; value: string };
@@ -37,7 +38,7 @@ const entity = (id: string, attributes: EntityAttributes) => ({
   attributes,
 });
 
-/** One state@1 scene carrying the given entities, inside an otherwise valid dossier. */
+/** One state@1 scene carrying the given entities. */
 const sceneSection = (entities: Record<string, unknown>): InlineDiagramNode => ({
   kind: "diagram",
   id: "lifecycle",
@@ -59,37 +60,30 @@ const sceneSection = (entities: Record<string, unknown>): InlineDiagramNode => (
   },
 });
 
-/** A minimal structurally valid dossier whose only figure is the state@1 scene. */
-const dossier = (entities: Record<string, unknown>): DecisionDossierDocument => ({
-  ref: "decision:named-pseudo",
-  subject: "named-pseudo-state",
-  title: "Ratify the lifecycle states",
-  hash: "sha256:named-pseudo",
-  cursor: "v1",
-  sections: [
-    { kind: "prose", id: "ctx", targetRef: "ctx", markdown: "The dossier lifecycle runs from pinning to delivery." },
-    sceneSection(entities),
-    { kind: "question", id: "q-states", targetRef: "q-states", question: "Do we ratify the lifecycle?", state: "open" },
-  ],
-  interactions: [],
-  provenance: { source: "fixture", readAt: "2026-10-14T12:00:00Z" },
-  amendmentTrace: [],
-});
-
-const issuesFor = (entities: Record<string, unknown>) => {
-  const result = validateDecisionDossierStructure(dossier(entities));
-  return result.ok ? [] : [...result.issues];
+/**
+ * The readable fixture with its one diagram swapped for the state@1 scene, so an
+ * acceptance assertion on `.ok` exercises this rule and not the readability gate.
+ * The scene is placed first, which is a valid diagram position.
+ */
+const dossier = (entities: Record<string, unknown>): DecisionDossierDocument => {
+  const figureless = accessibleDossierFixture.sections.filter((section) => section.kind !== "diagram");
+  return { ...accessibleDossierFixture, sections: [sceneSection(entities), ...figureless] };
 };
 
-const namedPseudoIssues = (entities: Record<string, unknown>) =>
-  issuesFor(entities).filter((issue) => issue.code === "FOCUS_STATE1_NAMED_PSEUDO_STATE");
+const namedPseudoIssues = (entities: Record<string, unknown>) => {
+  const result = validateDecisionDossierDocument(dossier(entities));
+  return result.ok ? [] : [...result.issues].filter((issue) => issue.code === "FOCUS_STATE1_NAMED_PSEUDO_STATE");
+};
+
+const accepted = (entities: Record<string, unknown>) => {
+  const result = checkFocusArtifact(dossier(entities));
+  return result.ok ? true : { ok: result.ok, issues: result.issues.map((issue) => issue.code) };
+};
 
 describe("focus.state1-named-pseudo-state (ruling named-pseudo-state)", () => {
   it("refuses an initial pseudo-state carrying a name", () => {
     const entities = { "entity:pinned": entity("entity:pinned", { name: text(NAME), kind: { kind: "enum", value: "initial" } }) };
-    expect(namedPseudoIssues(entities)).toEqual([
-      expect.objectContaining({ code: "FOCUS_STATE1_NAMED_PSEUDO_STATE", message: MESSAGE("entity:pinned", "initial", NAME) }),
-    ]);
+    expect(namedPseudoIssues(entities)).toEqual([expect.objectContaining({ message: MESSAGE("entity:pinned", "initial", NAME) })]);
     expect(checkFocusArtifact(dossier(entities))).toMatchObject({
       ok: false,
       issues: [{ code: "FOCUS_STATE1_NAMED_PSEUDO_STATE", message: MESSAGE("entity:pinned", "initial", NAME) }],
@@ -98,9 +92,7 @@ describe("focus.state1-named-pseudo-state (ruling named-pseudo-state)", () => {
 
   it("refuses a final pseudo-state carrying a label", () => {
     const entities = { "entity:delivered": entity("entity:delivered", { label: text(LABEL), kind: { kind: "enum", value: "final" } }) };
-    expect(namedPseudoIssues(entities)).toEqual([
-      expect.objectContaining({ code: "FOCUS_STATE1_NAMED_PSEUDO_STATE", message: MESSAGE("entity:delivered", "final", LABEL) }),
-    ]);
+    expect(namedPseudoIssues(entities)).toEqual([expect.objectContaining({ message: MESSAGE("entity:delivered", "final", LABEL) })]);
     expect(checkFocusArtifact(dossier(entities))).toMatchObject({
       ok: false,
       issues: [{ code: "FOCUS_STATE1_NAMED_PSEUDO_STATE", message: MESSAGE("entity:delivered", "final", LABEL) }],
@@ -118,13 +110,13 @@ describe("focus.state1-named-pseudo-state (ruling named-pseudo-state)", () => {
     };
     for (const entities of [bare, blank]) {
       expect(namedPseudoIssues(entities)).toEqual([]);
-      expect(checkFocusArtifact(dossier(entities)).ok).toBe(true);
+      expect(accepted(entities)).toBe(true);
     }
   });
 
   it("accepts a normal state carrying a name", () => {
     const entities = { "entity:open": entity("entity:open", { name: text(NAME), kind: { kind: "enum", value: "normal" } }) };
     expect(namedPseudoIssues(entities)).toEqual([]);
-    expect(checkFocusArtifact(dossier(entities)).ok).toBe(true);
+    expect(accepted(entities)).toBe(true);
   });
 });

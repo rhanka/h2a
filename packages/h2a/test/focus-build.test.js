@@ -1173,9 +1173,9 @@ test('sequence@1 and state@1 diagrams are accepted by h2a focus check and h2a fo
         resources: {},
         extensions: [],
         entities: {
-          'entity:draft': { id: 'entity:draft', profile: 'state@1', type: 'state', attributes: { kind: { kind: 'enum', value: 'initial' } } },
+          'entity:draft': { id: 'entity:draft', profile: 'state@1', type: 'state', attributes: { name: { kind: 'text', value: '   ' }, kind: { kind: 'enum', value: 'initial' } } },
           'entity:open': { id: 'entity:open', profile: 'state@1', type: 'state', attributes: { name: { kind: 'text', value: 'Ouvert' }, kind: { kind: 'enum', value: 'normal' } } },
-          'entity:closed': { id: 'entity:closed', profile: 'state@1', type: 'state', attributes: { kind: { kind: 'enum', value: 'final' } } },
+          'entity:closed': { id: 'entity:closed', profile: 'state@1', type: 'state', attributes: { name: { kind: 'text', value: '' }, kind: { kind: 'enum', value: 'final' } } },
         },
         relations: {
           'relation:draft.open': { id: 'relation:draft.open', profile: 'state@1', type: 'transition', endpoints: [{ role: 'source', target: 'entity:draft' }, { role: 'target', target: 'entity:open' }], attributes: { event: { kind: 'text', value: 'publier' }, kind: { kind: 'enum', value: 'normal' } } },

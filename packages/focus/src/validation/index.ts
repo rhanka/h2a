@@ -22,10 +22,10 @@ import { validateDecisionDossierReadability } from "./readability.js";
 import type { ReadabilityOptions } from "./readability.js";
 import { checkEvidence } from './evidence.js';
 import { isEvidenceDossier } from "../model.js";
-import { hasArchi2Records, validateDiagramIntent } from "./diagram-intent.js";
+import { hasArchi2Records, validateDiagramIntent, validateState1NamedPseudoStates } from "./diagram-intent.js";
 export { PROSE_LIMITS, READABILITY_LIMITS, READABILITY_BUDGETS, validateDecisionDossierReadability } from "./readability.js";
 export type { ProseLimits, ProseLengthOptions, ReadabilityOptions, ReadabilityProfile } from "./readability.js";
-export { DIAGRAM_INTENTS, DIAGRAM_INTENT_CONTRACT, DIAGRAM_INTENT_NAMESPACE, fnv1a64Hex, hasArchi2Records, validateDiagramIntent } from "./diagram-intent.js";
+export { DIAGRAM_INTENTS, DIAGRAM_INTENT_CONTRACT, DIAGRAM_INTENT_NAMESPACE, FOCUS_STATE1_NAMED_PSEUDO_STATE, fnv1a64Hex, hasArchi2Records, validateDiagramIntent, validateState1NamedPseudoStates } from "./diagram-intent.js";
 export type { DiagramIntentPayload, DiagramIntentResult, DiagramPurpose } from "./diagram-intent.js";
 
 import type {
@@ -808,6 +808,14 @@ const checkDiagramIntents = (sections: readonly FocusNode[], issues: ValidationI
   });
 };
 
+/** `focus.state1-named-pseudo-state`: a named initial/final `state@1` pseudo-state is unrenderable. */
+const checkState1PseudoStates = (sections: readonly FocusNode[], issues: ValidationIssue[]): void => {
+  sections.forEach((section, index) => {
+    if (section.kind !== "diagram") return;
+    issues.push(...validateState1NamedPseudoStates(section, `$.sections[${index}]`));
+  });
+};
+
 const validateDocumentSemantics = (
   doc: DecisionDossierDocument,
   kind: "decision" | "report",
@@ -817,6 +825,7 @@ const validateDocumentSemantics = (
   if (kind === "decision") checkDecisionDossierDiagrams(doc.sections, issues);
   if (kind === "decision") checkDecisionDossierFigures(doc, issues, options);
   checkDiagramIntents(doc.sections, issues);
+  checkState1PseudoStates(doc.sections, issues);
   const seen = new Map<string, string>();
   const registerId = (id: string, path: string): void => {
     const first = seen.get(id);

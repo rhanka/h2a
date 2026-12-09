@@ -20,9 +20,9 @@
 import { validateDecisionDossierReadability } from "./readability.js";
 import { checkEvidence } from './evidence.js';
 import { isEvidenceDossier } from "../model.js";
-import { hasArchi2Records, validateDiagramIntent } from "./diagram-intent.js";
+import { hasArchi2Records, validateDiagramIntent, validateState1NamedPseudoStates } from "./diagram-intent.js";
 export { PROSE_LIMITS, READABILITY_LIMITS, READABILITY_BUDGETS, validateDecisionDossierReadability } from "./readability.js";
-export { DIAGRAM_INTENTS, DIAGRAM_INTENT_CONTRACT, DIAGRAM_INTENT_NAMESPACE, fnv1a64Hex, hasArchi2Records, validateDiagramIntent } from "./diagram-intent.js";
+export { DIAGRAM_INTENTS, DIAGRAM_INTENT_CONTRACT, DIAGRAM_INTENT_NAMESPACE, FOCUS_STATE1_NAMED_PSEUDO_STATE, fnv1a64Hex, hasArchi2Records, validateDiagramIntent, validateState1NamedPseudoStates } from "./diagram-intent.js";
 /** Stable schema ID of the published DecisionDossierDocument asset. */
 export const DOSSIER_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:1.0.0";
 /** Version of the dossier schema, independent of the package version. */
@@ -600,6 +600,14 @@ const checkDiagramIntents = (sections, issues) => {
             issues.push(...intent.issues);
     });
 };
+/** `focus.state1-named-pseudo-state`: a named initial/final `state@1` pseudo-state is unrenderable. */
+const checkState1PseudoStates = (sections, issues) => {
+    sections.forEach((section, index) => {
+        if (section.kind !== "diagram")
+            return;
+        issues.push(...validateState1NamedPseudoStates(section, `$.sections[${index}]`));
+    });
+};
 const validateDocumentSemantics = (doc, kind, options) => {
     const issues = [];
     if (kind === "decision")
@@ -607,6 +615,7 @@ const validateDocumentSemantics = (doc, kind, options) => {
     if (kind === "decision")
         checkDecisionDossierFigures(doc, issues, options);
     checkDiagramIntents(doc.sections, issues);
+    checkState1PseudoStates(doc.sections, issues);
     const seen = new Map();
     const registerId = (id, path) => {
         const first = seen.get(id);
