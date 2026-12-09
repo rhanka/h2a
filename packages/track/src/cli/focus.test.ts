@@ -163,13 +163,13 @@ describe('track focus', () => {
     const authoring = validateDecisionDossierForPresentation(doc)
     expect(authoring.ok).toBe(false)
     if (authoring.ok) return
-    expect(authoring.issues.map((issue) => issue.code)).toContain('missing_figure_section')
+    expect(authoring.issues.map((issue) => issue.code)).toContain('missing_illustration')
     // The same document under `history` is accepted, which is what makes the exemption narrow.
     expect(validateDecisionDossierForPresentation(doc, { mode: 'history' }).ok).toBe(true)
   })
 
   it('still refuses a recorded dossier whose diagram violates a semantic gate, in history mode', async () => {
-    // `history` suppresses a MISSING figure, never a bad one. This diagram is STRUCTURALLY valid
+    // `history` suppresses a MISSING illustration, never a bad one. This diagram is STRUCTURALLY valid
     // (reference form: `sourceRef` + `renderComponent`, plus `alt`), so it passes the structural
     // layer and reaches the semantic layer where `checkDecisionDossierDiagrams` applies: a first
     // diagram placed after the question violates `diagram_placement`. The refusal therefore proves
@@ -191,7 +191,7 @@ describe('track focus', () => {
     const codes = history.issues.map((issue) => issue.code)
     // The structural layer accepted it: the only refusal is the semantic placement gate.
     expect(codes).toContain('diagram_placement')
-    expect(codes).not.toContain('missing_figure_section')
+    expect(codes).not.toContain('missing_illustration')
   })
 
   it('missing --workspace → rc=2 + usage (workspace is REQUIRED, like the decision-id positional)', async () => {

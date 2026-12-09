@@ -156,6 +156,9 @@
         },
         {
           "$ref": "#/$defs/diagramNode"
+        },
+        {
+          "$ref": "#/$defs/imageSection"
         }
       ]
     },
@@ -608,6 +611,41 @@
           }
         }
       ]
+    },
+    "imageSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "id",
+        "sourceId",
+        "alt",
+        "caption"
+      ],
+      "properties": {
+        "kind": {
+          "const": "image"
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[\\s\\S]*\\S[\\s\\S]*$"
+        },
+        "sourceId": {
+          "type": "string",
+          "pattern": "^[\\s\\S]*\\S[\\s\\S]*$"
+        },
+        "alt": {
+          "type": "string",
+          "pattern": "^[\\s\\S]*\\S[\\s\\S]*$"
+        },
+        "caption": {
+          "type": "string",
+          "pattern": "^[\\s\\S]*\\S[\\s\\S]*$"
+        },
+        "title": {
+          "type": "string"
+        }
+      }
     },
     "interaction": {
       "type": "object",

@@ -17,6 +17,7 @@ import {
   hasIllustration,
   isValidImageSource,
   validateDecisionDossierDocument,
+  validateFocusDocument,
 } from "../src/validation/index.js";
 
 const MISSING_ILLUSTRATION_MESSAGE =
@@ -99,7 +100,6 @@ const unreferencedImages = (): DecisionDossierDocument =>
 const imageSection = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
   kind: "image",
   id: "schema-change",
-  targetRef: "schema-change",
   sourceId: "capture-a",
   alt: "Écran de validation factice",
   caption: "L'écran de validation factice après la migration.",
@@ -116,13 +116,26 @@ const withImageSection = (
     sections: [...doc.sections, imageSection(overrides)],
   }) as unknown as DecisionDossierDocument;
 
+/** Appends one source, so a refusal can be aimed at a source the fixture already does not carry. */
+const withSource = (
+  doc: DecisionDossierDocument,
+  seed: SourceSeed,
+): DecisionDossierDocument =>
+  ({
+    ...doc,
+    sources: [...(doc as unknown as { sources: readonly unknown[] }).sources, source(seed)],
+  }) as unknown as DecisionDossierDocument;
+
 const codes = (result: { ok: boolean; issues?: readonly { code: string }[] }): string[] =>
   result.ok ? [] : (result.issues ?? []).map((issue) => issue.code);
 
 describe("illustration presence: the reproducer", () => {
   it("refuses a v2 dossier whose three PNG sources no section references", () => {
     const doc = unreferencedImages();
-    expect(doc.sources).toHaveLength(3);
+    // The fixture is only interesting if it carries the images: three sources, none referenced.
+    const sources = (doc as unknown as { sources: readonly { mediaType: string }[] }).sources;
+    expect(sources).toHaveLength(3);
+    expect(sources.every((entry) => entry.mediaType === "image/png")).toBe(true);
     expect(doc.sections.some((section) => section.kind === "image")).toBe(false);
 
     const result = validateDecisionDossierDocument(doc);
@@ -179,8 +192,11 @@ describe("illustration presence: qualifying kinds", () => {
   });
 
   it("exempts a report", () => {
-    const doc = { ...unreferencedImages(), kind: "report" } as unknown as DecisionDossierDocument;
-    const result = validateDecisionDossierDocument(doc);
+    const doc = {
+      ...unreferencedImages(),
+      kind: "report",
+    } as unknown as DecisionDossierDocument;
+    const result = validateFocusDocument(doc);
     expect(codes(result)).not.toContain("missing_illustration");
   });
 
@@ -210,69 +226,109 @@ describe("illustration presence: the image section refusals", () => {
   const refusalOf = (doc: DecisionDossierDocument): string[] => codes(validateDecisionDossierDocument(doc));
 
   it("refuses an image section whose sourceId resolves to no source", () => {
-    const doc = withImageSection(unreferencedImages(), { sourceId: "absent" });
-    expect(refusalOf(doc)).toContain("unresolved_image_source");
+    const issues = refusalOf(withImageSection(unreferencedImages(), { sourceId: "absent" }));
+    expect(issues).toContain("unresolved_image_source");
+    // A dangling reference is also no illustration at all.
+    expect(issues).toContain("missing_illustration");
   });
 
-  it("refuses an image section pointing at a non-image media type", () => {
-    const doc = unreferencedImages() as unknown as { sources: Record<string, unknown>[] } & DecisionDossierDocument;
-    const text = Buffer.from("Texte factice de preuve.", "utf8");
-    doc.sources = [
-      ...(doc.sources as unknown as Record<string, unknown>[]),
-      source({ id: "note", mediaType: "application/pdf", bytes: text }),
-    ];
-    expect(refusalOf(withImageSection(doc, { sourceId: "note" }))).toContain(
-      "unsupported_image_media_type",
-    );
-  });
-
-  it("refuses an image source whose embedded bytes are absent", () => {
-    const doc = unreferencedImages() as unknown as { sources: Record<string, unknown>[] } & DecisionDossierDocument;
-    const sources = doc.sources as unknown as Record<string, unknown>[];
-    doc.sources = sources.map((entry) =>
-      entry.id === "capture-a"
-        ? {
-            id: "capture-a",
-            title: "Source capture-a",
-            origin: { uri: "https://example.invalid/capture-a.png" },
-            mediaType: "image/png",
-            encoding: "base64",
-            data: "",
-            sha256: digestOf(PNG_BYTES),
-            size: 0,
-            width: 1,
-            height: 1,
-            alt: "Illustration distante",
-          }
-        : entry,
-    );
-    expect(refusalOf(withImageSection(doc))).toContain("missing_or_remote_image_data");
-  });
-
-  it("refuses an SVG illustration that embeds script or remote references", () => {
-    const doc = unreferencedImages() as unknown as { sources: Record<string, unknown>[] } & DecisionDossierDocument;
-    const hostile = Buffer.from(
-      '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
-      "utf8",
-    );
-    doc.sources = [
-      ...(doc.sources as unknown as Record<string, unknown>[]),
-      source({ id: "svg", mediaType: "image/svg+xml", bytes: hostile }),
-    ];
-    expect(refusalOf(withImageSection(doc, { sourceId: "svg" }))).toContain(
-      "unsupported_image_media_type",
-    );
-  });
-
-  it("refuses an illustration whose source carries no provenance", () => {
-    const doc = unreferencedImages() as unknown as { sources: Record<string, unknown>[] } & DecisionDossierDocument;
-    const sources = doc.sources as unknown as Record<string, unknown>[];
-    doc.sources = sources.map((entry) => {
-      if (entry.id !== "capture-a") return entry;
-      const { origin: _origin, title: _title, ...rest } = entry;
-      return rest;
+  it("refuses an image section pointing at a source that is not an image", () => {
+    const doc = withSource(unreferencedImages(), {
+      id: "note",
+      mediaType: "text/plain",
+      bytes: Buffer.from("Texte factice de preuve.", "utf8"),
     });
-    expect(refusalOf(withImageSection(doc))).toContain("missing_image_provenance");
+    expect(refusalOf(withImageSection(doc, { sourceId: "note" }))).toEqual([
+      "unsupported_image_media_type",
+      "missing_illustration",
+    ]);
+  });
+
+  it("refuses an SVG illustration that embeds a script", () => {
+    const doc = withSource(unreferencedImages(), {
+      id: "svg-script",
+      mediaType: "image/svg+xml",
+      bytes: Buffer.from(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><script>alert(1)</script></svg>',
+        "utf8",
+      ),
+    });
+    expect(refusalOf(withImageSection(doc, { sourceId: "svg-script" }))).toContain(
+      "unsupported_image_media_type",
+    );
+  });
+
+  it("refuses an SVG illustration that reaches the network", () => {
+    const doc = withSource(unreferencedImages(), {
+      id: "svg-remote",
+      mediaType: "image/svg+xml",
+      bytes: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><image href="https://example.invalid/x.png"/></svg>', "utf8"),
+    });
+    expect(refusalOf(withImageSection(doc, { sourceId: "svg-remote" }))).toContain(
+      "unsupported_image_media_type",
+    );
+  });
+
+  it("refuses an SVG illustration carrying an inline handler", () => {
+    const doc = withSource(unreferencedImages(), {
+      id: "svg-handler",
+      mediaType: "image/svg+xml",
+      bytes: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><rect onload="alert(1)"/></svg>', "utf8"),
+    });
+    expect(refusalOf(withImageSection(doc, { sourceId: "svg-handler" }))).toContain(
+      "unsupported_image_media_type",
+    );
+  });
+
+  it("accepts an inert SVG illustration", () => {
+    const doc = withSource(unreferencedImages(), {
+      id: "svg-clean",
+      mediaType: "image/svg+xml",
+      bytes: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><rect width="1" height="1"/></svg>', "utf8"),
+    });
+    expect(refusalOf(withImageSection(doc, { sourceId: "svg-clean" }))).toEqual([]);
+  });
+});
+
+/**
+ * Provenance and payload refusal are guards, not accidents. The evidence shape already refuses a
+ * source with no `origin`, an empty `data`, or bytes whose digest does not match, so such a dossier
+ * never reaches the semantic layer with a printable source. These cases pin the predicates anyway:
+ * the day a carrier lets such a source through, the illustration rule must already say no.
+ */
+describe("illustration presence: provenance and payload guards", () => {
+  const pngSource = (id: string): Record<string, unknown> =>
+    source({ id, mediaType: "image/png", bytes: PNG_BYTES });
+
+  it("treats a source with no provenance as not an illustration", () => {
+    const { origin: _origin, ...withoutOrigin } = pngSource("orphan");
+    expect(isValidImageSource(withoutOrigin as never)).toBe(false);
+  });
+
+  it("treats a blank provenance field as no provenance", () => {
+    for (const origin of [{ uri: "   " }, { repo: "r", revision: "v", path: "  " }]) {
+      expect(isValidImageSource({ ...pngSource("blank"), origin } as never)).toBe(false);
+    }
+  });
+
+  it("treats an empty payload as not an illustration", () => {
+    expect(isValidImageSource({ ...pngSource("empty"), data: "", size: 0 } as never)).toBe(false);
+  });
+
+  it("treats a bare data URI as not an illustration", () => {
+    const remote = { ...pngSource("data-uri"), data: "data:image/png;base64,AAAA" };
+    expect(isValidImageSource(remote as never)).toBe(false);
+  });
+
+  it("treats a remote URL standing in for the payload as not an illustration", () => {
+    const base = pngSource("remote");
+    for (const data of [
+      "https://example.invalid/a.png",
+      "http://example.invalid/a.png",
+      "file:///home/a.png",
+    ]) {
+      expect(isValidImageSource({ ...base, data } as never)).toBe(false);
+    }
   });
 });
 
