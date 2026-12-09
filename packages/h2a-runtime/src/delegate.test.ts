@@ -205,9 +205,28 @@ describe("resolveJobCwd (file-tree isolation, git mocked)", () => {
     expect(r.isolationMode).toBe("worktree");
   });
 
-  it("classifies an explicit --cwd as isolationMode worktree", () => {
+  // Q-2 (a): the mode is DECLARED by the producer, never inferred from `--cwd`. An explicit
+  // `--cwd` is a caller-owned WRITE directory, so it stays `worktree`; Lot 2 declares
+  // `read-live` through `isolation` when it means a read lane.
+  it("--cwd without isolation stays worktree, caller-owned", () => {
     const r = resolveJobCwd("/repo", "job1", { explicitCwd: "/elsewhere", runGit: vi.fn() });
-    expect(r.isolationMode).toBe("worktree");
+    expect({ isolationMode: r.isolationMode, ownership: r.isolated ? "managed" : "caller" })
+      .toEqual({ isolationMode: "worktree", ownership: "caller" });
+  });
+
+  it("isolation: read-live is declared, and forces isolated: false", () => {
+    const r = resolveJobCwd("/repo", "job1", { isolation: "read-live", runGit: vi.fn() });
+    expect({ isolationMode: r.isolationMode, ownership: r.isolated ? "managed" : "caller" })
+      .toEqual({ isolationMode: "read-live", ownership: "caller" });
+  });
+
+  it("isolation: read-live provisions no checkout, even in a git repo", () => {
+    const runGit = vi.fn();
+    const mkdir = vi.fn();
+    const r = resolveJobCwd("/repo", "job1", { isolation: "read-live", isGitRepo: () => true, runGit, mkdir });
+    expect(r).toEqual({ runCwd: "/repo", isolated: false, isolationMode: "read-live" });
+    expect(runGit).not.toHaveBeenCalled();
+    expect(mkdir).not.toHaveBeenCalled();
   });
 
   it("--cwd is used as-is, no worktree, no git calls", () => {
