@@ -172,7 +172,7 @@ describe("proveIntegration (squash-safe ancestry proof)", () => {
     });
   });
 
-  it("pre_oid == base_oid is closed on a zero tree diff and refused otherwise", () => {
+  it("pre_oid == base_oid is refused as no_match (a lane carrying no work is never an integration)", () => {
     const repo = fixtureRepo();
     const base = commit(repo, "base.txt", "base\n", "base");
     // pre_oid == base_oid is a degenerate lane: it can never be an integration.
