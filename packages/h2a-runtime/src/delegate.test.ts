@@ -192,6 +192,19 @@ describe("assertSafeName / isDelegateType (name + type guards)", () => {
 });
 
 describe("resolveJobCwd (file-tree isolation, git mocked)", () => {
+  // Lot 4 (`H-LANE-TRACK-BIND`) — the dispatch journal needs the ISOLATION AXIS, and
+  // `isolated: boolean` cannot express it: a census of every lane must tell a write lane
+  // (never sourced without its own checkout) from a read lane. Each dispatch therefore
+  // carries an explicit `isolationMode`.
+  it("classifies a dedicated worktree as isolationMode worktree", () => {
+    const r = resolveJobCwd("/repo", "job1", {
+      isGitRepo: () => true,
+      runGit: () => ({ status: 0 }),
+      mkdir: () => {},
+    });
+    expect(r.isolationMode).toBe("worktree");
+  });
+
   it("--cwd is used as-is, no worktree, no git calls", () => {
     const runGit = vi.fn();
     const r = resolveJobCwd("/repo", "job1", {
