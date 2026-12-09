@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
+import { MEMORY_MAX_ENV } from "./launch-config-capture.js";
 import {
   resumeLaunchConfigCapture,
+  resumeLaunchConfigCaptureEnv,
   resumeLaunchConfigCaptureFailure,
 } from "./resume-launch-config.js";
 
@@ -61,7 +63,29 @@ describe("AUTO6d — the resume captures the decision it actually made", () => {
   });
 });
 
-describe("AUTO6d — a capture that could not be written is reported, not swallowed", () => {
+describe("AUTO6d — the resume imposes no memory cap of its own", () => {
+  it("leaves no cap for the capture to read, whatever the launching shell holds", () => {
+    // A resume imposes no memory cap of its own. Passing process.env straight
+    // through would record the launching shell's H2A_NATIVE_SESSION_MEMORY_MAX
+    // as this row's verified capture, and the next launch would impose it.
+    const saved = process.env[MEMORY_MAX_ENV];
+    try {
+      process.env[MEMORY_MAX_ENV] = "4294967296";
+      expect(
+        resumeLaunchConfigCaptureEnv({
+          choice: { on: true },
+          chosenName: "session-a",
+          priorCapturedAt: CAPTURED_AT,
+        }),
+      ).toEqual({});
+    } finally {
+      if (saved === undefined) delete process.env[MEMORY_MAX_ENV];
+      else process.env[MEMORY_MAX_ENV] = saved;
+    }
+  });
+});
+
+describe("AUTO6d — a failed capture is reported, not swallowed", () => {
   it("writes one stderr line naming the session and the cause", () => {
     const lines: string[] = [];
     resumeLaunchConfigCaptureFailure(
