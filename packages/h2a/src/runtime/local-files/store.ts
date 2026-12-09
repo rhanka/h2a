@@ -278,7 +278,7 @@ export interface LocalStore {
     toolName: string,
     args: Record<string, unknown> | undefined,
     fn: () => T,
-    options?: { timeoutMs?: number; signerInstance?: string }
+    options?: { timeoutMs?: number; signerInstance?: string; signal?: AbortSignal }
   ): Promise<T>;
 }
 
@@ -638,12 +638,13 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     toolName: string,
     args: Record<string, unknown> | undefined,
     fn: () => T,
-    opts?: { timeoutMs?: number; signerInstance?: string }
+    opts?: { timeoutMs?: number; signerInstance?: string; signal?: AbortSignal }
   ): Promise<T> {
     const timeoutMs = opts?.timeoutMs ?? lockTimeoutMs;
+    const signal = opts?.signal;
     const { domain, lockPaths } = resolveToolMutationLocks(toolName, args, opts?.signerInstance);
     if (lockPaths.length === 0 || lockMode === "lease") {
-      return withWriterMutationAsync(paths.root, domain, fn, { timeoutMs });
+      return withWriterMutationAsync(paths.root, domain, fn, { timeoutMs, label: toolName, signal });
     }
     if (!readOnly) {
       for (const lp of lockPaths) {
@@ -671,7 +672,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
             throw new Error("consent-unavailable: journal changed before admission");
           }
           try {
-            const value = await withWriterMutationAsync(paths.root, domain, fn, { nonBlocking: true });
+            const value = await withWriterMutationAsync(paths.root, domain, fn, { nonBlocking: true, label: toolName, signal });
             return { ok: true as const, value };
           } catch (error) {
             if (error instanceof MutationLockUnavailableError || (error as { code?: string })?.code === "mutation_lock_unavailable") {
@@ -690,7 +691,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
       const wdir = writerDirectory(paths.root);
       if (existsSync(wdir)) {
         // Sleep in the kernel on .mutation.lock without holding any locks.ts lock (zero AB-BA deadlock).
-        await mutationLockAsync(wdir, () => {}, { timeoutMs: Math.max(50, Math.ceil(waitRemaining)) });
+        await mutationLockAsync(wdir, () => {}, { timeoutMs: Math.max(50, Math.ceil(waitRemaining)), signal });
       }
     }
   }
