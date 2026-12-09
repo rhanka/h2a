@@ -1840,4 +1840,16 @@ describe("AUTO6c — the captured opt-out survives a restore", () => {
     expect(tokens!.args).not.toContain("--remote-control");
     expect(tokens!.args).not.toContain("--no-remote-control");
   });
+
+  it("never turns a stored name that is not usable into an argv token", () => {
+    // A row written by hand (or by an older version) may carry anything. A name
+    // starting with "-" would be consumed by `run` as an option flag.
+    const tab = restoreTabFor({
+      launchConfigCapturedAt: "2026-01-01T00:00:00.000Z",
+      remoteControlName: "-skill",
+    });
+    const tokens = tabRunInvocation(tab);
+    expect(tokens!.args).not.toContain("--remote-control");
+    expect(tokens!.args).not.toContain("-skill");
+  });
 });
