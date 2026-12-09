@@ -132,9 +132,12 @@ describe("dispatch journal — read-back", () => {
 
 describe("dispatch journal — test-state guard", () => {
   it("refuses a destination outside the attested test-state root before writing", () => {
-    const root = scratch();
-    // The owner-state path is refused by `guardTestStateWrite` under a marked run: the
-    // refusal must happen BEFORE the append, so no journal file may appear at the target.
-    expect(() => openDispatch(open(), join(root, "..", "fixture-escape"))).toThrow(/REFUSING test-state write/);
+    // `H2A_TEST_STATE_ROOT` is the marked root for THIS process; `guardTestStateWrite`
+    // must refuse a destination that no attested alias maps back into it, BEFORE the
+    // append, so no journal file can appear at the target. The scratch tree lives
+    // INSIDE that root, so `join(root, "..")` is not outside it — the escape has to be
+    // a path the root does not cover at all.
+    const outside = join(process.env.H2A_TEST_STATE_ROOT!, "..", "dispatch-journal-escape");
+    expect(() => openDispatch(open(), outside)).toThrow(/REFUSING test-state write/);
   });
 });
