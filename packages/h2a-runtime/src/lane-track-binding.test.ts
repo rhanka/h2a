@@ -66,7 +66,15 @@ function leaf(
 describe("lane track binding — attribution", () => {
   it("binds an existing leaf: claimedItemId, title and canonical scope globs", () => {
     const { eventsPath, track } = fixture();
-    const id = leaf(track, { scope: { allowed: [" packages/fixture/test/** ", "packages/fixture/src/**", "packages/fixture/src/**"] } });
+    const id = leaf(track, {
+      scope: {
+        allowed: [
+          " packages/fixture/test/** ",
+          "packages/fixture/src/**",
+          "packages/fixture/src/**",
+        ],
+      },
+    });
 
     const binding = resolveLaneTrackBinding(eventsPath, id);
 
@@ -77,7 +85,8 @@ describe("lane track binding — attribution", () => {
 
   it("refuses an unknown claimedItemId", () => {
     const { eventsPath } = fixture();
-    expect(() => resolveLaneTrackBinding(eventsPath, "01UNKNOWN000000000000000")).toThrow(/unknown/);
+    const attempt = () => resolveLaneTrackBinding(eventsPath, "01UNKNOWN000000000000000");
+    expect(attempt).toThrow(/unknown/);
   });
 
   it("refuses a blank claimedItemId", () => {
