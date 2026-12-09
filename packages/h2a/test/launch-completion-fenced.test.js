@@ -211,8 +211,10 @@ test('should survive a fenced failed launch through createMcpServer and stay ans
   await new Promise(resolve => setTimeout(resolve, 20));
 
   assert.deepEqual(crashes, [], 'no unhandled rejection or uncaught exception may reach the process');
-  assert.equal(fenced.state, 'unknown');
-  assert.match(fenced.error, /headless start refused/);
+  // The launcher spawned before it failed, so the proven lane outranks the
+  // error: reporting `unknown` here invited a second writer for a live child.
+  assert.equal(fenced.state, 'started');
+  assert.ok(fenced.bookkeepingWarning ?? fenced.error, 'the failure stays visible beside the lane');
   assert.equal(fenced.completionError, 'operation_fenced');
   assert.equal(fenced.launchFenced, true);
   // The sanitized diagnostic names the launch and the cause, nothing secret.
@@ -227,8 +229,10 @@ test('should survive a fenced failed launch through createMcpServer and stay ans
   const next = await server.callTool('h2a_run',
     { name: 'fixture-after', prompt: 'fixture brief', workspace: root,
       profile: 'codex', background: true });
-  assert.equal(next.state, 'unknown');
-  assert.match(next.error, /headless start refused/);
+  assert.equal(next.state, 'started');
+  // A proven lane carries the failure as a warning, never as a refusal.
+  assert.equal(next.error, undefined);
+  assert.equal(typeof next.bookkeepingWarning?.code, 'string');
   const status = await server.callTool('h2a_identity_status', {});
   assert.equal(status.error, undefined);
   assert.match(status.content[0].text, new RegExp(root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));

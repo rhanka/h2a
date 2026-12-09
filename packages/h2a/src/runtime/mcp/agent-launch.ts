@@ -70,6 +70,8 @@ export const H2A_RUN_MAX_IDLE_MS = 899_999;
 export type H2aRunRequest = {
   /** Private participant seam, never accepted from MCP arguments. */
   launchAuthority?: { token: string; launchId: string; onSpawn(identity: unknown): void };
+  /** Per-request abort signal forwarded to bookkeeping locks; never from arguments. */
+  signal?: AbortSignal;
   profile: H2aRunProfile;
   name: string;
   workspace: string;
@@ -637,6 +639,8 @@ export function executeH2aRunWithSpawn(
   request: H2aRunRequest,
   spawn: (command: string, args: string[], options: SpawnSyncOptionsWithStringEncoding) =>
     Pick<SpawnSyncReturns<string>, "status" | "stdout" | "stderr" | "error">,
+  /** The async executor already reported this spawn; no second identity. */
+  alreadySpawned = false,
 ): unknown {
   const invocation = buildH2aRunInvocation(request);
   const launchToken = request.launchAuthority?.token ?? randomUUID();
@@ -724,7 +728,20 @@ export function executeH2aRunWithSpawn(
   } catch {
     throw new Error("incompatible h2a runtime: h2a run did not return JSON");
   }
-  return contractResult(parsed, request);
+  const contracted = contractResult(parsed, request) as Record<string, unknown>;
+  // Report the proven lane so post-spawn bookkeeping never hides it; best
+  // effort, mirroring the async executor (a lost identity stays unresolved).
+  if (!alreadySpawned && request.launchAuthority) {
+    const session = contracted.session as { pid?: unknown } | undefined;
+    if (session && typeof session.pid === "number" && session.pid > 0) {
+      try {
+        const startTime = observeProcess(session.pid).startTime;
+        if (Number.isSafeInteger(startTime))
+          request.launchAuthority.onSpawn({ ...currentIdentity(), pid: session.pid, startTime });
+      } catch { /* A lost identity stays conservatively unresolved in the memo. */ }
+    }
+  }
+  return contracted;
 }
 
 export async function executeH2aRunWithAsyncSpawn(
@@ -777,7 +794,7 @@ export async function executeH2aRunWithAsyncSpawn(
   });
   if (!result.timedOut) {
     // Share contract validation with the synchronous compatibility/test seam.
-    return executeH2aRunWithSpawn(request, () => result) as Record<string, unknown>;
+    return executeH2aRunWithSpawn(request, () => result, true) as Record<string, unknown>;
   }
   const retrySafe = retrySafeAfterTimeout(result.stderr, request.name);
   if (!retrySafe) {
@@ -860,7 +877,7 @@ function launchArgumentsConflict(name: string, previous: H2aRunRequest, next: H2
     return excerpt.length > 0 ? `"${excerpt}"` : "(empty prompt)";
   };
   const differences = Object.keys({ ...previous, ...next })
-    .filter((key) => key !== "launchAuthority")
+    .filter((key) => key !== "launchAuthority" && key !== "signal")
     .filter((key) => argumentsDigest({ [key]: (previous as Record<string, unknown>)[key] }) !==
       argumentsDigest({ [key]: (next as Record<string, unknown>)[key] }))
     .sort()
@@ -908,7 +925,7 @@ export function createH2aRunLauncher(
     const museHeadless = request.profile === "muse" && request.headless;
     const vibeHeadless = request.profile === "vibe" && request.headless;
     const runOnceHeadless = agyHeadless || museHeadless || vibeHeadless;
-    const { launchAuthority: _authority, ...initialArguments } = request;
+    const { launchAuthority: _authority, signal: _signal, ...initialArguments } = request;
     const digest = argumentsDigest(initialArguments);
     const existing = launches.get(request.name);
     if (existing) {
@@ -1103,11 +1120,29 @@ function recordMcpRunDelegationUnfenced(
   }
 }
 
+function mutationDiagnostic(error: unknown): Record<string, unknown> {
+  const lock = error as { holder?: unknown; holderAgeMs?: unknown; source?: unknown } | undefined;
+  return {
+    ...(lock?.holder != null ? { holder: lock.holder } : {}),
+    ...(lock?.holderAgeMs != null ? { holderAgeMs: lock.holderAgeMs } : {}),
+    ...(lock?.source != null ? { source: lock.source } : {}),
+  };
+}
+
+/** One refusal shape for both the synchronous throw and the rejected promise. */
+function failureDetail(error: unknown): Record<string, unknown> {
+  return {
+    ...((error as { code?: string })?.code ? { code: (error as { code: string }).code, retrySafe: false } : {}),
+    ...mutationDiagnostic(error),
+  };
+}
+
 export function handleH2aRun(
   args: Record<string, unknown> | undefined,
   workspaceRoot: string,
   execute: H2aRunExecutor = executeH2aRun,
   delegation?: H2aRunDelegation,
+  signal?: AbortSignal,
 ): Record<string, unknown> | Promise<Record<string, unknown>> {
   try {
     const base = validateH2aRunRequest(args, workspaceRoot);
@@ -1116,19 +1151,17 @@ export function handleH2aRun(
     if (base.profile === "vibe" && base.headless && !delegation) {
       throw new Error("h2a_run: headless Vibe requires an authenticated conductor or swarm attachment");
     }
-    const request: H2aRunRequest = withEffectiveDuration(delegation
-      ? { ...base, delegation }
-      : base);
+    const request: H2aRunRequest = withEffectiveDuration({ ...base,
+      ...(delegation ? { delegation } : {}), ...(signal ? { signal } : {}) });
     const result = execute(request);
-    if (result instanceof Promise) return result.then(value => value as Record<string, unknown>, error =>
-      ({ error: error instanceof Error ? error.message : String(error) }));
+    if (result instanceof Promise) return result.then(value => value as Record<string, unknown>,
+      error => ({ error: error instanceof Error ? error.message : String(error), ...failureDetail(error) }));
     if (!result || typeof result !== "object") {
       return { error: "h2a_run: launcher returned no structured result" };
     }
     return result as Record<string, unknown>;
   } catch (error) {
-    return { error: error instanceof Error ? error.message : String(error),
-      ...((error as { code?: string })?.code ? { code: (error as { code: string }).code, retrySafe: false } : {}) };
+    return { error: error instanceof Error ? error.message : String(error), ...failureDetail(error) };
   }
 }
 
@@ -1142,6 +1175,7 @@ export async function recordMcpRunDelegationAsync(
   delegation: H2aRunDelegation | undefined,
   eventId?: string,
   timeoutMs = 5000,
+  signal?: AbortSignal,
 ): Promise<void> {
   if (!delegation || result.ok !== true || result.state !== "started") return;
   try {
@@ -1155,7 +1189,7 @@ export async function recordMcpRunDelegationAsync(
         [regLock],
         async () => {
           try {
-            await withWriterMutationAsync(root, "registry", () => recordMcpRunDelegationUnfenced(root, result, delegation, eventId), { nonBlocking: true });
+            await withWriterMutationAsync(root, "registry", () => recordMcpRunDelegationUnfenced(root, result, delegation, eventId), { nonBlocking: true, label: "h2a_run", signal });
             return { ok: true as const };
           } catch (error) {
             if (error instanceof MutationLockUnavailableError || (error as { code?: string })?.code === "mutation_lock_unavailable") {
@@ -1171,7 +1205,7 @@ export async function recordMcpRunDelegationAsync(
       if (waitRemaining <= 0) return;
       const wdir = writerDirectory(root);
       if (existsSync(wdir)) {
-        await mutationLockAsync(wdir, () => {}, { timeoutMs: Math.max(50, Math.ceil(waitRemaining)) });
+        await mutationLockAsync(wdir, () => {}, { timeoutMs: Math.max(50, Math.ceil(waitRemaining)), signal });
       }
     }
   } catch (error) {

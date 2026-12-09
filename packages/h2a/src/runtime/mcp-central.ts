@@ -60,6 +60,7 @@ import {
   type Stats
 } from "node:fs";
 import { once } from "node:events";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { dirname, isAbsolute, join, resolve, relative } from "node:path";
 import { realpathSync, statSync } from "node:fs";
@@ -179,7 +180,15 @@ export function createCentralProtocolServer(
   const negotiated = (): UiExtensionCapability =>
     negotiateUiExtension({ capabilities: server.getClientCapabilities() });
   // Stable identity for this transport; capability stays current after initialize.
-  const connection: McpCallContext = { get uiCapability() { return negotiated(); } };
+  // The handled request's abort signal reaches the handlers through an
+  // AsyncLocalStorage scoped to this call: one field on the connection would be
+  // shared by the concurrent handlers of this server and the last request
+  // would erase the signal a slower handler still needs.
+  const requestSignal = new AsyncLocalStorage<AbortSignal | undefined>();
+  const connection: McpCallContext = {
+    get uiCapability() { return negotiated(); },
+    get signal() { return requestSignal.getStore(); }
+  };
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: mcp.listTools() }));
   server.setRequestHandler(ListResourcesRequestSchema, async (): Promise<ListResourcesResult> => ({
     resources: mcp.listResources(connection).resources
@@ -219,7 +228,13 @@ export function createCentralProtocolServer(
           : (fn: () => Promise<CallToolResult>) => participant.call(fn);
         return await invoke(async () => {
           markActivity();
-          return centralToolResult(mcp, name, args ?? {}, connection);
+          // `connection` is the per-connection identity the UI render state is
+          // keyed on (a WeakMap), so it must be that same object on every call:
+          // a spread here would hand each request a fresh key and lose the last
+          // rendered component. The request signal travels beside it instead,
+          // scoped to this handler so concurrent calls never overwrite it.
+          return await requestSignal.run(extra.signal, () =>
+            centralToolResult(mcp, name, args ?? {}, connection));
         });
       } catch (error) {
         if (isLockUnavailableError(error) || error instanceof LockTimeoutError) {

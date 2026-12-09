@@ -100,10 +100,14 @@ function safeError(reason: unknown): McpErrorResult {
     reason instanceof MutationLockUnavailableError ||
     (reason as { code?: string } | undefined)?.code === "mutation_lock_unavailable"
   ) {
+    const lock = reason as { holder?: unknown; holderAgeMs?: unknown; source?: unknown };
     return {
       error: reason instanceof Error ? reason.message : String(reason),
       code: "mutation_lock_unavailable",
-      retryable: true
+      retryable: true,
+      ...(lock.holder != null ? { holder: lock.holder } : {}),
+      ...(lock.holderAgeMs != null ? { holderAgeMs: lock.holderAgeMs } : {}),
+      ...(lock.source != null ? { source: lock.source } : {})
     };
   }
   if (reason instanceof Error) return { error: reason.message };
