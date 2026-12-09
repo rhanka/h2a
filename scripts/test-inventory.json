@@ -1300,5 +1300,6 @@
   "packages/h2a/test/session-open-workspace-binding.test.js": [],
   "packages/h2a/test/bridge-reregister-presence.test.js": [],
   "packages/h2a-runtime/src/wt-reap-core.test.ts": [],
+  "packages/h2a-runtime/src/wt-reap-types.test.ts": [],
   "packages/h2a-runtime/src/wt-reap.test.ts": []
 }
