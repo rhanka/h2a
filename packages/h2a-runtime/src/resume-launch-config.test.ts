@@ -77,7 +77,7 @@ describe("AUTO6d — the resume imposes no memory cap of its own", () => {
           chosenName: "session-a",
           priorCapturedAt: CAPTURED_AT,
         }),
-      ).toEqual({});
+      ).toEqual({ remoteControlName: "session-a", optedOut: false, env: {} });
     } finally {
       if (saved === undefined) delete process.env[MEMORY_MAX_ENV];
       else process.env[MEMORY_MAX_ENV] = saved;
