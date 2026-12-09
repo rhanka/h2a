@@ -24,6 +24,7 @@ import {
   DISPOSABLE_ALLOWLIST,
   MIN_CLOSED_AGE_MS,
   PROTECTED_IGNORED,
+  REAP_DISABLED_SENTINEL as SENTINEL,
   type LaneFactsV1,
   type ReapGate,
   type ReapGateInput,
@@ -31,8 +32,6 @@ import {
   type ReapVerdict,
   type ReapVerdictName,
 } from "./wt-reap-types.js";
-
-const SENTINEL = "REAP-DISABLED";
 
 /**
  * Resolve the gate. The env kill switch wins over everything, then the

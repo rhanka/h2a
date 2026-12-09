@@ -37,6 +37,9 @@ export const DISPOSABLE_ALLOWLIST = [
 /** A closed lane younger than this is still settling: an hour of quiet before any deletion. */
 export const MIN_CLOSED_AGE_MS = 3_600_000;
 
+/** File name of the filesystem stop sentinel under `<h2aConfigDir>`. */
+export const REAP_DISABLED_SENTINEL = "REAP-DISABLED";
+
 export type ReapVerdictName =
   | "eligible"
   | "blocked_active"
