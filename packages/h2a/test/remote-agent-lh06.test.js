@@ -1383,6 +1383,13 @@ test("LH-06 owner choice: CLI/MCP off, real PTY on, syntax guards, persistence, 
       false,
       "the concurrent writers must land in the same store this process reads"
     );
+    // Both children exited 0 through an UNACKNOWLEDGED revocation -- no runner
+    // is up to acknowledge it -- and `off` answers that by latching the runner
+    // closed (§6.3). Nothing between here and step 13's `on` re-arms it, and
+    // `on` consults the latch BEFORE it reads exclusions, so the latch is
+    // re-armed once, here, where it is actually closed: step 13 then reasons
+    // about the corrupt exclusion store it names.
+    enableRemoteControlServing(fx.root);
 
     // 12. p- exclusion promoted with alias when presence acquires n- target, then `on` removes entry + alias
     writePresenceFile(fx.root, makePresence("P-promote", {
