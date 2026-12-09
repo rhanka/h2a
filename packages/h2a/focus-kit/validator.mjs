@@ -1262,6 +1262,37 @@ var hasDisallowedSceneProfile = (scene, allowed) => {
   return recordBags(scene).some((bag) => isObj(bag) && Object.values(bag).some((r) => !isObj(r) || typeof r.profile !== "string" || !allowed.includes(r.profile)));
 };
 var hasArchi2Records = (section) => isObj(section.scene) && (Array.isArray(section.scene.profileRefs) && section.scene.profileRefs.includes("archi@2") || recordBags(section.scene).some((bag) => isObj(bag) && Object.values(bag).some((r) => isObj(r) && r.profile === "archi@2")));
+var FOCUS_STATE1_NAMED_PSEUDO_STATE = "FOCUS_STATE1_NAMED_PSEUDO_STATE";
+var PSEUDO_STATE_KINDS = ["initial", "final"];
+var attributeText = (attribute) => {
+  if (!isObj(attribute)) return void 0;
+  const value = attribute.value;
+  return typeof value === "string" ? value : void 0;
+};
+var validateState1NamedPseudoStates = (section, path) => {
+  if (!isObj(section.scene) || !isObj(section.scene.entities)) return [];
+  const refs = Array.isArray(section.scene.profileRefs) ? section.scene.profileRefs : [];
+  const entityProfiles = isObj(section.scene.entities) ? Object.values(section.scene.entities).map((entity) => isObj(entity) ? entity.profile : void 0) : [];
+  if (!refs.includes("state@1") && !entityProfiles.includes("state@1")) return [];
+  const issues = [];
+  for (const [entityId, entity] of Object.entries(section.scene.entities)) {
+    if (!isObj(entity) || entity.profile !== "state@1") continue;
+    const attributes = isObj(entity.attributes) ? entity.attributes : {};
+    const kind = attributeText(attributes.kind);
+    if (kind === void 0 || !PSEUDO_STATE_KINDS.includes(kind)) continue;
+    const id = typeof entity.id === "string" ? entity.id : entityId;
+    for (const field of ["name", "label"]) {
+      const authored = attributeText(attributes[field])?.trim();
+      if (authored === void 0 || authored.length === 0) continue;
+      issues.push({
+        path,
+        code: FOCUS_STATE1_NAMED_PSEUDO_STATE,
+        message: `state@1 entity "${id}" of kind "${kind}" cannot carry name/label "${authored}": initial and final pseudo-states render as unlabeled dots. Model "${authored}" as a regular state connected to an unlabeled "${kind}" pseudo-state.`
+      });
+    }
+  }
+  return issues;
+};
 var validateDiagramIntent = (section, path, options = {}) => {
   const req = options.requireIntent ?? true;
   let raw = null;
@@ -1901,11 +1932,18 @@ var checkDiagramIntents = (sections, issues) => {
     if (!intent.ok) issues.push(...intent.issues);
   });
 };
+var checkState1PseudoStates = (sections, issues) => {
+  sections.forEach((section, index) => {
+    if (section.kind !== "diagram") return;
+    issues.push(...validateState1NamedPseudoStates(section, `$.sections[${index}]`));
+  });
+};
 var validateDocumentSemantics = (doc, kind, options) => {
   const issues = [];
   if (kind === "decision") checkDecisionDossierDiagrams(doc.sections, issues);
   if (kind === "decision") checkDecisionDossierFigures(doc, issues, options);
   checkDiagramIntents(doc.sections, issues);
+  checkState1PseudoStates(doc.sections, issues);
   const seen = /* @__PURE__ */ new Map();
   const registerId = (id, path) => {
     const first = seen.get(id);
@@ -2503,6 +2541,7 @@ export {
   DOSSIER_V2_2_SCHEMA_ID,
   DOSSIER_V2_SCHEMA_ID,
   DecisionDossierValidationError,
+  FOCUS_STATE1_NAMED_PSEUDO_STATE,
   MISSING_FIGURE_SECTION_MESSAGE,
   PROSE_LIMITS,
   READABILITY_BUDGETS,
@@ -2524,7 +2563,8 @@ export {
   validateDecisionDossierStructure,
   validateDiagramIntent,
   validateFocusDocument,
-  validateFocusForPresentation
+  validateFocusForPresentation,
+  validateState1NamedPseudoStates
 };
 /*! Bundled license information:
 
