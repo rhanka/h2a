@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export const TEMP_ENV_KEYS = ["TMPDIR", "TMP", "TEMP"];
@@ -110,13 +110,47 @@ export function scopedLaunchEnv(env, cwd = process.cwd(), scope = "h2a") {
   return { ...temp, HOME: home, H2A_LAUNCH_HOME: home, H2A_LAUNCH_TMPDIR: temp.TMPDIR };
 }
 
+/**
+ * The runtime directory a Unix socket may bind under, or `undefined`.
+ *
+ * `undefined` is a NAMED answer, not a failure: every caller has a scoped
+ * fallback (see `remoteRunnerSocketPath`), so the absence of a system runtime
+ * dir is handled rather than fatal.
+ *
+ * A CANDIDATE MUST ACCEPT A WRITE, not merely be absolute. The old body
+ * returned `assertWorkPath(configured)` unconditionally, so an inherited
+ * variable naming a directory that does not exist came back as a usable base:
+ * the caller joined onto it, `mkdirSync` failed, and the detached runner exited
+ * 1 before reporting (`socket-dir-unavailable`). CI is exactly that case -- it
+ * sets no `XDG_RUNTIME_DIR`, and the test sandbox replaces `/run` with an empty
+ * tmpfs, so `/run/user/<uid>` is absent too.
+ *
+ * Existence is not enough either: a runtime dir can be mounted READ-ONLY (the
+ * confinement sandbox does this to the host's `/run/user/<uid>`), and asking
+ * `mkdirSync` about a directory that already exists succeeds without writing
+ * anything. So the probe is a real `accessSync(W_OK)` on the chosen directory,
+ * which is the permission `prepareRemoteRunnerSocketDir` and a socket bind
+ * actually need.
+ */
 export function socketRuntimePath(env = process.env) {
+  const usable = candidate => {
+    try {
+      mkdirSync(candidate, { recursive: true, mode: 0o700 });
+      accessSync(candidate, constants.W_OK);
+      return assertWorkPath(candidate);
+    } catch {
+      return undefined;
+    }
+  };
   const configured = env.XDG_RUNTIME_DIR;
-  if (configured && isAbsolute(configured)) return assertWorkPath(configured);
+  if (configured && isAbsolute(configured)) {
+    const path = usable(configured);
+    if (path !== undefined) return path;
+  }
   const uid = process.getuid?.();
   if (uid === undefined) return undefined;
   const system = join(SYSTEM_SOCKET_ROOTS[0], String(uid));
-  return existsSync(system) ? assertWorkPath(system) : undefined;
+  return existsSync(system) ? usable(system) : undefined;
 }
 
 /** Recognize a qualified fixture after validating its location. */
