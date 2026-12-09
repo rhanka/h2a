@@ -38,6 +38,7 @@ import type {
   DiagramNode,
   DiagramSyntax,
   DossierReadability,
+  EvidenceSource,
   FocusNode,
   FocusDocument,
   ReportDocument,
@@ -298,7 +299,7 @@ const checkSectionNode = (
     return undefined;
   }
   const kind = value["kind"];
-  if (kind !== "prose" && kind !== "question" && kind !== "optionSet" && kind !== "outcome" && kind !== "amendmentTrace" && kind !== "diagram") {
+  if (kind !== "prose" && kind !== "question" && kind !== "optionSet" && kind !== "outcome" && kind !== "amendmentTrace" && kind !== "diagram" && kind !== "image") {
     // A `table` section is the one unknown kind with a canonical carrier: an annex block of kind
     // `table` under `annexes[].blocks[]` (schemaVersion 2). The hint keeps a self-correcting author
     // to one pass instead of a schema excavation. Every other unknown kind keeps the bare message.
@@ -529,6 +530,28 @@ const checkSectionNode = (
         alt: node["alt"] as string,
       };
     }
+    case "image": {
+      const node = checkClosedObject(
+        value, path,
+        ["kind", "id", "sourceId", "alt", "caption", "title"],
+        ["kind", "id", "sourceId", "alt", "caption"],
+        ["id", "sourceId", "alt", "caption", "title"],
+        issues,
+      );
+      if (node === undefined) return undefined;
+      for (const key of ["id", "sourceId", "alt", "caption"]) checkNonBlank(node[key], `${path}.${key}`, issues);
+      if (issues.length !== start) return undefined;
+      // A section has no own targetRef: the reading anchor is its id, never a second string to drift.
+      return {
+        kind: "image",
+        id: node["id"] as string,
+        targetRef: node["id"] as string,
+        sourceId: node["sourceId"] as string,
+        alt: node["alt"] as string,
+        caption: node["caption"] as string,
+        ...(typeof node["title"] === "string" ? { title: node["title"] } : {}),
+      };
+    }
   }
 };
 
@@ -748,23 +771,23 @@ const checkDecisionDossierDiagrams = (sections: readonly FocusNode[], issues: Va
 };
 
 /** The contract invariant's single message, shared by every surface (builder, gate, portable). */
-export const MISSING_FIGURE_SECTION_MESSAGE =
-  "A Focus decision dossier needs at least one figure; add a 'diagram' section or, in schemaVersion 2, an annex 'table' block under annexes[].blocks[] (rule P13).";
+export const MISSING_ILLUSTRATION_MESSAGE =
+  "A Focus decision dossier needs at least one illustration; add a 'diagram' section, or in schemaVersion 2 an 'image' section referencing a valid sources[] entry or an annex 'table' block under annexes[].blocks[].";
 
 /**
  * A table counts only when it renders: the annex table draws its <thead> and <tbody> each from the
- * block arrays, so an empty `columns` or `rows` array draws no figure at all.
+ * block arrays, so an empty `columns` or `rows` array draws nothing at all.
  */
 const renderedTable = (block: AnnexBlock): boolean =>
   block.kind === "table" && block.columns.length > 0 && block.rows.length > 0;
 
 /**
  * Which side of the seal a document is read from. `authoring` is the default and the only mode that
- * enforces `focus.figure-presence`: it guards the build (`buildFocusReleaseBundle`), `h2a focus
+ * enforces `focus.illustration-presence`: it guards the build (`buildFocusReleaseBundle`), `h2a focus
  * check` and the write admission. `history` presents a document that is already recorded in an
  * append-only journal, so it cannot be amended; there the rule is exempt (architect ruling
- * diagram-optional-history, option 1). The exemption is NARROW: only a zero-figure dossier is
- * exempt. Any structure or conformity gate on a figure actually present stays blocking.
+ * diagram-optional-history, option 1). The exemption is NARROW: only a zero-illustration dossier is
+ * exempt. Any structure or conformity gate on an illustration actually present stays blocking.
  */
 export type ValidationMode = "authoring" | "history";
 
@@ -776,26 +799,58 @@ export interface ValidationModeOptions {
 const isHistoryMode = (options?: ValidationModeOptions): boolean => options?.mode === "history";
 
 /**
- * Contract invariant `focus.figure-presence`: a non-report dossier carries at least one figure.
- * The figure is a `diagram` section or, under `schemaVersion: 2` only, an annex block of kind
- * `table` under `annexes[].blocks[]`. v1 has no annex envelope and is not backported, so there the
- * rule reduces structurally to "at least one diagram". The rule lives here rather than in the build
- * so that `buildFocusReleaseBundle`, `checkFocusArtifact` (`h2a focus check`) and the portable
- * `validateFocusForPresentation` cannot disagree on the same dossier.
+ * Contract invariant `focus.illustration-presence`: a non-report dossier carries at least one
+ * qualifying illustration — a `diagram` section or, under `schemaVersion: 2` only, an `image`
+ * section resolving to a valid image source. An annex block of kind `table`, or an unreferenced
+ * `image/*` entry sitting in `sources[]`, is evidence and never an illustration. v1 has no annex
+ * envelope and no source envelope, so there the rule reduces to "at least one diagram". The rule
+ * lives here rather than in the build so that `buildFocusReleaseBundle`, `checkFocusArtifact`
+ * (`h2a focus check`) and the portable `validateFocusForPresentation` cannot disagree.
  */
-const checkDecisionDossierFigures = (
+const checkDecisionDossierIllustrations = (
   doc: DecisionDossierDocument,
   issues: ValidationIssue[],
   options?: ValidationModeOptions,
 ): void => {
-  const diagramIndex = doc.sections.findIndex((section) => section.kind === "diagram");
-  if (diagramIndex !== -1) return;
-  if (isEvidenceDossier(doc) && doc.annexes.some((annex) => annex.blocks.some(renderedTable))) return;
+  if (hasIllustration(doc)) return;
   // A recorded dossier cannot be amended: presentation reads it as written. This suppresses the
-  // absence of a figure and nothing else — an invalid diagram present in history still refuses.
+  // absence of an illustration and nothing else — an invalid diagram present in history still
+  // refuses through the gates above.
   if (isHistoryMode(options)) return;
-  issues.push(issue("$.sections", "missing_figure_section", MISSING_FIGURE_SECTION_MESSAGE));
+  issues.push(issue("$.sections", "missing_illustration", MISSING_ILLUSTRATION_MESSAGE));
 };
+
+/** The image media types an illustration may use. A source outside this set is not an illustration. */
+const IMAGE_TYPES = new Set(["image/png", "image/jpeg"]);
+
+/** Closed `origin` of `$defs.evidenceSource`, both shapes, every field non-empty. */
+const hasProvenance = (source: EvidenceSource): boolean => {
+  const origin = source.origin as Record<string, string> | undefined;
+  if (origin === null || typeof origin !== "object") return false;
+  const fields = Object.hasOwn(origin, "uri") ? ["uri"] : ["repo", "revision", "path"];
+  return fields.every((key) => typeof origin[key] === "string" && origin[key].trim() !== "");
+};
+
+/** Embedded base64 payload, never a remote URI or an empty `data:` URI standing in for bytes. */
+const hasEmbeddedImageData = (source: EvidenceSource): boolean =>
+  typeof source.data === "string" && source.data !== "" && !/^(?:data:|[a-z][a-z0-9+.-]*:)/i.test(source.data);
+
+/**
+ * An image source qualifies when its media type, its embedded bytes and its provenance all hold.
+ * The bytes are never decoded here: `checkSources` already proved the digest, the size and the
+ * dimensions of every source before the semantic layer runs.
+ */
+export function isValidImageSource(source?: EvidenceSource): boolean {
+  return source !== undefined && IMAGE_TYPES.has(source.mediaType)
+    && hasEmbeddedImageData(source) && hasProvenance(source);
+}
+
+/** The qualifying illustration carriers, decided once for the gate and for every refusal below. */
+export function hasIllustration(doc: FocusDocument): boolean {
+  const sources = new Map((isEvidenceDossier(doc) ? doc.sources : []).map((source) => [source.id, source]));
+  return doc.sections.some((section) => section.kind === "diagram"
+    || (section.kind === "image" && isValidImageSource(sources.get(section.sourceId))));
+}
 
 const checkDiagramIntents = (sections: readonly FocusNode[], issues: ValidationIssue[]): void => {
   // Pre-L4 boundary (no advisory build flag): require intent immediately on any archi@2 scene
@@ -823,7 +878,7 @@ const validateDocumentSemantics = (
 ): ValidationIssue[] => {
   const issues: ValidationIssue[] = [];
   if (kind === "decision") checkDecisionDossierDiagrams(doc.sections, issues);
-  if (kind === "decision") checkDecisionDossierFigures(doc, issues, options);
+  if (kind === "decision") checkDecisionDossierIllustrations(doc, issues, options);
   checkDiagramIntents(doc.sections, issues);
   checkState1PseudoStates(doc.sections, issues);
   const seen = new Map<string, string>();
