@@ -1781,6 +1781,7 @@ describe("AUTO6c — the captured opt-out survives a restore", () => {
   const cfg: LayoutConfig = {
     version: 1,
     maxPerWindow: 9,
+    multiSession: {},
     multiSessionDefault: 3,
     groups: [{ title: "portfolio 1", projects: ["alpha"] }],
   };

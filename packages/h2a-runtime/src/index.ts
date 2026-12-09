@@ -326,7 +326,10 @@ import {
   type RegistryTool,
   type ThrottleInfo,
 } from "./registry.js";
-import { replayLaunchConfig } from "./launch-config-capture.js";
+import {
+  captureLaunchConfig,
+  replayLaunchConfig,
+} from "./launch-config-capture.js";
 import {
   auditSessionLeaseFleet,
   countLiveSessionLeases,
@@ -6833,6 +6836,21 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           // ARCH.md §1 L3.1: ONLY a successful explicit human named Resume rearms `auto`.
           rearmRestorePolicy: sessionClass === "human",
         });
+        // J1 — capture the name and the explicit cap this launch really used.
+        // A manual relaunch is also the upgrade path of a never-captured row:
+        // the capture records what was just spawned. Best-effort by design: a
+        // capture failure must never fail a launch that already started.
+        try {
+          captureLaunchConfig({
+            id: resumeSlug,
+            ...(remoteControlName !== undefined ? { remoteControlName } : {}),
+            env: process.env,
+            optedOut: remoteControlChoice?.on === false,
+            path: resolveRegistryPath(),
+          });
+        } catch {
+          // No capture recorded; the row keeps its previous tri-state.
+        }
         process.stderr.write(
           `[h2a] resumed local session ${resumeSlug} (${profile} resume${entry.convId ? ` ${entry.convId}` : ""} in ${entry.cwd})\n`,
         );
