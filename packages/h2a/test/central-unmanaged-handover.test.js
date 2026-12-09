@@ -3,7 +3,7 @@
 // no live central, socket, pid or workspace of the host is ever touched.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,6 +24,10 @@ import { HandoverGate, handoverRefusal } from "../dist/runtime/handover/unmanage
 import { DriftSensor } from "../dist/runtime/handover/unmanaged-install.js";
 import { CatalogueView, describeCatalogue } from "../dist/runtime/handover/catalogue.js";
 import { readState, publishState } from "../dist/runtime/handover/state.js";
+import { createAuthenticatedServer } from "../dist/runtime/handover/authenticated-http.js";
+import { ConnectionAuthentication } from "../dist/runtime/handover/authentication.js";
+import { embeddedTools } from "../dist/runtime/mcp-central-descriptor.js";
+import { digest } from "../dist/runtime/handover/wire.js";
 import { createLocalStore } from "../dist/runtime/local-files/index.js";
 import { runCentralMcpServe } from "../dist/cli.js";
 import { qualificationRoot } from "./helpers/qual-env.js";
@@ -90,6 +94,24 @@ function install(world, version, { corruptEntry = false } = {}) {
 
 function readMarker(world) {
   try { return readCentralClientMarker(world.markerPath); } catch { return undefined; }
+}
+
+// A v2 marker shaped like the one the central publishes, for suites that stand
+// in for the central with an authenticated fixture instead of a real process.
+function fixtureMarker({ stateDirectory, root }) {
+  const bootId = randomUUID();
+  return { schemaVersion: 2, service: "h2a-mcp-central", namespaceId: randomUUID(),
+    prefixId: digest({ canonicalPrefix: root, uid: process.getuid() }), uid: process.getuid(),
+    stateDirectory, endpoint: "http://127.0.0.1:1/mcp", endpointMode: "discovered", generation: randomUUID(),
+    publicationEpoch: { bootId, counter: 1 },
+    processIdentity: { machineId: randomUUID().replaceAll("-", ""), bootId, pidNamespace: "1", nsNet: "1",
+      pid: process.pid, startTime: 1 },
+    predecessorGeneration: null, root, pid: process.pid, startedAt: new Date().toISOString(),
+    packageVersion: "0.0.0-fixture", buildId: "fixture", manifestDigest: digest({ buildId: "fixture" }),
+    protocol: 2, handoverProtocol: 1,
+    handoverCapabilities: { managedImage: false, endpointPinned: false, restrictions: [], primitives: [], attachTransfer: false, liveCoordinator: false },
+    mcpProtocolVersions: ["2025-06-18"], descriptorDigest: digest({ tools: [] }), contractDigest: digest({ tools: [] }),
+    state: "ready", token: randomUUID(), authKeyReference: "authentication-key.json" };
 }
 
 async function waitFor(predicate, { timeoutMs = 30_000, pollMs = 50, describe = "condition" } = {}) {
@@ -700,6 +722,97 @@ test("a lost catalogue fetch on a new generation is re-established, never a pers
     assert.deepEqual(unavailable, [], "no tool call was refused for a missing catalogue");
     assertNoCut(shims);
   } finally { await g0?.stop(); await cleanupWorld(world); }
+});
+
+// Guard on the in-process proof `authenticated-http` produces when a call dies
+// before its POST is bound (`applicationDispatched === false`). The transport
+// death is injected, so this is the one path whose answer is deterministic: it
+// dies before the body, the shim cannot mistake it for a request the central
+// might have run, and R3/R4 requires a retry-safe refusal rather than an
+// `outcome_unknown` the client cannot replay. A central that stands in for a
+// live one serves the fixture, and every challenge of that one call is
+// destroyed, so neither the transport's own handshake retry nor the shim's
+// bounded redispatch can quietly succeed.
+//
+// This is NOT the legacy drain window, and it does not guard it: it runs no
+// legacy source and no drain, and the drain-window call asserted in the Day-1
+// legacy test is what covers that window. What this test pins is the answer a
+// provably undispatched request gets.
+test("a request proven never dispatched is refused retry-safe, never outcome_unknown", { timeout: 300_000 }, async () => {
+  const world = createWorld("pre-dispatch");
+  let face;
+  const sockets = new Set();
+  try {
+    const key = randomBytes(32);
+    const stateDirectory = join(world.runtime, "h2a-mcp-central");
+    mkdirSync(stateDirectory, { recursive: true, mode: 0o700 });
+    const markerPath = join(stateDirectory, "marker.json");
+    const base = fixtureMarker({ stateDirectory, root: world.root });
+    const catalogue = { ...describeCatalogue(embeddedTools), revision: 1 };
+    let faulting = false;
+    const authentication = new ConnectionAuthentication(base, key);
+    face = createAuthenticatedServer(authentication, async request => {
+      const path = new URL(request.url).pathname;
+      const json = (value, headers = {}) => new Response(JSON.stringify(value),
+        { status: 200, headers: { "content-type": "application/json", ...headers } });
+      if (path.startsWith("/_h2a-central/catalogue")) return json(catalogue);
+      if (path === "/_h2a-central/resume") return json({ attachmentId: base.attachmentId ?? "fixture", generation: base.generation,
+        transportEpoch: 2, sessionId: "fixture-session-2", notifications: [], notificationGap: false });
+      if (path !== "/mcp") return json({ ok: true });
+      if (request.method === "GET") return new Response(new ReadableStream({ start() { /* held open */ } }),
+        { status: 200, headers: { "content-type": "text/event-stream" } });
+      const body = JSON.parse(await request.text());
+      if (body.method === "initialize") return json({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-06-18",
+        capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "0.0.0" } } }, { "mcp-session-id": "fixture-session" });
+      if (body.method === undefined) return json({ ok: true });
+      return json({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: JSON.stringify({ state: "identity_ready", instance: "fixture" }) }] } });
+    });
+    // The fault lands on the CHALLENGE of the next tools/call, before its POST
+    // is ever attached to a socket. That is the only death
+    // `authenticated-http` can prove undispatched (`applicationDispatched ===
+    // false`); a death after the POST is bound is genuinely ambiguous. Every
+    // challenge of that call is failed, so neither the transport's own
+    // handshake retry nor the shim's bounded redispatch can quietly succeed.
+    face.on("connection", socket => { sockets.add(socket); socket.on("close", () => sockets.delete(socket)); });
+    face.prependListener("request", (request, response) => {
+      if (!faulting || !String(request.url).includes("/_h2a-central/challenge/")) return;
+      request.socket.destroy();
+      response.destroy?.();
+    });
+    await new Promise(resolve => face.listen(0, "127.0.0.1", resolve));
+    const published = { ...structuredClone(base), endpoint: `http://127.0.0.1:${face.address().port}/mcp`, endpointMode: "fixed",
+      handoverCapabilities: { managedImage: false, endpointPinned: true, restrictions: [], primitives: [], attachTransfer: false, liveCoordinator: false } };
+    authentication.marker = published;
+    publishState(join(stateDirectory, "authority-domain.json"), { schemaVersion: 1, namespaceId: published.namespaceId,
+      prefixId: published.prefixId, uid: published.uid, canonicalMarkerLocation: markerPath, canonicalRoot: published.root,
+      processFrame: { machineId: published.processIdentity.machineId, bootId: published.processIdentity.bootId,
+        pidNamespace: published.processIdentity.pidNamespace, nsNet: published.processIdentity.nsNet },
+      lockSecretReference: "lock-key.json", revision: 1 }, "authorityDomain");
+    publishState(join(stateDirectory, "authentication-key.json"), { schemaVersion: 1,
+      authorityBinding: digest({ canonicalMarkerLocation: markerPath, prefixId: published.prefixId, uid: published.uid }),
+      purpose: "authentication", key: key.toString("hex") }, "secret");
+    publishState(markerPath, published, "marker");
+
+    const shim = openShim(world, 0, {});
+    const init = await shim.call("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "claude-code", version: "2.1.0" } });
+    assert.ok(init.result, JSON.stringify(init));
+    shim.notify("notifications/initialized");
+    // The first call proves the bridge is admitted and READY.
+    const served = await shim.tool("h2a_identity_status");
+    assert.ok(served.result, `the fixture must serve before the fault: ${JSON.stringify(served.error)}`);
+
+    faulting = true;
+    const frame = await shim.tool("h2a_identity_status");
+    // R3/R4 residual: provably never dispatched is retry-safe, and the client
+    // can replay it without any risk of double dispatch.
+    assert.equal(frame.error?.data?.code, "central_unavailable", `expected a retry-safe refusal, got ${JSON.stringify(frame)}`);
+    assert.equal(frame.error?.data?.retrySafe, true, JSON.stringify(frame));
+    assert.doesNotMatch(JSON.stringify(frame.error), /outcome_unknown/);
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    face?.close();
+    await cleanupWorld(world);
+  }
 });
 
 test("single flight, active pause and successor guard: concurrent triggers converge; a pause is respected, never written", { timeout: 1_200_000 }, async () => {

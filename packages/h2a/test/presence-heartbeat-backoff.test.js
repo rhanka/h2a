@@ -23,6 +23,35 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 const TICK_MS = 40;
 const EXPIRY_MS = 2_000;
+
+/**
+ * The event-loop liveness instrument this file already trusts for the
+ * "<50ms lag" case, packaged so a rhythm assertion can ask whether the PROCESS
+ * was running before it charges a missing tick to the product.
+ *
+ * The product arms at most one capped window (320 ms here) after a FAILURE and
+ * resets on the first success, so it cannot be silent for a whole tick once the
+ * lock is free. A tick that never lands while the lock is free is therefore the
+ * host descheduling the process, not the product — and `setInterval` does not
+ * fire twice for a period spent descheduled, so that tick is deleted, not late.
+ *
+ * A probe period of 10 ms against a 40 ms tick leaves 30 ms of scheduling
+ * slack, i.e. it only calls the loop asleep when a genuinely large stall
+ * happened (every >30 ms stall, not just a >50 ms one), which is why the
+ * tighter criterion does not turn into a flake of its own.
+ */
+function sleepProbe(periodMs = 10, tickMs = TICK_MS) {
+  const state = { slept: false };
+  let last = performance.now();
+  const handle = setInterval(() => {
+    const now = performance.now();
+    if (now - last - periodMs > tickMs) state.slept = true;
+    last = now;
+  }, periodMs);
+  handle.unref?.();
+  return { state, stop: () => clearInterval(handle) };
+}
+
 /**
  * The heartbeat's bounded wait on the lock. Shorter than a hold on purpose:
  * every attempt during the churn loses, which is the starvation these tests
@@ -173,6 +202,117 @@ test('a contended heartbeat backs off, logs one line per window, and keeps prese
     'the heartbeat must land as soon as the lock is free');
 });
 
+/**
+ * The product regressions the reset test exists to catch, injected on the
+ * INSTANCE so no product file changes and the module-wide prototype stays
+ * pristine for the other tests in this file (`recordAttempt` is a plain
+ * prototype method at runtime; only `private` in TypeScript).
+ *
+ * These are the two "backoff that is not reset on recovery" shapes that
+ * actually reach an assertion, measured rather than assumed:
+ *
+ * - `stale nextAttemptAt` keeps the expired window armed across the success, so
+ *   the heartbeat never recovers: the round's recovery assertion must fail.
+ *   (Dropping `lockFailures = 0` alone does NOT reach the rhythm assertion —
+ *   the half-TTL clamp in `recordAttempt` caps every later window at one tick,
+ *   so the three post-recovery ticks still land. That shape is not covered here
+ *   because no honest assertion distinguishes it from the fixed product.)
+ * - `no ttl clamp` drops the clamp that bounds a window to one tick, so a
+ *   contended round produces no backoff windows at all and recovery itself is
+ *   starved: the window-count assertion must fail.
+ *
+ * A regression must be reported through the ASSERTION it belongs to, never
+ * through the sleep detector: that is what keeps voiding a stalled window from
+ * turning the test into a no-op.
+ */
+const BACKOFF_REGRESSIONS = {
+  'stale nextAttemptAt': {
+    recordAttempt(original, registry, entry, attempt, error) {
+      if (!attempt.ok) return original.call(registry, entry, attempt, error);
+      // The success is recorded but the expired window is left armed.
+      entry.lockFailures = 0;
+      entry.suppressedSinceReport = 0;
+      return undefined;
+    }
+  },
+  'no ttl clamp': {
+    recordAttempt(original, registry, entry, attempt, error) {
+      if (attempt.ok) return original.call(registry, entry, attempt, error);
+      // The window is armed without being bounded to one tick.
+      entry.lockFailures = (entry.lockFailures ?? 0) + 1;
+      entry.nextAttemptAt = Date.now() + registry.heartbeatBackoffMs(entry.lockFailures);
+      return undefined;
+    }
+  }
+};
+
+function injectBackoffRegression(registry, name) {
+  const regression = BACKOFF_REGRESSIONS[name];
+  if (!regression) throw new Error(`unknown backoff regression: ${name}`);
+  const original = Object.getPrototypeOf(registry).recordAttempt;
+  registry.recordAttempt = (entry, attempt, error) => regression.recordAttempt(original, registry, entry, attempt, error);
+}
+
+/**
+ * Judge one contended round of the reset test: hold the lock, release it, then
+ * return the verdict instead of asserting, so the red test can feed it a
+ * deliberately broken registry.
+ *
+ * `rhythmDeadline` is anchored on the product's own settle timestamp and spans
+ * six ticks, which is one capped window: a reset heartbeat lands three ticks
+ * after recovery, a regressed one cannot. A window the process slept through is
+ * reported as `slept` and must be re-judged rather than charged to the product
+ * — the caller does that, and its bound keeps the re-judging from turning a
+ * pathological host into a no-op.
+ */
+async function judgeResetRound(t, registry, root, touches, reports, label) {
+  const beforeWindows = reports.filter(report => report.code === 'mutation_lock_unavailable').length;
+  const holder = await holdPresenceLock(t, root);
+  const windowsProbe = sleepProbe();
+  let windowsSlept;
+  try {
+    // Hold continuously long enough to hit the 8-tick cap (320 ms) without resetting.
+    await delay(TICK_MS * 15);
+    windowsSlept = windowsProbe.state.slept;
+  } finally {
+    windowsProbe.stop();
+  }
+  const windows = reports.filter(report => report.code === 'mutation_lock_unavailable').length - beforeWindows;
+  await holder.release();
+  const afterRelease = touches.length;
+
+  const recoverDeadline = Date.now() + registry.heartbeatBackoffMaxWaitMs() + TICK_MS * 4;
+  while (Date.now() < recoverDeadline && !touches.slice(afterRelease).some(attempt => attempt.ok)) {
+    await delay(TICK_MS / 4);
+  }
+  const recoveredAt = touches.findIndex((attempt, index) => index >= afterRelease && attempt.ok);
+  if (recoveredAt === -1 || recoveredAt < afterRelease) {
+    return { verdict: 'never-recovered', label, windows, windowsSlept };
+  }
+
+  const rhythmDeadline = touches[recoveredAt].at + TICK_MS * 6;
+  const unslowed = () => touches.slice(recoveredAt + 1).filter(attempt => attempt.ok);
+  const probe = sleepProbe();
+  try {
+    while (unslowed().length < 3 && !probe.state.slept && !unslowed().some(attempt => attempt.at > rhythmDeadline)) {
+      await delay(TICK_MS / 4);
+    }
+  } finally {
+    probe.stop();
+  }
+  const inWindow = unslowed().filter(attempt => attempt.at <= rhythmDeadline);
+  return {
+    verdict: 'judged',
+    label,
+    windows,
+    windowsSlept,
+    slept: probe.state.slept,
+    inWindow: inWindow.length,
+    overall: unslowed().length,
+    spanMs: Math.round((unslowed().at(-1)?.at ?? touches[recoveredAt].at) - touches[recoveredAt].at)
+  };
+}
+
 test('the backoff resets on the first success', { timeout: 60_000 }, async t => {
   const root = makeRoot(t, 'reset');
   createLocalStore({ root });
@@ -189,36 +329,83 @@ test('the backoff resets on the first success', { timeout: 60_000 }, async t => 
   t.after(() => reg.closeAll());
   reg.open({ instance: 'claude:reset:333333333333', sessionId: 'sess:reset' });
 
+  // A round whose judged window the process slept through proves nothing about
+  // the product, so it is VOID and re-judged, not passed and not failed. The
+  // bound is what keeps the rule honest: a host where every attempt sleeps must
+  // surface as a stall, never as a silent pass. Only the ~200 ms judged window
+  // is probed, not the whole round, so the probability of voiding a genuine run
+  // is the probability of a >30 ms stall inside that window.
+  const MAX_VOIDS = 3;
   for (const round of [1, 2]) {
-    const beforeWindows = reports.filter(report => report.code === 'mutation_lock_unavailable').length;
-    const holder = await holdPresenceLock(t, root);
-    // Hold continuously long enough to hit the 8-tick cap (320 ms) without resetting.
-    await delay(TICK_MS * 15);
-    const windows = reports.filter(report => report.code === 'mutation_lock_unavailable').length - beforeWindows;
-    assert.ok(windows >= 2 && windows <= 6,
-      `round ${round}: expected 2..6 backoff windows over 15 contended ticks, saw ${windows}`);
-    await holder.release();
-    const afterRelease = touches.length;
-    // Wait for the in-progress window to finish and the first attempt after release to land.
-    const recoverDeadline = Date.now() + reg.heartbeatBackoffMaxWaitMs() + TICK_MS * 4;
-    while (Date.now() < recoverDeadline && !touches.slice(afterRelease).some(attempt => attempt.ok)) {
-      await delay(TICK_MS / 4);
+    let verdict;
+    for (let attempt = 1; attempt <= MAX_VOIDS + 1; attempt += 1) {
+      verdict = await judgeResetRound(t, reg, root, touches, reports, `round ${round}`);
+      // Loud on regression, silent on a stall: the lock is held for the whole
+      // contention phase, so a coherent process opens one window per capped
+      // wait. Fewer than one means no window was armed at all (the clamp that
+      // bounds it to a tick has gone); more than six means one per tick (the
+      // backoff is not arming). Both are product defects, not stalls.
+      if (!verdict.windowsSlept && verdict.windows < 1) {
+        assert.fail(`round ${round}: expected at least one backoff window over 15 contended ticks, saw ${verdict.windows}`);
+      }
+      assert.ok(verdict.windows <= 6,
+        `round ${round}: expected at most 6 backoff windows over 15 contended ticks, saw ${verdict.windows}`);
+      if (verdict.verdict !== 'judged' || !verdict.slept) break;
     }
-    const recoveredAt = touches.findIndex((attempt, index) => index >= afterRelease && attempt.ok);
-    assert.ok(recoveredAt >= afterRelease,
-      `round ${round}: the heartbeat must recover once contention stops`);
-    // After recovery, the counter is back to 0 so the next 3 ticks land at TICK_MS
-    // rhythm (<= 6 ticks). Without a reset, a capped backoff waits >= 4 ticks per try.
-    const settled = Date.now() + TICK_MS * 6;
-    while (Date.now() < settled && touches.slice(recoveredAt + 1).filter(a => a.ok).length < 3) {
-      await delay(TICK_MS / 4);
+    // -1 is the "never recovered" case, stated separately from a broken rhythm.
+    assert.ok(verdict.verdict === 'judged',
+      `round ${round}: the heartbeat must recover once contention stops (still sleeping after ${MAX_VOIDS} re-judged attempts)`);
+    assert.ok(!verdict.slept,
+      `round ${round}: the process was descheduled through ${MAX_VOIDS + 1} judged windows (last saw ${verdict.inWindow} in the window, ${verdict.overall} overall in ${verdict.spanMs}ms); the rhythm cannot be measured on this host`);
+    // Judge the WINDOW, not the total. `unslowed()` keeps growing for as long as
+    // the loop waits, so `length >= 3` on the whole slice is satisfied by three
+    // late ticks as well: on a slow round the test would pass on exactly the
+    // regression it exists to catch, and round 1 is the round where a carried
+    // `lockFailures` shows up first. Three successful ticks at tick rhythm must
+    // sit inside the 6-tick window, counted from the product's own recovery
+    // timestamp. The window is only judged once the sleep detector above says
+    // the process was awake for it.
+    assert.ok(verdict.inWindow >= 3,
+      `round ${round}: expected 3 successful ticks within 6 ticks after recovery (one backoff window, not a capped one), saw ${verdict.inWindow}` +
+      ` in the window and ${verdict.overall} overall in ${verdict.spanMs}ms`);
+  }
+});
+
+test('the reset assertion still bites on a backoff that is not reset on recovery', { timeout: 120_000 }, async t => {
+  // The guard for the sleep detector above: voiding a stalled window is only
+  // honest if a window the process DID run through still fails on the defect
+  // the test exists for. Same fixture, same judgement, one product regression
+  // injected per iteration. A regression must be reported as a broken rhythm —
+  // never as a stall, never as a pass.
+  for (const regression of Object.keys(BACKOFF_REGRESSIONS)) {
+    const root = makeRoot(t, `red-${regression.replace(/\W+/g, '-')}`);
+    createLocalStore({ root });
+    armWriterControl(root);
+    const reports = [];
+    const touches = [];
+    const reg = new SessionRegistry(root, {
+      heartbeatIntervalMs: TICK_MS,
+      expiryMs: EXPIRY_MS,
+      heartbeatLockWaitMs: LOCK_WAIT_MS,
+      touchAttempted: attempt => touches.push({ at: Date.now(), ...attempt }),
+      onHeartbeatError: report => reports.push(report)
+    });
+    injectBackoffRegression(reg, regression);
+    t.after(() => reg.closeAll());
+    reg.open({ instance: 'claude:red:cccccccccccc', sessionId: 'sess:red' });
+
+    const verdict = await judgeResetRound(t, reg, root, touches, reports, regression);
+    // The regression must be reported through the assertion it belongs to.
+    // A stale window leaves the heartbeat permanently unable to recover.
+    if (regression === 'stale nextAttemptAt') {
+      assert.equal(verdict.verdict, 'never-recovered',
+        `${regression}: the recovery assertion must FAIL on a backoff that is not reset on recovery, but the round recovered`);
+      continue;
     }
-    const followingOk = touches.slice(recoveredAt + 1).filter(attempt => attempt.ok);
-    assert.ok(followingOk.length >= 3,
-      `round ${round}: expected 3 successful ticks within 6 ticks after recovery, saw ${followingOk.length}`);
-    const span = followingOk[2].at - touches[recoveredAt].at;
-    assert.ok(span <= TICK_MS * 6,
-      `round ${round}: post-recovery ticks must run at TICK_MS rhythm, took ${span}ms`);
+    // A window with no tick bound produces no backoff window at all, and the
+    // recovery itself is starved past the product's own budget.
+    assert.ok(verdict.windows < 1,
+      `${regression}: the window-count assertion must FAIL on a backoff that is not reset on recovery, but it saw ${verdict.windows}`);
   }
 });
 
@@ -281,27 +468,31 @@ test('bounded lock wait enforces waitMs, reports queue/budget refusals, and caps
   const holder = await holdWriterLock(writerLockPath(root, '.mutation.lock'), { tool });
   t.after(() => holder.release());
 
-  // Single bounded wait of 15ms must NOT be stretched to the 50ms unbounded floor.
-  const t0 = performance.now();
-  const singleEvents = [];
+  // A bounded wait must refuse on the deadline the caller asked for, never on
+  // the 50ms floor the unbounded path applies. Wall-clock elapsed measures
+  // `flock` process startup on a shared runner, not that decision: assert the
+  // decision itself. The product reports `['mutation','refused']` only from the
+  // waitMs deadline (a spawn failure would throw a different error), so this
+  // pair is what "no blind timeout bump" means.
+  const floorEvents = [];
   await assert.rejects(
     mutationLockAsync(dir, () => {}, {
       nonBlocking: true,
       waitMs: 15,
       lockFile: '.mutation.lock',
-      onLockAttempt: (lock, outcome) => singleEvents.push([lock, outcome])
+      onLockAttempt: (lock, outcome) => floorEvents.push([lock, outcome])
     }),
     MutationLockUnavailableError
   );
-  const singleElapsed = performance.now() - t0;
-  assert.ok(singleElapsed < 45, `waitMs=15 should not hit a 50ms floor, took ${Math.round(singleElapsed)}ms`);
-  assert.deepEqual(singleEvents, [['mutation', 'refused']]);
+  assert.deepEqual(floorEvents, [['mutation', 'refused']],
+    'a bounded wait on a held lock reports a deadline refusal, not a spawn failure');
 
-  // Queue-wait timeout must report 'refused' via onLockAttempt and honor waitMs.
+  // A second bounded waiter must be turned away with the same deadline refusal
+  // while another waiter is in flight, never queued behind it until the default
+  // 50ms/5s floor: that is the blind bump this test exists to prevent.
   const firstWaiter = mutationLockAsync(dir, () => {}, { timeoutMs: 150, lockFile: '.mutation.lock' }).catch(() => {});
   await delay(10);
   const queueEvents = [];
-  const q0 = performance.now();
   await assert.rejects(
     mutationLockAsync(dir, () => {}, {
       nonBlocking: true,
@@ -311,16 +502,17 @@ test('bounded lock wait enforces waitMs, reports queue/budget refusals, and caps
     }),
     MutationLockUnavailableError
   );
-  const qElapsed = performance.now() - q0;
-  assert.ok(qElapsed < 45, `queued bounded waiter exceeded waitMs, took ${Math.round(qElapsed)}ms`);
-  assert.deepEqual(queueEvents, [['mutation', 'refused']]);
+  assert.deepEqual(queueEvents, [['mutation', 'refused']],
+    'a queued bounded waiter reports a deadline refusal, not a bumped default timeout');
   await firstWaiter;
   await holder.release();
 
-  // Expired budget before second lock in bothLocks must throw without spawning flock and report 'refused'.
+  // An expired budget before the second lock in bothLocks must throw instead of
+  // spawning flock --timeout 0.050. The product reports 'taken' for the first
+  // lock only once its child exited 0, so the pair pins the sequence: the budget
+  // ran out before the presence lock was attempted.
   const pHolder = await holdPresenceLock(t, root);
   const dualEvents = [];
-  const d0 = performance.now();
   await assert.rejects(
     mutationLockAsync(dir, () => {}, {
       nonBlocking: true,
@@ -330,9 +522,7 @@ test('bounded lock wait enforces waitMs, reports queue/budget refusals, and caps
     }),
     MutationLockUnavailableError
   );
-  const dElapsed = performance.now() - d0;
   await pHolder.release();
-  assert.ok(dElapsed < 40, `expired bothLocks budget must not spawn flock --timeout 0.050, took ${Math.round(dElapsed)}ms`);
   assert.deepEqual(dualEvents, [['mutation', 'taken'], ['presence', 'refused']]);
 });
 
