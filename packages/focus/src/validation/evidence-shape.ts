@@ -26,6 +26,22 @@ export function imageDimensions(bytes: Uint8Array, media: string): [number, numb
   if (media === 'image/png') {
     if (bytes.length >= 33 && [137,80,78,71,13,10,26,10].every((v, i) => bytes[i] === v)
       && u32(8) === 13 && u32(12) === 0x49484452) return [u32(16), u32(20)];
+  } else if (media === 'image/svg+xml') {
+    // A vector has no pixel header: its intrinsic size is the root viewBox, read as text.
+    let markup: string;
+    try { markup = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+    catch { return undefined; }
+    const box = /<svg\b[^>]*\bviewBox\s*=\s*["']\s*[-0-9.]+[\s,]+[-0-9.]+[\s,]+([0-9.]+)[\s,]+([0-9.]+)\s*["']/.exec(markup);
+    if (box !== null) {
+      const [width, height] = [Number(box[1]), Number(box[2])];
+      if (width > 0 && height > 0) return [width, height];
+    }
+    const side = (name: string): number | undefined => {
+      const found = new RegExp(`<svg\\b[^>]*\\b${name}\\s*=\\s*["']\\s*([0-9.]+)(?:px)?\\s*["']`).exec(markup);
+      return found === null ? undefined : Number(found[1]);
+    };
+    const [w, h] = [side('width'), side('height')];
+    return w !== undefined && h !== undefined ? [w, h] : undefined;
   } else if (bytes[0] === 255 && bytes[1] === 216) {
     let i = 2;
     while (i + 4 < bytes.length && bytes[i] === 255) {

@@ -37,7 +37,7 @@ export interface FocusArtifactCheckOptions {
   readonly readabilityOptions?: ReadabilityOptions;
   /**
    * Which side of the seal the document is read from; defaults to `authoring`. The build and the
-   * write admission leave it at the default so `focus.figure-presence` stays a hard gate there.
+   * write admission leave it at the default so `focus.illustration-presence` stays a hard gate there.
    */
   readonly mode?: ValidationModeOptions["mode"];
 }

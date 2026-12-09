@@ -13,7 +13,7 @@
     "evidence-download",
     "evidence-annexes"
   ],
-  "rendererVersion": "0.98.12-rc.20",
+  "rendererVersion": "0.98.12-rc.22",
   "validatorVersion": "0.6.1",
   "sources": {
     "vue/package.json": "a652e88e0c9b1dc5a772342789a25d64475ebc8f26c73120a29f921480894794",
@@ -35,7 +35,7 @@
     "../../focus/src/render/prose.ts": "541afabb4e5911104f058cf214d22b464466fe3903a19ea23ac43becec4c6421",
     "../../focus/src/render/markdown-table.ts": "e3b9f4a297b3218279710ce2f85ec347b39bf8be40a13e6fa6f90e19d06e8286",
     "../../focus/src/validation/readability.ts": "59e2ce44af621f4ba7b56e97251bba2d00eed8f3f748f23b7abf7e63b6a603ed",
-    "../../focus/src/validation/index.ts": "4dbdafbdfe8c8d3af3d04af614da6ca2226142e07d64e74c64332674fd5de97e",
+    "../../focus/src/validation/index.ts": "a2d7386637927073dedfdc4c0bf4647a95512038ba53ba3fd353f09023c42c15",
     "../../focus/src/validation/diagram-intent.ts": "1c387a0fc6608e71b5800d8bff92203cee2bf98452a48f9cb8a4e02d8b3cdd63",
     "../../focus/src/render/presentation.ts": "05e9aefd8c912de7f485472da9ee99d44a961ff240a98efacb345b5ee792afa1",
     "../../focus-interactive/src/response-line.ts": "b52ea8a73680096346bab723b13f404cc40dcc733bfcf55420bb62169a97c20d",
@@ -43,8 +43,8 @@
     "../../focus/src/validation/evidence-bytes.ts": "eb3ce3007c91f5b5f0e9d1b9c9dae9d3d3fc68a3b5ec9f1b95448cd76a441f3b",
     "../../../scripts/build-focus-vue.mjs": "923a1167b506d20259d935681e43d21426f7e86bc5945e9f719c79ac9b644fbc"
   },
-  "html": "99bfa88e2b2d6e57adb775f178a6bc4259ce1f4156cbb6552c1302dcc55ff32a",
-  "validator": "3f44542163158d1b85d2860fa09d2f681b9774fc350bcddf46d261f8b4dd11ba",
+  "html": "324ea385aab5bbbbf2035e1d9eb7dc64b47da9c2310ce99473b9093134a6a198",
+  "validator": "f201fffd225dab894fdf7075863c852e497e02c3b5644be19f765392f098eb10",
   "modules": [
     "App.vue",
     "Canvas.vue",

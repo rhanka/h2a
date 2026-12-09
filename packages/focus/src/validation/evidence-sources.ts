@@ -16,7 +16,7 @@ export function checkSources(value: unknown, register: (id: string, path: string
     for (const key of fields) text(origin[key], `${path}.origin.${key}`);
     if (s.encoding !== 'base64') fail(`${path}.encoding`, 'source_encoding', 'Only original base64 bytes are accepted');
     const media = s.mediaType as string;
-    if (!isTextSource(media) && !['image/png','image/jpeg'].includes(media)) fail(`${path}.mediaType`, 'unsupported_media', `Unsupported media for source ${s.id}`);
+    if (!isTextSource(media) && !['image/png','image/jpeg','image/svg+xml'].includes(media)) fail(`${path}.mediaType`, 'unsupported_media', `Unsupported media for source ${s.id}`);
     let bytes: Uint8Array;
     try { bytes = decodeEvidence(text(s.data, `${path}.data`, true)); }
     catch { return fail(`${path}.data`, 'source_encoding', `Invalid base64 for source ${s.id}`); }

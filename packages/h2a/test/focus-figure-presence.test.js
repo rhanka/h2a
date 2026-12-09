@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import * as portableValidator from '../focus-kit/validator.mjs'
 
-// Contract invariant `focus.figure-presence`: a non-report dossier carries at least one figure.
+// Contract invariant `focus.illustration-presence`: a non-report dossier carries at least one figure.
 // The ruling names `section.kind === 'table'`, but no such section kind exists in the closed
 // schema (proven: the gate answers `unknown_node_kind`, with a redirect hint to the canonical
 // carrier). The only schema-valid, rendered table figure is an annex block of kind `table`
@@ -11,7 +11,7 @@ import * as portableValidator from '../focus-kit/validator.mjs'
 // v1 has no `annexes` envelope, so a v1 dossier must carry a `diagram` section.
 const kit = new URL('../focus-kit/', import.meta.url)
 const template = () => JSON.parse(readFileSync(new URL('dossier.template.json', kit), 'utf8'))
-const MESSAGE = "A Focus decision dossier needs at least one figure; add a 'diagram' section or, in schemaVersion 2, an annex 'table' block under annexes[].blocks[] (rule P13)."
+const MESSAGE = "A Focus decision dossier needs at least one illustration; add a 'diagram', 'chart', or 'image' section (referencing sources[].id), or in schemaVersion 2 an annex 'table' block under annexes[].blocks[]."
 
 const tableOnly = () => {
   const doc = template()
@@ -85,15 +85,15 @@ test('figure-presence case 2: a diagram-only decision dossier still builds', () 
   ).diagrams).length, 1)
 })
 
-test('figure-presence case 3: prose-only refuses with the blocking missing_figure_section code', () => {
+test('figure-presence case 3: prose-only refuses with the blocking missing_illustration code', () => {
   const error = refusal(proseOnly())
   assert.ok(error, 'the build is refused')
-  assert.equal(error.code, 'missing_figure_section')
+  assert.equal(error.code, 'missing_illustration')
   assert.equal(error.message, MESSAGE)
   // The portable validator carries the same rule, so both surfaces refuse for the same reason.
   const portable = portableValidator.validateFocusForPresentation(proseOnly())
   assert.equal(portable.ok, false, 'the portable validator refuses too')
-  assert.equal(portable.issues[0].code, 'missing_figure_section')
+  assert.equal(portable.issues[0].code, 'missing_illustration')
 })
 
 test('figure-presence case 3bis: a table with no column and no row never passes as a figure', () => {
@@ -105,7 +105,7 @@ test('figure-presence case 3bis: a table with no column and no row never passes 
   const error = refusal(doc)
   assert.ok(error, 'the build is refused: an empty table draws no <table>')
   assert.match(error.message, /invalid_evidence: A table needs columns/)
-  assert.notEqual(error.code, 'missing_figure_section')
+  assert.notEqual(error.code, 'missing_illustration')
 })
 
 test('figure-presence case 4: a report stays exempt from the figure minimum', () => {
@@ -154,19 +154,19 @@ test('figure-presence case 6: a section-level table is refused with a redirect h
   assert.match(error.message, /annexes\[\]\.blocks\[\]/)
 })
 
-test('figure-presence case 7: a v1 prose-only dossier refuses on missing_figure_section', () => {
+test('figure-presence case 7: a v1 prose-only dossier refuses on missing_illustration', () => {
   // No annexes envelope in v1 means the only figure carrier is a `diagram` section, so
-  // focus.figure-presence reduces structurally to "at least one diagram" and never to a table.
+  // focus.illustration-presence reduces structurally to "at least one diagram" and never to a table.
   const doc = proseOnlyV1()
   // The rule lives in the shared validator, so the portable gate refuses exactly as the build does:
   // one invariant, one verdict, whoever asks.
   const portable = portableValidator.validateFocusForPresentation(doc)
   assert.equal(portable.ok, false, 'the portable validator refuses the same dossier')
-  assert.equal(portable.issues[0].code, 'missing_figure_section', 'with the same blocking code')
+  assert.equal(portable.issues[0].code, 'missing_illustration', 'with the same blocking code')
   assert.equal(portable.issues[0].message, MESSAGE, 'and the same message')
   const error = refusal(doc)
   assert.ok(error, 'the build is refused')
-  assert.equal(error.code, 'missing_figure_section')
+  assert.equal(error.code, 'missing_illustration')
   assert.equal(error.message, MESSAGE)
-  assert.match(error.message, /add a 'diagram' section or, in schemaVersion 2/)
+  assert.match(error.message, /add a 'diagram', 'chart', or 'image' section/)
 })
