@@ -788,16 +788,16 @@ function defaultRunGit(
  * foreign/malformed port response before handing control to job cleanup.
  */
 export async function retainBeforeJobRemoval(
-  request: import("./vendor/engram-live/contracts.js").RetentionRequestDto,
-  retention: import("./vendor/engram-live/retention.js").RetentionPort,
+  request: import("@sentropic/engram-live/contracts").RetentionRequestDto,
+  retention: import("@sentropic/engram-live").RetentionPort,
   remove: () => Promise<void>,
 ): Promise<{ removed: true } | { removed: false; reason: "retention_gap" }> {
   // Snapshot before the first await; a caller cannot change the scope or
   // pinned OID underneath the acknowledgement check.
   const pinned = JSON.parse(JSON.stringify(request)) as typeof request;
-  const { validateRetentionReceipt, validateRetentionRequest } = await import("./vendor/engram-live/contracts.js");
+  const { validateRetentionReceipt, validateRetentionRequest } = await import("@sentropic/engram-live/contracts");
   if (!validateRetentionRequest(pinned).ok) throw new Error("invalid job retention request");
-  const { runRetentionPass } = await import("./vendor/engram-live/retention.js");
+  const { runRetentionPass } = await import("@sentropic/engram-live");
   const result = await runRetentionPass({ scope: pinned.scope, now: pinned.requestedAt, roots: [{
     rev: pinned.oid, qualifiedOid: { algorithm: pinned.algorithm, oid: pinned.oid },
     sources: [{ signal: pinned.firstSignal, refName: pinned.refName, activityAt: null, worktreeId: null, generation: 1 }],

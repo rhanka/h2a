@@ -6,9 +6,9 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { RetentionReceiptDto, RetentionRequestDto } from "../vendor/engram-live/contracts.js";
-import * as retentionEngine from "../vendor/engram-live/retention.js";
-import { runRetentionPass } from "../vendor/engram-live/retention.js";
+import type { RetentionReceiptDto, RetentionRequestDto } from "@sentropic/engram-live/contracts";
+import * as retentionEngine from "@sentropic/engram-live";
+import { runRetentionPass } from "@sentropic/engram-live";
 import { createLiveObjectStore } from "./live-object-store.js";
 
 const roots: string[] = [];
