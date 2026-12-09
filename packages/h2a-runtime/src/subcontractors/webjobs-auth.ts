@@ -112,3 +112,74 @@ export const webjobGrantScope = (reporterUuid: string, targetConductorUuid: stri
 export const grantAllows = (granted: readonly string[], required: string | undefined): boolean =>
   required === undefined ? granted.some(scope => scope.startsWith("webjob.report"))
     : granted.includes(required);
+
+/**
+ * One grant as the door must judge it (AD-1 §5): the capability it names, the
+ * `(agentUuid, keyId)` it binds, and whether it is still ACTIVE — inside its
+ * window and not revoked. Revocation is keyed by the grant's own `id`, so a
+ * `REVOKE` event retires exactly one grant.
+ */
+export interface WebjobGrant { id: string; capability: string; startsAt: string; expiresAt: string;
+  bind: { agentUuid: string; keyId: string } }
+export interface WebjobGrantFacts extends WebjobGrant { active: true }
+
+/** Which grants the operator journal records, and which of them a `REVOKE` retired. */
+export interface WebjobGrantSource { revoked: ReadonlySet<string>; grants: readonly WebjobGrant[] }
+
+/**
+ * The active, unrevoked grants (AD-1 §5). `startsAt`/`expiresAt` are half-open
+ * exactly as `authorizeHarnessOperation` reads them (`startsAt <= at < expiresAt`),
+ * so a grant that has not begun and one that expired both confer nothing. `atMs`
+ * is the caller's clock, the same instant the writer stamps its event with.
+ */
+export const activeGrantScopes = (source: WebjobGrantSource, atMs: number): WebjobGrantFacts[] =>
+  source.grants.filter(grant => !source.revoked.has(grant.id) &&
+    Date.parse(grant.startsAt) <= atMs && atMs < Date.parse(grant.expiresAt))
+    .map(grant => ({ ...grant, active: true as const }));
+
+/**
+ * The three regimes of QA-3 §3 (AD-1 §6), judged over the active grants of one
+ * `(agentUuid, keyId)`:
+ *
+ * - a registration must hold the exact scope it would record (`required`);
+ * - a mutation on a KNOWN key must hold the scope that key's record carries;
+ * - any other mutation needs at least one active `webjob.report*` grant, so an
+ *   ungranted caller is refused `77` before the writer can answer `65` and teach
+ *   it which keys exist.
+ */
+export const webjobGrantAllows = (active: readonly WebjobGrantFacts[], required: string | undefined): boolean =>
+  grantAllows(active.map(grant => grant.capability), required);
+
+/** One signed operator event, as the journal reader returns it (structurally). */
+export interface WebjobGrantEvent { readonly kind: string; readonly id?: unknown; readonly capability?: unknown;
+  readonly holder?: { readonly agentUuid?: unknown; readonly keyId?: unknown } | undefined;
+  readonly startsAt?: unknown; readonly expiresAt?: unknown }
+
+/**
+ * AD-1 §3/§6, the grant gate, in one place so CLI, sweep and pane cannot judge a
+ * caller differently. `read` is the operator journal reader, called with
+ * `grants.lock` already held by the caller.
+ *
+ * The journal is read HERE and a journal that does not verify fails CLOSED, never
+ * open: a corrupt line, an unverifiable signature or an absent owner pin all
+ * answer `false`, and a caller that cannot be authorized is refused `77`.
+ *
+ * §6 then applies the three regimes to the grants that bind THIS `(agentUuid,
+ * keyId)` and are active at `atMs`: a registration must hold the exact scope it
+ * would record, a mutation on a known job must hold the scope that job's record
+ * carries, and anything else needs at least one active `webjob.report*`.
+ */
+export function webjobGrantAdmits(input: { read: () => readonly WebjobGrantEvent[]; agentUuid: string; keyId: string;
+  required: string | undefined; atMs: number }): boolean {
+  let events: readonly WebjobGrantEvent[];
+  try { events = input.read(); } catch { return false; }
+  const revoked = new Set(events.filter(event => event.kind === "REVOKE").map(event => String(event.id)));
+  const grants = events.filter(event => event.kind === "GRANT" && typeof event.startsAt === "string" &&
+    typeof event.expiresAt === "string" && typeof event.capability === "string")
+    .map(event => ({ id: String(event.id), capability: String(event.capability), startsAt: event.startsAt as string,
+      expiresAt: event.expiresAt as string,
+      bind: { agentUuid: String(event.holder?.agentUuid), keyId: String(event.holder?.keyId) } }));
+  const active = activeGrantScopes({ revoked, grants }, input.atMs)
+    .filter(grant => grant.bind.agentUuid === input.agentUuid && grant.bind.keyId === input.keyId);
+  return webjobGrantAllows(active, input.required);
+}
