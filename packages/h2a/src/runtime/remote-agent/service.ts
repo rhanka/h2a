@@ -460,25 +460,21 @@ async function remoteOff(
     return { ok: false, verb: "off", reason: result.reason, message: `h2a remote off: ${result.message}` };
   }
   if (!result.acked) {
-    // BRIEF r4 §6.3: the deny is committed, the cleanup is not confirmed. No
-    // agent answers the signal -- no runner is up for this root, which is the
-    // ordinary case for a workstation nobody is serving -- so the deny itself
-    // is what enforces: the opt-in entry and its channels are gone, the next
-    // `on` reads the gate again, and `exclusions.json` carries the deny.
-    // Latching the runner closed here would make the NEXT `on` refuse with
-    // `serving-disabled` for a share the operator could still legitimately
-    // take, and only a fresh interactive `up` could clear it. The latch is
-    // written by the failure below, where nothing else is left to enforce.
-    return {
-      ok: true,
-      verb: "off",
-      state: "ok",
-      sessionId: result.sessionId ?? sid,
-      entryRemoved: result.entryRemoved,
-      acked: false,
-      ackWaitMs: result.ackWaitMs,
-      enforcement: "committed-cleanup-unconfirmed"
-    };
+    // BRIEF r4 §6.3: the deny is committed, the cleanup is not confirmed. The
+    // marker is the deny the NEXT operation meets, so a lost channel cannot
+    // keep serving even if the agent never answers.
+    try {
+      disableRemoteControlServing(options.root);
+    } catch (err) {
+      return {
+        ok: false,
+        verb: "off",
+        reason: "share-allowlist-unavailable",
+        message: `h2a remote off: the revocation committed but the fail-closed marker could not be written (${
+          err instanceof Error ? err.message : String(err)
+        })`
+      };
+    }
   }
   return {
     ok: true,
@@ -488,7 +484,7 @@ async function remoteOff(
     entryRemoved: result.entryRemoved,
     acked: result.acked,
     ackWaitMs: result.ackWaitMs,
-    enforcement: "committed"
+    enforcement: result.acked ? "committed" : "committed-cleanup-unconfirmed"
   };
 }
 
