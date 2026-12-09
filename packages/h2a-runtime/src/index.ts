@@ -328,6 +328,7 @@ import {
 } from "./registry.js";
 import {
   captureLaunchConfig,
+  isRemoteControlName,
   MEMORY_MAX_ENV,
   replayLaunchConfig,
 } from "./launch-config-capture.js";
@@ -6849,7 +6850,10 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         try {
           captureLaunchConfig({
             id: resumeSlug,
-            ...(remoteControlName !== undefined ? { remoteControlName } : {}),
+            // The capture is a gate, not a copy: a name that could never be
+            // replayed (an unusable pin, one starting with '-') is stored as an
+            // absence rather than as a verified pin every restart would replay.
+            ...(isRemoteControlName(remoteControlName) ? { remoteControlName } : {}),
             env: process.env,
             optedOut: remoteControlChoice?.on === false,
             path: resolveRegistryPath(),

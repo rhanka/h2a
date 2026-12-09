@@ -16,6 +16,7 @@ import {
   type LayoutGroup,
 } from "./config.js";
 import { humanOutputText } from "./human-output.js";
+import { isRemoteControlName } from "./launch-config-capture.js";
 import {
   applicationForeground,
   UNKNOWN_APPLICATION_FOREGROUND,
@@ -1731,9 +1732,12 @@ export function tabRunInvocation(
   if (tab.bare === true) flags.push("--bare");
   else if (tab.bare === false) flags.push("--no-bare");
   // J1 — a verified opt-out must stay an opt-out across a restore: without it
-  // `run` would re-enable the bridge the row was launched without.
+  // `run` would re-enable the bridge the row was launched without. A stored
+  // name only reaches argv once `isRemoteControlName` admits it: anything else
+  // (a row written by hand, a name starting with '-') would be parsed by `run`
+  // as an option of its own.
   if (tab.remoteControlName === null) flags.push("--no-remote-control");
-  else if (tab.remoteControlName !== undefined) {
+  else if (isRemoteControlName(tab.remoteControlName)) {
     flags.push("--remote-control", tab.remoteControlName);
   }
   if (tab.hostKind === "local-tmux") flags.push("--tmux");
