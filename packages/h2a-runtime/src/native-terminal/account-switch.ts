@@ -10,10 +10,10 @@
  *
  * - only the validated version profiles are recognized; an unknown or missing
  *   Claude Code version is a refusal, never a forward-compatible guess;
- * - the dialog must be COMPLETE — the question line, the signed-in pair, and
- *   the four options in their exact order and exact wording, in one unbroken
- *   block at the bottom of the screen (a text match buried in scrollback is
- *   never a match);
+ * - the dialog must be COMPLETE — the question line, the signed-in pair, the
+ *   four options in their exact order and exact wording, and the confirmation
+ *   footer, all read as one block at the bottom of the screen. A text match
+ *   buried in scrollback never reaches the footer, so it is never a match;
  * - exactly one `❯` marker must sit on an option line: none or several is a
  *   refusal, because the cursor position decides what Enter would do.
  *
@@ -29,12 +29,26 @@ export type AccountSwitchProfile = (typeof ACCOUNT_SWITCH_PROFILES)[number];
 /** Selection marker Claude Code draws on the focused option. */
 export const ACCOUNT_SWITCH_SELECTION_MARKER = "❯";
 
-const QUESTION_RE = /^\s*This session belongs to another account\s*$/;
-const ACCOUNTS_RE =
-  /^\s*(?<destination>[^\s@│┃║|]+@[^\s@│┃║|]+) is signed in\. This session was created by (?<source>[^\s@│┃║|]+)\.\s*$/;
-const FOOTER_RE = /^\s*Enter to confirm · Esc to cancel\s*$/;
-const OPTION_RE =
-  /^\s*(?<marker>❯\s*)?(?<index>[1-4])\.\s+(?<label>\S.*?)\s*$/;
+/**
+ * Terminal presentation metadata — box drawing and the horizontal rule of the
+ * footer — is stripped before matching. Account characters are never touched:
+ * no case folding, no domain or substring matching.
+ */
+const FRAME_RE = /[│┃║─]/gu;
+/** A label is one visible token, so it cannot swallow the wording around it. */
+const LABEL = "([^\\s]+@[^\\s]+)";
+const QUESTION_RE = /^This session belongs to another account$/;
+const ACCOUNTS_RE = new RegExp(
+  `^${LABEL} is signed in(?:\\. This session was created by | · created by )${LABEL}\\.$`,
+);
+const FOOTER_RE = /^Enter to confirm · Esc to cancel$/;
+const OPTION_RE = /^(❯\s*)?([1-4])\.\s+(\S.*?)$/;
+const OPTION_SHAPES: readonly RegExp[] = [
+  /^Exit Claude Code$/,
+  /^Change login$/,
+  new RegExp(`^Copy this session to ${LABEL} and continue$`),
+  new RegExp(`^Continue, and don't ask again for ${LABEL} → ${LABEL}$`),
+];
 
 export type AccountSwitchRefusal =
   | "not-detected"
@@ -68,14 +82,6 @@ export type AccountSwitchMatch =
   | Readonly<{ ok: true; dialog: AccountSwitchDialog }>
   | Readonly<{ ok: false; reason: AccountSwitchRefusal }>;
 
-/** The exact option wording of a profile, with the labels left free. */
-const OPTION_SHAPES: readonly RegExp[] = [
-  /^Exit Claude Code$/,
-  /^Change login$/,
-  /^Copy this session to (?<account>[^\s@│┃║|]+@[^\s@│┃║|]+) and continue$/,
-  /^Continue, and don't ask again for (?<source>[^\s@│┃║|]+@[^\s@│┃║|]+) → (?<destination>[^\s@│┃║|]+@[^\s@│┃║|]+)$/,
-];
-
 function refuse(reason: AccountSwitchRefusal): AccountSwitchMatch {
   return { ok: false, reason };
 }
@@ -84,15 +90,75 @@ function isProfile(version: string): version is AccountSwitchProfile {
   return (ACCOUNT_SWITCH_PROFILES as readonly string[]).includes(version);
 }
 
-/** The screen without its trailing blank rows (framing lines are kept). */
-function bottomBlock(screen: string): string[] {
-  const lines = screen.split(/\r?\n/);
-  while (lines.length > 0 && lines[lines.length - 1]!.trim() === "") lines.pop();
+/** Screen rows without framing, trailing blanks dropped. */
+function rows(screen: string): string[] {
+  const lines = screen.split(/\r?\n/).map((line) => line.replace(FRAME_RE, "").trim());
+  while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
   return lines;
 }
 
-/** Last index of the lines matching `re`, searched from `from` downward. */
+/** Last index matching `re`, searched upward from `from`. */
 function lastIndexMatching(lines: readonly string[], re: RegExp, from = lines.length - 1): number {
   for (let i = from; i >= 0; i -= 1) if (re.test(lines[i]!)) return i;
   return -1;
+}
+
+/**
+ * Recognize the first account-switch dialog on a screen.
+ *
+ * `screen` is the text of a captured frame, `version` the Claude Code version
+ * the host reports for that session. Both are required: the version selects the
+ * validated profile, and the screen is matched against it in full.
+ */
+export function detectAccountSwitchDialog(screen: string, version: string): AccountSwitchMatch {
+  if (!isProfile(version)) return refuse("unknown-version");
+  const lines = rows(screen);
+
+  const questionAt = lastIndexMatching(lines, QUESTION_RE);
+  if (questionAt < 0) return refuse("not-detected");
+  const footerAt = lastIndexMatching(lines, FOOTER_RE);
+  if (footerAt < questionAt) return refuse("not-detected");
+
+  const body = lines.slice(questionAt + 1, footerAt);
+  const accountsAt = body.findIndex((line) => ACCOUNTS_RE.test(line));
+  if (accountsAt < 0) return refuse("accounts-unreadable");
+  const accounts = ACCOUNTS_RE.exec(body[accountsAt]!)!;
+
+  const optionRows = body.slice(accountsAt + 1).filter((line) => line !== "");
+  if (optionRows.length !== OPTION_SHAPES.length) return refuse("options-mismatch");
+  const options: AccountSwitchOption[] = [];
+  const labelled: Array<RegExpExecArray | undefined> = [];
+  for (const [i, line] of optionRows.entries()) {
+    const option = OPTION_RE.exec(line);
+    if (!option || Number(option[2]) !== i + 1) return refuse("options-mismatch");
+    const shape = OPTION_SHAPES[i]!.exec(option[3]!);
+    if (!shape) return refuse("options-mismatch");
+    labelled[i] = shape;
+    options.push({ index: (i + 1) as 1 | 2 | 3 | 4, label: option[3]!, selected: option[1] !== undefined });
+  }
+
+  const selected = options.filter((option) => option.selected);
+  if (selected.length === 0) return refuse("no-selection");
+  if (selected.length > 1) return refuse("ambiguous-selection");
+
+  const source = accounts[2]!;
+  const destination = accounts[1]!;
+  // The copy option names the signed-in account, the continue option the pair:
+  // a dialog whose options disagree with its own header is not recognizable.
+  const copied = labelled[2]?.[1];
+  const continued = labelled[3];
+  if (copied !== destination) return refuse("account-pair-mismatch");
+  if (continued?.[1] !== source || continued[2] !== destination) return refuse("account-pair-mismatch");
+
+  return {
+    ok: true,
+    dialog: {
+      version,
+      kind: "first-dialog",
+      source,
+      destination,
+      options,
+      selectedOption: selected[0]!.index,
+    },
+  };
 }

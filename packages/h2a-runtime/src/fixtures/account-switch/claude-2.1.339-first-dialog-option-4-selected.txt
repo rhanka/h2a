@@ -2,7 +2,7 @@ Resuming this session…
 
 This session belongs to another account
 
-  carol@example.test is signed in. This session was created by dave@example.test.
+  carol@example.test is signed in · created by dave@example.test.
 
   1. Exit Claude Code
   2. Change login
