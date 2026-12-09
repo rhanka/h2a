@@ -84,7 +84,14 @@ test("r4w: `down` stops a REAL detached worker over the control socket", { timeo
         done();
       });
     });
-    child.disconnect?.();
+    // `?.` tests that `disconnect` EXISTS, not that the channel is CONNECTED.
+    // When the worker leaves before this line -- which the fixture's missing
+    // keyring makes it do -- the race above settles on `exit` and the channel
+    // is already gone, so `disconnect()` threw ERR_IPC_DISCONNECTED and the
+    // case failed BEFORE reaching the stop path it exists to pin. Disconnect
+    // only a live channel: there is nothing to release on a dead one, and the
+    // stop path below is what this test is here to exercise.
+    if (child.connected) child.disconnect();
     child.unref();
 
     // This fixture has no keyring, so the worker refuses and exits. What this
