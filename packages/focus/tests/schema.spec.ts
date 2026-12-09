@@ -300,7 +300,7 @@ describe("schema accepts the actual model (R4-AC03)", () => {
     const refused = validateDecisionDossierDocument(clone(figureless));
     expect(refused.ok).toBe(false);
     if (refused.ok) return;
-    expect(refused.issues.map((issue) => issue.code)).toEqual(["missing_figure_section"]);
+    expect(refused.issues.map((issue) => issue.code)).toEqual(["missing_illustration"]);
   });
 });
 
