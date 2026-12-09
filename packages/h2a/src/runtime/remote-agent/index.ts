@@ -518,6 +518,7 @@ export {
   sendRemoteRunnerControl,
   spawnRemoteRunnerWorker,
   reportRemoteRunnerStartup,
+  describeLastWorkerVerdict,
   remoteRunnerHost,
   isRemoteRunnerSlotLive,
   cooperateRemoteRunnerSlot,

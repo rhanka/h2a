@@ -685,6 +685,9 @@ export function spawnRemoteRunnerWorker(
     });
   }
   return new Promise<RemoteRunnerWorkerStartup>((resolve) => {
+    // A new attempt clears what the previous one saw: an `up` must not quote a
+    // worker that is no longer the one it is reporting about.
+    lastWorkerVerdict = null;
     let child: ChildProcess;
     try {
       child = spawn(
@@ -757,13 +760,19 @@ export function spawnRemoteRunnerWorker(
       settle({
         ok: false,
         reason: "worker-exited",
-        message: `the detached runner exited before reporting (code ${String(code)}, signal ${String(signal)})`
+        message:
+          `the detached runner exited before reporting (code ${String(code)}, signal ${String(signal)})` +
+          describeLastWorkerVerdict()
       });
     });
+
     child.on("message", (message: unknown) => {
       if (!message || typeof message !== "object") return;
       const msg = message as Record<string, unknown>;
       if (msg["kind"] !== "startup") return;
+      // Kept even when the exit wins the race below, so a refusal the worker
+      // named survives the pipe it was sent on.
+      rememberWorkerVerdict(message);
       if (msg["ok"] === true) {
         settle({
           ok: true,
@@ -867,6 +876,46 @@ export function reportRemoteRunnerStartup(message: Record<string, unknown>): voi
   } catch {
     // no parent listening: this worker was not started by `up`
   }
+}
+
+/**
+ * The worker's OWN verdict, kept on the parent's side of the pipe.
+ *
+ * A worker that refuses reports `{ok: false, reason}` and then leaves with 1
+ * (`exitRefusedRunnerWorker`). Both messages are queued on the same channel, so
+ * the parent normally reads the verdict before the exit. When it does not -- the
+ * child's exit can be delivered first, and the reason is then lost with the
+ * pipe -- `up` used to say only "exited before reporting (code 1)", which names
+ * the wiring as the suspect when the worker had in fact named its own refusal.
+ *
+ * So the last verdict SEEN is remembered here, and the exit message repeats it.
+ * It holds a refusal code and the worker's own explanation (a socket path, a
+ * keyring state): no secret, no share, nothing the operator cannot already read
+ * by typing the verb again. Cleared when a spawn begins, so a later `up` cannot
+ * quote an earlier worker.
+ */
+let lastWorkerVerdict: { readonly reason: string; readonly message?: string } | null = null;
+
+function rememberWorkerVerdict(message: unknown): void {
+  if (!message || typeof message !== "object") return;
+  const msg = message as Record<string, unknown>;
+  if (msg["kind"] !== "startup" || msg["ok"] !== false) return;
+  const reason = typeof msg["reason"] === "string" ? msg["reason"] : undefined;
+  if (reason === undefined) return;
+  lastWorkerVerdict = {
+    reason,
+    ...(typeof msg["message"] === "string" ? { message: msg["message"] } : {})
+  };
+}
+
+/** What the parent saw the worker say before it left, as a message suffix. */
+export function describeLastWorkerVerdict(): string {
+  const verdict = lastWorkerVerdict;
+  if (verdict === null) return "";
+  return (
+    `; the worker had reported: ${verdict.reason}` +
+    (verdict.message !== undefined ? ` (${verdict.message})` : "")
+  );
 }
 
 /**

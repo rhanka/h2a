@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -9,6 +9,7 @@ import {
   REMOTE_RUNNER_MAX_LIFETIME_MS,
   REMOTE_RUNNER_WORKER_ENTRY_ENV,
   REMOTE_RUNNER_WORKER_MARKER,
+  describeLastWorkerVerdict,
   killRunnerWorkerProcessGroup,
   readRemoteRunnerRecord,
   resolveRunnerWorkerEntry,
@@ -110,6 +111,60 @@ test("r4v (b2): with no explicit entry, the spawn resolves the CLI instead of ar
   } finally {
     const record = readRemoteRunnerRecord({ root: fx.root, configDir: fx.configDir, env });
     if (record !== null) killRunnerWorkerProcessGroup(record.pid);
+    fx.dispose();
+  }
+});
+
+test("r4v (b3): a refusal the worker named survives the exit that follows it", async () => {
+  // The worker reports its refusal, then leaves with 1 (exitRefusedRunnerWorker).
+  // Both messages ride the SAME pipe, and the exit can be delivered FIRST: the
+  // parent then saw only "exited before reporting (code 1)" and the reason was
+  // gone with the pipe. That is how CI came to name the wiring as the suspect
+  // when the worker had in fact refused for a local reason (socket limit, socket
+  // dir, no node key) -- the r4q/r4s reds.
+  //
+  // Driven through the REAL spawn against a REAL child that reports a refusal and
+  // then exits 1: what is under test is the parent's reading of the pipe, and
+  // `reportRemoteRunnerStartup` is a no-op outside a worker, so it cannot stand
+  // in for the child here.
+  const fx = fixture();
+  assert.equal(describeLastWorkerVerdict(), "", "a fresh process has heard nothing");
+  const refusal = "remote runner socket path exceeds the unix socket limit (150 > 107 bytes)";
+  const child = join(fx.base, "fake-worker.mjs");
+  writeFileSync(
+    child,
+    [
+      `process.send?.(${JSON.stringify({ kind: "startup", ok: false, reason: "socket-dir-unavailable", message: refusal })});`,
+      "setImmediate(() => process.exit(1));"
+    ].join("\n")
+  );
+  try {
+    const spawned = await spawnRemoteRunnerWorker({
+      root: fx.root,
+      configDir: fx.configDir,
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+      entry: child,
+      startupTimeoutMs: 15_000
+    });
+    assert.equal(spawned.ok, false, "a refusing worker is not a started runner");
+    // Either the verdict won the race (the reason is the worker's own) or the
+    // exit did, and the exit message then REPEATS what the worker had said. In
+    // both shapes the operator reads the worker's reason, never a bare code 1.
+    if (spawned.reason === "worker-exited") {
+      assert.match(
+        spawned.message ?? "",
+        /the worker had reported: socket-dir-unavailable/,
+        `the exit message must quote the worker's verdict; got: ${spawned.message}`
+      );
+      assert.ok(
+        (spawned.message ?? "").includes(refusal),
+        `the worker's own words must be kept; got: ${spawned.message}`
+      );
+    } else {
+      assert.equal(spawned.reason, "socket-dir-unavailable", `got: ${spawned.reason}`);
+      assert.equal(spawned.message, refusal, "the verdict is carried as the worker sent it");
+    }
+  } finally {
     fx.dispose();
   }
 });
