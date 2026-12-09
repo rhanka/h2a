@@ -95,7 +95,7 @@ describe("proveIntegration (squash-safe ancestry proof)", () => {
       detail: "target_main_contains_pre_oid",
     });
     // A lane whose pre_oid the target still carries is the cheap, unambiguous case.
-    expect(proveIntegration(repo, lane, base, { targetMain: lane }).mode).toBe("direct");
+    expect(proveIntegration(repo, lane, base, { targetMain: "main" }).verdict).toBe("eligible");
   });
 
   it("a squashed lane is proven by unique tree equivalence (Mode B)", () => {
@@ -123,6 +123,27 @@ describe("proveIntegration (squash-safe ancestry proof)", () => {
     expect(
       proveIntegration(repo, lane, base, { targetMain: "target-main", revision: "target-main" }).verdict,
     ).toBe("eligible");
+  });
+
+  it("a duplicate squash is manual_review_required (match_count >= 2)", () => {
+    const repo = fixtureRepo();
+    commit(repo, "base.txt", "base\n", "base");
+    const base = gitOk(repo, "rev-parse", "HEAD");
+    const lane = commit(repo, "lane.txt", "lane\n", "lane work");
+
+    // The same lane landed twice: reverting and re-applying leaves two commits in
+    // the window that each carry the lane's tree, so the proof cannot pick one.
+    expect(git(repo, "checkout", "-q", "-b", "target-main", base).status).toBe(0);
+    expect(git(repo, "merge", "-q", "--squash", lane).status).toBe(0);
+    expect(git(repo, "commit", "-q", "-m", "squash the lane").status).toBe(0);
+    expect(git(repo, "rm", "-q", "lane.txt").status).toBe(0);
+    expect(git(repo, "commit", "-q", "-m", "revert the squash").status).toBe(0);
+    expect(git(repo, "merge", "-q", "--squash", lane).status).toBe(0);
+    expect(git(repo, "commit", "-q", "-m", "re-apply the squash").status).toBe(0);
+
+    expect(
+      proveIntegration(repo, lane, base, { targetMain: "target-main", revision: "target-main" }),
+    ).toEqual({ verdict: "manual_review_required", manual: true, reason: "ambiguous_match" });
   });
 
   it("a lane with an extra post-squash edit is manual_review_required (zero false positive)", () => {
