@@ -1776,3 +1776,67 @@ describe("L3 — owner-stopped sessions stay unlaunched until explicit resume", 
     }
   });
 });
+
+describe("AUTO6c — the captured opt-out survives a restore", () => {
+  const cfg: LayoutConfig = {
+    version: 1,
+    maxPerWindow: 9,
+    multiSessionDefault: 3,
+    groups: [{ title: "portfolio 1", projects: ["alpha"] }],
+  };
+
+  function restoreTabFor(row: {
+    remoteControlName?: string | null | undefined;
+    launchConfigCapturedAt?: string | undefined;
+  }): LayoutTab {
+    const grouped = groupSessionsWithClassification(
+      [
+        {
+          project: "alpha",
+          mtimeMs: 100,
+          tool: "claude",
+          sid: "11111111-1111-4111-8111-111111111101",
+          cwd: "/src/alpha",
+          origin: "registry" as const,
+          label: "a1",
+          restoreClass: "human" as const,
+          hostKind: "local-native" as const,
+          ...(row.launchConfigCapturedAt !== undefined
+            ? { remoteControlName: row.remoteControlName ?? null }
+            : {}),
+        },
+      ],
+      cfg,
+    );
+    const tab = grouped.windows[0]?.tabs[0];
+    if (!tab) throw new Error("no restore tab");
+    return tab;
+  }
+
+  it("re-emits an explicit --no-remote-control for a verified opt-out", () => {
+    const tab = restoreTabFor({
+      launchConfigCapturedAt: "2026-01-01T00:00:00.000Z",
+      remoteControlName: null,
+    });
+    const tokens = tabRunInvocation(tab);
+    expect(tokens!.args).toContain("--no-remote-control");
+  });
+
+  it("re-emits the captured name for a verified pin", () => {
+    const tab = restoreTabFor({
+      launchConfigCapturedAt: "2026-01-01T00:00:00.000Z",
+      remoteControlName: "bridge-a",
+    });
+    const tokens = tabRunInvocation(tab);
+    expect(tokens!.args[tokens!.args.indexOf("--remote-control") + 1]).toBe(
+      "bridge-a",
+    );
+  });
+
+  it("carries nothing for a row that was never captured", () => {
+    const tab = restoreTabFor({});
+    const tokens = tabRunInvocation(tab);
+    expect(tokens!.args).not.toContain("--remote-control");
+    expect(tokens!.args).not.toContain("--no-remote-control");
+  });
+});
