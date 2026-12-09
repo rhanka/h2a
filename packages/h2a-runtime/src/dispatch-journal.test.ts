@@ -1,4 +1,5 @@
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
@@ -23,9 +24,13 @@ import { TEST_STATE_ROOT_ENV } from "./test-state-guard.js";
  */
 
 // Scratch dir inside the package — the workspace convention (`.test-scratch` is a
-// mounted, writable view under the test sandbox), never /tmp and never
-// `H2A_TEST_STATE_ROOT` itself: the guard test narrows the marker to the scratch
-// TREE, so the journal is nominal under the marker this file controls.
+// mounted, writable view under the test sandbox), never the host system temp
+// dir and never `H2A_TEST_STATE_ROOT` itself. The guard test below is the one
+// exception to the base directory: it narrows the marker to a fixture under
+// `tmpdir()` inside the live receipt root, the same pattern
+// `test-state-isolation.test.ts` uses, because the visible `.test-scratch`
+// path realpaths to itself under the bind mount and so escapes the receipt
+// root when used as the marker.
 const SCRATCH_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", ".test-scratch", "dispatch-journal");
 
 const scratchRoots: string[] = [];
@@ -178,22 +183,28 @@ describe("dispatch journal — test-state guard", () => {
     // must be ADMITTED (asserted by effect: the file exists under the root), and the
     // refusal must come from a destination the root does not cover at all — not from
     // its parent directory, which only proves the guard ran on a path production
-    // never produces. Narrowing the marked root to the scratch tree is how
-    // `test-state-isolation.test.ts` proves the same predicate, so the escape is
-    // relative to a root this test controls rather than to a hard-coded path.
-    const root = scratch();
+    // never produces. Narrowing the marked root inside a `tmpdir()` fixture under
+    // the live receipt root is how `test-state-isolation.test.ts` proves the same
+    // predicate: the narrowed marker then stays inside the receipt root, so the
+    // admission below exercises the destination check rather than the receipt
+    // check. A `.test-scratch` scratch cannot play that role, because narrowing
+    // the marker to its visible path escapes the receipt root outright.
+    const fixture = mkdtempSync(join(tmpdir(), "dispatch-journal-guard-"));
+    scratchRoots.push(fixture);
+    const root = join(fixture, "allowed");
+    mkdirSync(root, { recursive: true });
     const previous = process.env[TEST_STATE_ROOT_ENV];
     process.env[TEST_STATE_ROOT_ENV] = root;
     try {
       openDispatch(open(), root);
       expect(existsSync(join(root, "jobs-dispatch.jsonl"))).toBe(true);
-      expect(() => openDispatch(open(), join(root, "..", "dispatch-journal-escape")))
+      expect(() => openDispatch(open(), join(fixture, "dispatch-journal-escape")))
         .toThrow(/REFUSING test-state write/);
     } finally {
       if (previous === undefined) delete process.env[TEST_STATE_ROOT_ENV];
       else process.env[TEST_STATE_ROOT_ENV] = previous;
     }
     // The refusal must land BEFORE the append: nothing may exist at the destination.
-    expect(existsSync(join(SCRATCH_ROOT, "dispatch-journal-escape"))).toBe(false);
+    expect(existsSync(join(fixture, "dispatch-journal-escape"))).toBe(false);
   });
 });
