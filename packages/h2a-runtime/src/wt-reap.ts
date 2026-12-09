@@ -29,6 +29,13 @@ export type ReapReport = Readonly<{
   reason: ReapGate["reason"];
   /** Always false here: this module never acts, an enabled gate only authorizes the caller. */
   applied: false;
+  /**
+   * Nothing is reapable unless the gate is open. A closed gate still renders
+   * its rows — the dry-run report is the point — so `verdict` alone is not a
+   * green light: consumers gate on this field, derived from the gate and never
+   * from the rows.
+   */
+  authorized: boolean;
   rows: readonly ReapReportRow[];
 }>;
 
@@ -46,6 +53,7 @@ export function reapCandidateReport(
     enabled: gate.enabled,
     reason: gate.reason,
     applied: false,
+    authorized: gate.enabled,
     rows: lanes.map((lane) => {
       const verdict = classifyLane(lane, facts);
       return { laneId: lane.laneId, worktreePath: lane.worktreePath, ...verdict, action: "dry_run" as const };
