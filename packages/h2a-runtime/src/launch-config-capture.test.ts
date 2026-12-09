@@ -275,6 +275,53 @@ describe("AUTO6b — capture onto the row, replay into the rebuilt launch", () =
     }
   });
 
+  it("does not leak a captured cap into the next prepare of the same invocation", async () => {
+    enrollSession();
+    captureLaunchConfig({
+      id: "session-a",
+      remoteControlName: "bridge-a",
+      env: { [MEMORY_MAX_ENV]: "4294967296" },
+      path: regPath,
+    });
+    const entry = entryAt();
+    const saved = process.env[MEMORY_MAX_ENV];
+    try {
+      delete process.env[MEMORY_MAX_ENV];
+      await prepareNativeRestart(
+        {
+          id: entry.id,
+          name: "session-a",
+          profile: "claude",
+          cwd: entry.cwd,
+          convId: CONV_ID,
+          remoteControlName: entry.remoteControlName,
+          memoryMaxBytes: entry.memoryMaxBytes,
+          launchConfigCapturedAt: entry.launchConfigCapturedAt,
+        },
+        "off",
+      );
+      // A second session of the same invocation carries no cap of its own:
+      // replaying it must leave the process-wide cap exactly as it found it.
+      await prepareNativeRestart(
+        {
+          id: "session-b",
+          name: "session-b",
+          profile: "claude",
+          cwd: scratch,
+          convId: CONV_ID,
+          remoteControlName: null,
+          memoryMaxBytes: null,
+          launchConfigCapturedAt: "2026-01-01T00:00:00.000Z",
+        },
+        "off",
+      );
+      expect(process.env[MEMORY_MAX_ENV]).toBeUndefined();
+    } finally {
+      if (saved === undefined) delete process.env[MEMORY_MAX_ENV];
+      else process.env[MEMORY_MAX_ENV] = saved;
+    }
+  });
+
   it("emits no --remote-control for a verified opt-out, where the default would have re-enabled it", async () => {
     const prepared = await prepareNativeRestart(
       {
