@@ -1014,9 +1014,7 @@ describe("gateway-host live registration L6a realignment", () => {
   });
 
   it("core contract surface re-exports the frozen neutral surface without copies", async () => {
-    const engramContracts = await import(
-      "../../../h2a/src/vendor/engram-live/contracts.js"
-    );
+    const engramContracts = await import("@sentropic/engram-live/contracts");
     expect(coreLiveContracts.POLICY_VERSION).toBe(engramContracts.POLICY_VERSION);
     expect(coreLiveContracts.EXPLICIT_LIVE_CAPABILITY).toBe("live");
     expect(coreLiveContracts.INITIAL_DECLARATION_REVISION).toBe(1);

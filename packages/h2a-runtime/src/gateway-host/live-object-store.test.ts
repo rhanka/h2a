@@ -7,8 +7,19 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RetentionReceiptDto, RetentionRequestDto } from "@sentropic/engram-live/contracts";
-import * as retentionEngine from "@sentropic/engram-live";
-import { runRetentionPass } from "@sentropic/engram-live";
+// L7a-V1: the engine lives in an installed package, whose ESM namespace is
+// frozen and cannot be spied on. The module is therefore mocked with the real
+// exports (vi.importActual) plus a pass-through spy, so the call count below
+// observes the genuine engine invocation of the runtime under test.
+vi.mock("@sentropic/engram-live", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@sentropic/engram-live")>();
+  return {
+    ...actual,
+    runRetentionPass: vi.fn(actual.runRetentionPass),
+  };
+});
+const retentionEngine = await import("@sentropic/engram-live");
+const { runRetentionPass } = retentionEngine;
 import { createLiveObjectStore } from "./live-object-store.js";
 
 const roots: string[] = [];
@@ -397,7 +408,8 @@ describe("private live root retention R1", () => {
   it("keeps the job-removal receipt check aligned with the neutral retention engine", async () => {
     const f = fixture(); const store = createLiveObjectStore(f.options);
     const { retainBeforeJobRemoval } = await import("../delegate.js");
-    const engine = vi.spyOn(retentionEngine, "runRetentionPass");
+    const engine = vi.mocked(runRetentionPass);
+    engine.mockClear();
     await store.recordRequest(f.request());
     const receipt = (await store.loadReceipts({ scope, algorithm: "sha1" })).receipts[0]!;
     const memory = (receipts: RetentionReceiptDto[]) => ({
@@ -412,7 +424,7 @@ describe("private live root retention R1", () => {
     // Exact receipt satisfies both the gate and the engine.
     expect(await retainBeforeJobRemoval(f.request(), memory([receipt]), async () => {})).toEqual({ removed: true });
     expect(engine).toHaveBeenCalledTimes(1);
-    engine.mockRestore();
+    engine.mockClear();
     expect(await engineState(memory([receipt]), f.oid, "sha1")).toBe("complete");
     // Every engine dimension break refuses removal on both sides.
     for (const foreign of [{ ...scope, tenant: "other" }, { ...scope, clone: "elsewhere" }]) {
