@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
@@ -31,6 +31,7 @@ const SCRATCH_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", ".test-
 const scratchRoots: string[] = [];
 
 function scratch(): string {
+  mkdirSync(SCRATCH_ROOT, { recursive: true });
   const root = mkdtempSync(join(SCRATCH_ROOT, "dispatch-journal-"));
   scratchRoots.push(root);
   return root;
