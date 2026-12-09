@@ -101,7 +101,7 @@ function carriesLane(cwd: string, laneTree: string, commit: string, base: string
   try {
     mkdirSync(join(objects, "info"), { recursive: true, mode: 0o700 });
     mkdirSync(join(objects, "pack"), { recursive: true, mode: 0o700 });
-    const run = git(cwd, ["merge-tree", "--write-tree", "--merge-base", base, `${commit}^{tree}`, laneTree], {
+    const run = git(cwd, ["merge-tree", "--write-tree", "--merge-base", base, laneTree, `${commit}^{tree}`], {
       ...process.env,
       GIT_OBJECT_DIRECTORY: objects,
       GIT_ALTERNATE_OBJECT_DIRECTORIES: join(commonDir, "objects"),
@@ -124,14 +124,14 @@ export function proveIntegration(
 ): IntegrationProof {
   const target = resolve(cwd, `${input.revision ?? input.targetMain ?? "main"}^{commit}`);
   const targetMain = resolve(cwd, `${input.targetMain ?? "main"}^{commit}`);
-  if (target === undefined || targetMain === undefined) return refuse("no_pr_reference");
+  if (target === undefined || targetMain === undefined || target !== targetMain) return refuse("no_pr_reference");
   const lane = resolve(cwd, `${preOid}^{commit}`);
-  if (lane === undefined) return refuse("no_match");
+  const base = resolve(cwd, `${baseOid}^{commit}`);
+  // A lane whose pre_oid is its own base carries no work; it is never an integration.
+  if (lane === undefined || (base !== undefined && lane === base)) return refuse("no_match");
   // Mode A: the target already carries the lane's own commit.
   if (git(cwd, ["merge-base", "--is-ancestor", lane, target]).status === 0) return eligible("direct");
-
   const laneTree = resolve(cwd, `${lane}^{tree}`);
-  const base = resolve(cwd, `${baseOid}^{commit}`);
   if (laneTree === undefined || base === undefined || !isLinear(cwd, lane)) return refuse("no_match");
   const walk = git(cwd, ["rev-list", "--first-parent", `--max-count=${N_MAX_FIRST_PARENT + 1}`, target]);
   if (walk.status !== 0) return refuse("no_match");
