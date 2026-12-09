@@ -328,6 +328,7 @@ import {
 } from "./registry.js";
 import {
   captureLaunchConfig,
+  MEMORY_MAX_ENV,
   replayLaunchConfig,
 } from "./launch-config-capture.js";
 import {
@@ -2626,6 +2627,7 @@ export async function prepareNativeRestart(
     throw new Error("gateway is unsupported for this profile");
   }
   const original = captureAnthropicGatewayEnvironment();
+  const originalMax = process.env[MEMORY_MAX_ENV];
   const restore = replaceAnthropicGatewayEnvironment(process.env, original);
   try {
     const effectiveMode = gatewayModeForProfile(session.profile, mode);
@@ -2652,8 +2654,10 @@ export async function prepareNativeRestart(
             memoryMaxBytes: session.memoryMaxBytes ?? null,
           },
     );
-    if (replay.state === "verified-present") {
-      Object.assign(process.env, replay.env);
+    // The cap rides the SAME saved/restored perimeter as the gateway env: it is
+    // process-wide, and `native-restart` prepares N sessions in one invocation.
+    if (replay.state === "verified-present" && replay.env[MEMORY_MAX_ENV] !== undefined) {
+      process.env[MEMORY_MAX_ENV] = replay.env[MEMORY_MAX_ENV]!;
     }
     // The name that reaches argv: a verified pin itself, nothing for a verified
     // opt-out, and the I0 default when the row was never captured.
@@ -2674,6 +2678,8 @@ export async function prepareNativeRestart(
       gatewayEnvironment: captureAnthropicGatewayEnvironment(),
     };
   } finally {
+    if (originalMax === undefined) delete process.env[MEMORY_MAX_ENV];
+    else process.env[MEMORY_MAX_ENV] = originalMax;
     restore();
   }
 }
