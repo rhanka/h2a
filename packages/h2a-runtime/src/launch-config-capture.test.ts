@@ -261,6 +261,7 @@ describe("AUTO6b — capture onto the row, replay into the rebuilt launch", () =
           convId: CONV_ID,
           remoteControlName: entry.remoteControlName,
           memoryMaxBytes: entry.memoryMaxBytes,
+          launchConfigCapturedAt: entry.launchConfigCapturedAt,
         },
         "off",
       );
@@ -283,6 +284,7 @@ describe("AUTO6b — capture onto the row, replay into the rebuilt launch", () =
         cwd: scratch,
         convId: CONV_ID,
         remoteControlName: null,
+        launchConfigCapturedAt: "2026-01-01T00:00:00.000Z",
       },
       "off",
     );

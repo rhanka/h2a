@@ -1,3 +1,5 @@
+import { loadRegistry, updateRegistryEntry } from "./registry.js";
+
 /**
  * « r3 »/« r5 » — the launch configuration a session was started with, and the
  * tri-state that decides whether it may be replayed.
@@ -87,7 +89,9 @@ export function readLaunchConfig(entry: LaunchConfigFields): LaunchConfig {
  * (`needs-attention (config-unknown)`); the manual path stays available and
  * states the name/cap as unrecorded.
  */
-export function replayLaunchConfig(config: LaunchConfig): LaunchConfigReplay {
+export function replayLaunchConfig(
+  config: LaunchConfig,
+): LaunchConfigReplay {
   if (config.state === "unknown-legacy") {
     return { state: "config-unknown", reason: "unknown-legacy" };
   }
@@ -103,4 +107,51 @@ export function replayLaunchConfig(config: LaunchConfig): LaunchConfigReplay {
     remoteControlName: config.remoteControlName ?? null,
     env,
   };
+}
+
+export type CaptureLaunchConfigInput = Readonly<{
+  id: string;
+  /** The remote-control name the launch really carried, if it carried one. */
+  remoteControlName?: string | undefined;
+  /** Effective env the agent was launched with (explicit override, verbatim). */
+  env: Readonly<Record<string, string | undefined>>;
+  /** Explicit `--no-remote-control`: recorded absence, not a legacy gap. */
+  optedOut?: boolean;
+  path: string;
+}>;
+
+/**
+ * Record the launch configuration on the row through the registry's own
+ * durable writer, so the capture lands on the same atomic write path every
+ * other row mutation uses and a row that cannot be read coherently fails
+ * instead of being repaired.
+ */
+export function captureLaunchConfig(input: CaptureLaunchConfigInput): void {
+  const remoteControlName =
+    input.optedOut === true ? null : (input.remoteControlName ?? null);
+  const rawMax = input.env[MEMORY_MAX_ENV];
+  const parsedMax = rawMax === undefined ? null : Number(rawMax);
+  const memoryMaxBytes =
+    parsedMax !== null && Number.isSafeInteger(parsedMax) && parsedMax > 0
+      ? parsedMax
+      : null;
+  const updated = updateRegistryEntry(input.id, input.path, (current) => ({
+    ...current,
+    remoteControlName,
+    memoryMaxBytes,
+    launchConfigCapturedAt: new Date().toISOString(),
+  }));
+  if (!updated) {
+    // "No row" may mean "a row this call cannot read coherently" (a
+    // remoteControlName that is not a string): the read CARRIES such a row,
+    // never drops it, and rewriting it would lose what it could not read.
+    const read = loadRegistry(input.path);
+    const unreadableTwin =
+      read.state === "ok" && read.unreadable.some((row) => row.id === input.id);
+    throw new Error(
+      unreadableTwin
+        ? `registry row ${input.id} is unreadable (its remoteControlName/memoryMaxBytes cannot be read coherently) — refusing to rewrite it`
+        : `no registry entry ${input.id} to capture a launch config onto`,
+    );
+  }
 }
