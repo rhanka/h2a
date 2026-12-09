@@ -82,6 +82,29 @@ describe("reapCandidateReport (dry-run only)", () => {
     });
   });
 
+  it("a closed gate withholds authorization even from a row that is otherwise eligible", () => {
+    const report = reapCandidateReport([lane({})], facts({}), { env: {}, files: {} });
+    expect(report.enabled).toBe(false);
+    expect(report.authorized).toBe(false);
+    // The row is still rendered, but its verdict alone must never read as a green light.
+    expect(report.rows[0]?.verdict).toBe("eligible");
+  });
+
+  it("only an open gate authorizes a reap, and each closed reason withholds it", () => {
+    expect(reapCandidateReport([lane({})], facts({}), { env: {}, files: {}, gate: true }).authorized).toBe(
+      true,
+    );
+    for (const closedInput of [
+      { env: {}, files: {} },
+      { env: { H2A_REAP_DISABLE: "1" }, files: {}, gate: true },
+      { env: {}, files: { "REAP-DISABLED": true }, gate: true },
+    ]) {
+      const report = reapCandidateReport([lane({})], facts({}), closedInput);
+      expect(report.authorized).toBe(false);
+      expect(report.authorized).toBe(report.enabled);
+    }
+  });
+
   it("an empty batch is an empty report, never a null", () => {
     const report = reapCandidateReport([], facts({}), { env: {}, files: {}, gate: true });
     expect(report.rows).toEqual([]);
