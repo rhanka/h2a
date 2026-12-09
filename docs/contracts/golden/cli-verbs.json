@@ -104,6 +104,7 @@
   "subagent revoke",
   "subagent route",
   "subcontractor",
+  "subcontractor webjob",
   "sysml verify",
   "thread",
   "track-mcp",

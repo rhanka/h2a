@@ -39,6 +39,18 @@
       "types": "./dist/trust-alerts.d.ts",
       "import": "./dist/trust-alerts.js"
     },
+    "./subcontractors/webjobs": {
+      "types": "./dist/subcontractors/webjobs.d.ts",
+      "import": "./dist/subcontractors/webjobs.js"
+    },
+    "./subcontractors/webjobs-auth": {
+      "types": "./dist/subcontractors/webjobs-auth.d.ts",
+      "import": "./dist/subcontractors/webjobs-auth.js"
+    },
+    "./subcontractors/webjobs-proc": {
+      "types": "./dist/subcontractors/webjobs-proc.d.ts",
+      "import": "./dist/subcontractors/webjobs-proc.js"
+    },
     "./package.json": "./package.json"
   },
   "dependencies": {
