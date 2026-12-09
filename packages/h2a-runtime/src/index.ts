@@ -326,6 +326,7 @@ import {
   type RegistryTool,
   type ThrottleInfo,
 } from "./registry.js";
+import { replayLaunchConfig } from "./launch-config-capture.js";
 import {
   auditSessionLeaseFleet,
   countLiveSessionLeases,
@@ -2631,13 +2632,40 @@ export async function prepareNativeRestart(
       session.name,
     );
     const useBare = resolveClaudeBare(session.profile, session.bare);
+    // J1 — replay what the launch carried: a verified pin wins over the
+    // session name, a verified opt-out emits no flag, and a never-captured row
+    // keeps the I0 default (label ?? id). The stamp alone tells "verified
+    // absent" from "never recorded", so it alone picks the state.
+    const replay = replayLaunchConfig(
+      session.launchConfigCapturedAt === undefined
+        ? { state: "unknown-legacy", remoteControlName: undefined, memoryMaxBytes: undefined }
+        : {
+            state:
+              (session.remoteControlName ?? null) === null &&
+              (session.memoryMaxBytes ?? null) === null
+                ? "verified-absent"
+                : "verified-present",
+            remoteControlName: session.remoteControlName ?? null,
+            memoryMaxBytes: session.memoryMaxBytes ?? null,
+          },
+    );
+    if (replay.state === "verified-present") {
+      Object.assign(process.env, replay.env);
+    }
+    // The name that reaches argv: a verified pin itself, nothing for a verified
+    // opt-out, and the I0 default when the row was never captured.
+    const remoteControlName: string | undefined =
+      replay.state === "config-unknown"
+        ? (session.label ?? session.id)
+        : replay.state === "verified-absent"
+          ? undefined
+          : (replay.remoteControlName ?? session.label ?? session.id);
     return {
       command: localCliCommand(session.profile),
       args: session.convId
         ? localResumeArgs(session.profile, session.convId, {
             bare: useBare,
-            // RC1: label ?? id — never the host session name.
-            remoteControlName: session.label ?? session.id,
+            ...(remoteControlName !== undefined ? { remoteControlName } : {}),
           })
         : localStartArgs(session.profile, { bare: useBare }),
       gatewayEnvironment: captureAnthropicGatewayEnvironment(),
@@ -9949,6 +9977,17 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               ? { gatewayProvenance: entry.gatewayProvenance }
               : {}),
             ...(entry.bare !== undefined ? { bare: entry.bare } : {}),
+            // J1 — the captured launch configuration travels as DATA: its
+            // stamp decides whether the two fields are a verdict at all.
+            ...(entry.remoteControlName !== undefined
+              ? { remoteControlName: entry.remoteControlName }
+              : {}),
+            ...(entry.memoryMaxBytes !== undefined
+              ? { memoryMaxBytes: entry.memoryMaxBytes }
+              : {}),
+            ...(entry.launchConfigCapturedAt !== undefined
+              ? { launchConfigCapturedAt: entry.launchConfigCapturedAt }
+              : {}),
           }),
         );
         const currentSession =
