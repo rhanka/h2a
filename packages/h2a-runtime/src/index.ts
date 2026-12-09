@@ -283,7 +283,7 @@ import {
   setLayoutGroupOpen,
 } from "./config.js";
 import {
-  resumeLaunchConfigCapture,
+  resumeLaunchConfigCaptureEnv,
   resumeLaunchConfigCaptureFailure,
 } from "./resume-launch-config.js";
 import { humanOutputText } from "./human-output.js";
@@ -6854,12 +6854,11 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         try {
           captureLaunchConfig({
             id: resumeSlug,
-            ...resumeLaunchConfigCapture({
+            ...resumeLaunchConfigCaptureEnv({
               choice: remoteControlChoice,
               chosenName: remoteControlName,
               priorCapturedAt: registryEntry?.launchConfigCapturedAt,
             }),
-            env: process.env,
             path: resolveRegistryPath(),
           });
         } catch (error) {
