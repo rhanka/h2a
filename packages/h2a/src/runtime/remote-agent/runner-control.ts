@@ -43,8 +43,10 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
   closeSync,
+  constants,
   existsSync,
   fsyncSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -57,7 +59,7 @@ import {
 } from "node:fs";
 import { createServer, connect, type Server, type Socket } from "node:net";
 import { hostname } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { syncDirectory } from "../identity/durable.js";
@@ -72,6 +74,9 @@ export const REMOTE_RUNNER_SOCKET_DIRNAME = "h2a-remote-runner" as const;
 export const REMOTE_RUNNER_SOCKET_FILENAME = "runner.sock" as const;
 /** `sun_path` is 108 bytes on Linux including the terminating NUL. */
 export const REMOTE_RUNNER_SOCKET_MAX_PATH_BYTES = 107 as const;
+/** Ruling remote-738-socket §4: the refusal when no safe address fits. */
+export const REMOTE_RUNNER_SOCKET_UNAVAILABLE =
+  "remote runner socket unavailable: no safe Unix socket address fits" as const;
 
 /** How long the controlling CLI waits for the worker's startup verdict. */
 export const REMOTE_RUNNER_STARTUP_TIMEOUT_MS = 15_000 as const;
@@ -105,6 +110,10 @@ function uid(): number | undefined {
  * path no worker had bound. `sha256(canonical).slice(0, 16)` is deterministic
  * across processes and cannot be collided by hand, which is what a `down` typed
  * in another terminal needs.
+ *
+ * The returned path is the canonical identity (§2) for discovery, the
+ * record and cleanup, however long it is; over-budget paths are addressed
+ * at bind/connect by `resolveSocketAddress`, never refused here.
  */
 export function remoteRunnerSocketPath(options: RemoteRunnerRecordOptions = {}): string {
   const env = options.env ?? process.env;
@@ -118,7 +127,7 @@ export function remoteRunnerSocketPath(options: RemoteRunnerRecordOptions = {}):
       : // Last resort only, and still not the host temp dir: a scoped work
         // directory under the config dir, which is always owner-private.
         join(configDir, REMOTE_RUNNER_SOCKET_DIRNAME, digest, REMOTE_RUNNER_SOCKET_FILENAME);
-  return assertWithinSunPath(candidate);
+  return candidate;
 }
 
 /**
@@ -140,15 +149,70 @@ function canonicalDigest(configDir: string): string {
   return createHash("sha256").update(canonical).digest("hex").slice(0, 16);
 }
 
-function assertWithinSunPath(path: string): string {
-  const bytes = Buffer.byteLength(path, "utf8");
-  if (bytes > REMOTE_RUNNER_SOCKET_MAX_PATH_BYTES) {
-    throw new Error(
-      `remote runner socket path exceeds the unix socket limit ` +
-        `(${bytes} > ${REMOTE_RUNNER_SOCKET_MAX_PATH_BYTES} bytes): ${path}`
+/**
+ * Transport address for a canonical path (§2/§3): direct at or under the
+ * budget; over it on Linux, `/proc/self/fd/<fd>/<leaf>` for a directory
+ * opened `O_DIRECTORY | O_NOFOLLOW` and `fstat`-validated. The caller owns
+ * `fd` until bind/connect settles. All else is the §4 refusal.
+ */
+type SocketAddress =
+  | { readonly ok: true; readonly address: string; readonly fd?: number }
+  | { readonly ok: false; readonly reason: "socket-unavailable"; readonly message: string };
+
+function socketUnavailable(detail: string): SocketAddress {
+  return { ok: false, reason: "socket-unavailable", message: `${REMOTE_RUNNER_SOCKET_UNAVAILABLE}: ${detail}` };
+}
+
+function resolveSocketAddress(socketPath: string): SocketAddress {
+  const bytes = Buffer.byteLength(socketPath, "utf8");
+  if (bytes <= REMOTE_RUNNER_SOCKET_MAX_PATH_BYTES) return { ok: true, address: socketPath };
+  if (process.platform !== "linux") {
+    return socketUnavailable(
+      `canonical path is ${bytes} > ${REMOTE_RUNNER_SOCKET_MAX_PATH_BYTES} bytes on ${process.platform} and no directory-fd addressing is verified there: ${socketPath}`
     );
   }
-  return path;
+  const dir = dirname(socketPath);
+  const leaf = basename(socketPath);
+  if (leaf === "" || leaf === "." || leaf === ".." || leaf.includes("/")) {
+    return socketUnavailable(`canonical path has no usable leaf name: ${socketPath}`);
+  }
+  let fd: number;
+  try {
+    fd = openSync(dir, constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  } catch (err) {
+    return socketUnavailable(`cannot open socket directory ${dir} (${(err as Error).message}): ${socketPath}`);
+  }
+  try {
+    const info = fstatSync(fd);
+    if (!info.isDirectory()) throw new Error(`socket directory ${dir} is not a directory`);
+    const currentUid = uid();
+    if (currentUid !== undefined && info.uid !== currentUid) {
+      throw new Error(`socket directory ${dir} is not owned by the effective UID`);
+    }
+    if ((info.mode & 0o777) !== 0o700) {
+      throw new Error(`socket directory ${dir} has mode ${(info.mode & 0o777).toString(8)} instead of 0700`);
+    }
+    const alias = `/proc/self/fd/${fd}/${leaf}`;
+    if (Buffer.byteLength(alias, "utf8") > REMOTE_RUNNER_SOCKET_MAX_PATH_BYTES) {
+      throw new Error(`descriptor alias ${alias} exceeds the unix socket limit (${socketPath})`);
+    }
+    if (realpathSync(`/proc/self/fd/${fd}`) !== realpathSync(dir)) {
+      throw new Error(`descriptor alias does not resolve to socket directory ${dir}`);
+    }
+    return { ok: true, address: alias, fd };
+  } catch (err) {
+    closeSocketFd(fd);
+    return socketUnavailable(`${(err as Error).message}: ${socketPath}`);
+  }
+}
+
+function closeSocketFd(fd: number | undefined): void {
+  if (fd === undefined) return;
+  try {
+    closeSync(fd);
+  } catch {
+    // already closed
+  }
 }
 
 /**
@@ -388,6 +452,11 @@ export function sendRemoteRunnerControl(
     return Promise.resolve({ ok: false, op: request.op, reason: "no-runner" });
   }
   const socketPath = record.socketPath;
+  const resolved = resolveSocketAddress(socketPath);
+  if (!resolved.ok) {
+    // §4: no safe address is a refusal to surface, never an absent runner.
+    return Promise.resolve({ ok: false, op: request.op, reason: resolved.reason, message: resolved.message });
+  }
   return new Promise<RemoteRunnerControlResponse>((resolve) => {
     let settled = false;
     const finish = (answer: RemoteRunnerControlResponse): void => {
@@ -395,9 +464,17 @@ export function sendRemoteRunnerControl(
       settled = true;
       clearTimeout(timer);
       socket.destroy();
+      closeSocketFd(resolved.fd);
       resolve(answer);
     };
-    const socket: Socket = connect(socketPath);
+    let socket: Socket;
+    try {
+      socket = connect(resolved.address);
+    } catch {
+      closeSocketFd(resolved.fd);
+      resolve({ ok: false, op: request.op, reason: "socket-error" });
+      return;
+    }
     const timer = setTimeout(
       () => finish({ ok: false, op: request.op, reason: "timeout" }),
       Math.max(1, options.timeoutMs)
@@ -461,7 +538,7 @@ export interface RemoteRunnerControlServer {
  */
 export async function startRemoteRunnerControlServer(
   options: RemoteRunnerControlServerOptions
-): Promise<{ readonly ok: true; readonly server: RemoteRunnerControlServer } | { readonly ok: false; readonly reason: string }> {
+): Promise<{ readonly ok: true; readonly server: RemoteRunnerControlServer } | { readonly ok: false; readonly reason: string; readonly message?: string }> {
   const prepared = prepareRemoteRunnerSocketDir(options.socketPath);
   if (!prepared.ok) return prepared;
   // A stale socket from a crashed worker would make `listen` fail with
@@ -479,6 +556,15 @@ export async function startRemoteRunnerControlServer(
       return { ok: false, reason: "socket-path-unavailable" };
     }
   }
+
+  const resolved = resolveSocketAddress(options.socketPath);
+  if (!resolved.ok) return { ok: false, reason: resolved.reason, message: resolved.message };
+  let fdClosed = false;
+  const closeFd = (): void => {
+    if (fdClosed) return;
+    fdClosed = true;
+    closeSocketFd(resolved.fd);
+  };
 
   const server: Server = createServer((socket) => {
     socket.setEncoding("utf8");
@@ -524,17 +610,17 @@ export async function startRemoteRunnerControlServer(
     server.once("error", (err: NodeJS.ErrnoException) =>
       resolve({ ok: false, reason: err.code === "EADDRINUSE" ? "socket-in-use" : "socket-listen-failed" })
     );
-    server.listen(options.socketPath, () => resolve({ ok: true }));
+    server.listen(resolved.address, () => resolve({ ok: true }));
   });
   if (!listening.ok) {
-    server.close();
+    server.close(() => closeFd());
     return { ok: false, reason: listening.reason ?? "socket-listen-failed" };
   }
   try {
     const { chmodSync } = await import("node:fs");
     chmodSync(options.socketPath, 0o600);
   } catch {
-    server.close();
+    server.close(() => closeFd());
     return { ok: false, reason: "socket-mode-unavailable" };
   }
 
@@ -544,9 +630,11 @@ export async function startRemoteRunnerControlServer(
       socketPath: options.socketPath,
       close(): void {
         try {
-          server.close();
+          // The directory fd stays open until libuv has finished with the
+          // listening handle and the callback runs (§3).
+          server.close(() => closeFd());
         } catch {
-          // already closed
+          closeFd();
         }
         try {
           rmSync(options.socketPath, { force: true });

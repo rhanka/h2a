@@ -134,7 +134,13 @@ export async function startRemoteRunnerWorker(
         return response;
       }
     });
-    if (!started.ok) return { ok: false, reason: started.reason };
+    if (!started.ok) {
+      return {
+        ok: false,
+        reason: started.reason,
+        ...(started.message !== undefined ? { message: started.message } : {})
+      };
+    }
     control = started.server;
 
     if (!writeRemoteRunnerRecord(options, { pid: process.pid, runnerId, socketPath })) {
