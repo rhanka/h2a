@@ -32,21 +32,20 @@ import {
   type LiveAuthority,
   type LiveWorkController,
 } from "./live-registration.js";
-// L6a realignment: H consumes the frozen neutral contract
-// (@sentropic/engram-live 0.1.0 @545a57b8911ab108e84fa1778e0f268fe11bf1de, vendored under
-// ../vendor/engram-live — see the GUARD test below), never a silent copy of
-// its derivations.
+// L7a-V1: H consumes the INSTALLED neutral contract
+// (@sentropic/engram-live, exact pin below — see the GUARD test), never a
+// vendored copy of its derivations.
 import {
   INITIAL_BINDING_REVISION,
   POLICY_VERSION,
   validateDeclarationRevocation,
   validateWorkspaceDeclaration,
-} from "../vendor/engram-live/contracts.js";
+} from "@sentropic/engram-live/contracts";
 import {
   deriveCloneIdentity,
   deriveDeclarationIdentity,
   deriveWorktreeIdentity,
-} from "../vendor/engram-live/integration.js";
+} from "@sentropic/engram-live/integration";
 import { createHash } from "node:crypto";
 import * as liveRegistrationModule from "./live-registration.js";
 // Data-pure core DTOs are mirrored (not imported) by the runtime per the
@@ -733,51 +732,76 @@ describe("gateway-host live registration (L6a H)", () => {
 // ---------------------------------------------------------------------------
 
 /**
- * Pinned neutral entries compiled from rhanka/engram@545a57b8911ab108e84fa1778e0f268fe11bf1de
- * (includes R1 PR #365 and P1 PR #366). TypeScript 5.9.3, ES2022/NodeNext,
- * strict/skipLibCheck/declaration. No runtime cross-checkout import.
- * Contracts are mirrored byte-identically into core and runtime.
- * Source checkout is read-only; all build products stayed in this worktree.
+ * The neutral package is installed from the registry, never vendored
+ * (LIVE §3). Exact version plus the registry digest the lockfile must carry.
  */
-const ENGRAM_LIVE_VENDORED_INTEGRITY = {
-  "contracts.d.ts": "sha512-WwySyIJ4pHfO6ckYuuxbeWCc9JKl6/fHibLSuN/iO1VHkJLM73TpSPEk69B95Ur2tidWt6vliiPUy+WFfOTLsw==",
-  "contracts.js": "sha512-Uag0Ki11bp0AcW+dc73oSkj1lGe3nIWUR4vJkPS7lDUHumbtQLbWzueaH/OlgZ6xmvVL1DavHa9eoJXK1Gd9Sg==",
-  "integration.d.ts": "sha512-ZrAGZvmq2JmEpmxjHUpKQhQYIzt26sX5cHi+7fxMX3aF5z0qvnZCbcxJCIz2yW81yFyyZSUv6Ctg4zsVYKcohw==",
-  "integration.js": "sha512-Mh+RNrB9lgIEH4t6a84bdKk2QBl3CWfaNJwS+lcZ3A1ZXhTdxj1vHgRLlCqKOuJNVOhdyKbwUJbH/RLoAphBtA==",
-  "pr-sync.d.ts": "sha512-11QKxeJI2VXkqjTkpPDRhiDkBGupJQ717wvxVBYPukIhVe+xGuS2OXmHx/cniLqXO4blsDqn9ufkX01wcA2+GA==",
-  "pr-sync.js": "sha512-MHVYEY4Pr/jF+uzJhOkQ46towYXRBd6LlCqLpgT8n4iRWKpCU/R8hadvfTJCLxspW6U3ssimhzOm7hza2B31+Q==",
-  "registration.d.ts": "sha512-Y9keL7opgY0IgGZbUII5AM+06GQklKu/WTy9TbCai2Sl2UHgF7PZffY5FynY7dA6Harxw/h4k8sJ0Q12kXcjcQ==",
-  "registration.js": "sha512-xWO4WIpfS609Jv1G/Yiw8utcAdtDRBCFGOBZKqcCYVqtbbO/L4twjwmdIrR20+FCiuHdjph0ocVJC2Bw95EBoQ==",
-  "retention.d.ts": "sha512-lUj+KviCoKzNjjAd6AyWEVjXwlvN3VQMPLn/VmxO4tEbosGa+q16qKa4VTvCtBaJ5IXzJ3KUclEOwshPBbXMCA==",
-  "retention.js": "sha512-VDNIpMnm6QuQVE1EKk3Q0S7iBzayydis+3R/Obp18dmB+J6gAcgZW/PoPc1uOZaWl/5WFe/jCUPEqilkR2PmKw=="
-};
+const ENGRAM_LIVE_PACKAGE = "@sentropic/engram-live";
+const ENGRAM_LIVE_PIN = "0.2.0-pre.1";
+const ENGRAM_LIVE_INTEGRITY =
+  "sha512-MJlrhdB5N4Qbxgwj/e8fTw7bANdg8WJcNZdpCt4OYiQVEW9+CDWkoVwl7FFbrPOaKNrPmdp1WNKzfWanxcViTw==";
 
 const noPrincipalAuthority: LiveAuthority = {
   authorize: () => ({ ok: true }),
 };
 
 describe("gateway-host live registration L6a realignment", () => {
-  it("GUARD: consumes the pinned vendored engram-live surface, never a silent copy", async () => {
-    const vendor = new URL("../vendor/engram-live/", import.meta.url);
-    expect(Object.keys(ENGRAM_LIVE_VENDORED_INTEGRITY).sort()).toEqual(
-      readdirSync(vendor).filter((file) => file.endsWith(".js") || file.endsWith(".d.ts")).sort(),
-    );
-    for (const [file, digest] of Object.entries(ENGRAM_LIVE_VENDORED_INTEGRITY)) {
-      const bytes = readFileSync(new URL(file, vendor));
-      expect(`sha512-${createHash("sha512").update(bytes).digest("base64")}`).toBe(digest);
-    }
-    // The core and runtime packages vendor the same contracts entry: both
-    // executable code and type declarations must stay byte-identical.
-    for (const file of ["contracts.js", "contracts.d.ts"]) {
-      const coreContracts = readFileSync(
-        new URL(`../../../h2a/src/vendor/engram-live/${file}`, import.meta.url),
-      );
-      expect(coreContracts.equals(readFileSync(new URL(file, vendor))), file).toBe(true);
-    }
-    const contracts = await import("../vendor/engram-live/contracts.js");
+  it("identity derivation and contracts resolve from the installed neutral package at its pinned digest and no runtime module imports a vendored copy", async () => {
+    // The neutral package is installed, not vendored (LIVE §3). The manifest
+    // pin, the lockfile integrity and the resolved module must agree, and no
+    // runtime module may reach a copy of the contract.
+    const runtimeManifest = JSON.parse(
+      readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
+    ) as { dependencies?: Record<string, string> };
+    expect(runtimeManifest.dependencies?.["@sentropic/engram-live"]).toBe(ENGRAM_LIVE_PIN);
+    const lockfile = JSON.parse(
+      readFileSync(new URL("../../../../package-lock.json", import.meta.url), "utf8"),
+    ) as { packages?: Record<string, { version?: string; integrity?: string }> };
+    const entry = lockfile.packages?.[`node_modules/${ENGRAM_LIVE_PACKAGE}`];
+    expect(entry?.version).toBe(ENGRAM_LIVE_PIN);
+    expect(entry?.integrity).toBe(ENGRAM_LIVE_INTEGRITY);
+
+    const installed = JSON.parse(
+      readFileSync(
+        new URL(`../../../../node_modules/${ENGRAM_LIVE_PACKAGE}/package.json`, import.meta.url),
+        "utf8",
+      ),
+    ) as { name: string; version: string };
+    expect(installed.name).toBe(ENGRAM_LIVE_PACKAGE);
+    expect(installed.version).toBe(ENGRAM_LIVE_PIN);
+
+    const contracts = await import("@sentropic/engram-live/contracts");
     expect(contracts.CONTRACT_NAME).toBe("@sentropic/engram-live/contracts");
     expect(contracts.CONTRACT_VERSION).toBe(1);
     expect(contracts.POLICY_VERSION).toBe("live-git-indexing/1");
+    // The identity triangle comes from the installed integration entry: no
+    // local re-derivation and no runtime cross-checkout import.
+    const integration = await import("@sentropic/engram-live/integration");
+    for (const derivation of ["deriveCloneIdentity", "deriveWorktreeIdentity", "deriveDeclarationIdentity"]) {
+      expect(typeof integration[derivation as keyof typeof integration], derivation).toBe("function");
+    }
+    expect(deriveCloneIdentity).toBe(integration.deriveCloneIdentity);
+    expect(deriveWorktreeIdentity).toBe(integration.deriveWorktreeIdentity);
+    expect(deriveDeclarationIdentity).toBe(integration.deriveDeclarationIdentity);
+
+    // No runtime module reaches a vendored copy of the neutral contract.
+    const offenders: string[] = [];
+    const walk = (dir: URL): void => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const child = new URL(entry.name + (entry.isDirectory() ? "/" : ""), dir);
+        if (entry.isDirectory()) walk(child);
+        else if (/\.(ts|js)$/.test(entry.name)) {
+          const source = readFileSync(child, "utf8");
+          if (
+            /["'][^"']*vendor\/engram-live/.test(source) ||
+            /from\s+["'][^"']*engram\/engram-live/.test(source)
+          ) {
+            offenders.push(entry.name);
+          }
+        }
+      }
+    };
+    walk(new URL("../", import.meta.url));
+    expect(offenders).toEqual([]);
   });
 
   it("gap1: declaration carries the flat identity triangle and removal returns a contract-valid revocation", () => {
