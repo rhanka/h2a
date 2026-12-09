@@ -57,7 +57,7 @@ describe("AUTO6d — the resume captures the decision it actually made", () => {
         chosenName: "session-a",
         priorCapturedAt: undefined,
       }),
-    ).toEqual({ optedOut: false });
+    ).toEqual({ remoteControlName: "session-a", optedOut: false });
   });
 });
 
