@@ -38,8 +38,12 @@ const entity = (id: string, attributes: EntityAttributes) => ({
   attributes,
 });
 
-/** One state@1 scene carrying the given entities. */
-const sceneSection = (entities: Record<string, unknown>): InlineDiagramNode => ({
+/**
+ * One state@1 scene carrying the given entities. `profileRefs` is omitted when
+ * `refs` is false: a direct scene producer may declare the profile only on its
+ * entities, and the refusal must not depend on the declaration surface.
+ */
+const sceneSection = (entities: Record<string, unknown>, refs = true): InlineDiagramNode => ({
   kind: "diagram",
   id: "lifecycle",
   targetRef: "lifecycle",
@@ -50,7 +54,7 @@ const sceneSection = (entities: Record<string, unknown>): InlineDiagramNode => (
     documentId: "document:lifecycle",
     schemaVersion: { major: 1, minor: 1 },
     revision: 0,
-    profileRefs: ["state@1"],
+    ...(refs ? { profileRefs: ["state@1"] } : {}),
     entities,
     relations: {},
     ports: {},
@@ -65,18 +69,18 @@ const sceneSection = (entities: Record<string, unknown>): InlineDiagramNode => (
  * acceptance assertion on `.ok` exercises this rule and not the readability gate.
  * The scene is placed first, which is a valid diagram position.
  */
-const dossier = (entities: Record<string, unknown>): DecisionDossierDocument => {
+const dossier = (entities: Record<string, unknown>, refs = true): DecisionDossierDocument => {
   const figureless = accessibleDossierFixture.sections.filter((section) => section.kind !== "diagram");
-  return { ...accessibleDossierFixture, sections: [sceneSection(entities), ...figureless] };
+  return { ...accessibleDossierFixture, sections: [sceneSection(entities, refs), ...figureless] };
 };
 
-const namedPseudoIssues = (entities: Record<string, unknown>) => {
-  const result = validateDecisionDossierDocument(dossier(entities));
+const namedPseudoIssues = (entities: Record<string, unknown>, refs = true) => {
+  const result = validateDecisionDossierDocument(dossier(entities, refs));
   return result.ok ? [] : [...result.issues].filter((issue) => issue.code === "FOCUS_STATE1_NAMED_PSEUDO_STATE");
 };
 
-const accepted = (entities: Record<string, unknown>) => {
-  const result = checkFocusArtifact(dossier(entities));
+const accepted = (entities: Record<string, unknown>, refs = true) => {
+  const result = checkFocusArtifact(dossier(entities, refs));
   return result.ok ? true : { ok: result.ok, issues: result.issues.map((issue) => issue.code) };
 };
 
@@ -112,6 +116,15 @@ describe("focus.state1-named-pseudo-state (ruling named-pseudo-state)", () => {
       expect(namedPseudoIssues(entities)).toEqual([]);
       expect(accepted(entities)).toBe(true);
     }
+  });
+
+  it("refuses a named pseudo-state whose scene omits profileRefs", () => {
+    const entities = { "entity:pinned": entity("entity:pinned", { name: text(NAME), kind: { kind: "enum", value: "initial" } }) };
+    expect(namedPseudoIssues(entities, false)).toEqual([expect.objectContaining({ message: MESSAGE("entity:pinned", "initial", NAME) })]);
+    expect(checkFocusArtifact(dossier(entities, false))).toMatchObject({
+      ok: false,
+      issues: [{ code: "FOCUS_STATE1_NAMED_PSEUDO_STATE", message: MESSAGE("entity:pinned", "initial", NAME) }],
+    });
   });
 
   it("accepts a normal state carrying a name", () => {

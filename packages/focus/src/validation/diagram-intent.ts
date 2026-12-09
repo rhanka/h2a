@@ -70,7 +70,10 @@ const attributeText = (attribute: unknown): string | undefined => {
 export const validateState1NamedPseudoStates = (section: DiagramNode, path: string): readonly ValidationIssue[] => {
   if (!isObj(section.scene) || !isObj(section.scene.entities)) return [];
   const refs = Array.isArray(section.scene.profileRefs) ? section.scene.profileRefs : [];
-  if (!refs.includes("state@1")) return [];
+  const entityProfiles = isObj(section.scene.entities)
+    ? Object.values(section.scene.entities).map((entity) => (isObj(entity) ? entity.profile : undefined))
+    : [];
+  if (!refs.includes("state@1") && !entityProfiles.includes("state@1")) return [];
   const issues: ValidationIssue[] = [];
   for (const [entityId, entity] of Object.entries(section.scene.entities)) {
     if (!isObj(entity) || entity.profile !== "state@1") continue;

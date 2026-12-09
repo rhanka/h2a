@@ -55,7 +55,10 @@ export const validateState1NamedPseudoStates = (section, path) => {
     if (!isObj(section.scene) || !isObj(section.scene.entities))
         return [];
     const refs = Array.isArray(section.scene.profileRefs) ? section.scene.profileRefs : [];
-    if (!refs.includes("state@1"))
+    const entityProfiles = isObj(section.scene.entities)
+        ? Object.values(section.scene.entities).map((entity) => (isObj(entity) ? entity.profile : undefined))
+        : [];
+    if (!refs.includes("state@1") && !entityProfiles.includes("state@1"))
         return [];
     const issues = [];
     for (const [entityId, entity] of Object.entries(section.scene.entities)) {
