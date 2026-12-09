@@ -31,7 +31,7 @@ test("loadUiRenderAssets: the vendored snapshot loads and exposes the pinned art
   assert.equal(Object.keys(assets.manifest.files).length, 29);
   assert.equal(
     assets.manifest.files["catalog.json"].sha256,
-    "f2358a8f96cdf28949d1b17f7c29c287201efb53c6b8ba709b4a27165206a36c"
+    "a08d7534019c1036221d9bcbcb3d1e7c817ca9e19afaa399b4eccc1f93f2bc76"
   );
   assert.equal(
     assets.manifest.files["envelope.json"].sha256,

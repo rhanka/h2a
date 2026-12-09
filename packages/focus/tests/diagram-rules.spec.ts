@@ -43,7 +43,11 @@ describe("decision dossier diagram rules", () => {
   });
 
   it("refuses the first diagram after a question or after two prose sections", () => {
-    const [intro, question, ...remaining] = accessibleDossierFixture.sections;
+    // The figure is removed here so the placement refusal is the only issue; otherwise the
+    // fixture's own opening diagram would also trip `diagram_placement` at index 2.
+    const [intro, question, ...remaining] = accessibleDossierFixture.sections.filter(
+      (section) => section.kind !== "diagram",
+    );
     for (const sections of [
       [intro, question, architecture, ...remaining],
       [intro, { ...intro, id: "second-intro", targetRef: "second-intro" }, architecture, question, ...remaining],
@@ -72,10 +76,12 @@ describe("decision dossier diagram rules", () => {
     };
     const placed = checkFocusArtifact({ ...accessibleDossierFixture, sections: [flow, ...accessibleDossierFixture.sections] });
     expect(placed.ok, JSON.stringify(placed)).toBe(true);
-    const misplaced = checkFocusArtifact({ ...accessibleDossierFixture, sections: [...accessibleDossierFixture.sections, flow] });
+    // Appended after a copy without its figure, so the only first diagram is the misplaced flow.
+    const figureless = accessibleDossierFixture.sections.filter((section) => section.kind !== "diagram");
+    const misplaced = checkFocusArtifact({ ...accessibleDossierFixture, sections: [...figureless, flow] });
     expect(misplaced).toMatchObject({
       ok: false,
-      issues: [{ path: `$.sections[${accessibleDossierFixture.sections.length}]`, code: "diagram_placement" }],
+      issues: [{ path: `$.sections[${figureless.length}]`, code: "diagram_placement" }],
     });
   });
 

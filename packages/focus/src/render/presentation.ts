@@ -1,9 +1,13 @@
 import type { FocusDocument, FocusNode } from "../model.js";
-import { assertFocusForPresentation, type ProseLengthOptions } from "../validation/index.js";
+import { assertFocusForPresentation, type ProseLengthOptions, type ValidationModeOptions } from "../validation/index.js";
 
 /** Validate before hooks, then keep each question and its choices together. */
-export const preparePresentation = (value: FocusDocument, proseLimits?: ProseLengthOptions): FocusDocument => {
-  const doc = assertFocusForPresentation(value, { proseLimits });
+export const preparePresentation = (
+  value: FocusDocument,
+  proseLimits?: ProseLengthOptions,
+  options?: ValidationModeOptions,
+): FocusDocument => {
+  const doc = assertFocusForPresentation(value, { proseLimits, mode: options?.mode });
   const optionSets = doc.sections.filter((section) => section.kind === "optionSet");
   const sections = doc.sections.flatMap<FocusNode>((section) => {
     if (section.kind === "optionSet") return [];

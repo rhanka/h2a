@@ -1464,11 +1464,12 @@ var checkSectionNode = (value, path, issues) => {
   }
   const kind = value["kind"];
   if (kind !== "prose" && kind !== "question" && kind !== "optionSet" && kind !== "outcome" && kind !== "amendmentTrace" && kind !== "diagram") {
+    const redirect = typeof kind === "string" && kind.trim().toLowerCase() === "table" ? '; a table is an annex block, not a section: use annexes[].blocks[] with kind "table" (schemaVersion: 2)' : "";
     issues.push(
       issue(
         `${path}.kind`,
         typeof kind === "undefined" ? "missing_field" : "unknown_node_kind",
-        `unknown section kind ${typeof kind === "string" ? `"${kind}"` : " discriminant"}`
+        `unknown section kind ${typeof kind === "string" ? `"${kind}"` : " discriminant"}${redirect}`
       )
     );
     return void 0;
@@ -1883,6 +1884,16 @@ var checkDecisionDossierDiagrams = (sections, issues) => {
     ));
   }
 };
+var MISSING_FIGURE_SECTION_MESSAGE = "A Focus decision dossier needs at least one figure; add a 'diagram' section or, in schemaVersion 2, an annex 'table' block under annexes[].blocks[] (rule P13).";
+var renderedTable = (block) => block.kind === "table" && block.columns.length > 0 && block.rows.length > 0;
+var isHistoryMode = (options) => options?.mode === "history";
+var checkDecisionDossierFigures = (doc, issues, options) => {
+  const diagramIndex = doc.sections.findIndex((section) => section.kind === "diagram");
+  if (diagramIndex !== -1) return;
+  if (isEvidenceDossier(doc) && doc.annexes.some((annex) => annex.blocks.some(renderedTable))) return;
+  if (isHistoryMode(options)) return;
+  issues.push(issue("$.sections", "missing_figure_section", MISSING_FIGURE_SECTION_MESSAGE));
+};
 var checkDiagramIntents = (sections, issues) => {
   sections.forEach((section, index) => {
     if (section.kind !== "diagram") return;
@@ -1890,9 +1901,10 @@ var checkDiagramIntents = (sections, issues) => {
     if (!intent.ok) issues.push(...intent.issues);
   });
 };
-var validateDocumentSemantics = (doc, kind) => {
+var validateDocumentSemantics = (doc, kind, options) => {
   const issues = [];
   if (kind === "decision") checkDecisionDossierDiagrams(doc.sections, issues);
+  if (kind === "decision") checkDecisionDossierFigures(doc, issues, options);
   checkDiagramIntents(doc.sections, issues);
   const seen = /* @__PURE__ */ new Map();
   const registerId = (id, path) => {
@@ -1991,22 +2003,22 @@ var validateDocumentSemantics = (doc, kind) => {
   }
   return issues;
 };
-var validateDecisionDossierSemantics = (doc) => validateDocumentSemantics(doc, "decision");
-var validateDocument = (value, kind) => {
+var validateDecisionDossierSemantics = (doc, options) => validateDocumentSemantics(doc, "decision", options);
+var validateDocument = (value, kind, options) => {
   const structural = validateDecisionDossierStructure(value);
   if (!structural.ok) return structural;
-  const semantic = validateDocumentSemantics(structural.value, kind);
+  const semantic = validateDocumentSemantics(structural.value, kind, options);
   if (semantic.length > 0) return { ok: false, issues: semantic };
   return structural;
 };
-var validateDecisionDossierDocument = (value) => validateDocument(value, "decision");
+var validateDecisionDossierDocument = (value, options) => validateDocument(value, "decision", options);
 var assertDecisionDossierDocument = (value) => {
   const result = validateDecisionDossierDocument(value);
   if (!result.ok) throw new DecisionDossierValidationError(result.issues);
   return result.value;
 };
 var validateDecisionDossierForPresentation = (value, options) => {
-  const result = validateDecisionDossierDocument(value);
+  const result = validateDecisionDossierDocument(value, options);
   if (!result.ok) return result;
   const issues = validateDecisionDossierReadability(result.value, options);
   return issues.length > 0 ? { ok: false, issues } : result;
@@ -2017,11 +2029,11 @@ var assertDecisionDossierForPresentation = (value, options) => {
   return result.value;
 };
 var REPORT_SCHEMA_ID = "urn:sentropic:focus:ReportDocument:1.0.0";
-var validateFocusDocument = (value) => {
-  if (!isRecord(value) || value.kind !== "report") return validateDecisionDossierDocument(value);
+var validateFocusDocument = (value, options) => {
+  if (!isRecord(value) || value.kind !== "report") return validateDecisionDossierDocument(value, options);
   if (value.schemaVersion !== 2) return { ok: false, issues: [issue("$.schemaVersion", "unsupported_version", "Reports require the evidence envelope schemaVersion: 2.")] };
   const { kind: _kind, ...base } = value;
-  const result = validateDocument(base, "report");
+  const result = validateDocument(base, "report", options);
   if (!result.ok) return result;
   const issues = [];
   result.value.sections.forEach((section, i) => {
@@ -2039,7 +2051,7 @@ var assertFocusDocument = (value) => {
   return result.value;
 };
 var validateFocusForPresentation = (value, options) => {
-  const result = validateFocusDocument(value);
+  const result = validateFocusDocument(value, options);
   if (!result.ok) return result;
   const issues = validateDecisionDossierReadability(result.value, options);
   return issues.length ? { ok: false, issues } : result;
@@ -2366,7 +2378,7 @@ function isAnchorableId(value) {
   return typeof value === "string" && value.length > 0 && value.length <= FOCUS_MAX_ANCHOR_LENGTH && !DISALLOWED_ANCHOR_CHARS_RE.test(value);
 }
 function checkFocusArtifact(input, options = {}) {
-  const structural = validateFocusDocument(input);
+  const structural = validateFocusDocument(input, { mode: options.mode });
   if (!structural.ok) return { ok: false, issues: structural.issues };
   const doc = structural.value;
   const issues = [];
@@ -2491,6 +2503,7 @@ export {
   DOSSIER_V2_2_SCHEMA_ID,
   DOSSIER_V2_SCHEMA_ID,
   DecisionDossierValidationError,
+  MISSING_FIGURE_SECTION_MESSAGE,
   PROSE_LIMITS,
   READABILITY_BUDGETS,
   READABILITY_LIMITS,

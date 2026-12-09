@@ -87,7 +87,7 @@ const renderAffordances = (affordances) => {
 };
 /** Render a decision-dossier document to a terminal string. */
 export const renderTerminal = (doc, opts = {}) => {
-    doc = preparePresentation(doc, opts.proseLimits);
+    doc = preparePresentation(doc, opts.proseLimits, { mode: opts.mode });
     const r = doc.readability;
     const width = opts.width ?? 72;
     const blocks = [

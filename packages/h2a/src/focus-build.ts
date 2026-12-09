@@ -176,38 +176,54 @@ export function buildFocusReleaseBundle(
   let canonicalDocumentDigest: string;
   let canonicalDocumentJson = '';
   let checkedBindingName = '';
-  if (includeArtifact) {
-    const checked = checkFocusArtifact(
-      input,
-      { previousManifest: options.previousManifest, readabilityOptions: { proseLimits: options.proseLimits } }
-    );
-    if (!checked.ok) {
-      const summary = checked.issues.map((i) => `${i.path} ${i.code}: ${i.message}`).join('; ');
-      const err = new Error(`invalid DecisionDossierDocument: ${summary}`);
-      (err as unknown as { issues: unknown }).issues = checked.issues;
+  try {
+    if (includeArtifact) {
+      const checked = checkFocusArtifact(
+        input,
+        { previousManifest: options.previousManifest, readabilityOptions: { proseLimits: options.proseLimits } }
+      );
+      if (!checked.ok) {
+        const summary = checked.issues.map((i) => `${i.path} ${i.code}: ${i.message}`).join('; ');
+        const err = new Error(`invalid DecisionDossierDocument: ${summary}`);
+        (err as unknown as { issues: unknown }).issues = checked.issues;
+        throw err;
+      }
+      inputDocument = checked.document;
+      canonicalDocumentDigest = checked.documentDigest;
+      canonicalDocumentJson = checked.canonicalJson;
+      checkedBindingName = checked.bindingName;
+    } else {
+      // Refuse closed-schema, R2/R5/R6 anchor, doc.ref and bindingName violations before interpreting
+      // diagram references, and compute the canonical documentDigest BEFORE any section enrichment.
+      // BLOCKED(FA-H1 step 4): enforcing the 1 048 576-byte ceiling inside buildFocusDossier contradicts
+      // frozen CI tests in .github/workflows/focus-dossier.yml:
+      //   - packages/h2a/focus-kit/test/evidence-browser.test.mjs:122 (8 122 984 bytes via evidence-harness.mjs:13)
+      //   - packages/h2a/focus-kit/test/evidence-performance-browser.test.mjs:19-32 (> 30 MB large corpus & 1 596 479-byte doubled corpus, SHA-256 frozen in fixtures/evidence-performance-policy.v1.json)
+      // Stopped here without deciding the design; checkFocusArtifact / h2a focus check / h2a_focus_check enforce 1 048 576 bytes by default.
+      const artifactChecked = assertFocusArtifact(input, { maxDocumentBytes: null, skipReadability: true });
+      inputDocument = artifactChecked.document;
+      canonicalDocumentDigest = artifactChecked.documentDigest;
+    }
+  } catch (error) {
+    // The shared validator owns `focus.figure-presence` and raises DecisionDossierValidationError,
+    // whose message wraps every issue. A caller of the build branches on the blocking rule as
+    // `code` + `message`, so a figure refusal is re-raised as that single rule, unwrapped.
+    const issues = (error as { issues?: readonly { code: string; message: string }[] }).issues;
+    const figure = issues?.find(issue => issue.code === 'missing_figure_section');
+    if (figure !== undefined) {
+      const err = new Error(figure.message);
+      (err as unknown as { code: string }).code = figure.code;
+      (err as unknown as { issues: unknown }).issues = issues;
       throw err;
     }
-    inputDocument = checked.document;
-    canonicalDocumentDigest = checked.documentDigest;
-    canonicalDocumentJson = checked.canonicalJson;
-    checkedBindingName = checked.bindingName;
-  } else {
-    // Refuse closed-schema, R2/R5/R6 anchor, doc.ref and bindingName violations before interpreting
-    // diagram references, and compute the canonical documentDigest BEFORE any section enrichment.
-    // BLOCKED(FA-H1 step 4): enforcing the 1 048 576-byte ceiling inside buildFocusDossier contradicts
-    // frozen CI tests in .github/workflows/focus-dossier.yml:
-    //   - packages/h2a/focus-kit/test/evidence-browser.test.mjs:122 (8 122 984 bytes via evidence-harness.mjs:13)
-    //   - packages/h2a/focus-kit/test/evidence-performance-browser.test.mjs:19-32 (> 30 MB large corpus & 1 596 479-byte doubled corpus, SHA-256 frozen in fixtures/evidence-performance-policy.v1.json)
-    // Stopped here without deciding the design; checkFocusArtifact / h2a focus check / h2a_focus_check enforce 1 048 576 bytes by default.
-    const artifactChecked = assertFocusArtifact(input, { maxDocumentBytes: null, skipReadability: true });
-    inputDocument = artifactChecked.document;
-    canonicalDocumentDigest = artifactChecked.documentDigest;
+    if (issues?.length) (error as unknown as { code: string }).code = issues[0]!.code;
+    throw error;
   }
 
   const diagramSections = inputDocument.sections.filter(section => section.kind === 'diagram');
-  if (!diagramSections.length && !('kind' in inputDocument && inputDocument.kind === 'report')) {
-    throw new Error('A Focus dossier needs a diagram; add a diagram section with a diagram-core scene');
-  }
+  // Contract invariant `focus.figure-presence` is enforced by the shared semantic validator
+  // (`packages/focus`), not here: the build, `h2a focus check` and the portable validator must
+  // agree on the same dossier, so the rule has exactly one home.
   const warnings: string[] = [];
   const diagrams: Record<string, FocusDiagramDrawing> = Object.create(null);
   const viewDiagrams: Record<string, FocusDiagramDerivedEntry> = Object.create(null);
