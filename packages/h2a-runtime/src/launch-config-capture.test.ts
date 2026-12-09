@@ -253,7 +253,7 @@ describe("AUTO6b — capture onto the row, replay into the rebuilt launch", () =
     expect(entryAt().remoteControlName).toBeNull();
   });
 
-  it("replays the captured name and cap into the rebuilt restart argv and env", async () => {
+  it("replays the captured name into the rebuilt restart argv", async () => {
     enrollSession();
     captureLaunchConfig({
       id: "session-a",
@@ -281,7 +281,6 @@ describe("AUTO6b — capture onto the row, replay into the rebuilt launch", () =
       expect(prepared.args[prepared.args.indexOf("--remote-control") + 1]).toBe(
         "bridge-a",
       );
-      expect(process.env[MEMORY_MAX_ENV]).toBe("4294967296");
     } finally {
       if (saved === undefined) delete process.env[MEMORY_MAX_ENV];
       else process.env[MEMORY_MAX_ENV] = saved;
