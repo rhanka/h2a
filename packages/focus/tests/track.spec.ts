@@ -136,11 +136,11 @@ describe("readDecisionDossier (real @sentropic/track/read binding)", () => {
   it("preserves legacy data but blocks its presentation until readability information exists", () => {
     expect(doc.title).toContain("Should focus bind");
     expect(doc.readability).toBeUndefined();
-    // The frozen log carries no figure, so the authoring gate stops there first.
-    expect(() => renderTerminal(doc)).toThrow(/missing_figure_section/);
-    // In `history` mode the figure absence is exempt, and the readability gate is what refuses: this
+    // The frozen log carries no illustration, so the authoring gate stops there first.
+    expect(() => renderTerminal(doc)).toThrow(/missing_illustration/);
+    // In `history` mode the illustration absence is exempt, and the readability gate is what refuses: this
     // is the assertion that proves the binding PROPAGATES `dossier.readability` (absent here) all the
-    // way to the gate, rather than being refused by the figure rule.
+    // way to the gate, rather than being refused by the illustration rule.
     for (const render of [
       (value: typeof doc) => renderTerminal(value, { mode: "history" }),
       (value: typeof doc) => renderMd(value, { mode: "history" }),
@@ -191,7 +191,7 @@ describe("readable Track projection", () => {
     expect(doc.readability).toEqual(dossier.readability);
     expect(doc.sections).toContainEqual(expect.objectContaining({ kind: "question", ...dossier.qa[0] }));
     // The projection presents a RECORDED decision: `.track` is append-only, so the fixture cannot
-    // gain the figure the authoring gate demands. Render it from the history side of the seal.
+    // gain the illustration the authoring gate demands. Render it from the history side of the seal.
     for (const render of [
       (value: typeof doc) => renderTerminal(value, { mode: "history" }),
       (value: typeof doc) => renderMd(value, { mode: "history" }),
