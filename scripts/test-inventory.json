@@ -64,6 +64,7 @@
   "packages/h2a-runtime/src/native-host-reuse.test.ts": [],
   "packages/h2a-runtime/src/native-host.test.ts": [],
   "packages/h2a-runtime/src/native-sidecar-readiness.test.ts": [],
+  "packages/h2a-runtime/src/native-terminal/account-switch.test.ts": [],
   "packages/h2a-runtime/src/native-terminal/client.test.ts": [],
   "packages/h2a-runtime/src/native-terminal/crash-safe-log.test.ts": [],
   "packages/h2a-runtime/src/native-terminal/crash-safety.functional.test.ts": [],
