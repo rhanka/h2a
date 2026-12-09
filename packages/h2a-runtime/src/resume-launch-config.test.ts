@@ -5,16 +5,17 @@ import {
   resumeLaunchConfigCaptureFailure,
 } from "./resume-launch-config.js";
 
+const CAPTURED_AT = "2026-01-01T00:00:00.000Z";
+
 describe("AUTO6d — the resume captures the decision it actually made", () => {
   it("records no name for a resume that carried no choice, keeping both absences verified", () => {
-    // The spawn gave this resume the default name and the shell's own cap; the
-    // capture states what was DECIDED (nothing stored), so the row's cap reads
-    // verified-absent instead of freezing the launching shell's environment.
+    // The spawn used the default name and the launching shell's cap: neither was
+    // decided here, so the row must not freeze either as a verified pin.
     expect(
       resumeLaunchConfigCapture({
         choice: undefined,
         chosenName: "session-a",
-        priorCapturedAt: "2026-01-01T00:00:00.000Z",
+        priorCapturedAt: CAPTURED_AT,
       }),
     ).toEqual({ optedOut: false });
   });
@@ -24,7 +25,7 @@ describe("AUTO6d — the resume captures the decision it actually made", () => {
       resumeLaunchConfigCapture({
         choice: { on: true, name: "bridge-b" },
         chosenName: "bridge-b",
-        priorCapturedAt: "2026-01-01T00:00:00.000Z",
+        priorCapturedAt: CAPTURED_AT,
       }),
     ).toEqual({ remoteControlName: "bridge-b", optedOut: false });
   });
@@ -44,7 +45,7 @@ describe("AUTO6d — the resume captures the decision it actually made", () => {
       resumeLaunchConfigCapture({
         choice: { on: false },
         chosenName: undefined,
-        priorCapturedAt: "2026-01-01T00:00:00.000Z",
+        priorCapturedAt: CAPTURED_AT,
       }),
     ).toEqual({ optedOut: true });
   });
