@@ -57,7 +57,7 @@ export class PaneWebjobSweeper {
     };
     this.#timer = setInterval(tick, PANE_WEBJOB_SWEEP_INTERVAL_MS);
     /* An idle pane is never a reason for the host process to stay alive. */
-    this.#timer.unref?.();
+    this.#timer.unref();
   }
 
   /** Stop the timer. `#inFlight` settles in its own `.finally`. */
