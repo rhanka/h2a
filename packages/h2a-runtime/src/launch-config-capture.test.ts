@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -250,6 +250,17 @@ describe("AUTO6b — capture onto the row, replay into the rebuilt launch", () =
       env: {},
       path: regPath,
     });
+    expect(entryAt().remoteControlName).toBeNull();
+  });
+
+  it("records no name for a stored row whose name could never be replayed", () => {
+    // A row written by hand (or by an older version) carries the name verbatim;
+    // the capture is where that unusable value becomes a recorded absence.
+    enrollSession();
+    const raw = JSON.parse(readFileSync(regPath, "utf8"));
+    raw.entries[0].remoteControlName = "-leading-dash";
+    writeFileSync(regPath, JSON.stringify(raw), "utf8");
+    captureLaunchConfig({ id: "session-a", env: {}, path: regPath });
     expect(entryAt().remoteControlName).toBeNull();
   });
 
