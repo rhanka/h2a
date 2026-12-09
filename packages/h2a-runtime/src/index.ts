@@ -282,6 +282,10 @@ import {
   matchLayoutGroupsByQuery,
   setLayoutGroupOpen,
 } from "./config.js";
+import {
+  resumeLaunchConfigCapture,
+  resumeLaunchConfigCaptureFailure,
+} from "./resume-launch-config.js";
 import { humanOutputText } from "./human-output.js";
 import { writePortfolioPin } from "./portfolio-pin-writer.js";
 import { resolvePinnedLaunchEntries } from "./resume-launch-options.js";
@@ -6843,23 +6847,23 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           // ARCH.md §1 L3.1: ONLY a successful explicit human named Resume rearms `auto`.
           rearmRestorePolicy: sessionClass === "human",
         });
-        // J1 — capture the name and the explicit cap this launch really used.
-        // A manual relaunch is also the upgrade path of a never-captured row:
-        // the capture records what was just spawned. Best-effort by design: a
-        // capture failure must never fail a launch that already started.
+        // J1 — capture what this resume DECIDED. A manual relaunch is also the
+        // upgrade path of a never-captured row. Best-effort by design: a capture
+        // failure must never fail a launch that already started — but it is
+        // reported, because that row is what a later restart replays from.
         try {
           captureLaunchConfig({
             id: resumeSlug,
-            // The capture is a gate, not a copy: a name that could never be
-            // replayed (an unusable pin, one starting with '-') is stored as an
-            // absence rather than as a verified pin every restart would replay.
-            ...(isRemoteControlName(remoteControlName) ? { remoteControlName } : {}),
+            ...resumeLaunchConfigCapture({
+              choice: remoteControlChoice,
+              chosenName: remoteControlName,
+              priorCapturedAt: registryEntry?.launchConfigCapturedAt,
+            }),
             env: process.env,
-            optedOut: remoteControlChoice?.on === false,
             path: resolveRegistryPath(),
           });
-        } catch {
-          // No capture recorded; the row keeps its previous tri-state.
+        } catch (error) {
+          resumeLaunchConfigCaptureFailure(resumeSlug, error);
         }
         process.stderr.write(
           `[h2a] resumed local session ${resumeSlug} (${profile} resume${entry.convId ? ` ${entry.convId}` : ""} in ${entry.cwd})\n`,
