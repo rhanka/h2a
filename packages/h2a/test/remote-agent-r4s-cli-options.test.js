@@ -101,6 +101,17 @@ function fixture() {
     runtimeDir,
     configDir: join(configHome, "sentropic", "h2a"),
     env: {
+      ...Object.fromEntries(
+        [
+          "H2A_TEST_STATE_ROOT",
+          "H2A_TEST_STATE_BARRIER",
+          "H2A_TEST_SANDBOX_NONCE",
+          "H2A_TEST_STATE_RECEIPT",
+          "H2A_TEST_OWNER_HOME",
+        ]
+          .filter(key => process.env[key] !== undefined)
+          .map(key => [key, process.env[key]])
+      ),
       PATH: process.env.PATH ?? "/usr/bin:/bin",
       HOME: home,
       TMPDIR: process.env.TMPDIR,
