@@ -5,6 +5,7 @@ import {
   DISPOSABLE_ALLOWLIST,
   MIN_CLOSED_AGE_MS,
   PROTECTED_IGNORED,
+  REAP_DISABLED_SENTINEL,
   type LaneFactsV1,
   type ReapLaneV1,
 } from "./wt-reap-types.js";
@@ -52,17 +53,28 @@ describe("reapEnabled (OFF by default, Q5 safeguard 1)", () => {
   });
 
   it("REAP-DISABLED file disables an otherwise enabled reap", () => {
-    expect(reapEnabled({ env: {}, files: { "REAP-DISABLED": true }, gate: true })).toEqual({
+    expect(reapEnabled({ env: {}, files: { [REAP_DISABLED_SENTINEL]: true }, gate: true })).toEqual({
       enabled: false,
       reason: "stop_sentinel",
     });
+  });
+
+  it("the sentinel name lives in 1a-i and is what reapEnabled keys on", () => {
+    expect(REAP_DISABLED_SENTINEL).toBe("REAP-DISABLED");
+    expect(reapEnabled({ env: {}, files: { [REAP_DISABLED_SENTINEL]: true }, gate: true })).toEqual({
+      enabled: false,
+      reason: "stop_sentinel",
+    });
+    expect(classifyLane(lane({}), facts({ stopSentinel: true })).detail).toBe(
+      REAP_DISABLED_SENTINEL,
+    );
   });
 
   it("REAP-DISABLED present on disk wins over an open gate", () => {
     const root = mkdtempSync(join(process.env.H2A_TEST_STATE_ROOT!, "wt-reap-core-sentinel-"));
     try {
       mkdirSync(join(root, "cfg"), { recursive: true });
-      writeFileSync(join(root, "cfg", "REAP-DISABLED"), "");
+      writeFileSync(join(root, "cfg", REAP_DISABLED_SENTINEL), "");
       expect(
         reapEnabled({ env: {}, files: {}, gate: true, configDir: join(root, "cfg") }),
       ).toEqual({ enabled: false, reason: "stop_sentinel" });
