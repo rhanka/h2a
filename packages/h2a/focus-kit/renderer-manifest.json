@@ -30,7 +30,7 @@
     "../../../scripts/build-focus-dossier.mjs": "89ba381a86e3d17946b7418be6f72d6ce1b6d693834e1c009a8c7add725605c9",
     "../../focus/schemas/decision-dossier-document.v1.schema.json": "ce666588e36f1387818f1be6a2dd0f9b1285d6c1f7a18b695228eea8e2df2a16",
     "../../focus/src/validation/index.ts": "52eafb9a9fc3e0a62d1c75341e6baaeb969e7f64c921665b17e45dc9436c5912",
-    "../../focus/src/validation/diagram-intent.ts": "0df324f9eeff34c4de5868d094d56ee7c3b8e86c2cbc5425569ad2a54384f35c",
+    "../../focus/src/validation/diagram-intent.ts": "2299d9c63fc0163086e48000d3feebe95bd56038aa3e09a68da3b752d03b1ec9",
     "../../focus/src/validation/readability.ts": "59e2ce44af621f4ba7b56e97251bba2d00eed8f3f748f23b7abf7e63b6a603ed",
     "../../focus/src/model.ts": "8d4309dbec42af5b5d2a0281d524bc0a1c81e489cb25101fdf8413552fbc5896",
     "../../focus/src/artifact/check.ts": "7385f0e451a4f716dbc7d7a8c94f75986e2f06a2d69aa2f643798fcebf4aa74d",
@@ -58,8 +58,8 @@
     "src/themes.js": "d11b2016ea27678bfa2a35986389c189147cc86a1bb99de41d3f454e79d50caf",
     "src/validator.js": "3b6f8fcffa0e72d0e530a09438cccb54325837e9bc9dbad8a66edd7c75c3f185"
   },
-  "html": "d563371aa15f83efd33085e2959513b5f9f10d5db320a6b91c9892a9fa719821",
-  "validator": "320072ac2194da54f56010bd7951a9edca3f31b140bc844b2dc7b8e4094b6920",
+  "html": "1da52dc6fae523e743f054d8aaf5a6a9c587091d7ac4224ca543a5a3604272b7",
+  "validator": "b36436c3dc1e198f18e9a3b0b82baa9ed4dfc5b0b969bf549f542d9c7c07fbbe",
   "diagramViews": "7a64d4707ff5ce04f0ed95bf1a45991b02fbc3106dcd5e21b2255f965410a6bc",
   "diagramRenderer": {
     "name": "@sentropic/design-system-elements",
