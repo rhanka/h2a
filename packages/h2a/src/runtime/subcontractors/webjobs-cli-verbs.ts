@@ -8,7 +8,12 @@
  */
 import { parseArgs } from "node:util";
 
-import type { ProcessIdentity, WebjobCode, WebjobMutation } from "@sentropic/h2a-runtime/subcontractors/webjobs";
+import { deriveWebjobSigner } from "@sentropic/h2a-runtime/subcontractors/webjobs-auth";
+import { foldWebjobs } from "@sentropic/h2a-runtime/subcontractors/webjobs";
+import type { ExternalJobRecord, ProcessIdentity, WebjobCode, WebjobMutation }
+  from "@sentropic/h2a-runtime/subcontractors/webjobs";
+
+import { createLocalStore } from "../local-files/store.js";
 
 export const VERBS = ["enqueue", "start", "heartbeat", "end", "list"] as const;
 export type Verb = (typeof VERBS)[number];
@@ -101,4 +106,33 @@ export function mutationFor(verb: Verb, values: Record<string, unknown>,
   const exitCode = num(values["exit-code"]);
   if (text(values.outcome) !== undefined) throw new Refusal(64, "an outcome is derived from the exit code");
   return { ...base, kind: "end", ...(exitCode === undefined ? {} : { exitCode }) };
+}
+
+/** `ExternalJobListResponseV1`: `conductorName` is resolved at read time from enrolment. */
+/** The read seam of `list`: what the fold needs, so this module owns no door state. */
+export interface ListBodyDeps { root: string; nowMs: number; bootId: string | undefined;
+  isAlive?: (proc: ProcessIdentity) => boolean }
+
+export function listBody(deps: ListBodyDeps, values: Record<string, unknown>) {
+  const folded = foldWebjobs(deps.root, { nowMs: deps.nowMs, bootId: deps.bootId,
+    ...(deps.isAlive === undefined ? {} : { isAlive: deps.isAlive }) });
+  const store = createLocalStore({ root: deps.root, initialize: false });
+  const names = new Map<string, string>();
+  for (const registered of store.listInstances()) {
+    for (const pem of store.listInstanceKeys(registered.instance)) {
+      names.set(deriveWebjobSigner(pem).agentUuid, registered.instance);
+    }
+  }
+  const row = (record: ExternalJobRecord) => ({ jobId: record.jobId, source: record.source,
+    conductorUuid: record.conductorUuid, conductorName: names.get(record.conductorUuid) ?? null,
+    reporterUuid: record.reporterUuid, queue: record.queue ?? null, model: record.model, label: record.label,
+    order: record.order ?? null, state: record.state, staleReason: record.staleReason ?? null,
+    exitCode: record.exitCode ?? null, enqueuedAt: record.enqueuedAt, startedAt: record.startedAt ?? null,
+    endedAt: record.endedAt ?? null, effectiveEndAt: record.effectiveEndAt ?? null, durationMs: record.durationMs });
+  /* `--conductor-uuid` and `--active` are query filters, never an isolation boundary (r2 §0). */
+  const conductorUuid = values["conductor-uuid"];
+  const jobs = [...folded.records.values()]
+    .filter(record => (values.active !== true || record.state === "queued" || record.state === "running") &&
+      (conductorUuid === undefined || record.conductorUuid === conductorUuid)).map(row);
+  return { ok: true, v: 1, generatedAt: new Date(deps.nowMs).toISOString(), jobs };
 }
