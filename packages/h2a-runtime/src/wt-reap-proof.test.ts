@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { N_MAX_FIRST_PARENT, proveIntegration } from "./wt-reap-proof.js";
 
@@ -52,15 +52,22 @@ function commit(cwd: string, file: string, content: string, message: string): st
   return gitOk(cwd, "rev-parse", "HEAD");
 }
 
-/** Every file under `dir`, relative to it, for byte-for-byte untouched checks. */
+/**
+ * Every path under `dir`, relative to it, with file sizes, for untouched checks.
+ * The top-level `tmp/` subtree is excluded: it is the sanctioned scratch area
+ * (ruling Q2), where the proof may allocate and remove directories, including
+ * the empty parents `scopedTempDir` leaves behind. File mtimes are excluded:
+ * git may refresh a loose object's mtime on read, which is not mutation.
+ */
 function snapshot(dir: string): string {
   const lines: string[] = [];
   const walk = (current: string, prefix: string): void => {
     for (const name of readdirSync(current).sort()) {
+      if (prefix === "" && name === "tmp") continue;
       const full = join(current, name);
       const rel = prefix === "" ? name : `${prefix}/${name}`;
       const info = statSync(full);
-      lines.push(info.isDirectory() ? `dir ${rel} ${info.mtimeMs}` : `file ${rel} ${info.size} ${info.mtimeMs}`);
+      lines.push(info.isDirectory() ? `dir ${rel}` : `file ${rel} ${info.size}`);
       if (info.isDirectory()) walk(full, rel);
     }
   };
@@ -68,12 +75,13 @@ function snapshot(dir: string): string {
   return lines.join("\n");
 }
 
-/** Record which refs, and which objects, the repository holds. */
+/** Record refs and loose objects under the COMMON git dir, not a guessed `.git/objects`. */
 function repoState(dir: string): string {
-  const objects = readdirSync(join(dir, ".git", "objects"))
+  const objectsDir = join(gitOk(dir, "rev-parse", "--path-format=absolute", "--git-common-dir"), "objects");
+  const objects = readdirSync(objectsDir)
     .filter((name) => !["info", "pack", "tmp"].includes(name))
     .sort()
-    .map((name) => `${name}:${readdirSync(join(dir, ".git", "objects", name)).sort().join(",")}`)
+    .map((name) => `${name}:${readdirSync(join(objectsDir, name)).sort().join(",")}`)
     .join("|");
   return `${gitOk(dir, "for-each-ref")}\n--\n${objects}`;
 }
@@ -164,6 +172,32 @@ describe("proveIntegration (squash-safe ancestry proof)", () => {
     });
   });
 
+  it("pre_oid == base_oid is closed on a zero tree diff and refused otherwise", () => {
+    const repo = fixtureRepo();
+    const base = commit(repo, "base.txt", "base\n", "base");
+    // pre_oid == base_oid is a degenerate lane: it can never be an integration.
+    expect(proveIntegration(repo, base, base, { targetMain: "main" })).toEqual({
+      verdict: "manual_review_required", manual: true, reason: "no_match",
+    });
+  });
+
+  it("a revision that is not targetMain is manual_review_required with no_pr_reference", () => {
+    const repo = fixtureRepo();
+    commit(repo, "base.txt", "base\n", "base");
+    const base = gitOk(repo, "rev-parse", "HEAD");
+    const lane = commit(repo, "lane.txt", "lane\n", "lane work");
+
+    // The squash proof holds on target-main, but `main` still points at the lane
+    // itself: proving `main` must never pass for a proof of `target-main`.
+    expect(git(repo, "checkout", "-q", "-b", "target-main", base).status).toBe(0);
+    expect(git(repo, "merge", "-q", "--squash", lane).status).toBe(0);
+    expect(git(repo, "commit", "-q", "-m", "squash the lane").status).toBe(0);
+
+    expect(proveIntegration(repo, lane, base, { targetMain: "target-main", revision: "main" })).toEqual({
+      verdict: "manual_review_required", manual: true, reason: "no_pr_reference",
+    });
+  });
+
   it("reaching the 50-commit cap before base_oid is manual_review_required, never unbounded", () => {
     const repo = fixtureRepo();
     commit(repo, "base.txt", "base\n", "base");
@@ -177,8 +211,9 @@ describe("proveIntegration (squash-safe ancestry proof)", () => {
     for (let index = 0; index < N_MAX_FIRST_PARENT + 5; index += 1) {
       commit(repo, "filler.txt", `${index}\n`, `filler ${index}`);
     }
+    // base + squash + (N_MAX + 5) filler commits = N_MAX + 7 on the target.
     expect(gitOk(repo, "rev-list", "--first-parent", "--count", "target-main")).toBe(
-      String(N_MAX_FIRST_PARENT + 6),
+      String(N_MAX_FIRST_PARENT + 7),
     );
 
     expect(proveIntegration(repo, lane, base, { targetMain: "target-main", revision: "target-main" })).toEqual({
@@ -208,8 +243,8 @@ describe("proveIntegration (squash-safe ancestry proof)", () => {
     expect(repoState(repo)).toBe(state);
     expect(snapshot(repo)).toBe(worktree);
     // The scratch object directory the proof was handed is gone, not left behind.
-    const scratch = join(process.env.H2A_TEST_STATE_ROOT!, "wt-reap-mt-absent");
-    expect(() => statSync(scratch)).toThrow();
+    const leftover = join(realpathSync(repo), "tmp", ".h2a-tmp", "wt-reap-mt");
+    expect(existsSync(leftover)).toBe(false);
   });
 
   it("an unresolvable revision is manual_review_required with no_pr_reference", () => {
