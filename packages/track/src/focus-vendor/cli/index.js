@@ -172,15 +172,21 @@ export const run = async (argv, deps = {}) => {
             baselineCommit: parsed.baselineCommit,
             decisionId: parsed.decisionId,
         }, new Date().toISOString());
+        // A recorded decision is presented as it was written: `.track` is append-only, so a sealed
+        // dossier that carries no figure can never acquire one. `mode: 'history'` exempts exactly that
+        // absence (architect ruling diagram-optional-history, option 1) while every other gate — and any
+        // invalid diagram actually present — still refuses.
+        const presentation = { mode: "history" };
         switch (parsed.format) {
             case "terminal":
-                out(renderTerminal(doc));
+                out(renderTerminal(doc, presentation));
                 break;
             case "md":
-                out(renderMd(doc));
+                out(renderMd(doc, presentation));
                 break;
             case "html":
                 out(renderHtml(doc, undefined, {
+                    ...presentation,
                     ...(themeCss !== undefined ? { themeCss } : {}),
                     ...(themeId !== undefined ? { themeId } : {}),
                 }));
@@ -189,9 +195,8 @@ export const run = async (argv, deps = {}) => {
                 // No renderer: validate through the SAME presentation gate (readability included) and
                 // serialize the validated document verbatim — v1 today, v2 the day a dossier carries
                 // embedded evidence (assertDecisionDossierForPresentation is the v1|v2 union validator).
-                // Stays `authoring` on purpose: the ruling names only the Track presentation path for the
-                // `history` exemption, so `h2a focus` keeps refusing a figureless dossier.
-                const validated = assertDecisionDossierForPresentation(doc);
+                // The JSON surface reads the same side of the seal as the three renderers above.
+                const validated = assertDecisionDossierForPresentation(doc, presentation);
                 out(`${JSON.stringify(validated, null, 2)}\n`);
                 break;
             }
