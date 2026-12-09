@@ -49,3 +49,18 @@ export function resumeLaunchConfigCaptureFailure(
 ): void {
   write(`[h2a] launch config not captured for ${slug}: ${(error as Error).message}\n`);
 }
+
+/**
+ * The environment a resume hands the capture. A resume imposes no memory cap of
+ * its own, so the launching shell's `H2A_NATIVE_SESSION_MEMORY_MAX` is not this
+ * launch's fact: recording it would make the shell's ceiling a verified capture
+ * every later restart and restore re-imposes. It is dropped here, and everything
+ * else passes through untouched.
+ */
+export function resumeLaunchConfigCaptureEnv(input: Parameters<typeof resumeLaunchConfigCapture>[0]): Readonly<{
+  remoteControlName?: string;
+  optedOut?: boolean;
+  env: Readonly<Record<string, string | undefined>>;
+}> {
+  return { ...resumeLaunchConfigCapture(input), env: {} };
+}
