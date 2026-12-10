@@ -867,6 +867,478 @@ function checkEvidence(value, legacy) {
   }
 }
 
+// node_modules/@noble/hashes/utils.js
+function isBytes(a) {
+  return a instanceof Uint8Array || ArrayBuffer.isView(a) && a.constructor.name === "Uint8Array";
+}
+function abytes(value, length, title = "") {
+  const bytes = isBytes(value);
+  const len = value?.length;
+  const needsLen = length !== void 0;
+  if (!bytes || needsLen && len !== length) {
+    const prefix = title && `"${title}" `;
+    const ofLen = needsLen ? ` of length ${length}` : "";
+    const got = bytes ? `length=${len}` : `type=${typeof value}`;
+    throw new Error(prefix + "expected Uint8Array" + ofLen + ", got " + got);
+  }
+  return value;
+}
+function aexists(instance, checkFinished = true) {
+  if (instance.destroyed)
+    throw new Error("Hash instance has been destroyed");
+  if (checkFinished && instance.finished)
+    throw new Error("Hash#digest() has already been called");
+}
+function aoutput(out, instance) {
+  abytes(out, void 0, "digestInto() output");
+  const min = instance.outputLen;
+  if (out.length < min) {
+    throw new Error('"digestInto() output" expected to be of length >=' + min);
+  }
+}
+function clean(...arrays) {
+  for (let i = 0; i < arrays.length; i++) {
+    arrays[i].fill(0);
+  }
+}
+function createView(arr) {
+  return new DataView(arr.buffer, arr.byteOffset, arr.byteLength);
+}
+function rotr(word, shift) {
+  return word << 32 - shift | word >>> shift;
+}
+var hasHexBuiltin = /* @__PURE__ */ (() => (
+  // @ts-ignore
+  typeof Uint8Array.from([]).toHex === "function" && typeof Uint8Array.fromHex === "function"
+))();
+var hexes = /* @__PURE__ */ Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"));
+function bytesToHex(bytes) {
+  abytes(bytes);
+  if (hasHexBuiltin)
+    return bytes.toHex();
+  let hex = "";
+  for (let i = 0; i < bytes.length; i++) {
+    hex += hexes[bytes[i]];
+  }
+  return hex;
+}
+function createHasher(hashCons, info = {}) {
+  const hashC = (msg, opts) => hashCons(opts).update(msg).digest();
+  const tmp = hashCons(void 0);
+  hashC.outputLen = tmp.outputLen;
+  hashC.blockLen = tmp.blockLen;
+  hashC.create = (opts) => hashCons(opts);
+  Object.assign(hashC, info);
+  return Object.freeze(hashC);
+}
+var oidNist = (suffix) => ({
+  oid: Uint8Array.from([6, 9, 96, 134, 72, 1, 101, 3, 4, 2, suffix])
+});
+
+// node_modules/@noble/hashes/_md.js
+function Chi(a, b, c) {
+  return a & b ^ ~a & c;
+}
+function Maj(a, b, c) {
+  return a & b ^ a & c ^ b & c;
+}
+var HashMD = class {
+  blockLen;
+  outputLen;
+  padOffset;
+  isLE;
+  // For partial updates less than block size
+  buffer;
+  view;
+  finished = false;
+  length = 0;
+  pos = 0;
+  destroyed = false;
+  constructor(blockLen, outputLen, padOffset, isLE) {
+    this.blockLen = blockLen;
+    this.outputLen = outputLen;
+    this.padOffset = padOffset;
+    this.isLE = isLE;
+    this.buffer = new Uint8Array(blockLen);
+    this.view = createView(this.buffer);
+  }
+  update(data) {
+    aexists(this);
+    abytes(data);
+    const { view, buffer, blockLen } = this;
+    const len = data.length;
+    for (let pos = 0; pos < len; ) {
+      const take = Math.min(blockLen - this.pos, len - pos);
+      if (take === blockLen) {
+        const dataView = createView(data);
+        for (; blockLen <= len - pos; pos += blockLen)
+          this.process(dataView, pos);
+        continue;
+      }
+      buffer.set(data.subarray(pos, pos + take), this.pos);
+      this.pos += take;
+      pos += take;
+      if (this.pos === blockLen) {
+        this.process(view, 0);
+        this.pos = 0;
+      }
+    }
+    this.length += data.length;
+    this.roundClean();
+    return this;
+  }
+  digestInto(out) {
+    aexists(this);
+    aoutput(out, this);
+    this.finished = true;
+    const { buffer, view, blockLen, isLE } = this;
+    let { pos } = this;
+    buffer[pos++] = 128;
+    clean(this.buffer.subarray(pos));
+    if (this.padOffset > blockLen - pos) {
+      this.process(view, 0);
+      pos = 0;
+    }
+    for (let i = pos; i < blockLen; i++)
+      buffer[i] = 0;
+    view.setBigUint64(blockLen - 8, BigInt(this.length * 8), isLE);
+    this.process(view, 0);
+    const oview = createView(out);
+    const len = this.outputLen;
+    if (len % 4)
+      throw new Error("_sha2: outputLen must be aligned to 32bit");
+    const outLen = len / 4;
+    const state = this.get();
+    if (outLen > state.length)
+      throw new Error("_sha2: outputLen bigger than state");
+    for (let i = 0; i < outLen; i++)
+      oview.setUint32(4 * i, state[i], isLE);
+  }
+  digest() {
+    const { buffer, outputLen } = this;
+    this.digestInto(buffer);
+    const res = buffer.slice(0, outputLen);
+    this.destroy();
+    return res;
+  }
+  _cloneInto(to) {
+    to ||= new this.constructor();
+    to.set(...this.get());
+    const { blockLen, buffer, length, finished, destroyed, pos } = this;
+    to.destroyed = destroyed;
+    to.finished = finished;
+    to.length = length;
+    to.pos = pos;
+    if (length % blockLen)
+      to.buffer.set(buffer);
+    return to;
+  }
+  clone() {
+    return this._cloneInto();
+  }
+};
+var SHA256_IV = /* @__PURE__ */ Uint32Array.from([
+  1779033703,
+  3144134277,
+  1013904242,
+  2773480762,
+  1359893119,
+  2600822924,
+  528734635,
+  1541459225
+]);
+
+// node_modules/@noble/hashes/sha2.js
+var SHA256_K = /* @__PURE__ */ Uint32Array.from([
+  1116352408,
+  1899447441,
+  3049323471,
+  3921009573,
+  961987163,
+  1508970993,
+  2453635748,
+  2870763221,
+  3624381080,
+  310598401,
+  607225278,
+  1426881987,
+  1925078388,
+  2162078206,
+  2614888103,
+  3248222580,
+  3835390401,
+  4022224774,
+  264347078,
+  604807628,
+  770255983,
+  1249150122,
+  1555081692,
+  1996064986,
+  2554220882,
+  2821834349,
+  2952996808,
+  3210313671,
+  3336571891,
+  3584528711,
+  113926993,
+  338241895,
+  666307205,
+  773529912,
+  1294757372,
+  1396182291,
+  1695183700,
+  1986661051,
+  2177026350,
+  2456956037,
+  2730485921,
+  2820302411,
+  3259730800,
+  3345764771,
+  3516065817,
+  3600352804,
+  4094571909,
+  275423344,
+  430227734,
+  506948616,
+  659060556,
+  883997877,
+  958139571,
+  1322822218,
+  1537002063,
+  1747873779,
+  1955562222,
+  2024104815,
+  2227730452,
+  2361852424,
+  2428436474,
+  2756734187,
+  3204031479,
+  3329325298
+]);
+var SHA256_W = /* @__PURE__ */ new Uint32Array(64);
+var SHA2_32B = class extends HashMD {
+  constructor(outputLen) {
+    super(64, outputLen, 8, false);
+  }
+  get() {
+    const { A, B, C, D, E, F, G, H } = this;
+    return [A, B, C, D, E, F, G, H];
+  }
+  // prettier-ignore
+  set(A, B, C, D, E, F, G, H) {
+    this.A = A | 0;
+    this.B = B | 0;
+    this.C = C | 0;
+    this.D = D | 0;
+    this.E = E | 0;
+    this.F = F | 0;
+    this.G = G | 0;
+    this.H = H | 0;
+  }
+  process(view, offset) {
+    for (let i = 0; i < 16; i++, offset += 4)
+      SHA256_W[i] = view.getUint32(offset, false);
+    for (let i = 16; i < 64; i++) {
+      const W15 = SHA256_W[i - 15];
+      const W2 = SHA256_W[i - 2];
+      const s0 = rotr(W15, 7) ^ rotr(W15, 18) ^ W15 >>> 3;
+      const s1 = rotr(W2, 17) ^ rotr(W2, 19) ^ W2 >>> 10;
+      SHA256_W[i] = s1 + SHA256_W[i - 7] + s0 + SHA256_W[i - 16] | 0;
+    }
+    let { A, B, C, D, E, F, G, H } = this;
+    for (let i = 0; i < 64; i++) {
+      const sigma1 = rotr(E, 6) ^ rotr(E, 11) ^ rotr(E, 25);
+      const T1 = H + sigma1 + Chi(E, F, G) + SHA256_K[i] + SHA256_W[i] | 0;
+      const sigma0 = rotr(A, 2) ^ rotr(A, 13) ^ rotr(A, 22);
+      const T2 = sigma0 + Maj(A, B, C) | 0;
+      H = G;
+      G = F;
+      F = E;
+      E = D + T1 | 0;
+      D = C;
+      C = B;
+      B = A;
+      A = T1 + T2 | 0;
+    }
+    A = A + this.A | 0;
+    B = B + this.B | 0;
+    C = C + this.C | 0;
+    D = D + this.D | 0;
+    E = E + this.E | 0;
+    F = F + this.F | 0;
+    G = G + this.G | 0;
+    H = H + this.H | 0;
+    this.set(A, B, C, D, E, F, G, H);
+  }
+  roundClean() {
+    clean(SHA256_W);
+  }
+  destroy() {
+    this.set(0, 0, 0, 0, 0, 0, 0, 0);
+    clean(this.buffer);
+  }
+};
+var _SHA256 = class extends SHA2_32B {
+  // We cannot use array here since array allows indexing by variable
+  // which means optimizer/compiler cannot use registers.
+  A = SHA256_IV[0] | 0;
+  B = SHA256_IV[1] | 0;
+  C = SHA256_IV[2] | 0;
+  D = SHA256_IV[3] | 0;
+  E = SHA256_IV[4] | 0;
+  F = SHA256_IV[5] | 0;
+  G = SHA256_IV[6] | 0;
+  H = SHA256_IV[7] | 0;
+  constructor() {
+    super(32);
+  }
+};
+var sha2562 = /* @__PURE__ */ createHasher(
+  () => new _SHA256(),
+  /* @__PURE__ */ oidNist(1)
+);
+
+// ../../focus/src/editing/digest.ts
+function canonicalJson(value) {
+  const ancestors = /* @__PURE__ */ new Set();
+  const string = (s) => {
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c >= 55296 && c <= 56319) {
+        const next = s.charCodeAt(++i);
+        if (!(next >= 56320 && next <= 57343)) throw new Error("Non-I-JSON surrogate");
+      } else if (c >= 56320 && c <= 57343) throw new Error("Non-I-JSON surrogate");
+    }
+    return JSON.stringify(s);
+  };
+  const encode = (v) => {
+    if (v === null) return "null";
+    if (typeof v === "string") return string(v);
+    if (typeof v === "boolean") return String(v);
+    if (typeof v === "number" && Number.isFinite(v)) return JSON.stringify(v);
+    if (typeof v !== "object" || ancestors.has(v)) throw new Error("Expected acyclic JSON value");
+    ancestors.add(v);
+    let result;
+    if (Array.isArray(v)) {
+      if (Object.keys(v).length !== v.length) throw new Error("Expected dense JSON array");
+      result = `[${v.map(encode).join(",")}]`;
+    } else {
+      if (Object.getPrototypeOf(v) !== Object.prototype && Object.getPrototypeOf(v) !== null) throw new Error("Expected JSON object");
+      result = `{${Object.keys(v).sort().map((k) => `${string(k)}:${encode(v[k])}`).join(",")}}`;
+    }
+    ancestors.delete(v);
+    return result;
+  };
+  return encode(value);
+}
+
+// ../../focus/src/validation/diagram-intent.ts
+var DIAGRAM_INTENT_NAMESPACE = "sentropic:diagram-intent";
+var DIAGRAM_INTENT_CONTRACT = "engram-diagram-intents-1";
+var REPO_KEY_RE = /^[a-z0-9._-]+(?:\/[a-z0-9._-]+)?$/;
+var PAYLOAD_KEYS = /* @__PURE__ */ new Set(["contract", "purpose", "justification", "subjectRepos"]);
+var DIAGRAM_INTENTS = {
+  "architecture-components": { kind: "architecture", viewKind: "component", allowedProfiles: ["archi@2", "generic@2"] },
+  "architecture-mixed-erd": { kind: "architecture", viewKind: "component", allowedProfiles: ["archi@2", "erd@1", "archi2-erd-bridge@1", "generic@2"] },
+  "architecture-deployment": { kind: "architecture", viewKind: "deployment", allowedProfiles: ["archi@2", "generic@2"] },
+  "process-flow": { kind: "non-architecture", viewKind: null, allowedProfiles: ["process@1", "bpmn@2"] },
+  "actor-sequence": { kind: "non-architecture", viewKind: null, allowedProfiles: ["sequence@1"] },
+  "state-lifecycle": { kind: "non-architecture", viewKind: null, allowedProfiles: ["state@1"] },
+  "data-model": { kind: "non-architecture", viewKind: null, allowedProfiles: ["erd@1"] },
+  "data-pipeline": { kind: "non-architecture", viewKind: null, allowedProfiles: ["dataflow@1"] }
+};
+var isObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var fail2 = (path, message) => ({ ok: false, issues: [{ path, code: "archi_intent_invalid", message }] });
+var passEmpty = { ok: true, intent: null, viewKind: null, isArchitecture: false };
+var fnv1a64Hex = (input) => {
+  let h = 0xcbf29ce484222325n;
+  for (const b of new TextEncoder().encode(input)) h = (h ^ BigInt(b)) * 0x100000001b3n & 0xffffffffffffffffn;
+  return `fnv1a64:${h.toString(16).padStart(16, "0")}`;
+};
+var recordBags = (scene) => [scene.entities, scene.relations, scene.ports];
+var hasDisallowedSceneProfile = (scene, allowed) => {
+  const refs = Array.isArray(scene.profileRefs) ? scene.profileRefs : [];
+  if (refs.length === 0 || refs.some((p) => typeof p !== "string" || !allowed.includes(p))) return true;
+  return recordBags(scene).some((bag) => isObj(bag) && Object.values(bag).some((r) => !isObj(r) || typeof r.profile !== "string" || !allowed.includes(r.profile)));
+};
+var hasArchi2Records = (section) => isObj(section.scene) && (Array.isArray(section.scene.profileRefs) && section.scene.profileRefs.includes("archi@2") || recordBags(section.scene).some((bag) => isObj(bag) && Object.values(bag).some((r) => isObj(r) && r.profile === "archi@2")));
+var FOCUS_STATE1_NAMED_PSEUDO_STATE = "FOCUS_STATE1_NAMED_PSEUDO_STATE";
+var PSEUDO_STATE_KINDS = ["initial", "final"];
+var attributeText = (attribute) => {
+  if (!isObj(attribute)) return void 0;
+  const value = attribute.value;
+  return typeof value === "string" ? value : void 0;
+};
+var validateState1NamedPseudoStates = (section, path) => {
+  if (!isObj(section.scene) || !isObj(section.scene.entities)) return [];
+  const refs = Array.isArray(section.scene.profileRefs) ? section.scene.profileRefs : [];
+  const entityProfiles = isObj(section.scene.entities) ? Object.values(section.scene.entities).map((entity) => isObj(entity) ? entity.profile : void 0) : [];
+  if (!refs.includes("state@1") && !entityProfiles.includes("state@1")) return [];
+  const issues = [];
+  for (const [entityId, entity] of Object.entries(section.scene.entities)) {
+    if (!isObj(entity) || entity.profile !== "state@1") continue;
+    const attributes = isObj(entity.attributes) ? entity.attributes : {};
+    const kind = attributeText(attributes.kind);
+    if (kind === void 0 || !PSEUDO_STATE_KINDS.includes(kind)) continue;
+    const id = typeof entity.id === "string" ? entity.id : entityId;
+    for (const field of ["name", "label"]) {
+      const authored = attributeText(attributes[field])?.trim();
+      if (authored === void 0 || authored.length === 0) continue;
+      issues.push({
+        path,
+        code: FOCUS_STATE1_NAMED_PSEUDO_STATE,
+        message: `state@1 entity "${id}" of kind "${kind}" cannot carry name/label "${authored}": initial and final pseudo-states render as unlabeled dots. Model "${authored}" as a regular state connected to an unlabeled "${kind}" pseudo-state.`
+      });
+    }
+  }
+  return issues;
+};
+var validateDiagramIntent = (section, path, options = {}) => {
+  const req = options.requireIntent ?? true;
+  let raw = null;
+  let intentPath = `${path}.scene.extensions`;
+  if (section.scene !== void 0) {
+    const matches = (Array.isArray(section.scene.extensions) ? section.scene.extensions : []).filter((e) => isObj(e) && e.namespace === DIAGRAM_INTENT_NAMESPACE);
+    if (matches.length > 1) return fail2(intentPath, "Duplicate sentropic:diagram-intent extension.");
+    if (matches.length === 0) return req ? fail2(intentPath, "Missing sentropic:diagram-intent@1 extension.") : passEmpty;
+    const ext = matches[0];
+    if (ext.schemaVersion !== "1" || !isObj(ext.scope) || Object.keys(ext.scope).length !== 1 || ext.scope.kind !== "document" || typeof ext.source !== "string" || typeof ext.contentHash !== "string") return fail2(intentPath, "Invalid sentropic:diagram-intent@1 envelope.");
+    if (fnv1a64Hex(ext.source) !== ext.contentHash) return fail2(intentPath, "sentropic:diagram-intent@1 contentHash mismatch.");
+    raw = ext.source;
+  } else if (section.syntax === "mermaid" && typeof section.source === "string") {
+    intentPath = `${path}.source`;
+    const m = (section.source.split(/\r?\n/, 1)[0] ?? "").match(/^%%\s*sentropic:diagram-intent\s+(.+)$/);
+    if (!m) return req ? fail2(intentPath, "Missing sentropic:diagram-intent header comment on line 1.") : passEmpty;
+    raw = m[1].trim();
+  } else return req ? fail2(path, "Missing sentropic:diagram-intent@1 declaration.") : passEmpty;
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+    if (canonicalJson(parsed) !== raw) return fail2(intentPath, "sentropic:diagram-intent@1 source is not RFC 8785 JCS canonical.");
+  } catch {
+    return fail2(intentPath, "sentropic:diagram-intent@1 source is not valid JCS JSON.");
+  }
+  if (!isObj(parsed) || Object.keys(parsed).some((k) => !PAYLOAD_KEYS.has(k))) return fail2(intentPath, "Invalid sentropic:diagram-intent@1 payload keys.");
+  const { contract, purpose, justification, subjectRepos } = parsed;
+  if (contract !== DIAGRAM_INTENT_CONTRACT || typeof purpose !== "string" || !Object.hasOwn(DIAGRAM_INTENTS, purpose)) return fail2(intentPath, "Unknown diagram intent contract or purpose.");
+  if (typeof justification !== "string" || justification.normalize("NFC") !== justification || justification.trim().length < 10 || justification.trim().length > 200) return fail2(intentPath, "Diagram intent justification must be 10..200 NFC chars.");
+  if (subjectRepos !== void 0 && (!Array.isArray(subjectRepos) || subjectRepos.some((r) => typeof r !== "string" || r.normalize("NFC") !== r || r.length > 80 || !REPO_KEY_RE.test(r)))) return fail2(intentPath, "Invalid subjectRepos in diagram intent.");
+  const spec = DIAGRAM_INTENTS[purpose];
+  if (spec.kind === "architecture") {
+    if (!isObj(section.scene)) return fail2(path, `Architecture intent "${purpose}" requires an embedded archi@2 scene.`);
+    const refs = Array.isArray(section.scene.profileRefs) ? section.scene.profileRefs : [];
+    const hasArchiEntity = isObj(section.scene.entities) && Object.values(section.scene.entities).some((r) => isObj(r) && r.profile === "archi@2");
+    if (!refs.includes("archi@2") || !hasArchiEntity || hasDisallowedSceneProfile(section.scene, spec.allowedProfiles)) {
+      return fail2(`${path}.scene`, `Architecture intent "${purpose}" requires archi@2 and forbids disallowed profiles.`);
+    }
+  } else if (isObj(section.scene)) {
+    if (hasDisallowedSceneProfile(section.scene, spec.allowedProfiles) || hasArchi2Records(section)) {
+      return fail2(`${path}.scene`, `Non-architecture intent "${purpose}" forbids disallowed profiles and archi@2 records.`);
+    }
+  }
+  return { ok: true, intent: parsed, viewKind: spec.viewKind, isArchitecture: spec.kind === "architecture" };
+};
+
 // ../../focus/src/validation/index.ts
 var DOSSIER_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:1.0.0";
 var DOSSIER_SCHEMA_VERSION = "1.0.0";
@@ -1023,11 +1495,12 @@ var checkSectionNode = (value, path, issues) => {
   }
   const kind = value["kind"];
   if (kind !== "prose" && kind !== "question" && kind !== "optionSet" && kind !== "outcome" && kind !== "amendmentTrace" && kind !== "diagram") {
+    const redirect = typeof kind === "string" && kind.trim().toLowerCase() === "table" ? '; a table is an annex block, not a section: use annexes[].blocks[] with kind "table" (schemaVersion: 2)' : "";
     issues.push(
       issue(
         `${path}.kind`,
         typeof kind === "undefined" ? "missing_field" : "unknown_node_kind",
-        `unknown section kind ${typeof kind === "string" ? `"${kind}"` : " discriminant"}`
+        `unknown section kind ${typeof kind === "string" ? `"${kind}"` : " discriminant"}${redirect}`
       )
     );
     return void 0;
@@ -1431,23 +1904,6 @@ var validateDecisionDossierStructure = (value) => {
   }
   return validateLegacyStructure(value);
 };
-var isArchitectureProfile = (profile) => profile === "archimate@2" || profile === "generic@2";
-var resolveDiagramProfiles = (section) => {
-  if (section.scene !== void 0) {
-    const { profileRefs, entities } = section.scene;
-    if (!Array.isArray(profileRefs)) return null;
-    return { profileRefs, entities: isRecord(entities) ? entities : {} };
-  }
-  if (section.syntax !== "mermaid" || typeof section.source !== "string") return null;
-  if (section.source.startsWith("ecosystem:")) {
-    return { profileRefs: ["generic@1"], entities: {} };
-  }
-  return isMermaidFlowchart(section.source) ? { profileRefs: ["process@1"], entities: {} } : null;
-};
-var isMermaidFlowchart = (source) => {
-  const header = source.trim().split(/\r?\n/).map((line) => line.trim()).find((line) => line && !line.startsWith("%%")) ?? "";
-  return /^flowchart (?:LR|TB|TD)$/.test(header);
-};
 var checkDecisionDossierDiagrams = (sections, issues) => {
   const firstDiagram = sections.findIndex((section) => section.kind === "diagram");
   if (firstDiagram === -1) return;
@@ -1458,31 +1914,36 @@ var checkDecisionDossierDiagrams = (sections, issues) => {
       "Place the first diagram before the first question, either as the first section or immediately after a single opening prose section."
     ));
   }
-  let firstWorkflow = -1;
-  let hasArchitecture = false;
+};
+var MISSING_FIGURE_SECTION_MESSAGE = "A Focus decision dossier needs at least one figure; add a 'diagram' section or, in schemaVersion 2, an annex 'table' block under annexes[].blocks[] (rule P13).";
+var renderedTable = (block) => block.kind === "table" && block.columns.length > 0 && block.rows.length > 0;
+var isHistoryMode = (options) => options?.mode === "history";
+var checkDecisionDossierFigures = (doc, issues, options) => {
+  const diagramIndex = doc.sections.findIndex((section) => section.kind === "diagram");
+  if (diagramIndex !== -1) return;
+  if (isEvidenceDossier(doc) && doc.annexes.some((annex) => annex.blocks.some(renderedTable))) return;
+  if (isHistoryMode(options)) return;
+  issues.push(issue("$.sections", "missing_figure_section", MISSING_FIGURE_SECTION_MESSAGE));
+};
+var checkDiagramIntents = (sections, issues) => {
   sections.forEach((section, index) => {
     if (section.kind !== "diagram") return;
-    const resolved = resolveDiagramProfiles(section);
-    if (resolved === null) return;
-    const { profileRefs, entities } = resolved;
-    if (firstWorkflow === -1 && profileRefs.includes("process@1")) firstWorkflow = index;
-    if (Object.values(entities).some(
-      (entity) => isRecord(entity) && isArchitectureProfile(entity.profile) && profileRefs.includes(entity.profile)
-    )) {
-      hasArchitecture = true;
-    }
+    const intent = validateDiagramIntent(section, `$.sections[${index}]`, { requireIntent: hasArchi2Records(section) });
+    if (!intent.ok) issues.push(...intent.issues);
   });
-  if (firstWorkflow !== -1 && !hasArchitecture) {
-    issues.push(issue(
-      `$.sections[${firstWorkflow}].scene.profileRefs`,
-      "diagram_architecture_required",
-      "Add a component, architecture or deployment diagram using archimate@2 or generic@2. Use process@1 for supplementary workflows."
-    ));
-  }
 };
-var validateDocumentSemantics = (doc, kind) => {
+var checkState1PseudoStates = (sections, issues) => {
+  sections.forEach((section, index) => {
+    if (section.kind !== "diagram") return;
+    issues.push(...validateState1NamedPseudoStates(section, `$.sections[${index}]`));
+  });
+};
+var validateDocumentSemantics = (doc, kind, options) => {
   const issues = [];
   if (kind === "decision") checkDecisionDossierDiagrams(doc.sections, issues);
+  if (kind === "decision") checkDecisionDossierFigures(doc, issues, options);
+  checkDiagramIntents(doc.sections, issues);
+  checkState1PseudoStates(doc.sections, issues);
   const seen = /* @__PURE__ */ new Map();
   const registerId = (id, path) => {
     const first = seen.get(id);
@@ -1580,22 +2041,22 @@ var validateDocumentSemantics = (doc, kind) => {
   }
   return issues;
 };
-var validateDecisionDossierSemantics = (doc) => validateDocumentSemantics(doc, "decision");
-var validateDocument = (value, kind) => {
+var validateDecisionDossierSemantics = (doc, options) => validateDocumentSemantics(doc, "decision", options);
+var validateDocument = (value, kind, options) => {
   const structural = validateDecisionDossierStructure(value);
   if (!structural.ok) return structural;
-  const semantic = validateDocumentSemantics(structural.value, kind);
+  const semantic = validateDocumentSemantics(structural.value, kind, options);
   if (semantic.length > 0) return { ok: false, issues: semantic };
   return structural;
 };
-var validateDecisionDossierDocument = (value) => validateDocument(value, "decision");
+var validateDecisionDossierDocument = (value, options) => validateDocument(value, "decision", options);
 var assertDecisionDossierDocument = (value) => {
   const result = validateDecisionDossierDocument(value);
   if (!result.ok) throw new DecisionDossierValidationError(result.issues);
   return result.value;
 };
 var validateDecisionDossierForPresentation = (value, options) => {
-  const result = validateDecisionDossierDocument(value);
+  const result = validateDecisionDossierDocument(value, options);
   if (!result.ok) return result;
   const issues = validateDecisionDossierReadability(result.value, options);
   return issues.length > 0 ? { ok: false, issues } : result;
@@ -1606,11 +2067,11 @@ var assertDecisionDossierForPresentation = (value, options) => {
   return result.value;
 };
 var REPORT_SCHEMA_ID = "urn:sentropic:focus:ReportDocument:1.0.0";
-var validateFocusDocument = (value) => {
-  if (!isRecord(value) || value.kind !== "report") return validateDecisionDossierDocument(value);
+var validateFocusDocument = (value, options) => {
+  if (!isRecord(value) || value.kind !== "report") return validateDecisionDossierDocument(value, options);
   if (value.schemaVersion !== 2) return { ok: false, issues: [issue("$.schemaVersion", "unsupported_version", "Reports require the evidence envelope schemaVersion: 2.")] };
   const { kind: _kind, ...base } = value;
-  const result = validateDocument(base, "report");
+  const result = validateDocument(base, "report", options);
   if (!result.ok) return result;
   const issues = [];
   result.value.sections.forEach((section, i) => {
@@ -1628,7 +2089,7 @@ var assertFocusDocument = (value) => {
   return result.value;
 };
 var validateFocusForPresentation = (value, options) => {
-  const result = validateFocusDocument(value);
+  const result = validateFocusDocument(value, options);
   if (!result.ok) return result;
   const issues = validateDecisionDossierReadability(result.value, options);
   return issues.length ? { ok: false, issues } : result;
@@ -1638,371 +2099,6 @@ var assertFocusForPresentation = (value, options) => {
   if (!result.ok) throw new DecisionDossierValidationError(result.issues);
   return result.value;
 };
-
-// node_modules/@noble/hashes/utils.js
-function isBytes(a) {
-  return a instanceof Uint8Array || ArrayBuffer.isView(a) && a.constructor.name === "Uint8Array";
-}
-function abytes(value, length, title = "") {
-  const bytes = isBytes(value);
-  const len = value?.length;
-  const needsLen = length !== void 0;
-  if (!bytes || needsLen && len !== length) {
-    const prefix = title && `"${title}" `;
-    const ofLen = needsLen ? ` of length ${length}` : "";
-    const got = bytes ? `length=${len}` : `type=${typeof value}`;
-    throw new Error(prefix + "expected Uint8Array" + ofLen + ", got " + got);
-  }
-  return value;
-}
-function aexists(instance, checkFinished = true) {
-  if (instance.destroyed)
-    throw new Error("Hash instance has been destroyed");
-  if (checkFinished && instance.finished)
-    throw new Error("Hash#digest() has already been called");
-}
-function aoutput(out, instance) {
-  abytes(out, void 0, "digestInto() output");
-  const min = instance.outputLen;
-  if (out.length < min) {
-    throw new Error('"digestInto() output" expected to be of length >=' + min);
-  }
-}
-function clean(...arrays) {
-  for (let i = 0; i < arrays.length; i++) {
-    arrays[i].fill(0);
-  }
-}
-function createView(arr) {
-  return new DataView(arr.buffer, arr.byteOffset, arr.byteLength);
-}
-function rotr(word, shift) {
-  return word << 32 - shift | word >>> shift;
-}
-var hasHexBuiltin = /* @__PURE__ */ (() => (
-  // @ts-ignore
-  typeof Uint8Array.from([]).toHex === "function" && typeof Uint8Array.fromHex === "function"
-))();
-var hexes = /* @__PURE__ */ Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"));
-function bytesToHex(bytes) {
-  abytes(bytes);
-  if (hasHexBuiltin)
-    return bytes.toHex();
-  let hex = "";
-  for (let i = 0; i < bytes.length; i++) {
-    hex += hexes[bytes[i]];
-  }
-  return hex;
-}
-function createHasher(hashCons, info = {}) {
-  const hashC = (msg, opts) => hashCons(opts).update(msg).digest();
-  const tmp = hashCons(void 0);
-  hashC.outputLen = tmp.outputLen;
-  hashC.blockLen = tmp.blockLen;
-  hashC.create = (opts) => hashCons(opts);
-  Object.assign(hashC, info);
-  return Object.freeze(hashC);
-}
-var oidNist = (suffix) => ({
-  oid: Uint8Array.from([6, 9, 96, 134, 72, 1, 101, 3, 4, 2, suffix])
-});
-
-// node_modules/@noble/hashes/_md.js
-function Chi(a, b, c) {
-  return a & b ^ ~a & c;
-}
-function Maj(a, b, c) {
-  return a & b ^ a & c ^ b & c;
-}
-var HashMD = class {
-  blockLen;
-  outputLen;
-  padOffset;
-  isLE;
-  // For partial updates less than block size
-  buffer;
-  view;
-  finished = false;
-  length = 0;
-  pos = 0;
-  destroyed = false;
-  constructor(blockLen, outputLen, padOffset, isLE) {
-    this.blockLen = blockLen;
-    this.outputLen = outputLen;
-    this.padOffset = padOffset;
-    this.isLE = isLE;
-    this.buffer = new Uint8Array(blockLen);
-    this.view = createView(this.buffer);
-  }
-  update(data) {
-    aexists(this);
-    abytes(data);
-    const { view, buffer, blockLen } = this;
-    const len = data.length;
-    for (let pos = 0; pos < len; ) {
-      const take = Math.min(blockLen - this.pos, len - pos);
-      if (take === blockLen) {
-        const dataView = createView(data);
-        for (; blockLen <= len - pos; pos += blockLen)
-          this.process(dataView, pos);
-        continue;
-      }
-      buffer.set(data.subarray(pos, pos + take), this.pos);
-      this.pos += take;
-      pos += take;
-      if (this.pos === blockLen) {
-        this.process(view, 0);
-        this.pos = 0;
-      }
-    }
-    this.length += data.length;
-    this.roundClean();
-    return this;
-  }
-  digestInto(out) {
-    aexists(this);
-    aoutput(out, this);
-    this.finished = true;
-    const { buffer, view, blockLen, isLE } = this;
-    let { pos } = this;
-    buffer[pos++] = 128;
-    clean(this.buffer.subarray(pos));
-    if (this.padOffset > blockLen - pos) {
-      this.process(view, 0);
-      pos = 0;
-    }
-    for (let i = pos; i < blockLen; i++)
-      buffer[i] = 0;
-    view.setBigUint64(blockLen - 8, BigInt(this.length * 8), isLE);
-    this.process(view, 0);
-    const oview = createView(out);
-    const len = this.outputLen;
-    if (len % 4)
-      throw new Error("_sha2: outputLen must be aligned to 32bit");
-    const outLen = len / 4;
-    const state = this.get();
-    if (outLen > state.length)
-      throw new Error("_sha2: outputLen bigger than state");
-    for (let i = 0; i < outLen; i++)
-      oview.setUint32(4 * i, state[i], isLE);
-  }
-  digest() {
-    const { buffer, outputLen } = this;
-    this.digestInto(buffer);
-    const res = buffer.slice(0, outputLen);
-    this.destroy();
-    return res;
-  }
-  _cloneInto(to) {
-    to ||= new this.constructor();
-    to.set(...this.get());
-    const { blockLen, buffer, length, finished, destroyed, pos } = this;
-    to.destroyed = destroyed;
-    to.finished = finished;
-    to.length = length;
-    to.pos = pos;
-    if (length % blockLen)
-      to.buffer.set(buffer);
-    return to;
-  }
-  clone() {
-    return this._cloneInto();
-  }
-};
-var SHA256_IV = /* @__PURE__ */ Uint32Array.from([
-  1779033703,
-  3144134277,
-  1013904242,
-  2773480762,
-  1359893119,
-  2600822924,
-  528734635,
-  1541459225
-]);
-
-// node_modules/@noble/hashes/sha2.js
-var SHA256_K = /* @__PURE__ */ Uint32Array.from([
-  1116352408,
-  1899447441,
-  3049323471,
-  3921009573,
-  961987163,
-  1508970993,
-  2453635748,
-  2870763221,
-  3624381080,
-  310598401,
-  607225278,
-  1426881987,
-  1925078388,
-  2162078206,
-  2614888103,
-  3248222580,
-  3835390401,
-  4022224774,
-  264347078,
-  604807628,
-  770255983,
-  1249150122,
-  1555081692,
-  1996064986,
-  2554220882,
-  2821834349,
-  2952996808,
-  3210313671,
-  3336571891,
-  3584528711,
-  113926993,
-  338241895,
-  666307205,
-  773529912,
-  1294757372,
-  1396182291,
-  1695183700,
-  1986661051,
-  2177026350,
-  2456956037,
-  2730485921,
-  2820302411,
-  3259730800,
-  3345764771,
-  3516065817,
-  3600352804,
-  4094571909,
-  275423344,
-  430227734,
-  506948616,
-  659060556,
-  883997877,
-  958139571,
-  1322822218,
-  1537002063,
-  1747873779,
-  1955562222,
-  2024104815,
-  2227730452,
-  2361852424,
-  2428436474,
-  2756734187,
-  3204031479,
-  3329325298
-]);
-var SHA256_W = /* @__PURE__ */ new Uint32Array(64);
-var SHA2_32B = class extends HashMD {
-  constructor(outputLen) {
-    super(64, outputLen, 8, false);
-  }
-  get() {
-    const { A, B, C, D, E, F, G, H } = this;
-    return [A, B, C, D, E, F, G, H];
-  }
-  // prettier-ignore
-  set(A, B, C, D, E, F, G, H) {
-    this.A = A | 0;
-    this.B = B | 0;
-    this.C = C | 0;
-    this.D = D | 0;
-    this.E = E | 0;
-    this.F = F | 0;
-    this.G = G | 0;
-    this.H = H | 0;
-  }
-  process(view, offset) {
-    for (let i = 0; i < 16; i++, offset += 4)
-      SHA256_W[i] = view.getUint32(offset, false);
-    for (let i = 16; i < 64; i++) {
-      const W15 = SHA256_W[i - 15];
-      const W2 = SHA256_W[i - 2];
-      const s0 = rotr(W15, 7) ^ rotr(W15, 18) ^ W15 >>> 3;
-      const s1 = rotr(W2, 17) ^ rotr(W2, 19) ^ W2 >>> 10;
-      SHA256_W[i] = s1 + SHA256_W[i - 7] + s0 + SHA256_W[i - 16] | 0;
-    }
-    let { A, B, C, D, E, F, G, H } = this;
-    for (let i = 0; i < 64; i++) {
-      const sigma1 = rotr(E, 6) ^ rotr(E, 11) ^ rotr(E, 25);
-      const T1 = H + sigma1 + Chi(E, F, G) + SHA256_K[i] + SHA256_W[i] | 0;
-      const sigma0 = rotr(A, 2) ^ rotr(A, 13) ^ rotr(A, 22);
-      const T2 = sigma0 + Maj(A, B, C) | 0;
-      H = G;
-      G = F;
-      F = E;
-      E = D + T1 | 0;
-      D = C;
-      C = B;
-      B = A;
-      A = T1 + T2 | 0;
-    }
-    A = A + this.A | 0;
-    B = B + this.B | 0;
-    C = C + this.C | 0;
-    D = D + this.D | 0;
-    E = E + this.E | 0;
-    F = F + this.F | 0;
-    G = G + this.G | 0;
-    H = H + this.H | 0;
-    this.set(A, B, C, D, E, F, G, H);
-  }
-  roundClean() {
-    clean(SHA256_W);
-  }
-  destroy() {
-    this.set(0, 0, 0, 0, 0, 0, 0, 0);
-    clean(this.buffer);
-  }
-};
-var _SHA256 = class extends SHA2_32B {
-  // We cannot use array here since array allows indexing by variable
-  // which means optimizer/compiler cannot use registers.
-  A = SHA256_IV[0] | 0;
-  B = SHA256_IV[1] | 0;
-  C = SHA256_IV[2] | 0;
-  D = SHA256_IV[3] | 0;
-  E = SHA256_IV[4] | 0;
-  F = SHA256_IV[5] | 0;
-  G = SHA256_IV[6] | 0;
-  H = SHA256_IV[7] | 0;
-  constructor() {
-    super(32);
-  }
-};
-var sha2562 = /* @__PURE__ */ createHasher(
-  () => new _SHA256(),
-  /* @__PURE__ */ oidNist(1)
-);
-
-// ../../focus/src/editing/digest.ts
-function canonicalJson(value) {
-  const ancestors = /* @__PURE__ */ new Set();
-  const string = (s) => {
-    for (let i = 0; i < s.length; i++) {
-      const c = s.charCodeAt(i);
-      if (c >= 55296 && c <= 56319) {
-        const next = s.charCodeAt(++i);
-        if (!(next >= 56320 && next <= 57343)) throw new Error("Non-I-JSON surrogate");
-      } else if (c >= 56320 && c <= 57343) throw new Error("Non-I-JSON surrogate");
-    }
-    return JSON.stringify(s);
-  };
-  const encode = (v) => {
-    if (v === null) return "null";
-    if (typeof v === "string") return string(v);
-    if (typeof v === "boolean") return String(v);
-    if (typeof v === "number" && Number.isFinite(v)) return JSON.stringify(v);
-    if (typeof v !== "object" || ancestors.has(v)) throw new Error("Expected acyclic JSON value");
-    ancestors.add(v);
-    let result;
-    if (Array.isArray(v)) {
-      if (Object.keys(v).length !== v.length) throw new Error("Expected dense JSON array");
-      result = `[${v.map(encode).join(",")}]`;
-    } else {
-      if (Object.getPrototypeOf(v) !== Object.prototype && Object.getPrototypeOf(v) !== null) throw new Error("Expected JSON object");
-      result = `{${Object.keys(v).sort().map((k) => `${string(k)}:${encode(v[k])}`).join(",")}}`;
-    }
-    ancestors.delete(v);
-    return result;
-  };
-  return encode(value);
-}
 
 // ../../focus/src/artifact/manifest.ts
 var FOCUS_ARTIFACT_TYPE = "focus-dossier";
@@ -2320,7 +2416,7 @@ function isAnchorableId(value) {
   return typeof value === "string" && value.length > 0 && value.length <= FOCUS_MAX_ANCHOR_LENGTH && !DISALLOWED_ANCHOR_CHARS_RE.test(value);
 }
 function checkFocusArtifact(input, options = {}) {
-  const structural = validateFocusDocument(input);
+  const structural = validateFocusDocument(input, { mode: options.mode });
   if (!structural.ok) return { ok: false, issues: structural.issues };
   const doc = structural.value;
   const issues = [];
@@ -2434,6 +2530,9 @@ function assertFocusArtifact(input, options = {}) {
   return result;
 }
 export {
+  DIAGRAM_INTENTS,
+  DIAGRAM_INTENT_CONTRACT,
+  DIAGRAM_INTENT_NAMESPACE,
   DOSSIER_SCHEMA_ID,
   DOSSIER_SCHEMA_VERSION,
   DOSSIER_V1_1_SCHEMA_ID,
@@ -2442,6 +2541,8 @@ export {
   DOSSIER_V2_2_SCHEMA_ID,
   DOSSIER_V2_SCHEMA_ID,
   DecisionDossierValidationError,
+  FOCUS_STATE1_NAMED_PSEUDO_STATE,
+  MISSING_FIGURE_SECTION_MESSAGE,
   PROSE_LIMITS,
   READABILITY_BUDGETS,
   READABILITY_LIMITS,
@@ -2453,13 +2554,17 @@ export {
   assertFocusDocument,
   assertFocusForPresentation,
   checkFocusArtifact,
+  fnv1a64Hex,
+  hasArchi2Records,
   validateDecisionDossierDocument,
   validateDecisionDossierForPresentation,
   validateDecisionDossierReadability,
   validateDecisionDossierSemantics,
   validateDecisionDossierStructure,
+  validateDiagramIntent,
   validateFocusDocument,
-  validateFocusForPresentation
+  validateFocusForPresentation,
+  validateState1NamedPseudoStates
 };
 /*! Bundled license information:
 

@@ -216,6 +216,14 @@ export interface PriorShippedEntryDescriptor {
  */
 export const PRIOR_SHIPPED_ENTRY_DIGESTS: ReadonlyMap<string, PriorShippedEntryDescriptor> = new Map([
   // sentropic.h2a (@sentropic/h2a) historical published digests
+  ["4a87d3406fa55996d151b04b7cda79ed642207f60cd9550953459c647012f6b7", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.12-rc.22" }],
+  ["f8636cd1be6a936500f5a9447d3db86cce40a23cb3d377bbc159ef79ec93ffac", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.12-rc.21" }],
+  ["597cfa206a8892a831877482be8275de484fcf1ed62e5ac00d8d482e927e09ac", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.12-rc.20" }],
+  ["8d63ed0d53820a9e76c9ea8d8be309aafe9a6b31eee5f1e6965abc81213d61b2", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.12-rc.19" }],
+  ["846cc5911ed5603164d7118211b9f2ec3188193b74dd586e7653469ef0484b16", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.12-rc.18" }],
+  ["9cf3cd39819b85ec7370b008a9be224a3142e5ff9e34168f91b60e5591703fa7", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.12-rc.17" }],
+  ["da26ba243f7b38411dead1c712bc76c4dbaa1a096d9bd611732e8d2366765739", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.12-rc.16" }],
+  ["97f7a25370d71039569ec7dd2f2b2a8b5e619c0c70cb8f3bab1d51374c400940", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.12-rc.15" }],
   ["fff8bc72fb078e5910c3cab1caaeab20a9b6c4cf935f3191a5eb6d0c2ccd19d3", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.12-rc.14" }],
   ["c11deec7f264cfa34578d74d42fb7a4ff08d58abf8bcbc2a6ddf45f4dd2e07f2", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.12-rc.13" }],
   ["e39d2f2fc7f5c94278b9bd0a62a8718c01d0dbd595a37a1a7d8fd83a9fddb6e5", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.12-rc.12" }],
@@ -238,6 +246,14 @@ export const PRIOR_SHIPPED_ENTRY_DIGESTS: ReadonlyMap<string, PriorShippedEntryD
   ["7cb7fc68b8fa984c4a8022d25ed1932337dc100aa72f6fc27380868bb093226f", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.7" }],
   ["ba7f91bf40ef991c00478a264c90fbba508d93823948634305fb5873cb9843a9", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.7" }],
   // sentropic.track (@sentropic/track) historical published digests
+  ["e011defb371e3c08b12f7c0aa5c8199fa84f19594e8aef4afe880c3af11a7875", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.12-rc.22" }],
+  ["dc8c3b3e3589eb6124b373a65ca96bf293bf5d53e84117dfbdd6f90fff1cadec", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.12-rc.21" }],
+  ["9c1f69b7ff84b780ccaa8ff71f6a486dfa9fd7fbd2bc9e1324efbe6e5f4795e3", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.12-rc.20" }],
+  ["168ebdd7cf8f710de2407cec0a6bb284e32689c5e8a6689ebc0312505398cbc8", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.12-rc.19" }],
+  ["3659b0b8f1c5a0b1bce83a92fb45c80be41ee65e52393827f7b8d661d648fdfb", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.12-rc.18" }],
+  ["30718f0a4ddedadfd134699fc246f6deead24b1dde53be3383991d3569c6eba0", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.12-rc.17" }],
+  ["5afde02942ac1b0b6d3352f73069303b479961758886e598ffc5b215992aa5a6", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.12-rc.16" }],
+  ["a5cea3d65155a4838cd24d8b15af44c0e11995a610f9052a2c6f64ff53731f9e", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.12-rc.15" }],
   ["c2e7ac3b6138664c3652dbba310f4c03b5365cf606334e523b1578d679b22304", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.12-rc.14" }],
   ["21273e43cb94580336eec00ac5695077fbc85859c5005b307c797bcf91b3224f", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.12-rc.13" }],
   ["af836a649da41fc04b9aba5d9a6d0b0b52c1f33b9744ceccb3912dd908ee9b47", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.12-rc.12" }],

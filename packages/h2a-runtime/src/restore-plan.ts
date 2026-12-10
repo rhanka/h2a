@@ -16,6 +16,7 @@ import {
   type LayoutGroup,
 } from "./config.js";
 import { humanOutputText } from "./human-output.js";
+import { isRemoteControlName } from "./launch-config-capture.js";
 import {
   applicationForeground,
   UNKNOWN_APPLICATION_FOREGROUND,
@@ -104,6 +105,12 @@ export type DiscoveredSession = {
    */
   managedName?: string;
   /**
+   * J1 — the row's captured `--remote-control` tri-state: `undefined` = never
+   * captured (the legacy default resolution stays untouched), `null` =
+   * verified `--no-remote-control` opt-out, a value = verified name.
+   */
+  remoteControlName?: string | null;
+  /**
    * §4.1 attach-live plan: the row is LIVE on its persisted host and its
    * conversation id is unresolved — restore re-enters it by exact managed
    * name only. No resume id exists; a run/replace must never be emitted.
@@ -135,6 +142,12 @@ export type LayoutTab = {
   hostKind?: "local-tmux" | "local-native";
   /** Exact managed session name (registry-backed tabs). */
   managedName?: string;
+  /**
+   * J1 — captured `--remote-control` name for this tab's row: `undefined` =
+   * never captured, `null` = verified opt-out, a value = verified present.
+   * Only the opt-out and the pin have to be re-emitted.
+   */
+  remoteControlName?: string | null;
   /** Attach-only tab for a live managed row without a resolved conversation. */
   attachLive?: boolean;
 };
@@ -338,6 +351,15 @@ export type RestorePlanSnapshot = {
 
 export type RestorePlanOptions = {
   readonly group?: string | undefined;
+  /**
+   * Kernel boot id the READER runs under (`readBootId`). A durable
+   * `restorePolicy: "manual"` stamp written in a PREVIOUS boot is a
+   * restore-plan artifact, not a human decision, so it must not refuse a
+   * session the owner never stopped (see `isEntryStoppedByOwner`). Left
+   * undefined, the older rule keeps its force — tests that do not model a
+   * reboot stay exactly as they were.
+   */
+  readonly currentBootId?: string | undefined;
 };
 
 export type RestorePlanResult = {
@@ -601,6 +623,7 @@ export function registrySessionsPure(
   evidence: LegacySessionEvidence,
   liveView?: ManagedLiveLookup,
   unreadable: readonly RawRow[] = [],
+  currentBootId?: string | undefined,
 ): {
   sessions: DiscoveredSession[];
   refusals: RestoreSessionClassification[];
@@ -610,6 +633,7 @@ export function registrySessionsPure(
   const refusals: RestoreSessionClassification[] = [];
   const probes = managedHostProbes(liveView);
   const registryReadForResolve = { state: "ok" as const, entries: [...entries], unreadable };
+  const stopOpts = currentBootId === undefined ? {} : { currentBootId };
 
   // Collect owner-stopped exact conversation identities across all rows (`ARCH.md §1 L3.1`).
   // Overrides even P0; never matches a different conversation by homonymous tmuxSession.
@@ -618,7 +642,7 @@ export function registrySessionsPure(
   const manualManagedNamesWithoutConv = new Set<string>();
   const manualSlugsWithoutConv = new Set<string>();
   for (const e of entries) {
-    if (!isEntryStoppedByOwner(e)) continue;
+    if (!isEntryStoppedByOwner(e, stopOpts)) continue;
     manualEntryIds.add(e.id);
     const resolved = resolution?.resolvedSid.get(e.id);
     let hasExactConv = false;
@@ -652,7 +676,7 @@ export function registrySessionsPure(
     }
   }
   const isManualStopped = (e: RegistryEntry): boolean => {
-    if (isEntryStoppedByOwner(e) || manualEntryIds.has(e.id)) return true;
+    if (isEntryStoppedByOwner(e, stopOpts) || manualEntryIds.has(e.id)) return true;
     const rowConv = isExactConversationId(e.convId, e.label) ? e.convId : undefined;
     const resolved = resolution?.resolvedSid.get(e.id);
     const resolvedConv = isExactConversationId(resolved, e.label) ? resolved : undefined;
@@ -837,6 +861,12 @@ export function registrySessionsPure(
     if (e.gatewayProvenance !== undefined)
       session.gatewayProvenance = e.gatewayProvenance;
     if (e.bare !== undefined) session.bare = e.bare;
+    // J1 — carry the captured opt-out/name so a restore re-emits it. The
+    // tri-state is read from the capture stamp, exactly as the restart path
+    // reads it; a row that was never captured carries nothing.
+    if (e.launchConfigCapturedAt !== undefined) {
+      session.remoteControlName = e.remoteControlName ?? null;
+    }
 
     if (isManagedLocalKind(e.kind)) {
       const hostRes = resolveManagedHost(
@@ -1082,6 +1112,8 @@ export function groupSessionsWithClassification(
       if (s.bare !== undefined) tab.bare = s.bare;
       if (s.hostKind !== undefined) tab.hostKind = s.hostKind;
       if (s.managedName !== undefined) tab.managedName = s.managedName;
+      if (s.remoteControlName !== undefined)
+        tab.remoteControlName = s.remoteControlName;
       if (s.attachLive !== undefined) tab.attachLive = s.attachLive;
       return { session: s, tab };
     });
@@ -1268,6 +1300,10 @@ export function buildRestorePlan(
   }
 
   const liveView = managedLiveLookupFromSnapshot(snapshot.hostView);
+  // A stop posture written in a PREVIOUS boot is not an owner decision (see
+  // `isEntryStoppedByOwner`): the caller names the boot it reads under, and
+  // every refusal below honours it.
+  const stopOpts = opts.currentBootId === undefined ? {} : { currentBootId: opts.currentBootId };
   const { sessions: fromRegistry, refusals: registryRefusals } =
     registrySessionsPure(
       snapshot.home,
@@ -1276,6 +1312,7 @@ export function buildRestorePlan(
       snapshot.evidence,
       liveView,
       unreadable,
+      opts.currentBootId,
     );
 
   // ARCH.md §1 L3.1: raw transcript scans must never resurrect a conversation
@@ -1285,6 +1322,10 @@ export function buildRestorePlan(
   const stoppedScanSlugsWithoutConv = new Set<string>();
   const stoppedScanCwdsWithoutConv = new Set<string>();
   const activeNonStoppedRunConvIds = new Set<string>();
+  // Directories that still host a live, non-stopped run: a convId-less stop
+  // recorded elsewhere must not claim a session scanned in one of them (a
+  // conductor and its lanes share their project cwd).
+  const activeRunCwds = new Set<string>();
   // A row the registry pass refused as `stopped-by-owner` through a convId-less
   // stop (slug spill, e.g. `remote-k8s` blocking `h2a-K8s`) is stopped too: its
   // conversation must not count as an active run that could re-claim the scan.
@@ -1294,7 +1335,7 @@ export function buildRestorePlan(
       .map((r) => r.key.slice("registry:".length)),
   );
   for (const e of registryEntries) {
-    if (!isEntryStoppedByOwner(e) && !ownerStoppedRegistryIds.has(e.id)) {
+    if (!isEntryStoppedByOwner(e, stopOpts) && !ownerStoppedRegistryIds.has(e.id)) {
       if (isManagedLocalKind(e.kind) && e.source === "run" && e.endedAt === undefined) {
         if (isExactConversationId(e.convId, e.label)) {
           activeNonStoppedRunConvIds.add(e.convId);
@@ -1303,6 +1344,7 @@ export function buildRestorePlan(
         if (isExactConversationId(resolved, e.label)) {
           activeNonStoppedRunConvIds.add(resolved);
         }
+        if (e.cwd) activeRunCwds.add(e.cwd);
       }
       continue;
     }
@@ -1340,14 +1382,17 @@ export function buildRestorePlan(
   for (const s of snapshot.scanned) {
     const exactStopped = Boolean(s.sid && stoppedScanConvIds.has(s.sid));
     const claimedByOtherActiveRun = Boolean(s.sid && activeNonStoppedRunConvIds.has(s.sid));
-    const convLessStopped =
-      !claimedByOtherActiveRun &&
-      (stoppedScanSlugsWithoutConv.size > 0 || stoppedScanCwdsWithoutConv.size > 0) &&
-      ([s.managedName, s.label, s.project].some((cand) => {
-        const slug = canonicalStopSlug(cand);
-        return slug !== undefined && stoppedScanSlugsWithoutConv.has(slug);
-      }) ||
-        Boolean(s.cwd && stoppedScanCwdsWithoutConv.has(s.cwd)));
+    const slugMatched = [s.managedName, s.label, s.project].some((cand) => {
+      const slug = canonicalStopSlug(cand);
+      return slug !== undefined && stoppedScanSlugsWithoutConv.has(slug);
+    });
+    // A cwd is a PLACE, not a session identity: a conductor and every lane of
+    // its project share one, so a single convId-less stop used to brand every
+    // session scanned in that directory "arrêt manuel". A cwd match therefore
+    // only holds when nothing else is running there.
+    const cwdMatched = Boolean(s.cwd && stoppedScanCwdsWithoutConv.has(s.cwd)) &&
+      !activeRunCwds.has(s.cwd!);
+    const convLessStopped = !claimedByOtherActiveRun && (slugMatched || cwdMatched);
     if (exactStopped || convLessStopped) {
       scannedStopRefusals.push({
         outcome: "refused",
@@ -1397,7 +1442,7 @@ export function buildRestorePlan(
   for (const id of resolution.unresolvedRunIds) {
     if (attachLiveIds.has(id)) continue;
     const e = registryEntries.find((x) => x.id === id);
-    if (!e || isEntryStoppedByOwner(e)) continue;
+    if (!e || isEntryStoppedByOwner(e, stopOpts)) continue;
     unresolvedSkipEntries.push({
       id: e.id,
       label: e.label ?? e.id,
@@ -1686,6 +1731,15 @@ export function tabRunInvocation(
   else if (posture === "direct") flags.push("--no-gw");
   if (tab.bare === true) flags.push("--bare");
   else if (tab.bare === false) flags.push("--no-bare");
+  // J1 — a verified opt-out must stay an opt-out across a restore: without it
+  // `run` would re-enable the bridge the row was launched without. A stored
+  // name only reaches argv once `isRemoteControlName` admits it: anything else
+  // (a row written by hand, a name starting with '-') would be parsed by `run`
+  // as an option of its own.
+  if (tab.remoteControlName === null) flags.push("--no-remote-control");
+  else if (isRemoteControlName(tab.remoteControlName)) {
+    flags.push("--remote-control", tab.remoteControlName);
+  }
   if (tab.hostKind === "local-tmux") flags.push("--tmux");
   const env: string[] = [];
   if (tab.hostKind === "local-native") env.push("H2A_SESSION_HOST=native");

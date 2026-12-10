@@ -46,7 +46,10 @@ test(`portable ${backend}: frozen data, visible content and offline browser pari
         assert.equal(result.glossaryFolded, true); assert.equal(result.overflow, false);
         const diagramIds = new Set(doc.sections.filter(s => s.kind === 'diagram').map(s => s.id));
         const documentSections = items => items.filter(s => !diagramIds.has(s.id)).map(s => ({ ...s,
-          text: report ? s.text.replace('Sélectionnez une option pour préparer votre réponse.', '').trim() : s.text }));
+          // A report is read-only: it shows neither the prompt nor the owner's comment field, and the
+          // hidden field label leaves a double space in the rendered text of both engines.
+          text: s.text.replace(/Sélectionnez une option pour préparer votre réponse\./g, '')
+            .replace(report ? /Commentaire pour D\d+ \(facultatif\)/g : /(?!)/g, '').replace(/\s+/g, ' ').trim() }));
         assert.deepEqual(documentSections(result.sections), documentSections(baseline.sections));
         for (const section of payload.document.sections.filter(s => s.kind === 'diagram')) {
           const svg = page.locator(`#${section.id} .focus-diagram-expanded > .focus-diagram-view:visible > svg`);
@@ -91,7 +94,7 @@ test('the shipped page and validator refuse a badly ordered dossier', async () =
   const digest = name => createHash('sha256').update(readFileSync(new URL(`../${name}`, import.meta.url))).digest('hex');
   assert.equal(manifest.validator, digest('validator.mjs'), 'the shipped validator is in phase with its manifest');
   assert.equal(manifest.html, digest('renderer.html'), 'the shipped page is in phase with its manifest');
-  assert.ok(readFileSync(new URL('../renderer.html', import.meta.url), 'utf8').includes('diagram_architecture_required'),
+  assert.ok(readFileSync(new URL('../renderer.html', import.meta.url), 'utf8').includes('archi_intent_invalid'),
     'the shipped page carries the diagram rules');
 
   // Same fictitious dossier as the corpus, with the architecture diagram moved after the question.

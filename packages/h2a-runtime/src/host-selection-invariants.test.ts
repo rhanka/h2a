@@ -90,7 +90,7 @@ vi.mock("node:child_process", async (importOriginal) => {
   };
 });
 
-const { main } = await import("./index.js");
+const { main, prepareNativeRestart } = await import("./index.js");
 const { enrollFromRun, loadRegistry, resolveManagedHost } = await import(
   "./registry.js"
 );
@@ -220,9 +220,14 @@ describe("F1 — resume host precedence", () => {
   it("RECORDED_NATIVE_LIVE_RESUME_CANNOT_BE_OVERRIDDEN_BY_TMUX_FLAG", async () => {
     const slug = `f1-native-${process.pid}`;
     writeRegistry([nativeRow(slug)]);
-    // The homonymous native process is LIVE; the option must lose to the
-    // recorded host — resume serves the native session, never a tmux twin.
+    // The homonymous native process is LIVE and an AGENT owns its foreground
+    // (B1: a bare shell is not a running session); the option must lose to
+    // the recorded host — resume serves the native session, never a tmux twin.
     nativeSessionLiveness.mockReturnValue(true);
+    nativeSessionState.mockReturnValue({
+      state: "found",
+      session: { status: "running", applicationFacet: "cli", applicationIncarnation: "app-1" },
+    });
 
     const code = await main(["node", "h2a", "resume", slug, "--tmux"]);
 
@@ -371,6 +376,177 @@ describe("dead legacy tmux row relaunch policy — NAMED DEBT, not covered", () 
   // the ratified behavior (native migration, tmux resurrection, or fail
   // closed) and assert the registry row's post-relaunch `kind` explicitly.
   it.todo("DEAD_LEGACY_TMUX_ROW_RELAUNCHES_NATIVE_NOT_TMUX — pending dead-tmux-relaunch host policy decision (reopened by owner tmux-permanent ratification 2026-08-08)");
+});
+
+// A native host session that outlived its agent reports `running`: the pty
+// is a bare login shell (`h2a resume` used to adopt it and print
+// "attach: h2a attach <slug>" without ever starting an agent). Shared by
+// the B1 and RC1 harnesses below.
+const shellOnly = (slug: string, foreground: Record<string, unknown> = {}) => ({
+  state: "found",
+  session: {
+    id: `h2a-${slug}`,
+    generation: "gen-1",
+    incarnation: "inc-1",
+    pid: 4242,
+    status: "running",
+    exit: null,
+    socketPath: "/run/user/1000/h2a-native/host.sock",
+    applicationFacet: "shell",
+    ...foreground,
+  },
+});
+// The HOST is alive in every fixture (it owns a running pty); only the
+// owner of its foreground differs. Liveness must therefore say "live", or
+// the resume would never reach the adoption-or-refuse decision at all.
+const hostWith = (detail: ReturnType<typeof shellOnly>): void => {
+  nativeSessionState.mockImplementation(() => detail);
+  nativeSessionLiveness.mockReturnValue(true);
+};
+
+describe("B1 — resume never leaves an empty pty", () => {
+  it("B1_RESUME_REFUSES_A_SHELL_ONLY_NATIVE_SESSION_WITH_A_TYPED_ERROR", async () => {
+    const slug = `b1-shell-${process.pid}`;
+    writeRegistry([nativeRow(slug)]);
+    hostWith(shellOnly(slug));
+
+    const code = await main(["node", "h2a", "resume", slug]);
+
+    expect(code).toBe(1);
+    // The bug: adoption printed the attach hint and returned 0.
+    const said = stderrLines.join("");
+    expect(said).not.toContain(`[h2a] resumed local session ${slug}`);
+    expect(said).toContain("CE_SESSION_EMPTY_PTY");
+    expect(said).toContain("--replace");
+    // Nothing was adopted, nothing was killed behind the operator's back.
+    expect(startNativeSession).not.toHaveBeenCalled();
+    expect(killNativeSessionTree).not.toHaveBeenCalled();
+  });
+
+  it("B1_REPLACE_RELAUNCHES_THE_AGENT_IN_A_SHELL_ONLY_SESSION", async () => {
+    const slug = `b1-replace-${process.pid}`;
+    writeRegistry([nativeRow(slug)]);
+    hostWith(shellOnly(slug));
+
+    const code = await main(["node", "h2a", "resume", slug, "--replace"]);
+
+    expect(code).toBe(0);
+    expect(killNativeSessionTree).toHaveBeenCalledWith(`h2a-${slug}`);
+    expect(startNativeSession).toHaveBeenCalledTimes(1);
+    expect(stderrLines.join("")).toContain(`[h2a] resumed local session ${slug}`);
+  });
+
+  it("B1_RESUME_ADOPTS_A_NATIVE_SESSION_WHOSE_AGENT_IS_RUNNING", async () => {
+    const slug = `b1-live-${process.pid}`;
+    writeRegistry([nativeRow(slug)]);
+    hostWith(
+      shellOnly(slug, { applicationFacet: "cli", applicationIncarnation: "app-1" }),
+    );
+
+    const code = await main(["node", "h2a", "resume", slug]);
+
+    expect(code).toBe(0);
+    expect(stderrLines.join("")).toContain(`[h2a] attach: h2a attach ${slug}`);
+    expect(killNativeSessionTree).not.toHaveBeenCalled();
+  });
+
+  it("B1_RESUME_REFUSES_WHEN_THE_RUNNING_AGENT_CANNOT_BE_PROVEN", async () => {
+    // An older host reports no facet: adoption is not proven, so refuse.
+    const slug = `b1-unproven-${process.pid}`;
+    writeRegistry([nativeRow(slug)]);
+    hostWith(shellOnly(slug, { applicationFacet: undefined }));
+
+    const code = await main(["node", "h2a", "resume", slug]);
+
+    expect(code).toBe(1);
+    expect(stderrLines.join("")).toContain("CE_SESSION_EMPTY_PTY");
+  });
+});
+
+describe("RC1 — remote-control argv on resume", () => {
+  // Owner gap (rc.19): `h2a resume` relaunched claude WITHOUT its
+  // remote-control bridge (null bridge). Resume now restores the bridge
+  // by default, carrying the flag into the argv exactly as the original
+  // launch did; the name defaults to the session name.
+  const withShellHost = (slug: string, over: Row = {}): void => {
+    writeRegistry([nativeRow(slug, over)]);
+    hostWith(shellOnly(slug));
+  };
+  const spawnedArgs = (): readonly string[] =>
+    startNativeSession.mock.calls[0]?.[3] ?? [];
+
+  it("RC1_RESUME_REPLACE_EMITS_REMOTE_CONTROL_WITH_THE_SESSION_NAME_BY_DEFAULT", async () => {
+    const slug = `rc1-default-${process.pid}`;
+    withShellHost(slug);
+
+    const code = await main(["node", "h2a", "resume", slug, "--replace"]);
+
+    expect(code).toBe(0);
+    expect(spawnedArgs()).toEqual(["--resume", CONV_ID, "--remote-control", slug]);
+  });
+
+  it("RC1_EXPLICIT_REMOTE_CONTROL_NAME_WINS_OVER_THE_SESSION_NAME", async () => {
+    const slug = `rc1-ops-${process.pid}`;
+    withShellHost(slug);
+
+    const code = await main(["node", "h2a", "resume", slug, "--replace", "--remote-control", "ops"]);
+
+    expect(code).toBe(0);
+    expect(spawnedArgs()).toEqual(["--resume", CONV_ID, "--remote-control", "ops"]);
+  });
+
+  it("RC1_NO_REMOTE_CONTROL_OMITS_THE_FLAG", async () => {
+    const slug = `rc1-off-${process.pid}`;
+    withShellHost(slug);
+
+    const code = await main(["node", "h2a", "resume", slug, "--replace", "--no-remote-control"]);
+
+    expect(code).toBe(0);
+    expect(spawnedArgs()).toEqual(["--resume", CONV_ID]);
+  });
+
+  it.each(["-x", "ops space"])(
+    "RC1_UNUSABLE_REMOTE_CONTROL_NAME (%s) REFUSES, ZERO SPAWN",
+    async (name) => {
+      const slug = `rc1-bad-${process.pid}`;
+      withShellHost(slug);
+
+      const code = await main(["node", "h2a", "resume", slug, "--replace", `--remote-control=${name}`]);
+
+      expect(code).toBe(1);
+      expect(startNativeSession).not.toHaveBeenCalled();
+      expect(killNativeSessionTree).not.toHaveBeenCalled();
+      expect(stderrLines.join("")).toContain("unusable --remote-control name");
+    },
+  );
+
+  it("RC1_EXPLICIT_REMOTE_CONTROL_ON_A_NON_CLAUDE_PROFILE_ERRORS, ZERO SPAWN", async () => {
+    const slug = `rc1-codex-${process.pid}`;
+    withShellHost(slug, { tool: "codex" });
+
+    const code = await main(["node", "h2a", "resume", slug, "--replace", "--remote-control", "ops"]);
+
+    expect(code).toBe(2);
+    expect(startNativeSession).not.toHaveBeenCalled();
+    expect(killNativeSessionTree).not.toHaveBeenCalled();
+    expect(stderrLines.join("")).toContain("--remote-control is unsupported for codex");
+  });
+
+  it("RC1_NATIVE_RESTART_NAME_COMES_FROM_LABEL_THEN_ID_NEVER_THE_HOST_NAME", async () => {
+    const base = {
+      kind: "local-native",
+      cwd: "/home/hostsel-test/src/proj",
+      convId: CONV_ID,
+      name: "h2a-host-session-name",
+    } as const;
+    const labelled = await prepareNativeRestart({ ...base, id: "cand", profile: "claude", label: "ops-name" }, "auto");
+    expect(labelled.args).toEqual(["--resume", CONV_ID, "--remote-control", "ops-name"]);
+    const unlabelled = await prepareNativeRestart({ ...base, id: "cand", profile: "claude" }, "auto");
+    expect(unlabelled.args).toEqual(["--resume", CONV_ID, "--remote-control", "cand"]);
+    expect(JSON.stringify(unlabelled.args)).not.toContain("h2a-host-session-name");
+    const codex = await prepareNativeRestart({ ...base, id: "cand", profile: "codex" }, "auto");
+    expect(codex.args).toEqual(["resume", CONV_ID]);
+  });
 });
 
 describe("registry write boundary", () => {
