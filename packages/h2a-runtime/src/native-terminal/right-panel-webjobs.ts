@@ -96,18 +96,18 @@ export function formatWebjobDuration(durationMs: number | undefined): string {
   return `${String(Math.floor(seconds / 60)).padStart(2, "0")}m${String(seconds % 60).padStart(2, "0")}s`;
 }
 
-/* Ruling order, fitted to `budgetCols` by dropping whole tokens (model, conductor,
-   duration, marker, badge, label, order). Tokens are closed ASCII enums, so length is columns. */
+/* Ruling order, fitted to `budgetCols`: model/conductor/duration/marker drop first, the
+   label truncates, then order drops before the badge; badge and order are never sliced. */
 export function formatSubcontractedRow(child: WebjobRowChild, budgetCols: number): string {
   if (!(budgetCols > 0)) return "";
   const badge = child.externalState === undefined ? undefined : webjobStatusBadge(child.externalState, child.exitCode);
   const kept: Array<{ text: string; drop: number }> = [
     { text: "SUBCONTRACTED", drop: 4 },
-    ...(child.order === undefined ? [] : [{ text: `#${child.order}`, drop: 7 }]),
-    { text: child.label, drop: 6 },
+    ...(child.order === undefined ? [] : [{ text: `#${child.order}`, drop: 6 }]),
+    { text: child.label.slice(0, Math.max(0, budgetCols - (child.order === undefined ? 0 : child.order.length + 2) - (badge === undefined ? 0 : badge.length + 1))), drop: 5 },
     ...(child.conductor === undefined ? [] : [{ text: `from:${child.conductor}`, drop: 2 }]),
     ...(child.model === undefined ? [] : [{ text: child.model, drop: 1 }]),
-    ...(badge === undefined ? [] : [{ text: badge, drop: 5 }]),
+    ...(badge === undefined ? [] : [{ text: badge, drop: 7 }]),
     ...(child.durationMs === undefined ? [] : [{ text: formatWebjobDuration(child.durationMs), drop: 3 }]),
   ];
   const width = (): number => kept.reduce((sum, token) => sum + token.text.length, 0) + Math.max(0, kept.length - 1);
@@ -117,5 +117,5 @@ export function formatSubcontractedRow(child: WebjobRowChild, budgetCols: number
     kept.splice(worst, 1);
   }
   const text = kept.map((token) => token.text).join(" ");
-  return text.length <= budgetCols ? text : text.slice(0, budgetCols);
+  return text.length <= budgetCols ? text : kept[0]!.drop === 5 ? text.slice(0, budgetCols) : "";
 }
