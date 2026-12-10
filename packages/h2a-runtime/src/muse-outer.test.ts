@@ -4,7 +4,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
@@ -16,6 +16,7 @@ import {
 
 const BWRAP = "/usr/bin/bwrap";
 const SOURCE = fileURLToPath(new URL("./muse-outer.ts", import.meta.url));
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
 // Admitted-TMPDIR scratch, like every other runtime suite.
 function scratch(prefix: string): string {
@@ -288,11 +289,23 @@ describe("Muse outer isolation parity with the other hosts (owner 09/12)", () =>
   });
 
   it("ignores inherited Git location variables when resolving the workspace repository", () => {
-    const base = scratch(".tmp-muse-git-env");
-    // prepareMuseOuter refuses a workspace under the host system temp; the
-    // confined sandbox admits this scratch, a plain /tmp runtime cannot.
-    if (base.startsWith("/tmp/") || base.startsWith("/var/tmp/")) {
-      console.warn("[muse-outer.test] admitted scratch under system temp: Git env leg not exercised");
+    // prepareMuseOuter refuses a workspace overlapping a protected root
+    // (/tmp, /proc, /dev, /sys, /run, /etc, /usr). The admitted TMPDIR of
+    // the confined test sandbox is the per-worker root under
+    // /run/h2a-test/r, so a TMPDIR scratch workspace is refused there for
+    // that reason alone, before any Git resolution. Build this fixture
+    // under the repo-local .tmp view instead (writable in the sandbox,
+    // like the archive suites), and skip only when even that location
+    // overlaps a protected or system-temp root.
+    const fixtureRoot = join(REPO_ROOT, ".tmp", "muse-git-env-unit");
+    mkdirSync(fixtureRoot, { recursive: true });
+    const base = realpathSync(mkdtempSync(join(fixtureRoot, "case-")));
+    const refusedRoots = [
+      "/tmp", "/proc", "/dev", "/sys", "/run", "/etc", "/usr",
+      "/var/tmp", "/private/tmp", "/private/var/tmp",
+    ];
+    if (refusedRoots.some(root => base === root || base.startsWith(`${root}/`) || root.startsWith(`${base}/`))) {
+      console.warn("[muse-outer.test] repo scratch overlaps a protected root: Git env leg not exercised");
       rmSync(base, { recursive: true, force: true });
       return;
     }
@@ -316,9 +329,18 @@ describe("Muse outer isolation parity with the other hosts (owner 09/12)", () =>
         console.warn(`[muse-outer.test] inherited ${inherited.join(", ")}: cleared for the repository fixture`);
       }
       for (const key of ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE"]) delete process.env[key];
+      // Clear every Git location or discovery variable for the init child
+      // itself, not only via process.env, so no inherited setting can
+      // redirect the fixture repository creation.
+      const initEnv: NodeJS.ProcessEnv = { ...process.env };
+      for (const key of [
+        "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CEILING_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX",
+      ]) delete initEnv[key];
       for (const repo of [ws, other]) {
         const init = spawnSync("git", ["init", "-q", "--initial-branch=main", repo], {
-          encoding: "utf8", timeout: 10_000,
+          encoding: "utf8", timeout: 10_000, env: initEnv,
         });
         expect(init.status).toBe(0);
       }
