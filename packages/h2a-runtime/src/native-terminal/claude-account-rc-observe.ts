@@ -103,27 +103,57 @@ export function observeAccountSwitchDialog(screen: string, version: string): Cla
   };
 }
 
-// --- Capability 3: Remote Control screen observation (no title readback). ---
+// --- Capability 3 / Lot 7: Remote Control screen observation (no title readback). ---
 
 export const RC_OBSERVE_BOTTOM_ZONE_LINES = 12;
-const RC_DISCONNECTED_RE = /remote control disconnected/i;
+const RC_DISCONNECTED_RE = /^remote control disconnected\b/i;
+const RC_RECONNECTING_RE = /^remote control reconnecting\b/i;
+const RC_CONNECTED_RE = /^remote control connected\b/i;
+const RC_STATUS_CONNECTED_RE = /^status:\s*connected\.?$/i;
+const RC_HEADER_RE = /^remote control$/i;
+
+export type RemoteControlObservedState =
+  | "connected-visible"
+  | "disconnected-visible"
+  | "reconnecting-visible"
+  | "unknown";
 
 export type RemoteControlScreenObservation = Readonly<{
-  state: "disconnected-visible" | "unknown";
+  state: RemoteControlObservedState;
   bottomZoneLines: number;
   title: null;
   nameOutcome: "unverified";
   provenance: "screen-text-only";
 }>;
 
-/** Only the bottom zone counts as current; scrollback mentions are
- * history. The title is always null/unverified: no authoritative RC
- * readback channel is evidenced, and screen text is not one. */
+/** Lot 7 current-state rule, built on the Lot 0 bottom zone: only the
+ * last 12 nonempty lines count as current, and within them the LAST
+ * standalone status line wins — an earlier disconnect notice superseded
+ * by a later connected line is historical text, not current state.
+ * Status phrases must stand alone at line start; the same words quoted
+ * in conversation prose are not UI status. A bare `Status: Connected`
+ * counts only under a `Remote Control` header within the previous
+ * three lines. Everything else fails closed to `unknown`.
+ * The title is always null/unverified: no authoritative RC readback
+ * channel is evidenced, and screen text is not one. Provenance stays
+ * `screen-text-only`: printed text can imitate a status line, so this
+ * observation never authorizes an action by itself. */
 export function observeRemoteControlScreen(screen: string): RemoteControlScreenObservation {
-  const nonempty = screen.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== "");
-  const bottom = nonempty.slice(-RC_OBSERVE_BOTTOM_ZONE_LINES);
+  const lines = screen.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== "");
+  const start = Math.max(0, lines.length - RC_OBSERVE_BOTTOM_ZONE_LINES);
+  let state: RemoteControlObservedState = "unknown";
+  for (let i = lines.length - 1; i >= start; i -= 1) {
+    const line = lines[i]!;
+    if (RC_DISCONNECTED_RE.test(line)) { state = "disconnected-visible"; break; }
+    if (RC_RECONNECTING_RE.test(line)) { state = "reconnecting-visible"; break; }
+    if (RC_CONNECTED_RE.test(line)) { state = "connected-visible"; break; }
+    if (
+      RC_STATUS_CONNECTED_RE.test(line)
+      && lines.slice(Math.max(0, i - 3), i).some((prev) => RC_HEADER_RE.test(prev))
+    ) { state = "connected-visible"; break; }
+  }
   return {
-    state: bottom.some((line) => RC_DISCONNECTED_RE.test(line)) ? "disconnected-visible" : "unknown",
+    state,
     bottomZoneLines: RC_OBSERVE_BOTTOM_ZONE_LINES,
     title: null,
     nameOutcome: "unverified",

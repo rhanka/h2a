@@ -13,3 +13,6 @@ All account names, organizations and paths are fictitious (`example.test`,
 - `rc-screen-*-synthetic.txt` — SYNTHETIC screen states (no real capture was
   available without sending input to a session, which Lot 0 forbids). The
   account-boundary dialog captures live in `../account-switch/` (AS-01).
+  `rc-screen-disconnected-then-connected-synthetic.txt` (Lot 7) pins the
+  latest-status-wins rule: a disconnect notice superseded by a later
+  connected line is historical text.
