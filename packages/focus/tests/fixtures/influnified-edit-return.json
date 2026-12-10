@@ -9,7 +9,7 @@
     "kind": "focus.return",
     "schemaVersion": 1,
     "returnId": "R1",
-    "digest": "sha256:4a8cc0e376463459a20f5e9eed33cd707445cdd4effba3dee60239e6e466b1a0",
+    "digest": "sha256:1f9bb11ed789bf57ec2df7aa5d38b41f4debd015fe1c4aa48d9efb3cb25f0d0e",
     "capture": {
       "at": "2026-10-18T12:00:00Z"
     },
@@ -18,9 +18,9 @@
       "documentRef": "decision:influnified-audit-reponse-gael",
       "hash": "draft-2026-10-18",
       "cursor": "rev-1",
-      "baseHash": "sha256:5c23d13c37caea3aae3af2309debb02adea1eaa859d3accdbe9962ebde9b01aa",
-      "manifestId": "manifest:5c23d13c37caea3aae3af2309debb02adea1eaa859d3accdbe9962ebde9b01aa",
-      "manifestBaseHash": "sha256:1c3694eef4c561b36b6a6bbd6e637c53e82012d9957cdba6ef9d864ef3242b3a"
+      "baseHash": "sha256:2414f3e6a001a8928d5d7084825726a06ce403e99e4a3713462f5dd31a43b9ba",
+      "manifestId": "manifest:2414f3e6a001a8928d5d7084825726a06ce403e99e4a3713462f5dd31a43b9ba",
+      "manifestBaseHash": "sha256:1d58dfab6a6b0469e145e1a7dff022d005460ba140859d51bf96f0b6d04cc282"
     },
     "production": {
       "producerId": "producer:synthetic",
@@ -29,9 +29,9 @@
     },
     "manifest": {
       "schemaVersion": 1,
-      "manifestId": "manifest:5c23d13c37caea3aae3af2309debb02adea1eaa859d3accdbe9962ebde9b01aa",
+      "manifestId": "manifest:2414f3e6a001a8928d5d7084825726a06ce403e99e4a3713462f5dd31a43b9ba",
       "documentRef": "decision:influnified-audit-reponse-gael",
-      "baseHash": "sha256:5c23d13c37caea3aae3af2309debb02adea1eaa859d3accdbe9962ebde9b01aa",
+      "baseHash": "sha256:2414f3e6a001a8928d5d7084825726a06ce403e99e4a3713462f5dd31a43b9ba",
       "fields": [
         {
           "nodeId": "s-reco",
@@ -46,7 +46,7 @@
           "nodeId": "s-reco",
           "targetRef": "section:recommandation",
           "field": "markdown",
-          "paragraphId": "paragraph:f7075f61ac4738c8dca3e4b275ac5ee58aa3d62b379166757777a9b6e18d291c",
+          "paragraphId": "paragraph:32205f507a7035fbcc8d9379b1c4d29e91beb25cdf1193962b5ccb297e5fdc47",
           "blockKind": "paragraph",
           "parentId": null,
           "order": 0,
@@ -60,7 +60,7 @@
           "nodeId": "s-reco",
           "targetRef": "section:recommandation",
           "field": "markdown",
-          "paragraphId": "paragraph:2c6f4a09dc2c58df3270d0462c1297ef8a07f9bd1427b73048af986968439db4",
+          "paragraphId": "paragraph:5216fde559e5a34f9ad8820cc8fae6bb4062ac55cf8ec9df8f255e57c95262a4",
           "blockKind": "paragraph",
           "parentId": null,
           "order": 1,
@@ -72,7 +72,7 @@
         }
       ],
       "retiredParagraphIds": [],
-      "manifestBaseHash": "sha256:1c3694eef4c561b36b6a6bbd6e637c53e82012d9957cdba6ef9d864ef3242b3a"
+      "manifestBaseHash": "sha256:1d58dfab6a6b0469e145e1a7dff022d005460ba140859d51bf96f0b6d04cc282"
     },
     "answers": [],
     "notes": [

@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { basename } from "node:path";
 
 import {
   H2A_ACTIVITY_WINDOW_DEFAULT_MS,
@@ -99,10 +100,14 @@ function safeError(reason: unknown): McpErrorResult {
     reason instanceof MutationLockUnavailableError ||
     (reason as { code?: string } | undefined)?.code === "mutation_lock_unavailable"
   ) {
+    const lock = reason as { holder?: unknown; holderAgeMs?: unknown; source?: unknown };
     return {
       error: reason instanceof Error ? reason.message : String(reason),
       code: "mutation_lock_unavailable",
-      retryable: true
+      retryable: true,
+      ...(lock.holder != null ? { holder: lock.holder } : {}),
+      ...(lock.holderAgeMs != null ? { holderAgeMs: lock.holderAgeMs } : {}),
+      ...(lock.source != null ? { source: lock.source } : {})
     };
   }
   if (reason instanceof Error) return { error: reason.message };
@@ -815,20 +820,88 @@ export function handleEscalate(
   }
 }
 
+/**
+ * The caller identity as `h2a_session_open` may see it: the workspace root the
+ * MCP server was started for, and the instance it resolved (absent while the
+ * identity is disabled — the explicit tool-only mode).
+ */
+export interface SessionOpenBinding {
+  readonly workspaceRoot?: string | undefined;
+  readonly instance?: string | undefined;
+}
+
+export interface SessionOpenArgs {
+  instance?: string;
+  host?: string;
+  workspace?: H2AWorkspaceRef;
+  name?: string;
+  pid?: number;
+  /** Agent process start-time (conv-guard epoch); stamped when the bridge knows it. */
+  startTime?: number;
+  interests?: Partial<H2ASessionInterests>;
+  subscribedTopics?: readonly string[];
+  sessionId?: string;
+}
+
+/**
+ * Derive the workspace ref a session presence must carry from the caller's
+ * IDENTITY, never from an arbitrary `workspace.path` argument. Delegates to
+ * `resolveLocalWorkspace(workspaceRoot)`: the same derivation `h2a_conductor
+ * workspacePath` and the auto-open path use, so presence, claims and the
+ * conductor election agree on one id. The host/label fields come from the
+ * identity the caller resolved when it is this instance's, otherwise from the
+ * request.
+ */
+export function sessionOpenWorkspaceRef(
+  binding: SessionOpenBinding | undefined,
+  args: { readonly instance: string; readonly host?: string | undefined; readonly workspace?: H2AWorkspaceRef | undefined }
+): H2AWorkspaceRef | undefined {
+  if (binding?.workspaceRoot === undefined) return undefined;
+  if (binding.instance !== undefined && canonicalAddress(binding.instance) !== canonicalAddress(args.instance)) return undefined;
+  const resolved = resolveLocalWorkspace(binding.workspaceRoot);
+  const supplied = args.workspace;
+  const host = args.host ?? (supplied?.id === resolved.id ? supplied.host : undefined) ?? "agent";
+  const label = supplied?.id === resolved.id && supplied.label ? supplied.label : basename(resolved.path);
+  return {
+    id: resolved.id,
+    path: resolved.path,
+    host,
+    label,
+    ...(supplied?.id === resolved.id && supplied.repo !== undefined ? { repo: supplied.repo } : {})
+  };
+}
+
+export function sessionOpenRequest(args: SessionOpenArgs, binding: SessionOpenBinding | undefined) {
+  // The identity ref is BOTH the binding (authority) and the default workspace;
+  // a caller-supplied workspace is passed through so the registry can refuse a
+  // ref that names another path instead of silently publishing it.
+  const identityRef = sessionOpenWorkspaceRef(binding, {
+    instance: args.instance!,
+    ...(args.host !== undefined ? { host: args.host } : {}),
+    ...(args.workspace !== undefined ? { workspace: args.workspace } : {})
+  });
+  const workspace = args.workspace ?? identityRef;
+  return {
+    instance: args.instance!,
+    ...(args.host !== undefined ? { host: args.host } : {}),
+    ...(workspace !== undefined ? { workspace } : {}),
+    ...(identityRef !== undefined ? { workspaceBinding: identityRef } : {}),
+    ...(args.name !== undefined ? { name: args.name } : {}),
+    version: agentVersion(typeof args.host === "string" ? args.host : undefined),
+    ...(args.pid !== undefined ? { pid: args.pid } : {}),
+    ...(args.startTime !== undefined ? { startTime: args.startTime } : {}),
+    ...(args.interests !== undefined ? { interests: args.interests } : {}),
+    ...(args.subscribedTopics !== undefined
+      ? { subscribedTopics: args.subscribedTopics as readonly H2ASessionNotificationTopic[] }
+      : {}),
+    ...(args.sessionId !== undefined ? { sessionId: args.sessionId } : {})
+  };
+}
+
 export function handleSessionOpen(
   sessions: SessionRegistry,
-  args:
-    | {
-        instance?: string;
-        host?: string;
-        workspace?: H2AWorkspaceRef;
-        name?: string;
-        pid?: number;
-        interests?: Partial<H2ASessionInterests>;
-        subscribedTopics?: readonly string[];
-        sessionId?: string;
-      }
-    | undefined
+  args: SessionOpenArgs | undefined,
+  binding?: SessionOpenBinding
 ): McpToolResult | McpErrorResult {
   if (!args || typeof args.instance !== "string" || args.instance.length === 0) {
     return { error: "h2a_session_open: missing 'instance'" };
@@ -848,21 +921,7 @@ export function handleSessionOpen(
     };
   }
   try {
-    const session = sessions.open({
-      instance: args.instance,
-      ...(args.host !== undefined ? { host: args.host } : {}),
-      ...(args.workspace !== undefined ? { workspace: args.workspace } : {}),
-      ...(args.name !== undefined ? { name: args.name } : {}),
-      version: agentVersion(typeof args.host === "string" ? args.host : undefined),
-      ...(args.pid !== undefined ? { pid: args.pid } : {}),
-      ...(args.interests !== undefined ? { interests: args.interests } : {}),
-      ...(args.subscribedTopics !== undefined
-        ? {
-            subscribedTopics: args.subscribedTopics as readonly H2ASessionNotificationTopic[]
-          }
-        : {}),
-      ...(args.sessionId !== undefined ? { sessionId: args.sessionId } : {})
-    });
+    const session = sessions.open(sessionOpenRequest(args, binding));
     const peers = sessions
       .scanFresh()
       .filter((peer) => peer.sessionId !== session.sessionId);
@@ -897,7 +956,8 @@ export function handleSessionClose(
 
 export async function handleSessionOpenAsync(
   sessions: SessionRegistry,
-  args: Parameters<typeof handleSessionOpen>[1]
+  args: SessionOpenArgs | undefined,
+  binding?: SessionOpenBinding
 ): Promise<McpToolResult | McpErrorResult> {
   if (!args || typeof args.instance !== "string" || args.instance.length === 0) {
     return { error: "h2a_session_open: missing 'instance'" };
@@ -917,21 +977,7 @@ export async function handleSessionOpenAsync(
     };
   }
   try {
-    const session = await sessions.openAsync({
-      instance: args.instance,
-      ...(args.host !== undefined ? { host: args.host } : {}),
-      ...(args.workspace !== undefined ? { workspace: args.workspace } : {}),
-      ...(args.name !== undefined ? { name: args.name } : {}),
-      version: agentVersion(typeof args.host === "string" ? args.host : undefined),
-      ...(args.pid !== undefined ? { pid: args.pid } : {}),
-      ...(args.interests !== undefined ? { interests: args.interests } : {}),
-      ...(args.subscribedTopics !== undefined
-        ? {
-            subscribedTopics: args.subscribedTopics as readonly H2ASessionNotificationTopic[]
-          }
-        : {}),
-      ...(args.sessionId !== undefined ? { sessionId: args.sessionId } : {})
-    });
+    const session = await sessions.openAsync(sessionOpenRequest(args, binding));
     const peers = sessions
       .scanFresh()
       .filter((peer) => peer.sessionId !== session.sessionId);

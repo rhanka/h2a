@@ -217,7 +217,10 @@ export function detectCliQuestion(screen: string, profile?: string): CliQuestion
     modal = undefined;
   }
   if (modal) {
-    const human = modal.code === "cli-auth-required" || modal.code === "agy-auth-required";
+    const human =
+      modal.code === "cli-auth-required" ||
+      modal.code === "agy-auth-required" ||
+      modal.code === "cli-account-mismatch";
     return {
       cli: knownCli ?? fingerprintCli(bottom),
       kind: human ? "human-action" : "permission",

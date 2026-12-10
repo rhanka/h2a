@@ -1,5 +1,8 @@
 import { expect, it } from 'vitest';
 import { E, setup, units, document, freeze, apply } from './editing-fixture.js';
+/** The fixture's sections are addressed by `kind`, never by index: a decision dossier may carry a
+ * `diagram` section anywhere before its first question, and a diagram holds no editable field. */
+const questionOf = (doc: any): any => doc.sections.find((s: any) => s.kind === 'question');
 it('should seed distinct stable identities for duplicate source text and bind the exact source, never presentation', () => {
   const { doc, manifest } = setup(); expect(E.seedManifest(doc)).toEqual(manifest);
   const ps = units(doc, manifest); expect(ps[0].text).toBe(ps[1].text); expect(ps[0].paragraphId).not.toBe(ps[1].paragraphId);
@@ -14,7 +17,7 @@ it('should segment plain narrative fields into one unit per paragraph with exact
   expect(E.segmentText('ligne une\nligne deux\n\nsuite').map((s: any) => s.text)).toEqual(['ligne une\nligne deux', 'suite']);
   expect(E.segmentText('\n\n  \n').map((s: any) => s.text)).toEqual([]);
   const doc = document() as any;
-  doc.sections[1].context = 'Premier paragraphe\n\nSecond paragraphe';
+  questionOf(doc).context = 'Premier paragraphe\n\nSecond paragraphe';
   const manifest = E.seedManifest(doc);
   const ps = E.readParagraphs(doc, manifest).filter((p: any) => p.field === 'context');
   expect(ps.map((p: any) => p.text)).toEqual(['Premier paragraphe', 'Second paragraphe']);
@@ -27,12 +30,12 @@ it('should segment plain narrative fields into one unit per paragraph with exact
   expect(tx.changes).toHaveLength(1);
   expect(tx.changes[0]).toMatchObject({ operation: 'replace', paragraphId: second.paragraphId, before: 'Second paragraphe', after: 'Second corrigé' });
   const moved = E.applyParagraphChanges(doc, manifest, [tx]);
-  expect((moved.document.sections[1] as any).context).toBe('Premier paragraphe\n\nSecond corrigé');
+  expect(questionOf(moved.document).context).toBe('Premier paragraphe\n\nSecond corrigé');
   expect(E.validateManifest(moved.manifest, moved.document).ok).toBe(true);
 });
 it('should reconcile independent corrections of two plain paragraphs without a joint conflict', () => {
   const doc = document() as any;
-  doc.sections[1].context = 'Premier paragraphe\n\nSecond paragraphe';
+  questionOf(doc).context = 'Premier paragraphe\n\nSecond paragraphe';
   const manifest = E.seedManifest(doc);
   const base = E.readParagraphs(doc, manifest);
   const second = base.find((p: any) => p.field === 'context' && p.text === 'Second paragraphe');
@@ -57,7 +60,7 @@ it('should empty a plain narrative paragraph while keeping its identity', () => 
 });
 it('should represent a trailing empty paragraph in text/plain after Enter at end of field', () => {
   const doc = document() as any;
-  doc.sections[1].context = 'A';
+  questionOf(doc).context = 'A';
   const manifest = E.seedManifest(doc);
   const all = E.readParagraphs(doc, manifest);
   const at = all.findIndex((p: any) => p.field === 'context');
@@ -65,7 +68,7 @@ it('should represent a trailing empty paragraph in text/plain after Enter at end
   const tx = E.diffParagraphs(all, draft, 'tx');
   expect(tx.changes).toEqual([expect.objectContaining({ operation: 'insert', paragraphId: 'fresh:enter', before: null, after: '' })]);
   const moved = E.applyParagraphChanges(doc, manifest, [tx]);
-  expect((moved.document.sections[1] as any).context).toBe('A\n\n');
+  expect(questionOf(moved.document).context).toBe('A\n\n');
   expect(E.validateManifest(moved.manifest, moved.document).ok).toBe(true);
   const values = E.readParagraphs(moved.document, moved.manifest).filter((p: any) => p.field === 'context');
   expect(values.map((p: any) => [p.paragraphId, p.text])).toEqual([[all[at].paragraphId, 'A'], ['fresh:enter', '']]);
@@ -76,7 +79,7 @@ it('should represent a trailing empty paragraph in text/plain after Enter at end
 });
 it('should represent fully emptied text/plain paragraphs without losing identities', () => {
   const doc = document() as any;
-  doc.sections[1].context = 'A\n\nB';
+  questionOf(doc).context = 'A\n\nB';
   const manifest = E.seedManifest(doc);
   const all = E.readParagraphs(doc, manifest);
   const base = all.filter((p: any) => p.field === 'context');
@@ -86,7 +89,7 @@ it('should represent fully emptied text/plain paragraphs without losing identiti
   const tx = E.diffParagraphs(all, draft, 'tx');
   expect(tx.changes).toEqual([expect.objectContaining({ operation: 'replace', after: '' }), expect.objectContaining({ operation: 'replace', after: '' })]);
   const moved = E.applyParagraphChanges(doc, manifest, [tx]);
-  expect((moved.document.sections[1] as any).context).toBe('\n\n');
+  expect(questionOf(moved.document).context).toBe('\n\n');
   expect(E.validateManifest(moved.manifest, moved.document).ok).toBe(true);
   const values = E.readParagraphs(moved.document, moved.manifest).filter((p: any) => p.field === 'context');
   expect(values.map((p: any) => p.text)).toEqual(['', '']);
@@ -97,7 +100,7 @@ it('should represent fully emptied text/plain paragraphs without losing identiti
 });
 it('should keep a trailing soft break inside text/plain (case 3: A\\nB + Enter -> [A\\n, B])', () => {
   const doc = document() as any;
-  doc.sections[1].context = 'A\nB';
+  questionOf(doc).context = 'A\nB';
   const manifest = E.seedManifest(doc);
   const all = E.readParagraphs(doc, manifest);
   const base = all.filter((p: any) => p.field === 'context');
@@ -108,7 +111,7 @@ it('should keep a trailing soft break inside text/plain (case 3: A\\nB + Enter -
   draft.splice(at + 1, 0, { ...draft[at], paragraphId: 'fresh:trailing', text: 'B' });
   const tx = E.diffParagraphs(all, draft, 'tx');
   const moved = E.applyParagraphChanges(doc, manifest, [tx]);
-  expect((moved.document.sections[1] as any).context).toBe('A\n\n\nB');
+  expect(questionOf(moved.document).context).toBe('A\n\n\nB');
   expect(E.validateManifest(moved.manifest, moved.document).ok).toBe(true);
   const values = E.readParagraphs(moved.document, moved.manifest).filter((p: any) => p.field === 'context');
   expect(values.map((p: any) => p.text)).toEqual(['A\n', 'B']);
@@ -119,7 +122,7 @@ it('should keep a trailing soft break inside text/plain (case 3: A\\nB + Enter -
 });
 it('should keep a leading soft break inside text/plain (case 3 mirror: A\\nB + Enter -> [A, \\nB])', () => {
   const doc = document() as any;
-  doc.sections[1].context = 'A\nB';
+  questionOf(doc).context = 'A\nB';
   const manifest = E.seedManifest(doc);
   const all = E.readParagraphs(doc, manifest);
   const draft = structuredClone(all);
@@ -128,7 +131,7 @@ it('should keep a leading soft break inside text/plain (case 3 mirror: A\\nB + E
   draft.splice(at + 1, 0, { ...draft[at], paragraphId: 'fresh:leading', text: '\nB' });
   const tx = E.diffParagraphs(all, draft, 'tx');
   const moved = E.applyParagraphChanges(doc, manifest, [tx]);
-  expect((moved.document.sections[1] as any).context).toBe('A\n\n\nB');
+  expect(questionOf(moved.document).context).toBe('A\n\n\nB');
   expect(E.validateManifest(moved.manifest, moved.document).ok).toBe(true);
   const values = E.readParagraphs(moved.document, moved.manifest).filter((p: any) => p.field === 'context');
   expect(values.map((p: any) => p.text)).toEqual(['A', '\nB']);
@@ -139,7 +142,7 @@ it('should keep a leading soft break inside text/plain (case 3 mirror: A\\nB + E
 });
 it('should refuse a plain paragraph value spanning several blocks', () => {
   const doc = document() as any;
-  doc.sections[1].context = 'Premier paragraphe\n\nSecond paragraphe';
+  questionOf(doc).context = 'Premier paragraphe\n\nSecond paragraphe';
   const manifest = E.seedManifest(doc);
   const base = E.readParagraphs(doc, manifest);
   const draft = structuredClone(base);
@@ -149,7 +152,7 @@ it('should refuse a plain paragraph value spanning several blocks', () => {
 });
 it('should refuse an internal fragment carried as a paragraph (ABC -> [1,2))', () => {
   const doc = document() as any;
-  doc.sections[1].context = 'ABC';
+  questionOf(doc).context = 'ABC';
   const manifest = E.seedManifest(doc);
   const mapping = structuredClone(manifest.paragraphs).map((p: any) => p.field === 'context'
     ? { ...p, range: { ...p.range, start: 1, end: 2 } } : p);
@@ -157,7 +160,7 @@ it('should refuse an internal fragment carried as a paragraph (ABC -> [1,2))', (
 });
 it('should refuse a recomputed manifest over an internal fragment (ABCDE -> [1,4])', () => {
   const doc = document() as any;
-  doc.sections[1].context = 'ABCDE';
+  questionOf(doc).context = 'ABCDE';
   const manifest = E.seedManifest(doc);
   const paragraphs = structuredClone(manifest.paragraphs).map((p: any) => p.field === 'context'
     ? { ...p, range: { ...p.range, start: 1, end: 4 } } : p);

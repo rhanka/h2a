@@ -14,7 +14,7 @@ import { createMcpServer, type McpCallContext, type McpServer } from "./mcp/serv
 import { createUiRenderModule, type UiRenderModule } from "./mcp/ui-render/index.js";
 import type { H2aRunExecutor } from "./mcp/agent-launch.js";
 import type { BrowserAttachment, BrowserDriver } from "./browser/driver.js";
-import type { McpIdentityStatus } from "./mcp/identity-state.js";
+import type { IdentityWorkerGate, McpIdentityStatus } from "./mcp/identity-state.js";
 import type { FocusBuildManager } from "./mcp/focus-jobs.js";
 import { CENTRAL_ATTACHMENT_ENV, type CentralMcpAttachment } from "./mcp-central-context.js";
 import type { AttachmentParticipant } from "./handover/participants.js";
@@ -71,6 +71,11 @@ export function openCentralAttachment(
     focusBuildManager?: FocusBuildManager;
     browserDriver?: BrowserDriver;
     browserLeaseLive?: () => boolean;
+    /**
+     * The central's ONE identity-worker gate. Every attachment joins it, so the
+     * bound is over the central's workers, not over each attachment's single one.
+     */
+    identityWorkerGate?: IdentityWorkerGate;
   }
 ): CentralAttachmentHandle {
   if (!context) {
@@ -145,6 +150,19 @@ export function openCentralAttachment(
     // A1: an ephemeral (print/headless) host run holds no session anyone can
     // address, so it opens one only when a tool call actually needs it.
     ...(context.lazy ? { lazyAutoOpen: true } : {}),
+    // The agent's own process identity (pid + start-time, conv-guard epoch),
+    // captured in the shim: this serve loop runs in the CENTRAL process, so a
+    // presence opened here must name the shim pid, never the central's.
+    ...(context.shimProcessIdentity !== undefined &&
+    Number.isSafeInteger(context.shimProcessIdentity.pid) &&
+    (context.shimProcessIdentity.pid as number) > 0
+      ? {
+          agentPid: context.shimProcessIdentity.pid as number,
+          ...(Number.isSafeInteger(context.shimProcessIdentity.startTime)
+            ? { agentStartTime: context.shimProcessIdentity.startTime as number }
+            : {})
+        }
+      : {}),
     // Enforce reclaim-only once an identity was actually established on a prior
     // generation. If the previous central died before identity_ready landed,
     // participants.attach() still rebaselines ownership via context.resume while
@@ -152,6 +170,7 @@ export function openCentralAttachment(
     reclaimOnly: Boolean(context.resume && context.expectedInstance),
     expectedInstance: context.expectedInstance,
     signal: controller.signal,
+    ...(attachmentOptions?.identityWorkerGate ? { identityWorkerGate: attachmentOptions.identityWorkerGate } : {}),
     onServer(server) { mcp = server; participant?.bind(server); },
     ...(runExecutor ? { runExecutor } : {}),
     ...(attachmentOptions?.focusBuildManager ? { focusBuildManager: attachmentOptions.focusBuildManager } : {})

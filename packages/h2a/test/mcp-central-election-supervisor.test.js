@@ -40,6 +40,7 @@ import { centralOperator } from "../dist/runtime/mcp-central-operator.js";
 import { ensureCentralForRoot } from "../dist/runtime/mcp-central-start.js";
 import { runCentralMcpServe } from "../dist/cli.js";
 import * as admission from "../dist/runtime/handover/admission.js";
+import { launchCentral } from "../dist/runtime/handover/launch.js";
 import { acquirePreclaim } from "../dist/runtime/handover/authority.js";
 import { authenticatedHttpRequest } from "../dist/runtime/handover/authenticated-http.js";
 import {
@@ -303,8 +304,17 @@ test("T3.1a: SIGSTOP central with 1 pending op and 15,500 files is evicted (< 7s
               DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(f.runtimeBase, "fixture-bus")}`
             },
             // Age only the eviction probe's clock. The shim, pings, the
-            // SIGSTOP, and the measured failover budget all stay real.
-            probeOptions: { now: () => Date.parse(marker1.startedAt) + 5_000 },
+            // SIGSTOP, and the measured failover budget all stay real. The age
+            // has to clear the load-aware startup grace (20 s), or the frozen
+            // owner is still within grace and is never evicted. The pinned ping
+            // budget keeps the probe as fast as the pre-load-aware 500 ms
+            // default, so the failover SLA still measures the eviction itself.
+            probeOptions: {
+              now: () => Date.parse(marker1.startedAt) + 25_000,
+              pingTimeoutMs: 500,
+              pingAttempts: 3,
+              pingBackoffMs: 150
+            },
             scopeOptions: {
               runBusctl: async () => {
                 // Force the ordering of the CI race without a real user bus.
@@ -343,6 +353,12 @@ test("T3.1a: SIGSTOP central with 1 pending op and 15,500 files is evicted (< 7s
       admission.ownerLiveness(marker1, admission.currentIdentity()),
       "dead",
       "SIGSTOP central #1 must be proven dead after eviction"
+    );
+    const launchLog = readFileSync(join(f.stateDir, "mcp-central.log"), "utf8");
+    assert.match(
+      launchLog,
+      new RegExp(`evicted unresponsive owner pid=${child1.pid} .*signal=SIGKILL`),
+      `launch path eviction must be logged in mcp-central.log, got: ${JSON.stringify(launchLog)}`
     );
 
     const marker2 = JSON.parse(readFileSync(f.markerPath, "utf8"));
@@ -612,7 +628,156 @@ test("T3.1b: eviction guards refuse active transactions (BARRIER/FROZEN/SUCCESSO
   }
 });
 
-test("T3.2: /_h2a-central/health responds < 50ms and initialize + tools/list respond < 200ms while ledgerMigrationComplete === false (3,000 ops)", { ...linux, timeout: 45_000 }, async (t) => {
+test("T3.1c: evicting an unresponsive owner records the eviction in mcp-central.log, not only stderr", { ...linux, timeout: 30_000 }, async (t) => {
+  const f = mkFixture("h2a-l3-t31c-");
+  const spawnedPids = new Set();
+  try {
+    const victim = spawn(process.execPath, ["-e", "setInterval(() => {}, 10000);"], { stdio: "ignore" });
+    spawnedPids.add(victim.pid);
+    const victimProc = admission.observeProcess(victim.pid);
+    const frame = admission.currentIdentity();
+    const authority = await admission.prepareAuthority({
+      directory: f.stateDir,
+      root: f.root,
+      physicalPrefix: f.dir,
+      frame
+    });
+    establishWriterControl(f.root, authority.stateDirectory);
+
+    // A closed loopback port makes the owner's ping fail: it is unresponsive.
+    const srv = createNetServer();
+    srv.listen(0, "127.0.0.1");
+    await once(srv, "listening");
+    const closedPort = srv.address().port;
+    await new Promise((r) => srv.close(r));
+
+    const victimGen = randomUUID();
+    const oldMarker = publishState(
+      f.markerPath,
+      {
+        schemaVersion: 2,
+        service: "h2a-mcp-central",
+        namespaceId: authority.domain.namespaceId,
+        stateDirectory: authority.stateDirectory,
+        prefixId: authority.domain.prefixId,
+        endpoint: `http://127.0.0.1:${closedPort}/mcp`,
+        endpointMode: "discovered",
+        generation: victimGen,
+        publicationEpoch: { bootId: frame.bootId, counter: 1 },
+        processIdentity: { ...frame, pid: victim.pid, startTime: victimProc.startTime },
+        predecessorGeneration: null,
+        root: authority.domain.canonicalRoot,
+        uid: process.getuid(),
+        pid: victim.pid,
+        startedAt: new Date(Date.now() - 30_000).toISOString(),
+        packageVersion: "0.98.11",
+        buildId: "test-build",
+        manifestDigest: digest({ test: 1 }),
+        protocol: 2,
+        handoverProtocol: 1,
+        handoverCapabilities: {
+          managedImage: false,
+          endpointPinned: false,
+          restrictions: [],
+          primitives: [],
+          attachTransfer: false,
+          liveCoordinator: false
+        },
+        mcpProtocolVersions: ["2025-06-18"],
+        descriptorDigest: digest({ tools: [] }),
+        contractDigest: digest({ tools: [] }),
+        state: "ready",
+        token: randomUUID(),
+        authKeyReference: authority.authKeyReference
+      },
+      "marker"
+    );
+
+    // Managed layout: authority.directory !== authority.stateDirectory; default
+    // logPath must resolve under authority.directory, not stateDirectory.
+    const managedStateDir = join(f.dir, "managed-state");
+    mkdirSync(managedStateDir, { recursive: true, mode: 0o700 });
+    const managedAuthority = { ...authority, directory: f.stateDir, stateDirectory: managedStateDir };
+    const logFile = join(f.stateDir, "mcp-central.log");
+    const wrongStateLog = join(managedStateDir, "mcp-central.log");
+    assert.equal(existsSync(logFile), false, "the eviction is the first writer of the central log");
+    let stderrCaptured = "";
+    const origStderrWrite = process.stderr.write.bind(process.stderr);
+    t.mock.method(process.stderr, "write", (chunk, ...rest) => {
+      stderrCaptured += String(chunk);
+      return origStderrWrite(chunk, ...rest);
+    });
+    const lock = await acquirePreclaim(authority.domain, frame, authority.lockKey, classifyDurableProcFrame);
+    try {
+      const evicted = await admission.evictUnresponsiveOwnerLocked(managedAuthority, oldMarker, {
+        finalPingTimeoutMs: 100
+      });
+      assert.equal(evicted.evicted, true);
+      assert.equal(evicted.pid, victim.pid);
+      assert.equal(evicted.signal, "SIGTERM");
+    } finally {
+      await lock.release();
+    }
+
+    assert.equal(existsSync(logFile), true, "eviction must open mcp-central.log in authority.directory");
+    assert.equal(existsSync(wrongStateLog), false, "eviction must not write to authority.stateDirectory");
+    const log = readFileSync(logFile, "utf8");
+    const expectedLine = new RegExp(`evicted unresponsive owner pid=${victim.pid} .*signal=SIGTERM`);
+    assert.match(log, expectedLine, `log must record the eviction, got: ${JSON.stringify(log)}`);
+    assert.match(stderrCaptured, expectedLine, `stderr must also record the eviction, got: ${JSON.stringify(stderrCaptured)}`);
+
+    const spawnVictim = () => {
+      const v = spawn(process.execPath, ["-e", "setInterval(() => {}, 10000);"], { stdio: "ignore" });
+      spawnedPids.add(v.pid);
+      const vp = admission.observeProcess(v.pid);
+      const marker = publishState(f.markerPath, {
+        ...oldMarker.value, generation: randomUUID(), pid: v.pid,
+        processIdentity: { ...frame, pid: v.pid, startTime: vp.startTime }
+      }, "marker");
+      return { v, marker };
+    };
+
+    // Absent stateDirectory + nonexistent logPath directory, and omitted logPath:
+    // never throws and always preserves the stderr trace.
+    for (const opts of [
+      { finalPingTimeoutMs: 100, logPath: join(f.dir, "missing-dir", "mcp-central.log") },
+      { finalPingTimeoutMs: 100 }
+    ]) {
+      stderrCaptured = "";
+      const { v, marker } = spawnVictim();
+      const l = await acquirePreclaim(authority.domain, frame, authority.lockKey, classifyDurableProcFrame);
+      try {
+        const res = await admission.evictUnresponsiveOwnerLocked(
+          { ...authority, directory: undefined, stateDirectory: undefined },
+          marker,
+          opts
+        );
+        assert.equal(res.evicted, true);
+      } finally { await l.release(); }
+      assert.match(stderrCaptured, new RegExp(`evicted unresponsive owner pid=${v.pid} .*signal=SIGTERM`));
+    }
+
+    // launchCentral must accept a string logPath during eviction (not only a thunk).
+    const stringLog = join(f.dir, "string-launch.log");
+    const dummyEntry = join(f.dir, "unused-entry.js");
+    writeFileSync(dummyEntry, "");
+    const { v: v4 } = spawnVictim();
+    await assert.rejects(
+      launchCentral({
+        directory: f.stateDir, root: f.root, physicalPrefix: f.dir, fallbackEntry: dummyEntry,
+        environment: f.env, logPath: stringLog, startupBudgetMs: 0,
+        probeOptions: { pingAttempts: 1, pingTimeoutMs: 50, pingBackoffMs: 0 }
+      }),
+      /startup_budget_exhausted/
+    );
+    assert.match(readFileSync(stringLog, "utf8"), new RegExp(`evicted unresponsive owner pid=${v4.pid} .*signal=SIGTERM`));
+  } finally {
+    for (const pid of spawnedPids) await killSpawnedPid(pid);
+    f.cleanup();
+  }
+});
+
+test("T3.2: /_h2a-central/health responds < 50ms and initialize + tools/list respond < 200ms while ledgerMigrationComplete === false (3,000 ops)", { ...linux, timeout: 45_000, skip: "FLAKY quarantine 2026-12-07, expires 2026-12-21 (ticket: https://github.com/rhanka/h2a/issues/719): 50ms migration-slice product budgets fail on loaded CI runners; measured run 47790325756 node-shard (24,0) failed, (22,0) passed; architect decision" }, async (t) => {
   const f = mkFixture("h2a-l3-t32-");
   let server;
   const rawSlices = [];
@@ -852,6 +1017,12 @@ test("T3.3a: --supervised state machine enters STANDBY on healthy central, takes
     while (!states.includes("SERVING") && Date.now() < srvDeadline) await delay(50);
     assert.ok(states.includes("SERVING"), `expected SERVING takeover after SIGSTOP, states=${JSON.stringify(states)} stderr=${stderr}`);
     assert.equal(admission.ownerLiveness(marker1, admission.currentIdentity()), "dead", "old SIGSTOP central must be evicted");
+    const admissionLog = readFileSync(join(f.stateDir, "mcp-central.log"), "utf8");
+    assert.match(
+      admissionLog,
+      new RegExp(`evicted unresponsive owner pid=${child1.pid} .*signal=SIGKILL`),
+      `admission eviction must be logged in mcp-central.log, got: ${JSON.stringify(admissionLog)}`
+    );
 
     const marker2 = JSON.parse(readFileSync(f.markerPath, "utf8"));
     assert.notEqual(marker2.generation, marker1.generation);

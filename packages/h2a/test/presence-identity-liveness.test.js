@@ -41,7 +41,8 @@ test('heartbeat survives a transient write failure in a real MCP session process
   child.send('fail');
   const reply = await next();
   assert.equal(reply.recovered.sessionId, opened.sessionId);
-  assert.match(reply.diagnostics, /presence heartbeat failed; retrying next tick/);
+  assert.match(reply.diagnostics, /presence heartbeat failed; injected transient presence I\/O failure; \d+ suppressed attempt\(s\), retrying in ~\d+ms/);
+  assert.doesNotMatch(reply.diagnostics, /mutation_lock_unavailable/);
   assert.ok(reply.frames.split('\n').filter(Boolean).map(line => JSON.parse(line)).some(frame => frame.id === 42 && frame.result),
     'MCP still answers initialize after the failed heartbeat');
   assert.ok(Date.parse(listPresence(root)[0].heartbeatAt) > Date.parse(initial));
@@ -77,10 +78,13 @@ test('failed serialization leaves no zero-byte temporary presence and preserves 
   const root = rootFor(t);
   const valid = session('claude:serialization:111111111111');
   writePresence(root, valid);
+  // The writer stamps the boot its writer runs under; the preserved publication
+  // is the STORED one, stamp included.
+  const published = readPresence(root, valid.sessionId);
   const circular = { ...valid };
   circular.extra = circular;
   assert.throws(() => writePresence(root, circular), /circular/i);
-  assert.deepEqual(readPresence(root, valid.sessionId), valid);
+  assert.deepEqual(readPresence(root, valid.sessionId), published);
   assert.deepEqual(readdirSync(join(root, 'presence')).filter(name => name.includes('.tmp-')), []);
 });
 

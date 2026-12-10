@@ -13,6 +13,8 @@ import type { HtmlRenderHooks } from "./hooks.js";
 /** Optional configuration for {@link renderHtml}. */
 export interface HtmlRenderOptions {
     readonly proseLimits?: ProseLengthOptions;
+    /** Which side of the seal the document is read from; defaults to `authoring`. */
+    readonly mode?: import("../validation/index.js").ValidationMode;
     /** Validated CSS text inlined into `<style data-focus-theme>` after base styles. */
     readonly themeCss?: string;
     /** Optional theme identifier set as `data-theme="<id>"` on the root `<article>`. */

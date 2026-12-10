@@ -94,7 +94,7 @@ const renderAffordances = (affordances) => {
 export const renderHtml = (doc, hooks = { renderMarkdown: renderProse, sanitizeHtml: html => html }, options = {}) => {
     const themeId = options.themeId !== undefined ? validateThemeId(options.themeId) : undefined;
     const themeCss = options.themeCss !== undefined ? validateThemeCss(options.themeCss) : undefined;
-    doc = preparePresentation(doc, options.proseLimits);
+    doc = preparePresentation(doc, options.proseLimits, { mode: options.mode });
     const r = doc.readability;
     const readability = `<section class="focus-readability"><h2>Owner request</h2><blockquote>${escapeHtml(r.ownerRequestQuote)}</blockquote>` +
         `<h2>Stakes</h2>${renderProse(r.stakes)}<p>Reading budget: ${r.readingBudgetMinutes} min (${escapeHtml(r.stakesLevel)} stakes)</p>` +

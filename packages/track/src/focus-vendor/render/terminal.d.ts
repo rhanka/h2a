@@ -12,6 +12,8 @@ import type { FocusDocument } from "../model.js";
 import type { ProseLengthOptions } from "../validation/index.js";
 export interface TerminalRenderOptions {
     readonly proseLimits?: ProseLengthOptions;
+    /** Which side of the seal the document is read from; defaults to `authoring`. */
+    readonly mode?: import("../validation/index.js").ValidationMode;
     /** Column width hint for rule lines. Default 72. */
     readonly width?: number;
 }

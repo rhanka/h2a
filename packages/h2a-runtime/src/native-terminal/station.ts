@@ -158,6 +158,7 @@ import {
   PROVENANCE_INDETERMINATE_LABEL,
   SubagentRegistryProjector,
   checkSubagentRevocationFresh,
+  registryRowFromAnotherBoot,
   resolvePanelH2aRoot,
 } from "./subagent-projection.js";
 import { readMcpAttestationsFromStore } from "../status-projection.js";
@@ -4341,7 +4342,8 @@ class Station {
         regEntry.tmuxSession !== binding.sessionId ||
         (regEntry.ownerHostSocketPath !== undefined &&
           regEntry.ownerHostSocketPath.length > 0 &&
-          regEntry.ownerHostSocketPath !== binding.socketPath)
+          regEntry.ownerHostSocketPath !== binding.socketPath &&
+          !registryRowFromAnotherBoot(regEntry))
       ) {
         const cardText = `${label}: lien natif non vérifié ou révoqué (${childId})`;
         this.#emit({ type: "card", kind: "absent", sessionId: childId, text: cardText });

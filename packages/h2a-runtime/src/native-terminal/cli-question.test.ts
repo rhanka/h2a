@@ -307,3 +307,24 @@ describe("inc5-6 — CliQuestionWatcher reads the rebuilt screen, bounded and re
     watcher.dispose();
   });
 });
+
+describe("I0b — Claude account-mismatch menu is human action", () => {
+  // Fictive fixture only (never a live capture).
+  const ACCOUNT_SCREEN = [
+    "Resuming this session…",
+    "",
+    "This session belongs to another account",
+    "",
+    "❯ Exit",
+    "  Change login",
+    "  Copy to ops@example.invalid and continue",
+    "",
+    "↑/↓ to navigate · esc to cancel",
+  ].join("\n");
+
+  it("surfaces the menu as human-action with its code, without any account label", () => {
+    const q = detectCliQuestion(ACCOUNT_SCREEN, "claude");
+    expect(q).toMatchObject({ cli: "claude", kind: "human-action", code: "cli-account-mismatch" });
+    expect(q?.text).not.toContain("ops@example.invalid");
+  });
+});

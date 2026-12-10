@@ -9,14 +9,25 @@ const execution = new AsyncLocalStorage();
 const localQueues = new Map();
 
 export class MutationLockUnavailableError extends Error {
-  /** @param {{ status?: number | null, signal?: NodeJS.Signals | null, error?: unknown }} [result] */
+  /** @param {{ status?: number | null, signal?: NodeJS.Signals | null, error?: unknown, holder?: string | null, holderAgeMs?: number | null, source?: string | null }} [result] */
   constructor(result = {}) {
     super('mutation_lock_unavailable', { cause: result?.error });
     this.name = 'MutationLockUnavailableError';
     this.code = 'mutation_lock_unavailable';
     this.status = result?.status ?? null;
     this.signal = result?.signal ?? null;
+    // Diagnosis: who held the turn, its age, and which layer refused.
+    this.holder = result?.holder ?? null;
+    this.holderAgeMs = result?.holderAgeMs ?? null;
+    this.source = result?.source ?? null;
   }
+}
+
+function abortedError() {
+  const error = new Error('mutation_lock_aborted');
+  error.name = 'AbortError';
+  error.code = 'mutation_lock_aborted';
+  return error;
 }
 
 export function withoutLockOwnership(fn) {
@@ -109,72 +120,125 @@ export function mutationLock(directory, fn, options = {}) {
   }
 }
 
-async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonBlocking = false, deadline: explicitDeadline } = {}) {
+async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonBlocking = false, waitMs = 0, deadline: explicitDeadline, onLockAttempt, label, signal } = {}) {
   privateDirectory(directory);
   assertLockOrder(directory, lockFile);
   const path = join(directory, lockFile);
   const store = lockOwnership.getStore();
   if (store?.has(path)) {
+    onLockAttempt?.(lockFile === '.presence.lock' ? 'presence' : 'mutation', 'taken');
     return { path, alreadyHeld: true, release() {} };
   }
-  const deadline = explicitDeadline ?? (performance.now() + timeoutMs);
-  const prev = localQueues.get(path);
-  if (nonBlocking && prev) {
-    throw new MutationLockUnavailableError({ status: 1, signal: null });
+  // `waitMs` is the bounded blocking variant of `nonBlocking`: callers share
+  // the intra-process FIFO queue and wait on flock against one shared deadline,
+  // refusing with MutationLockUnavailableError once `waitMs` elapses. Pure
+  // `--nonblock` (`waitMs === 0`) still refuses a busy local queue immediately.
+  const bounded = waitMs > 0;
+  const lockKind = lockFile === '.presence.lock' ? 'presence' : 'mutation';
+  const entryLabel = label ?? `${lockKind}-lock`;
+  const deadline = explicitDeadline ?? (performance.now() + (bounded ? waitMs : timeoutMs));
+  // An aborted caller leaves no trace: no turn is taken and nothing is queued.
+  if (signal?.aborted) throw abortedError();
+  const prevEntry = localQueues.get(path);
+  const prev = prevEntry?.tail ?? null;
+  const unavailable = () => new MutationLockUnavailableError({
+    status: 1, signal: null, source: 'local-queue',
+    holder: prevEntry?.label ?? null,
+    holderAgeMs: prevEntry ? Math.max(0, Math.round(performance.now() - prevEntry.startedAt)) : null,
+  });
+  if (nonBlocking && !bounded && prev) {
+    onLockAttempt?.(lockKind, 'refused');
+    throw unavailable();
   }
+
   let releaseTurn;
   const turn = new Promise(resolveTurn => { releaseTurn = resolveTurn; });
-  const queueTail = (prev ?? Promise.resolve()).then(() => turn);
-  localQueues.set(path, queueTail);
-  // Remove queueTail only once the entire chain up to queueTail (including prev)
+  // The ticket is the predecessor's ARRIVAL, not its departure: a waiter must
+  // see its own deadline even when the holder is already running its section.
+  const queueTail = prev ? prev.then(() => turn) : Promise.resolve(turn).then(() => turn);
+  // TTL hook: a future turn TTL sweeps `startedAt` here; never release a turn
+  // whose critical section is still running (that would break exclusion).
+  const entry = { tail: queueTail, label: entryLabel, startedAt: performance.now() };
+  localQueues.set(path, entry);
+  // Remove the entry only once the entire chain up to queueTail (including prev)
   // has settled, so a timed-out waiter never clears an active predecessor's slot
   // and lets a subsequent nonBlocking caller bypass the FIFO queue.
   void queueTail.finally(() => {
-    if (localQueues.get(path) === queueTail) localQueues.delete(path);
+    if (localQueues.get(path) === entry) localQueues.delete(path);
   });
   let turnReleased = false;
   const cleanupQueue = () => {
     if (turnReleased) return;
     turnReleased = true;
+    // Departing: drop the slot BEFORE signalling, so a caller that arrives on
+    // the same tick as the release never reads a departing turn as an active
+    // predecessor (it would wait out its whole budget behind a dead holder).
+    if (localQueues.get(path) === entry) localQueues.delete(path);
     releaseTurn();
   };
   let fd;
   try {
+    // Inside the try so an abort here still releases the turn in the catch.
+    if (signal?.aborted) throw abortedError();
     if (prev) {
       const waitMs = Math.max(0, deadline - performance.now());
       let timer;
+      let onAbort;
+      // Bound BEFORE the handoff is awaited: a predecessor that outlives `waitMs`
+      // must refuse this caller rather than hand it the turn.
+      const waitFor = new Promise(resolveWait => {
+        timer = setTimeout(() => resolveWait(true), waitMs);
+      });
       const timedOut = await Promise.race([
         prev.then(() => false),
-        new Promise(resolveWait => {
-          timer = setTimeout(() => resolveWait(true), waitMs);
-          timer.unref?.();
-        })
+        ...(signal ? [new Promise(resolveWait => {
+          onAbort = () => resolveWait('aborted');
+          signal.addEventListener('abort', onAbort, { once: true });
+        })] : []),
+        waitFor
       ]);
       clearTimeout(timer);
+      if (onAbort) signal.removeEventListener?.('abort', onAbort);
+      if (timedOut === 'aborted') throw abortedError();
       if (timedOut) {
-        throw new MutationLockUnavailableError({ status: 1, signal: null });
+        onLockAttempt?.(lockKind, 'refused');
+        throw unavailable();
       }
     }
     const remainingMs = deadline - performance.now();
-    if (!nonBlocking && remainingMs <= 0) {
-      throw new MutationLockUnavailableError({ status: 1, signal: null });
+    if ((!nonBlocking || bounded) && remainingMs <= 0) {
+      onLockAttempt?.(lockKind, 'refused');
+      throw unavailable();
     }
-    const remainingSec = Math.max(0.05, remainingMs / 1000).toFixed(3);
+    // The wait above only ends on a handoff or on the local deadline. The flock
+    // child below must therefore only get what is LEFT of the deadline, or a
+    // bounded caller would wait its whole window twice.
+    // The wait phase already spent its share of the deadline: the flock child
+    // only gets what is left, so `waitMs` bounds the whole acquisition.
+    const waitBudgetMs = (nonBlocking && !bounded) || !Number.isFinite(remainingMs) ? 5000 : Math.max(1, remainingMs);
+    const remainingSec = Math.max(bounded ? 0.001 : 0.05,
+      (Number.isFinite(remainingMs) ? remainingMs : 5000) / 1000).toFixed(3);
     fd = openPrivateLockFd(path);
     const tool = resolveMutationFlock();
-    const args = nonBlocking
-      ? ['--exclusive', '--nonblock', '3']
-      : ['--exclusive', '--timeout', remainingSec, '3'];
+    const args = bounded
+      ? ['--exclusive', '--timeout', remainingSec, '3']
+      : nonBlocking
+        ? ['--exclusive', '--nonblock', '3']
+        : ['--exclusive', '--timeout', remainingSec, '3'];
     const result = await new Promise(resolveFlock => {
       const child = spawn(tool, args, { stdio: ['ignore', 'ignore', 'ignore', fd], env: {} });
       let settled = false;
+      // A caller that is already gone keeps no kernel wait: the catch below
+      // closes the fd and releases the turn.
+      const onAbort = () => child.kill('SIGKILL');
       const finish = res => {
         if (settled) return;
         settled = true;
         clearTimeout(killTimer);
+        signal?.removeEventListener?.('abort', onAbort);
         resolveFlock(res);
       };
-      const killBudget = nonBlocking ? 5000 : Math.ceil(Math.max(50, remainingMs)) + 250;
+      const killBudget = Math.ceil(waitBudgetMs) + 250;
       const killTimer = setTimeout(() => {
         try { child.kill('SIGKILL'); } catch { /* ignore */ }
         finish({ status: null, signal: 'SIGKILL', error: new Error('flock_watchdog_timeout') });
@@ -182,10 +246,21 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
       killTimer.unref?.();
       child.once('error', error => finish({ status: null, signal: null, error }));
       child.once('exit', (status, signal) => finish({ status, signal, error: undefined }));
+      // Registered late: the wait phase returned, so the caller is still here.
+      if (signal?.aborted) onAbort();
+      else signal?.addEventListener?.('abort', onAbort, { once: true });
     });
+    // An abort during the flock wait must not enter the section: the catch
+    // closes the fd and releases the turn.
+    if (signal?.aborted) throw abortedError();
     if (result.status !== 0) {
-      throw new MutationLockUnavailableError(result);
+      // A refused or timed-out flock leaves the file untouched: report it, so a
+      // caller that asked for `nonBlocking` can tell contention from "no work".
+      onLockAttempt?.(lockKind, 'refused');
+      throw new MutationLockUnavailableError({ ...result, source: 'kernel-flock',
+        holder: entryLabel, holderAgeMs: Math.max(0, Math.round(performance.now() - entry.startedAt)) });
     }
+    onLockAttempt?.(lockKind, 'taken');
     const acquiredFd = fd;
     fd = undefined;
     let closed = false;
@@ -208,12 +283,12 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
 }
 
 export async function mutationLockAsync(directory, fn, options = {}) {
-  const { timeoutMs = 5000, nonBlocking = false, lockFile = '.mutation.lock', bothLocks = false } = options;
+  const { timeoutMs = 5000, nonBlocking = false, waitMs = 0, lockFile = '.mutation.lock', bothLocks = false, onLockAttempt, label, signal } = options;
   if (bothLocks) {
-    const deadline = performance.now() + timeoutMs;
-    const h1 = await acquireFlockFdAsync(directory, '.mutation.lock', { timeoutMs, nonBlocking, deadline });
+    const deadline = performance.now() + (waitMs > 0 ? waitMs : timeoutMs);
+    const h1 = await acquireFlockFdAsync(directory, '.mutation.lock', { timeoutMs, nonBlocking, waitMs, deadline, onLockAttempt, label, signal });
     try {
-      const h2 = await acquireFlockFdAsync(directory, '.presence.lock', { timeoutMs, nonBlocking, deadline });
+      const h2 = await acquireFlockFdAsync(directory, '.presence.lock', { timeoutMs, nonBlocking, waitMs, deadline, onLockAttempt, label, signal });
       try {
         const nextMap = new Map(lockOwnership.getStore() ?? undefined);
         nextMap.set(h1.path, Symbol('.mutation.lock'));
@@ -228,7 +303,7 @@ export async function mutationLockAsync(directory, fn, options = {}) {
       h1.release();
     }
   }
-  const h = await acquireFlockFdAsync(directory, lockFile, { timeoutMs, nonBlocking });
+  const h = await acquireFlockFdAsync(directory, lockFile, { timeoutMs, nonBlocking, waitMs, onLockAttempt, label, signal });
   try {
     if (h.alreadyHeld) {
       const value = fn();
@@ -261,10 +336,10 @@ function establishWriterControlBody(root, stateDirectory, directory) {
     gate: 'OPEN', handoverId: null, restriction: 'store_writer_set_unknown', closureEvidenceDigest: null }, 'writerControl').value;
 }
 
-export function establishWriterControl(root, stateDirectory) {
+export function establishWriterControl(root, stateDirectory, options = {}) {
   const directory = writerDirectory(root);
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-  return mutationLock(directory, () => establishWriterControlBody(root, stateDirectory, directory));
+  return mutationLock(directory, () => establishWriterControlBody(root, stateDirectory, directory), options);
 }
 
 export async function establishWriterControlAsync(root, stateDirectory, options = {}) {
@@ -279,9 +354,9 @@ function updateWriterControlBody(directory, changes) {
   return replaceState(path, { ...old.value, ...changes, revision: old.value.revision + 1 }, 'writerControl', old).value;
 }
 
-export function updateWriterControl(root, changes) {
+export function updateWriterControl(root, changes, options = {}) {
   const directory = writerDirectory(root);
-  return mutationLock(directory, () => updateWriterControlBody(directory, changes), { bothLocks: true });
+  return mutationLock(directory, () => updateWriterControlBody(directory, changes), { ...options, bothLocks: true });
 }
 
 export async function updateWriterControlAsync(root, changes, options = {}) {
@@ -382,13 +457,20 @@ export async function withPresenceMutationAsync(root, sessionId, instance, fn, o
     return value;
   }
   const dual = presenceNeedsDualLock(root, options);
+  // A presence write takes the presence lock, and the mutation lock too while
+  // ownership is still pending; the caller must see whichever one refuses.
+  const forward = options.onLockAttempt;
+  const observed = forward
+    ? { onLockAttempt: (lock, outcome) => forward(lock, outcome) }
+    : {};
+  const forwarded = { timeoutMs: options.timeoutMs, nonBlocking: options.nonBlocking, waitMs: options.waitMs, label: options.label, signal: options.signal };
   const lockOpts = dual
-    ? { timeoutMs: options.timeoutMs, nonBlocking: options.nonBlocking, bothLocks: true }
-    : { timeoutMs: options.timeoutMs, nonBlocking: options.nonBlocking, lockFile: '.presence.lock' };
+    ? { ...observed, ...forwarded, bothLocks: true }
+    : { ...observed, ...forwarded, lockFile: '.presence.lock' };
   const result = await mutationLockAsync(directory, () => runPresenceCritical(root, directory, sessionId, instance, fn, dual), lockOpts);
   if (result === NEED_DUAL_RETRY) {
     return mutationLockAsync(directory, () => runPresenceCritical(root, directory, sessionId, instance, fn, true), {
-      timeoutMs: options.timeoutMs, nonBlocking: options.nonBlocking, bothLocks: true
+      ...observed, ...forwarded, bothLocks: true
     });
   }
   return result;

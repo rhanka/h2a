@@ -5,6 +5,18 @@ Packaged Claude/Codex hooks keep the manual h2a CLI refusal, but do not register
 the scope guard. Plugin rendering, Codex scaffolding, native installers, doctor
 and upgrade convergence do not activate it without an explicit selection.
 
+Beside `deny-manual-h2a-cli`, the packaged Claude plugin ships a second
+unconditional PreToolUse guard, `hooks/deny-non-focus-publish.mjs`, matched on
+`mcp__claude-artifacts__publish_files`, `mcp__claude-artifacts__publish_version`
+and `mcp__claude-artifacts__edit_version`. Owner decision dossiers and reports
+are published only from a Focus build: the guard refuses a publish whose HTML
+lacks the `data-focus-document` provenance payload that `h2a focus build` /
+`h2a_focus_build` emits (`build.rendererVersion` plus `build.documentDigest`),
+and fails closed when a published `.html` file cannot be read. It inspects only
+the published HTML (head-capped read), never blocks another tool, and the fix
+is always to build the page from the decision-dossier skill instead of hand
+writing it.
+
 **Before any enablement on the owner's machine, qualify it in an isolated lab
 against real workflows: lot worktrees, merges and releases.** Use disposable
 repositories, host profiles and state, exercise ordinary work and recovery from

@@ -21,12 +21,17 @@
 import { validateDecisionDossierReadability } from "./readability.js";
 import type { ReadabilityOptions } from "./readability.js";
 import { checkEvidence } from './evidence.js';
+import { isEvidenceDossier } from "../model.js";
+import { hasArchi2Records, validateDiagramIntent, validateState1NamedPseudoStates } from "./diagram-intent.js";
 export { PROSE_LIMITS, READABILITY_LIMITS, READABILITY_BUDGETS, validateDecisionDossierReadability } from "./readability.js";
 export type { ProseLimits, ProseLengthOptions, ReadabilityOptions, ReadabilityProfile } from "./readability.js";
+export { DIAGRAM_INTENTS, DIAGRAM_INTENT_CONTRACT, DIAGRAM_INTENT_NAMESPACE, FOCUS_STATE1_NAMED_PSEUDO_STATE, fnv1a64Hex, hasArchi2Records, validateDiagramIntent, validateState1NamedPseudoStates } from "./diagram-intent.js";
+export type { DiagramIntentPayload, DiagramIntentResult, DiagramPurpose } from "./diagram-intent.js";
 
 import type {
   Affordance,
   AmendmentStep,
+  AnnexBlock,
   ComprehensionEvidence,
   DecisionDossierDocument,
   DecisionDossierDocumentV1,
@@ -294,11 +299,21 @@ const checkSectionNode = (
   }
   const kind = value["kind"];
   if (kind !== "prose" && kind !== "question" && kind !== "optionSet" && kind !== "outcome" && kind !== "amendmentTrace" && kind !== "diagram") {
+    // A `table` section is the one unknown kind with a canonical carrier: an annex block of kind
+    // `table` under `annexes[].blocks[]` (schemaVersion 2). The hint keeps a self-correcting author
+    // to one pass instead of a schema excavation. Every other unknown kind keeps the bare message.
+    // The hint normalizes case and surrounding blanks for the diagnostic only: an author who copies
+    // the rule by hand (`"Table"`, `"table "`) still gets the redirect, while the refusal itself
+    // stays strict on the literal value.
+    const redirect =
+      typeof kind === "string" && kind.trim().toLowerCase() === "table"
+        ? "; a table is an annex block, not a section: use annexes[].blocks[] with kind \"table\" (schemaVersion: 2)"
+        : "";
     issues.push(
       issue(
         `${path}.kind`,
         typeof kind === "undefined" ? "missing_field" : "unknown_node_kind",
-        `unknown section kind ${typeof kind === "string" ? `"${kind}"` : " discriminant"}`,
+        `unknown section kind ${typeof kind === "string" ? `"${kind}"` : " discriminant"}${redirect}`,
       ),
     );
     return undefined;
@@ -720,41 +735,6 @@ export const validateDecisionDossierStructure = (value: unknown): ValidationResu
   return validateLegacyStructure(value);
 };
 
-const isArchitectureProfile = (profile: unknown): boolean =>
-  profile === "archimate@2" || profile === "generic@2";
-
-/**
- * Profiles a diagram section draws with, resolved the way the build resolves it.
- *
- * A section carrying a `scene` is read directly. A section carrying only a
- * Mermaid `source` is resolved by the diagram-core DSL: an inline flowchart
- * becomes a `process@1` scene, and an `ecosystem:<scene>` reference draws the
- * catalog's components. `null` means the source is not resolvable here (another
- * syntax, a host reference, or a macro this layer does not model), so the rule
- * has no profile evidence for it and stays silent — the build still refuses it.
- */
-const resolveDiagramProfiles = (section: DiagramNode): { profileRefs: readonly unknown[]; entities: Readonly<Record<string, unknown>> } | null => {
-  if (section.scene !== undefined) {
-    const { profileRefs, entities } = section.scene;
-    if (!Array.isArray(profileRefs)) return null;
-    return { profileRefs, entities: isRecord(entities) ? entities : {} };
-  }
-  if (section.syntax !== "mermaid" || typeof section.source !== "string") return null;
-  if (section.source.startsWith("ecosystem:")) {
-    // The ecosystem catalog ships with the kit, not with this pure validator:
-    // its scenes are `generic@1` component diagrams, never a bare workflow.
-    return { profileRefs: ["generic@1"], entities: {} };
-  }
-  return isMermaidFlowchart(section.source) ? { profileRefs: ["process@1"], entities: {} } : null;
-};
-
-/** True for the documented `flowchart LR|TB|TD` source profile the DSL lowers to `process@1`. */
-const isMermaidFlowchart = (source: string): boolean => {
-  const header = source.trim().split(/\r?\n/).map((line) => line.trim())
-    .find((line) => line && !line.startsWith("%%")) ?? "";
-  return /^flowchart (?:LR|TB|TD)$/.test(header);
-};
-
 const checkDecisionDossierDiagrams = (sections: readonly FocusNode[], issues: ValidationIssue[]): void => {
   const firstDiagram = sections.findIndex((section) => section.kind === "diagram");
   if (firstDiagram === -1) return;
@@ -765,36 +745,87 @@ const checkDecisionDossierDiagrams = (sections: readonly FocusNode[], issues: Va
       "Place the first diagram before the first question, either as the first section or immediately after a single opening prose section.",
     ));
   }
+};
 
-  let firstWorkflow = -1;
-  let hasArchitecture = false;
+/** The contract invariant's single message, shared by every surface (builder, gate, portable). */
+export const MISSING_FIGURE_SECTION_MESSAGE =
+  "A Focus decision dossier needs at least one figure; add a 'diagram' section or, in schemaVersion 2, an annex 'table' block under annexes[].blocks[] (rule P13).";
+
+/**
+ * A table counts only when it renders: the annex table draws its <thead> and <tbody> each from the
+ * block arrays, so an empty `columns` or `rows` array draws no figure at all.
+ */
+const renderedTable = (block: AnnexBlock): boolean =>
+  block.kind === "table" && block.columns.length > 0 && block.rows.length > 0;
+
+/**
+ * Which side of the seal a document is read from. `authoring` is the default and the only mode that
+ * enforces `focus.figure-presence`: it guards the build (`buildFocusReleaseBundle`), `h2a focus
+ * check` and the write admission. `history` presents a document that is already recorded in an
+ * append-only journal, so it cannot be amended; there the rule is exempt (architect ruling
+ * diagram-optional-history, option 1). The exemption is NARROW: only a zero-figure dossier is
+ * exempt. Any structure or conformity gate on a figure actually present stays blocking.
+ */
+export type ValidationMode = "authoring" | "history";
+
+export interface ValidationModeOptions {
+  readonly mode?: ValidationMode;
+}
+
+/** Only an explicit `history` opts out; every other value stays fail-closed on `authoring`. */
+const isHistoryMode = (options?: ValidationModeOptions): boolean => options?.mode === "history";
+
+/**
+ * Contract invariant `focus.figure-presence`: a non-report dossier carries at least one figure.
+ * The figure is a `diagram` section or, under `schemaVersion: 2` only, an annex block of kind
+ * `table` under `annexes[].blocks[]`. v1 has no annex envelope and is not backported, so there the
+ * rule reduces structurally to "at least one diagram". The rule lives here rather than in the build
+ * so that `buildFocusReleaseBundle`, `checkFocusArtifact` (`h2a focus check`) and the portable
+ * `validateFocusForPresentation` cannot disagree on the same dossier.
+ */
+const checkDecisionDossierFigures = (
+  doc: DecisionDossierDocument,
+  issues: ValidationIssue[],
+  options?: ValidationModeOptions,
+): void => {
+  const diagramIndex = doc.sections.findIndex((section) => section.kind === "diagram");
+  if (diagramIndex !== -1) return;
+  if (isEvidenceDossier(doc) && doc.annexes.some((annex) => annex.blocks.some(renderedTable))) return;
+  // A recorded dossier cannot be amended: presentation reads it as written. This suppresses the
+  // absence of a figure and nothing else — an invalid diagram present in history still refuses.
+  if (isHistoryMode(options)) return;
+  issues.push(issue("$.sections", "missing_figure_section", MISSING_FIGURE_SECTION_MESSAGE));
+};
+
+const checkDiagramIntents = (sections: readonly FocusNode[], issues: ValidationIssue[]): void => {
+  // Pre-L4 boundary (no advisory build flag): require intent immediately on any archi@2 scene
+  // and strictly validate any declared intent on all scenes; flipping non-archi@2 sections to
+  // requireIntent: true waits for L3–L4 (ds >= 0.22.x + template and parity-fixture migration).
   sections.forEach((section, index) => {
     if (section.kind !== "diagram") return;
-    const resolved = resolveDiagramProfiles(section);
-    if (resolved === null) return;
-    const { profileRefs, entities } = resolved;
-    if (firstWorkflow === -1 && profileRefs.includes("process@1")) firstWorkflow = index;
-    if (Object.values(entities).some((entity) =>
-      isRecord(entity) && isArchitectureProfile(entity.profile) && profileRefs.includes(entity.profile)
-    )) {
-      hasArchitecture = true;
-    }
+    const intent = validateDiagramIntent(section, `$.sections[${index}]`, { requireIntent: hasArchi2Records(section) });
+    if (!intent.ok) issues.push(...intent.issues);
   });
-  if (firstWorkflow !== -1 && !hasArchitecture) {
-    issues.push(issue(
-      `$.sections[${firstWorkflow}].scene.profileRefs`,
-      "diagram_architecture_required",
-      "Add a component, architecture or deployment diagram using archimate@2 or generic@2. Use process@1 for supplementary workflows.",
-    ));
-  }
+};
+
+/** `focus.state1-named-pseudo-state`: a named initial/final `state@1` pseudo-state is unrenderable. */
+const checkState1PseudoStates = (sections: readonly FocusNode[], issues: ValidationIssue[]): void => {
+  sections.forEach((section, index) => {
+    if (section.kind !== "diagram") return;
+    issues.push(...validateState1NamedPseudoStates(section, `$.sections[${index}]`));
+  });
 };
 
 const validateDocumentSemantics = (
   doc: DecisionDossierDocument,
   kind: "decision" | "report",
+  options?: ValidationModeOptions,
 ): ValidationIssue[] => {
   const issues: ValidationIssue[] = [];
   if (kind === "decision") checkDecisionDossierDiagrams(doc.sections, issues);
+  if (kind === "decision") checkDecisionDossierFigures(doc, issues, options);
+  checkDiagramIntents(doc.sections, issues);
+  checkState1PseudoStates(doc.sections, issues);
   const seen = new Map<string, string>();
   const registerId = (id: string, path: string): void => {
     const first = seen.get(id);
@@ -912,23 +943,28 @@ const validateDocumentSemantics = (
 };
 
 /** Semantic layer on a structurally valid dossier. Empty means valid. */
-export const validateDecisionDossierSemantics = (doc: DecisionDossierDocument): ValidationIssue[] =>
-  validateDocumentSemantics(doc, "decision");
+export const validateDecisionDossierSemantics = (
+  doc: DecisionDossierDocument,
+  options?: ValidationModeOptions,
+): ValidationIssue[] => validateDocumentSemantics(doc, "decision", options);
 
 const validateDocument = (
   value: unknown,
   kind: "decision" | "report",
+  options?: ValidationModeOptions,
 ): ValidationResult<DecisionDossierDocument> => {
   const structural = validateDecisionDossierStructure(value);
   if (!structural.ok) return structural;
-  const semantic = validateDocumentSemantics(structural.value, kind);
+  const semantic = validateDocumentSemantics(structural.value, kind, options);
   if (semantic.length > 0) return { ok: false, issues: semantic };
   return structural;
 };
 
-/** Full validation: structure first, then semantics. */
-export const validateDecisionDossierDocument = (value: unknown): ValidationResult<DecisionDossierDocument> =>
-  validateDocument(value, "decision");
+/** Full validation: structure first, then semantics. `mode` defaults to `authoring`. */
+export const validateDecisionDossierDocument = (
+  value: unknown,
+  options?: ValidationModeOptions,
+): ValidationResult<DecisionDossierDocument> => validateDocument(value, "decision", options);
 
 /** Parse or throw {@link DecisionDossierValidationError}. */
 export const assertDecisionDossierDocument = (
@@ -942,9 +978,9 @@ export const assertDecisionDossierDocument = (
 /** Presentation requires the backward-compatible structure AND the readability gate. */
 export const validateDecisionDossierForPresentation = (
   value: unknown,
-  options?: ReadabilityOptions,
+  options?: ReadabilityOptions & ValidationModeOptions,
 ): ValidationResult<DecisionDossierDocument> => {
-  const result = validateDecisionDossierDocument(value);
+  const result = validateDecisionDossierDocument(value, options);
   if (!result.ok) return result;
   const issues = validateDecisionDossierReadability(result.value, options);
   return issues.length > 0 ? { ok: false, issues } : result;
@@ -953,7 +989,7 @@ export const validateDecisionDossierForPresentation = (
 /** Refuse before any presentation or host rendering hook runs. */
 export const assertDecisionDossierForPresentation = (
   value: unknown,
-  options?: ReadabilityOptions,
+  options?: ReadabilityOptions & ValidationModeOptions,
 ): DecisionDossierDocument => {
   const result = validateDecisionDossierForPresentation(value, options);
   if (!result.ok) throw new DecisionDossierValidationError(result.issues);
@@ -964,11 +1000,14 @@ export const assertDecisionDossierForPresentation = (
 export const REPORT_SCHEMA_ID = 'urn:sentropic:focus:ReportDocument:1.0.0';
 
 /** Explicit dispatch; legacy decision APIs deliberately remain decision-only (including N3). */
-export const validateFocusDocument = (value: unknown): ValidationResult<FocusDocument> => {
-  if (!isRecord(value) || value.kind !== 'report') return validateDecisionDossierDocument(value);
+export const validateFocusDocument = (
+  value: unknown,
+  options?: ValidationModeOptions,
+): ValidationResult<FocusDocument> => {
+  if (!isRecord(value) || value.kind !== 'report') return validateDecisionDossierDocument(value, options);
   if (value.schemaVersion !== 2) return { ok: false, issues: [issue('$.schemaVersion', 'unsupported_version', 'Reports require the evidence envelope schemaVersion: 2.')] };
   const { kind: _kind, ...base } = value;
-  const result = validateDocument(base, "report");
+  const result = validateDocument(base, "report", options);
   if (!result.ok) return result;
   const issues: ValidationIssue[] = [];
   result.value.sections.forEach((section, i) => {
@@ -987,14 +1026,20 @@ export const assertFocusDocument = (value: unknown): FocusDocument => {
   return result.value;
 };
 
-export const validateFocusForPresentation = (value: unknown, options?: ReadabilityOptions): ValidationResult<FocusDocument> => {
-  const result = validateFocusDocument(value);
+export const validateFocusForPresentation = (
+  value: unknown,
+  options?: ReadabilityOptions & ValidationModeOptions,
+): ValidationResult<FocusDocument> => {
+  const result = validateFocusDocument(value, options);
   if (!result.ok) return result;
   const issues = validateDecisionDossierReadability(result.value, options);
   return issues.length ? { ok: false, issues } : result;
 };
 
-export const assertFocusForPresentation = (value: unknown, options?: ReadabilityOptions): FocusDocument => {
+export const assertFocusForPresentation = (
+  value: unknown,
+  options?: ReadabilityOptions & ValidationModeOptions,
+): FocusDocument => {
   const result = validateFocusForPresentation(value, options);
   if (!result.ok) throw new DecisionDossierValidationError(result.issues);
   return result.value;

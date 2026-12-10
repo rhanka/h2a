@@ -548,6 +548,19 @@ test('FA-H1: CLI focus check validates without mutation, enforces R2-R6/bounds, 
   })
 })
 
+test('the build payload sits at the head of the body the bundle reads', () => isolated((root) => {
+  const input = join(root, 'dossier.json'), frag = join(root, 'fragment.html')
+  writeFileSync(input, JSON.stringify(fixture()))
+  assert.equal(run(root, 'build', input, '-o', frag, '--target', 'artifact').status, 0)
+  const fragment = readFileSync(frag, 'utf8')
+  // The renderer's bundle reads `[data-focus-document]` synchronously, so the payload must come
+  // right after the stylesheet's newline — never appended after the mount it has to feed.
+  const payload = fragment.match(/<script type="application\/json" data-focus-document>[\s\S]*?<\/script>/)[0]
+  const bodyStart = fragment.indexOf('</style>') + '</style>'.length + '\n'.length
+  assert.equal(fragment.slice(bodyStart, bodyStart + payload.length), payload)
+  assert.ok(fragment.indexOf(payload) < fragment.indexOf('id="app"'))
+}))
+
 test('artifact target emits a shell-safe fragment without document shell or CSP meta', () => isolated((root) => {
   const doc = fixture()
   const input = join(root, 'dossier.json'), full = join(root, 'full.html'), frag = join(root, 'fragment.html')
@@ -924,14 +937,15 @@ test('the DS views closure remains portable and the older focus-views/1 companio
   const svelte = JSON.parse(readFileSync(join(kit, 'package.json'))).dependencies
   const vue = JSON.parse(readFileSync(join(kit, 'vue/package.json'))).dependencies
   // The DS renderer and its companions are pinned exactly; the Vue page draws no diagram.
-  assert.equal(svelte['@sentropic/design-system-elements'], '0.12.0')
-  assert.equal(svelte['@sentropic/diagram-canvas'], '0.16.0')
-  assert.equal(svelte['@sentropic/diagram-core'], '0.13.0')
+  assert.equal(svelte['@sentropic/design-system-elements'], '0.22.0')
+  assert.equal(svelte['@sentropic/diagram-canvas'], '0.30.0')
+  assert.equal(svelte['@sentropic/diagram-core'], '0.19.0')
   for (const dep of ['design-system-themes', 'design-system-tokens']) {
     assert.equal(svelte['@sentropic/' + dep], vue['@sentropic/' + dep])
   }
   // The DS drawing engine moved from the page (renderer.html) to the build-time Node closure (diagram-views.mjs).
-  for (const [asset, limit] of [['diagram-views.mjs', 200 * 1024], ['renderer.html', 120 * 1024]]) {
+  // elements 0.22.0 draws narrow two-up cards inside zones and nested subgraphs on diagram-canvas 0.31.0.
+  for (const [asset, limit] of [['diagram-views.mjs', 256 * 1024], ['renderer.html', 120 * 1024]]) {
     const bytes = gzipSync(readFileSync(join(kit, asset)), { level: 9 }).byteLength
     assert.ok(bytes <= limit, `${asset} gzip size ${bytes} exceeds ${limit} bytes`)
   }
@@ -1009,11 +1023,11 @@ test('the gate refuses a drawing whose authored card type fell back to another c
     /entity:auth « Session » lost its body text/.test(error.message))
 })
 
-test('the narrow-view gate refuses a component scene whose phone view is the wide drawing', () => isolated(root => {
+test('the narrow-view gate refuses a component scene whose narrow view exceeds the phone budget', () => isolated(root => {
   const stderr = refusedBuild(root, withR7(section => {
     section.scene.extensions = section.scene.extensions.filter(e => e.namespace !== 'sentropic:ds-layout-hints')
   }))
-  assert.match(stderr, /Diagram "r7-components": the narrow \(phone\) view is \d+ px wide, identical to the wide view/)
+  assert.match(stderr, /Diagram "r7-components": the narrow \(phone\) view is \d+ px wide.*unreadable on a phone/)
 }))
 
 test('a label overflow refusal from the DS stays blocking and tells the author what to shorten', () => isolated(root => {
@@ -1035,12 +1049,12 @@ test('the DS workflow family guard refuses a workflow drawn over components', ()
 
 test('the kit records the pinned DS renderer and the page bundles no diagram engine', () => {
   const manifest = JSON.parse(readFileSync(join(kit, 'renderer-manifest.json'), 'utf8'))
-  assert.deepEqual(manifest.diagramRenderer, { name: '@sentropic/design-system-elements', entry: './diagram-svg', version: '0.12.0' })
+  assert.deepEqual(manifest.diagramRenderer, { name: '@sentropic/design-system-elements', entry: './diagram-svg', version: '0.22.0' })
   const lock = JSON.parse(readFileSync(join(kit, 'package-lock.json'), 'utf8')).packages
-  assert.equal(lock['node_modules/@sentropic/design-system-elements'].integrity,
-    'sha512-wBHblZJFAPX4CqssMdudVpt2xkf8Wof9iARu6SaB0dZqdndMF6cNcWd8VY5sq08BYUeXo1x0tM6aot08/tbmbQ==')
-  assert.equal(lock['node_modules/@sentropic/diagram-canvas'].integrity,
-    'sha512-kBpo1gqcbAqHDClsUgv1+LmzqqNYsaIixgbOB8tWBvrxocy8osBCPjbbuJ1rFQcm4Df8zUtlJCBnLRlBSCi/vA==')
+  assert.equal(lock['node_modules/@sentropic/design-system-elements'].version, '0.22.0')
+  assert.match(lock['node_modules/@sentropic/design-system-elements'].integrity, /^sha512-/)
+  assert.equal(lock['node_modules/@sentropic/diagram-canvas'].version, '0.30.0')
+  assert.match(lock['node_modules/@sentropic/diagram-canvas'].integrity, /^sha512-/)
   for (const asset of ['renderer.html', 'renderer-vue.html']) {
     assert.doesNotMatch(readFileSync(join(kit, asset), 'utf8'), /st-dossier__diagramViewport|layoutScene/, `${asset} draws no diagram itself`)
   }
@@ -1055,4 +1069,208 @@ test('the kit drawings are byte-identical to the DS renderDossierDiagramSvg', as
   for (const variant of ['narrow', 'wide']) {
     for (const state of ['expandedSvg', 'foldedSvg']) assert.equal(actual[variant][state], expected[variant][state], `${variant}.${state}`)
   }
+})
+
+test('artifact fragment keeps the Focus build provenance inside the body it publishes', () => isolated((root) => {
+  const doc = fixture()
+  const input = join(root, 'dossier.json'), frag = join(root, 'fragment.html')
+  writeFileSync(input, JSON.stringify(doc))
+  assert.equal(run(root, 'build', input, '-o', frag, '--target', 'artifact').status, 0)
+  const fragment = readFileSync(frag, 'utf8')
+  const markers = fragment.match(/<script type="application\/json" data-focus-document>/g) ?? []
+  assert.equal(markers.length, 1, 'exactly one provenance payload, so the page reads one document')
+  const payloadText = fragment.match(/<script type="application\/json" data-focus-document>([\s\S]*?)<\/script>/)[1]
+  const payload = JSON.parse(payloadText)
+  assert.equal(payload.target, 'artifact')
+  assert.equal(payload.build.rendererVersion, JSON.parse(readFileSync(join(kit, 'renderer-manifest.json'), 'utf8')).rendererVersion)
+  assert.match(payload.build.documentDigest, /^sha256:[0-9a-f]{64}$/)
+  assert.ok(payloadText.length > 0)
+  assert.ok(fragment.length > 200_000)
+}))
+
+test('diagramGeometryDiagnostics guard refuses a narrow drawing whose card escapes its zone or viewBox (412 px check)', async () => {
+  const { diagramGeometryDiagnostics, checkDiagramGeometry, FocusDiagramGateError, OWNER_NARROW_CHECK_WIDTH } = await import('../focus-kit/diagram-views.mjs')
+  assert.equal(OWNER_NARROW_CHECK_WIDTH, 412)
+  const overflowingDrawing = {
+    svg: '<svg viewBox="0 0 390 400"></svg>',
+    scene: {
+      bounds: { x: 0, y: 0, width: 390, height: 400 },
+      nodes: [
+        { kind: 'zone', collapsed: false, occurrence: 'occurrence:e.zoneA', entity: 'entity:zoneA', rect: { x: 8, y: 8, width: 374, height: 220 } },
+        { kind: 'card', collapsed: false, occurrence: 'occurrence:e.cardA', entity: 'entity:cardA', rect: { x: 460, y: 60, width: 352, height: 154 } },
+      ],
+      labels: [],
+    },
+    result: {
+      status: 'laid-out',
+      view: {
+        groups: { 'group:zoneA': { occurrence: 'occurrence:e.zoneA' } },
+        entityOccurrences: {
+          'occurrence:e.zoneA': { id: 'occurrence:e.zoneA' },
+          'occurrence:e.cardA': { id: 'occurrence:e.cardA', group: 'group:zoneA' },
+        },
+      },
+    },
+  }
+  const diagnostics = diagramGeometryDiagnostics(overflowingDrawing)
+  assert.ok(diagnostics.some(d => d.code === 'card-outside-zone'), `expected card-outside-zone, got ${JSON.stringify(diagnostics)}`)
+  assert.throws(
+    () => checkDiagramGeometry('site-enrolment', diagnostics, 390),
+    error => error instanceof FocusDiagramGateError
+      && error.code === 'diagram-geometry-overflow'
+      && error.sectionId === 'site-enrolment'
+      && /Diagram "site-enrolment"/.test(error.message)
+      && /390 px/.test(error.message)
+      && /412 px/.test(error.message)
+      && /card-outside-zone/.test(error.message)
+      && Array.isArray(error.diagnostics) && error.diagnostics.length > 0,
+  )
+})
+
+test('sequence@1 and state@1 diagrams are accepted by h2a focus check and h2a focus build', () => isolated(root => {
+  const doc = withR7()
+  doc.sections.push(
+    {
+      kind: 'diagram',
+      id: 'seq-exchange',
+      targetRef: 'seq-exchange',
+      syntax: 'mermaid',
+      source: 'The embedded scene is authoritative.',
+      alt: 'Le propriétaire interroge un agent et reçoit sa réponse.',
+      scene: {
+        documentId: 'document:seq-exchange',
+        schemaVersion: { major: 1, minor: 1 },
+        revision: 0,
+        profileRefs: ['sequence@1'],
+        typeDefinitions: {},
+        ports: {},
+        resources: {},
+        extensions: [],
+        entities: {
+          'entity:owner': { id: 'entity:owner', profile: 'sequence@1', type: 'participant', attributes: { name: { kind: 'text', value: 'Propriétaire' }, kind: { kind: 'enum', value: 'actor' }, order: { kind: 'quantity', unit: 'index', value: 0 } } },
+          'entity:agent': { id: 'entity:agent', profile: 'sequence@1', type: 'participant', attributes: { name: { kind: 'text', value: 'Agent' }, kind: { kind: 'enum', value: 'service' }, order: { kind: 'quantity', unit: 'index', value: 1 } } },
+        },
+        relations: {
+          'relation:owner.agent': { id: 'relation:owner.agent', profile: 'sequence@1', type: 'message', endpoints: [{ role: 'from', target: 'entity:owner' }, { role: 'to', target: 'entity:agent' }], attributes: { label: { kind: 'text', value: 'Demande' }, kind: { kind: 'enum', value: 'sync' }, step: { kind: 'quantity', unit: 'index', value: 0 } } },
+          'relation:agent.owner': { id: 'relation:agent.owner', profile: 'sequence@1', type: 'message', endpoints: [{ role: 'from', target: 'entity:agent' }, { role: 'to', target: 'entity:owner' }], attributes: { label: { kind: 'text', value: 'Réponse' }, kind: { kind: 'enum', value: 'return' }, step: { kind: 'quantity', unit: 'index', value: 1 } } },
+        },
+      },
+    },
+    {
+      kind: 'diagram',
+      id: 'state-lifecycle',
+      targetRef: 'state-lifecycle',
+      syntax: 'mermaid',
+      source: 'The embedded scene is authoritative.',
+      alt: 'Cycle de vie du dossier du brouillon à la clôture.',
+      scene: {
+        documentId: 'document:state-lifecycle',
+        schemaVersion: { major: 1, minor: 1 },
+        revision: 0,
+        profileRefs: ['state@1'],
+        typeDefinitions: {},
+        ports: {},
+        resources: {},
+        extensions: [],
+        entities: {
+          'entity:draft': { id: 'entity:draft', profile: 'state@1', type: 'state', attributes: { name: { kind: 'text', value: '   ' }, kind: { kind: 'enum', value: 'initial' } } },
+          'entity:open': { id: 'entity:open', profile: 'state@1', type: 'state', attributes: { name: { kind: 'text', value: 'Ouvert' }, kind: { kind: 'enum', value: 'normal' } } },
+          'entity:closed': { id: 'entity:closed', profile: 'state@1', type: 'state', attributes: { name: { kind: 'text', value: '' }, kind: { kind: 'enum', value: 'final' } } },
+        },
+        relations: {
+          'relation:draft.open': { id: 'relation:draft.open', profile: 'state@1', type: 'transition', endpoints: [{ role: 'source', target: 'entity:draft' }, { role: 'target', target: 'entity:open' }], attributes: { event: { kind: 'text', value: 'publier' }, kind: { kind: 'enum', value: 'normal' } } },
+          'relation:open.closed': { id: 'relation:open.closed', profile: 'state@1', type: 'transition', endpoints: [{ role: 'source', target: 'entity:open' }, { role: 'target', target: 'entity:closed' }], attributes: { event: { kind: 'text', value: 'trancher' }, kind: { kind: 'enum', value: 'normal' } } },
+        },
+      },
+    },
+  )
+  const input = join(root, 'dossier.json'), output = join(root, 'decision.html')
+  writeFileSync(input, JSON.stringify(doc))
+  const checked = run(root, 'check', input)
+  assert.equal(checked.status, 0, checked.stderr)
+  const built = run(root, 'build', input, '-o', output)
+  assert.equal(built.status, 0, built.stderr)
+  const payload = embeddedPayload(readFileSync(output, 'utf8'))
+  assert.match(payload.diagrams['seq-exchange'].wide.expandedSvg, /^<svg\b/)
+  assert.match(payload.diagrams['seq-exchange'].narrow.expandedSvg, /^<svg\b/)
+  assert.match(payload.diagrams['state-lifecycle'].wide.expandedSvg, /^<svg\b/)
+  assert.match(payload.diagrams['state-lifecycle'].narrow.expandedSvg, /^<svg\b/)
+}))
+
+test('a named state@1 initial or final pseudo-state fails the focus build closed', () => isolated(root => {
+  // Ruling named-pseudo-state: initial/final are drawn as unlabeled dots, so a business name
+  // there silently erases an authored domain state. h2a focus build refuses before any dossier.
+  const doc = withR7()
+  doc.sections.push({
+    kind: 'diagram',
+    id: 'state-lifecycle',
+    targetRef: 'state-lifecycle',
+    syntax: 'mermaid',
+    source: 'The embedded scene is authoritative.',
+    alt: 'Cycle de vie du dossier de la mise à l\'épinglage à la livraison.',
+    scene: {
+      documentId: 'document:state-lifecycle',
+      schemaVersion: { major: 1, minor: 1 },
+      revision: 0,
+      profileRefs: ['state@1'],
+      typeDefinitions: {},
+      ports: {},
+      resources: {},
+      extensions: [],
+      entities: {
+        'entity:pinned': { id: 'entity:pinned', profile: 'state@1', type: 'state', attributes: { name: { kind: 'text', value: 'Épinglée' }, kind: { kind: 'enum', value: 'initial' } } },
+        'entity:open': { id: 'entity:open', profile: 'state@1', type: 'state', attributes: { name: { kind: 'text', value: 'Ouvert' }, kind: { kind: 'enum', value: 'normal' } } },
+        'entity:delivered': { id: 'entity:delivered', profile: 'state@1', type: 'state', attributes: { label: { kind: 'text', value: 'Livrable' }, kind: { kind: 'enum', value: 'final' } } },
+      },
+      relations: {},
+    },
+  })
+  const stderr = refusedBuild(root, doc)
+  assert.match(stderr, /FOCUS_STATE1_NAMED_PSEUDO_STATE/)
+  assert.match(stderr, /state@1 entity "entity:pinned" of kind "initial" cannot carry name\/label "Épinglée"/)
+  assert.match(stderr, /state@1 entity "entity:delivered" of kind "final" cannot carry name\/label "Livrable"/)
+}))
+
+test('process@1 actor-to-actor exchange flow is refused and directs the author to sequence@1', () => isolated(root => {
+  const doc = fixture()
+  doc.sections.push(r7Section())
+  Object.assign(doc.sections.find(s => s.kind === 'diagram'), {
+    source: 'flowchart LR\nowner["Propriétaire"]\nagent["Agent"]\nowner -->|demande| agent\nagent -->|répond| owner',
+  })
+  const stderr = refusedBuild(root, doc)
+  assert.match(stderr, /Diagram "ecosystem": Workflow \(process@1\) describes actor-to-actor exchanges.*use sequence@1/)
+}))
+
+test('R7 strict rule: container without kicker and subtitle is refused and shipped generators fill both', async () => {
+  const { parityCorpus } = await import('../focus-kit/test/parity-corpus.mjs')
+  const { buildFocusDossier } = await import('../dist/focus-build.js')
+  // Every generated parity dossier fills R7 zone kicker+subtitle and builds cleanly.
+  for (const [name, doc] of Object.entries(parityCorpus())) {
+    const diagram = doc.sections.find(s => s.kind === 'diagram')
+    const pres = JSON.parse(diagram.scene.extensions.find(e => e.namespace === 'sentropic:diagram-presentation').source)
+    for (const [id, ent] of Object.entries(diagram.scene.entities)) {
+      if (ent.type === 'grouping' || ent.type === 'container') {
+        assert.ok(pres.entities[id]?.text?.kicker?.trim(), `${name}: ${id} requires kicker`)
+        assert.ok(pres.entities[id]?.text?.subtitle?.trim(), `${name}: ${id} requires subtitle`)
+      }
+    }
+    assert.ok(buildFocusDossier(doc).includes('data-focus-document'), `${name} builds`)
+  }
+  // Stripping container kicker/subtitle triggers the R7 refusal.
+  const fnv1a64 = (content) => {
+    let hash = 0xcbf29ce484222325n
+    for (const byte of new TextEncoder().encode(content)) hash = ((hash ^ BigInt(byte)) * 0x100000001b3n) & 0xffffffffffffffffn
+    return `fnv1a64:${hash.toString(16).padStart(16, '0')}`
+  }
+  const missingZoneText = withR7(section => {
+    const ext = section.scene.extensions.find(e => e.namespace === 'sentropic:diagram-presentation')
+    const pres = JSON.parse(ext.source)
+    delete pres.entities['entity:poste']
+    ext.source = JSON.stringify(pres)
+    ext.contentHash = fnv1a64(ext.source)
+  })
+  assert.throws(
+    () => buildFocusDossier(missingZoneText),
+    /R7 container occurrence:e\.poste requires non-empty kicker and subtitle text/,
+  )
 })

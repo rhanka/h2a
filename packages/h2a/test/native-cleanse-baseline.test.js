@@ -28,14 +28,28 @@ after(() => {
 });
 
 const observed = new Map();
+const producerFailures = new Map();
 function record(observations) {
   for (const observation of observations) {
     assert.equal(observed.has(observation.id), false, 'one observation per contract');
     observed.set(observation.id, observation);
   }
 }
-function witness(id) {
+function producer(name, fn) {
+  return async t => {
+    try { return await fn(t); }
+    catch (error) {
+      producerFailures.set(name, error instanceof Error ? error.message.split('\n')[0] : String(error));
+      throw error;
+    }
+  };
+}
+function witness(id, producerName) {
   return t => {
+    if (!observed.has(id) && producerFailures.has(producerName)) {
+      t.skip(`blocked by failed ${producerName}: ${producerFailures.get(producerName)}`);
+      return;
+    }
     assert.ok(observed.has(id), id + ': product observation must have executed');
     const observation = observed.get(id);
     observed.delete(id);
@@ -44,7 +58,7 @@ function witness(id) {
 }
 
 
-test('L0 install: global candidate lifecycle converges the independent eight-host inventory', t => {
+test('L0 install: global candidate lifecycle converges the independent eight-host inventory', producer('L0 install', t => {
   artifact.verify();
   t.diagnostic(JSON.stringify({ candidate: artifact.version, tarballs: artifact.artifacts, hosts: hosts.map(h => h.host) }));
   const claude = hosts.find(h => h.host === 'claude');
@@ -116,9 +130,9 @@ test('L0 install: global candidate lifecycle converges the independent eight-hos
     } finally { writeFileSync(host.mcp, original); }
   }
   record(observeHosts(artifact, hosts));
-});
+}));
 
-test('L0 packaged RC: prepare and prepack preserve exact plugin and integration payload versions', t => {
+test('L0 packaged RC: prepare and prepack preserve exact plugin and integration payload versions', producer('L0 packaged RC', t => {
   const tar = artifact.artifacts.find(a => a.name === 'h2a').path;
   const read = path => JSON.parse(run('tar', ['-xOf', tar, `package/${path}`], artifact.root, artifact.env));
   const pkg = read('package.json');
@@ -131,9 +145,9 @@ test('L0 packaged RC: prepare and prepack preserve exact plugin and integration 
     })),
     { id: 'packaged integration manifest exact RC', lot: 'L3', actual: manifest?.version, expected: artifact.version },
   ]);
-});
+}));
 
-test('L0 R1: packaged public fresh and resume recover two endpoints and archive the dead claim', { timeout: 60000 }, async t => {
+test('L0 R1: packaged public fresh and resume recover two endpoints and archive the dead claim', { timeout: 60000 }, producer('L0 R1 fresh/resume', async t => {
   const f = await lab(t, artifact);
   for (const socket of f.sockets) assert.equal(existsSync(socket), false);
   const fresh = await f.start(['run', 'codex', f.env.HOME, '--name', 'fresh', '--background', '--no-attach', '--no-h2a', '--no-gw', '--bare']).done;
@@ -157,9 +171,9 @@ test('L0 R1: packaged public fresh and resume recover two endpoints and archive 
     actual: !json(f.registry).entries.some(r => r.id === 'background-dead') &&
       files(f.root, p => p !== f.registry && /\.(json|jsonl)$/.test(p) && lstatSync(p).isFile() && readFileSync(p, 'utf8').includes('background-dead')).some(Boolean),
     expected: true }]);
-});
+}));
 
-test('L0 R2: packaged real restore dispatches twenty conversations through flock after endpoint preparation', { timeout: 60000 }, async t => {
+test('L0 R2: packaged real restore dispatches twenty conversations through flock after endpoint preparation', { timeout: 60000 }, producer('L0 R2 restore', async t => {
   const f = await lab(t, artifact);
   gui(f, artifact);
   const project = join(f.env.HOME, 'src/project');
@@ -189,9 +203,9 @@ test('L0 R2: packaged real restore dispatches twenty conversations through flock
   t.diagnostic(JSON.stringify({ restoreExit: result.code, conversations: f.transcripts().length, dispatchers: dispatches.length }));
   record([{ id: 'both endpoints ready before restore dispatcher', lot: 'L1',
     actual: json(join(f.env.HOME, 'before-dispatch')).ready, expected: [true, true] }]);
-});
+}));
 
-test('L0 R1: public run quarantines the original stale socket inodes with a recovery record', { timeout: 60000 }, async t => {
+test('L0 R1: public run quarantines the original stale socket inodes with a recovery record', { timeout: 60000 }, producer('L0 R1 quarantine', async t => {
   const f = await lab(t, artifact);
   const stale = [];
   for (const socket of f.sockets) {
@@ -224,9 +238,9 @@ test('L0 R1: public run quarantines the original stale socket inodes with a reco
     { id: old.socket.split('/').at(-1) + ' recovery record', lot: 'L1',
       actual: artifacts.some(p => p.bytes?.includes(old.socket) && p.bytes.includes(String(old.ino))), expected: true },
   ]));
-});
+}));
 
-test('L0 R1: public resume reports a coded refusal for an unattributed legacy reclaim barrier', { timeout: 60000 }, async t => {
+test('L0 R1: public resume reports a coded refusal for an unattributed legacy reclaim barrier', { timeout: 60000 }, producer('L0 R1 barrier', async t => {
   const f = await lab(t, artifact);
   const bytes = readFileSync(f.barrier + '.reclaim', 'utf8');
   const result = await f.start(['run', 'codex', f.env.HOME, '--resume', f.barrierId, '--name', 'barrier', '--background', '--no-attach', '--no-h2a', '--no-gw', '--bare']).done;
@@ -237,48 +251,48 @@ test('L0 R1: public resume reports a coded refusal for an unattributed legacy re
   record([{ id: 'legacy reclaim barrier coded refusal', lot: 'L1',
     actual: result.code !== 0 && /reclaim|unattributed|recovery.*refus/i.test(result.stderr + result.stdout), expected: true,
     evidence: { code: result.code, stdout: result.stdout, stderr: result.stderr.replaceAll(f.barrierId, '<conversation>') } }]);
-});
+}));
 
 // Literal identities are independently required by the npm execution inventory.
-test("L0 contract: claude installed skill bytes", witness("claude installed skill bytes"));
-test("L0 contract: claude installed linked resource bytes", witness("claude installed linked resource bytes"));
-test("L0 contract: claude installed MCP resolves activated prefix", witness("claude installed MCP resolves activated prefix"));
-test("L0 contract: claude installed registered effective plugin cache", witness("claude installed registered effective plugin cache"));
-test("L0 contract: codex installed skill bytes", witness("codex installed skill bytes"));
-test("L0 contract: codex installed linked resource bytes", witness("codex installed linked resource bytes"));
-test("L0 contract: codex installed MCP resolves activated prefix", witness("codex installed MCP resolves activated prefix"));
-test("L0 contract: codex installed registered effective plugin cache", witness("codex installed registered effective plugin cache"));
-test("L0 contract: gemini installed skill bytes", witness("gemini installed skill bytes"));
-test("L0 contract: gemini installed linked resource bytes", witness("gemini installed linked resource bytes"));
-test("L0 contract: gemini installed MCP resolves activated prefix", witness("gemini installed MCP resolves activated prefix"));
-test("L0 contract: agy installed skill bytes", witness("agy installed skill bytes"));
-test("L0 contract: agy installed linked resource bytes", witness("agy installed linked resource bytes"));
-test("L0 contract: agy installed MCP resolves activated prefix", witness("agy installed MCP resolves activated prefix"));
-test("L0 contract: agy installed selected helper bytes", witness("agy installed selected helper bytes"));
-test("L0 contract: agy installed selected hook registration", witness("agy installed selected hook registration"));
-test("L0 contract: agy installed observed Agy imported bytes", witness("agy installed observed Agy imported bytes"));
-test("L0 contract: hermes installed skill bytes", witness("hermes installed skill bytes"));
-test("L0 contract: hermes installed linked resource bytes", witness("hermes installed linked resource bytes"));
-test("L0 contract: hermes installed MCP resolves activated prefix", witness("hermes installed MCP resolves activated prefix"));
-test("L0 contract: opencode installed skill bytes", witness("opencode installed skill bytes"));
-test("L0 contract: opencode installed linked resource bytes", witness("opencode installed linked resource bytes"));
-test("L0 contract: opencode installed MCP resolves activated prefix", witness("opencode installed MCP resolves activated prefix"));
-test("L0 contract: muse installed skill bytes", witness("muse installed skill bytes"));
-test("L0 contract: muse installed linked resource bytes", witness("muse installed linked resource bytes"));
-test("L0 contract: muse installed MCP resolves activated prefix", witness("muse installed MCP resolves activated prefix"));
-test("L0 contract: muse installed selected helper bytes", witness("muse installed selected helper bytes"));
-test("L0 contract: muse installed selected hook registration", witness("muse installed selected hook registration"));
-test("L0 contract: vibe installed skill bytes", witness("vibe installed skill bytes"));
-test("L0 contract: vibe installed linked resource bytes", witness("vibe installed linked resource bytes"));
-test("L0 contract: vibe installed MCP resolves activated prefix", witness("vibe installed MCP resolves activated prefix"));
-test("L0 contract: packaged .claude-plugin/plugin.json exact RC", witness("packaged .claude-plugin/plugin.json exact RC"));
-test("L0 contract: packaged .codex-plugin/plugin.json exact RC", witness("packaged .codex-plugin/plugin.json exact RC"));
-test("L0 contract: packaged integration manifest exact RC", witness("packaged integration manifest exact RC"));
-test("L0 contract: dead claim archived before replacement", witness("dead claim archived before replacement"));
-test("L0 contract: proven dead background row archived and retired", witness("proven dead background row archived and retired"));
-test("L0 contract: both endpoints ready before restore dispatcher", witness("both endpoints ready before restore dispatcher"));
-test("L0 contract: native-terminal.sock original inode quarantined", witness("native-terminal.sock original inode quarantined"));
-test("L0 contract: native-terminal.sock recovery record", witness("native-terminal.sock recovery record"));
-test("L0 contract: native-terminal.lf1.sock original inode quarantined", witness("native-terminal.lf1.sock original inode quarantined"));
-test("L0 contract: native-terminal.lf1.sock recovery record", witness("native-terminal.lf1.sock recovery record"));
-test("L0 contract: legacy reclaim barrier coded refusal", witness("legacy reclaim barrier coded refusal"));
+test("L0 contract: claude installed skill bytes", witness("claude installed skill bytes", "L0 install"));
+test("L0 contract: claude installed linked resource bytes", witness("claude installed linked resource bytes", "L0 install"));
+test("L0 contract: claude installed MCP resolves activated prefix", witness("claude installed MCP resolves activated prefix", "L0 install"));
+test("L0 contract: claude installed registered effective plugin cache", witness("claude installed registered effective plugin cache", "L0 install"));
+test("L0 contract: codex installed skill bytes", witness("codex installed skill bytes", "L0 install"));
+test("L0 contract: codex installed linked resource bytes", witness("codex installed linked resource bytes", "L0 install"));
+test("L0 contract: codex installed MCP resolves activated prefix", witness("codex installed MCP resolves activated prefix", "L0 install"));
+test("L0 contract: codex installed registered effective plugin cache", witness("codex installed registered effective plugin cache", "L0 install"));
+test("L0 contract: gemini installed skill bytes", witness("gemini installed skill bytes", "L0 install"));
+test("L0 contract: gemini installed linked resource bytes", witness("gemini installed linked resource bytes", "L0 install"));
+test("L0 contract: gemini installed MCP resolves activated prefix", witness("gemini installed MCP resolves activated prefix", "L0 install"));
+test("L0 contract: agy installed skill bytes", witness("agy installed skill bytes", "L0 install"));
+test("L0 contract: agy installed linked resource bytes", witness("agy installed linked resource bytes", "L0 install"));
+test("L0 contract: agy installed MCP resolves activated prefix", witness("agy installed MCP resolves activated prefix", "L0 install"));
+test("L0 contract: agy installed selected helper bytes", witness("agy installed selected helper bytes", "L0 install"));
+test("L0 contract: agy installed selected hook registration", witness("agy installed selected hook registration", "L0 install"));
+test("L0 contract: agy installed observed Agy imported bytes", witness("agy installed observed Agy imported bytes", "L0 install"));
+test("L0 contract: hermes installed skill bytes", witness("hermes installed skill bytes", "L0 install"));
+test("L0 contract: hermes installed linked resource bytes", witness("hermes installed linked resource bytes", "L0 install"));
+test("L0 contract: hermes installed MCP resolves activated prefix", witness("hermes installed MCP resolves activated prefix", "L0 install"));
+test("L0 contract: opencode installed skill bytes", witness("opencode installed skill bytes", "L0 install"));
+test("L0 contract: opencode installed linked resource bytes", witness("opencode installed linked resource bytes", "L0 install"));
+test("L0 contract: opencode installed MCP resolves activated prefix", witness("opencode installed MCP resolves activated prefix", "L0 install"));
+test("L0 contract: muse installed skill bytes", witness("muse installed skill bytes", "L0 install"));
+test("L0 contract: muse installed linked resource bytes", witness("muse installed linked resource bytes", "L0 install"));
+test("L0 contract: muse installed MCP resolves activated prefix", witness("muse installed MCP resolves activated prefix", "L0 install"));
+test("L0 contract: muse installed selected helper bytes", witness("muse installed selected helper bytes", "L0 install"));
+test("L0 contract: muse installed selected hook registration", witness("muse installed selected hook registration", "L0 install"));
+test("L0 contract: vibe installed skill bytes", witness("vibe installed skill bytes", "L0 install"));
+test("L0 contract: vibe installed linked resource bytes", witness("vibe installed linked resource bytes", "L0 install"));
+test("L0 contract: vibe installed MCP resolves activated prefix", witness("vibe installed MCP resolves activated prefix", "L0 install"));
+test("L0 contract: packaged .claude-plugin/plugin.json exact RC", witness("packaged .claude-plugin/plugin.json exact RC", "L0 packaged RC"));
+test("L0 contract: packaged .codex-plugin/plugin.json exact RC", witness("packaged .codex-plugin/plugin.json exact RC", "L0 packaged RC"));
+test("L0 contract: packaged integration manifest exact RC", witness("packaged integration manifest exact RC", "L0 packaged RC"));
+test("L0 contract: dead claim archived before replacement", witness("dead claim archived before replacement", "L0 R1 fresh/resume"));
+test("L0 contract: proven dead background row archived and retired", witness("proven dead background row archived and retired", "L0 R1 fresh/resume"));
+test("L0 contract: both endpoints ready before restore dispatcher", witness("both endpoints ready before restore dispatcher", "L0 R2 restore"));
+test("L0 contract: native-terminal.sock original inode quarantined", witness("native-terminal.sock original inode quarantined", "L0 R1 quarantine"));
+test("L0 contract: native-terminal.sock recovery record", witness("native-terminal.sock recovery record", "L0 R1 quarantine"));
+test("L0 contract: native-terminal.lf1.sock original inode quarantined", witness("native-terminal.lf1.sock original inode quarantined", "L0 R1 quarantine"));
+test("L0 contract: native-terminal.lf1.sock recovery record", witness("native-terminal.lf1.sock recovery record", "L0 R1 quarantine"));
+test("L0 contract: legacy reclaim barrier coded refusal", witness("legacy reclaim barrier coded refusal", "L0 R1 barrier"));

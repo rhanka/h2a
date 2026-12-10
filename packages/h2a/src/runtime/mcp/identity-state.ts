@@ -34,6 +34,16 @@ import { getActiveMcpTrace } from "./phase-trace.js";
 export const MCP_IDENTITY_TIMEOUT_MS = 20_000;
 
 /**
+ * How long a cancelled identity worker gets to leave on its own before it is
+ * TOLD to. Cancellation is cooperative — a worker must finish the transaction
+ * it already entered so its `finally` releases `identity/.lock` — so the signal
+ * comes after the grace, never instead of it. The grace stays well inside the
+ * parent's own deadline: the slot it frees is the live-worker bound, and an
+ * operator waiting on a wedged worker must not wait for the next deadline too.
+ */
+export const WORKER_CANCEL_GRACE_MS = 2_000;
+
+/**
  * Minimum wall-clock gap between identity attempts after a TRANSIENT failure. A stuck
  * attempt (a dead / contended / expired lock surfaces as identity_timeout) latches
  * identity_failed; a later tool call re-attempts, but at most one attempt per this
@@ -107,7 +117,14 @@ export function identityCommitsFingerprint(root: string): string {
 }
 
 export type McpIdentityStatus =
-  | { state: "identity_disabled" }
+  | {
+      state: "identity_disabled";
+      /** Why identity is disabled, when the operator asked for it. */
+      reason?: "identity_worker_off";
+      message?: string;
+      /** An operator switch is never transient: clearing it is a human act. */
+      retryable?: false;
+    }
   | { state: "identity_pending"; attemptId: string; elapsedMs: number; timeoutMs: 20000; lastFailure?: unknown }
   | {
       state: "identity_ready";
@@ -255,6 +272,8 @@ export interface CreateIdentityControllerOptions<P = unknown> {
   readonly log?: (line: string) => void;
   /** Test seam: fork a worker child. Production uses the real fork below. */
   readonly spawnWorker?: (request: McpIdentityRequest, budgetMs: number, context?: IdentityWorkerContext) => IdentityWorkerHandle;
+  /** Test seam: grace window (ms) after IPC `cancel` before SIGTERM. Defaults to WORKER_CANCEL_GRACE_MS. */
+  readonly workerCancelGraceMs?: number;
   /** Test seam: monotonic clock in ns. Defaults to process.hrtime.bigint. */
   readonly nowNs?: () => bigint;
   /** Test seam: deadline in ms. Defaults to MCP_IDENTITY_TIMEOUT_MS. */
@@ -264,6 +283,18 @@ export interface CreateIdentityControllerOptions<P = unknown> {
    * H2A_IDENTITY_RETRY_MIN_MS or MCP_IDENTITY_RETRY_MIN_MS. Tests set it small.
    */
   readonly retryMinIntervalMs?: number;
+  /**
+   * The worker admission gate to join. Defaults to a per-controller gate built
+   * from H2A_IDENTITY_WORKER_CONCURRENCY (or 2), so a controller used on its own
+   * is still bounded. The central passes ONE shared gate to every attachment it
+   * serves: the fan-out being bounded is the central's, not one attachment's.
+   */
+  readonly workerGate?: IdentityWorkerGate;
+  /**
+   * Environment carrying the kill switch (H2A_IDENTITY_WORKER=off). Read once,
+   * here. Defaults to the process environment; tests and the central pass theirs.
+   */
+  readonly env?: Readonly<Record<string, string | undefined>>;
 }
 
 /** Minimal handle over the identity worker child (real fork or test double). */
@@ -274,11 +305,134 @@ export interface IdentityWorkerHandle {
   onError(cb: (cause: IdentityFailureCode, message: string, diagnostic?: IdentityLockDiagnostic) => void): void;
   /** Fires when the child exits WITHOUT having produced a result. */
   onExitWithoutResult(cb: () => void): void;
+  /**
+   * Fires once the child has ACTUALLY exited — after its stdio and IPC are
+   * drained. This is the only event that proves the process is gone, so it is
+   * the only one that may give a gate slot back: the slot bounds LIVE workers,
+   * and a deadline reaches the child as nothing more than a cooperative IPC
+   * `cancel`. A double that never exits never reports this.
+   */
+  onClosed?(cb: () => void): void;
   cancel(reason: string): void;
 }
 export interface IdentityWorkerContext { attemptId: string; diagnosticKey: string; deadlineNs?:string; }
 export interface IdentityContentionObservation { attemptId: string; sequence: number; diagnostic: IdentityBlockerInfo; stabilityKey: string; }
 export type IdentityPhase = "registry_lock_wait" | "fence_wait" | "worker";
+
+/**
+ * How many identity workers may run at once for ONE central.
+ *
+ * A central forks a worker per attachment, and every (re)start attaches all
+ * sessions in the same tick: twenty cold V8 heaps, gigabytes of RSS, memory
+ * pressure past the oomd threshold. The bottleneck is the shared registry and
+ * identity locks anyway — a wider fan-out buys no latency, it only multiplies
+ * the contention and the memory. Setting 1 serialises every attachment.
+ */
+export const DEFAULT_IDENTITY_WORKER_CONCURRENCY = 2;
+
+/**
+ * The kill switch for identity workers: H2A_IDENTITY_WORKER=off.
+ *
+ * A fork the operator refuses is worth more than a fork that fails later: a
+ * worker that is never spawned costs no heap, no lock wait and no deadline. The
+ * switch is therefore read ONCE, when the controller is built, and it stops the
+ * forks themselves — `start()` and `retry()` answer with a typed
+ * `identity_disabled` state instead of pretending to work.
+ */
+export const IDENTITY_WORKER_ENV = "H2A_IDENTITY_WORKER";
+const DISABLED_VALUES = new Set(["off", "0", "false", "no"]);
+
+export function identityWorkerDisabled(
+  env: Readonly<Record<string, string | undefined>> | undefined = process.env
+): boolean {
+  const raw = env?.[IDENTITY_WORKER_ENV];
+  return raw !== undefined && DISABLED_VALUES.has(raw.trim().toLowerCase());
+}
+
+/** The state a switched-off controller reports, and never leaves. */
+export const IDENTITY_WORKER_OFF_STATE: McpIdentityStatus = {
+  state: "identity_disabled",
+  reason: "identity_worker_off",
+  message: `${IDENTITY_WORKER_ENV}=off: no identity worker is forked for this connection; unset it and reconnect to acquire identity`,
+  retryable: false
+};
+
+function parseConcurrency(raw: string | undefined): number {
+  const parsed = Number.parseInt(raw ?? "", 10);
+  return Number.isFinite(parsed) && parsed >= 1 ? parsed : DEFAULT_IDENTITY_WORKER_CONCURRENCY;
+}
+
+/** One admitted worker. `release` MUST be called exactly once, whatever happens. */
+export interface IdentityWorkerRun {
+  /** Give the slot back: a result, a failure, a cancel and a crash all do. */
+  readonly release: (outcome: "resolved" | "failed" | "cancelled" | "abandoned") => void;
+}
+
+/**
+ * The per-central admission gate over identity workers. Requests queue FIFO and
+ * are admitted only while fewer than `limit` workers are alive. A request whose
+ * attachment went away while it waited is DROPPED (resolves `undefined`): the
+ * central's `identity_failed` for that attachment has already been decided, and
+ * forking a worker for it would only re-take the locks for nobody.
+ */
+export interface IdentityWorkerGate {
+  readonly limit: number;
+  /**
+   * Take a slot NOW, or nothing. The returned run is a REAL admission: it counts
+   * against the limit until `release`, exactly like an `acquire`. A caller that
+   * needs no queueing uses this and gets the same bookkeeping.
+   */
+  tryAcquire(): IdentityWorkerRun | undefined;
+  acquire(request: { isAbandoned: () => boolean }): Promise<IdentityWorkerRun | undefined>;
+}
+
+export function createIdentityWorkerGate(
+  options: { limit?: number; env?: Readonly<Record<string, string | undefined>> } = {}
+): IdentityWorkerGate {
+  const limit = options.limit ?? parseConcurrency((options.env ?? process.env).H2A_IDENTITY_WORKER_CONCURRENCY);
+  let live = 0;
+  const queue: Array<{ isAbandoned: () => boolean; admit: (run: IdentityWorkerRun | undefined) => void }> = [];
+
+  /** Admit one caller: bump `live` and hand back the one-shot release handle. */
+  const admit = (): IdentityWorkerRun => {
+    live += 1;
+    let released = false;
+    return {
+      release: () => {
+        // A double release would silently double the concurrency: refuse it.
+        if (released) return;
+        released = true;
+        live -= 1;
+        admitNext();
+      }
+    };
+  };
+
+  const admitNext = (): void => {
+    while (live < limit && queue.length > 0) {
+      const next = queue.shift()!;
+      // The attachment behind a queued request may be gone: start nothing for it.
+      if (next.isAbandoned()) { next.admit(undefined); continue; }
+      next.admit(admit());
+    }
+  };
+
+  return {
+    limit,
+    tryAcquire() {
+      // Nothing is waiting, so a free slot is immediately this caller's: the
+      // FIFO order is not overtaken by a late synchronous request.
+      if (live >= limit || queue.length > 0) return undefined;
+      return admit();
+    },
+    acquire(request) {
+      return new Promise<IdentityWorkerRun | undefined>((resolve) => {
+        queue.push({ isAbandoned: request.isAbandoned, admit: resolve });
+        admitNext();
+      });
+    }
+  };
+}
 
 function randomAttemptId(): string {
   // A short, non-secret correlation id for the attempt (never a nonce/key).
@@ -295,31 +449,53 @@ export function forkIdentityWorker(
   request: McpIdentityRequest,
   budgetMs: number,
   log?: (line: string) => void,
-  context?: IdentityWorkerContext
+  context?: IdentityWorkerContext,
+  options?: { cancelGraceMs?: number; workerModuleUrl?: URL }
 ): IdentityWorkerHandle {
   const capturedEnv: NodeJS.ProcessEnv = { ...process.env, ...(request.providerEnv ?? {}) };
+  const cancelGraceMs = options?.cancelGraceMs ?? WORKER_CANCEL_GRACE_MS;
+  const workerModuleUrl = options?.workerModuleUrl ?? new URL("../identity/worker.js", import.meta.url);
   let child: ChildProcess | undefined;
   let resolvedCb: ((identity: ResolvedIdentityMessage) => void) | undefined;
   let errorCb: ((cause: IdentityFailureCode, message: string, diagnostic?: IdentityLockDiagnostic) => void) | undefined;
   let observationCb: ((observation: IdentityContentionObservation) => void) | undefined;
   let phaseCb: ((phase: IdentityPhase) => void) | undefined;
   let exitCb: (() => void) | undefined;
+  let closedCb: (() => void) | undefined;
   let sawResult = false;
   let started = false;
+  let closed = false;
+  let closedNotified = false;
+  let graceTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const markClosed = (): void => {
+    closed = true;
+    if (graceTimer) {
+      clearTimeout(graceTimer);
+      graceTimer = undefined;
+    }
+  };
+  const notifyClosed = (): void => {
+    markClosed();
+    if (closedNotified) return;
+    closedNotified = true;
+    closedCb?.();
+  };
 
   const ensureStarted = (): void => {
     if (started) return;
     started = true;
     try {
-      child = fork(new URL("../identity/worker.js", import.meta.url), [], {
+      child = fork(workerModuleUrl, [], {
         cwd: request.cwd,
         env: capturedEnv,
         stdio: ["ignore", "ignore", "pipe", "ipc"]
       });
     } catch (err) {
-      queueMicrotask(() =>
-        errorCb?.("identity_worker_failed", err instanceof Error ? err.message : String(err))
-      );
+      queueMicrotask(() => {
+        errorCb?.("identity_worker_failed", err instanceof Error ? err.message : String(err));
+        notifyClosed();
+      });
       return;
     }
     // Forward the worker's stderr LINE BY LINE so a `h2a.mcp.phase …` trace span
@@ -360,14 +536,22 @@ export function forkIdentityWorker(
       // on its own, and the `close` handler below reports the missing result.
     });
     child.on("error", (err) => {
-      if (sawResult) return;
-      errorCb?.("identity_worker_failed", err instanceof Error ? err.message : String(err));
+      if (!sawResult) {
+        errorCb?.("identity_worker_failed", err instanceof Error ? err.message : String(err));
+      }
+      // If spawn itself failed asynchronously, no child process exists and
+      // 'close' may never fire: free the gate slot instead of leaking it.
+      if (child?.pid === undefined) notifyClosed();
     });
     // 'exit' can be emitted while the child's last IPC message is still queued
     // on the channel; 'close' fires only after stdio and IPC are drained, so a
-    // result sent just before exiting is never misread as a missing result.
+    // result sent just before exiting is never misread as a missing result — and
+    // it is the only proof the PROCESS is gone, which is what a gate slot is
+    // held for.
     child.on("close", () => {
+      markClosed();
       if (!sawResult) exitCb?.();
+      notifyClosed();
     });
     try {
       // Correlate the worker's L0 spans to THIS attempt's trace (same attemptId,
@@ -400,12 +584,38 @@ export function forkIdentityWorker(
     onExitWithoutResult(cb) {
       exitCb = cb;
     },
+    onClosed(cb) {
+      closedCb = cb;
+      if (closed && !closedNotified) {
+        closedNotified = true;
+        queueMicrotask(() => cb());
+      }
+    },
     cancel(reason) {
+      if (closed) return;
       try {
         child?.send({ kind: "cancel", reason });
       } catch {
         /* channel already gone; the child's own finally releases its lock */
       }
+      // Cancellation is COOPERATIVE: the worker stops before its next transaction
+      // and its `finally` releases the locks, which is what keeps a binding
+      // half-written from being left behind. A worker that cannot reach that
+      // point — one wedged in a synchronous critical section — would otherwise
+      // outlive the cancel forever, and the caller holds its slot for nothing.
+      // So the grace above is a TERMINATION, not a second wait: after it, the pid
+      // is told to go.
+      if (closed || child === undefined) return;
+      graceTimer ??= setTimeout(() => {
+        graceTimer = undefined;
+        if (closed) return;
+        try {
+          child?.kill("SIGTERM");
+        } catch {
+          /* already gone: the close handler is what the caller waits for */
+        }
+      }, cancelGraceMs);
+      graceTimer.unref?.();
     }
   };
 }
@@ -426,7 +636,14 @@ export function createIdentityController<P = unknown>(
   const nowNs = options.nowNs ?? process.hrtime.bigint;
   const spawnWorker =
     options.spawnWorker ??
-    ((req, budget, context) => forkIdentityWorker(req, budget, options.log, context));
+    ((req, budget, context) =>
+      forkIdentityWorker(
+        req,
+        budget,
+        options.log,
+        context,
+        options.workerCancelGraceMs !== undefined ? { cancelGraceMs: options.workerCancelGraceMs } : undefined
+      ));
   const diagnosticKey = randomBytes(32).toString('hex');
   let lastObservation: IdentityContentionObservation | undefined;
   let phase: IdentityPhase = 'worker';
@@ -441,7 +658,10 @@ export function createIdentityController<P = unknown>(
   let blockerChanged = false;
   let nextChangeCheckNs=0n;
 
-  let state: McpIdentityStatus = { state: "identity_disabled" };
+  // The kill switch is read once, at construction: a connection either may fork
+  // identity workers or it may not, for its whole life.
+  const workerOff = identityWorkerDisabled(options.env);
+  let state: McpIdentityStatus = workerOff ? IDENTITY_WORKER_OFF_STATE : { state: "identity_disabled" };
   let attemptId = "";
   let startedNs = 0n;
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
@@ -464,6 +684,18 @@ export function createIdentityController<P = unknown>(
     settleWaiters = undefined;
   };
   let readyWaiters: Promise<McpIdentityStatus> | undefined;
+  const gate = options.workerGate ?? createIdentityWorkerGate();
+  // Fallback gate-slot ownership for legacy test doubles that do not implement
+  // `onClosed`. Real workers (and close-aware doubles) NEVER use this: their
+  // slot stays held until `worker.onClosed` proves the child process has exited,
+  // even after an identity timeout, failure, cancel, or retry.
+  let heldFallback: { attempt: string; release: () => void } | undefined;
+  const releaseFallbackOf = (attempt: string): void => {
+    if (!heldFallback || heldFallback.attempt !== attempt) return;
+    const release = heldFallback.release;
+    heldFallback = undefined;
+    release();
+  };
 
   const elapsedMs = (): number => Number((nowNs() - startedNs) / 1_000_000n);
 
@@ -477,6 +709,9 @@ export function createIdentityController<P = unknown>(
   const fail = (cause: IdentityFailureCode, message: string, reported?: IdentityLockDiagnostic): void => {
     if (terminal || cancelled) return;
     terminal = true;
+    // Real workers hold their gate slot until `close` proves the process is
+    // gone; only doubles without `onClosed` release here.
+    releaseFallbackOf(attemptId);
     preparation.abort();
     clearTimer();
     failedAtNs = nowNs();
@@ -603,6 +838,7 @@ export function createIdentityController<P = unknown>(
       // parent timer; if activation itself fails, `activate` rolls its own partial
       // work back before returning `{ok:false}`.
       terminal = true;
+      releaseFallbackOf(thisAttempt);
       clearTimer();
       liveSigner = result.signer;
       state = {
@@ -669,8 +905,67 @@ export function createIdentityController<P = unknown>(
     };
     deadlineTimer = setTimeout(onDeadline, timeoutMs);
     deadlineTimer.unref?.();
-    worker = spawnWorker(options.request, Math.max(0,timeoutMs-elapsedMs()), {attemptId,diagnosticKey,deadlineNs:(startedNs+BigInt(Math.floor(timeoutMs))*1_000_000n).toString()});
-    worker.onPhase?.(value => {
+    launchWorker(thisAttempt);
+  };
+
+  /**
+   * Take a slot from the per-central gate, then fork. The fork happens in the
+   * SAME turn whenever a slot is free (so a worker double is still subscribed to
+   * synchronously by `beginAttempt`'s caller); only a request that has to QUEUE
+   * is resumed later, once a slot frees. For real workers (any handle providing
+   * `onClosed`), the slot is released ONLY once the child has actually exited —
+   * never early on a 20 s timeout or cancel — so the gate bounds LIVE worker
+   * processes. A request whose attachment went away while it waited never forks.
+   */
+  function launchWorker(thisAttempt: string): void {
+    // Synchronous admission when a slot is free: the caller of `beginAttempt`
+    // observes a spawned worker in the same turn, as it did before the gate.
+    // The handle is a REAL admission (it counts against the limit), so the
+    // central's bound holds across every controller sharing this gate.
+    const immediate = gate.tryAcquire();
+    if (immediate) {
+      forkAttempt(thisAttempt, immediate);
+      return;
+    }
+    void gate.acquire({
+      isAbandoned: () => cancelled || terminal || attemptId !== thisAttempt
+    }).then((run) => {
+      if (!run) return;
+      // Superseded, cancelled or timed out while it waited: hand the slot back at
+      // once instead of forking for a request nobody is waiting for any more.
+      if (cancelled || terminal || attemptId !== thisAttempt) { run.release("abandoned"); return; }
+      forkAttempt(thisAttempt, run);
+    });
+  }
+
+  function forkAttempt(thisAttempt: string, run: IdentityWorkerRun): void {
+    if (cancelled || terminal || attemptId !== thisAttempt) {
+      run.release("abandoned");
+      return;
+    }
+    let spawned: IdentityWorkerHandle;
+    try {
+      spawned = spawnWorker(options.request, Math.max(0,timeoutMs-elapsedMs()), {attemptId: thisAttempt,diagnosticKey,deadlineNs:(startedNs+BigInt(Math.floor(timeoutMs))*1_000_000n).toString()});
+    } catch (err) {
+      run.release("failed");
+      if (attemptId === thisAttempt) {
+        fail("identity_worker_failed", err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+    worker = spawned;
+    let slotOutcome: "resolved" | "failed" | "cancelled" | "abandoned" = "resolved";
+    const releaseSlot = (): void => run.release(slotOutcome);
+    if (typeof spawned.onClosed === "function") {
+      // Bound the slot to THIS worker's actual exit (`close`), wired BEFORE
+      // `onResolved` starts the fork so no close event can ever be missed.
+      spawned.onClosed(releaseSlot);
+    } else {
+      // Legacy test double without `onClosed`: release when the attempt settles.
+      heldFallback?.release();
+      heldFallback = { attempt: thisAttempt, release: releaseSlot };
+    }
+    spawned.onPhase?.(value => {
       if (terminal || cancelled || attemptId !== thisAttempt) return;
       if (value !== 'registry_lock_wait' && value !== 'fence_wait' && value !== 'worker') return;
       // A return to `worker` (e.g. an uncontended registry acquisition on a
@@ -686,7 +981,7 @@ export function createIdentityController<P = unknown>(
         failedBlockerBytes = undefined;
       }
     });
-    worker.onObservation?.(observation => {
+    spawned.onObservation?.(observation => {
       if (terminal || cancelled || attemptId !== thisAttempt || observation.attemptId !== thisAttempt || !Number.isSafeInteger(observation.sequence)
         || observation.sequence <= (lastObservation?.sequence ?? 0)) return;
       if (lastObservation && (lastObservation.stabilityKey !== observation.stabilityKey || lastObservation.diagnostic.reasonCode !== observation.diagnostic.reasonCode)) observationStable=false;
@@ -697,15 +992,17 @@ export function createIdentityController<P = unknown>(
           .finally(()=>{changeCheckPending=false;});
       }
     });
-    worker.onError((cause, message, diagnostic) => {
+    spawned.onError((cause, message, diagnostic) => {
+      slotOutcome = "failed";
       if (attemptId === thisAttempt) fail(cause, message, diagnostic);
     });
-    worker.onExitWithoutResult(() => {
+    spawned.onExitWithoutResult(() => {
+      slotOutcome = "failed";
       if (attemptId === thisAttempt) {
         fail("identity_worker_failed", "identity worker exited without a result");
       }
     });
-    worker.onResolved((identity) => {
+    spawned.onResolved((identity) => {
       if (attemptId === thisAttempt) onResolved(identity);
     });
   };
@@ -722,6 +1019,11 @@ export function createIdentityController<P = unknown>(
       // Identity is NOT on the boot critical path (initialize/tools-list answer while
       // pending — the #249 fix); it starts once from inert.
       if (cancelled || state.state !== "identity_disabled") return;
+      // The operator switched identity workers off: never fork, never pretend.
+      if (workerOff) {
+        options.log?.(`identity worker disabled by ${IDENTITY_WORKER_ENV}=off; not forking`);
+        return;
+      }
       beginAttempt();
     },
     ensureReady(): Promise<McpIdentityStatus> {
@@ -731,7 +1033,7 @@ export function createIdentityController<P = unknown>(
       return readyWaiters;
     },
     retry(): boolean {
-      if (cancelled) return false;
+      if (cancelled || workerOff) return false;
       // Only a TRANSIENT failure re-attempts; permanent stays terminal, pending/ready/disabled
       // never re-attempt here.
       if (state.state !== "identity_failed") return false;
@@ -777,6 +1079,7 @@ export function createIdentityController<P = unknown>(
     },
     cancel(reason): void {
       cancelled = true;
+      releaseFallbackOf(attemptId);
       preparation.abort();
       clearTimer();
       try {
