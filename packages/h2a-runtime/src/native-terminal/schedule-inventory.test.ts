@@ -34,7 +34,7 @@ const loopTask = {
   nextRunAt: NOW + 1_200_000,
 };
 
-const observation = (tasks: unknown[], extra: object = {}): ScheduleObservation => ({
+const observation = (tasks: unknown, extra: object = {}): ScheduleObservation => ({
   sessionId: "sess-1",
   complete: true,
   tasks,
