@@ -263,6 +263,9 @@ describe("Muse outer isolation parity with the other hosts (owner 09/12)", () =>
     expect(() => museOuterMounts({
       ...base, masks: ["/w/mask/sub"], playwrightBrowsers: "/w/mask",
     })).toThrow(/Playwright bind/);
+    expect(() => museOuterMounts({ ...base, masks: [], gitDirs: ["/tmp/repo/.git"] })).toThrow(/Git bind/);
+    expect(() => museOuterMounts({ ...base, masks: ["/w/mask"], gitDirs: ["/w/mask/repo/.git"] })).toThrow(/Git bind/);
+    expect(() => museOuterMounts({ ...base, masks: ["/w/mask"], playwrightBrowsers: "/w/mask/cache" })).toThrow(/Playwright bind/);
   });
 
   it("rejects a Playwright cache symlink escaping the authorized cache directory", () => {

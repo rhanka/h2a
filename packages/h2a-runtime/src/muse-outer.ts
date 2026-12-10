@@ -120,7 +120,7 @@ const PROTECTED_ROOTS = ["/tmp", "/proc", "/dev", "/sys", "/run", "/etc", "/usr"
 
 /** True when `dir` is, or is an ancestor of, a root the isolation mounts protected. */
 function coversAnyProtected(dir: string, extra: readonly string[] = []): boolean {
-  return [...PROTECTED_ROOTS, ...extra].some(root => contains(dir, root));
+  return [...PROTECTED_ROOTS, ...extra].some(root => overlaps(dir, root));
 }
 
 export function maskedDirectories(home: string, env: NodeJS.ProcessEnv): string[] {
