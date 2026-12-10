@@ -19,12 +19,15 @@ export const doc = () => ({ schemaVersion: 2, ref: 'decision:manual', subject: '
 // While adding a figure to a recorded fixture, a dossier was moved to `schemaVersion: 2`. That v2
 // move is invisible to the assertion below, which only reads `schemaVersion`:
 // `assertDecisionDossierDocument` admits v2 only because a section is a `diagram` or an `image` that
-// resolves to a valid source, not because of the version field. Instead of a test that assumes it,
-// this function admits the fixture explicitly, so a regression on the illustration carrier fails
-// here on the illustration it lost, not as an unrelated anchor test.
+// resolves to a valid source, or because an annex carries a rendered `table`, not because of the
+// version field. Instead of a test that assumes it, this function admits the fixture explicitly,
+// so a regression on the illustration carrier fails here on the illustration it lost, not as an
+// unrelated anchor test.
 export function assertAdmitted(value) {
   assert.equal(assertDecisionDossierDocument(value).schemaVersion, 2);
-  const refused = validateDecisionDossierDocument({ ...value, sections: value.sections.filter(section => section.kind !== 'diagram' && section.kind !== 'image') });
+  const refused = validateDecisionDossierDocument({ ...value,
+    sections: value.sections.filter(section => section.kind !== 'diagram' && section.kind !== 'image'),
+    annexes: value.annexes.map(annex => ({ ...annex, blocks: [] })) });
   assert.equal(refused.ok, false);
   assert.deepEqual(refused.issues.map(issue => issue.code), ['missing_illustration']);
   return value;

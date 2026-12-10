@@ -385,18 +385,19 @@ const checkSectionNode = (value, path, issues) => {
             };
         }
         case "image": {
-            const node = checkClosedObject(value, path, ["kind", "id", "sourceId", "alt", "caption", "title"], ["kind", "id", "sourceId", "alt", "caption"], ["id", "sourceId", "alt", "caption", "title"], issues);
+            const node = checkClosedObject(value, path, ["kind", "id", "targetRef", "sourceId", "alt", "caption", "title"], ["kind", "id", "sourceId", "alt", "caption"], ["id", "targetRef", "sourceId", "alt", "caption", "title"], issues);
             if (node === undefined)
                 return undefined;
-            for (const key of ["id", "sourceId", "alt", "caption"])
+            for (const key of ["id", "targetRef", "sourceId", "alt", "caption"])
                 checkNonBlank(node[key], `${path}.${key}`, issues);
             if (issues.length !== start)
                 return undefined;
-            // A section has no own targetRef: the reading anchor is its id, never a second string to drift.
+            // The reading anchor is the section id unless the author already named a targetRef:
+            // the authored shape may omit it, the normalized model always carries one.
             return {
                 kind: "image",
                 id: node["id"],
-                targetRef: node["id"],
+                targetRef: (typeof node["targetRef"] === "string" && node["targetRef"].trim() !== "" ? node["targetRef"] : node["id"]),
                 sourceId: node["sourceId"],
                 alt: node["alt"],
                 caption: node["caption"],
@@ -590,11 +591,12 @@ const isHistoryMode = (options) => options?.mode === "history";
 /**
  * Contract invariant `focus.illustration-presence`: a non-report dossier carries at least one
  * qualifying illustration — a `diagram` section or, under `schemaVersion: 2` only, an `image`
- * section resolving to a valid image source. An annex block of kind `table`, or an unreferenced
- * `image/*` entry sitting in `sources[]`, is evidence and never an illustration. v1 has no annex
- * envelope and no source envelope, so there the rule reduces to "at least one diagram". The rule
- * lives here rather than in the build so that `buildFocusReleaseBundle`, `checkFocusArtifact`
- * (`h2a focus check`) and the portable `validateFocusForPresentation` cannot disagree.
+ * section resolving to a valid image source, or a rendered annex block of kind `table`. An
+ * unreferenced `image/*` entry sitting in `sources[]` is evidence and never an illustration.
+ * v1 has no annex envelope and no source envelope, so there the rule reduces to "at least one
+ * diagram". The rule lives here rather than in the build so that `buildFocusReleaseBundle`,
+ * `checkFocusArtifact` (`h2a focus check`) and the portable `validateFocusForPresentation`
+ * cannot disagree.
  */
 const checkDecisionDossierIllustrations = (doc, issues, options) => {
     if (hasIllustration(doc))
@@ -631,7 +633,8 @@ export function isValidImageSource(source) {
 export function hasIllustration(doc) {
     const sources = new Map((isEvidenceDossier(doc) ? doc.sources : []).map((source) => [source.id, source]));
     return doc.sections.some((section) => section.kind === "diagram"
-        || (section.kind === "image" && isValidImageSource(sources.get(section.sourceId))));
+        || (section.kind === "image" && isValidImageSource(sources.get(section.sourceId))))
+        || (isEvidenceDossier(doc) && doc.annexes.some((annex) => annex.blocks.some(renderedTable)));
 }
 /** The semantic refusals of an inline `image` section (`schemaVersion: 2`): one code per broken link. */
 const checkImageSections = (doc, issues) => {
