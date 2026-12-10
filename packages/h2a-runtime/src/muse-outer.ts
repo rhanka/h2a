@@ -289,7 +289,7 @@ export function prepareMuseOuter(
       workspace, runDir, privateState, masks, installRoots, ...(scopedHome ? { scopedHome } : {}),
       dockerSocket: lstatSync("/run/docker.sock", { throwIfNoEntry: false })?.isSocket() ?? false,
       systemBusPaths, systemBusDirs: systemBusDirectories(), userBusPaths: userBus, runtimeDir: runtime,
-      exposedPaths: existsSync("/run/systemd/resolve") ? ["/run/systemd/resolve"] : [],
+      exposedPaths: ["io.systemd.Resolve", "stub-resolv.conf", "resolv.conf"].map(name => `/run/systemd/resolve/${name}`).filter(path => existsSync(path)),
     });
     const bwrapArgs = [
       "--unshare-pid", "--new-session", "--die-with-parent", ...mounts,

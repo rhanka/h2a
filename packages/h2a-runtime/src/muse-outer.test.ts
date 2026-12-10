@@ -442,7 +442,7 @@ const timer = setInterval(() => { if (fs.existsSync(signalPath)) { clearInterval
         longRuntime: true,
         systemBusPaths: [systemBus, systemManager],
         systemBusDirs: systemBusDirectories([dbusDir, systemdDir]),
-        exposedPaths: [resolveDir],
+        exposedPaths: ["io.systemd.Resolve", "stub-resolv.conf", "resolv.conf"].map(name => join(resolveDir, name)).filter(path => existsSync(path)),
         userBusPaths: userBusPaths(env),
       });
       // The private runtime of a deep workspace passes the AF_UNIX limit: this
