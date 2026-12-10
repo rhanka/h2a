@@ -268,7 +268,7 @@ describe("gateway model rewrites (ephemeral loopback, fake Muse backend)", () =>
     expect(seen).toEqual([{ modelId: "muse-ember-1.0", effort: undefined, toolNames: [], stream: false }]);
   });
 
-  it("does not match on an effort mismatch", async () => {
+  it("falls through an effort mismatch to the owner default, never the configured target", async () => {
     const seen: SeenBackendRequest[] = [];
     await withGateway(
       { modelRewrites: EMBER_REWRITE, routePlanner: fakeMusePlanner(seen), ownerScopeRef: "cli:test-owner" },
@@ -279,7 +279,10 @@ describe("gateway model rewrites (ephemeral loopback, fake Muse backend)", () =>
           max_tokens: 64,
           messages: [{ role: "user", content: "ping" }],
         });
-        expect(response.headers.get("x-h2a-model-rewrite")).toBeNull();
+        // The medium rewrite does not match; the owner Opus high default
+        // applies instead (planner here has no ember-1.1 account).
+        expect(response.headers.get("x-h2a-model-rewrite"))
+          .toBe("claude-opus-5-5-high -> muse-ember-1.1");
         expect(response.status).not.toBe(200);
       },
     );
@@ -492,14 +495,15 @@ describe("gateway model rewrites on real Claude Code traffic", () => {
     expect(seen).toEqual([{ modelId: "muse-ember-1.0", effort: "max", toolNames: [], stream: false }]);
   });
 
-  it("does not match another output_config.effort rung", async () => {
+  it("falls through another output_config.effort rung to the owner default", async () => {
     const seen: SeenBackendRequest[] = [];
     await withGateway(
       { modelRewrites: EMBER_REWRITE, routePlanner: fakeMusePlanner(seen), ownerScopeRef: "cli:test-owner" },
       async (baseUrl) => {
         const token = await mintToken(baseUrl);
         const response = await postClaudeCode(baseUrl, token, "/v1/messages", claudeCodeBody("high"));
-        expect(response.headers.get("x-h2a-model-rewrite")).toBeNull();
+        expect(response.headers.get("x-h2a-model-rewrite"))
+          .toBe("claude-opus-5-5 -> muse-ember-1.1");
         expect(response.status).not.toBe(200);
       },
     );
@@ -636,6 +640,29 @@ describe("default Claude slot routing (owner 09/12, D2+D3)", () => {
       { modelId: "muse-ember-1.1", effort: "max", toolNames: [], stream: false },
       { modelId: "muse-ember-1.1", effort: "max", toolNames: [], stream: false },
     ]);
+  });
+
+  it("serves Opus high on the owner default with an unrelated rewrite configured", async () => {
+    const seen: SeenBackendRequest[] = [];
+    const unrelated: GatewayModelRewrite[] = [{
+      match: { model: "claude-sonnet-5-5", effort: "medium" },
+      target: { model: "muse-ember-1.0", effort: "max" },
+    }];
+    await withGateway(
+      { modelRewrites: unrelated, routePlanner: fakeMusePlanner(seen, ["muse-ember-1.1"]), ownerScopeRef: "cli:test-owner" },
+      async (baseUrl) => {
+        const token = await mintToken(baseUrl);
+        const response = await postClaudeCode(baseUrl, token, "/v1/messages", claudeCodeBody("high"));
+        expect(response.status).toBe(200);
+        expect(response.headers.get("x-h2a-model-rewrite"))
+          .toBe("claude-opus-5-5 -> muse-ember-1.1");
+        expect(response.headers.get("x-sentropic-served"))
+          .toBe("provider=muse; model=muse-ember-1.1; transport=muse");
+        const body = (await response.json()) as { model?: string };
+        expect(body.model).toBe("muse-ember-1.1");
+      },
+    );
+    expect(seen).toEqual([{ modelId: "muse-ember-1.1", effort: "max", toolNames: [], stream: false }]);
   });
 
   it("leaves bare claude-opus-5-5 at other efforts on the mesh planner (no default rewrite)", async () => {

@@ -499,14 +499,14 @@ async function rewriteRequestIfMatched(
   let entry = matched?.entry;
   let fromModel = matched?.fromModel;
   let requestedEffort = matched?.requestedEffort;
-  if (!entry && rewrites.length === 0 && typeof record.model === "string") {
-    // Default slot routing (owner 09/12): with no operator rewrites
-    // configured, the one intentional divergence from the mesh canonical
+  if (!entry && typeof record.model === "string") {
+    // Default slot routing (owner 09/12): when no configured rewrite
+    // matches, the one intentional divergence from the mesh canonical
     // muse leg — Opus 5.5 high -> muse-ember-1.1 max — is applied from the
     // slot map, using the effort carried separately from the bare
     // model id. Every other slot mirrors the mesh routes, so those stay
-    // with the mesh planner and its multi-provider preferences. An
-    // explicit operator rewrite list replaces this default entirely.
+    // with the mesh planner and its multi-provider preferences. A
+    // matching configured rewrite always wins over this default.
     const slot = claudeGatewaySlotFor(record.model, requestedEffortOf(record));
     if (slot && slot.muse === MUSE_EMBER_1_1) {
       entry = {
