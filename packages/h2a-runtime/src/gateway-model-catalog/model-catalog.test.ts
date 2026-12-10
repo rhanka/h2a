@@ -19,7 +19,7 @@ import {
 // Hydrogen, Carbon, Codex GPT-6.2 Astra / GPT-6.1 Terra, Muse Spark, Wonder +
 // Wonder Full, Ember 1.1) with readable aliases.
 describe("gateway model catalog (H0 #662)", () => {
-  it("exposes the 0.38.4 model ids (argon, neon, hydrogen, carbon, astra, terra, fable-5.1, fable-5.2, spark, wonder, ember, wonder-full)", () => {
+  it("exposes the 0.38.15 model ids (argon, neon, hydrogen, carbon, astra, terra, fable-5.2, spark, wonder, ember, wonder-full)", () => {
     expect(GATEWAY_MODEL_IDS).toContain("gemini-4-argon-low");
     expect(GATEWAY_MODEL_IDS).toContain("gemini-4-argon-medium");
     expect(GATEWAY_MODEL_IDS).toContain("gemini-4-argon-high");
@@ -37,7 +37,7 @@ describe("gateway model catalog (H0 #662)", () => {
     expect(GATEWAY_MODEL_IDS).toContain("gemini-4-carbon");
     expect(GATEWAY_MODEL_IDS).toContain("gpt-6.2-astra");
     expect(GATEWAY_MODEL_IDS).toContain("gpt-6.1-terra");
-    expect(GATEWAY_MODEL_IDS).toContain("claude-fable-5-1");
+    expect(GATEWAY_MODEL_IDS).not.toContain("claude-fable-5-1");
     expect(GATEWAY_MODEL_IDS).toContain("claude-fable-5-2");
     expect(GATEWAY_MODEL_IDS).toContain("muse-spark-1.3");
     expect(GATEWAY_MODEL_IDS).toContain("muse-wonder-1.0");
@@ -80,9 +80,12 @@ describe("gateway model catalog (H0 #662)", () => {
     expect(resolveGatewayModelAlias("gemini-carbon")).toBe("gemini-4-carbon");
     expect(resolveGatewayModelAlias("gpt-6.2-astra")).toBe("gpt-6.2-astra");
     expect(resolveGatewayModelAlias("gpt-6.1-terra")).toBe("gpt-6.1-terra");
-    expect(resolveGatewayModelAlias("claude-fable-5-1")).toBe("claude-fable-5-1");
-    expect(resolveGatewayModelAlias("fable-5.1")).toBe("claude-fable-5-1");
-    expect(resolveGatewayModelAlias("fable-5-1")).toBe("claude-fable-5-1");
+    // llm-mesh 0.38.15 retired claude-fable-5-1 from routing: no alias
+    // claims it any more (exact-model default, no silent mapping).
+    expect(resolveGatewayModelAlias("claude-fable-5-1")).toBeUndefined();
+    expect(resolveGatewayModelAlias("fable-5.1")).toBeUndefined();
+    expect(resolveGatewayModelAlias("fable-5-1")).toBeUndefined();
+    expect(resolveGatewayModelAlias("fable51")).toBeUndefined();
     expect(resolveGatewayModelAlias("claude-fable-5-2")).toBe("claude-fable-5-2");
     expect(resolveGatewayModelAlias("fable-5.2")).toBe("claude-fable-5-2");
     expect(resolveGatewayModelAlias("fable-5-2")).toBe("claude-fable-5-2");
@@ -187,6 +190,13 @@ describe("owner 09/12: opus-5.5 high -> muse-ember-1.1 max", () => {
     );
     expect(claudeGatewaySlotFor("claude-opus-4-8", "high")).toBeUndefined();
     expect(claudeGatewaySlotFor("__proto__", "high")).toBeUndefined();
+    // An unknown initial slot is rejected before the explicit effort
+    // applies: the effort may retarget a valid slot, never rescue one.
+    expect(claudeGatewaySlotFor("opus-5.5/inexistant", "high")).toBeUndefined();
+    expect(claudeGatewaySlotFor("opus-5.5/inexistant")).toBeUndefined();
+    expect(claudeGatewaySlotFor("opus-5.5/low", "high")).toEqual(
+      claudeGatewaySlot("opus-5.5/high"),
+    );
   });
 
   it("(D1) the pinned mesh routes muse-ember-1.1 (profile + requested targets)", () => {
@@ -282,9 +292,8 @@ describe("gateway model catalog parity with llm-mesh 0.38", () => {
       ["haiku-5.5/max", "claude-haiku-5-5-max"],
       ["haiku-5.5/medium", "claude-haiku-5-5-medium"],
       ["haiku-5.5/low", "claude-haiku-5-5-low"],
-      // llm-mesh 0.38.15 dropped the claude-fable-5-1 route keys (the
-      // family is now keyed claude-fable-5 with different legs), so the
-      // fable-5.1 slot entries have no mesh route left to track here.
+      // The six Fable 5.1 cases stay under parity control in the retired
+      // test below: 0.38.15 keeps the profile but retires every route.
     ];
     for (const [family, meshKey] of pairs) {
       const slot = claudeGatewaySlot(family);
@@ -330,6 +339,33 @@ describe("gateway model catalog parity with llm-mesh 0.38", () => {
     }
   });
 
+  it("keeps the six Fable 5.1 cases under parity control as retired in llm-mesh 0.38.15", () => {
+    const retired: Array<[family: string, meshKey: string]> = [
+      ["fable-5.1/base", "claude-fable-5-1"],
+      ["fable-5.1/medium", "claude-fable-5-1-medium"],
+      ["fable-5.1/high", "claude-fable-5-1-high"],
+      ["fable-5.1/xhigh", "claude-fable-5-1-xhigh"],
+      ["fable-5.1/max", "claude-fable-5-1-max"],
+      ["fable-5.1/low", "claude-fable-5-1-low"],
+    ];
+    // Upstream keeps the anthropic profile and provider listing, but
+    // retires the model from routing: neither side claims a route.
+    expect(meshIds.has("claude-fable-5-1")).toBe(true);
+    expect(GATEWAY_MODEL_IDS).not.toContain("claude-fable-5-1");
+    for (const [family, meshKey] of retired) {
+      expect(routes[meshKey], meshKey).toBeUndefined();
+      expect(
+        resolveRequestedTargets({ requestedModel: meshKey }).kind,
+        meshKey,
+      ).toBe("unknown-model");
+      expect(claudeGatewaySlot(family), family).toBeUndefined();
+      expect(claudeGatewaySlot(meshKey), meshKey).toBeUndefined();
+      expect(claudeGatewaySlotFor(meshKey, "high"), meshKey).toBeUndefined();
+    }
+    expect(resolveGatewayModelAlias("claude-fable-5-1")).toBeUndefined();
+    expect(resolveGatewayModelAlias("fable-5.1")).toBeUndefined();
+  });
+
   it("routes claude-fable-5-2 (+ -high/-xhigh) to gemini-4-carbon with 0.38.4 effort policy (base/medium->medium, high/xhigh/max->high)", () => {
     const carbonPairs: Array<[family: string, meshKey: string, cloudEffort: "medium" | "high"]> = [
       ["fable-5.2/base", "claude-fable-5-2", "medium"],
@@ -368,7 +404,11 @@ describe("gateway model catalog parity with llm-mesh 0.38", () => {
     expect(cloudOf("claude-haiku-5-5")).toMatchObject({ model: "gemini-4-hydrogen", effort: "medium" });
     expect(codexOf("claude-haiku-5-5")).toMatchObject({ model: "gpt-6-luna" });
 
-    // llm-mesh 0.38.15 dropped the claude-fable-5-1 route keys entirely.
+    // llm-mesh 0.38.15 routes Fable 5 and Fable 5.2; Fable 5.1 is retired.
+    expect(cloudOf("claude-fable-5")).toMatchObject({ model: "gemini-3.8-flash", effort: "high" });
+    expect(codexOf("claude-fable-5")).toMatchObject({ model: "gpt-6.1-sol" });
+    expect(routes["claude-fable-5"]?.find((t) => t.providerId === "muse"))
+      .toMatchObject({ model: "muse-spark-1.3-contributor", effort: "max" });
     expect(routes["claude-fable-5-1"]).toBeUndefined();
   });
 });

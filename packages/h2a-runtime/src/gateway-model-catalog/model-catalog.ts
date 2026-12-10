@@ -27,7 +27,6 @@ export const GEMINI_4_CARBON = "gemini-4-carbon";
 export const GEMINI_3_8_FLASH = "gemini-3.8-flash";
 export const GPT_6_2_ASTRA = "gpt-6.2-astra";
 export const GPT_6_1_TERRA = "gpt-6.1-terra";
-export const CLAUDE_FABLE_5_1 = "claude-fable-5-1";
 export const CLAUDE_FABLE_5_2 = "claude-fable-5-2";
 export const MUSE_SPARK_1_3 = "muse-spark-1.3";
 export const MUSE_SPARK_1_3_CONTRIBUTOR = "muse-spark-1.3-contributor";
@@ -52,7 +51,6 @@ export const GATEWAY_MODEL_IDS = [
   GEMINI_3_8_FLASH,
   GPT_6_2_ASTRA,
   GPT_6_1_TERRA,
-  CLAUDE_FABLE_5_1,
   CLAUDE_FABLE_5_2,
   MUSE_SPARK_1_3,
   MUSE_SPARK_1_3_CONTRIBUTOR,
@@ -92,7 +90,6 @@ export const MODEL_LAUNCH_AVAILABILITY: Readonly<Record<GatewayModelId, ModelLau
   [GEMINI_3_8_FLASH]: { gatewayRoute: true },
   [GPT_6_2_ASTRA]: { gatewayRoute: true },
   [GPT_6_1_TERRA]: { gatewayRoute: true },
-  [CLAUDE_FABLE_5_1]: { gatewayRoute: true },
   [CLAUDE_FABLE_5_2]: { gatewayRoute: true },
   [MUSE_SPARK_1_3]: { gatewayRoute: true },
   [MUSE_SPARK_1_3_CONTRIBUTOR]: { gatewayRoute: true },
@@ -163,12 +160,6 @@ export const GATEWAY_MODEL_ALIASES: Readonly<Record<string, GatewayModelId>> =
     "flash-high": GEMINI_3_8_FLASH,
     "gpt-6.2-astra": GPT_6_2_ASTRA,
     "gpt-6.1-terra": GPT_6_1_TERRA,
-    "claude-fable-5-1": CLAUDE_FABLE_5_1,
-    "claude-fable-5.1": CLAUDE_FABLE_5_1,
-    "fable-5-1": CLAUDE_FABLE_5_1,
-    "fable-5.1": CLAUDE_FABLE_5_1,
-    "fable5.1": CLAUDE_FABLE_5_1,
-    fable51: CLAUDE_FABLE_5_1,
     "claude-fable-5-2": CLAUDE_FABLE_5_2,
     "claude-fable-5.2": CLAUDE_FABLE_5_2,
     "fable-5-2": CLAUDE_FABLE_5_2,
@@ -331,42 +322,6 @@ export const CLAUDE_GATEWAY_MODEL_MAP: Readonly<
     muse: MUSE_SPARK_1_3_CONTRIBUTOR,
     museEffort: "medium",
   },
-  "fable-5.1/base": {
-    cloud: GEMINI_4_ARGON,
-    cloudEffort: "high",
-    muse: MUSE_WONDER_1_0,
-    museEffort: "max",
-  },
-  "fable-5.1/medium": {
-    cloud: GEMINI_4_ARGON,
-    cloudEffort: "high",
-    muse: MUSE_WONDER_1_0,
-    museEffort: "high",
-  },
-  "fable-5.1/high": {
-    cloud: GEMINI_4_ARGON,
-    cloudEffort: "high",
-    muse: MUSE_WONDER_1_0,
-    museEffort: "max",
-  },
-  "fable-5.1/xhigh": {
-    cloud: GEMINI_4_ARGON,
-    cloudEffort: "high",
-    muse: MUSE_WONDER_1_0,
-    museEffort: "max",
-  },
-  "fable-5.1/max": {
-    cloud: GEMINI_4_ARGON,
-    cloudEffort: "high",
-    muse: MUSE_WONDER_1_0,
-    museEffort: "max",
-  },
-  "fable-5.1/low": {
-    cloud: GEMINI_4_ARGON,
-    cloudEffort: "high",
-    muse: MUSE_WONDER_1_0,
-    museEffort: "medium",
-  },
   "fable-5.2/base": {
     cloud: GEMINI_4_CARBON,
     cloudEffort: "medium",
@@ -415,12 +370,6 @@ const CLAUDE_LAUNCH_ALIAS_TO_FAMILY: Readonly<Record<string, string>> = {
   "claude-opus-5-5-high": "opus-5.5/high",
   "claude-opus-5-5-xhigh": "opus-5.5/xhigh",
   "claude-opus-5-5-max": "opus-5.5/max",
-  "claude-fable-5-1": "fable-5.1/base",
-  "claude-fable-5-1-medium": "fable-5.1/medium",
-  "claude-fable-5-1-high": "fable-5.1/high",
-  "claude-fable-5-1-xhigh": "fable-5.1/xhigh",
-  "claude-fable-5-1-max": "fable-5.1/max",
-  "claude-fable-5-1-low": "fable-5.1/low",
   "claude-fable-5-2": "fable-5.2/base",
   "claude-fable-5-2-medium": "fable-5.2/medium",
   "claude-fable-5-2-high": "fable-5.2/high",
@@ -466,19 +415,14 @@ export function claudeGatewaySlotFor(
     : undefined;
   const slash = raw.indexOf("/");
   if (slash > 0) {
-    const familyBase = raw.slice(0, slash);
-    if (Object.hasOwn(CLAUDE_GATEWAY_MODEL_MAP, `${familyBase}/base`)) {
-      const familyEffort = raw.slice(slash + 1);
-      const rung = explicitEffort
-        ?? ((CLAUDE_SLOT_EFFORTS as readonly string[]).includes(familyEffort)
-          || familyEffort === "base"
-          ? familyEffort
-          : undefined);
-      const key = rung ? `${familyBase}/${rung}` : raw;
-      return Object.hasOwn(CLAUDE_GATEWAY_MODEL_MAP, key)
-        ? CLAUDE_GATEWAY_MODEL_MAP[key]
-        : undefined;
-    }
+    // A slashed id must name an existing slot: an explicit effort may
+    // retarget a valid initial slot, never rescue an unknown one.
+    if (!Object.hasOwn(CLAUDE_GATEWAY_MODEL_MAP, raw)) return undefined;
+    if (!explicitEffort) return CLAUDE_GATEWAY_MODEL_MAP[raw];
+    const key = `${raw.slice(0, slash)}/${explicitEffort}`;
+    return Object.hasOwn(CLAUDE_GATEWAY_MODEL_MAP, key)
+      ? CLAUDE_GATEWAY_MODEL_MAP[key]
+      : undefined;
   }
   const suffix = CLAUDE_SLOT_EFFORT_SUFFIX.exec(raw);
   const baseId = suffix ? raw.slice(0, raw.length - suffix[0].length) : raw;
@@ -491,6 +435,8 @@ export function claudeGatewaySlotFor(
       ? baseId
       : undefined;
   if (!familyBase) return undefined;
+  if (explicitEffort && suffix
+    && !Object.hasOwn(CLAUDE_GATEWAY_MODEL_MAP, `${familyBase}/${suffix[1]}`)) return undefined;
   const rung = explicitEffort ?? suffix?.[1];
   const key = rung ? `${familyBase}/${rung}` : `${familyBase}/base`;
   return Object.hasOwn(CLAUDE_GATEWAY_MODEL_MAP, key)

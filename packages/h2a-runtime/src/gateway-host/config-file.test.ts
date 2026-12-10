@@ -86,13 +86,14 @@ describe("modelRewrites persistence guard", () => {
     expect(validateModelRewrites(rewrites)).toEqual(rewrites);
   });
 
-  // D4: validation must refuse a catalog target the pinned mesh cannot
-  // route. claude-fable-5-1 has a mesh profile in 0.38.15 but resolves to
-  // unknown-model there, so a profile-only check would wrongly accept it.
-  it("refuses a target the pinned mesh cannot route (claude-fable-5-1)", () => {
+  // D4 + retired Fable 5.1: validation must refuse a target the pinned
+  // mesh cannot route. claude-fable-5-1 keeps a mesh profile in 0.38.15
+  // but resolves to unknown-model there, so the gateway catalog no
+  // longer lists it and load refuses it by name.
+  it("refuses the retired claude-fable-5-1 target at load", () => {
     expect(() => validateModelRewrites([{
       match: { model: "claude-opus-5-5", effort: "high" as const },
       target: { model: "claude-fable-5-1", effort: "max" as const },
-    }])).toThrow(/modelRewrites\[0\].*claude-fable-5-1.*cannot be routed/);
+    }])).toThrow(/modelRewrites\[0\].*claude-fable-5-1.*is not in the gateway catalog/);
   });
 });
