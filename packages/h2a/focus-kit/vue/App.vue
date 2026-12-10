@@ -9,7 +9,8 @@ import Evidence from './Evidence.vue';
 import Citation from './Citation.vue';
 import { preparePresentation } from '../../../focus/src/render/presentation.ts';
 import { decisionCodes, optionCode, responseLine } from '../../../focus-interactive/src/response-line.ts';
-const props = defineProps({ proseLimits: Object, document: { type: Object, required: true }, mode: { type: String, default: 'decision' }, target: { type: String, default: 'document' }, diagrams: { type: Object, default: () => ({}) } });
+const props = defineProps({ proseLimits: Object, labels: { type: Object, default: () => ({}) }, document: { type: Object, required: true }, mode: { type: String, default: 'decision' }, target: { type: String, default: 'document' }, diagrams: { type: Object, default: () => ({}) } });
+const requestHeading = computed(() => props.labels?.requestHeading ?? 'Ta demande');
 const dossier = computed(() => props.document);
 const dark = ref(matchMedia('(prefers-color-scheme: dark)').matches);
 const selections = reactive(new Map());
@@ -56,7 +57,7 @@ onUnmounted(() => window.removeEventListener('hashchange', revealTerm));
       </header>
       <Container size="lg"><main>
         <div class="reading-meta"><Badge tone="info">Focus</Badge> {{ questions.length }} question(s) · {{ dossier.readability.readingBudgetMinutes }} minutes</div>
-        <Card><h2>Votre demande</h2><blockquote>{{ dossier.readability.ownerRequestQuote }}</blockquote><Prose :markdown="dossier.readability.stakes" /></Card>
+        <Card><h2>{{ requestHeading }}</h2><blockquote>{{ dossier.readability.ownerRequestQuote }}</blockquote><Prose :markdown="dossier.readability.stakes" /></Card>
         <aside v-if="dossier.readability.glossary?.length" aria-label="Glossaire"><details ref="glossary" class="focus-glossary">
           <summary>Glossaire ({{ dossier.readability.glossary.length }} {{ dossier.readability.glossary.length === 1 ? 'terme' : 'termes' }})</summary>
           <dl><template v-for="entry in dossier.readability.glossary" :key="entry.term"><dt :id="`glossary-${encodeURIComponent(entry.term)}`">{{ entry.term }}</dt><dd>{{ entry.definition }}</dd></template></dl>
