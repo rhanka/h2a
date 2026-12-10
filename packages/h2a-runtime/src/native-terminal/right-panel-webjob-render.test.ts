@@ -156,11 +156,16 @@ describe("the SUBCONTRACTED row formatter", () => {
     expect(panelDisplayColumns(row)).toBeLessThanOrEqual(14);
   });
 
+  it("should give the freed columns back to the label when the loop drops the order (REVIEW-q-779d)", () => {
+    const quota: WebjobRowChild = { ...runningWebjob, externalState: "quota", exitCode: 75 };
+    expect(formatSubcontractedRow(quota, 14)).toBe("car quota (75)");
+  });
+
   it("should fall back in total order when the label alone cannot fill the row", () => {
     /* Total order: label alone, then ellipsized order, then ellipsized badge, then "…". */
     const noLabel: WebjobRowChild = { label: "", order: "12345678.12345678", externalState: "no-browser", exitCode: 69 };
     expect(formatSubcontractedRow(noLabel, 13)).toBe("#12345678.12\u2026");
-    expect(formatSubcontractedRow(noLabel, 1)).toBe("#");
+    expect(formatSubcontractedRow(noLabel, 1)).toBe("\u2026");
     expect(formatSubcontractedRow({ label: "", externalState: "no-browser", exitCode: 69 }, 13)).toBe("no-browser (\u2026");
     expect(formatSubcontractedRow({ label: "中文中文" }, 1)).toBe("\u2026");
     expect(formatSubcontractedRow({ label: "" }, 1)).toBe("\u2026");
