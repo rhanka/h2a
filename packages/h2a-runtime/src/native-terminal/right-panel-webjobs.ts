@@ -8,6 +8,7 @@ import { readBootId } from "../proc-identity.js";
 import { sweepExpiredWebjobs } from "../subcontractors/webjobs-proc.js";
 import type { SweepResult } from "../subcontractors/webjobs-proc.js";
 import type { ExternalJobState } from "../subcontractors/webjobs-schema.js";
+import { panelDisplayColumns } from "./right-panel.js";
 
 /** The ruling's cadence: five seconds, not a test constant to drift. */
 export const PANE_WEBJOB_SWEEP_INTERVAL_MS = 5_000;
@@ -69,8 +70,7 @@ export class PaneWebjobSweeper {
 }
 
 /* Inc 9 (QA-4 row 9): the SUBCONTRACTED row. Display only — no PTY binds. */
-export const isWebjobOrigin = (origin: string | undefined): boolean =>
-  origin === "web-queue" || origin === "llm-mesh";
+export const isWebjobOrigin = (origin: string | undefined): boolean => origin === "web-queue" || origin === "llm-mesh";
 /** Activity reads the external state alone (r2 §4.1): `quota` is terminal. */
 export const webjobIsActive = (state: ExternalJobState): boolean => state === "queued" || state === "running";
 const CODED_BADGES: ReadonlySet<string> = new Set(["quota", "no-browser", "signin"]);
@@ -95,27 +95,27 @@ export function formatWebjobDuration(durationMs: number | undefined): string {
   const seconds = Math.max(0, Math.floor((Number.isFinite(durationMs) ? durationMs! : 0) / 1_000));
   return `${String(Math.floor(seconds / 60)).padStart(2, "0")}m${String(seconds % 60).padStart(2, "0")}s`;
 }
-
-/* Ruling order, fitted to `budgetCols`: model/conductor/duration/marker drop first, the
-   label truncates, then order drops before the badge; badge and order are never sliced. */
+/* Ruling order, fitted in display columns to `budgetCols`: model/conductor/duration/marker drop first, the label truncates, then order drops before the badge; badge and order are never sliced, and a badge wider than the budget drops whole instead of emptying the row. */
+function truncateDisplayCols(text: string, cols: number): string {
+  let out = "", used = 0;
+  for (const ch of text) { const w = panelDisplayColumns(ch); if (used + w > cols) break; if (w === 0 && out === "") continue; out += ch; used += w; }
+  return cols > 0 ? out : "";
+}
 export function formatSubcontractedRow(child: WebjobRowChild, budgetCols: number): string {
   if (!(budgetCols > 0)) return "";
-  const badge = child.externalState === undefined ? undefined : webjobStatusBadge(child.externalState, child.exitCode);
+  const rawBadge = child.externalState === undefined ? undefined : webjobStatusBadge(child.externalState, child.exitCode);
+  const badge = rawBadge !== undefined && panelDisplayColumns(rawBadge) > budgetCols ? undefined : rawBadge;
   const kept: Array<{ text: string; drop: number }> = [
     { text: "SUBCONTRACTED", drop: 4 },
     ...(child.order === undefined ? [] : [{ text: `#${child.order}`, drop: 6 }]),
-    { text: child.label.slice(0, Math.max(0, budgetCols - (child.order === undefined ? 0 : child.order.length + 2) - (badge === undefined ? 0 : badge.length + 1))), drop: 5 },
+    { text: truncateDisplayCols(child.label, budgetCols - (child.order === undefined ? 0 : panelDisplayColumns(`#${child.order}`) + 1) - (badge === undefined ? 0 : panelDisplayColumns(badge) + 1)), drop: 5 },
     ...(child.conductor === undefined ? [] : [{ text: `from:${child.conductor}`, drop: 2 }]),
     ...(child.model === undefined ? [] : [{ text: child.model, drop: 1 }]),
     ...(badge === undefined ? [] : [{ text: badge, drop: 7 }]),
     ...(child.durationMs === undefined ? [] : [{ text: formatWebjobDuration(child.durationMs), drop: 3 }]),
   ];
-  const width = (): number => kept.reduce((sum, token) => sum + token.text.length, 0) + Math.max(0, kept.length - 1);
-  while (kept.length > 1 && width() > budgetCols) {
-    let worst = 0;
-    for (let i = 1; i < kept.length; i += 1) if (kept[i]!.drop < kept[worst]!.drop) worst = i;
-    kept.splice(worst, 1);
-  }
+  const width = (): number => kept.reduce((sum, token) => sum + panelDisplayColumns(token.text), 0) + Math.max(0, kept.length - 1);
+  while (kept.length > 1 && width() > budgetCols) kept.splice(kept.reduce((worst, token, i) => token.drop < kept[worst]!.drop ? i : worst, 0), 1);
   const text = kept.map((token) => token.text).join(" ");
-  return text.length <= budgetCols ? text : kept[0]!.drop === 5 ? text.slice(0, budgetCols) : "";
+  return panelDisplayColumns(text) <= budgetCols ? text : kept[0]!.drop === 5 ? truncateDisplayCols(text, budgetCols) : "";
 }
