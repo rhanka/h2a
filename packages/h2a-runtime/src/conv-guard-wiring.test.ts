@@ -432,6 +432,30 @@ function registrySession(overrides: Record<string, unknown> = {}) {
   };
 }
 
+/** Fictitious stable live-instance view of a tmux session (#786). */
+function liveTmuxIdentity(name: string, slug: string, tmuxId = "$1") {
+  return {
+    tmuxId,
+    tmuxCreatedAt: "1700000000",
+    tmuxServerPid: "4242",
+    tmuxSocketPath: "/fake/tmux-786.sock",
+    name,
+    slug,
+    profile: "claude",
+    path: "/home/u/src/projA",
+    attached: false,
+  };
+}
+
+function mockLiveTmuxIdentity(name: string, slug: string, tmuxId = "$1"): void {
+  const session = liveTmuxIdentity(name, slug, tmuxId);
+  listLocalSessions.mockReturnValue([session]);
+  listLocalSessionsWithDiagnostics.mockReturnValue({
+    sessions: [session],
+    known: true,
+  });
+}
+
 describe("h2a relaunch", () => {
   const sessions = [
     {
@@ -1598,6 +1622,7 @@ describe("h2a resume <slug>", () => {
       attached: false,
     });
     localSessionIdle.mockReturnValue(true);
+    mockLiveTmuxIdentity("remote-projA", "projA");
 
     const exitCode = await main([
       "node",
@@ -1648,6 +1673,7 @@ describe("h2a resume <slug>", () => {
       attached: false,
     });
     localSessionIdle.mockReturnValue(true);
+    mockLiveTmuxIdentity("remote-projA", "projA");
 
     const exitCode = await main([
       "node",
@@ -1674,6 +1700,7 @@ describe("h2a resume <slug>", () => {
       attached: false,
     });
     localSessionIdle.mockReturnValue(false);
+    mockLiveTmuxIdentity("remote-projA", "projA");
 
     const exitCode = await main([
       "node",
@@ -1699,12 +1726,15 @@ describe("h2a resume <slug>", () => {
     );
   });
 
-  // #784 — field scenario (P2/P5 evidence), fictitious sessions only: a
-  // slugless `resume --claude <conv> --gw --replace --remote-control <name>`
-  // used the WORKSPACE-derived name, so --replace killed the different live
-  // session holding that derived name. The requested name must be the
-  // target, and the workspace-derived victim must stay untouched.
-  it("784: slugless --remote-control name is the target; the workspace-derived live session is never replaced", async () => {
+  // #784/#786 — field scenario (P2/P5 evidence), fictitious sessions only:
+  // a slugless `resume --claude <conv> --gw --replace --remote-control
+  // <name>` used the WORKSPACE-derived name, so --replace killed the
+  // different live session holding that derived name. The requested name
+  // is the target; when that requested target is ABSENT (no recorded or
+  // live session under it), --replace must REFUSE — exit 1, nothing
+  // replaced, nothing started — and the workspace-derived victim stays
+  // untouched. Replacing a legitimate live target is covered separately.
+  it("784: slugless --remote-control --replace refuses when the requested target is absent; workspace victim untouched", async () => {
     const cwd = process.cwd();
     const rawSlug = (cwd.split("/").filter(Boolean).pop() ?? "session")
       .replace(/[^a-zA-Z0-9_.-]/g, "-")
@@ -1756,19 +1786,13 @@ describe("h2a resume <slug>", () => {
       "requested-784",
     ]);
 
-    expect(exitCode).toBe(0);
+    expect(exitCode).toBe(1);
     expect(killLocalSession).not.toHaveBeenCalled();
-    expect(startLocalSession).toHaveBeenCalledWith(
-      "claude",
-      "claude",
-      cwd,
-      ["--resume", "conv-requested-784", "--remote-control", "requested-784"],
-      "requested-784",
-      undefined,
-      { attachedTerminal: true, sessionClass: "background" },
-    );
-    expect(stderrText()).toContain("resumed local session requested-784");
+    expect(startLocalSession).not.toHaveBeenCalled();
+    expect(stderrText()).toContain("refusing to replace");
+    expect(stderrText()).toContain("nothing was replaced");
     expect(stderrText()).not.toContain(`replaced local session ${victimSlug}`);
+    expect(stderrText()).not.toContain("resumed local session requested-784");
   });
 
   it("784: --replace refuses when the live session under the target name holds a different conversation", async () => {
@@ -1854,6 +1878,188 @@ describe("h2a resume <slug>", () => {
     expect(exitCode).toBe(1);
     expect(killLocalSession).not.toHaveBeenCalled();
     expect(startLocalSession).not.toHaveBeenCalled();
+  });
+
+  it("786: slugless --remote-control --replace replaces the legitimate live session under the requested name", async () => {
+    const cwd = process.cwd();
+    writeRegistry([
+      registrySession({
+        id: "requested-786",
+        label: "requested-786",
+        cwd,
+        convId: "conv-requested-786",
+        tmuxSession: "remote-requested-786",
+      }),
+    ]);
+    const live = {
+      name: "remote-requested-786",
+      slug: "requested-786",
+      profile: "claude",
+      path: cwd,
+      attached: false,
+    };
+    findLocalSession.mockImplementation((target: string) =>
+      target === "requested-786" ||
+      target === "remote-requested-786" ||
+      target === "h2a-requested-786"
+        ? live
+        : undefined,
+    );
+    localSessionIdle.mockReturnValue(false);
+    mockLiveTmuxIdentity("remote-requested-786", "requested-786", "$7");
+    startLocalSession.mockReturnValue({
+      name: "remote-requested-786",
+      slug: "requested-786",
+    });
+
+    const exitCode = await main([
+      "node",
+      "remote",
+      "resume",
+      "--claude",
+      "conv-requested-786",
+      "--replace",
+      "--remote-control",
+      "requested-786",
+    ]);
+
+    expect(exitCode).toBe(0);
+    expect(killLocalSession).toHaveBeenCalledWith("remote-requested-786");
+    expect(startLocalSession).toHaveBeenCalledWith(
+      "claude",
+      "claude",
+      cwd,
+      ["--resume", "conv-requested-786", "--remote-control", "requested-786"],
+      "requested-786",
+      undefined,
+      { attachedTerminal: true, sessionClass: "background" },
+    );
+    expect(stderrText()).toContain("replaced local session requested-786");
+    expect(stderrText()).toContain("resumed local session requested-786");
+  });
+
+  it("786: --replace refuses when the slug-matching registry row names another tmux session", async () => {
+    const cwd = process.cwd();
+    // The row id matches the live slug and it holds the resumed
+    // conversation, but its tmuxSession explicitly names ANOTHER session:
+    // it must never authorize killing the live remote-projA instance.
+    writeRegistry([registrySession({ cwd, tmuxSession: "remote-other-786" })]);
+    const live = {
+      name: "remote-projA",
+      slug: "projA",
+      profile: "claude",
+      path: cwd,
+      attached: false,
+    };
+    findLocalSession.mockImplementation((target: string) =>
+      target === "projA" || target === "remote-projA" || target === "h2a-projA"
+        ? live
+        : undefined,
+    );
+    localSessionIdle.mockReturnValue(false);
+    mockLiveTmuxIdentity("remote-projA", "projA");
+
+    const exitCode = await main([
+      "node",
+      "remote",
+      "resume",
+      "projA",
+      "--claude",
+      "conv-dup",
+      "--replace",
+    ]);
+
+    expect(exitCode).toBe(1);
+    expect(killLocalSession).not.toHaveBeenCalled();
+    expect(startLocalSession).not.toHaveBeenCalled();
+    expect(stderrText()).toContain("refusing to replace");
+    expect(stderrText()).toContain("nothing was replaced");
+  });
+
+  it("786: --replace refuses two distinct session identities sharing one conversation triplet", async () => {
+    const cwd = process.cwd();
+    // Two DIFFERENT registry session ids claim the live name with the same
+    // convId, cwd and tool. Sharing the triplet does not make them one
+    // identity: the claim is ambiguous and nothing may be replaced.
+    writeRegistry([
+      registrySession({ cwd }),
+      registrySession({ id: "projA-alias-786", label: "projA-alias-786", cwd }),
+    ]);
+    findLocalSession.mockReturnValue({
+      name: "remote-projA",
+      slug: "projA",
+      profile: "claude",
+      path: cwd,
+      attached: false,
+    });
+    localSessionIdle.mockReturnValue(false);
+    mockLiveTmuxIdentity("remote-projA", "projA");
+
+    const exitCode = await main([
+      "node",
+      "remote",
+      "resume",
+      "projA",
+      "--claude",
+      "conv-dup",
+      "--replace",
+    ]);
+
+    expect(exitCode).toBe(1);
+    expect(killLocalSession).not.toHaveBeenCalled();
+    expect(startLocalSession).not.toHaveBeenCalled();
+    expect(stderrText()).toContain("refusing to replace");
+    expect(stderrText()).toContain("distinct registry session identities");
+    expect(stderrText()).toContain("nothing was replaced");
+  });
+
+  it("786: --replace aborts when the live instance under the target name is recreated before the kill", async () => {
+    const cwd = process.cwd();
+    writeRegistry([registrySession({ cwd })]);
+    const live = {
+      name: "remote-projA",
+      slug: "projA",
+      profile: "claude",
+      path: cwd,
+      attached: false,
+    };
+    // The exact-name tmux probe runs once for the first liveness check and
+    // again at the pre-kill recheck. From the second probe on, the SAME
+    // name is held by a RECREATED instance ($2, never the captured $1).
+    let recreated = false;
+    let exactProbes = 0;
+    findLocalSession.mockImplementation((target: string) => {
+      if (target === "remote-projA") {
+        exactProbes += 1;
+        if (exactProbes >= 2) recreated = true;
+        return live;
+      }
+      return target === "projA" || target === "h2a-projA" ? live : undefined;
+    });
+    localSessionIdle.mockReturnValue(false);
+    listLocalSessionsWithDiagnostics.mockImplementation(() => ({
+      sessions: [liveTmuxIdentity("remote-projA", "projA", recreated ? "$2" : "$1")],
+      known: true,
+    }));
+    listLocalSessions.mockImplementation(() => [
+      liveTmuxIdentity("remote-projA", "projA", recreated ? "$2" : "$1"),
+    ]);
+
+    const exitCode = await main([
+      "node",
+      "remote",
+      "resume",
+      "projA",
+      "--claude",
+      "conv-dup",
+      "--replace",
+    ]);
+
+    expect(exitCode).toBe(1);
+    expect(killLocalSession).not.toHaveBeenCalled();
+    expect(startLocalSession).not.toHaveBeenCalled();
+    expect(stderrText()).toContain("changed identity");
+    expect(stderrText()).toContain("nothing was replaced");
   });
 });
 
