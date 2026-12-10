@@ -52,7 +52,7 @@ function fixture() {
 
 function leaf(
   track: Track,
-  overrides: Parameters<Track["createItem"]>[0] = {},
+  overrides: Partial<Parameters<Track["createItem"]>[0]> = {},
 ): string {
   return track.createItem({
     kind: "feature",
@@ -113,6 +113,28 @@ describe("lane track binding — attribution", () => {
     expect(() => resolveLaneTrackBinding(eventsPath, parent)).toThrow(/leaf|children/);
   });
 
+  it("refuses an item whose only child is a decision", () => {
+    const { eventsPath, track } = fixture();
+    const parent = leaf(track);
+    track.createDecision({
+      decisionKind: "orientation",
+      title: "Fixture decision child",
+      workspace: "ws-fixture",
+      targets: [parent],
+      parentId: parent,
+      dossier: {
+        context: "Fixture context",
+        options: [
+          { id: "a", title: "Option A", summary: "First fixture option" },
+          { id: "b", title: "Option B", summary: "Second fixture option" },
+        ],
+        qa: [],
+        recommendation: { optionId: "a", rationale: "First fixture option" },
+      },
+    });
+    expect(() => resolveLaneTrackBinding(eventsPath, parent)).toThrow(/leaf|children/);
+  });
+
   it("refuses a cancelled target item (dropped)", () => {
     const { eventsPath, track } = fixture();
     const id = leaf(track);
@@ -150,7 +172,11 @@ describe("lane track binding — attribution", () => {
 
   it("refuses an item with no declared scope globs", () => {
     const { eventsPath, track } = fixture();
-    const noScope = leaf(track, { scope: undefined });
+    const noScope = track.createItem({
+      kind: "feature",
+      title: LONG_TITLE,
+      workspace: "ws-fixture",
+    });
     expect(() => resolveLaneTrackBinding(eventsPath, noScope)).toThrow(/scope/);
 
     const emptyScope = leaf(track, { scope: { allowed: [] } });
