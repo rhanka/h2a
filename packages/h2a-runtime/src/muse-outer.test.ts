@@ -1,8 +1,8 @@
 import { spawn, spawnSync } from "node:child_process";
 import {
-  existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
-import { createServer } from "node:net";
+import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,8 +10,8 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 import {
-  maskedDirectories, MUSE_OUTER_CONTROL, museOuterMounts, ownInstallRoots, systemBusArgs, systemBusDirectories,
-  systemBusMasks, userBusArgs, userBusPaths,
+  maskedDirectories, MUSE_OUTER_CONTROL, museOuterMounts, ownInstallRoots, runtimeSocketDir, systemBusArgs,
+  systemBusDirectories, systemBusMasks, userBusArgs, userBusPaths,
 } from "./muse-outer.js";
 
 const BWRAP = "/usr/bin/bwrap";
@@ -50,13 +50,14 @@ function installGlobally(base: string) {
 
 function planFor(base: string, home: string, guard: string, options: {
   systemBusPaths?: string[]; systemBusDirs?: string[]; exposedPaths?: string[]; userBusPaths?: string[];
-  env?: NodeJS.ProcessEnv;
+  env?: NodeJS.ProcessEnv; longRuntime?: boolean;
 } = {}) {
   const workspace = join(base, "ws");
   const runDir = join(workspace, ".h2a/runs/muse-own-install");
   const privateState = join(runDir, "muse-outer-state");
-  const runtimeDir = join(privateState, "runtime");
+  const runtimeDir = join(privateState, options.longRuntime ? `runtime-${"a".repeat(90)}` : "runtime");
   mkdirSync(join(runtimeDir, "systemd"), { recursive: true });
+  chmodSync(runtimeDir, 0o700);
   const masks = maskedDirectories(home, options.env ?? {});
   const plan = museOuterMounts({
     workspace, runDir, privateState, masks, installRoots: ownInstallRoots(guard), dockerSocket: false,
@@ -279,6 +280,60 @@ describe("muse outer isolation removes the system bus and systemd's system manag
     }
   });
 
+  it("addresses a private runtime past the sun_path limit through a descriptor alias", async () => {
+    // Linux AF_UNIX addresses stop at 107 bytes; the limit applies to the
+    // longest socket name the runtime directory carries, counted in UTF-8 bytes.
+    const longest = "/systemd/io.systemd.Manager";
+    const atLimit = `/${"a".repeat(106 - longest.length)}`;
+    expect(Buffer.byteLength(atLimit + longest)).toBe(107);
+    expect(runtimeSocketDir(atLimit).path).toBe(atLimit);
+    expect(runtimeSocketDir("/run/user/1000").path).toBe("/run/user/1000");
+    expect(runtimeSocketDir(undefined).path).toBe("");
+    const multibyte = `/${"é".repeat(40)}`;
+    expect(multibyte.length + longest.length).toBeLessThanOrEqual(107);
+    expect(Buffer.byteLength(multibyte + longest)).toBe(108);
+    expect(() => runtimeSocketDir(multibyte)).toThrow(/no safe Unix socket address fits/);
+    const base = scratch(".tmp-muse-runtime-alias");
+    let server: ReturnType<typeof createServer> | undefined;
+    try {
+      const runtime = join(base, "é".repeat(40), "runtime");
+      mkdirSync(runtime, { recursive: true });
+      chmodSync(runtime, 0o700);
+      expect(Buffer.byteLength(runtime + longest)).toBeGreaterThan(107);
+      const alias = runtimeSocketDir(runtime);
+      const aliasPath = alias.path;
+      try {
+        expect(aliasPath).toMatch(new RegExp(`^/proc/${process.pid}/fd/\\d+$`));
+        expect(Buffer.byteLength(aliasPath + longest)).toBeLessThanOrEqual(107);
+        // The alias is only an address: the canonical directory keeps the identity.
+        expect(realpathSync(aliasPath)).toBe(realpathSync(runtime));
+        server = createServer(socket => socket.end("user-bus"));
+        await new Promise<void>(resolve => server!.listen(join(aliasPath, "bus"), resolve));
+        expect(existsSync(join(runtime, "bus"))).toBe(true);
+        const greeting = await new Promise<string>((resolve, reject) => {
+          const socket = createConnection(join(aliasPath, "bus"));
+          let data = "";
+          socket.on("data", chunk => data += chunk);
+          socket.once("end", () => resolve(data));
+          socket.once("error", reject);
+        });
+        expect(greeting).toBe("user-bus");
+      } finally {
+        alias.dispose();
+      }
+      expect(() => realpathSync(aliasPath)).toThrow();
+      chmodSync(runtime, 0o755);
+      expect(() => runtimeSocketDir(runtime)).toThrow(/no safe Unix socket address fits/);
+      chmodSync(runtime, 0o700);
+      const link = join(base, "l".repeat(90));
+      symlinkSync(runtime, link);
+      expect(() => runtimeSocketDir(link)).toThrow(/no safe Unix socket address fits/);
+    } finally {
+      server?.close();
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
   it("isolates system-bus directories durably and binds preserved sockets before each mask turns read-only", () => {
     const base = scratch(".tmp-muse-bus-dirs-plan");
     try {
@@ -380,19 +435,26 @@ const timer = setInterval(() => { if (fs.existsSync(signalPath)) { clearInterval
       const env = { XDG_RUNTIME_DIR: runtime, DBUS_SESSION_BUS_ADDRESS: `unix:path=${userBus},guid=user-bus-test` };
       const plan = planFor(base, home, guard, {
         env,
+        longRuntime: true,
         systemBusPaths: [systemBus, systemManager],
         systemBusDirs: systemBusDirectories([dbusDir, systemdDir]),
         exposedPaths: [resolveDir],
         userBusPaths: userBusPaths(env),
       });
+      // The private runtime of a deep workspace passes the AF_UNIX limit: this
+      // leg only proves something while the mirrored names cannot be addressed directly.
+      expect(Buffer.byteLength(join(plan.runtimeDir, "systemd/io.systemd.Manager"))).toBeGreaterThan(107);
       const fakeMuse = join(plan.workspace, "fake-muse-bus.mjs");
       writeFileSync(fakeMuse, `
 import fs from "node:fs";
 import net from "node:net";
+import { spawnSync } from "node:child_process";
 if (process.argv.includes("--version")) { console.log("fake-muse 0.0.0"); process.exit(0); }
 const read = path => { try { fs.readFileSync(path); return "visible"; } catch (error) { return error.code; } };
+const write = path => { try { fs.writeFileSync(path, "x"); return "written"; } catch (error) { return error.code; } };
 const content = path => { try { return fs.readFileSync(path, "utf8"); } catch (error) { return error.code; } };
 const connect = path => new Promise(resolve => { const socket = net.createConnection(path); let data = ""; socket.on("data", chunk => data += chunk); socket.once("end", () => resolve(data || "connected")); socket.once("error", error => resolve(error.code)); socket.setTimeout(3000, () => { socket.destroy(); resolve("timeout"); }); });
+if (process.argv.includes("--connect-xdg")) { console.log(await connect(process.env.XDG_RUNTIME_DIR + "/bus")); process.exit(0); }
 const sessionAddress = process.env.DBUS_SESSION_BUS_ADDRESS ?? "";
 const sessionPath = sessionAddress.startsWith("unix:path=") ? sessionAddress.slice("unix:path=".length).split(",")[0] : "";
 const before = {
@@ -402,6 +464,9 @@ const before = {
   userManager: await connect(${JSON.stringify(userManager)}),
   xdgBus: await connect(process.env.XDG_RUNTIME_DIR + "/bus"),
   xdgManager: await connect(process.env.XDG_RUNTIME_DIR + "/systemd/private"),
+  xdgAddressFits: Buffer.byteLength((process.env.XDG_RUNTIME_DIR ?? "") + "/systemd/io.systemd.Manager") <= 107,
+  xdgBusChild: spawnSync(process.execPath, [process.argv[1], "--connect-xdg"], { encoding: "utf8", timeout: 10000 }).stdout.trim(),
+  xdgWrite: write(process.env.XDG_RUNTIME_DIR + "/probe-file"),
   runtimeSecret: read(${JSON.stringify(join(runtime, "secret"))}),
   resolve: content(${JSON.stringify(join(resolveDir, "stub-resolv.conf"))}),
   systemBus: await connect(${JSON.stringify(systemBus)}),
@@ -428,6 +493,9 @@ console.log("PROBE " + JSON.stringify({ ...before, lateCreated: fs.existsSync(${
         userManager: "user-manager",
         xdgBus: "user-bus",
         xdgManager: "user-manager",
+        xdgAddressFits: true,
+        xdgBusChild: "user-bus",
+        xdgWrite: "written",
         runtimeSecret: "ENOENT",
         resolve: "nameserver 127.0.0.53\n",
         systemBus: "ECONNREFUSED",
@@ -435,6 +503,8 @@ console.log("PROBE " + JSON.stringify({ ...before, lateCreated: fs.existsSync(${
         lateCreated: true,
         lateSocket: "ENOENT",
       });
+      // The write through the address landed in the canonical runtime directory.
+      expect(existsSync(join(plan.runtimeDir, "probe-file"))).toBe(true);
     } finally {
       server?.kill("SIGKILL");
       rmSync(base, { recursive: true, force: true });
