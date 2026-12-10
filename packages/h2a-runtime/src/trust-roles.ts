@@ -1,11 +1,7 @@
 /**
- * Generic role model — r11 R1: the role and assignment types with the strict
- * role-schema validator.
- *
- * Schema only — no persistence, no CLI, no authority resolution, no activation.
- * A role id names an owner-configured policy object and confers nothing by
- * itself: powers are generic capabilities, so no definition can express
- * name-based authority, and no session name appears on an authority path here.
+ * Generic role model — r11 R1: role and assignment types, plus the strict
+ * role-schema validator. Schema only: no persistence, no CLI, no authority
+ * resolution and no session name on an authority path here.
  * Lease bounds are structural, including the one-minute floor; the ceiling
  * belongs to issuance.
  */
@@ -101,7 +97,6 @@ function boundedId(value: unknown): string | null {
 function positiveInteger(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
 }
-
 function readPowers(value: unknown, issues: TrustRoleSchemaIssue[]): TrustPower[] {
   const listed = Array.isArray(value) ? (value as readonly unknown[]) : null;
   if (listed === null) issues.push("powers-not-list");
