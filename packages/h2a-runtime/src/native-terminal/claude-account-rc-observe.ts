@@ -106,11 +106,36 @@ export function observeAccountSwitchDialog(screen: string, version: string): Cla
 // --- Capability 3 / Lot 7: Remote Control screen observation (no title readback). ---
 
 export const RC_OBSERVE_BOTTOM_ZONE_LINES = 12;
-const RC_DISCONNECTED_RE = /^remote control disconnected\b/i;
-const RC_RECONNECTING_RE = /^remote control reconnecting\b/i;
-const RC_CONNECTED_RE = /^remote control connected\b/i;
+// Full-line status shapes only: a recognized phrase must fill the whole
+// trimmed line apart from the explicitly authorized suffixes — a final
+// period, or an ellipsis (`…` / `...`) marking an in-progress reconnect.
+// Trailing words beyond those suffixes ("connected yesterday", ...) make
+// the line an unrecognized status, never a recognized one.
+const RC_DISCONNECTED_RE = /^remote control disconnected(?:\.|\.\s+reconnecting(?:…|\.\.\.))?$/i;
+const RC_RECONNECTING_RE = /^remote control reconnecting(?:…|\.\.\.)?\.?$/i;
+const RC_CONNECTED_RE = /^remote control connected\.?$/i;
 const RC_STATUS_CONNECTED_RE = /^status:\s*connected\.?$/i;
 const RC_HEADER_RE = /^remote control$/i;
+const RC_SESSION_LINE_RE = /^session:\s*\S.*$/i;
+// Trailing prompt chrome anchored at the screen end: the `❯` input line
+// and/or the `· ? for shortcuts` hint line of the synthetic shapes.
+const RC_PROMPT_LINE_RE = /^❯(?:\s.*)?$/;
+const RC_SHORTCUTS_LINE_RE = /^·\s*\?\s+for shortcuts$/i;
+
+function isPromptChromeLine(line: string): boolean {
+  return RC_PROMPT_LINE_RE.test(line) || RC_SHORTCUTS_LINE_RE.test(line);
+}
+
+/** Contiguous panel shape above a `Status:` line: the `Remote Control`
+ * header immediately above it, or immediately above one `Session:` line.
+ * Any other intervening line breaks the panel shape. */
+function hasRemoteControlPanelHeader(lines: readonly string[], index: number): boolean {
+  const above = lines[index - 1];
+  if (above !== undefined && RC_HEADER_RE.test(above)) return true;
+  const twoAbove = lines[index - 2];
+  return twoAbove !== undefined && above !== undefined
+    && RC_HEADER_RE.test(twoAbove) && RC_SESSION_LINE_RE.test(above);
+}
 
 export type RemoteControlObservedState =
   | "connected-visible"
@@ -126,14 +151,18 @@ export type RemoteControlScreenObservation = Readonly<{
   provenance: "screen-text-only";
 }>;
 
-/** Lot 7 current-state rule, built on the Lot 0 bottom zone: only the
- * last 12 nonempty lines count as current, and within them the LAST
- * standalone status line wins — an earlier disconnect notice superseded
- * by a later connected line is historical text, not current state.
- * Status phrases must stand alone at line start; the same words quoted
- * in conversation prose are not UI status. A bare `Status: Connected`
- * counts only under a `Remote Control` header within the previous
- * three lines. Everything else fails closed to `unknown`.
+/** Lot 7 current-state rule (review fix): the current zone is structural,
+ * not a count of lines. Trailing prompt chrome (`❯` input line and/or
+ * `· ? for shortcuts` hint) anchored at the very end of the screen marks
+ * the zone; only the first nonempty line above that chrome may be a
+ * current status, and it must also lie within the last
+ * `RC_OBSERVE_BOTTOM_ZONE_LINES` nonempty lines. With no such chrome,
+ * current status text cannot be distinguished from transcript text seen
+ * read-only, so the result is `unknown`. A standalone status line above
+ * the chrome is current (an older superseded notice above it is history);
+ * a panel `Status:` line there counts only with the contiguous
+ * `Remote Control`[/`Session:`] header shape directly above it. Status
+ * phrases must fill the whole line (see the regex suffixes above).
  * The title is always null/unverified: no authoritative RC readback
  * channel is evidenced, and screen text is not one. Provenance stays
  * `screen-text-only`: printed text can imitate a status line, so this
@@ -141,16 +170,29 @@ export type RemoteControlScreenObservation = Readonly<{
 export function observeRemoteControlScreen(screen: string): RemoteControlScreenObservation {
   const lines = screen.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== "");
   const start = Math.max(0, lines.length - RC_OBSERVE_BOTTOM_ZONE_LINES);
+  let candidate = lines.length - 1;
+  let anchored = false;
+  while (candidate >= 0 && isPromptChromeLine(lines[candidate]!)) {
+    anchored = true;
+    candidate -= 1;
+  }
   let state: RemoteControlObservedState = "unknown";
-  for (let i = lines.length - 1; i >= start; i -= 1) {
-    const line = lines[i]!;
-    if (RC_DISCONNECTED_RE.test(line)) { state = "disconnected-visible"; break; }
-    if (RC_RECONNECTING_RE.test(line)) { state = "reconnecting-visible"; break; }
-    if (RC_CONNECTED_RE.test(line)) { state = "connected-visible"; break; }
-    if (
-      RC_STATUS_CONNECTED_RE.test(line)
-      && lines.slice(Math.max(0, i - 3), i).some((prev) => RC_HEADER_RE.test(prev))
-    ) { state = "connected-visible"; break; }
+  if (anchored && candidate >= start) {
+    const line = lines[candidate]!;
+    if (RC_DISCONNECTED_RE.test(line)) {
+      state = "disconnected-visible";
+    } else if (RC_RECONNECTING_RE.test(line)) {
+      state = "reconnecting-visible";
+    } else if (RC_CONNECTED_RE.test(line) || (
+      RC_STATUS_CONNECTED_RE.test(line) && hasRemoteControlPanelHeader(lines, candidate)
+    )) {
+      state = "connected-visible";
+    }
+    // Otherwise `unknown`, and examination stops at this line: any other
+    // line at the candidate position is a barrier, be it conversation or
+    // historical text sitting above the chrome, or an unrecognized
+    // Remote Control / Status: line in the current zone. Never fall
+    // through to an older recognized status above it.
   }
   return {
     state,
