@@ -82,6 +82,133 @@ export function sameClaudeAccount(
     && accountIdentityKey(a) === accountIdentityKey(b);
 }
 
+// --- Lot 3: account observation and generation per authentication context. ---
+
+export type ClaudeAccountGenerationOutcome =
+  | "initial"
+  | "unchanged"
+  | "switched"
+  | "unknown"
+  | "logged-out"
+  | "invalid";
+
+/** One observation of the *authenticated* account for one authentication
+ * context (RULING R1). `identity` is the last known identity bound to
+ * `generation` for that context, so on `unknown` / `logged-out` /
+ * `invalid` outcomes it is retained state, not a fresh observation;
+ * `previousIdentity` is set only on `switched`. `switched` is true
+ * exactly when `outcome` is `switched` — the single observation at
+ * which the generation moved — so re-observing the new account never
+ * re-triggers. This is only the first of R1's three independent
+ * states: it is not the account a running session loaded at start,
+ * and Remote Control state never feeds it. */
+export type ClaudeAccountGenerationObservation = Readonly<{
+  contextKey: string;
+  generation: number | null;
+  identity: ClaudeAccountIdentity | null;
+  previousIdentity: ClaudeAccountIdentity | null;
+  outcome: ClaudeAccountGenerationOutcome;
+  switched: boolean;
+}>;
+
+export type ClaudeAccountGenerationTracker = Readonly<{
+  observe: (
+    contextKey: string,
+    status: ClaudeAuthStatusParse,
+  ) => ClaudeAccountGenerationObservation;
+}>;
+
+type AccountGenerationState = Readonly<{
+  identity: ClaudeAccountIdentity;
+  generation: number;
+}>;
+
+/** Copy and deep-freeze an identity at the tracker boundary, so mutating
+ * the supplied (or a returned) object cannot falsify a generation. */
+function frozenIdentityCopy(identity: ClaudeAccountIdentity): ClaudeAccountIdentity {
+  const freeze = (value: unknown): void => {
+    if (value === null || typeof value !== "object") return;
+    for (const nested of Object.values(value)) freeze(nested);
+    Object.freeze(value);
+  };
+  const copy = structuredClone(identity);
+  freeze(copy);
+  return copy;
+}
+
+/** Maintain an account generation per authentication context.
+ *
+ * Pure and in-memory: no spawn, no PTY write, no input ever sent. The
+ * caller runs `claude auth status --json` in the context's own
+ * authentication environment and passes the `parseClaudeAuthStatus`
+ * result; the tracker only compares identities. The generation starts
+ * at 1 on the first known identity for a context and increments by
+ * exactly 1 on each later verified identity change. A credential
+ * refresh (identity unchanged, expiry fields moved — the parser
+ * ignores them) is `unchanged`, never a switch. Fail closed
+ * everywhere: an unknown identity (including a known email without an
+ * organization), a malformed status, a logged-out status, or a blank
+ * or whitespace-padded context key establishes and moves nothing and
+ * never overwrites the
+ * last known identity — an observation with no recorded context is
+ * not evidence for any context. State is not persisted: recreating
+ * the tracker restarts generations at 1 (persistence and audit are
+ * later lots), and a fresh auth-status process reads current files,
+ * so this still does not bind a running session process to the
+ * account it loaded at start (Lot 0 capability 1 stays partial). */
+export function createClaudeAccountGenerationTracker(): ClaudeAccountGenerationTracker {
+  const byContext = new Map<string, AccountGenerationState>();
+  const observe = (
+    contextKey: string,
+    status: ClaudeAuthStatusParse,
+  ): ClaudeAccountGenerationObservation => {
+    // Exact comparison only: no trimming or other normalization of the
+    // Map key, so distinct identifiers can never fuse. An empty or
+    // edge-whitespace key is ambiguous and is refused as-is.
+    const ambiguous = contextKey === "" || /^\s|\s$/.test(contextKey);
+    const state = ambiguous ? undefined : byContext.get(contextKey);
+    const retained = (
+      outcome: ClaudeAccountGenerationOutcome,
+    ): ClaudeAccountGenerationObservation => ({
+      contextKey,
+      generation: state?.generation ?? null,
+      identity: state?.identity ?? null,
+      previousIdentity: null,
+      outcome,
+      switched: false,
+    });
+    if (ambiguous) return retained("unknown");
+    if (!status.ok) return retained("invalid");
+    if (!status.loggedIn) return retained("logged-out");
+    const identity = status.identity;
+    if (!identity || identity.organizationId === null) return retained("unknown");
+    const frozen = frozenIdentityCopy(identity);
+    if (!state) {
+      byContext.set(contextKey, { identity: frozen, generation: 1 });
+      return {
+        contextKey,
+        generation: 1,
+        identity: frozen,
+        previousIdentity: null,
+        outcome: "initial",
+        switched: false,
+      };
+    }
+    if (sameClaudeAccount(state.identity, frozen)) return retained("unchanged");
+    const generation = state.generation + 1;
+    byContext.set(contextKey, { identity: frozen, generation });
+    return {
+      contextKey,
+      generation,
+      identity: frozen,
+      previousIdentity: state.identity,
+      outcome: "switched",
+      switched: true,
+    };
+  };
+  return Object.freeze({ observe });
+}
+
 // --- Capability 2: account-boundary dialog observation (detection only). ---
 
 export type ClaudeAccountDialogObservation = Readonly<{
