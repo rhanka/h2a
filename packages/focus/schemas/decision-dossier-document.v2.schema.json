@@ -156,7 +156,7 @@
         },
         {
           "$ref": "#/$defs/diagramNode"
-        }
+        }, { "$ref": "#/$defs/imageSection" }
       ]
     },
     "sectionInput": {
@@ -609,6 +609,11 @@
         }
       ]
     },
+    "imageSection": {
+      "type": "object", "additionalProperties": false, "required": ["kind", "id", "sourceId", "alt", "caption"],
+      "properties": { "kind": { "const": "image" }, "id": { "type": "string", "pattern": "^[\\s\\S]*\\S[\\s\\S]*$" }, "targetRef": { "type": "string", "pattern": "^[\\s\\S]*\\S[\\s\\S]*$" }, "sourceId": { "type": "string", "pattern": "^[\\s\\S]*\\S[\\s\\S]*$" },
+        "alt": { "type": "string", "pattern": "^[\\s\\S]*\\S[\\s\\S]*$" }, "caption": { "type": "string", "pattern": "^[\\s\\S]*\\S[\\s\\S]*$" }, "title": { "type": "string" } }
+    },
     "interaction": {
       "type": "object",
       "additionalProperties": false,
@@ -766,7 +771,7 @@
                 "application/x-yaml",
                 "application/x-ndjson",
                 "image/png",
-                "image/jpeg"
+                "image/jpeg", "image/webp", "image/gif"
               ]
             }
           ]
@@ -805,7 +810,7 @@
               "mediaType": {
                 "enum": [
                   "image/png",
-                  "image/jpeg"
+                  "image/jpeg", "image/webp", "image/gif"
                 ]
               }
             },

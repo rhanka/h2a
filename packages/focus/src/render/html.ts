@@ -133,6 +133,7 @@ const renderNode = (node: FocusNode, hooks: HtmlRenderHooks): string => {
       return renderAmendmentTrace(node.steps);
     case "diagram":
       return renderDiagram(node);
+    case "image": return `<figure class="focus-image" data-source-id="${escapeHtml(node.sourceId)}"><figcaption>${escapeHtml(node.caption)}</figcaption><p>${escapeHtml(node.alt)}</p></figure>`;
   }
 };
 

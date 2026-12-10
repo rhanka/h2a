@@ -19,6 +19,7 @@
  */
 import { validateDecisionDossierReadability } from "./readability.js";
 import { checkEvidence } from './evidence.js';
+import { checkImageSources, imageVerdict } from './evidence-sources.js';
 import { isEvidenceDossier } from "../model.js";
 import { hasArchi2Records, validateDiagramIntent, validateState1NamedPseudoStates } from "./diagram-intent.js";
 export { PROSE_LIMITS, READABILITY_LIMITS, READABILITY_BUDGETS, validateDecisionDossierReadability } from "./readability.js";
@@ -172,13 +173,13 @@ const checkSectionInputs = (value, path, issues) => {
     });
     return inputs;
 };
-const checkSectionNode = (value, path, issues) => {
+const checkSectionNode = (value, path, issues, allowImage = true) => {
     if (!isRecord(value)) {
         issues.push(issue(path, "invalid_type", "expected an object"));
         return undefined;
     }
     const kind = value["kind"];
-    if (kind !== "prose" && kind !== "question" && kind !== "optionSet" && kind !== "outcome" && kind !== "amendmentTrace" && kind !== "diagram") {
+    if ((kind !== "prose" && kind !== "question" && kind !== "optionSet" && kind !== "outcome" && kind !== "amendmentTrace" && kind !== "diagram" && kind !== "image") || (kind === "image" && !allowImage)) {
         // A `table` section is the one unknown kind with a canonical carrier: an annex block of kind
         // `table` under `annexes[].blocks[]` (schemaVersion 2). The hint keeps a self-correcting author
         // to one pass instead of a schema excavation. Every other unknown kind keeps the bare message.
@@ -384,6 +385,17 @@ const checkSectionNode = (value, path, issues) => {
                 alt: node["alt"],
             };
         }
+        case "image": {
+            const node = checkClosedObject(value, path, ["kind", "id", "targetRef", "sourceId", "alt", "caption", "title"], ["kind", "id", "sourceId", "alt", "caption"], ["id", "targetRef", "sourceId", "alt", "caption", "title"], issues);
+            if (node === undefined)
+                return undefined;
+            for (const key of ["id", "targetRef", "sourceId", "alt", "caption"])
+                checkNonBlank(node[key], `${path}.${key}`, issues);
+            if (issues.length !== start)
+                return undefined;
+            const anchor = typeof node["targetRef"] === "string" && node["targetRef"].trim() !== "" ? node["targetRef"] : node["id"];
+            return { kind: "image", id: node["id"], targetRef: anchor, sourceId: node["sourceId"], alt: node["alt"], caption: node["caption"], ...(typeof node["title"] === "string" ? { title: node["title"] } : {}) };
+        }
     }
 };
 const checkInteraction = (value, path, issues) => {
@@ -452,7 +464,7 @@ const checkReadability = (value, path, issues) => {
     };
 };
 /** Structural layer: closed shape check against the published schema. */
-const validateLegacyStructure = (value) => {
+const validateLegacyStructure = (value, allowImage = false) => {
     const issues = [];
     const doc = checkClosedObject(value, "$", [...TOP_ALLOWED], [...TOP_REQUIRED], [...TOP_STRINGS], issues);
     if (doc === undefined)
@@ -463,7 +475,7 @@ const validateLegacyStructure = (value) => {
     }
     else {
         doc["sections"].forEach((section, index) => {
-            const checked = checkSectionNode(section, `$.sections[${index}]`, issues);
+            const checked = checkSectionNode(section, `$.sections[${index}]`, issues, allowImage);
             if (checked !== undefined)
                 sections.push(checked);
         });
@@ -543,11 +555,11 @@ const validateLegacyStructure = (value) => {
     };
 };
 /** Absence means historical v1; unknown explicit versions always refuse. */
-export const validateDecisionDossierStructure = (value) => {
+export const validateDecisionDossierStructure = (value, pre) => {
     if (isRecord(value) && Object.hasOwn(value, 'schemaVersion')) {
         if (value.schemaVersion !== 2)
             return { ok: false, issues: [issue('$.schemaVersion', 'unsupported_version', 'Supported explicit version: 2; omit schemaVersion for legacy v1')] };
-        return checkEvidence(value, validateLegacyStructure);
+        return checkEvidence(value, (v) => validateLegacyStructure(v, true), pre);
     }
     return validateLegacyStructure(value);
 };
@@ -560,34 +572,56 @@ const checkDecisionDossierDiagrams = (sections, issues) => {
     }
 };
 /** The contract invariant's single message, shared by every surface (builder, gate, portable). */
-export const MISSING_FIGURE_SECTION_MESSAGE = "A Focus decision dossier needs at least one figure; add a 'diagram' section or, in schemaVersion 2, an annex 'table' block under annexes[].blocks[] (rule P13).";
-/**
- * A table counts only when it renders: the annex table draws its <thead> and <tbody> each from the
- * block arrays, so an empty `columns` or `rows` array draws no figure at all.
- */
-const renderedTable = (block) => block.kind === "table" && block.columns.length > 0 && block.rows.length > 0;
+export const MISSING_ILLUSTRATION_MESSAGE = "A Focus decision dossier needs at least one illustration; add a 'diagram' section, or in schemaVersion 2 an 'image' section referencing a valid sources[] entry or an annex 'table' block under annexes[].blocks[].";
 /** Only an explicit `history` opts out; every other value stays fail-closed on `authoring`. */
 const isHistoryMode = (options) => options?.mode === "history";
 /**
- * Contract invariant `focus.figure-presence`: a non-report dossier carries at least one figure.
- * The figure is a `diagram` section or, under `schemaVersion: 2` only, an annex block of kind
- * `table` under `annexes[].blocks[]`. v1 has no annex envelope and is not backported, so there the
- * rule reduces structurally to "at least one diagram". The rule lives here rather than in the build
- * so that `buildFocusReleaseBundle`, `checkFocusArtifact` (`h2a focus check`) and the portable
- * `validateFocusForPresentation` cannot disagree on the same dossier.
+ * Contract invariant `focus.illustration-presence`: at least one diagram, valid v2 image section,
+ * or rendered v2 annex table; unreferenced sources never qualify; v1 reduces to diagrams. One
+ * home here, so build, check and portable validation cannot disagree.
  */
-const checkDecisionDossierFigures = (doc, issues, options) => {
-    const diagramIndex = doc.sections.findIndex((section) => section.kind === "diagram");
-    if (diagramIndex !== -1)
+const checkDecisionDossierIllustrations = (doc, issues, options, validIds) => {
+    if (hasIllustration(doc, validIds))
         return;
-    if (isEvidenceDossier(doc) && doc.annexes.some((annex) => annex.blocks.some(renderedTable)))
-        return;
-    // A recorded dossier cannot be amended: presentation reads it as written. This suppresses the
-    // absence of a figure and nothing else — an invalid diagram present in history still refuses.
+    // History suppresses only the absence itself; a present invalid illustration still refuses.
     if (isHistoryMode(options))
         return;
-    issues.push(issue("$.sections", "missing_figure_section", MISSING_FIGURE_SECTION_MESSAGE));
+    issues.push(issue("$.sections", "missing_illustration", MISSING_ILLUSTRATION_MESSAGE));
 };
+export function isValidImageSource(source) {
+    return source !== undefined && imageVerdict(source).valid;
+}
+/** One guarded section scan over the source pass: unresolved references, and whether a diagram or image section illustrates; a node counts only once it passes the closed structural check itself (tables likewise, in {@link rawTable}). */
+const scanIllustration = (value, pass, issues) => {
+    let illustrated = false;
+    if (!isRecord(value) || !Array.isArray(value.sections))
+        return false;
+    const allowImage = value.schemaVersion === 2;
+    value.sections.forEach((raw, index) => {
+        if (!isRecord(raw) || (raw.kind !== "diagram" && raw.kind !== "image"))
+            return;
+        const { citationRefs: _refs, ...node } = raw;
+        const checked = checkSectionNode(node, `$.sections[${index}]`, [], allowImage);
+        if (checked === undefined)
+            return;
+        if (checked.kind === "diagram") {
+            illustrated = true;
+            return;
+        }
+        if (checked.kind !== "image")
+            return;
+        if (!pass.known.has(checked.sourceId))
+            issues.push(issue(`$.sections[${index}].sourceId`, "unresolved_image_source", `image section sourceId "${checked.sourceId}" resolves to no entry in sources[]`));
+        else if (pass.valid.has(checked.sourceId))
+            illustrated = true;
+    });
+    return illustrated;
+};
+const rawTable = (value) => isRecord(value) && Array.isArray(value.annexes) && value.annexes.some((a) => isRecord(a) && Array.isArray(a.blocks) && a.blocks.some((b) => isRecord(b) && b.kind === "table" && Object.keys(b).every((k) => ["kind", "columns", "rows"].includes(k)) && Array.isArray(b.columns) && b.columns.length > 0 && b.columns.every((c) => typeof c === "string" && c.trim() !== "") && Array.isArray(b.rows) && b.rows.length > 0 && b.rows.every((r) => Array.isArray(r) && r.length === b.columns.length && r.every((c) => typeof c === "string"))));
+export function hasIllustration(doc, validIds) {
+    const pass = validIds !== undefined ? { valid: validIds, known: validIds } : checkImageSources(doc);
+    return scanIllustration(doc, pass, []) || (isEvidenceDossier(doc) && rawTable(doc));
+}
 const checkDiagramIntents = (sections, issues) => {
     // Pre-L4 boundary (no advisory build flag): require intent immediately on any archi@2 scene
     // and strictly validate any declared intent on all scenes; flipping non-archi@2 sections to
@@ -608,12 +642,15 @@ const checkState1PseudoStates = (sections, issues) => {
         issues.push(...validateState1NamedPseudoStates(section, `$.sections[${index}]`));
     });
 };
-const validateDocumentSemantics = (doc, kind, options) => {
+const validateDocumentSemantics = (doc, kind, options, pre) => {
     const issues = [];
+    const pass = pre ?? checkImageSources(doc);
+    if (pre === undefined)
+        issues.push(...pass.issues);
     if (kind === "decision")
         checkDecisionDossierDiagrams(doc.sections, issues);
-    if (kind === "decision")
-        checkDecisionDossierFigures(doc, issues, options);
+    if (isEvidenceDossier(doc))
+        scanIllustration(doc, pass, issues);
     checkDiagramIntents(doc.sections, issues);
     checkState1PseudoStates(doc.sections, issues);
     const seen = new Map();
@@ -702,18 +739,28 @@ const validateDocumentSemantics = (doc, kind, options) => {
     if (evidence !== undefined && evidence.dossierHash !== doc.hash) {
         issues.push(issue("$.provenance.comprehensionEvidence.dossierHash", "evidence_mismatch", "comprehension evidence does not match the snapshot hash"));
     }
+    if (kind === "decision")
+        checkDecisionDossierIllustrations(doc, issues, options, pass.valid);
     return issues;
 };
 /** Semantic layer on a structurally valid dossier. Empty means valid. */
 export const validateDecisionDossierSemantics = (doc, options) => validateDocumentSemantics(doc, "decision", options);
 const validateDocument = (value, kind, options) => {
-    const structural = validateDecisionDossierStructure(value);
-    if (!structural.ok)
-        return structural;
-    const semantic = validateDocumentSemantics(structural.value, kind, options);
-    if (semantic.length > 0)
-        return { ok: false, issues: semantic };
-    return structural;
+    const pass = checkImageSources(value);
+    const structural = validateDecisionDossierStructure(value, pass.byIndex);
+    if (!structural.ok) {
+        const v2 = isRecord(value) && value.schemaVersion === 2, sectionIssues = [];
+        const illustrated = v2 && (scanIllustration(value, pass, sectionIssues) || rawTable(value));
+        const sections = isRecord(value) && Array.isArray(value.sections) ? value.sections : [];
+        const targetsIllustration = (path) => {
+            const hit = /^\$\.(sources|sections)\[(\d+)\]/.exec(path);
+            return hit !== null && (hit[1] === "sources" ? pass.imageIndexes.has(Number(hit[2])) : isRecord(sections[Number(hit[2])]) && ["image", "diagram"].includes(sections[Number(hit[2])].kind));
+        };
+        const missing = kind === "decision" && v2 && !illustrated && !isHistoryMode(options) && structural.issues.every((entry) => targetsIllustration(entry.path));
+        return { ok: false, issues: [...pass.issues, ...structural.issues, ...sectionIssues, ...(missing ? [issue("$.sections", "missing_illustration", MISSING_ILLUSTRATION_MESSAGE)] : [])] };
+    }
+    const all = [...pass.issues, ...validateDocumentSemantics(structural.value, kind, options, pass)];
+    return all.length > 0 ? { ok: false, issues: all } : structural;
 };
 /** Full validation: structure first, then semantics. `mode` defaults to `authoring`. */
 export const validateDecisionDossierDocument = (value, options) => validateDocument(value, "decision", options);

@@ -21,12 +21,18 @@ export function array(value: unknown, path: string): unknown[] {
   return value as unknown[];
 }
 export const strings = (value: unknown, path: string): string[] => array(value, path).map((v, i) => text(v, `${path}[${i}]`));
+export const MAX_EMBEDDED_BYTES = 65_536;
 export function imageDimensions(bytes: Uint8Array, media: string): [number, number] | undefined {
   const u32 = (n: number): number => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(n);
+  const ascii = (o: number, n: number): string => String.fromCharCode(...bytes.slice(o, o + n));
   if (media === 'image/png') {
     if (bytes.length >= 33 && [137,80,78,71,13,10,26,10].every((v, i) => bytes[i] === v)
       && u32(8) === 13 && u32(12) === 0x49484452) return [u32(16), u32(20)];
-  } else if (bytes[0] === 255 && bytes[1] === 216) {
+  } else if (media === 'image/gif' && bytes.length >= 10 && ['GIF87a', 'GIF89a'].includes(ascii(0, 6))) return [bytes[6] | (bytes[7] << 8), bytes[8] | (bytes[9] << 8)];
+  else if (media === 'image/webp' && bytes.length >= 30 && ascii(0, 4) === 'RIFF' && ascii(8, 4) === 'WEBP') {
+    const kind = ascii(12, 4), le24 = (o: number): number => bytes[o] | (bytes[o + 1] << 8) | (bytes[o + 2] << 16);
+    return kind === 'VP8X' ? [le24(24) + 1, le24(27) + 1] : kind === 'VP8L' && bytes[20] === 0x2f ? [(bytes[21] | ((bytes[22] & 0x3f) << 8)) + 1, ((bytes[22] >> 6) | (bytes[23] << 2) | ((bytes[24] & 0xf) << 10)) + 1] : kind === 'VP8 ' && bytes[23] === 0x9d && bytes[24] === 0x01 && bytes[25] === 0x2a ? [(bytes[26] | (bytes[27] << 8)) & 0x3fff, (bytes[28] | (bytes[29] << 8)) & 0x3fff] : undefined;
+  } else if (media === 'image/jpeg' && bytes[0] === 255 && bytes[1] === 216) {
     let i = 2;
     while (i + 4 < bytes.length && bytes[i] === 255) {
       const marker = bytes[i + 1], size = (bytes[i + 2] << 8) | bytes[i + 3];

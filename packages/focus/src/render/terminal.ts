@@ -119,6 +119,7 @@ const renderNode = (node: FocusNode): string => {
       return renderAmendmentTrace(node.steps);
     case "diagram":
       return renderDiagram(node);
+    case "image": return `Illustration — ${collapseLines(node.caption)} [source ${collapseLines(node.sourceId)}]`;
   }
 };
 

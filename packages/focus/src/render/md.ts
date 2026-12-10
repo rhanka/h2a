@@ -117,6 +117,7 @@ const renderNode = (node: FocusNode, hooks: MdRenderHooks): string => {
       return renderAmendmentTrace(node.steps);
     case "diagram":
       return renderDiagram(node);
+    case "image": return [`_${collapseLines(node.caption)}_`, "", `Illustration: ${collapseLines(node.alt)}`].join("\n");
   }
 };
 

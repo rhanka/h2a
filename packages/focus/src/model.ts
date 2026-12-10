@@ -167,6 +167,9 @@ export interface ReferenceDiagramNode extends FocusNodeBase {
 /** A diagram: inline (syntax + source) or by reference (sourceRef + renderComponent). */
 export type DiagramNode = InlineDiagramNode | ReferenceDiagramNode;
 
+export interface ImageSectionNode extends FocusNodeBase {
+  readonly kind: "image"; readonly sourceId: string; readonly alt: string; readonly caption: string; readonly title?: string;
+}
 /** The node families needed to render a decision-dossier. */
 export type FocusNode =
   | ProseNode
@@ -174,7 +177,7 @@ export type FocusNode =
   | OptionSetNode
   | OutcomeNode
   | AmendmentTraceNode
-  | DiagramNode;
+  | DiagramNode | ImageSectionNode;
 
 /**
  * An affordance = a potential interaction surfaced on the snapshot. At L1 these are DISABLED
