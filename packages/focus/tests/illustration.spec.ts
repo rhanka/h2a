@@ -500,6 +500,8 @@ describe("closing review discriminants: one verdict, precedence, complete fixtur
     const found = codes(validateDecisionDossierDocument(rawDoc((value) => { delete firstSource(value).mediaType; })));
     expect(found).toContain("unsupported_image_media_type");
     expect(found).not.toContain("unresolved_image_source");
+    expect(found).toContain("invalid_evidence");
+    expect(found).toContain("missing_illustration");
     expect(found.indexOf("missing_illustration")).toBeGreaterThan(found.indexOf("invalid_evidence"));
     const orphan = codes(validateDecisionDossierDocument(rawDoc((value) => {
       delete firstSource(value).mediaType; delete firstSource(value).origin;
@@ -524,11 +526,17 @@ describe("closing review discriminants: one verdict, precedence, complete fixtur
     const both = codes(validateDecisionDossierDocument(rawDoc((value) => {
       delete firstSource(value).origin; delete firstSource(value).data;
     })));
+    expect(both).toContain("missing_image_provenance");
+    expect(both).toContain("missing_or_remote_image_data");
     expect(both.indexOf("missing_image_provenance")).toBeLessThan(both.indexOf("missing_or_remote_image_data"));
     expect(both[both.length - 1]).toBe("missing_illustration");
+    expect(both).toContain("invalid_evidence");
+    expect(both).toContain("missing_illustration");
     expect(both.indexOf("missing_illustration")).toBeGreaterThan(both.indexOf("invalid_evidence"));
     const fake = withSource(unreferencedImages(), { id: "fake-png", mediaType: "image/png", bytes: TEXT_BYTES });
     const mismatched = codes(validateDecisionDossierDocument(withImageSection(fake, { sourceId: "fake-png" })));
+    expect(mismatched).toContain("unsupported_image_media_type");
+    expect(mismatched).toContain("missing_illustration");
     expect(mismatched.indexOf("missing_illustration")).toBeGreaterThan(mismatched.lastIndexOf("unsupported_image_media_type"));
   });
 
@@ -555,5 +563,175 @@ describe("closing review discriminants: one verdict, precedence, complete fixtur
     expect(codes(validateDecisionDossierDocument(withSource(qualified, scripted)))).toContain("unsupported_image_media_type");
     const illustrated = withImageSection(unreferencedImages());
     expect(codes(validateDecisionDossierDocument(withSource(illustrated, { ...scripted, id: "svg-stray" })))).toContain("unsupported_image_media_type");
+  });
+});
+
+describe("closing review q-777c: one decode, one verdict, v1 refused, precedence last", () => {
+  const rawDoc = (mutate: (doc: Record<string, unknown>) => void): DecisionDossierDocument => {
+    const doc = JSON.parse(JSON.stringify(withImageSection(unreferencedImages()))) as Record<string, unknown>;
+    mutate(doc);
+    return doc as DecisionDossierDocument;
+  };
+  const firstSource = (doc: Record<string, unknown>): Record<string, unknown> =>
+    (doc.sources as Record<string, unknown>[])[0]!;
+  const DIAGRAM = {
+    kind: "diagram", id: "flow", targetRef: "flow", syntax: "plantuml",
+    source: "@startuml\nA -> B\n@enduml", alt: "Un flux factice de A vers B.",
+  };
+  const qualifiedByDiagram = (): DecisionDossierDocument =>
+    ({ ...unreferencedImages(), sections: [DIAGRAM, QUESTION] }) as unknown as DecisionDossierDocument;
+  const withRawSource = (doc: DecisionDossierDocument, raw: Record<string, unknown>): DecisionDossierDocument =>
+    ({ ...doc, sources: [...(doc as unknown as { sources: readonly unknown[] }).sources, raw] }) as unknown as DecisionDossierDocument;
+
+  it("decodes and digests a referenced non-image source exactly once per validation", () => {
+    // One source only, referenced by the image section but declared text/plain: the guaranteed
+    // single decode (one atob) and single SHA-256 (one DataView, the digest's only allocation
+    // on this path, since a text media type never reaches the dimension sniffer).
+    const doc = {
+      ...unreferencedImages(),
+      sources: [source({ id: "note", mediaType: "text/plain", bytes: TEXT_BYTES })],
+      sections: [PROSE, QUESTION, imageSection({ sourceId: "note" })],
+    } as unknown as DecisionDossierDocument;
+    const originalAtob = globalThis.atob;
+    const OriginalDataView = globalThis.DataView;
+    let decodes = 0, digests = 0;
+    class CountingDataView extends OriginalDataView {
+      constructor(buffer: ArrayBufferLike, byteOffset?: number, byteLength?: number) {
+        super(buffer, byteOffset, byteLength);
+        digests += 1;
+      }
+    }
+    globalThis.atob = (data: string): string => { decodes += 1; return originalAtob(data); };
+    globalThis.DataView = CountingDataView as typeof DataView;
+    let found: string[] = [];
+    try {
+      found = codes(validateDecisionDossierDocument(doc));
+    } finally {
+      globalThis.atob = originalAtob;
+      globalThis.DataView = OriginalDataView;
+    }
+    expect(found).toEqual(["unsupported_image_media_type", "missing_illustration"]);
+    expect(decodes).toBe(1);
+    expect(digests).toBe(1);
+  });
+
+  it("decodes and digests a referenced raster source exactly once per validation", () => {
+    // JPEG on purpose: its dimension sniffer reads raw bytes only, so the digest's DataView
+    // is the single DataView a once-only validation allocates on this path.
+    const doc = {
+      ...unreferencedImages(),
+      sources: [source({ id: "capture-a", mediaType: "image/jpeg", bytes: JPEG_BYTES })],
+      sections: [PROSE, QUESTION, imageSection()],
+    } as unknown as DecisionDossierDocument;
+    const originalAtob = globalThis.atob;
+    const OriginalDataView = globalThis.DataView;
+    let decodes = 0, digests = 0;
+    class CountingDataView extends OriginalDataView {
+      constructor(buffer: ArrayBufferLike, byteOffset?: number, byteLength?: number) {
+        super(buffer, byteOffset, byteLength);
+        digests += 1;
+      }
+    }
+    globalThis.atob = (data: string): string => { decodes += 1; return originalAtob(data); };
+    globalThis.DataView = CountingDataView as typeof DataView;
+    let ok = false;
+    try {
+      ok = validateDecisionDossierDocument(doc).ok;
+    } finally {
+      globalThis.atob = originalAtob;
+      globalThis.DataView = OriginalDataView;
+    }
+    expect(ok).toBe(true);
+    expect(decodes).toBe(1);
+    expect(digests).toBe(1);
+  });
+
+  it("never qualifies a source carrying an unknown field, however valid its bytes", () => {
+    const declared = { ...source({ id: "extra", mediaType: "image/png", bytes: PNG_BYTES }), bogus: "x" };
+    expect(isValidImageSource(declared as never)).toBe(false);
+    const doc = rawDoc((value) => { firstSource(value).bogus = "x"; });
+    expect(hasIllustration(doc)).toBe(false);
+    const found = codes(validateDecisionDossierDocument(doc));
+    expect(found).toContain("invalid_evidence");
+    expect(found).toContain("missing_illustration");
+    expect(found.indexOf("missing_illustration")).toBeGreaterThan(found.indexOf("invalid_evidence"));
+  });
+
+  it("never qualifies an image section carrying an unknown field", () => {
+    const doc = withImageSection(unreferencedImages(), { href: "https://example.invalid/a.png" });
+    expect(hasIllustration(doc)).toBe(false);
+    const found = codes(validateDecisionDossierDocument(doc));
+    expect(found).toContain("unknown_field");
+    expect(found).toContain("missing_illustration");
+    expect(found.indexOf("missing_illustration")).toBeGreaterThan(found.indexOf("unknown_field"));
+  });
+
+  it("never qualifies a diagram carrying an unknown field", () => {
+    const doc = {
+      ...unreferencedImages(),
+      sections: [{ ...DIAGRAM, href: "https://example.invalid/flow" }, QUESTION],
+    } as unknown as DecisionDossierDocument;
+    expect(hasIllustration(doc)).toBe(false);
+    const found = codes(validateDecisionDossierDocument(doc));
+    expect(found).toContain("unknown_field");
+    expect(found).toContain("missing_illustration");
+    expect(found.indexOf("missing_illustration")).toBeGreaterThan(found.indexOf("unknown_field"));
+  });
+
+  it("never qualifies an annex table that fails its structural shape", () => {
+    const annexWith = (block: Record<string, unknown>): DecisionDossierDocument =>
+      ({
+        ...unreferencedImages(),
+        annexes: [{
+          id: "compare", title: "Comparatif factice",
+          summary: "Comparatif du coût annuel des deux options retenues.", backRefs: [], blocks: [block],
+        }],
+      }) as unknown as DecisionDossierDocument;
+    const mismatched = annexWith({ kind: "table", columns: ["Option", "Coût"], rows: [["Reprise"]] });
+    expect(hasIllustration(mismatched)).toBe(false);
+    expect(codes(validateDecisionDossierDocument(mismatched))).toContain("invalid_evidence");
+    const extra = annexWith({ kind: "table", columns: ["Option"], rows: [["Reprise"]], bogus: "x" });
+    expect(hasIllustration(extra)).toBe(false);
+    expect(codes(validateDecisionDossierDocument(extra))).toContain("invalid_evidence");
+  });
+
+  it("emits missing_illustration after unresolved_target, and last", () => {
+    const doc = {
+      ...unreferencedImages(),
+      interactions: [{ name: "go", targetRef: "absent-target", label: "Ouvrir", enabled: false }],
+    } as unknown as DecisionDossierDocument;
+    const found = codes(validateDecisionDossierDocument(doc));
+    expect(found).toContain("unresolved_target");
+    expect(found).toContain("missing_illustration");
+    expect(found.indexOf("missing_illustration")).toBeGreaterThan(found.indexOf("unresolved_target"));
+    expect(found).toEqual(["unresolved_target", "missing_illustration"]);
+  });
+
+  it("keeps refusing image sections in v1, in authoring and in history", () => {
+    const v1 = (sections: readonly unknown[]): DecisionDossierDocument =>
+      ({
+        ref: "decision:v1-image", subject: "v1-image", title: "Dossier v1 factice avec image",
+        hash: "sha256:fictif-v1-image", cursor: "count:2", sections, interactions: [],
+        provenance: { source: "track:fictif", readAt: "2026-01-01T00:00:00.000Z" }, amendmentTrace: [],
+      }) as unknown as DecisionDossierDocument;
+    const image = { kind: "image", id: "im", targetRef: "im", sourceId: "absent", alt: "Alt factice", caption: "Légende factice" };
+    for (const doc of [v1([DIAGRAM, image, QUESTION]), v1([image, QUESTION])]) {
+      expect(codes(validateDecisionDossierDocument(doc))).toContain("unknown_node_kind");
+      expect(codes(validateDecisionDossierDocument(doc, { mode: "history" }))).toContain("unknown_node_kind");
+    }
+  });
+
+  it("diagnoses an unreferenced source carrying image metadata with an absent or invalid MIME", () => {
+    const stray = (id: string, mediaType?: string): Record<string, unknown> => ({
+      id, title: `Source ${id}`, encoding: "base64", sha256: "0".repeat(64), size: 0,
+      width: 1, height: 1, alt: `Illustration ${id}`,
+      ...(mediaType !== undefined ? { mediaType } : {}),
+    });
+    for (const raw of [stray("meta-absent"), stray("meta-invalid", "application/octet-stream")]) {
+      const found = codes(validateDecisionDossierDocument(withRawSource(qualifiedByDiagram(), raw)));
+      expect(found, String(raw.id)).toContain("missing_image_provenance");
+      expect(found, String(raw.id)).toContain("missing_or_remote_image_data");
+      expect(found, String(raw.id)).toContain("unsupported_image_media_type");
+    }
   });
 });
