@@ -77,13 +77,22 @@ describe("modelRewrites persistence guard", () => {
   });
 
   // Owner 09/12: a configured rewrite may target muse-ember-1.1 at effort
-  // max; the pinned mesh 0.38.4 catalog has no 1.1 profile, so validation
-  // reads capabilities from the same-shape muse-ember-1.0 profile.
+  // max because the pinned mesh 0.38.15 carries its profile and routes it.
   it("accepts a claude-opus-5-5 high rewrite targeting muse-ember-1.1 max", () => {
     const rewrites = [{
       match: { model: "claude-opus-5-5", effort: "high" as const },
       target: { model: "muse-ember-1.1", effort: "max" as const },
     }];
     expect(validateModelRewrites(rewrites)).toEqual(rewrites);
+  });
+
+  // D4: validation must refuse a catalog target the pinned mesh cannot
+  // route. claude-fable-5-1 has a mesh profile in 0.38.15 but resolves to
+  // unknown-model there, so a profile-only check would wrongly accept it.
+  it("refuses a target the pinned mesh cannot route (claude-fable-5-1)", () => {
+    expect(() => validateModelRewrites([{
+      match: { model: "claude-opus-5-5", effort: "high" as const },
+      target: { model: "claude-fable-5-1", effort: "max" as const },
+    }])).toThrow(/modelRewrites\[0\].*claude-fable-5-1.*cannot be routed/);
   });
 });

@@ -1,11 +1,13 @@
 import {
   LAUNCH_ALIAS_ROUTE_MAPPINGS,
   modelProfiles,
+  resolveRequestedTargets,
 } from "@sentropic/cluster-mesh/llm-mesh";
 import { describe, expect, it } from "vitest";
 
 import {
   claudeGatewaySlot,
+  claudeGatewaySlotFor,
   GATEWAY_MODEL_ALIASES,
   GATEWAY_MODEL_IDS,
   MODEL_LAUNCH_AVAILABILITY,
@@ -13,9 +15,9 @@ import {
 } from "./model-catalog.js";
 
 // H0 (#662 adoption): the h2a embedded gateway catalog mirrors the published
-// llm-mesh 0.38.4 / llm-gateway 0.23.2 model surface (Gemini 4 Argon, Neon,
+// llm-mesh 0.38.15 / llm-gateway 0.23.2 model surface (Gemini 4 Argon, Neon,
 // Hydrogen, Carbon, Codex GPT-6.2 Astra / GPT-6.1 Terra, Muse Spark, Wonder +
-// Wonder Full) with readable aliases.
+// Wonder Full, Ember 1.1) with readable aliases.
 describe("gateway model catalog (H0 #662)", () => {
   it("exposes the 0.38.4 model ids (argon, neon, hydrogen, carbon, astra, terra, fable-5.1, fable-5.2, spark, wonder, ember, wonder-full)", () => {
     expect(GATEWAY_MODEL_IDS).toContain("gemini-4-argon-low");
@@ -156,6 +158,50 @@ describe("owner 09/12: opus-5.5 high -> muse-ember-1.1 max", () => {
       museEffort: "max",
     });
   });
+
+  it("(D3) honours the request effort carried separately from the bare model id", () => {
+    // Claude Code sends the bare id `claude-opus-5-5` and the effort apart
+    // (`output_config.effort: "high"`); resolution must use that effort.
+    expect(claudeGatewaySlotFor("claude-opus-5-5", "high")).toEqual(
+      claudeGatewaySlot("opus-5.5/high"),
+    );
+    expect(claudeGatewaySlotFor("claude-opus-5-5", "high")).toMatchObject({
+      muse: "muse-ember-1.1",
+      museEffort: "max",
+    });
+    expect(claudeGatewaySlotFor("opus-5.5", "high")).toEqual(
+      claudeGatewaySlot("opus-5.5/high"),
+    );
+    expect(claudeGatewaySlotFor("claude-opus-5-5")).toEqual(
+      claudeGatewaySlot("opus-5.5/base"),
+    );
+    expect(claudeGatewaySlotFor("claude-opus-5-5", "medium")).toEqual(
+      claudeGatewaySlot("opus-5.5/medium"),
+    );
+    // Suffix form stays equivalent, and an explicit effort wins over it.
+    expect(claudeGatewaySlotFor("claude-opus-5-5-high")).toEqual(
+      claudeGatewaySlot("opus-5.5/high"),
+    );
+    expect(claudeGatewaySlotFor("claude-opus-5-5-max", "high")).toEqual(
+      claudeGatewaySlot("opus-5.5/high"),
+    );
+    expect(claudeGatewaySlotFor("claude-opus-4-8", "high")).toBeUndefined();
+    expect(claudeGatewaySlotFor("__proto__", "high")).toBeUndefined();
+  });
+
+  it("(D1) the pinned mesh routes muse-ember-1.1 (profile + requested targets)", () => {
+    const meshIds = new Set(
+      (modelProfiles as ReadonlyArray<{ modelId: string }>).map((p) => p.modelId),
+    );
+    expect(meshIds.has("muse-ember-1.1")).toBe(true);
+    const resolution = resolveRequestedTargets({ requestedModel: "muse-ember-1.1" });
+    expect(resolution.kind).toBe("known");
+    if (resolution.kind === "known") {
+      expect(resolution.targets).toContainEqual(
+        expect.objectContaining({ providerId: "muse", model: "muse-ember-1.1" }),
+      );
+    }
+  });
 });
 
 // Parity with the adopted llm-mesh 0.38 tuple: canonical routing knowledge
@@ -172,7 +218,7 @@ describe("gateway model catalog parity with llm-mesh 0.38", () => {
     Array<{ providerId: string; model: string; effort: string }>
   >;
 
-  it("exposes only model ids carried by the installed mesh 0.38.4 catalog (including neon, hydrogen, astra, terra, carbon, argon, and muse-ember-1.0)", () => {
+  it("exposes only model ids carried by the installed mesh 0.38.15 catalog (including neon, hydrogen, astra, terra, carbon, argon, muse-ember-1.0 and muse-ember-1.1)", () => {
     expect(meshIds.has("gemini-4-carbon")).toBe(true);
     expect(meshIds.has("gemini-4-argon")).toBe(true);
     expect(meshIds.has("gemini-4-neon")).toBe(true);
@@ -181,18 +227,14 @@ describe("gateway model catalog parity with llm-mesh 0.38", () => {
     expect(meshIds.has("gpt-6.1-terra")).toBe(true);
     expect(meshIds.has("claude-fable-5-2")).toBe(true);
     expect(meshIds.has("muse-ember-1.0")).toBe(true);
+    expect(meshIds.has("muse-ember-1.1")).toBe(true);
     for (const id of GATEWAY_MODEL_IDS) {
       expect(MODEL_LAUNCH_AVAILABILITY[id]).toEqual({ gatewayRoute: true });
       const baseId = id
         .replace(/^gemini-4-argon-(?:low|medium|high)$/, "gemini-4-argon")
         .replace(/^gemini-4-neon-(?:low|medium|high|xhigh)$/, "gemini-4-neon")
         .replace(/^gemini-4-hydrogen-(?:low|medium|high|xhigh)$/, "gemini-4-hydrogen");
-      // muse-ember-1.1 (owner 09/12) is mirrored ahead of the pinned
-      // llm-mesh 0.38.4 catalog, which carries no profile for it yet;
-      // upstream llm-mesh >= 0.38.15 carries the same-shape profile.
-      if (baseId !== "muse-ember-1.1") {
-        expect(meshIds.has(baseId)).toBe(true);
-      }
+      expect(meshIds.has(baseId), baseId).toBe(true);
     }
   });
 
@@ -220,7 +262,7 @@ describe("gateway model catalog parity with llm-mesh 0.38", () => {
     );
   });
 
-  it("keeps every cloud and Muse leg aligned with llm-mesh 0.38.4 canonical routes", () => {
+  it("keeps every cloud and Muse leg aligned with llm-mesh 0.38.15 canonical routes", () => {
     const pairs: Array<[family: string, meshKey: string]> = [
       ["opus-5.5/base", "claude-opus-5-5"],
       ["opus-5.5/medium", "claude-opus-5-5-medium"],
@@ -240,12 +282,9 @@ describe("gateway model catalog parity with llm-mesh 0.38", () => {
       ["haiku-5.5/max", "claude-haiku-5-5-max"],
       ["haiku-5.5/medium", "claude-haiku-5-5-medium"],
       ["haiku-5.5/low", "claude-haiku-5-5-low"],
-      ["fable-5.1/base", "claude-fable-5-1"],
-      ["fable-5.1/medium", "claude-fable-5-1-medium"],
-      ["fable-5.1/high", "claude-fable-5-1-high"],
-      ["fable-5.1/xhigh", "claude-fable-5-1-xhigh"],
-      ["fable-5.1/max", "claude-fable-5-1-max"],
-      ["fable-5.1/low", "claude-fable-5-1-low"],
+      // llm-mesh 0.38.15 dropped the claude-fable-5-1 route keys (the
+      // family is now keyed claude-fable-5 with different legs), so the
+      // fable-5.1 slot entries have no mesh route left to track here.
     ];
     for (const [family, meshKey] of pairs) {
       const slot = claudeGatewaySlot(family);
@@ -254,10 +293,17 @@ describe("gateway model catalog parity with llm-mesh 0.38", () => {
       expect(museLeg, meshKey).toBeDefined();
       expect(cloudLeg, meshKey).toBeDefined();
       if (family === "opus-5.5/high") {
-        // Owner 09/12 divergence: the h2a map sends Opus 5.5 high to
-        // muse-ember-1.1 max instead of the mesh muse-wonder-1.0 xhigh leg.
+        // Owner 09/12 divergence, asserted positively (not exempted): the
+        // mesh canonical muse leg for this key stays muse-wonder-1.0 xhigh
+        // in 0.38.15, while the h2a slot is muse-ember-1.1 max — and the
+        // pinned mesh must be able to route that slot (D1) or this fails.
         expect(slot?.muse, family).toBe("muse-ember-1.1");
         expect(slot?.museEffort, family).toBe("max");
+        expect(meshIds.has(slot?.muse ?? ""), family).toBe(true);
+        expect(
+          resolveRequestedTargets({ requestedModel: slot?.muse ?? "" }).kind,
+          family,
+        ).toBe("known");
       } else {
         expect(slot?.muse, family).toBe(museLeg?.model);
         expect(slot?.museEffort, family).toBe(museLeg?.effort);
@@ -305,7 +351,7 @@ describe("gateway model catalog parity with llm-mesh 0.38", () => {
     }
   });
 
-  it("verifies 0.38.4 Claude alias codex and cloud mapping (Opus 5.5->Neon/Sol/Astra, Sonnet 5.5->Hydrogen/Terra, Haiku 5.5->Hydrogen/Luna, Fable 5.1 unchanged)", () => {
+  it("verifies 0.38.15 Claude alias codex and cloud mapping (Opus 5.5->Neon/Sol 6.2, Sonnet 5.5->Hydrogen/Terra, Haiku 5.5->Hydrogen/Luna)", () => {
     const codexOf = (key: string) => routes[key]?.find((t) => t.providerId === "openai");
     const cloudOf = (key: string) => routes[key]?.find((t) => t.providerId === "gemini");
 
@@ -313,8 +359,8 @@ describe("gateway model catalog parity with llm-mesh 0.38", () => {
     expect(cloudOf("claude-opus-5-5-medium")).toMatchObject({ model: "gemini-4-neon", effort: "medium" });
     expect(cloudOf("claude-opus-5-5-xhigh")).toMatchObject({ model: "gemini-4-neon", effort: "xhigh" });
     expect(cloudOf("claude-opus-5-5-max")).toMatchObject({ model: "gemini-4-neon", effort: "xhigh" });
-    expect(codexOf("claude-opus-5-5")).toMatchObject({ model: "gpt-6.1-sol" });
-    expect(codexOf("claude-opus-5-5-max")).toMatchObject({ model: "gpt-6.2-astra" });
+    expect(codexOf("claude-opus-5-5")).toMatchObject({ model: "gpt-6.2-sol" });
+    expect(codexOf("claude-opus-5-5-max")).toMatchObject({ model: "gpt-6.2-sol" });
 
     expect(cloudOf("claude-sonnet-5-5")).toMatchObject({ model: "gemini-4-hydrogen", effort: "medium" });
     expect(codexOf("claude-sonnet-5-5")).toMatchObject({ model: "gpt-6.1-terra" });
@@ -322,7 +368,7 @@ describe("gateway model catalog parity with llm-mesh 0.38", () => {
     expect(cloudOf("claude-haiku-5-5")).toMatchObject({ model: "gemini-4-hydrogen", effort: "medium" });
     expect(codexOf("claude-haiku-5-5")).toMatchObject({ model: "gpt-6-luna" });
 
-    expect(cloudOf("claude-fable-5-1")).toMatchObject({ model: "gemini-4-argon", effort: "high" });
-    expect(codexOf("claude-fable-5-1")).toMatchObject({ model: "gpt-6-astra" });
+    // llm-mesh 0.38.15 dropped the claude-fable-5-1 route keys entirely.
+    expect(routes["claude-fable-5-1"]).toBeUndefined();
   });
 });
