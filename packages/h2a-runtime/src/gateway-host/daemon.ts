@@ -76,6 +76,7 @@ export interface StartResult {
 export interface StartGatewayOptions {
   readonly verbose?: boolean | undefined;
   readonly clientSessionId?: string | undefined;
+  readonly profile?: string | undefined;
   /**
    * Private runtime state root for the PID, session metadata, and gateway log.
    * The public routing configuration and the Sentropic-owned credential facade
@@ -135,6 +136,7 @@ async function mintGatewaySessionToken(
   baseUrl: string,
   clientSessionId: string | undefined,
   workspaceId: string,
+  profile?: string,
 ): Promise<string | null> {
   try {
     const sessionResp = await fetch(`${baseUrl}/v1/session`, {
@@ -144,6 +146,7 @@ async function mintGatewaySessionToken(
         sessionId: gatewayClientSessionId(clientSessionId),
         clientSessionId,
         workspaceId,
+        ...(profile ? { profile } : {}),
       }),
     });
     if (!sessionResp.ok) return null;
@@ -191,6 +194,7 @@ export async function startGateway(
       existing.baseUrl,
       opts.clientSessionId,
       process.cwd(),
+      opts.profile,
     );
     if (!existingToken) {
       throw new Error(
@@ -263,6 +267,7 @@ export async function startGateway(
       sessionId: gatewayClientSessionId(opts.clientSessionId),
       clientSessionId: opts.clientSessionId,
       workspaceId: process.cwd(),
+      ...(opts.profile ? { profile: opts.profile } : {}),
     }),
   });
   if (!sessionResp.ok) {
@@ -338,6 +343,7 @@ function configuredGatewayBaseUrl(dir?: string): string | null {
 export async function acquireLlmMeshSessionEnv(
   dir?: string,
   clientSessionId?: string,
+  profile?: string,
 ): Promise<{
   ANTHROPIC_BASE_URL: string;
   ANTHROPIC_AUTH_TOKEN: string;
@@ -376,6 +382,7 @@ export async function acquireLlmMeshSessionEnv(
         probe.baseUrl,
         clientSessionId,
         workspaceId,
+        profile,
       );
       if (!gatewayToken) return null;
       if (probe.pid) {
@@ -401,6 +408,7 @@ export async function acquireLlmMeshSessionEnv(
         sessionId: gatewayClientSessionId(clientSessionId),
         clientSessionId,
         workspaceId,
+        ...(profile ? { profile } : {}),
       }),
     });
     if (!sessionResp.ok) return null;

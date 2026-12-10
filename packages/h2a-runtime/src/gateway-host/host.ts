@@ -88,6 +88,7 @@ import {
   formatCloudCodeRetryLogLine,
   type CloudCodeRetryPolicy,
 } from "./cloud-code-retry.js";
+import { classifyGatewayRequest } from "./classifier-guard.js";
 
 /** Pending upstream U3: legacy config ports are inert on the planner-routed path. */
 const legacyPortReached = (): never => { throw new Error("Inert legacy gateway port reached (pending upstream U3)"); };
@@ -420,6 +421,7 @@ export interface LocalGatewayAppOptions {
    * config file list applies; absent or empty everywhere changes nothing.
    */
   readonly modelRewrites?: readonly GatewayModelRewrite[];
+  readonly classifierModelIds?: readonly string[];
   /** Composition injection for readiness and fail-before-bind qualification. */
   readonly prepareNamespace?: typeof createGatewayNamespaceModule;
   /**
@@ -637,6 +639,7 @@ export function createGatewayHost(options: LocalGatewayAppOptions = {}): { app: 
   const modelRewrites = validateModelRewrites(
     options.modelRewrites ?? readLlmMeshConfig()?.modelRewrites,
   );
+  const classifierModelIds = options.classifierModelIds ?? readLlmMeshConfig()?.classifierModelIds;
   const cloudCodeRetryPolicy: CloudCodeRetryPolicy = {
     onLog: (event) => writeLog(formatCloudCodeRetryLogLine(event)),
     ...options.cloudCodeRetry,
@@ -762,6 +765,24 @@ export function createGatewayHost(options: LocalGatewayAppOptions = {}): { app: 
     }
     const trace = createRequestTrace(c.req.raw.method, pathname);
     return requestTraceStorage.run(trace, async () => {
+      if (c.req.raw.method === "POST" && INFERENCE_ROUTES.has(pathname)) {
+        const hdrs: Record<string, string> = {};
+        const az = c.req.raw.headers.get("authorization"); if (az) hdrs.authorization = az;
+        const xk = c.req.raw.headers.get("x-api-key"); if (xk) hdrs["x-api-key"] = xk;
+        const tok = bearerFromHeaders(hdrs);
+        const sess = tok ? await lookupToken(tok) : undefined;
+        if (sess) {
+          let txt = ""; try { txt = await c.req.raw.clone().text(); } catch { txt = ""; }
+          const verdict = classifyGatewayRequest(c.req.raw.headers, txt, {
+            d2: sess.profile === "claude" || sess.profile === "claude-code",
+            ...(classifierModelIds ? { classifierModelIds } : {}),
+          });
+          if (verdict.refuse) {
+            writeLog(`[gateway-host] classifier refusal: reason=${verdict.reason} model=${verdict.model ?? "unknown"} status=${verdict.status}\n`);
+            return new Response(JSON.stringify(verdict.body), { status: verdict.status, headers: { "content-type": "application/json" } });
+          }
+        }
+      }
       const routed = await rewriteRequestIfMatched(c.req.raw, modelRewrites);
       if (routed.fromModel && routed.toModel) {
         trace.requestedModel = routed.fromModel;

@@ -52,6 +52,7 @@ export interface LlmMeshConfig {
    * llm-mesh routing. Absent or empty keeps the previous behaviour.
    */
   modelRewrites?: readonly GatewayModelRewrite[];
+  classifierModelIds?: readonly string[];
 }
 
 export function sentropicDir(): string {

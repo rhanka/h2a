@@ -1,4 +1,5 @@
 import { normalizeAgyEffort, resolveAgyModel, resolveLaunchModelAlias } from "./agy-claude.js";
+import { assertManualArgv, D2_MANUAL_ARGS } from "./protocol-local.js";
 
 export const AGENT_LAUNCH_PROFILES = ["claude", "codex", "agy", "muse", "vibe"] as const;
 export type AgentLaunchProfile = (typeof AGENT_LAUNCH_PROFILES)[number];
@@ -24,6 +25,7 @@ export type AgentLaunchArgsOptions = {
   resumeId?: string;
   headless?: boolean;
   bare?: boolean;
+  gatewayProxied?: boolean;
 };
 
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
@@ -100,13 +102,16 @@ export function buildAgentLaunchArgs(options: AgentLaunchArgsOptions): string[] 
 
   if (options.profile === "claude") {
     const model = resolveLaunchModelAlias(options.model);
-    return [
+    const args = [
       ...(options.bare ? ["--bare"] : []),
       ...(model ? ["--model", model] : []),
       ...(options.effort ? ["--effort", options.effort] : []),
       ...(options.headless ? ["-p", "--input-format", "text"] : []),
       ...(options.resumeId ? ["--resume", options.resumeId] : []),
+      ...(options.gatewayProxied ? D2_MANUAL_ARGS : []),
     ];
+    if (options.gatewayProxied) assertManualArgv(args, true);
+    return args;
   }
 
   if (options.profile === "agy") {
