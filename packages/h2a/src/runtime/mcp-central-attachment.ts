@@ -147,6 +147,7 @@ export function openCentralAttachment(
     sharedStore: store,
     ...(participant ? { participant } : {}),
     centralAttachment: true,
+    ...(context.lazy ? { lazyAutoOpen: true } : {}),
     // The agent's own process identity (pid + start-time, conv-guard epoch),
     // captured in the shim: this serve loop runs in the CENTRAL process, so a
     // presence opened here must name the shim pid, never the central's.

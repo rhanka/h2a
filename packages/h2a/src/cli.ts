@@ -2455,6 +2455,7 @@ export async function runMcpServe(
     reclaimOnly?: boolean;
     expectedInstance?: string;
     centralAttachment?: boolean;
+    lazyAutoOpen?: boolean;
     /** The agent's own pid, resolved by the central attachment (shim identity). */
     agentPid?: number;
     /** Agent process start-time (conv-guard epoch) matching `agentPid`, when known. */
@@ -2688,6 +2689,7 @@ export async function runMcpServe(
       ...(io.sharedStore ? { store: io.sharedStore } : {}),
       ...(io.participant ? { participant: io.participant } : {}),
       ...(io.centralAttachment ? { centralAttachment: true } : {}),
+      ...(io.lazyAutoOpen ? { lazyAutoOpen: true } : {}),
       ...(io.agentPid !== undefined ? { agentPid: io.agentPid } : {}),
       ...(io.agentStartTime !== undefined ? { agentStartTime: io.agentStartTime } : {}),
       ...(io.onServer ? { onServer: io.onServer } : {}),
