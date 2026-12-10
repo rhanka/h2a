@@ -27,8 +27,11 @@
  * limits". This repository FORBIDS the host temp dir in product code
  * (`NO_HOST_TEMP_POLICY`, `packages/h2a-runtime/src/scoped-temp.mjs`), and its
  * established runtime-dir convention is `socketRuntimePath()`, which returns
- * `XDG_RUNTIME_DIR` when it is absolute and `/run/user/<uid>` otherwise. That
- * is what is used, with the scoped work temp dir as the last resort. The
+ * `XDG_RUNTIME_DIR` when it is absolute and `/run/user/<uid>` otherwise. This
+ * worker BINDS, so it asks the verified form, `writableSocketRuntimePath()`:
+ * a convention that is merely computed can name a directory this process
+ * cannot create below. That is what is used, with the scoped work temp dir as
+ * the last resort. The
  * `/tmp` fallback is NOT implemented, because implementing it would violate
  * the repository's own security policy. Recorded for the architect.
  *
@@ -66,7 +69,7 @@ import { syncDirectory } from "../identity/durable.js";
 import type { ExclusionsLocationOptions } from "./exclusions.js";
 import { resolveNodeKeyDir, type NodeKeyOptions } from "./keyring.js";
 import { readRunnerLockOwner, resolveRunnerLockPath } from "./runner-lock.js";
-import { socketRuntimePath } from "../scoped-temp.mjs";
+import { writableSocketRuntimePath } from "../scoped-temp.mjs";
 
 export const REMOTE_RUNNER_RECORD_FILENAME = "remote-runner.json" as const;
 /** The keyring directory's own name for the socket, once relocated. */
@@ -119,7 +122,7 @@ export function remoteRunnerSocketPath(options: RemoteRunnerRecordOptions = {}):
   const env = options.env ?? process.env;
   const configDir = resolveConfigDir(options);
   const digest = canonicalDigest(configDir);
-  const base = socketRuntimePath(env);
+  const base = writableSocketRuntimePath(env);
   const dir = base !== undefined ? join(base, REMOTE_RUNNER_SOCKET_DIRNAME, digest) : undefined;
   const candidate =
     dir !== undefined
