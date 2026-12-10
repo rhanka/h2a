@@ -14,8 +14,9 @@ All account names, organizations and paths are fictitious (`example.test`,
   available without sending input to a session, which Lot 0 forbids). The
   account-boundary dialog captures live in `../account-switch/` (AS-01).
   `rc-screen-disconnected-then-connected-synthetic.txt` (Lot 7) pins the
-  latest-status-wins rule: a disconnect notice superseded by a later
-  connected line is historical text.
+  rule that both notifications, the disconnect notice and the later
+  connected line, are transcript text above the prompt, so neither
+  establishes a current state and the screen reads `unknown`.
   `rc-screen-isolated-historical-synthetic.txt` (Lot 7 review fix) pins the
   structural current-zone rule: an isolated historical disconnect notice
   inside the last 12 lines, separated from the prompt chrome by later
