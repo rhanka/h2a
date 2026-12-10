@@ -1,0 +1,315 @@
+import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  createLlmMesh,
+  createProviderRegistry,
+  InMemoryRoutePlanner,
+  MuseAdapter,
+} from "@sentropic/cluster-mesh/llm-mesh";
+
+import { createLocalGatewayApp } from "./host.js";
+import { resetSessions } from "./sessions.js";
+import { resetSessionLedger } from "./ledger.js";
+import { classifyGatewayRequest } from "./classifier-guard.js";
+
+vi.mock("../claude-code-cli-lifecycle.js", async (importOriginal) => {
+  const mod = await importOriginal<typeof import("../claude-code-cli-lifecycle.js")>();
+  return {
+    ...mod,
+    sweepOrphanSandboxes: vi.fn().mockResolvedValue({ swept: 0, retained: 0, skippedAlive: 0 }),
+  };
+});
+
+let tempBase = "";
+beforeEach(() => {
+  tempBase = mkdtempSync(join(tmpdir(), "h2a-classifier-guard-"));
+  const emptyBin = join(tempBase, "bin");
+  mkdirSync(emptyBin, { recursive: true });
+  vi.stubEnv("NODE_ENV", "test");
+  vi.stubEnv("H2A_LLM_MESH_OWNER_SCOPE", "cli:test-owner");
+  vi.stubEnv("HOME", join(tempBase, "home"));
+  vi.stubEnv("XDG_RUNTIME_DIR", join(tempBase, "run"));
+  vi.stubEnv("H2A_ROOT", join(tempBase, "h2a-root"));
+  vi.stubEnv("PATH", emptyBin);
+  resetSessions();
+  resetSessionLedger();
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  if (tempBase) rmSync(tempBase, { recursive: true, force: true });
+  tempBase = "";
+});
+
+interface Seen { modelId?: string; effort?: string }
+function fakePlanner(seen: Seen[]) {
+  const runtime = createLlmMesh({
+    registry: createProviderRegistry([
+      new MuseAdapter({
+        client: {
+          async generate(req: { modelId?: string; reasoning?: { effort?: string } }) {
+            seen.push({ modelId: req.modelId, effort: req.reasoning?.effort });
+            return {
+              id: "msg_fake", providerId: "muse" as const,
+              modelId: req.modelId ?? "muse-ember-1.1", text: "ok",
+              toolCalls: [], reasoning: [], warnings: [],
+              finishReason: "stop" as const,
+              usage: { inputTokens: 2, outputTokens: 1, totalTokens: 3 },
+            };
+          },
+          async *stream(req: { modelId?: string; reasoning?: { effort?: string } }) {
+            seen.push({ modelId: req.modelId, effort: req.reasoning?.effort });
+            yield { type: "content_delta", data: { delta: "ok" } };
+            yield { type: "done", data: { finishReason: "stop" as const, usage: { inputTokens: 2, outputTokens: 1, totalTokens: 3 } } };
+          },
+        } as never,
+      }),
+    ]),
+  });
+  return new InMemoryRoutePlanner({
+    directory: {
+      async listEligible() {
+        return [{
+          accountRef: "synthetic-muse", diagnosticAccountRef: "acct_muse",
+          ownerScopeRef: "cli:test-owner", targetProviderId: "muse",
+          transportProviderId: "muse",
+          supportedModelIds: ["muse-ember-1.1", "muse-ember-1.0", "muse-wonder-1.0"],
+          enrollmentCompletedAt: "2026-11-15T00:00:00.000Z",
+          readiness: "ready" as const, revision: "r1",
+        }];
+      },
+      async prepareAttempt({ target }: { target: { providerId: string; modelId: string; effort?: string } }) {
+        const auth = {
+          material: { type: "account-transport" as const, provider: "muse" as const, accessToken: "synthetic" },
+          descriptor: { sourceType: "account-transport" as const, accountProviderId: "muse" as const },
+        };
+        const withRoute = <T extends Parameters<typeof runtime.generate>[0]>(req: T): T => ({
+          ...req, providerId: target.providerId, modelId: target.modelId, auth,
+          ...(target.effort ? { reasoning: { ...req.reasoning, effort: target.effort as never } } : {}),
+        } as T);
+        return {
+          attemptRef: "attempt-synthetic",
+          generate: (req: Parameters<typeof runtime.generate>[0]) => runtime.generate(withRoute(req)),
+          stream: (req: Parameters<typeof runtime.stream>[0]) => runtime.stream(withRoute(req)),
+          async recordOutcome() {}, async markCommitted() {}, async complete() {}, async releaseCancelled() {},
+        };
+      },
+    } as never,
+  });
+}
+
+const RETIRED = {
+  type: "error",
+  error: {
+    type: "invalid_request_error",
+    message: "Classifier requests disabled by gateway policy",
+    details: { error_code: "auto_mode_gateway_check_retired" },
+  },
+};
+
+function claudeBody(extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    model: "claude-opus-5-5", max_tokens: 32000, stream: false,
+    thinking: { type: "adaptive" }, output_config: { effort: "high" },
+    messages: [{ role: "user", content: [{ type: "text", text: "ping" }] }],
+    metadata: { user_id: "synthetic-user" }, ...extra,
+  };
+}
+
+async function mint(app: Awaited<ReturnType<typeof createLocalGatewayApp>>, profile?: string): Promise<string> {
+  const res = await app.request("/v1/session", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      sessionId: profile ? `d2-${profile}` : "plain-session",
+      clientSessionId: "claude-session",
+      ...(profile ? { profile } : {}),
+    }),
+  });
+  expect(res.status).toBe(201);
+  return ((await res.json()) as { gatewayToken: string }).gatewayToken;
+}
+
+async function post(
+  app: Awaited<ReturnType<typeof createLocalGatewayApp>>,
+  token: string,
+  body: Record<string, unknown> | string,
+  headers: Record<string, string> = {},
+): Promise<Response> {
+  return app.request("/v1/messages", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-api-key": token, ...headers },
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  });
+}
+
+describe("classifier guard T1-T7, T9, T10 (D2 proxied Claude sessions)", () => {
+  it("T1: marked classifier with valid Opus/high mapping -> retirement 400, zero upstream", async () => {
+    const seen: Seen[] = [];
+    const app = await createLocalGatewayApp({ routePlanner: fakePlanner(seen), ownerScopeRef: "cli:test-owner" });
+    const token = await mint(app, "claude");
+    const res = await post(app, token, claudeBody({
+      metadata: { user_id: JSON.stringify({ account: "x", fallback_check: 1 }) },
+    }));
+    expect(res.status).toBe(400);
+    expect(res.headers.get("content-type")).toContain("application/json");
+    expect(await res.json()).toEqual(RETIRED);
+    expect(seen).toEqual([]);
+  });
+
+  it("T2: P4 replay - Sonnet classifier then unmarked Opus/no-effort -> both refused, zero upstream", async () => {
+    const seen: Seen[] = [];
+    const app = await createLocalGatewayApp({ routePlanner: fakePlanner(seen), ownerScopeRef: "cli:test-owner" });
+    const token = await mint(app, "claude");
+    const sonnet = await post(app, token, {
+      model: "claude-sonnet-5", max_tokens: 64,
+      messages: [{ role: "user", content: "classify" }],
+      metadata: { user_id: JSON.stringify({ fallback_check: 1 }) },
+    });
+    expect(sonnet.status).toBe(400);
+    expect(await sonnet.json()).toEqual(RETIRED);
+    const opusNoEffort = claudeBody();
+    delete opusNoEffort.output_config;
+    const retry = await post(app, token, opusNoEffort);
+    expect(retry.status).toBe(403);
+    expect(await retry.json()).toMatchObject({ type: "error", error: { type: "permission_error" } });
+    expect(seen).toEqual([]);
+  });
+
+  it("T3: safeguards pair, header alone, body alone -> refused 403, zero upstream", async () => {
+    const seen: Seen[] = [];
+    const app = await createLocalGatewayApp({ routePlanner: fakePlanner(seen), ownerScopeRef: "cli:test-owner" });
+    const token = await mint(app, "claude");
+    const beta = { "anthropic-beta": "dangerous-tool-use-2026-09-03" };
+    for (const [body, headers] of [
+      [claudeBody({ safeguards: { enabled: true } }), beta],
+      [claudeBody(), beta],
+      [claudeBody({ safeguards: { enabled: true } }), {}],
+      [claudeBody(), { "anthropic-beta": "effort-2025-11-24,dangerous-tool-use-2026-09-03" }],
+    ] as const) {
+      const res = await post(app, token, body, headers);
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ type: "error", error: { type: "permission_error" } });
+    }
+    expect(seen).toEqual([]);
+  });
+
+  it("T4: malformed metadata and ambiguous shapes -> refused, zero upstream", async () => {
+    const seen: Seen[] = [];
+    const app = await createLocalGatewayApp({ routePlanner: fakePlanner(seen), ownerScopeRef: "cli:test-owner" });
+    const token = await mint(app, "claude");
+    const cases: Array<[Record<string, unknown> | string, number]> = [
+      [claudeBody({ metadata: { user_id: "{not-json" } }), 400],
+      [claudeBody({ metadata: "opaque" }), 400],
+      [claudeBody({ metadata: { user_id: 123 } }), 400],
+      [{ max_tokens: 8, messages: [] }, 400],
+      [claudeBody({ model: 42 }), 400],
+      ["{broken json", 400],
+    ];
+    for (const [body, status] of cases) {
+      const res = await post(app, token, body);
+      expect(res.status).toBe(status);
+      expect(await res.json()).toMatchObject({ type: "error", error: { type: "invalid_request_error" } });
+    }
+    expect(seen).toEqual([]);
+  });
+
+  it("T5: ordinary Opus/high inference -> Ember/max, unchanged", async () => {
+    const seen: Seen[] = [];
+    const app = await createLocalGatewayApp({ routePlanner: fakePlanner(seen), ownerScopeRef: "cli:test-owner" });
+    const token = await mint(app, "claude");
+    const res = await post(app, token, claudeBody());
+    expect(res.status).toBe(200);
+    expect(res.headers.get("x-h2a-model-rewrite")).toBe("claude-opus-5-5 -> muse-ember-1.1");
+    expect(seen).toEqual([{ modelId: "muse-ember-1.1", effort: "max" }]);
+  });
+
+  it("T6: missing effort cannot be normalized into an admitted route", async () => {
+    const seen: Seen[] = [];
+    const app = await createLocalGatewayApp({
+      modelRewrites: [{ match: { model: "claude-opus-5-5" }, target: { model: "muse-ember-1.0", effort: "max" } }],
+      routePlanner: fakePlanner(seen), ownerScopeRef: "cli:test-owner",
+    });
+    const token = await mint(app, "claude");
+    const noEffort = claudeBody(); delete noEffort.output_config;
+    const thinkingOnly = claudeBody({ thinking: { type: "enabled", budget_tokens: 64000 } });
+    delete thinkingOnly.output_config;
+    const bogusEffort = claudeBody({ output_config: { effort: "bogus" } });
+    for (const body of [noEffort, thinkingOnly, bogusEffort]) {
+      const res = await post(app, token, body);
+      expect(res.status).toBe(403);
+      expect(res.headers.get("x-h2a-model-rewrite")).toBeNull();
+    }
+    expect(seen).toEqual([]);
+    // Unit: thinking budget never counts as effort.
+    const verdict = classifyGatewayRequest(new Headers(), JSON.stringify(thinkingOnly), { d2: true });
+    expect(verdict.refuse).toBe(true);
+  });
+
+  it("T7: refusal triggers no retry, base-slot selection or provider fallback", async () => {
+    const seen: Seen[] = [];
+    const app = await createLocalGatewayApp({ routePlanner: fakePlanner(seen), ownerScopeRef: "cli:test-owner" });
+    const token = await mint(app, "claude");
+    const res = await post(app, token, claudeBody({
+      metadata: { user_id: JSON.stringify({ fallback_check: 1 }) },
+    }));
+    expect(res.status).toBe(400);
+    expect(res.headers.get("retry-after")).toBeNull();
+    expect(res.headers.get("x-should-retry")).toBeNull();
+    expect(res.headers.get("x-h2a-model-rewrite")).toBeNull();
+    expect(res.headers.get("x-sentropic-served")).toBeNull();
+    expect(seen).toEqual([]);
+  });
+
+  it("T9: non-D2 clients retain existing routing behaviour", async () => {
+    const seen: Seen[] = [];
+    const app = await createLocalGatewayApp({ routePlanner: fakePlanner(seen), ownerScopeRef: "cli:test-owner" });
+    const token = await mint(app);
+    const direct = await post(app, token, {
+      model: "muse-ember-1.0", max_tokens: 64,
+      messages: [{ role: "user", content: "ping" }],
+    });
+    expect(direct.status).toBe(200);
+    expect(seen).toEqual([{ modelId: "muse-ember-1.0", effort: undefined }]);
+    // Claude/no-effort from a non-D2 bearer is NOT a policy refusal (global slot retained).
+    const noEffort = claudeBody(); delete noEffort.output_config;
+    const legacy = await post(app, token, noEffort);
+    expect(legacy.status).not.toBe(403);
+    const text = await legacy.text();
+    expect(text).not.toContain("auto_mode_gateway_check_retired");
+    expect(text).not.toContain("permission_error");
+  });
+
+  it("T10: exact retirement status/body survives every gateway layer", async () => {
+    const seen: Seen[] = [];
+    const app = await createLocalGatewayApp({ routePlanner: fakePlanner(seen), ownerScopeRef: "cli:test-owner" });
+    const token = await mint(app, "claude");
+    const res = await post(app, token, claudeBody({
+      metadata: { user_id: JSON.stringify({ fallback_check: 1 }) },
+    }));
+    expect(res.status).toBe(400);
+    expect(res.headers.get("content-type")).toContain("application/json");
+    expect(await res.text()).toBe(JSON.stringify(RETIRED));
+    const unit = classifyGatewayRequest(new Headers(), JSON.stringify(claudeBody({
+      metadata: { user_id: JSON.stringify({ fallback_check: 1 }) },
+    })), { d2: true });
+    expect(unit).toMatchObject({ refuse: true, status: 400, body: RETIRED });
+    expect(seen).toEqual([]);
+  });
+
+  it("dedicated classifier aliases and classifier-named models get the retirement 400", async () => {
+    const seen: Seen[] = [];
+    const app = await createLocalGatewayApp({
+      routePlanner: fakePlanner(seen), ownerScopeRef: "cli:test-owner",
+      classifierModelIds: ["claude-sonnet-5"],
+    });
+    const token = await mint(app, "claude");
+    for (const model of ["claude-sonnet-5", "claude-classifier-test"]) {
+      const res = await post(app, token, { ...claudeBody(), model });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual(RETIRED);
+    }
+    expect(seen).toEqual([]);
+  });
+});
+
