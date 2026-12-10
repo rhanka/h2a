@@ -200,6 +200,89 @@ describe("Lot 11 — fail closed on malformed trusted metadata", () => {
     expect(projected.reason).toBe("invalid-observation");
   });
 
+  it("an empty served header is malformed, not absent", () => {
+    const projected = projectServedModel(identity, {
+      sessionId: "sess-1",
+      incarnation: "inc-2",
+      route: "gateway",
+      servedHeader: "",
+      servedModel: "muse-ember-1.1",
+    });
+    expect(projected.route).toBe("gateway");
+    expect(projected.servedModel).toBeNull();
+    expect(projected.servedKnown).toBe(false);
+    expect(projected.reason).toBe("invalid-observation");
+  });
+
+  it("a whitespace-only served header is malformed, not absent", () => {
+    const projected = projectServedModel(identity, {
+      sessionId: "sess-1",
+      incarnation: "inc-2",
+      route: "gateway",
+      servedHeader: "   ",
+    });
+    expect(projected.servedModel).toBeNull();
+    expect(projected.servedKnown).toBe(false);
+    expect(projected.reason).toBe("invalid-observation");
+  });
+
+  it("a malformed served model is refused even with a valid header", () => {
+    const projected = projectServedModel(identity, {
+      sessionId: "sess-1",
+      incarnation: "inc-2",
+      route: "gateway",
+      servedHeader: "provider=muse; model=muse-ember-1.1; transport=muse",
+      servedModel: "not a model",
+    });
+    expect(projected.route).toBe("gateway");
+    expect(projected.servedModel).toBeNull();
+    expect(projected.servedKnown).toBe(false);
+    expect(projected.reason).toBe("invalid-observation");
+  });
+
+  it("an empty served model is malformed even with a valid header", () => {
+    const projected = projectServedModel(identity, {
+      sessionId: "sess-1",
+      incarnation: "inc-2",
+      route: "gateway",
+      servedHeader: "provider=muse; model=muse-ember-1.1; transport=muse",
+      servedModel: "",
+    });
+    expect(projected.servedModel).toBeNull();
+    expect(projected.servedKnown).toBe(false);
+    expect(projected.reason).toBe("invalid-observation");
+  });
+
+  it("a malformed served model without a header is invalid, not unknown", () => {
+    const projected = projectServedModel(
+      { ...identity, route: "direct", intendedModel: null, intendedEffort: null },
+      {
+        sessionId: "sess-1",
+        incarnation: "inc-2",
+        route: "direct",
+        servedModel: "not a model",
+      },
+    );
+    expect(projected.route).toBe("direct");
+    expect(projected.servedModel).toBeNull();
+    expect(projected.servedKnown).toBe(false);
+    expect(projected.reason).toBe("invalid-observation");
+  });
+
+  it("a direct observation contradicting a gateway header fails closed", () => {
+    const projected = projectServedModel(identity, {
+      sessionId: "sess-1",
+      incarnation: "inc-2",
+      route: "direct",
+      servedHeader: "provider=muse; model=muse-ember-1.1; transport=muse",
+      servedModel: "muse-ember-1.1",
+    });
+    expect(projected.route).toBe("gateway");
+    expect(projected.servedModel).toBeNull();
+    expect(projected.servedKnown).toBe(false);
+    expect(projected.reason).toBe("invalid-observation");
+  });
+
   it("parseServedHeader reads the gateway served header strictly", () => {
     expect(parseServedHeader("provider=muse; model=muse-ember-1.1; transport=muse")).toEqual({
       provider: "muse",
