@@ -148,6 +148,44 @@ describe("the SUBCONTRACTED row formatter", () => {
     expect(row).not.toContain("no-browser");
     expect(row).toBe("#11.87 carbon-");
   });
+
+  it("should keep the label when order and badge each exceed the budget alone (REVIEW-q-779c)", () => {
+    const child: WebjobRowChild = { ...runningWebjob, order: "12345678.12345678", externalState: "no-browser", exitCode: 69 };
+    const row = formatSubcontractedRow(child, 14);
+    expect(row).toBe("carbon-review");
+    expect(panelDisplayColumns(row)).toBeLessThanOrEqual(14);
+  });
+
+  it("should fall back in total order when the label alone cannot fill the row", () => {
+    /* Total order: label alone, then ellipsized order, then ellipsized badge, then "…". */
+    const noLabel: WebjobRowChild = { label: "", order: "12345678.12345678", externalState: "no-browser", exitCode: 69 };
+    expect(formatSubcontractedRow(noLabel, 13)).toBe("#12345678.12\u2026");
+    expect(formatSubcontractedRow(noLabel, 1)).toBe("#");
+    expect(formatSubcontractedRow({ label: "", externalState: "no-browser", exitCode: 69 }, 13)).toBe("no-browser (\u2026");
+    expect(formatSubcontractedRow({ label: "中文中文" }, 1)).toBe("\u2026");
+    expect(formatSubcontractedRow({ label: "" }, 1)).toBe("\u2026");
+  });
+
+  it("should never return an empty row for budgets 1..40 with long tokens", () => {
+    const children: WebjobRowChild[] = [
+      { ...runningWebjob, order: "12345678.12345678", externalState: "no-browser", exitCode: 69 },
+      { label: "x".repeat(80), conductor: "c".repeat(40), model: "m".repeat(40), order: "9".repeat(40), externalState: "quota", exitCode: 75, durationMs: 74_000 },
+      { label: "中文".repeat(20), order: "12345678.12345678", externalState: "no-browser", exitCode: 69 },
+      { label: "", order: "12345678.12345678", externalState: "no-browser", exitCode: 69 },
+      { label: "", externalState: "signin", exitCode: 77 },
+      { label: "中文".repeat(20) },
+      { label: "" },
+    ];
+    for (const child of children) {
+      for (let budget = 1; budget <= 40; budget += 1) {
+        const row = formatSubcontractedRow(child, budget);
+        expect(row, `budget ${budget}`).not.toBe("");
+        expect(row.trim(), `budget ${budget}`).not.toBe("");
+        expect(panelDisplayColumns(row), `budget ${budget}`).toBeLessThanOrEqual(budget);
+      }
+    }
+    expect(formatSubcontractedRow(children[0]!, 0)).toBe("");
+  });
 });
 
 class FakeOut {
