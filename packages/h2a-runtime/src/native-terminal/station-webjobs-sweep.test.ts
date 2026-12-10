@@ -26,6 +26,7 @@ import {
   webjobPaths,
   type ProcessIdentity,
 } from "../subcontractors/webjobs.js";
+import type { RemoteCliConfig } from "../config.js";
 
 /* Scratch dir inside the package (never /tmp, never an overlay). */
 const SCRATCH_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", ".test-scratch", "station-webjobs-sweep");
@@ -35,6 +36,18 @@ const CONDUCTOR = "aaaaaaaa-1111-4111-8111-111111111111";
 const T0 = Date.parse("2027-03-01T00:00:00.000Z");
 const PROC: ProcessIdentity = { bootId: BOOT, pid: 48_000, pidStartTime: "91000" };
 const KEY = `${T0}-5c2e9d1a-8b7f-4c10-9a3d-1e2f3a4b5c6d`;
+
+/**
+ * One configured local portfolio. A station with nothing at all to show refuses
+ * (`station.refusal.noSession`) and returns before its loop, so it never reaches
+ * an idle pause. A pane that hosts a sweep is a pane that opened.
+ */
+const FIXTURE_LAYOUT: RemoteCliConfig = {
+  layout: { maxPerWindow: 12, sharedWindows: 2, groups: [{ title: "core", projects: ["h2a"] }] },
+};
+
+/** The station's own `terminate` handler: how this fixture tells it to leave. */
+let leave: (() => void) | undefined;
 
 let home: string;
 let root: string;
@@ -93,18 +106,19 @@ class PlainStatusBar implements StationStatusBar {
   }
 }
 
-/** The station reads the journal and exits at once: nothing is attached here. */
+/** Nothing is attached: the station opens on its configured portfolio, then leaves on request. */
 const runtime = (): StationRuntime => ({
   stdin: { setRawMode: () => undefined, resume: () => undefined, pause: () => undefined,
-    on: () => undefined, off: () => undefined, isTTY: true } as unknown as NodeJS.ReadStream,
+    on: () => undefined, off: () => undefined, removeListener: () => undefined,
+    isTTY: true } as unknown as NodeJS.ReadStream,
   stdout: { columns: 160, rows: 40, isTTY: true, write: () => true,
     on: () => undefined, off: () => undefined } as unknown as NodeJS.WriteStream,
   now: () => T0,
   delay: async () => { await new Promise<void>(resolve => setTimeout(resolve, 5)); },
   onResize: () => undefined,
   offResize: () => undefined,
-  onTerminate: () => undefined,
-  offTerminate: () => undefined,
+  onTerminate: (listener) => { leave = listener; },
+  offTerminate: () => { leave = undefined; },
   saveTerminalReset: () => undefined,
   endpoints: () => [],
   connect: async () => { throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }); },
@@ -119,12 +133,13 @@ const options = (done: () => void): StationOptions => ({
     width: 32,
     env: {},
     // The pane picks its h2a root from the panel environment: give it ours.
-    snapshotOptions: { home, env: { H2A_ROOT: root }, trackSources: [] },
+    snapshotOptions: { home, env: { H2A_ROOT: root }, config: FIXTURE_LAYOUT, trackSources: [] },
   },
   onEvent: (event) => { if (event.type === "idle") done(); },
 });
 
 beforeEach(() => {
+  leave = undefined;
   mkdirSync(SCRATCH_ROOT, { recursive: true });
   home = mkdtempSync(join(SCRATCH_ROOT, "h-"));
   root = join(home, "h2a-workspace", ".h2a");
@@ -145,6 +160,7 @@ describe("the station hands the pane its h2a root", () => {
     /* One cadence of the ruling, then the station is told to leave. */
     await new Promise<void>(resolve => setTimeout(resolve, PANE_WEBJOB_SWEEP_INTERVAL_MS + 1_500));
     expect(closed, "the station never reached its idle pause").toBe(true);
+    leave?.();
     await finished;
 
     const stale = staleEvents();
