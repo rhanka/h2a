@@ -17,6 +17,7 @@ import { startCentralMcpServer } from "../dist/runtime/mcp-central.js";
 import { bridgeCentralMcpStdio } from "../dist/runtime/mcp-central-client.js";
 import { captureCentralAttachment, isEphemeralAutoOpen } from "../dist/runtime/mcp-central-context.js";
 import { createIdentityController } from "../dist/runtime/mcp/index.js";
+import { createMcpServer } from "../dist/runtime/mcp/server.js";
 import { qualificationRoot, qualifiedEnvironment } from "./helpers/qual-env.js";
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -229,4 +230,92 @@ test("A1/ensureReady: a deferred controller starts its worker on demand and reso
   assert.equal(status.state, "identity_ready");
   assert.equal(started, 1, "activation runs exactly once");
   assert.equal((await controller.ensureReady()).state, "identity_ready", "a settled controller resolves immediately");
+});
+
+// A retry (`retry()` after a transient identity_timeout) begins a SECOND
+// attempt. A signed call arriving during that attempt must wait for it: the
+// waiting promise is armed per attempt, so a re-attempt that resolved the
+// FIRST one can never leave the second unwaitable.
+test("A1/ensureReady-retry: a call arriving during a re-attempt waits for that attempt, then goes ready", { timeout: 20_000 }, async () => {
+  const attempts = [];
+  const controller = createIdentityController({
+    request: { root: "/nonexistent/a1-lazy", host: "agy", cwd: "/nonexistent/a1-lazy" },
+    retryMinIntervalMs: 0,
+    env: {},
+    spawnWorker: () => {
+      const attempt = { resolve: undefined, failed: undefined };
+      attempts.push(attempt);
+      return {
+        onResolved: cb => { attempt.resolve = cb; },
+        onError: cb => { attempt.failed = cb; },
+        onExitWithoutResult: () => {},
+        cancel: () => {}
+      };
+    },
+    activate: () => ({ ok: true, sessionId: "sess:a1" })
+  });
+  const first = controller.ensureReady();
+  attempts[0].failed("session_open_failed", "mutation_lock_unavailable: the store lock is held");
+  assert.equal((await first).state, "identity_failed", "a contended lock fails the first attempt");
+  assert.equal(controller.status().retryable, true, "that failure is transient");
+  assert.equal(controller.retry(), true, "a transient failure re-attempts");
+  assert.equal(controller.status().state, "identity_pending");
+  let settledWith;
+  const second = controller.ensureReady().then(status => { settledWith = status; });
+  await delay(20);
+  assert.equal(settledWith, undefined, "ensureReady must still be waiting on the retried attempt");
+  assert.equal(controller.status().state, "identity_pending", "a re-attempt is still in flight");
+  attempts[1].resolve({ instance: "agy:lazy", host: "agy", action: "mint", privateKeyPath: "", publicKeyPath: "" });
+  await second;
+  assert.equal(settledWith.state, "identity_ready", "the retried attempt settles the waiter");
+});
+
+/**
+ * A `tools/call` naming a tool this server does not serve (a typo, another
+ * server's tool) has no business registering an ephemeral bridge: the whole
+ * point of A1 is that a request with no business effect never pays for an
+ * identity worker, a session open and the writer lock just to answer
+ * "unknown tool". Names the server DOES serve — the `ui://` render tools that
+ * only the composed render module can answer — keep activating.
+ */
+test("A1/unknown-tool: a name this server does not serve never activates a lazy bridge", { timeout: 20_000 }, async () => {
+  mkdirSync(qualificationRoot, { recursive: true });
+  const root = mkdtempSync(join(qualificationRoot, "a1-unknown-"));
+  let activations = 0;
+  let ready = false;
+  const identity = {
+    status: () => ready
+      ? { state: "identity_ready", attemptId: "a1", instance: "agy:lazy", sessionId: "sess:a1", signingAvailable: false }
+      : { state: "identity_pending", attemptId: "a1", elapsedMs: 0, timeoutMs: 20_000 },
+    start: () => {},
+    retry: () => false,
+    cancel: () => {},
+    signer: () => undefined,
+    ensureReady: () => { activations += 1; ready = true; return Promise.resolve(identity.status()); }
+  };
+  const uiRender = {
+    tools: {
+      listTools: () => [{ name: "ui_render", description: "render a ui:// resource", inputSchema: { type: "object" } }],
+      callTool: name => name === "ui_render" ? { content: [{ type: "text", text: "rendered" }] } : undefined
+    },
+    resources: { listResources: () => ({ resources: [] }), readResource: () => { throw new Error("no resources"); } }
+  };
+  const server = createMcpServer({ root, workspaceRoot: root, identity, lazyAutoOpen: true, uiRender, storeInitialize: false });
+  /** Probe one name from the pending state a fresh lazy bridge starts in. */
+  const probe = async (name, args = {}) => {
+    ready = false; activations = 0;
+    const result = await server.callTool(name, args);
+    return { activationCount: activations, result };
+  };
+  try {
+    const unknown = await probe("definitely_not_an_h2a_tool", {});
+    assert.equal(unknown.activationCount, 0, "an unknown name must never register the bridge");
+    assert.match(JSON.stringify(unknown.result), /unknown tool/, "and it still answers the unknown-tool error");
+    assert.deepEqual(presenceFiles(root), [], "nothing was registered");
+    const render = await probe("ui_render", {});
+    assert.equal(render.activationCount, 1, "a render tool this server advertises still activates");
+    assert.match(JSON.stringify(render.result), /rendered/);
+    assert.equal(server.needsActivation("h2a_send", { to: "nobody", message: "hi" }), true, "a signed tool still activates");
+    assert.equal(server.needsActivation("track_status", { level: "task" }), false, "a catalogue read never activates");
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
