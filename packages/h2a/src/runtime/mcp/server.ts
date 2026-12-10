@@ -33,9 +33,11 @@ import {
   handleLoopStatus,
   handleLoopStop,
   handleRemoteKill,
+  handleRemoteKillAsync,
   handleRemoteOff,
   handleRemoteOffAsync,
   handleRemoteStatus,
+  handleRemoteStatusAsync,
   handleEscalate,
   handleInbox,
   handleSend,
@@ -209,6 +211,8 @@ export interface McpCallContext {
   readonly budget?: FrameBudget;
   /** L3: the SEP-1865 ui capability negotiated for THIS connection. */
   readonly uiCapability?: UiExtensionCapability;
+  /** Per-request abort signal (HTTP); the server shutdown signal (stdio). */
+  readonly signal?: AbortSignal;
 }
 
 export interface McpServer {
@@ -300,6 +304,20 @@ const IDENTITY_INDEPENDENT_TOOLS = new Set<string>([
   "h2a_central_handover",
   "h2a_trust", "h2a_subcontractor_hooks", "h2a_subcontractor_seats", "h2a_subcontractor_launch", "h2a_subcontractor_audit"
 ]);
+
+/**
+ * Await a remote verb and turn a rejection into its reason.
+ *
+ * A rejection is swallowed nowhere and reported everywhere: the caller gets a
+ * result it can read, and the reason is still in the message.
+ */
+async function revealRemoteVerb<T>(pending: Promise<T>): Promise<T | McpErrorResult> {
+  try {
+    return await pending;
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
 
 /** A bounded typed error emitted for a guarded tool while identity is pending. */
 function identityPendingError(lastFailure?: unknown, attemptId?: string): McpTransportResult {
@@ -546,7 +564,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     : executor, 49_000, (request, result) =>
     options.participant
       ? (typeof options.participant.completeLaunchAsync === "function"
-          ? options.participant.completeLaunchAsync(request, result, (eventId: string) => recordMcpRunDelegationAsync(store.paths.root, result, request.delegation, eventId))
+          ? options.participant.completeLaunchAsync(request, result, (eventId: string) => recordMcpRunDelegationAsync(store.paths.root, result, request.delegation, eventId, undefined, request.signal))
           : options.participant.completeLaunch(request, result, (eventId: string) => recordMcpRunDelegation(store.paths.root, result, request.delegation, eventId)))
       : recordMcpRunDelegation(store.paths.root, result, request.delegation),
     options.onCompletionError);
@@ -589,7 +607,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
   function callToolUnfenced(
     name: string,
     args: Record<string, unknown> | undefined,
-    _context?: McpCallContext
+    context?: McpCallContext
   ): ReturnType<McpServer["callTool"]> {
     // Status/discovery are often the only calls an unbound client makes.
     // They must drive the same bounded recovery as signed calls. The
@@ -614,7 +632,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     if (guard) return guard;
     // L3: the ui:// render tools compose behind the same dispatch; the
     // module returns undefined for names it does not own.
-    const uiToolResult = options.uiRender?.tools.callTool(name, args, _context);
+    const uiToolResult = options.uiRender?.tools.callTool(name, args, context);
     if (uiToolResult !== undefined) return uiToolResult;
     if (TRACK_READ_TOOL_NAMES.has(name)) {
       try {
@@ -759,7 +777,10 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
         return inspectTempUsage(options.workspaceRoot ?? process.cwd());
       case "h2a_workspace_lanes": return import("@sentropic/h2a-runtime").then(runtime => runtime.queryLanes(workspaceRoot));
       case "h2a_run":
-        return handleH2aRun(args, workspaceRoot, async request => {
+        return handleH2aRun(args, workspaceRoot, async baseRequest => {
+          // The client that asked may be gone: its signal fences the bookkeeping
+          // locks of this launch (never an MCP argument, always the transport).
+          const request = context?.signal ? { ...baseRequest, signal: context.signal } : baseRequest;
           // Authorization answers BEFORE any name bookkeeping: a refusing
           // delegation must never surface as a launch-name collision. The
           // executor is async-capable (handleH2aRun maps a rejection to the
@@ -770,7 +791,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
           return import("../subcontractors/service.js").then(({ runSubcontractorOperation }) =>
             runSubcontractorOperation(subcontractorOptions,
               { ...request, action: "launch", reason: "h2a_run", workspace: args?.workspace }, request));
-        }, options.delegationContext?.());
+        }, options.delegationContext?.(), context?.signal);
       case "h2a_focus_build":
         return handleH2aFocusBuild(args, options.workspaceRoot ?? process.cwd(), focusBuildManager);
       case "h2a_focus_submit_build":
@@ -807,6 +828,20 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
   }
 
   function callTool(name: string, args: Record<string, unknown> | undefined, context?: McpCallContext): ReturnType<McpServer['callTool']> {
+    // RULING H2A-RA §2.3/§6: the three remote tools reach the LIVE runner over
+    // its control socket, so they are async AWAITED whatever the participant is.
+    // Dispatched here rather than inside `invoke` so both branches -- participant
+    // and none -- go through the same handler.
+    //
+    // Each one is wrapped so the transport ALWAYS receives a result: these are
+    // the verbs an operator runs when something has gone wrong, and a rejected
+    // promise would answer `status` with the transport's own error instead of
+    // the state of the workstation.
+    if (name === "h2a_remote_kill") return revealRemoteVerb(handleRemoteKillAsync(store.paths.root));
+    if (name === "h2a_remote_status") return revealRemoteVerb(handleRemoteStatusAsync(store.paths.root));
+    if (name === "h2a_remote_off") {
+      return revealRemoteVerb(handleRemoteOffAsync(store.paths.root, args as never));
+    }
     if (!options.participant || name === 'h2a_identity_status') return callToolUnfenced(name, args, context);
     const invoke = typeof options.participant.callAsync === "function"
       ? (fn: () => Promise<McpToolResult | McpErrorResult | McpTransportResult>) => options.participant!.callAsync(fn)
@@ -828,9 +863,6 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       if (name === "h2a_session_close") {
         return withoutLockOwnership(() => handleSessionCloseAsync(sessions, args as never));
       }
-      if (name === "h2a_remote_off") {
-        return handleRemoteOffAsync(store.paths.root, args as never);
-      }
       if (name === "h2a_conductor_launch_check") {
         return handleConductorLaunchCheckAsync(store.paths.root, args as never);
       }
@@ -843,7 +875,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
             name,
             args,
             () => invokeLaunch() as McpToolResult | McpErrorResult | McpTransportResult,
-            signerInstance ? { signerInstance } : undefined
+            { ...(signerInstance ? { signerInstance } : {}), signal: context?.signal }
           );
         }
         return invokeLaunch();
@@ -854,7 +886,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
           name,
           args,
           () => callToolUnfenced(name, args, context) as McpToolResult | McpErrorResult | McpTransportResult,
-          signerInstance ? { signerInstance } : undefined
+          { ...(signerInstance ? { signerInstance } : {}), signal: context?.signal }
         );
       }
       return callToolUnfenced(name, args, context);

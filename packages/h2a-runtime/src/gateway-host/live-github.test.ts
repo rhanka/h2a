@@ -4,8 +4,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLiveGithubTransport } from "./live-github.js";
-import { runPrSyncPass, type PrPageRequest, type PrSyncPersistencePort } from "../vendor/engram-live/pr-sync.js";
-import { PR_END_PROOF, type PrObjectJobDto, type PrSyncCursorDto, type PullRequestFactDto } from "../vendor/engram-live/contracts.js";
+import { runPrSyncPass, type PrPageRequest, type PrSyncPersistencePort } from "@sentropic/engram-live";
+import { PR_END_PROOF, type PrObjectJobDto, type PrSyncCursorDto, type PullRequestFactDto } from "@sentropic/engram-live/contracts";
 
 const repository = { owner: "acme", repo: "project" };
 const request: PrPageRequest = { repository, cursor: null, updatedAtSince: null, etag: null };

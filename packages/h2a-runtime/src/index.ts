@@ -282,6 +282,10 @@ import {
   matchLayoutGroupsByQuery,
   setLayoutGroupOpen,
 } from "./config.js";
+import {
+  resumeLaunchConfigCaptureEnv,
+  resumeLaunchConfigCaptureFailure,
+} from "./resume-launch-config.js";
 import { humanOutputText } from "./human-output.js";
 import { writePortfolioPin } from "./portfolio-pin-writer.js";
 import { resolvePinnedLaunchEntries } from "./resume-launch-options.js";
@@ -326,6 +330,12 @@ import {
   type RegistryTool,
   type ThrottleInfo,
 } from "./registry.js";
+import {
+  captureLaunchConfig,
+  isRemoteControlName,
+  MEMORY_MAX_ENV,
+  replayLaunchConfig,
+} from "./launch-config-capture.js";
 import {
   auditSessionLeaseFleet,
   countLiveSessionLeases,
@@ -564,6 +574,17 @@ const KNOWN_PROFILE_HELP = `${CLI_PROFILES.join(", ")} (aliases: claude-code, an
 
 export const packageName = "@sentropic/h2a-runtime";
 export const H2A_RUNTIME_CLI_API_VERSION = 1;
+
+export {
+  DISPOSABLE_ALLOWLIST,
+  MIN_CLOSED_AGE_MS,
+  PROTECTED_IGNORED,
+  REAP_DISABLED_SENTINEL,
+} from "./wt-reap-types.js";
+export type { LaneFactsV1, ReapGate, ReapGateInput, ReapLaneV1, ReapVerdict, ReapVerdictName } from "./wt-reap-types.js";
+export { classifyLane, reapEnabled } from "./wt-reap-core.js";
+export { reapCandidateReport } from "./wt-reap.js";
+export type { ReapReport, ReapReportRow } from "./wt-reap.js";
 
 export { run } from "./run.js";
 export type { RunOptions, RunResult } from "./run.js";
@@ -2622,6 +2643,7 @@ export async function prepareNativeRestart(
     throw new Error("gateway is unsupported for this profile");
   }
   const original = captureAnthropicGatewayEnvironment();
+  const originalMax = process.env[MEMORY_MAX_ENV];
   const restore = replaceAnthropicGatewayEnvironment(process.env, original);
   try {
     const effectiveMode = gatewayModeForProfile(session.profile, mode);
@@ -2631,18 +2653,49 @@ export async function prepareNativeRestart(
       session.name,
     );
     const useBare = resolveClaudeBare(session.profile, session.bare);
+    // J1 — replay what the launch carried: a verified pin wins over the
+    // session name, a verified opt-out emits no flag, and a never-captured row
+    // keeps the I0 default (label ?? id). The stamp alone tells "verified
+    // absent" from "never recorded", so it alone picks the state.
+    const replay = replayLaunchConfig(
+      session.launchConfigCapturedAt === undefined
+        ? { state: "unknown-legacy", remoteControlName: undefined, memoryMaxBytes: undefined }
+        : {
+            state:
+              (session.remoteControlName ?? null) === null &&
+              (session.memoryMaxBytes ?? null) === null
+                ? "verified-absent"
+                : "verified-present",
+            remoteControlName: session.remoteControlName ?? null,
+            memoryMaxBytes: session.memoryMaxBytes ?? null,
+          },
+    );
+    // The cap rides the SAME saved/restored perimeter as the gateway env: it is
+    // process-wide, and `native-restart` prepares N sessions in one invocation.
+    if (replay.state === "verified-present" && replay.env[MEMORY_MAX_ENV] !== undefined) {
+      process.env[MEMORY_MAX_ENV] = replay.env[MEMORY_MAX_ENV]!;
+    }
+    // The name that reaches argv: a verified pin itself, nothing for a verified
+    // opt-out, and the I0 default when the row was never captured.
+    const remoteControlName: string | undefined =
+      replay.state === "config-unknown"
+        ? (session.label ?? session.id)
+        : replay.state === "verified-absent"
+          ? undefined
+          : (replay.remoteControlName ?? session.label ?? session.id);
     return {
       command: localCliCommand(session.profile),
       args: session.convId
         ? localResumeArgs(session.profile, session.convId, {
             bare: useBare,
-            // RC1: label ?? id — never the host session name.
-            remoteControlName: session.label ?? session.id,
+            ...(remoteControlName !== undefined ? { remoteControlName } : {}),
           })
         : localStartArgs(session.profile, { bare: useBare }),
       gatewayEnvironment: captureAnthropicGatewayEnvironment(),
     };
   } finally {
+    if (originalMax === undefined) delete process.env[MEMORY_MAX_ENV];
+    else process.env[MEMORY_MAX_ENV] = originalMax;
     restore();
   }
 }
@@ -6805,6 +6858,23 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           // ARCH.md §1 L3.1: ONLY a successful explicit human named Resume rearms `auto`.
           rearmRestorePolicy: sessionClass === "human",
         });
+        // J1 — capture what this resume DECIDED. A manual relaunch is also the
+        // upgrade path of a never-captured row. Best-effort by design: a capture
+        // failure must never fail a launch that already started — but it is
+        // reported, because that row is what a later restart replays from.
+        try {
+          captureLaunchConfig({
+            id: resumeSlug,
+            ...resumeLaunchConfigCaptureEnv({
+              choice: remoteControlChoice,
+              chosenName: remoteControlName,
+              priorCapturedAt: registryEntry?.launchConfigCapturedAt,
+            }),
+            path: resolveRegistryPath(),
+          });
+        } catch (error) {
+          resumeLaunchConfigCaptureFailure(resumeSlug, error);
+        }
         process.stderr.write(
           `[h2a] resumed local session ${resumeSlug} (${profile} resume${entry.convId ? ` ${entry.convId}` : ""} in ${entry.cwd})\n`,
         );
@@ -9949,6 +10019,17 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               ? { gatewayProvenance: entry.gatewayProvenance }
               : {}),
             ...(entry.bare !== undefined ? { bare: entry.bare } : {}),
+            // J1 — the captured launch configuration travels as DATA: its
+            // stamp decides whether the two fields are a verdict at all.
+            ...(entry.remoteControlName !== undefined
+              ? { remoteControlName: entry.remoteControlName }
+              : {}),
+            ...(entry.memoryMaxBytes !== undefined
+              ? { memoryMaxBytes: entry.memoryMaxBytes }
+              : {}),
+            ...(entry.launchConfigCapturedAt !== undefined
+              ? { launchConfigCapturedAt: entry.launchConfigCapturedAt }
+              : {}),
           }),
         );
         const currentSession =

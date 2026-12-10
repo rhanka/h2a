@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/h2a-runtime",
-  "version": "0.98.12-rc.22",
+  "version": "0.98.12-rc.23",
   "type": "module",
   "exports": {
     ".": {
@@ -39,14 +39,28 @@
       "types": "./dist/trust-alerts.d.ts",
       "import": "./dist/trust-alerts.js"
     },
+    "./subcontractors/webjobs": {
+      "types": "./dist/subcontractors/webjobs.d.ts",
+      "import": "./dist/subcontractors/webjobs.js"
+    },
+    "./subcontractors/webjobs-auth": {
+      "types": "./dist/subcontractors/webjobs-auth.d.ts",
+      "import": "./dist/subcontractors/webjobs-auth.js"
+    },
+    "./subcontractors/webjobs-proc": {
+      "types": "./dist/subcontractors/webjobs-proc.d.ts",
+      "import": "./dist/subcontractors/webjobs-proc.js"
+    },
     "./package.json": "./package.json"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1075.0",
     "@hono/node-server": "^2.1.6",
     "@sentropic/cluster-mesh": "0.26.0",
+    "@sentropic/engram-live": "0.2.0-pre.1",
     "@sentropic/llm-gateway": "0.23.2",
     "@sentropic/llm-mesh": "0.38.4",
+    "@sentropic/track": "0.98.12-rc.23",
     "@xterm/headless": "^6.0.0",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",

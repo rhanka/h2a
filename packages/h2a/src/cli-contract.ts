@@ -994,6 +994,16 @@ export const H2A_CLI_VERB_CONTRACTS: readonly H2ACliVerbContract[] = [
     description: "Manage a conductor's subcontractor folder trust, hook reviews, reserve requests, launches and scoped audit.",
   },
   {
+    verb: "subcontractor webjob",
+    outputShape: "resource",
+    exitCodes: [0, 1],
+    requiredFlags: [],
+    optionalFlags: ["key", "queue", "model", "label", "order", "pid", "seq", "source", "conductor-uuid",
+      "exit-code", "outcome", "active"],
+    description:
+      "Log one external web/LM job (`enqueue`, `start`, `heartbeat`, `end`, `list`) in `subcontractors/webjobs.jsonl` behind a session signature verified against the ENROLLED instance key. Reports the QA-4 exit-code table (0 committed or replay, 64 invalid flag/EOF, 65 illegal transition, 75 lock/capacity, 77 unsigned or unenrolled); stdin must be at EOF."
+  },
+  {
     verb: "conductor",
     outputShape: "resource",
     exitCodes: [0, 1],
