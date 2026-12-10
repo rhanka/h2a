@@ -43,7 +43,9 @@ export function formatAnswerComment(comment: string | undefined): string {
 export function yamlScalar(value: string): string {
   const plain = /^[A-Za-z0-9_][A-Za-z0-9 ._\/:+\\-]*$/.test(value)
     && !/\s$/.test(value) && !/:\s/.test(value) && !/:$/.test(value)
-    && !/^(?:true|false|null|~|yes|no|on|off)$/i.test(value) && !/^-?\d+(?:\.\d+)?$/.test(value);
+    && !/^(?:true|false|null|~|yes|no|on|off)$/i.test(value) && !/^-?\d+(?:\.\d+)?$/.test(value)
+    && !/^[-+]?(?:0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+)$/.test(value)
+    && !/^[-+]?\d+(?:\.\d*)?[eE][-+]?\d+$/.test(value);
   return value === '' ? '""' : plain ? value : JSON.stringify(value);
 }
 

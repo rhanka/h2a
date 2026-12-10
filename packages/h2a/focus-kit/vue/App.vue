@@ -26,6 +26,7 @@ const questionHeading = section => { const code = codes.value[questions.value.fi
 const optionIndex = (set, option) => optionSets.value.filter(s => s.questionId === set.questionId).flatMap(s => s.options).findIndex(o => o.id === option.id);
 const response = computed(() => responseLine(questions.value, optionSets.value, selections, comments));
 const commentCode = section => codes.value[questions.value.findIndex(q => q.id === section.questionId)];
+const questionCode = section => codes.value[questions.value.findIndex(q => q.id === section.id)];
 const lastOptionSet = section => optionSets.value.findLast(s => s.questionId === section.questionId)?.id === section.id;
 const pendingComment = section => Boolean(comments.get(section.questionId)?.trim()) && !selections.get(section.questionId);
 const responseText = ref(null), copyStatus = ref('');
@@ -77,6 +78,13 @@ onUnmounted(() => window.removeEventListener('hashchange', revealTerm));
             <p class="recommendation"><Badge tone="success">Recommandation</Badge> <InlineProse :text="section.recommendedAnswer" /></p>
             <p class="muted">{{ section.readingTimeMinutes }} minute(s) · {{ section.state === 'open' ? 'Question ouverte' : section.state === 'answered' ? 'Réponse reçue' : 'Décision validée' }}</p>
             <p v-if="section.answer">Réponse enregistrée : <InlineProse :text="section.answer" /></p>
+            <template v-if="mode !== 'report' && !optionSets.some(s => s.questionId === section.id)">
+              <label class="response-comment">Note pour {{ questionCode(section) }} (facultatif)
+                <textarea :id="`comment-${section.id}`" :data-focus-note="section.id" rows="2" maxlength="600"
+                  :value="comments.get(section.id) ?? ''"
+                  @input="comments.set(section.id, $event.currentTarget.value)"></textarea>
+              </label>
+            </template>
           </template>
           <template v-else-if="section.kind === 'optionSet'">
             <h3 v-if="section.title">{{ section.title }}</h3>
