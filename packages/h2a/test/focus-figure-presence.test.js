@@ -84,21 +84,16 @@ const refusal = (doc) => {
   catch (error) { return error }
 }
 
-test('figure-presence case 1: a v2 decision dossier illustrated only by an annex table needs no image section', () => {
+test('figure-presence case 1: a table-only v2 decision dossier builds with no diagnostic', () => {
   const doc = tableOnly()
-  // 0 diagrams, 1 annex table block, and the v2 envelope that carries it. A rendered annex
-  // table is itself an illustration, so a table-only dossier builds without any image section;
-  // the image section below is then admitted on the same dossier as a second carrier.
+  // P13 as amended: 0 diagrams, 1 annex table block, and the v2 envelope that carries it.
   assert.equal(doc.schemaVersion, 2, 'the annex carrier requires schemaVersion 2')
   assert.equal(doc.sections.filter(section => section.kind === 'diagram').length, 0, 'zero diagrams')
   assert.equal(doc.annexes.flatMap(annex => annex.blocks).filter(block => block.kind === 'table').length, 1, 'one annex table')
   assert.notEqual(doc.kind, 'report', 'the exemption does not apply: this is a decision dossier')
-  assert.equal(portableValidator.validateFocusForPresentation(doc).ok, true, 'a table alone is an illustration')
-  assert.equal(refusal(doc), undefined, 'a table alone builds: no missing_illustration refusal')
-  const illustrated = { ...doc, sections: [...doc.sections, IMAGE_SECTION], sources: [IMAGE_SOURCE] }
-  assert.equal(portableValidator.validateFocusForPresentation(illustrated).ok, true, 'the image section rescues it')
-  const outcome = buildFocusReleaseBundle(illustrated, { includeArtifact: true })
-  assert.equal(outcome.warnings.length, 0, 'an illustrated dossier draws no warning')
+  assert.equal(portableValidator.validateFocusForPresentation(doc).ok, true, 'the fixture is schema-valid')
+  const outcome = buildFocusReleaseBundle(doc, { includeArtifact: true })
+  assert.equal(outcome.warnings.length, 0, 'P13 dossiers draw no warning')
   assert.ok(outcome.html.includes('data-focus-document'), 'the dossier renders')
   const payload = JSON.parse(outcome.html.match(/<script type="application\/json" data-focus-document>([\s\S]*?)<\/script>/)[1])
   assert.deepEqual(payload.diagrams, {}, 'zero diagrams is an empty drawing set, not a missing one')
@@ -106,6 +101,15 @@ test('figure-presence case 1: a v2 decision dossier illustrated only by an annex
   assert.deepEqual(manifest.derived, [], 'no derived views.json for an empty scene set')
   assert.equal(outcome.artifact.viewsJson, undefined, 'zero diagrams derives no views document')
   assert.doesNotMatch(JSON.stringify(manifest.anchors), /diagram/, 'no diagram anchor is declared')
+})
+
+test('figure-presence case 1bis: an image section also qualifies a v2 decision dossier', () => {
+  const doc = tableOnly()
+  const illustrated = { ...doc, sections: [...doc.sections, IMAGE_SECTION], sources: [IMAGE_SOURCE] }
+  assert.equal(portableValidator.validateFocusForPresentation(illustrated).ok, true, 'the image section validates')
+  const outcome = buildFocusReleaseBundle(illustrated, { includeArtifact: true })
+  assert.equal(outcome.warnings.length, 0, 'an illustrated dossier draws no warning')
+  assert.ok(outcome.html.includes('data-focus-document'), 'the dossier renders')
 })
 
 test('figure-presence case 2: a diagram-only decision dossier still builds', () => {
@@ -159,11 +163,10 @@ test('figure-presence case 5: a table does not shield an invalid diagram', () =>
     .filter(extension => extension.namespace !== 'sentropic:diagram-presentation')
   const error = refusal({
     ...doc,
-    sources: [IMAGE_SOURCE],
-    sections: [{ ...template().sections.find(section => section.kind === 'diagram'), ...generic2 }, ...doc.sections, IMAGE_SECTION],
+    sections: [{ ...template().sections.find(section => section.kind === 'diagram'), ...generic2 }, ...doc.sections],
   })
-  assert.ok(error, 'the invalid diagram is refused even in an illustrated dossier')
-  // Strict equality on the diagram gate: the illustration must not shield it, no other code stands in.
+  assert.ok(error, 'the invalid diagram is refused even with a table present')
+  // Strict equality on the diagram gate: the table must not shield it, and no other code stands in.
   assert.equal(error.code, 'diagram-generic-card')
 })
 
