@@ -78,8 +78,8 @@ export interface ValidationModeOptions {
 }
 /**
  * An image source qualifies when its media type, its embedded bytes and its provenance all hold.
- * The bytes are never decoded here: `checkSources` already proved the digest, the size and the
- * dimensions of every source before the semantic layer runs.
+ * The bytes are decoded and sniffed here, so the predicate already refuses a fake or scripted
+ * image on any carrier, before the structural layer has proved digest, size and dimensions.
  */
 export declare function isValidImageSource(source?: EvidenceSource): boolean;
 /** The qualifying illustration carriers, decided once for the gate and for every refusal below. */

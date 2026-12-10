@@ -1,5 +1,5 @@
 import { decodeEvidence, evidenceLines, evidenceText, sha256 } from './evidence-bytes.js';
-import { array, fail, imageDimensions, record, text } from './evidence-shape.js';
+import { array, fail, imageDimensions, record, svgText, text } from './evidence-shape.js';
 export const isTextSource = (media) => /^text\/[a-z0-9.+-]+$/.test(media)
     || ['application/json', 'application/yaml', 'application/x-yaml', 'application/x-ndjson'].includes(media);
 export function checkSources(value, register) {
@@ -18,7 +18,7 @@ export function checkSources(value, register) {
         if (s.encoding !== 'base64')
             fail(`${path}.encoding`, 'source_encoding', 'Only original base64 bytes are accepted');
         const media = s.mediaType;
-        if (!isTextSource(media) && !['image/png', 'image/jpeg'].includes(media))
+        if (!isTextSource(media) && !['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/svg+xml'].includes(media))
             fail(`${path}.mediaType`, 'unsupported_media', `Unsupported media for source ${s.id}`);
         let bytes;
         try {
@@ -43,8 +43,15 @@ export function checkSources(value, register) {
                     fail(`${path}.${key}`, 'invalid_evidence', 'Image metadata on text');
         }
         else {
+            // Declared SVG whose bytes are no `<svg` root keeps the structural media refusal, before any metadata check.
+            const markup = media === 'image/svg+xml' ? svgText(bytes) : undefined;
+            if (media === 'image/svg+xml' && markup === undefined)
+                fail(`${path}.mediaType`, 'unsupported_media', `Unsupported media for source ${s.id}`);
             text(s.alt, `${path}.alt`);
-            const dimensions = imageDimensions(bytes, media);
+            // An SVG with no intrinsic size uses its declared width/height as its viewport.
+            const declared = Number.isSafeInteger(s.width) && Number.isSafeInteger(s.height)
+                ? [s.width, s.height] : undefined;
+            const dimensions = imageDimensions(bytes, media) ?? (markup !== undefined ? declared : undefined);
             if (!dimensions || !Number.isSafeInteger(s.width) || !Number.isSafeInteger(s.height)
                 || dimensions[0] <= 0 || dimensions[1] <= 0 || dimensions[0] !== s.width || dimensions[1] !== s.height)
                 fail(path, 'image_metadata', `Image dimensions/signature mismatch for source ${s.id}`);

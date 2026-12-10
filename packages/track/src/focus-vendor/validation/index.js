@@ -19,6 +19,8 @@
  */
 import { validateDecisionDossierReadability } from "./readability.js";
 import { checkEvidence } from './evidence.js';
+import { decodeEvidence } from './evidence-bytes.js';
+import { imageDimensions, isSafeSvg, svgText } from './evidence-shape.js';
 import { isEvidenceDossier } from "../model.js";
 import { hasArchi2Records, validateDiagramIntent, validateState1NamedPseudoStates } from "./diagram-intent.js";
 export { PROSE_LIMITS, READABILITY_LIMITS, READABILITY_BUDGETS, validateDecisionDossierReadability } from "./readability.js";
@@ -609,7 +611,7 @@ const checkDecisionDossierIllustrations = (doc, issues, options) => {
     issues.push(issue("$.sections", "missing_illustration", MISSING_ILLUSTRATION_MESSAGE));
 };
 /** The image media types an illustration may use. A source outside this set is not an illustration. */
-const IMAGE_TYPES = new Set(["image/png", "image/jpeg"]);
+const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif", "image/svg+xml"]);
 /** Closed `origin` of `$defs.evidenceSource`, both shapes, every field non-empty. */
 const hasProvenance = (source) => {
     const origin = source.origin;
@@ -620,14 +622,29 @@ const hasProvenance = (source) => {
 };
 /** Embedded base64 payload, never a remote URI or an empty `data:` URI standing in for bytes. */
 const hasEmbeddedImageData = (source) => typeof source.data === "string" && source.data !== "" && !/^(?:data:|[a-z][a-z0-9+.-]*:)/i.test(source.data);
+/** Decoded bytes must sniff as the declared type (magic header, `<svg` root); an SVG must also be inert. */
+const hasDecodableImageBytes = (source) => {
+    try {
+        const bytes = decodeEvidence(source.data);
+        if (source.mediaType === "image/svg+xml") {
+            const markup = svgText(bytes);
+            return markup !== undefined && isSafeSvg(markup);
+        }
+        const dimensions = imageDimensions(bytes, source.mediaType);
+        return dimensions !== undefined && dimensions[0] > 0 && dimensions[1] > 0;
+    }
+    catch {
+        return false;
+    }
+};
 /**
  * An image source qualifies when its media type, its embedded bytes and its provenance all hold.
- * The bytes are never decoded here: `checkSources` already proved the digest, the size and the
- * dimensions of every source before the semantic layer runs.
+ * The bytes are decoded and sniffed here, so the predicate already refuses a fake or scripted
+ * image on any carrier, before the structural layer has proved digest, size and dimensions.
  */
 export function isValidImageSource(source) {
     return source !== undefined && IMAGE_TYPES.has(source.mediaType)
-        && hasEmbeddedImageData(source) && hasProvenance(source);
+        && hasEmbeddedImageData(source) && hasProvenance(source) && hasDecodableImageBytes(source);
 }
 /** The qualifying illustration carriers, decided once for the gate and for every refusal below. */
 export function hasIllustration(doc) {
@@ -652,6 +669,9 @@ const checkImageSections = (doc, issues) => {
         }
         if (!IMAGE_TYPES.has(source.mediaType)) {
             issues.push(issue(path, "unsupported_image_media_type", `source "${source.id}" has mediaType "${source.mediaType}"; an illustration admits only ${[...IMAGE_TYPES].join(", ")}`));
+        }
+        else if (source.mediaType === "image/svg+xml" && hasEmbeddedImageData(source) && !hasDecodableImageBytes(source)) {
+            issues.push(issue(path, "unsupported_image_media_type", `source "${source.id}" is not an inert SVG illustration: its bytes must sniff as an <svg> root with no script, foreignObject, inline handler, javascript: URI or remote http(s) reference`));
         }
         if (!hasProvenance(source)) {
             issues.push(issue(path, "missing_image_provenance", `source "${source.id}" carries no origin provenance (uri, or repo + revision + path)`));
@@ -780,10 +800,34 @@ const validateDocumentSemantics = (doc, kind, options) => {
 };
 /** Semantic layer on a structurally valid dossier. Empty means valid. */
 export const validateDecisionDossierSemantics = (doc, options) => validateDocumentSemantics(doc, "decision", options);
+/** Best-effort raw v2 view (sections, sources, annex tables only) for the media-refusal path below. */
+const rawIllustrationDocument = (value) => {
+    if (!isRecord(value) || value.schemaVersion !== 2 || !Array.isArray(value.sections) || !Array.isArray(value.sources))
+        return undefined;
+    const sources = value.sources.filter((source) => isRecord(source) && typeof source.id === "string");
+    const annexes = (Array.isArray(value.annexes) ? value.annexes : []).filter(isRecord).map((annex) => ({
+        ...annex,
+        blocks: (Array.isArray(annex.blocks) ? annex.blocks : []).filter((block) => isRecord(block) && (block.kind !== "table" || (Array.isArray(block.columns) && Array.isArray(block.rows)))),
+    }));
+    const sections = value.sections.filter(isRecord);
+    return { ...value, sections, sources, annexes };
+};
 const validateDocument = (value, kind, options) => {
     const structural = validateDecisionDossierStructure(value);
-    if (!structural.ok)
+    if (!structural.ok) {
+        // A structural media refusal must not mask the semantic illustration refusals: an undecodable
+        // or scripted image is no illustration, so they are decided on the raw doc and reported first.
+        const mediaRefusal = structural.issues.some((item) => item.code === "image_metadata" || item.code === "unsupported_media");
+        const raw = mediaRefusal && kind === "decision" ? rawIllustrationDocument(value) : undefined;
+        if (raw !== undefined) {
+            const issues = [];
+            checkImageSections(raw, issues);
+            checkDecisionDossierIllustrations(raw, issues, options);
+            if (issues.length > 0)
+                return { ok: false, issues: [...issues, ...structural.issues] };
+        }
         return structural;
+    }
     const semantic = validateDocumentSemantics(structural.value, kind, options);
     if (semantic.length > 0)
         return { ok: false, issues: semantic };
