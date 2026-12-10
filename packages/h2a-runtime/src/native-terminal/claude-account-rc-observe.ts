@@ -338,3 +338,152 @@ export function resolveCanonicalRcName(input: CanonicalRcNameInput): CanonicalRc
   }
   return { ok: true, canonicalName: metadata, source: "session-metadata" };
 }
+
+// --- Lot 1: owner policy schema and validation (RULING R2). ---
+/** Versioned owner policy: exact provider account and organization identities,
+ * explicitly authorized transitions between them, and the sessions authorized
+ * for automatic migration. Schema and validation only — protected loading
+ * (Lot 2) is separate. Membership alone never authorizes a transition. */
+export type ClaudeAccountOwnerPolicyAccount = Readonly<{ email: string; organizationId: string }>;
+export type ClaudeAccountOwnerPolicyTransition = Readonly<{ from: ClaudeAccountOwnerPolicyAccount; to: ClaudeAccountOwnerPolicyAccount }>;
+export type ClaudeAccountOwnerPolicySessionRef = Readonly<{ sessionId: string; hostGeneration: string; incarnation: string }>;
+export type ClaudeAccountOwnerPolicySessionScope = Readonly<{ mode: "none" }> | Readonly<{ mode: "all" }>
+  | Readonly<{ mode: "listed"; sessions: readonly ClaudeAccountOwnerPolicySessionRef[] }>;
+export type ClaudeAccountOwnerPolicy = Readonly<{ version: 1; revision: number; accounts: readonly ClaudeAccountOwnerPolicyAccount[]; allowedTransitions: readonly ClaudeAccountOwnerPolicyTransition[]; sessionScope: ClaudeAccountOwnerPolicySessionScope }>;
+export type ClaudeAccountOwnerPolicyRefusal = "not-an-object" | "unknown-field" | "missing-field" | "invalid-version" | "invalid-revision"
+  | "invalid-accounts" | "invalid-account" | "duplicate-account"
+  | "invalid-transitions" | "invalid-transition" | "duplicate-transition" | "unknown-account" | "invalid-session-scope" | "duplicate-session";
+export type ClaudeAccountOwnerPolicyValidation = Readonly<{ ok: true; policy: ClaudeAccountOwnerPolicy }>
+  | Readonly<{ ok: false; reason: ClaudeAccountOwnerPolicyRefusal }>;
+type ParsedPolicy<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; reason: ClaudeAccountOwnerPolicyRefusal }>;
+function policyRefusal(reason: ClaudeAccountOwnerPolicyRefusal): Readonly<{ ok: false; reason: ClaudeAccountOwnerPolicyRefusal }> { return { ok: false, reason }; }
+function exactPolicyFields(record: Readonly<Record<string, unknown>>, fields: readonly string[]): ClaudeAccountOwnerPolicyRefusal | null {
+  for (const key of Object.keys(record)) if (!fields.includes(key)) return "unknown-field";
+  for (const field of fields) if (!Object.hasOwn(record, field)) return "missing-field";
+  return null;
+}
+function exactStringRecord(value: unknown, fields: readonly string[], invalid: ClaudeAccountOwnerPolicyRefusal): ParsedPolicy<Readonly<Record<string, string>>> {
+  const record = asRecord(value);
+  if (!record) return policyRefusal(invalid);
+  const fieldError = exactPolicyFields(record, fields);
+  if (fieldError) return policyRefusal(fieldError);
+  const out: Record<string, string> = {};
+  for (const field of fields) {
+    const fieldValue = record[field];
+    if (typeof fieldValue !== "string" || !/^\S+$/.test(fieldValue)) return policyRefusal(invalid);
+    out[field] = fieldValue;
+  }
+  return { ok: true, value: out };
+}
+function policyAccountFrom(value: unknown, invalid: ClaudeAccountOwnerPolicyRefusal): ParsedPolicy<ClaudeAccountOwnerPolicyAccount> {
+  const parsed = exactStringRecord(value, ["email", "organizationId"], invalid);
+  if (!parsed.ok) return parsed;
+  const { email, organizationId } = parsed.value;
+  // Parser-normalized form only (Lot 0): a lowercase, edge-trimmed email.
+  if (!email || !organizationId || !EMAIL_RE.test(email) || email !== email.toLowerCase()) return policyRefusal(invalid);
+  return { ok: true, value: { email, organizationId } };
+}
+function freezePolicyValue(value: unknown): void {
+  if (typeof value !== "object" || value === null) return;
+  for (const nested of Object.values(value)) freezePolicyValue(nested);
+  Object.freeze(value);
+}
+/** Strictly validate an untrusted owner-policy value. Unknown fields,
+ * missing fields, duplicate identities, self or duplicate transitions
+ * and transitions naming an account outside `accounts` are refused.
+ * On success the returned policy is a deep-frozen copy, detached from
+ * the input, so later mutation of the input cannot widen it. */
+export function validateClaudeAccountOwnerPolicy(input: unknown): ClaudeAccountOwnerPolicyValidation {
+  const top = asRecord(input);
+  if (!top) return policyRefusal("not-an-object");
+  const topError = exactPolicyFields(top, ["version", "revision", "accounts", "allowedTransitions", "sessionScope"]);
+  if (topError) return policyRefusal(topError);
+  if (top.version !== 1) return policyRefusal("invalid-version");
+  if (!Number.isSafeInteger(top.revision) || (top.revision as number) < 1) return policyRefusal("invalid-revision");
+  if (!Array.isArray(top.accounts) || top.accounts.length === 0) return policyRefusal("invalid-accounts");
+  const accounts: ClaudeAccountOwnerPolicyAccount[] = [];
+  const declared = new Set<string>();
+  for (const raw of top.accounts) {
+    const parsed = policyAccountFrom(raw, "invalid-account");
+    if (!parsed.ok) return parsed;
+    const key = accountIdentityKey(parsed.value);
+    if (declared.has(key)) return policyRefusal("duplicate-account");
+    declared.add(key);
+    accounts.push(parsed.value);
+  }
+  if (!Array.isArray(top.allowedTransitions)) return policyRefusal("invalid-transitions");
+  const transitions: ClaudeAccountOwnerPolicyTransition[] = [];
+  const seenPairs = new Set<string>();
+  for (const raw of top.allowedTransitions) {
+    const record = asRecord(raw);
+    if (!record) return policyRefusal("invalid-transition");
+    const fieldError = exactPolicyFields(record, ["from", "to"]);
+    if (fieldError) return policyRefusal(fieldError);
+    const from = policyAccountFrom(record.from, "invalid-transition");
+    if (!from.ok) return from;
+    const to = policyAccountFrom(record.to, "invalid-transition");
+    if (!to.ok) return to;
+    const fromKey = accountIdentityKey(from.value);
+    const toKey = accountIdentityKey(to.value);
+    if (fromKey === toKey) return policyRefusal("invalid-transition");
+    if (!declared.has(fromKey) || !declared.has(toKey)) return policyRefusal("unknown-account");
+    const pair = `${fromKey}\u0000${toKey}`;
+    if (seenPairs.has(pair)) return policyRefusal("duplicate-transition");
+    seenPairs.add(pair);
+    transitions.push({ from: from.value, to: to.value });
+  }
+  const scopeRecord = asRecord(top.sessionScope);
+  if (!scopeRecord) return policyRefusal("invalid-session-scope");
+  const mode = scopeRecord.mode;
+  let sessionScope: ClaudeAccountOwnerPolicySessionScope;
+  if (mode === "none" || mode === "all") {
+    const fieldError = exactPolicyFields(scopeRecord, ["mode"]);
+    if (fieldError) return policyRefusal(fieldError);
+    sessionScope = { mode };
+  } else if (mode === "listed") {
+    const fieldError = exactPolicyFields(scopeRecord, ["mode", "sessions"]);
+    if (fieldError) return policyRefusal(fieldError);
+    if (!Array.isArray(scopeRecord.sessions) || scopeRecord.sessions.length === 0) return policyRefusal("invalid-session-scope");
+    const sessions: ClaudeAccountOwnerPolicySessionRef[] = [];
+    const seenSessions = new Set<string>();
+    for (const raw of scopeRecord.sessions) {
+      const parsed = exactStringRecord(raw, ["sessionId", "hostGeneration", "incarnation"], "invalid-session-scope");
+      if (!parsed.ok) return parsed;
+      const { sessionId, hostGeneration, incarnation } = parsed.value;
+      if (!sessionId || !hostGeneration || !incarnation) return policyRefusal("invalid-session-scope");
+      const key = `${sessionId}\u0000${hostGeneration}\u0000${incarnation}`;
+      if (seenSessions.has(key)) return policyRefusal("duplicate-session");
+      seenSessions.add(key);
+      sessions.push({ sessionId, hostGeneration, incarnation });
+    }
+    sessionScope = { mode: "listed", sessions };
+  } else {
+    return policyRefusal("invalid-session-scope");
+  }
+  const policy: ClaudeAccountOwnerPolicy = { version: 1, revision: top.revision as number, accounts, allowedTransitions: transitions, sessionScope };
+  freezePolicyValue(policy);
+  return { ok: true, policy };
+}
+/** Exact-identity membership in the declared accounts. An unknown
+ * identity (null, or no organization) is never allowlisted. */
+export function isClaudeAccountInOwnerPolicy(policy: ClaudeAccountOwnerPolicy, identity: ClaudeAccountIdentity | null): boolean {
+  if (!identity || identity.organizationId === null) return false;
+  const key = accountIdentityKey(identity);
+  return policy.accounts.some((account) => accountIdentityKey(account) === key);
+}
+/** True only for an explicitly listed ordered pair: membership of both
+ * accounts in `accounts` is not enough (RULING R2). */
+export function isClaudeAccountTransitionInOwnerPolicy(policy: ClaudeAccountOwnerPolicy, from: ClaudeAccountIdentity | null, to: ClaudeAccountIdentity | null): boolean {
+  if (!from || !to || from.organizationId === null || to.organizationId === null) return false;
+  const fromKey = accountIdentityKey(from);
+  const toKey = accountIdentityKey(to);
+  return policy.allowedTransitions.some((transition) => accountIdentityKey(transition.from) === fromKey && accountIdentityKey(transition.to) === toKey);
+}
+/** Exact session-scope membership: `all` admits any reference, `none`
+ * admits none, and `listed` admits only an exact listed tuple. */
+export function isClaudeSessionInOwnerPolicyScope(policy: ClaudeAccountOwnerPolicy, session: ClaudeAccountOwnerPolicySessionRef): boolean {
+  const scope = policy.sessionScope;
+  if (scope.mode === "all") return true;
+  if (scope.mode === "none") return false;
+  return scope.sessions.some((listed) => listed.sessionId === session.sessionId && listed.hostGeneration === session.hostGeneration && listed.incarnation === session.incarnation);
+}
