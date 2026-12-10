@@ -1274,3 +1274,12 @@ test('R7 strict rule: container without kicker and subtitle is refused and shipp
     /R7 container occurrence:e\.poste requires non-empty kicker and subtitle text/,
   )
 })
+
+test('every question keeps a note field of its own whatever option set the render presents', async () => {
+  const { buildFocusDossier } = await import('../dist/focus-build.js')
+  for (const options of [{}, { target: 'artifact' }, { renderer: 'vue' }]) {
+    const html = buildFocusDossier(fixture(), options)
+    assert.match(html, /data-focus-note/, 'the renderer wires one note state per question')
+    assert.match(html, /Note pour /, 'a question whose option set is not presented still renders its note field')
+  }
+})

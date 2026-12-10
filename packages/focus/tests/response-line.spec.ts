@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { parse } from 'yaml';
 import { decisionCodes, decisionsYaml, localIsoTimestamp, responseLine, optionCode } from '../../focus-interactive/src/response-line.js';
 
 describe('portable decision response', () => {
@@ -68,6 +69,14 @@ describe('portable decision response', () => {
       '    choice: oui',
       '    note: simple',
     ].join('\n'));
+  });
+  it('should quote every YAML 1.2 numeric form so a note keeps its type in the copy', () => {
+    const numeric = ['0x1F', '0o17', '0b11', '1e3', '-0x1f', '+0o7', '1E5', '2.5e-3'];
+    const ids = numeric.map((_, index) => `note-${index}`);
+    const yaml = decisionsYaml('decision:numeric-notes', '2026-12-09T19:00:00+01:00',
+      ids.map(id => ({ id })), new Map(), new Map(ids.map((id, index) => [id, numeric[index]!])));
+    expect(parse(yaml).decisions)
+      .toEqual(ids.map((id, index) => ({ id, choice: 'sans-reponse', note: numeric[index]! })));
   });
   it('should format a local ISO timestamp with its offset', () => {
     const stamp = localIsoTimestamp(new Date(2026, 11, 9, 19, 0, 0));

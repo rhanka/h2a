@@ -95,6 +95,13 @@
               <p class="recommendation"><Badge tone="success">Recommandation</Badge> <InlineProse text={section.recommendedAnswer} /></p>
               <p class="muted">{section.readingTimeMinutes} minute(s) · {section.state === 'open' ? 'Question ouverte' : section.state === 'answered' ? 'Réponse reçue' : 'Décision validée'}</p>
               {#if section.answer}<p>Réponse enregistrée : <InlineProse text={section.answer} /></p>{/if}
+              {#if !optionSets.some(s => s.questionId === section.id)}
+                <label class="response-comment">Note pour {code} (facultatif)
+                  <textarea id={`comment-${section.id}`} data-focus-note={section.id} rows="2" maxlength="600"
+                    value={comments.get(section.id) ?? ''}
+                    oninput={event => comments.set(section.id, event.currentTarget.value)}></textarea>
+                </label>
+              {/if}
             {:else if section.kind === 'optionSet'}
               {#if section.title}<h3>{section.title}</h3>{/if}
               <div class="options" role="group" aria-label={section.title ?? 'Options'}>
