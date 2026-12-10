@@ -1,9 +1,10 @@
 /**
  * Generic role model — r11 R1: role and assignment types, plus the strict
- * role-schema validator. Schema only: no persistence, no CLI, no authority
- * resolution and no session name on an authority path here.
- * Lease bounds are structural, including the one-minute floor; the ceiling
- * belongs to issuance.
+ * role-schema validator. R11-02 adds the default role templates: shipped
+ * policy defaults with empty initial membership. Schema only: no
+ * persistence, no CLI, no authority resolution and no session name on an
+ * authority path here. Lease bounds are structural, including the
+ * one-minute floor; the ceiling belongs to issuance.
  */
 
 /** Approval powers a role definition may carry. */
@@ -65,6 +66,87 @@ export interface TrustRoleAssignment {
   readonly expiresAtMs: number;
   readonly ownerAuthorization: TrustOwnerAuthorization;
   readonly revokedAtMs: number | null;
+}
+
+/** A shipped template id; an id, or a session carrying that name, confers nothing. */
+export type TrustRoleTemplateId = "conductor" | "fleet";
+
+/** What a direct approval under the template may target. */
+export type TrustRoleApprovalTarget = "registered-leaf-worktree" | "request-linked-project-root";
+
+/** Behaviour when scope evidence is missing: refuse, or refer to the owner. */
+export type TrustRoleMissingScopeEvidence = "refuse" | "refer-to-owner";
+
+/**
+ * Installation-independent policy defaults each owner configures (r11 R1):
+ * a template definition plus its scope and target kinds. It binds no
+ * session, workspace, domain or local path, appoints no delegate and
+ * enlarges nothing; until an owner assigns it, it confers no authority.
+ */
+export interface TrustRoleTemplate {
+  readonly id: TrustRoleTemplateId;
+  readonly definition: TrustRoleDefinition;
+  readonly scopeKind: TrustRoleScope["kind"];
+  readonly approvalTarget: TrustRoleApprovalTarget;
+  readonly missingScopeEvidence: TrustRoleMissingScopeEvidence;
+  readonly redelegation: false;
+  readonly initialMembership: readonly TrustRoleAssignment[];
+}
+
+/** No session holds any template until an owner configures an assignment. */
+export const EMPTY_TRUST_ROLE_MEMBERSHIP: readonly TrustRoleAssignment[] = Object.freeze([]);
+
+const DAY_SECONDS = 86_400;
+
+function templateLease(): TrustRoleLease {
+  return Object.freeze({
+    defaultSeconds: 30 * DAY_SECONDS,
+    minSeconds: 60,
+    maxSeconds: 90 * DAY_SECONDS,
+    revocable: true,
+  });
+}
+
+function templateDefinition(id: TrustRoleTemplateId, powers: readonly TrustPower[]): TrustRoleDefinition {
+  return Object.freeze({
+    id,
+    revision: 1,
+    powers: Object.freeze([...powers]),
+    lease: templateLease(),
+    approvalLifetime: "durable",
+  });
+}
+
+/**
+ * The two shipped defaults. Conductor: approve assigned leaf worktrees in
+ * configured harness repositories, refuse without scope evidence. Fleet:
+ * approve request-linked project roots in the configured request domain,
+ * refer to the owner without that linkage. Both: 30-day default lease,
+ * 90-day maximum, revocable, durable approvals, no redelegation.
+ */
+export const TRUST_ROLE_TEMPLATES: readonly TrustRoleTemplate[] = Object.freeze([
+  Object.freeze({
+    id: "conductor",
+    definition: templateDefinition("conductor", ["approve-assigned-leaf-worktree"]),
+    scopeKind: "harness-repositories",
+    approvalTarget: "registered-leaf-worktree",
+    missingScopeEvidence: "refuse",
+    redelegation: false,
+    initialMembership: EMPTY_TRUST_ROLE_MEMBERSHIP,
+  }),
+  Object.freeze({
+    id: "fleet",
+    definition: templateDefinition("fleet", ["approve-request-linked-project", "request-owner-decision"]),
+    scopeKind: "request-domain",
+    approvalTarget: "request-linked-project-root",
+    missingScopeEvidence: "refer-to-owner",
+    redelegation: false,
+    initialMembership: EMPTY_TRUST_ROLE_MEMBERSHIP,
+  }),
+]);
+
+export function getTrustRoleTemplate(id: string): TrustRoleTemplate | undefined {
+  return TRUST_ROLE_TEMPLATES.find((template) => template.id === id);
 }
 
 export type TrustRoleSchemaIssue =
