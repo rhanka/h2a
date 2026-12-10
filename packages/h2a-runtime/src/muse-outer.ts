@@ -2,8 +2,8 @@ import { assertWorkPath, scopedLaunchEnv, scopedMkdtemp } from "./scoped-temp.mj
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  accessSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync,
-  realpathSync, rmSync,
+  accessSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync,
+  readFileSync, readlinkSync, realpathSync, rmSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -145,9 +145,7 @@ const MUSE_SYSTEM_BUS_ADDRESS = "unix:path=/dev/null";
 
 export function systemBusArgs(): string[] { return ["--setenv", "DBUS_SYSTEM_BUS_ADDRESS", MUSE_SYSTEM_BUS_ADDRESS]; }
 
-function systemdBusSockets(): string[] {
-  return existsSync("/run/systemd") ? readdirSync("/run/systemd").filter(name => name.startsWith("io.systemd.")).map(name => join("/run/systemd", name)) : [];
-}
+function systemdBusSockets(): string[] { return existsSync("/run/systemd") ? readdirSync("/run/systemd").filter(name => name.startsWith("io.systemd.")).map(name => join("/run/systemd", name)) : []; }
 
 function existingPaths(candidates: readonly string[], directories = false): string[] {
   const found = candidates.filter(path => { const stat = lstatSync(path, { throwIfNoEntry: false }); return directories ? !!stat?.isDirectory() : !!stat && !stat.isDirectory(); }).map(path => realpathSync(path));
@@ -166,6 +164,17 @@ export function userBusArgs(env: NodeJS.ProcessEnv, paths: readonly string[] = u
   const given = env.DBUS_SESSION_BUS_ADDRESS, givenPath = /^unix:path=([^,;]+)/.exec(given ?? "")?.[1];
   const keep = !!given && (given.startsWith("unix:abstract=") || (!!givenPath && paths.includes(givenPath))), bus = paths.find(path => path.endsWith("/bus"));
   return keep && given ? ["--setenv", "DBUS_SESSION_BUS_ADDRESS", given] : bus ? ["--setenv", "DBUS_SESSION_BUS_ADDRESS", `unix:path=${bus}`] : ["--unsetenv", "DBUS_SESSION_BUS_ADDRESS"];
+}
+
+/** Canonical runtime dir keeps identity; a descriptor alias only addresses its overlong socket names. */
+export function runtimeSocketDir(runtimeDir: string | undefined): { path: string; dispose(): void } {
+  if (!runtimeDir || Buffer.byteLength(`${runtimeDir}/systemd/io.systemd.Manager`) <= 107) return { path: runtimeDir ?? "", dispose() {} };
+  let fd: number | undefined;
+  try { fd = openSync(runtimeDir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    const stat = fstatSync(fd), alias = `/proc/${process.pid}/fd/${fd}`;
+    if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o777) !== 0o700 || realpathSync(alias) !== realpathSync(runtimeDir)) throw new Error("unsafe runtime directory");
+    return { path: alias, dispose: () => closeSync(fd!) };
+  } catch (error) { if (fd !== undefined) closeSync(fd); throw new Error(`Muse user runtime unavailable: no safe Unix socket address fits (${(error as Error).message})`); }
 }
 
 export function systemBusDirectories(candidates: readonly string[] = SYSTEM_BUS_DIRS): string[] {
@@ -382,6 +391,8 @@ async function runInsideOuter(
   verifyOuter(parentPidNamespace, home, binds);
   if (museIsolationOverride(args)) throw new Error("Muse isolation settings are owned by the h2a supervisor");
   const museArgs = museOuterChildArgv(args);
+  const runtime = runtimeSocketDir(process.env.XDG_RUNTIME_DIR);
+  if (runtime.path) process.env.XDG_RUNTIME_DIR = runtime.path;
   const version = spawnSync(command, ["--version"], {
     encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: PROBE_TIMEOUT_MS,
     killSignal: "SIGKILL", maxBuffer: 8_192,
@@ -396,7 +407,7 @@ async function runInsideOuter(
   });
   // Git may run repository-configured programs. Keep the final status inside the same jail.
   process.stdout.write(`\n${MUSE_OUTER_CONTROL} ${JSON.stringify({ modifiedFiles: readMuseModifiedFiles(process.cwd(), process.env) })}\n`);
-  return exitCode;
+  runtime.dispose(); return exitCode;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
