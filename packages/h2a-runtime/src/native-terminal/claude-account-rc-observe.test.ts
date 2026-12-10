@@ -14,7 +14,10 @@
  *     and historical disconnect text in scrollback is ignored.
  *
  * All fixtures are fictitious (see ../fixtures/claude-account-rc/README.md).
- * The logged-in auth-status shapes are synthetic: field names unverified.
+ * The *-synthetic-shape logged-in shapes are synthetic: field names
+ * unverified. The *-verified-shape fixture carries fictitious values under
+ * the key names and value types of one logged-in `claude auth status
+ * --json` run (review q-781, blocker): no real value was recorded.
  */
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -62,6 +65,31 @@ describe("Lot 0 capability 1 — auth status identity (fail closed)", () => {
     });
     if (!parsed.ok || !parsed.identity) throw new Error("expected an identity");
     expect(accountIdentityKey(parsed.identity)).toBe("alice@example.test|org-fixture-0001");
+  });
+
+  it("extracts the identity from the verified logged-in key shape (q-781 blocker)", () => {
+    const raw = JSON.parse(fixture("auth-status-logged-in-verified-shape.json")) as Record<string, unknown>;
+    // Key names and value types only, from one logged-in
+    // `claude auth status --json` run; every value here is fictitious.
+    expect(Object.keys(raw).sort()).toEqual([
+      "analyticsDisabled", "apiProvider", "authMethod", "configDirectory",
+      "consoleProfileSignInOffered", "email", "loggedIn", "loginExpiresAt",
+      "orgId", "orgName", "planTier", "projectsDirectory",
+      "storedClaudeAiLogin", "storedLoginOrganizationUuid", "subscriptionType",
+    ]);
+    for (const key of ["loggedIn", "analyticsDisabled", "consoleProfileSignInOffered", "storedClaudeAiLogin"]) {
+      expect(typeof raw[key]).toBe("boolean");
+    }
+    for (const key of Object.keys(raw)) {
+      if (key !== "loggedIn" && key !== "analyticsDisabled" && key !== "consoleProfileSignInOffered" && key !== "storedClaudeAiLogin") {
+        expect(typeof raw[key]).toBe("string");
+      }
+    }
+    expect(parseClaudeAuthStatus(fixture("auth-status-logged-in-verified-shape.json"))).toEqual({
+      ok: true,
+      loggedIn: true,
+      identity: { email: "alice@example.test", organizationId: "org-fixture-0001" },
+    });
   });
 
   it("accepts the organizationId alias and normalizes the email", () => {
@@ -579,9 +607,9 @@ describe("Lot 3 — account observation and generation per authentication contex
 
   it("an observation without an authentication context establishes nothing", () => {
     const tracker = createClaudeAccountGenerationTracker();
-    for (const blank of ["", "   "]) {
+    for (const [blank, expectedKey] of [["", ""], ["   ", "   "]] as const) {
       expect(tracker.observe(blank, loggedIn("alice@example.test", "org-fixture-0001"))).toEqual({
-        contextKey: "",
+        contextKey: expectedKey,
         generation: null,
         identity: null,
         previousIdentity: null,
@@ -594,6 +622,72 @@ describe("Lot 3 — account observation and generation per authentication contex
       contextKey: CTX_A,
       generation: 1,
       outcome: "initial",
+    });
+  });
+
+  it("context keys differing only by edge whitespace are rejected, never merged (q-781)", () => {
+    const tracker = createClaudeAccountGenerationTracker();
+    expect(tracker.observe(CTX_A, loggedIn("alice@example.test", "org-fixture-0001"))).toMatchObject({
+      contextKey: CTX_A,
+      generation: 1,
+      outcome: "initial",
+    });
+    // Two identifiers differing only by a trailing space must never be
+    // fused by trimming: the padded spelling is ambiguous, establishes
+    // nothing, and leaves the exact key untouched.
+    for (const padded of [`${CTX_A} `, ` ${CTX_A}`]) {
+      expect(tracker.observe(padded, loggedIn("bob@example.test", "org-fixture-0001"))).toEqual({
+        contextKey: padded,
+        generation: null,
+        identity: null,
+        previousIdentity: null,
+        outcome: "unknown",
+        switched: false,
+      });
+    }
+    expect(tracker.observe(CTX_A, loggedIn("alice@example.test", "org-fixture-0001"))).toMatchObject({
+      generation: 1,
+      outcome: "unchanged",
+      switched: false,
+    });
+  });
+
+  it("mutation of a supplied or returned identity cannot falsify a generation (q-781)", () => {
+    const tracker = createClaudeAccountGenerationTracker();
+    const suppliedIdentity = { email: "alice@example.test", organizationId: "org-fixture-0001" };
+    const supplied: ClaudeAuthStatusParse = {
+      ok: true,
+      loggedIn: true,
+      identity: suppliedIdentity,
+    };
+    const first = tracker.observe(CTX_A, supplied);
+    expect(first.identity).toEqual(ALICE);
+    expect(first.identity).not.toBe(suppliedIdentity);
+    expect(first.identity).not.toBeNull();
+    expect(Object.isFrozen(first.identity)).toBe(true);
+    const mutableSupplied = suppliedIdentity as { email: string; organizationId: string | null };
+    mutableSupplied.email = "bob@example.test";
+    mutableSupplied.organizationId = "org-fixture-9999";
+    try {
+      const mutableReturned = first.identity as { email: string } | null;
+      if (mutableReturned) mutableReturned.email = "mallory@example.test";
+    } catch {
+      // Frozen identities reject writes in strict mode; either way the
+      // assertions below pin that no later generation moved.
+    }
+    expect(first.identity).toEqual(ALICE);
+    expect(tracker.observe(CTX_A, loggedIn("alice@example.test", "org-fixture-0001"))).toMatchObject({
+      generation: 1,
+      identity: ALICE,
+      outcome: "unchanged",
+      switched: false,
+    });
+    expect(tracker.observe(CTX_A, loggedIn("bob@example.test", "org-fixture-0001"))).toMatchObject({
+      generation: 2,
+      identity: BOB,
+      previousIdentity: ALICE,
+      outcome: "switched",
+      switched: true,
     });
   });
 
