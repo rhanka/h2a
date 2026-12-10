@@ -9,7 +9,7 @@ import {
   validateThemeId,
 } from '@sentropic/focus';
 import type { ProseLengthOptions } from '@sentropic/focus/validate';
-import type { DiagramNode, FocusDocument } from '@sentropic/focus';
+import type { DiagramNode, FocusDocument, FocusDossierLabels } from '@sentropic/focus';
 import {
   buildDerivedFileEntry,
   buildFocusArtifactManifest,
@@ -64,20 +64,19 @@ const escapeHtml = (value: string): string => value.replace(/[&<>"']/g, c => ({ 
 /** Longest label the renderer accepts: a heading read aloud, not a paragraph. */
 const FOCUS_LABEL_MAX_CHARS = 120;
 
-/** Host-owned dossier labels, replacing the renderer's French defaults. */
-export interface FocusDossierLabels {
-  /**
-   * Heading of the owner-request block, in French by default. The same text is the visible
-   * heading and what assistive technology reads, so no CSS override is needed to rename it.
-   */
-  readonly requestHeading?: string;
-}
+/** Host-owned dossier labels, defined by `@sentropic/focus` and consumed here. */
+export type { FocusDossierLabels } from '@sentropic/focus';
 
 /** Keep a supplied label bounded and non-empty; the heading is spoken, not decorated. */
 function normalizeFocusLabels(labels: FocusDossierLabels): FocusDossierLabels {
-  if (typeof labels !== 'object' || labels === null) throw new Error('Invalid Focus dossier labels');
-  const heading = labels.requestHeading?.trim();
-  if (heading === undefined) return {};
+  if (typeof labels !== 'object' || labels === null || Array.isArray(labels)) {
+    throw new Error('Invalid Focus dossier labels');
+  }
+  if (labels.requestHeading === undefined) return {};
+  if (typeof labels.requestHeading !== 'string') {
+    throw new Error('Focus dossier label requestHeading must be a non-empty string');
+  }
+  const heading = labels.requestHeading.trim();
   if (heading.length === 0) throw new Error('Focus dossier label requestHeading must be a non-empty string');
   if (heading.length > FOCUS_LABEL_MAX_CHARS) {
     throw new Error(`Focus dossier label requestHeading exceeds ${FOCUS_LABEL_MAX_CHARS} characters`);

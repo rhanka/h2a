@@ -339,6 +339,9 @@ test('#761: the request heading label rides in the build payload and keeps the r
     { requestHeading: 'Ta commande' })
   assert.throws(() => buildFocusDossier(doc, { labels: { requestHeading: '   ' } }), /requestHeading/)
   assert.throws(() => buildFocusDossier(doc, { labels: { requestHeading: 'x'.repeat(121) } }), /requestHeading/)
+  assert.throws(() => buildFocusDossier(doc, { labels: [] }), /Invalid Focus dossier labels/)
+  assert.throws(() => buildFocusDossier(doc, { labels: { requestHeading: 123 } }), /requestHeading must be a non-empty string/)
+  assert.throws(() => buildFocusDossier(doc, { labels: { requestHeading: null } }), /requestHeading must be a non-empty string/)
 })
 
 test('A22: buildFocusDossier refuses a reference diagram (sourceRef) with a clear error naming diagramResolver and preserves previous output', () => isolated((root) => {

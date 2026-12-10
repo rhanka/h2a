@@ -36,12 +36,12 @@
     "../../focus/src/artifact/check.ts": "7385f0e451a4f716dbc7d7a8c94f75986e2f06a2d69aa2f643798fcebf4aa74d",
     "../../focus/src/artifact/manifest.ts": "992c403cd76cb150a0bf6988e2e067f2f9a010961d5ede28567953673b5d596b",
     "../../focus/src/editing/digest.ts": "4e3725e2f0e6c9991cc7b41a987f2873e3fca31d39e689721d491d5208a3fa54",
-    "../../focus/src/render/presentation.ts": "05e9aefd8c912de7f485472da9ee99d44a961ff240a98efacb345b5ee792afa1",
+    "../../focus/src/render/presentation.ts": "c03d55184c1652d5147448b73a41460afdb4ade8681da35ac38e6c360c8a564c",
     "../../focus/src/render/markdown-table.ts": "e3b9f4a297b3218279710ce2f85ec347b39bf8be40a13e6fa6f90e19d06e8286",
     "../../focus/src/render/prose.ts": "541afabb4e5911104f058cf214d22b464466fe3903a19ea23ac43becec4c6421",
     "../../focus-interactive/src/response-line.ts": "b52ea8a73680096346bab723b13f404cc40dcc733bfcf55420bb62169a97c20d",
     "../../focus/LICENSE": "cbed2af93b9617fadad7651b98326b96a789a6059126966459230d89742f6c0d",
-    "src/App.svelte": "f89df9f25392db0424df3fc7ef3e2fde35ad4c15cb7d7bd98888fa928c90a7bc",
+    "src/App.svelte": "b82e0401faf5d76fb05850dabe9b33ced7e73217ae5d34cf0dd1ad5568713349",
     "src/Canvas.svelte": "3b3e13ee496243ed989daa8aaf27be8d90dbf1e6acc4c0d4055ea77d7272ead4",
     "src/Citation.svelte": "862668c7f22766aadb144f2613ac4f71b180cf174eae85ada97300562848c1f1",
     "src/Evidence.svelte": "1c8bba03991a789cc6f8fada14b5c1917474ef4e751ba4a88ceaea789af523c8",
@@ -58,7 +58,7 @@
     "src/themes.js": "d11b2016ea27678bfa2a35986389c189147cc86a1bb99de41d3f454e79d50caf",
     "src/validator.js": "3b6f8fcffa0e72d0e530a09438cccb54325837e9bc9dbad8a66edd7c75c3f185"
   },
-  "html": "dcb261b77a77519c0fabb72519a865a06e9b6397a40ce5f5f8e42ca0039782ab",
+  "html": "41e4b4c917ab3e93ace143d168dccf95c58c8586a09fd2a8fdd3f70b53fedfa3",
   "validator": "b36436c3dc1e198f18e9a3b0b82baa9ed4dfc5b0b969bf549f542d9c7c07fbbe",
   "diagramViews": "7a64d4707ff5ce04f0ed95bf1a45991b02fbc3106dcd5e21b2255f965410a6bc",
   "diagramRenderer": {
